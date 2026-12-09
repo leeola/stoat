@@ -36,6 +36,7 @@ use stoat_action::{
 };
 use stoat_config::{Settings, Value};
 use stoat_text::{Bias, Point, Selection, SelectionGoal};
+use stoat_widgets::gutter::GutterRow;
 
 /// Seed a repo with two changed files, each carrying one hunk at line 1.
 /// `changed_files` sorts by path, so a.rs is index 0 and b.rs is index 1.
@@ -6767,7 +6768,12 @@ fn goto_next_change_lands_on_the_gutter_row_after_an_insert_above() {
     let marked: Vec<u32> = {
         let editor = focused_editor_mut(&mut h.stoat).expect("editor");
         let snapshot = editor.display_map.snapshot();
-        let folded: Vec<(u32, u16)> = (1..=10).map(|number| (number, 1)).collect();
+        let folded: Vec<GutterRow> = (1..=10)
+            .map(|number| GutterRow {
+                number: Some(number),
+                height: 1,
+            })
+            .collect();
         stoat::render::editor::gutter_diff_marks(&snapshot, &folded)
             .into_keys()
             .collect()

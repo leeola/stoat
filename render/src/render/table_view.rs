@@ -45,6 +45,7 @@ use stoat_text::Point;
 use stoat_widgets::{
     ApcScene,
     bar::Bar,
+    gutter::GutterRow,
     panel::Panel,
     text_run::{self, TextRun},
 };
@@ -4277,9 +4278,9 @@ fn write_query_corner(words: &str, painted: u16, area: Rect, theme: &Theme, buf:
 /// number from 1, from the editor's first shown row.
 ///
 /// The rows fold as the editor's gutter folds them, by
-/// [`editor::gutter_geometry`]. A wrapped line's later rows and the rows past
-/// the end of the text start no line, and a first row partway through a line
-/// takes that line's number.
+/// [`editor::gutter_geometry`]. A wrapped line's later rows, a hidden-run row,
+/// and the rows past the end of the text start no line, and a first row partway
+/// through a line takes that line's number.
 fn numbered_rows(editor: &mut EditorState, text: Rect) -> Vec<(u16, u32)> {
     let snapshot = editor.display_map.snapshot();
     let visible = snapshot
@@ -4291,10 +4292,10 @@ fn numbered_rows(editor: &mut EditorState, text: Rect) -> Vec<(u16, u32)> {
     let mut row = text.y;
     lines
         .into_iter()
-        .map(|(number, height)| {
+        .filter_map(|GutterRow { number, height }| {
             let start = row;
             row = row.saturating_add(height);
-            (start, number)
+            Some((start, number?))
         })
         .collect()
 }

@@ -25,8 +25,8 @@ use crate::render::{
     editor::{
         RowSeverity, draw_fallback_line_numbers, gutter_background, gutter_component_lines,
         gutter_diff_marks, gutter_digits, gutter_geometry, line_display_rows, measure_gutter_width,
-        paint_chunk_rows, paint_diagnostic_spans, paint_line_diagnostics, paint_severity_column,
-        rich_gutter, severity_rows, visible_byte_ranges, wrap_mark_style,
+        paint_chunk_rows, paint_diagnostic_spans, paint_hidden_run_rows, paint_line_diagnostics,
+        paint_severity_column, rich_gutter, severity_rows, visible_byte_ranges, wrap_mark_style,
     },
     file_finder::paint_finder_rows,
     help::{paint_help_detail_rows, paint_help_list_rows},
@@ -231,7 +231,9 @@ pub fn render_page_decorations(
 /// omits paints unhighlighted.
 ///
 /// Paints the line-number gutter, then the text and syntax highlights inset past
-/// it, then the diagnostic spans of [`PageGutter::diagnostics()`] over the text.
+/// it, and each row standing for a run of lines the shown ranges hide across the
+/// whole page, then the diagnostic spans of [`PageGutter::diagnostics()`] over
+/// the text.
 /// A page of the focused editor also prints each line's diagnostic message after
 /// the text. These are the cells the live grid paints for these rows, minus the
 /// cursor and selection a pooled page never carries. Rows past the document end
@@ -241,9 +243,10 @@ pub fn render_page_decorations(
 /// A page with a picker preview's number column then marks the row of the line
 /// that [`PageGutter::target_line`] sets, as the live preview marks it.
 ///
-/// Inside stoatty the rich gutter's sub-cell components ride as APC frames
-/// appended after the serialized cells, so the terminal captures them onto the
-/// page slot. Every other terminal gets degraded cell numbers in the buffer.
+/// Inside stoatty the rich gutter's sub-cell components and the hidden-run rows'
+/// hatch and labels ride as APC frames appended after the serialized cells, so
+/// the terminal captures them onto the page slot. Every other terminal gets
+/// degraded cell numbers in the buffer.
 ///
 /// The curly and dotted lines under the diagnostic spans follow the cells as
 /// raw VT, ahead of those frames, since a ratatui cell holds no such line.
@@ -323,6 +326,7 @@ pub fn render_page_from_snapshot(
     );
 
     let mut undercurls = UndercurlBatch::default();
+    let mut hidden_runs = gutter.rich.is_some().then(|| gutter.scene());
     if end_row > top_row {
         paint_chunk_rows(
             snapshot.highlighted_chunks_with_endpoints(top_row..end_row, endpoints),
@@ -338,6 +342,17 @@ pub fn render_page_from_snapshot(
             ),
             fallback_style.patch(wrap_mark_style(gutter.theme())),
             &mut buf,
+        );
+        paint_hidden_run_rows(
+            snapshot,
+            top_row,
+            end_row,
+            area,
+            gutter.theme(),
+            dim,
+            fallback_style,
+            &mut buf,
+            hidden_runs.as_mut(),
         );
 
         if !gutter.diagnostics.spans.is_empty() {
@@ -413,6 +428,9 @@ pub fn render_page_from_snapshot(
     let mut bytes = serialize_buffer(&buf);
     bytes.extend(undercurl::build(&buf, undercurls.spans()));
     bytes.extend_from_slice(&apc);
+    if let Some(mut scene) = hidden_runs {
+        bytes.extend_from_slice(scene.buffer());
+    }
     if let Some(mark) = mark {
         bytes.extend_from_slice(&mark);
     }

@@ -12,6 +12,7 @@ use stoat_state::{
 use stoat_widgets::{
     ApcScene,
     bar::{Bar, BarBatch},
+    gutter::GutterRow,
     text_run::{self, TextRun, TextRunBatch},
 };
 
@@ -171,7 +172,8 @@ pub(crate) fn blame_cells(width: u16, gutter: u16) -> u16 {
 /// and the surface beside it. The first line of a run takes the run's label,
 /// and a divider over its top when it is not the file's first line. A line
 /// with no run, before a blame lands or past the last line, takes the surface
-/// alone.
+/// alone. An entry with no number, such as a hidden-run row, takes nothing, so
+/// the surface its row paints shows through.
 ///
 /// The lines of the commit that `lines` selects take the selection's bar,
 /// surface, and label colors. The divider over them keeps its color.
@@ -181,7 +183,7 @@ pub(crate) fn blame_cells(width: u16, gutter: u16) -> u16 {
 /// the first line of a run writes its short sha and author into them.
 pub(crate) fn paint_blame_column(
     lines: Option<&BlameLines<'_>>,
-    folded: &[(u32, u16)],
+    folded: &[GutterRow],
     area: Rect,
     colors: &BlameColors,
     buf: &mut Buffer,
@@ -200,7 +202,7 @@ pub(crate) fn paint_blame_column(
 /// The labels go out after the bars, so they draw over the surface.
 fn paint_components(
     lines: Option<&BlameLines<'_>>,
-    folded: &[(u32, u16)],
+    folded: &[GutterRow],
     area: Rect,
     colors: &BlameColors,
     scene: &mut ApcScene,
@@ -208,10 +210,13 @@ fn paint_components(
     let mut bars = BarBatch::default();
     let mut labels = TextRunBatch::default();
     let mut top = 0u16;
-    for &(number, height) in folded {
+    for &GutterRow { number, height } in folded {
         let (y, span) = ((top * 16) as i16, height * 16);
-        let line = number.saturating_sub(1);
         top += height;
+        let Some(number) = number else {
+            continue;
+        };
+        let line = number.saturating_sub(1);
 
         let Some((lines, (rows, commit))) =
             lines.and_then(|lines| Some((lines, lines.rows.run(line)?)))
@@ -295,7 +300,7 @@ fn bar(x: u16, y: i16, width: u16, height: u16, color: [u8; 3]) -> Bar {
 /// `uncommitted`, from the column's second cell.
 fn paint_cells(
     lines: Option<&BlameLines<'_>>,
-    folded: &[(u32, u16)],
+    folded: &[GutterRow],
     area: Rect,
     colors: &BlameColors,
     buf: &mut Buffer,
@@ -306,9 +311,13 @@ fn paint_cells(
     }
     .intersection(buf.area);
     let mut top = 0u16;
-    for &(number, height) in folded {
-        let (y, line) = (area.y + top, number.saturating_sub(1));
+    for &GutterRow { number, height } in folded {
+        let y = area.y + top;
         top += height;
+        let Some(number) = number else {
+            continue;
+        };
+        let line = number.saturating_sub(1);
 
         let run = lines.and_then(|lines| Some((lines, lines.rows.run(line)?)));
         let palette = run.map(|(lines, (_, commit))| blame_palette(colors, lines, *commit));
@@ -437,7 +446,7 @@ mod tests {
         theme::Theme,
         theme_colors::BlameColors,
     };
-    use stoat_widgets::ApcScene;
+    use stoat_widgets::{ApcScene, gutter::GutterRow};
     use stoatty_protocol::command::{Command, decode_stream};
 
     /// 2026-11-11T14:02:00Z, in unix epoch seconds.
@@ -572,6 +581,47 @@ mod tests {
         );
     }
 
+    /// An entry with no number takes no bar in a live scene and no surface in
+    /// cells, so its row keeps what paints under it.
+    #[test]
+    fn a_row_with_no_line_takes_no_blame() {
+        let folded = [
+            numbered(1, 1),
+            GutterRow {
+                number: None,
+                height: 1,
+            },
+            numbered(2, 1),
+        ];
+        let area = Rect::new(0, 0, 18, 3);
+        let mut scene = ApcScene::new();
+        paint_blame_column(
+            None,
+            &folded,
+            area,
+            &COLORS,
+            &mut Buffer::empty(area),
+            Some(&mut scene),
+        );
+        let bar_rows: Vec<i16> = decode_stream(scene.buffer())
+            .into_iter()
+            .filter_map(|command| match command {
+                Command::Bar(bar) => Some(bar.y),
+                _ => None,
+            })
+            .collect();
+
+        let mut buf = Buffer::empty(area);
+        paint_blame_column(None, &folded, area, &COLORS, &mut buf, None);
+        let surfaces: Vec<Color> = (0..3).map(|y| buf[(0, y)].bg).collect();
+
+        let surface = Color::Rgb(1, 1, 1);
+        assert_eq!(
+            (bar_rows, surfaces),
+            (vec![0, 32], vec![surface, Color::Reset, surface]),
+        );
+    }
+
     /// Without a live scene the selected commit's lines fill their cells with
     /// the selected surface, and its label writes in the selection's sha and
     /// author colors.
@@ -672,7 +722,22 @@ mod tests {
     type RunDraw = (String, i16, i16, [u8; 3], bool);
 
     /// Lines 1 to 6 of a file, the second wrapped over two rows.
-    const FOLDED: [(u32, u16); 6] = [(1, 1), (2, 2), (3, 1), (4, 1), (5, 1), (6, 1)];
+    const FOLDED: [GutterRow; 6] = [
+        numbered(1, 1),
+        numbered(2, 2),
+        numbered(3, 1),
+        numbered(4, 1),
+        numbered(5, 1),
+        numbered(6, 1),
+    ];
+
+    /// Line `number` of a file, `height` rows tall.
+    const fn numbered(number: u32, height: u16) -> GutterRow {
+        GutterRow {
+            number: Some(number),
+            height,
+        }
+    }
 
     /// The column's colors in the shipped theme `name`.
     fn shipped_colors(name: &str) -> Option<BlameColors> {

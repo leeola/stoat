@@ -2116,6 +2116,49 @@ fn opening_a_line_below_a_shown_range_stays_shown() {
     );
 }
 
+/// A plain terminal writes each label seven cells into its row, over the
+/// gutter's columns, with no number beside it.
+#[test]
+fn hidden_run_row_shows_its_label_in_cells() {
+    let (mut h, _) = twelve_lines();
+    h.stoat.stoatty = false;
+    h.show_line_ranges(
+        &[(8..10, None), (1..3, Some("lines 2-3"))],
+        Some("the rest"),
+    );
+
+    assert_eq!(
+        pane_rows(&mut h),
+        [
+            "  9  eight",
+            " 10  nine",
+            "       lines 2-3",
+            "  2  one",
+            "  3  two",
+            "       the rest",
+            "",
+            "",
+            ""
+        ]
+    );
+}
+
+#[test]
+fn moving_down_skips_a_hidden_run_row() {
+    let (mut h, _) = twelve_lines();
+    h.show_line_ranges(&[(1..3, None), (8..10, Some("lines 9-10"))], None);
+    h.type_keys("j j");
+
+    assert_eq!(
+        (
+            focused_cursor_point(&mut h.stoat),
+            cursor_screen_row(&mut h)
+        ),
+        (Point::new(8, 0), Some(3)),
+        "the second j steps over the label row onto the range under it"
+    );
+}
+
 #[test]
 fn a_diff_view_refuses_shown_ranges() {
     let (mut h, _) = twelve_lines();

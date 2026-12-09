@@ -17,7 +17,7 @@ use std::{collections::BTreeMap, path::PathBuf, sync::Arc};
 use stoat_config::WrapMode;
 use stoat_scheduler::Executor;
 use stoat_text::{Anchor, Bias, Selection};
-use stoat_widgets::gutter::GutterLine;
+use stoat_widgets::gutter::{GutterLine, GutterRow};
 use tokio::sync::Notify;
 
 new_key_type! { pub struct EditorId; }
@@ -91,7 +91,7 @@ pub struct StatusFilename {
 /// drops every append and so records an empty frame.
 pub struct GutterGeometryCache {
     pub geometry_key: u64,
-    pub folded: Vec<(u32, u16)>,
+    pub folded: Vec<GutterRow>,
     pub width_digits: u16,
     pub marks: BTreeMap<u32, GutterMark>,
     pub lines_key: Option<u64>,

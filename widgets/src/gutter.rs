@@ -6,6 +6,7 @@ use crate::{
     text_run::{self, TextRun, TextRunBatch},
 };
 use ratatui::{buffer::Buffer, layout::Rect, style::Style, widgets::StatefulWidget};
+use std::ops::Range;
 use stoatty_protocol::command::IconKind;
 
 /// Sixteenths between the line number's right edge and the icon cell, and the
@@ -121,6 +122,24 @@ pub struct GutterLine {
     /// A run's box must match the row beneath it, so a row the editor fills,
     /// such as the cursor line, hands its fill here.
     pub bg: Option<[u8; 3]>,
+    /// Whether the line stands apart from the text, such as the row an editor
+    /// draws for a run of lines its shown ranges hide.
+    ///
+    /// A detached line draws no number, no mark, and no separator, so nothing
+    /// plain draws over the surface its row paints under the gutter.
+    pub detached: bool,
+}
+
+/// The line a run of display rows shows in a gutter, and how many rows it
+/// takes.
+///
+/// `number` is the 1-based line, or `None` for a row that shows no line, such
+/// as the row an editor draws for a run of lines its shown ranges hide. The
+/// paint marks that row [`GutterLine::detached`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GutterRow {
+    pub number: Option<u32>,
+    pub height: u16,
 }
 
 /// A line's diagnostic: the mark color and the icon kind.
@@ -199,10 +218,6 @@ impl Gutter<'_> {
         text_run::advance_sixteenths(digits, self.number_scale)
     }
 
-    fn total_rows(&self) -> u16 {
-        self.lines.iter().map(|line| line.height).sum()
-    }
-
     /// Draw only the off-grid components (sub-cell numbers, bars, icons, and
     /// the separator).
     ///
@@ -230,6 +245,11 @@ impl Gutter<'_> {
                 break;
             }
             let remaining = limit - physical;
+            if line.detached {
+                top += line.height;
+                logical = logical.saturating_add(1);
+                continue;
+            }
 
             let row = cells::signed_sixteenths(match self.bound_to_line_layout {
                 true => cells::span_sixteenths(logical),
@@ -290,20 +310,43 @@ impl Gutter<'_> {
             logical = logical.saturating_add(1);
         }
 
-        bars.push(
-            area,
-            Bar {
-                x: cells::signed_sixteenths(self.separator_x()),
-                y: 0,
-                width: 1,
-                height: cells::span_sixteenths(self.total_rows().min(area.height)),
-                color: self.separator,
-                radius: 0,
-                corners: 0,
-            },
-        );
+        self.attached_runs(area.height, |rows| {
+            bars.push(
+                area,
+                Bar {
+                    x: cells::signed_sixteenths(self.separator_x()),
+                    y: cells::signed_sixteenths(cells::span_sixteenths(rows.start)),
+                    width: 1,
+                    height: cells::span_sixteenths(rows.end - rows.start),
+                    color: self.separator,
+                    radius: 0,
+                    corners: 0,
+                },
+            );
+        });
         numbers.flush(scene);
         bars.flush(scene);
+    }
+
+    /// Call `each` with every run of physical rows that attached lines take,
+    /// top first, clipped to the first `limit` rows.
+    ///
+    /// The separator draws down each run, so it breaks at every detached line.
+    fn attached_runs(&self, limit: u16, mut each: impl FnMut(Range<u16>)) {
+        let mut start = 0u16;
+        let mut top = 0u16;
+        for line in self.lines {
+            if line.detached {
+                if start < top.min(limit) {
+                    each(start..top.min(limit));
+                }
+                start = top + line.height;
+            }
+            top += line.height;
+        }
+        if start < top.min(limit) {
+            each(start..top.min(limit));
+        }
     }
 
     /// Draw `diag` in the icon cell of the line whose first row sits `top`
@@ -371,6 +414,10 @@ impl Gutter<'_> {
         for line in self.lines {
             if top >= area.height {
                 break;
+            }
+            if line.detached {
+                top += line.height;
+                continue;
             }
             let y = area.y + top;
 
@@ -460,6 +507,7 @@ mod tests {
             git,
             diagnostic,
             bg: None,
+            detached: false,
         }
     }
 
@@ -888,6 +936,70 @@ mod tests {
             ],
             [true; 2],
             "slot 0 draws the short deletion bar, and slot 1 fills the row"
+        );
+    }
+
+    /// A detached line keeps its row but draws nothing on it in either form,
+    /// so the separator breaks into a bar above it and a bar below.
+    #[test]
+    fn a_detached_line_draws_no_number_mark_or_separator() {
+        let lines = [
+            line(1, None, None),
+            GutterLine {
+                detached: true,
+                ..line(2, marks([Some(GREEN), Some(GRAY)], false), error())
+            },
+            line(3, None, None),
+        ];
+        let gutter = config(&lines);
+        let number_at = |row, text: &str| {
+            Command::TextRun(TextRunCommand {
+                col: 34,
+                row,
+                scale: 160,
+                color: [99, 109, 131],
+                bg: Some([40, 44, 52]),
+                bold: false,
+                italic: false,
+                follow: 0,
+                anchor: None,
+                text: text.to_owned(),
+            })
+        };
+        let separator_at = |y| {
+            Command::Bar(BarCommand {
+                x: 75,
+                y,
+                width: 1,
+                height: 16,
+                color: [60, 66, 77],
+                occludes: false,
+                hatch: None,
+                radius: 0,
+                corners: 0,
+            })
+        };
+
+        let area = Rect::new(0, 0, gutter.cell_width(), 3);
+        let mut buf = Buffer::empty(area);
+        gutter.draw_fallback(area, &mut buf);
+        let row = |y: u16| -> String {
+            (0..area.width)
+                .map(|x| buf.cell((x, y)).expect("cell").symbol())
+                .collect()
+        };
+
+        assert_eq!(
+            (singles(&emit(&gutter, 3)), [row(0), row(1), row(2)]),
+            (
+                vec![
+                    number_at(0, "1"),
+                    number_at(32, "3"),
+                    separator_at(0),
+                    separator_at(32),
+                ],
+                ["  1  ", "     ", "  3  "].map(String::from),
+            ),
         );
     }
 }

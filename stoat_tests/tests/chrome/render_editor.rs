@@ -23,7 +23,8 @@ use stoat::{
 use stoat_action::{Conflict, ExtendToLineEnd, MoveDown, MoveRight, OpenFile, OpenFileFinder};
 use stoat_config::{LineNumbers, WrapMode};
 use stoat_text::{Bias, Point, SelectionGoal};
-use stoatty_protocol::command::{Command, decode_stream};
+use stoat_widgets::gutter::GutterRow;
+use stoatty_protocol::command::{BarCommand, Command, TextRunCommand, decode_stream};
 
 fn diag(line: u32, severity: DiagnosticSeverity) -> Diagnostic {
     Diagnostic {
@@ -1492,7 +1493,7 @@ fn paint_gutter_key(stoat: &mut Stoat, rows: u16, wrap: WrapMode) -> u64 {
 /// cache and leaves them empty, or rebuilds the geometry and repopulates
 /// them. Their address is the same sentinel without the mutation, since a
 /// rebuild allocates its replacement while the old vec is still cached.
-fn cached_folded(stoat: &mut Stoat) -> &mut Vec<(u32, u16)> {
+fn cached_folded(stoat: &mut Stoat) -> &mut Vec<GutterRow> {
     &mut stoat::app::focused_editor_mut(stoat)
         .expect("focused editor")
         .gutter_geometry_cache
@@ -4349,4 +4350,66 @@ fn a_selection_past_a_hint_on_a_reordered_row_washes_its_own_text() {
         "the e of one, past the hint before it"
     );
     assert_eq!(cursor, Some((1, 3)), "on the n of one, before the hint");
+}
+
+/// Under stoatty a hidden-run row draws as one hatched bar from the pane's left
+/// edge to the text's right edge, with its label as a caption run seven cells
+/// and two sixteenths in. The gutter draws no number and no separator on it.
+#[test]
+fn hidden_run_row_draws_a_hatched_bar_and_a_caption_run() {
+    let mut h = stoat::test_harness::TestHarness::default();
+    h.stoat.settings.editor_line_numbers = Some(LineNumbers::Absolute);
+    open_search_buffer(&mut h, "zero\none\ntwo\nthree\nfour\nfive\nsix");
+    h.show_line_ranges(&[(4..6, None), (0..2, Some("zero, one"))], None);
+    h.stoat.render();
+
+    let (left, right, row) = {
+        let editor = stoat::app::focused_editor_mut(&mut h.stoat).expect("focused editor");
+        let text = editor.text_rect.expect("the editor paints its text");
+        (
+            text.x - editor.gutter_width,
+            text.right(),
+            (text.y + 2) * 16,
+        )
+    };
+    let (left, right, row) = ((left * 16) as i16, (right * 16) as i16, row as i16);
+    let on_row: Vec<Command> = lane_commands(&h)
+        .into_iter()
+        .filter(|command| match command {
+            Command::Bar(bar) => {
+                bar.y <= row && row < bar.y + bar.height as i16 && bar.x < right && left <= bar.x
+            },
+            Command::TextRun(run) => run.row == row && run.col < right && left <= run.col,
+            _ => false,
+        })
+        .collect();
+
+    assert_eq!(
+        on_row,
+        [
+            Command::Bar(BarCommand {
+                x: left,
+                y: row,
+                width: (right - left) as u16,
+                height: 16,
+                color: [0x17, 0x19, 0x1e],
+                occludes: false,
+                hatch: Some([0x1b, 0x1d, 0x22]),
+                radius: 0,
+                corners: 0,
+            }),
+            Command::TextRun(TextRunCommand {
+                col: left + 114,
+                row,
+                scale: 256,
+                color: [0x83, 0x8a, 0x98],
+                bg: None,
+                bold: false,
+                italic: false,
+                follow: 0,
+                anchor: None,
+                text: "zero, one".to_owned(),
+            }),
+        ]
+    );
 }

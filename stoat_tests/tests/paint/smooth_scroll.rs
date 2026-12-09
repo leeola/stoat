@@ -1,18 +1,18 @@
 use lsp_types::{Diagnostic, DiagnosticSeverity};
 use ratatui::style::Style;
-use std::sync::Arc;
+use std::{ops::Range, sync::Arc};
 use stoat::{
     EventLoop, LineNumbers,
     display_map::DisplaySnapshot,
     multi_buffer::ShownRange,
     render::review::DiffDials,
-    smooth_scroll::{PageBlame, PageGutter},
+    smooth_scroll::{self, PageBlame, PageGutter},
     test_fixture::smooth_scroll::page_endpoints,
     test_harness::TestHarness,
     theme::Theme,
-    theme_colors::BlameColors,
+    theme_colors::{self, BlameColors},
 };
-use stoatty_protocol::command::{Command, decode};
+use stoatty_protocol::command::{BarCommand, Command, TextRunCommand, decode, decode_stream};
 
 /// A decoded bar as its place, its size, and its color.
 type BarDraw = (i16, i16, u16, u16, [u8; 3]);
@@ -1521,6 +1521,15 @@ fn a_rich_page_gutter_writes_no_cell() {
 /// The snapshot of a six-line document, the rich page gutter of the shipped
 /// theme, which numbers the document absolutely, and that theme's text style.
 fn rich_gutter_page() -> (DisplaySnapshot, PageGutter, Style) {
+    rich_gutter_page_showing(&[], None)
+}
+
+/// [`rich_gutter_page`] with the editor showing each run of `shown` rows, with
+/// the label drawn above it, and `tail` under the last, when `shown` holds any.
+fn rich_gutter_page_showing(
+    shown: &[(Range<u32>, Option<&str>)],
+    tail: Option<&str>,
+) -> (DisplaySnapshot, PageGutter, Style) {
     use std::path::PathBuf;
     use stoat::{
         action_handlers::dispatch, app, diagnostic_spans::RowSeverity,
@@ -1536,6 +1545,9 @@ fn rich_gutter_page() -> (DisplaySnapshot, PageGutter, Style) {
     h.stoat.active_workspace_mut().git_root = root;
     dispatch(&mut h.stoat, &OpenFile { path });
     h.settle();
+    if !shown.is_empty() {
+        h.show_line_ranges(shown, tail);
+    }
 
     let theme = h.stoat.theme.clone();
     let fallback = theme.get(scope::UI_TEXT);
@@ -1551,6 +1563,98 @@ fn rich_gutter_page() -> (DisplaySnapshot, PageGutter, Style) {
 
     let editor = app::focused_editor_mut(&mut h.stoat).expect("focused editor");
     (editor.display_map.snapshot(), gutter, fallback)
+}
+
+/// A pooled page draws a hidden-run row as the live grid draws it, one hatched
+/// bar across the whole page and the label as a caption run seven cells and
+/// two sixteenths in. The page gutter draws nothing on the row.
+#[test]
+fn a_pooled_page_draws_the_hidden_run_row() {
+    let (drawn, _) = hidden_run_page(0.0);
+    assert_eq!(
+        drawn,
+        hidden_run_draws([0x17, 0x19, 0x1e], [0x1b, 0x1d, 0x22], [0x83, 0x8a, 0x98])
+    );
+}
+
+/// A dimmed page fades the hidden-run row's hatch and label toward the rich
+/// gutter's background, the ground the gutter fades its own colors toward.
+#[test]
+fn a_dimmed_page_fades_the_hidden_run_row_toward_the_gutter_ground() {
+    let (drawn, ground) = hidden_run_page(0.5);
+    let fade = |color| theme_colors::dim_rgb(color, ground, 0.5);
+    assert_eq!(
+        drawn,
+        hidden_run_draws(
+            fade([0x17, 0x19, 0x1e]),
+            fade([0x1b, 0x1d, 0x22]),
+            fade([0x83, 0x8a, 0x98])
+        )
+    );
+}
+
+/// The bars and text runs on the third row of a 24-cell page dimmed by `dim`,
+/// with the rich gutter's background.
+///
+/// The page shows rows 4 and 5, then rows 0 and 1 under the label
+/// `alpha, bravo`, so its third row is the label's.
+fn hidden_run_page(dim: f32) -> (Vec<Command>, [u8; 3]) {
+    let (snapshot, gutter, fallback) =
+        rich_gutter_page_showing(&[(4..6, None), (0..2, Some("alpha, bravo"))], None);
+    let bytes = smooth_scroll::render_page_from_snapshot(
+        &snapshot,
+        0,
+        fallback,
+        24,
+        5,
+        &gutter,
+        false,
+        dim,
+        DiffDials::shipped(),
+        page_endpoints(&snapshot, 0, 5),
+        None,
+        None,
+    );
+
+    let drawn = decode_stream(&bytes)
+        .into_iter()
+        .filter(|command| match command {
+            Command::Bar(bar) => bar.y <= 32 && 32 < bar.y + bar.height as i16,
+            Command::TextRun(run) => run.row == 32,
+            _ => false,
+        })
+        .collect();
+    (drawn, gutter.rich.expect("the fixture's rich gutter").bg)
+}
+
+/// The hatched bar and the label run [`hidden_run_page`] draws, in `fill`,
+/// `lines`, and `label`.
+fn hidden_run_draws(fill: [u8; 3], lines: [u8; 3], label: [u8; 3]) -> [Command; 2] {
+    [
+        Command::Bar(BarCommand {
+            x: 0,
+            y: 32,
+            width: 24 * 16,
+            height: 16,
+            color: fill,
+            occludes: false,
+            hatch: Some(lines),
+            radius: 0,
+            corners: 0,
+        }),
+        Command::TextRun(TextRunCommand {
+            col: 114,
+            row: 32,
+            scale: 256,
+            color: label,
+            bg: None,
+            bold: false,
+            italic: false,
+            follow: 0,
+            anchor: None,
+            text: "alpha, bravo".to_owned(),
+        }),
+    ]
 }
 
 /// A decorations-only batch stands in for the components a whole fill lays

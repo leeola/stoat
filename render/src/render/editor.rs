@@ -3,6 +3,7 @@ use crate::render::{
     blame::{self, BlamePaint, resolve_blame_colors},
     conflict_view::render_conflict_view,
     paint::{dim_rgb, floor_style, style_rgb},
+    pixel_rows,
     review::{
         self, BufferNumbering, DIFF_TWO_COLUMN_MIN, DiffColumns, DiffDials, DiffLayout,
         render_diff_view,
@@ -50,9 +51,10 @@ use stoat_text::{Anchor, Point, Rope, cursor_offset};
 use stoat_widgets::{
     ApcScene,
     bar::Bar,
-    gutter::{Diagnostic, GitMark, Gutter, GutterLine},
+    gutter::{Diagnostic, GitMark, Gutter, GutterLine, GutterRow},
     icon::Icon,
     popover::Popover,
+    text_run::TextRun,
 };
 use stoatty_protocol::command::{IconKind, PopoverChrome, PopoverSpan};
 
@@ -71,6 +73,13 @@ pub const MINIMAP_STRIP_COLS: u16 = 7;
 /// pane edge well before this. Nothing a user sees changes; the rows the wrap
 /// layer builds stay bounded.
 pub const MAX_UNWRAPPED_COLUMNS: u32 = 4096;
+
+/// Sixteenths from a hidden-run row's left edge to its label.
+///
+/// The boards inset the label 64 px on a 9 px cell. Seven cells and two
+/// sixteenths is the nearest the grid comes, and a plain terminal writes the
+/// label seven cells in.
+const HIDDEN_RUN_LABEL_COL: u16 = 114;
 
 /// Blank cells between a line's text and the diagnostic message after it.
 ///
@@ -495,6 +504,21 @@ pub fn render_editor_with_overlay(
         fallback_style.patch(theme.get(stoat_state::theme::scope::UI_VIRTUAL_INLAY)),
         fallback_style.patch(wrap_mark_style(theme)),
         buf,
+    );
+    paint_hidden_run_rows(
+        &snapshot,
+        editor.scroll_row,
+        end_row,
+        Rect {
+            x: content_area.x,
+            width: right.saturating_sub(content_area.x).min(content_area.width),
+            ..inner
+        },
+        theme,
+        dim,
+        fallback_style,
+        buf,
+        scene.as_deref_mut(),
     );
 
     let buffer_snapshot = snapshot.buffer_snapshot();
@@ -1462,6 +1486,103 @@ pub(crate) fn paint_severity_column(
     }
 }
 
+/// Paint each row of `top_row..end_row` that stands for a run of lines the
+/// shown ranges hide, with its label, across the whole width of `pane`.
+///
+/// `pane` runs from the pane's left edge, the Blame Column and the gutter
+/// included, to the text's right edge, and its top row shows `top_row`. The
+/// row takes `ui.hidden_run`'s surface as [`review::paint_hatch_cells`]
+/// resolves it, so a live scene hatches it and a plain terminal fills it solid.
+///
+/// Under a live scene the hatch and the label draw as components, faded by
+/// `dim` toward the gutter's background as the grid's cells are. The label is
+/// a caption run [`HIDDEN_RUN_LABEL_COL`] sixteenths in, cut to the row. In
+/// cells the label writes from the column that holds that offset, in
+/// `ui.hidden_run.label`'s foreground over the row's fill.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn paint_hidden_run_rows(
+    snapshot: &DisplaySnapshot,
+    top_row: u32,
+    end_row: u32,
+    pane: Rect,
+    theme: &Theme,
+    dim: f32,
+    fallback_style: Style,
+    buf: &mut Buffer,
+    mut scene: Option<&mut ApcScene>,
+) {
+    let live = scene.as_ref().is_some_and(|scene| scene.live());
+    let ground = gutter_background(theme, fallback_style);
+    let fade = |color: [u8; 3]| match ground {
+        Some(bg) if dim > 0.0 => dim_rgb(color, bg, dim),
+        _ => color,
+    };
+
+    // Most panes show no ranges, so their frames resolve neither scope.
+    let mut styles = None;
+    for display_row in top_row..end_row {
+        let Some(label) = snapshot.hidden_run_label(display_row) else {
+            continue;
+        };
+        let (surface, label_fg) = *styles.get_or_insert_with(|| {
+            (
+                theme.get(stoat_state::theme::scope::UI_HIDDEN_RUN),
+                theme.get(stoat_state::theme::scope::UI_HIDDEN_RUN_LABEL).fg,
+            )
+        });
+        let row = Rect {
+            y: pane.y + (display_row - top_row) as u16,
+            height: 1,
+            ..pane
+        }
+        .intersection(pane)
+        .intersection(buf.area);
+        if row.is_empty() {
+            continue;
+        }
+
+        let hatch = review::paint_hatch_cells(row, surface, live, buf);
+        if let (Some(scene), Some((fill, lines))) = (scene.as_deref_mut(), hatch) {
+            review::hatch_rect(row, (fade(fill), fade(lines)), scene);
+        }
+
+        match scene
+            .as_deref_mut()
+            .filter(|_| live)
+            .zip(style_rgb(label_fg))
+        {
+            Some((scene, color)) => {
+                let scale = theme.type_scale(TypeRole::Caption);
+                let room = (row.width * 16).saturating_sub(HIDDEN_RUN_LABEL_COL);
+                TextRun {
+                    col: HIDDEN_RUN_LABEL_COL as i16,
+                    row: 0,
+                    scale,
+                    color: fade(color),
+                    bg: None,
+                    bold: false,
+                    italic: false,
+                    text: clip_chars(label, pixel_rows::chars_within(room, scale)),
+                    follow: 0,
+                    anchor: None,
+                }
+                .render(row, buf, scene);
+            },
+            None => {
+                let x = row.x + HIDDEN_RUN_LABEL_COL / 16;
+                let style = label_fg.map_or_else(Style::default, |fg| Style::default().fg(fg));
+                buf.set_stringn(
+                    x,
+                    row.y,
+                    label,
+                    usize::from(row.right().saturating_sub(x)),
+                    style,
+                );
+            },
+        }
+    }
+}
+
 /// The buffer row shown at `display_row`, or `None` when the row is a block's
 /// own and belongs to no buffer line.
 ///
@@ -1509,15 +1630,21 @@ fn gutter_icon(sev: DiagnosticSeverity) -> Option<IconKind> {
     }
 }
 
-/// One display row's role when folding the gutter: the first row of a buffer
-/// line, or a soft-wrap or block row belonging to the line above it.
+/// One display row's role when folding the gutter.
+///
+/// A row is the first row of a buffer line, a soft-wrap or block row belonging
+/// to the line above it, or a hidden-run row, which belongs to no line.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(crate) enum RowKind {
     LineStart(u32),
     Continuation,
+    Detached,
 }
 
 pub(crate) fn row_kind(snapshot: &DisplaySnapshot, display_row: u32) -> RowKind {
+    if snapshot.hidden_run_label(display_row).is_some() {
+        return RowKind::Detached;
+    }
     if snapshot.is_wrap_continuation(display_row) {
         return RowKind::Continuation;
     }
@@ -1527,8 +1654,7 @@ pub(crate) fn row_kind(snapshot: &DisplaySnapshot, display_row: u32) -> RowKind 
     }
 }
 
-/// Fold per-display-row classifications into one gutter entry per logical line,
-/// as `(line_number, height)`.
+/// Fold per-display-row classifications into one gutter entry per logical line.
 ///
 /// Each `LineStart(buffer_row)` opens an entry numbered `buffer_row + 1`;
 /// `Continuation` rows (soft wraps and blocks) extend the current entry's
@@ -1536,16 +1662,26 @@ pub(crate) fn row_kind(snapshot: &DisplaySnapshot, display_row: u32) -> RowKind 
 /// line. Continuations before the first `LineStart` -- a viewport opening
 /// mid-line or on a block row -- attach to `lead_number`, the buffer line they
 /// belong to.
-pub(crate) fn fold_gutter_lines(rows: &[RowKind], lead_number: u32) -> Vec<(u32, u16)> {
-    let mut out: Vec<(u32, u16)> = Vec::new();
+///
+/// A `Detached` row takes an unnumbered entry of its own. No continuation
+/// extends one, since the row stands for no line, so a continuation right
+/// after it opens another unnumbered entry.
+pub(crate) fn fold_gutter_lines(rows: &[RowKind], lead_number: u32) -> Vec<GutterRow> {
+    let mut out: Vec<GutterRow> = Vec::new();
     for kind in rows {
-        match kind {
-            RowKind::LineStart(buffer_row) => out.push((buffer_row + 1, 1)),
+        let number = match kind {
+            RowKind::LineStart(buffer_row) => Some(buffer_row + 1),
+            RowKind::Detached => None,
             RowKind::Continuation => match out.last_mut() {
-                Some(last) => last.1 += 1,
-                None => out.push((lead_number, 1)),
+                Some(last) if last.number.is_some() => {
+                    last.height += 1;
+                    continue;
+                },
+                Some(_) => None,
+                None => Some(lead_number),
             },
-        }
+        };
+        out.push(GutterRow { number, height: 1 });
     }
     out
 }
@@ -1572,7 +1708,7 @@ pub(crate) fn gutter_geometry(
     snapshot: &DisplaySnapshot,
     scroll_row: u32,
     visible: u32,
-) -> (Vec<(u32, u16)>, u16) {
+) -> (Vec<GutterRow>, u16) {
     let rows: Vec<RowKind> = (scroll_row..scroll_row + visible)
         .map(|display_row| row_kind(snapshot, display_row))
         .collect();
@@ -1633,7 +1769,7 @@ pub(crate) fn gutter_display_number(absolute: u32, current_line: Option<u32>) ->
 /// gutter's git bar. Rows outside any hunk are absent from the result.
 pub fn gutter_diff_marks(
     snapshot: &DisplaySnapshot,
-    folded: &[(u32, u16)],
+    folded: &[GutterRow],
 ) -> BTreeMap<u32, GutterMark> {
     let Some(diff_map) = snapshot.diff_map() else {
         return BTreeMap::new();
@@ -1652,12 +1788,12 @@ pub fn gutter_diff_marks(
 /// again for the same answer.
 pub(crate) fn gutter_diff_marks_from(
     live: &stoat_state::diff_map::LiveHunks<'_>,
-    folded: &[(u32, u16)],
+    folded: &[GutterRow],
 ) -> BTreeMap<u32, GutterMark> {
     folded
         .iter()
-        .filter_map(|&(number, _)| {
-            let row = number - 1;
+        .filter_map(|entry| {
+            let row = entry.number? - 1;
             live.gutter_mark_for_line(row).map(|mark| (row, mark))
         })
         .collect()
@@ -1675,8 +1811,11 @@ pub(crate) fn gutter_diff_marks_from(
 /// `cursor_fill` names the 1-based cursor line that the editor fills, with the
 /// fill's color. That line's runs composite over the fill, so their boxes match
 /// the row beneath them.
+///
+/// An entry with no number becomes a [`GutterLine::detached`] line, which draws
+/// nothing.
 pub(crate) fn gutter_component_lines(
-    folded: &[(u32, u16)],
+    folded: &[GutterRow],
     row_severity: &RowSeverity,
     diff_marks: &BTreeMap<u32, GutterMark>,
     diff_colors: &DiffMarkColors,
@@ -1686,23 +1825,36 @@ pub(crate) fn gutter_component_lines(
 ) -> Vec<GutterLine> {
     folded
         .iter()
-        .map(|&(number, height)| GutterLine {
-            number: gutter_display_number(number, current_line),
-            height,
-            git: diff_marks.get(&(number - 1)).map(|mark| GitMark {
-                slots: [
-                    Some(diff_colors.for_status(mark.status)),
-                    Some(diff_colors.for_state(mark.state)),
-                ],
-                seam: mark.status == DiffHunkStatus::Deleted,
-            }),
-            diagnostic: row_severity.at(number - 1).map(|sev| Diagnostic {
-                color: severity_color(sev, colors),
-                kind: gutter_icon(sev),
-            }),
-            bg: cursor_fill
-                .filter(|&(line, _)| line == number)
-                .map(|(_, fill)| fill),
+        .map(|&GutterRow { number, height }| {
+            let Some(number) = number else {
+                return GutterLine {
+                    number: 0,
+                    height,
+                    git: None,
+                    diagnostic: None,
+                    bg: None,
+                    detached: true,
+                };
+            };
+            GutterLine {
+                number: gutter_display_number(number, current_line),
+                height,
+                git: diff_marks.get(&(number - 1)).map(|mark| GitMark {
+                    slots: [
+                        Some(diff_colors.for_status(mark.status)),
+                        Some(diff_colors.for_state(mark.state)),
+                    ],
+                    seam: mark.status == DiffHunkStatus::Deleted,
+                }),
+                diagnostic: row_severity.at(number - 1).map(|sev| Diagnostic {
+                    color: severity_color(sev, colors),
+                    kind: gutter_icon(sev),
+                }),
+                bg: cursor_fill
+                    .filter(|&(line, _)| line == number)
+                    .map(|(_, fill)| fill),
+                detached: false,
+            }
         })
         .collect()
 }
@@ -2004,9 +2156,11 @@ fn draw_rich_gutter(
 /// The glyph takes the row's change kind scope. A marked row paints `▎`, and a
 /// deletion paints `▔`, since the row it marks is the one below the removed
 /// text.
+///
+/// An entry with no number leaves its cells blank.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn draw_fallback_line_numbers(
-    folded: &[(u32, u16)],
+    folded: &[GutterRow],
     width_digits: u16,
     row_severity: &RowSeverity,
     diff_marks: &BTreeMap<u32, GutterMark>,
@@ -2051,11 +2205,19 @@ pub(crate) fn draw_fallback_line_numbers(
 
     let mut number = String::new();
     let mut top = 0u16;
-    for &(line, height) in folded {
+    for &GutterRow {
+        number: line,
+        height,
+    } in folded
+    {
         let y = inner.y + top;
         if y >= inner.y + inner.height {
             break;
         }
+        let Some(line) = line else {
+            top += height;
+            continue;
+        };
         if let Some(sev) = row_severity.at(line - 1)
             && inner.x < right
         {
@@ -2947,7 +3109,10 @@ mod tests {
     use super::RowSeverity;
     use lsp_types::{Diagnostic, DiagnosticSeverity, NumberOrString};
     use ratatui::{buffer::Buffer, layout::Rect};
-    use std::sync::{Arc, RwLock};
+    use std::{
+        ops::RangeInclusive,
+        sync::{Arc, RwLock},
+    };
     use stoat_scheduler::{Executor, TestScheduler};
     use stoat_state::{
         buffer::{BufferId, TextBuffer},
@@ -2957,6 +3122,20 @@ mod tests {
         test_fixture::mark,
     };
     use stoat_text::{Bias, Point, SelectionGoal};
+    use stoat_widgets::gutter::GutterRow;
+
+    /// A gutter entry for line `number`, `height` rows tall.
+    fn numbered(number: u32, height: u16) -> GutterRow {
+        GutterRow {
+            number: Some(number),
+            height,
+        }
+    }
+
+    /// One single-row entry for each line in `numbers`.
+    fn single_rows(numbers: RangeInclusive<u32>) -> Vec<GutterRow> {
+        numbers.map(|number| numbered(number, 1)).collect()
+    }
 
     #[test]
     fn fold_gutter_lines_numbers_and_folds_wraps_and_blocks() {
@@ -2970,7 +3149,10 @@ mod tests {
             Continuation,
             LineStart(2),
         ];
-        assert_eq!(super::fold_gutter_lines(&rows, 1), [(1, 1), (2, 3), (3, 1)]);
+        assert_eq!(
+            super::fold_gutter_lines(&rows, 1),
+            [numbered(1, 1), numbered(2, 3), numbered(3, 1)]
+        );
     }
 
     #[test]
@@ -2978,7 +3160,39 @@ mod tests {
         use super::RowKind::{Continuation, LineStart};
         // Viewport opens on wrap continuations of buffer line 7 (number 8).
         let rows = [Continuation, Continuation, LineStart(8)];
-        assert_eq!(super::fold_gutter_lines(&rows, 8), [(8, 2), (9, 1)]);
+        assert_eq!(
+            super::fold_gutter_lines(&rows, 8),
+            [numbered(8, 2), numbered(9, 1)]
+        );
+    }
+
+    /// A hidden-run row takes an unnumbered entry, and a block row under it
+    /// opens another rather than joining a line.
+    #[test]
+    fn fold_gutter_lines_gives_a_detached_row_its_own_entry() {
+        use super::RowKind::{Continuation, Detached, LineStart};
+        let rows = [
+            LineStart(4),
+            Continuation,
+            Detached,
+            Continuation,
+            LineStart(0),
+            Detached,
+        ];
+        let unnumbered = GutterRow {
+            number: None,
+            height: 1,
+        };
+        assert_eq!(
+            super::fold_gutter_lines(&rows, 1),
+            [
+                numbered(5, 2),
+                unnumbered,
+                unnumbered,
+                numbered(1, 1),
+                unnumbered,
+            ]
+        );
     }
 
     #[test]
@@ -2994,7 +3208,7 @@ mod tests {
     #[test]
     fn fallback_gutter_paints_the_git_glyph_cell() {
         let theme = stoat_state::theme::Theme::empty();
-        let folded: Vec<(u32, u16)> = (1..=5).map(|number| (number, 1)).collect();
+        let folded = single_rows(1..=5);
         let diff_marks: std::collections::BTreeMap<u32, GutterMark> = (0u32..)
             .zip([
                 mark(DiffHunkStatus::Modified),
@@ -3027,13 +3241,53 @@ mod tests {
         );
     }
 
+    /// An entry with no number leaves its row blank between two marked lines,
+    /// and the line under it keeps its own row.
+    #[test]
+    fn fallback_gutter_leaves_an_unnumbered_row_blank() {
+        let theme = stoat_state::theme::Theme::empty();
+        let folded = [
+            numbered(1, 1),
+            GutterRow {
+                number: None,
+                height: 1,
+            },
+            numbered(2, 1),
+        ];
+        let diff_marks: std::collections::BTreeMap<u32, GutterMark> = (0u32..)
+            .zip([
+                mark(DiffHunkStatus::Modified),
+                mark(DiffHunkStatus::Modified),
+            ])
+            .collect();
+        let area = Rect::new(0, 0, 4, 3);
+        let mut buf = Buffer::empty(area);
+
+        super::draw_fallback_line_numbers(
+            &folded,
+            1,
+            &RowSeverity::default(),
+            &diff_marks,
+            None,
+            area,
+            &theme,
+            &mut buf,
+        );
+
+        let row = |y: u16| (0..4).map(|x| buf[(x, y)].symbol()).collect::<String>();
+        assert_eq!(
+            (0..3).map(row).collect::<Vec<_>>(),
+            [" 1▎ ", "    ", " 2▎ "]
+        );
+    }
+
     /// A pane 3 columns wide at the screen's right edge holds the mark and the
     /// number, and its glyph cell falls past the edge.
     #[test]
     fn fallback_gutter_clips_to_a_pane_narrower_than_itself() {
         use stoat_state::diff_map::DiffHunkStatus;
         let theme = stoat_state::theme::Theme::empty();
-        let folded = [(1u32, 1u16), (2, 1)];
+        let folded = single_rows(1..=2);
         let mut diff_marks = std::collections::BTreeMap::new();
         diff_marks.insert(0u32, mark(DiffHunkStatus::Modified));
         let mut buf = Buffer::empty(Rect::new(0, 0, 10, 2));
@@ -3071,7 +3325,7 @@ mod tests {
                 .expect("theme loads")
         };
 
-        let folded = [(1u32, 1u16), (2, 1), (3, 1)];
+        let folded = single_rows(1..=3);
         let diff_marks: std::collections::BTreeMap<u32, GutterMark> = (0u32..)
             .zip(
                 [
@@ -3141,7 +3395,7 @@ mod tests {
     /// `seam`, which draws its hunk bar short.
     #[test]
     fn rich_gutter_hunk_lane_marks_every_row_of_a_hunk() {
-        let folded: Vec<(u32, u16)> = (1..=4).map(|number| (number, 1)).collect();
+        let folded = single_rows(1..=4);
         let diff_marks: std::collections::BTreeMap<u32, GutterMark> = (0u32..)
             .zip([
                 mark(DiffHunkStatus::Modified),

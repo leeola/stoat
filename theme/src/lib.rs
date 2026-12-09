@@ -1465,6 +1465,14 @@ pub mod scope {
     /// A foreground stripes the background with a 135 degree hatch in that
     /// color under stoatty, and fills the cells solid in a plain terminal.
     pub const DIFF_ABSENT: &str = "diff.absent";
+    /// The fill of the row an editor draws for a run of lines its shown ranges
+    /// hide, across the whole pane.
+    ///
+    /// A foreground stripes the background with a 135 degree hatch in that
+    /// color under stoatty, and fills the cells solid in a plain terminal.
+    pub const UI_HIDDEN_RUN: &str = "ui.hidden_run";
+    /// The foreground of a hidden-run row's label.
+    pub const UI_HIDDEN_RUN_LABEL: &str = "ui.hidden_run.label";
     /// The grey of a minimap row that draws the outline of its band of code,
     /// for a file whose strip rows each stand for many lines.
     pub const UI_MINIMAP_SHAPE: &str = "ui.minimap.shape";

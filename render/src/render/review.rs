@@ -2261,7 +2261,25 @@ impl HatchedSurface {
 /// under every plain bar whatever order the two are written in. A plain
 /// terminal fills the cells solid in the foreground instead.
 pub(crate) fn paint_hatch(cells: Rect, style: Style, buf: &mut Buffer, scene: &mut ApcScene) {
-    let surface = HatchedSurface::of(style, scene.live());
+    if let Some(hatch) = paint_hatch_cells(cells, style, scene.live(), buf) {
+        hatch_rect(cells, hatch, scene);
+    }
+}
+
+/// Fill `cells` with the background of the surface that `style` gives them, as
+/// [`HatchedSurface`] resolves it for a painter that is `rich` or not.
+///
+/// Returns the fill and line colors of the hatched bar the surface takes over
+/// the cells, which the caller draws with [`hatch_rect`]. Splitting the two
+/// lets a caller fade the bar's colors for a dimmed pane while the cells keep
+/// theirs for the grid's own dim.
+pub(crate) fn paint_hatch_cells(
+    cells: Rect,
+    style: Style,
+    rich: bool,
+    buf: &mut Buffer,
+) -> Option<([u8; 3], [u8; 3])> {
+    let surface = HatchedSurface::of(style, rich);
     if let Some(bg) = surface.cells {
         for y in cells.top()..cells.bottom() {
             for x in cells.left()..cells.right() {
@@ -2269,18 +2287,22 @@ pub(crate) fn paint_hatch(cells: Rect, style: Style, buf: &mut Buffer, scene: &m
             }
         }
     }
-    if let Some((fill, lines)) = surface.hatch {
-        Bar {
-            x: 0,
-            y: 0,
-            width: cells.width * 16,
-            height: cells.height * 16,
-            color: fill,
-            radius: 0,
-            corners: 0,
-        }
-        .render_hatched(lines, cells, scene);
+    surface.hatch
+}
+
+/// Stripe `cells` with one hatched bar as wide and as tall as the rect, in the
+/// `(fill, lines)` colors.
+pub(crate) fn hatch_rect(cells: Rect, (fill, lines): ([u8; 3], [u8; 3]), scene: &mut ApcScene) {
+    Bar {
+        x: 0,
+        y: 0,
+        width: cells.width * 16,
+        height: cells.height * 16,
+        color: fill,
+        radius: 0,
+        corners: 0,
     }
+    .render_hatched(lines, cells, scene);
 }
 
 /// Stripe the cells from column `left` to before column `right` of row `y`

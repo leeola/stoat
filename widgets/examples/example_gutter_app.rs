@@ -332,6 +332,7 @@ fn gutter_lines() -> Vec<GutterLine> {
                 kind: Some(diag_kind(diag)),
             }),
             bg: None,
+            detached: false,
         })
         .collect()
 }

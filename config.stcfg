@@ -165,6 +165,8 @@ theme default_dark {
     diff.scope.separator.fg = muted;
     diff.reveal          = { fg: info, bg: subtle };
     diff.absent.bg       = subtle;
+    ui.hidden_run.bg       = subtle;
+    ui.hidden_run.label.fg = muted;
 
     ui.minimap.shape.fg         = dim;
     ui.minimap.shape.comment.fg = muted;
@@ -568,6 +570,8 @@ theme ermine_night inherits default_dark {
     diff.scope.separator.fg = disabled;
     diff.reveal      = { fg: info, bg: tint_reveal };
     diff.absent      = { fg: hatch, bg: base };
+    ui.hidden_run    = { fg: hatch, bg: base };
+    ui.hidden_run.label.fg = dark_gray;
 
     ui.minimap.shape.fg         = shape;
     ui.minimap.shape.comment.fg = shape_comment;

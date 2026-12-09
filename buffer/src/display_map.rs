@@ -265,6 +265,19 @@ pub struct DisplayMap {
     /// chunk whose center shrank below its taller side, tracked so each refresh
     /// replaces the previous set rather than stacking duplicates.
     conflict_padding_block_ids: Vec<CustomBlockId>,
+    /// The label of each hidden-run row the shown ranges carry, by the block
+    /// standing for it.
+    ///
+    /// Every snapshot shares it, which is how a painter tells a hidden-run row
+    /// from any other block row.
+    hidden_runs: Arc<HashMap<CustomBlockId, Arc<str>>>,
+    /// The shown-table id the hidden-run blocks were placed for, `None` for the
+    /// whole buffer.
+    ///
+    /// While ranges show, every edit and every change of ranges moves the id,
+    /// since each replaces the layers' text whole. The blocks are then placed
+    /// again on the rows of the text that replaced it.
+    hidden_run_table: Option<(u64, u64)>,
     last_diff_version: usize,
     /// When false, `Deleted`/`Modified` diff hunks do not splice inline
     /// deleted-line block rows into the display. A plain editor with a populated
@@ -353,6 +366,8 @@ impl DisplayMap {
             inserted_diff_block_ids: Vec::new(),
             inserted_diff_block_signature: Vec::new(),
             conflict_padding_block_ids: Vec::new(),
+            hidden_runs: Arc::new(HashMap::new()),
+            hidden_run_table: None,
             last_diff_version: 0,
             show_deleted_blocks: false,
             pair_modified_hunks: false,
@@ -555,8 +570,12 @@ impl DisplayMap {
     /// The change replaces every row the layers hold, so a custom block placed
     /// before it falls to the first row.
     ///
+    /// A range's `label_above` draws as a row of its own above the range, and
+    /// `tail_label` as one under the last range.
+    ///
     /// See also:
     /// - [`MultiBuffer::set_shown_ranges`] for how the ranges follow edits.
+    /// - [`DisplaySnapshot::hidden_run_label`] for reading a label row back.
     pub fn set_shown_ranges(&mut self, ranges: Vec<ShownRange>, tail_label: Option<Arc<str>>) {
         self.multi_buffer.set_shown_ranges(ranges, tail_label);
         // The cache checks layer versions, and ranges move those only once a
@@ -1043,6 +1062,7 @@ impl DisplayMap {
             self.last_pair_modified_hunks = self.pair_modified_hunks;
             self.last_wrap_geometry = wrap;
         }
+        let buffer_row_edits = self.place_hidden_runs(&buffer_snapshot, buffer_row_edits);
         let block_snapshot = self
             .block_map
             .sync(wrap_snapshot, &wrap_edits, &buffer_row_edits);
@@ -1065,9 +1085,48 @@ impl DisplayMap {
             clip_at_line_ends: self.clip_at_line_ends,
             diagnostics_max_severity: self.diagnostics_max_severity,
             settings_generation: self.settings_generation,
+            hidden_runs: self.hidden_runs.clone(),
         };
         self.cached_snapshot = Some(snapshot.clone());
         snapshot
+    }
+
+    /// Place a hidden-run row for each label of `buffer_snapshot`'s shown
+    /// ranges, unless the rows standing were placed for its table, and return
+    /// the row patch the block sync is left to carry.
+    ///
+    /// The rows are placed on the text the edit produced. The block sync
+    /// carries placements across its patch before it builds, which would move
+    /// them by the very edit they were placed after, and under shown ranges
+    /// that edit replaces the text whole and sends every row to the first. So
+    /// the standing blocks are carried here, before the rows go in, and the
+    /// sync gets an empty patch.
+    fn place_hidden_runs(
+        &mut self,
+        buffer_snapshot: &MultiBufferSnapshot,
+        buffer_row_edits: Patch<u32>,
+    ) -> Patch<u32> {
+        let table = buffer_snapshot.shown_table_id();
+        if table == self.hidden_run_table {
+            return buffer_row_edits;
+        }
+        self.hidden_run_table = table;
+
+        self.block_map.carry_block_placements(&buffer_row_edits);
+        self.block_map
+            .remove(&self.hidden_runs.keys().copied().collect());
+
+        let (placements, labels): (Vec<_>, Vec<_>) =
+            buffer_snapshot.shown_labels().into_iter().unzip();
+        let blocks = placements
+            .into_iter()
+            .map(|placement| {
+                BlockProperties::from_text(placement, vec![String::new()], BlockStyle::Fixed)
+            })
+            .collect();
+        let ids = self.block_map.insert(blocks);
+        self.hidden_runs = Arc::new(ids.into_iter().zip(labels).collect());
+        Patch::empty()
     }
 
     /// Rewrite `snapshot`'s highlight fields from the current ones.
@@ -1118,6 +1177,8 @@ pub struct DisplaySnapshot {
     clip_at_line_ends: bool,
     diagnostics_max_severity: Option<DiagnosticSeverity>,
     settings_generation: u64,
+    /// The label of each hidden-run row, by the block standing for it.
+    hidden_runs: Arc<HashMap<CustomBlockId, Arc<str>>>,
     /// What [`DisplayMap::pair_modified_hunks`] said when these blocks were
     /// spliced, so the paint reads the same answer the block set was built
     /// from rather than re-deriving it.
@@ -1312,6 +1373,22 @@ impl DisplaySnapshot {
     /// show.
     pub fn shown_slot_count(&self) -> usize {
         self.layer().shown_slot_count()
+    }
+
+    /// The label display row `display_row` draws, when it is the row standing
+    /// for a run of rows the shown ranges hide.
+    ///
+    /// `None` for a row of text and for every other block row.
+    pub fn hidden_run_label(&self, display_row: u32) -> Option<&str> {
+        if self.hidden_runs.is_empty() {
+            return None;
+        }
+        match self.block_snapshot.classify_row(display_row) {
+            BlockRowKind::Block { block, .. } => {
+                self.hidden_runs.get(&block.0.id).map(|label| &**label)
+            },
+            BlockRowKind::BufferRow { .. } => None,
+        }
     }
 
     /// The real bytes display rows `rows` show, one range per run of them

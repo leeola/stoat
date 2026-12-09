@@ -700,7 +700,11 @@ impl BlockMap {
     ///
     /// A block whose rows were replaced outright has nothing left to point at,
     /// so it collapses to the start of the replacement.
-    fn carry_block_placements(&mut self, buffer_row_edits: &Patch<u32>) {
+    ///
+    /// [`Self::sync`] carries its own patch first. A caller placing blocks on
+    /// the rows after an edit carries the patch here before inserting them, then
+    /// syncs with an empty one, so the edit does not move them again.
+    pub(super) fn carry_block_placements(&mut self, buffer_row_edits: &Patch<u32>) {
         if buffer_row_edits.is_empty() || self.custom_blocks.is_empty() {
             return;
         }

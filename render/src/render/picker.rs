@@ -44,6 +44,7 @@ use stoat_state::{
 use stoat_text::Point;
 use stoat_widgets::{
     bar::Bar,
+    gutter::GutterRow,
     pool,
     text_run::{self, TextRun, TextRunBatch},
 };
@@ -2715,7 +2716,15 @@ pub fn paint_preview_numbers(
     let mut runs = TextRunBatch::default();
     let mut number = String::new();
     let mut y = area.y;
-    for (line, height) in lines {
+    for GutterRow {
+        number: line,
+        height,
+    } in lines
+    {
+        let Some(line) = line else {
+            y += height;
+            continue;
+        };
         number.clear();
         write!(number, "{line}").expect("writing to a String is infallible");
         let on_target = target_y == Some(y);

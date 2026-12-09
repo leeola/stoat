@@ -3302,10 +3302,19 @@ const SEVEN: &str = "zero\none\ntwo\nthree\nfour\nfive\nsix";
 
 /// A map over [`SEVEN`] showing each run of rows, end exclusive, in list
 /// order.
+fn showing(runs: &[(u32, u32)]) -> (Arc<RwLock<TextBuffer>>, DisplayMap) {
+    showing_labeled(&unlabeled(runs), None)
+}
+
+/// A map over [`SEVEN`] showing each run of rows, end exclusive, in list
+/// order, with the label drawn above it and `tail` under the last.
 ///
 /// The map holds a snapshot taken before the ranges, so a setter that left
 /// the cache in place would go on showing the whole buffer.
-fn showing(runs: &[(u32, u32)]) -> (Arc<RwLock<TextBuffer>>, DisplayMap) {
+fn showing_labeled(
+    runs: &[(u32, u32, Option<&str>)],
+    tail: Option<&str>,
+) -> (Arc<RwLock<TextBuffer>>, DisplayMap) {
     let shared = Arc::new(RwLock::new(TextBuffer::with_text(BufferId::new(0), SEVEN)));
     let mut map = DisplayMap::new(
         MultiBuffer::singleton(shared.clone()),
@@ -3313,23 +3322,60 @@ fn showing(runs: &[(u32, u32)]) -> (Arc<RwLock<TextBuffer>>, DisplayMap) {
         crate::test_notify(),
     );
     map.snapshot();
-    show(&mut map, runs);
+    show_labeled(&mut map, runs, tail);
     (shared, map)
 }
 
 /// Show each run of rows of `map`, end exclusive, in list order.
 fn show(map: &mut DisplayMap, runs: &[(u32, u32)]) {
+    show_labeled(map, &unlabeled(runs), None);
+}
+
+/// Show each run of rows of `map`, end exclusive, in list order, with the
+/// label drawn above it and `tail` under the last.
+fn show_labeled(map: &mut DisplayMap, runs: &[(u32, u32, Option<&str>)], tail: Option<&str>) {
     let ranges = {
         let whole = map.buffer_snapshot();
         let row_start = |row| whole.rope().point_to_offset(Point::new(row, 0));
         runs.iter()
-            .map(|&(first, end)| ShownRange {
+            .map(|&(first, end, label)| ShownRange {
                 range: row_start(first)..row_start(end),
-                label_above: None,
+                label_above: label.map(Arc::from),
             })
             .collect()
     };
-    map.set_shown_ranges(ranges, None);
+    map.set_shown_ranges(ranges, tail.map(Arc::from));
+}
+
+fn unlabeled(runs: &[(u32, u32)]) -> Vec<(u32, u32, Option<&'static str>)> {
+    runs.iter()
+        .map(|&(first, end)| (first, end, None))
+        .collect()
+}
+
+/// Each display row as the real row it shows, or as the label of the hidden
+/// run it stands for.
+fn labeled_rows(map: &mut DisplayMap) -> Vec<(Option<u32>, Option<String>)> {
+    let snapshot = map.snapshot();
+    (0..snapshot.line_count())
+        .map(|row| {
+            let real = match snapshot.classify_row(row) {
+                BlockRowKind::BufferRow { buffer_row } => Some(buffer_row),
+                BlockRowKind::Block { .. } => None,
+            };
+            (real, snapshot.hidden_run_label(row).map(str::to_string))
+        })
+        .collect()
+}
+
+/// A row of text in [`labeled_rows`].
+fn text_row(real: u32) -> (Option<u32>, Option<String>) {
+    (Some(real), None)
+}
+
+/// A hidden-run row in [`labeled_rows`].
+fn run_row(label: &str) -> (Option<u32>, Option<String>) {
+    (None, Some(label.to_string()))
 }
 
 /// Every display row's text as the chunk stream paints it, rows joined by
@@ -3426,6 +3472,93 @@ fn classify_row_reports_real_rows() {
     assert_eq!(
         buffer_rows(&map.snapshot()),
         [Some(4), Some(5), Some(0), Some(1)]
+    );
+}
+
+#[test]
+fn a_labeled_range_gets_one_row_above_it() {
+    let (_, mut map) = showing_labeled(&[(4, 6, None), (0, 2, Some("zero, one"))], None);
+    assert_eq!(
+        labeled_rows(&mut map),
+        [
+            text_row(4),
+            text_row(5),
+            run_row("zero, one"),
+            text_row(0),
+            text_row(1),
+        ]
+    );
+}
+
+#[test]
+fn an_unlabeled_range_gets_no_row() {
+    let (_, mut map) = showing_labeled(&[(4, 6, Some("four, five")), (0, 2, None)], None);
+    assert_eq!(
+        labeled_rows(&mut map),
+        [
+            run_row("four, five"),
+            text_row(4),
+            text_row(5),
+            text_row(0),
+            text_row(1),
+        ]
+    );
+}
+
+#[test]
+fn the_tail_label_row_stands_under_the_last_range() {
+    let (_, mut map) = showing_labeled(&[(4, 6, None), (0, 2, None)], Some("the rest"));
+    assert_eq!(
+        labeled_rows(&mut map),
+        [
+            text_row(4),
+            text_row(5),
+            text_row(0),
+            text_row(1),
+            run_row("the rest"),
+        ]
+    );
+}
+
+#[test]
+fn hidden_run_rows_follow_an_edit_above_them() {
+    let (shared, mut map) = showing_labeled(&[(0, 2, None), (4, 6, Some("four"))], Some("end"));
+    let before = labeled_rows(&mut map);
+
+    shared.write().expect("poisoned").edit(2..2, "\n");
+
+    assert_eq!(
+        [before, labeled_rows(&mut map)],
+        [
+            vec![
+                text_row(0),
+                text_row(1),
+                run_row("four"),
+                text_row(4),
+                text_row(5),
+                run_row("end"),
+            ],
+            vec![
+                text_row(0),
+                text_row(1),
+                text_row(2),
+                run_row("four"),
+                text_row(5),
+                text_row(6),
+                run_row("end"),
+            ],
+        ],
+        "a row opened in the first range pushes both label rows down one"
+    );
+}
+
+#[test]
+fn clearing_ranges_removes_their_hidden_run_rows() {
+    let (_, mut map) = showing_labeled(&[(4, 6, Some("four"))], Some("end"));
+    map.clear_shown_ranges();
+    assert_eq!(
+        labeled_rows(&mut map),
+        (0..7).map(text_row).collect::<Vec<_>>()
     );
 }
 
