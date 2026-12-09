@@ -1470,6 +1470,10 @@ impl DisplaySnapshot {
         highlights: Highlights<'_>,
         range: Range<usize>,
     ) -> Arc<highlights::HighlightEndpoints> {
+        if let Some(whole) = &self.whole {
+            return self.shown_endpoints(whole, highlights, range);
+        }
+
         let buffer = self.layer();
         let text_highlights_ref = highlights.text_highlights.unwrap_or(&EMPTY_TEXT_HIGHLIGHTS);
         let semantic_ref = highlights.semantic_token_highlights;
@@ -1492,12 +1496,21 @@ impl DisplaySnapshot {
 
     /// Endpoint builder for [`Self::highlighted_chunks_cached`], routing through
     /// the version-keyed [`highlights::create_highlight_endpoints_cached`].
+    ///
+    /// While ranges show it builds afresh and empties `cache`. The cache resolves
+    /// its padded window with one resolver in one offset space, and the joined
+    /// text of shown ranges needs each range resolved in the file's offsets.
     fn build_endpoints_cached(
         &self,
         highlights: Highlights<'_>,
         range: Range<usize>,
         cache: &mut Option<CachedHighlightEndpoints>,
     ) -> Arc<highlights::HighlightEndpoints> {
+        if let Some(whole) = &self.whole {
+            *cache = None;
+            return self.shown_endpoints(whole, highlights, range);
+        }
+
         let buffer = self.layer();
         let text_highlights_ref = highlights.text_highlights.unwrap_or(&EMPTY_TEXT_HIGHLIGHTS);
         let semantic_ref = highlights.semantic_token_highlights;
@@ -1524,6 +1537,36 @@ impl DisplaySnapshot {
             edits.as_ref(),
             cache,
         )
+    }
+
+    /// [`Self::build_endpoints`] for the joined text of shown ranges.
+    ///
+    /// The highlight collections sit in file order and are searched by
+    /// bisection, which needs offsets that rise with the anchors. The joined
+    /// text's offsets fall back wherever a range shows out of file order, so each
+    /// range resolves through `whole` in the file's offsets and moves to where
+    /// the joined text holds it.
+    fn shown_endpoints(
+        &self,
+        whole: &MultiBufferSnapshot,
+        highlights: Highlights<'_>,
+        range: Range<usize>,
+    ) -> Arc<highlights::HighlightEndpoints> {
+        let resolve = |a: &Anchor| whole.resolve_anchor(a);
+        let resolve_batch = |a: &[Anchor]| whole.resolve_anchors_batch(a);
+        let resolver = AnchorResolver {
+            one: &resolve,
+            many: &resolve_batch,
+        };
+
+        let endpoints = highlights::create_shown_highlight_endpoints(
+            &self.layer().shown_segments(range),
+            highlights.text_highlights.unwrap_or(&EMPTY_TEXT_HIGHLIGHTS),
+            highlights.semantic_token_highlights,
+            highlights.lsp_token_highlights,
+            &resolver,
+        );
+        highlights::HighlightEndpoints::shared(endpoints)
     }
 
     /// Whether a fold covers real row `buffer_row`.

@@ -3716,14 +3716,7 @@ fn toggle_fold_unfolds_a_fold_shown_out_of_file_order() {
 #[test]
 fn rows_painted_one_at_a_time_color_ranges_shown_in_file_order() {
     let (_, mut map) = showing(&[(1, 2), (3, 5)]);
-    let range = {
-        let whole = map.buffer_snapshot();
-        whole.anchor_at(7, stoat_text::Bias::Right)..whole.anchor_at(14, stoat_text::Bias::Left)
-    };
-    let key = super::highlights::HighlightKey::layer(
-        super::highlights::HighlightLayer::DocumentHighlightRead,
-    );
-    map.highlight_text(key, vec![range], HighlightStyle::default());
+    highlight(&mut map, 7..14, HighlightStyle::default());
 
     let snapshot = map.snapshot();
     let mut cursor = snapshot.row_highlight_cursor(snapshot.highlighted_endpoints(0..3));
@@ -3748,5 +3741,141 @@ fn rows_painted_one_at_a_time_color_ranges_shown_in_file_order() {
         styled(snapshot.highlighted_chunks_cached(0..3, &mut None)),
         styled(snapshot.highlighted_chunks(0..3)),
         "the cached endpoints read the shown rows too"
+    );
+}
+
+/// Highlight real bytes `range` of `map` in `style`, on one text layer.
+fn highlight(map: &mut DisplayMap, range: Range<usize>, style: HighlightStyle) {
+    let anchors = {
+        let whole = map.buffer_snapshot();
+        whole.anchor_at(range.start, stoat_text::Bias::Right)
+            ..whole.anchor_at(range.end, stoat_text::Bias::Left)
+    };
+    let key = super::highlights::HighlightKey::layer(
+        super::highlights::HighlightLayer::DocumentHighlightRead,
+    );
+    map.highlight_text(key, vec![anchors], style);
+}
+
+/// The text runs of each display row in `chunks`, each with the style it
+/// paints in.
+///
+/// Runs split at each newline and join where the style holds, so the rows read
+/// the same wherever the chunks fall.
+fn styled_rows(chunks: super::BlockChunks<'_>) -> Vec<Vec<(String, Option<HighlightStyle>)>> {
+    let mut rows = vec![Vec::new()];
+    for chunk in chunks {
+        for (index, piece) in chunk.text.split('\n').enumerate() {
+            if index > 0 {
+                rows.push(Vec::new());
+            }
+            if piece.is_empty() {
+                continue;
+            }
+
+            let runs: &mut Vec<(String, Option<HighlightStyle>)> =
+                rows.last_mut().expect("a row is open");
+            match runs.last_mut() {
+                Some((text, style)) if *style == chunk.highlight_style => text.push_str(piece),
+                _ => runs.push((piece.to_string(), chunk.highlight_style.clone())),
+            }
+        }
+    }
+    rows
+}
+
+/// One row of [`styled_rows`], written with borrowed text.
+fn row(chunks: &[(&str, Option<&HighlightStyle>)]) -> Vec<(String, Option<HighlightStyle>)> {
+    chunks
+        .iter()
+        .map(|(text, style)| (text.to_string(), style.cloned()))
+        .collect()
+}
+
+#[test]
+fn token_color_follows_its_text_under_reorder() {
+    let mut map = create_display_map(SEVEN);
+    let bold = HighlightStyle {
+        bold: Some(true),
+        ..HighlightStyle::default()
+    };
+    let italic = HighlightStyle {
+        italic: Some(true),
+        ..HighlightStyle::default()
+    };
+    let (tokens, interner) = {
+        let whole = map.buffer_snapshot();
+        let mut interner = HighlightStyleInterner::default();
+        let mut token = |range: Range<usize>, style: &HighlightStyle| SemanticTokenHighlight {
+            range: whole.anchor_at(range.start, stoat_text::Bias::Right)
+                ..whole.anchor_at(range.end, stoat_text::Bias::Left),
+            style: interner.push(style.clone()),
+        };
+        let tokens: Arc<[SemanticTokenHighlight]> =
+            Arc::from(vec![token(6..8, &italic), token(25..27, &bold)]);
+        (tokens, Arc::new(interner))
+    };
+    map.set_semantic_token_highlights(BufferId::new(0), tokens, interner);
+    let mut cache = None;
+    styled_rows(map.snapshot().highlighted_chunks_cached(0..7, &mut cache));
+    show(&mut map, &[(4, 6), (0, 2)]);
+
+    assert_eq!(
+        (
+            styled_rows(map.snapshot().highlighted_chunks_cached(0..4, &mut cache)),
+            cache.is_none(),
+        ),
+        (
+            vec![
+                row(&[("four", None)]),
+                row(&[("f", None), ("iv", Some(&bold)), ("e", None)]),
+                row(&[("zero", None)]),
+                row(&[("o", None), ("ne", Some(&italic))]),
+            ],
+            true,
+        ),
+        "the cache a whole-buffer paint filled does not outlive the ranges"
+    );
+}
+
+#[test]
+fn a_highlight_spanning_a_hidden_run_ends_at_the_range_edge() {
+    let (_, mut map) = showing(&[(4, 6), (0, 2)]);
+    let style = HighlightStyle {
+        bold: Some(true),
+        ..HighlightStyle::default()
+    };
+    highlight(&mut map, 6..31, style.clone());
+    let snapshot = map.snapshot();
+
+    let rows = [
+        row(&[("four", Some(&style))]),
+        row(&[("five", Some(&style))]),
+        row(&[("zero", None)]),
+        row(&[("o", None), ("ne", Some(&style))]),
+    ];
+    assert_eq!(
+        [
+            snapshot.highlighted_chunks(0..4),
+            snapshot.highlighted_chunks_cached(0..4, &mut None),
+        ]
+        .map(styled_rows),
+        [rows.clone(), rows],
+        "the shown parts of one highlight from the n of one to the i of six, through either build"
+    );
+}
+
+#[test]
+fn a_highlight_on_a_hidden_line_colors_nothing() {
+    let (_, mut map) = showing(&[(4, 6), (0, 2)]);
+    let style = HighlightStyle {
+        bold: Some(true),
+        ..HighlightStyle::default()
+    };
+    highlight(&mut map, 9..12, style);
+
+    assert_eq!(
+        styled_rows(map.snapshot().highlighted_chunks(0..4)),
+        ["four", "five", "zero", "one"].map(|text| row(&[(text, None)]))
     );
 }

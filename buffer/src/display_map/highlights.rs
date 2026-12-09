@@ -1124,6 +1124,46 @@ fn endpoint_anchor(
     })
 }
 
+/// Build the endpoint list for the text that `segments` show.
+///
+/// Each segment is a range of real bytes with the offset where the shown text
+/// holds it. `resolver` must answer in real offsets, which rise with the
+/// anchors whatever order the segments show the text in, so every bounds
+/// search holds.
+///
+/// A highlight is cut at the edges of each segment it reaches and placed at that
+/// segment's offset. One running over text that no segment holds paints only
+/// the parts the segments show.
+///
+/// The list is sorted by offset when the segments ascend in shown offset
+/// without overlapping.
+pub(crate) fn create_shown_highlight_endpoints(
+    segments: &[(Range<usize>, usize)],
+    highlights: &TextHighlights,
+    semantic_highlights: Option<&SemanticTokensHighlights>,
+    lsp_highlights: Option<&SemanticTokensHighlights>,
+    resolver: &AnchorResolver<'_>,
+) -> Vec<HighlightEndpoint> {
+    let mut endpoints = Vec::new();
+    for (real, shown_start) in segments {
+        let segment = create_highlight_endpoints(
+            real,
+            highlights,
+            semantic_highlights,
+            lsp_highlights,
+            resolver,
+        );
+
+        // The bounds searches keep only pairs that overlap `real`, so cutting
+        // each to `real` leaves it non-empty and the list in offset order.
+        endpoints.extend(segment.into_iter().map(|endpoint| HighlightEndpoint {
+            offset: endpoint.offset.clamp(real.start, real.end) - real.start + shown_start,
+            ..endpoint
+        }));
+    }
+    endpoints
+}
+
 /// Build the endpoint list for `range`.
 ///
 /// `resolve` answers the bounds searches, which probe one anchor at a time by

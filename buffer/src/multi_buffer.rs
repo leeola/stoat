@@ -464,6 +464,24 @@ impl MultiBufferSnapshot {
         };
         table.real_byte_ranges(start, end, self.buffer_snapshot.visible_text.len())
     }
+
+    /// The real bytes behind bytes `layer` of this snapshot's text, one segment
+    /// per shown range they reach.
+    ///
+    /// Each segment pairs its real bytes with the offset of this snapshot's
+    /// text where they start, and the segments come in this snapshot's order.
+    /// A segment holds only its range's own text, so the newline joining two
+    /// shown ranges falls in none. With no ranges shown the one segment is
+    /// `layer` itself.
+    pub(crate) fn shown_segments(&self, layer: Range<usize>) -> Vec<(Range<usize>, usize)> {
+        match &self.shown {
+            Some(table) => table.segments(layer),
+            None => {
+                let start = layer.start;
+                vec![(layer, start)]
+            },
+        }
+    }
 }
 
 /// The ranges a [`MultiBuffer`] shows, anchored so edits carry them along.
@@ -619,6 +637,30 @@ impl ShownTable {
             }
         }
         ranges
+    }
+
+    /// The real bytes behind layer bytes `layer`, one segment per slot they
+    /// reach, each with the layer offset where it starts.
+    fn segments(&self, layer: Range<usize>) -> Vec<(Range<usize>, usize)> {
+        let first = self
+            .slots
+            .partition_point(|slot| slot.layer_start <= layer.start)
+            .saturating_sub(1);
+
+        let mut segments = Vec::new();
+        for slot in &self.slots[first..] {
+            if layer.end <= slot.layer_start {
+                break;
+            }
+
+            let start = layer.start.max(slot.layer_start);
+            let end = layer.end.min(slot.layer_start + slot.real.len());
+            if start < end {
+                let real_start = slot.real.start + (start - slot.layer_start);
+                segments.push((real_start..real_start + (end - start), start));
+            }
+        }
+        segments
     }
 }
 
@@ -1192,6 +1234,23 @@ mod tests {
             ],
             "15 and 10 both stand at the start of four and keep their real order"
         );
+    }
+
+    #[test]
+    fn segments_cut_the_shown_text_at_each_range() {
+        let multi = showing(&[(4, 6), (0, 2)]);
+        let layer = multi.layer_snapshot(None);
+
+        assert_eq!(
+            [0..18, 6..12, 9..10].map(|bytes| layer.shown_segments(bytes)),
+            [
+                vec![(19..28, 0), (0..8, 10)],
+                vec![(25..28, 6), (0..2, 10)],
+                Vec::new(),
+            ],
+            "the newline at 9 joins the two ranges and falls in neither"
+        );
+        assert_eq!(multi.snapshot().shown_segments(5..13), [(5..13, 5)]);
     }
 
     #[test]
