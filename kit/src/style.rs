@@ -14,7 +14,7 @@ use crate::{
     doc::{NodeRef, json},
     edit::{self, TextEdit},
     shape,
-    value::Kind,
+    value::{Kind, Value},
 };
 use std::{borrow::Cow, cmp::Ordering, iter, ops::Range};
 
@@ -184,6 +184,28 @@ pub fn delete_entry(node: &NodeRef) -> Option<Vec<TextEdit>> {
 pub fn sort_keys(node: &NodeRef) -> Vec<TextEdit> {
     let mut edits = Vec::new();
     reorder(node, true, &|a, b| a.key().cmp(&b.key()), &mut edits);
+    edits
+}
+
+/// The edits that sort the elements of `list` by value.
+///
+/// Elements compare in the total order a query's `sort` step uses. Each
+/// element moves with its comments, and commas change by the rules of
+/// [`sort_keys`]. The insides of the elements stay as they are.
+///
+/// A node that is no list gives no edits, and neither does a list the text
+/// opens with no bracket, such as an NDJSON file's records.
+///
+/// See also:
+/// - [`Value::sort_cmp`] for the order.
+pub fn sort_values(list: &NodeRef) -> Vec<TextEdit> {
+    if list.kind() != Kind::List {
+        return Vec::new();
+    }
+
+    let mut edits = Vec::new();
+    let order = |a: &NodeRef, b: &NodeRef| Value::from(a.clone()).sort_cmp(&Value::from(b.clone()));
+    reorder(list, false, &order, &mut edits);
     edits
 }
 
@@ -423,7 +445,7 @@ fn ends_in_line_comment(entry: &NodeRef) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{delete_entry, insert_keys, sort_keys};
+    use super::{delete_entry, insert_keys, sort_keys, sort_values};
     use crate::{
         doc::{
             NodeRef,
@@ -795,6 +817,33 @@ mod tests {
         );
     }
 
+    /// Lists compare element by element, and the inside of each element
+    /// keeps its order.
+    #[test]
+    fn values_sort_by_the_total_order() {
+        assert_eq!(
+            [
+                values_sorted(r#"[3, "b", 1, null, "a"]"#),
+                values_sorted("[[2, 1], [0]]"),
+            ],
+            [r#"[1, 3, "a", "b", null]"#, "[[0], [2, 1]]"]
+        );
+    }
+
+    #[test]
+    fn a_broken_array_sorts_line_by_line() {
+        assert_eq!(
+            values_sorted("[\n  \"tee\", // shirt\n  \"mug\"\n]"),
+            "[\n  \"mug\",\n  \"tee\"  // shirt\n]"
+        );
+    }
+
+    #[test]
+    fn sort_values_of_a_record_is_empty() {
+        let doc = json::read("t.json", Arc::from(r#"{"a": 2, "b": 1}"#), Dialect::Json);
+        assert_eq!(sort_values(&doc.root()), Vec::new());
+    }
+
     /// `text`, read as JSON5, less the entry that `pick` finds from its root.
     fn deleted(text: &str, pick: impl FnOnce(NodeRef) -> Option<NodeRef>) -> String {
         let doc = json::read("t.json", Arc::from(text), Dialect::Json5);
@@ -809,6 +858,12 @@ mod tests {
     fn keys_sorted(text: &str) -> String {
         let doc = json::read("t.json", Arc::from(text), Dialect::Json5);
         apply(text, &sort_keys(&doc.root()))
+    }
+
+    /// `text`, read as JSON5, with the elements of its root sorted.
+    fn values_sorted(text: &str) -> String {
+        let doc = json::read("t.json", Arc::from(text), Dialect::Json5);
+        apply(text, &sort_values(&doc.root()))
     }
 
     /// The edits that add `entries` to the root record of `text`, read as
