@@ -65,6 +65,7 @@ pub mod jumplist_picker;
 pub mod key_hints;
 pub mod keymap_state;
 pub(crate) mod kit_syntax;
+pub mod line_marks;
 pub mod location_picker;
 pub mod lsp;
 pub mod markdown;

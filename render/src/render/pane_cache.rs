@@ -208,6 +208,7 @@ pub(crate) fn pane_cache_key(
         blame: pane.blames(editor).then_some(frame.blame.epoch),
         stack: 0,
         terminal: 0,
+        marks: editor.marks.as_ref().map(|marks| marks.revision),
     })
 }
 
@@ -300,6 +301,7 @@ fn terminal_cache_key(
         blame: None,
         stack: 0,
         terminal: terminal.finish(),
+        marks: None,
     })
 }
 
@@ -461,6 +463,7 @@ fn stack_cache_key(
         blame: None,
         stack: stack.finish(),
         terminal: 0,
+        marks: None,
     })
 }
 

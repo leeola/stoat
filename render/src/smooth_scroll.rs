@@ -32,6 +32,7 @@ use crate::render::{
     },
     file_finder::paint_finder_rows,
     help::{paint_help_detail_rows, paint_help_list_rows},
+    line_marks,
     paint::dim_rgb,
     picker::{NumberColumn, RowMarks, page_start, paint_preview_numbers, paint_target_row},
     pixel_rows::RowMetrics,
@@ -69,6 +70,7 @@ use stoat_state::{
     file_finder::FileFinder,
     help::Help,
     keymap::ActionKeys,
+    line_marks::{LineMarks, NoteKind},
     picker::RowStart,
     symbol_finder::SymbolFinder,
     theme_colors::{BlameColors, RichGutterColors, SeverityColors},
@@ -134,10 +136,10 @@ pub fn render_page_fill(
 /// Render the rich gutter components of page `index` alone and wrap them in a
 /// decorations-only fill, for a page whose cells the terminal already holds.
 ///
-/// A plain editor page lays nothing over its cells but these components, so the
-/// batch replaces everything [`render_page_fill`] put there for the gutter.
-/// Empty when `gutter` has no rich colors, since the fallback gutter paints its
-/// numbers into the cells.
+/// A plain editor page lays nothing over its cells but these components, its
+/// fold chips, and its line notes, so the batch replaces everything
+/// [`render_page_fill`] put there. Empty when `gutter` has no rich colors, since
+/// the fallback gutter paints its numbers into the cells.
 ///
 /// A diff page's decorations are its whole gutter: the numbers, the bars, and
 /// the separators of both columns. They repaint together, because the terminal
@@ -223,11 +225,21 @@ pub fn render_page_decorations(
         fallback_style,
         dim,
     );
+    let notes = decoration_notes(
+        snapshot,
+        top_row..end_row,
+        area,
+        gutter_w,
+        gutter,
+        fallback_style,
+        dim,
+    );
 
-    let mut frame = Vec::with_capacity(components.len() + chips.len() + 32);
+    let mut frame = Vec::with_capacity(components.len() + chips.len() + notes.len() + 32);
     encode_fill_decorations_scope(&mut frame, pool, index, |out| {
         out.extend_from_slice(&components);
         out.extend_from_slice(&chips);
+        out.extend_from_slice(&notes);
     });
     frame
 }
@@ -237,7 +249,7 @@ pub fn render_page_decorations(
 ///
 /// The terminal keeps the page's cells, so the rows' chunks are walked only to
 /// find the placeholders, into cells nothing reads. A gutter with no
-/// [`PageGutter::fold_chips`] metrics or a snapshot with no fold walks nothing.
+/// [`PageGutter::pixel_rows`] metrics or a snapshot with no fold walks nothing.
 fn decoration_fold_chips(
     snapshot: &DisplaySnapshot,
     rows: Range<u32>,
@@ -247,7 +259,7 @@ fn decoration_fold_chips(
     pane: Style,
     dim: f32,
 ) -> Vec<u8> {
-    if gutter.fold_chips.is_none() || rows.is_empty() || snapshot.fold_snapshot().fold_count() == 0
+    if gutter.pixel_rows.is_none() || rows.is_empty() || snapshot.fold_snapshot().fold_count() == 0
     {
         return Vec::new();
     }
@@ -270,6 +282,44 @@ fn decoration_fold_chips(
     page_fold_chips(&spots, gutter, pane, dim, &mut cells)
 }
 
+/// The note runs of a page whose `rows` show their text `gutter_w` cells into
+/// `area`, for a decorations-only batch.
+///
+/// The terminal keeps the page's cells, so a note the page keeps in cells
+/// paints into cells nothing reads. A gutter with no
+/// [`PageGutter::pixel_rows`] metrics draws its notes in cells alone and
+/// answers nothing.
+fn decoration_notes(
+    snapshot: &DisplaySnapshot,
+    rows: Range<u32>,
+    area: Rect,
+    gutter_w: u16,
+    gutter: &PageGutter,
+    pane: Style,
+    dim: f32,
+) -> Vec<u8> {
+    if gutter.pixel_rows.is_none() {
+        return Vec::new();
+    }
+
+    let notes = page_notes(snapshot, rows.clone(), gutter);
+    let inner = Rect {
+        x: area.x + gutter_w,
+        width: area.width.saturating_sub(gutter_w),
+        ..area
+    };
+    page_note_frames(
+        &notes,
+        snapshot,
+        rows,
+        inner,
+        gutter,
+        pane,
+        dim,
+        &mut Buffer::empty(area),
+    )
+}
+
 /// Paint `region_height` document rows starting at display row `top_row` from an
 /// owned [`DisplaySnapshot`] into a self-contained VT byte stream.
 ///
@@ -286,10 +336,11 @@ fn decoration_fold_chips(
 /// whole page, then the diagnostic spans of [`PageGutter::diagnostics()`] over
 /// the text.
 /// A page of the focused editor also prints each line's diagnostic message after
-/// the text. These are the cells the live grid paints for these rows, minus the
-/// cursor and selection a pooled page never carries. Rows past the document end
-/// stay blank, and the [`serialize_buffer`] bytes fully repaint the slot
-/// regardless of its prior contents.
+/// the text, and a line with a note of [`PageGutter::marks`] draws the note
+/// there in place of a message. These are the cells the live grid paints for
+/// these rows, minus the cursor and selection a pooled page never carries. Rows
+/// past the document end stay blank, and the [`serialize_buffer`] bytes fully
+/// repaint the slot regardless of its prior contents.
 ///
 /// A page with a picker preview's number column then marks the row of the line
 /// that [`PageGutter::target_line`] sets, as the live preview marks it.
@@ -379,6 +430,7 @@ pub fn render_page_from_snapshot(
     let mut undercurls = UndercurlBatch::default();
     let mut hidden_runs = gutter.rich.is_some().then(|| gutter.scene());
     let mut chips = Vec::new();
+    let mut notes = Vec::new();
     if end_row > top_row {
         let mut spots = Vec::new();
         paint_chunk_rows(
@@ -411,14 +463,15 @@ pub fn render_page_from_snapshot(
             hidden_runs.as_mut(),
         );
 
+        let inner = Rect {
+            x: area.x + gutter_w,
+            y: area.y,
+            width: area.width.saturating_sub(gutter_w),
+            height: area.height,
+        };
+        let page_notes = page_notes(snapshot, top_row..end_row, gutter);
         if !gutter.diagnostics.spans.is_empty() {
             let rope = snapshot.buffer_snapshot().rope();
-            let inner = Rect {
-                x: area.x + gutter_w,
-                y: area.y,
-                width: area.width.saturating_sub(gutter_w),
-                height: area.height,
-            };
             let mut scratch = DiagnosticPaintScratch::default();
             for visible in visible_byte_ranges(snapshot, top_row, end_row) {
                 paint_diagnostic_spans(
@@ -441,10 +494,12 @@ pub fn render_page_from_snapshot(
                 );
             }
             if let Some(cursor) = gutter.diagnostics.eol {
+                let noted: Vec<u32> = page_notes.iter().map(|(line, ..)| *line).collect();
                 paint_line_diagnostics(
                     &gutter.diagnostics.spans,
                     &gutter.diagnostics.messages,
                     cursor,
+                    &noted,
                     gutter.theme(),
                     snapshot,
                     top_row,
@@ -455,6 +510,16 @@ pub fn render_page_from_snapshot(
                 );
             }
         }
+        notes = page_note_frames(
+            &page_notes,
+            snapshot,
+            top_row..end_row,
+            inner,
+            gutter,
+            fallback_style,
+            dim,
+            &mut buf,
+        );
     }
 
     // A text style that sets a background writes it into the cells the text
@@ -483,10 +548,12 @@ pub fn render_page_from_snapshot(
     undercurl::snapshot_cells(&buf, undercurls.spans_mut());
     let mut bytes = serialize_buffer(&buf);
     bytes.extend(undercurl::build(&buf, undercurls.spans()));
-    // The chips follow the gutter's components at once, as a decorations-only
-    // batch lays both, so the batch that stands in for them ends the same way.
+    // The chips and the notes follow the gutter's components at once, as a
+    // decorations-only batch lays all three, so the batch that stands in for
+    // them ends the same way.
     bytes.extend_from_slice(&apc);
     bytes.extend_from_slice(&chips);
+    bytes.extend_from_slice(&notes);
     if let Some(mut scene) = hidden_runs {
         bytes.extend_from_slice(scene.buffer());
     }
@@ -497,7 +564,7 @@ pub fn render_page_from_snapshot(
 }
 
 /// The frames of the chips over the fold placeholders `spots`, which a page's
-/// text paint left in `buf`, at the gutter's [`PageGutter::fold_chips`]
+/// text paint left in `buf`, at the gutter's [`PageGutter::pixel_rows`]
 /// metrics.
 ///
 /// Empty for a gutter with no metrics and for a page with no placeholder. The
@@ -509,7 +576,7 @@ fn page_fold_chips(
     dim: f32,
     buf: &mut Buffer,
 ) -> Vec<u8> {
-    let Some(metrics) = gutter.fold_chips.filter(|_| !spots.is_empty()) else {
+    let Some(metrics) = gutter.pixel_rows.filter(|_| !spots.is_empty()) else {
         return Vec::new();
     };
     let mut scene = gutter.scene();
@@ -520,6 +587,54 @@ fn page_fold_chips(
         gutter.theme(),
         buf,
         Some((metrics, &mut scene)),
+    );
+    mem::take(scene.buffer())
+}
+
+/// The notes of the gutter's [`PageGutter::marks`] on the lines that display
+/// rows `rows` of a page end, in line order.
+fn page_notes(
+    snapshot: &DisplaySnapshot,
+    rows: Range<u32>,
+    gutter: &PageGutter,
+) -> Vec<(u32, NoteKind, String)> {
+    gutter.marks.as_ref().map_or_else(Vec::new, |marks| {
+        line_marks::notes_in_view(marks, snapshot, rows.start, rows.end)
+    })
+}
+
+/// The frames of `notes`, the notes of a page whose `rows` show their text in
+/// `inner`, at the gutter's [`PageGutter::pixel_rows`] metrics.
+///
+/// A gutter with no metrics paints the notes into the cells of `buf` and
+/// answers no frame, as does a page with no note.
+#[allow(clippy::too_many_arguments)]
+fn page_note_frames(
+    notes: &[(u32, NoteKind, String)],
+    snapshot: &DisplaySnapshot,
+    rows: Range<u32>,
+    inner: Rect,
+    gutter: &PageGutter,
+    pane: Style,
+    dim: f32,
+    buf: &mut Buffer,
+) -> Vec<u8> {
+    if notes.is_empty() {
+        return Vec::new();
+    }
+
+    let mut scene = gutter.scene();
+    line_marks::paint_notes(
+        notes,
+        snapshot,
+        inner,
+        rows.start,
+        rows.end,
+        pane,
+        dim,
+        gutter.theme(),
+        buf,
+        gutter.pixel_rows.map(|metrics| (metrics, &mut scene)),
     );
     mem::take(scene.buffer())
 }
@@ -628,12 +743,16 @@ pub struct PageGutter {
     /// The 1-based cursor line a plain editor's page fills, with the fill
     /// color, or `None` for a page that fills no line.
     cursor_line: Option<(u32, [u8; 3])>,
-    /// The metrics a plain editor's page draws its fold chips at, or `None`
-    /// for a page that leaves its placeholders in the chip's cell colors.
-    fold_chips: Option<RowMetrics>,
+    /// The metrics a plain editor's page draws its fold chips and its line
+    /// notes at, or `None` for a page that leaves its placeholders in the
+    /// chip's cell colors and its notes in cells.
+    pixel_rows: Option<RowMetrics>,
     /// Whether the page's line-number gutter holds a fold-arrow lane, as the
     /// live gutter of an editor with data folds does.
     fold_lane: bool,
+    /// The notes a plain editor's page draws after the ends of its lines, or
+    /// `None` for a page that draws none.
+    marks: Option<Arc<LineMarks>>,
 }
 
 /// The Blame Column inputs that a blamed pane's page paints from, resolved on
@@ -687,8 +806,9 @@ impl PageGutter {
             target_line: None,
             blame: None,
             cursor_line: None,
-            fold_chips: None,
+            pixel_rows: None,
             fold_lane: false,
+            marks: None,
         }
     }
 
@@ -729,17 +849,27 @@ impl PageGutter {
     }
 
     /// This gutter drawing each fold placeholder of a plain editor's page as a
-    /// chip at `metrics`, as the live grid draws it under a terminal that reads
-    /// pixel rows.
+    /// chip at `metrics`, and each line note as a run, as the live grid draws
+    /// them under a terminal that reads pixel rows.
     ///
     /// `None` until set, so a page leaves its placeholders in the chip's cell
-    /// colors. A page's own scene states no pixel rows, so the run loop reads
-    /// the metrics off the frame's scene and hands them over here.
-    pub fn fold_chips(self, metrics: Option<RowMetrics>) -> PageGutter {
+    /// colors and its notes in cells. A page's own scene states no pixel rows,
+    /// so the run loop reads the metrics off the frame's scene and hands them
+    /// over here.
+    pub fn pixel_rows(self, metrics: Option<RowMetrics>) -> PageGutter {
         PageGutter {
-            fold_chips: metrics,
+            pixel_rows: metrics,
             ..self
         }
+    }
+
+    /// This gutter with the notes a plain editor's page draws after the ends
+    /// of its lines, as the live grid draws them.
+    ///
+    /// `None` until set, so a page draws no note. A line with a note prints no
+    /// diagnostic message.
+    pub fn marks(self, marks: Option<Arc<LineMarks>>) -> PageGutter {
+        PageGutter { marks, ..self }
     }
 
     /// This gutter with a fold-arrow lane before its rule, laid out and drawn

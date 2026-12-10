@@ -46,6 +46,14 @@ const GUTTER_RULE: [u8; 3] = [0x22, 0x25, 0x2b];
 /// ermine_night's fill of the cursor's line.
 const CURSOR_FILL: [u8; 3] = [0x1b, 0x1e, 0x24];
 
+/// ermine_night's `ui.text.disabled`, the StructText board's `#5b616d`, which
+/// a quiet line-end note draws in.
+const NOTE: [u8; 3] = [0x5b, 0x61, 0x6d];
+
+/// The sixteenths of a 9 px cell that the board's 24 px gap before a
+/// line-end note takes.
+const NOTE_GAP: i16 = 43;
+
 /// Sixteenths from a data file's gutter's left edge to its text, 63 px of a
 /// 9 px cell, which is the seventh cell.
 const LANE_TEXT: i16 = 112;
@@ -606,6 +614,8 @@ fn a_landed_parse_repaints_the_strip_with_its_facts() {
 /// cell, so the 15 chars of the label advance 240 sixteenths. Of a 9 by 18 px
 /// cell, the 4 px into the cell are 7 sixteenths, the 10 px of pads 18, the
 /// label's 9 px in 16, and the 2 px down and 14 px tall 2 and 12.
+///
+/// The object's line also notes its size after the folded line's 19 cells.
 #[test]
 fn a_fold_chip_is_a_14_px_bar_with_a_small_run_in_px() {
     let mut h = structured_in_pixels();
@@ -629,7 +639,10 @@ fn a_fold_chip_is_a_14_px_bar_with_a_small_run_in_px() {
             under,
         ),
         (
-            order_chip().map(|command| ([0, -9], command)).to_vec(),
+            folded_order()
+                .into_iter()
+                .map(|command| ([0, -9], command))
+                .collect::<Vec<_>>(),
             [
                 vec![(" ".to_string(), brace); 17],
                 vec![("}".to_string(), brace)]
@@ -666,9 +679,9 @@ fn a_fold_placeholder_takes_the_chip_colors_in_cells() {
     );
 }
 
-/// A pooled page draws a fold's chip as the live grid draws it, at the same
-/// place past the page's gutter. The page stands where the text rises to, so
-/// it draws the chip under no nudge.
+/// A pooled page draws a fold's chip and the line's note as the live grid
+/// draws them, at the same place past the page's gutter. The page stands where
+/// the text rises to, so it draws both under no nudge.
 #[test]
 fn a_pooled_page_draws_the_same_chip() {
     let mut h = structured_in_pixels();
@@ -685,7 +698,60 @@ fn a_pooled_page_draws_the_same_chip() {
 
     assert_eq!(
         marks_at(page, [gutter, 0]),
-        order_chip().map(|command| ([0, 0], command)),
+        folded_order()
+            .into_iter()
+            .map(|command| ([0, 0], command))
+            .collect::<Vec<_>>(),
+    );
+}
+
+/// The root array's opening line notes the array's size as the StructText
+/// board draws it. The note is one italic caption run in `#5b616d`, 24 px past
+/// the line's one cell, and it rises with the text under the strip. The cells
+/// under it stay blank.
+#[test]
+fn the_root_array_line_notes_its_size_in_px() {
+    let mut h = in_pixels(120, "orders.json", objects(60).as_bytes());
+    h.snapshot();
+    let text = text_origin(&h);
+    let row = {
+        let [x, y] = text.map(|at| (at / 16) as u16);
+        let grid = h.stoat.render();
+        (x..x + 40)
+            .map(|x| grid[(x, y)].symbol())
+            .collect::<String>()
+    };
+
+    assert_eq!(
+        (
+            marks_at(decode_stream(&h.stoat.apc_scene.all_bytes()), text),
+            row
+        ),
+        (
+            vec![([0, -9], note_run(16 + NOTE_GAP, "array \u{b7} 60 objects"))],
+            format!("[{}", " ".repeat(39)),
+        ),
+    );
+}
+
+/// A pooled page draws the root array's note as the live grid draws it, at
+/// the same place past the page's gutter and under no nudge.
+#[test]
+fn a_pooled_page_draws_the_same_notes() {
+    let mut h = in_pixels(120, "orders.json", objects(60).as_bytes());
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    h.stoat.set_apc_tx(tx);
+    h.snapshot();
+    let area = focused_area(&h);
+    let gutter = text_origin(&h)[0] - area.x as i16 * 16;
+
+    apc_emit::emit_smooth_scroll(&mut h.stoat);
+    h.settle();
+    let page = first_page(drain_apc(&mut rx), focused_pool(&h));
+
+    assert_eq!(
+        marks_at(page, [gutter, 0]),
+        [([0, 0], note_run(16 + NOTE_GAP, "array \u{b7} 60 objects"))],
     );
 }
 
@@ -848,6 +914,12 @@ fn in_pixels(width: u16, name: &str, bytes: &[u8]) -> TestHarness {
     h.settle();
     h.snapshot();
     h
+}
+
+/// A JSON array of `count` one-key records, one record a line.
+fn objects(count: usize) -> String {
+    let records: Vec<String> = (0..count).map(|id| format!("  {{\"id\": {id}}}")).collect();
+    format!("[\n{}\n]\n", records.join(",\n"))
 }
 
 fn focused_area(h: &TestHarness) -> Rect {
@@ -1015,6 +1087,36 @@ fn order_chip() -> [Command; 2] {
             text: "object \u{b7} 2 keys".to_string(),
         }),
     ]
+}
+
+/// The marks on the folded line of [`ORDER`]'s object, placed from the text's
+/// top left.
+///
+/// The fold's chip comes first, then the object's size note after the line's
+/// 19 cells.
+fn folded_order() -> Vec<Command> {
+    [
+        order_chip().to_vec(),
+        vec![note_run(19 * 16 + NOTE_GAP, "object \u{b7} 2 keys")],
+    ]
+    .concat()
+}
+
+/// A quiet line-end note reading `text`, `col` sixteenths from the text's
+/// left, at the caption size, which the harness draws at a full cell.
+fn note_run(col: i16, text: &str) -> Command {
+    Command::TextRun(TextRunCommand {
+        col,
+        row: 0,
+        scale: 256,
+        color: NOTE,
+        bg: None,
+        bold: false,
+        italic: true,
+        follow: 0,
+        anchor: None,
+        text: text.to_string(),
+    })
 }
 
 /// The gutter of [`ORDER`]'s first line, as

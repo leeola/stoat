@@ -19,6 +19,10 @@
 //! Every object and array of the document that spans lines is a fold range of
 //! the file's editors in Data View. Its fold keeps the brackets and reads the
 //! container's size note between them, such as `$[2] · 7 keys`.
+//!
+//! The same size notes stand at the ends of the lines in Data View, each on
+//! the line that opens its container, as the editors'
+//! [`LineMarks`](crate::line_marks::LineMarks).
 
 use crate::{
     app::Stoat,
@@ -30,6 +34,7 @@ use crate::{
         HighlightStyleInterner, InlayPoint, syntax_theme::SyntaxStyles,
     },
     editor_state::{EditorId, EditorState},
+    line_marks::{LineMarks, LineNote, NoteKind},
     lsp::{pending::Pending, semantic_tokens},
     table::{self, SourceFormat, TABLE_RUN_DEBOUNCE},
     workspace::Workspace,
@@ -46,7 +51,7 @@ use std::{
 };
 use stoat_config::DataOpen;
 use stoat_kit::{
-    doc::{Doc, DocError, NodeRef, problem::Level, token::TokenKind},
+    doc::{Doc, DocError, Form, Format, NodeRef, problem::Level, token::TokenKind},
     shape,
     value::Kind,
 };
@@ -171,6 +176,9 @@ struct Entry {
     /// The fold ranges of the last document, which each editor of the buffer
     /// holds as creases while one shows the buffer in Data View.
     folds: Option<Folds>,
+    /// The size notes of the last document, which each editor of the buffer
+    /// draws while one shows the buffer in Data View.
+    marks: Option<Arc<LineMarks>>,
     /// Whether an editor showed the buffer in Data View at the last pump.
     shown: bool,
     /// The parse that is out, which answers with the version it parsed.
@@ -183,12 +191,13 @@ struct Entry {
 }
 
 /// A document a parse read, with the token channel of its text, its facts,
-/// and its fold ranges.
+/// its fold ranges, and its size notes.
 struct Parsed {
     doc: Arc<Doc>,
     channel: BufferSemanticTokens,
     facts: ParseFacts,
     folds: Folds,
+    marks: LineMarks,
 }
 
 /// The fold ranges of one document, anchored in the text it was read from.
@@ -342,7 +351,8 @@ impl Entry {
     /// Takes in the parse that landed, answering whether one did.
     ///
     /// A parse that read the text replaces the document, its channel, its
-    /// facts, and its fold ranges, and one that failed leaves them in place.
+    /// facts, its fold ranges, and its notes, and one that failed leaves them
+    /// in place.
     fn land(&mut self, redraw: &Arc<Notify>) -> bool {
         let Some((version, parsed)) = self.job.poll(redraw) else {
             return false;
@@ -352,12 +362,14 @@ impl Entry {
             channel,
             facts,
             folds,
+            marks,
         }) = parsed
         {
             self.doc = Some((version, doc));
             self.channel = Some(channel);
             self.facts = Some(Arc::new(facts));
             self.folds = Some(folds);
+            self.marks = Some(Arc::new(marks));
         }
         true
     }
@@ -400,10 +412,10 @@ impl Entry {
     /// `redraw` when it lands.
     ///
     /// The document comes back marked with the version it was parsed from, so
-    /// a write computed over it records the text it read. Its channel and its
-    /// fold ranges are anchored in that same text, so the colors land on their
-    /// tokens and the ranges on their containers however the buffer moved
-    /// since.
+    /// a write computed over it records the text it read. Its channel, its
+    /// fold ranges, and its notes are anchored in that same text, so the
+    /// colors land on their tokens and the ranges and notes on their
+    /// containers however the buffer moved since.
     fn start(
         &mut self,
         source: &SharedBuffer,
@@ -429,11 +441,13 @@ impl Entry {
                 let channel = channel(&doc, &snapshot, &styles);
                 let facts = ParseFacts::of(&doc, format);
                 let folds = Folds::of(&doc, &snapshot);
+                let marks = size_marks(&doc, &snapshot, version);
                 Parsed {
                     doc,
                     channel,
                     facts,
                     folds,
+                    marks,
                 }
             });
             (version, parsed)
@@ -497,6 +511,10 @@ impl Folds {
 /// An editor that takes the creases while it holds none also folds the tail of
 /// each list of more than 200 items past its third item. A later landing folds
 /// no tail, and drops each editor's record of a tail whose fold is gone.
+///
+/// While an editor shows the buffer in Data View, every editor of the buffer
+/// also draws the size notes of the last document, and it gives them up when
+/// the buffer turns away or leaves the store.
 ///
 /// Answers whether a parse started or landed, so a caller that drives the
 /// pumps to rest runs a started parse to its landing.
@@ -571,6 +589,11 @@ pub fn pump(stoat: &mut Stoat) -> bool {
             buffer,
             entry.folds.as_ref().filter(|_| shown),
         );
+        mark(
+            &mut ws.editors,
+            buffer,
+            entry.marks.as_ref().filter(|_| shown),
+        );
     }
 
     for buffer in left {
@@ -581,6 +604,7 @@ pub fn pump(stoat: &mut Stoat) -> bool {
     for buffer in gone {
         note(&mut ws.editors, buffer, None);
         crease(&mut ws.editors, buffer, None);
+        mark(&mut ws.editors, buffer, None);
     }
     moved
 }
@@ -701,6 +725,21 @@ fn crease(editors: &mut SlotMap<EditorId, EditorState>, buffer: BufferId, folds:
             Some(folds) => install_folds(editor, folds),
             None => take_folds(editor),
         }
+    }
+}
+
+/// Gives each editor of `buffer` the notes `marks`, or takes its notes away
+/// for `None`.
+fn mark(
+    editors: &mut SlotMap<EditorId, EditorState>,
+    buffer: BufferId,
+    marks: Option<&Arc<LineMarks>>,
+) {
+    for editor in editors
+        .values_mut()
+        .filter(|editor| editor.buffer_id == buffer)
+    {
+        editor.marks = marks.cloned();
     }
 }
 
@@ -980,6 +1019,89 @@ fn long_lists(doc: &Arc<Doc>, snapshot: &TextBufferSnapshot) -> Vec<Tail> {
         .collect()
 }
 
+/// The size note of each container of `doc`, anchored in `snapshot`, the text
+/// it was read from at buffer version `revision`.
+///
+/// A note stands at its container's opening bracket. A container that the
+/// text opens with no bracket, such as a YAML block, has its note at the start
+/// of its entry, so a block under a key notes the key's line.
+fn size_marks(doc: &Arc<Doc>, snapshot: &TextBufferSnapshot, revision: u64) -> LineMarks {
+    let ron = doc.format() == Format::Ron;
+    let mut found: Vec<(usize, String)> = noted_containers(doc)
+        .filter_map(|node| {
+            let text = size_text(&node, ron)?;
+            let at = node
+                .open_bracket()
+                .map_or(node.entry_span().start, |open| open.start);
+            Some((at, text))
+        })
+        .collect();
+    found.sort_by_key(|(at, _)| *at);
+
+    let offsets: Vec<usize> = found.iter().map(|(at, _)| *at).collect();
+    let notes = snapshot
+        .anchors_at_batch(&offsets, Bias::Right)
+        .into_iter()
+        .zip(found)
+        .map(|(at, (_, text))| LineNote {
+            at,
+            kind: NoteKind::Quiet,
+            text,
+        })
+        .collect();
+    LineMarks { revision, notes }
+}
+
+/// The size a container's note reads, or `None` for a container that reads
+/// none.
+///
+/// A container of a RON document, `ron`, reads its Rust type and its count as
+/// [`shape::type_note`] writes them, such as `struct Theme · 7 fields` or
+/// `map · 2`. The fields of a struct named by a tag read the tag's note, and a
+/// tuple reads no size. Any other container reads its [`shape::size_note`].
+fn size_text(node: &NodeRef, ron: bool) -> Option<String> {
+    if !ron {
+        return shape::size_note(node);
+    }
+    if node.form() == Form::Tuple {
+        return None;
+    }
+
+    let named = node
+        .parent()
+        .filter(|parent| parent.tag().is_some_and(|tag| tag != "Some"));
+    shape::type_note(named.as_ref().unwrap_or(node))
+}
+
+/// Each object and array of `doc`, in document order.
+///
+/// A container whose text holds no line break is not walked into, since what
+/// it holds shares its line, so a minified file answers its root alone. A
+/// tagged value is walked through to its payload.
+fn noted_containers(doc: &Arc<Doc>) -> impl Iterator<Item = NodeRef> {
+    let doc = Arc::clone(doc);
+    let mut nodes = vec![doc.root()];
+    iter::from_fn(move || {
+        while let Some(node) = nodes.pop() {
+            match node.kind() {
+                Kind::Tagged => nodes.extend(node.payload()),
+                Kind::List | Kind::Record => {
+                    let spans_lines = doc
+                        .text()
+                        .get(node.span())
+                        .is_some_and(|text| text.contains('\n'));
+                    if spans_lines {
+                        nodes.extend(node.children().into_iter().rev());
+                    }
+                    return Some(node);
+                },
+                _ => {},
+            }
+        }
+        None
+    })
+}
+
 /// Each container of `doc` whose brackets stand on different lines, in
 /// document order.
 fn spanning_containers(doc: &Arc<Doc>) -> impl Iterator<Item = NodeRef> {
@@ -1090,13 +1212,16 @@ fn data_format(format: SourceFormat) -> DataFormat {
 
 #[cfg(test)]
 mod tests {
-    use super::{FOLD_LIMIT, ParseFacts, data_format, fold_ranges, stem};
+    use super::{FOLD_LIMIT, ParseFacts, data_format, fold_ranges, size_marks, stem};
     use crate::{
+        buffer::{BufferId, TextBuffer},
         data_view::DataFormat,
         display_map::syntax_theme,
+        line_marks::NoteKind,
+        multi_buffer::MultiBuffer,
         table::{self, SourceFormat},
     };
-    use std::sync::Arc;
+    use std::sync::{Arc, RwLock};
     use stoat_kit::doc::token::TokenKind;
 
     /// The facts count a document's errors and warnings apart, and read a
@@ -1246,5 +1371,46 @@ mod tests {
             (ranges.len(), ranges.last().map(|(range, _)| range.start)),
             (FOLD_LIMIT, Some(3 + 5 * (FOLD_LIMIT - 2))),
         );
+    }
+
+    /// Each container notes its size on the line its bracket opens. A record
+    /// on one line notes itself alone, and a RON container reads its Rust
+    /// type, with a tuple left unnoted.
+    #[test]
+    fn each_container_notes_its_size_on_the_line_that_opens_it() {
+        let json = "[\n  {\n    \"id\": 1,\n    \"tags\": [\"a\", \"b\"],\n    \"none\": []\n  },\n  {\"id\": 2, \"tags\": [[1]]}\n]";
+        let ron = "Theme(\n    name: \"a\",\n    colors: {\n        \"bg\": (1, 2),\n    },\n    sizes: [1, 2, 3],\n    pad: (1, 2),\n)";
+        let quiet = |line, text: &str| (line, NoteKind::Quiet, text.to_string());
+
+        assert_eq!(
+            (
+                notes(SourceFormat::Json, json),
+                notes(SourceFormat::Ron, ron)
+            ),
+            (
+                vec![
+                    quiet(0, "array \u{b7} 2 objects"),
+                    quiet(1, "$[0] \u{b7} 3 keys"),
+                    quiet(3, "2 items"),
+                    quiet(4, "empty array"),
+                    quiet(6, "$[1] \u{b7} 2 keys"),
+                ],
+                vec![
+                    quiet(0, "struct Theme \u{b7} 4 fields"),
+                    quiet(2, "map \u{b7} 1"),
+                    quiet(5, "list \u{b7} 3"),
+                ],
+            ),
+        );
+    }
+
+    /// The size notes of `text` read as `format`, each as the line it stands
+    /// on, its kind, and its text.
+    fn notes(format: SourceFormat, text: &str) -> Vec<(u32, NoteKind, String)> {
+        let doc = table::read_doc("a", Arc::from(text), format, None).expect("the text reads");
+        let buffer = TextBuffer::with_text(BufferId::new(0), text);
+        let marks = size_marks(&doc, &buffer.snapshot, 1);
+        let multi = MultiBuffer::singleton(Arc::new(RwLock::new(buffer)));
+        marks.notes_in(&multi.snapshot(), 0..u32::MAX)
     }
 }

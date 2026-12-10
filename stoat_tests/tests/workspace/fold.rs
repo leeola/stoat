@@ -35,6 +35,16 @@ const ORDERS_THIRD_FOLDED: &str = "[\n  {\"order_id\": 10241},\n  {\"order_id\":
 /// An order whose tags list spans lines.
 const TAGGED: &str = "{\n  \"tags\": [\n    \"gift\",\n    \"vip\"\n  ]\n}";
 
+/// The size notes Data View draws for [`ORDERS`], the array's and then each
+/// record's, in line order.
+const ORDERS_NOTES: [&str; 5] = [
+    "array \u{b7} 4 objects",
+    "$[0] \u{b7} 1 key",
+    "$[1] \u{b7} 1 key",
+    "$[2] \u{b7} 7 keys",
+    "$[3] \u{b7} 1 key",
+];
+
 #[test]
 fn the_fold_key_hides_the_rows_of_the_innermost_crease_and_shows_them_again() {
     let mut h = open_with_creases(NESTED, &[(0, 4), (1, 3)]);
@@ -106,7 +116,7 @@ fn a_folded_record_reads_its_path_and_key_count_between_its_braces() {
     let mut h = open_data("orders.json", ORDERS);
     h.type_keys("j j j j z a");
 
-    assert_eq!(shown(&mut h), lines(ORDERS_THIRD_FOLDED));
+    assert_eq!(shown(&mut h), third_folded());
 }
 
 /// An edit inside a folded array, as another view of the file makes one,
@@ -123,8 +133,8 @@ fn an_edit_inside_a_folded_array_keeps_the_fold_and_updates_its_count() {
     assert_eq!(
         [folded, (shown(&mut h), data_folds(&mut h, buffer))],
         [
-            (lines("{\n  \"tags\": [ 2 items ]\n}"), (2, 1)),
-            (lines("{\n  \"tags\": [ 3 items ]\n}"), (2, 1)),
+            (tags_folded("2 items"), (2, 1)),
+            (tags_folded("3 items"), (2, 1)),
         ]
     );
 }
@@ -142,8 +152,8 @@ fn a_fold_inside_a_folded_record_takes_its_count_alone() {
     assert_eq!(
         [outer, shown(&mut h)],
         [
-            lines("{ object \u{b7} 1 key }"),
-            lines("{\n  \"tags\": [ 3 items ]\n}"),
+            noted("{ object \u{b7} 1 key }", &[0], &["object \u{b7} 1 key"]),
+            tags_folded("3 items"),
         ]
     );
 }
@@ -234,12 +244,8 @@ fn a_press_on_the_arrow_folds_the_line_and_a_second_press_opens_it() {
             )
         ],
         [
-            (
-                UpdateEffect::Redraw,
-                lines(ORDERS_THIRD_FOLDED),
-                Point::zero()
-            ),
-            (UpdateEffect::Redraw, lines(ORDERS), Point::zero()),
+            (UpdateEffect::Redraw, third_folded(), Point::zero()),
+            (UpdateEffect::Redraw, orders(), Point::zero()),
         ]
     );
 }
@@ -253,7 +259,7 @@ fn a_press_on_the_number_does_not_fold() {
 
     assert_eq!(
         (shown(&mut h), editor::focused_cursor_point(&mut h.stoat)),
-        (lines(ORDERS), Point::new(3, 0))
+        (orders(), Point::new(3, 0))
     );
 }
 
@@ -267,7 +273,7 @@ fn a_press_beside_a_line_with_no_arrow_places_the_cursor() {
 
     assert_eq!(
         (shown(&mut h), editor::focused_cursor_point(&mut h.stoat)),
-        (lines(ORDERS), Point::new(4, 0))
+        (orders(), Point::new(4, 0))
     );
 }
 
@@ -350,7 +356,7 @@ fn a_list_past_200_items_opens_showing_three() {
     let mut h = open_data("records.json", &numbers(500));
     h.stoat.settings.editor_line_numbers = Some(LineNumbers::Absolute);
     let rows = [
-        ("1", "["),
+        ("1", "[   array \u{b7} 500 items"),
         ("2", "  1,"),
         ("3", "  2,"),
         ("4", "  3,"),
@@ -455,7 +461,14 @@ fn opening_a_tail_from_its_first_row_drops_its_record_alone() {
 fn a_last_item_on_the_closing_line_keeps_that_line_in_view() {
     let mut h = open_data("records.json", &numbers(500).replace("\n]", "]"));
 
-    assert_eq!(shown(&mut h), lines("[\n  1,\n  2,\n  3,\n  500]"));
+    assert_eq!(
+        shown(&mut h),
+        noted(
+            "[\n  1,\n  2,\n  3,\n  500]",
+            &[0],
+            &["array \u{b7} 500 items"]
+        )
+    );
 }
 
 /// An edit that deletes the lines of a folded tail empties its fold, and the
@@ -661,6 +674,38 @@ fn shown(h: &mut TestHarness) -> Vec<String> {
 
 fn lines(text: &str) -> Vec<String> {
     text.lines().map(str::to_owned).collect()
+}
+
+/// The rows of `text` as Data View draws them, with each of `notes` three
+/// cells past the end of the line of `text` at the same place in `at`.
+fn noted(text: &str, at: &[usize], notes: &[&str]) -> Vec<String> {
+    let mut rows = lines(text);
+    for (&line, note) in at.iter().zip(notes) {
+        rows[line].push_str("   ");
+        rows[line].push_str(note);
+    }
+    rows
+}
+
+/// The rows Data View draws for [`ORDERS`].
+fn orders() -> Vec<String> {
+    noted(ORDERS, &[0, 1, 2, 3, 12], &ORDERS_NOTES)
+}
+
+/// The rows Data View draws for [`ORDERS_THIRD_FOLDED`], each order's note on
+/// its own line.
+fn third_folded() -> Vec<String> {
+    noted(ORDERS_THIRD_FOLDED, &[0, 1, 2, 3, 4], &ORDERS_NOTES)
+}
+
+/// The rows Data View draws for [`TAGGED`] with its tags folded, the fold
+/// reading `count`.
+fn tags_folded(count: &str) -> Vec<String> {
+    noted(
+        &format!("{{\n  \"tags\": [ {count} ]\n}}"),
+        &[0, 1],
+        &["object \u{b7} 1 key", count],
+    )
 }
 
 /// A left press and its release on cell `column` of the focused pane's text

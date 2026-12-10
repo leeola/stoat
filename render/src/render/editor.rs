@@ -2,6 +2,7 @@ use crate::render::{
     TypeScale,
     blame::{self, BlamePaint, resolve_blame_colors},
     conflict_view::render_conflict_view,
+    line_marks,
     paint::{dim_rgb, floor_style, style_rgb},
     pixel_rows::{self, RowMetrics},
     review::{
@@ -89,7 +90,7 @@ const COLUMN_LABEL_CHARS: u16 = 4;
 ///
 /// The design sets the message 24 px past the text. At the 13 px face the
 /// design draws with, three cells cover that distance.
-const EOL_MESSAGE_GAP: u32 = 3;
+pub(crate) const EOL_MESSAGE_GAP: u32 = 3;
 
 /// Characters a diagnostic popover line holds before it clips.
 const POPOVER_COLUMNS: usize = 56;
@@ -584,6 +585,27 @@ pub fn render_editor_with_overlay(
         }
     }
 
+    let notes = editor
+        .marks
+        .as_ref()
+        .map(|marks| line_marks::notes_in_view(marks, &snapshot, editor.scroll_row, end_row))
+        .unwrap_or_default();
+    line_marks::paint_notes(
+        &notes,
+        &snapshot,
+        inner,
+        editor.scroll_row,
+        end_row,
+        fallback_style,
+        dim,
+        theme,
+        buf,
+        scene.as_deref_mut().and_then(|scene| {
+            pixel_rows::row_metrics_of(theme, scene).map(|metrics| (metrics, scene))
+        }),
+    );
+    let noted: Vec<u32> = notes.iter().map(|(line, ..)| *line).collect();
+
     paint_reload_flash(
         reload_flashes,
         editor.buffer_id,
@@ -712,6 +734,7 @@ pub fn render_editor_with_overlay(
                 &gutter_cache.spans,
                 &cache.messages,
                 eol,
+                &noted,
                 theme,
                 &snapshot,
                 editor.scroll_row,
@@ -2812,11 +2835,15 @@ fn push_undercurl_runs(
 /// holds the first message line of each by its index. A soft-wrapped line
 /// prints after its last row, and a message that reaches the pane's right edge
 /// ends in an ellipsis.
+///
+/// A line of `noted`, sorted, prints no message, since its line-end note
+/// stands where the message would.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn paint_line_diagnostics(
     spans: &[ResolvedDiag],
     messages: &[Box<str>],
     cursor: EolCursor,
+    noted: &[u32],
     theme: &Theme,
     snapshot: &DisplaySnapshot,
     scroll_row: u32,
@@ -2830,6 +2857,9 @@ pub(crate) fn paint_line_diagnostics(
     let starts = line_start_diagnostics(spans, &lines);
 
     for (&(display_row, line), start) in line_ends.iter().zip(starts) {
+        if noted.binary_search(&line).is_ok() {
+            continue;
+        }
         // Containment is by line rather than by offset, so a diagnostic
         // reaching the cursor's line from anywhere on it wins the readout.
         let found = match line == cursor.line {
@@ -2854,7 +2884,11 @@ pub(crate) fn paint_line_diagnostics(
 /// the line it ends.
 ///
 /// A soft-wrapped line ends on its last row, and a block row ends no line.
-fn line_end_rows(snapshot: &DisplaySnapshot, scroll_row: u32, end_row: u32) -> Vec<(u32, u32)> {
+pub(crate) fn line_end_rows(
+    snapshot: &DisplaySnapshot,
+    scroll_row: u32,
+    end_row: u32,
+) -> Vec<(u32, u32)> {
     let last_row = snapshot.line_count().saturating_sub(1);
     (scroll_row..end_row)
         .filter_map(|row| match snapshot.classify_row(row) {
@@ -2867,7 +2901,7 @@ fn line_end_rows(snapshot: &DisplaySnapshot, scroll_row: u32, end_row: u32) -> V
 
 /// Write `message` from the cell at `(x, y)` up to `right`, with an ellipsis in
 /// the last cell when the message does not fit.
-fn paint_clipped_message(
+pub(crate) fn paint_clipped_message(
     buf: &mut Buffer,
     message: &str,
     x: u32,

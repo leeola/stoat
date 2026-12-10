@@ -1297,8 +1297,9 @@ pub fn emit_smooth_scroll(stoat: &mut Stoat) {
     let batch_decorations = stoat.stoatty_protocol >= BATCHED_DECORATIONS_PROTOCOL;
     let page_icons = stoat.stoatty_protocol >= PAGE_ICONS_PROTOCOL;
     // The frame's scene keeps the pixel rows it painted under, which a page's
-    // own scene never states, so the pages draw their chips as the grid did.
-    let fold_chips = crate::render::pixel_rows::row_metrics_of(theme, &stoat.apc_scene);
+    // own scene never states, so the pages draw their chips and notes as the
+    // grid did.
+    let pixel_rows = crate::render::pixel_rows::row_metrics_of(theme, &stoat.apc_scene);
     for (_, editor_id, region) in &panes {
         let region = *region;
         let Some(editor) = ws.editors.get_mut(*editor_id) else {
@@ -1459,6 +1460,7 @@ pub fn emit_smooth_scroll(stoat: &mut Stoat) {
             eol_page_stamp(editor.eol_cursor, &spans),
             blame,
             blame_selected.filter(|_| !split_gutter),
+            editor.marks.as_ref().map(|marks| marks.revision),
         );
         // A conflict page draws the chip menu's pick buttons, which change no
         // buffer or paint version, so the open menu joins the page's version.
@@ -1540,8 +1542,9 @@ pub fn emit_smooth_scroll(stoat: &mut Stoat) {
                 }),
         )
         .cursor_line(fill_line)
-        .fold_chips(fold_chips)
-        .fold_lane(editor.has_data_folds());
+        .pixel_rows(pixel_rows)
+        .fold_lane(editor.has_data_folds())
+        .marks(editor.marks.clone());
         let diff_view = editor.diff_view;
         let mut rendered = Vec::new();
         let Refill {
@@ -2244,6 +2247,7 @@ pub fn emit_smooth_scroll(stoat: &mut Stoat) {
                 0,
                 None,
                 None,
+                editor.marks.as_ref().map(|marks| marks.revision),
             );
             // A step between two matches in one file moves the mark and leaves
             // the text as it was, so the mark's line versions the pages too.
@@ -2274,7 +2278,8 @@ pub fn emit_smooth_scroll(stoat: &mut Stoat) {
             .batched(batch_decorations)
             .page_icons(page_icons)
             .number_column(number_column)
-            .target_line(target_line);
+            .target_line(target_line)
+            .marks(editor.marks.clone());
 
             let mut rendered = Vec::new();
             let mut entered = pool::emit_into(
@@ -4365,6 +4370,10 @@ pub fn display_map_stamp(buffer_version: u64, paint_version: PaintVersion) -> u6
 /// when the cursor moves onto another commit's line. A page whose gutter
 /// splits carries the selection in its decoration version instead and takes
 /// `None` here.
+///
+/// `marks` is the revision of the line notes the pages draw, or `None` for
+/// none, so a page refills when a new set lands or the notes go. A file's
+/// first set has the revision 0 of its unedited text.
 #[allow(clippy::too_many_arguments)]
 pub fn editor_page_content_version(
     syntax_highlight: bool,
@@ -4383,6 +4392,7 @@ pub fn editor_page_content_version(
     eol_stamp: u64,
     blame: Option<u64>,
     blame_selected: Option<u32>,
+    marks: Option<u64>,
 ) -> u64 {
     let mut hasher = DefaultHasher::new();
     (!syntax_highlight).hash(&mut hasher);
@@ -4407,6 +4417,7 @@ pub fn editor_page_content_version(
     eol_stamp.hash(&mut hasher);
     blame.hash(&mut hasher);
     blame_selected.hash(&mut hasher);
+    marks.hash(&mut hasher);
     hasher.finish()
 }
 
@@ -4907,6 +4918,7 @@ mod tests {
             0,
             None,
             None,
+            None,
         );
         assert_eq!(
             base,
@@ -4925,6 +4937,7 @@ mod tests {
                 0,
                 None,
                 0,
+                None,
                 None,
                 None,
             ),
@@ -4949,6 +4962,7 @@ mod tests {
                 0,
                 None,
                 None,
+                None,
             ),
             "a cursor-line move refills buffered pages"
         );
@@ -4969,6 +4983,7 @@ mod tests {
                 0,
                 None,
                 0,
+                None,
                 None,
                 None,
             ),
@@ -4993,6 +5008,7 @@ mod tests {
                 0,
                 None,
                 None,
+                None,
             ),
             "a wrap-width change refills buffered pages"
         );
@@ -5013,6 +5029,7 @@ mod tests {
                 0,
                 None,
                 0,
+                None,
                 None,
                 None,
             ),
@@ -5040,6 +5057,7 @@ mod tests {
                 0,
                 None,
                 None,
+                None,
             ),
             "a soften step refills buffered pages rather than gliding stale colors"
         );
@@ -5060,6 +5078,7 @@ mod tests {
                 0,
                 None,
                 0,
+                None,
                 None,
                 None,
             ),
@@ -5084,6 +5103,7 @@ mod tests {
                 0,
                 None,
                 None,
+                None,
             ),
             "a buffer edit refills buffered pages"
         );
@@ -5104,6 +5124,7 @@ mod tests {
                 1,
                 None,
                 0,
+                None,
                 None,
                 None,
             ),
@@ -5128,6 +5149,7 @@ mod tests {
                 1,
                 None,
                 None,
+                None,
             ),
             "a change of the printed diagnostic messages refills buffered pages"
         );
@@ -5149,6 +5171,7 @@ mod tests {
                 None,
                 0,
                 blame,
+                None,
                 None,
             )
         };
@@ -5186,6 +5209,7 @@ mod tests {
                 0,
                 None,
                 None,
+                None,
             )
         };
         assert_ne!(
@@ -5198,6 +5222,45 @@ mod tests {
             lit(12),
             "one moving to another annotation leaves the pool's version, since each \
                  page carries where it lights in its own"
+        );
+    }
+
+    /// A set of line notes that lands refills buffered pages, as does a set
+    /// that goes, and the same set keeps them. A file's first set, of the
+    /// unedited text's revision 0, refills pages that drew none.
+    #[test]
+    fn editor_page_content_version_tracks_the_marks() {
+        let version = |marks| {
+            editor_page_content_version(
+                true,
+                3,
+                None,
+                Some(10),
+                0,
+                false,
+                0,
+                0.0,
+                DiffDials::shipped(),
+                0,
+                PaintVersion::default(),
+                0,
+                None,
+                0,
+                None,
+                None,
+                marks,
+            )
+        };
+
+        assert_eq!(
+            [version(Some(5)), version(None)].map(|other| other == version(Some(0))),
+            [false, false],
+            "(a set of a later revision, no set) against a file's first set",
+        );
+        assert_eq!(
+            version(Some(4)),
+            version(Some(4)),
+            "the same set keeps the pages"
         );
     }
 }

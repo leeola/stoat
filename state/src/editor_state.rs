@@ -6,6 +6,7 @@ use crate::{
     diff_map::GutterMark,
     display_map::{CachedHighlightEndpoints, CreaseId, DisplayMap, DisplayPoint, DisplaySnapshot},
     editor_view,
+    line_marks::LineMarks,
     minimap::density::Density,
     multi_buffer::{MultiBuffer, ShownRange},
     selection::SelectionsCollection,
@@ -443,6 +444,12 @@ pub struct EditorState {
     /// items when a document first lands in the editor, and drops a record
     /// once its fold is gone. Transient state, not persisted.
     pub list_tails: Vec<ListTailFold>,
+    /// The notes the editor draws after the ends of its lines, such as the
+    /// size of each container of a structured file in Data View.
+    ///
+    /// `None` while no source notes the buffer. Transient state, not
+    /// persisted.
+    pub marks: Option<Arc<LineMarks>>,
     /// Where a conflict view's MergeGrid placed its columns in the last
     /// render, which the status row splits its runs under.
     ///
@@ -544,6 +551,7 @@ impl EditorState {
             parse: None,
             data_creases: (0, Vec::new()),
             list_tails: Vec::new(),
+            marks: None,
             conflict_layout: None,
             cursor_screen_cell: None,
             ghost_cursor_cell: None,

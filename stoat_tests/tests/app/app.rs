@@ -50,6 +50,7 @@ use stoat::{
     key_hints::HintRow,
     keymap::{Keymap, KeymapState, StateValue},
     keymap_state::{ActiveModal, StoatKeymapState, active_modal},
+    line_marks::{LineMarks, LineNote, NoteKind},
     lsp::requests::RenameInputState,
     minimap::{
         MinimapDrag,
@@ -7763,6 +7764,38 @@ fn a_focused_pane_repaints_when_an_input_it_reads_moves() {
             "{change} repaints the focused pane alone"
         );
     }
+}
+
+/// A set of line notes that lands on a steady pane repaints that pane alone.
+/// A file's first set has the revision 0 of its unedited text, and the pane
+/// tells it from no set all the same.
+#[test]
+fn a_set_of_notes_that_lands_repaints_its_pane() {
+    let mut h = stoat::test_harness::TestHarness::default();
+    split_pair(&mut h);
+    let _ = h.stoat.render();
+
+    let painted_before = h.stoat.pane_paints;
+    let editor = app::focused_editor_mut(&mut h.stoat).expect("an editor");
+    let at = editor
+        .display_map
+        .buffer_snapshot()
+        .anchor_at(0, Bias::Right);
+    editor.marks = Some(Arc::new(LineMarks {
+        revision: 0,
+        notes: vec![LineNote {
+            at,
+            kind: NoteKind::Quiet,
+            text: "a note".to_string(),
+        }],
+    }));
+    let _ = h.stoat.render();
+
+    assert_eq!(
+        h.stoat.pane_paints - painted_before,
+        1,
+        "the noted pane repaints alone"
+    );
 }
 
 /// The bytes the status lane held in the last frame.
@@ -16284,6 +16317,7 @@ fn an_edit_or_a_fold_refills_pooled_pages_and_the_minimap_window() {
                 0,
                 None,
                 0,
+                None,
                 None,
                 None,
             ),

@@ -156,6 +156,14 @@ pub struct PaneCacheKey {
     /// The terminal a terminal pane shows and its painted selection, hashed.
     /// Zero for any other pane.
     pub terminal: u64,
+    /// The revision of the line notes an editor pane draws, and `None` for a
+    /// pane with none.
+    ///
+    /// A landing hands the editor a new set while the text holds still, so
+    /// no version of the buffer moves with it. A file's first set has the
+    /// revision 0 of its unedited text, which a pane with no notes must not
+    /// share.
+    pub marks: Option<u64>,
 }
 
 /// One pane's last content paint, held so a frame whose key still matches puts
@@ -445,6 +453,7 @@ mod tests {
             blame: None,
             stack: 0,
             terminal: 0,
+            marks: None,
         }
     }
 
@@ -457,7 +466,7 @@ mod tests {
     #[test]
     fn each_field_tells_two_keys_apart() {
         let base = key(PaintVersion::default());
-        let moved: [(&str, PaneCacheKey); 29] = [
+        let moved: [(&str, PaneCacheKey); 30] = [
             (
                 "buffer",
                 PaneCacheKey {
@@ -646,6 +655,13 @@ mod tests {
                 "terminal",
                 PaneCacheKey {
                     terminal: 1,
+                    ..base
+                },
+            ),
+            (
+                "marks",
+                PaneCacheKey {
+                    marks: Some(0),
                     ..base
                 },
             ),

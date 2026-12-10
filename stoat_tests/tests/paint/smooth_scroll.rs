@@ -1856,7 +1856,7 @@ fn fold_chip_page(dim: f32) -> (Vec<Command>, bool, i16) {
         Some(rich),
         None,
     )
-    .fold_chips(Some(RowMetrics {
+    .pixel_rows(Some(RowMetrics {
         cell: [9, 18],
         scale: 1.0,
     }));

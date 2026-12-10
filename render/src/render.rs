@@ -34,6 +34,7 @@ pub mod job_glance;
 pub mod job_list;
 pub(crate) mod job_tray;
 pub(crate) mod jumplist_picker;
+pub(crate) mod line_marks;
 pub(crate) mod location_picker;
 pub mod modal_surfaces;
 pub mod paint;
