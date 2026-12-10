@@ -68,6 +68,7 @@ use stoat_state::{
     diff_changes::{self, DiffChangesId, DiffChangesState},
     display_map::PaintVersion,
     editor_state::{EditorId, EditorState},
+    line_marks,
     pane::{Pane, Placement, View},
     term_session::{TermId, TermSession},
 };
@@ -208,7 +209,7 @@ pub(crate) fn pane_cache_key(
         blame: pane.blames(editor).then_some(frame.blame.epoch),
         stack: 0,
         terminal: 0,
-        marks: editor.marks.as_ref().map(|marks| marks.revision),
+        marks: line_marks::stamp(editor.marks.as_deref(), &editor.list_tails),
     })
 }
 
@@ -301,7 +302,7 @@ fn terminal_cache_key(
         blame: None,
         stack: 0,
         terminal: terminal.finish(),
-        marks: None,
+        marks: 0,
     })
 }
 
@@ -463,7 +464,7 @@ fn stack_cache_key(
         blame: None,
         stack: stack.finish(),
         terminal: 0,
-        marks: None,
+        marks: 0,
     })
 }
 

@@ -585,11 +585,13 @@ pub fn render_editor_with_overlay(
         }
     }
 
-    let notes = editor
-        .marks
-        .as_ref()
-        .map(|marks| line_marks::notes_in_view(marks, &snapshot, editor.scroll_row, end_row))
-        .unwrap_or_default();
+    let notes = line_marks::notes_in_view(
+        editor.marks.as_deref(),
+        &editor.list_tails,
+        &snapshot,
+        editor.scroll_row,
+        end_row,
+    );
     line_marks::paint_notes(
         &notes,
         &snapshot,

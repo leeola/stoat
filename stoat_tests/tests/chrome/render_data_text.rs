@@ -765,6 +765,33 @@ fn a_pooled_page_draws_the_same_notes() {
     );
 }
 
+/// A pooled page draws the counts of a folded tail as the live grid draws
+/// them, on the list's opening line and on its closing line.
+#[test]
+fn a_pooled_page_draws_the_tail_counts() {
+    let items: Vec<String> = (1..=500).map(|n| format!("  {n}")).collect();
+    let text = format!("[\n{}\n]\n", items.join(",\n"));
+    let mut h = in_pixels(120, "records.json", text.as_bytes());
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    h.stoat.set_apc_tx(tx);
+    h.snapshot();
+    let area = focused_area(&h);
+    let gutter = text_origin(&h)[0] - area.x as i16 * 16;
+
+    apc_emit::emit_smooth_scroll(&mut h.stoat);
+    h.settle();
+    let page = first_page(drain_apc(&mut rx), focused_pool(&h));
+    let counts = [
+        "500 items \u{b7} showing 3",
+        "\u{2026} 497 folded \u{b7} z a opens \u{b7} a page at a time",
+    ];
+
+    assert_eq!(
+        [0, 4].map(|row| marks_at(page.clone(), [gutter, row * 16])),
+        counts.map(|text| vec![([0, 0], note_run(16 + NOTE_GAP, text, NOTE))]),
+    );
+}
+
 /// A key that one record of three holds notes that record's line as the
 /// StructText board draws a schema note, one italic caption run in the
 /// warning color behind the tree view's up triangle, 24 px past the line.

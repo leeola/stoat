@@ -24,7 +24,8 @@ use ratatui::{
 use std::{borrow::Cow, ops::Range};
 use stoat_state::{
     display_map::DisplaySnapshot,
-    line_marks::{LineMarks, NoteKind},
+    line_marks::{self, LineMarks, NoteKind},
+    structured::ListTailFold,
     theme::{Theme, TypeRole, scope},
 };
 use stoat_widgets::{ApcScene, text_run::TextRun};
@@ -33,23 +34,30 @@ use stoat_widgets::{ApcScene, text_run::TextRun};
 const NOTE_GAP_PX: u16 = 24;
 
 /// The notes of `marks` on the lines that display rows `scroll_row..end_row`
-/// of `snapshot` end, in line order.
+/// of `snapshot` end, in line order, with the counts of the folded list
+/// `tails` over them.
 ///
 /// Only the lines a row ends are resolved, so a fold over thousands of noted
 /// lines costs nothing.
+///
+/// See also:
+/// - [`line_marks::with_list_tails`] for how a tail's counts take a line.
 pub(crate) fn notes_in_view(
-    marks: &LineMarks,
+    marks: Option<&LineMarks>,
+    tails: &[ListTailFold],
     snapshot: &DisplaySnapshot,
     scroll_row: u32,
     end_row: u32,
 ) -> Vec<(u32, NoteKind, String)> {
     let buffer = snapshot.buffer_snapshot();
-    let mut notes: Vec<_> = line_runs(&line_end_rows(snapshot, scroll_row, end_row))
-        .into_iter()
-        .flat_map(|rows| marks.notes_in(buffer, rows))
-        .collect();
+    let mut notes: Vec<_> = marks.map_or_else(Vec::new, |marks| {
+        line_runs(&line_end_rows(snapshot, scroll_row, end_row))
+            .into_iter()
+            .flat_map(|rows| marks.notes_in(buffer, rows))
+            .collect()
+    });
     notes.sort_by_key(|(line, ..)| *line);
-    notes
+    line_marks::with_list_tails(notes, tails, buffer)
 }
 
 /// Paint each of `notes` after the end of its line, on the line's last row in
@@ -229,7 +237,7 @@ mod tests {
         for (y, line) in text.lines().enumerate() {
             buf.set_string(0, y as u16, line, Style::default());
         }
-        let notes = notes_in_view(&marks, &snapshot, 0, 3);
+        let notes = notes_in_view(Some(&marks), &[], &snapshot, 0, 3);
         let theme = Theme::empty();
         paint_notes(
             &notes,

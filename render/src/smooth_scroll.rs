@@ -72,6 +72,7 @@ use stoat_state::{
     keymap::ActionKeys,
     line_marks::{LineMarks, NoteKind},
     picker::RowStart,
+    structured::ListTailFold,
     symbol_finder::SymbolFinder,
     theme_colors::{BlameColors, RichGutterColors, SeverityColors},
     user_command::run::CliSpecState,
@@ -591,16 +592,20 @@ fn page_fold_chips(
     mem::take(scene.buffer())
 }
 
-/// The notes of the gutter's [`PageGutter::marks`] on the lines that display
-/// rows `rows` of a page end, in line order.
+/// The notes of the gutter's [`PageGutter::marks`] and its folded list tails
+/// on the lines that display rows `rows` of a page end, in line order.
 fn page_notes(
     snapshot: &DisplaySnapshot,
     rows: Range<u32>,
     gutter: &PageGutter,
 ) -> Vec<(u32, NoteKind, String)> {
-    gutter.marks.as_ref().map_or_else(Vec::new, |marks| {
-        line_marks::notes_in_view(marks, snapshot, rows.start, rows.end)
-    })
+    line_marks::notes_in_view(
+        gutter.marks.as_deref(),
+        &gutter.list_tails,
+        snapshot,
+        rows.start,
+        rows.end,
+    )
 }
 
 /// The frames of `notes`, the notes of a page whose `rows` show their text in
@@ -753,6 +758,9 @@ pub struct PageGutter {
     /// The notes a plain editor's page draws after the ends of its lines, or
     /// `None` for a page that draws none.
     marks: Option<Arc<LineMarks>>,
+    /// The lists of a plain editor whose tails stand folded, whose counts a
+    /// page notes over [`Self::marks`].
+    list_tails: Vec<ListTailFold>,
 }
 
 /// The Blame Column inputs that a blamed pane's page paints from, resolved on
@@ -809,6 +817,7 @@ impl PageGutter {
             pixel_rows: None,
             fold_lane: false,
             marks: None,
+            list_tails: Vec::new(),
         }
     }
 
@@ -870,6 +879,15 @@ impl PageGutter {
     /// diagnostic message.
     pub fn marks(self, marks: Option<Arc<LineMarks>>) -> PageGutter {
         PageGutter { marks, ..self }
+    }
+
+    /// This gutter with the lists whose tails stand folded in a plain editor,
+    /// so a page notes their counts on their opening and closing lines as the
+    /// live grid does.
+    ///
+    /// Empty until set.
+    pub fn list_tails(self, list_tails: Vec<ListTailFold>) -> PageGutter {
+        PageGutter { list_tails, ..self }
     }
 
     /// This gutter with a fold-arrow lane before its rule, laid out and drawn

@@ -136,6 +136,7 @@ pub struct ParseFacts {
 ///
 /// See also:
 /// - [`page_list_tail`], which the fold key runs on the closing line to show a page more.
+#[derive(Clone, Debug)]
 pub struct ListTailFold {
     /// The list's opening bracket.
     pub open: Anchor,

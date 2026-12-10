@@ -350,17 +350,22 @@ fn a_diff_view_keeps_no_arrow_lane_from_the_text() {
 }
 
 /// A list of more than 200 items opens on its first three items and its
-/// closing line, which keeps its own number.
+/// closing line, which keeps its own number. The opening line counts the
+/// items shown, and the closing line counts the ones folded.
 #[test]
 fn a_list_past_200_items_opens_showing_three() {
     let mut h = open_data("records.json", &numbers(500));
     h.stoat.settings.editor_line_numbers = Some(LineNumbers::Absolute);
+    let (opening, closing) = (
+        format!("[   {}", showing(500, 3)),
+        format!("]   {}", folded(497)),
+    );
     let rows = [
-        ("1", "[   array \u{b7} 500 items"),
+        ("1", opening.as_str()),
         ("2", "  1,"),
         ("3", "  2,"),
         ("4", "  3,"),
-        ("502", "]"),
+        ("502", closing.as_str()),
     ];
 
     assert_eq!(
@@ -381,6 +386,32 @@ fn the_fold_key_on_the_closing_line_shows_a_page_more() {
     assert_eq!(
         (tails(&mut h), display_rows(&mut h)),
         (vec![(500, 203)], 205)
+    );
+}
+
+/// A page the fold key opens counts on the notes of the list's opening and
+/// closing lines.
+#[test]
+fn the_notes_count_down_after_a_page_opens() {
+    let mut h = open_data("records.json", &numbers(500));
+    h.stoat.settings.editor_line_numbers = Some(LineNumbers::Absolute);
+    let row = |h: &mut TestHarness, number: &str| {
+        numbered(h)
+            .into_iter()
+            .find(|(at, _)| at == number)
+            .map(|(_, text)| text)
+    };
+    let before = [row(&mut h, "1"), row(&mut h, "502")];
+    h.type_keys("j j j j z a g g");
+    let opening = row(&mut h, "1");
+    h.type_keys("g e");
+
+    assert_eq!(
+        [before, [opening, row(&mut h, "502")]],
+        [(3, 497), (203, 297)].map(|(shown, hidden)| [
+            Some(format!("[   {}", showing(500, shown))),
+            Some(format!("]   {}", folded(hidden))),
+        ]),
     );
 }
 
@@ -465,8 +496,8 @@ fn a_last_item_on_the_closing_line_keeps_that_line_in_view() {
         shown(&mut h),
         noted(
             "[\n  1,\n  2,\n  3,\n  500]",
-            &[0],
-            &["array \u{b7} 500 items"]
+            &[0, 4],
+            &[showing(500, 3).as_str(), folded(497).as_str()]
         )
     );
 }
@@ -685,6 +716,17 @@ fn noted(text: &str, at: &[usize], notes: &[&str]) -> Vec<String> {
         rows[line].push_str(note);
     }
     rows
+}
+
+/// The note of the opening line of a list of `total` items whose first
+/// `shown` stand before its folded tail.
+fn showing(total: usize, shown: usize) -> String {
+    format!("{total} items \u{b7} showing {shown}")
+}
+
+/// The note of the closing line of a list whose tail folds `hidden` items.
+fn folded(hidden: usize) -> String {
+    format!("\u{2026} {hidden} folded \u{b7} z a opens \u{b7} a page at a time")
 }
 
 /// The rows Data View draws for [`ORDERS`]. Each of the six keys that only the

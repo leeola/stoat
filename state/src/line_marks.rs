@@ -7,9 +7,15 @@
 //!
 //! A set stands until its source hands over the next one. Each note's anchor
 //! keeps it on its line through the edits made in the meantime.
+//!
+//! A list whose tail an editor holds folded notes its lines from the fold, so
+//! they count on as the fold key pages and need no new set.
 
-use crate::multi_buffer::MultiBufferSnapshot;
-use std::ops::Range;
+use crate::{cell_text, multi_buffer::MultiBufferSnapshot, structured::ListTailFold};
+use std::{
+    hash::{DefaultHasher, Hash, Hasher},
+    ops::Range,
+};
 use stoat_text::Anchor;
 
 /// How much a note asks of the reader, which sets the color it draws in.
@@ -83,12 +89,72 @@ impl LineMarks {
     }
 }
 
+/// `notes`, the notes of some lines in line order, with the notes of each
+/// list of `tails` whose tail stands folded.
+///
+/// The list's opening line reads how many items the list holds and shows, such
+/// as `48,210 items · showing 3`, in place of its size note. Its closing line
+/// reads how many stand folded and how to open them. A tail's note is quiet,
+/// so a heavier note on its line keeps the line.
+///
+/// The lines are those of the tails' anchors in `snapshot`, whether or not
+/// `notes` were read for them, so a caller draws only the lines it reads.
+pub fn with_list_tails(
+    mut notes: Vec<(u32, NoteKind, String)>,
+    tails: &[ListTailFold],
+    snapshot: &MultiBufferSnapshot,
+) -> Vec<(u32, NoteKind, String)> {
+    let rope = snapshot.rope();
+    let line = |at: &Anchor| rope.offset_to_point(snapshot.resolve_anchor(at)).row;
+    for tail in tails {
+        let shown = format!(
+            "{} items \u{b7} showing {}",
+            cell_text::grouped(tail.total),
+            cell_text::grouped(tail.shown)
+        );
+        let folded = format!(
+            "\u{2026} {} folded \u{b7} z a opens \u{b7} a page at a time",
+            cell_text::grouped(tail.total.saturating_sub(tail.shown))
+        );
+        overlay(&mut notes, line(&tail.open), shown);
+        overlay(&mut notes, line(&tail.close), folded);
+    }
+    notes
+}
+
+/// A stamp of the notes an editor draws from `marks` and its folded list
+/// `tails`, which moves when a set lands, when the notes go, and when a tail
+/// pages.
+///
+/// A pane's cache key holds it. A set read from a file's unedited text has
+/// the revision 0, and the stamp of no set differs from that set's stamp.
+pub fn stamp(marks: Option<&LineMarks>, tails: &[ListTailFold]) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    marks.map(|marks| marks.revision).hash(&mut hasher);
+    tails.len().hash(&mut hasher);
+    for tail in tails {
+        (tail.total, tail.shown).hash(&mut hasher);
+    }
+    hasher.finish()
+}
+
+/// Sets `text` as the quiet note of `line` in `notes`, unless a heavier note
+/// stands there.
+fn overlay(notes: &mut Vec<(u32, NoteKind, String)>, line: u32, text: String) {
+    match notes.binary_search_by_key(&line, |(line, ..)| *line) {
+        Ok(index) if notes[index].1 > NoteKind::Quiet => {},
+        Ok(index) => notes[index] = (line, NoteKind::Quiet, text),
+        Err(index) => notes.insert(index, (line, NoteKind::Quiet, text)),
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{LineMarks, LineNote, NoteKind};
+    use super::{LineMarks, LineNote, NoteKind, stamp, with_list_tails};
     use crate::{
         buffer::{BufferId, SharedBuffer, TextBuffer},
         multi_buffer::{MultiBuffer, MultiBufferSnapshot},
+        structured::ListTailFold,
     };
     use std::sync::{Arc, RwLock};
     use stoat_text::Bias;
@@ -123,6 +189,81 @@ mod tests {
             marks.notes_in(&multi.snapshot(), 0..2),
             [(1, NoteKind::Quiet, "root".to_string())],
         );
+    }
+
+    /// A folded tail's counts take its opening line's quiet note and stand
+    /// on its closing line. A second tail's lines hold a warning and an
+    /// error, which keep them.
+    #[test]
+    fn a_list_tail_replaces_the_opening_note_and_adds_the_closing_one() {
+        let (_, multi) = buffer(LINES);
+        let snapshot = multi.snapshot();
+        let tails = [
+            tail(&snapshot, (0, 6), 48_210, 3),
+            tail(&snapshot, (9, 12), 500, 203),
+        ];
+        let notes = marks(&snapshot).notes_in(&snapshot, 0..5);
+
+        assert_eq!(
+            with_list_tails(notes, &tails, &snapshot),
+            [
+                (0, NoteKind::Quiet, "48,210 items \u{b7} showing 3"),
+                (1, NoteKind::Quiet, "2 items \u{b7} empty array"),
+                (
+                    2,
+                    NoteKind::Quiet,
+                    "\u{2026} 48,207 folded \u{b7} z a opens \u{b7} a page at a time"
+                ),
+                (3, NoteKind::Warning, "only in 2 of 3"),
+                (4, NoteKind::Error, "past the view"),
+            ]
+            .map(|(line, kind, text)| (line, kind, text.to_string())),
+        );
+    }
+
+    /// The stamp moves with the set's revision and with each tail's counts,
+    /// and no set stamps apart from a file's first set.
+    #[test]
+    fn the_stamp_moves_with_the_revision_and_each_tail() {
+        let (_, multi) = buffer(LINES);
+        let snapshot = multi.snapshot();
+        let set = |revision| LineMarks {
+            revision,
+            notes: Vec::new(),
+        };
+        let tails = [tail(&snapshot, (0, 6), 500, 3)];
+        let paged = [tail(&snapshot, (0, 6), 500, 203)];
+        let first = stamp(Some(&set(0)), &tails);
+
+        assert_eq!(
+            [
+                stamp(None, &tails),
+                stamp(Some(&set(1)), &tails),
+                stamp(Some(&set(0)), &paged),
+                stamp(Some(&set(0)), &[]),
+                stamp(Some(&set(0)), &tails),
+            ]
+            .map(|other| other == first),
+            [false, false, false, false, true],
+        );
+    }
+
+    /// A list of `total` items that opens at offset `open` and closes at
+    /// offset `close`, its tail folded past `shown` items.
+    fn tail(
+        snapshot: &MultiBufferSnapshot,
+        (open, close): (usize, usize),
+        total: usize,
+        shown: usize,
+    ) -> ListTailFold {
+        let at = |offset| snapshot.anchor_at(offset, Bias::Right);
+        ListTailFold {
+            open: at(open),
+            close: at(close),
+            start: at(open),
+            total,
+            shown,
+        }
     }
 
     fn buffer(text: &str) -> (SharedBuffer, MultiBuffer) {

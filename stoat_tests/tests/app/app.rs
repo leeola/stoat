@@ -16319,7 +16319,7 @@ fn an_edit_or_a_fold_refills_pooled_pages_and_the_minimap_window() {
                 0,
                 None,
                 None,
-                None,
+                0,
             ),
             display_map_stamp(buffer_version, paint_version),
         )

@@ -42,6 +42,7 @@ use stoat_state::{
     editor_view,
     git_status::{ShownRows, StatusDials},
     input_view::InputView,
+    line_marks,
     lsp::hover::HoverFrame,
     minimap::{
         LINES_PER_CELL, density, diff_view::diff_view_window, emit::minimap_view_window,
@@ -1460,7 +1461,7 @@ pub fn emit_smooth_scroll(stoat: &mut Stoat) {
             eol_page_stamp(editor.eol_cursor, &spans),
             blame,
             blame_selected.filter(|_| !split_gutter),
-            editor.marks.as_ref().map(|marks| marks.revision),
+            line_marks::stamp(editor.marks.as_deref(), &editor.list_tails),
         );
         // A conflict page draws the chip menu's pick buttons, which change no
         // buffer or paint version, so the open menu joins the page's version.
@@ -1544,7 +1545,8 @@ pub fn emit_smooth_scroll(stoat: &mut Stoat) {
         .cursor_line(fill_line)
         .pixel_rows(pixel_rows)
         .fold_lane(editor.has_data_folds())
-        .marks(editor.marks.clone());
+        .marks(editor.marks.clone())
+        .list_tails(editor.list_tails.clone());
         let diff_view = editor.diff_view;
         let mut rendered = Vec::new();
         let Refill {
@@ -2247,7 +2249,7 @@ pub fn emit_smooth_scroll(stoat: &mut Stoat) {
                 0,
                 None,
                 None,
-                editor.marks.as_ref().map(|marks| marks.revision),
+                line_marks::stamp(editor.marks.as_deref(), &editor.list_tails),
             );
             // A step between two matches in one file moves the mark and leaves
             // the text as it was, so the mark's line versions the pages too.
@@ -2279,7 +2281,8 @@ pub fn emit_smooth_scroll(stoat: &mut Stoat) {
             .page_icons(page_icons)
             .number_column(number_column)
             .target_line(target_line)
-            .marks(editor.marks.clone());
+            .marks(editor.marks.clone())
+            .list_tails(editor.list_tails.clone());
 
             let mut rendered = Vec::new();
             let mut entered = pool::emit_into(
@@ -4371,9 +4374,9 @@ pub fn display_map_stamp(buffer_version: u64, paint_version: PaintVersion) -> u6
 /// splits carries the selection in its decoration version instead and takes
 /// `None` here.
 ///
-/// `marks` is the revision of the line notes the pages draw, or `None` for
-/// none, so a page refills when a new set lands or the notes go. A file's
-/// first set has the revision 0 of its unedited text.
+/// `marks` is the stamp of the line notes the pages draw, as
+/// [`line_marks::stamp`] makes it, so a page refills when a new set lands,
+/// when the notes go, and when a folded list's tail pages.
 #[allow(clippy::too_many_arguments)]
 pub fn editor_page_content_version(
     syntax_highlight: bool,
@@ -4392,7 +4395,7 @@ pub fn editor_page_content_version(
     eol_stamp: u64,
     blame: Option<u64>,
     blame_selected: Option<u32>,
-    marks: Option<u64>,
+    marks: u64,
 ) -> u64 {
     let mut hasher = DefaultHasher::new();
     (!syntax_highlight).hash(&mut hasher);
@@ -4918,7 +4921,7 @@ mod tests {
             0,
             None,
             None,
-            None,
+            0,
         );
         assert_eq!(
             base,
@@ -4939,7 +4942,7 @@ mod tests {
                 0,
                 None,
                 None,
-                None,
+                0,
             ),
             "identical inputs keep a buffered page cached"
         );
@@ -4962,7 +4965,7 @@ mod tests {
                 0,
                 None,
                 None,
-                None,
+                0,
             ),
             "a cursor-line move refills buffered pages"
         );
@@ -4985,7 +4988,7 @@ mod tests {
                 0,
                 None,
                 None,
-                None,
+                0,
             ),
             "switching to absolute numbering refills"
         );
@@ -5008,7 +5011,7 @@ mod tests {
                 0,
                 None,
                 None,
-                None,
+                0,
             ),
             "a wrap-width change refills buffered pages"
         );
@@ -5031,7 +5034,7 @@ mod tests {
                 0,
                 None,
                 None,
-                None,
+                0,
             ),
             "a diff-view hunk change refills buffered pages"
         );
@@ -5057,7 +5060,7 @@ mod tests {
                 0,
                 None,
                 None,
-                None,
+                0,
             ),
             "a soften step refills buffered pages rather than gliding stale colors"
         );
@@ -5080,7 +5083,7 @@ mod tests {
                 0,
                 None,
                 None,
-                None,
+                0,
             ),
             "a focus change to a dimmed pane refills buffered pages"
         );
@@ -5103,7 +5106,7 @@ mod tests {
                 0,
                 None,
                 None,
-                None,
+                0,
             ),
             "a buffer edit refills buffered pages"
         );
@@ -5126,7 +5129,7 @@ mod tests {
                 0,
                 None,
                 None,
-                None,
+                0,
             ),
             "a theme switch refills buffered pages"
         );
@@ -5149,7 +5152,7 @@ mod tests {
                 1,
                 None,
                 None,
-                None,
+                0,
             ),
             "a change of the printed diagnostic messages refills buffered pages"
         );
@@ -5172,7 +5175,7 @@ mod tests {
                 0,
                 blame,
                 None,
-                None,
+                0,
             )
         };
         assert_ne!(
@@ -5209,7 +5212,7 @@ mod tests {
                 0,
                 None,
                 None,
-                None,
+                0,
             )
         };
         assert_ne!(
@@ -5225,9 +5228,8 @@ mod tests {
         );
     }
 
-    /// A set of line notes that lands refills buffered pages, as does a set
-    /// that goes, and the same set keeps them. A file's first set, of the
-    /// unedited text's revision 0, refills pages that drew none.
+    /// Line notes under another stamp refill buffered pages, and notes under
+    /// the same stamp keep them.
     #[test]
     fn editor_page_content_version_tracks_the_marks() {
         let version = |marks| {
@@ -5253,14 +5255,9 @@ mod tests {
         };
 
         assert_eq!(
-            [version(Some(5)), version(None)].map(|other| other == version(Some(0))),
-            [false, false],
-            "(a set of a later revision, no set) against a file's first set",
-        );
-        assert_eq!(
-            version(Some(4)),
-            version(Some(4)),
-            "the same set keeps the pages"
+            [version(2), version(1)].map(|other| other == version(1)),
+            [false, true],
+            "(another stamp, the same stamp) against a stamp",
         );
     }
 }

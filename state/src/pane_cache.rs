@@ -156,14 +156,13 @@ pub struct PaneCacheKey {
     /// The terminal a terminal pane shows and its painted selection, hashed.
     /// Zero for any other pane.
     pub terminal: u64,
-    /// The revision of the line notes an editor pane draws, and `None` for a
-    /// pane with none.
+    /// The stamp of the line notes an editor pane draws, as
+    /// [`crate::line_marks::stamp`] makes it. Zero for any other pane.
     ///
-    /// A landing hands the editor a new set while the text holds still, so
-    /// no version of the buffer moves with it. A file's first set has the
-    /// revision 0 of its unedited text, which a pane with no notes must not
-    /// share.
-    pub marks: Option<u64>,
+    /// A landing hands the editor a new set while the text holds still, and
+    /// the fold key pages a folded list's tail with no edit, so no version of
+    /// the buffer moves with either.
+    pub marks: u64,
 }
 
 /// One pane's last content paint, held so a frame whose key still matches puts
@@ -453,7 +452,7 @@ mod tests {
             blame: None,
             stack: 0,
             terminal: 0,
-            marks: None,
+            marks: 0,
         }
     }
 
@@ -658,13 +657,7 @@ mod tests {
                     ..base
                 },
             ),
-            (
-                "marks",
-                PaneCacheKey {
-                    marks: Some(0),
-                    ..base
-                },
-            ),
+            ("marks", PaneCacheKey { marks: 1, ..base }),
         ];
 
         for (field, other) in moved {
