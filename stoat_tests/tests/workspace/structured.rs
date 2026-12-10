@@ -1,12 +1,11 @@
-use std::{path::Path, sync::Arc, time::Duration};
+use std::{sync::Arc, time::Duration};
 use stoat::{
     action_handlers,
     buffer::BufferId,
-    buffer_lifecycle,
     data_view::DataFormat,
     structured::{self, ParseFacts},
     table,
-    test_harness::{self, TestHarness},
+    test_harness::TestHarness,
 };
 use stoat_action::{SetTheme, ShowDataView, ShowText, SplitRight, TableView};
 
@@ -402,39 +401,20 @@ fn holds_stored_facts(h: &TestHarness, buffer: BufferId) -> Vec<bool> {
 }
 
 /// A landed parse gives the file's editor its facts, which count the
-/// document's records and say whether the buffer refuses edits, as a gzip
-/// file's decompressed text does.
+/// document's problems and records.
 #[test]
 fn a_landed_parse_gives_the_files_editor_its_facts() {
-    let landed = |name: &str, bytes: &[u8]| {
-        let mut h = TestHarness::with_size(120, 30);
-        let path = Path::new("/test").join(name);
-        h.fake_fs().insert_file(&path, bytes);
-        h.open_file(&path);
-        h.settle();
-        buffer_lifecycle::install_pending_opens(&mut h.stoat);
-        h.settle();
-        let buffer = h
-            .stoat
-            .active_workspace()
-            .focused_buffer()
-            .expect("a buffer");
-        facts(&h, buffer)
-    };
-    let read = |read_only| ParseFacts {
-        format: DataFormat::Json,
-        errors: 0,
-        warnings: 0,
-        shape: "1 record".to_string(),
-        read_only,
-    };
+    let mut h = TestHarness::with_size(120, 30);
+    let buffer = open(&mut h, "a.json", ORDERS);
 
     assert_eq!(
-        (
-            landed("a.json", ORDERS.as_bytes()),
-            landed("b.json.gz", &test_harness::gzip(ORDERS.as_bytes())),
-        ),
-        (vec![Some(read(false))], vec![Some(read(true))]),
+        facts(&h, buffer),
+        [Some(ParseFacts {
+            format: DataFormat::Json,
+            errors: 0,
+            warnings: 0,
+            shape: "1 record".to_string(),
+        })],
     );
 }
 

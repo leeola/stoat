@@ -327,8 +327,9 @@ pub(crate) fn render_pane(
                         scene,
                     );
                 }
-                // The boards draw no ring under the strip, whose gzip words
-                // carry a gzip file's read-only mark.
+                // The boards draw no ring under the strip. The Text strip marks
+                // a gzip file's text read only with its gzip words, and the
+                // Structured strip marks any read-only buffer `read only`.
                 if !editor.diff_view
                     && editor.conflict_view.is_none()
                     && strip.is_none()

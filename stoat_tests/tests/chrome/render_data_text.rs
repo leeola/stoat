@@ -3,8 +3,12 @@ use ratatui::{
     layout::Rect,
     style::{Color, Modifier},
 };
+use std::path::Path;
 use stoat::{
-    action_handlers, pane::View, table::TABLE_RUN_DEBOUNCE, test_harness::TestHarness,
+    action_handlers, buffer_lifecycle,
+    pane::View,
+    table::TABLE_RUN_DEBOUNCE,
+    test_harness::{self, TestHarness},
     theme_colors::dim_rgb,
 };
 use stoat_action::SetTheme;
@@ -35,6 +39,11 @@ const MUTED: [u8; 3] = [0x83, 0x8a, 0x98];
 const CHORD: [u8; 3] = [0x6c, 0xc7, 0xd6];
 const GAP_RULE: [u8; 3] = [0x3e, 0x43, 0x4e];
 
+/// ermine_night's colors for a parse's error and warning counts, as the
+/// StructTextErrors board draws them.
+const ERROR_COUNT: [u8; 3] = [0xf2, 0x77, 0x7f];
+const WARNING_COUNT: [u8; 3] = [0xe8, 0xbd, 0x6a];
+
 /// ermine_night's colors for a data file's tokens, as the StructText and
 /// StructTextRon boards draw them.
 const KEY: Color = Color::Rgb(0x7f, 0xb0, 0xff);
@@ -50,6 +59,10 @@ const TYPE_NAME: Color = Color::Rgb(0xe8, 0xbd, 0x6a);
 const ERROR: Color = Color::Rgb(0xf2, 0x77, 0x7f);
 
 const ORDER: &str = "{\n  \"id\": 10245,\n  \"status\": \"shipped\"\n}\n";
+
+/// [`ORDER`] with a comment, which JSON does not define, and a trailing comma,
+/// which breaks its grammar.
+const BROKEN_ORDER: &str = "// shipped\n{\n  \"id\": 10245,\n  \"status\": \"shipped\",\n}\n";
 
 /// A RON struct with a comment, an escape, a literal, a named payload, and a
 /// stray byte where an entry should start.
@@ -302,43 +315,106 @@ fn the_structured_strip_places_its_box_and_rule_in_px() {
 /// key color.
 ///
 /// The harness draws type at a full cell, 16 sixteenths a char, and 10, 8, and
-/// 6 px of a 9 px cell are 18, 14, and 11 sixteenths. The tail's 1144
-/// sixteenths hold 41 chars of hints, 17 of status, 8 of shape, two rules, and
+/// 6 px of a 9 px cell are 18, 14, and 11 sixteenths. The tail's 1112
+/// sixteenths hold 41 chars of hints, 17 of status, 6 of shape, two rules, and
 /// four gaps.
 #[test]
 fn the_structured_strip_sets_its_words_at_the_board_gaps() {
     let h = structured_in_pixels();
     let area = focused_area(&h);
-    let tail = area.width as i16 * 16 - 18 - 1144;
-    let run = |col, text: &str, color, bold| (col, text.to_string(), color, bold);
+    let tail = area.width as i16 * 16 - 18 - 1112;
 
     assert_eq!(
         strip_runs(&h, area),
         [
-            run(18, "json", FORMAT_WORD, true),
-            run(96, "view", MUTED, false),
-            run(185, "text", LIT_WORD, false),
-            run(271, "tree", MUTED, false),
-            run(357, "table", MUTED, false),
-            run(tail, "parsed \u{b7} 0 errors", MUTED, false),
-            run(tail + 286, "\u{2502}", GAP_RULE, false),
-            run(tail + 316, "1 object", MUTED, false),
-            run(tail + 458, "\u{2502}", GAP_RULE, false),
-            run(tail + 488, "z a", CHORD, false),
-            run(tail + 536, " fold \u{b7} ", MUTED, false),
-            run(tail + 664, "]d", CHORD, false),
-            run(tail + 696, " next error \u{b7} ", MUTED, false),
-            run(tail + 920, "Space T c", CHORD, false),
-            run(tail + 1064, " view", MUTED, false),
-        ],
+            left_runs(),
+            plain_runs(&[
+                (tail, "parsed \u{b7} 0 errors", MUTED),
+                (tail + 286, "\u{2502}", GAP_RULE),
+                (tail + 316, "2 keys", MUTED),
+                (tail + 426, "\u{2502}", GAP_RULE),
+                (tail + 456, "z a", CHORD),
+                (tail + 504, " fold \u{b7} ", MUTED),
+                (tail + 632, "]d", CHORD),
+                (tail + 664, " next error \u{b7} ", MUTED),
+                (tail + 888, "Space T c", CHORD),
+                (tail + 1032, " view", MUTED),
+            ]),
+        ]
+        .concat(),
     );
 }
 
-/// An unfocused pane's Structured strip fades its words, its box, and its rule
-/// toward the surface as the pane's colors do.
+/// Under pixel rows a parse with problems sets the count of its errors and of
+/// its warnings in their colors 8 px apart, then a rule, what the parse
+/// recovered, another rule, and the hints that walk and fix the problems.
+///
+/// The tail's 1606 sixteenths hold 7 chars of errors, 9 of warnings, 25 of
+/// recovered words, 53 of hints, two rules, and five gaps.
+#[test]
+fn a_problem_strip_sets_its_counts_in_their_colors() {
+    let h = in_pixels(140, "order.json", BROKEN_ORDER.as_bytes());
+    let area = focused_area(&h);
+    let tail = area.width as i16 * 16 - 18 - 1606;
+
+    assert_eq!(
+        strip_runs(&h, area),
+        [
+            left_runs(),
+            plain_runs(&[
+                (tail, "1 error", ERROR_COUNT),
+                (tail + 126, "1 warning", WARNING_COUNT),
+                (tail + 284, "\u{2502}", GAP_RULE),
+                (tail + 314, "recovered \u{b7} 2 keys parsed", MUTED),
+                (tail + 728, "\u{2502}", GAP_RULE),
+                (tail + 758, "]d [d", CHORD),
+                (tail + 838, " next / prev \u{b7} ", MUTED),
+                (tail + 1078, "Space T a", CHORD),
+                (tail + 1222, " fix \u{b7} ", MUTED),
+                (tail + 1334, "Space T A", CHORD),
+                (tail + 1478, " fix all", MUTED),
+            ]),
+        ]
+        .concat(),
+    );
+}
+
+/// Under pixel rows a gzip file's strip sets `read only` 8 px past the
+/// switch's box, and the hints of the views that leave its text alone.
+///
+/// The switch ends at 448 sixteenths, and the tail's 1032 sixteenths hold 17
+/// chars of status, 6 of shape, 36 of hints, two rules, and four gaps.
+#[test]
+fn a_read_only_strip_sets_read_only_past_the_switch() {
+    let h = in_pixels(120, "order.json.gz", &test_harness::gzip(ORDER.as_bytes()));
+    let area = focused_area(&h);
+    let tail = area.width as i16 * 16 - 18 - 1032;
+
+    assert_eq!(
+        strip_runs(&h, area),
+        [
+            left_runs(),
+            plain_runs(&[
+                (462, "read only", MUTED),
+                (tail, "parsed \u{b7} 0 errors", MUTED),
+                (tail + 286, "\u{2502}", GAP_RULE),
+                (tail + 316, "2 keys", MUTED),
+                (tail + 426, "\u{2502}", GAP_RULE),
+                (tail + 456, "Space T c", CHORD),
+                (tail + 600, " tree \u{b7} ", MUTED),
+                (tail + 728, "Space T y", CHORD),
+                (tail + 872, " copy path", MUTED),
+            ]),
+        ]
+        .concat(),
+    );
+}
+
+/// An unfocused pane's Structured strip fades its words, its counts, its box,
+/// and its rule toward the surface as the pane's colors do.
 #[test]
 fn an_unfocused_structured_strip_fades_with_its_pane() {
-    let mut h = structured_in_pixels();
+    let mut h = in_pixels(140, "order.json", BROKEN_ORDER.as_bytes());
     h.stoat.settings.ui_inactive_dim = Some(0.5);
     let area = focused_area(&h);
     h.type_action("SplitDown()");
@@ -355,7 +431,8 @@ fn an_unfocused_structured_strip_fades_with_its_pane() {
         LIT_WORD,
         MUTED,
         MUTED,
-        MUTED,
+        ERROR_COUNT,
+        WARNING_COUNT,
         GAP_RULE,
         MUTED,
         GAP_RULE,
@@ -386,24 +463,16 @@ fn an_unfocused_structured_strip_fades_with_its_pane() {
 /// its rule, and one too narrow for the switch and its pads sets no word.
 ///
 /// The words left of the tail take 466 sixteenths with their pads, and the
-/// whole tail and its gap take 1158 more. So a pane 102 cells wide keeps every
-/// word, one 101 wide drops the status, one 30 wide keeps only the words left
+/// whole tail and its gap take 1126 more. So a pane 100 cells wide keeps every
+/// word, one 99 wide drops the status, one 30 wide keeps only the words left
 /// of the tail, and one 29 wide keeps none. Each island keeps a cell of the
 /// window at either side of its pane.
 #[test]
 fn a_narrowing_pixel_strip_drops_its_status_then_every_word() {
-    let texts = |pane_width: u16| {
-        let h = structured_in_pixels_at(pane_width + 2);
-        let area = focused_area(&h);
-        let texts: Vec<_> = strip_runs(&h, area)
-            .into_iter()
-            .map(|(_, text, ..)| text)
-            .collect();
-        (area.width, texts)
-    };
+    let texts = |pane_width: u16| pane_texts(&structured_in_pixels_at(pane_width + 2));
     let left = ["json", "view", "text", "tree", "table"];
     let shape = [
-        "1 object",
+        "2 keys",
         "\u{2502}",
         "z a",
         " fold \u{b7} ",
@@ -413,31 +482,65 @@ fn a_narrowing_pixel_strip_drops_its_status_then_every_word() {
         " view",
     ];
 
-    let words = |parts: &[&[&str]]| -> Vec<String> {
-        parts.concat().into_iter().map(str::to_string).collect()
-    };
-
     assert_eq!(
-        [102, 101, 30, 29].map(texts),
+        [100, 99, 30, 29].map(texts),
         [
             (
-                102,
-                words(&[&left, &["parsed \u{b7} 0 errors", "\u{2502}"], &shape]),
+                100,
+                owned(&[&left, &["parsed \u{b7} 0 errors", "\u{2502}"], &shape]),
             ),
-            (101, words(&[&left, &shape])),
-            (30, words(&[&left])),
+            (99, owned(&[&left, &shape])),
+            (30, owned(&[&left])),
             (29, vec![]),
         ],
     );
 }
 
+/// Under pixel rows a read-only buffer's strip keeps `read only` with the
+/// words left of its tail, so the tail's room starts past it and a pane too
+/// narrow for it sets no word.
+///
+/// The words left of the tail take 624 sixteenths with their pads, and the
+/// whole tail and its gap take 1046 more. So a pane 105 cells wide keeps every
+/// word, one 104 wide drops the status, one 39 wide keeps only the words left
+/// of the tail, and one 38 wide keeps none.
+#[test]
+fn a_narrowing_read_only_strip_keeps_read_only_with_its_left_words() {
+    let gzip = test_harness::gzip(ORDER.as_bytes());
+    let texts = |pane_width: u16| pane_texts(&in_pixels(pane_width + 2, "order.json.gz", &gzip));
+    let left = ["json", "view", "text", "tree", "table", "read only"];
+    let shape = [
+        "2 keys",
+        "\u{2502}",
+        "Space T c",
+        " tree \u{b7} ",
+        "Space T y",
+        " copy path",
+    ];
+
+    assert_eq!(
+        [105, 104, 39, 38].map(texts),
+        [
+            (
+                105,
+                owned(&[&left, &["parsed \u{b7} 0 errors", "\u{2502}"], &shape]),
+            ),
+            (104, owned(&[&left, &shape])),
+            (39, owned(&[&left])),
+            (38, vec![]),
+        ],
+    );
+}
+
 /// A landed parse repaints the strip with its document's facts, though the
-/// landing moves no buffer version.
+/// landing moves no buffer version. A comma that breaks the text turns the
+/// status into the count of its error and the shape into what the parse
+/// recovered.
 ///
 /// The minimap stays off, so the strip spans the window's first row.
 #[test]
 fn a_landed_parse_repaints_the_strip_with_its_facts() {
-    let mut h = TestHarness::with_size(120, 12);
+    let mut h = TestHarness::with_size(130, 12);
     h.stoat.minimap_override = Some(false);
     h.stoat.stoatty = false;
     let path = h.write_file("order.json", ORDER);
@@ -448,20 +551,21 @@ fn a_landed_parse_repaints_the_strip_with_its_facts() {
     let waiting = first_row(&h);
     h.advance_clock(TABLE_RUN_DEBOUNCE);
     h.snapshot();
-    let strip = |status: &str| {
+    let strip = |tail: &str| {
         let left = " json view  text  tree table";
-        let tail = format!(
-            "{status} \u{2502} 1 object \u{2502} z a fold \u{b7} ]d next error \u{b7} Space T c view"
-        );
-        let room = 120 - left.chars().count() - tail.chars().count() - 1;
+        let room = 130 - left.chars().count() - tail.chars().count() - 1;
         format!("{left}{}{tail} ", " ".repeat(room))
     };
 
     assert_eq!(
         (waiting, first_row(&h)),
         (
-            strip("parsed \u{b7} 0 errors"),
-            strip("parsed \u{b7} 1 error")
+            strip(
+                "parsed \u{b7} 0 errors \u{2502} 2 keys \u{2502} z a fold \u{b7} ]d next error \u{b7} Space T c view"
+            ),
+            strip(
+                "1 error \u{2502} recovered \u{b7} 2 keys parsed \u{2502} ]d [d next / prev \u{b7} Space T a fix \u{b7} Space T A fix all"
+            ),
         ),
     );
 }
@@ -476,6 +580,12 @@ fn structured_in_pixels() -> TestHarness {
 
 /// [`structured_in_pixels`] on a terminal `width` cells wide.
 fn structured_in_pixels_at(width: u16) -> TestHarness {
+    in_pixels(width, "order.json", ORDER.as_bytes())
+}
+
+/// The file `name` that holds `bytes`, shown as [`structured_in_pixels`] shows
+/// [`ORDER`] on a terminal `width` cells wide.
+fn in_pixels(width: u16, name: &str, bytes: &[u8]) -> TestHarness {
     let mut h = TestHarness::with_size(width, 24);
     h.stoat.minimap_override = Some(false);
     h.stoat.stoatty = true;
@@ -488,8 +598,12 @@ fn structured_in_pixels_at(width: u16) -> TestHarness {
             name: "ermine_night".into(),
         },
     );
-    let path = h.write_file("order.json", ORDER);
+    let path = Path::new("/test").join(name);
+    h.fake_fs().insert_file(&path, bytes);
     h.open_file(&path);
+    h.settle();
+    // A `.gz` name reads on the blocking pool, and the run loop installs it.
+    buffer_lifecycle::install_pending_opens(&mut h.stoat);
     h.settle();
     h.snapshot();
     h
@@ -498,6 +612,42 @@ fn structured_in_pixels_at(width: u16) -> TestHarness {
 fn focused_area(h: &TestHarness) -> Rect {
     let panes = &h.stoat.active_workspace().panes;
     panes.pane(panes.focus()).area
+}
+
+/// The width of `h`'s focused pane, and the texts of its strip's runs.
+fn pane_texts(h: &TestHarness) -> (u16, Vec<String>) {
+    let area = focused_area(h);
+    let texts = strip_runs(h, area)
+        .into_iter()
+        .map(|(_, text, ..)| text)
+        .collect();
+    (area.width, texts)
+}
+
+/// The words of `parts`, in order, as owned strings.
+fn owned(parts: &[&[&str]]) -> Vec<String> {
+    parts.concat().into_iter().map(str::to_string).collect()
+}
+
+/// The runs of a json file's Structured strip left of its tail, as
+/// [`strip_runs`] reads them.
+fn left_runs() -> Vec<(i16, String, [u8; 3], bool)> {
+    [
+        (18, "json", FORMAT_WORD, true),
+        (96, "view", MUTED, false),
+        (185, "text", LIT_WORD, false),
+        (271, "tree", MUTED, false),
+        (357, "table", MUTED, false),
+    ]
+    .map(|(col, text, color, bold)| (col, text.to_string(), color, bold))
+    .to_vec()
+}
+
+/// The runs `runs` as [`strip_runs`] reads them, none of them bold.
+fn plain_runs(runs: &[(i16, &str, [u8; 3])]) -> Vec<(i16, String, [u8; 3], bool)> {
+    runs.iter()
+        .map(|&(col, text, color)| (col, text.to_string(), color, false))
+        .collect()
 }
 
 /// The bars that `h`'s scene draws on the first two rows of `area`, each with

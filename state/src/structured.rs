@@ -66,11 +66,9 @@ pub struct ParseFacts {
     /// format does not define, such as a comment in JSON.
     pub warnings: usize,
     /// The document's shape as a count or a name, such as `1,200 records` for
-    /// a list at the root or `struct Theme` for a named RON struct.
+    /// a list at the root, `7 keys` for a record, or `struct Theme` for a
+    /// named RON struct.
     pub shape: String,
-    /// Whether the buffer refuses edits, as a gzip file's decompressed text
-    /// does.
-    pub read_only: bool,
 }
 
 /// What the store holds of a buffer for a reader of one version of its text.
@@ -122,8 +120,6 @@ struct Parsed {
 struct Reader<'a> {
     path: &'a Path,
     format: SourceFormat,
-    /// Whether the buffer refuses edits.
-    read_only: bool,
     /// The editor's languages, whose YAML grammar a YAML text parses with.
     languages: &'a LanguageRegistry,
     /// The theme's syntax styles, which the document's tokens draw in.
@@ -191,18 +187,21 @@ impl StructuredDocs {
 impl ParseFacts {
     /// The facts of `doc`, the document of a buffer's text read as `format`.
     ///
-    /// A list at the root reads its records, such as `1,200 records`. Any
-    /// other root reads the first fact of the shape a table's status row
-    /// gives it, such as `struct Theme` or `1 object`.
-    fn of(doc: &Arc<Doc>, format: SourceFormat, read_only: bool) -> ParseFacts {
+    /// A list at the root reads its records, such as `1,200 records`, and a
+    /// record reads its keys, such as `7 keys`. Any other root reads the first
+    /// fact of the shape a table's status row gives it, such as `struct Theme`
+    /// or `1 object`.
+    fn of(doc: &Arc<Doc>, format: SourceFormat) -> ParseFacts {
         let count = |level: Level| {
             doc.problems()
                 .iter()
                 .filter(|problem| problem.level == level)
                 .count()
         };
-        let shape = match doc.root().kind() {
+        let root = doc.root();
+        let shape = match root.kind() {
             Kind::List => table::counted(doc.record_count(), "record"),
+            Kind::Record => table::counted(root.len().unwrap_or_default(), "key"),
             _ => {
                 let facts = table::facts(format, doc);
                 facts
@@ -217,7 +216,6 @@ impl ParseFacts {
             errors: count(Level::Error),
             warnings: count(Level::Warning),
             shape,
-            read_only,
         }
     }
 }
@@ -305,7 +303,7 @@ impl Entry {
             .file_name()
             .map(|name| name.to_string_lossy().into_owned())
             .unwrap_or_default();
-        let (format, read_only) = (reader.format, reader.read_only);
+        let format = reader.format;
         let yaml = data_yaml::grammar(reader.languages);
         let styles = reader.styles.clone();
 
@@ -314,7 +312,7 @@ impl Entry {
             let parsed = table::read_doc(&name, text, format, yaml.as_deref()).map(|doc| {
                 let doc = doc.at_revision(version);
                 let channel = channel(&doc, &snapshot, &styles);
-                let facts = ParseFacts::of(&doc, format, read_only);
+                let facts = ParseFacts::of(&doc, format);
                 Parsed {
                     doc,
                     channel,
@@ -391,7 +389,6 @@ pub fn pump(stoat: &mut Stoat) -> bool {
         let reader = Reader {
             path,
             format,
-            read_only: ws.buffers.read_only(buffer).is_some(),
             languages: language_registry,
             styles: syntax_styles,
         };
@@ -556,32 +553,31 @@ mod tests {
     use stoat_kit::doc::token::TokenKind;
 
     /// The facts count a document's errors and warnings apart, and read a
-    /// list root's records, a named RON struct's name, and any other root as
-    /// one object.
+    /// list root's records, a record root's keys, and a named RON struct's
+    /// name.
     #[test]
     fn the_facts_count_problems_by_level_and_read_the_shape() {
         let facts = |format, text: &str| {
             let doc = table::read_doc("a", Arc::from(text), format, None).expect("the text reads");
-            ParseFacts::of(&doc, format, false)
+            ParseFacts::of(&doc, format)
         };
         let read = |format, errors, warnings, shape: &str| ParseFacts {
             format,
             errors,
             warnings,
             shape: shape.to_string(),
-            read_only: false,
         };
 
         assert_eq!(
             [
                 facts(SourceFormat::Json, "[{\"a\": 1}, {\"a\": 2}, {\"a\": 3}]"),
-                facts(SourceFormat::Json, "// a\n{\"a\": [1,],}"),
+                facts(SourceFormat::Json, "// a\n{\"a\": [1,], \"b\": 2,}"),
                 facts(SourceFormat::Ron, "Theme(name: \"a\", dark: true)"),
                 facts(SourceFormat::Ndjson, "{\"a\": 1}\n{\"a\": 2}\n"),
             ],
             [
                 read(DataFormat::Json, 0, 0, "3 records"),
-                read(DataFormat::Json, 2, 1, "1 object"),
+                read(DataFormat::Json, 2, 1, "2 keys"),
                 read(DataFormat::Ron, 0, 0, "struct Theme"),
                 read(DataFormat::Ndjson, 0, 0, "2 records"),
             ],
