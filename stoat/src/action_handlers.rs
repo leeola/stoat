@@ -12,7 +12,7 @@ pub mod diff_nav;
 pub mod file;
 pub mod file_finder;
 pub(crate) mod filter_selections;
-mod fold;
+pub(crate) mod fold;
 pub(crate) mod git_commit;
 mod git_merge;
 mod git_stash;

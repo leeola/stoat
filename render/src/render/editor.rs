@@ -228,6 +228,7 @@ pub fn render_editor_with_overlay(
     editor.ghost_cursor_cell = None;
     editor.minimap_rect = None;
     editor.text_rect = None;
+    editor.fold_arrow_lane = None;
     editor.conflict_layout = None;
     editor.eol_cursor = None;
 
@@ -298,17 +299,21 @@ pub fn render_editor_with_overlay(
         .filter(|_| scene.is_some())
         .map(|rich| rich.number_scale);
     let fold_lane = editor.has_data_folds();
-    let measured_gutter_w = if line_numbers != LineNumbers::Off {
+    let (measured_gutter_w, arrow_lane) = if line_numbers != LineNumbers::Off {
         let digits = number_column_digits(
             editor.display_map.buffer_snapshot().line_count(),
             editor.display_map.gutter_numbering(),
         );
-        measure_gutter_width(digits, rich_number_scale, fold_lane)
+        (
+            measure_gutter_width(digits, rich_number_scale, fold_lane),
+            fold_lane.then(|| measure_fold_arrow_lane(digits, rich_number_scale)),
+        )
     } else {
-        match diagnostic_info {
+        let severity_column = match diagnostic_info {
             Some((path, set)) if !set.get(path).is_empty() => 1,
             _ => 0,
-        }
+        };
+        (severity_column, None)
     };
 
     let blame_w = blame
@@ -493,6 +498,10 @@ pub fn render_editor_with_overlay(
         height: inner.height,
     };
     editor.gutter_width = text_inset;
+    editor.fold_arrow_lane = arrow_lane.map(|lane| {
+        let gutter_left = u32::from(blame_w) * 16;
+        gutter_left + lane.start..gutter_left + lane.end
+    });
 
     let inner = reserve_minimap_strip(editor, inner, minimap_enabled);
     editor.text_rect = Some(inner);
@@ -1979,6 +1988,25 @@ pub fn measure_gutter_width(width_digits: u16, rich: Option<u16>, fold_lane: boo
         )
         .cell_width(),
         None => width_digits + 3 + u16::from(fold_lane),
+    }
+}
+
+/// The left and right edges of the lane a fold-lane gutter of `width_digits`
+/// draws its arrows in, in sixteenths from the gutter's left edge.
+///
+/// `rich` is as [`measure_gutter_width`] takes it. The sub-cell gutter draws
+/// its arrows between the line number and the rule, and the degraded gutter
+/// draws each in the cell after the digits.
+fn measure_fold_arrow_lane(width_digits: u16, rich: Option<u16>) -> Range<u32> {
+    match rich {
+        Some(number_scale) => {
+            let gutter = rich_gutter(&[], width_digits, GutterInk::default(), number_scale, true);
+            u32::from(gutter.number_right_edge())..u32::from(gutter.separator_x())
+        },
+        None => {
+            let left = u32::from(width_digits + 1) * 16;
+            left..left + 16
+        },
     }
 }
 
@@ -3960,6 +3988,21 @@ mod tests {
                 .map(String::from),
                 [arrow; 2],
             ),
+        );
+    }
+
+    /// A sub-cell gutter's arrow lane runs from its number's right edge to its
+    /// rule, both a digit's advance right for each digit past four, and the
+    /// degraded gutter's lane is the cell after its digits.
+    #[test]
+    fn the_arrow_lane_spans_number_to_rule_or_the_cell_after_the_digits() {
+        assert_eq!(
+            [
+                super::measure_fold_arrow_lane(2, Some(256)),
+                super::measure_fold_arrow_lane(5, Some(208)),
+                super::measure_fold_arrow_lane(2, None),
+            ],
+            [68..96, 81..109, 48..64],
         );
     }
 

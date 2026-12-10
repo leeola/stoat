@@ -1,10 +1,15 @@
+use crossterm::event::{MouseButton, MouseEventKind};
+use std::path::{Path, PathBuf};
 use stoat::{
-    action_handlers, app,
+    EventLoop, action_handlers,
+    app::{self, UpdateEffect},
     buffer::BufferId,
     data_view::Presentation,
     display_map::{Crease, CreaseId, FoldPlaceholder, InlayPoint},
     table::TABLE_RUN_DEBOUNCE,
+    test_fixture::mouse_event,
     test_harness::{TestHarness, editor},
+    workspace::diff,
 };
 use stoat_action::{ShowText, TableView};
 use stoat_text::{Bias, Point};
@@ -18,6 +23,10 @@ const ORDERS: &str = "[\n  {\"order_id\": 10241},\n  {\"order_id\": 10242},\n  {
                       \"order_id\": 10243,\n    \"status\": \"paid\",\n    \"customer\": \
                       \"Kai\",\n    \"items\": 3,\n    \"coupon\": null,\n    \"total\": \
                       77.5,\n    \"placed\": \"2026-12-01\"\n  },\n  {\"order_id\": 10244}\n]";
+
+/// [`ORDERS`] with its third record folded.
+const ORDERS_THIRD_FOLDED: &str = "[\n  {\"order_id\": 10241},\n  {\"order_id\": 10242},\n  { \
+                                   $[2] \u{b7} 7 keys },\n  {\"order_id\": 10244}\n]";
 
 /// An order whose tags list spans lines.
 const TAGGED: &str = "{\n  \"tags\": [\n    \"gift\",\n    \"vip\"\n  ]\n}";
@@ -93,13 +102,7 @@ fn a_folded_record_reads_its_path_and_key_count_between_its_braces() {
     let mut h = open_data("orders.json", ORDERS);
     h.type_keys("j j j j z a");
 
-    assert_eq!(
-        shown(&mut h),
-        lines(
-            "[\n  {\"order_id\": 10241},\n  {\"order_id\": 10242},\n  { $[2] \u{b7} 7 keys },\n  \
-             {\"order_id\": 10244}\n]"
-        )
-    );
+    assert_eq!(shown(&mut h), lines(ORDERS_THIRD_FOLDED));
 }
 
 /// An edit inside a folded array, as another view of the file makes one,
@@ -200,6 +203,140 @@ fn a_parse_with_the_same_fold_ranges_keeps_the_creases() {
         (before.len(), crease_ids(&mut h), landed),
         (2, before, true)
     );
+}
+
+/// A press on the arrow lane of the third record's line folds the record, a
+/// second press opens it, and neither moves the cursor. Each press asks for a
+/// frame. The lane is two cells wide, and the first press takes the one left
+/// of the arrow.
+#[test]
+fn a_press_on_the_arrow_folds_the_line_and_a_second_press_opens_it() {
+    let mut h = open_data("orders.json", ORDERS);
+    let effect = press(&mut h, 4, 3);
+    let folded = (
+        effect,
+        shown(&mut h),
+        editor::focused_cursor_point(&mut h.stoat),
+    );
+    let effect = press(&mut h, 5, 3);
+
+    assert_eq!(
+        [
+            folded,
+            (
+                effect,
+                shown(&mut h),
+                editor::focused_cursor_point(&mut h.stoat)
+            )
+        ],
+        [
+            (
+                UpdateEffect::Redraw,
+                lines(ORDERS_THIRD_FOLDED),
+                Point::zero()
+            ),
+            (UpdateEffect::Redraw, lines(ORDERS), Point::zero()),
+        ]
+    );
+}
+
+/// A press on the number of a line with an arrow places the cursor on the
+/// line, as a press on any gutter cell does.
+#[test]
+fn a_press_on_the_number_does_not_fold() {
+    let mut h = open_data("orders.json", ORDERS);
+    press(&mut h, 3, 3);
+
+    assert_eq!(
+        (shown(&mut h), editor::focused_cursor_point(&mut h.stoat)),
+        (lines(ORDERS), Point::new(3, 0))
+    );
+}
+
+/// A press on the arrow lane beside a line inside a record, which starts no
+/// fold range and draws no arrow, places the cursor and leaves the record
+/// open.
+#[test]
+fn a_press_beside_a_line_with_no_arrow_places_the_cursor() {
+    let mut h = open_data("orders.json", ORDERS);
+    press(&mut h, 5, 4);
+
+    assert_eq!(
+        (shown(&mut h), editor::focused_cursor_point(&mut h.stoat)),
+        (lines(ORDERS), Point::new(4, 0))
+    );
+}
+
+/// Without pixel rows the gutter writes the arrow in the cell after the
+/// number, and a press there folds the line.
+#[test]
+fn a_press_on_the_arrow_cell_of_a_cell_gutter_folds_the_line() {
+    let mut h = open_data("orders.json", ORDERS);
+    h.stoat.stoatty = false;
+    press(&mut h, 3, 3);
+
+    assert_eq!(
+        (
+            folded_rows(&mut h),
+            editor::focused_cursor_point(&mut h.stoat)
+        ),
+        (Vec::from_iter(3..=11), Point::zero())
+    );
+}
+
+/// The Blame Column moves the seven-cell gutter right, and the arrow lane with
+/// it, so a press on the arrow beside the column folds the line.
+#[test]
+fn a_press_on_the_arrow_beside_the_blame_column_folds_the_line() {
+    let mut h = TestHarness::with_size(120, 16);
+    h.seed_linear_history("/repo", &[("c1", "one", &[("orders.json", ORDERS)])]);
+    h.stoat.active_workspace_mut().git_root = PathBuf::from("/repo");
+    h.fake_fs().insert_file("/repo/orders.json", ORDERS);
+    h.open_file(Path::new("/repo/orders.json"));
+    h.settle();
+
+    h.type_keys("space h a");
+    h.settle();
+    h.snapshot();
+    let blame = app::focused_editor_mut(&mut h.stoat)
+        .expect("an editor")
+        .gutter_width
+        - 7;
+    press(&mut h, blame + 5, 3);
+
+    assert_eq!(
+        (blame > 0, folded_rows(&mut h)),
+        (true, Vec::from_iter(3..=11))
+    );
+}
+
+/// An editor without data folds draws no arrow lane, so a press in its gutter
+/// beside a line a crease starts on places the cursor and folds nothing.
+#[test]
+fn a_gutter_without_the_arrow_lane_takes_no_press_as_a_fold() {
+    let mut h = open_with_creases(NESTED, &[(0, 4), (1, 3)]);
+    press(&mut h, 4, 1);
+
+    assert_eq!(
+        (shown(&mut h), editor::focused_cursor_point(&mut h.stoat)),
+        (lines(NESTED), Point::new(1, 0))
+    );
+}
+
+/// A data file shown as a diff keeps no arrow lane from the text it showed, so
+/// a press where the lane was folds nothing.
+#[test]
+fn a_diff_view_keeps_no_arrow_lane_from_the_text() {
+    let mut h = open_data("orders.json", ORDERS);
+    h.snapshot();
+    diff::enter_diff_view(&mut h.stoat);
+    press(&mut h, 5, 3);
+    let lane = app::focused_editor_mut(&mut h.stoat)
+        .expect("an editor")
+        .fold_arrow_lane
+        .clone();
+
+    assert_eq!((lane, folded_rows(&mut h)), (None, Vec::new()));
 }
 
 /// A harness showing `text` as the structured file `name`, which opens in
@@ -319,4 +456,36 @@ fn shown(h: &mut TestHarness) -> Vec<String> {
 
 fn lines(text: &str) -> Vec<String> {
     text.lines().map(str::to_owned).collect()
+}
+
+/// A left press and its release on cell `column` of the focused pane's text
+/// row `row`, counted below the rows the pane keeps at its head, after a
+/// paint, and the effect the press answers.
+fn press(h: &mut TestHarness, column: u16, row: u16) -> UpdateEffect {
+    h.snapshot();
+    let area = {
+        let ws = h.stoat.active_workspace();
+        ws.panes.pane(ws.panes.focus()).area
+    };
+    let head = app::focused_editor_mut(&mut h.stoat)
+        .expect("an editor")
+        .head_rows;
+    let (x, y) = (area.x + column, area.y + head + row);
+
+    let effect = h
+        .stoat
+        .update(mouse_event(MouseEventKind::Down(MouseButton::Left), x, y));
+    h.stoat
+        .update(mouse_event(MouseEventKind::Up(MouseButton::Left), x, y));
+    effect
+}
+
+/// The buffer rows a fold covers in the focused editor.
+fn folded_rows(h: &mut TestHarness) -> Vec<u32> {
+    let editor = app::focused_editor_mut(&mut h.stoat).expect("an editor");
+    let snapshot = editor.display_map.snapshot();
+    let last = snapshot.buffer_snapshot().rope().max_point().row;
+    (0..=last)
+        .filter(|&row| snapshot.is_line_folded(row))
+        .collect()
 }

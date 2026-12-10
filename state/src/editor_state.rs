@@ -341,6 +341,15 @@ pub struct EditorState {
     /// glides the preview pages the same column. Transient render state
     /// written by `render_editor` and the preview's paint, not persisted.
     pub gutter_width: u16,
+    /// The left and right edges of the fold-arrow lane the last paint drew in
+    /// the gutter, or `None` after a paint that drew none.
+    ///
+    /// The edges are sixteenths of a cell from the left of the pane's area,
+    /// and a press takes the arrow of its row when the middle of its cell
+    /// falls between them. Under px the lane runs from the line number's
+    /// right edge to the rule, and in cells it is the arrow's own cell.
+    /// Transient render state, not persisted.
+    pub fold_arrow_lane: Option<std::ops::Range<u32>>,
     /// The gutter digit count the changes view stack this editor is an excerpt
     /// of shares, so the text column lines up down the stack. `None` for an
     /// editor that sizes its diff gutter from its own buffer.
@@ -513,6 +522,7 @@ impl EditorState {
             diagnostic_paint_scratch: Default::default(),
             eol_cursor: None,
             gutter_width: 0,
+            fold_arrow_lane: None,
             stack_gutter_digits: None,
             reveal_flashes: Vec::new(),
             minimap_rect: None,

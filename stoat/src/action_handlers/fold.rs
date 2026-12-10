@@ -9,6 +9,7 @@ use super::focused_editor_mut;
 use crate::{
     app::{Stoat, UpdateEffect},
     display_map::{Crease, DisplaySnapshot, FoldPlaceholder},
+    editor_state::{EditorId, EditorState},
     selection::land_block_cursor,
 };
 use std::{cmp::Reverse, ops::Range};
@@ -27,30 +28,18 @@ pub(super) fn toggle(stoat: &mut Stoat) -> UpdateEffect {
         return UpdateEffect::None;
     };
     let snapshot = editor.display_map.snapshot();
-    let buffer = snapshot.buffer_snapshot();
-    let rope = buffer.rope();
 
     let row = {
+        let buffer = snapshot.buffer_snapshot();
+        let rope = buffer.rope();
         let newest = editor.selections.newest_anchor();
         let tail = buffer.resolve_anchor(&newest.tail());
         let head = buffer.resolve_anchor(&newest.head());
         rope.offset_to_point(cursor_offset(rope, tail, head)).row
     };
 
-    // The range runs from the newline that ends the row above through the
-    // row's own newline. A fold that starts at the row's end overlaps it, and
-    // so does one that ends at the row's start, which draws the row on the
-    // fold's line. A fold nested further down starts past the row's newline
-    // and stays folded. On the last row the next row's start converts to the
-    // end of the text.
     if snapshot.is_line_folded(row) {
-        let above = match row.checked_sub(1) {
-            Some(above) => Point::new(above, rope.line_len(above)),
-            None => Point::zero(),
-        };
-        editor
-            .display_map
-            .unfold(vec![above..Point::new(row + 1, 0)]);
+        unfold_row(editor, &snapshot, row);
         return UpdateEffect::Redraw;
     }
 
@@ -58,6 +47,66 @@ pub(super) fn toggle(stoat: &mut Stoat) -> UpdateEffect {
         stoat.set_status(NO_FOLD);
         return UpdateEffect::Redraw;
     };
+    fold_crease(editor, &snapshot, range, placeholder);
+    UpdateEffect::Redraw
+}
+
+/// Fold or unfold the crease that starts on buffer row `row` of `editor`, as
+/// [`toggle`] does with the cursor on that row.
+///
+/// Answers whether a crease starts on the row. A row that starts none changes
+/// nothing.
+pub(crate) fn toggle_row(stoat: &mut Stoat, editor: EditorId, row: u32) -> bool {
+    let Some(editor) = stoat.active_workspace_mut().editors.get_mut(editor) else {
+        return false;
+    };
+    let snapshot = editor.display_map.snapshot();
+
+    // The innermost crease that holds a row starts on it whenever any crease
+    // does, so this takes the crease the fold key takes on the row.
+    let Some((range, placeholder)) =
+        innermost_crease(&snapshot, row).filter(|(range, _)| range.start.row == row)
+    else {
+        return false;
+    };
+
+    match snapshot.is_line_folded(row) {
+        true => unfold_row(editor, &snapshot, row),
+        false => fold_crease(editor, &snapshot, range, placeholder),
+    }
+    true
+}
+
+/// Open the folds on buffer row `row` of `editor`, leaving a fold inside them
+/// folded.
+fn unfold_row(editor: &mut EditorState, snapshot: &DisplaySnapshot, row: u32) {
+    let rope = snapshot.buffer_snapshot().rope();
+
+    // The range runs from the newline that ends the row above through the
+    // row's own newline. A fold that starts at the row's end overlaps it, and
+    // so does one that ends at the row's start, which draws the row on the
+    // fold's line. A fold nested further down starts past the row's newline
+    // and stays folded. On the last row the next row's start converts to the
+    // end of the text.
+    let above = match row.checked_sub(1) {
+        Some(above) => Point::new(above, rope.line_len(above)),
+        None => Point::zero(),
+    };
+    editor
+        .display_map
+        .unfold(vec![above..Point::new(row + 1, 0)]);
+}
+
+/// Fold `range` of `editor` behind `placeholder`, moving a cursor the fold
+/// hides to the range's start.
+fn fold_crease(
+    editor: &mut EditorState,
+    snapshot: &DisplaySnapshot,
+    range: Range<Point>,
+    placeholder: FoldPlaceholder,
+) {
+    let buffer = snapshot.buffer_snapshot();
+    let rope = buffer.rope();
     let hidden = rope.point_to_offset(range.start)..rope.point_to_offset(range.end);
     editor.display_map.fold_with(vec![(range, placeholder)]);
 
@@ -78,7 +127,6 @@ pub(super) fn toggle(stoat: &mut Stoat) -> UpdateEffect {
                 false => selection.clone(),
             }
         });
-    UpdateEffect::Redraw
 }
 
 /// The range and placeholder of the crease that starts latest among those whose
