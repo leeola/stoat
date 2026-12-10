@@ -15,6 +15,12 @@ pub struct SlideParts {
     /// The label text, which fades with the box it follows rather than
     /// vanishing the moment the box starts to go.
     pub runs: Vec<TextRunCommand>,
+    /// The nudge the parts went out under, `[dx, dy]` in logical px.
+    ///
+    /// A slide over risen text rows draws as far above its cells as the rows
+    /// do. A retire sends the parts back under the same nudge, so they leave
+    /// from where they drew even once the rows have stopped rising.
+    pub nudge: [i16; 2],
 }
 
 /// A stored walkthrough being played, and where in it the reader is.

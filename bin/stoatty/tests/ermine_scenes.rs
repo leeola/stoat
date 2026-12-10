@@ -5025,6 +5025,67 @@ fn the_blame_card_stands_4_px_under_a_risen_cursor_line() {
     expect_checks(&shot, &mut home, &checks, "blame_card_under_risen_line");
 }
 
+/// A walkthrough slide over a risen csv stands its label box, the label's text,
+/// and its card 9 px above their cells, as the rows under them stand.
+///
+/// The fixture's tour rings the den lamp order on line 7, whose cells are row
+/// 10, at the pixel rows 180 to 197 at rest, and which rises 9 px to the pixel
+/// rows 171 to 188. `a` labels the order in a box over the cells 56 to 80 of
+/// the rows 10 to 12, which rises to the pixel rows 171 to 224, and the label's
+/// text on row 11 rises to the pixel rows 189 to 206. The card over the cells
+/// 108 to 149 of the rows 10 to 13 rises to the pixel rows 171 to 242.
+///
+/// So pixel row 176 reads the label box's fill, where a box on its cells starts
+/// lower, and pixel row 228 reads the base, which that box still fills. The
+/// pixel rows 207 to 221 under the label's text hold no ink, where text on its
+/// cells draws. The card's pixel rows 178 and 245 read its fill and the base
+/// in the same way. Each probe takes columns inside its box, clear of the
+/// box's rounded corners and its text.
+#[test]
+fn a_walkthrough_slide_stands_on_a_risen_csv_row() {
+    let mut home = support::scratch_home();
+    let mut session = spawn_settled(home.path(), "data-tour", "data/sales.csv");
+    play(
+        &mut session,
+        "<Space>Tt<Settle>:walkthrough tour<Enter><Settle><Space>W<Settle>a",
+    );
+    let (label_x, _, label_width, _) = cell_rect(60, 0, 16, 1);
+    let (text_x, _, text_width, _) = cell_rect(58, 0, 19, 1);
+    let (card_x, _, card_width, _) = cell_rect(112, 0, 34, 1);
+    wait_for(&mut session, "the label and the card", |shot| {
+        dominant_color(shot, (label_x, 182, label_width, 40)) == HOVER
+            && dominant_color(shot, (card_x, 182, card_width, 58)) == HOVER
+            && pixels_of(shot, (text_x, 189, text_width, 27), HOVER) < (text_width * 27) as usize
+    });
+    let shot = session.snapshot().expect("a snapshot");
+    let row_reads =
+        |x, y, width, color| pixels_of(&shot, (x, y, width, 1), color) == width as usize;
+
+    let checks = [
+        (
+            "pixel row 176 reads the label box's fill",
+            row_reads(label_x, 176, label_width, HOVER),
+        ),
+        (
+            "pixel row 228 reads the base under the label box",
+            row_reads(label_x, 228, label_width, BASE),
+        ),
+        (
+            "no ink in the pixel rows 207 to 221 under the label's text",
+            pixels_of(&shot, (text_x, 207, text_width, 15), HOVER) == (text_width * 15) as usize,
+        ),
+        (
+            "pixel row 178 reads the card's fill",
+            row_reads(card_x, 178, card_width, HOVER),
+        ),
+        (
+            "pixel row 245 reads the base under the card",
+            row_reads(card_x, 245, card_width, BASE),
+        ),
+    ];
+    expect_checks(&shot, &mut home, &checks, "walkthrough_slide_on_risen_row");
+}
+
 /// The data chord's second press returns the csv to the table grid, and the
 /// status row's Data View chip with it.
 ///

@@ -47,6 +47,7 @@ use stoat_config::{DataOpen, LineNumbers, TabBarMode};
 use stoat_widgets::text_run;
 use stoatty_protocol::{
     BACKDROP_PANEL_PROTOCOL, GRID_INSET_PROTOCOL, INK_PROTOCOL, PROTOCOL_VERSION,
+    SKETCH_NUDGE_PROTOCOL,
     command::{
         BarCommand, BorderStyle, Command, Edge, GridInsetCommand, PanelCommand, PanelShadow,
         TextRunCommand, decode_stream,
@@ -4889,11 +4890,12 @@ fn a_tall_hover_past_risen_text_keeps_its_cells() {
     );
 }
 
-/// A hover that a slide places over a strip pane's text rows keeps its cells,
-/// as the slide's marks around it do.
+/// A hover that a slide places over a strip pane's text rows keeps its cells
+/// under a terminal before protocol 46, as the slide's marks around it do,
+/// since that terminal draws a mark on its cells under any nudge.
 #[test]
-fn a_placed_hover_over_risen_text_keeps_its_cells() {
-    let mut h = text_strip_at(PROTOCOL_VERSION);
+fn a_placed_hover_keeps_its_cells_where_marks_take_no_nudge() {
+    let mut h = text_strip_at(SKETCH_NUDGE_PROTOCOL - 1);
     let area = focused_area(&h);
     let first_text_row = area.y + focused_editor(&h).head_rows;
     place_hover(&mut h, Rect::new(area.x + 4, first_text_row + 1, 20, 3));
@@ -4902,6 +4904,28 @@ fn a_placed_hover_over_risen_text_keeps_its_cells() {
     assert_eq!(
         (nudges(&lane), grid_insets(&lane)),
         (Vec::new(), Vec::new())
+    );
+}
+
+/// A hover that a slide places over a strip pane's text rows rises with them
+/// under a terminal that moves the slide's marks by a nudge, as a hover that
+/// the cursor places does.
+#[test]
+fn a_placed_hover_over_risen_text_rises_with_it() {
+    let mut h = text_strip_at(SKETCH_NUDGE_PROTOCOL);
+    let area = focused_area(&h);
+    let first_text_row = area.y + focused_editor(&h).head_rows;
+    let placed = Rect::new(area.x + 4, first_text_row + 1, 20, 3);
+    place_hover(&mut h, placed);
+    let lane = overlay_lane(&h);
+
+    assert_eq!(
+        (nudges(&lane), grid_insets(&lane), rise_order(&lane)),
+        (
+            vec![[0, -9], [0, 0]],
+            vec![overlay_rows(placed)],
+            vec!["nudge", "panel", "nudge", "inset"],
+        ),
     );
 }
 

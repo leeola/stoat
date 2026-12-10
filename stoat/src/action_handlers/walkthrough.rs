@@ -569,6 +569,7 @@ fn retire_annotations(stoat: &mut Stoat, keys: RangeInclusive<usize>) {
                 .runs
                 .extract_if(.., |text| ids.contains(&text.follow))
                 .collect(),
+            nudge: run.last_parts.nudge,
         }
     };
     start_exit(stoat, parts);

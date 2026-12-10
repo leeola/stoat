@@ -16,7 +16,7 @@
 //! re-emitted every frame has to come out with the same ids or every frame
 //! restarts every stroke.
 
-use crate::render::{TypeScale, screen};
+use crate::render::{TypeScale, cursor_popup, pane::OverlayRise, screen};
 use ratatui::{buffer::Buffer, layout::Rect, style::Color};
 use std::{
     collections::HashMap,
@@ -40,9 +40,13 @@ use stoat_state::{
 };
 use stoat_text::{Point, Rope};
 use stoat_widgets::ApcScene;
-use stoatty_protocol::command::{
-    self, SketchBounds, SketchCommand, SketchEasing, SketchEnd, SketchFill, SketchFillStyle,
-    SketchPhase, SketchPoint, SketchShape, SketchSide, SketchStyle, SketchTiming, TextRunCommand,
+use stoatty_protocol::{
+    SKETCH_NUDGE_PROTOCOL,
+    command::{
+        self, SketchBounds, SketchCommand, SketchEasing, SketchEnd, SketchFill, SketchFillStyle,
+        SketchPhase, SketchPoint, SketchShape, SketchSide, SketchStyle, SketchTiming,
+        TextRunCommand,
+    },
 };
 
 /// The protocol version that decodes a sketch. An older stoatty ignores the
@@ -115,6 +119,10 @@ const REDECLARE_GRACE: Duration = Duration::from_millis(250);
 /// A no-op with no walkthrough playing or when the focused pane is not an
 /// editor. Under a terminal that draws no marks, only the code is lit. Returns
 /// whether it lit the code.
+///
+/// Over text rows that a risen pane draws above their cells, the slide's parts
+/// rise with them, as [`slide_rise`] decides, so each mark stands on the text
+/// it points at.
 pub(crate) fn render_slide(stoat: &mut Stoat, buf: &mut Buffer, scene: &mut ApcScene) -> bool {
     let Some(content) = focused_content_area(stoat) else {
         return false;
@@ -159,6 +167,7 @@ pub(crate) fn render_slide(stoat: &mut Stoat, buf: &mut Buffer, scene: &mut ApcS
         None => return true,
     };
     let now = stoat.executor.now();
+    let rise = slide_rise(stoat, input.pane, scene);
     let Some(run) = stoat.active_workspace().walkthrough.as_ref() else {
         return true;
     };
@@ -176,16 +185,25 @@ pub(crate) fn render_slide(stoat: &mut Stoat, buf: &mut Buffer, scene: &mut ApcS
         now,
         opening: last_declared.is_empty(),
         last_declared,
-        declared: SlideParts::default(),
+        declared: SlideParts {
+            nudge: rise.map_or([0, 0], |rise| [0, rise.nudge()]),
+            ..SlideParts::default()
+        },
     };
 
     let (declared, last_declared) = {
         let mut painter = painter;
+        if let Some(rise) = rise {
+            rise.raise(scene);
+        }
         painter.focus(&slide, buf, scene);
         painter.callouts(&slide, buf, scene);
         // Last, so the card's seq is the highest and it occludes the marks it
         // covers rather than being drawn through by them.
         painter.card(&slide, scene);
+        if let Some(rise) = rise {
+            rise.end(scene);
+        }
         (painter.declared, painter.last_declared)
     };
 
@@ -330,7 +348,8 @@ fn shows_stop_file(stoat: &Stoat, editor_id: EditorId) -> bool {
 ///
 /// The terminal restarts a mark's clock when its phase changes and only then,
 /// so the same ids draw themselves off without new ones and without the two
-/// runs interfering.
+/// runs interfering. The parts go under the nudge they were drawn under, so
+/// they leave from where they drew.
 fn retire(stoat: &mut Stoat, scene: &mut ApcScene) -> bool {
     let now = stoat.executor.now();
     let Some((parts, since)) = stoat.active_workspace().walkthrough_exit.clone() else {
@@ -348,6 +367,10 @@ fn retire(stoat: &mut Stoat, scene: &mut ApcScene) -> bool {
         easing: SketchEasing::Smoothstep,
         phase: SketchPhase::Exit,
     };
+    let nudged = parts.nudge != [0, 0];
+    if nudged {
+        scene.nudge(parts.nudge);
+    }
     for mark in &parts.marks {
         command::encode_sketch_into(
             scene.buffer(),
@@ -363,8 +386,24 @@ fn retire(stoat: &mut Stoat, scene: &mut ApcScene) -> bool {
     for run in &parts.runs {
         command::encode_text_run_into(scene.buffer(), run);
     }
+    if nudged {
+        scene.nudge([0, 0]);
+    }
 
     true
+}
+
+/// The rise a slide over `pane` takes with the focused pane's risen text rows,
+/// or `None` where it keeps its cells.
+///
+/// A terminal before [`SKETCH_NUDGE_PROTOCOL`] draws each mark on its cells
+/// under any nudge. The slide keeps its cells whole there, label text and card
+/// included, rather than parting its marks from its text.
+fn slide_rise(stoat: &Stoat, pane: Rect, scene: &ApcScene) -> Option<OverlayRise> {
+    if stoat.stoatty_protocol < SKETCH_NUDGE_PROTOCOL {
+        return None;
+    }
+    cursor_popup::popup_rise(stoat, pane, scene)
 }
 
 /// The ids one stop's parts draw under.

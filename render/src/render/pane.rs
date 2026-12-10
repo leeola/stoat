@@ -729,6 +729,11 @@ impl TextRise {
 /// bars, and panels under the text's nudge, and then raises its own cells by
 /// a grid inset of its own. Its cells, its box, and the rows around it then
 /// rise together.
+///
+/// An overlay of hand-drawn marks declares no panel, so nothing holds its
+/// cells and they rise with the rows already. It takes the nudge alone, which
+/// moves its marks under a terminal at
+/// [`SKETCH_NUDGE_PROTOCOL`](stoatty_protocol::SKETCH_NUDGE_PROTOCOL).
 #[derive(Clone, Copy)]
 pub(crate) struct OverlayRise {
     rise: TextRise,
@@ -750,10 +755,10 @@ impl OverlayRise {
     }
 
     /// Move the overlay paint that follows with the risen text until
-    /// [`Self::lower`].
+    /// [`Self::lower`] or [`Self::end`].
     ///
-    /// The paint's runs, bars, and panels take a nudge, and its icons take the
-    /// scene's cell rise.
+    /// The paint's runs, bars, panels, and sketches take a nudge, and its icons
+    /// take the scene's cell rise.
     pub(crate) fn raise(self, scene: &mut ApcScene) {
         scene.set_cell_rise(self.rise.rise as i16);
         scene.nudge([0, self.nudge()]);
@@ -762,9 +767,19 @@ impl OverlayRise {
     /// End the rise that [`Self::raise`] began, and raise the overlay's cells
     /// with it.
     pub(crate) fn lower(self, scene: &mut ApcScene) {
+        self.end(scene);
+        self.raise_cells(scene);
+    }
+
+    /// End the rise that [`Self::raise`] began, and leave the overlay's cells
+    /// to the rows around them.
+    ///
+    /// This ends the rise of an overlay that declares no panel, whose cells
+    /// rise with the rows already. A grid inset of its own would spend one of
+    /// the few rects the terminal draws a frame for nothing.
+    pub(crate) fn end(self, scene: &mut ApcScene) {
         scene.nudge([0, 0]);
         scene.set_cell_rise(0);
-        self.raise_cells(scene);
     }
 
     /// Ask the terminal to draw the overlay's cells as far above their places
@@ -4865,10 +4880,11 @@ fn render_image_pane(
 #[cfg(test)]
 mod tests {
     use super::{
-        DiffMetrics, TextRise, byte_size, conflict_chip_text, data_chip_panel, diff_base_lead,
-        focused_staged_label, head_reserve, kind_tag_panel, merge_facts, metrics_half, muted_tint,
-        paint_status_fallback, read_only_note, repo_segments, resolve_rich_segments, split_halves,
-        split_of, split_thirds, status_filename, status_message_style, tab_mark,
+        DiffMetrics, OverlayRise, TextRise, byte_size, conflict_chip_text, data_chip_panel,
+        diff_base_lead, focused_staged_label, head_reserve, kind_tag_panel, merge_facts,
+        metrics_half, muted_tint, paint_status_fallback, read_only_note, repo_segments,
+        resolve_rich_segments, split_halves, split_of, split_thirds, status_filename,
+        status_message_style, tab_mark,
     };
     use crate::render::pixel_rows::RowMetrics;
     use ratatui::{buffer::Buffer, layout::Rect};
@@ -4959,6 +4975,31 @@ mod tests {
                 None,
                 None,
             ],
+        );
+    }
+
+    /// An overlay's rise moves the icons painted under it with the risen rows,
+    /// and both ending and lowering it return the icons painted after it to
+    /// their cells.
+    ///
+    /// Text 9 px under the top of an 18 px row rises 9 px.
+    #[test]
+    fn an_overlay_rise_ends_its_icons_rise() {
+        let rise_after = |finish: fn(OverlayRise, &mut ApcScene)| {
+            let mut scene = ApcScene::new();
+            scene.set_grid_inset_protocol(true);
+            scene.set_pixel_rows(Some(([9, 18], 1.0)));
+            let rise = OverlayRise::new(9, Rect::new(4, 6, 20, 3), &scene).expect("rows that rise");
+
+            rise.raise(&mut scene);
+            let raised = scene.cell_rise();
+            finish(rise, &mut scene);
+            (raised, scene.cell_rise())
+        };
+
+        assert_eq!(
+            [rise_after(OverlayRise::end), rise_after(OverlayRise::lower)],
+            [(9, 0), (9, 0)],
         );
     }
 

@@ -14,7 +14,10 @@
 //! Gated behind the non-default `fixture` feature so production builds carry no
 //! test-scaffolding code.
 
-use crate::host::{DuckError, DuckHost, LocalDuck};
+use crate::{
+    host::{DuckError, DuckHost, LocalDuck},
+    walkthrough::Walkthrough,
+};
 use flate2::{Compression, write::GzEncoder};
 use git2::{Commit, Repository, RepositoryInitOptions, Signature, Time, build::CheckoutBuilder};
 use snafu::{ResultExt, Snafu};
@@ -882,6 +885,11 @@ pub enum FixtureError {
 ///   orders, so its Text runs 60 lines, and `data/sales.csv.gz` holds the same text under gzip.
 ///   `orders.json`, `theme.ron`, and `ci.yaml` are Structured Text. The csv opens as the table
 ///   grid, and the chord that flips it to Text shows the header strip over its text.
+/// - `data-tour`: one commit of the `data-view` fixture's `data/sales.csv` with a one-stop tour
+///   under `.stoat/walkthroughs/tour.json` that rings one order and labels it. Flipped to Text, the
+///   csv's rows stand under the header strip off their cells, and the tour's slide stands over
+///   them. The csv opens as the table grid, where a slide draws nothing, so the fixture plays no
+///   inputs of its own. A script flips the csv to Text before it opens the tour.
 /// - `duck-table`: one commit of the `data-view` fixture's `data/sales.csv`, then an untracked
 ///   `stoat.duckdb` whose `main.sales` table holds the csv's 59 orders in typed columns, with the
 ///   comment `imported from data/sales.csv`. The database opens as a relation's table view. SQL
@@ -960,6 +968,7 @@ pub fn materialize(name: &str, dest: &Path) -> Result<(), FixtureError> {
         "rust-diff" => materialize_rust_diff(dest),
         "read-only" => materialize_read_only(dest),
         "data-view" => materialize_data_view(dest),
+        "data-tour" => materialize_data_tour(dest),
         "duck-table" => materialize_duck_table(dest),
         "duck-nested" => materialize_duck_nested(dest),
         "duck-catalog" => materialize_duck_catalog(dest),
@@ -1198,6 +1207,55 @@ fn materialize_data_view(dest: &Path) -> Result<(), FixtureError> {
         ],
     )?;
     Ok(())
+}
+
+/// Commit the sales csv with [`data_tour`] beside it.
+fn materialize_data_tour(dest: &Path) -> Result<(), FixtureError> {
+    let tour = walkthrough::tour_json(&data_tour());
+
+    let mut repo = FixtureRepo::init(dest)?;
+    repo.commit(
+        "initial commit",
+        &[
+            ("data/sales.csv", DATA_VIEW_SALES_CSV),
+            (".stoat/walkthroughs/tour.json", &tour),
+        ],
+    )?;
+    Ok(())
+}
+
+/// The one-stop tour the `data-tour` fixture commits over `data/sales.csv`.
+///
+/// It rings the den lamp order and labels its quantity and revenue. Shown as
+/// Text, the csv's rows stand under its header strip off their cells, so the
+/// slide over them shows whether it stands where its rows draw.
+fn data_tour() -> Walkthrough {
+    let mut tour = Walkthrough::new("tour".to_string(), "A den lamp order".to_string(), None);
+    let stop = tour
+        .add_stop(
+            Some("Den lamps".to_string()),
+            "Rue sold eleven **den lamps** at 59.00 each.".to_string(),
+            walkthrough::location(
+                "data/sales.csv",
+                DATA_VIEW_SALES_CSV,
+                walkthrough::line_of(DATA_VIEW_SALES_CSV, "10246,"),
+            ),
+            None,
+            None,
+        )
+        .expect("appending a stop cannot fail")
+        .id
+        .clone();
+    walkthrough::annotate(
+        &mut tour,
+        &stop,
+        None,
+        DATA_VIEW_SALES_CSV,
+        walkthrough::span_of(DATA_VIEW_SALES_CSV, "den lamp,11,649.00"),
+        "eleven lamps for 649.00",
+        "",
+    );
+    tour
 }
 
 /// Commit the sales csv, then build `stoat.duckdb` beside it from
@@ -1578,10 +1636,13 @@ impl FixtureRepo {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::host::{
-        CherryPickOutcome, CommitFileChangeKind, GitHost, LocalGit, RebaseTodo, RebaseTodoOp,
-        RelationInfo,
-        duckdb::{ColumnInfo, RelationKind},
+    use crate::{
+        host::{
+            CherryPickOutcome, CommitFileChangeKind, GitHost, LocalFs, LocalGit, RebaseTodo,
+            RebaseTodoOp, RelationInfo,
+            duckdb::{ColumnInfo, RelationKind},
+        },
+        walkthrough::{self, store},
     };
     use git2::{ObjectType, Sort, TreeWalkMode, TreeWalkResult};
 
@@ -1973,6 +2034,26 @@ mod tests {
                 .to_vec(),
                 true,
                 60,
+            ),
+        );
+    }
+
+    /// The csv and the tour are the commit's whole tree, and every range in
+    /// the tour still covers what it captured in the committed csv.
+    #[test]
+    fn data_tour_commits_the_csv_and_a_tour_over_it() {
+        let dir = tempfile::tempdir().unwrap();
+        materialize("data-tour", dir.path()).unwrap();
+        let tour = store::load(&LocalFs, dir.path(), "tour").expect("the tour is committed");
+        let drift = walkthrough::validate(&tour, &store::reader(&LocalFs, dir.path()));
+
+        assert_eq!(
+            (head_files(dir.path()), drift),
+            (
+                [".stoat/walkthroughs/tour.json", "data/sales.csv"]
+                    .map(String::from)
+                    .to_vec(),
+                Vec::new(),
             ),
         );
     }

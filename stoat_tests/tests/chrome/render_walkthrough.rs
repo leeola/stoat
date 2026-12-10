@@ -1,11 +1,14 @@
 use ratatui::style::Color;
-use std::{path::PathBuf, time::Duration};
+use std::{collections::BTreeSet, path::PathBuf, time::Duration};
 use stoat::{
     EventLoop,
     action_handlers::walkthrough::open,
     apc_emit, app,
     app::Stoat,
-    render::walkthrough::{EXIT_MS, SPOTLIGHT_DIM, Spotlight},
+    render::{
+        OVERLAY_LANE,
+        walkthrough::{EXIT_MS, SPOTLIGHT_DIM, Spotlight},
+    },
     test_fixture::drain_apc,
     test_harness::TestHarness,
     theme::scope,
@@ -17,9 +20,9 @@ use stoat::{
     },
 };
 use stoat_action::OpenFile;
-use stoat_config::LineNumbers;
+use stoat_config::{DataOpen, LineNumbers};
 use stoatty_protocol::{
-    command,
+    SKETCH_NUDGE_PROTOCOL, command,
     command::{
         Command, FillCommand, NON_PANE_POOL_BASE, PoolRegionCommand, SketchCommand, SketchPhase,
         SketchShape, SketchTiming,
@@ -1477,4 +1480,241 @@ fn the_code_under_a_box_is_never_cleared() {
         code,
         "the code stays once the pen has reached the card"
     );
+}
+
+/// A slide over a csv's risen text rows goes out under the rows' nudge, so it
+/// stands on the text it points at. Its focus mark, its label's box and text,
+/// and the card's box and body take it alike, and the slide's rise ends before
+/// the card's begins. A terminal before protocol 46 draws a mark on its cells
+/// under any nudge, so there the slide keeps its cells whole and sends no nudge
+/// of its own.
+///
+/// The slide's marks and the card's hand-drawn box hold no cells, so neither
+/// asks for a rise of its cells. The tour's badge in the status band follows
+/// under that band's nudge.
+#[test]
+fn a_slide_over_risen_text_rises_with_it() {
+    let band = [0, -i16::from(app::STATUS_ROW_PAD)];
+    let declared = |protocol: u32| {
+        let h = risen_tour_at(protocol);
+        let (_, label) = annotation_ids(&h, 0);
+        let (focus, card) = (part_id(&h, part::FOCUS_MARK), part_id(&h, part::CARD));
+        let lane = overlay_lane(&h);
+        let parts = part_nudges(&lane);
+
+        let drawn = [
+            ("sketch", focus),
+            ("sketch", label),
+            ("run", label),
+            ("sketch", card),
+            ("run", card),
+        ]
+        .map(|part| parts.iter().any(|&(kind, id, _)| (kind, id) == part));
+        let part_nudges: BTreeSet<[i16; 2]> = parts.iter().map(|&(_, _, nudge)| nudge).collect();
+        let insets = lane
+            .iter()
+            .filter(|command| matches!(command, Command::GridInset(_)))
+            .count();
+        (drawn, part_nudges, nudges(&lane), insets)
+    };
+
+    assert_eq!(
+        [
+            declared(SKETCH_NUDGE_PROTOCOL),
+            declared(SKETCH_NUDGE_PROTOCOL - 1)
+        ],
+        [
+            (
+                [true; 5],
+                BTreeSet::from([[0, -9]]),
+                vec![[0, -9], [0, 0], [0, -9], [0, 0], band, [0, 0]],
+                0,
+            ),
+            ([true; 5], BTreeSet::from([[0, 0]]), vec![band, [0, 0]], 0),
+        ],
+    );
+}
+
+/// A step re-declares the slide it leaves under the nudge that slide went out
+/// under, so it leaves from where it drew, and then ends the nudge. The slide
+/// it arrives at, over text on its cells, goes out under none. A slide that
+/// went out under no nudge retires without one.
+///
+/// The tour's badge in the status band follows under that band's nudge.
+#[test]
+fn a_retiring_slide_leaves_from_where_it_drew() {
+    let band = [0, -i16::from(app::STATUS_ROW_PAD)];
+    let stepped = |protocol: u32| {
+        let mut h = risen_tour_at(protocol);
+        let leaving = part_id(&h, part::FOCUS_MARK);
+        stoat::action_handlers::walkthrough::next(&mut h.stoat, 1);
+        h.stoat.render();
+        let lane = overlay_lane(&h);
+
+        let (exiting, leaves, stays) = exit_nudges(&lane);
+        (exiting.contains(&leaving), leaves, stays, nudges(&lane))
+    };
+
+    assert_eq!(
+        [
+            stepped(SKETCH_NUDGE_PROTOCOL),
+            stepped(SKETCH_NUDGE_PROTOCOL - 1)
+        ],
+        [
+            (
+                true,
+                BTreeSet::from([[0, -9]]),
+                BTreeSet::from([[0, 0]]),
+                vec![[0, -9], [0, 0], band, [0, 0]],
+            ),
+            (
+                true,
+                BTreeSet::from([[0, 0]]),
+                BTreeSet::from([[0, 0]]),
+                vec![band, [0, 0]],
+            ),
+        ],
+    );
+}
+
+/// A step back off an annotation re-declares the label it leaves under the
+/// nudge the slide went out under, so the label leaves from where it drew. The
+/// rest of the slide stays up over the risen rows.
+#[test]
+fn a_label_stepped_back_off_leaves_from_where_it_drew() {
+    let mut h = risen_tour_at(SKETCH_NUDGE_PROTOCOL);
+    let (_, label) = annotation_ids(&h, 0);
+    stoat::action_handlers::walkthrough::prev_annotation(&mut h.stoat, 1);
+    h.stoat.render();
+
+    let (exiting, leaves, stays) = exit_nudges(&overlay_lane(&h));
+    assert_eq!(
+        (exiting.contains(&label), leaves, stays),
+        (true, BTreeSet::from([[0, -9]]), BTreeSet::from([[0, -9]])),
+    );
+}
+
+/// The ids of the sketches in `lane` that go out with the exit phase, then the
+/// nudges in force at the slide parts that leave and at those that stay, as
+/// [`part_nudges`] reads them.
+fn exit_nudges(lane: &[Command]) -> (BTreeSet<u32>, BTreeSet<[i16; 2]>, BTreeSet<[i16; 2]>) {
+    let exiting: BTreeSet<u32> = lane
+        .iter()
+        .filter_map(|command| match command {
+            Command::Sketch(sketch) if sketch.timing.phase == SketchPhase::Exit => Some(sketch.id),
+            _ => None,
+        })
+        .collect();
+    let (leaves, stays): (Vec<_>, Vec<_>) = part_nudges(lane)
+        .into_iter()
+        .partition(|(_, id, _)| exiting.contains(id));
+    let nudges =
+        |parts: Vec<(&str, u32, [i16; 2])>| parts.into_iter().map(|(_, _, nudge)| nudge).collect();
+    (exiting, nudges(leaves), nudges(stays))
+}
+
+/// The csv the risen tours walk, a header and three orders.
+const SALES: &str = "region,product,qty,price\nnorth,widget,3,2.50\nsouth,gadget,5,4.00\n\
+                     east,widget,1,2.50\n";
+
+/// A tour over `sales.csv` shown as Text under a stoatty at `protocol` whose
+/// cells are 9 by 18 px, where the csv's header strip keeps 27 px and its text
+/// rows draw 9 px above their cells.
+///
+/// The first stop rings the first order and labels the second, and the reader
+/// is on that label. The second stop is in `a.rs`, whose rows keep their cells.
+fn risen_tour_at(protocol: u32) -> TestHarness {
+    let mut h = TestHarness::with_size(120, 24);
+    h.stoat.stoatty = true;
+    h.stoat.stoatty_protocol = protocol;
+    h.stoat.cell_pixels = Some((9, 18));
+    h.stoat.display_scale = Some(1.0);
+    h.stoat
+        .settings
+        .data_view_open
+        .insert("csv".to_owned(), DataOpen::Text);
+    h.stoat.active_workspace_mut().git_root = PathBuf::from("/repo");
+
+    let order = |line: u32, snippet: &str| Location {
+        path: PathBuf::from("sales.csv"),
+        range: range_of(line, (1, snippet.len() as u32)),
+        snippet: snippet.to_owned(),
+    };
+    let mut walkthrough = Walkthrough::new("tour".to_owned(), "Tour".to_owned(), None);
+    walkthrough
+        .add_stop(
+            Some("orders".to_owned()),
+            "The **first** order.".to_owned(),
+            order(2, "north,widget,3,2.50"),
+            None,
+            None,
+        )
+        .expect("append");
+    walkthrough
+        .add_stop(
+            Some("code".to_owned()),
+            "The code.".to_owned(),
+            location(2, (1, 11), "fn two() {}"),
+            None,
+            None,
+        )
+        .expect("append");
+    let next_order = order(3, "south,gadget,5,4.00");
+    walkthrough
+        .add_annotation(
+            "s1",
+            None,
+            next_order.range,
+            next_order.snippet,
+            "the next order".to_owned(),
+            String::new(),
+        )
+        .expect("s1 exists");
+
+    h.fake_fs().insert_file("/repo/sales.csv", SALES);
+    h.fake_fs().insert_file("/repo/a.rs", CODE);
+    h.fake_fs().insert_file(
+        "/repo/.stoat/walkthroughs/tour.json",
+        serde_json::to_string(&walkthrough).expect("serialize"),
+    );
+
+    open(&mut h.stoat, "tour");
+    h.settle();
+    reach(&mut h, 1);
+    h.stoat.render();
+    h
+}
+
+/// The commands of `h`'s overlay lane in order.
+fn overlay_lane(h: &TestHarness) -> Vec<Command> {
+    command::decode_stream(h.stoat.apc_scene.lane_bytes(OVERLAY_LANE))
+}
+
+/// The offsets of the nudges in `lane`, in order.
+fn nudges(lane: &[Command]) -> Vec<[i16; 2]> {
+    lane.iter()
+        .filter_map(|command| match command {
+            Command::Nudge(offset) => Some(*offset),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Each sketch and text run of a slide in `lane`, as its kind, its id or the
+/// id it follows, and the nudge in force at its declaration.
+///
+/// A run that follows no slide part is left out, since it belongs to no slide.
+fn part_nudges(lane: &[Command]) -> Vec<(&'static str, u32, [i16; 2])> {
+    let mut nudge = [0, 0];
+    lane.iter()
+        .filter_map(|command| match command {
+            Command::Nudge(offset) => {
+                nudge = *offset;
+                None
+            },
+            Command::Sketch(sketch) => Some(("sketch", sketch.id, nudge)),
+            Command::TextRun(run) if run.follow >= ID_SPACE => Some(("run", run.follow, nudge)),
+            _ => None,
+        })
+        .collect()
 }

@@ -20,8 +20,9 @@ use stoat_widgets::{
     sketch::SketchRect,
     text_run::{self, TextRun},
 };
-use stoatty_protocol::command::{
-    self, SketchBounds, SketchFill, SketchFillStyle, SketchTiming, TextRunCommand,
+use stoatty_protocol::{
+    SKETCH_NUDGE_PROTOCOL,
+    command::{self, SketchBounds, SketchFill, SketchFillStyle, SketchTiming, TextRunCommand},
 };
 
 /// Cell inset the sketch card's body keeps from its own stroke.
@@ -379,8 +380,10 @@ pub(crate) fn render_hover(stoat: &mut Stoat, buf: &mut Buffer, scene: &mut ApcS
         };
         paint_footer(&popup.footer, row, &stoat.theme, rich, anchor, buf, scene);
     }
-    if let Some(rise) = rise {
-        rise.lower(scene);
+    match (rise, frame_kind) {
+        (Some(rise), HoverFrame::Modal) => rise.lower(scene),
+        (Some(rise), HoverFrame::Sketch { .. }) => rise.end(scene),
+        (None, _) => {},
     }
 
     if let Some(run) = stoat.active_workspace_mut().walkthrough.as_mut() {
@@ -591,12 +594,16 @@ fn host_anchor(stoat: &Stoat, popup_area: Rect) -> Option<(u32, f32)> {
 /// The inset a hover over `popup_area` rises by with the focused pane's text,
 /// or `None` where it keeps its cells.
 ///
-/// Only a hover that the cursor places rises with the text. A card that a
-/// slide places keeps its cells, as the slide's marks around it do.
+/// A hover that the cursor places in a modal box rises with the text. A card
+/// that a slide places, or one in a hand-drawn box, rises only under a
+/// terminal at [`SKETCH_NUDGE_PROTOCOL`]. An earlier terminal draws a sketch on
+/// its cells under any nudge, so there the card keeps its cells, as the
+/// slide's marks around it do.
 pub(crate) fn hover_inset(stoat: &Stoat, popup_area: Rect) -> Option<u8> {
     let popup = stoat.pending_hover.as_ref()?;
     let placed_by_cursor = popup.placement.is_none() && popup.frame == HoverFrame::Modal;
-    placed_by_cursor
+    let rises = placed_by_cursor || stoat.stoatty_protocol >= SKETCH_NUDGE_PROTOCOL;
+    rises
         .then(|| cursor_popup::popup_inset(stoat, popup_area))
         .flatten()
 }
