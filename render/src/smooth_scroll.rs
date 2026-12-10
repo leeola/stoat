@@ -23,11 +23,11 @@ use crate::render::{
     completion::paint_completion_rows,
     conflict_view::{GridPaint, render_conflict_rows},
     editor::{
-        RowSeverity, draw_fallback_line_numbers, gutter_background, gutter_component_lines,
-        gutter_diff_marks, gutter_geometry, gutter_width_digits, line_display_rows,
-        measure_gutter_width, paint_chunk_rows, paint_diagnostic_spans, paint_hidden_run_rows,
-        paint_line_diagnostics, paint_severity_column, rich_gutter, severity_rows,
-        visible_byte_ranges, wrap_mark_style,
+        ChipSpot, RowSeverity, chip_style, draw_fallback_line_numbers, gutter_background,
+        gutter_component_lines, gutter_diff_marks, gutter_geometry, gutter_width_digits,
+        line_display_rows, measure_gutter_width, paint_chunk_rows, paint_diagnostic_spans,
+        paint_fold_chips, paint_hidden_run_rows, paint_line_diagnostics, paint_severity_column,
+        rich_gutter, severity_rows, visible_byte_ranges, wrap_mark_style,
     },
     file_finder::paint_finder_rows,
     help::{paint_help_detail_rows, paint_help_list_rows},
@@ -49,6 +49,7 @@ use ratatui::{
 };
 use std::{
     collections::{BTreeMap, HashMap},
+    mem,
     ops::Range,
     path::Path,
     sync::Arc,
@@ -63,7 +64,7 @@ use stoat_state::{
     completion::CompletionPopup,
     conflict_session::ConflictViewState,
     diagnostic_spans::{DiagnosticPaintScratch, EolCursor, ResolvedDiag},
-    display_map::{DisplayPoint, DisplaySnapshot, highlights::HighlightEndpoints},
+    display_map::{DisplayPoint, DisplaySnapshot, Highlights, highlights::HighlightEndpoints},
     file_finder::FileFinder,
     help::Help,
     keymap::ActionKeys,
@@ -201,7 +202,7 @@ pub fn render_page_decorations(
         width: area.width.min(BLAME_COLUMN_CELLS + 1),
         ..area
     });
-    let (_, components) = paint_page_gutter(
+    let (gutter_w, components) = paint_page_gutter(
         snapshot,
         top_row,
         end_row,
@@ -212,12 +213,60 @@ pub fn render_page_decorations(
         dim,
         live,
     );
+    let chips = decoration_fold_chips(
+        snapshot,
+        top_row..end_row,
+        area,
+        gutter_w,
+        gutter,
+        fallback_style,
+        dim,
+    );
 
-    let mut frame = Vec::with_capacity(components.len() + 32);
+    let mut frame = Vec::with_capacity(components.len() + chips.len() + 32);
     encode_fill_decorations_scope(&mut frame, pool, index, |out| {
-        out.extend_from_slice(&components)
+        out.extend_from_slice(&components);
+        out.extend_from_slice(&chips);
     });
     frame
+}
+
+/// The fold chips of a page whose `rows` show their text `gutter_w` cells into
+/// `area`, for a decorations-only batch.
+///
+/// The terminal keeps the page's cells, so the rows' chunks are walked only to
+/// find the placeholders, into cells nothing reads. A gutter with no
+/// [`PageGutter::fold_chips`] metrics or a snapshot with no fold walks nothing.
+fn decoration_fold_chips(
+    snapshot: &DisplaySnapshot,
+    rows: Range<u32>,
+    area: Rect,
+    gutter_w: u16,
+    gutter: &PageGutter,
+    pane: Style,
+    dim: f32,
+) -> Vec<u8> {
+    if gutter.fold_chips.is_none() || rows.is_empty() || snapshot.fold_snapshot().fold_count() == 0
+    {
+        return Vec::new();
+    }
+
+    let mut cells = Buffer::empty(area);
+    let mut spots = Vec::new();
+    paint_chunk_rows(
+        snapshot.chunks(rows, Highlights::default()),
+        area.x + gutter_w,
+        area.x + area.width,
+        area.y,
+        area.y + area.height,
+        pane,
+        pane,
+        pane,
+        pane,
+        &mut spots,
+        &mut cells,
+    );
+    page_fold_chips(&spots, gutter, pane, dim, &mut cells)
 }
 
 /// Paint `region_height` document rows starting at display row `top_row` from an
@@ -328,7 +377,9 @@ pub fn render_page_from_snapshot(
 
     let mut undercurls = UndercurlBatch::default();
     let mut hidden_runs = gutter.rich.is_some().then(|| gutter.scene());
+    let mut chips = Vec::new();
     if end_row > top_row {
+        let mut spots = Vec::new();
         paint_chunk_rows(
             snapshot.highlighted_chunks_with_endpoints(top_row..end_row, endpoints),
             area.x + gutter_w,
@@ -342,8 +393,11 @@ pub fn render_page_from_snapshot(
                     .get(stoat_state::theme::scope::UI_VIRTUAL_INLAY),
             ),
             fallback_style.patch(wrap_mark_style(gutter.theme())),
+            fallback_style.patch(chip_style(gutter.theme())),
+            &mut spots,
             &mut buf,
         );
+        chips = page_fold_chips(&spots, gutter, fallback_style, dim, &mut buf);
         paint_hidden_run_rows(
             snapshot,
             top_row,
@@ -428,7 +482,10 @@ pub fn render_page_from_snapshot(
     undercurl::snapshot_cells(&buf, undercurls.spans_mut());
     let mut bytes = serialize_buffer(&buf);
     bytes.extend(undercurl::build(&buf, undercurls.spans()));
+    // The chips follow the gutter's components at once, as a decorations-only
+    // batch lays both, so the batch that stands in for them ends the same way.
     bytes.extend_from_slice(&apc);
+    bytes.extend_from_slice(&chips);
     if let Some(mut scene) = hidden_runs {
         bytes.extend_from_slice(scene.buffer());
     }
@@ -436,6 +493,34 @@ pub fn render_page_from_snapshot(
         bytes.extend_from_slice(&mark);
     }
     bytes
+}
+
+/// The frames of the chips over the fold placeholders `spots`, which a page's
+/// text paint left in `buf`, at the gutter's [`PageGutter::fold_chips`]
+/// metrics.
+///
+/// Empty for a gutter with no metrics and for a page with no placeholder. The
+/// cells under each chip clear in `buf` as the live grid clears them.
+fn page_fold_chips(
+    spots: &[ChipSpot],
+    gutter: &PageGutter,
+    pane: Style,
+    dim: f32,
+    buf: &mut Buffer,
+) -> Vec<u8> {
+    let Some(metrics) = gutter.fold_chips.filter(|_| !spots.is_empty()) else {
+        return Vec::new();
+    };
+    let mut scene = gutter.scene();
+    paint_fold_chips(
+        spots,
+        pane,
+        dim,
+        gutter.theme(),
+        buf,
+        Some((metrics, &mut scene)),
+    );
+    mem::take(scene.buffer())
 }
 
 /// Blend the page's cells toward the theme background, dimming a pooled page for
@@ -542,6 +627,9 @@ pub struct PageGutter {
     /// The 1-based cursor line a plain editor's page fills, with the fill
     /// color, or `None` for a page that fills no line.
     cursor_line: Option<(u32, [u8; 3])>,
+    /// The metrics a plain editor's page draws its fold chips at, or `None`
+    /// for a page that leaves its placeholders in the chip's cell colors.
+    fold_chips: Option<RowMetrics>,
 }
 
 /// The Blame Column inputs that a blamed pane's page paints from, resolved on
@@ -595,6 +683,7 @@ impl PageGutter {
             target_line: None,
             blame: None,
             cursor_line: None,
+            fold_chips: None,
         }
     }
 
@@ -630,6 +719,20 @@ impl PageGutter {
     pub fn cursor_line(self, cursor_line: Option<(u32, [u8; 3])>) -> PageGutter {
         PageGutter {
             cursor_line,
+            ..self
+        }
+    }
+
+    /// This gutter drawing each fold placeholder of a plain editor's page as a
+    /// chip at `metrics`, as the live grid draws it under a terminal that reads
+    /// pixel rows.
+    ///
+    /// `None` until set, so a page leaves its placeholders in the chip's cell
+    /// colors. A page's own scene states no pixel rows, so the run loop reads
+    /// the metrics off the frame's scene and hands them over here.
+    pub fn fold_chips(self, metrics: Option<RowMetrics>) -> PageGutter {
+        PageGutter {
+            fold_chips: metrics,
             ..self
         }
     }

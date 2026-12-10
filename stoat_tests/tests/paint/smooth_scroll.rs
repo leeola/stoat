@@ -1,18 +1,32 @@
 use lsp_types::{Diagnostic, DiagnosticSeverity};
-use ratatui::style::Style;
-use std::{ops::Range, sync::Arc};
+use ratatui::{
+    layout::Rect,
+    style::{Color, Style},
+};
+use std::{ops::Range, path::PathBuf, sync::Arc};
 use stoat::{
     EventLoop, LineNumbers,
+    diagnostic_spans::RowSeverity,
     display_map::{DisplaySnapshot, GutterNumbering},
     multi_buffer::ShownRange,
-    render::review::DiffDials,
+    picker::RowMetrics,
+    render::{
+        editor::{measure_gutter_width, render_editor_with_overlay, resolve_rich_gutter},
+        review::DiffDials,
+        serialize_buffer,
+    },
     smooth_scroll::{self, PageBlame, PageGutter},
     test_fixture::smooth_scroll::page_endpoints,
     test_harness::TestHarness,
-    theme::Theme,
+    theme::{Theme, scope},
     theme_colors::{self, BlameColors},
 };
-use stoatty_protocol::command::{BarCommand, Command, TextRunCommand, decode, decode_stream};
+use stoat_action::OpenFile;
+use stoat_config::WrapMode;
+use stoatty_protocol::command::{
+    BarCommand, Command, TextRunCommand, decode, decode_stream, encode_fill_decorations_into,
+    encode_fill_end,
+};
 
 /// A decoded bar as its place, its size, and its color.
 type BarDraw = (i16, i16, u16, u16, [u8; 3]);
@@ -1781,6 +1795,238 @@ fn a_decorations_batch_carries_the_components_a_whole_fill_lays_over_its_cells()
     assert!(
         fill.ends_with(&[components, close.as_slice()].concat()),
         "the whole fill of page 1 closes with the same components"
+    );
+}
+
+/// A decorations-only batch closes with the fold chips a whole fill lays over
+/// its cells, so a refill that keeps a page's cells keeps its chips.
+#[test]
+fn a_decorations_batch_carries_the_fold_chips_a_whole_fill_lays() {
+    let (tail, closes, gutter) = fold_chip_page(0.0);
+    assert_eq!(
+        (tail, closes),
+        (
+            fold_chip_draws(gutter, [0x22, 0x25, 0x2b], [0x83, 0x8a, 0x98]),
+            true
+        )
+    );
+}
+
+/// A dimmed page fades its fold chip toward the editor surface, the ground the
+/// page's gutter fades its own colors toward.
+#[test]
+fn a_dimmed_page_fades_its_fold_chip_toward_the_surface() {
+    let (tail, closes, gutter) = fold_chip_page(0.5);
+    let fade = |color| theme_colors::dim_rgb(color, [0x17, 0x19, 0x1e], 0.5);
+    assert_eq!(
+        (tail, closes),
+        (
+            fold_chip_draws(gutter, fade([0x22, 0x25, 0x2b]), fade([0x83, 0x8a, 0x98])),
+            true
+        )
+    );
+}
+
+/// The last three commands of the decorations-only batch for page 1 of a 12
+/// by 4 page over twelve lines, dimmed by `dim`. With them, whether the page's
+/// whole fill closes with the batch's components, and the sixteenths of the
+/// page's number gutter.
+///
+/// The page shows lines 4 to 7, and the fold of line 5's first word reads
+/// `...` on its second row. The gutter draws chips at a 9 by 18 px cell.
+fn fold_chip_page(dim: f32) -> (Vec<Command>, bool, i16) {
+    let mut h = TestHarness::default();
+    let root = PathBuf::from("/fold-chips");
+    let path = root.join("doc.txt");
+    let body: String = (0..12).map(|i| format!("line {i}\n")).collect();
+    h.fake_fs().insert_file(&path, body.as_bytes());
+    h.stoat.active_workspace_mut().git_root = root;
+    stoat::action_handlers::dispatch(&mut h.stoat, &OpenFile { path });
+    h.settle();
+
+    let theme = h.stoat.theme.clone();
+    let fallback = theme.get(scope::UI_TEXT);
+    let rich = resolve_rich_gutter(&theme, fallback)
+        .expect("the shipped theme resolves the rich gutter colors");
+    let gutter_w = measure_gutter_width(2, Some(rich.number_scale)) as i16 * 16;
+    let gutter = PageGutter::new(
+        true,
+        Arc::new(RowSeverity::default()),
+        theme,
+        Some(rich),
+        None,
+    )
+    .fold_chips(Some(RowMetrics {
+        cell: [9, 18],
+        scale: 1.0,
+    }));
+    let editor = stoat::app::focused_editor_mut(&mut h.stoat).expect("focused editor");
+    editor.display_map.fold(vec![
+        stoat_text::Point::new(5, 0)..stoat_text::Point::new(5, 4),
+    ]);
+    let snapshot = editor.display_map.snapshot();
+
+    let fill = smooth_scroll::render_page_fill(
+        &snapshot,
+        3,
+        1,
+        fallback,
+        12,
+        4,
+        &gutter,
+        false,
+        dim,
+        DiffDials::shipped(),
+        page_endpoints(&snapshot, 4, 4),
+        None,
+        None,
+    );
+    let decorations = smooth_scroll::render_page_decorations(
+        &snapshot,
+        3,
+        1,
+        12,
+        4,
+        &gutter,
+        false,
+        fallback,
+        dim,
+        DiffDials::shipped(),
+        None,
+    );
+    let mut open = Vec::new();
+    encode_fill_decorations_into(&mut open, 3, 1);
+    let close = encode_fill_end();
+    let components = decorations
+        .strip_prefix(open.as_slice())
+        .and_then(|rest| rest.strip_suffix(close.as_slice()))
+        .expect("the batch is one decorations-only scope for page 1");
+
+    let drawn = decode_stream(components);
+    (
+        drawn[drawn.len().saturating_sub(3)..].to_vec(),
+        fill.ends_with(&[components, close.as_slice()].concat()),
+        gutter_w,
+    )
+}
+
+/// The chip of [`fold_chip_page`] past a number gutter `gutter` sixteenths
+/// wide, its box in `color` under its label in `label`.
+///
+/// The harness draws type at a full cell, so the label advances 48
+/// sixteenths. A 9 by 18 px cell gives the chip's 4, 10, 9, 2, and 14 px as 7,
+/// 18, 16, 2, and 12 sixteenths.
+fn fold_chip_draws(gutter: i16, color: [u8; 3], label: [u8; 3]) -> Vec<Command> {
+    vec![
+        Command::Bar(BarCommand {
+            x: gutter + 7,
+            y: 16 + 2,
+            width: 48 + 18,
+            height: 12,
+            color,
+            occludes: false,
+            hatch: None,
+            radius: 4,
+            corners: 0,
+        }),
+        Command::TextRun(TextRunCommand {
+            col: gutter + 16,
+            row: 16,
+            scale: 256,
+            color: label,
+            bg: None,
+            bold: false,
+            italic: false,
+            follow: 0,
+            anchor: None,
+            text: "...".to_owned(),
+        }),
+        Command::TextRunEnd,
+    ]
+}
+
+/// Without fold chip metrics a pooled page paints a fold's placeholder in the
+/// chip's cell colors, cell for cell as the live grid paints it.
+#[test]
+fn a_pooled_page_paints_a_fold_placeholder_as_the_live_grid_does() {
+    let mut h = TestHarness::default();
+    let root = PathBuf::from("/page-fold");
+    let path = root.join("doc.txt");
+    h.fake_fs().insert_file(&path, b"alpha bravo\ncharlie\n");
+    h.stoat.active_workspace_mut().git_root = root;
+    stoat::action_handlers::dispatch(&mut h.stoat, &OpenFile { path });
+    h.settle();
+
+    let theme = h.stoat.theme.clone();
+    let fallback = theme.get(scope::UI_TEXT);
+    let chrome = stoat::render::editor::resolve_chrome(&theme);
+    let gutter = PageGutter::new(
+        true,
+        Arc::new(RowSeverity::default()),
+        theme.clone(),
+        None,
+        None,
+    );
+    let editor = stoat::app::focused_editor_mut(&mut h.stoat).expect("focused editor");
+    editor.display_map.fold(vec![
+        stoat_text::Point::new(0, 6)..stoat_text::Point::new(0, 11),
+    ]);
+
+    let area = Rect::new(0, 0, 20, 2);
+    let mut live = smooth_scroll::page_buffer(area, &theme);
+    render_editor_with_overlay(
+        editor,
+        area,
+        fallback,
+        &theme,
+        &chrome,
+        &mut live,
+        false,
+        false,
+        LineNumbers::Absolute,
+        false,
+        None,
+        None,
+        None,
+        None,
+        true,
+        None,
+        0.0,
+        DiffDials::shipped(),
+        WrapMode::None,
+        80,
+        0,
+        &[],
+        false,
+        None,
+        None,
+        false,
+    );
+    let chip = (Color::Rgb(0x83, 0x8a, 0x98), Color::Rgb(0x22, 0x25, 0x2b));
+    let chipped: String = (0..20)
+        .filter(|&x| (live[(x, 0)].fg, live[(x, 0)].bg) == chip)
+        .map(|x| live[(x, 0)].symbol())
+        .collect();
+
+    let snapshot = editor.display_map.snapshot();
+    let page = smooth_scroll::render_page_from_snapshot(
+        &snapshot,
+        0,
+        fallback,
+        20,
+        2,
+        &gutter,
+        false,
+        0.0,
+        DiffDials::shipped(),
+        page_endpoints(&snapshot, 0, 2),
+        None,
+        None,
+    );
+
+    assert_eq!(
+        (chipped, page),
+        ("...".to_string(), serialize_buffer(&live))
     );
 }
 

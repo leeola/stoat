@@ -5,9 +5,10 @@ use ratatui::{
 };
 use std::path::Path;
 use stoat::{
-    action_handlers, buffer_lifecycle,
+    EventLoop, action_handlers, apc_emit, buffer_lifecycle,
     pane::View,
     table::TABLE_RUN_DEBOUNCE,
+    test_fixture::drain_apc,
     test_harness::{self, TestHarness},
     theme_colors::dim_rgb,
 };
@@ -15,10 +16,11 @@ use stoat_action::SetTheme;
 use stoatty_protocol::{
     PROTOCOL_VERSION,
     command::{
-        BarCommand, Command, decode_stream,
+        BarCommand, Command, TextRunCommand, decode_stream,
         panel::{CORNER_BOTTOM_LEFT, CORNER_TOP_LEFT},
     },
 };
+use tokio::sync::mpsc;
 
 /// ermine_night's box of the Structured strip's lit view word, the board's
 /// `#3e434e`, and the strip's rule, its divider color.
@@ -28,6 +30,11 @@ const STRIP_RULE: [u8; 3] = [0x22, 0x25, 0x2b];
 /// ermine_night's editor surface, which an unfocused pane's colors fade
 /// toward.
 const SURFACE: [u8; 3] = [0x17, 0x19, 0x1e];
+
+/// ermine_night's fold chip, the StructText board's `#22252b` box under its
+/// `#838a98` label.
+const CHIP_BOX: [u8; 3] = [0x22, 0x25, 0x2b];
+const CHIP_LABEL: [u8; 3] = [0x83, 0x8a, 0x98];
 
 /// ermine_night's colors for the Structured strip's words, as the StructText
 /// board draws them. In order they color the format word, the lit view word,
@@ -570,6 +577,99 @@ fn a_landed_parse_repaints_the_strip_with_its_facts() {
     );
 }
 
+/// Under pixel rows a fold's placeholder draws as the StructText board's chip,
+/// a bar 14 px tall of radius 4 under the label's Small run. Both rise with the
+/// text under the strip. The cells under the chip stay blank on the background
+/// of the brace after them.
+///
+/// The fold of the order's object reads ` object · 2 keys ` after its brace,
+/// so its chip stands a cell into the text. The harness draws type at a full
+/// cell, so the 15 chars of the label advance 240 sixteenths. Of a 9 by 18 px
+/// cell, the 4 px into the cell are 7 sixteenths, the 10 px of pads 18, the
+/// label's 9 px in 16, and the 2 px down and 14 px tall 2 and 12.
+#[test]
+fn a_fold_chip_is_a_14_px_bar_with_a_small_run_in_px() {
+    let mut h = structured_in_pixels();
+    h.type_keys("z a");
+    h.snapshot();
+    let text = text_origin(&h);
+    // The grid before the harness composites the scene into it, which would
+    // set the chip's run in the cells under it.
+    let under = {
+        let [x, y] = text.map(|at| (at / 16) as u16);
+        let grid = h.stoat.render();
+        (x + 1..x + 19)
+            .map(|x| (grid[(x, y)].symbol().to_string(), grid[(x, y)].bg))
+            .collect::<Vec<_>>()
+    };
+    let brace = under[17].1;
+
+    assert_eq!(
+        (
+            marks_at(decode_stream(&h.stoat.apc_scene.all_bytes()), text),
+            under,
+        ),
+        (
+            order_chip().map(|command| ([0, -9], command)).to_vec(),
+            [
+                vec![(" ".to_string(), brace); 17],
+                vec![("}".to_string(), brace)]
+            ]
+            .concat(),
+        ),
+    );
+}
+
+/// Without pixel rows a fold's placeholder takes the chip's colors in the
+/// cells of its label, up to the object's closing brace.
+///
+/// The cursor stands on the opening brace, so the label starts the cells read.
+#[test]
+fn a_fold_placeholder_takes_the_chip_colors_in_cells() {
+    let mut h = shown("orders.json", ORDER);
+    h.type_keys("z a");
+    h.snapshot();
+    let folded = "object \u{b7} 2 keys }";
+    let [label, chip] = [CHIP_LABEL, CHIP_BOX].map(|[r, g, b]| Color::Rgb(r, g, b));
+
+    assert_eq!(
+        (
+            inks(&h, folded),
+            cells(&h, folded)[..12]
+                .iter()
+                .map(|cell| cell.bg)
+                .collect::<Vec<_>>(),
+        ),
+        (
+            glyphs(&[("object \u{b7} 2 keys ", label), ("}", PUNCT)]),
+            vec![chip; 12],
+        ),
+    );
+}
+
+/// A pooled page draws a fold's chip as the live grid draws it, at the same
+/// place past the page's gutter. The page stands where the text rises to, so
+/// it draws the chip under no nudge.
+#[test]
+fn a_pooled_page_draws_the_same_chip() {
+    let mut h = structured_in_pixels();
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    h.stoat.set_apc_tx(tx);
+    h.type_keys("z a");
+    h.snapshot();
+    let area = focused_area(&h);
+    let gutter = text_origin(&h)[0] - area.x as i16 * 16;
+
+    apc_emit::emit_smooth_scroll(&mut h.stoat);
+    h.settle();
+    let page = first_page(drain_apc(&mut rx), focused_pool(&h));
+
+    assert_eq!(
+        marks_at(page, [gutter, 0]),
+        order_chip().map(|command| ([0, 0], command)),
+    );
+}
+
 /// [`ORDER`] shown in Data View under ermine_night, on a 120 by 24 harness
 /// whose stoatty reads pixel rows at a 9 by 18 px cell and the scale 1.
 ///
@@ -689,4 +789,89 @@ fn first_row(h: &TestHarness) -> String {
     (buf.area.left()..buf.area.right())
         .map(|x| buf[(x, buf.area.top())].symbol())
         .collect()
+}
+
+/// The top left of the focused editor's text, in sixteenths.
+fn text_origin(h: &TestHarness) -> [i16; 2] {
+    let ws = h.stoat.active_workspace();
+    let pane = ws.panes.pane(ws.panes.focus());
+    let View::Editor(id) = pane.view else {
+        panic!("the focused pane shows {:?}", pane.view);
+    };
+    let text = ws.editors[id]
+        .text_rect
+        .expect("the editor painted its text");
+    [text.x as i16 * 16, text.y as i16 * 16]
+}
+
+/// The smooth-scroll pool of the focused pane.
+fn focused_pool(h: &TestHarness) -> u32 {
+    let panes = &h.stoat.active_workspace().panes;
+    panes.pane(panes.focus()).index
+}
+
+/// The commands of the first fill of page 0 of pool `pool` in `commands`.
+fn first_page(commands: Vec<Command>, pool: u32) -> Vec<Command> {
+    commands
+        .into_iter()
+        .skip_while(|command| !matches!(command, Command::Fill(fill) if fill.pool == pool && fill.index == 0))
+        .skip(1)
+        .take_while(|command| !matches!(command, Command::FillEnd))
+        .collect()
+}
+
+/// The bars and text runs of `commands` on the row that starts `origin`, from
+/// its col on, each with the nudge it draws under and placed from `origin`.
+fn marks_at(commands: Vec<Command>, origin: [i16; 2]) -> Vec<([i16; 2], Command)> {
+    let [left, top] = origin;
+    let rows = top..top + 16;
+    let mut nudge = [0, 0];
+    commands
+        .into_iter()
+        .filter_map(|command| match command {
+            Command::Nudge(offset) => {
+                nudge = offset;
+                None
+            },
+            Command::Bar(mut bar) if rows.contains(&bar.y) && bar.x >= left => {
+                (bar.x, bar.y) = (bar.x - left, bar.y - top);
+                Some((nudge, Command::Bar(bar)))
+            },
+            Command::TextRun(mut run) if rows.contains(&run.row) && run.col >= left => {
+                (run.col, run.row) = (run.col - left, run.row - top);
+                Some((nudge, Command::TextRun(run)))
+            },
+            _ => None,
+        })
+        .collect()
+}
+
+/// The chip of the fold of [`ORDER`]'s object, placed from the text's top
+/// left, as [`a_fold_chip_is_a_14_px_bar_with_a_small_run_in_px`] measures it.
+fn order_chip() -> [Command; 2] {
+    [
+        Command::Bar(BarCommand {
+            x: 16 + 7,
+            y: 2,
+            width: 240 + 18,
+            height: 12,
+            color: CHIP_BOX,
+            occludes: false,
+            hatch: None,
+            radius: 4,
+            corners: 0,
+        }),
+        Command::TextRun(TextRunCommand {
+            col: 16 + 16,
+            row: 0,
+            scale: 256,
+            color: CHIP_LABEL,
+            bg: None,
+            bold: false,
+            italic: false,
+            follow: 0,
+            anchor: None,
+            text: "object \u{b7} 2 keys".to_string(),
+        }),
+    ]
 }

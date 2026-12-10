@@ -1296,6 +1296,9 @@ pub fn emit_smooth_scroll(stoat: &mut Stoat) {
     let decorate_pages = stoat.stoatty_protocol >= FILL_DECORATIONS_PROTOCOL;
     let batch_decorations = stoat.stoatty_protocol >= BATCHED_DECORATIONS_PROTOCOL;
     let page_icons = stoat.stoatty_protocol >= PAGE_ICONS_PROTOCOL;
+    // The frame's scene keeps the pixel rows it painted under, which a page's
+    // own scene never states, so the pages draw their chips as the grid did.
+    let fold_chips = crate::render::pixel_rows::row_metrics_of(theme, &stoat.apc_scene);
     for (_, editor_id, region) in &panes {
         let region = *region;
         let Some(editor) = ws.editors.get_mut(*editor_id) else {
@@ -1536,7 +1539,8 @@ pub fn emit_smooth_scroll(stoat: &mut Stoat) {
                     selected: blame_selected,
                 }),
         )
-        .cursor_line(fill_line);
+        .cursor_line(fill_line)
+        .fold_chips(fold_chips);
         let diff_view = editor.diff_view;
         let mut rendered = Vec::new();
         let Refill {

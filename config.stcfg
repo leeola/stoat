@@ -85,6 +85,7 @@ theme default_dark {
     ui.text.dim.fg = dim;
     ui.virtual.inlay = { fg: dim, bg: subtle, modifiers: [italic] };
     ui.chip = { fg: dim, bg: subtle };
+    ui.fold.chip = { fg: muted, bg: subtle };
     ui.list.current.bg = subtle;
 
     ui.completion.kind.function = { fg: accent, bg: subtle, modifiers: [bold] };
@@ -402,6 +403,7 @@ theme ermine_night inherits default_dark {
     ui.cursorline.bg       = cursor_line;
     ui.virtual.inlay       = { fg: dim, bg: hover, modifiers: [italic] };
     ui.virtual.wrap.fg     = disabled;
+    ui.fold.chip           = { fg: dark_gray, bg: divider };
 
     # Every list reads these two. default_dark leaves them unset, so its lists
     # keep their own selection scopes and ui.search.match.

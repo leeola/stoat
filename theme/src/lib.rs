@@ -803,6 +803,13 @@ pub mod scope {
     /// [`UI_TEXT_DISABLED`].
     pub const UI_VIRTUAL_WRAP: &str = "ui.virtual.wrap";
 
+    /// The chip a fold's placeholder draws as in a plain editor, as its
+    /// foreground and its box.
+    ///
+    /// A theme that leaves it unset draws the placeholder as the text around
+    /// it.
+    pub const UI_FOLD_CHIP: &str = "ui.fold.chip";
+
     pub const UI_CURSOR: &str = "ui.cursor";
     pub const UI_CURSOR_INPUT: &str = "ui.cursor.input";
 

@@ -3,7 +3,7 @@ use crate::render::{
     blame::{self, BlamePaint, resolve_blame_colors},
     conflict_view::render_conflict_view,
     paint::{dim_rgb, floor_style, style_rgb},
-    pixel_rows,
+    pixel_rows::{self, RowMetrics},
     review::{
         self, BufferNumbering, DIFF_TWO_COLUMN_MIN, DiffColumns, DiffDials, DiffLayout,
         render_diff_view,
@@ -54,7 +54,7 @@ use stoat_widgets::{
     gutter::{Diagnostic, GitMark, Gutter, GutterLabel, GutterLine, GutterRow},
     icon::Icon,
     popover::Popover,
-    text_run::TextRun,
+    text_run::{self, TextRun},
 };
 use stoatty_protocol::command::{IconKind, PopoverChrome, PopoverSpan};
 
@@ -498,6 +498,7 @@ pub fn render_editor_with_overlay(
     let right = inner.x + inner.width;
     let bottom = inner.y + inner.height;
 
+    let mut chips = Vec::new();
     paint_chunk_rows(
         snapshot.highlighted_chunks_cached(
             editor.scroll_row..end_row,
@@ -510,8 +511,14 @@ pub fn render_editor_with_overlay(
         fallback_style,
         fallback_style.patch(theme.get(stoat_state::theme::scope::UI_VIRTUAL_INLAY)),
         fallback_style.patch(wrap_mark_style(theme)),
+        fallback_style.patch(chip_style(theme)),
+        &mut chips,
         buf,
     );
+    let pixels = scene
+        .as_deref_mut()
+        .and_then(|scene| pixel_rows::row_metrics_of(theme, scene).map(|metrics| (metrics, scene)));
+    paint_fold_chips(&chips, fallback_style, dim, theme, buf, pixels);
     paint_hidden_run_rows(
         &snapshot,
         editor.scroll_row,
@@ -602,19 +609,11 @@ pub fn render_editor_with_overlay(
         let rows = line_display_rows(&snapshot, line);
         let shown = rows.start.max(editor.scroll_row)..rows.end.min(end_row);
         let top = |row: u32| content_area.y + (row - editor.scroll_row) as u16;
-        let body = fallback_style
-            .bg
-            .or_else(|| {
-                theme
-                    .try_get(stoat_state::theme::scope::UI_BACKGROUND)
-                    .and_then(|style| style.bg)
-            })
-            .unwrap_or(Color::Reset);
         fill_cursor_line(
             buf,
             content_area.x..right,
             top(shown.start)..top(shown.end.max(shown.start)),
-            body,
+            pane_body(theme, fallback_style),
             fill,
         );
     }
@@ -746,6 +745,21 @@ fn fill_cursor_line(
             }
         }
     }
+}
+
+/// The background an editor's text cells take where nothing marks them, the
+/// pane's own before the theme's.
+///
+/// [`fill_cursor_line`] fills the cells that show it, so a cell cleared to it
+/// takes the cursor line's fill as the text around it does.
+fn pane_body(theme: &Theme, pane: Style) -> Color {
+    pane.bg
+        .or_else(|| {
+            theme
+                .try_get(stoat_state::theme::scope::UI_BACKGROUND)
+                .and_then(|style| style.bg)
+        })
+        .unwrap_or(Color::Reset)
 }
 
 /// Settle the display settings a diff-view editor takes from the width of
@@ -1131,17 +1145,35 @@ fn wrap_width_for(mode: WrapMode, text_width: u32, wrap_column: u32) -> Option<u
     }
 }
 
+/// A fold placeholder that [`paint_chunk_rows`] painted whole, as the cells
+/// its text took.
+///
+/// [`paint_fold_chips`] draws the chip over these cells.
+pub(crate) struct ChipSpot {
+    /// The column of the placeholder's first cell.
+    x: u16,
+    y: u16,
+    /// The cells the placeholder's text takes.
+    cells: u16,
+    /// The placeholder's text, with the spaces around its label.
+    text: String,
+}
+
 /// Paint `chunks` into `buf` as rows of cells, from `left`, `top` up to but
 /// not including `right` and `bottom`.
 ///
 /// The live editor and a pooled smooth-scroll page both paint their text
 /// through this, so a glide and the grid it settles onto agree cell for cell.
 /// They differ only in what they hand over, which is why the chunk iterator,
-/// the inlay and wrap styles, and the geometry all arrive as arguments.
+/// the inlay, wrap, and chip styles, and the geometry all arrive as arguments.
 ///
 /// `left` is both the first column and the column a newline returns to, so a
 /// caller reserving a gutter passes the column just past it.
-// Nine arguments, because the geometry is four independent columns and rows
+///
+/// Each fold placeholder takes `chip_style`. One that fits whole before
+/// `right` also lands in `chips`, which [`paint_fold_chips`] draws over. One
+/// that the edge cuts keeps the chip's colors in its cells alone.
+// Eleven arguments, because the geometry is four independent columns and rows
 // rather than a Rect. `left` is the newline reset column, which a region's own
 // left edge is not once a gutter is reserved.
 #[allow(clippy::too_many_arguments)]
@@ -1154,6 +1186,8 @@ pub(crate) fn paint_chunk_rows(
     fallback_style: Style,
     inlay_style: Style,
     wrap_style: Style,
+    chip_style: Style,
+    chips: &mut Vec<ChipSpot>,
     buf: &mut Buffer,
 ) {
     let mut x = left;
@@ -1174,6 +1208,8 @@ pub(crate) fn paint_chunk_rows(
             wrap_style
         } else if chunk.is_inlay {
             inlay_style
+        } else if chunk.renderer.is_some() {
+            chip_style
         } else {
             chunk
                 .highlight_style
@@ -1181,6 +1217,17 @@ pub(crate) fn paint_chunk_rows(
                 .map(|hs| hs.to_ratatui_style())
                 .unwrap_or(fallback_style)
         };
+        if chunk.renderer.is_some() {
+            let cells: u32 = chunk.text.chars().map(display_width).sum();
+            if cells > 0 && u32::from(x) + cells <= u32::from(right) {
+                chips.push(ChipSpot {
+                    x,
+                    y,
+                    cells: cells as u16,
+                    text: chunk.text.to_string(),
+                });
+            }
+        }
         let mut rest: &str = &chunk.text;
         while let Some(ch) = rest.chars().next() {
             // `x` only grows within a line and only resets on a newline, so
@@ -1236,6 +1283,81 @@ pub(crate) fn paint_chunk_rows(
     }
 }
 
+/// Draw the chip of each fold placeholder in `spots` as a bar and a run, at
+/// the board's px under a terminal that reads pixel rows.
+///
+/// The bar is 14 px tall with a 4 px radius, and it stands 2 px under its
+/// row's top and 4 px into its first cell. It is as wide as the label's
+/// advance at the small type plus 10 px, and the label, the placeholder's text
+/// less its spaces, runs 5 px inside it. The cell grid holds the chip at the
+/// left of the cells its text reserves, so part of them stays blank after it.
+///
+/// The cells under a chip clear to the body of `pane`, so the cursor line
+/// fills them as it fills the text. The bar and the run fade toward that body
+/// by `dim`, as the pane's cells fade.
+///
+/// Without `pixels`, or under a chip color that is not RGB, the placeholders
+/// keep the chip's colors that [`paint_chunk_rows`] gave their cells.
+pub(crate) fn paint_fold_chips(
+    spots: &[ChipSpot],
+    pane: Style,
+    dim: f32,
+    theme: &Theme,
+    buf: &mut Buffer,
+    pixels: Option<(RowMetrics, &mut ApcScene)>,
+) {
+    let Some((metrics, scene)) = pixels.filter(|_| !spots.is_empty()) else {
+        return;
+    };
+    let chip = chip_style(theme);
+    let (Some(fg), Some(bg)) = (style_rgb(chip.fg), style_rgb(chip.bg)) else {
+        return;
+    };
+
+    let body = pane_body(theme, pane);
+    let ground = gutter_background(theme, pane);
+    let fade = |color: [u8; 3]| match ground {
+        Some(bg) if dim > 0.0 => dim_rgb(color, bg, dim),
+        _ => color,
+    };
+    let scale = theme.type_scale(TypeRole::Small);
+    let blank = pane.bg(body);
+    for spot in spots {
+        let row = Rect::new(spot.x, spot.y, spot.cells, 1);
+        for x in row.left()..row.right() {
+            let cell = &mut buf[(x, row.y)];
+            cell.reset();
+            cell.set_style(blank);
+        }
+
+        let label = spot.text.trim();
+        let advance = text_run::advance_sixteenths(label.chars().count(), scale);
+        Bar {
+            x: metrics.cols(4) as i16,
+            y: metrics.rows16(2) as i16,
+            width: advance.saturating_add(metrics.cols(10)),
+            height: metrics.rows16(14),
+            color: fade(bg),
+            radius: 4,
+            corners: 0,
+        }
+        .render(row, buf, scene);
+        TextRun {
+            col: metrics.cols(9) as i16,
+            row: 0,
+            scale,
+            color: fade(fg),
+            bg: None,
+            bold: false,
+            italic: false,
+            text: label,
+            follow: 0,
+            anchor: None,
+        }
+        .render(row, buf, scene);
+    }
+}
+
 /// The style a continuation row's Wrap Mark paints with.
 ///
 /// A theme that gives `ui.virtual.wrap` no foreground paints the mark in
@@ -1247,6 +1369,14 @@ pub fn wrap_mark_style(theme: &Theme) -> Style {
         return style;
     }
     theme.get(stoat_state::theme::scope::UI_TEXT_DISABLED)
+}
+
+/// The style a fold's placeholder paints its cells with.
+///
+/// A theme that leaves `ui.fold.chip` unset gives no style, so the placeholder
+/// paints as the text around it.
+pub(crate) fn chip_style(theme: &Theme) -> Style {
+    theme.get(stoat_state::theme::scope::UI_FOLD_CHIP)
 }
 
 /// Paints the Wrap Mark of a continuation row whose text starts `indent` cells
@@ -3211,7 +3341,11 @@ pub(crate) fn line_display_rows(snapshot: &DisplaySnapshot, line: u32) -> Range<
 mod tests {
     use super::RowSeverity;
     use lsp_types::{Diagnostic, DiagnosticSeverity, NumberOrString};
-    use ratatui::{buffer::Buffer, layout::Rect};
+    use ratatui::{
+        buffer::Buffer,
+        layout::Rect,
+        style::{Color, Style},
+    };
     use std::{
         ops::RangeInclusive,
         sync::{Arc, RwLock},
@@ -3220,7 +3354,9 @@ mod tests {
     use stoat_state::{
         buffer::{BufferId, TextBuffer},
         diff_map::{DiffHunkStatus, GutterMark},
-        display_map::{BlockPlacement, BlockProperties, BlockStyle, GutterNumbering},
+        display_map::{
+            BlockPlacement, BlockProperties, BlockStyle, FoldPlaceholder, GutterNumbering,
+        },
         editor_state::EditorState,
         multi_buffer::ShownRange,
         test_fixture::mark,
@@ -3945,6 +4081,71 @@ mod tests {
             [20, 6, 10].map(cell),
             [Some((1, 0)), Some((1, 3)), None],
             "the o of four, the n of one, and the w of hidden two"
+        );
+    }
+
+    /// The colors a fold placeholder takes in [`paint_folded`].
+    const CHIP: (Color, Color) = (Color::Rgb(3, 3, 3), Color::Rgb(4, 4, 4));
+
+    /// A recorded chip spot as its column, its row, its cells, and its text.
+    type Spot = (u16, u16, u16, String);
+
+    /// The columns that take the chip's colors and the spots recorded, for
+    /// `a {b c} d` with `b c` folded under `label` and painted up to `right`.
+    fn paint_folded(label: &str, right: u16) -> (Vec<u16>, Vec<Spot>) {
+        let mut editor = editor_over("a {b c} d\n");
+        editor.display_map.fold_with(vec![(
+            Point::new(0, 3)..Point::new(0, 6),
+            FoldPlaceholder {
+                text: Arc::from(label),
+                ..FoldPlaceholder::default()
+            },
+        )]);
+        let snapshot = editor.display_map.snapshot();
+        let text = Style::new().fg(Color::Rgb(1, 1, 1)).bg(Color::Rgb(2, 2, 2));
+        let chip = Style::new().fg(CHIP.0).bg(CHIP.1);
+
+        let mut buf = Buffer::empty(Rect::new(0, 0, 16, 1));
+        let mut spots = Vec::new();
+        super::paint_chunk_rows(
+            snapshot.highlighted_chunks(0..1),
+            0,
+            right,
+            0,
+            1,
+            text,
+            text,
+            text,
+            chip,
+            &mut spots,
+            &mut buf,
+        );
+
+        let chipped = (0..16)
+            .filter(|&x| (buf[(x, 0)].fg, buf[(x, 0)].bg) == CHIP)
+            .collect();
+        let spots = spots
+            .into_iter()
+            .map(|spot| (spot.x, spot.y, spot.cells, spot.text))
+            .collect();
+        (chipped, spots)
+    }
+
+    /// The row ends at the placeholder's last cell, so the placeholder fits
+    /// whole and records the cells it took.
+    #[test]
+    fn a_fold_placeholder_takes_the_chip_style_in_cells() {
+        assert_eq!(
+            paint_folded(" 2 keys ", 11),
+            ((3..11).collect(), vec![(3, 0, 8, " 2 keys ".to_string())])
+        );
+    }
+
+    #[test]
+    fn a_placeholder_the_edge_cuts_or_with_no_text_records_no_spot() {
+        assert_eq!(
+            [paint_folded(" 2 keys ", 10), paint_folded("", 11)],
+            [((3..10).collect(), vec![]), (vec![], vec![])]
         );
     }
 }
