@@ -4774,6 +4774,27 @@ mod tests {
         );
     }
 
+    #[test]
+    fn space_data_binds_c_to_the_view_cycle() {
+        let config = parse_config(DEFAULT_KEYMAP);
+        let keymap = Keymap::compile(&config);
+
+        let space_data = TestState::new().set("mode", StateValue::String("space_data".into()));
+        let c = keymap
+            .lookup(
+                &space_data,
+                &key_event(KeyCode::Char('c'), KeyModifiers::NONE),
+            )
+            .expect("c is bound in space_data");
+
+        assert_eq!(
+            c.iter()
+                .map(|action| action.name.as_str())
+                .collect::<Vec<_>>(),
+            ["CycleDataView", "SetMode"],
+        );
+    }
+
     /// The default config's catalog block binds the panel's keys in its
     /// order, `Tab` and `Ret` with the labels the panel's foot lists.
     #[test]

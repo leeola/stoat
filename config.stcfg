@@ -1828,7 +1828,7 @@ on key {
         Home -> TableFirstColumn();
         End -> TableLastColumn();
         r -> TableRun() "run again";
-        t -> TableToggleLayout() "tree / table";
+        t -> CycleDataView() "view";
         s -> TableSort() "sort";
         f -> TableFilterValue() "filter =";
         F -> TableFilterOut() "filter out";
@@ -2401,6 +2401,7 @@ on key {
     mode == space_data {
         Escape -> SetMode(normal);
         t -> [ToggleDataView(), SetMode(normal)] "data view / text";
+        c -> [CycleDataView(), SetMode(normal)] "cycle view";
         i -> [TableImport(), SetMode(normal)] "import to DuckDB";
     }
     # The goto chord. `a` mirrors the normal-mode `g a` so both spellings of

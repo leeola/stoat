@@ -711,6 +711,7 @@ pub fn dispatch(stoat: &mut Stoat, action: &dyn Action) -> UpdateEffect {
         ActionKind::ToggleDataView => table::set_presentation(stoat, None),
         ActionKind::ShowDataView => table::set_presentation(stoat, Some(Presentation::DataView)),
         ActionKind::ShowText => table::set_presentation(stoat, Some(Presentation::Text)),
+        ActionKind::CycleDataView => table::cycle_view(stoat),
         ActionKind::TableDown => table::step(stoat, 1, 0),
         ActionKind::TableUp => table::step(stoat, -1, 0),
         ActionKind::TableLeft => table::step(stoat, 0, -1),

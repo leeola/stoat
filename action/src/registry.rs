@@ -25,7 +25,7 @@ use crate::{
             ConflictPickBoth, ConflictPickOurs, ConflictPickOursLine, ConflictPickTheirs,
             ConflictPickTheirsLine, ConflictPrevChunk, ConflictPrevFile, ConflictResetChunk,
         },
-        data::{ShowDataView, ShowText, ToggleDataView},
+        data::{CycleDataView, ShowDataView, ShowText, ToggleDataView},
         diff_changes::{
             CloseDiffChanges, DiffChanges, DiffChangesCollapse, DiffChangesExpandAll,
             DiffChangesExpandDown, DiffChangesExpandUp, DiffChangesFirst, DiffChangesHalfPageDown,
@@ -1153,6 +1153,7 @@ fn init() -> HashMap<&'static str, RegistryEntry> {
     add(ToggleDataView::DEF, |_| Ok(Box::new(ToggleDataView)));
     add(ShowDataView::DEF, |_| Ok(Box::new(ShowDataView)));
     add(ShowText::DEF, |_| Ok(Box::new(ShowText)));
+    add(CycleDataView::DEF, |_| Ok(Box::new(CycleDataView)));
     add(TableCellEdit::DEF, |_| Ok(Box::new(TableCellEdit)));
     add(TableCellCancel::DEF, |_| Ok(Box::new(TableCellCancel)));
     add(TableCellCommit::DEF, |_| Ok(Box::new(TableCellCommit)));
@@ -1930,6 +1931,7 @@ mod tests {
         "ToggleDataView",
         "ShowDataView",
         "ShowText",
+        "CycleDataView",
         "TableCellEdit",
         "TableCellCancel",
         "TableCellCommit",
@@ -2709,7 +2711,8 @@ mod tests {
         // + 7 table catalog keys.
         // + 2 TableDropAccept/TableDropCancel.
         // + 2 TableJoinPick/TableJoinDrop.
-        assert_eq!(all().count(), 603);
+        // + 1 CycleDataView.
+        assert_eq!(all().count(), 604);
     }
 
     #[test]

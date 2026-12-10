@@ -44,3 +44,18 @@ define_action!(
     ActionPriority::Common,
     command_name = "text"
 );
+
+define_action!(
+    CycleDataViewDef,
+    CycleDataView,
+    "CycleDataView",
+    ActionKind::CycleDataView,
+    "cycle the data view: text, tree, table",
+    "Step the focused JSON, NDJSON, RON, or YAML file's Data View one view \
+     on, from its text to the tree of its records, from the tree to their \
+     table, and from the table back to the text with the cursor and undo \
+     history it had. On a CSV or TSV file or a database's table, which have \
+     one view, and on a file shown as plain text or that is not data, it sets \
+     a status that says so.",
+    ActionPriority::Common
+);

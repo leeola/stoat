@@ -41,8 +41,9 @@ use stoat::{
     test_harness::{self, TestHarness},
 };
 use stoat_action::{
-    GotoLastAccessed, NewTab, ShowDataView, ShowText, SplitRight, TableCatalogDrop, TableDown,
-    TableDropAccept, TableFocusCatalog, TableRedoQuery, TableView, ToggleDataView,
+    CycleDataView, GotoLastAccessed, NewTab, ShowDataView, ShowText, SplitRight, TableCatalogDrop,
+    TableDown, TableDropAccept, TableFocusCatalog, TableRedoQuery, TableToggleLayout, TableView,
+    ToggleDataView,
 };
 use stoat_config::DataOpen;
 
@@ -1053,6 +1054,75 @@ fn the_chord_closes_a_json_summary_table() {
             Some((DataFormat::Json, Presentation::Text)),
         ),
     );
+}
+
+/// `space T c` steps a JSON file from its text to the tree of its records, from
+/// the tree to their grid, and from the grid back to the editor it started
+/// from.
+#[test]
+fn the_view_chord_walks_text_tree_table_and_returns_to_the_same_editor() {
+    let mut h = TestHarness::default();
+    let editor = open(&mut h, "orders.json", ORDERS_JSON);
+    let mut layouts = Vec::new();
+    for _ in 0..3 {
+        h.type_keys("space T c");
+        h.settle();
+        let ws = h.stoat.active_workspace();
+        layouts.push(ws.focused_table().map(|table| table.layout));
+    }
+
+    assert_eq!(
+        (layouts, focused_view(&h), h.stoat.focused_mode()),
+        (
+            vec![Some(TableLayout::Tree), Some(TableLayout::Grid), None],
+            View::Editor(editor),
+            "normal",
+        ),
+    );
+}
+
+/// `space T c` keeps a CSV file's table and its text, and a database's table,
+/// each with a status that it has one view.
+#[test]
+fn the_view_chord_on_a_csv_or_a_database_sets_a_status() {
+    let mut text = TestHarness::default();
+    text.stoat
+        .settings
+        .data_view_open
+        .insert("csv".to_string(), DataOpen::Text);
+    open(&mut text, "sales.csv", SALES_CSV);
+    let shown = [sales_table(24), text, duck_table("stoat.duckdb", SALES_SQL)];
+    let chorded = shown.map(|mut h| {
+        let view = focused_view(&h);
+        h.type_keys("space T c");
+        (focused_view(&h) == view, h.stoat.pending_message.clone())
+    });
+
+    let kept = (true, Some("one view for this file".to_string()));
+    assert_eq!(chorded, [kept.clone(), kept.clone(), kept]);
+}
+
+/// The view cycle on a JSON file shown as plain text, or on a file of no data
+/// format, keeps its editor and sets a status that it shows no Data View.
+#[test]
+fn the_view_cycle_without_a_data_view_sets_a_status() {
+    let files = [("orders.json", ORDERS_JSON), ("notes.txt", "plain\n")];
+    let cycled = files.map(|(name, text)| {
+        let mut h = TestHarness::default();
+        h.stoat
+            .settings
+            .data_view_open
+            .insert("json".to_string(), DataOpen::Text);
+        let editor = open(&mut h, name, text);
+        action_handlers::dispatch(&mut h.stoat, &CycleDataView);
+        (
+            focused_view(&h) == View::Editor(editor),
+            h.stoat.pending_message.clone(),
+        )
+    });
+
+    let kept = (true, Some("no data view for this file".to_string()));
+    assert_eq!(cycled, [kept.clone(), kept]);
 }
 
 #[test]
@@ -4049,19 +4119,20 @@ fn tree_paths(h: &TestHarness) -> Vec<String> {
         .collect()
 }
 
-/// A JSON file's table opens as a tree, and `t` flips it to its grid and back,
-/// which the `table_layout` predicate follows. A CSV keeps its grid, and the
-/// status says why.
+/// A JSON file's table opens as a tree, and the layout toggle flips it to its
+/// grid and back, which the `table_layout` predicate follows. A CSV keeps its
+/// grid, and the status says why.
 #[test]
-fn a_json_table_opens_as_a_tree_and_t_flips_it() {
+fn a_json_table_opens_as_a_tree_and_the_layout_toggle_flips_it() {
     let mut h = shown_table("orders.json", ORDERS_JSON, 24);
-    let mut seen = Vec::new();
-    for keys in ["", "t", "t"] {
-        h.type_keys(keys);
-        seen.push((focused_table(&h).layout, predicate(&h, "table_layout")));
+    let seen_in = |h: &TestHarness| (focused_table(h).layout, predicate(h, "table_layout"));
+    let mut seen = vec![seen_in(&h)];
+    for _ in 0..2 {
+        action_handlers::dispatch(&mut h.stoat, &TableToggleLayout);
+        seen.push(seen_in(&h));
     }
     let mut sales = sales_table(24);
-    sales.type_keys("t");
+    action_handlers::dispatch(&mut sales.stoat, &TableToggleLayout);
 
     let layout = |name: &str| Some(StateValue::String(name.into()));
     assert_eq!(
@@ -4079,6 +4150,27 @@ fn a_json_table_opens_as_a_tree_and_t_flips_it() {
             TableLayout::Grid,
             Some("tree view needs a json, ron, or yaml source"),
         ),
+    );
+}
+
+/// A bare `t` steps a JSON file's tree to its grid and the grid back to the
+/// editor its table covers.
+#[test]
+fn a_bare_t_steps_the_tree_to_the_grid_and_the_grid_to_the_text() {
+    let mut h = TestHarness::default();
+    let editor = open(&mut h, "orders.json", ORDERS_JSON);
+    show_table(&mut h);
+    h.type_keys("t");
+    let grid = focused_table(&h).layout;
+    h.type_keys("t");
+
+    assert_eq!(
+        (
+            grid,
+            focused_view(&h),
+            h.stoat.active_workspace().tables.len()
+        ),
+        (TableLayout::Grid, View::Editor(editor), 0),
     );
 }
 
@@ -4132,14 +4224,16 @@ fn expansion_survives_a_new_run() {
     );
 }
 
-/// A run made while the grid shows reaches the tree once `t` flips back to it.
+/// A run made while the grid shows reaches the tree once the layout toggle
+/// flips back to it.
 #[test]
 fn the_tree_takes_a_run_made_in_the_grid() {
     let mut h = shown_table("orders.json", ORDERS_JSON, 24);
-    h.type_keys("t");
+    action_handlers::dispatch(&mut h.stoat, &TableToggleLayout);
     type_query(&mut h, "filter order_id == 10242");
     h.advance_clock(table::TABLE_RUN_DEBOUNCE);
-    h.type_keys("t");
+    action_handlers::dispatch(&mut h.stoat, &TableToggleLayout);
+    h.settle();
 
     assert_eq!(
         tree_paths(&h),

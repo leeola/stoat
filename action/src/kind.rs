@@ -619,6 +619,7 @@ action_kinds! {
     ToggleDataView,
     ShowDataView,
     ShowText,
+    CycleDataView,
     TableCellEdit,
     TableCellCancel,
     TableCellCommit,

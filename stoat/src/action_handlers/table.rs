@@ -36,6 +36,14 @@ const NOT_A_FILE_ROW: &str = "import reads a file row";
 /// grid's cursor stands on no column.
 const NOT_ON_A_COLUMN: &str = "join picks a column of the grid";
 
+/// The status of a Data View key on a focus that shows no data file in Data
+/// View.
+const NO_DATA_VIEW: &str = "no data view for this file";
+
+/// The status of the view cycle on a CSV or TSV file or a database's relation,
+/// whose Data View is its grid alone.
+const ONE_VIEW: &str = "one view for this file";
+
 /// Switch the focused CSV or TSV file between its table and its text, or open
 /// a table view over the focused JSON, NDJSON, RON, or YAML file's editor and
 /// close a focused one back to the view it covers.
@@ -103,7 +111,7 @@ pub(super) fn set_presentation(stoat: &mut Stoat, to: Option<Presentation>) -> U
         .focused_presentation()
         .zip(stoat.active_workspace().focused_buffer());
     let Some(((format, shown), buffer)) = focused else {
-        stoat.set_status("no data view for this file");
+        stoat.set_status(NO_DATA_VIEW);
         return UpdateEffect::Redraw;
     };
     let target = to.unwrap_or(match shown {
@@ -374,6 +382,37 @@ pub(crate) fn set_layout(stoat: &mut Stoat, layout: TableLayout) -> UpdateEffect
         Some(table) if table.layout != layout => toggle_layout(stoat),
         _ => UpdateEffect::None,
     }
+}
+
+/// Step the focused structured file's Data View one view on, from its text to
+/// its tree, from the tree to the grid, and from the grid back to the text.
+///
+/// The text gives way to a table of its buffer, which opens as the tree and
+/// covers the editor, so the step from the grid shows the same editor with its
+/// cursor and undo history. A table whose grid is its only view keeps it, as a
+/// CSV's, a TSV's, or a database's does, and so does a CSV or TSV file's text,
+/// each with a status that says so. Any other focus sets a status that it
+/// shows no Data View.
+pub(super) fn cycle_view(stoat: &mut Stoat) -> UpdateEffect {
+    let table = stoat
+        .active_workspace()
+        .focused_table()
+        .map(|table| (table.source.structured(), table.layout));
+    let shown = stoat
+        .focused_presentation()
+        .map(|(format, shown)| (format.kind(), shown));
+
+    let status = match (table, shown) {
+        (Some((true, TableLayout::Tree)), _) => return toggle_layout(stoat),
+        (Some((true, TableLayout::Grid)), _) => return toggle_table(stoat),
+        (None, Some((DataKind::StructuredText, Presentation::DataView))) => {
+            return toggle_table(stoat);
+        },
+        (Some(_), _) | (None, Some((DataKind::Table, _))) => ONE_VIEW,
+        (None, Some((DataKind::StructuredText, Presentation::Text)) | None) => NO_DATA_VIEW,
+    };
+    stoat.set_status(status);
+    UpdateEffect::Redraw
 }
 
 /// Open the tree row under the focused table's cursor, or step into it when
