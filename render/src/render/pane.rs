@@ -313,8 +313,8 @@ pub(crate) fn render_pane(
                         .unwrap_or(crate::render::surface_blank(theme).bg);
                     rise.lower(text_area, style_rgb(Some(surface)), scene);
                 }
-                if let Some((model, metrics)) = &strip {
-                    data_strip::render(
+                editor.head_hits = match &strip {
+                    Some((model, metrics)) => data_strip::render(
                         model,
                         Rect {
                             height: editor.head_rows,
@@ -325,8 +325,9 @@ pub(crate) fn render_pane(
                         theme,
                         buf,
                         scene,
-                    );
-                }
+                    ),
+                    None => Vec::new(),
+                };
                 // The boards draw no ring under the strip. The Text strip marks
                 // a gzip file's text read only with its gzip words, and the
                 // Structured strip marks any read-only buffer `read only`.

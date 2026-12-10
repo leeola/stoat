@@ -417,9 +417,7 @@ pub(super) fn cycle_view(stoat: &mut Stoat) -> UpdateEffect {
             return toggle_table(stoat);
         },
         (None, Some((DataKind::StructuredText, Presentation::DataView))) => {
-            let effect = toggle_table(stoat);
-            seek_covered_cursor(stoat);
-            return effect;
+            return show_structured(stoat, TableLayout::Tree);
         },
         (Some(_), _) | (None, Some((DataKind::Table, _))) => ONE_VIEW,
         (None, Some((DataKind::StructuredText, Presentation::Text)) | None) => NO_DATA_VIEW,
@@ -441,6 +439,20 @@ fn move_covered_cursor(stoat: &mut Stoat) {
     if let Some(editor) = ws.editors.get_mut(editor_id) {
         table.move_text_cursor(editor);
     }
+}
+
+/// Cover the focused Structured Text with a table of its buffer in `layout`,
+/// with the cursor on the value under the text cursor.
+///
+/// The table opens as the step of [`cycle_view`] from the text opens it, and
+/// a grid shows from the first paint. The focus must be the editor of a
+/// structured file in Data View, which is where the header strip draws its
+/// view switch.
+pub(crate) fn show_structured(stoat: &mut Stoat, layout: TableLayout) -> UpdateEffect {
+    let effect = toggle_table(stoat);
+    seek_covered_cursor(stoat);
+    set_layout(stoat, layout);
+    effect
 }
 
 /// Have the focused table open on the value under the cursor of the editor

@@ -49,7 +49,7 @@ use crate::{
         },
     },
     run::{CmdId, GridSelection},
-    table::{self, StripHit, TableFocus, TableHit, TableId, TablePoint, catalog},
+    table::{self, StripHit, TableFocus, TableHit, TableId, TableLayout, TablePoint, catalog},
     term_session::TermId,
     theme::TypeRole,
     workspace::Workspace,
@@ -943,7 +943,14 @@ pub(crate) fn handle_mouse(stoat: &mut Stoat, mouse: MouseEvent) -> UpdateEffect
 
     // The rows a pane keeps at its head and its foot hold chrome, such as the
     // header strip of a data file's Text and the Commit Context tray, and no
-    // text, so a press there focuses the pane and moves no cursor.
+    // text, so a press there focuses the pane and moves no cursor. A left
+    // press on a word of the strip's view switch shows that view.
+    if mouse.kind == MouseEventKind::Down(MouseButton::Left)
+        && on_head_rows(stoat, &mouse)
+        && let Some(layout) = switch_word_at(stoat, &mouse)
+    {
+        return closed_effect(action_handlers::table::show_structured(stoat, layout));
+    }
     if on_head_rows(stoat, &mouse) || on_foot_rows(stoat, &mouse) {
         return closed_effect(match mouse.kind {
             MouseEventKind::Down(_) => UpdateEffect::Redraw,
@@ -1026,6 +1033,27 @@ fn on_head_rows(stoat: &Stoat, mouse: &MouseEvent) -> bool {
     editor.head_rows > 0
         && pane.area.contains(Position::new(mouse.column, mouse.row))
         && mouse.row < pane.area.y + editor.head_rows
+}
+
+/// The layout of the summary table that the word of the view switch under
+/// `mouse` shows, or `None` off the switch's words.
+///
+/// The words are the ones the last paint drew on the header strip of the
+/// focused pane's editor, which [`EditorState::head_hits`] keeps, and a press
+/// takes the word whose edges hold the middle of its cell.
+fn switch_word_at(stoat: &Stoat, mouse: &MouseEvent) -> Option<TableLayout> {
+    let ws = stoat.active_workspace();
+    let pane = ws.panes.pane(ws.panes.focus());
+    let View::Editor(id) = pane.view else {
+        return None;
+    };
+    let x = u32::from(mouse.column.checked_sub(pane.area.x)?) * 16 + 8;
+    ws.editors
+        .get(id)?
+        .head_hits
+        .iter()
+        .find(|&&(_, left, right)| (left..right).contains(&x))
+        .map(|&(layout, ..)| layout)
 }
 
 /// Whether row `row` of pane `pane` lies on the Commit Context tray that the

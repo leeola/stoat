@@ -10,6 +10,7 @@ use crate::{
     multi_buffer::{MultiBuffer, ShownRange},
     selection::SelectionsCollection,
     structured::ParseFacts,
+    table::TableLayout,
 };
 use ratatui::layout::Rect;
 use serde::{Deserialize, Serialize};
@@ -389,6 +390,17 @@ pub struct EditorState {
     /// content area, which on the cell path is the chrome's one row. Transient
     /// render state, not persisted.
     pub head_rows: u16,
+    /// The words of the view switch that the last paint drew on the header
+    /// strip of a structured file's Structured Text, each with the layout of
+    /// the summary table it shows and the left and right edges a press takes
+    /// it between, the right one past its last.
+    ///
+    /// The edges are sixteenths of a cell from the left of the pane's area.
+    /// Under px a word takes its box, and in cells the word and a blank each
+    /// side, so the blank between two words is in both and the first takes a
+    /// press there. Empty for a pane that draws no switch. Transient render
+    /// state, not persisted.
+    pub head_hits: Vec<(TableLayout, u32, u32)>,
     /// The logical px from the top of the last head row down to the top of
     /// the first text row that the last paint asked the terminal to draw, and
     /// 0 where the rows keep their cells.
@@ -499,6 +511,7 @@ impl EditorState {
             foot_list_rows: 0,
             head_px: 0,
             head_rows: 0,
+            head_hits: Vec::new(),
             text_inset: 0,
             parse: None,
             conflict_layout: None,

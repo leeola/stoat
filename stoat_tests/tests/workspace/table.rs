@@ -23,7 +23,7 @@ use stoat::{
     input_view::InputView,
     keymap::{KeymapState, StateValue},
     keymap_state::{self, StoatKeymapState},
-    pane::{PaneTree, View},
+    pane::{PaneId, PaneTree, View},
     table::{
         self, CellEdit, GridSpot, MenuEntry, SourceFormat, TableFocus, TableId, TableLayout,
         TableResult, TableSource, TableState,
@@ -1110,6 +1110,135 @@ fn the_cursor_value_survives_the_three_views() {
             ORDERS_JSON.find("\"refunded\""),
         ),
     );
+}
+
+/// A left press on `tree` or `table` in the header strip of a JSON file's
+/// Structured Text focuses its pane and opens the summary table over its
+/// editor in that layout, on the value under the text cursor, as the view
+/// chord does.
+#[test]
+fn a_press_on_the_strip_word_opens_that_view() {
+    let opened = ["tree", "table"].map(|word| {
+        let mut h = TestHarness::default();
+        let editor = open(&mut h, "orders.json", ORDERS_JSON);
+        put_cursor(&mut h, ORDERS_JSON.find("\"refunded\"").expect("a status"));
+        let first = h.stoat.active_workspace().panes.focus();
+        action_handlers::dispatch(&mut h.stoat, &SplitRight);
+        h.snapshot();
+        let (x, y) = head_word(&h, first, word);
+        click(&mut h, x, y);
+        h.settle();
+
+        let table = focused_table(&h);
+        (
+            h.stoat.active_workspace().panes.focus() == first,
+            table.covered == Some(View::Editor(editor)),
+            table.layout,
+            table::status(table, false).place,
+        )
+    });
+
+    assert_eq!(
+        opened,
+        [
+            (
+                true,
+                true,
+                TableLayout::Tree,
+                Some("$[1].status".to_string())
+            ),
+            (
+                true,
+                true,
+                TableLayout::Grid,
+                Some("2 / 3 \u{b7} status".to_string())
+            ),
+        ],
+    );
+}
+
+/// A left press on the header strip's format word or its lit `text`, and a
+/// right press on `table`, open no table and move no cursor, as a press
+/// anywhere on the head rows off the switch's other words.
+#[test]
+fn a_press_beside_the_switch_moves_no_cursor() {
+    let mut h = TestHarness::default();
+    let editor = open(&mut h, "orders.json", ORDERS_JSON);
+    let at = ORDERS_JSON.find("\"refunded\"").expect("a status");
+    put_cursor(&mut h, at);
+    h.snapshot();
+    let pane = h.stoat.active_workspace().panes.focus();
+    for word in ["json", "text"] {
+        let (x, y) = head_word(&h, pane, word);
+        click(&mut h, x, y);
+    }
+    let (x, y) = head_word(&h, pane, "table");
+    h.stoat
+        .update(mouse_event(MouseEventKind::Down(MouseButton::Right), x, y));
+    h.settle();
+
+    assert_eq!(
+        (
+            focused_view(&h),
+            h.stoat.active_workspace().tables.len(),
+            text_cursor(&mut h)
+        ),
+        (View::Editor(editor), 0, Some(at)),
+    );
+}
+
+/// A press takes the first word whose edges, counted from the left of its
+/// pane, hold the middle of the pressed cell, as under px, where a word's
+/// edges fall inside cells. In the right pane of a split, with `tree` between
+/// sixteenths 296 and 330 and `table` between 326 and 343, the middle of cell
+/// 20 lies in both and takes `tree`, and the middle of cell 21 lies in
+/// neither.
+#[test]
+fn a_press_takes_the_first_word_at_the_middle_of_its_cell() {
+    let pressed = [20, 21].map(|x| {
+        let mut h = TestHarness::default();
+        open(&mut h, "orders.json", ORDERS_JSON);
+        action_handlers::dispatch(&mut h.stoat, &SplitRight);
+        h.snapshot();
+        let editor = focused_editor(&h);
+        h.stoat.active_workspace_mut().editors[editor].head_hits =
+            vec![(TableLayout::Tree, 296, 330), (TableLayout::Grid, 326, 343)];
+        let area = focused_area(&h);
+        click(&mut h, area.x + x, area.y);
+        let ws = h.stoat.active_workspace();
+        (area.x > 0, ws.focused_table().map(|table| table.layout))
+    });
+
+    assert_eq!(pressed, [(true, Some(TableLayout::Tree)), (true, None)]);
+}
+
+/// A left press on the text row under the strip's `table` opens no table,
+/// since the switch takes presses on the head rows alone.
+#[test]
+fn a_press_under_a_strip_word_opens_no_table() {
+    let mut h = TestHarness::default();
+    let editor = open(&mut h, "orders.json", ORDERS_JSON);
+    h.snapshot();
+    let pane = h.stoat.active_workspace().panes.focus();
+    let (x, y) = head_word(&h, pane, "table");
+    click(&mut h, x, y + 1);
+
+    assert_eq!(
+        (focused_view(&h), h.stoat.active_workspace().tables.len()),
+        (View::Editor(editor), 0),
+    );
+}
+
+/// The screen cell of the second char of the first `word` on the head row of
+/// pane `pane`, as the last paint drew it.
+fn head_word(h: &TestHarness, pane: PaneId, word: &str) -> (u16, u16) {
+    let area = h.stoat.active_workspace().panes.pane(pane).area;
+    let buf = h.rendered_buffer();
+    let row: String = (area.x..area.right())
+        .map(|x| buf[(x, area.y)].symbol())
+        .collect();
+    let at = row.find(word).expect("the word on the head row");
+    (area.x + u16::try_from(at + 1).expect("a column"), area.y)
 }
 
 /// `space T c` keeps a CSV file's table and its text, and a database's table,

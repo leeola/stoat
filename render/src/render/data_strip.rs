@@ -39,7 +39,7 @@ use stoat_state::{
     data_view::{self, DataFormat, DataKind, Presentation},
     editor_state::EditorState,
     structured::ParseFacts,
-    table,
+    table::{self, TableLayout},
     theme::{Theme, TypeRole, scope},
 };
 use stoat_widgets::{ApcScene, text_run};
@@ -66,7 +66,14 @@ const VIEW: &str = "view";
 
 /// The words of the Structured strip's view switch, the views of a structured
 /// file, with the one Structured Text shows first.
-const SWITCH: [&str; 3] = ["text", "tree", "table"];
+///
+/// Each word after the first comes with the layout of the summary table it
+/// shows, which a press on the word opens.
+const SWITCH: [(&str, Option<TableLayout>); 3] = [
+    ("text", None),
+    ("tree", Some(TableLayout::Tree)),
+    ("table", Some(TableLayout::Grid)),
+];
 
 /// The tail of a Structured strip before the first document of its buffer
 /// lands.
@@ -358,11 +365,17 @@ pub(crate) fn head_key(model: Option<StripModel>, metrics: Option<RowMetrics>) -
     })
 }
 
-/// Draw the strip of `model` over `area`, the head rows its pane keeps.
+/// Draw the strip of `model` over `area`, the head rows its pane keeps, and
+/// answer the words of its view switch that a press takes.
 ///
 /// Under `metrics` the strip stands at the board's px, its colors faded toward
 /// the editor surface by `dim` as the pane's cells fade. Otherwise it takes the
 /// first row of `area` in cells, which the pane's own fade covers.
+///
+/// Each word comes with the layout of the summary table it shows and the left
+/// and right edges a press takes it between, the right one past its last, in
+/// sixteenths of a cell from the left of `area`. A Text strip and a strip too
+/// narrow for its switch answer none.
 pub(crate) fn render(
     model: &StripModel,
     area: Rect,
@@ -371,14 +384,18 @@ pub(crate) fn render(
     theme: &Theme,
     buf: &mut Buffer,
     scene: &mut ApcScene,
-) {
+) -> Vec<(TableLayout, u32, u32)> {
     match (model, metrics.zip(Inks::of(theme, dim))) {
         (StripModel::Text(strip), Some((m, inks))) => {
             text_pixels(strip, area, m, &inks, theme, buf, scene);
+            Vec::new()
         },
-        (StripModel::Text(strip), None) => text_cells(strip, area, theme, buf),
+        (StripModel::Text(strip), None) => {
+            text_cells(strip, area, theme, buf);
+            Vec::new()
+        },
         (StripModel::Structured(strip), Some((m, inks))) => {
-            structured_pixels(strip, area, m, &inks, theme, buf, scene);
+            structured_pixels(strip, area, m, &inks, theme, buf, scene)
         },
         (StripModel::Structured(strip), None) => structured_cells(strip, area, theme, buf),
     }
@@ -471,6 +488,9 @@ fn text_pixels(
 /// Text strip's chip does, with only its left corners round, since it opens
 /// the switch's joined box. A strip too narrow for its left words draws only
 /// its rule.
+///
+/// Each switch word a press takes answers its box, the word with its 6 px pad
+/// each side, as [`render`] answers it.
 fn structured_pixels(
     strip: &StructuredStrip,
     area: Rect,
@@ -479,7 +499,7 @@ fn structured_pixels(
     theme: &Theme,
     buf: &mut Buffer,
     scene: &mut ApcScene,
-) {
+) -> Vec<(TableLayout, u32, u32)> {
     let scale = theme.type_scale(TypeRole::Caption);
     let advance = |chars: usize| u32::from(text_run::advance_sixteenths(chars, scale));
     let count = |text: &str| text.chars().count();
@@ -497,7 +517,7 @@ fn structured_pixels(
     let switch_end = switch_x
         + SWITCH
             .iter()
-            .map(|word| 2 * word_pad + advance(count(word)))
+            .map(|(word, _)| 2 * word_pad + advance(count(word)))
             .sum::<u32>();
     let left_end = match strip.read_only {
         true => switch_end + gap + advance(count(READ_ONLY)),
@@ -505,6 +525,7 @@ fn structured_pixels(
     };
 
     let mut placer = Placer::default();
+    let mut hits = Vec::new();
     if left_end + pad <= width {
         pixel_rows::bar(
             &mut placer,
@@ -513,7 +534,7 @@ fn structured_pixels(
             &PixelBar {
                 x: i16::try_from(switch_x).unwrap_or(i16::MAX),
                 y: m.px(3),
-                width: col(2 * word_pad + advance(count(SWITCH[0]))),
+                width: col(2 * word_pad + advance(count(SWITCH[0].0))),
                 height: m.rows16(16),
                 color: inks.lit_box,
                 radius: 4,
@@ -532,10 +553,14 @@ fn structured_pixels(
         words(&[(label, ink(inks.format).add_modifier(bold))], pad);
         words(&[(VIEW, ink(inks.muted))], view_x);
         let mut x = switch_x;
-        for (nth, word) in SWITCH.into_iter().enumerate() {
+        for (nth, (word, shows)) in SWITCH.into_iter().enumerate() {
             let color = if nth == 0 { inks.lit } else { inks.view };
             words(&[(word, ink(color))], x + word_pad);
-            x += 2 * word_pad + advance(count(word));
+            let end = x + 2 * word_pad + advance(count(word));
+            if let Some(layout) = shows {
+                hits.push((layout, x, end));
+            }
+            x = end;
         }
         if strip.read_only {
             words(&[(READ_ONLY, ink(inks.muted))], switch_end + gap);
@@ -566,6 +591,7 @@ fn structured_pixels(
 
     rule_bar(&mut placer, &m, area, inks.rule, buf, scene);
     placer.end(scene);
+    hits
 }
 
 /// Draw the rule along the foot of a strip over `area`, the px under its
@@ -651,19 +677,32 @@ fn text_cells(strip: &TextStrip, area: Rect, theme: &Theme, buf: &mut Buffer) {
 /// with a blank each side. The units of [`kept_units`] stand against the row's
 /// right end with one blank after them. A row too narrow for the left words
 /// draws no part.
-fn structured_cells(strip: &StructuredStrip, area: Rect, theme: &Theme, buf: &mut Buffer) {
+///
+/// Each switch word a press takes answers its cells and a blank each side,
+/// as [`render`] answers it.
+fn structured_cells(
+    strip: &StructuredStrip,
+    area: Rect,
+    theme: &Theme,
+    buf: &mut Buffer,
+) -> Vec<(TableLayout, u32, u32)> {
     let chars = |text: &str| text.chars().count() as u32;
     let label = strip.format.label();
-    let lit = chars(SWITCH[0]) + 2;
+    let lit = chars(SWITCH[0].0) + 2;
     let switch_x = 1 + chars(label) + 1 + chars(VIEW) + 1;
-    let switch_end = switch_x + lit + SWITCH[1..].iter().map(|word| 1 + chars(word)).sum::<u32>();
+    let switch_end = switch_x
+        + lit
+        + SWITCH[1..]
+            .iter()
+            .map(|(word, _)| 1 + chars(word))
+            .sum::<u32>();
     let left_end = match strip.read_only {
         true => switch_end + 1 + chars(READ_ONLY),
         false => switch_end,
     };
     let width = u32::from(area.width);
     if left_end + 1 > width {
-        return;
+        return Vec::new();
     }
     let muted = theme.get(scope::UI_TEXT_MUTED);
     let at = |x: u32| area.x + u16::try_from(x).unwrap_or(u16::MAX);
@@ -673,11 +712,16 @@ fn structured_cells(strip: &StructuredStrip, area: Rect, theme: &Theme, buf: &mu
     buf.set_string(at(1 + chars(label) + 1), y, VIEW, muted);
     let lit_style = theme.get(scope::UI_DATA_STRIP_VIEW_LIT);
     buf.set_style(Rect::new(at(switch_x), y, lit as u16, 1), lit_style);
-    buf.set_string(at(switch_x + 1), y, SWITCH[0], lit_style);
+    buf.set_string(at(switch_x + 1), y, SWITCH[0].0, lit_style);
+    let mut hits = Vec::new();
     let mut x = switch_x + lit;
-    for word in &SWITCH[1..] {
+    for (word, shows) in &SWITCH[1..] {
         buf.set_string(at(x + 1), y, word, theme.get(scope::UI_DATA_STRIP_VIEW));
-        x += 1 + chars(word);
+        let end = x + 1 + chars(word);
+        if let Some(layout) = shows {
+            hits.push((*layout, 16 * x, 16 * (end + 1)));
+        }
+        x = end;
     }
     if strip.read_only {
         buf.set_string(at(switch_end + 1), y, READ_ONLY, muted);
@@ -707,6 +751,7 @@ fn structured_cells(strip: &StructuredStrip, area: Rect, theme: &Theme, buf: &mu
             x += piece_width(piece, measure) + 1;
         }
     }
+    hits
 }
 
 /// The units of `strip`'s tail that a row keeps in `room`, left to right, and
@@ -842,11 +887,12 @@ fn tail_width(widths: &[u32], rule: u32, gap: u32) -> u32 {
 
 #[cfg(test)]
 mod tests {
-    use super::{Kept, Measure, StripModel, StructuredStrip, kept_tail, render};
+    use super::{Kept, Measure, RowMetrics, StripModel, StructuredStrip, kept_tail, render};
     use ratatui::{buffer::Buffer, layout::Rect, style::Color};
     use std::sync::Arc;
     use stoat_state::{
-        app::DEFAULT_KEYMAP, data_view::DataFormat, structured::ParseFacts, theme::Theme,
+        app::DEFAULT_KEYMAP, data_view::DataFormat, structured::ParseFacts, table::TableLayout,
+        theme::Theme,
     };
     use stoat_widgets::ApcScene;
 
@@ -867,6 +913,12 @@ mod tests {
     /// board's `#f2777f` and `#e8bd6a`.
     const ERROR: Color = Color::Rgb(0xf2, 0x77, 0x7f);
     const WARNING: Color = Color::Rgb(0xe8, 0xbd, 0x6a);
+
+    /// The metrics of a 9 by 18 px cell at a display scale of 1.
+    const M1: RowMetrics = RowMetrics {
+        cell: [9, 18],
+        scale: 1.0,
+    };
 
     /// The strip keeps every part on a row 48 wide, and each narrower row
     /// drops the gzip words with their rule, then the note, then the chord.
@@ -1048,6 +1100,38 @@ mod tests {
         );
     }
 
+    /// The switch answers `tree` and `table` with the layouts they show and
+    /// the edges a press takes them between, in sixteenths of a cell. Under
+    /// px each takes its box, and in cells its word and a blank each side. The
+    /// lit `text` answers nothing, and neither does a row too narrow for the
+    /// left words.
+    #[test]
+    fn the_switch_answers_the_edges_of_tree_and_table() {
+        let hits = |width, metrics| {
+            paint(
+                &mut Buffer::empty(Rect::new(0, 0, width, 2)),
+                metrics,
+                None,
+                false,
+            )
+        };
+
+        assert_eq!(
+            [
+                hits(120, None),
+                hits(28, None),
+                hits(120, Some(M1)),
+                hits(29, Some(M1)),
+            ],
+            [
+                vec![(TableLayout::Tree, 272, 368), (TableLayout::Grid, 352, 464)],
+                vec![],
+                vec![(TableLayout::Tree, 260, 346), (TableLayout::Grid, 346, 448)],
+                vec![],
+            ],
+        );
+    }
+
     /// A tail too wide for its room drops the status with its rule, then the
     /// shape with its rule, then the hints.
     #[test]
@@ -1080,6 +1164,20 @@ mod tests {
     /// edits under `read_only`, drawn in cells on a row `width` wide under
     /// ermine_night.
     fn structured_row(width: u16, facts: Option<ParseFacts>, read_only: bool) -> Buffer {
+        let mut buf = Buffer::empty(Rect::new(0, 0, width, 1));
+        paint(&mut buf, None, facts, read_only);
+        buf
+    }
+
+    /// Paint the Structured strip of a json file whose buffer has `facts` and
+    /// refuses edits under `read_only` over `buf` under ermine_night, in px at
+    /// `metrics` or in cells without, and answer the switch's words.
+    fn paint(
+        buf: &mut Buffer,
+        metrics: Option<RowMetrics>,
+        facts: Option<ParseFacts>,
+        read_only: bool,
+    ) -> Vec<(TableLayout, u32, u32)> {
         let (config, _) = stoat_config::parse(DEFAULT_KEYMAP);
         let theme = Theme::from_config(&config.expect("the shipped config parses"), "ermine_night")
             .expect("ermine_night loads");
@@ -1088,17 +1186,15 @@ mod tests {
             facts: facts.map(Arc::new),
             read_only,
         });
-        let mut buf = Buffer::empty(Rect::new(0, 0, width, 1));
         render(
             &model,
             buf.area,
-            None,
+            metrics,
             0.0,
             &theme,
-            &mut buf,
+            buf,
             &mut ApcScene::new(),
-        );
-        buf
+        )
     }
 
     fn row_text(buf: &Buffer) -> String {

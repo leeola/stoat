@@ -2089,36 +2089,52 @@ impl TableState {
     }
 
     /// The column of the grid cell that shows the value of the tree row under
-    /// the cursor, or `None` for a record's own row.
-    ///
-    /// A list is one column, so its elements and the values inside them take
-    /// the list's column. A nested record spreads into a column for each of
-    /// its fields, so it takes the first of them.
+    /// the cursor, as [`Self::steps_column`] gives it, or `None` for a record's
+    /// own row.
     fn tree_column(&self) -> Option<usize> {
         let chain: Vec<&TreeRow> =
             iter::successors(Some(self.tree_cursor), |&at| self.tree_parent(at))
                 .filter_map(|at| self.tree.get(at))
                 .collect();
-        if let Some(column) = chain.iter().find_map(|row| row.column) {
-            return Some(column);
-        }
-
-        // A list and a record too deep to spread each have a column, so each
-        // row under the record's is a field of a spread record, whose label
-        // is its key.
-        let keys: Vec<Arc<str>> = chain
-            .iter()
+        // A row's label is its key, unless its parent is a list.
+        let steps: Vec<Option<&str>> = chain
+            .windows(2)
             .rev()
-            .skip(1)
-            .map(|row| Arc::from(row.label.as_str()))
+            .map(|pair| (pair[1].value_kind != Kind::List).then_some(pair[0].label.as_str()))
             .collect();
-        if keys.is_empty() {
-            return None;
+        self.steps_column(&steps)
+    }
+
+    /// The column of the grid cell that shows the value at `steps` below its
+    /// record, each step a field's key or `None` for a list's element.
+    ///
+    /// A value takes the column of the deepest field along its steps that has
+    /// one. A list is one column, and so is a record too deep to spread, so
+    /// the values inside either take its column. A nested record spreads into
+    /// a column for each of its fields, so one with no column along its steps
+    /// takes the first of its fields' columns. The record itself, with no
+    /// steps, takes none.
+    fn steps_column(&self, steps: &[Option<&str>]) -> Option<usize> {
+        let keys: Vec<&str> = steps.iter().map_while(|step| *step).collect();
+        let starts = |column: &Column, keys: &[&str]| {
+            column
+                .path
+                .iter()
+                .map(|key| &**key)
+                .take(keys.len())
+                .eq(keys.iter().copied())
+        };
+        let columns = &self.result.columns;
+
+        let field = (1..=keys.len()).rev().find_map(|len| {
+            columns
+                .iter()
+                .position(|column| column.path.len() == len && starts(column, &keys[..len]))
+        });
+        if field.is_some() || keys.is_empty() {
+            return field;
         }
-        self.result
-            .columns
-            .iter()
-            .position(|column| column.path.starts_with(&keys))
+        columns.iter().position(|column| starts(column, &keys))
     }
 
     /// Keep the tree's cursor on one of its rows, and the tree's view on the
@@ -2515,9 +2531,10 @@ impl TableState {
     /// source once the run over the source's `version` has ended, answering
     /// whether it found the value.
     ///
-    /// The grid's cursor goes to the cell of the byte's record and field. The
-    /// tree's goes to the row of the deepest value at the byte, which
-    /// [`Self::reveal`] opens the way to.
+    /// The grid's cursor goes to the cell of the byte's record and field, and
+    /// over a structured source to the cell of the deepest value at the byte,
+    /// as [`Self::land_cell`] finds it. The tree's goes to the row of that
+    /// value, which [`Self::reveal`] opens the way to.
     ///
     /// The seek clears when that run ends, also when the run could not read the
     /// source or no row holds the byte's record, as when a query filters the
@@ -2541,6 +2558,9 @@ impl TableState {
         };
         if self.layout == TableLayout::Tree {
             return self.reveal_byte(&doc, offset);
+        }
+        if !matches!(doc.format(), Format::Delimited(_)) {
+            return self.land_cell(&doc, offset);
         }
         let Some((record, field)) = doc.cell_at(offset) else {
             return false;
@@ -2629,6 +2649,32 @@ impl TableState {
             .find_map(|&end| self.tree.iter().position(|row| row.path == path[..end]))
             .unwrap_or(self.tree_cursor);
         self.clamp_tree();
+        true
+    }
+
+    /// Put the grid's cursor on the cell of the deepest value at byte `offset`
+    /// of `doc`, a structured source's document, answering whether a row of
+    /// the byte's record took the cursor.
+    ///
+    /// The cell is in the value's record, under the column of
+    /// [`Self::steps_column`], so it is the one [`Self::tree_to_grid`] takes
+    /// from the value's tree row. A byte outside every value of its record
+    /// keeps the cursor's column.
+    fn land_cell(&mut self, doc: &Arc<Doc>, offset: usize) -> bool {
+        let Some((record, _)) = doc.cell_at(offset) else {
+            return false;
+        };
+        let (Some(row), Some(node)) = (self.record_row(doc, record), doc.record(record)) else {
+            return false;
+        };
+
+        let chain: Vec<NodeRef> =
+            iter::successors(Some(doc.node_at(offset)), NodeRef::parent).collect();
+        let steps: Vec<Option<&str>> = match chain.iter().position(|step| step.id() == node.id()) {
+            Some(below) => chain[..below].iter().rev().map(NodeRef::key).collect(),
+            None => Vec::new(),
+        };
+        self.cursor_to(Some(row), self.steps_column(&steps));
         true
     }
 
@@ -6430,6 +6476,94 @@ mod tests {
         assert_eq!(
             seen,
             [grid(2, 1), grid(0, 4), grid(1, 2), grid(1, 2), grid(0, 0)]
+        );
+    }
+
+    /// A seek under the grid of a structured source lands on the cell the
+    /// tree's row of the value would take: a field's own column, a list
+    /// element's list column, and a nested record's first field's column. A
+    /// byte outside every value keeps the column, and a byte of a record the
+    /// query left out keeps the cursor.
+    #[test]
+    fn a_grid_seek_lands_on_the_cell_of_the_value() {
+        let mut table = json_table(ORDERS_JSON);
+        table.toggle_layout();
+        table.ran = Some((0, 0));
+        let at = |text: &str| ORDERS_JSON.find(text).expect("the text is in the orders");
+        let seek = |table: &mut TableState, offset: usize| {
+            table.seek = Some(offset);
+            (table.land_seek(0), table.cursor)
+        };
+        let past = at("77.50}") + "77.50}".len();
+        let mut seen = [
+            at("refunded"),
+            at("lamp"),
+            past,
+            at("\"customer\""),
+            at("gold"),
+        ]
+        .map(|offset| seek(&mut table, offset))
+        .to_vec();
+        table.result.rows.remove(1);
+        seen.extend([at("refunded"), at("Kai")].map(|offset| seek(&mut table, offset)));
+
+        assert_eq!(
+            seen,
+            [
+                (true, (1, 1)),
+                (true, (1, 4)),
+                (true, (2, 4)),
+                (true, (0, 2)),
+                (true, (0, 3)),
+                (false, (0, 3)),
+                (true, (1, 2)),
+            ]
+        );
+    }
+
+    /// A value takes the column of the deepest field along its path that has
+    /// one, under the grid's seek and the tree's step to the grid alike, where
+    /// the rows' shapes add columns along one path. In row 0 the value `c`
+    /// takes its own column `a.b.c` over the column `a` that row 1 adds, and
+    /// the record `b` above it takes `a` and not `a.b.c`. A value inside row
+    /// 0's list `l` takes the list's column, and not the column `l.m` of row
+    /// 1's record.
+    #[test]
+    fn a_value_takes_the_deepest_column_along_its_path() {
+        let text = r#"[{"a": {"b": {"c": 1}}, "l": [{"m": 1}]}, {"a": "s", "l": {"m": 2}}]"#;
+        let mut table = json_table(text);
+        let names: Vec<String> = table
+            .result
+            .columns
+            .iter()
+            .map(|column| column.name.to_string())
+            .collect();
+        table.toggle_layout();
+        table.ran = Some((0, 0));
+        let grid = ["\"b\"", "1}}", "1}]"].map(|value| {
+            table.seek = text.find(value);
+            table.land_seek(0);
+            table.cursor
+        });
+        let tree = ["[0].a.b", "[0].a.b.c", "[0].l[0].m"].map(|path| {
+            table.toggle_layout();
+            table.reveal(path);
+            table.tree_to_grid();
+            table.cursor
+        });
+
+        assert_eq!(
+            (names, grid, tree),
+            (
+                vec![
+                    "a.b.c".to_string(),
+                    "l".to_string(),
+                    "a".to_string(),
+                    "l.m".to_string()
+                ],
+                [(0, 2), (0, 0), (0, 1)],
+                [(0, 2), (0, 0), (0, 1)],
+            )
         );
     }
 
