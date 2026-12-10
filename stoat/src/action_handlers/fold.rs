@@ -11,11 +11,13 @@ use crate::{
     display_map::{Crease, DisplaySnapshot, FoldPlaceholder},
     editor_state::{EditorId, EditorState},
     selection::land_block_cursor,
+    structured::{self, TailPress},
 };
 use std::{cmp::Reverse, ops::Range};
 use stoat_text::{Anchor, Point, SelectionGoal, cursor_offset};
 
 const NO_FOLD: &str = "no fold here";
+const PARSING: &str = "parsing";
 
 /// Fold the innermost crease around the focused editor's cursor, or unfold the
 /// fold on the cursor's row.
@@ -23,7 +25,15 @@ const NO_FOLD: &str = "no fold here";
 /// Unfolding opens the folds on the cursor's row and leaves a fold inside them
 /// folded. Folding takes the crease that starts latest among those whose rows
 /// hold the cursor's row. With no such crease it sets a status that says so.
+///
+/// On the closing line of a list whose tail stands folded, it shows a page more
+/// of the tail, as [`structured::page_list_tail`] does. While the parse of an
+/// edit is out it sets the status `parsing` there instead.
 pub(super) fn toggle(stoat: &mut Stoat) -> UpdateEffect {
+    let doc = {
+        let buffer = focused_editor_mut(stoat).map(|editor| editor.buffer_id);
+        buffer.and_then(|buffer| structured::standing_doc(stoat.active_workspace(), buffer))
+    };
     let Some(editor) = focused_editor_mut(stoat) else {
         return UpdateEffect::None;
     };
@@ -41,6 +51,15 @@ pub(super) fn toggle(stoat: &mut Stoat) -> UpdateEffect {
     if snapshot.is_line_folded(row) {
         unfold_row(editor, &snapshot, row);
         return UpdateEffect::Redraw;
+    }
+
+    match structured::page_list_tail(editor, doc.as_ref(), row) {
+        TailPress::Elsewhere => {},
+        TailPress::Paged => return UpdateEffect::Redraw,
+        TailPress::Parsing => {
+            stoat.set_status(PARSING);
+            return UpdateEffect::Redraw;
+        },
     }
 
     let Some((range, placeholder)) = innermost_crease(&snapshot, row) else {
@@ -78,7 +97,7 @@ pub(crate) fn toggle_row(stoat: &mut Stoat, editor: EditorId, row: u32) -> bool 
 }
 
 /// Open the folds on buffer row `row` of `editor`, leaving a fold inside them
-/// folded.
+/// folded, and drop the record of a list tail whose fold opened.
 fn unfold_row(editor: &mut EditorState, snapshot: &DisplaySnapshot, row: u32) {
     let rope = snapshot.buffer_snapshot().rope();
 
@@ -95,6 +114,7 @@ fn unfold_row(editor: &mut EditorState, snapshot: &DisplaySnapshot, row: u32) {
     editor
         .display_map
         .unfold(vec![above..Point::new(row + 1, 0)]);
+    structured::drop_unfolded_tails(editor);
 }
 
 /// Fold `range` of `editor` behind `placeholder`, moving a cursor the fold

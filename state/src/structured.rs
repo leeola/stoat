@@ -26,8 +26,8 @@ use crate::{
     data_view::{self, DataFormat, Presentation},
     data_yaml,
     display_map::{
-        BufferSemanticTokens, Crease, FoldId, FoldPlaceholder, HighlightStyleInterner, InlayPoint,
-        syntax_theme::SyntaxStyles,
+        BufferSemanticTokens, Crease, DisplaySnapshot, FoldId, FoldPlaceholder,
+        HighlightStyleInterner, InlayPoint, syntax_theme::SyntaxStyles,
     },
     editor_state::{EditorId, EditorState},
     lsp::{pending::Pending, semantic_tokens},
@@ -39,20 +39,20 @@ use std::{
     any::TypeId,
     collections::{BTreeMap, HashMap},
     hash::{DefaultHasher, Hash, Hasher},
-    mem,
+    iter, mem,
     ops::Range,
     path::Path,
     sync::Arc,
 };
 use stoat_config::DataOpen;
 use stoat_kit::{
-    doc::{Doc, DocError, problem::Level, token::TokenKind},
+    doc::{Doc, DocError, NodeRef, problem::Level, token::TokenKind},
     shape,
     value::Kind,
 };
 use stoat_language::LanguageRegistry;
 use stoat_scheduler::Executor;
-use stoat_text::{Anchor, Bias, Point};
+use stoat_text::{Anchor, Bias, Point, Rope, cursor_offset};
 use tokio::sync::Notify;
 
 /// The most fold ranges one document gives its editors.
@@ -62,6 +62,20 @@ use tokio::sync::Notify;
 /// does, so a document of more containers creases only its first ones, in
 /// document order.
 const FOLD_LIMIT: usize = 20_000;
+
+/// The most items a list opens with unfolded.
+///
+/// A list of more items opens with its first [`LIST_SHOWN`] items shown and the
+/// rest folded, so a file of thousands of records opens on its first lines with
+/// the list's closing bracket in view.
+const LIST_FOLD_OVER: usize = 200;
+
+/// The items a list of more than [`LIST_FOLD_OVER`] items opens with shown.
+const LIST_SHOWN: usize = 3;
+
+/// The items the fold key on a list's closing line brings out of the list's
+/// folded tail.
+const LIST_PAGE: usize = 200;
 
 /// The last document of each structured buffer that a view of the workspace
 /// reads.
@@ -90,6 +104,41 @@ pub struct ParseFacts {
     /// a list at the root, `7 keys` for a record, or `struct Theme` for a
     /// named RON struct.
     pub shape: String,
+}
+
+/// A list whose tail an editor holds folded past its first items.
+///
+/// A list of more than 200 items opens this way, so a file of thousands of
+/// records opens on its first lines with the list's closing bracket in view.
+/// The fold hides everything from the end of the last shown item's line to the
+/// end of the last item's line, so the closing line keeps its own row.
+///
+/// See also:
+/// - [`page_list_tail`], which the fold key runs on the closing line to show a page more.
+pub struct ListTailFold {
+    /// The list's opening bracket.
+    pub open: Anchor,
+    /// The list's closing bracket, on the line the fold key pages from.
+    pub close: Anchor,
+    /// Where the fold starts, at the end of the line where the last shown item
+    /// ends.
+    pub start: Anchor,
+    /// The items the list held when the fold last moved.
+    pub total: usize,
+    /// The items before the fold.
+    pub shown: usize,
+}
+
+/// What the fold key did on a row, as [`page_list_tail`] reads the row.
+pub enum TailPress {
+    /// The row closes no list whose tail stands folded, so the key folds or
+    /// unfolds there as on any other row.
+    Elsewhere,
+    /// The fold's start moved a page on, or the fold opened whole.
+    Paged,
+    /// The row closes such a list, and no document of the text as it stands
+    /// has landed to count the list's items, so nothing changed.
+    Parsing,
 }
 
 /// What the store holds of a buffer for a reader of one version of its text.
@@ -151,12 +200,33 @@ struct Folds {
     /// The span between the brackets of each container whose brackets stand
     /// on different lines, in document order, with the label its fold reads.
     ranges: Arc<[(Range<Anchor>, Arc<str>)]>,
+    /// The lists of more than [`LIST_FOLD_OVER`] items, in document order,
+    /// whose tails an editor folds when it first takes the document.
+    ///
+    /// They stay out of `hash`, since only an editor that holds no creases
+    /// folds them.
+    tails: Vec<Tail>,
+}
+
+/// A list of more than [`LIST_FOLD_OVER`] items, anchored in the text it was
+/// read from.
+struct Tail {
+    open: Anchor,
+    close: Anchor,
+    /// The span past the list's first [`LIST_SHOWN`] items, as [`tail_span`]
+    /// reads it.
+    fold: Range<Anchor>,
+    total: usize,
 }
 
 /// The tag of the placeholder of a fold over a container of a structured
 /// file, which tells the folds the store relabels and takes back from the
 /// rest.
 struct DataFold;
+
+/// The tag of the placeholder of a fold over a long list's tail, which tells
+/// those folds from the ones over whole containers.
+struct ListTail;
 
 /// How a buffer's text parses into a document, its colors, and its facts.
 struct Reader<'a> {
@@ -376,8 +446,8 @@ impl Entry {
 }
 
 impl Folds {
-    /// The fold ranges of `doc`, anchored in `snapshot`, the text it was read
-    /// from.
+    /// The fold ranges and the long lists of `doc`, anchored in `snapshot`, the
+    /// text it was read from.
     ///
     /// Each range binds its start right and its end left, as a fold does, so
     /// text typed just inside a bracket stays out of it.
@@ -395,7 +465,11 @@ impl Folds {
             ranges.hash(&mut hasher);
             hasher.finish()
         };
-        Folds { hash, ranges }
+        Folds {
+            hash,
+            ranges,
+            tails: long_lists(doc, snapshot),
+        }
     }
 }
 
@@ -419,6 +493,10 @@ impl Folds {
 /// holds a crease over each fold range of the last document, including an
 /// editor opened after the landing. When the buffer turns away or leaves the
 /// store, its editors give up those creases and open the folds made from them.
+///
+/// An editor that takes the creases while it holds none also folds the tail of
+/// each list of more than 200 items past its third item. A later landing folds
+/// no tail, and drops each editor's record of a tail whose fold is gone.
 ///
 /// Answers whether a parse started or landed, so a caller that drives the
 /// pumps to rest runs a started parse to its landing.
@@ -474,6 +552,13 @@ pub fn pump(stoat: &mut Stoat) -> bool {
         moved |= landed || started;
         if landed {
             note(&mut ws.editors, buffer, entry.facts.as_ref());
+            for editor in ws
+                .editors
+                .values_mut()
+                .filter(|editor| editor.buffer_id == buffer)
+            {
+                drop_unfolded_tails(editor);
+            }
         }
 
         let turned = shown && !entry.shown;
@@ -498,6 +583,80 @@ pub fn pump(stoat: &mut Stoat) -> bool {
         crease(&mut ws.editors, buffer, None);
     }
     moved
+}
+
+/// The last document parsed from `buffer`, when it was parsed from the text as
+/// it stands.
+///
+/// `None` while the parse of an edit is out, after a parse that failed, and for
+/// a buffer no view reads.
+pub fn standing_doc(ws: &Workspace, buffer: BufferId) -> Option<Arc<Doc>> {
+    let version = ws
+        .buffers
+        .get(buffer)?
+        .read()
+        .expect("buffer poisoned")
+        .version();
+    match ws.structured.shared(buffer, version) {
+        SharedDoc::Parsed(doc) => Some(doc),
+        SharedDoc::Parsing | SharedDoc::Absent => None,
+    }
+}
+
+/// Shows a page more of the folded tail of the list that closes on buffer row
+/// `row` of `editor`, as the fold key does on that list's closing line.
+///
+/// The fold's start moves 200 items on, and the fold opens whole when no more
+/// than 200 items remain past the ones shown. `doc` is [`standing_doc`] of the
+/// editor's buffer, which counts the items, and without it the press changes
+/// nothing.
+pub fn page_list_tail(editor: &mut EditorState, doc: Option<&Arc<Doc>>, row: u32) -> TailPress {
+    let snapshot = editor.display_map.snapshot();
+    let buffer = snapshot.buffer_snapshot();
+    let rope = buffer.rope();
+    let closes_on_row =
+        |tail: &ListTailFold| rope.offset_to_point(buffer.resolve_anchor(&tail.close)).row == row;
+
+    let Some((index, fold)) = editor
+        .list_tails
+        .iter()
+        .enumerate()
+        .filter(|(_, tail)| closes_on_row(tail))
+        .find_map(|(index, tail)| Some((index, tail_fold(&snapshot, tail)?)))
+    else {
+        return TailPress::Elsewhere;
+    };
+    let Some(doc) = doc else {
+        return TailPress::Parsing;
+    };
+
+    editor.display_map.retain_folds(|id, _| id != fold);
+    let tail = &mut editor.list_tails[index];
+    let open = buffer.resolve_anchor(&tail.open);
+    match next_page(doc, open, tail.shown, rope) {
+        Some((total, span)) => {
+            let range = rope.offset_to_point(span.start)..rope.offset_to_point(span.end);
+            editor
+                .display_map
+                .fold_with(vec![(range, tail_placeholder())]);
+            tail.start = buffer.anchor_at(span.start, Bias::Right);
+            tail.shown += LIST_PAGE;
+            tail.total = total;
+        },
+        None => {
+            editor.list_tails.remove(index);
+        },
+    }
+    TailPress::Paged
+}
+
+/// Drops each record of `editor`'s [`EditorState::list_tails`] whose fold is
+/// gone, as after the fold key opened it from its first row.
+pub fn drop_unfolded_tails(editor: &mut EditorState) {
+    let snapshot = editor.display_map.snapshot();
+    editor
+        .list_tails
+        .retain(|tail| tail_fold(&snapshot, tail).is_some());
 }
 
 /// Installs `channel` as the token channel of each editor of `buffer`.
@@ -551,12 +710,16 @@ fn crease(editors: &mut SlotMap<EditorId, EditorState>, buffer: BufferId, folds:
 /// A data fold keeps the placeholder it was folded under, so each one whose
 /// container's label differs from its own folds again under the container's
 /// label.
+///
+/// An editor that held no data creases also folds the document's list tails,
+/// so the default applies when a document first lands in the editor, and a
+/// later landing folds none.
 fn install_folds(editor: &mut EditorState, folds: &Folds) {
     if editor.data_creases.0 == folds.hash {
         return;
     }
 
-    let (_, stale) = mem::take(&mut editor.data_creases);
+    let (held, stale) = mem::take(&mut editor.data_creases);
     editor.display_map.remove_creases(stale);
     let creases = folds
         .ranges
@@ -566,6 +729,75 @@ fn install_folds(editor: &mut EditorState, folds: &Folds) {
     editor.data_creases = (folds.hash, ids);
 
     relabel(editor, folds);
+    if held == 0 {
+        fold_tails(editor, &folds.tails);
+    }
+}
+
+/// Folds the tail of each list of `tails` in `editor` and records each fold in
+/// [`EditorState::list_tails`].
+///
+/// A tail that would hide a cursor stays open, so an editor that opens on a
+/// line deep in a list keeps that line in view.
+fn fold_tails(editor: &mut EditorState, tails: &[Tail]) {
+    let snapshot = editor.display_map.snapshot();
+    let buffer = snapshot.buffer_snapshot();
+    let rope = buffer.rope();
+    let cursors: Vec<usize> = editor
+        .selections
+        .all_anchors()
+        .iter()
+        .map(|selection| {
+            let tail = buffer.resolve_anchor(&selection.tail());
+            let head = buffer.resolve_anchor(&selection.head());
+            cursor_offset(rope, tail, head)
+        })
+        .collect();
+
+    let mut folds = Vec::new();
+    for tail in tails {
+        let hidden = buffer.resolve_anchor(&tail.fold.start)..buffer.resolve_anchor(&tail.fold.end);
+        let hides_a_cursor = cursors
+            .iter()
+            .any(|&cursor| hidden.start < cursor && cursor < hidden.end);
+        if hidden.is_empty() || hides_a_cursor {
+            continue;
+        }
+
+        let range = rope.offset_to_point(hidden.start)..rope.offset_to_point(hidden.end);
+        folds.push((range, tail_placeholder()));
+        editor.list_tails.push(ListTailFold {
+            open: tail.open,
+            close: tail.close,
+            start: tail.fold.start,
+            total: tail.total,
+            shown: LIST_SHOWN,
+        });
+    }
+    editor.display_map.fold_with(folds);
+}
+
+/// The fold over `tail`'s list tail in `snapshot`, while it stands.
+///
+/// The fold is the list-tail fold that starts where `tail` records. An edit
+/// that deletes the tail's lines collapses the fold, and the fold map drops
+/// it.
+fn tail_fold(snapshot: &DisplaySnapshot, tail: &ListTailFold) -> Option<FoldId> {
+    let folds = snapshot.fold_snapshot();
+    let inlays = folds.inlay_snapshot();
+    let layer = inlays.buffer_snapshot();
+    let offset = |point| layer.rope().point_to_offset(inlays.to_buffer_point(point));
+    let start = layer.resolve_anchor(&tail.start);
+    let everything = InlayPoint::default()..folds.to_inlay_point(folds.max_point());
+
+    folds
+        .folds_in_range(everything)
+        .into_iter()
+        .find(|fold| {
+            fold.placeholder.type_tag == Some(TypeId::of::<ListTail>())
+                && offset(fold.range.start) == start
+        })
+        .map(|fold| fold.id)
 }
 
 /// Folds each data fold of `editor` again under the label of its range in
@@ -613,7 +845,8 @@ fn relabel(editor: &mut EditorState, folds: &Folds) {
     editor.display_map.fold_with(fresh);
 }
 
-/// Takes back `editor`'s data creases and opens its data folds.
+/// Takes back `editor`'s data creases, opens its data folds and its list-tail
+/// folds, and drops the records of its list tails.
 fn take_folds(editor: &mut EditorState) {
     if editor.data_creases.0 == 0 && editor.data_creases.1.is_empty() {
         return;
@@ -621,9 +854,14 @@ fn take_folds(editor: &mut EditorState) {
 
     let (_, creases) = mem::take(&mut editor.data_creases);
     editor.display_map.remove_creases(creases);
+    editor.list_tails.clear();
+    let tags = [
+        Some(TypeId::of::<DataFold>()),
+        Some(TypeId::of::<ListTail>()),
+    ];
     editor
         .display_map
-        .retain_folds(|_, placeholder| placeholder.type_tag != Some(TypeId::of::<DataFold>()));
+        .retain_folds(|_, placeholder| !tags.contains(&placeholder.type_tag));
 }
 
 /// The placeholder of a data fold that reads `label`.
@@ -631,6 +869,16 @@ fn placeholder(label: &Arc<str>) -> FoldPlaceholder {
     FoldPlaceholder {
         text: Arc::clone(label),
         type_tag: Some(TypeId::of::<DataFold>()),
+        ..FoldPlaceholder::default()
+    }
+}
+
+/// The placeholder of a list tail's fold, empty so the last shown item's line
+/// reads as the text spells it.
+fn tail_placeholder() -> FoldPlaceholder {
+    FoldPlaceholder {
+        text: Arc::from(""),
+        type_tag: Some(TypeId::of::<ListTail>()),
         ..FoldPlaceholder::default()
     }
 }
@@ -698,37 +946,109 @@ fn channel(
 /// record reads as `{ $[2] · 7 keys }`. The list stops at [`FOLD_LIMIT`]
 /// ranges.
 fn fold_ranges(doc: &Arc<Doc>) -> Vec<(Range<usize>, String)> {
-    let text = doc.text();
-    let mut ranges = Vec::new();
+    spanning_containers(doc)
+        .filter_map(|node| {
+            let note = shape::size_note(&node)?;
+            let inside = node.open_bracket()?.end..node.close_bracket()?.start;
+            Some((inside, format!(" {note} ")))
+        })
+        .take(FOLD_LIMIT)
+        .collect()
+}
+
+/// Each list of `doc` that spans lines and holds more than [`LIST_FOLD_OVER`]
+/// items, in document order, anchored in `snapshot`, the text it was read
+/// from.
+///
+/// A list whose items past the first [`LIST_SHOWN`] take no line of their own
+/// has no tail to fold, so it is left out.
+fn long_lists(doc: &Arc<Doc>, snapshot: &TextBufferSnapshot) -> Vec<Tail> {
+    let rope = &snapshot.visible_text;
+    spanning_containers(doc)
+        .filter(|node| node.kind() == Kind::List)
+        .filter_map(|list| {
+            let total = list.len().filter(|&len| len > LIST_FOLD_OVER)?;
+            let span = tail_span(&list, LIST_SHOWN, rope)?;
+            Some(Tail {
+                open: snapshot.anchor_at(list.open_bracket()?.start, Bias::Right),
+                close: snapshot.anchor_at(list.close_bracket()?.start, Bias::Right),
+                fold: snapshot.anchor_at(span.start, Bias::Right)
+                    ..snapshot.anchor_at(span.end, Bias::Left),
+                total,
+            })
+        })
+        .collect()
+}
+
+/// Each container of `doc` whose brackets stand on different lines, in
+/// document order.
+fn spanning_containers(doc: &Arc<Doc>) -> impl Iterator<Item = NodeRef> {
+    let doc = Arc::clone(doc);
     let mut nodes = vec![doc.root()];
-    while let Some(node) = nodes.pop() {
-        if let (Some(open), Some(close)) = (node.open_bracket(), node.close_bracket()) {
-            let inside = open.end..close.start;
+    iter::from_fn(move || {
+        while let Some(node) = nodes.pop() {
+            let brackets = node.open_bracket().zip(node.close_bracket());
             // A container whose brackets share a line holds nothing on another
             // line, so the walk skips what it holds, and a minified file costs
             // one check.
-            if !text
-                .get(inside.clone())
-                .is_some_and(|span| span.contains('\n'))
+            if let Some((open, close)) = &brackets
+                && !doc
+                    .text()
+                    .get(open.end..close.start)
+                    .is_some_and(|span| span.contains('\n'))
             {
                 continue;
             }
-            if let Some(note) = shape::size_note(&node) {
-                ranges.push((inside, format!(" {note} ")));
-                if ranges.len() == FOLD_LIMIT {
-                    break;
-                }
+
+            // A tagged node's children are its payload's, so the walk steps to
+            // the payload itself, whose brackets are the ones the text spells.
+            match node.kind() {
+                Kind::Tagged => nodes.extend(node.payload()),
+                _ => nodes.extend(node.children().into_iter().rev()),
+            }
+            if brackets.is_some() {
+                return Some(node);
             }
         }
+        None
+    })
+}
 
-        // A tagged node's children are its payload's, so the walk steps to the
-        // payload itself, whose brackets are the ones the text spells.
-        match node.kind() {
-            Kind::Tagged => nodes.extend(node.payload()),
-            _ => nodes.extend(node.children().into_iter().rev()),
-        }
+/// The span of `list`'s tail past its first `shown` items, in the bytes of
+/// `rope`, the text the list was read from.
+///
+/// The span runs from the end of the line where item `shown` ends to the end
+/// of the line where the last item ends, so the closing bracket's line keeps
+/// its own row. A last item that ends on the closing bracket's line ends the
+/// span on the line above instead. `None` when no line lies past the first
+/// end.
+fn tail_span(list: &NodeRef, shown: usize, rope: &Rope) -> Option<Range<usize>> {
+    let row = |offset: usize| rope.offset_to_point(offset).row;
+    let line_end = |row: u32| rope.point_to_offset(Point::new(row, rope.line_len(row)));
+
+    let first = row(list.at(i64::try_from(shown).ok()? - 1)?.span().end);
+    let above_close = row(list.close_bracket()?.start).checked_sub(1)?;
+    let last = row(list.at(-1)?.span().end).min(above_close);
+    (first < last).then(|| line_end(first)..line_end(last))
+}
+
+/// The items of the list of `doc` whose opening bracket is at byte `open`, and
+/// the span of its tail once a page more of it shows past the first `shown`
+/// items.
+///
+/// `None` when no list opens at `open`, or when no more than a page of its
+/// items remains past the first `shown`, so the tail opens whole.
+fn next_page(
+    doc: &Arc<Doc>,
+    open: usize,
+    shown: usize,
+    rope: &Rope,
+) -> Option<(usize, Range<usize>)> {
+    let list = doc.node_at(open);
+    if list.open_bracket()?.start != open {
+        return None;
     }
-    ranges
+    Some((list.len()?, tail_span(&list, shown + LIST_PAGE, rope)?))
 }
 
 /// The syntax theme key a document token of `kind` draws in.

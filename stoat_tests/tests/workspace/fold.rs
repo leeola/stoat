@@ -1,5 +1,8 @@
 use crossterm::event::{MouseButton, MouseEventKind};
-use std::path::{Path, PathBuf};
+use std::{
+    ops::Range,
+    path::{Path, PathBuf},
+};
 use stoat::{
     EventLoop, action_handlers,
     app::{self, UpdateEffect},
@@ -12,6 +15,7 @@ use stoat::{
     workspace::diff,
 };
 use stoat_action::{ShowText, TableView};
+use stoat_config::LineNumbers;
 use stoat_text::{Bias, Point};
 
 /// Five lines whose two blocks nest, the inner one from `  b {` to its `  }`.
@@ -339,6 +343,163 @@ fn a_diff_view_keeps_no_arrow_lane_from_the_text() {
     assert_eq!((lane, folded_rows(&mut h)), (None, Vec::new()));
 }
 
+/// A list of more than 200 items opens on its first three items and its
+/// closing line, which keeps its own number.
+#[test]
+fn a_list_past_200_items_opens_showing_three() {
+    let mut h = open_data("records.json", &numbers(500));
+    h.stoat.settings.editor_line_numbers = Some(LineNumbers::Absolute);
+    let rows = [
+        ("1", "["),
+        ("2", "  1,"),
+        ("3", "  2,"),
+        ("4", "  3,"),
+        ("502", "]"),
+    ];
+
+    assert_eq!(
+        (numbered(&mut h), tails(&mut h)),
+        (
+            rows.map(|(number, text)| (number.to_owned(), text.to_owned()))
+                .to_vec(),
+            vec![(500, 3)]
+        )
+    );
+}
+
+#[test]
+fn the_fold_key_on_the_closing_line_shows_a_page_more() {
+    let mut h = open_data("records.json", &numbers(500));
+    h.type_keys("j j j j z a");
+
+    assert_eq!(
+        (tails(&mut h), display_rows(&mut h)),
+        (vec![(500, 203)], 205)
+    );
+}
+
+/// The fold opens whole once no more than a page of items remains past the
+/// ones shown.
+#[test]
+fn the_fold_key_on_the_closing_line_opens_a_last_page_whole() {
+    let mut h = open_data("records.json", &numbers(403));
+    h.type_keys("j j j j z a z a");
+
+    assert_eq!((tails(&mut h), display_rows(&mut h)), (vec![], 405));
+}
+
+/// A press while the parse of an edit is out has no count of the items to page
+/// by, so it says so and leaves the fold in place. Once the parse lands, a
+/// press pages by the count it reads.
+#[test]
+fn the_fold_key_on_the_closing_line_waits_for_the_parse() {
+    let mut h = open_data("records.json", &numbers(500));
+    h.type_keys("j j j j");
+    insert(&mut h, "[".len(), "\n  0,");
+    h.type_keys("z a");
+    let waiting = (h.stoat.pending_message.clone(), tails(&mut h));
+    h.settle();
+    h.advance_clock(TABLE_RUN_DEBOUNCE);
+    h.type_keys("z a");
+
+    assert_eq!(
+        (waiting, tails(&mut h)),
+        (
+            (Some("parsing".to_owned()), vec![(500, 3)]),
+            vec![(501, 203)]
+        )
+    );
+}
+
+#[test]
+fn a_list_of_200_items_opens_unfolded() {
+    let mut h = open_data("records.json", &numbers(200));
+
+    assert_eq!((tails(&mut h), folded_rows(&mut h)), (vec![], vec![]));
+}
+
+/// A list that grows past 200 items after its document first landed stays
+/// open, since only that first landing folds a list's tail.
+#[test]
+fn a_second_parse_folds_nothing() {
+    let mut h = open_data("records.json", &numbers(100));
+    let more: String = (101..=300).map(|n| format!(",\n  {n}")).collect();
+    insert(&mut h, numbers(100).len() - "\n]".len(), &more);
+    h.settle();
+    h.advance_clock(TABLE_RUN_DEBOUNCE);
+    let shape = app::focused_editor_mut(&mut h.stoat)
+        .expect("an editor")
+        .parse
+        .as_ref()
+        .map(|facts| facts.shape.clone());
+
+    assert_eq!(
+        (tails(&mut h), folded_rows(&mut h), shape.as_deref()),
+        (vec![], vec![], Some("300 records"))
+    );
+}
+
+/// The fold key on the last shown item's line opens that list's whole tail, as
+/// on any folded line, and that tail's record goes with its fold.
+#[test]
+fn opening_a_tail_from_its_first_row_drops_its_record_alone() {
+    let text = format!("{{\n\"a\": {},\n\"b\": {}\n}}", numbers(500), numbers(500));
+    let mut h = open_data("records.json", &text);
+    h.type_keys("j j j j z a");
+
+    assert_eq!((tails(&mut h), display_rows(&mut h)), (vec![(500, 3)], 509));
+}
+
+/// A last item that shares the closing bracket's line stays in view with it.
+#[test]
+fn a_last_item_on_the_closing_line_keeps_that_line_in_view() {
+    let mut h = open_data("records.json", &numbers(500).replace("\n]", "]"));
+
+    assert_eq!(shown(&mut h), lines("[\n  1,\n  2,\n  3,\n  500]"));
+}
+
+/// An edit that deletes the lines of a folded tail empties its fold, and the
+/// landing that follows drops the tail's record.
+#[test]
+fn a_landing_drops_the_record_of_a_tail_whose_fold_is_gone() {
+    let text = numbers(500);
+    let mut h = open_data("records.json", &text);
+    let tail = text.find("\n  4,").expect("a fourth item")..text.rfind('\n').expect("a last line");
+    replace(&mut h, tail, "");
+    h.settle();
+    h.advance_clock(TABLE_RUN_DEBOUNCE);
+
+    assert_eq!(tails(&mut h), vec![]);
+}
+
+/// A file turned to Text opens its list tail. Turned back to Data View, it
+/// folds the tail again with the cursor on the closing line, and leaves the
+/// tail open with the cursor in it.
+#[test]
+fn a_list_turned_back_to_data_view_folds_its_tail_unless_the_cursor_is_in_it() {
+    let mut h = open_data("records.json", &numbers(500));
+    let buffer = focused_buffer(&h);
+    let turn = |h: &mut TestHarness, presentation| {
+        h.stoat
+            .active_workspace_mut()
+            .buffers
+            .set_presentation(buffer, Some(presentation));
+        h.settle();
+        (tails(h), display_rows(h))
+    };
+    let as_text = turn(&mut h, Presentation::Text);
+    h.type_keys("g e");
+    let back = turn(&mut h, Presentation::DataView);
+    turn(&mut h, Presentation::Text);
+    h.type_keys("g g j j j j j");
+    let with_the_cursor_in_the_tail = turn(&mut h, Presentation::DataView);
+
+    assert_eq!(
+        [as_text, back, with_the_cursor_in_the_tail],
+        [(vec![], 502), (vec![(500, 3)], 5), (vec![], 502)]
+    );
+}
+
 /// A harness showing `text` as the structured file `name`, which opens in
 /// Data View, with its first parse landed.
 fn open_data(name: &str, text: &str) -> TestHarness {
@@ -358,6 +519,11 @@ fn focused_buffer(h: &TestHarness) -> BufferId {
 
 /// Inserts `text` at byte `at` of the focused editor's buffer.
 fn insert(h: &mut TestHarness, at: usize, text: &str) {
+    replace(h, at..at, text);
+}
+
+/// Replaces bytes `range` of the focused editor's buffer with `text`.
+fn replace(h: &mut TestHarness, range: Range<usize>, text: &str) {
     let buffer = focused_buffer(h);
     let source = h
         .stoat
@@ -365,7 +531,46 @@ fn insert(h: &mut TestHarness, at: usize, text: &str) {
         .buffers
         .get(buffer)
         .expect("the buffer");
-    source.write().expect("buffer poisoned").edit(at..at, text);
+    source.write().expect("buffer poisoned").edit(range, text);
+}
+
+/// A JSON array of the numbers 1 through `count`, one to a line.
+fn numbers(count: usize) -> String {
+    let items: Vec<String> = (1..=count).map(|n| format!("  {n}")).collect();
+    format!("[\n{}\n]", items.join(",\n"))
+}
+
+/// The item count and the shown count of each list tail the focused editor
+/// holds folded.
+fn tails(h: &mut TestHarness) -> Vec<(usize, usize)> {
+    app::focused_editor_mut(&mut h.stoat)
+        .expect("an editor")
+        .list_tails
+        .iter()
+        .map(|tail| (tail.total, tail.shown))
+        .collect()
+}
+
+/// The rows the focused editor's text takes with its folds drawn.
+fn display_rows(h: &mut TestHarness) -> u32 {
+    app::focused_editor_mut(&mut h.stoat)
+        .expect("an editor")
+        .display_map
+        .line_count()
+}
+
+/// The line number left of the rule and the text right of it on each row the
+/// focused editor draws.
+fn numbered(h: &mut TestHarness) -> Vec<(String, String)> {
+    h.snapshot();
+    h.rendered_text()
+        .lines()
+        .filter_map(|row| row.split_once('│'))
+        .map(|(gutter, text)| {
+            let number = gutter.chars().filter(char::is_ascii_digit).collect();
+            (number, text.trim_end().to_owned())
+        })
+        .collect()
 }
 
 /// Adds a third tag to [`TAGGED`] behind its `"vip"`, as another view of the

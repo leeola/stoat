@@ -9,7 +9,7 @@ use crate::{
     minimap::density::Density,
     multi_buffer::{MultiBuffer, ShownRange},
     selection::SelectionsCollection,
-    structured::ParseFacts,
+    structured::{ListTailFold, ParseFacts},
     table::TableLayout,
 };
 use ratatui::layout::Rect;
@@ -436,6 +436,13 @@ pub struct EditorState {
     /// ranges hash the same leaves them in place. Transient state, not
     /// persisted.
     pub(crate) data_creases: (u64, Vec<CreaseId>),
+    /// The lists of the editor's buffer whose tails stand folded past their
+    /// first items, in document order.
+    ///
+    /// The structured store folds the tail of each list of more than 200
+    /// items when a document first lands in the editor, and drops a record
+    /// once its fold is gone. Transient state, not persisted.
+    pub list_tails: Vec<ListTailFold>,
     /// Where a conflict view's MergeGrid placed its columns in the last
     /// render, which the status row splits its runs under.
     ///
@@ -536,6 +543,7 @@ impl EditorState {
             text_inset: 0,
             parse: None,
             data_creases: (0, Vec::new()),
+            list_tails: Vec::new(),
             conflict_layout: None,
             cursor_screen_cell: None,
             ghost_cursor_cell: None,
