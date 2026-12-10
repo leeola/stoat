@@ -41,6 +41,7 @@ use crate::{
     run::{Cmd, CmdId, RunId, RunState},
     search_state::LastSearch,
     ssh::RemoteTarget,
+    structured::StructuredDocs,
     syntax_parse::{ParseJobOutput, parse_buffer_step},
     table::{TableId, TableState, relation::RelationRef},
     term_session::{TermId, TermSession, ViewLocation},
@@ -397,6 +398,9 @@ pub struct Workspace {
     /// Held here rather than by a pane, as [`Self::diff_changes_views`] holds
     /// a changes view, so a table keeps its rows while no pane shows it.
     pub tables: SlotMap<TableId, TableState>,
+    /// The last document of each structured data file a view of the workspace
+    /// reads, which every view over the file shares.
+    pub structured: StructuredDocs,
     /// The files whose table views have shown the Import Notice, so each file
     /// offers its import to DuckDB once in the workspace's life.
     ///
@@ -661,6 +665,7 @@ impl Workspace {
             diff_changes_released: Vec::new(),
             diff_changes_epoch: 0,
             tables: SlotMap::with_key(),
+            structured: StructuredDocs::default(),
             import_noticed: BTreeSet::new(),
             catalog_listings: HashMap::new(),
             review_walk: None,

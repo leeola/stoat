@@ -31,6 +31,7 @@ use crate::{
     pane::{PaneId, View},
     paths,
     picker::RowMetrics,
+    structured::{SharedDoc, StructuredDocs},
     table::{
         catalog::{Catalog, CatalogKind, JoinSide},
         detail::DetailRow,
@@ -2150,6 +2151,11 @@ impl TableState {
     /// The first run starts at once. A later change waits until both versions
     /// hold still for [`TABLE_RUN_DEBOUNCE`], each change arming the wait
     /// again, so typing a query runs it once rather than once per key.
+    ///
+    /// A file that the workspace's [`StructuredDocs`] parses runs over the
+    /// store's document of its version and reads no text, unless the store's
+    /// reader had to guess what the text means. The run waits while that
+    /// parse is out or waits for the text to hold still.
     fn refresh(
         &mut self,
         source: Option<&SharedBuffer>,
@@ -2157,7 +2163,10 @@ impl TableState {
         context: &RunContext<'_>,
     ) -> bool {
         let RunContext {
-            executor, redraw, ..
+            executor,
+            redraw,
+            structured,
+            ..
         } = context;
         let source_version = source.map_or(0, |source| {
             source.read().expect("buffer poisoned").version()
@@ -2168,17 +2177,33 @@ impl TableState {
         if self.ran == Some(versions) {
             return false;
         }
-        if self.ran.is_some() {
-            if self.wanted != Some(versions) {
-                self.wanted = Some(versions);
-                let timer = executor.timer(TABLE_RUN_DEBOUNCE);
-                self.debounce
-                    .arm(executor.spawn_with_redraw(Arc::clone(redraw), timer));
-                return false;
-            }
-            if self.debounce.poll(redraw).is_none() {
-                return false;
-            }
+        if self.ran.is_some() && self.wanted != Some(versions) {
+            self.wanted = Some(versions);
+            let timer = executor.timer(TABLE_RUN_DEBOUNCE);
+            self.debounce
+                .arm(executor.spawn_with_redraw(Arc::clone(redraw), timer));
+            return false;
+        }
+        // The wait for the store's parse sits after the debounce arms and
+        // before it is taken. The two debounces then run side by side, and one
+        // that fired during the parse still starts the run.
+        let shared = match &self.source {
+            TableSource::File { buffer, .. } => structured.shared(*buffer, source_version),
+            TableSource::Database { .. } => SharedDoc::Absent,
+        };
+        if matches!(shared, SharedDoc::Parsing) {
+            return false;
+        }
+        if self.ran.is_some() && self.debounce.poll(redraw).is_none() {
+            return false;
+        }
+
+        // A document whose reader had to guess is left for the job to read
+        // again, so the run refuses it as it refuses any text it reads.
+        if let SharedDoc::Parsed(doc) = shared
+            && doc.guessed().is_none()
+        {
+            self.doc = Some((source_version, doc));
         }
 
         let input = match (&self.source, source) {
@@ -2825,6 +2850,9 @@ pub(crate) struct RunContext<'a> {
     duck: &'a Arc<dyn DuckHost>,
     /// The editor's YAML grammar, which a YAML source reads with.
     yaml: Option<Arc<Language>>,
+    /// The workspace's structured documents, whose document of a file's
+    /// version a run reads in place of the file's text.
+    structured: &'a StructuredDocs,
 }
 
 impl RunContext<'_> {
@@ -3429,6 +3457,7 @@ pub fn pump_tables(stoat: &mut Stoat) -> bool {
         fs: fs_host,
         duck: duck_host,
         yaml: data_yaml::grammar(language_registry),
+        structured: &ws.structured,
     };
     for table in ws.tables.values_mut().filter(|table| !table.parked) {
         let source = match table.source.buffer().map(|id| ws.buffers.get(id)) {

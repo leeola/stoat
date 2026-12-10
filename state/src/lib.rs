@@ -95,6 +95,7 @@ pub mod session_report;
 pub mod shown_selection;
 pub mod ssh;
 pub mod state_sweep;
+pub mod structured;
 pub mod symbol_finder;
 pub mod table;
 pub mod term_keys;

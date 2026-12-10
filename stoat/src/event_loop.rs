@@ -2183,6 +2183,7 @@ impl EventLoop for Stoat {
         let diff_wants = action_handlers::review::pump_diff_wants(self);
         let conflict_file = action_handlers::conflict_view::pump_conflict_file(self);
         let diff_changes_stack = crate::diff_changes::pump_diff_changes_stack(self);
+        let structured = crate::structured::pump(self);
         let tables = crate::table::pump_tables(self);
         let widened_screen = action_handlers::pane::widen_focused_screen(self);
         let diff_nav_jump = crate::code_index::nav::pump_diff_nav_jump(self);
@@ -2225,6 +2226,7 @@ impl EventLoop for Stoat {
             || diff_wants
             || conflict_file
             || diff_changes_stack
+            || structured
             || tables
             || widened_screen
             || diff_nav_jump

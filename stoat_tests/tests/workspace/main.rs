@@ -13,5 +13,6 @@ mod lsp_edit_apply;
 mod quit_all_confirm;
 mod session_log;
 mod session_report;
+mod structured;
 mod table;
 mod workspace;
