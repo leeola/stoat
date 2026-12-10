@@ -1848,7 +1848,7 @@ fn fold_chip_page(dim: f32) -> (Vec<Command>, bool, i16) {
     let fallback = theme.get(scope::UI_TEXT);
     let rich = resolve_rich_gutter(&theme, fallback)
         .expect("the shipped theme resolves the rich gutter colors");
-    let gutter_w = measure_gutter_width(2, Some(rich.number_scale)) as i16 * 16;
+    let gutter_w = measure_gutter_width(2, Some(rich.number_scale), false) as i16 * 16;
     let gutter = PageGutter::new(
         true,
         Arc::new(RowSeverity::default()),

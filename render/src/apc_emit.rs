@@ -1540,7 +1540,8 @@ pub fn emit_smooth_scroll(stoat: &mut Stoat) {
                 }),
         )
         .cursor_line(fill_line)
-        .fold_chips(fold_chips);
+        .fold_chips(fold_chips)
+        .fold_lane(editor.has_data_folds());
         let diff_view = editor.diff_view;
         let mut rendered = Vec::new();
         let Refill {

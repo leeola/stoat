@@ -51,7 +51,7 @@ use stoat_text::{Anchor, Point, Rope, cursor_offset};
 use stoat_widgets::{
     ApcScene,
     bar::Bar,
-    gutter::{Diagnostic, GitMark, Gutter, GutterLabel, GutterLine, GutterRow},
+    gutter::{self, Diagnostic, GitMark, Gutter, GutterLabel, GutterLine, GutterRow},
     icon::Icon,
     popover::Popover,
     text_run::{self, TextRun},
@@ -297,12 +297,13 @@ pub fn render_editor_with_overlay(
         .as_ref()
         .filter(|_| scene.is_some())
         .map(|rich| rich.number_scale);
+    let fold_lane = editor.has_data_folds();
     let measured_gutter_w = if line_numbers != LineNumbers::Off {
         let digits = number_column_digits(
             editor.display_map.buffer_snapshot().line_count(),
             editor.display_map.gutter_numbering(),
         );
-        measure_gutter_width(digits, rich_number_scale)
+        measure_gutter_width(digits, rich_number_scale, fold_lane)
     } else {
         match diagnostic_info {
             Some((path, set)) if !set.get(path).is_empty() => 1,
@@ -438,6 +439,7 @@ pub fn render_editor_with_overlay(
             current_line,
             fill_line,
             severity_version,
+            fold_lane,
             &mut editor.gutter_geometry_cache,
             scene.as_deref_mut(),
             buf,
@@ -1473,6 +1475,15 @@ pub fn resolve_rich_gutter(theme: &Theme, fallback_style: Style) -> Option<RichG
         .and_then(|style| style.fg)
         .or(theme.get(s::UI_BORDER_INACTIVE).fg);
     let separator = style_rgb(separator).unwrap_or(number_fg);
+    // Each lane scope is read alone, since the cursor line's number would
+    // otherwise broaden to the arrows' color. A theme that sets neither draws
+    // both as the other numbers.
+    let lane_fg = |scope| {
+        theme
+            .try_get_own(scope)
+            .and_then(|style| style_rgb(style.fg))
+            .unwrap_or(number_fg)
+    };
     let bg = style_rgb(
         fallback_style
             .bg
@@ -1482,6 +1493,8 @@ pub fn resolve_rich_gutter(theme: &Theme, fallback_style: Style) -> Option<RichG
         colors,
         diff,
         number_fg,
+        selected_number_fg: lane_fg(s::UI_GUTTER_FOLD_SELECTED),
+        fold_fg: lane_fg(s::UI_GUTTER_FOLD),
         separator,
         bg,
         number_scale: theme.type_scale(TypeRole::Small),
@@ -1952,12 +1965,20 @@ pub(crate) fn gutter_digits(line_count: u32) -> u16 {
 /// one git glyph, and a gap. The result matches what
 /// [`draw_line_number_gutter`] paints for the same digit count, so the paint
 /// resolves the wrap width before the wrapped snapshot exists.
-pub fn measure_gutter_width(width_digits: u16, rich: Option<u16>) -> u16 {
+///
+/// A `fold_lane` gutter holds a fold-arrow lane, which the degraded gutter
+/// draws as one more cell after the digits.
+pub fn measure_gutter_width(width_digits: u16, rich: Option<u16>, fold_lane: bool) -> u16 {
     match rich {
-        Some(number_scale) => {
-            rich_gutter(&[], width_digits, ([0; 3], [0; 3], [0; 3]), number_scale).cell_width()
-        },
-        None => width_digits + 3,
+        Some(number_scale) => rich_gutter(
+            &[],
+            width_digits,
+            GutterInk::default(),
+            number_scale,
+            fold_lane,
+        )
+        .cell_width(),
+        None => width_digits + 3 + u16::from(fold_lane),
     }
 }
 
@@ -2024,14 +2045,19 @@ pub(crate) fn gutter_diff_marks_from(
 /// An entry with no number becomes a [`GutterLine::detached`] line, which draws
 /// nothing. An entry's label carries over and draws in place of its number,
 /// which relative numbering then leaves alone.
+///
+/// `fold_arrows` holds a fold-lane gutter's arrows by 0-based row, as
+/// [`gutter_fold_arrows`] finds them, or is `None` for a gutter without the
+/// lane. A lane gutter's filled cursor line draws its number
+/// [`GutterLine::selected`].
 pub(crate) fn gutter_component_lines(
     folded: &[GutterRow],
     row_severity: &RowSeverity,
     diff_marks: &BTreeMap<u32, GutterMark>,
-    diff_colors: &DiffMarkColors,
-    colors: &SeverityColors,
+    (diff_colors, colors): (&DiffMarkColors, &SeverityColors),
     current_line: Option<u32>,
     cursor_fill: Option<(u32, [u8; 3])>,
+    fold_arrows: Option<&BTreeMap<u32, bool>>,
 ) -> Vec<GutterLine> {
     folded
         .iter()
@@ -2045,8 +2071,11 @@ pub(crate) fn gutter_component_lines(
                     diagnostic: None,
                     bg: None,
                     detached: true,
+                    fold: None,
+                    selected: false,
                 };
             };
+            let filled = cursor_fill.filter(|&(line, _)| line == number);
             GutterLine {
                 number: gutter_display_number(number, current_line),
                 label: entry.label,
@@ -2062,11 +2091,35 @@ pub(crate) fn gutter_component_lines(
                     color: severity_color(sev, colors),
                     kind: gutter_icon(sev),
                 }),
-                bg: cursor_fill
-                    .filter(|&(line, _)| line == number)
-                    .map(|(_, fill)| fill),
+                bg: filled.map(|(_, fill)| fill),
                 detached: false,
+                fold: fold_arrows.and_then(|arrows| arrows.get(&(number - 1)).copied()),
+                selected: fold_arrows.is_some() && filled.is_some(),
             }
+        })
+        .collect()
+}
+
+/// The fold arrow of each row of `folded` that an inline crease starts on,
+/// keyed by its 0-based buffer row, `true` while the row is open and `false`
+/// once a fold covers it.
+///
+/// A row that opens two containers holds two creases, and its arrow points
+/// right while either is folded, since a toggle on the row unfolds it first.
+pub(crate) fn gutter_fold_arrows(
+    snapshot: &DisplaySnapshot,
+    folded: &[GutterRow],
+) -> BTreeMap<u32, bool> {
+    let creases = snapshot.crease_snapshot();
+    let buffer = snapshot.buffer_snapshot();
+    let point = |anchor: &Anchor| buffer.rope().offset_to_point(buffer.resolve_anchor(anchor));
+    folded
+        .iter()
+        .filter_map(|entry| {
+            let row = entry.number? - 1;
+            creases
+                .has_inline_start(row, &point)
+                .then(|| (row, !snapshot.is_line_folded(row)))
         })
         .collect()
 }
@@ -2091,14 +2144,14 @@ const GUTTER_LANE_GAP: u16 = 1;
 /// wide and [`GUTTER_LANE_GAP`] apart. The diff view lays its sides out from
 /// the same widget, with its lanes [`review::DIFF_GUTTER_LANE_GAP`] apart.
 ///
-/// The `colors` are the number, separator, and background colors. The numbers
-/// draw at `number_scale`, which also sets the gutter's width, so a measure and
-/// the paint it sizes pass the same scale.
+/// The numbers draw at `number_scale`, which also sets the gutter's width, so a
+/// measure and the paint it sizes pass the same scale and the same `fold_lane`.
 pub(crate) fn rich_gutter(
     lines: &[GutterLine],
     width_digits: u16,
-    (number_fg, separator, bg): ([u8; 3], [u8; 3], [u8; 3]),
+    ink: GutterInk,
     number_scale: u16,
+    fold_lane: bool,
 ) -> Gutter<'_> {
     Gutter {
         lines,
@@ -2108,10 +2161,39 @@ pub(crate) fn rich_gutter(
         lead: 0,
         number_scale,
         width_digits,
-        number_fg,
-        separator,
-        bg,
+        number_fg: ink.number,
+        separator: ink.separator,
+        bg: ink.bg,
         bound_to_line_layout: false,
+        fold_lane,
+        fold_fg: ink.fold,
+        selected_number_fg: ink.selected_number,
+    }
+}
+
+/// The colors a rich gutter's encoding reads from the [`Gutter`] itself, as
+/// opposed to those baked into its lines.
+///
+/// A measure reads no color and passes the [`Default`].
+#[derive(Clone, Copy, Default, Hash)]
+pub(crate) struct GutterInk {
+    pub(crate) number: [u8; 3],
+    pub(crate) selected_number: [u8; 3],
+    pub(crate) fold: [u8; 3],
+    pub(crate) separator: [u8; 3],
+    pub(crate) bg: [u8; 3],
+}
+
+impl GutterInk {
+    /// The ink of a gutter drawn in `rich`'s colors.
+    pub(crate) fn of(rich: &RichGutterColors) -> GutterInk {
+        GutterInk {
+            number: rich.number_fg,
+            selected_number: rich.selected_number_fg,
+            fold: rich.fold_fg,
+            separator: rich.separator,
+            bg: rich.bg,
+        }
     }
 }
 
@@ -2128,6 +2210,10 @@ pub(crate) fn rich_gutter(
 /// produces. A background rewrap makes the distinction matter: it settles
 /// moving no version but its own, so a key without it serves the row mapping
 /// from before the file was wrapped.
+///
+/// The paint version also moves on every crease change, which covers the fold
+/// arrows. An editor's fold lane turns on and off only as its data creases
+/// come and go, so it needs no part of its own.
 fn gutter_geometry_key(
     scroll_row: u32,
     width: u16,
@@ -2173,21 +2259,24 @@ fn gutter_lines_key(
 ///
 /// The frame is positioned against the pane rect in absolute cells, so the rect
 /// belongs here whole rather than as the width and height the geometry key
-/// already covers. The three colors are the ones the encoding reads directly,
-/// as opposed to those the lines key covers by having baked them into the lines.
+/// already covers. The ink is the colors the encoding reads directly, as
+/// opposed to those the lines key covers by having baked them into the lines.
 /// `rise` is the scene's cell rise, which the frame's icons carry as their
 /// offset.
+///
+/// The fold lane moves the frame's parts, and the lines key covers it through
+/// the geometry key, which moves whenever the lane turns on or off.
 fn gutter_scene_key(
     lines_key: Option<u64>,
     inner: Rect,
-    colors: ([u8; 3], [u8; 3], [u8; 3]),
+    ink: GutterInk,
     number_scale: u16,
     rise: i16,
 ) -> u64 {
     let mut hasher = DefaultHasher::new();
     lines_key.hash(&mut hasher);
     (inner.x, inner.y, inner.width, inner.height).hash(&mut hasher);
-    colors.hash(&mut hasher);
+    ink.hash(&mut hasher);
     number_scale.hash(&mut hasher);
     rise.hash(&mut hasher);
     hasher.finish()
@@ -2215,6 +2304,7 @@ fn draw_line_number_gutter(
     current_line: Option<u32>,
     fill_line: Option<u32>,
     severity_version: u64,
+    fold_lane: bool,
     cache: &mut Option<GutterGeometryCache>,
     scene: Option<&mut ApcScene>,
     buf: &mut Buffer,
@@ -2234,15 +2324,9 @@ fn draw_line_number_gutter(
 
     // Rich mode needs a scene and every gutter color as RGB, which is exactly
     // when the chrome resolved a rich set at all.
-    let gutter_rgb = dimmed.as_ref().map(|rich| {
-        (
-            &rich.colors,
-            rich.number_fg,
-            rich.separator,
-            rich.bg,
-            rich.number_scale,
-        )
-    });
+    let gutter_rgb = dimmed
+        .as_ref()
+        .map(|rich| (&rich.colors, GutterInk::of(rich), rich.number_scale));
     let rich = scene.zip(gutter_rgb);
 
     let geometry_key = gutter_geometry_key(
@@ -2261,11 +2345,16 @@ fn draw_line_number_gutter(
     {
         let (folded, width_digits) = gutter_geometry(snapshot, scroll_row, visible);
         let marks = gutter_diff_marks(snapshot, &folded);
+        let fold_arrows = match fold_lane {
+            true => gutter_fold_arrows(snapshot, &folded),
+            false => BTreeMap::new(),
+        };
         *cache = Some(GutterGeometryCache {
             geometry_key,
             folded,
             width_digits,
             marks,
+            fold_arrows,
             lines_key: None,
             lines: Vec::new(),
             scene_key: None,
@@ -2276,12 +2365,12 @@ fn draw_line_number_gutter(
 
     // Only the rich path paints from the lines, so the fallback never builds
     // them and its cache keeps the empty vec the geometry rebuild left.
-    if let Some((colors, .., bg, _)) = gutter_rgb {
+    if let Some((colors, ink, _)) = gutter_rgb {
         // The pane's fade dims the filled cells toward the gutter background
         // as `dimmed` dims the gutter's colors, so the runs' boxes fade alike.
         let cursor_fill = fill_line
             .zip(style_rgb(chrome.cursor_line))
-            .map(|(line, fill)| (line, dim_rgb(fill, bg, dim)));
+            .map(|(line, fill)| (line, dim_rgb(fill, ink.bg, dim)));
         let lines_key = gutter_lines_key(
             geometry_key,
             current_line,
@@ -2293,29 +2382,25 @@ fn draw_line_number_gutter(
                 &geometry.folded,
                 row_severity,
                 &geometry.marks,
-                &diff_colors,
-                colors,
+                (&diff_colors, colors),
                 current_line,
                 cursor_fill,
+                fold_lane.then_some(&geometry.fold_arrows),
             );
             geometry.lines_key = Some(lines_key);
         }
     }
 
     match rich {
-        Some((scene, (_colors, number_fg, separator, bg, number_scale))) => draw_rich_gutter(
-            geometry,
-            inner,
-            (number_fg, separator, bg),
-            number_scale,
-            buf,
-            scene,
-        ),
+        Some((scene, (_colors, ink, number_scale))) => {
+            draw_rich_gutter(geometry, inner, ink, number_scale, fold_lane, buf, scene)
+        },
         None => draw_fallback_line_numbers(
             &geometry.folded,
             geometry.width_digits,
             row_severity,
             &geometry.marks,
+            fold_lane.then_some(&geometry.fold_arrows),
             current_line,
             inner,
             theme,
@@ -2334,20 +2419,27 @@ fn draw_line_number_gutter(
 fn draw_rich_gutter(
     geometry: &mut GutterGeometryCache,
     inner: Rect,
-    colors: ([u8; 3], [u8; 3], [u8; 3]),
+    ink: GutterInk,
     number_scale: u16,
+    fold_lane: bool,
     buf: &mut Buffer,
     scene: &mut ApcScene,
 ) -> u16 {
     let scene_key = gutter_scene_key(
         geometry.lines_key,
         inner,
-        colors,
+        ink,
         number_scale,
         scene.cell_rise(),
     );
 
-    let gutter = rich_gutter(&geometry.lines, geometry.width_digits, colors, number_scale);
+    let gutter = rich_gutter(
+        &geometry.lines,
+        geometry.width_digits,
+        ink,
+        number_scale,
+        fold_lane,
+    );
     let cell_width = gutter.cell_width();
 
     if geometry.scene_key == Some(scene_key) {
@@ -2381,12 +2473,18 @@ fn draw_rich_gutter(
 ///
 /// An entry with no number leaves its cells blank. An entry with a label writes
 /// the label's last `width_digits` characters in its number's place.
+///
+/// `fold_arrows` holds a fold-lane gutter's arrows by 0-based row, or is `None`
+/// for a gutter without the lane. A lane gutter writes each arrow in a cell of
+/// its own between the number and the git glyph, in the lane's scope, or as
+/// the numbers where the theme leaves the scope unset.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn draw_fallback_line_numbers(
     folded: &[GutterRow],
     width_digits: u16,
     row_severity: &RowSeverity,
     diff_marks: &BTreeMap<u32, GutterMark>,
+    fold_arrows: Option<&BTreeMap<u32, bool>>,
     current_line: Option<u32>,
     inner: Rect,
     theme: &Theme,
@@ -2395,8 +2493,9 @@ pub(crate) fn draw_fallback_line_numbers(
     use stoat_state::theme::scope as s;
     let mark_w = 1u16;
     let gap = 1u16;
-    let glyph_x = inner.x + mark_w + width_digits;
-    let width = mark_w + width_digits + 1 + gap;
+    let arrow_x = inner.x + mark_w + width_digits;
+    let glyph_x = arrow_x + u16::from(fold_arrows.is_some());
+    let width = glyph_x - inner.x + 1 + gap;
     let number_style = theme.get(s::UI_TEXT_MUTED);
 
     // A pane as narrow as two columns is smaller than the gutter it reserves,
@@ -2460,6 +2559,15 @@ pub(crate) fn draw_fallback_line_numbers(
         if start < right {
             let max_width = usize::from(right - start).min(number.len());
             buf.set_stringn(start, y, &number, max_width, number_style);
+        }
+
+        if let Some(&open) = fold_arrows.and_then(|arrows| arrows.get(&(line - 1)))
+            && arrow_x < right
+        {
+            let style = theme.try_get_own(s::UI_GUTTER_FOLD).unwrap_or(number_style);
+            buf[(arrow_x, y)]
+                .set_symbol(gutter::fold_arrow(open))
+                .set_style(style);
         }
 
         if let Some(&GutterMark { status, .. }) = diff_marks.get(&(line - 1))
@@ -3469,6 +3577,7 @@ mod tests {
             &RowSeverity::default(),
             &diff_marks,
             None,
+            None,
             area,
             &theme,
             &mut buf,
@@ -3511,6 +3620,7 @@ mod tests {
             1,
             &RowSeverity::default(),
             &diff_marks,
+            None,
             None,
             area,
             &theme,
@@ -3678,6 +3788,7 @@ mod tests {
             &RowSeverity::default(),
             &Default::default(),
             None,
+            None,
             area,
             &theme,
             &mut buf,
@@ -3703,6 +3814,7 @@ mod tests {
             2,
             &RowSeverity::for_rows([(0, DiagnosticSeverity::ERROR)]),
             &diff_marks,
+            None,
             None,
             Rect::new(7, 0, 3, 2),
             &theme,
@@ -3751,6 +3863,7 @@ mod tests {
             &RowSeverity::default(),
             &diff_marks,
             None,
+            None,
             area,
             &theme,
             &mut buf,
@@ -3767,6 +3880,86 @@ mod tests {
             [0u16, 1, 2].map(|y| buf[(2u16, y)].fg),
             [modified, added, modified],
             "each row paints its mark in its kind's color",
+        );
+    }
+
+    /// The cursor line's number reads only its own scope, so a theme that
+    /// colors the fold arrows alone leaves that number in the numbers' color.
+    #[test]
+    fn a_theme_coloring_only_the_arrows_keeps_the_cursor_number_plain() {
+        let theme = {
+            let src = r##"theme t {
+                ui.text.fg = "#111111";
+                ui.background.bg = "#000000";
+                ui.diagnostic.fg = "#ff0000";
+                ui.gutter.fold.fg = "#5b616d";
+            }"##;
+            let (config, _) = stoat_config::parse(src);
+            stoat_state::theme::Theme::from_config(&config.expect("theme parses"), "t")
+                .expect("theme loads")
+        };
+        let rich = super::resolve_rich_gutter(&theme, Style::default())
+            .expect("every gutter color resolves to RGB");
+
+        assert_eq!(
+            [rich.number_fg, rich.selected_number_fg, rich.fold_fg],
+            [[0x11; 3], [0x11; 3], [0x5b, 0x61, 0x6d]],
+        );
+    }
+
+    /// A fold-lane gutter writes each arrow in a cell of its own between the
+    /// number and the git glyph, in the lane's color, and keeps that cell on a
+    /// row no range starts on.
+    #[test]
+    fn fallback_gutter_writes_fold_arrows_between_number_and_glyph() {
+        use stoat_state::{diff_map::DiffHunkStatus, theme::scope as s};
+
+        let theme = {
+            let src = r##"theme t { ui.text.fg = "#111111"; ui.gutter.fold.fg = "#5b616d"; }"##;
+            let (config, _) = stoat_config::parse(src);
+            stoat_state::theme::Theme::from_config(&config.expect("theme parses"), "t")
+                .expect("theme loads")
+        };
+        let diff_marks: std::collections::BTreeMap<u32, GutterMark> = (0u32..3)
+            .map(|row| (row, mark(DiffHunkStatus::Modified)))
+            .collect();
+        let arrows = std::collections::BTreeMap::from([(0, true), (2, false)]);
+        let area = Rect::new(0, 0, 8, 3);
+        let mut buf = Buffer::empty(area);
+
+        let width = super::draw_fallback_line_numbers(
+            &single_rows(1..=3),
+            2,
+            &RowSeverity::default(),
+            &diff_marks,
+            Some(&arrows),
+            None,
+            area,
+            &theme,
+            &mut buf,
+        );
+
+        let row = |y: u16| (0..width).map(|x| buf[(x, y)].symbol()).collect::<String>();
+        let arrow = theme
+            .get(s::UI_GUTTER_FOLD)
+            .fg
+            .expect("the fixture sets it");
+        assert_eq!(
+            (
+                width,
+                [0, 1, 2].map(row),
+                [0u16, 2].map(|y| buf[(3u16, y)].fg)
+            ),
+            (
+                6,
+                [
+                    "  1\u{25be}\u{258e} ",
+                    "  2 \u{258e} ",
+                    "  3\u{25b8}\u{258e} "
+                ]
+                .map(String::from),
+                [arrow; 2],
+            ),
         );
     }
 
@@ -3815,8 +4008,8 @@ mod tests {
             &folded,
             &RowSeverity::default(),
             &diff_marks,
-            &distinct_mark_colors(),
-            &no_severity(),
+            (&distinct_mark_colors(), &no_severity()),
+            None,
             None,
             None,
         );

@@ -810,6 +810,18 @@ pub mod scope {
     /// it.
     pub const UI_FOLD_CHIP: &str = "ui.fold.chip";
 
+    /// The arrows a gutter's fold lane draws on the first line of each fold
+    /// range, as their foreground.
+    ///
+    /// A theme that leaves it unset draws them in the line numbers' color.
+    pub const UI_GUTTER_FOLD: &str = "ui.gutter.fold";
+
+    /// The cursor line's number in a gutter with a fold lane, as its
+    /// foreground.
+    ///
+    /// A theme that leaves it unset draws the number as the others.
+    pub const UI_GUTTER_FOLD_SELECTED: &str = "ui.gutter.fold.selected";
+
     pub const UI_CURSOR: &str = "ui.cursor";
     pub const UI_CURSOR_INPUT: &str = "ui.cursor.input";
 

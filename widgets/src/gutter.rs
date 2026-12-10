@@ -24,6 +24,25 @@ const TEXT_GAP: u16 = 4;
 /// The mark a hint draws in the icon cell, since a hint has no icon of its own.
 const HINT_DOT: &str = "\u{b7}";
 
+/// Sixteenths from a fold-lane gutter's left edge to where its number ends,
+/// 38 px of a 9 px cell, for a number of [`LANE_DIGITS`] digits or fewer.
+const LANE_NUMBER_RIGHT: u16 = 68;
+
+/// Sixteenths from a fold-lane gutter's left edge to its arrow's centre, 48 px
+/// of a 9 px cell.
+const LANE_ARROW_CENTRE: u16 = 85;
+
+/// Sixteenths from a fold-lane gutter's left edge to its hairline, 54 px of a
+/// 9 px cell.
+const LANE_SEPARATOR: u16 = 96;
+
+/// Sixteenths from a fold-lane gutter's left edge to its text, 63 px, which is
+/// its seventh cell.
+const LANE_TEXT: u16 = 112;
+
+/// The digits a fold-lane gutter's number box holds before it widens.
+const LANE_DIGITS: u16 = 4;
+
 /// Bytes a [`GutterLabel`] holds.
 ///
 /// Fourteen hold the widest label a number column shows whole, ten line digits,
@@ -64,9 +83,9 @@ pub struct Gutter<'a> {
     /// Sixteenths before the first lane, which leave room for a frame the
     /// caller draws along the gutter's left edge.
     ///
-    /// The lead counts toward the run before the icon cell. A lead that
-    /// pushes that run past a cell boundary moves the number, the icon cell,
-    /// and the hairline a cell right.
+    /// Without a [`Self::fold_lane`], the lead counts toward the run before
+    /// the icon cell. A lead that pushes that run past a cell boundary moves
+    /// the number, the icon cell, and the hairline a cell right.
     pub lead: u16,
     /// Line-number glyph size, in 256ths of a cell. A hint's dot draws at it
     /// too.
@@ -91,6 +110,23 @@ pub struct Gutter<'a> {
     /// needs the emitter to measure it. The terminal folds no icon, so an icon
     /// takes its physical row in both models.
     pub bound_to_line_layout: bool,
+    /// Whether the gutter holds a fold-arrow lane between the number and the
+    /// hairline, for an editor whose text folds by its structure.
+    ///
+    /// A lane gutter sets its parts at fixed places, so its text column stays
+    /// put as a file grows. The number box holds four digits, and each digit
+    /// past four moves the number, the arrow, and the hairline right by one
+    /// digit advance and widens the gutter to the next whole cell.
+    ///
+    /// The places count from the gutter's left edge, so [`Self::lead`] moves
+    /// only the git lanes. A diagnostic takes the gutter's first cell, since
+    /// the icon cell of a gutter without the lane stands where the lane's
+    /// number goes.
+    pub fold_lane: bool,
+    /// The color a fold lane's arrows draw in.
+    pub fold_fg: [u8; 3],
+    /// The color a [`GutterLine::selected`] line's number draws in.
+    pub selected_number_fg: [u8; 3],
 }
 
 /// A line's git marks, one bar color per lane, and whether the change is a
@@ -140,6 +176,15 @@ pub struct GutterLine {
     /// A detached line draws no number, no mark, and no separator, so nothing
     /// plain draws over the surface its row paints under the gutter.
     pub detached: bool,
+    /// The arrow a [`Gutter::fold_lane`] draws on the line's first row.
+    ///
+    /// `Some(true)` points down on the first line of an open fold range,
+    /// `Some(false)` points right on a folded one, and `None` draws nothing on
+    /// a line no range starts on.
+    pub fold: Option<bool>,
+    /// Whether the line holds the cursor, whose number draws in
+    /// [`Gutter::selected_number_fg`].
+    pub selected: bool,
 }
 
 /// The line a run of display rows shows in a gutter, and how many rows it
@@ -241,15 +286,25 @@ impl Gutter<'_> {
     /// each side of the hairline. Each part rounds up on its own, so the slack
     /// lands left of the right-aligned numbers and right of the icon cell
     /// rather than around the hairline.
+    ///
+    /// A [`Self::fold_lane`] gutter takes seven cells, and more for a number
+    /// past four digits.
     pub fn cell_width(&self) -> u16 {
+        if self.fold_lane {
+            return (LANE_TEXT + self.lane_shift()).div_ceil(16);
+        }
         let tail = NUMBER_GAP + 1 + TEXT_GAP;
         self.icon_x() / 16 + 1 + tail.div_ceil(16)
     }
 
     /// The icon cell's left edge, in sixteenths from the gutter's left edge.
     ///
-    /// Always a whole cell, because an icon anchors to a grid cell.
+    /// Always a whole cell, because an icon anchors to a grid cell. A
+    /// [`Self::fold_lane`] gutter's icon cell is its first.
     pub fn icon_x(&self) -> u16 {
+        if self.fold_lane {
+            return 0;
+        }
         let lead = self.left_bars_span()
             + self.number_advance(usize::from(self.width_digits))
             + NUMBER_GAP;
@@ -271,12 +326,30 @@ impl Gutter<'_> {
 
     /// Where a right-aligned line number ends, in sixteenths from the gutter's left edge.
     pub fn number_right_edge(&self) -> u16 {
-        self.icon_x() - NUMBER_GAP
+        match self.fold_lane {
+            true => LANE_NUMBER_RIGHT + self.lane_shift(),
+            false => self.icon_x() - NUMBER_GAP,
+        }
     }
 
     /// The separator hairline's left edge, in sixteenths from the gutter's left edge.
     pub fn separator_x(&self) -> u16 {
-        self.cell_width() * 16 - 1 - TEXT_GAP
+        match self.fold_lane {
+            true => LANE_SEPARATOR + self.lane_shift(),
+            false => self.cell_width() * 16 - 1 - TEXT_GAP,
+        }
+    }
+
+    /// Where a fold lane's arrow centres, in sixteenths from the gutter's left
+    /// edge.
+    fn arrow_centre(&self) -> u16 {
+        LANE_ARROW_CENTRE + self.lane_shift()
+    }
+
+    /// Sixteenths a fold lane's parts sit right of their places, the advance of
+    /// the digits past the [`LANE_DIGITS`] its number box holds.
+    fn lane_shift(&self) -> u16 {
+        self.number_advance(usize::from(self.width_digits.saturating_sub(LANE_DIGITS)))
     }
 
     /// Sixteenths the lead, the left lanes, and the pad between them span.
@@ -344,7 +417,7 @@ impl Gutter<'_> {
                     col,
                     row,
                     scale: self.number_scale,
-                    color: self.number_fg,
+                    color: self.number_color(line),
                     bg: Some(bg),
                     text,
                     bold: false,
@@ -354,6 +427,24 @@ impl Gutter<'_> {
                 },
             );
 
+            if let Some(open) = line.fold.filter(|_| self.fold_lane) {
+                let advance = self.number_advance(1);
+                numbers.push(
+                    area,
+                    TextRun {
+                        col: cells::signed_sixteenths(self.arrow_centre() - advance / 2),
+                        row,
+                        scale: self.number_scale,
+                        color: self.fold_fg,
+                        bg: Some(bg),
+                        text: fold_arrow(open),
+                        bold: false,
+                        italic: false,
+                        follow: 0,
+                        anchor: None,
+                    },
+                );
+            }
             if let Some(diag) = line.diagnostic {
                 self.draw_diagnostic(diag, bg, area, (top, row), &mut numbers, scene);
             }
@@ -484,8 +575,17 @@ impl Gutter<'_> {
     ///
     /// The mark takes the icon cell, and the number ends against it. A label
     /// wider than the cells left of the icon cell draws the tail that fits.
+    ///
+    /// A [`Self::fold_lane`] gutter writes the mark in its first cell and the
+    /// number right-aligned in a box of [`LANE_DIGITS`] cells after it, a cell
+    /// wider for each digit past those. The arrow takes the cell after the
+    /// box.
     pub fn draw_fallback(&self, area: Rect, buf: &mut Buffer) {
         let icon_col = area.x + self.icon_x() / 16;
+        let (number_left, number_end) = match self.fold_lane {
+            true => (area.x + 1, area.x + 1 + self.width_digits.max(LANE_DIGITS)),
+            false => (area.x, icon_col),
+        };
 
         let mut top = 0u16;
         for line in self.lines {
@@ -511,27 +611,56 @@ impl Gutter<'_> {
             let mut digits = [0u8; 10];
             let text = match &line.label {
                 Some(label) => {
-                    let room = icon_col.saturating_sub(area.x);
+                    let room = number_end.saturating_sub(number_left);
                     label.tail(usize::from(self.width_digits.min(room)))
                 },
                 None => format_u32(&mut digits, line.number),
             };
-            let start = icon_col
+            let start = number_end
                 .saturating_sub(text.chars().count() as u16)
-                .max(area.x);
-            let max = icon_col.saturating_sub(start) as usize;
+                .max(number_left);
+            let max = number_end.saturating_sub(start) as usize;
             buf.set_stringn(
                 start,
                 y,
                 text,
                 max,
                 Style::default()
-                    .fg(cells::rgb(self.number_fg))
+                    .fg(cells::rgb(self.number_color(line)))
                     .bg(cells::rgb(line.bg.unwrap_or(self.bg))),
             );
 
+            if let Some(open) = line.fold.filter(|_| self.fold_lane) {
+                cells::put(
+                    buf,
+                    number_end,
+                    y,
+                    fold_arrow(open),
+                    Style::default().fg(cells::rgb(self.fold_fg)),
+                );
+            }
+
             top += line.height;
         }
+    }
+
+    /// The color `line`'s number draws in.
+    fn number_color(&self, line: &GutterLine) -> [u8; 3] {
+        match line.selected {
+            true => self.selected_number_fg,
+            false => self.number_fg,
+        }
+    }
+}
+
+/// The arrow a fold lane draws on the first line of an `open` fold range, or
+/// of a folded one.
+///
+/// A cell gutter drawn apart from [`Gutter`] writes the same arrows with it.
+pub fn fold_arrow(open: bool) -> &'static str {
+    match open {
+        true => "\u{25be}",
+        false => "\u{25b8}",
     }
 }
 
@@ -564,6 +693,8 @@ mod tests {
     const GREEN: [u8; 3] = [152, 195, 121];
     const GRAY: [u8; 3] = [80, 90, 100];
     const BLUE: [u8; 3] = [97, 175, 239];
+    const ARROW: [u8; 3] = [91, 97, 109];
+    const SELECTED: [u8; 3] = [223, 226, 232];
 
     /// Both lanes at scale 160 and two digits. The lanes 13, the number 20, and
     /// the gap 4 fill 37 sixteenths, so the icon cell lands at cell 3 and the
@@ -582,6 +713,18 @@ mod tests {
             separator: [60, 66, 77],
             bg: [40, 44, 52],
             bound_to_line_layout: false,
+            fold_lane: false,
+            fold_fg: ARROW,
+            selected_number_fg: SELECTED,
+        }
+    }
+
+    /// The test gutter with the fold lane, its numbers at the Small scale.
+    fn lane(lines: &[GutterLine]) -> Gutter<'_> {
+        Gutter {
+            fold_lane: true,
+            number_scale: 208,
+            ..config(lines)
         }
     }
 
@@ -594,6 +737,8 @@ mod tests {
             diagnostic,
             bg: None,
             detached: false,
+            fold: None,
+            selected: false,
         }
     }
 
@@ -831,6 +976,87 @@ mod tests {
                 gutter.cell_width(),
             ),
             ([12, 19], 60, 91, 6),
+        );
+    }
+
+    /// A lane gutter's number box holds four digits at the Small scale, so a
+    /// two-digit file and a four-digit one both end the number at 38 px,
+    /// centre the arrow on 48 px, and rule at 54 px in seven cells. A fifth
+    /// digit moves all three right by a digit advance and takes an eighth
+    /// cell.
+    #[test]
+    fn a_fold_lane_gutter_is_seven_cells_with_its_rule_at_54_px() {
+        let geometry = |width_digits| {
+            let gutter = Gutter {
+                width_digits,
+                ..lane(&[])
+            };
+            (
+                gutter.cell_width(),
+                gutter.number_right_edge(),
+                gutter.arrow_centre(),
+                gutter.separator_x(),
+            )
+        };
+
+        assert_eq!(
+            [2, 4, 5].map(geometry),
+            [(7, 68, 85, 96), (7, 68, 85, 96), (8, 81, 98, 109)],
+        );
+    }
+
+    /// The cell form widens a lane's number box past four digits a cell a
+    /// digit, so a six-digit number shows whole before its arrow at the Small
+    /// scale, which advances a digit less than a cell.
+    #[test]
+    fn a_six_digit_lane_number_shows_whole_in_cells() {
+        let lines = [GutterLine {
+            fold: Some(true),
+            ..line(123_456, None, None)
+        }];
+        let gutter = Gutter {
+            width_digits: 6,
+            ..lane(&lines)
+        };
+
+        assert_eq!(cell_rows(&gutter, 1), [" 123456\u{25be} "]);
+    }
+
+    /// A gutter without the lane has no place for an arrow, so it draws none
+    /// for a line that carries one, in either form.
+    #[test]
+    fn a_gutter_without_the_lane_draws_no_arrow() {
+        let carried = [GutterLine {
+            fold: Some(true),
+            ..line(9, None, None)
+        }];
+        let plain = [line(9, None, None)];
+
+        assert_eq!(
+            (emit(&config(&carried), 1), cell_rows(&config(&carried), 1)),
+            (emit(&config(&plain), 1), cell_rows(&config(&plain), 1)),
+        );
+    }
+
+    /// The cell form writes a lane line's arrow in the cell after its digits,
+    /// the sixth of seven, and its mark in the first.
+    #[test]
+    fn the_arrow_points_down_on_an_open_range_and_right_on_a_folded_one() {
+        let lines = [
+            GutterLine {
+                fold: Some(true),
+                ..line(9, None, None)
+            },
+            line(10, None, None),
+            GutterLine {
+                fold: Some(false),
+                ..line(11, None, error())
+            },
+        ];
+
+        assert_eq!(
+            cell_rows(&lane(&lines), 3),
+            ["    9\u{25be} ", "   10  ", "E  11\u{25b8} "],
         );
     }
 

@@ -3,7 +3,7 @@ use ratatui::{
     layout::Rect,
     style::{Color, Modifier},
 };
-use std::path::Path;
+use std::{ops::Range, path::Path};
 use stoat::{
     EventLoop, action_handlers, apc_emit, buffer_lifecycle,
     pane::View,
@@ -35,6 +35,20 @@ const SURFACE: [u8; 3] = [0x17, 0x19, 0x1e];
 /// `#838a98` label.
 const CHIP_BOX: [u8; 3] = [0x22, 0x25, 0x2b];
 const CHIP_LABEL: [u8; 3] = [0x83, 0x8a, 0x98];
+
+/// ermine_night's gutter colors for a data file, the StructText board's
+/// `#5b616d` fold arrow, `#dfe2e8` number of the cursor's line, and `#22252b`
+/// rule.
+const ARROW: [u8; 3] = [0x5b, 0x61, 0x6d];
+const CURSOR_NUMBER: [u8; 3] = [0xdf, 0xe2, 0xe8];
+const GUTTER_RULE: [u8; 3] = [0x22, 0x25, 0x2b];
+
+/// ermine_night's fill of the cursor's line.
+const CURSOR_FILL: [u8; 3] = [0x1b, 0x1e, 0x24];
+
+/// Sixteenths from a data file's gutter's left edge to its text, 63 px of a
+/// 9 px cell, which is the seventh cell.
+const LANE_TEXT: i16 = 112;
 
 /// ermine_night's colors for the Structured strip's words, as the StructText
 /// board draws them. In order they color the format word, the lit view word,
@@ -75,6 +89,11 @@ const BROKEN_ORDER: &str = "// shipped\n{\n  \"id\": 10245,\n  \"status\": \"shi
 /// stray byte where an entry should start.
 const THEME: &str =
     "(\n    // shades\n    name: \"a\\tb\",\n    dark: true,\n    base: Shade(1),\n    @\n)\n";
+
+/// A row's gutter runs, each as the sixteenths it spans at the harness's
+/// full-cell type, its text, and its color, then its bars, each as its x,
+/// width, and color.
+type GutterMarks = (Vec<(Range<i16>, String, [u8; 3])>, Vec<(i16, u16, [u8; 3])>);
 
 /// Opens `text` as the file `name`, which shows in Data View, and renders a
 /// frame with no stoatty scene, so its text lands in cells with its colors.
@@ -670,6 +689,128 @@ fn a_pooled_page_draws_the_same_chip() {
     );
 }
 
+/// A data file's gutter sets the StructText board's number box and arrow lane
+/// before its rule. Of a 9 px cell, the number ends at 38 px (68 sixteenths
+/// from the pane's left), the arrow centres on 48 px (85), the rule stands at
+/// 54 px (96), and the text starts at 63 px, the seventh cell. The harness
+/// draws type at a full cell, so the digit and the arrow each advance 16.
+///
+/// The object opens on the cursor's line, so the line's number draws in the
+/// cursor line's color and its arrow points down.
+#[test]
+fn the_structured_gutter_places_number_arrow_and_rule_in_px() {
+    let h = structured_in_pixels();
+    let left = focused_area(&h).x as i16 * 16;
+    let [text_x, text_y] = text_origin(&h);
+    let commands = unbatched(decode_stream(&h.stoat.apc_scene.all_bytes()));
+
+    assert_eq!(
+        (gutter_marks(commands, [left, text_y]), text_x - left),
+        (order_gutter(), LANE_TEXT),
+    );
+}
+
+/// Folding the object turns its arrow right, and its line's number keeps the
+/// cursor line's color.
+#[test]
+fn a_folded_object_turns_its_arrow_right() {
+    let mut h = structured_in_pixels();
+    h.type_keys("z a");
+    h.snapshot();
+    let left = focused_area(&h).x as i16 * 16;
+    let [_, text_y] = text_origin(&h);
+    let commands = unbatched(decode_stream(&h.stoat.apc_scene.all_bytes()));
+    let (mut runs, rule) = order_gutter();
+    runs[1].1 = "\u{25b8}".to_string();
+
+    assert_eq!(gutter_marks(commands, [left, text_y]), (runs, rule));
+}
+
+/// Without pixel rows a data file's gutter writes the object's arrow in a
+/// cell of its own after the number, in the arrow's color, and reserves that
+/// cell before the text.
+#[test]
+fn a_cell_gutter_writes_the_arrow_after_the_number() {
+    let h = shown("orders.json", ORDER);
+    let buf = h.rendered_buffer();
+    let [r, g, b] = ARROW;
+
+    assert_eq!(
+        (
+            (0..7u16).map(|x| buf[(x, 1)].symbol()).collect::<String>(),
+            buf[(3, 1)].fg,
+        ),
+        ("  1\u{25be}  {".to_string(), Color::Rgb(r, g, b)),
+    );
+}
+
+/// An editor with no data folds keeps the gutter without the arrow lane, six
+/// cells at two digits, so its text starts where it does for any code file.
+/// Its cursor line's number keeps the numbers' color.
+#[test]
+fn a_plain_rust_editor_keeps_its_gutter_width() {
+    let h = in_pixels(120, "main.rs", b"fn main() {\n    run();\n}\n");
+    let left = focused_area(&h).x as i16 * 16;
+    let [text_x, text_y] = text_origin(&h);
+    let commands = unbatched(decode_stream(&h.stoat.apc_scene.all_bytes()));
+
+    assert_eq!(
+        (gutter_marks(commands, [left, text_y]), text_x - left),
+        (
+            (
+                vec![(44..60, "1".to_string(), MUTED)],
+                vec![(91, 1, GUTTER_RULE)]
+            ),
+            6 * 16
+        ),
+    );
+}
+
+/// An unfocused data pane's gutter fades its number, its arrow, and its rule
+/// toward the gutter's background.
+#[test]
+fn an_unfocused_data_gutter_fades_its_arrow() {
+    let mut h = structured_in_pixels();
+    h.stoat.settings.ui_inactive_dim = Some(0.5);
+    let left = focused_area(&h).x as i16 * 16;
+    let [_, text_y] = text_origin(&h);
+    h.type_action("SplitDown()");
+    h.snapshot();
+    let commands = unbatched(decode_stream(&h.stoat.apc_scene.all_bytes()));
+    let faded = |rgb| dim_rgb(rgb, SURFACE, 0.5);
+
+    assert_eq!(
+        gutter_marks(commands, [left, text_y]),
+        (
+            vec![
+                (52..68, "1".to_string(), faded(MUTED)),
+                (77..93, "\u{25be}".to_string(), faded(ARROW)),
+            ],
+            vec![(96, 1, faded(GUTTER_RULE))],
+        ),
+    );
+}
+
+/// A pooled page sets the gutter of a data file as the live grid sets it,
+/// over the bar that fills the cursor's line across the page.
+#[test]
+fn a_pooled_page_sets_the_same_arrow_lane() {
+    let mut h = structured_in_pixels();
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    h.stoat.set_apc_tx(tx);
+
+    apc_emit::emit_smooth_scroll(&mut h.stoat);
+    h.settle();
+    let page = first_page(drain_apc(&mut rx), focused_pool(&h));
+    let fill = (0, focused_area(&h).width * 16, CURSOR_FILL);
+    let (runs, rule) = order_gutter();
+
+    assert_eq!(
+        gutter_marks(unbatched(page), [0, 0]),
+        (runs, [vec![fill], rule].concat()),
+    );
+}
+
 /// [`ORDER`] shown in Data View under ermine_night, on a 120 by 24 harness
 /// whose stoatty reads pixel rows at a 9 by 18 px cell and the scale 1.
 ///
@@ -874,4 +1015,82 @@ fn order_chip() -> [Command; 2] {
             text: "object \u{b7} 2 keys".to_string(),
         }),
     ]
+}
+
+/// The gutter of [`ORDER`]'s first line, as
+/// [`the_structured_gutter_places_number_arrow_and_rule_in_px`] measures it.
+fn order_gutter() -> GutterMarks {
+    (
+        vec![
+            (52..68, "1".to_string(), CURSOR_NUMBER),
+            (77..93, "\u{25be}".to_string(), ARROW),
+        ],
+        vec![(96, 1, GUTTER_RULE)],
+    )
+}
+
+/// The runs and bars of `commands` that [`marks_at`] reads on the row that
+/// starts `origin`, as [`GutterMarks`].
+///
+/// Only the marks that start left of the text, [`LANE_TEXT`] past `origin`,
+/// count, so a fold's chip after the text stays out.
+fn gutter_marks(commands: Vec<Command>, origin: [i16; 2]) -> GutterMarks {
+    let mut marks: GutterMarks = (Vec::new(), Vec::new());
+    for (_, command) in marks_at(commands, origin) {
+        match command {
+            Command::TextRun(run) if run.col < LANE_TEXT => {
+                let end = run.col + 16 * run.text.chars().count() as i16;
+                marks.0.push((run.col..end, run.text, run.color));
+            },
+            Command::Bar(bar) if bar.x < LANE_TEXT => marks.1.push((bar.x, bar.width, bar.color)),
+            _ => {},
+        }
+    }
+    marks
+}
+
+/// `commands` with each batch expanded into the single runs or bars it stands
+/// for, so [`marks_at`] reads a gutter's batched numbers and rule.
+fn unbatched(commands: Vec<Command>) -> Vec<Command> {
+    commands
+        .into_iter()
+        .flat_map(|command| match command {
+            Command::TextRuns(batch) => batch
+                .runs
+                .into_iter()
+                .map(|(col, row, text)| {
+                    Command::TextRun(TextRunCommand {
+                        col,
+                        row,
+                        scale: batch.scale,
+                        color: batch.color,
+                        bg: batch.bg,
+                        bold: batch.bold,
+                        italic: batch.italic,
+                        follow: batch.follow,
+                        anchor: batch.anchor,
+                        text,
+                    })
+                })
+                .collect(),
+            Command::Bars(batch) => batch
+                .bars
+                .into_iter()
+                .map(|(x, y, width, height)| {
+                    Command::Bar(BarCommand {
+                        x,
+                        y,
+                        width,
+                        height,
+                        color: batch.color,
+                        occludes: false,
+                        hatch: None,
+                        radius: 0,
+                        corners: 0,
+                    })
+                })
+                .collect(),
+            other => vec![other],
+        })
+        .collect()
 }

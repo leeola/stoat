@@ -311,6 +311,9 @@ fn pane_gutter<'a>(pane: &Pane, lines: &'a [GutterLine]) -> Gutter<'a> {
         separator: SEPARATOR_COLOR,
         bg: EDITOR_BG,
         bound_to_line_layout: true,
+        fold_lane: false,
+        fold_fg: NUMBER_FG,
+        selected_number_fg: NUMBER_FG,
     }
 }
 
@@ -334,6 +337,8 @@ fn gutter_lines() -> Vec<GutterLine> {
             }),
             bg: None,
             detached: false,
+            fold: None,
+            selected: false,
         })
         .collect()
 }

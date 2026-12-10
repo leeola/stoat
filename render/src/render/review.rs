@@ -1,5 +1,5 @@
 use super::{
-    editor,
+    editor::{self, GutterInk},
     paint::{brighten_style, dim_rgb, paint_style_runs, render_side_num, style_rgb},
     text::write_str_clipped,
 };
@@ -627,7 +627,7 @@ fn diff_gutter(digits: u16, number_scale: u16) -> Gutter<'static> {
     Gutter {
         pad: DIFF_GUTTER_LANE_GAP,
         lead: BASE_SIDE_LEAD,
-        ..editor::rich_gutter(&[], digits, ([0; 3], [0; 3], [0; 3]), number_scale)
+        ..editor::rich_gutter(&[], digits, GutterInk::default(), number_scale, false)
     }
 }
 

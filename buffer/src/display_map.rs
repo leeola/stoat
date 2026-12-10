@@ -848,25 +848,23 @@ impl DisplayMap {
         ids
     }
 
+    /// Add `creases` and return their ids in the order of their starts.
+    ///
+    /// A call that adds any moves the paint version one step, since a gutter
+    /// draws a fold arrow on the first line of each crease.
     pub fn insert_creases(
         &mut self,
         creases: impl IntoIterator<Item = Crease<Anchor>>,
     ) -> Vec<CreaseId> {
-        let ids = {
-            let buffer_snapshot = self.multi_buffer.snapshot();
-            let resolve = |a: &Anchor| buffer_snapshot.resolve_anchor(a);
-            self.crease_map.insert(creases, &resolve)
-        };
-        // A crease change alters the crease snapshot without touching buffer,
-        // fold, or inlay versions, so the cached snapshot must be dropped
-        // explicitly or the new creases stay invisible.
-        self.cached_snapshot = None;
-        ids
+        self.splice_creases([], creases)
     }
 
+    /// Drop the creases `ids` holds.
+    ///
+    /// A call that drops any moves the paint version one step, as
+    /// [`Self::insert_creases`] does.
     pub fn remove_creases(&mut self, ids: impl IntoIterator<Item = CreaseId>) {
-        self.crease_map.remove(ids);
-        self.cached_snapshot = None;
+        self.splice_creases(ids, []);
     }
 
     pub fn set_lsp_folding_ranges(&mut self, buffer_id: BufferId, ranges: FoldingRanges) {
@@ -879,14 +877,10 @@ impl DisplayMap {
             return;
         }
 
-        let old_ids = self.lsp_folding_crease_ids.remove(&buffer_id);
-        let had_none = old_ids.as_ref().is_none_or(Vec::is_empty) && ranges.is_empty();
-        if let Some(old_ids) = old_ids {
-            self.crease_map.remove(old_ids);
-        }
-        if !had_none {
-            self.settings_generation += 1;
-        }
+        let old_ids = self
+            .lsp_folding_crease_ids
+            .remove(&buffer_id)
+            .unwrap_or_default();
         let signature = ranges.clone();
         let creases = ranges.into_iter().map(|(range, collapsed_text)| {
             Crease::inline(
@@ -898,9 +892,37 @@ impl DisplayMap {
                 },
             )
         });
-        let ids = self.insert_creases(creases);
+        let ids = self.splice_creases(old_ids, creases);
         self.lsp_folding_crease_ids.insert(buffer_id, ids);
         self.lsp_folding_signature.insert(buffer_id, signature);
+    }
+
+    /// Drop the creases `remove` holds, add `insert`, and return the added
+    /// creases' ids in the order of their starts.
+    ///
+    /// A splice that changed the list moves the settings generation one step
+    /// however much it changed, so a setter that replaces a set of creases
+    /// counts as one change.
+    fn splice_creases(
+        &mut self,
+        remove: impl IntoIterator<Item = CreaseId>,
+        insert: impl IntoIterator<Item = Crease<Anchor>>,
+    ) -> Vec<CreaseId> {
+        let removed = self.crease_map.remove(remove);
+        let ids = {
+            let buffer_snapshot = self.multi_buffer.snapshot();
+            let resolve = |a: &Anchor| buffer_snapshot.resolve_anchor(a);
+            self.crease_map.insert(insert, &resolve)
+        };
+
+        // A crease change alters the crease snapshot without touching buffer,
+        // fold, or inlay versions, so the cached snapshot must be dropped
+        // explicitly or the new creases stay invisible.
+        if !removed.is_empty() || !ids.is_empty() {
+            self.cached_snapshot = None;
+            self.settings_generation += 1;
+        }
+        ids
     }
 
     /// Bring the installed deleted-line blocks in line with `signature`,

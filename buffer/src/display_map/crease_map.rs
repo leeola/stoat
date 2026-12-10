@@ -258,6 +258,21 @@ impl CreaseSnapshot {
         None
     }
 
+    /// Whether an inline crease starts on `row`.
+    ///
+    /// A gutter asks this of each row it shows, and a file can hold thousands
+    /// of creases. The creases are in the order of their starts, so the answer
+    /// costs a binary search over them rather than the scan
+    /// [`Self::query_row`] makes.
+    pub fn has_inline_start(&self, row: u32, resolve_to_point: &impl Fn(&Anchor) -> Point) -> bool {
+        let start_row = |item: &CreaseItem| resolve_to_point(&item.crease.range().start).row;
+        let first = self.items.partition_point(|item| start_row(item) < row);
+        self.items[first..]
+            .iter()
+            .take_while(|item| start_row(item) == row)
+            .any(|item| matches!(item.crease, Crease::Inline { .. }))
+    }
+
     pub fn creases_in_range<'a>(
         &'a self,
         range: Range<u32>,
@@ -291,7 +306,7 @@ impl CreaseSnapshot {
 
 #[cfg(test)]
 mod tests {
-    use super::{Crease, CreaseMap, FoldPlaceholder, Range};
+    use super::{BlockStyle, Crease, CreaseMap, FoldPlaceholder, Range};
     use crate::{
         buffer::{BufferId, SharedBuffer, TextBuffer},
         multi_buffer::{MultiBuffer, MultiBufferSnapshot},
@@ -389,6 +404,29 @@ mod tests {
         assert!(snap.query_row(5, &resolve_to_point).is_some());
         assert!(snap.query_row(0, &resolve_to_point).is_none());
         assert!(snap.query_row(6, &resolve_to_point).is_none());
+    }
+
+    /// A row counts when an inline crease starts on it, even behind a block
+    /// that starts there first, and a row only a block starts on does not.
+    #[test]
+    fn an_inline_start_is_found_by_its_row() {
+        let mut map = CreaseMap::new();
+        let inline = |row| Crease::inline(anchor(0, row)..anchor(0, row + 4), Default::default());
+        let block =
+            |row| Crease::block(anchor(0, row)..anchor(0, row + 1), 1, BlockStyle::Fixed, 0);
+        map.insert(
+            [inline(1), block(3), inline(3), block(5), inline(7)],
+            &|a: &Anchor| a.offset as usize,
+        );
+
+        let snap = map.snapshot();
+        let to_point = |a: &Anchor| Point::new(a.offset, 0);
+        assert_eq!(
+            (0..9)
+                .filter(|&row| snap.has_inline_start(row, &to_point))
+                .collect::<Vec<_>>(),
+            [1, 3, 7],
+        );
     }
 
     #[test]

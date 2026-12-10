@@ -81,12 +81,12 @@ pub struct StatusFilename {
 
 /// Cached gutter geometry for one set of drawn-gutter inputs, in three layers.
 ///
-/// The geometry layer holds the folded gutter lines, digit width, and per-row
-/// diff marks. Rebuilding it is the expensive half, costing a block-tree query
-/// per visible row and an anchor resolve over every diff hunk in the file.
-/// [`Self::geometry_key`] guards it and hashes only what those collections
-/// read, namely the viewport window and the buffer, fold, diff, and severity
-/// versions.
+/// The geometry layer holds the folded gutter lines, digit width, per-row
+/// diff marks, and fold arrows. Rebuilding it is the expensive half, costing a
+/// block-tree query per visible row and an anchor resolve over every diff hunk
+/// in the file. [`Self::geometry_key`] guards it and hashes only what those
+/// collections read, namely the viewport window and the buffer, fold, diff,
+/// and severity versions.
 ///
 /// The lines layer is the rich component lines, guarded by [`Self::lines_key`]
 /// over the geometry key plus the two inputs only the lines read, the
@@ -111,6 +111,9 @@ pub struct GutterGeometryCache {
     pub folded: Vec<GutterRow>,
     pub width_digits: u16,
     pub marks: BTreeMap<u32, GutterMark>,
+    /// The fold arrow of each shown 0-based row a fold range starts on,
+    /// `true` while the range is open. Empty for a gutter with no fold lane.
+    pub fold_arrows: BTreeMap<u32, bool>,
     pub lines_key: Option<u64>,
     pub lines: Vec<GutterLine>,
     pub scene_key: Option<u64>,
@@ -621,6 +624,15 @@ impl EditorState {
     /// so the strip's thumb and a press on it count display rows too.
     pub fn display_row_strip(&self) -> bool {
         self.diff_view || self.conflict_view.is_some()
+    }
+
+    /// Whether the editor folds its text by the structure of a parsed data
+    /// document, which its gutter shows in a fold-arrow lane.
+    ///
+    /// True while the editor holds creases made from the fold ranges of the
+    /// last document parsed from its buffer.
+    pub fn has_data_folds(&self) -> bool {
+        !self.data_creases.1.is_empty()
     }
 
     pub(crate) fn snapshot(&self) -> EditorStateSnapshot {

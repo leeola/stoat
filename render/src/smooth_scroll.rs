@@ -23,11 +23,12 @@ use crate::render::{
     completion::paint_completion_rows,
     conflict_view::{GridPaint, render_conflict_rows},
     editor::{
-        ChipSpot, RowSeverity, chip_style, draw_fallback_line_numbers, gutter_background,
-        gutter_component_lines, gutter_diff_marks, gutter_geometry, gutter_width_digits,
-        line_display_rows, measure_gutter_width, paint_chunk_rows, paint_diagnostic_spans,
-        paint_fold_chips, paint_hidden_run_rows, paint_line_diagnostics, paint_severity_column,
-        rich_gutter, severity_rows, visible_byte_ranges, wrap_mark_style,
+        ChipSpot, GutterInk, RowSeverity, chip_style, draw_fallback_line_numbers,
+        gutter_background, gutter_component_lines, gutter_diff_marks, gutter_fold_arrows,
+        gutter_geometry, gutter_width_digits, line_display_rows, measure_gutter_width,
+        paint_chunk_rows, paint_diagnostic_spans, paint_fold_chips, paint_hidden_run_rows,
+        paint_line_diagnostics, paint_severity_column, rich_gutter, severity_rows,
+        visible_byte_ranges, wrap_mark_style,
     },
     file_finder::paint_finder_rows,
     help::{paint_help_detail_rows, paint_help_list_rows},
@@ -630,6 +631,9 @@ pub struct PageGutter {
     /// The metrics a plain editor's page draws its fold chips at, or `None`
     /// for a page that leaves its placeholders in the chip's cell colors.
     fold_chips: Option<RowMetrics>,
+    /// Whether the page's line-number gutter holds a fold-arrow lane, as the
+    /// live gutter of an editor with data folds does.
+    fold_lane: bool,
 }
 
 /// The Blame Column inputs that a blamed pane's page paints from, resolved on
@@ -684,6 +688,7 @@ impl PageGutter {
             blame: None,
             cursor_line: None,
             fold_chips: None,
+            fold_lane: false,
         }
     }
 
@@ -735,6 +740,14 @@ impl PageGutter {
             fold_chips: metrics,
             ..self
         }
+    }
+
+    /// This gutter with a fold-arrow lane before its rule, laid out and drawn
+    /// as the live gutter of an editor with data folds.
+    ///
+    /// Off until set, so a page keeps the plain gutter's width.
+    pub fn fold_lane(self, fold_lane: bool) -> PageGutter {
+        PageGutter { fold_lane, ..self }
     }
 
     /// This gutter numbering a picker preview's lines in `column`.
@@ -981,6 +994,7 @@ fn line_gutter_width(snapshot: &DisplaySnapshot, gutter: &PageGutter) -> u16 {
         (true, _) => measure_gutter_width(
             gutter_width_digits(snapshot),
             gutter.rich.as_ref().map(|rich| rich.number_scale),
+            gutter.fold_lane,
         ),
         (false, true) => 0,
         (false, false) => 1,
@@ -1041,6 +1055,9 @@ fn paint_page_line_gutter(
         Some(live) => crate::render::editor::gutter_diff_marks_from(live, &folded),
         None => gutter_diff_marks(snapshot, &folded),
     };
+    let fold_arrows = gutter
+        .fold_lane
+        .then(|| gutter_fold_arrows(snapshot, &folded));
 
     match &gutter.rich {
         Some(rich) => {
@@ -1048,12 +1065,12 @@ fn paint_page_line_gutter(
                 &folded,
                 &gutter.severity,
                 &diff_marks,
-                &rich.diff,
-                &rich.colors,
+                (&rich.diff, &rich.colors),
                 gutter.current_line,
                 gutter
                     .cursor_line
                     .map(|(line, fill)| (line, dim_rgb(fill, rich.bg, dim))),
+                fold_arrows.as_ref(),
             );
             // A terminal before the page icon protocol drops the icons a page
             // declares. A page for such a terminal marks each diagnostic with
@@ -1066,8 +1083,9 @@ fn paint_page_line_gutter(
             let widget = rich_gutter(
                 &lines,
                 width_digits,
-                (rich.number_fg, rich.separator, rich.bg),
+                GutterInk::of(rich),
                 rich.number_scale,
+                gutter.fold_lane,
             );
             let mut scene = gutter.scene();
             // The components write only the scene, so `buf` keeps its cells.
@@ -1080,6 +1098,7 @@ fn paint_page_line_gutter(
                 width_digits,
                 &gutter.severity,
                 &diff_marks,
+                fold_arrows.as_ref(),
                 gutter.current_line,
                 area,
                 &gutter.theme,
@@ -1924,11 +1943,11 @@ mod tests {
     }
 
     /// A page measures its line-number gutter as the live grid measures it,
-    /// four label characters wider under `line:column` numbering, so at the
-    /// pane width where the Blame Column stops fitting both paints leave it
-    /// out.
+    /// four label characters wider under `line:column` numbering and a cell
+    /// wider with the fold-arrow lane, so at the pane width where the Blame
+    /// Column stops fitting both paints leave it out.
     #[test]
-    fn a_page_counts_the_label_characters_in_its_gutter_width() {
+    fn a_page_counts_labels_and_the_arrow_lane_in_its_gutter_width() {
         use super::{PageGutter, line_gutter_width};
         use crate::render::editor::RowSeverity;
         use std::sync::RwLock;
@@ -1953,17 +1972,18 @@ mod tests {
             None,
             None,
         );
-        let mut width = |numbering| {
+        let mut width = |numbering, lane| {
             display_map.set_gutter_numbering(numbering);
-            line_gutter_width(&display_map.snapshot(), &gutter)
+            line_gutter_width(&display_map.snapshot(), &gutter.clone().fold_lane(lane))
         };
 
         assert_eq!(
             [
-                width(GutterNumbering::Line),
-                width(GutterNumbering::LineColumn),
+                width(GutterNumbering::Line, false),
+                width(GutterNumbering::LineColumn, false),
+                width(GutterNumbering::Line, true),
             ],
-            [5, 9]
+            [5, 9, 6]
         );
     }
 }

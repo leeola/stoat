@@ -1,5 +1,5 @@
 use super::{
-    BlockPlacement, BlockProperties, BlockRowKind, BlockStyle, DisplayMap, DisplayPoint,
+    BlockPlacement, BlockProperties, BlockRowKind, BlockStyle, Crease, DisplayMap, DisplayPoint,
     DisplayRow, DisplaySnapshot, FoldPlaceholder, GutterNumbering, HighlightStyle,
     HighlightStyleInterner, InlayKind, InlayPoint, SemanticTokenHighlight, TabPoint, WrapPoint,
     WrapSync, display_width, highlights::HighlightEndpoints, sampler,
@@ -126,6 +126,12 @@ fn every_setter_moves_the_settings_generation() {
     assert!(dm.clear_highlights(key), "the key was just installed");
     assert_moved_once(&dm, &mut seen, "clear_highlights");
 
+    let ids = dm.insert_creases([Crease::inline(range.clone(), FoldPlaceholder::default())]);
+    assert_moved_once(&dm, &mut seen, "insert_creases");
+
+    dm.remove_creases(ids);
+    assert_moved_once(&dm, &mut seen, "remove_creases");
+
     dm.set_lsp_folding_ranges(buffer_id, vec![(range, None)]);
     assert_moved_once(&dm, &mut seen, "set_lsp_folding_ranges");
 
@@ -173,6 +179,25 @@ fn a_setter_handed_what_it_holds_moves_nothing() {
         dm.settings_generation, settled,
         "a second round of the same values changed nothing",
     );
+}
+
+/// A crease call that adds and drops nothing moves nothing, so a caller
+/// dropping creases already gone costs no repaint.
+#[test]
+fn a_crease_call_that_changes_no_crease_moves_nothing() {
+    let mut dm = create_display_map("alpha\nbeta\ngamma\n");
+    let range = {
+        let snap = dm.multi_buffer.snapshot();
+        snap.anchor_at(0, stoat_text::Bias::Right)..snap.anchor_at(5, stoat_text::Bias::Left)
+    };
+    let ids = dm.insert_creases([Crease::inline(range, FoldPlaceholder::default())]);
+    dm.remove_creases(ids.clone());
+    let settled = dm.settings_generation;
+
+    dm.remove_creases(ids);
+    dm.insert_creases([]);
+
+    assert_eq!(dm.settings_generation, settled);
 }
 
 /// A token install its caller marks as restyling nothing moves no

@@ -528,7 +528,8 @@ fn measure_gutter_width_matches_the_painted_fallback_gutter() {
     assert_eq!(
         stoat::render::editor::measure_gutter_width(
             stoat::render::editor::gutter_width_digits(&snapshot),
-            None
+            None,
+            false,
         ),
         editor.gutter_width,
         "the measured fallback width matches the painted gutter",
