@@ -4,7 +4,7 @@ use crate::{
     conflict_session::{ConflictFrame, ConflictLayout, ConflictViewState},
     diff_changes::RevealFlash,
     diff_map::GutterMark,
-    display_map::{CachedHighlightEndpoints, DisplayMap, DisplayPoint, DisplaySnapshot},
+    display_map::{CachedHighlightEndpoints, CreaseId, DisplayMap, DisplayPoint, DisplaySnapshot},
     editor_view,
     minimap::density::Density,
     multi_buffer::{MultiBuffer, ShownRange},
@@ -416,6 +416,14 @@ pub struct EditorState {
     /// `None` before the first document lands and while no view reads the
     /// buffer. Transient state, not persisted.
     pub parse: Option<Arc<ParseFacts>>,
+    /// The creases the structured store made from the fold ranges of the last
+    /// document parsed from the editor's buffer, with a hash of the ranges they
+    /// were made from.
+    ///
+    /// They stand while the buffer shows in Data View, and a document whose
+    /// ranges hash the same leaves them in place. Transient state, not
+    /// persisted.
+    pub(crate) data_creases: (u64, Vec<CreaseId>),
     /// Where a conflict view's MergeGrid placed its columns in the last
     /// render, which the status row splits its runs under.
     ///
@@ -514,6 +522,7 @@ impl EditorState {
             head_hits: Vec::new(),
             text_inset: 0,
             parse: None,
+            data_creases: (0, Vec::new()),
             conflict_layout: None,
             cursor_screen_cell: None,
             ghost_cursor_cell: None,

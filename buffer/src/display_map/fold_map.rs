@@ -717,6 +717,34 @@ impl FoldMap {
         self.version += 1;
     }
 
+    /// Keep the folds that `keep` accepts, given each fold's id and
+    /// placeholder, and drop the rest.
+    ///
+    /// [`Self::unfold`] drops every fold that touches one of its ranges, so it
+    /// cannot take one fold out of a nest. This drops exactly the folds `keep`
+    /// refuses, whatever they overlap, and it sees the folds an edit swallowed
+    /// as well as the ones that render.
+    pub fn retain(&mut self, mut keep: impl FnMut(FoldId, &FoldPlaceholder) -> bool) {
+        let mut kept = SumTree::default();
+        let mut removed_any = false;
+        for fold in self.folds.iter() {
+            if keep(fold.id, &fold.placeholder) {
+                kept.push(fold.clone(), ());
+            } else {
+                removed_any = true;
+            }
+        }
+
+        // Keeping every fold has to leave the version alone, for the reason
+        // unfolding nothing does.
+        if !removed_any {
+            return;
+        }
+
+        self.folds = kept;
+        self.version += 1;
+    }
+
     /// Whether a fold that renders covers `offset` of `buffer_snapshot`'s text.
     ///
     /// A fold that renders nothing because it reaches a hidden row covers no
@@ -3967,6 +3995,52 @@ mod tests {
             fold_map.version, after_fold,
             "a range ending at the fold's start or starting at its end leaves the fold",
         );
+    }
+
+    /// A retain that refuses the inner fold of a nest leaves the outer fold
+    /// and a sibling standing, and one that keeps every fold leaves the
+    /// version alone.
+    #[test]
+    fn retain_drops_one_fold_of_a_nest_and_keeps_the_rest() {
+        let buffer =
+            TextBuffer::with_text(BufferId::new(0), "a {\n  b {\n    c\n  }\n}\nd {\n  e\n}");
+        let multi_buffer = MultiBuffer::singleton(Arc::new(RwLock::new(buffer)));
+        let snap = multi_buffer.snapshot();
+        let (_, inlay_snapshot) = InlayMap::new(snap.clone());
+        let (mut fold_map, _) = FoldMap::new(inlay_snapshot.clone());
+        let mut fold = |start: (u32, u32), end: (u32, u32), text: &str| {
+            let offset = |(row, column)| {
+                snap.rope()
+                    .point_to_offset(stoat_text::Point::new(row, column))
+            };
+            fold_map.fold(
+                vec![
+                    snap.anchor_at(offset(start), Bias::Right)
+                        ..snap.anchor_at(offset(end), Bias::Left),
+                ],
+                FoldPlaceholder {
+                    text: text.into(),
+                    ..FoldPlaceholder::default()
+                },
+                &snap,
+            )[0]
+        };
+        fold((0, 3), (4, 0), "outer");
+        let inner = fold((1, 5), (3, 2), "inner");
+        fold((5, 3), (7, 0), "sibling");
+
+        let folded = fold_map.version;
+        fold_map.retain(|_, _| true);
+        let kept_all = fold_map.version;
+        fold_map.retain(|id, _| id != inner);
+        let (snapshot, _) = fold_map.sync(inlay_snapshot, &Patch::empty(), None);
+        let standing: Vec<&str> = snapshot
+            .folds
+            .iter()
+            .map(|fold| &*fold.placeholder.text)
+            .collect();
+
+        assert_eq!((kept_all, standing), (folded, vec!["outer", "sibling"]));
     }
 
     #[test]

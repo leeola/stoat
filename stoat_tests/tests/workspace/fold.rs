@@ -1,12 +1,26 @@
 use stoat::{
-    app,
-    display_map::{Crease, FoldPlaceholder},
+    action_handlers, app,
+    buffer::BufferId,
+    data_view::Presentation,
+    display_map::{Crease, CreaseId, FoldPlaceholder, InlayPoint},
+    table::TABLE_RUN_DEBOUNCE,
     test_harness::{TestHarness, editor},
 };
+use stoat_action::{ShowText, TableView};
 use stoat_text::{Bias, Point};
 
 /// Five lines whose two blocks nest, the inner one from `  b {` to its `  }`.
 const NESTED: &str = "a {\n  b {\n    c\n  }\n}";
+
+/// Four orders, the third spread over a line per key as the StructText board
+/// draws its records, with a record after it.
+const ORDERS: &str = "[\n  {\"order_id\": 10241},\n  {\"order_id\": 10242},\n  {\n    \
+                      \"order_id\": 10243,\n    \"status\": \"paid\",\n    \"customer\": \
+                      \"Kai\",\n    \"items\": 3,\n    \"coupon\": null,\n    \"total\": \
+                      77.5,\n    \"placed\": \"2026-12-01\"\n  },\n  {\"order_id\": 10244}\n]";
+
+/// An order whose tags list spans lines.
+const TAGGED: &str = "{\n  \"tags\": [\n    \"gift\",\n    \"vip\"\n  ]\n}";
 
 #[test]
 fn the_fold_key_hides_the_rows_of_the_innermost_crease_and_shows_them_again() {
@@ -72,6 +86,189 @@ fn the_fold_key_unfolds_from_the_empty_row_a_fold_ends_on() {
         (folded, shown(&mut h)),
         ((lines("a {<0-2>\n}"), Point::new(2, 0)), lines(text))
     );
+}
+
+#[test]
+fn a_folded_record_reads_its_path_and_key_count_between_its_braces() {
+    let mut h = open_data("orders.json", ORDERS);
+    h.type_keys("j j j j z a");
+
+    assert_eq!(
+        shown(&mut h),
+        lines(
+            "[\n  {\"order_id\": 10241},\n  {\"order_id\": 10242},\n  { $[2] \u{b7} 7 keys },\n  \
+             {\"order_id\": 10244}\n]"
+        )
+    );
+}
+
+/// An edit inside a folded array, as another view of the file makes one,
+/// keeps the fold, and the fold reads the count of the parse that follows in
+/// place of the count it read.
+#[test]
+fn an_edit_inside_a_folded_array_keeps_the_fold_and_updates_its_count() {
+    let mut h = open_data("order.json", TAGGED);
+    let buffer = focused_buffer(&h);
+    h.type_keys("j j z a");
+    let folded = (shown(&mut h), data_folds(&mut h, buffer));
+    add_a_tag(&mut h);
+
+    assert_eq!(
+        [folded, (shown(&mut h), data_folds(&mut h, buffer))],
+        [
+            (lines("{\n  \"tags\": [ 2 items ]\n}"), (2, 1)),
+            (lines("{\n  \"tags\": [ 3 items ]\n}"), (2, 1)),
+        ]
+    );
+}
+
+/// An array's fold takes its fresh count alone, so the record folded around
+/// it stays folded, and opening the record shows the array still folded.
+#[test]
+fn a_fold_inside_a_folded_record_takes_its_count_alone() {
+    let mut h = open_data("order.json", TAGGED);
+    h.type_keys("j j z a k z a");
+    add_a_tag(&mut h);
+    let outer = shown(&mut h);
+    h.type_keys("z a");
+
+    assert_eq!(
+        [outer, shown(&mut h)],
+        [
+            lines("{ object \u{b7} 1 key }"),
+            lines("{\n  \"tags\": [ 3 items ]\n}"),
+        ]
+    );
+}
+
+/// A file turned from Data View to Text opens its data folds and keeps no
+/// fold range over its containers.
+#[test]
+fn a_file_turned_to_text_opens_its_data_folds() {
+    let mut h = open_data("order.json", TAGGED);
+    h.type_keys("j j z a");
+    action_handlers::dispatch(&mut h.stoat, &ShowText);
+    h.settle();
+    let opened = shown(&mut h);
+    h.type_keys("z a");
+
+    assert_eq!(
+        (opened, h.stoat.pending_message.as_deref()),
+        (lines(TAGGED), Some("no fold here"))
+    );
+}
+
+/// A file turned to Text while a table still reads it opens its data folds
+/// too, and its editor keeps no fold range over its containers.
+#[test]
+fn a_tabled_file_turned_to_text_opens_its_data_folds() {
+    let mut h = open_data("order.json", TAGGED);
+    h.type_keys("j j z a");
+    let buffer = focused_buffer(&h);
+    action_handlers::dispatch(&mut h.stoat, &TableView);
+    h.settle();
+    let held = data_folds(&mut h, buffer);
+    h.stoat
+        .active_workspace_mut()
+        .buffers
+        .set_presentation(buffer, Some(Presentation::Text));
+    h.settle();
+
+    assert_eq!([held, data_folds(&mut h, buffer)], [(2, 1), (0, 0)]);
+}
+
+/// A parse whose fold ranges and labels match the last one's, as after an
+/// edit inside a string, leaves the file's creases standing.
+#[test]
+fn a_parse_with_the_same_fold_ranges_keeps_the_creases() {
+    let mut h = open_data("order.json", TAGGED);
+    let buffer = focused_buffer(&h);
+    let before = crease_ids(&mut h);
+    insert(&mut h, TAGGED.find("gift").expect("in the text"), "x");
+    h.settle();
+    h.advance_clock(TABLE_RUN_DEBOUNCE);
+    let landed = {
+        let ws = h.stoat.active_workspace();
+        let version = ws
+            .buffers
+            .get(buffer)
+            .map(|source| source.read().expect("buffer poisoned").version());
+        ws.structured.latest(buffer).map(|(parsed, _)| *parsed) == version
+    };
+
+    assert_eq!(
+        (before.len(), crease_ids(&mut h), landed),
+        (2, before, true)
+    );
+}
+
+/// A harness showing `text` as the structured file `name`, which opens in
+/// Data View, with its first parse landed.
+fn open_data(name: &str, text: &str) -> TestHarness {
+    let mut h = TestHarness::with_size(60, 16);
+    let path = h.write_file(name, text);
+    h.open_file(&path);
+    h.settle();
+    h
+}
+
+fn focused_buffer(h: &TestHarness) -> BufferId {
+    h.stoat
+        .active_workspace()
+        .focused_buffer()
+        .expect("a buffer")
+}
+
+/// Inserts `text` at byte `at` of the focused editor's buffer.
+fn insert(h: &mut TestHarness, at: usize, text: &str) {
+    let buffer = focused_buffer(h);
+    let source = h
+        .stoat
+        .active_workspace()
+        .buffers
+        .get(buffer)
+        .expect("the buffer");
+    source.write().expect("buffer poisoned").edit(at..at, text);
+}
+
+/// Adds a third tag to [`TAGGED`] behind its `"vip"`, as another view of the
+/// file would, and lands the parse that follows.
+fn add_a_tag(h: &mut TestHarness) {
+    let after_vip = TAGGED.find("\"vip\"").expect("in the text") + "\"vip\"".len();
+    insert(h, after_vip, ",\n    \"new\"");
+    h.settle();
+    h.advance_clock(TABLE_RUN_DEBOUNCE);
+}
+
+/// The ids of the focused editor's creases.
+fn crease_ids(h: &mut TestHarness) -> Vec<CreaseId> {
+    let editor = app::focused_editor_mut(&mut h.stoat).expect("an editor");
+    editor
+        .display_map
+        .snapshot()
+        .crease_snapshot()
+        .creases()
+        .map(|(id, _)| id)
+        .collect()
+}
+
+/// The count of the creases of `buffer`'s editor, and the count of the folds
+/// standing in it.
+fn data_folds(h: &mut TestHarness, buffer: BufferId) -> (usize, usize) {
+    let editor = h
+        .stoat
+        .active_workspace_mut()
+        .editors
+        .values_mut()
+        .find(|editor| editor.buffer_id == buffer)
+        .expect("the file's editor");
+    let snapshot = editor.display_map.snapshot();
+    let folds = snapshot.fold_snapshot();
+    let everything = InlayPoint::default()..folds.to_inlay_point(folds.max_point());
+    (
+        snapshot.crease_snapshot().creases().count(),
+        folds.folds_in_range(everything).len(),
+    )
 }
 
 /// A harness showing `text` with a crease over each `(first, last)` pair of

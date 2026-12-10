@@ -24,7 +24,7 @@ pub use crease_map::{
     Crease, CreaseId, CreaseMap, CreaseMetadata, CreaseSnapshot, RenderToggleFn, RenderTrailerFn,
 };
 pub use fold_map::{
-    FoldEnd, FoldMap, FoldMetadata, FoldOffset, FoldPlaceholder, FoldPoint, FoldScope,
+    FoldEnd, FoldId, FoldMap, FoldMetadata, FoldOffset, FoldPlaceholder, FoldPoint, FoldScope,
     FoldSnapshot, ScopeMark,
 };
 use highlights::{AnchorResolver, HighlightVersions};
@@ -529,6 +529,16 @@ impl DisplayMap {
             })
             .collect();
         self.fold_map.unfold(offset_ranges, &buffer_snapshot);
+    }
+
+    /// Keep the folds that `keep` accepts, given each fold's id and
+    /// placeholder, and drop the rest.
+    ///
+    /// [`Self::unfold`] drops every fold that touches a range, so a caller
+    /// that replaces one fold of a nest, or drops the folds of one kind,
+    /// leaves the folds around and inside them standing through this.
+    pub fn retain_folds(&mut self, keep: impl FnMut(FoldId, &FoldPlaceholder) -> bool) {
+        self.fold_map.retain(keep);
     }
 
     pub fn toggle_fold(&mut self, ranges: Vec<Range<Point>>) {

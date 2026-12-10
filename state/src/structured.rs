@@ -15,13 +15,20 @@
 //!
 //! Each editor of the file also holds the document's [`ParseFacts`], which the
 //! header strip of its Structured Text reads.
+//!
+//! Every object and array of the document that spans lines is a fold range of
+//! the file's editors in Data View. Its fold keeps the brackets and reads the
+//! container's size note between them, such as `$[2] · 7 keys`.
 
 use crate::{
     app::Stoat,
     buffer::{BufferId, SharedBuffer, TextBufferSnapshot},
     data_view::{self, DataFormat, Presentation},
     data_yaml,
-    display_map::{BufferSemanticTokens, HighlightStyleInterner, syntax_theme::SyntaxStyles},
+    display_map::{
+        BufferSemanticTokens, Crease, FoldId, FoldPlaceholder, HighlightStyleInterner, InlayPoint,
+        syntax_theme::SyntaxStyles,
+    },
     editor_state::{EditorId, EditorState},
     lsp::{pending::Pending, semantic_tokens},
     table::{self, SourceFormat, TABLE_RUN_DEBOUNCE},
@@ -29,18 +36,32 @@ use crate::{
 };
 use slotmap::SlotMap;
 use std::{
+    any::TypeId,
     collections::{BTreeMap, HashMap},
+    hash::{DefaultHasher, Hash, Hasher},
+    mem,
+    ops::Range,
     path::Path,
     sync::Arc,
 };
 use stoat_config::DataOpen;
 use stoat_kit::{
     doc::{Doc, DocError, problem::Level, token::TokenKind},
+    shape,
     value::Kind,
 };
 use stoat_language::LanguageRegistry;
 use stoat_scheduler::Executor;
+use stoat_text::{Anchor, Bias, Point};
 use tokio::sync::Notify;
+
+/// The most fold ranges one document gives its editors.
+///
+/// A crease query scans the crease list from its start, as
+/// [`CreaseSnapshot::query_row`](crate::display_map::CreaseSnapshot::query_row)
+/// does, so a document of more containers creases only its first ones, in
+/// document order.
+const FOLD_LIMIT: usize = 20_000;
 
 /// The last document of each structured buffer that a view of the workspace
 /// reads.
@@ -98,6 +119,9 @@ struct Entry {
     channel: Option<BufferSemanticTokens>,
     /// The facts of the last document, which each editor of the buffer holds.
     facts: Option<Arc<ParseFacts>>,
+    /// The fold ranges of the last document, which each editor of the buffer
+    /// holds as creases while one shows the buffer in Data View.
+    folds: Option<Folds>,
     /// Whether an editor showed the buffer in Data View at the last pump.
     shown: bool,
     /// The parse that is out, which answers with the version it parsed.
@@ -109,12 +133,30 @@ struct Entry {
     wanted: Option<u64>,
 }
 
-/// A document a parse read, with the token channel of its text and its facts.
+/// A document a parse read, with the token channel of its text, its facts,
+/// and its fold ranges.
 struct Parsed {
     doc: Arc<Doc>,
     channel: BufferSemanticTokens,
     facts: ParseFacts,
+    folds: Folds,
 }
+
+/// The fold ranges of one document, anchored in the text it was read from.
+struct Folds {
+    /// A hash of `ranges`, which an editor keeps beside the creases it made
+    /// from them, so a landing with the same ranges and labels changes no
+    /// crease.
+    hash: u64,
+    /// The span between the brackets of each container whose brackets stand
+    /// on different lines, in document order, with the label its fold reads.
+    ranges: Arc<[(Range<Anchor>, Arc<str>)]>,
+}
+
+/// The tag of the placeholder of a fold over a container of a structured
+/// file, which tells the folds the store relabels and takes back from the
+/// rest.
+struct DataFold;
 
 /// How a buffer's text parses into a document, its colors, and its facts.
 struct Reader<'a> {
@@ -229,8 +271,8 @@ impl Entry {
 
     /// Takes in the parse that landed, answering whether one did.
     ///
-    /// A parse that read the text replaces the document, its channel, and its
-    /// facts, and one that failed leaves all three in place.
+    /// A parse that read the text replaces the document, its channel, its
+    /// facts, and its fold ranges, and one that failed leaves them in place.
     fn land(&mut self, redraw: &Arc<Notify>) -> bool {
         let Some((version, parsed)) = self.job.poll(redraw) else {
             return false;
@@ -239,11 +281,13 @@ impl Entry {
             doc,
             channel,
             facts,
+            folds,
         }) = parsed
         {
             self.doc = Some((version, doc));
             self.channel = Some(channel);
             self.facts = Some(Arc::new(facts));
+            self.folds = Some(folds);
         }
         true
     }
@@ -286,9 +330,10 @@ impl Entry {
     /// `redraw` when it lands.
     ///
     /// The document comes back marked with the version it was parsed from, so
-    /// a write computed over it records the text it read. Its channel is
-    /// anchored in that same text, so the colors land on their tokens however
-    /// the buffer moved since.
+    /// a write computed over it records the text it read. Its channel and its
+    /// fold ranges are anchored in that same text, so the colors land on their
+    /// tokens and the ranges on their containers however the buffer moved
+    /// since.
     fn start(
         &mut self,
         source: &SharedBuffer,
@@ -313,10 +358,12 @@ impl Entry {
                 let doc = doc.at_revision(version);
                 let channel = channel(&doc, &snapshot, &styles);
                 let facts = ParseFacts::of(&doc, format);
+                let folds = Folds::of(&doc, &snapshot);
                 Parsed {
                     doc,
                     channel,
                     facts,
+                    folds,
                 }
             });
             (version, parsed)
@@ -325,6 +372,30 @@ impl Entry {
         // no pass for a pump's answer, so the landing wakes the loop itself.
         self.job
             .arm(executor.spawn_with_redraw(Arc::clone(redraw), parse));
+    }
+}
+
+impl Folds {
+    /// The fold ranges of `doc`, anchored in `snapshot`, the text it was read
+    /// from.
+    ///
+    /// Each range binds its start right and its end left, as a fold does, so
+    /// text typed just inside a bracket stays out of it.
+    fn of(doc: &Arc<Doc>, snapshot: &TextBufferSnapshot) -> Folds {
+        let ranges: Arc<[_]> = fold_ranges(doc)
+            .into_iter()
+            .map(|(range, label)| {
+                let start = snapshot.anchor_at(range.start, Bias::Right);
+                let end = snapshot.anchor_at(range.end, Bias::Left);
+                (start..end, Arc::from(label))
+            })
+            .collect();
+        let hash = {
+            let mut hasher = DefaultHasher::new();
+            ranges.hash(&mut hasher);
+            hasher.finish()
+        };
+        Folds { hash, ranges }
     }
 }
 
@@ -343,6 +414,11 @@ impl Entry {
 ///
 /// Each landing gives the buffer's editors the document's facts, and a buffer
 /// that leaves the store takes them back from its editors.
+///
+/// While an editor shows the buffer in Data View, every editor of the buffer
+/// holds a crease over each fold range of the last document, including an
+/// editor opened after the landing. When the buffer turns away or leaves the
+/// store, its editors give up those creases and open the folds made from them.
 ///
 /// Answers whether a parse started or landed, so a caller that drives the
 /// pumps to rest runs a started parse to its landing.
@@ -405,6 +481,11 @@ pub fn pump(stoat: &mut Stoat) -> bool {
         if let Some(channel) = entry.colors().filter(|_| landed || turned) {
             install(&mut ws.editors, buffer, channel);
         }
+        crease(
+            &mut ws.editors,
+            buffer,
+            entry.folds.as_ref().filter(|_| shown),
+        );
     }
 
     for buffer in left {
@@ -414,6 +495,7 @@ pub fn pump(stoat: &mut Stoat) -> bool {
     }
     for buffer in gone {
         note(&mut ws.editors, buffer, None);
+        crease(&mut ws.editors, buffer, None);
     }
     moved
 }
@@ -446,6 +528,110 @@ fn note(
         .filter(|editor| editor.buffer_id == buffer)
     {
         editor.parse = facts.cloned();
+    }
+}
+
+/// Brings the data creases of each editor of `buffer` in line with `folds`,
+/// or takes them back for `None`.
+fn crease(editors: &mut SlotMap<EditorId, EditorState>, buffer: BufferId, folds: Option<&Folds>) {
+    for editor in editors
+        .values_mut()
+        .filter(|editor| editor.buffer_id == buffer)
+    {
+        match folds {
+            Some(folds) => install_folds(editor, folds),
+            None => take_folds(editor),
+        }
+    }
+}
+
+/// Replaces `editor`'s data creases with a crease over each range of `folds`,
+/// unless they were made from the same ranges and labels.
+///
+/// A data fold keeps the placeholder it was folded under, so each one whose
+/// container's label differs from its own folds again under the container's
+/// label.
+fn install_folds(editor: &mut EditorState, folds: &Folds) {
+    if editor.data_creases.0 == folds.hash {
+        return;
+    }
+
+    let (_, stale) = mem::take(&mut editor.data_creases);
+    editor.display_map.remove_creases(stale);
+    let creases = folds
+        .ranges
+        .iter()
+        .map(|(range, label)| Crease::inline(range.clone(), placeholder(label)));
+    let ids = editor.display_map.insert_creases(creases);
+    editor.data_creases = (folds.hash, ids);
+
+    relabel(editor, folds);
+}
+
+/// Folds each data fold of `editor` again under the label of its range in
+/// `folds`, where that label differs from the one the fold reads.
+///
+/// A fold's range is the one that starts where the fold starts. The fold is
+/// replaced alone, so the folds inside it and around it stay folded.
+fn relabel(editor: &mut EditorState, folds: &Folds) {
+    let (stale, fresh): (Vec<FoldId>, Vec<(Range<Point>, FoldPlaceholder)>) = {
+        let snapshot = editor.display_map.snapshot();
+        let whole = snapshot.buffer_snapshot();
+        let fold_snapshot = snapshot.fold_snapshot();
+        let inlays = fold_snapshot.inlay_snapshot();
+        let layer = inlays.buffer_snapshot();
+        let everything =
+            InlayPoint::default()..fold_snapshot.to_inlay_point(fold_snapshot.max_point());
+        fold_snapshot
+            .folds_in_range(everything)
+            .into_iter()
+            .filter(|fold| fold.placeholder.type_tag == Some(TypeId::of::<DataFold>()))
+            .filter_map(|fold| {
+                let start = layer
+                    .rope()
+                    .point_to_offset(inlays.to_buffer_point(fold.range.start));
+                let index = folds
+                    .ranges
+                    .binary_search_by_key(&start, |(range, _)| layer.resolve_anchor(&range.start))
+                    .ok()?;
+                let (range, label) = &folds.ranges[index];
+                let point = |anchor| whole.rope().offset_to_point(whole.resolve_anchor(anchor));
+                (*label != fold.placeholder.text).then(|| {
+                    let range = point(&range.start)..point(&range.end);
+                    (fold.id, (range, placeholder(label)))
+                })
+            })
+            .unzip()
+    };
+    if stale.is_empty() {
+        return;
+    }
+
+    editor
+        .display_map
+        .retain_folds(|id, _| !stale.contains(&id));
+    editor.display_map.fold_with(fresh);
+}
+
+/// Takes back `editor`'s data creases and opens its data folds.
+fn take_folds(editor: &mut EditorState) {
+    if editor.data_creases.0 == 0 && editor.data_creases.1.is_empty() {
+        return;
+    }
+
+    let (_, creases) = mem::take(&mut editor.data_creases);
+    editor.display_map.remove_creases(creases);
+    editor
+        .display_map
+        .retain_folds(|_, placeholder| placeholder.type_tag != Some(TypeId::of::<DataFold>()));
+}
+
+/// The placeholder of a data fold that reads `label`.
+fn placeholder(label: &Arc<str>) -> FoldPlaceholder {
+    FoldPlaceholder {
+        text: Arc::clone(label),
+        type_tag: Some(TypeId::of::<DataFold>()),
+        ..FoldPlaceholder::default()
     }
 }
 
@@ -504,6 +690,47 @@ fn channel(
     BufferSemanticTokens::with_resolved_ends(tokens, Arc::clone(&styles.interner), &ends)
 }
 
+/// The span between the brackets of each container of `doc` whose brackets
+/// stand on different lines, in document order, with the label its fold
+/// reads.
+///
+/// The label is the container's size note between two spaces, so a folded
+/// record reads as `{ $[2] · 7 keys }`. The list stops at [`FOLD_LIMIT`]
+/// ranges.
+fn fold_ranges(doc: &Arc<Doc>) -> Vec<(Range<usize>, String)> {
+    let text = doc.text();
+    let mut ranges = Vec::new();
+    let mut nodes = vec![doc.root()];
+    while let Some(node) = nodes.pop() {
+        if let (Some(open), Some(close)) = (node.open_bracket(), node.close_bracket()) {
+            let inside = open.end..close.start;
+            // A container whose brackets share a line holds nothing on another
+            // line, so the walk skips what it holds, and a minified file costs
+            // one check.
+            if !text
+                .get(inside.clone())
+                .is_some_and(|span| span.contains('\n'))
+            {
+                continue;
+            }
+            if let Some(note) = shape::size_note(&node) {
+                ranges.push((inside, format!(" {note} ")));
+                if ranges.len() == FOLD_LIMIT {
+                    break;
+                }
+            }
+        }
+
+        // A tagged node's children are its payload's, so the walk steps to the
+        // payload itself, whose brackets are the ones the text spells.
+        match node.kind() {
+            Kind::Tagged => nodes.extend(node.payload()),
+            _ => nodes.extend(node.children().into_iter().rev()),
+        }
+    }
+    ranges
+}
+
 /// The syntax theme key a document token of `kind` draws in.
 ///
 /// A string and a number take the keys a tree-sitter capture resolves through.
@@ -543,7 +770,7 @@ fn data_format(format: SourceFormat) -> DataFormat {
 
 #[cfg(test)]
 mod tests {
-    use super::{ParseFacts, data_format, stem};
+    use super::{FOLD_LIMIT, ParseFacts, data_format, fold_ranges, stem};
     use crate::{
         data_view::DataFormat,
         display_map::syntax_theme,
@@ -651,6 +878,53 @@ mod tests {
                 ("comment.data", true),
                 ("error.data", true),
             ],
+        );
+    }
+
+    /// Each container whose brackets stand on different lines is a fold range
+    /// from its open bracket's end to its close bracket's start, in document
+    /// order and labeled with its size note, and one whose brackets share a
+    /// line is none. A RON struct's range is its payload's parentheses.
+    #[test]
+    fn fold_ranges_cover_each_multi_line_container_between_its_brackets() {
+        let ranges = |format, text: &str| {
+            let doc = table::read_doc("a", Arc::from(text), format, None).expect("the text reads");
+            fold_ranges(&doc)
+        };
+        let json =
+            "{\n  \"a\": [\n    1,\n    {\"b\": 2}\n  ],\n  \"c\": {\n    \"d\": true\n  }\n}";
+        let at = |needle: &str| json.find(needle).expect("in the text");
+        let ron = "Theme(\n    name: \"a\",\n    dark: true,\n)";
+        let label = |note: &str| format!(" {note} ");
+
+        assert_eq!(
+            (
+                ranges(SourceFormat::Json, json),
+                ranges(SourceFormat::Ron, ron)
+            ),
+            (
+                vec![
+                    (1..json.len() - 1, label("object \u{b7} 2 keys")),
+                    (at("[") + 1..at("]"), label("2 items")),
+                    (at("{\n    ") + 1..at("}\n}"), label("1 key")),
+                ],
+                vec![(6..ron.len() - 1, label("2 keys"))],
+            ),
+        );
+    }
+
+    /// A document of more multi-line containers than [`FOLD_LIMIT`] gives the
+    /// first ones in document order.
+    #[test]
+    fn fold_ranges_stop_at_the_limit() {
+        let text = format!("[\n{}[\n]\n]", "[\n],\n".repeat(FOLD_LIMIT - 1));
+        let doc = table::read_doc("a", Arc::from(text), SourceFormat::Json, None)
+            .expect("the text reads");
+        let ranges = fold_ranges(&doc);
+
+        assert_eq!(
+            (ranges.len(), ranges.last().map(|(range, _)| range.start)),
+            (FOLD_LIMIT, Some(3 + 5 * (FOLD_LIMIT - 2))),
         );
     }
 }
