@@ -1,15 +1,17 @@
 //! The nudge command offsets the components after it by whole logical pixels.
 //!
-//! The wire places a text run and a bar in sixteenths of a cell, and a panel on
-//! whole cells. A design that sets an element a fixed number of pixels from its
-//! row states no such place, since a sixteenth of an 18 pixel row is 1.125
-//! pixels. A `nudge` frame gives the text runs, bars, and panels after it an
-//! offset in logical pixels, so each one draws that far from its declared place
-//! at any cell size.
+//! The wire places a text run, a bar, and a sketch in sixteenths of a cell, and
+//! a panel on whole cells. A design that sets an element a fixed number of
+//! pixels from its row states no such place, since a sixteenth of an 18 pixel
+//! row is 1.125 pixels. A `nudge` frame gives the text runs, bars, panels, and
+//! sketches after it an offset in logical pixels, so each one draws that far
+//! from its declared place at any cell size.
 //!
 //! The offset holds for every later `text_run`, `text_runs` entry, `bar`, `bars`
-//! entry, and `panel`, until the next `nudge`, `lane_begin`, `lane_end`, or
-//! `reset`. An icon takes none, since it carries its own offset.
+//! entry, `panel`, and `sketch_*` frame, until the next `nudge`, `lane_begin`,
+//! `lane_end`, or `reset`. An icon takes none, since it carries its own offset.
+//! A connector that ends at a component meets the component where the
+//! component's own nudge draws it.
 //!
 //! Inside a `fill` or a `fill_decorations` scope, the offset holds for the text
 //! runs and the bars of that page alone, and it ends with the scope. The live
@@ -20,7 +22,9 @@
 //! component at its declared place. Send a nudge only to a terminal at version
 //! 35 or later. A terminal before version 39 applies a nudge inside a fill to
 //! the open lane, so send one there only to a terminal at
-//! [`crate::PAGE_NUDGE_PROTOCOL`] or later.
+//! [`crate::PAGE_NUDGE_PROTOCOL`] or later. A terminal before version 46 draws
+//! a sketch at its declared place under any nudge, so send a sketch under a
+//! nudge only to a terminal at [`crate::SKETCH_NUDGE_PROTOCOL`] or later.
 
 use crate::frame;
 

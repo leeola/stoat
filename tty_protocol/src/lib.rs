@@ -287,9 +287,17 @@
 /// ignores the frame and draws every row on its cell, so a program sends a grid
 /// inset only to a terminal at [`GRID_INSET_PROTOCOL`] or later.
 ///
+/// Version 46 moves a `sketch` by the `nudge` in force at its declaration, as
+/// it moves a text run, a bar, and a panel, so a mark can stand on rows that a
+/// grid inset draws off their cells. A connector that ends at a component meets
+/// the component where the component's own nudge draws it. A terminal that
+/// predates it draws every sketch at its declared place under any nudge, so a
+/// program sends a sketch under a nudge only to a terminal at
+/// [`SKETCH_NUDGE_PROTOCOL`] or later.
+///
 /// Zero is reserved for a peer whose handshake carries no version at all, which
 /// is every build from before the field existed.
-pub const PROTOCOL_VERSION: u32 = 45;
+pub const PROTOCOL_VERSION: u32 = 46;
 
 /// The first [`PROTOCOL_VERSION`] whose terminal reads the `text_runs` and
 /// `bars` batches.
@@ -430,6 +438,14 @@ pub const INK_PROTOCOL: u32 = 44;
 /// An earlier terminal ignores the frame and draws every row on its cell, so a
 /// program sends the frame only to a terminal at this version or later.
 pub const GRID_INSET_PROTOCOL: u32 = 45;
+
+/// The first [`PROTOCOL_VERSION`] whose terminal draws a sketch after a `nudge`
+/// at its offset.
+///
+/// An earlier terminal draws each sketch at its declared place under any
+/// nudge, so a program that moves a mark off the cell grid sends it under a
+/// nudge only to a terminal at this version or later.
+pub const SKETCH_NUDGE_PROTOCOL: u32 = 46;
 
 pub mod command;
 pub mod detect;

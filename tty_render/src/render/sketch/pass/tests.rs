@@ -72,6 +72,7 @@ fn sketch(id: u32, shape: SketchShape) -> Sketch {
             shape,
             anchor: None,
         },
+        nudge: [0, 0],
         seq: id,
     }
 }
@@ -976,6 +977,107 @@ fn a_connector_to_a_missing_component_draws_nothing() {
 
     assert_eq!(points, Vec::<[f32; 2]>::new());
     assert!(geometry[0].strokes.is_empty());
+}
+
+/// A nudged mark draws the shape it draws on its cells, moved by its nudge in
+/// physical px, so it keeps its wobble. A filled box's fill moves with its
+/// outline.
+#[test]
+fn a_nudged_mark_keeps_its_shape_moved_by_its_nudge() {
+    let filled = SketchShape::Rect {
+        bounds: boxed(16, 32, 48, 32),
+        radius: 4,
+        fill: Some(SketchFill {
+            color: [0, 0, 255],
+            alpha: 255,
+            style: SketchFillStyle::Solid,
+        }),
+    };
+    let shape = |nudge: [i16; 2]| {
+        let (points, geometry) = marks(&[Sketch {
+            nudge,
+            ..sketch(1, filled.clone())
+        }]);
+        let fill = geometry[0].fill.map(|(_, bounds, _)| bounds);
+        (mark_points(&points, &geometry[0]), fill)
+    };
+    let (outline, fill) = shape([0, 0]);
+
+    assert_eq!(
+        shape([2, -9]),
+        (
+            outline.iter().map(|&[x, y]| [x + 2.0, y - 9.0]).collect(),
+            fill.map(|[left, top, right, bottom]| {
+                [left + 2.0, top - 9.0, right + 2.0, bottom - 9.0]
+            }),
+        ),
+    );
+}
+
+/// The points that `mark`'s strokes draw through, out of the shared `points`.
+fn mark_points(points: &[[f32; 2]], mark: &MarkGeometry) -> Vec<[f32; 2]> {
+    mark.strokes
+        .iter()
+        .flat_map(|stroke| {
+            let at = stroke.point_offset as usize;
+            points[at..at + stroke.count as usize].to_vec()
+        })
+        .collect()
+}
+
+/// A connector meets a nudged box where the box draws, and a connector under
+/// the box's own nudge moves with it.
+///
+/// The test cell is 16 px tall, so a nudge of 9 px up draws a ring where one
+/// declared 9 sixteenths higher draws.
+#[test]
+fn a_connector_meets_a_nudged_box_where_the_box_draws() {
+    let ring = |y: i16, nudge: [i16; 2]| Sketch {
+        nudge,
+        ..sketch(
+            1,
+            SketchShape::Ellipse {
+                bounds: boxed(0, y, 32, 32),
+                fill: None,
+            },
+        )
+    };
+    let line = |nudge: [i16; 2]| Sketch {
+        nudge,
+        ..sketch(
+            2,
+            SketchShape::Line {
+                from: SketchEnd::Point { x: 160, y: 8 },
+                to: SketchEnd::Component {
+                    id: 1,
+                    side: SketchSide::Right,
+                },
+                bend: 0,
+                heads: 0,
+            },
+        )
+    };
+    let connector = |list: [Sketch; 2]| {
+        let (points, geometry) = marks(&list);
+        mark_points(&points, &geometry[1])
+    };
+    let up = |points: Vec<[f32; 2]>| {
+        points
+            .into_iter()
+            .map(|[x, y]| [x, y - 9.0])
+            .collect::<Vec<_>>()
+    };
+
+    assert_eq!(
+        [
+            connector([ring(32, [0, -9]), line([0, 0])]),
+            connector([ring(32, [0, -9]), line([0, -9])]),
+        ],
+        [
+            connector([ring(23, [0, 0]), line([0, 0])]),
+            up(connector([ring(32, [0, 0]), line([0, 0])])),
+        ],
+    );
 }
 
 /// A frame's marks stop at 32 screens of fragment work. The marks that fit draw

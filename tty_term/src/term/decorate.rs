@@ -426,6 +426,31 @@ pub(super) fn apply_bars(
     });
 }
 
+/// Project the declared hand-drawn marks onto `grid`, each with the nudge it
+/// was declared under.
+///
+/// The command rides by value, so unlike a polyline there is nothing to fill in
+/// place and the list is rebuilt each time.
+pub(super) fn apply_sketches(
+    grid: &mut Grid,
+    commands: &[SketchCommand],
+    seqs: &[u32],
+    nudges: &[[i16; 2]],
+) {
+    let sketches = commands
+        .iter()
+        .zip(seqs)
+        .zip(nudges)
+        .map(|((command, &seq), &nudge)| Sketch {
+            command: command.clone(),
+            nudge,
+            seq,
+        })
+        .collect();
+
+    grid.set_sketches(sketches);
+}
+
 /// Replace the grid's polyline list with each stored command's path.
 ///
 /// Grid-level like the bars, so the full list is set each projection. Points
@@ -435,23 +460,6 @@ pub(super) fn apply_bars(
 /// Each path's point list is refilled where it sits rather than cloned from the
 /// command, since this re-runs on every line-layout change and a commit graph
 /// declares a path per lane.
-/// Project the declared hand-drawn marks onto `grid`.
-///
-/// The command rides by value, so unlike a polyline there is nothing to fill in
-/// place and the list is rebuilt each time.
-pub(super) fn apply_sketches(grid: &mut Grid, commands: &[SketchCommand], seqs: &[u32]) {
-    let sketches = commands
-        .iter()
-        .zip(seqs)
-        .map(|(command, &seq)| Sketch {
-            command: command.clone(),
-            seq,
-        })
-        .collect();
-
-    grid.set_sketches(sketches);
-}
-
 pub(super) fn apply_polylines(grid: &mut Grid, commands: &[PolylineCommand], seqs: &[u32]) {
     let mut polylines = mem::take(grid.polylines_mut());
 

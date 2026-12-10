@@ -1931,6 +1931,7 @@ fn test_sketch(id: u32) -> Sketch {
             },
             anchor: None,
         },
+        nudge: [0, 0],
         seq: id,
     }
 }

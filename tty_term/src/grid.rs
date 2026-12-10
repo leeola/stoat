@@ -2364,6 +2364,10 @@ pub struct Polyline {
 #[derive(Clone, PartialEq, Debug)]
 pub struct Sketch {
     pub command: SketchCommand,
+    /// The logical pixels the mark draws from its declared place, `[dx, dy]`,
+    /// positive right and down, as the `nudge` in force at its declaration set
+    /// them.
+    pub nudge: [i16; 2],
     /// Monotonic declaration-order index across all non-cell components. See
     /// [`Panel::seq`].
     pub seq: u32,

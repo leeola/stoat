@@ -117,6 +117,29 @@ pub(crate) struct Geometry {
     pub(crate) fill: Option<Fill>,
 }
 
+impl Geometry {
+    /// The same mark `[dx, dy]` physical px from where it was generated, as a
+    /// nudge moves it.
+    ///
+    /// The wobble moves with the mark rather than being drawn again, so a mark
+    /// keeps its shape when only its nudge changes.
+    pub(crate) fn moved(mut self, [dx, dy]: [f32; 2]) -> Geometry {
+        let points = self
+            .strokes
+            .iter_mut()
+            .flat_map(|stroke| stroke.points.iter_mut())
+            .chain(
+                self.fill
+                    .iter_mut()
+                    .flat_map(|fill| fill.corners.iter_mut()),
+            );
+        for point in points {
+            *point = [point[0] + dx, point[1] + dy];
+        }
+        self
+    }
+}
+
 /// A filled box's solid paint, in physical pixels.
 ///
 /// A rounded box strokes rounded corners, so a fill with square ones paints

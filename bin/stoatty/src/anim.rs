@@ -3011,6 +3011,7 @@ mod tests {
                 },
                 anchor: None,
             },
+            nudge: [0, 0],
             seq: id,
         }
     }

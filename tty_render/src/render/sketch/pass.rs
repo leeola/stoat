@@ -939,8 +939,10 @@ fn generate_marks(
             continue;
         }
 
-        let resolve = |id: u32| component_bounds(sketches, id, metrics, anchor);
-        let generated = rough::geometry(&sketch.command, metrics, anchor, &resolve);
+        let resolve = |id: u32| component_bounds(sketches, id, sketch.nudge, metrics, anchor);
+        let generated = rough::geometry(&sketch.command, metrics, anchor, &resolve).moved(
+            crate::render::physical_nudge(sketch.nudge, metrics.scale_factor),
+        );
         let chunks: Vec<Vec<Chunk>> = generated
             .strokes
             .iter()
@@ -1054,14 +1056,28 @@ fn ride_shift(
 /// decided by the geometry generator, which sees both ends; this only says
 /// where the box is. An unknown id yields `None`, which drops the connector,
 /// because a line to nowhere points at the wrong thing.
+///
+/// The box comes back moved by its own nudge less `nudge`, the connector's. The
+/// connector is generated before its own nudge moves it, so it then meets the
+/// box where the box draws.
 fn component_bounds(
     sketches: &[Sketch],
     id: u32,
+    nudge: [i16; 2],
     metrics: CellMetrics,
     anchor: RowAnchor,
 ) -> Option<ComponentBox> {
     let target = sketches.iter().find(|sketch| sketch.command.id == id)?;
-    shape_bounds(&target.command.shape, metrics, anchor)
+    let component = shape_bounds(&target.command.shape, metrics, anchor)?;
+
+    let [tx, ty] = crate::render::physical_nudge(target.nudge, metrics.scale_factor);
+    let [cx, cy] = crate::render::physical_nudge(nudge, metrics.scale_factor);
+    let (dx, dy) = (tx - cx, ty - cy);
+    let [left, top, right, bottom] = component.bounds;
+    Some(ComponentBox {
+        bounds: [left + dx, top + dy, right + dx, bottom + dy],
+        ..component
+    })
 }
 
 /// A boxed shape's pixel rectangle and how its outline rounds inside it, or

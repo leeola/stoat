@@ -195,6 +195,7 @@ fn mark(id: u32) -> Sketch {
             },
             anchor: None,
         },
+        nudge: [0, 0],
         seq: 0,
     }
 }

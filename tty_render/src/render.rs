@@ -2,7 +2,7 @@
 
 use bytemuck::{Pod, Zeroable};
 use std::ops::Range;
-use stoatty_protocol::command::{self, SketchShape};
+use stoatty_protocol::command::{self, Edge, SketchShape};
 use stoatty_term::{
     grid::{Bar, Grid, Panel, Rgb, Sketch},
     term::Damage,
@@ -1080,8 +1080,18 @@ pub(crate) fn build_occluders_into(
         sketches
             .iter()
             .filter(|sketch| !sketch_rides(sketch, riding))
-            .filter_map(|sketch| sketch_occluder(sketch, cell_width)),
+            .filter_map(|sketch| sketch_occluder(sketch, cell_width, scale_factor)),
     );
+}
+
+/// A nudge of logical px in physical px at `scale_factor`.
+///
+/// Rounded to whole pixels, so a component that sits on whole pixels stays on
+/// them. A half rounds up, as the bar shader rounds a bar's nudge, so a run, a
+/// bar, and a mark with the same nudge move by the same pixels at any display
+/// scale.
+pub(crate) fn physical_nudge(nudge: [i16; 2], scale_factor: f32) -> [f32; 2] {
+    nudge.map(|px| (f32::from(px) * scale_factor + 0.5).floor())
 }
 
 /// Moves each of `occluders`' rows to where `anchor` places them, for rows
@@ -1121,7 +1131,10 @@ fn sketch_rides(sketch: &Sketch, riding: &[u32]) -> bool {
 /// a corner is not notched square. A box off the cell grid therefore occludes a
 /// slightly larger rounded rect than it draws, the same over-cover a square
 /// occluder has.
-fn sketch_occluder(sketch: &Sketch, cell_width: f32) -> Option<Occluder> {
+///
+/// A nudged box moves its occluder's edges off the cells by the nudge, rounded
+/// as the mark's geometry rounds it, so the occluder stays over the box.
+fn sketch_occluder(sketch: &Sketch, cell_width: f32, scale_factor: f32) -> Option<Occluder> {
     let &SketchShape::Rect {
         bounds,
         radius,
@@ -1136,16 +1149,35 @@ fn sketch_occluder(sketch: &Sketch, cell_width: f32) -> Option<Occluder> {
     let right = left + f32::from(bounds.w) / SKETCH_CELL_FRACTION;
     let bottom = top + f32::from(bounds.h) / SKETCH_CELL_FRACTION;
     let (left, top) = (left.floor(), top.floor());
+    let (edge_px, edge_modes) = nudged_cell_edges(sketch.nudge, scale_factor);
 
     Some(Occluder {
         cell: [left, top],
         size: [right.ceil() - left, bottom.ceil() - top],
-        edge_px: [0.0; 4],
+        edge_px,
         seq: sketch.seq,
         corner_radius: f32::from(radius) / SKETCH_CELL_FRACTION * cell_width,
-        edge_modes: 0,
+        edge_modes,
         corners: ALL_CORNERS,
     })
+}
+
+/// The physical px of each edge of a box on whole cells that `nudge` moves,
+/// top, right, and bottom, then left, and their modes packed as
+/// [`command::edge_modes`] packs them.
+///
+/// An edge the nudge carries into its cells is an inset, and one it carries out
+/// of them is an outset. The px come from [`physical_nudge`], so the edges land
+/// where a component with the same nudge draws at a scale that splits a
+/// logical px.
+fn nudged_cell_edges(nudge: [i16; 2], scale_factor: f32) -> ([f32; 4], u32) {
+    let [dx, dy] = physical_nudge(nudge, scale_factor);
+    let inward = [dy, -dx, -dy, dx];
+    let edges = inward.map(|px| match px < 0.0 {
+        true => Edge::Outset(0),
+        false => Edge::Inset(0),
+    });
+    (inward.map(f32::abs), u32::from(command::edge_modes(edges)))
 }
 
 /// Sixteenths of a cell, which is the unit a sketch states its box in.
@@ -2283,6 +2315,7 @@ mod tests {
                 },
                 anchor,
             },
+            nudge: [0, 0],
             seq,
         }
     }
@@ -2365,6 +2398,44 @@ mod tests {
             occluders[0].corner_radius,
             metrics().width / 2.0,
             "half a cell of radius is half a cell width in pixels",
+        );
+    }
+
+    /// A nudged box moves its occluder's edges off its cells by the nudge, as
+    /// top, right, bottom, and left px and their packed modes. The px round as
+    /// the box's own geometry rounds them, so a half rounds up and a box moved
+    /// up 4.5 px at scale 1.5 moves 4.
+    #[test]
+    fn a_nudged_mark_occludes_where_its_nudge_draws_it() {
+        let edges = |nudge: [i16; 2], scale_factor: f32| {
+            let mut occluders = Vec::new();
+            build_occluders_into(
+                &[],
+                &[Sketch {
+                    nudge,
+                    ..sketch_box(1, solid(), None)
+                }],
+                &[],
+                metrics().width,
+                scale_factor,
+                &mut occluders,
+            );
+            (occluders[0].edge_px, occluders[0].edge_modes)
+        };
+
+        assert_eq!(
+            [
+                edges([0, 0], 1.0),
+                edges([0, -9], 1.0),
+                edges([0, -3], 1.5),
+                edges([3, 5], 1.5),
+            ],
+            [
+                ([0.0; 4], 0),
+                ([9.0, 0.0, 9.0, 0.0], 0b00_00_00_11),
+                ([4.0, 0.0, 4.0, 0.0], 0b00_00_00_11),
+                ([8.0, 5.0, 8.0, 5.0], 0b00_11_11_00),
+            ],
         );
     }
 

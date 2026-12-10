@@ -327,10 +327,12 @@ pub struct Terminal {
     bar_seq: Vec<u32>,
     polyline_seq: Vec<u32>,
     sketch_seq: Vec<u32>,
-    /// The nudge each text run and each bar was declared under, held in
-    /// lockstep with [`Self::text_runs`] and [`Self::bars`] like their seqs.
+    /// The nudge each text run, bar, and sketch was declared under, held in
+    /// lockstep with [`Self::text_runs`], [`Self::bars`], and
+    /// [`Self::sketches`] like their seqs.
     text_run_nudge: Vec<[i16; 2]>,
     bar_nudge: Vec<[i16; 2]>,
+    sketch_nudge: Vec<[i16; 2]>,
     /// Declared minimap strips set by `Gstoatty;minimap` frames, applied to the
     /// grid by [`Self::project`]. A decoration cleared like a border, with a
     /// parallel [`Self::minimap_seq`] for z-order.
@@ -672,6 +674,7 @@ struct ProjectedDecorations {
     polyline_seq: Vec<u32>,
     sketches: Vec<SketchCommand>,
     sketch_seq: Vec<u32>,
+    sketch_nudge: Vec<[i16; 2]>,
     minimaps: Vec<MinimapCommand>,
     minimap_seq: Vec<u32>,
     /// Held because the minimap stamp reads the views as well as the strips, so
@@ -710,6 +713,7 @@ struct LaneDecorations {
     minimap_seq: Vec<u32>,
     text_run_nudge: Vec<[i16; 2]>,
     bar_nudge: Vec<[i16; 2]>,
+    sketch_nudge: Vec<[i16; 2]>,
     /// The lane's scrim. A later scrim frame in the lane replaces it, since the
     /// window takes one.
     scrim: Option<ScrimCommand>,
@@ -759,6 +763,7 @@ impl LaneDecorations {
         self.minimap_seq.clear();
         self.text_run_nudge.clear();
         self.bar_nudge.clear();
+        self.sketch_nudge.clear();
         self.scrim = None;
         self.decoration_seq = 0;
     }
@@ -1354,6 +1359,7 @@ impl Terminal {
             sketch_seq: Vec::new(),
             text_run_nudge: Vec::new(),
             bar_nudge: Vec::new(),
+            sketch_nudge: Vec::new(),
             minimaps: Vec::new(),
             minimap_seq: Vec::new(),
             minimap_contents: HashMap::new(),
@@ -2636,6 +2642,7 @@ impl Terminal {
                 let lane = self.lanes.entry(self.lane).or_default();
                 if push_capped(&mut lane.sketches, sketch, &mut self.warned_decoration_cap) {
                     lane.sketch_seq.push(lane.decoration_seq);
+                    lane.sketch_nudge.push(self.nudge);
                     lane.decoration_seq += 1;
                     self.lanes_changed = true;
                 }
@@ -2822,6 +2829,7 @@ impl Terminal {
         self.minimap_seq.clear();
         self.text_run_nudge.clear();
         self.bar_nudge.clear();
+        self.sketch_nudge.clear();
 
         // Seq 0 belongs to pool-composited content, which sorts below every
         // declared decoration.
@@ -2840,6 +2848,7 @@ impl Terminal {
             self.minimaps.extend_from_slice(&lane.minimaps);
             self.text_run_nudge.extend_from_slice(&lane.text_run_nudge);
             self.bar_nudge.extend_from_slice(&lane.bar_nudge);
+            self.sketch_nudge.extend_from_slice(&lane.sketch_nudge);
 
             extend_renumbered(&mut self.panel_seq, &lane.panel_seq, base);
             extend_renumbered(&mut self.grid_inset_seq, &lane.grid_inset_seq, base);
@@ -3597,10 +3606,14 @@ impl Terminal {
             (&self.polylines, &self.polyline_seq),
             (&mut last.polylines, &mut last.polyline_seq),
         );
-        reconcile_seq(
+        reconcile_nudged(
             &mut dirty.sketches,
-            (&self.sketches, &self.sketch_seq),
-            (&mut last.sketches, &mut last.sketch_seq),
+            (&self.sketches, &self.sketch_seq, &self.sketch_nudge),
+            (
+                &mut last.sketches,
+                &mut last.sketch_seq,
+                &mut last.sketch_nudge,
+            ),
         );
         // The strips alone are not the whole stamp. A view-only advance moves
         // the thumb over an unchanged strip list, so the views are part of what
@@ -4163,7 +4176,7 @@ impl Terminal {
             apply_polylines(grid, &self.polylines, &self.polyline_seq);
         }
         if self.decorations_dirty.sketches || layout_changed {
-            apply_sketches(grid, &self.sketches, &self.sketch_seq);
+            apply_sketches(grid, &self.sketches, &self.sketch_seq, &self.sketch_nudge);
         }
         if self.decorations_dirty.minimaps || resized {
             apply_minimaps(grid, &self.minimaps, &self.minimap_seq, &self.minimap_views);

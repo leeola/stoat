@@ -308,12 +308,14 @@ impl ApcScene {
         self.active = 0;
     }
 
-    /// Offset the text runs, bars, and panels that follow in the open lane by
-    /// `offset` logical px, positive right and down.
+    /// Offset the text runs, bars, panels, and sketches that follow in the open
+    /// lane by `offset` logical px, positive right and down.
     ///
     /// The offset holds until the next nudge or the end of the lane. A host
     /// before [`NUDGE_PROTOCOL`](stoatty_protocol::NUDGE_PROTOCOL) ignores it,
-    /// and a dead scene drops it as it drops every append.
+    /// and a dead scene drops it as it drops every append. A host before
+    /// [`SKETCH_NUDGE_PROTOCOL`](stoatty_protocol::SKETCH_NUDGE_PROTOCOL) draws
+    /// each sketch at its declared place under any nudge.
     pub fn nudge(&mut self, offset: [i16; 2]) {
         command::encode_nudge_into(self.buffer(), offset);
     }

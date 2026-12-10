@@ -166,7 +166,7 @@ session control. "Head" is the fixed prefix of the first argument.
 | `reset` | C | -- | Clears every decoration |
 | `lane_begin` | C | 4 B | Opens a numbered lane and clears its decorations |
 | `lane_end` | C | -- | Closes the open lane |
-| `nudge` | C | 4 B | Offsets the text runs, bars, and panels after it by logical px, or inside a fill those of its page |
+| `nudge` | C | 4 B | Offsets the text runs, bars, panels, and sketches after it by logical px, or inside a fill the runs and bars of its page |
 | `ink` | C | 2 B | Draws the text runs and bars after it in a palette color, or inside a fill those of its page |
 | `config_reload` | C | -- | The terminal re-reads its own config file |
 | `zoom_capture` | C | 1 B | Claim or release the platform zoom combo |
@@ -332,6 +332,16 @@ they are declared. The frame is a decoration of its lane. A lane declared
 again without it holds none, and a `reset` clears it. A terminal draws at most
 four rects per frame and ignores the rest. A terminal below version 45 ignores
 the frame, so send a grid inset only to a terminal at version 45 or later.
+
+From protocol version 46, a `nudge` also moves every `sketch_*` frame after
+it, as it moves a text run, a bar, and a panel, so a mark can stand on rows
+that a grid inset draws off their cells. A filled box hides what it covers
+where its nudge draws it. A connector that ends at a component meets the
+component where the component's own nudge draws it. A sketch is a live
+decoration even inside a `fill` scope, so it takes the live lane's nudge. A
+terminal below version 46 draws a sketch at its declared place under any
+nudge, so send a sketch under a nudge only to a terminal at version 46 or
+later.
 
 `ident` travels the other way, terminal to program, and arrives as input bytes
 on stdin. `decode` never yields it; use `decode_ident_reply`.

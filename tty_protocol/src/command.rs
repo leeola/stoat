@@ -298,8 +298,8 @@ pub enum Command {
     /// Close the lane that [`Command::LaneBegin`] opened, so the decorations
     /// that follow belong to lane 0. Carries no payload.
     LaneEnd,
-    /// Offset the text runs, bars, and panels that follow by `[dx, dy]`
-    /// logical pixels, positive right and down.
+    /// Offset the text runs, bars, panels, and sketches that follow by
+    /// `[dx, dy]` logical pixels, positive right and down.
     ///
     /// [`nudge`] has the full rules.
     Nudge([i16; 2]),

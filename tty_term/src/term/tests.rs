@@ -3890,9 +3890,9 @@ fn a_grid_inset_change_damages_every_row() {
     );
 }
 
-/// A nudge offsets the text runs, bars, and panels after it. A lane marker and
-/// a reset each zero it for what follows, and a run cut off by a nudge keeps
-/// the offset it opened under.
+/// A nudge offsets the text runs, bars, panels, and sketches after it. A lane
+/// marker and a reset each zero it for what follows, and a run cut off by a
+/// nudge keeps the offset it opened under.
 #[test]
 fn a_nudge_offsets_what_follows_until_a_lane_marker_or_a_reset() {
     let panel = encode_panel(&PanelCommand {
@@ -3926,7 +3926,12 @@ fn a_nudge_offsets_what_follows_until_a_lane_marker_or_a_reset() {
             .collect();
         let bars: Vec<_> = grid.bars().iter().map(|bar| (bar.x, bar.nudge)).collect();
         let panels: Vec<_> = grid.panels().iter().map(|panel| panel.edges).collect();
-        (runs, bars, panels)
+        let sketches: Vec<_> = grid
+            .sketches()
+            .iter()
+            .map(|sketch| (sketch.command.id, sketch.nudge))
+            .collect();
+        (runs, bars, panels, sketches)
     };
     let run = |text: &str, dy: i16| (text.to_owned(), [0, dy]);
     let mut open_run = text_run_frame("f");
@@ -3939,12 +3944,15 @@ fn a_nudge_offsets_what_follows_until_a_lane_marker_or_a_reset() {
                 text_run_frame("a"),
                 bar_at(1),
                 panel,
+                encode_sketch(&test_sketch(7)),
                 encode_lane_begin(1),
                 text_run_frame("b"),
                 encode_nudge([0, -5]),
                 text_run_frame("c"),
+                encode_sketch(&test_sketch(8)),
                 encode_lane_end(),
                 text_run_frame("d"),
+                encode_sketch(&test_sketch(9)),
             ]
             .concat()
         ),
@@ -3957,9 +3965,10 @@ fn a_nudge_offsets_what_follows_until_a_lane_marker_or_a_reset() {
                 Edge::Inset(4),
                 Edge::Inset(5),
             ]],
+            vec![(7, [0, -3]), (9, [0, 0]), (8, [0, -5])],
         ),
-        "lane 0's run, bar, and panel take the nudge, and a lane_begin and a lane_end each \
-         zero it",
+        "lane 0's run, bar, panel, and sketch take the nudge, lane 1's sketch takes its own, \
+         and a lane_begin and a lane_end each zero it",
     );
     assert_eq!(
         [
@@ -3971,8 +3980,8 @@ fn a_nudge_offsets_what_follows_until_a_lane_marker_or_a_reset() {
     );
 }
 
-/// A redeclared scene that moves only its nudge projects its runs and bars
-/// again, since the nudge moves where they draw.
+/// A redeclared scene that moves only its nudge projects its runs, bars, and
+/// sketches again, since the nudge moves where they draw.
 #[test]
 fn a_redeclare_that_moves_only_a_nudge_projects_again() {
     let mut terminal = Terminal::new(8, 8, Theme::default());
@@ -3983,6 +3992,7 @@ fn a_redeclare_that_moves_only_a_nudge_projects_again() {
             encode_nudge([0, dy]),
             text_run_frame("a"),
             bar_at(1),
+            encode_sketch(&test_sketch(7)),
         ]
         .concat()
     };
@@ -3992,8 +4002,12 @@ fn a_redeclare_that_moves_only_a_nudge_projects_again() {
     terminal.advance(&scene(2));
     terminal.project(&mut grid);
     assert_eq!(
-        (grid.text_runs()[0].nudge, grid.bars()[0].nudge),
-        ([0, 2], [0, 2]),
+        (
+            grid.text_runs()[0].nudge,
+            grid.bars()[0].nudge,
+            grid.sketches()[0].nudge
+        ),
+        ([0, 2], [0, 2], [0, 2]),
         "the second declaration's nudge reaches the grid",
     );
 }
@@ -5641,7 +5655,14 @@ fn a_sketch_lands_on_the_live_grid_with_its_seq() {
     terminal.advance(&encode_sketch(&command));
     terminal.project(&mut grid);
 
-    assert_eq!(grid.sketches(), [Sketch { command, seq: 1 }]);
+    assert_eq!(
+        grid.sketches(),
+        [Sketch {
+            command,
+            nudge: [0, 0],
+            seq: 1
+        }]
+    );
 }
 
 /// A mark is a decoration, so a reset takes it off the screen the way it
