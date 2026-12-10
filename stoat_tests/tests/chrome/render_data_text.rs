@@ -1,9 +1,39 @@
 use ratatui::{
     buffer::Cell,
+    layout::Rect,
     style::{Color, Modifier},
 };
-use stoat::{action_handlers, test_harness::TestHarness};
+use stoat::{
+    action_handlers, pane::View, table::TABLE_RUN_DEBOUNCE, test_harness::TestHarness,
+    theme_colors::dim_rgb,
+};
 use stoat_action::SetTheme;
+use stoatty_protocol::{
+    PROTOCOL_VERSION,
+    command::{
+        BarCommand, Command, decode_stream,
+        panel::{CORNER_BOTTOM_LEFT, CORNER_TOP_LEFT},
+    },
+};
+
+/// ermine_night's box of the Structured strip's lit view word, the board's
+/// `#3e434e`, and the strip's rule, its divider color.
+const LIT_BOX: [u8; 3] = [0x3e, 0x43, 0x4e];
+const STRIP_RULE: [u8; 3] = [0x22, 0x25, 0x2b];
+
+/// ermine_night's editor surface, which an unfocused pane's colors fade
+/// toward.
+const SURFACE: [u8; 3] = [0x17, 0x19, 0x1e];
+
+/// ermine_night's colors for the Structured strip's words, as the StructText
+/// board draws them. In order they color the format word, the lit view word,
+/// the strip's muted words, the hints' chords, and the rules between the
+/// tail's parts.
+const FORMAT_WORD: [u8; 3] = [0x8f, 0xd1, 0x8a];
+const LIT_WORD: [u8; 3] = [0xdf, 0xe2, 0xe8];
+const MUTED: [u8; 3] = [0x83, 0x8a, 0x98];
+const CHORD: [u8; 3] = [0x6c, 0xc7, 0xd6];
+const GAP_RULE: [u8; 3] = [0x3e, 0x43, 0x4e];
 
 /// ermine_night's colors for a data file's tokens, as the StructText and
 /// StructTextRon boards draw them.
@@ -199,4 +229,314 @@ fn default_dark_mutes_quotes_and_reds_stray_bytes() {
         ],
         [('"', muted), ('"', muted), ('@', red)],
     );
+}
+
+/// Under pixel rows a json file's Structured strip boxes its lit word 3 px down
+/// and 16 px tall, after the format word and `view`, and draws its rule 22 px
+/// down, each on the cell row that holds its top. The text keeps the 27 px of
+/// the Text strip's head and starts on the pane's third row.
+///
+/// The harness draws type at a full cell, so each word advances a cell a char.
+/// The box starts 10 px, `json`, 8 px, `view`, and 8 px in, 18, 64, 14, 64, and
+/// 14 sixteenths of a 9 px cell, and it holds `text` inside two 6 px pads, 86
+/// sixteenths in all. Only its left corners round, since it opens the switch.
+#[test]
+fn the_structured_strip_places_its_box_and_rule_in_px() {
+    let h = structured_in_pixels();
+    let ws = h.stoat.active_workspace();
+    let pane = ws.panes.pane(ws.panes.focus());
+    let View::Editor(id) = pane.view else {
+        panic!("the focused pane shows {:?}", pane.view);
+    };
+    let editor = &ws.editors[id];
+    let area = pane.area;
+    let (left, top) = (area.x as i16 * 16, area.y as i16 * 16);
+    let bar = |nudge, x, y, width, height, color, radius, corners| {
+        (
+            nudge,
+            BarCommand {
+                x,
+                y,
+                width,
+                height,
+                color,
+                occludes: false,
+                hatch: None,
+                radius,
+                corners,
+            },
+        )
+    };
+
+    assert_eq!(
+        (
+            strip_bars(&h, area),
+            (editor.head_px, editor.head_rows),
+            editor.text_rect.map(|text| text.y),
+        ),
+        (
+            vec![
+                bar(
+                    [0, 3],
+                    left + 174,
+                    top,
+                    86,
+                    14,
+                    LIT_BOX,
+                    4,
+                    CORNER_TOP_LEFT | CORNER_BOTTOM_LEFT,
+                ),
+                bar([0, 4], left, top + 16, area.width * 16, 1, STRIP_RULE, 0, 0),
+            ],
+            (27, 2),
+            Some(area.y + 2),
+        ),
+    );
+}
+
+/// Under pixel rows a json file's Structured strip sets its words on its first
+/// row. The bold format word starts 10 px in, and `view` and the switch each
+/// stand 8 px past the part before, with the switch's words 6 px inside their
+/// boxes. The tail ends 10 px inside the pane's right end with its status,
+/// shape, and hints 8 px from the rules between them, and its chords in the
+/// key color.
+///
+/// The harness draws type at a full cell, 16 sixteenths a char, and 10, 8, and
+/// 6 px of a 9 px cell are 18, 14, and 11 sixteenths. The tail's 1144
+/// sixteenths hold 41 chars of hints, 17 of status, 8 of shape, two rules, and
+/// four gaps.
+#[test]
+fn the_structured_strip_sets_its_words_at_the_board_gaps() {
+    let h = structured_in_pixels();
+    let area = focused_area(&h);
+    let tail = area.width as i16 * 16 - 18 - 1144;
+    let run = |col, text: &str, color, bold| (col, text.to_string(), color, bold);
+
+    assert_eq!(
+        strip_runs(&h, area),
+        [
+            run(18, "json", FORMAT_WORD, true),
+            run(96, "view", MUTED, false),
+            run(185, "text", LIT_WORD, false),
+            run(271, "tree", MUTED, false),
+            run(357, "table", MUTED, false),
+            run(tail, "parsed \u{b7} 0 errors", MUTED, false),
+            run(tail + 286, "\u{2502}", GAP_RULE, false),
+            run(tail + 316, "1 object", MUTED, false),
+            run(tail + 458, "\u{2502}", GAP_RULE, false),
+            run(tail + 488, "z a", CHORD, false),
+            run(tail + 536, " fold \u{b7} ", MUTED, false),
+            run(tail + 664, "]d", CHORD, false),
+            run(tail + 696, " next error \u{b7} ", MUTED, false),
+            run(tail + 920, "Space T c", CHORD, false),
+            run(tail + 1064, " view", MUTED, false),
+        ],
+    );
+}
+
+/// An unfocused pane's Structured strip fades its words, its box, and its rule
+/// toward the surface as the pane's colors do.
+#[test]
+fn an_unfocused_structured_strip_fades_with_its_pane() {
+    let mut h = structured_in_pixels();
+    h.stoat.settings.ui_inactive_dim = Some(0.5);
+    let area = focused_area(&h);
+    h.type_action("SplitDown()");
+    h.snapshot();
+    let faded = |colors: &[[u8; 3]]| -> Vec<[u8; 3]> {
+        colors
+            .iter()
+            .map(|&rgb| dim_rgb(rgb, SURFACE, 0.5))
+            .collect()
+    };
+    let words = [
+        FORMAT_WORD,
+        MUTED,
+        LIT_WORD,
+        MUTED,
+        MUTED,
+        MUTED,
+        GAP_RULE,
+        MUTED,
+        GAP_RULE,
+        CHORD,
+        MUTED,
+        CHORD,
+        MUTED,
+        CHORD,
+        MUTED,
+    ];
+
+    assert_eq!(
+        (
+            strip_runs(&h, area)
+                .into_iter()
+                .map(|(.., color, _)| color)
+                .collect::<Vec<_>>(),
+            strip_bars(&h, area)
+                .into_iter()
+                .map(|(_, bar)| bar.color)
+                .collect::<Vec<_>>(),
+        ),
+        (faded(&words), faded(&[LIT_BOX, STRIP_RULE])),
+    );
+}
+
+/// Under pixel rows a pane too narrow for the whole tail drops the status with
+/// its rule, and one too narrow for the switch and its pads sets no word.
+///
+/// The words left of the tail take 466 sixteenths with their pads, and the
+/// whole tail and its gap take 1158 more. So a pane 102 cells wide keeps every
+/// word, one 101 wide drops the status, one 30 wide keeps only the words left
+/// of the tail, and one 29 wide keeps none. Each island keeps a cell of the
+/// window at either side of its pane.
+#[test]
+fn a_narrowing_pixel_strip_drops_its_status_then_every_word() {
+    let texts = |pane_width: u16| {
+        let h = structured_in_pixels_at(pane_width + 2);
+        let area = focused_area(&h);
+        let texts: Vec<_> = strip_runs(&h, area)
+            .into_iter()
+            .map(|(_, text, ..)| text)
+            .collect();
+        (area.width, texts)
+    };
+    let left = ["json", "view", "text", "tree", "table"];
+    let shape = [
+        "1 object",
+        "\u{2502}",
+        "z a",
+        " fold \u{b7} ",
+        "]d",
+        " next error \u{b7} ",
+        "Space T c",
+        " view",
+    ];
+
+    let words = |parts: &[&[&str]]| -> Vec<String> {
+        parts.concat().into_iter().map(str::to_string).collect()
+    };
+
+    assert_eq!(
+        [102, 101, 30, 29].map(texts),
+        [
+            (
+                102,
+                words(&[&left, &["parsed \u{b7} 0 errors", "\u{2502}"], &shape]),
+            ),
+            (101, words(&[&left, &shape])),
+            (30, words(&[&left])),
+            (29, vec![]),
+        ],
+    );
+}
+
+/// A landed parse repaints the strip with its document's facts, though the
+/// landing moves no buffer version.
+///
+/// The minimap stays off, so the strip spans the window's first row.
+#[test]
+fn a_landed_parse_repaints_the_strip_with_its_facts() {
+    let mut h = TestHarness::with_size(120, 12);
+    h.stoat.minimap_override = Some(false);
+    h.stoat.stoatty = false;
+    let path = h.write_file("order.json", ORDER);
+    h.open_file(&path);
+    h.settle();
+    h.type_keys("j j A ,");
+    h.snapshot();
+    let waiting = first_row(&h);
+    h.advance_clock(TABLE_RUN_DEBOUNCE);
+    h.snapshot();
+    let strip = |status: &str| {
+        let left = " json view  text  tree table";
+        let tail = format!(
+            "{status} \u{2502} 1 object \u{2502} z a fold \u{b7} ]d next error \u{b7} Space T c view"
+        );
+        let room = 120 - left.chars().count() - tail.chars().count() - 1;
+        format!("{left}{}{tail} ", " ".repeat(room))
+    };
+
+    assert_eq!(
+        (waiting, first_row(&h)),
+        (
+            strip("parsed \u{b7} 0 errors"),
+            strip("parsed \u{b7} 1 error")
+        ),
+    );
+}
+
+/// [`ORDER`] shown in Data View under ermine_night, on a 120 by 24 harness
+/// whose stoatty reads pixel rows at a 9 by 18 px cell and the scale 1.
+///
+/// The minimap stays off, so the pane spans the window.
+fn structured_in_pixels() -> TestHarness {
+    structured_in_pixels_at(120)
+}
+
+/// [`structured_in_pixels`] on a terminal `width` cells wide.
+fn structured_in_pixels_at(width: u16) -> TestHarness {
+    let mut h = TestHarness::with_size(width, 24);
+    h.stoat.minimap_override = Some(false);
+    h.stoat.stoatty = true;
+    h.stoat.stoatty_protocol = PROTOCOL_VERSION;
+    h.stoat.cell_pixels = Some((9, 18));
+    h.stoat.display_scale = Some(1.0);
+    action_handlers::dispatch(
+        &mut h.stoat,
+        &SetTheme {
+            name: "ermine_night".into(),
+        },
+    );
+    let path = h.write_file("order.json", ORDER);
+    h.open_file(&path);
+    h.settle();
+    h.snapshot();
+    h
+}
+
+fn focused_area(h: &TestHarness) -> Rect {
+    let panes = &h.stoat.active_workspace().panes;
+    panes.pane(panes.focus()).area
+}
+
+/// The bars that `h`'s scene draws on the first two rows of `area`, each with
+/// the nudge it draws under.
+fn strip_bars(h: &TestHarness, area: Rect) -> Vec<([i16; 2], BarCommand)> {
+    let rows = area.y as i16 * 16..(area.y as i16 + 2) * 16;
+    let mut nudge = [0, 0];
+    decode_stream(&h.stoat.apc_scene.all_bytes())
+        .into_iter()
+        .filter_map(|command| match command {
+            Command::Nudge(offset) => {
+                nudge = offset;
+                None
+            },
+            Command::Bar(bar) if rows.contains(&bar.y) => Some((nudge, bar)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The text runs that `h`'s scene sets on the first row of `area`, each as its
+/// col from the area's left, its text, its color, and whether it is bold.
+fn strip_runs(h: &TestHarness, area: Rect) -> Vec<(i16, String, [u8; 3], bool)> {
+    let (left, row) = (area.x as i16 * 16, area.y as i16 * 16);
+    decode_stream(&h.stoat.apc_scene.all_bytes())
+        .into_iter()
+        .filter_map(|command| match command {
+            Command::TextRun(run) if run.row == row => {
+                Some((run.col - left, run.text, run.color, run.bold))
+            },
+            _ => None,
+        })
+        .collect()
+}
+
+/// The text of the first row of `h`'s frame.
+fn first_row(h: &TestHarness) -> String {
+    let buf = h.rendered_buffer();
+    (buf.area.left()..buf.area.right())
+        .map(|x| buf[(x, buf.area.top())].symbol())
+        .collect()
 }

@@ -872,6 +872,18 @@ pub mod scope {
     /// The chord that flips the header strip's file back to Data View, as
     /// its foreground.
     pub const UI_DATA_STRIP_KEY: &str = "ui.data.strip.key";
+    /// The format word, such as `json`, that opens the header strip of
+    /// Structured Text, as its foreground and weight.
+    pub const UI_DATA_STRIP_FORMAT: &str = "ui.data.strip.format";
+    /// The words of the Structured Text strip's view switch for the views the
+    /// pane does not show, as their foreground.
+    pub const UI_DATA_STRIP_VIEW: &str = "ui.data.strip.view";
+    /// The word of the view switch for the view the pane shows, as its
+    /// foreground and its box.
+    ///
+    /// A theme that sets only `ui.data.strip.view` draws this word as the
+    /// others, with no box.
+    pub const UI_DATA_STRIP_VIEW_LIT: &str = "ui.data.strip.view.lit";
     /// The chip before the status row's file name that says the file shows
     /// in Data View, as its foreground and its box.
     ///
@@ -2395,6 +2407,35 @@ mod tests {
                 [0xfafafa, 0x333842, 0x333842, 0x636d83, 0x56b6c2, 0x636d83],
             ]
             .map(|colors| colors.map(|hex| Some(rgb(hex)))),
+        );
+    }
+
+    /// Both shipped themes color the header strip of Structured Text, as the
+    /// bold format word, the unlit view words, and the lit word's text and
+    /// box, which take the StructText board's colors under ermine.
+    #[test]
+    fn the_shipped_themes_color_the_structured_strip() {
+        let strip = |theme: &Theme| {
+            let format = theme.get(scope::UI_DATA_STRIP_FORMAT);
+            let lit = theme.get(scope::UI_DATA_STRIP_VIEW_LIT);
+            (
+                format.add_modifier.contains(Modifier::BOLD),
+                [
+                    format.fg,
+                    theme.get(scope::UI_DATA_STRIP_VIEW).fg,
+                    lit.fg,
+                    lit.bg,
+                ],
+            )
+        };
+
+        assert_eq!(
+            shipped_themes().each_ref().map(strip),
+            [
+                (true, [0x8fd18a, 0x838a98, 0xdfe2e8, 0x3e434e]),
+                (true, [0x98c379, 0x636d83, 0xfafafa, 0x333842]),
+            ]
+            .map(|(bold, colors)| (bold, colors.map(|hex| Some(rgb(hex))))),
         );
     }
 

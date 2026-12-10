@@ -6373,6 +6373,10 @@ fn the_view_switch_joins_its_halves() {
 
 /// An unfocused pixel view switch's word, halves, and half words fade toward
 /// the surface as the pane's colors do.
+///
+/// The split under the table shows the file's Structured Text, whose strip
+/// draws a view switch of its own, so the colors come from the table pane's
+/// lane alone.
 #[test]
 fn an_unfocused_pixel_view_switch_fades_with_its_pane() {
     let mut h = shown_in_pixels("orders.json", ORDERS_JSON);
@@ -6380,9 +6384,9 @@ fn an_unfocused_pixel_view_switch_fades_with_its_pane() {
     h.type_action("SplitDown()");
     h.snapshot();
     let words = ["view", "tree", "table"];
-    let drawn: Vec<[u8; 3]> = placed(&h)
+    let drawn: Vec<[u8; 3]> = pane_lane(&h, 0)
         .into_iter()
-        .filter_map(|(_, command)| match command {
+        .filter_map(|command| match command {
             Command::Bar(bar) if bar.corners != 0 => Some(bar.color),
             Command::TextRun(run) if words.contains(&run.text.as_str()) => Some(run.color),
             _ => None,

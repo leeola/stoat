@@ -1,5 +1,13 @@
-use std::{sync::Arc, time::Duration};
-use stoat::{action_handlers, buffer::BufferId, structured, table, test_harness::TestHarness};
+use std::{path::Path, sync::Arc, time::Duration};
+use stoat::{
+    action_handlers,
+    buffer::BufferId,
+    buffer_lifecycle,
+    data_view::DataFormat,
+    structured::{self, ParseFacts},
+    table,
+    test_harness::{self, TestHarness},
+};
 use stoat_action::{SetTheme, ShowDataView, ShowText, SplitRight, TableView};
 
 const ORDERS: &str = "[{\"a\":1}]";
@@ -362,5 +370,108 @@ fn the_stored_colors_reach_only_the_files_editors() {
     assert_eq!(
         (store_colored(&mut h, buffer), reached),
         (vec![true], vec![false]),
+    );
+}
+
+/// The facts each editor of `buffer` holds.
+fn facts(h: &TestHarness, buffer: BufferId) -> Vec<Option<ParseFacts>> {
+    h.stoat
+        .active_workspace()
+        .editors
+        .values()
+        .filter(|editor| editor.buffer_id == buffer)
+        .map(|editor| editor.parse.as_deref().cloned())
+        .collect()
+}
+
+/// Whether each editor of `buffer` holds the store's facts of it.
+fn holds_stored_facts(h: &TestHarness, buffer: BufferId) -> Vec<bool> {
+    let ws = h.stoat.active_workspace();
+    let stored = ws.structured.facts(buffer);
+    ws.editors
+        .values()
+        .filter(|editor| editor.buffer_id == buffer)
+        .map(|editor| {
+            editor
+                .parse
+                .as_ref()
+                .zip(stored)
+                .is_some_and(|(held, stored)| Arc::ptr_eq(held, stored))
+        })
+        .collect()
+}
+
+/// A landed parse gives the file's editor its facts, which count the
+/// document's records and say whether the buffer refuses edits, as a gzip
+/// file's decompressed text does.
+#[test]
+fn a_landed_parse_gives_the_files_editor_its_facts() {
+    let landed = |name: &str, bytes: &[u8]| {
+        let mut h = TestHarness::with_size(120, 30);
+        let path = Path::new("/test").join(name);
+        h.fake_fs().insert_file(&path, bytes);
+        h.open_file(&path);
+        h.settle();
+        buffer_lifecycle::install_pending_opens(&mut h.stoat);
+        h.settle();
+        let buffer = h
+            .stoat
+            .active_workspace()
+            .focused_buffer()
+            .expect("a buffer");
+        facts(&h, buffer)
+    };
+    let read = |read_only| ParseFacts {
+        format: DataFormat::Json,
+        errors: 0,
+        warnings: 0,
+        shape: "1 record".to_string(),
+        read_only,
+    };
+
+    assert_eq!(
+        (
+            landed("a.json", ORDERS.as_bytes()),
+            landed("b.json.gz", &test_harness::gzip(ORDERS.as_bytes())),
+        ),
+        (vec![Some(read(false))], vec![Some(read(true))]),
+    );
+}
+
+/// A split of a Structured Text editor holds the store's facts before any
+/// pump runs, since no landing comes until the text changes.
+#[test]
+fn a_split_of_a_structured_editor_takes_the_stored_facts() {
+    let mut h = TestHarness::with_size(120, 30);
+    let buffer = open(&mut h, "a.json", ORDERS);
+    action_handlers::dispatch(&mut h.stoat, &SplitRight);
+
+    assert_eq!(holds_stored_facts(&h, buffer), [true, true]);
+}
+
+/// A file turned to Text with no table over it leaves the store, and its
+/// editor gives the facts back.
+#[test]
+fn a_buffer_that_leaves_the_store_takes_its_facts_back() {
+    let mut h = TestHarness::with_size(120, 30);
+    let buffer = open(&mut h, "a.json", ORDERS);
+    let held = holds_stored_facts(&h, buffer);
+    action_handlers::dispatch(&mut h.stoat, &ShowText);
+    h.settle();
+
+    assert_eq!((held, facts(&h, buffer)), (vec![true], vec![None]));
+}
+
+/// The store's facts of a file reach only the editors of that file.
+#[test]
+fn the_stored_facts_reach_only_the_files_editors() {
+    let mut h = TestHarness::with_size(120, 30);
+    let other = open(&mut h, "b.txt", "plain\n");
+    action_handlers::dispatch(&mut h.stoat, &SplitRight);
+    let buffer = open(&mut h, "a.json", ORDERS);
+
+    assert_eq!(
+        (holds_stored_facts(&h, buffer), facts(&h, other)),
+        (vec![true], vec![None]),
     );
 }

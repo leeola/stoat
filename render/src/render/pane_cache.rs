@@ -31,9 +31,10 @@
 //! the buffer's read-only kind on it. A save that finds write access lifts the
 //! kind and moves no version, so the key holds the kind.
 //!
-//! A plain editor of a data file shown as Text draws a header strip over its
-//! text. A flip of the buffer between Data View and Text moves no version, so
-//! the key holds the strip.
+//! A plain editor of a data file shown as Text or as Structured Text draws a
+//! header strip over its text. A flip of the buffer between Data View and Text
+//! moves no version, and neither does a parse that lands the facts the
+//! Structured strip reads, so the key holds the strip.
 //!
 //! A changes view paints one diff view per excerpt its window shows. Its key
 //! holds the parts an editor key holds for the focused excerpt, and it folds
@@ -92,8 +93,8 @@ use stoat_state::{
 ///
 /// A terminal pane qualifies too, as [`terminal_cache_key`] describes.
 ///
-/// `strip_metrics` are what the header strip of a data file shown as Text lays
-/// its px out by, as [`data_strip::metrics`] reads them off the frame's scene.
+/// `strip_metrics` are what the header strip of a data file lays its px out
+/// by, as [`data_strip::metrics`] reads them off the frame's scene.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn pane_cache_key(
     pane: &Pane,

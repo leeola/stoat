@@ -2073,7 +2073,10 @@ impl Workspace {
     ///
     /// An editor of a data file in Data View seeds from
     /// [`StructuredDocs::colors`] in place of the tree-sitter tokens, since
-    /// every other editor of the file draws those colors.
+    /// every other editor of the file draws those colors. An editor of a
+    /// structured file the store holds a document of takes its
+    /// [`StructuredDocs::facts`], which reach other editors only when a
+    /// document lands.
     pub fn seeded_editor(
         &self,
         buffer_id: BufferId,
@@ -2082,6 +2085,7 @@ impl Workspace {
     ) -> EditorState {
         let current_version = buffer.read().expect("buffer poisoned").snapshot.version;
         let mut editor = EditorState::new(buffer_id, buffer, executor, self.redraw_notify.clone());
+        editor.parse = self.structured.facts(buffer_id).cloned();
         let channel = self
             .structured
             .colors(buffer_id)

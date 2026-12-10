@@ -3962,7 +3962,7 @@ pub fn status(table: &TableState, compressed: bool) -> TableStatus {
 ///
 /// A document with errors adds their count, so its shape is not taken for a
 /// clean file's.
-fn facts(format: SourceFormat, doc: &Arc<Doc>) -> String {
+pub(crate) fn facts(format: SourceFormat, doc: &Arc<Doc>) -> String {
     let shape = match format {
         SourceFormat::Csv | SourceFormat::Tsv => {
             let cols = counted(doc.columns().len(), "col");
@@ -4045,7 +4045,7 @@ fn catalog_facts(catalog: &Catalog) -> String {
 
 /// `n` and `noun`, the noun plural unless `n` is one, with the count's
 /// thousands grouped by commas, such as `1,200 lines`.
-fn counted(n: usize, noun: &str) -> String {
+pub fn counted(n: usize, noun: &str) -> String {
     match n {
         1 => format!("1 {noun}"),
         n => format!("{} {noun}s", cell_text::grouped(n)),

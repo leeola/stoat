@@ -244,17 +244,19 @@ pub(crate) fn render_pane(
                 editor.foot_list_rows = tray.as_ref().map_or(0, |(_, layout)| {
                     u16::try_from(layout.commits.len()).unwrap_or(u16::MAX)
                 });
-                // A data file shown as Text keeps the head rows for its header
-                // strip, while the pane holds a row of text under them.
+                // A data file shown as Text or as Structured Text keeps the head
+                // rows for its header strip, while the pane holds a row of text
+                // under them.
                 let strip =
                     data_strip::model(editor, buffers, frame.data_view_open).and_then(|model| {
                         let metrics = data_strip::metrics(theme, scene);
                         let head = head_reserve(data_strip::HEAD_PX, metrics);
                         (head.1 < content_area.height).then_some((model, metrics))
                     });
-                (editor.head_px, editor.head_rows) = strip.map_or((0, 0), |(_, metrics)| {
-                    head_reserve(data_strip::HEAD_PX, metrics)
-                });
+                (editor.head_px, editor.head_rows) =
+                    strip.as_ref().map_or((0, 0), |(_, metrics)| {
+                        head_reserve(data_strip::HEAD_PX, *metrics)
+                    });
                 let text_area = text_rows(content_area, editor);
                 let rise = TextRise::of((editor.head_px, editor.head_rows), scene);
                 editor.text_inset = rise.map_or(0, |rise| rise.inset);

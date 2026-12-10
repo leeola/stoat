@@ -12,11 +12,14 @@
 //! The document's tokens also color the file's editors in Data View. They fill
 //! the token channel that a tree-sitter parse fills for any other file, so a
 //! key, a quote, and a value each draw as the reader read them.
+//!
+//! Each editor of the file also holds the document's [`ParseFacts`], which the
+//! header strip of its Structured Text reads.
 
 use crate::{
     app::Stoat,
     buffer::{BufferId, SharedBuffer, TextBufferSnapshot},
-    data_view::{self, Presentation},
+    data_view::{self, DataFormat, Presentation},
     data_yaml,
     display_map::{BufferSemanticTokens, HighlightStyleInterner, syntax_theme::SyntaxStyles},
     editor_state::{EditorId, EditorState},
@@ -31,7 +34,10 @@ use std::{
     sync::Arc,
 };
 use stoat_config::DataOpen;
-use stoat_kit::doc::{Doc, DocError, token::TokenKind};
+use stoat_kit::{
+    doc::{Doc, DocError, problem::Level, token::TokenKind},
+    value::Kind,
+};
 use stoat_language::LanguageRegistry;
 use stoat_scheduler::Executor;
 use tokio::sync::Notify;
@@ -44,6 +50,27 @@ use tokio::sync::Notify;
 #[derive(Default)]
 pub struct StructuredDocs {
     entries: HashMap<BufferId, Entry>,
+}
+
+/// What the header strip of Structured Text says about the last document
+/// parsed from its buffer.
+///
+/// An editor holds them in [`EditorState::parse`], and its pane's cache key
+/// hashes them, so a landing that changes them repaints the strip.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct ParseFacts {
+    pub format: DataFormat,
+    /// The problems where the text breaks its format's grammar.
+    pub errors: usize,
+    /// The problems where the text reads as written but holds something its
+    /// format does not define, such as a comment in JSON.
+    pub warnings: usize,
+    /// The document's shape as a count or a name, such as `1,200 records` for
+    /// a list at the root or `struct Theme` for a named RON struct.
+    pub shape: String,
+    /// Whether the buffer refuses edits, as a gzip file's decompressed text
+    /// does.
+    pub read_only: bool,
 }
 
 /// What the store holds of a buffer for a reader of one version of its text.
@@ -71,6 +98,8 @@ struct Entry {
     /// Its anchors carry it across the edits made since its parse, so it
     /// stays in place until the next document lands.
     channel: Option<BufferSemanticTokens>,
+    /// The facts of the last document, which each editor of the buffer holds.
+    facts: Option<Arc<ParseFacts>>,
     /// Whether an editor showed the buffer in Data View at the last pump.
     shown: bool,
     /// The parse that is out, which answers with the version it parsed.
@@ -82,16 +111,19 @@ struct Entry {
     wanted: Option<u64>,
 }
 
-/// A document a parse read, with the token channel of its text.
+/// A document a parse read, with the token channel of its text and its facts.
 struct Parsed {
     doc: Arc<Doc>,
     channel: BufferSemanticTokens,
+    facts: ParseFacts,
 }
 
-/// How a buffer's text parses into a document and its colors.
+/// How a buffer's text parses into a document, its colors, and its facts.
 struct Reader<'a> {
     path: &'a Path,
     format: SourceFormat,
+    /// Whether the buffer refuses edits.
+    read_only: bool,
     /// The editor's languages, whose YAML grammar a YAML text parses with.
     languages: &'a LanguageRegistry,
     /// The theme's syntax styles, which the document's tokens draw in.
@@ -135,6 +167,12 @@ impl StructuredDocs {
         self.entries.get(&buffer)?.colors()
     }
 
+    /// The facts of the last document parsed from `buffer`, or `None` for a
+    /// buffer with no document.
+    pub fn facts(&self, buffer: BufferId) -> Option<&Arc<ParseFacts>> {
+        self.entries.get(&buffer)?.facts.as_ref()
+    }
+
     /// Re-point every token channel the store keeps at `interner`.
     ///
     /// Called on a theme switch, so that an editor seeded from a kept channel
@@ -150,6 +188,40 @@ impl StructuredDocs {
     }
 }
 
+impl ParseFacts {
+    /// The facts of `doc`, the document of a buffer's text read as `format`.
+    ///
+    /// A list at the root reads its records, such as `1,200 records`. Any
+    /// other root reads the first fact of the shape a table's status row
+    /// gives it, such as `struct Theme` or `1 object`.
+    fn of(doc: &Arc<Doc>, format: SourceFormat, read_only: bool) -> ParseFacts {
+        let count = |level: Level| {
+            doc.problems()
+                .iter()
+                .filter(|problem| problem.level == level)
+                .count()
+        };
+        let shape = match doc.root().kind() {
+            Kind::List => table::counted(doc.record_count(), "record"),
+            _ => {
+                let facts = table::facts(format, doc);
+                facts
+                    .split(" \u{b7} ")
+                    .next()
+                    .unwrap_or_default()
+                    .to_string()
+            },
+        };
+        ParseFacts {
+            format: data_format(format),
+            errors: count(Level::Error),
+            warnings: count(Level::Warning),
+            shape,
+            read_only,
+        }
+    }
+}
+
 impl Entry {
     /// The channel that colors the buffer's editors, while one shows the
     /// buffer in Data View.
@@ -159,15 +231,21 @@ impl Entry {
 
     /// Takes in the parse that landed, answering whether one did.
     ///
-    /// A parse that read the text replaces the document and its channel, and
-    /// one that failed leaves both in place.
+    /// A parse that read the text replaces the document, its channel, and its
+    /// facts, and one that failed leaves all three in place.
     fn land(&mut self, redraw: &Arc<Notify>) -> bool {
         let Some((version, parsed)) = self.job.poll(redraw) else {
             return false;
         };
-        if let Ok(Parsed { doc, channel }) = parsed {
+        if let Ok(Parsed {
+            doc,
+            channel,
+            facts,
+        }) = parsed
+        {
             self.doc = Some((version, doc));
             self.channel = Some(channel);
+            self.facts = Some(Arc::new(facts));
         }
         true
     }
@@ -227,7 +305,7 @@ impl Entry {
             .file_name()
             .map(|name| name.to_string_lossy().into_owned())
             .unwrap_or_default();
-        let format = reader.format;
+        let (format, read_only) = (reader.format, reader.read_only);
         let yaml = data_yaml::grammar(reader.languages);
         let styles = reader.styles.clone();
 
@@ -236,7 +314,12 @@ impl Entry {
             let parsed = table::read_doc(&name, text, format, yaml.as_deref()).map(|doc| {
                 let doc = doc.at_revision(version);
                 let channel = channel(&doc, &snapshot, &styles);
-                Parsed { doc, channel }
+                let facts = ParseFacts::of(&doc, format, read_only);
+                Parsed {
+                    doc,
+                    channel,
+                    facts,
+                }
             });
             (version, parsed)
         });
@@ -259,6 +342,9 @@ impl Entry {
 /// buffer in Data View, and the last channel colors them when the buffer turns
 /// to Data View. When it turns away, its editors take the tree-sitter colors
 /// back.
+///
+/// Each landing gives the buffer's editors the document's facts, and a buffer
+/// that leaves the store takes them back from its editors.
 ///
 /// Answers whether a parse started or landed, so a caller that drives the
 /// pumps to rest runs a started parse to its landing.
@@ -285,6 +371,13 @@ pub fn pump(stoat: &mut Stoat) -> bool {
         })
         .map(|(buffer, _)| *buffer)
         .collect();
+    let gone: Vec<BufferId> = ws
+        .structured
+        .entries
+        .keys()
+        .filter(|buffer| !read.contains_key(buffer))
+        .copied()
+        .collect();
     ws.structured
         .entries
         .retain(|buffer, _| read.contains_key(buffer));
@@ -298,6 +391,7 @@ pub fn pump(stoat: &mut Stoat) -> bool {
         let reader = Reader {
             path,
             format,
+            read_only: ws.buffers.read_only(buffer).is_some(),
             languages: language_registry,
             styles: syntax_styles,
         };
@@ -305,6 +399,9 @@ pub fn pump(stoat: &mut Stoat) -> bool {
         let landed = entry.land(redraw_notify);
         let started = entry.advance(&source, &reader, executor, redraw_notify);
         moved |= landed || started;
+        if landed {
+            note(&mut ws.editors, buffer, entry.facts.as_ref());
+        }
 
         let turned = shown && !entry.shown;
         entry.shown = shown;
@@ -317,6 +414,9 @@ pub fn pump(stoat: &mut Stoat) -> bool {
         if let Some(tokens) = ws.buffers.tokens_for(buffer) {
             install(&mut ws.editors, buffer, tokens);
         }
+    }
+    for buffer in gone {
+        note(&mut ws.editors, buffer, None);
     }
     moved
 }
@@ -334,6 +434,21 @@ fn install(
         editor
             .display_map
             .set_semantic_token_channel(buffer, channel.clone(), true);
+    }
+}
+
+/// Gives each editor of `buffer` the facts `facts`, or takes its facts away
+/// for `None`.
+fn note(
+    editors: &mut SlotMap<EditorId, EditorState>,
+    buffer: BufferId,
+    facts: Option<&Arc<ParseFacts>>,
+) {
+    for editor in editors
+        .values_mut()
+        .filter(|editor| editor.buffer_id == buffer)
+    {
+        editor.parse = facts.cloned();
     }
 }
 
@@ -414,11 +529,93 @@ fn stem(kind: TokenKind) -> &'static str {
     }
 }
 
+/// The data format of a file whose text reads as `format`, which the same
+/// extension gives.
+fn data_format(format: SourceFormat) -> DataFormat {
+    match format {
+        SourceFormat::Csv => DataFormat::Csv,
+        SourceFormat::Tsv => DataFormat::Tsv,
+        SourceFormat::Json => DataFormat::Json,
+        SourceFormat::Jsonc => DataFormat::Jsonc,
+        SourceFormat::Json5 => DataFormat::Json5,
+        SourceFormat::Ndjson => DataFormat::Ndjson,
+        SourceFormat::Ron => DataFormat::Ron,
+        SourceFormat::Yaml => DataFormat::Yaml,
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::stem;
-    use crate::display_map::syntax_theme;
+    use super::{ParseFacts, data_format, stem};
+    use crate::{
+        data_view::DataFormat,
+        display_map::syntax_theme,
+        table::{self, SourceFormat},
+    };
+    use std::sync::Arc;
     use stoat_kit::doc::token::TokenKind;
+
+    /// The facts count a document's errors and warnings apart, and read a
+    /// list root's records, a named RON struct's name, and any other root as
+    /// one object.
+    #[test]
+    fn the_facts_count_problems_by_level_and_read_the_shape() {
+        let facts = |format, text: &str| {
+            let doc = table::read_doc("a", Arc::from(text), format, None).expect("the text reads");
+            ParseFacts::of(&doc, format, false)
+        };
+        let read = |format, errors, warnings, shape: &str| ParseFacts {
+            format,
+            errors,
+            warnings,
+            shape: shape.to_string(),
+            read_only: false,
+        };
+
+        assert_eq!(
+            [
+                facts(SourceFormat::Json, "[{\"a\": 1}, {\"a\": 2}, {\"a\": 3}]"),
+                facts(SourceFormat::Json, "// a\n{\"a\": [1,],}"),
+                facts(SourceFormat::Ron, "Theme(name: \"a\", dark: true)"),
+                facts(SourceFormat::Ndjson, "{\"a\": 1}\n{\"a\": 2}\n"),
+            ],
+            [
+                read(DataFormat::Json, 0, 0, "3 records"),
+                read(DataFormat::Json, 2, 1, "1 object"),
+                read(DataFormat::Ron, 0, 0, "struct Theme"),
+                read(DataFormat::Ndjson, 0, 0, "2 records"),
+            ],
+        );
+    }
+
+    /// Each source format reads as the data format of the same extension.
+    #[test]
+    fn each_source_format_reads_as_its_data_format() {
+        let formats = [
+            SourceFormat::Csv,
+            SourceFormat::Tsv,
+            SourceFormat::Json,
+            SourceFormat::Jsonc,
+            SourceFormat::Json5,
+            SourceFormat::Ndjson,
+            SourceFormat::Ron,
+            SourceFormat::Yaml,
+        ];
+
+        assert_eq!(
+            formats.map(data_format),
+            [
+                DataFormat::Csv,
+                DataFormat::Tsv,
+                DataFormat::Json,
+                DataFormat::Jsonc,
+                DataFormat::Json5,
+                DataFormat::Ndjson,
+                DataFormat::Ron,
+                DataFormat::Yaml,
+            ],
+        );
+    }
 
     /// Each kind draws through a key the syntax theme knows, so no token goes
     /// uncolored for a misspelled key.

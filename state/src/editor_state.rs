@@ -9,6 +9,7 @@ use crate::{
     minimap::density::Density,
     multi_buffer::{MultiBuffer, ShownRange},
     selection::SelectionsCollection,
+    structured::ParseFacts,
 };
 use ratatui::layout::Rect;
 use serde::{Deserialize, Serialize};
@@ -397,6 +398,12 @@ pub struct EditorState {
     /// this far under the last head row instead, and the pane's pool region
     /// starts its pages there too. Transient render state, not persisted.
     pub text_inset: u8,
+    /// The facts of the last document the structured store parsed from the
+    /// editor's buffer, which the header strip of Structured Text reads.
+    ///
+    /// `None` before the first document lands and while no view reads the
+    /// buffer. Transient state, not persisted.
+    pub parse: Option<Arc<ParseFacts>>,
     /// Where a conflict view's MergeGrid placed its columns in the last
     /// render, which the status row splits its runs under.
     ///
@@ -493,6 +500,7 @@ impl EditorState {
             head_px: 0,
             head_rows: 0,
             text_inset: 0,
+            parse: None,
             conflict_layout: None,
             cursor_screen_cell: None,
             ghost_cursor_cell: None,

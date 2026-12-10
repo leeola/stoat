@@ -108,6 +108,9 @@ theme default_dark {
     ui.data.strip.rule.fg = subtle;
     ui.data.strip.gap.fg = muted;
     ui.data.strip.key.fg = info;
+    ui.data.strip.format = { fg: success, modifiers: [bold] };
+    ui.data.strip.view.fg = muted;
+    ui.data.strip.view.lit = { fg: text, bg: subtle };
     ui.data.chip = { fg: info, bg: subtle };
 
     ui.walkthrough.focus.fg = danger;
@@ -474,6 +477,9 @@ theme ermine_night inherits default_dark {
     ui.data.strip.rule.fg = divider;
     ui.data.strip.gap.fg = strong;
     ui.data.strip.key.fg = info;
+    ui.data.strip.format = { fg: green, modifiers: [bold] };
+    ui.data.strip.view.fg = dark_gray;
+    ui.data.strip.view.lit = { fg: white, bg: strong };
     ui.data.chip = { fg: info, bg: tint_internal };
 
     ui.blame.column.bg = blame_surface;
