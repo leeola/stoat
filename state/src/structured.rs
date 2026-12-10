@@ -22,7 +22,10 @@
 //!
 //! The same size notes stand at the ends of the lines in Data View, each on
 //! the line that opens its container, as the editors'
-//! [`LineMarks`](crate::line_marks::LineMarks).
+//! [`LineMarks`](crate::line_marks::LineMarks). A RON file's lines read the
+//! Rust types their text spells in their place. A line whose value breaks its
+//! siblings' shape reads the tree view's schema note there as a warning, such
+//! as `▲ only in 2 of 3`.
 
 use crate::{
     app::Stoat,
@@ -42,6 +45,7 @@ use crate::{
 use slotmap::SlotMap;
 use std::{
     any::TypeId,
+    cmp::Reverse,
     collections::{BTreeMap, HashMap},
     hash::{DefaultHasher, Hash, Hasher},
     iter, mem,
@@ -51,7 +55,7 @@ use std::{
 };
 use stoat_config::DataOpen;
 use stoat_kit::{
-    doc::{Doc, DocError, Form, Format, NodeRef, problem::Level, token::TokenKind},
+    doc::{Doc, DocError, Format, NodeRef, problem::Level, token::TokenKind},
     shape,
     value::Kind,
 };
@@ -81,6 +85,16 @@ const LIST_SHOWN: usize = 3;
 /// The items the fold key on a list's closing line brings out of the list's
 /// folded tail.
 const LIST_PAGE: usize = 200;
+
+/// The most notes one line of a data file keeps, more than fit after the
+/// line's text in a pane.
+///
+/// A minified file has every note on its one line, and an editor reads a
+/// line's notes again at each paint, so the cap bounds that read.
+const NOTES_PER_LINE: usize = 8;
+
+/// The mark before a schema note, the tree view's up triangle.
+const SCHEMA_NOTE_MARK: &str = "\u{25b2} ";
 
 /// The last document of each structured buffer that a view of the workspace
 /// reads.
@@ -176,7 +190,7 @@ struct Entry {
     /// The fold ranges of the last document, which each editor of the buffer
     /// holds as creases while one shows the buffer in Data View.
     folds: Option<Folds>,
-    /// The size notes of the last document, which each editor of the buffer
+    /// The line notes of the last document, which each editor of the buffer
     /// draws while one shows the buffer in Data View.
     marks: Option<Arc<LineMarks>>,
     /// Whether an editor showed the buffer in Data View at the last pump.
@@ -191,7 +205,7 @@ struct Entry {
 }
 
 /// A document a parse read, with the token channel of its text, its facts,
-/// its fold ranges, and its size notes.
+/// its fold ranges, and its line notes.
 struct Parsed {
     doc: Arc<Doc>,
     channel: BufferSemanticTokens,
@@ -441,7 +455,7 @@ impl Entry {
                 let channel = channel(&doc, &snapshot, &styles);
                 let facts = ParseFacts::of(&doc, format);
                 let folds = Folds::of(&doc, &snapshot);
-                let marks = size_marks(&doc, &snapshot, version);
+                let marks = doc_marks(&doc, &snapshot, version);
                 Parsed {
                     doc,
                     channel,
@@ -513,7 +527,7 @@ impl Folds {
 /// no tail, and drops each editor's record of a tail whose fold is gone.
 ///
 /// While an editor shows the buffer in Data View, every editor of the buffer
-/// also draws the size notes of the last document, and it gives them up when
+/// also draws the line notes of the last document, and it gives them up when
 /// the buffer turns away or leaves the store.
 ///
 /// Answers whether a parse started or landed, so a caller that drives the
@@ -1019,86 +1033,115 @@ fn long_lists(doc: &Arc<Doc>, snapshot: &TextBufferSnapshot) -> Vec<Tail> {
         .collect()
 }
 
-/// The size note of each container of `doc`, anchored in `snapshot`, the text
-/// it was read from at buffer version `revision`.
+/// The notes of `doc` at the ends of its lines, anchored in `snapshot`, the
+/// text it was read from at buffer version `revision`.
 ///
-/// A note stands at its container's opening bracket. A container that the
-/// text opens with no bracket, such as a YAML block, has its note at the start
-/// of its entry, so a block under a key notes the key's line.
-fn size_marks(doc: &Arc<Doc>, snapshot: &TextBufferSnapshot, revision: u64) -> LineMarks {
+/// Each node notes what [`quiet_note`] reads of it, at its opening bracket,
+/// or at the start of its entry for a node the text opens with no bracket,
+/// such as a YAML block under a key. Each schema note of [`shape::doc_notes`]
+/// is a warning at the start of its node's entry, behind the tree view's up
+/// triangle, such as `▲ only in 2 of 3`.
+///
+/// A line keeps at most [`NOTES_PER_LINE`] notes, the heaviest first and
+/// then in text order.
+fn doc_marks(doc: &Arc<Doc>, snapshot: &TextBufferSnapshot, revision: u64) -> LineMarks {
     let ron = doc.format() == Format::Ron;
-    let mut found: Vec<(usize, String)> = noted_containers(doc)
-        .filter_map(|node| {
-            let text = size_text(&node, ron)?;
-            let at = node
-                .open_bracket()
-                .map_or(node.entry_span().start, |open| open.start);
-            Some((at, text))
-        })
-        .collect();
-    found.sort_by_key(|(at, _)| *at);
+    let quiet = noted_nodes(doc).filter_map(|node| {
+        let text = quiet_note(&node, ron)?;
+        let at = node
+            .open_bracket()
+            .map_or(node.entry_span().start, |open| open.start);
+        Some((at, NoteKind::Quiet, text))
+    });
+    let schema = shape::doc_notes(doc).into_iter().filter_map(|note| {
+        let at = doc.get(note.node)?.entry_span().start;
+        Some((
+            at,
+            NoteKind::Warning,
+            format!("{SCHEMA_NOTE_MARK}{}", note.text),
+        ))
+    });
+    let found = cap_lines(quiet.chain(schema).collect(), &snapshot.visible_text);
 
-    let offsets: Vec<usize> = found.iter().map(|(at, _)| *at).collect();
+    let offsets: Vec<usize> = found.iter().map(|(at, ..)| *at).collect();
     let notes = snapshot
         .anchors_at_batch(&offsets, Bias::Right)
         .into_iter()
         .zip(found)
-        .map(|(at, (_, text))| LineNote {
-            at,
-            kind: NoteKind::Quiet,
-            text,
-        })
+        .map(|(at, (_, kind, text))| LineNote { at, kind, text })
         .collect();
     LineMarks { revision, notes }
 }
 
-/// The size a container's note reads, or `None` for a container that reads
-/// none.
+/// The notes of `found` that their lines of `rope` keep, at most
+/// [`NOTES_PER_LINE`] a line, in text order.
 ///
-/// A container of a RON document, `ron`, reads its Rust type and its count as
-/// [`shape::type_note`] writes them, such as `struct Theme · 7 fields` or
-/// `map · 2`. The fields of a struct named by a tag read the tag's note, and a
-/// tuple reads no size. Any other container reads its [`shape::size_note`].
-fn size_text(node: &NodeRef, ron: bool) -> Option<String> {
-    if !ron {
-        return shape::size_note(node);
-    }
-    if node.form() == Form::Tuple {
-        return None;
-    }
+/// A line keeps its heaviest notes first, and of one kind the earliest, so it
+/// keeps the notes it draws.
+fn cap_lines(found: Vec<(usize, NoteKind, String)>, rope: &Rope) -> Vec<(usize, NoteKind, String)> {
+    let mut lined: Vec<(u32, (usize, NoteKind, String))> = found
+        .into_iter()
+        .map(|note| (rope.offset_to_point(note.0).row, note))
+        .collect();
+    lined.sort_by_key(|(line, (at, kind, _))| (*line, Reverse(*kind), *at));
 
-    let named = node
-        .parent()
-        .filter(|parent| parent.tag().is_some_and(|tag| tag != "Some"));
-    shape::type_note(named.as_ref().unwrap_or(node))
+    let mut kept = Vec::with_capacity(lined.len());
+    let mut last_line = None;
+    let mut on_line = 0;
+    for (line, note) in lined {
+        on_line = if last_line == Some(line) {
+            on_line + 1
+        } else {
+            1
+        };
+        last_line = Some(line);
+        if on_line <= NOTES_PER_LINE {
+            kept.push(note);
+        }
+    }
+    kept.sort_by_key(|(at, ..)| *at);
+    kept
 }
 
-/// Each object and array of `doc`, in document order.
+/// The quiet note `node` reads at the end of its line, or `None` for a node
+/// that reads none.
+///
+/// A node of a RON document, `ron`, reads the Rust type its text spells, as
+/// [`shape::type_note`] writes it, such as `struct Theme · 7 fields`,
+/// `tuple (u8, u8)`, or `Option::Some`. A node of any other format reads its
+/// size, as [`shape::size_note`] writes it for a container.
+fn quiet_note(node: &NodeRef, ron: bool) -> Option<String> {
+    if ron {
+        shape::type_note(node)
+    } else {
+        shape::size_note(node)
+    }
+}
+
+/// Each node of `doc` whose line can hold its note, in document order.
 ///
 /// A container whose text holds no line break is not walked into, since what
 /// it holds shares its line, so a minified file answers its root alone. A
-/// tagged value is walked through to its payload.
-fn noted_containers(doc: &Arc<Doc>) -> impl Iterator<Item = NodeRef> {
+/// tagged value is always walked into, and its payload takes the same rule.
+fn noted_nodes(doc: &Arc<Doc>) -> impl Iterator<Item = NodeRef> {
     let doc = Arc::clone(doc);
     let mut nodes = vec![doc.root()];
     iter::from_fn(move || {
-        while let Some(node) = nodes.pop() {
-            match node.kind() {
-                Kind::Tagged => nodes.extend(node.payload()),
-                Kind::List | Kind::Record => {
-                    let spans_lines = doc
-                        .text()
-                        .get(node.span())
-                        .is_some_and(|text| text.contains('\n'));
-                    if spans_lines {
-                        nodes.extend(node.children().into_iter().rev());
-                    }
-                    return Some(node);
-                },
-                _ => {},
-            }
+        let node = nodes.pop()?;
+        match node.kind() {
+            Kind::Tagged => nodes.extend(node.payload()),
+            Kind::List | Kind::Record => {
+                let spans_lines = doc
+                    .text()
+                    .get(node.span())
+                    .is_some_and(|text| text.contains('\n'));
+                if spans_lines {
+                    nodes.extend(node.children().into_iter().rev());
+                }
+            },
+            _ => {},
         }
-        None
+        Some(node)
     })
 }
 
@@ -1212,7 +1255,9 @@ fn data_format(format: SourceFormat) -> DataFormat {
 
 #[cfg(test)]
 mod tests {
-    use super::{FOLD_LIMIT, ParseFacts, data_format, fold_ranges, size_marks, stem};
+    use super::{
+        FOLD_LIMIT, NOTES_PER_LINE, ParseFacts, data_format, doc_marks, fold_ranges, stem,
+    };
     use crate::{
         buffer::{BufferId, TextBuffer},
         data_view::DataFormat,
@@ -1375,10 +1420,10 @@ mod tests {
 
     /// Each container notes its size on the line its bracket opens. A record
     /// on one line notes itself alone, and a RON container reads its Rust
-    /// type, with a tuple left unnoted.
+    /// type.
     #[test]
     fn each_container_notes_its_size_on_the_line_that_opens_it() {
-        let json = "[\n  {\n    \"id\": 1,\n    \"tags\": [\"a\", \"b\"],\n    \"none\": []\n  },\n  {\"id\": 2, \"tags\": [[1]]}\n]";
+        let json = "[\n  {\n    \"id\": 1,\n    \"tags\": [\"a\", \"b\"],\n    \"none\": []\n  },\n  {\"id\": 2, \"tags\": [[1]], \"none\": []}\n]";
         let ron = "Theme(\n    name: \"a\",\n    colors: {\n        \"bg\": (1, 2),\n    },\n    sizes: [1, 2, 3],\n    pad: (1, 2),\n)";
         let quiet = |line, text: &str| (line, NoteKind::Quiet, text.to_string());
 
@@ -1393,23 +1438,112 @@ mod tests {
                     quiet(1, "$[0] \u{b7} 3 keys"),
                     quiet(3, "2 items"),
                     quiet(4, "empty array"),
-                    quiet(6, "$[1] \u{b7} 2 keys"),
+                    quiet(6, "$[1] \u{b7} 3 keys"),
                 ],
                 vec![
                     quiet(0, "struct Theme \u{b7} 4 fields"),
                     quiet(2, "map \u{b7} 1"),
+                    quiet(3, "tuple (u8, u8)"),
                     quiet(5, "list \u{b7} 3"),
+                    quiet(6, "tuple (u8, u8)"),
                 ],
             ),
         );
     }
 
-    /// The size notes of `text` read as `format`, each as the line it stands
+    /// A RON value notes the Rust type its text spells. A named struct notes
+    /// its name on its tag's line, and its fields read none of their own.
+    #[test]
+    fn a_ron_value_notes_the_rust_type_it_spells() {
+        let ron = r##"(
+    pad: (1, 300),
+    accent: Some("x"),
+    missing: None,
+    banner: r#"a "b""#,
+    shadow: Tucked,
+    drop: Drop(14, 32),
+    panel: Panel(
+        radius: 2,
+    ),
+)"##;
+        let quiet = |line, text: &str| (line, NoteKind::Quiet, text.to_string());
+
+        assert_eq!(
+            notes(SourceFormat::Ron, ron),
+            [
+                quiet(0, "struct \u{b7} 7 fields"),
+                quiet(1, "tuple (u8, u16)"),
+                quiet(2, "Option::Some"),
+                quiet(3, "Option::None"),
+                quiet(4, "raw string: quotes inside, no escapes"),
+                quiet(5, "unit variant"),
+                quiet(6, "tuple variant"),
+                quiet(7, "struct Panel \u{b7} 1 field"),
+            ],
+        );
+    }
+
+    /// A key that one record of three holds notes that record's line as a
+    /// warning behind the tree view's up triangle, in place of its size.
+    #[test]
+    fn a_key_missing_from_most_records_notes_its_line_as_a_warning() {
+        let json = "[\n  {\"id\": 1},\n  {\"id\": 2, \"coupon\": \"x\"},\n  {\"id\": 3}\n]";
+        let quiet = |line, text: &str| (line, NoteKind::Quiet, text.to_string());
+
+        assert_eq!(
+            notes(SourceFormat::Json, json),
+            [
+                quiet(0, "array \u{b7} 3 objects"),
+                quiet(1, "$[0] \u{b7} 1 key"),
+                (2, NoteKind::Warning, "\u{25b2} only in 1 of 3".to_string()),
+                quiet(3, "$[2] \u{b7} 1 key"),
+            ],
+        );
+    }
+
+    /// An integer above 2^53 notes as a warning that it shows as typed, and
+    /// 2^53 itself notes nothing.
+    #[test]
+    fn a_number_past_two_to_the_53_notes_that_it_shows_as_typed() {
+        let json = "{\n  \"edge\": 9007199254740992,\n  \"big\": 9007199254740993\n}";
+
+        assert_eq!(
+            notes(SourceFormat::Json, json),
+            [
+                (0, NoteKind::Quiet, "object \u{b7} 2 keys".to_string()),
+                (
+                    2,
+                    NoteKind::Warning,
+                    "\u{25b2} above 2^53: shown as typed, never rounded".to_string()
+                ),
+            ],
+        );
+    }
+
+    /// A minified file keeps [`NOTES_PER_LINE`] notes on its one line, its
+    /// warnings ahead of the array's size and in text order.
+    #[test]
+    fn a_line_keeps_its_heaviest_notes_up_to_the_cap() {
+        let records: Vec<String> = (0..12).map(|key| format!("{{\"k{key}\": 1}}")).collect();
+        let json = format!("[{}]", records.join(", "));
+        let warning = "\u{25b2} only in 1 of 12";
+
+        assert_eq!(
+            notes(SourceFormat::Json, &json),
+            [(
+                0,
+                NoteKind::Warning,
+                [warning; NOTES_PER_LINE].join(" \u{b7} ")
+            )],
+        );
+    }
+
+    /// The line notes of `text` read as `format`, each as the line it stands
     /// on, its kind, and its text.
     fn notes(format: SourceFormat, text: &str) -> Vec<(u32, NoteKind, String)> {
         let doc = table::read_doc("a", Arc::from(text), format, None).expect("the text reads");
         let buffer = TextBuffer::with_text(BufferId::new(0), text);
-        let marks = size_marks(&doc, &buffer.snapshot, 1);
+        let marks = doc_marks(&doc, &buffer.snapshot, 1);
         let multi = MultiBuffer::singleton(Arc::new(RwLock::new(buffer)));
         marks.notes_in(&multi.snapshot(), 0..u32::MAX)
     }

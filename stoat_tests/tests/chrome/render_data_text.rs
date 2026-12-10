@@ -50,6 +50,10 @@ const CURSOR_FILL: [u8; 3] = [0x1b, 0x1e, 0x24];
 /// a quiet line-end note draws in.
 const NOTE: [u8; 3] = [0x5b, 0x61, 0x6d];
 
+/// ermine_night's `ui.diagnostic.warning`, the StructText board's `#e8bd6a`,
+/// which a schema note draws in.
+const WARNING: [u8; 3] = [0xe8, 0xbd, 0x6a];
+
 /// The sixteenths of a 9 px cell that the board's 24 px gap before a
 /// line-end note takes.
 const NOTE_GAP: i16 = 43;
@@ -728,7 +732,10 @@ fn the_root_array_line_notes_its_size_in_px() {
             row
         ),
         (
-            vec![([0, -9], note_run(16 + NOTE_GAP, "array \u{b7} 60 objects"))],
+            vec![(
+                [0, -9],
+                note_run(16 + NOTE_GAP, "array \u{b7} 60 objects", NOTE)
+            )],
             format!("[{}", " ".repeat(39)),
         ),
     );
@@ -751,7 +758,31 @@ fn a_pooled_page_draws_the_same_notes() {
 
     assert_eq!(
         marks_at(page, [gutter, 0]),
-        [([0, 0], note_run(16 + NOTE_GAP, "array \u{b7} 60 objects"))],
+        [(
+            [0, 0],
+            note_run(16 + NOTE_GAP, "array \u{b7} 60 objects", NOTE)
+        )],
+    );
+}
+
+/// A key that one record of three holds notes that record's line as the
+/// StructText board draws a schema note, one italic caption run in the
+/// warning color behind the tree view's up triangle, 24 px past the line.
+#[test]
+fn a_schema_note_draws_in_the_warning_color() {
+    let line = "  {\"id\": 2, \"coupon\": \"x\"},";
+    let text = format!("[\n  {{\"id\": 1}},\n{line}\n  {{\"id\": 3}}\n]\n");
+    let mut h = in_pixels(120, "orders.json", text.as_bytes());
+    h.snapshot();
+    let [x, y] = text_origin(&h);
+    let col = line.len() as i16 * 16 + NOTE_GAP;
+
+    assert_eq!(
+        marks_at(
+            decode_stream(&h.stoat.apc_scene.all_bytes()),
+            [x, y + 2 * 16]
+        ),
+        [([0, -9], note_run(col, "\u{25b2} only in 1 of 3", WARNING))],
     );
 }
 
@@ -1097,19 +1128,19 @@ fn order_chip() -> [Command; 2] {
 fn folded_order() -> Vec<Command> {
     [
         order_chip().to_vec(),
-        vec![note_run(19 * 16 + NOTE_GAP, "object \u{b7} 2 keys")],
+        vec![note_run(19 * 16 + NOTE_GAP, "object \u{b7} 2 keys", NOTE)],
     ]
     .concat()
 }
 
-/// A quiet line-end note reading `text`, `col` sixteenths from the text's
-/// left, at the caption size, which the harness draws at a full cell.
-fn note_run(col: i16, text: &str) -> Command {
+/// A line-end note reading `text` in `color`, `col` sixteenths from the
+/// text's left, at the caption size, which the harness draws at a full cell.
+fn note_run(col: i16, text: &str, color: [u8; 3]) -> Command {
     Command::TextRun(TextRunCommand {
         col,
         row: 0,
         scale: 256,
-        color: NOTE,
+        color,
         bg: None,
         bold: false,
         italic: true,

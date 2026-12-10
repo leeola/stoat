@@ -687,9 +687,12 @@ fn noted(text: &str, at: &[usize], notes: &[&str]) -> Vec<String> {
     rows
 }
 
-/// The rows Data View draws for [`ORDERS`].
+/// The rows Data View draws for [`ORDERS`]. Each of the six keys that only the
+/// third order holds notes its line as a warning.
 fn orders() -> Vec<String> {
-    noted(ORDERS, &[0, 1, 2, 3, 12], &ORDERS_NOTES)
+    let third_alone = ["\u{25b2} only in 1 of 4"; 6];
+    let notes = [&ORDERS_NOTES[..4], &third_alone, &ORDERS_NOTES[4..]].concat();
+    noted(ORDERS, &[0, 1, 2, 3, 5, 6, 7, 8, 9, 10, 12], &notes)
 }
 
 /// The rows Data View draws for [`ORDERS_THIRD_FOLDED`], each order's note on
