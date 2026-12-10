@@ -7,7 +7,12 @@
 //! meta line, the first paragraph of the message, and the keys that act on the
 //! commit.
 
-use crate::render::{TypeScale, paint::style_rgb, popout, screen};
+use crate::render::{
+    TypeScale, cursor_popup,
+    paint::style_rgb,
+    pane::{self, OverlayRise},
+    popout, screen,
+};
 use ratatui::{
     buffer::Buffer,
     layout::Rect,
@@ -84,6 +89,9 @@ struct Spot {
     x: u16,
     /// The card's width in columns.
     width: u16,
+    /// The focused pane's text rows and the logical px its risen text stands
+    /// under the row above it, when that pane shows the card's editor.
+    risen: Option<(Rect, u8)>,
 }
 
 /// Paint the Blame Card under the cursor's line, or over it when the pane has
@@ -99,6 +107,7 @@ pub(crate) fn render_blame_card(stoat: &mut Stoat, buf: &mut Buffer, scene: &mut
     }
     let now_epoch = commit_picker::now_epoch(&stoat.executor);
     let nudged = scene.live() && stoat.stoatty_protocol >= NUDGE_PROTOCOL;
+    let risen = cursor_popup::focused_text_rows(stoat);
     let Stoat {
         blame_card,
         workspaces,
@@ -132,6 +141,9 @@ pub(crate) fn render_blame_card(stoat: &mut Stoat, buf: &mut Buffer, scene: &mut
         line: (*span.rows.start(), *span.rows.end()),
         x,
         width: CARD_COLS.min(text.right().saturating_sub(x)),
+        risen: risen
+            .filter(|(editor, ..)| *editor == card.editor)
+            .map(|(_, rows, inset)| (rows, inset)),
     };
     let fill = theme
         .try_get(scope::UI_SURFACE_RAISED)
@@ -146,7 +158,8 @@ pub(crate) fn render_blame_card(stoat: &mut Stoat, buf: &mut Buffer, scene: &mut
 /// cell grid.
 ///
 /// The box touches one row more than its text, so it needs one more row of
-/// the pane than it has text rows.
+/// the pane than it has text rows. Over a pane's risen text the card draws as
+/// far above its rows as the text, and its cells rise with it.
 fn paint_nudged(
     rows: &[CardRow],
     spot: &Spot,
@@ -160,6 +173,7 @@ fn paint_nudged(
         line: (line_top, line_bottom),
         x,
         width,
+        risen,
     } = spot;
     let count = rows.len() as u16;
     let (top, nudge) = if line_bottom + count + 2 <= text.bottom() {
@@ -179,6 +193,12 @@ fn paint_nudged(
         }
     }
 
+    let rect = Rect::new(x, top, width, count);
+    let rise = risen
+        .and_then(|(rows, inset)| pane::rise_inset(rows, inset, rect))
+        .and_then(|inset| OverlayRise::new(inset, rect, scene));
+    let nudge = nudge + rise.map_or(0, OverlayRise::nudge);
+
     let frame = theme.panel(PanelRole::Popout);
     scene.nudge([0, nudge]);
     Panel {
@@ -196,7 +216,7 @@ fn paint_nudged(
         backdrop: false,
         anchor: None,
     }
-    .draw_components(Rect::new(x, top, width, count), scene);
+    .draw_components(rect, scene);
 
     scene.nudge([TEXT_LEFT, nudge]);
     let room = (width * 16).saturating_sub(ROOM_TRIM);
@@ -227,6 +247,9 @@ fn paint_nudged(
         }
     }
     scene.nudge([0, 0]);
+    if let Some(rise) = rise {
+        rise.raise_cells(scene);
+    }
     true
 }
 
@@ -247,6 +270,7 @@ fn paint_cells(
         line: (line_top, line_bottom),
         x,
         width,
+        ..
     } = spot;
     let count = rows.len() as u16;
     let top = if line_bottom + count < text.bottom() {

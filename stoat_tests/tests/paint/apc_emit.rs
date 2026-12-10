@@ -259,17 +259,7 @@ fn editor_pool_pane_region_excludes_the_minimap_strip() {
 #[test]
 fn a_text_strip_pane_pools_from_its_last_head_row() {
     let pooled = |protocol| {
-        let mut h = stoat::test_harness::TestHarness::with_size(120, 24);
-        h.stoat.stoatty_protocol = protocol;
-        h.stoat.cell_pixels = Some((9, 18));
-        h.stoat.display_scale = Some(1.0);
-        h.stoat
-            .settings
-            .data_view_open
-            .insert("csv".to_owned(), DataOpen::Text);
-        let path = h.write_file("sales.csv", "region,qty\nnorth,3\n");
-        h.open_file(&path);
-        h.settle();
+        let (mut h, _) = strip_at(protocol);
         h.stoat.render();
 
         let ws = h.stoat.active_workspace();
@@ -681,6 +671,169 @@ fn the_hover_pool_leaves_out_the_footer_row() {
         (area.y + 1, area.x + 1, area.width - 2, 1),
         "the region is the one body row above the footer"
     );
+}
+
+/// A hover over a strip pane's risen text pools its body a row higher with
+/// the rows' inset and one row more, so a glide's pages land where the body
+/// draws. Under a stoatty before protocol 45 it pools its body rows as they
+/// are.
+#[test]
+fn a_hover_over_risen_text_pools_its_body_where_it_draws() {
+    use ratatui::style::Style;
+    use stoat::lsp::hover::HoverPopup;
+
+    let pooled = |protocol| {
+        let (mut h, mut rx) = strip_at(protocol);
+        let editor = h.stoat.focused_editor_ids().expect("focused editor").0;
+        h.stoat.pending_hover = Some(HoverPopup::new(
+            vec![vec![("hovered".to_string(), Style::default())]],
+            0,
+            editor,
+        ));
+        h.stoat.render();
+        let inner = h.stoat.pending_hover.as_ref().expect("the hover").inner;
+        let region = pooled_region(&mut h, &mut rx, stoat::pool_state::non_pane_pool::HOVER);
+        (inner, region)
+    };
+    let (inner, risen) = pooled(GRID_INSET_PROTOCOL);
+    let (kept_inner, kept) = pooled(GRID_INSET_PROTOCOL - 1);
+
+    assert_eq!(
+        [risen, kept],
+        [
+            (inner.y - 1, inner.x, inner.width, inner.height + 1, [0, 9]),
+            (
+                kept_inner.y,
+                kept_inner.x,
+                kept_inner.width,
+                kept_inner.height,
+                [0, 0]
+            ),
+        ],
+    );
+}
+
+/// A hover taller than its box over a strip pane's risen text pages its body
+/// in its region's rows, one more than the box shows, so a page covers the
+/// whole region that composites it.
+#[test]
+fn a_risen_hover_pages_its_body_in_its_region_s_rows() {
+    use ratatui::style::Style;
+    use stoat::lsp::hover::HoverPopup;
+    use stoatty_protocol::command::Command;
+
+    let (mut h, mut rx) = strip_at(GRID_INSET_PROTOCOL);
+    let editor = h.stoat.focused_editor_ids().expect("focused editor").0;
+    h.stoat.pending_hover = Some(HoverPopup::new(
+        vec![vec![("hovered".to_string(), Style::default())]; 30],
+        0,
+        editor,
+    ));
+    h.stoat.render();
+    let inner = h.stoat.pending_hover.as_ref().expect("the hover").inner;
+    let hover = stoat::pool_state::non_pane_pool::HOVER;
+    let rows: Vec<i16> = command::decode_stream(&emit_raw(&mut h, &mut rx))
+        .into_iter()
+        .skip_while(|command| {
+            !matches!(command, Command::Fill(fill) if fill.pool == hover && fill.index == 0)
+        })
+        .take_while(|command| !matches!(command, Command::FillEnd))
+        .filter_map(|command| match command {
+            Command::TextRun(run) => Some(run.row),
+            _ => None,
+        })
+        .collect();
+
+    assert_eq!(
+        rows,
+        (0..=inner.height as i16)
+            .map(|row| row * 16)
+            .collect::<Vec<_>>()
+    );
+}
+
+/// A completion list over a strip pane's risen text pools a row higher with
+/// the rows' inset and one row more, as a hover's body does.
+#[test]
+fn a_completion_over_risen_text_pools_its_list_where_it_draws() {
+    use stoat::completion::{CompletionItem, CompletionPopup, CompletionSource};
+
+    let (mut h, mut rx) = strip_at(GRID_INSET_PROTOCOL);
+    h.stoat.pending_completion = Some(CompletionPopup::showing(vec![CompletionItem {
+        label: "alpha".into(),
+        source: CompletionSource::Lsp,
+        kind: None,
+        detail: None,
+        replace_range: stoat::completion::unused_replace_range(),
+        insert_text: "alpha".into(),
+        is_snippet: false,
+        documentation: None,
+        lsp_item: None,
+        server: None,
+    }]));
+    h.stoat.render();
+    let (_, layout) = stoat::render::completion::completion_popup_layout(&mut h.stoat)
+        .expect("the popup anchors");
+    let inner = layout.inner;
+
+    assert_eq!(
+        pooled_region(
+            &mut h,
+            &mut rx,
+            stoat::pool_state::non_pane_pool::COMPLETION
+        ),
+        (inner.y - 1, inner.x, inner.width, inner.height + 1, [0, 9]),
+    );
+}
+
+/// A harness at 120 by 24 on a stoatty at `protocol` with a 9 by 18 px cell,
+/// whose focused pane shows a CSV file as Text under its strip, and the
+/// receiver of its emits.
+fn strip_at(
+    protocol: u32,
+) -> (
+    stoat::test_harness::TestHarness,
+    tokio::sync::mpsc::UnboundedReceiver<Vec<u8>>,
+) {
+    let mut h = stoat::test_harness::TestHarness::with_size(120, 24);
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
+    h.stoat.set_apc_tx(tx);
+    h.stoat.stoatty_protocol = protocol;
+    h.stoat.cell_pixels = Some((9, 18));
+    h.stoat.display_scale = Some(1.0);
+    h.stoat
+        .settings
+        .data_view_open
+        .insert("csv".to_owned(), DataOpen::Text);
+    let path = h.write_file("sales.csv", "region,qty\nnorth,3\n");
+    h.open_file(&path);
+    h.settle();
+    (h, rx)
+}
+
+/// The rows and the inset of the region that the next emit of `h` declares
+/// for the pool `pool`.
+fn pooled_region(
+    h: &mut stoat::test_harness::TestHarness,
+    rx: &mut tokio::sync::mpsc::UnboundedReceiver<Vec<u8>>,
+    pool: u32,
+) -> (u16, u16, u16, u16, [u8; 2]) {
+    use stoatty_protocol::command::Command;
+
+    emit_smooth_scroll(&mut h.stoat);
+    drain_apc(rx)
+        .iter()
+        .find_map(|command| match command {
+            Command::PoolRegion(region) if region.pool == pool => Some((
+                region.top,
+                region.left,
+                region.width,
+                region.height,
+                region.inset,
+            )),
+            _ => None,
+        })
+        .expect("the emit declares the pool")
 }
 
 #[test]

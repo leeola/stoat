@@ -2868,6 +2868,12 @@ pub fn emit_smooth_scroll(stoat: &mut Stoat) {
             resident: false,
             inset: [0, 0],
         };
+        // A popup that rises with the pane's text pools its list where the
+        // list draws.
+        let region = risen_region(
+            region,
+            crate::render::cursor_popup::popup_inset(stoat, layout.popup_area),
+        );
         let scroll_row = layout.viewport_top as u32;
         // The item list is replaced wholesale on a re-query, which bumps
         // completion_generation, so that counter and the theme are the pool's
@@ -3005,7 +3011,7 @@ pub fn emit_smooth_scroll(stoat: &mut Stoat) {
         );
     }
 
-    if let (Some((_, inner)), Some(popup)) = (hover_layout, stoat.pending_hover.as_ref()) {
+    if let (Some((popup_area, inner)), Some(popup)) = (hover_layout, stoat.pending_hover.as_ref()) {
         let region = PoolRegionCommand {
             pool: crate::smooth_scroll::non_pane_pool::HOVER,
             top: inner.y,
@@ -3018,6 +3024,9 @@ pub fn emit_smooth_scroll(stoat: &mut Stoat) {
             resident: false,
             inset: [0, 0],
         };
+        // A hover that rises with the pane's text pools its body where the
+        // body draws, in pages of the region's rows.
+        let region = risen_region(region, crate::render::hover::hover_inset(stoat, popup_area));
         let interior = inner.height.max(1) as usize;
         let half_page = (interior / 2).max(1);
         let scroll = popup
@@ -3045,8 +3054,8 @@ pub fn emit_smooth_scroll(stoat: &mut Stoat) {
                     popup,
                     page,
                     theme,
-                    inner.width,
-                    inner.height,
+                    region.width,
+                    region.height,
                 )
             },
         );
@@ -3553,53 +3562,73 @@ pub fn editor_pool_panes(stoat: &Stoat) -> Vec<(u32, EditorId, PoolRegionCommand
             };
             let editor = ws.editors.get(editor_id)?;
 
-            let content = pane.area;
-            if content.width == 0 || content.height == 0 {
+            let rows = editor_pool_rows(pane.area, editor);
+            if rows.is_empty() {
                 return None;
             }
-
-            // The pool composite paints an opaque quad per cell across the
-            // region during a glide, which would bury the right-edge minimap
-            // strip and thumb drawn in the base pass. Exclude the strip
-            // columns from the region. minimap_rect is Some exactly when the
-            // strip is drawn, so its width is the columns to reserve.
-            let strip_cols = editor.minimap_rect.map_or(0, |rect| rect.width);
-            let width = content.width.saturating_sub(strip_cols);
-            // The conflict view's MergeGrid holds its header rows above the rows
-            // that scroll, so the region starts at the body its paint recorded.
-            // Any other editor's region starts under the rows its head keeps.
-            let header = editor
-                .conflict_view
-                .as_ref()
-                .and(editor.text_rect)
-                .map_or(editor.head_rows, |text| text.y.saturating_sub(content.y));
-            let height = content
-                .height
-                .saturating_sub(header)
-                .saturating_sub(editor.foot_rows);
-            if width == 0 || height == 0 {
-                return None;
-            }
-            let risen = u16::from(editor.text_inset > 0);
-
-            Some((
-                pane.index,
-                editor_id,
-                PoolRegionCommand {
-                    pool: pane.index,
-                    top: content.y + header - risen,
-                    left: content.x,
-                    width,
-                    height: height + risen,
-                    window: 0,
-                    kind: PoolKind::Grid,
-                    dim: 0,
-                    resident: false,
-                    inset: [0, editor.text_inset],
-                },
-            ))
+            let region = PoolRegionCommand {
+                pool: pane.index,
+                top: rows.y,
+                left: rows.x,
+                width: rows.width,
+                height: rows.height,
+                window: 0,
+                kind: PoolKind::Grid,
+                dim: 0,
+                resident: false,
+                inset: [0, 0],
+            };
+            let inset = Some(editor.text_inset).filter(|&inset| inset > 0);
+            Some((pane.index, editor_id, risen_region(region, inset)))
         })
         .collect()
+}
+
+/// The rows of an editor pane over `content` that its pool scrolls.
+///
+/// They leave out the pane's minimap strip and the rows the pane keeps at its
+/// head and its foot, which do not scroll.
+pub(crate) fn editor_pool_rows(content: Rect, editor: &EditorState) -> Rect {
+    // The pool composite paints an opaque quad per cell across the region
+    // during a glide, which would bury the right-edge minimap strip and thumb
+    // drawn in the base pass. minimap_rect is Some exactly when the strip is
+    // drawn, so its width is the columns to reserve.
+    let strip_cols = editor.minimap_rect.map_or(0, |rect| rect.width);
+    // The conflict view's MergeGrid holds its header rows above the rows that
+    // scroll, so its rows start at the body its paint recorded.
+    let header = editor
+        .conflict_view
+        .as_ref()
+        .and(editor.text_rect)
+        .map_or(editor.head_rows, |text| text.y.saturating_sub(content.y));
+    Rect {
+        y: content.y + header,
+        width: content.width.saturating_sub(strip_cols),
+        height: content
+            .height
+            .saturating_sub(header)
+            .saturating_sub(editor.foot_rows),
+        ..content
+    }
+}
+
+/// `region` raised with text that stands `inset` logical px under the row
+/// above it, or `region` as it is for `None`.
+///
+/// The raised region starts a row higher, on the row its first row rises
+/// toward, with its pages that far under that row's top. Its pages then land
+/// where the risen rows draw at rest. It keeps one row more, since the region's
+/// bottom stays on its cell under rows that rise.
+fn risen_region(region: PoolRegionCommand, inset: Option<u8>) -> PoolRegionCommand {
+    match inset {
+        Some(inset) => PoolRegionCommand {
+            top: region.top - 1,
+            height: region.height + 1,
+            inset: [0, inset],
+            ..region
+        },
+        None => region,
+    }
 }
 
 /// Every visible split pane showing a changes view, as `(pool id, view id,

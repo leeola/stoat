@@ -255,14 +255,7 @@ pub(crate) fn render_pane(
                 (editor.head_px, editor.head_rows) = strip.map_or((0, 0), |(_, metrics)| {
                     head_reserve(data_strip::HEAD_PX, metrics)
                 });
-                let text_area = Rect {
-                    y: content_area.y + editor.head_rows,
-                    height: content_area
-                        .height
-                        .saturating_sub(editor.head_rows)
-                        .saturating_sub(editor.foot_rows),
-                    ..content_area
-                };
+                let text_area = text_rows(content_area, editor);
                 let rise = TextRise::of((editor.head_px, editor.head_rows), scene);
                 editor.text_inset = rise.map_or(0, |rise| rise.inset);
                 if let Some(rise) = rise {
@@ -585,6 +578,37 @@ pub(crate) fn head_reserve(px: u16, metrics: Option<RowMetrics>) -> (u16, u16) {
     }
 }
 
+/// The rows of an editor pane over `content` that its text paints into, under
+/// the rows its head keeps and over the rows its foot keeps.
+///
+/// These are the rows a risen pane raises, across the pane's whole width.
+pub(crate) fn text_rows(content: Rect, editor: &EditorState) -> Rect {
+    Rect {
+        y: content.y + editor.head_rows,
+        height: content
+            .height
+            .saturating_sub(editor.head_rows)
+            .saturating_sub(editor.foot_rows),
+        ..content
+    }
+}
+
+/// The inset an overlay over `rect` rises by with text `rows` that rise by
+/// `inset`, or `None` where it keeps its cells.
+///
+/// An overlay rises only inside the text rows, since those are the only rows
+/// that rise around it. An inset of 0 is text that keeps its cells. A pane's
+/// paint sets [`EditorState::text_inset`] only for a terminal that draws risen
+/// rows, so a caller with no scene decides by it as the paint does.
+pub(crate) fn rise_inset(rows: Rect, inset: u8, rect: Rect) -> Option<u8> {
+    let inside = !rect.is_empty()
+        && rows.x <= rect.x
+        && rows.y <= rect.y
+        && rect.right() <= rows.right()
+        && rect.bottom() <= rows.bottom();
+    (inside && inset > 0).then_some(inset)
+}
+
 /// How far a terminal that draws risen rows lifts the text of a pane whose
 /// head ends inside a cell, so the text stands right under the head.
 ///
@@ -612,20 +636,38 @@ impl TextRise {
     /// to a whole cell, since the terminal then draws the rows on their cells.
     fn of((px, rows): (u16, u16), scene: &ApcScene) -> Option<TextRise> {
         let (cell, scale) = scene.pixel_rows().filter(|_| scene.grid_insets())?;
-        let metrics = RowMetrics { cell, scale };
         let height = u32::from(cell[1]);
-        let into_last = metrics
+        let into_last = RowMetrics { cell, scale }
             .px(px)
             .checked_sub(u32::from(rows.checked_sub(1)?) * height)
             .filter(|&into_last| into_last < height)?;
 
         let inset = u8::try_from((into_last as f32 / scale).round() as u32).ok()?;
+        TextRise::of_inset(inset, scene)
+    }
+
+    /// The rise of text rows that stand `inset` logical px under the top of
+    /// the row above them, as [`EditorState::text_inset`] holds it, or `None`
+    /// where they keep their cells.
+    ///
+    /// They keep their cells under a terminal that draws no risen rows or has
+    /// stated no cell and scale, and where the inset rounds to no rise or to a
+    /// whole cell.
+    fn of_inset(inset: u8, scene: &ApcScene) -> Option<TextRise> {
+        let (cell, scale) = scene.pixel_rows().filter(|_| scene.grid_insets())?;
+        let height = u32::from(cell[1]);
         let rise = height.checked_sub((f32::from(inset) * scale).round() as u32)?;
         (0 < rise && rise < height).then_some(TextRise {
             inset,
             rise,
-            metrics,
+            metrics: RowMetrics { cell, scale },
         })
+    }
+
+    /// The logical px the risen rows draw above their cells, as a nudge
+    /// offsets the paint on them.
+    fn nudge(self) -> i16 {
+        -((self.rise as f32 / self.metrics.scale).round() as i16)
     }
 
     /// Ask the terminal to draw the rows of `text_area` risen toward the head
@@ -643,7 +685,7 @@ impl TextRise {
             inset: self.inset,
         });
         scene.set_cell_rise(self.rise as i16);
-        scene.nudge([0, -((self.rise as f32 / self.metrics.scale).round() as i16)]);
+        scene.nudge([0, self.nudge()]);
     }
 
     /// End the rise that [`Self::raise`] began, and cover in `surface` the half
@@ -676,6 +718,68 @@ impl TextRise {
             },
             scene,
         );
+    }
+}
+
+/// The rise an overlay takes over the text rows of a risen pane, so it stands
+/// against the risen text as it would against text on its cells.
+///
+/// The overlay's panel holds the cells under it against the pane's rise, as
+/// every box declared over risen rows does. So the overlay draws its runs,
+/// bars, and panels under the text's nudge, and then raises its own cells by
+/// a grid inset of its own. Its cells, its box, and the rows around it then
+/// rise together.
+#[derive(Clone, Copy)]
+pub(crate) struct OverlayRise {
+    rise: TextRise,
+    rect: Rect,
+}
+
+impl OverlayRise {
+    /// The rise of an overlay over `rect` whose cells rise by `inset`, as
+    /// [`rise_inset`] answers it, or `None` where the scene draws no risen
+    /// rows.
+    pub(crate) fn new(inset: u8, rect: Rect, scene: &ApcScene) -> Option<OverlayRise> {
+        TextRise::of_inset(inset, scene).map(|rise| OverlayRise { rise, rect })
+    }
+
+    /// The logical px the overlay draws above its cells, which an overlay that
+    /// sets nudges of its own adds to each.
+    pub(crate) fn nudge(self) -> i16 {
+        self.rise.nudge()
+    }
+
+    /// Move the overlay paint that follows with the risen text until
+    /// [`Self::lower`].
+    ///
+    /// The paint's runs, bars, and panels take a nudge, and its icons take the
+    /// scene's cell rise.
+    pub(crate) fn raise(self, scene: &mut ApcScene) {
+        scene.set_cell_rise(self.rise.rise as i16);
+        scene.nudge([0, self.nudge()]);
+    }
+
+    /// End the rise that [`Self::raise`] began, and raise the overlay's cells
+    /// with it.
+    pub(crate) fn lower(self, scene: &mut ApcScene) {
+        scene.nudge([0, 0]);
+        scene.set_cell_rise(0);
+        self.raise_cells(scene);
+    }
+
+    /// Ask the terminal to draw the overlay's cells as far above their places
+    /// as the text around them.
+    ///
+    /// It follows the overlay's last panel, since a panel declared after the
+    /// inset holds its cells against the inset too.
+    pub(crate) fn raise_cells(self, scene: &mut ApcScene) {
+        scene.grid_inset(&GridInsetCommand {
+            top: self.rect.y - 1,
+            left: self.rect.x,
+            width: self.rect.width,
+            height: self.rect.height + 1,
+            inset: self.rise.inset,
+        });
     }
 }
 

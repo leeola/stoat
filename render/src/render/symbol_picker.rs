@@ -63,6 +63,10 @@ pub(crate) fn render_symbol_picker(
     let size = cursor_popup::content_size(&body, footer.as_ref());
     let popup_area = cursor_popup::popup_rect(content_area, cursor_screen, size, true);
 
+    let rise = cursor_popup::popup_rise(stoat, popup_area, scene);
+    if let Some(rise) = rise {
+        rise.raise(scene);
+    }
     crate::render::clear_modal(popup_area, buf, &stoat.theme, modal_style);
     let inner = crate::render::chrome::modal_frame(
         buf,
@@ -82,6 +86,9 @@ pub(crate) fn render_symbol_picker(
         buf,
         scene,
     );
+    if let Some(rise) = rise {
+        rise.lower(scene);
+    }
     true
 }
 

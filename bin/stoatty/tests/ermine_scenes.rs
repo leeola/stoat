@@ -4978,6 +4978,53 @@ fn a_text_strip_float_sets_its_first_row_27_pixels_under_its_body_top() {
     expect_checks(&shot, &mut home, &checks, "float_strip_first_row");
 }
 
+/// The Blame Card under a risen cursor line stands 4 px under the line, as it
+/// stands under a line at rest.
+///
+/// `gg5j` puts the cursor on the sixth line, whose cells are row 9, at the
+/// pixel rows 162 to 179 at rest, and which rises 9 px to the pixel rows 153
+/// to 170. The card opens on the rows under the line and rises with them, so
+/// the pixel rows 171 to 174 read the base and the box's fill starts at pixel
+/// row 175. The probe takes the cells 25 to 78, inside the box and past the
+/// gutter's rule and the block cursor. The wait for the card reads the pixel
+/// rows 184 to 219, which its box covers whether it rises or not.
+#[test]
+fn the_blame_card_stands_4_px_under_a_risen_cursor_line() {
+    let mut home = support::scratch_home();
+    let mut session = spawn_settled(home.path(), "data-view", "data/sales.csv");
+    play(
+        &mut session,
+        "<Space>Tt<Settle>gg<Settle>5j<Settle><Space>ha",
+    );
+    let (_, line, _, height) = cell_rect(1, 9, 1, 1);
+    wait_for_color(
+        &mut session,
+        (11, line + 1, 156, height - 1),
+        BLAME_SELECTED,
+        "the blame",
+    );
+    play(&mut session, "K");
+    let (x, _, width, _) = cell_rect(25, 0, 54, 1);
+    wait_for_color(&mut session, (x, 184, width, 36), RAISED, "the blame card");
+    let shot = session.snapshot().expect("a snapshot");
+
+    let checks = [
+        (
+            "pixel row 170 reads the cursor line",
+            pixels_of(&shot, (x, 170, width, 1), CURSOR_LINE) == width as usize,
+        ),
+        (
+            "the pixel rows 171 to 174 read the base",
+            pixels_of(&shot, (x, 171, width, 4), BASE) == (width * 4) as usize,
+        ),
+        (
+            "pixel row 175 reads the card's fill",
+            pixels_of(&shot, (x, 175, width, 1), RAISED) == width as usize,
+        ),
+    ];
+    expect_checks(&shot, &mut home, &checks, "blame_card_under_risen_line");
+}
+
 /// The data chord's second press returns the csv to the table grid, and the
 /// status row's Data View chip with it.
 ///

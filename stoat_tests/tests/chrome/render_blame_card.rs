@@ -6,9 +6,10 @@ use stoat::{
     test_harness::{CommitSpec, TestHarness},
     theme::PanelRole,
 };
+use stoat_config::DataOpen;
 use stoatty_protocol::{
     PROTOCOL_VERSION,
-    command::{BorderStyle, Command, Edge, decode_stream},
+    command::{BorderStyle, Command, Edge, GridInsetCommand, decode_stream},
 };
 
 /// A nudge of the overlay lane as its offset, or a panel of it as its
@@ -128,6 +129,73 @@ fn a_card_near_the_pane_bottom_opens_over_the_line() {
     );
 }
 
+/// Over a data file's risen text the card draws 9 px nearer its rows, so its
+/// box stands 4 px under the risen line, and its text 9 px nearer too. After
+/// the card it asks for its cells to rise as far as the text.
+#[test]
+fn a_card_over_risen_text_rises_with_it() {
+    let mut h = TestHarness::with_size(120, 24);
+    h.stoat.stoatty_protocol = PROTOCOL_VERSION;
+    h.stoat.cell_pixels = Some((9, 18));
+    h.stoat.display_scale = Some(1.0);
+    h.stoat
+        .settings
+        .data_view_open
+        .insert("csv".to_owned(), DataOpen::Text);
+    let mut h = blamed_in(
+        h,
+        "a.csv",
+        &[
+            ("c1", "one", &[("a.csv", "region\n")]),
+            (
+                "c2",
+                "two\n\nthe body\nof two\n",
+                &[("a.csv", "region\nnorth\n")],
+            ),
+        ],
+        "region\nnorth\n",
+    );
+    h.type_keys("j K");
+    h.settle();
+    h.stoat.render();
+
+    let text = text_rect(&mut h);
+    let card = Rect::new(text.x - 2, text.y + 2, 58, 4);
+    let radius = h.stoat.theme.panel(PanelRole::Popout).corner_radius;
+    let rise = GridInsetCommand {
+        top: card.y - 1,
+        left: card.x,
+        width: card.width,
+        height: card.height + 1,
+        inset: 9,
+    };
+    assert_eq!(
+        (card_commands(&h), nudges_and_insets(&h)),
+        (
+            vec![
+                Err([0, 1]),
+                Ok((card, BorderStyle::None_, radius, CARD_EDGES)),
+                Err([15, 1]),
+                Err([0, 0]),
+            ],
+            vec![
+                Command::Nudge([0, 1]),
+                Command::Nudge([15, 1]),
+                Command::Nudge([0, 0]),
+                Command::GridInset(rise),
+            ],
+        ),
+    );
+}
+
+/// The overlay lane's nudges and grid insets, in order.
+fn nudges_and_insets(h: &TestHarness) -> Vec<Command> {
+    decode_stream(h.stoat.apc_scene.lane_bytes(OVERLAY_LANE))
+        .into_iter()
+        .filter(|command| matches!(command, Command::Nudge(_) | Command::GridInset(_)))
+        .collect()
+}
+
 /// The overlay lane's nudges and panels from its first nudge on, which is
 /// where the card starts.
 fn card_commands(h: &TestHarness) -> Vec<CardCommand> {
@@ -165,11 +233,22 @@ fn card_open() -> TestHarness {
 /// A 120 by 24 window over `a.rs` of a repository at `/repo` that holds
 /// `history`, with `text` in the working tree and the Blame Column on.
 fn blamed_pane(history: &[CommitSpec<'_>], text: &str) -> TestHarness {
-    let mut h = TestHarness::with_size(120, 24);
+    blamed_in(TestHarness::with_size(120, 24), "a.rs", history, text)
+}
+
+/// `h` over the file `name` of a repository at `/repo` that holds `history`,
+/// with `text` in the working tree and the Blame Column on.
+fn blamed_in(
+    mut h: TestHarness,
+    name: &str,
+    history: &[CommitSpec<'_>],
+    text: &str,
+) -> TestHarness {
+    let path = Path::new("/repo").join(name);
     h.seed_linear_history("/repo", history);
     h.stoat.active_workspace_mut().git_root = PathBuf::from("/repo");
-    h.fake_fs().insert_file("/repo/a.rs", text);
-    h.open_file(Path::new("/repo/a.rs"));
+    h.fake_fs().insert_file(&path, text);
+    h.open_file(&path);
     h.type_keys("space h a");
     h.settle();
     h

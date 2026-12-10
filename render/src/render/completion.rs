@@ -228,6 +228,10 @@ pub(crate) fn render_completion(
     };
 
     let modal_style = stoat.theme.get(scope::UI_MODAL_HINTS);
+    let rise = cursor_popup::popup_rise(stoat, layout.popup_area, scene);
+    if let Some(rise) = rise {
+        rise.raise(scene);
+    }
     crate::render::clear_modal(layout.popup_area, buf, &stoat.theme, modal_style);
     crate::render::chrome::modal_frame(
         buf,
@@ -264,6 +268,9 @@ pub(crate) fn render_completion(
         }
         let text_style = footer_style.patch(stoat.theme.get(scope::UI_TEXT_DIM));
         write_str_clipped(buf, inner.x, footer_y, detail, text_style, end);
+    }
+    if let Some(rise) = rise {
+        rise.lower(scene);
     }
 
     park_layout(stoat, memo);

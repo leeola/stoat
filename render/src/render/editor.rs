@@ -2842,12 +2842,18 @@ fn render_diagnostic_popover(
         return false;
     }
 
+    // A popover and an icon take no nudge, so over a pane's risen rows each
+    // lifts its own offset as far as the rows rise.
+    let rise = scene.cell_rise();
+    let lift = scene
+        .pixel_rows()
+        .map_or(0, |(_, scale)| (f32::from(rise) / scale).round() as i16);
     Popover {
         fill: colors.fill,
         border: colors.border,
         content_fg: colors.text,
         scale: 1,
-        offset: [3, 6],
+        offset: [3, 6 - lift],
         bold: false,
         chrome: PopoverChrome::CARD,
         center: false,
@@ -2859,7 +2865,7 @@ fn render_diagnostic_popover(
         kind: icon_kind(sev),
         color: colors.severity,
         size: 1,
-        offset: [3, 6],
+        offset: [3, 6 - rise],
     }
     .render(
         Rect {

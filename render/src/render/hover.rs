@@ -1,5 +1,8 @@
 use super::walkthrough::{card_style, sketch_corner_radius};
-use crate::render::TypeScale;
+use crate::{
+    apc_emit,
+    render::{TypeScale, cursor_popup, pane::OverlayRise},
+};
 use ratatui::{
     buffer::Buffer,
     layout::Rect,
@@ -151,6 +154,8 @@ pub(crate) fn render_hover(stoat: &mut Stoat, buf: &mut Buffer, scene: &mut ApcS
     let run_bg = crate::render::modal_fill(&stoat.theme, modal_style);
     let body_scale = stoat.theme.type_scale(TypeRole::Ui);
     let anchor = host_anchor(stoat, popup_area);
+    let rise =
+        hover_inset(stoat, popup_area).and_then(|inset| OverlayRise::new(inset, popup_area, scene));
 
     let frame_kind = stoat
         .pending_hover
@@ -175,6 +180,9 @@ pub(crate) fn render_hover(stoat: &mut Stoat, buf: &mut Buffer, scene: &mut ApcS
     // card there clears its cells as a modal does.
     if matches!(frame_kind, HoverFrame::Modal) || !scene.live() {
         crate::render::clear_modal(popup_area, buf, &stoat.theme, modal_style);
+    }
+    if let Some(rise) = rise {
+        rise.raise(scene);
     }
     let inner = match frame_kind {
         HoverFrame::Modal => crate::render::chrome::modal_frame_anchored(
@@ -371,6 +379,9 @@ pub(crate) fn render_hover(stoat: &mut Stoat, buf: &mut Buffer, scene: &mut ApcS
         };
         paint_footer(&popup.footer, row, &stoat.theme, rich, anchor, buf, scene);
     }
+    if let Some(rise) = rise {
+        rise.lower(scene);
+    }
 
     if let Some(run) = stoat.active_workspace_mut().walkthrough.as_mut() {
         run.last_parts.runs.extend(card_runs);
@@ -552,13 +563,14 @@ pub fn hover_hit_test(popup: &HoverPopup, col: u16, row: u16, scale: u16) -> (us
 }
 
 /// The focused pane's pool id and current top row, when `popup_area` sits
-/// wholly inside that pane's pool region.
+/// wholly inside the rows that pool scrolls.
 ///
-/// The region is derived the same way [`crate::apc_emit::editor_pool_panes`]
-/// derives it, minimap strip and head rows excluded, because the anchor only
-/// means anything against the region the terminal actually composites. `None`
-/// for a popup that overflows it, which is what keeps a stale copy off the
-/// surfaces around the pane.
+/// The rows are the ones [`apc_emit::editor_pool_panes`] pools, because the
+/// anchor only means anything against the rows the terminal composites. A
+/// risen pane's region reaches a row higher, into its last head row, which
+/// does not scroll, so a popup there rides nothing. `None` for a popup that
+/// overflows the rows, which is what keeps a stale copy off the surfaces
+/// around the pane.
 fn host_anchor(stoat: &Stoat, popup_area: Rect) -> Option<(u32, f32)> {
     let ws = stoat.active_workspace();
     let pane = ws.panes.pane(ws.panes.focus());
@@ -567,22 +579,26 @@ fn host_anchor(stoat: &Stoat, popup_area: Rect) -> Option<(u32, f32)> {
     };
     let editor = ws.editors.get(editor_id)?;
 
-    let content = pane.area;
-    let strip_cols = editor.minimap_rect.map_or(0, |rect| rect.width);
-    let region = Rect {
-        y: content.y + editor.head_rows,
-        width: content.width.saturating_sub(strip_cols),
-        height: content.height.saturating_sub(editor.head_rows),
-        ..content
-    };
+    let rows = apc_emit::editor_pool_rows(pane.area, editor);
+    let inside = popup_area.x >= rows.x
+        && popup_area.y >= rows.y
+        && popup_area.right() <= rows.right()
+        && popup_area.bottom() <= rows.bottom();
 
-    let inside = popup_area.x >= region.x
-        && popup_area.y >= region.y
-        && popup_area.x + popup_area.width <= region.x + region.width
-        && popup_area.y + popup_area.height <= region.y + region.height;
+    (inside && !rows.is_empty()).then_some((pane.index, editor.scroll_row as f32))
+}
 
-    (inside && region.width > 0 && region.height > 0)
-        .then_some((pane.index, editor.scroll_row as f32))
+/// The inset a hover over `popup_area` rises by with the focused pane's text,
+/// or `None` where it keeps its cells.
+///
+/// Only a hover that the cursor places rises with the text. A card that a
+/// slide places keeps its cells, as the slide's marks around it do.
+pub(crate) fn hover_inset(stoat: &Stoat, popup_area: Rect) -> Option<u8> {
+    let popup = stoat.pending_hover.as_ref()?;
+    let placed_by_cursor = popup.placement.is_none() && popup.frame == HoverFrame::Modal;
+    placed_by_cursor
+        .then(|| cursor_popup::popup_inset(stoat, popup_area))
+        .flatten()
 }
 
 /// Compute the hover popup's screen rect and the rect its body paints in.
@@ -613,8 +629,7 @@ pub fn hover_popup_layout(stoat: &mut Stoat) -> Option<(Rect, Rect)> {
 
     // The cursor cell is pane-relative, but the box is sized against the whole
     // frame, so the content area this resolves alongside it goes unused.
-    let (_, cursor_screen) =
-        crate::render::cursor_popup::focused_editor_popup_ctx(stoat, anchor_offset)?;
+    let (_, cursor_screen) = cursor_popup::focused_editor_popup_ctx(stoat, anchor_offset)?;
 
     let interior_width = frame.width.saturating_sub(2);
     if interior_width == 0 {

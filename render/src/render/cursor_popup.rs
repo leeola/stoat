@@ -11,17 +11,27 @@
 //! resolve a buffer offset to a screen cell first and then fit themselves
 //! around wherever that lands.
 
-use crate::render::{chrome, screen};
+use crate::render::{
+    chrome,
+    pane::{self, OverlayRise},
+    screen,
+};
 use ratatui::{buffer::Buffer, layout::Rect, style::Style};
 use stoat_state::{
     app::Stoat,
+    editor_state::EditorId,
     pane::{FocusTarget, View},
     theme::{Theme, scope},
 };
 use stoat_widgets::ApcScene;
 
-/// The focused editor's content area and the screen cell holding
-/// `anchor_offset`, or `None` when no cursor popup should appear.
+/// The rect the focused editor's popups stay inside and the screen cell
+/// holding `anchor_offset`, or `None` when no cursor popup should appear.
+///
+/// The rect is an editor pane's text rows, so a popup covers none of the
+/// chrome the pane keeps at its head or its foot. A pane that raises its text
+/// toward its head raises only those rows, and a popup inside them rises with
+/// them. A changes view's popups take its whole area.
 ///
 /// Every cursor popup starts here, walking focus to a pane, the pane to an
 /// editor, and a buffer offset to a cell. Any step can fail, and each failure
@@ -40,18 +50,59 @@ pub fn focused_editor_popup_ctx(
     };
     let pane_id = ws.panes.focus();
     let pane = ws.panes.pane(pane_id);
+    let area = pane.area;
     // A changes view's popup anchors on its focused excerpt's cursor, which
     // that excerpt's paint placed on screen.
-    let editor_id = match pane.view {
-        View::Editor(editor_id) => editor_id,
-        View::DiffChanges(_) => ws.focused_editor()?.0,
+    let (editor_id, own_text) = match pane.view {
+        View::Editor(editor_id) => (editor_id, true),
+        View::DiffChanges(_) => (ws.focused_editor()?.0, false),
         _ => return None,
     };
-    let content_area = pane.area;
 
     let editor = ws.editors.get_mut(editor_id)?;
+    let content_area = match own_text {
+        true => pane::text_rows(area, editor),
+        false => area,
+    };
     let cursor = screen::cell(editor, anchor_offset)?;
     Some((content_area, cursor))
+}
+
+/// The editor of the focused pane, its text rows, and the logical px its risen
+/// text stands under the row above it, or `None` when the focused pane shows
+/// no editor.
+///
+/// The inset is 0 for text that keeps its cells.
+///
+/// See also:
+/// - [`pane::rise_inset`] for whether an overlay over some rect rises with the rows.
+pub(crate) fn focused_text_rows(stoat: &Stoat) -> Option<(EditorId, Rect, u8)> {
+    let ws = stoat.active_workspace();
+    let pane = ws.panes.pane(ws.panes.focus());
+    let View::Editor(editor_id) = pane.view else {
+        return None;
+    };
+    let editor = ws.editors.get(editor_id)?;
+    Some((
+        editor_id,
+        pane::text_rows(pane.area, editor),
+        editor.text_inset,
+    ))
+}
+
+/// The inset a popup over `rect` rises by with the focused pane's text, or
+/// `None` where it keeps its cells.
+///
+/// The pool emit, which holds no scene, decides by this as the paint does.
+pub(crate) fn popup_inset(stoat: &Stoat, rect: Rect) -> Option<u8> {
+    let (_, rows, inset) = focused_text_rows(stoat)?;
+    pane::rise_inset(rows, inset, rect)
+}
+
+/// The rise a popup over `rect` takes with the focused pane's text, or `None`
+/// where it keeps its cells.
+pub(crate) fn popup_rise(stoat: &Stoat, rect: Rect, scene: &ApcScene) -> Option<OverlayRise> {
+    OverlayRise::new(popup_inset(stoat, rect)?, rect, scene)
 }
 
 /// The box a popup of `size` content cells takes next to `cursor`, clamped

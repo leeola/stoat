@@ -40,6 +40,10 @@ pub(crate) fn render_rename_input(
     let popup_area =
         cursor_popup::popup_rect(content_area, cursor_screen, (interior_width, 1), true);
 
+    let rise = cursor_popup::popup_rise(stoat, popup_area, scene);
+    if let Some(rise) = rise {
+        rise.raise(scene);
+    }
     crate::render::clear_modal(popup_area, buf, &stoat.theme, modal_style);
     let inner = crate::render::chrome::modal_frame(
         buf,
@@ -63,6 +67,9 @@ pub(crate) fn render_rename_input(
     let ws = &mut stoat.workspaces[stoat.active_workspace];
     if let Some(editor) = ws.editors.get_mut(editor_id) {
         render_editor(editor, inner, modal_style, &theme, chrome, buf, true);
+    }
+    if let Some(rise) = rise {
+        rise.lower(scene);
     }
     true
 }

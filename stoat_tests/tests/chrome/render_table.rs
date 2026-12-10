@@ -1,22 +1,33 @@
+use codegraph::SymbolKey;
 use crossterm::event::{Event, KeyCode, MouseButton, MouseEventKind};
+use lsp_types::{Position, Uri};
 use ratatui::{
     buffer::Buffer,
     layout::Rect,
-    style::{Color, Modifier},
+    style::{Color, Modifier, Style},
 };
 use std::{
     ops::{Range, RangeBounds},
     path::{Path, PathBuf},
+    str::FromStr,
 };
 use stoat::{
     EventLoop, action_handlers,
     app::{DEFAULT_KEYMAP, UpdateEffect},
     buffer_lifecycle,
+    completion::{self, CompletionItem, CompletionPopup, CompletionSource},
     data_view::{DataFormat, DataKind},
     editor_state::EditorState,
     event_loop,
+    input_view::{InputView, SubmitTarget},
+    lsp::{
+        hover::HoverPopup,
+        requests::{CodeActionEntry, CodeActionPicker, RenameInputState},
+        signature_help::SignatureHelpPopup,
+    },
     pane::View,
-    render::{TypeScale, content_lane},
+    render::{OVERLAY_LANE, TypeScale, completion::completion_popup_layout, content_lane},
+    symbol_finder::{SymbolEntry, SymbolPicker},
     table::{
         CellEdit, TABLE_RUN_DEBOUNCE, TableBox, TableFocus, TableLayout,
         catalog::{Catalog, CatalogKind},
@@ -31,7 +42,7 @@ use stoat::{
     theme::{Theme, TypeRole, scope},
     theme_colors::{dim_rgb, style_rgb},
 };
-use stoat_action::{FloatToggle, SplitRight, TableView};
+use stoat_action::{FloatToggle, SplitDown, SplitRight, TableView};
 use stoat_config::{DataOpen, LineNumbers, TabBarMode};
 use stoat_widgets::text_run;
 use stoatty_protocol::{
@@ -190,6 +201,9 @@ type CaretBlock = (i16, i32, u16, u16);
 
 /// The run of the char a query caret covers, as its left, px top, and text.
 type CaretChar = (i16, i32, String);
+
+/// A cursor popup as its name and how a test opens it on an anchor offset.
+type PopupOpen = (&'static str, fn(&mut TestHarness, usize));
 
 /// A query gutter's number in a scene, as its left, px top, scale, text, and
 /// color.
@@ -4812,6 +4826,342 @@ fn a_text_strip_pane_raises_its_diagnostic_icons_alone() {
     };
 
     assert_eq!([icons(0), icons(1)], [vec![[0, -9]], vec![[0, 0]]]);
+}
+
+/// A hover over a strip pane's text rows draws 9 px up with them, and after
+/// its box asks for its cells to rise as far.
+#[test]
+fn a_hover_over_risen_text_rises_with_it() {
+    let mut h = text_strip_at(PROTOCOL_VERSION);
+    open_hover(&mut h, &["hovered"]);
+    let area = h.stoat.pending_hover.as_ref().expect("the hover").area;
+    let lane = overlay_lane(&h);
+
+    assert_eq!(
+        (nudges(&lane), grid_insets(&lane), rise_order(&lane)),
+        (
+            vec![[0, -9], [0, 0]],
+            vec![overlay_rows(area)],
+            vec!["nudge", "panel", "nudge", "inset"],
+        ),
+    );
+}
+
+/// A hover that reaches past a strip pane's text rows keeps its cells, so it
+/// sends no nudge and asks for no rise. One wider than a split pane reaches
+/// into the pane beside it. From the right pane it reaches into the left one
+/// and to the window's edge past the pane, and from the left pane it reaches
+/// into the right one.
+#[test]
+fn a_hover_past_risen_text_keeps_its_cells() {
+    let mut h = text_strip_at(PROTOCOL_VERSION);
+    action_handlers::dispatch(&mut h.stoat, &SplitRight);
+    let from_right = hover_past_pane(&mut h, &[&"w".repeat(70)]);
+    h.stoat.active_workspace_mut().panes.focus_next();
+    let from_left = hover_past_pane(&mut h, &[&"w".repeat(70)]);
+
+    assert_eq!(
+        [from_right, from_left],
+        [
+            (9, [true, true, false, false], Vec::new(), Vec::new()),
+            (9, [false, true, false, false], Vec::new(), Vec::new()),
+        ],
+    );
+}
+
+/// A tall hover past a strip pane's text rows keeps its cells. One from the
+/// pane under another reaches into the pane over it, and one from the pane
+/// over reaches into the pane under it.
+#[test]
+fn a_tall_hover_past_risen_text_keeps_its_cells() {
+    let mut h = text_strip_at(PROTOCOL_VERSION);
+    action_handlers::dispatch(&mut h.stoat, &SplitDown);
+    let from_under = hover_past_pane(&mut h, &["hovered"; 12]);
+    h.stoat.active_workspace_mut().panes.focus_next();
+    let from_over = hover_past_pane(&mut h, &["hovered"; 12]);
+
+    assert_eq!(
+        [from_under, from_over],
+        [
+            (9, [false, false, true, false], Vec::new(), Vec::new()),
+            (9, [false, false, false, true], Vec::new(), Vec::new()),
+        ],
+    );
+}
+
+/// A hover that a slide places over a strip pane's text rows keeps its cells,
+/// as the slide's marks around it do.
+#[test]
+fn a_placed_hover_over_risen_text_keeps_its_cells() {
+    let mut h = text_strip_at(PROTOCOL_VERSION);
+    let area = focused_area(&h);
+    let first_text_row = area.y + focused_editor(&h).head_rows;
+    place_hover(&mut h, Rect::new(area.x + 4, first_text_row + 1, 20, 3));
+    let lane = overlay_lane(&h);
+
+    assert_eq!(
+        (nudges(&lane), grid_insets(&lane)),
+        (Vec::new(), Vec::new())
+    );
+}
+
+/// A hover that a slide places on a strip pane's last head row rides no pool,
+/// though the pane's risen pool reaches that row, since a head row does not
+/// scroll. One placed on the first text row rides the pane's pool.
+#[test]
+fn a_hover_on_the_last_head_row_rides_no_pool() {
+    let mut h = text_strip_at(PROTOCOL_VERSION);
+    let area = focused_area(&h);
+    let first_text_row = area.y + focused_editor(&h).head_rows;
+    let pool = {
+        let panes = &h.stoat.active_workspace().panes;
+        panes.pane(panes.focus()).index
+    };
+    let anchor = |h: &mut TestHarness, y: u16| {
+        place_hover(h, Rect::new(area.x + 4, y, 20, 3));
+        h.stoat.pending_hover.as_ref().expect("the hover").anchor
+    };
+
+    assert_eq!(
+        [
+            anchor(&mut h, first_text_row - 1),
+            anchor(&mut h, first_text_row)
+        ],
+        [None, Some((pool, 0.0))],
+    );
+}
+
+/// A completion popup over a strip pane's text rows rises with them as a
+/// hover does, its selected row's box included.
+#[test]
+fn a_completion_over_risen_text_rises_with_it() {
+    let mut h = text_strip_at(PROTOCOL_VERSION);
+    let item = |label: &str| CompletionItem {
+        label: label.into(),
+        source: CompletionSource::Lsp,
+        kind: None,
+        detail: None,
+        replace_range: completion::unused_replace_range(),
+        insert_text: label.into(),
+        is_snippet: false,
+        documentation: None,
+        lsp_item: None,
+        server: None,
+    };
+    let mut popup = CompletionPopup::showing(vec![item("alpha"), item("beta")]);
+    popup.selected_idx = Some(0);
+    h.stoat.pending_completion = Some(popup);
+    h.stoat.render();
+    let (_, layout) = completion_popup_layout(&mut h.stoat).expect("the popup anchors");
+    let lane = overlay_lane(&h);
+
+    assert_eq!(
+        (nudges(&lane), grid_insets(&lane), rise_order(&lane)),
+        (
+            vec![[0, -9], [0, 0]],
+            vec![overlay_rows(layout.popup_area)],
+            vec!["nudge", "panel", "panel", "nudge", "inset"],
+        ),
+    );
+}
+
+/// Each popup that the cursor places over a strip pane's text rows rises with
+/// them as a hover does, and after its box asks for the box's cells to rise
+/// as far.
+///
+/// They anchor on the second text row. The rename input, which would rather
+/// open over its line, opens under it, since the strip takes the rows above.
+#[test]
+fn every_cursor_popup_over_risen_text_rises_with_it() {
+    let opens: [PopupOpen; 4] = [
+        ("signature help", |h, at| {
+            h.stoat.pending_signature_help = Some(SignatureHelpPopup {
+                label: "fn total(qty: u32)".to_string(),
+                active_param: None,
+                doc: None,
+                anchor_offset: at,
+            });
+        }),
+        ("code action picker", |h, at| {
+            h.stoat.pending_code_action_picker = Some(CodeActionPicker {
+                entries: vec![CodeActionEntry::Direct {
+                    title: "fix the row".to_string(),
+                    edit: Box::default(),
+                    command: None,
+                    server: String::new(),
+                }],
+                anchor_offset: at,
+                selected_idx: 0,
+                server: String::new(),
+                requested_at: None,
+            });
+        }),
+        ("symbol picker", |h, at| {
+            h.stoat.pending_symbol_picker = Some(SymbolPicker {
+                entries: vec![SymbolEntry {
+                    title: "total".to_string(),
+                    symbol: SymbolKey([0; 16]),
+                }],
+                anchor_offset: at,
+                selected_idx: 0,
+            });
+        }),
+        ("rename input", |h, at| {
+            let executor = h.stoat.executor.clone();
+            let input = InputView::create(
+                h.stoat.active_workspace_mut(),
+                executor,
+                SubmitTarget::RenameSymbol,
+                "total",
+                "insert",
+            );
+            let buffer_id = input.buffer_id;
+            h.stoat.rename_input = Some(RenameInputState {
+                input,
+                source_uri: Uri::from_str("file:///test/sales.csv").expect("a uri"),
+                symbol_position: Position::new(1, 0),
+                anchor_offset: at,
+                server: None,
+                buffer_id,
+            });
+        }),
+    ];
+
+    let second_line = SALES_CSV.find('\n').expect("a second line") + 1;
+    for (popup, open) in opens {
+        let mut h = text_strip_at(PROTOCOL_VERSION);
+        open(&mut h, second_line);
+        h.stoat.render();
+        let lane = overlay_lane(&h);
+        let boxed = first_box(&lane).unwrap_or_else(|| panic!("the {popup} rises with no box"));
+
+        assert_eq!(
+            (nudges(&lane), grid_insets(&lane)),
+            (vec![[0, -9], [0, 0]], vec![overlay_rows(boxed)]),
+            "the {popup}",
+        );
+    }
+}
+
+/// A diagnostic popover on a strip pane's risen text lifts its box and its
+/// icon 9 px as the gutter's icon rises, since neither takes the nudge that
+/// its rows draw under.
+#[test]
+fn a_diagnostic_popover_on_risen_text_lifts_its_offsets() {
+    let mut h = text_strip_at(PROTOCOL_VERSION);
+    h.seed_diagnostics(
+        "/test/sales.csv",
+        vec![test_fixture::diag(1, 0, "a bad row")],
+    );
+    h.type_keys("j");
+    h.stoat.render();
+    let offsets: Vec<[i16; 2]> = pane_lane(&h, 0)
+        .into_iter()
+        .filter_map(|command| match command {
+            Command::Popover(popover) => Some(popover.offset),
+            Command::Icon(icon) => Some(icon.offset),
+            _ => None,
+        })
+        .collect();
+
+    assert_eq!(offsets, [[0, -9], [3, -3], [3, -3]]);
+}
+
+/// Open a hover of `lines` at the file's start in `h`'s focused pane, and
+/// paint it.
+fn open_hover(h: &mut TestHarness, lines: &[&str]) {
+    let editor = h.stoat.focused_editor_ids().expect("focused editor").0;
+    h.stoat.pending_hover = Some(HoverPopup::new(
+        lines
+            .iter()
+            .map(|line| vec![(line.to_string(), Style::default())])
+            .collect(),
+        0,
+        editor,
+    ));
+    h.stoat.render();
+}
+
+/// The text inset of `h`'s focused pane, the sides of that pane that a hover
+/// of `lines` reaches past as left, right, top, and bottom, and the nudges and
+/// grid insets of the overlay lane that the hover paints.
+fn hover_past_pane(
+    h: &mut TestHarness,
+    lines: &[&str],
+) -> (u8, [bool; 4], Vec<[i16; 2]>, Vec<GridInsetCommand>) {
+    open_hover(h, lines);
+    let area = h.stoat.pending_hover.as_ref().expect("the hover").area;
+    let pane = focused_area(h);
+    let lane = overlay_lane(h);
+    (
+        focused_editor(h).text_inset,
+        [
+            area.x < pane.x,
+            area.right() > pane.right(),
+            area.y < pane.y,
+            area.bottom() > pane.bottom(),
+        ],
+        nudges(&lane),
+        grid_insets(&lane),
+    )
+}
+
+/// Open a hover in `h`'s focused pane that a slide places over `rect`, and
+/// paint it.
+fn place_hover(h: &mut TestHarness, rect: Rect) {
+    let editor = h.stoat.focused_editor_ids().expect("focused editor").0;
+    let mut popup = HoverPopup::new(
+        vec![vec![("hovered".to_string(), Style::default())]],
+        0,
+        editor,
+    );
+    popup.placement = Some(rect);
+    h.stoat.pending_hover = Some(popup);
+    h.stoat.render();
+}
+
+/// The commands of `h`'s overlay lane in order.
+fn overlay_lane(h: &TestHarness) -> Vec<Command> {
+    decode_stream(h.stoat.apc_scene.lane_bytes(OVERLAY_LANE))
+}
+
+/// The inset that raises the cells of an overlay over `area` as far as a
+/// strip pane's text rows rise.
+fn overlay_rows(area: Rect) -> GridInsetCommand {
+    GridInsetCommand {
+        top: area.y - 1,
+        left: area.x,
+        width: area.width,
+        height: area.height + 1,
+        inset: 9,
+    }
+}
+
+/// The cells of the first panel in `lane` after its first nudge, which is a
+/// risen overlay's box.
+fn first_box(lane: &[Command]) -> Option<Rect> {
+    lane.iter()
+        .skip_while(|command| !matches!(command, Command::Nudge(_)))
+        .find_map(|command| match command {
+            Command::Panel(panel) => {
+                Some(Rect::new(panel.left, panel.top, panel.width, panel.height))
+            },
+            _ => None,
+        })
+}
+
+/// The nudges, panels, and grid insets of `lane` from its first nudge on,
+/// which is where a risen overlay starts, each as its kind.
+fn rise_order(lane: &[Command]) -> Vec<&'static str> {
+    lane.iter()
+        .skip_while(|command| !matches!(command, Command::Nudge(_)))
+        .filter_map(|command| match command {
+            Command::Nudge(_) => Some("nudge"),
+            Command::Panel(_) => Some("panel"),
+            Command::GridInset(_) => Some("inset"),
+            _ => None,
+        })
+        .collect()
 }
 
 /// A pane with no head sends the same scene to a stoatty before protocol 45
