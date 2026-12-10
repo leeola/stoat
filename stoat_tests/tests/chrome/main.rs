@@ -13,6 +13,7 @@ mod render;
 mod render_badges;
 mod render_banner;
 mod render_blame_card;
+mod render_data_text;
 mod render_editor;
 mod render_float;
 mod render_help;

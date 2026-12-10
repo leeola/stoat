@@ -8,23 +8,30 @@
 //!
 //! A parse runs on a blocking thread, so a file of any size parses without
 //! holding up a frame. While a parse is out, the last document stays in use.
+//!
+//! The document's tokens also color the file's editors in Data View. They fill
+//! the token channel that a tree-sitter parse fills for any other file, so a
+//! key, a quote, and a value each draw as the reader read them.
 
 use crate::{
     app::Stoat,
-    buffer::{BufferId, SharedBuffer},
+    buffer::{BufferId, SharedBuffer, TextBufferSnapshot},
     data_view::{self, Presentation},
     data_yaml,
-    lsp::pending::Pending,
+    display_map::{BufferSemanticTokens, HighlightStyleInterner, syntax_theme::SyntaxStyles},
+    editor_state::{EditorId, EditorState},
+    lsp::{pending::Pending, semantic_tokens},
     table::{self, SourceFormat, TABLE_RUN_DEBOUNCE},
     workspace::Workspace,
 };
+use slotmap::SlotMap;
 use std::{
     collections::{BTreeMap, HashMap},
     path::Path,
     sync::Arc,
 };
 use stoat_config::DataOpen;
-use stoat_kit::doc::{Doc, DocError};
+use stoat_kit::doc::{Doc, DocError, token::TokenKind};
 use stoat_language::LanguageRegistry;
 use stoat_scheduler::Executor;
 use tokio::sync::Notify;
@@ -58,8 +65,16 @@ struct Entry {
     ///
     /// A parse that fails leaves the document in place.
     doc: Option<(u64, Arc<Doc>)>,
+    /// The token channel of the last document, which colors the buffer's
+    /// editors in Data View.
+    ///
+    /// Its anchors carry it across the edits made since its parse, so it
+    /// stays in place until the next document lands.
+    channel: Option<BufferSemanticTokens>,
+    /// Whether an editor showed the buffer in Data View at the last pump.
+    shown: bool,
     /// The parse that is out, which answers with the version it parsed.
-    job: Pending<(u64, Result<Arc<Doc>, DocError>)>,
+    job: Pending<(u64, Result<Parsed, DocError>)>,
     /// The wait for the text to hold still before the next parse starts.
     debounce: Pending<()>,
     /// The version the last parse started from or the debounce waits for,
@@ -67,12 +82,27 @@ struct Entry {
     wanted: Option<u64>,
 }
 
-/// How a buffer's text parses into a document.
+/// A document a parse read, with the token channel of its text.
+struct Parsed {
+    doc: Arc<Doc>,
+    channel: BufferSemanticTokens,
+}
+
+/// How a buffer's text parses into a document and its colors.
 struct Reader<'a> {
     path: &'a Path,
     format: SourceFormat,
     /// The editor's languages, whose YAML grammar a YAML text parses with.
     languages: &'a LanguageRegistry,
+    /// The theme's syntax styles, which the document's tokens draw in.
+    styles: &'a SyntaxStyles,
+}
+
+/// How the views of a workspace read one structured buffer.
+struct Read {
+    format: SourceFormat,
+    /// Whether an editor shows the buffer in Data View.
+    shown: bool,
 }
 
 impl StructuredDocs {
@@ -95,30 +125,67 @@ impl StructuredDocs {
             _ => SharedDoc::Absent,
         }
     }
+
+    /// The token channel that colors `buffer`'s editors, or `None` while no
+    /// editor shows the buffer in Data View or no document of it has landed.
+    ///
+    /// An editor the store colors draws this channel in place of a tree-sitter
+    /// parse's.
+    pub fn colors(&self, buffer: BufferId) -> Option<&BufferSemanticTokens> {
+        self.entries.get(&buffer)?.colors()
+    }
+
+    /// Re-point every token channel the store keeps at `interner`.
+    ///
+    /// Called on a theme switch, so that an editor seeded from a kept channel
+    /// draws the theme in use.
+    pub fn swap_token_interners(&mut self, interner: &Arc<HighlightStyleInterner>) {
+        for channel in self
+            .entries
+            .values_mut()
+            .filter_map(|entry| entry.channel.as_mut())
+        {
+            *channel = channel.with_interner(Arc::clone(interner));
+        }
+    }
 }
 
 impl Entry {
-    /// Takes in a parse that landed and starts the next one the text of
-    /// `source` wants, answering whether either happened.
+    /// The channel that colors the buffer's editors, while one shows the
+    /// buffer in Data View.
+    fn colors(&self) -> Option<&BufferSemanticTokens> {
+        self.channel.as_ref().filter(|_| self.shown)
+    }
+
+    /// Takes in the parse that landed, answering whether one did.
+    ///
+    /// A parse that read the text replaces the document and its channel, and
+    /// one that failed leaves both in place.
+    fn land(&mut self, redraw: &Arc<Notify>) -> bool {
+        let Some((version, parsed)) = self.job.poll(redraw) else {
+            return false;
+        };
+        if let Ok(Parsed { doc, channel }) = parsed {
+            self.doc = Some((version, doc));
+            self.channel = Some(channel);
+        }
+        true
+    }
+
+    /// Starts the parse the text of `source` wants, answering whether one
+    /// started.
     ///
     /// The first parse starts at once. A later one waits for the text to hold
     /// still for [`TABLE_RUN_DEBOUNCE`], and only one parse is out at a time.
-    fn pump(
+    fn advance(
         &mut self,
         source: &SharedBuffer,
         reader: &Reader<'_>,
         executor: &Executor,
         redraw: &Arc<Notify>,
     ) -> bool {
-        let mut moved = false;
-        if let Some((version, parsed)) = self.job.poll(redraw) {
-            moved = true;
-            if let Ok(doc) = parsed {
-                self.doc = Some((version, doc));
-            }
-        }
         if self.job.is_pending() {
-            return moved;
+            return false;
         }
 
         let version = source.read().expect("buffer poisoned").version();
@@ -129,10 +196,10 @@ impl Entry {
                 let timer = executor.timer(TABLE_RUN_DEBOUNCE);
                 self.debounce
                     .arm(executor.spawn_with_redraw(Arc::clone(redraw), timer));
-                return moved;
+                return false;
             }
         } else if self.debounce.poll(redraw).is_none() {
-            return moved;
+            return false;
         }
 
         self.start(source, reader, executor, redraw);
@@ -143,7 +210,9 @@ impl Entry {
     /// `redraw` when it lands.
     ///
     /// The document comes back marked with the version it was parsed from, so
-    /// a write computed over it records the text it read.
+    /// a write computed over it records the text it read. Its channel is
+    /// anchored in that same text, so the colors land on their tokens however
+    /// the buffer moved since.
     fn start(
         &mut self,
         source: &SharedBuffer,
@@ -151,10 +220,8 @@ impl Entry {
         executor: &Executor,
         redraw: &Arc<Notify>,
     ) {
-        let (version, rope) = {
-            let buffer = source.read().expect("buffer poisoned");
-            (buffer.version(), buffer.rope().clone())
-        };
+        let snapshot = source.read().expect("buffer poisoned").snapshot.clone();
+        let version = snapshot.version;
         let name = reader
             .path
             .file_name()
@@ -162,11 +229,15 @@ impl Entry {
             .unwrap_or_default();
         let format = reader.format;
         let yaml = data_yaml::grammar(reader.languages);
+        let styles = reader.styles.clone();
 
         let parse = executor.spawn_blocking(move || {
-            let text = Arc::from(rope.to_string());
-            let parsed = table::read_doc(&name, text, format, yaml.as_deref())
-                .map(|doc| doc.at_revision(version));
+            let text = Arc::from(snapshot.visible_text.to_string());
+            let parsed = table::read_doc(&name, text, format, yaml.as_deref()).map(|doc| {
+                let doc = doc.at_revision(version);
+                let channel = channel(&doc, &snapshot, &styles);
+                Parsed { doc, channel }
+            });
             (version, parsed)
         });
         // The slot's own waker comes with its next poll, and the run loop makes
@@ -184,6 +255,11 @@ impl Entry {
 /// for [`TABLE_RUN_DEBOUNCE`], as a table's run does, and starts once no parse
 /// of the buffer is out.
 ///
+/// A landed document's channel colors the buffer's editors while one shows the
+/// buffer in Data View, and the last channel colors them when the buffer turns
+/// to Data View. When it turns away, its editors take the tree-sitter colors
+/// back.
+///
 /// Answers whether a parse started or landed, so a caller that drives the
 /// pumps to rest runs a started parse to its landing.
 pub fn pump(stoat: &mut Stoat) -> bool {
@@ -194,16 +270,27 @@ pub fn pump(stoat: &mut Stoat) -> bool {
         redraw_notify,
         settings,
         language_registry,
+        syntax_styles,
         ..
     } = stoat;
     let ws = &mut workspaces[*active_workspace];
     let read = read_buffers(ws, &settings.data_view_open);
+
+    let left: Vec<BufferId> = ws
+        .structured
+        .entries
+        .iter()
+        .filter(|(buffer, entry)| {
+            entry.colors().is_some() && !read.get(buffer).is_some_and(|read| read.shown)
+        })
+        .map(|(buffer, _)| *buffer)
+        .collect();
     ws.structured
         .entries
         .retain(|buffer, _| read.contains_key(buffer));
 
     let mut moved = false;
-    for (buffer, format) in read {
+    for (buffer, Read { format, shown }) in read {
         let (Some(source), Some(path)) = (ws.buffers.get(buffer), ws.buffers.path_for(buffer))
         else {
             continue;
@@ -212,22 +299,56 @@ pub fn pump(stoat: &mut Stoat) -> bool {
             path,
             format,
             languages: language_registry,
+            styles: syntax_styles,
         };
         let entry = ws.structured.entries.entry(buffer).or_default();
-        moved |= entry.pump(&source, &reader, executor, redraw_notify);
+        let landed = entry.land(redraw_notify);
+        let started = entry.advance(&source, &reader, executor, redraw_notify);
+        moved |= landed || started;
+
+        let turned = shown && !entry.shown;
+        entry.shown = shown;
+        if let Some(channel) = entry.colors().filter(|_| landed || turned) {
+            install(&mut ws.editors, buffer, channel);
+        }
+    }
+
+    for buffer in left {
+        if let Some(tokens) = ws.buffers.tokens_for(buffer) {
+            install(&mut ws.editors, buffer, tokens);
+        }
     }
     moved
 }
 
-/// The structured buffers of `ws` that a view reads, each with its format.
+/// Installs `channel` as the token channel of each editor of `buffer`.
+fn install(
+    editors: &mut SlotMap<EditorId, EditorState>,
+    buffer: BufferId,
+    channel: &BufferSemanticTokens,
+) {
+    for editor in editors
+        .values_mut()
+        .filter(|editor| editor.buffer_id == buffer)
+    {
+        editor
+            .display_map
+            .set_semantic_token_channel(buffer, channel.clone(), true);
+    }
+}
+
+/// The structured buffers of `ws` that a view reads, each with how the views
+/// read it.
 ///
 /// An editor reads its buffer while the buffer presents in Data View, by the
 /// reader's choice or else by `open`. A table reads its file however the
 /// buffer presents.
-fn read_buffers(
-    ws: &Workspace,
-    open: &BTreeMap<String, DataOpen>,
-) -> HashMap<BufferId, SourceFormat> {
+fn read_buffers(ws: &Workspace, open: &BTreeMap<String, DataOpen>) -> HashMap<BufferId, Read> {
+    let tabled = ws
+        .tables
+        .values()
+        .filter_map(|table| table.source.buffer())
+        .map(|buffer| (buffer, false));
     let shown = ws
         .editors
         .values()
@@ -237,14 +358,106 @@ fn read_buffers(
                 data_view::presented(&ws.buffers, open, buffer),
                 Some((_, Presentation::DataView))
             )
-        });
-    let tabled = ws.tables.values().filter_map(|table| table.source.buffer());
-
-    shown
-        .chain(tabled)
-        .filter_map(|buffer| {
-            let format = table::source_format(ws.buffers.path_for(buffer)?)?;
-            format.structured().then_some((buffer, format))
         })
-        .collect()
+        .map(|buffer| (buffer, true));
+
+    let mut read = HashMap::new();
+    for (buffer, shown) in tabled.chain(shown) {
+        let Some(format) = ws.buffers.path_for(buffer).and_then(table::source_format) else {
+            continue;
+        };
+        if format.structured() {
+            read.entry(buffer).or_insert(Read { format, shown }).shown |= shown;
+        }
+    }
+    read
+}
+
+/// The token channel that colors `snapshot`'s text by `doc`'s tokens, each in
+/// its kind's syntax theme key.
+///
+/// `doc` must be the document read from `snapshot`'s text, since its tokens
+/// are offsets into that text.
+fn channel(
+    doc: &Doc,
+    snapshot: &TextBufferSnapshot,
+    styles: &SyntaxStyles,
+) -> BufferSemanticTokens {
+    let items: Vec<_> = doc
+        .tokens_in(0..doc.text().len())
+        .iter()
+        .map(|token| (token.span(), Some(stem(token.kind)), None))
+        .collect();
+    let (tokens, ends, _) = semantic_tokens::anchor_tokens(&items, snapshot, styles);
+    BufferSemanticTokens::with_resolved_ends(tokens, Arc::clone(&styles.interner), &ends)
+}
+
+/// The syntax theme key a document token of `kind` draws in.
+///
+/// A string and a number take the keys a tree-sitter capture resolves through.
+/// The other kinds take the `.data` keys, since the boards color a key, a
+/// quote, and a literal apart from any other language's tokens. A theme that
+/// sets no `.data` scope draws each in its family's color.
+fn stem(kind: TokenKind) -> &'static str {
+    match kind {
+        TokenKind::Key | TokenKind::FieldName => "property.data",
+        TokenKind::KeyQuote => "property.quote.data",
+        TokenKind::String => "string",
+        TokenKind::StringQuote => "string.quote.data",
+        TokenKind::Escape => "string.escape.data",
+        TokenKind::Number => "number",
+        TokenKind::Literal => "constant.data",
+        TokenKind::Punct => "punctuation.data",
+        TokenKind::Comment => "comment.data",
+        TokenKind::TypeName => "type.data",
+        TokenKind::Error => "error.data",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::stem;
+    use crate::display_map::syntax_theme;
+    use stoat_kit::doc::token::TokenKind;
+
+    /// Each kind draws through a key the syntax theme knows, so no token goes
+    /// uncolored for a misspelled key.
+    #[test]
+    fn each_token_kind_maps_to_its_stem() {
+        let kinds = [
+            TokenKind::Key,
+            TokenKind::KeyQuote,
+            TokenKind::String,
+            TokenKind::StringQuote,
+            TokenKind::Escape,
+            TokenKind::Number,
+            TokenKind::Literal,
+            TokenKind::Punct,
+            TokenKind::TypeName,
+            TokenKind::FieldName,
+            TokenKind::Comment,
+            TokenKind::Error,
+        ];
+
+        assert_eq!(
+            kinds.map(|kind| {
+                let key = stem(kind);
+                (key, syntax_theme::highlight_id_for_key(key).is_some())
+            }),
+            [
+                ("property.data", true),
+                ("property.quote.data", true),
+                ("string", true),
+                ("string.quote.data", true),
+                ("string.escape.data", true),
+                ("number", true),
+                ("constant.data", true),
+                ("punctuation.data", true),
+                ("type.data", true),
+                ("property.data", true),
+                ("comment.data", true),
+                ("error.data", true),
+            ],
+        );
+    }
 }

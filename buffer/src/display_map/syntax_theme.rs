@@ -57,6 +57,18 @@ const THEME_KEYS: &[&str] = &[
     "property.kit",
     "operator.kit",
     "punctuation.kit",
+    // A structured data file's own stems, which the document of its text
+    // colors through. No capture name has a `data` part either, and a theme
+    // that sets none colors each by the family it falls back to.
+    "property.data",
+    "property.quote.data",
+    "string.quote.data",
+    "string.escape.data",
+    "constant.data",
+    "punctuation.data",
+    "comment.data",
+    "type.data",
+    "error.data",
 ];
 
 /// Translate a flat [`THEME_KEYS`] stem into the hierarchical scope used

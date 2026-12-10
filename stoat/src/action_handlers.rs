@@ -1733,6 +1733,7 @@ fn set_theme(stoat: &mut Stoat, name: &str) -> UpdateEffect {
             let interner = stoat.syntax_styles.interner.clone();
             for (_, ws) in stoat.workspaces.iter_mut() {
                 ws.buffers.swap_token_interners(&interner);
+                ws.structured.swap_token_interners(&interner);
                 for editor in ws.editors.values_mut() {
                     editor.display_map.swap_style_interner(&interner);
                 }

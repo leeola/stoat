@@ -259,6 +259,9 @@ theme default_dark {
     syntax.markup.emphasis.strong = { modifiers: [bold] };
     syntax.markup.text.literal.fg = light_yellow;
     syntax.markup.strikethrough   = { modifiers: [strikethrough] };
+    syntax.property.quote.data.fg = muted;
+    syntax.string.quote.data.fg   = muted;
+    syntax.error.data.fg          = danger;
 
     chat.user.fg         = success;
     chat.text.fg         = text;
@@ -298,6 +301,8 @@ theme ermine_night inherits default_dark {
     let disabled         = "#5b616d";
     let brand            = "#c98a5a";
     let number           = "#f2a869";
+    let key_quote        = "#4d6a94";
+    let string_quote     = "#5f8a5c";
     let operator         = "#7c8390";
     let wash             = "#2a3c5a";
     let tab_wash         = "#243552";
@@ -593,6 +598,19 @@ theme ermine_night inherits default_dark {
     syntax.property.kit.fg    = blue;
     syntax.operator.kit.fg    = operator;
     syntax.punctuation.kit.fg = operator;
+
+    # A data file in Data View draws as the boards do, its quotes a shade
+    # darker than the key or string they wrap and its literals apart from its
+    # numbers.
+    syntax.property.data.fg        = blue;
+    syntax.property.quote.data.fg  = key_quote;
+    syntax.string.quote.data.fg    = string_quote;
+    syntax.string.escape.data.fg   = cyan;
+    syntax.constant.data.fg        = magenta;
+    syntax.punctuation.data.fg     = operator;
+    syntax.comment.data            = { fg: disabled, modifiers: [italic] };
+    syntax.type.data.fg            = yellow;
+    syntax.error.data.fg           = red;
 
     vcs.lane.1.fg = accent;
     vcs.lane.2.fg = success;

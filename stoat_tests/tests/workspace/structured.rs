@@ -1,6 +1,6 @@
 use std::{sync::Arc, time::Duration};
 use stoat::{action_handlers, buffer::BufferId, structured, table, test_harness::TestHarness};
-use stoat_action::{ShowDataView, ShowText, TableView};
+use stoat_action::{SetTheme, ShowDataView, ShowText, SplitRight, TableView};
 
 const ORDERS: &str = "[{\"a\":1}]";
 
@@ -45,6 +45,25 @@ fn version(h: &TestHarness, buffer: BufferId) -> u64 {
         .get(buffer)
         .expect("the buffer");
     source.read().expect("poisoned").version()
+}
+
+/// Whether each editor of `buffer` draws the store's colors of it.
+fn store_colored(h: &mut TestHarness, buffer: BufferId) -> Vec<bool> {
+    let ws = h.stoat.active_workspace_mut();
+    let colors = ws.structured.colors(buffer).cloned();
+    ws.editors
+        .values_mut()
+        .filter(|editor| editor.buffer_id == buffer)
+        .map(|editor| {
+            editor
+                .display_map
+                .snapshot()
+                .semantic_token_highlights()
+                .get(&buffer)
+                .zip(colors.as_ref())
+                .is_some_and(|(drawn, colors)| drawn.shares_index(colors))
+        })
+        .collect()
 }
 
 /// Whether each row of the focused table came from the store's document of
@@ -203,5 +222,145 @@ fn a_table_over_a_buffer_shown_as_text_reads_the_stored_document() {
     assert_eq!(
         (parsed(&h, buffer), rows_from_store(&h, buffer)),
         (Some(version(&h, buffer)), vec![true]),
+    );
+}
+
+/// A split of an editor the store colors draws the store's colors from the
+/// start.
+#[test]
+fn a_split_of_a_data_view_editor_takes_the_stored_colors() {
+    let mut h = TestHarness::with_size(120, 30);
+    let buffer = open(&mut h, "a.json", ORDERS);
+    action_handlers::dispatch(&mut h.stoat, &SplitRight);
+
+    assert_eq!(store_colored(&mut h, buffer), [true, true]);
+}
+
+/// An edit leaves the last colors in place, carried by their anchors, while
+/// the next parse waits for the text to hold still, and the tree-sitter parse
+/// of the edit that lands meanwhile does not replace them.
+#[test]
+fn an_edit_keeps_the_stored_colors_while_the_next_parse_waits() {
+    let mut h = TestHarness::with_size(120, 30);
+    let buffer = open(&mut h, "a.json", ORDERS);
+    let before = version(&h, buffer);
+    set_text(&h, buffer, "[{\"a\":2}]");
+    h.snapshot();
+    let tree = h.stoat.active_workspace().buffers.syntax_version(buffer);
+
+    assert_eq!(
+        (tree, parsed(&h, buffer), store_colored(&mut h, buffer)),
+        (Some(version(&h, buffer)), Some(before), vec![true]),
+    );
+}
+
+/// A table keeps the store's document of a buffer whose editor shows Text, so
+/// the editor draws the stored colors as soon as the buffer turns back to Data
+/// View.
+#[test]
+fn a_buffer_turned_back_to_data_view_takes_the_stored_colors() {
+    let mut h = TestHarness::with_size(120, 30);
+    let buffer = open(&mut h, "a.json", ORDERS);
+    action_handlers::dispatch(&mut h.stoat, &ShowText);
+    h.snapshot();
+    action_handlers::dispatch(&mut h.stoat, &TableView);
+    h.settle();
+    let held = (parsed(&h, buffer), store_colored(&mut h, buffer));
+    action_handlers::dispatch(&mut h.stoat, &ShowDataView);
+    h.settle();
+
+    assert_eq!(
+        (held, store_colored(&mut h, buffer)),
+        ((Some(version(&h, buffer)), vec![false]), vec![true]),
+    );
+}
+
+/// A theme switch points the stored colors at the new theme, so an editor
+/// seeded from them later draws the theme in use.
+#[test]
+fn a_theme_switch_recolors_the_stored_colors() {
+    let mut h = TestHarness::with_size(120, 30);
+    let buffer = open(&mut h, "a.json", ORDERS);
+    action_handlers::dispatch(
+        &mut h.stoat,
+        &SetTheme {
+            name: "default_dark".into(),
+        },
+    );
+
+    let interner = &h.stoat.syntax_styles.interner;
+    assert_eq!(
+        h.stoat
+            .active_workspace()
+            .structured
+            .colors(buffer)
+            .map(|colors| Arc::ptr_eq(&colors.interner, interner)),
+        Some(true),
+    );
+}
+
+/// A table keeps the store's document of a file whose editor shows Text, and
+/// once that document has landed a pass with nothing new installs nothing in
+/// the editor, so an idle frame restyles nothing.
+#[test]
+fn an_idle_pump_leaves_a_text_editors_colors_alone() {
+    let mut h = TestHarness::with_size(120, 30);
+    let buffer = open(&mut h, "a.json", ORDERS);
+    action_handlers::dispatch(&mut h.stoat, &ShowText);
+    h.snapshot();
+    action_handlers::dispatch(&mut h.stoat, &TableView);
+    h.settle();
+    let highlights = |h: &mut TestHarness| {
+        let ws = h.stoat.active_workspace_mut();
+        let editor = ws
+            .editors
+            .values_mut()
+            .find(|editor| editor.buffer_id == buffer)
+            .expect("the file's editor");
+        editor
+            .display_map
+            .snapshot()
+            .semantic_token_highlights()
+            .clone()
+    };
+    let before = highlights(&mut h);
+    let moved = structured::pump(&mut h.stoat);
+    let after = highlights(&mut h);
+
+    assert_eq!(
+        (
+            parsed(&h, buffer).is_some(),
+            moved,
+            Arc::ptr_eq(&before, &after)
+        ),
+        (true, false, true),
+    );
+}
+
+/// The store's colors of a file reach only the editors of that file.
+#[test]
+fn the_stored_colors_reach_only_the_files_editors() {
+    let mut h = TestHarness::with_size(120, 30);
+    let other = open(&mut h, "b.txt", "plain\n");
+    action_handlers::dispatch(&mut h.stoat, &SplitRight);
+    let buffer = open(&mut h, "a.json", ORDERS);
+    let reached: Vec<bool> = h
+        .stoat
+        .active_workspace_mut()
+        .editors
+        .values_mut()
+        .filter(|editor| editor.buffer_id == other)
+        .map(|editor| {
+            editor
+                .display_map
+                .snapshot()
+                .semantic_token_highlights()
+                .contains_key(&buffer)
+        })
+        .collect();
+
+    assert_eq!(
+        (store_colored(&mut h, buffer), reached),
+        (vec![true], vec![false]),
     );
 }

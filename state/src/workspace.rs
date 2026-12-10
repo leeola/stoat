@@ -2070,6 +2070,10 @@ impl Workspace {
     /// otherwise stay unstyled until the next edit forces a reparse. The LSP
     /// tokens are seeded only while their cached version still matches the
     /// buffer, since a stale set would misplace the highlights.
+    ///
+    /// An editor of a data file in Data View seeds from
+    /// [`StructuredDocs::colors`] in place of the tree-sitter tokens, since
+    /// every other editor of the file draws those colors.
     pub fn seeded_editor(
         &self,
         buffer_id: BufferId,
@@ -2078,7 +2082,11 @@ impl Workspace {
     ) -> EditorState {
         let current_version = buffer.read().expect("buffer poisoned").snapshot.version;
         let mut editor = EditorState::new(buffer_id, buffer, executor, self.redraw_notify.clone());
-        if let Some(channel) = self.buffers.tokens_for(buffer_id) {
+        let channel = self
+            .structured
+            .colors(buffer_id)
+            .or_else(|| self.buffers.tokens_for(buffer_id));
+        if let Some(channel) = channel {
             editor
                 .display_map
                 .set_semantic_token_channel(buffer_id, channel.clone(), true);
@@ -2384,8 +2392,12 @@ impl Workspace {
         }
         self.buffers
             .store_tokens(out.buffer_id, out.token_channel.clone());
+        // An editor of a data file in Data View draws the structured store's
+        // channel, so the parse's tokens reach only the registry, which Text
+        // and every reader of the tree take them from.
+        let colored = self.structured.colors(out.buffer_id).is_some();
         for editor in self.editors.values_mut() {
-            if editor.buffer_id == out.buffer_id {
+            if editor.buffer_id == out.buffer_id && !colored {
                 if !restyled {
                     CachedHighlightEndpoints::forget_if_collapsed(
                         &mut editor.highlight_endpoint_cache,
