@@ -10,6 +10,7 @@ use crate::{
     app::{Stoat, UpdateEffect},
     display_map::{Crease, DisplaySnapshot, FoldPlaceholder},
     editor_state::{EditorId, EditorState},
+    editor_view,
     selection::land_block_cursor,
     structured::{self, TailPress},
 };
@@ -27,9 +28,11 @@ const PARSING: &str = "parsing";
 /// hold the cursor's row. With no such crease it sets a status that says so.
 ///
 /// On the closing line of a list whose tail stands folded, it shows a page more
-/// of the tail, as [`structured::page_list_tail`] does. While the parse of an
-/// edit is out it sets the status `parsing` there instead.
+/// of the tail, as [`structured::page_list_tail`] does, and the view follows
+/// the cursor down with that line. While the parse of an edit is out it sets
+/// the status `parsing` there instead.
 pub(super) fn toggle(stoat: &mut Stoat) -> UpdateEffect {
+    let scrolloff = stoat.settings.scrolloff.unwrap_or(3);
     let doc = {
         let buffer = focused_editor_mut(stoat).map(|editor| editor.buffer_id);
         buffer.and_then(|buffer| structured::standing_doc(stoat.active_workspace(), buffer))
@@ -55,7 +58,13 @@ pub(super) fn toggle(stoat: &mut Stoat) -> UpdateEffect {
 
     match structured::page_list_tail(editor, doc.as_ref(), row) {
         TailPress::Elsewhere => {},
-        TailPress::Paged => return UpdateEffect::Redraw,
+        TailPress::Paged => {
+            // The page moves the cursor's line down the display without moving
+            // the cursor in the text, and the key's own follow watches only the
+            // text offset.
+            editor_view::follow_jump(editor, scrolloff);
+            return UpdateEffect::Redraw;
+        },
         TailPress::Parsing => {
             stoat.set_status(PARSING);
             return UpdateEffect::Redraw;

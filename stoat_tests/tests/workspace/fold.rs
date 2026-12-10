@@ -9,6 +9,7 @@ use stoat::{
     buffer::BufferId,
     data_view::Presentation,
     display_map::{Crease, CreaseId, FoldPlaceholder, InlayPoint},
+    editor_state::ScrollGlide,
     table::TABLE_RUN_DEBOUNCE,
     test_fixture::mouse_event,
     test_harness::{TestHarness, editor},
@@ -386,6 +387,33 @@ fn the_fold_key_on_the_closing_line_shows_a_page_more() {
     assert_eq!(
         (tails(&mut h), display_rows(&mut h)),
         (vec![(500, 203)], 205)
+    );
+}
+
+/// A page the fold key opens moves the closing line, and the cursor on it,
+/// a page of rows down. The view follows that line to its bottom row, gliding
+/// from where it rested as the view does after a key's jump.
+#[test]
+fn a_page_keeps_the_closing_line_in_view() {
+    let mut h = open_data("records.json", &numbers(500));
+    h.stoat.settings.editor_line_numbers = Some(LineNumbers::Absolute);
+    h.snapshot();
+    h.type_keys("j j j j z a");
+    let glide = {
+        let editor = app::focused_editor_mut(&mut h.stoat).expect("an editor");
+        (editor.scroll_offset, editor.scroll_glide)
+    };
+    let rows = numbered(&mut h);
+
+    assert_eq!(
+        (glide, &rows[rows.len() - 2..]),
+        (
+            (0.0, ScrollGlide::Page),
+            &[
+                ("204".to_owned(), "  203,".to_owned()),
+                ("502".to_owned(), format!("]   {}", folded(297))),
+            ][..]
+        )
     );
 }
 
