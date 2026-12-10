@@ -4795,6 +4795,34 @@ mod tests {
         );
     }
 
+    /// The view menu folds on `a` and hands back the mode it was opened from.
+    #[test]
+    fn z_binds_a_to_the_fold_toggle() {
+        let config = parse_config(DEFAULT_KEYMAP);
+        let keymap = Keymap::compile(&config);
+
+        let pressed = ["z", "select_z"].map(|mode| {
+            let state = TestState::new().set("mode", StateValue::String(mode.into()));
+            keymap
+                .lookup(&state, &key_event(KeyCode::Char('a'), KeyModifiers::NONE))
+                .expect("a is bound in the view menu")
+                .iter()
+                .map(|action| match action.args.first().map(|arg| &arg.value) {
+                    Some(Value::Ident(mode)) => format!("{} {mode}", action.name),
+                    _ => action.name.clone(),
+                })
+                .collect::<Vec<_>>()
+        });
+
+        assert_eq!(
+            pressed,
+            [
+                ["ToggleFold", "SetMode normal"],
+                ["ToggleFold", "SetMode select"],
+            ],
+        );
+    }
+
     /// The default config's catalog block binds the panel's keys in its
     /// order, `Tab` and `Ret` with the labels the panel's foot lists.
     #[test]

@@ -1410,10 +1410,11 @@ on key {
         b -> [AlignViewBottom(), SetMode(normal)];
         j -> [ScrollDown(), SetMode(normal)];
         k -> [ScrollUp(), SetMode(normal)];
+        a -> [ToggleFold(), SetMode(normal)] "fold";
     }
-    # The view menu's select-mode flavor. Every arm here is a view operation
-    # that leaves the selection alone, so the two blocks differ only in the mode
-    # they hand back.
+    # The view menu's select-mode flavor. Every arm here is a view operation, so
+    # the two blocks differ only in the mode they hand back. Only a fold touches
+    # the selection, and only to move a cursor it hides to the fold's start.
     mode == select_z {
         Escape -> SetMode(select);
         z -> [AlignViewCenter(), SetMode(select)];
@@ -1421,6 +1422,7 @@ on key {
         b -> [AlignViewBottom(), SetMode(select)];
         j -> [ScrollDown(), SetMode(select)];
         k -> [ScrollUp(), SetMode(select)];
+        a -> [ToggleFold(), SetMode(select)] "fold";
     }
     # The bracket menus stay out of every modal. A modal that opens one binds
     # its own keys there, so no key here edits or moves the pane under it.

@@ -623,4 +623,5 @@ action_kinds! {
     TableCellEdit,
     TableCellCancel,
     TableCellCommit,
+    ToggleFold,
 }

@@ -13,9 +13,9 @@ pub use action::{Action, ActionDef, ActionPriority};
 // root deep-paths around the gap instead of noticing it.
 pub use defs::{
     agent::*, app::*, blame::*, commits::*, conflict::*, data::*, diff_changes::*, dump::*,
-    editor::*, file::*, file_finder::*, git_status::*, help::*, jobs::*, lsp::*, palette::*,
-    pane::*, picker::*, prompt::*, rebase::*, review::*, run::*, set_theme::*, tab::*, table::*,
-    terminal::*, walkthrough::*, workspace::*,
+    editor::*, file::*, file_finder::*, fold::*, git_status::*, help::*, jobs::*, lsp::*,
+    palette::*, pane::*, picker::*, prompt::*, rebase::*, review::*, run::*, set_theme::*, tab::*,
+    table::*, terminal::*, walkthrough::*, workspace::*,
 };
 pub use kind::ActionKind;
 pub use param::{ParamDef, ParamError, ParamKind, ParamValue, ValueSource};

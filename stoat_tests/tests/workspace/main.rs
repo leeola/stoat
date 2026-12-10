@@ -9,6 +9,7 @@ mod completion_e2e;
 mod dump;
 mod dump_save;
 mod floats;
+mod fold;
 mod lsp_edit_apply;
 mod quit_all_confirm;
 mod session_log;

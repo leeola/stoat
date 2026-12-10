@@ -95,6 +95,7 @@ use crate::{
             FileFinderScopeToggle, OpenBufferPicker, OpenChangedFilePicker, OpenFileFinder,
             OpenFileFinderHSplit, OpenFileFinderVSplit, OpenWorkspaceFileFinder,
         },
+        fold::ToggleFold,
         git_status::{
             CloseGitStatus, GitStatus, GitStatusAbort, GitStatusBold, GitStatusCommit,
             GitStatusNext, GitStatusOpen, GitStatusPrev, GitStatusSkip, GitStatusStage,
@@ -1157,6 +1158,7 @@ fn init() -> HashMap<&'static str, RegistryEntry> {
     add(TableCellEdit::DEF, |_| Ok(Box::new(TableCellEdit)));
     add(TableCellCancel::DEF, |_| Ok(Box::new(TableCellCancel)));
     add(TableCellCommit::DEF, |_| Ok(Box::new(TableCellCommit)));
+    add(ToggleFold::DEF, |_| Ok(Box::new(ToggleFold)));
     add(ToggleDockRight::DEF, |_| Ok(Box::new(ToggleDockRight)));
     add(ToggleDockLeft::DEF, |_| Ok(Box::new(ToggleDockLeft)));
     add(OpenCommits::DEF, |_| Ok(Box::new(OpenCommits)));
@@ -1935,6 +1937,7 @@ mod tests {
         "TableCellEdit",
         "TableCellCancel",
         "TableCellCommit",
+        "ToggleFold",
     ];
 
     #[test]
@@ -2712,7 +2715,8 @@ mod tests {
         // + 2 TableDropAccept/TableDropCancel.
         // + 2 TableJoinPick/TableJoinDrop.
         // + 1 CycleDataView.
-        assert_eq!(all().count(), 604);
+        // + 1 ToggleFold.
+        assert_eq!(all().count(), 605);
     }
 
     #[test]

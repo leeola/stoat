@@ -12,6 +12,7 @@ pub mod diff_nav;
 pub mod file;
 pub mod file_finder;
 pub(crate) mod filter_selections;
+mod fold;
 pub(crate) mod git_commit;
 mod git_merge;
 mod git_stash;
@@ -1054,6 +1055,7 @@ pub fn dispatch(stoat: &mut Stoat, action: &dyn Action) -> UpdateEffect {
         ActionKind::AlignViewBottom => align_focused_view(stoat, view::ViewAlign::Bottom),
         ActionKind::ScrollUp => view::scroll_view(stoat, view::ScrollDir::Up),
         ActionKind::ScrollDown => view::scroll_view(stoat, view::ScrollDir::Down),
+        ActionKind::ToggleFold => fold::toggle(stoat),
         ActionKind::SwitchCase => movement::switch_case(stoat),
         ActionKind::SwitchToUppercase => movement::switch_to_uppercase(stoat),
         ActionKind::SwitchToLowercase => movement::switch_to_lowercase(stoat),
