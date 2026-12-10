@@ -23,7 +23,9 @@
 //! The same size notes stand at the ends of the lines in Data View, each on
 //! the line that opens its container, as the editors'
 //! [`LineMarks`](crate::line_marks::LineMarks). A RON file's lines read the
-//! Rust types their text spells in their place. A line whose value breaks its
+//! Rust types their text spells in their place. A string whose text holds
+//! escapes notes that they stay as typed, such as
+//! `escapes kept as typed: \" and \n`. A line whose value breaks its
 //! siblings' shape reads the tree view's schema note there as a warning, such
 //! as `▲ only in 2 of 3`.
 
@@ -1109,13 +1111,50 @@ fn cap_lines(found: Vec<(usize, NoteKind, String)>, rope: &Rope) -> Vec<(usize, 
 /// A node of a RON document, `ron`, reads the Rust type its text spells, as
 /// [`shape::type_note`] writes it, such as `struct Theme · 7 fields`,
 /// `tuple (u8, u8)`, or `Option::Some`. A node of any other format reads its
-/// size, as [`shape::size_note`] writes it for a container.
+/// size, as [`shape::size_note`] writes it for a container. A string that
+/// reads neither reads its [`escape_note`].
 fn quiet_note(node: &NodeRef, ron: bool) -> Option<String> {
-    if ron {
+    let note = if ron {
         shape::type_note(node)
     } else {
         shape::size_note(node)
+    };
+    note.or_else(|| escape_note(node))
+}
+
+/// The note of a string whose text holds escapes, which Data View shows as
+/// the text spells them, such as `escapes kept as typed: \" and \n`.
+///
+/// The note names the string's distinct escapes in the order they first
+/// appear, two at most, and ends in ` and more` when the string holds others.
+fn escape_note(node: &NodeRef) -> Option<String> {
+    if node.kind() != Kind::String {
+        return None;
     }
+
+    let doc = node.doc();
+    let found = doc
+        .tokens_in(node.span())
+        .iter()
+        .filter(|token| token.kind == TokenKind::Escape)
+        .filter_map(|token| doc.text().get(token.span()));
+    let mut escapes: Vec<&str> = Vec::with_capacity(3);
+    for escape in found {
+        if !escapes.contains(&escape) {
+            escapes.push(escape);
+        }
+        if escapes.len() > 2 {
+            break;
+        }
+    }
+
+    let named = match escapes.as_slice() {
+        [] => return None,
+        [only] => only.to_string(),
+        [first, second] => format!("{first} and {second}"),
+        [first, second, ..] => format!("{first} and {second} and more"),
+    };
+    Some(format!("escapes kept as typed: {named}"))
 }
 
 /// Each node of `doc` whose line can hold its note, in document order.
@@ -1261,6 +1300,7 @@ mod tests {
     use crate::{
         buffer::{BufferId, TextBuffer},
         data_view::DataFormat,
+        data_yaml,
         display_map::syntax_theme,
         line_marks::NoteKind,
         multi_buffer::MultiBuffer,
@@ -1268,6 +1308,7 @@ mod tests {
     };
     use std::sync::{Arc, RwLock};
     use stoat_kit::doc::token::TokenKind;
+    use stoat_language::LanguageRegistry;
 
     /// The facts count a document's errors and warnings apart, and read a
     /// list root's records, a record root's keys, and a named RON struct's
@@ -1520,6 +1561,65 @@ mod tests {
         );
     }
 
+    /// A string's escapes stay as its text spells them, and the string's
+    /// line says so in the board's words in each format that writes
+    /// escapes. A named struct around the string notes only its name.
+    #[test]
+    fn a_string_with_two_escapes_names_both() {
+        let string = r#""leave at the \"back\" door\nring twice""#;
+        let quiet = |line, text: &str| (line, NoteKind::Quiet, text.to_string());
+        let escapes = |line| quiet(line, r#"escapes kept as typed: \" and \n"#);
+
+        assert_eq!(
+            (
+                notes(
+                    SourceFormat::Json,
+                    &format!("{{\n  \"id\": 1,\n  \"note\": {string}\n}}")
+                ),
+                notes(
+                    SourceFormat::Ron,
+                    &format!("Order(\n    id: 1,\n    note: {string},\n)")
+                ),
+                notes(SourceFormat::Yaml, &format!("id: 1\nnote: {string}\n")),
+            ),
+            (
+                vec![quiet(0, "object \u{b7} 2 keys"), escapes(2)],
+                vec![quiet(0, "struct Order \u{b7} 2 fields"), escapes(2)],
+                vec![quiet(0, "object \u{b7} 2 keys"), escapes(1)],
+            ),
+        );
+    }
+
+    /// A string with four distinct escapes, one of them twice, names the
+    /// first two it holds and says there are more.
+    #[test]
+    fn a_string_with_four_escapes_names_two_and_more() {
+        let json = r#"{
+  "path": "C:\\dir\\a\tb\/c\n"
+}"#;
+
+        assert_eq!(
+            notes(SourceFormat::Json, json),
+            [
+                (0, NoteKind::Quiet, "object \u{b7} 1 key".to_string()),
+                (
+                    1,
+                    NoteKind::Quiet,
+                    r#"escapes kept as typed: \\ and \t and more"#.to_string()
+                ),
+            ],
+        );
+    }
+
+    /// A string with no escapes reads no note of its own.
+    #[test]
+    fn a_plain_string_has_no_note() {
+        assert_eq!(
+            notes(SourceFormat::Json, "{\n  \"note\": \"ring twice\"\n}"),
+            [(0, NoteKind::Quiet, "object \u{b7} 1 key".to_string())],
+        );
+    }
+
     /// A minified file keeps [`NOTES_PER_LINE`] notes on its one line, its
     /// warnings ahead of the array's size and in text order.
     #[test]
@@ -1541,7 +1641,9 @@ mod tests {
     /// The line notes of `text` read as `format`, each as the line it stands
     /// on, its kind, and its text.
     fn notes(format: SourceFormat, text: &str) -> Vec<(u32, NoteKind, String)> {
-        let doc = table::read_doc("a", Arc::from(text), format, None).expect("the text reads");
+        let yaml = data_yaml::grammar(&LanguageRegistry::deferred());
+        let doc =
+            table::read_doc("a", Arc::from(text), format, yaml.as_deref()).expect("the text reads");
         let buffer = TextBuffer::with_text(BufferId::new(0), text);
         let marks = doc_marks(&doc, &buffer.snapshot, 1);
         let multi = MultiBuffer::singleton(Arc::new(RwLock::new(buffer)));
