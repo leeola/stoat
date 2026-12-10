@@ -389,10 +389,16 @@ pub(crate) fn set_layout(stoat: &mut Stoat, layout: TableLayout) -> UpdateEffect
 ///
 /// The text gives way to a table of its buffer, which opens as the tree and
 /// covers the editor, so the step from the grid shows the same editor with its
-/// cursor and undo history. A table whose grid is its only view keeps it, as a
-/// CSV's, a TSV's, or a database's does, and so does a CSV or TSV file's text,
-/// each with a status that says so. Any other focus sets a status that it
-/// shows no Data View.
+/// undo history. A table whose grid is its only view keeps it, as a CSV's, a
+/// TSV's, or a database's does, and so does a CSV or TSV file's text, each
+/// with a status that says so. Any other focus sets a status that it shows no
+/// Data View.
+///
+/// The value under the cursor stays under it. The tree opens on the row of
+/// the value the text cursor stood in, with the rows above it open, the grid
+/// takes the cell of the tree row's value, and the text cursor goes to the
+/// first byte of the value under the grid's cursor. A value the table's
+/// query left out leaves the cursor of the next view where it was.
 pub(super) fn cycle_view(stoat: &mut Stoat) -> UpdateEffect {
     let table = stoat
         .active_workspace()
@@ -403,16 +409,53 @@ pub(super) fn cycle_view(stoat: &mut Stoat) -> UpdateEffect {
         .map(|(format, shown)| (format.kind(), shown));
 
     let status = match (table, shown) {
-        (Some((true, TableLayout::Tree)), _) => return toggle_layout(stoat),
-        (Some((true, TableLayout::Grid)), _) => return toggle_table(stoat),
-        (None, Some((DataKind::StructuredText, Presentation::DataView))) => {
+        (Some((true, TableLayout::Tree)), _) => {
+            return on_focused_table(stoat, TableState::tree_to_grid);
+        },
+        (Some((true, TableLayout::Grid)), _) => {
+            move_covered_cursor(stoat);
             return toggle_table(stoat);
+        },
+        (None, Some((DataKind::StructuredText, Presentation::DataView))) => {
+            let effect = toggle_table(stoat);
+            seek_covered_cursor(stoat);
+            return effect;
         },
         (Some(_), _) | (None, Some((DataKind::Table, _))) => ONE_VIEW,
         (None, Some((DataKind::StructuredText, Presentation::Text)) | None) => NO_DATA_VIEW,
     };
     stoat.set_status(status);
     UpdateEffect::Redraw
+}
+
+/// Move the cursor of the editor the focused table covers to the value under
+/// the grid's cursor, where the close that shows the editor again finds it.
+fn move_covered_cursor(stoat: &mut Stoat) {
+    let ws = stoat.active_workspace_mut();
+    let Some(table) = ws.focused_table_id().and_then(|id| ws.tables.get(id)) else {
+        return;
+    };
+    let Some(View::Editor(editor_id)) = table.covered else {
+        return;
+    };
+    if let Some(editor) = ws.editors.get_mut(editor_id) {
+        table.move_text_cursor(editor);
+    }
+}
+
+/// Have the focused table open on the value under the cursor of the editor
+/// it covers, once its run over the editor's text ends.
+fn seek_covered_cursor(stoat: &mut Stoat) {
+    let Some(table) = stoat.active_workspace().focused_table() else {
+        return;
+    };
+    let Some(View::Editor(editor_id)) = table.covered else {
+        return;
+    };
+    let offset = stoat.newest_cursor_offset(editor_id);
+    if let Some(table) = stoat.active_workspace_mut().focused_table_mut() {
+        table.seek = offset;
+    }
 }
 
 /// Open the tree row under the focused table's cursor, or step into it when

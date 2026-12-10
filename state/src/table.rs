@@ -48,7 +48,7 @@ use std::{
     cell::RefCell,
     collections::{BTreeMap, HashMap, HashSet},
     fmt::Display,
-    io,
+    io, iter,
     ops::Range,
     path::{Path, PathBuf},
     rc::Rc,
@@ -1066,11 +1066,12 @@ pub struct TableState {
     /// as while a run has yet to send it, and only count while [`Self::open`]
     /// answers the row.
     pub details: Vec<DetailRow>,
-    /// The byte of the source's text whose cell the cursor moves to once the
+    /// The byte of the source's text whose value the cursor moves to once the
     /// run over the source's current text ends.
     ///
     /// A table set over its editor takes the editor cursor's byte here, so the
-    /// grid opens on the cell the text cursor stood in.
+    /// grid opens on the cell the text cursor stood in, and the tree on the
+    /// row of the value it stood in.
     pub seek: Option<usize>,
     /// The first line and the first column the grid shows.
     ///
@@ -1471,6 +1472,42 @@ impl TableState {
         true
     }
 
+    /// Flip the tree to the grid with the grid's cursor on the cell of the
+    /// value under the tree's cursor.
+    ///
+    /// The cell is in the value's record, under the column that shows the
+    /// value. A list's element takes its list's column, a nested record the
+    /// column of its first field, and a record keeps the grid cursor's column.
+    /// Under the grid layout nothing changes.
+    pub fn tree_to_grid(&mut self) {
+        if self.layout != TableLayout::Tree {
+            return;
+        }
+        let cell = self.tree_row().map(|row| (row.record, self.tree_column()));
+        self.toggle_layout();
+        if let Some((record, column)) = cell {
+            self.cursor_to(Some(record), column);
+        }
+    }
+
+    /// Move `editor`'s cursor to the first byte of the cell under the grid's
+    /// cursor, or to the start of its row's record for a cell a query
+    /// computed.
+    ///
+    /// The byte is one of the source's text, so `editor` must show the table's
+    /// source. A row no record of the source's document holds leaves the
+    /// cursor where it was.
+    pub fn move_text_cursor(&self, editor: &mut EditorState) {
+        let Some(offset) = self.cursor_offset() else {
+            return;
+        };
+        let snapshot = editor.display_map.snapshot();
+        let buffer = snapshot.buffer_snapshot();
+        editor
+            .selections
+            .set_block_cursor(offset.min(buffer.rope().len()), buffer);
+    }
+
     /// Open the tree row under the cursor, or move to its first child when it
     /// is open already.
     ///
@@ -1515,12 +1552,7 @@ impl TableState {
             self.refresh_tree();
             return;
         }
-        let parent = depth.checked_sub(1).and_then(|parent| {
-            self.tree[..self.tree_cursor]
-                .iter()
-                .rposition(|row| row.depth == parent)
-        });
-        if let Some(parent) = parent {
+        if let Some(parent) = self.tree_parent(self.tree_cursor) {
             self.tree_cursor = parent;
             self.clamp_tree();
         }
@@ -2049,6 +2081,46 @@ impl TableState {
         }
     }
 
+    /// The tree row of the record or list that holds tree row `at`, or `None`
+    /// for a record's own row.
+    fn tree_parent(&self, at: usize) -> Option<usize> {
+        let parent = self.tree.get(at)?.depth.checked_sub(1)?;
+        self.tree[..at].iter().rposition(|row| row.depth == parent)
+    }
+
+    /// The column of the grid cell that shows the value of the tree row under
+    /// the cursor, or `None` for a record's own row.
+    ///
+    /// A list is one column, so its elements and the values inside them take
+    /// the list's column. A nested record spreads into a column for each of
+    /// its fields, so it takes the first of them.
+    fn tree_column(&self) -> Option<usize> {
+        let chain: Vec<&TreeRow> =
+            iter::successors(Some(self.tree_cursor), |&at| self.tree_parent(at))
+                .filter_map(|at| self.tree.get(at))
+                .collect();
+        if let Some(column) = chain.iter().find_map(|row| row.column) {
+            return Some(column);
+        }
+
+        // A list and a record too deep to spread each have a column, so each
+        // row under the record's is a field of a spread record, whose label
+        // is its key.
+        let keys: Vec<Arc<str>> = chain
+            .iter()
+            .rev()
+            .skip(1)
+            .map(|row| Arc::from(row.label.as_str()))
+            .collect();
+        if keys.is_empty() {
+            return None;
+        }
+        self.result
+            .columns
+            .iter()
+            .position(|column| column.path.starts_with(&keys))
+    }
+
     /// Keep the tree's cursor on one of its rows, and the tree's view on the
     /// cursor with no space past its last row.
     fn clamp_tree(&mut self) {
@@ -2439,9 +2511,13 @@ impl TableState {
         }
     }
 
-    /// Move the cursor to the cell that holds byte [`Self::seek`] of the
+    /// Move the cursor to the value that holds byte [`Self::seek`] of the
     /// source once the run over the source's `version` has ended, answering
-    /// whether it found the cell.
+    /// whether it found the value.
+    ///
+    /// The grid's cursor goes to the cell of the byte's record and field. The
+    /// tree's goes to the row of the deepest value at the byte, which
+    /// [`Self::reveal`] opens the way to.
     ///
     /// The seek clears when that run ends, also when the run could not read the
     /// source or no row holds the byte's record, as when a query filters the
@@ -2463,15 +2539,14 @@ impl TableState {
         else {
             return false;
         };
+        if self.layout == TableLayout::Tree {
+            return self.reveal_byte(&doc, offset);
+        }
         let Some((record, field)) = doc.cell_at(offset) else {
             return false;
         };
 
-        let row = self.result.rows.iter().position(|row| {
-            row.origin.as_ref().is_some_and(|origin| {
-                Arc::ptr_eq(origin.doc(), &doc) && origin.position() as usize == record
-            })
-        });
+        let row = self.record_row(&doc, record);
         // A header byte over a column the first record lacks has no field of
         // that record, so the document's column gives the key.
         let key = doc
@@ -2495,6 +2570,77 @@ impl TableState {
         };
         self.cursor_to(Some(row), Some(column));
         true
+    }
+
+    /// Reveal the tree row of the deepest value at byte `offset` of `doc`, the
+    /// source's document, answering whether a row of the byte's record took
+    /// the cursor.
+    ///
+    /// A byte between two values reveals the record or list that holds them.
+    /// A byte between two records reveals the record before it, and one before
+    /// every record reveals the first.
+    fn reveal_byte(&mut self, doc: &Arc<Doc>, offset: usize) -> bool {
+        let Some((record, _)) = doc.cell_at(offset) else {
+            return false;
+        };
+        let (Some(row), Some(node)) = (self.record_row(doc, record), doc.record(record)) else {
+            return false;
+        };
+
+        // A document path writes its steps as a tree path does, so what the
+        // value's path has past its record's is its tree path under the
+        // record's row. A byte outside the record reads a container above it,
+        // whose path does not start with the record's, and then the record's
+        // own row takes the cursor.
+        let record_path = node.path();
+        let value_path = doc.node_at(offset).path();
+        let inner = value_path
+            .strip_prefix(record_path.as_str())
+            .unwrap_or_default();
+        self.reveal(&format!("[{row}]{inner}"))
+    }
+
+    /// Open the tree's rows down to the value at tree path `path`, such as
+    /// `[1].customer.tier`, and put the cursor on its row, answering whether a
+    /// row of its record took the cursor.
+    ///
+    /// The value's record opens, and so does every value between the record
+    /// and it. A path the tree has no row for puts the cursor on the row of the
+    /// deepest value along it that the tree has, as for a key a query left out
+    /// of its record. A record the tree shows no row for, as one past
+    /// [`TREE_RECORD_LIMIT`], changes nothing.
+    fn reveal(&mut self, path: &str) -> bool {
+        let ends: Vec<usize> = step_ends(path).collect();
+        let record = &path[..ends[0]];
+        if !self.tree.iter().any(|row| row.path == record) {
+            return false;
+        }
+
+        self.tree_collapsed.remove(record);
+        if let [_, between @ .., _] = ends.as_slice() {
+            self.tree_expanded
+                .extend(between.iter().map(|&end| path[..end].to_string()));
+        }
+        self.refresh_tree();
+
+        self.tree_cursor = ends
+            .iter()
+            .rev()
+            .find_map(|&end| self.tree.iter().position(|row| row.path == path[..end]))
+            .unwrap_or(self.tree_cursor);
+        self.clamp_tree();
+        true
+    }
+
+    /// The result row read from record `record` of `doc`, the source's
+    /// document, or `None` when no row holds it, as when a query filters it
+    /// out.
+    fn record_row(&self, doc: &Arc<Doc>, record: usize) -> Option<usize> {
+        self.result.rows.iter().position(|row| {
+            row.origin.as_ref().is_some_and(|origin| {
+                Arc::ptr_eq(origin.doc(), doc) && origin.position() as usize == record
+            })
+        })
     }
 
     /// The offset in the source's text of the cell under the cursor, or of the
@@ -3581,6 +3727,22 @@ fn fit_axis(cursor: usize, first: usize, count: usize, shown: u16) -> usize {
     first.max((cursor + 1).saturating_sub(usize::from(shown).max(1)))
 }
 
+/// The ends of the steps of tree path `path`, in order, the last at the end
+/// of the path.
+///
+/// A step starts at a `.` or a `[` outside backticks, so a key in backticks
+/// that holds either is one step.
+fn step_ends(path: &str) -> impl Iterator<Item = usize> {
+    let mut quoted = false;
+    path.char_indices()
+        .filter(move |&(at, c)| {
+            quoted ^= c == '`';
+            at > 0 && !quoted && matches!(c, '.' | '[')
+        })
+        .map(|(at, _)| at)
+        .chain([path.len()])
+}
+
 /// Split a table view's pane `area` into its query, chip strip, header, and
 /// body, for a result of `rows` rows and a query of `query_lines` lines.
 ///
@@ -4188,13 +4350,7 @@ pub fn park_table(ws: &mut Workspace, pane_id: PaneId) -> bool {
         return false;
     };
 
-    if let Some(offset) = table.cursor_offset() {
-        let snapshot = editor.display_map.snapshot();
-        let buffer = snapshot.buffer_snapshot();
-        editor
-            .selections
-            .set_block_cursor(offset.min(buffer.rope().len()), buffer);
-    }
+    table.move_text_cursor(editor);
 
     table.parked = true;
     table.write = None;
@@ -6172,6 +6328,108 @@ mod tests {
                 0,
                 0,
             ),
+        );
+    }
+
+    /// A reveal opens the closed record and each value on the way down to the
+    /// value, one of them a key in backticks that holds a dot, and puts the
+    /// cursor on the value's row.
+    #[test]
+    fn reveal_opens_the_ancestors_and_lands_on_the_row() {
+        let mut table = json_table(r#"[{"a": {"b.c": [1, {"d": 2}]}}, {"a": 3}]"#);
+        table.tree_collapsed.insert("[0]".to_string());
+        table.refresh_tree();
+        let revealed = table.reveal("[0].a.`b.c`[1].d");
+        let paths: Vec<&str> = table.tree.iter().map(|row| row.path.as_str()).collect();
+        let expanded: BTreeSet<&str> = table.tree_expanded.iter().map(String::as_str).collect();
+
+        assert_eq!(
+            (
+                revealed,
+                table.tree_cursor,
+                paths,
+                expanded,
+                table.tree_collapsed.len()
+            ),
+            (
+                true,
+                5,
+                vec![
+                    "[0]",
+                    "[0].a",
+                    "[0].a.`b.c`",
+                    "[0].a.`b.c`[0]",
+                    "[0].a.`b.c`[1]",
+                    "[0].a.`b.c`[1].d",
+                    "[1]",
+                    "[1].a",
+                ],
+                BTreeSet::from(["[0].a", "[0].a.`b.c`", "[0].a.`b.c`[1]"]),
+                0,
+            ),
+        );
+    }
+
+    /// A path past what its record holds lands on the deepest row along it,
+    /// and a record the tree has no row for leaves the cursor.
+    #[test]
+    fn reveal_lands_on_the_deepest_row_along_the_path() {
+        let mut table = json_table(r#"[{"a": {"b": 1}}, {"a": 3}]"#);
+        let missing = (table.reveal("[1].a.z"), table.tree_cursor);
+        table.cursor_to(Some(1), None);
+        let absent = (table.reveal("[2].a"), table.tree_cursor);
+
+        assert_eq!((missing, absent), ((true, 3), (false, 1)));
+    }
+
+    /// With record 1 filtered out, a byte of record 2's customer name reveals
+    /// the name in result row 1, and the line break past record 2 reveals the
+    /// record. A byte of record 1 leaves the cursor. Each seek clears once it
+    /// lands or does not.
+    #[test]
+    fn reveal_of_a_filtered_out_record_keeps_the_cursor() {
+        let mut table = json_table(ORDERS_JSON);
+        table.result.rows.remove(1);
+        table.ran = Some((0, 0));
+        table.refresh_tree();
+        let mut seek = |offset: usize| {
+            table.seek = Some(offset);
+            let landed = table.land_seek(0);
+            (landed, table.tree_cursor, table.seek)
+        };
+        let past = ORDERS_JSON.find("77.50}").expect("the last record's end") + 6;
+        let seen = [
+            seek(ORDERS_JSON.find("Kai").expect("a name")),
+            seek(past),
+            seek(ORDERS_JSON.find("refunded").expect("a status")),
+        ];
+
+        assert_eq!(seen, [(true, 11, None), (true, 7, None), (false, 7, None)]);
+    }
+
+    /// The grid takes the cell of the value under the tree's cursor: a field's
+    /// own column, a list element's list column, and the column of a nested
+    /// record's first field. A record keeps the column, and under the grid
+    /// layout nothing changes.
+    #[test]
+    fn tree_to_grid_takes_the_cell_of_the_value() {
+        let mut table = json_table(ORDERS_JSON);
+        let mut seen = Vec::new();
+        for path in ["[2].status", "[0].items[1].sku", "[1].customer", "[1]"] {
+            table.reveal(path);
+            table.tree_to_grid();
+            seen.push((table.layout, table.cursor));
+            table.toggle_layout();
+        }
+        table.toggle_layout();
+        table.cursor_to(Some(0), Some(0));
+        table.tree_to_grid();
+        seen.push((table.layout, table.cursor));
+
+        let grid = |row, column| (TableLayout::Grid, (row, column));
+        assert_eq!(
+            seen,
+            [grid(2, 1), grid(0, 4), grid(1, 2), grid(1, 2), grid(0, 0)]
         );
     }
 

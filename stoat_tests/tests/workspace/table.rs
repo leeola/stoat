@@ -1081,6 +1081,37 @@ fn the_view_chord_walks_text_tree_table_and_returns_to_the_same_editor() {
     );
 }
 
+/// The value under the cursor comes along through the cycle. The text cursor
+/// on record 1's `status` key opens the tree on the key's row, the grid takes
+/// the record's `status` cell, and the text cursor comes back on the first
+/// byte of the cell's value.
+#[test]
+fn the_cursor_value_survives_the_three_views() {
+    let mut h = TestHarness::default();
+    open(&mut h, "orders.json", ORDERS_JSON);
+    put_cursor(
+        &mut h,
+        ORDERS_JSON.find("\"status\": \"refunded\"").expect("a key"),
+    );
+    h.type_keys("space T c");
+    h.settle();
+    let tree = table::status(focused_table(&h), false).place;
+    h.type_keys("space T c");
+    h.settle();
+    let grid = focused_table(&h).cursor;
+    h.type_keys("space T c");
+    h.settle();
+
+    assert_eq!(
+        (tree, grid, text_cursor(&mut h)),
+        (
+            Some("$[1].status".to_string()),
+            (1, 1),
+            ORDERS_JSON.find("\"refunded\""),
+        ),
+    );
+}
+
 /// `space T c` keeps a CSV file's table and its text, and a database's table,
 /// each with a status that it has one view.
 #[test]
