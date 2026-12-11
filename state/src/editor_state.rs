@@ -468,12 +468,14 @@ pub struct EditorState {
     ///
     /// Transient state, not persisted.
     pub(crate) view_format: Option<ViewFormat>,
-    /// The notes and grounds of the buffer's unsaved edits that the editor
-    /// draws in View Format, where the gutter's git and dirty marks cannot
-    /// tell the rows of one real line apart.
+    /// The notes the editor draws over the notes of its document in Data View.
     ///
-    /// `None` while the editor shows its text as written and while the
-    /// buffer holds no unsaved edit. Transient state, not persisted.
+    /// In View Format they note the buffer's unsaved edits, over grounds on
+    /// their tokens, where the gutter's git and dirty marks cannot tell the
+    /// rows of one real line apart. A minified text that the reader chose to
+    /// show as written notes that it opens in View Format by default.
+    ///
+    /// `None` while neither holds. Transient state, not persisted.
     pub view_marks: Option<Arc<MarkLayer>>,
     /// The unsaved edits of the editor's buffer that the status row of its
     /// Structured Text counts, as the buffer version they were counted at,

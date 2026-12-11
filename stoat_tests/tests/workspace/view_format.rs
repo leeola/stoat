@@ -1,11 +1,11 @@
 use crossterm::event::{MouseButton, MouseEventKind};
-use std::path::PathBuf;
+use std::{path::PathBuf, sync::Arc};
 use stoat::{
     EventLoop,
     action_handlers::{self, lsp},
     app,
     display_map::GutterNumbering,
-    table,
+    structured, table,
     test_fixture::mouse_event,
     test_harness::{TestHarness, editor},
     theme::scope,
@@ -74,6 +74,9 @@ const SETTINGS_LAID_OUT: [&str; 11] = [
     "}",
 ];
 
+/// The note at the end of the line that opens the settings' root.
+const SETTINGS_NOTE: &str = "object \u{b7} 9 keys";
+
 /// An order whose links record opens at the end of its first line and closes
 /// with the order on its third.
 const LINKS: &str = "{\"order_id\":10245,\"links\":{\n\"self\":\"/v1/orders/10245\",\n\"pay\":\"/v1/orders/10245/pay\"}}";
@@ -82,6 +85,13 @@ const LINKS: &str = "{\"order_id\":10245,\"links\":{\n\"self\":\"/v1/orders/1024
 /// for each item, so it hides the blanks, bytes 3 to 5, behind the line break
 /// it draws before the `2` at byte 6.
 const SPACED: &str = "[1,   2]";
+
+/// The one-line file of the board StructTextShapes.
+const MINIFIED: &str = r#"{"id":7,"ok":true,"data":{"rows":[1,2,3],"next":null}}"#;
+
+/// The note a minified file shown as written by choice reads after its first
+/// line's other notes.
+const MINIFIED_NOTE: &str = "minified opens in View Format by default";
 
 #[test]
 fn a_one_line_json_file_opens_as_thirteen_rows_and_keeps_its_bytes() {
@@ -93,6 +103,8 @@ fn a_one_line_json_file_opens_as_thirteen_rows_and_keeps_its_bytes() {
     );
 }
 
+/// The toggle shows the one-line file as written and lays it out again. The
+/// row as written runs to the pane's right edge, which cuts its note short.
 #[test]
 fn the_toggle_shows_the_line_as_written_and_back() {
     let (mut h, _) = open("response.json", RESPONSE);
@@ -105,10 +117,104 @@ fn the_toggle_shows_the_line_as_written_and_back() {
     assert_eq!(
         [written, rows(&mut h)],
         [
-            vec![row("1", &format!("{RESPONSE}   {RESPONSE_NOTE}"))],
+            vec![row(
+                "1",
+                &format!("{RESPONSE}   {RESPONSE_NOTE} \u{b7} minified opens in View F\u{2026}")
+            )],
             response_laid_out(),
         ],
     );
+}
+
+/// The board's minified line, shown as written by the toggle, notes after the
+/// root's size that the file opens in View Format by default.
+#[test]
+fn a_minified_file_shown_as_written_notes_its_default() {
+    let (mut h, _) = open("minified.json", MINIFIED);
+    h.type_keys("space T v");
+    h.settle();
+
+    assert_eq!(
+        rows(&mut h),
+        vec![row(
+            "1",
+            &format!("{MINIFIED}   object \u{b7} 3 keys \u{b7} {MINIFIED_NOTE}")
+        )],
+    );
+}
+
+/// A file of short lines that the toggle turns to View Format and back reads
+/// its size note alone, since the shape of its text shows it as written by
+/// itself.
+#[test]
+fn a_many_line_file_carries_no_such_note() {
+    let (mut h, _) = open("settings.jsonc", SETTINGS);
+    h.type_keys("space T v");
+    h.settle();
+    h.type_keys("space T v");
+    h.settle();
+
+    assert_eq!(rows(&mut h), settings_as_written());
+}
+
+/// A one-line file that View Format draws takes the note once the toggle
+/// shows it as written. A file one entry larger, whose layout is too large
+/// to draw, shows as written whatever the choice, so after the toggle it
+/// takes no note.
+///
+/// The note stands past the pane's edge on a line this long, so the test
+/// reads the focused editor's layer.
+#[test]
+fn a_layout_too_large_to_draw_takes_no_such_note() {
+    let noted = |count: usize| {
+        let ones = format!("[{}]", vec!["1"; count].join(","));
+        let (mut h, _) = open("ones.json", &ones);
+        h.type_keys("space T v");
+        h.settle();
+        layer_texts(&mut h)
+    };
+
+    assert_eq!(
+        [noted(99_999), noted(100_000)],
+        [vec![MINIFIED_NOTE.to_owned()], Vec::new()],
+    );
+}
+
+/// An edited one-line file that the toggle shows as written notes its
+/// default in place of its edit, and the toggle back notes the edit again.
+#[test]
+fn the_toggle_trades_an_edit_note_for_the_default_and_back() {
+    let (mut h, _) = open("response.json", RESPONSE);
+    edit_qty(&mut h);
+    let mut texts = vec![layer_texts(&mut h)];
+    for _ in 0..2 {
+        h.type_keys("space T v");
+        h.settle();
+        texts.push(layer_texts(&mut h));
+    }
+    let edited = vec!["edited: was 2".to_owned()];
+
+    assert_eq!(
+        texts,
+        [edited.clone(), vec![MINIFIED_NOTE.to_owned()], edited]
+    );
+}
+
+/// A pump over a file shown as written by choice keeps the layer of its note,
+/// since nothing the note reads has moved.
+#[test]
+fn an_idle_pump_keeps_the_default_note_s_layer() {
+    let (mut h, _) = open("minified.json", MINIFIED);
+    h.type_keys("space T v");
+    h.settle();
+    let layer = |h: &mut TestHarness| {
+        let editor = app::focused_editor_mut(&mut h.stoat).expect("an editor");
+        editor.view_marks.clone().expect("a layer")
+    };
+    let before = layer(&mut h);
+    let moved = structured::pump(&mut h.stoat);
+
+    assert_eq!((moved, Arc::ptr_eq(&before, &layer(&mut h))), (false, true));
 }
 
 /// The rows of a short-line file read its lines, numbered relative to the
@@ -120,16 +226,13 @@ fn an_eleven_line_file_stays_as_written_until_toggled() {
     let written = rows(&mut h);
     h.type_keys("space T v");
     h.settle();
-    let note = "   object \u{b7} 9 keys";
 
-    let numbers = ["1", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10"];
     let labels: Vec<String> = (1..=11).map(|line| format!("{line}:1")).collect();
-    let as_written: Vec<&str> = SETTINGS.lines().collect();
     assert_eq!(
         (written, rows(&mut h), h.buffer_text_at(&path)),
         (
-            noted(&numbers, &as_written, note),
-            noted(&labels, &SETTINGS_LAID_OUT, note),
+            settings_as_written(),
+            noted(&labels, &SETTINGS_LAID_OUT, &format!("   {SETTINGS_NOTE}")),
             SETTINGS.to_string(),
         ),
     );
@@ -759,6 +862,15 @@ fn links_folded() -> Vec<(String, String)> {
     rows
 }
 
+/// The rows Data View draws for [`SETTINGS`] as written with the cursor on
+/// its first line, each numbered relative to the cursor's, with the root's
+/// note after the first.
+fn settings_as_written() -> Vec<(String, String)> {
+    let numbers = ["1", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10"];
+    let lines: Vec<&str> = SETTINGS.lines().collect();
+    noted(&numbers, &lines, &format!("   {SETTINGS_NOTE}"))
+}
+
 /// Each of `lines` as Data View draws it behind the label beside it, with
 /// `note` after the first.
 fn noted(labels: &[impl AsRef<str>], lines: &[&str], note: &str) -> Vec<(String, String)> {
@@ -822,6 +934,17 @@ fn edit_marks(h: &mut TestHarness, text: &str) -> (String, Vec<bool>, String) {
         .collect();
     let status = screen.lines().last().expect("a status row").to_owned();
     (row.to_owned(), grounded, status)
+}
+
+/// The texts of the notes the focused editor's mark layer holds.
+fn layer_texts(h: &mut TestHarness) -> Vec<String> {
+    let editor = app::focused_editor_mut(&mut h.stoat).expect("an editor");
+    editor
+        .view_marks
+        .iter()
+        .flat_map(|layer| &layer.notes)
+        .map(|note| note.text.clone())
+        .collect()
 }
 
 /// How many notes of unsaved edits the focused editor draws, and the edits

@@ -703,6 +703,9 @@ fn a_copy_before_the_pumps_run_reads_the_cursor_where_it_stands() {
 /// value's path in place of the record's size. The other pane over the file,
 /// its cursor on the same value, keeps the size, since only the focused pane
 /// notes its cursor's path.
+///
+/// The toggle shows the record as written, so both rows go on to say that it
+/// opens in View Format by default, cut short at the pane's edge.
 #[test]
 fn a_cursor_deep_in_a_one_line_value_notes_its_path() {
     let mut h = TestHarness::with_size(160, 20);
@@ -717,8 +720,8 @@ fn a_cursor_deep_in_a_one_line_value_notes_its_path() {
     assert_eq!(
         first_rows(&mut h),
         [
-            format!("{line}   object \u{b7} 1 key"),
-            format!("{line}   $.a.b.c[0].d.e"),
+            format!("{line}   object \u{b7} 1 key \u{b7} minified opens i\u{2026}"),
+            format!("{line}   $.a.b.c[0].d.e \u{b7} minified opens i\u{2026}"),
         ],
     );
 }

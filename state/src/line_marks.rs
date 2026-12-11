@@ -235,7 +235,9 @@ impl MarkLayer {
 /// cursor's note `cursor`.
 ///
 /// A layer's note joins the note of its row by the rule of
-/// [`LineMarks::notes_in`], so the heavier kind keeps the row.
+/// [`LineMarks::notes_in`], so the heavier kind keeps the row. It joins after
+/// the tails and the cursor set their notes, so a quiet note of a layer reads
+/// after the counts or the path that stand in place of a size note.
 ///
 /// The list's opening row reads how many items the list holds and shows, such
 /// as `48,210 items · showing 3`, in place of its size note. Its closing row
@@ -265,9 +267,6 @@ pub fn overlaid(
     row_of: impl Fn(usize) -> u32,
 ) -> Vec<(u32, NoteKind, String, Option<String>)> {
     let line = |at: &Anchor| row_of(snapshot.resolve_anchor(at));
-    for note in layers.iter().flat_map(|layer| &layer.notes) {
-        join(&mut notes, line(&note.at), note);
-    }
     for tail in tails {
         let shown = format!(
             "{} items \u{b7} showing {}",
@@ -283,6 +282,9 @@ pub fn overlaid(
     }
     if let Some((offset, path)) = cursor {
         overlay(&mut notes, row_of(offset), path.to_string());
+    }
+    for note in layers.iter().flat_map(|layer| &layer.notes) {
+        join(&mut notes, line(&note.at), note);
     }
     notes
 }
@@ -610,6 +612,53 @@ mod tests {
                 (2, NoteKind::Edit, "added \u{b7} was c", None),
                 (3, NoteKind::Warning, "only in 2 of 3", None),
                 (4, NoteKind::Edit, "was e", None),
+            ]),
+        );
+    }
+
+    /// A layer's quiet notes read after a folded tail's counts on lines 0 and
+    /// 2 and after the cursor's path on line 1, which stand in place of the
+    /// size notes there. Line 3's warning keeps its line.
+    #[test]
+    fn a_layer_s_quiet_notes_join_after_the_tails_and_the_cursor() {
+        let (_, multi) = buffer(LINES);
+        let snapshot = multi.snapshot();
+        let notes = marks(&snapshot).notes_in(&snapshot, 0..5);
+        let quiet = |offset| LineNote {
+            at: snapshot.anchor_at(offset, Bias::Right),
+            kind: NoteKind::Quiet,
+            text: "default".to_string(),
+            chip: None,
+        };
+        let layer = MarkLayer {
+            notes: [0, 4, 7, 10].map(quiet).to_vec(),
+            ..MarkLayer::default()
+        };
+        let tails = [tail(&snapshot, (0, 6), 48_210, 3)];
+
+        assert_eq!(
+            by_line(notes, &[&layer], &tails, Some((4, "$.a.b.c")), &snapshot),
+            owned(&[
+                (
+                    0,
+                    NoteKind::Quiet,
+                    "48,210 items \u{b7} showing 3 \u{b7} default",
+                    None
+                ),
+                (1, NoteKind::Quiet, "$.a.b.c \u{b7} default", None),
+                (
+                    2,
+                    NoteKind::Quiet,
+                    "\u{2026} 48,207 folded \u{b7} z a opens \u{b7} a page at a time \u{b7} default",
+                    None,
+                ),
+                (3, NoteKind::Warning, "only in 2 of 3", None),
+                (
+                    4,
+                    NoteKind::Error,
+                    "past the view",
+                    Some("Space T a remove")
+                ),
             ]),
         );
     }

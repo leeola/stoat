@@ -2172,11 +2172,14 @@ fn trailing_comma_note(end: i16) -> [Command; 3] {
 ///
 /// The root's note stands after the brace, the trailing comma's note and fix
 /// chip after the third row's text, and each row the layout indents two
-/// columns draws one guide.
+/// columns draws one guide. Since [`lay_out`] shows the one-line file as
+/// written by choice, the root's note goes on to say that the file opens in
+/// View Format by default.
 fn one_line_marks(nudge: [i16; 2]) -> [Vec<([i16; 2], Command)>; 4] {
     let comma = trailing_comma_note(15 * 16).map(|command| (nudge, command));
+    let root = "object \u{b7} 2 keys \u{b7} minified opens in View Format by default";
     [
-        vec![(nudge, note_run(16 + NOTE_GAP, "object \u{b7} 2 keys", NOTE))],
+        vec![(nudge, note_run(16 + NOTE_GAP, root, NOTE))],
         guides(nudge, &[0]),
         [comma.to_vec(), guides(nudge, &[0])].concat(),
         Vec::new(),

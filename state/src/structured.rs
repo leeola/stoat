@@ -141,6 +141,10 @@ const DATA_SOURCE: &str = "data";
 /// as minified, so it opens in View Format.
 const MINIFIED_LINE: usize = 200;
 
+/// The quiet note at the end of the first line of a minified text the reader
+/// chose to show as written, which says what the toggle gives back.
+const MINIFIED_NOTE: &str = "minified opens in View Format by default";
+
 /// The most unsaved edits of a buffer that View Format notes, the first ones
 /// in text order.
 ///
@@ -982,8 +986,8 @@ pub fn pump(stoat: &mut Stoat) -> bool {
     moved
 }
 
-/// Brings each editor's count of its buffer's unsaved edits, and the notes
-/// of those edits that View Format draws, in line with the buffer.
+/// Brings each editor's count of its buffer's unsaved edits, and the mark
+/// layer it draws over the notes of its document, in line with the buffer.
 ///
 /// An editor of a buffer shown in Data View counts the spans a save would
 /// change and the bytes they change, again whenever the buffer's version
@@ -997,6 +1001,16 @@ pub fn pump(stoat: &mut Stoat) -> bool {
 /// keeps the notes it holds, each anchored to its bytes. A save, a turn to
 /// the text as written, and a buffer that leaves Data View take the notes
 /// away, and the last takes the count away too.
+///
+/// An editor that shows its text as written by the reader's choice, where the
+/// shape of the text would show it in View Format, notes the end of its first
+/// line that the file opens in View Format by default, as [`written_layer`]
+/// words it. The note follows the choice, and the shape at each version.
+///
+/// A file whose layout the store found too large to draw takes no such note,
+/// since it shows as written whatever the choice. The store holds that
+/// finding only until a parse runs while the file shows as written, so an
+/// edit there brings the note back.
 ///
 /// [`pump`] runs it after its landings. A save lands after that pump, so the
 /// run loop runs it again once the saves and reloads are in, which takes the
@@ -1037,7 +1051,22 @@ pub fn sync_edits(ws: &mut Workspace) {
                 .view_marks
                 .as_ref()
                 .is_none_or(|layer| layer.stamp != version);
-        if !laid {
+        let written = editor.view_format.is_none()
+            && buffers.view_format(buffer) == Some(false)
+            && !matches!(entry.layout, Layout::TooLarge);
+        if written {
+            let behind = editor
+                .view_marks
+                .as_ref()
+                .is_none_or(|layer| layer.stamp != version + 1);
+            if behind {
+                editor.view_marks = buffers
+                    .path_for(buffer)
+                    .and_then(table::source_format)
+                    .and_then(|format| written_layer(&source, data_format(format), version))
+                    .map(Arc::new);
+            }
+        } else if !laid {
             editor.view_marks = None;
         }
         if !stale && !unmarked {
@@ -2279,6 +2308,34 @@ fn edit_note(saved: &str) -> String {
         },
         false => format!("edited: was {was}"),
     }
+}
+
+/// The layer of the quiet note that `source`, a file of `format` that the
+/// reader chose to show as written, reads at the end of its first line, or
+/// `None` where the shape of its text keeps it as written by itself.
+///
+/// The note says that the file opens in View Format by default, as
+/// [`view_format_on`] reads the shape with no choice made. The stamp is one
+/// past `version`, so the layer differs from the layer of the edits that View
+/// Format draws at that version.
+fn written_layer(source: &SharedBuffer, format: DataFormat, version: u64) -> Option<MarkLayer> {
+    let guard = source.read().expect("buffer poisoned");
+    let rope = guard.rope();
+    if !view_format_on(format, None, text_lines(rope), rope.len()) {
+        return None;
+    }
+
+    let note = LineNote {
+        at: guard.snapshot.anchor_at(0, Bias::Left),
+        kind: NoteKind::Quiet,
+        text: MINIFIED_NOTE.to_owned(),
+        chip: None,
+    };
+    Some(MarkLayer {
+        stamp: version + 1,
+        notes: vec![note],
+        ..MarkLayer::default()
+    })
 }
 
 /// `found`, grounds of bytes of `snapshot` in the order of their starts,
