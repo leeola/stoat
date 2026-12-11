@@ -13,7 +13,7 @@ use stoat::{
     picker::RowMetrics,
     render::{
         editor::{
-            gutter_width_digits, measure_gutter_width, render_editor_with_overlay,
+            CursorLine, gutter_width_digits, measure_gutter_width, render_editor_with_overlay,
             resolve_rich_gutter,
         },
         review::DiffDials,
@@ -2378,22 +2378,80 @@ fn a_pooled_page_gutter_draws_the_hunk_and_state_lanes() {
 /// cursor line draws no such bar.
 #[test]
 fn a_page_draws_its_cursor_line_as_one_bar() {
-    use std::path::PathBuf;
-    use stoat::{
-        action_handlers::dispatch,
-        app,
-        diagnostic_spans::RowSeverity,
-        render::editor::resolve_rich_gutter,
-        smooth_scroll::{PageGutter, render_page_decorations},
-        theme::scope,
+    let fill = [0x1b, 0x1e, 0x24];
+    let bars = |cursor_line| -> Vec<_> {
+        wrapped_line_page(
+            b"a\nabcdefghij\nc\n",
+            GutterNumbering::Line,
+            (0, 4),
+            cursor_line,
+        )
+        .into_iter()
+        .filter_map(|command| match command {
+            Command::Bar(bar) => Some((bar.x, bar.y, bar.width, bar.height, bar.color)),
+            _ => None,
+        })
+        .collect()
     };
-    use stoat_action::OpenFile;
-    use stoatty_protocol::command::{Command, decode_stream};
+    assert_eq!(
+        bars(Some((CursorLine { line: 2, row: None }, fill))),
+        [vec![(0, 16, 12 * 16, 32, fill)], bars(None)].concat(),
+        "the fill spans the page over line 2's two rows, ahead of the gutter's own bars",
+    );
+}
+
+/// Under `line:column` numbering a page fills the cursor's display row alone,
+/// with its bar and with the box behind that row's label, where the cursor's
+/// line wraps over the page's other row too.
+#[test]
+fn a_page_fills_the_cursor_row_alone_under_line_column_numbering() {
+    let fill = [0x1b, 0x1e, 0x24];
+    let cursor = CursorLine {
+        line: 2,
+        row: Some(2),
+    };
+    let page = wrapped_line_page(
+        b"a\nabcdefghijklmnop\nc\n",
+        GutterNumbering::LineColumn,
+        (1, 2),
+        Some((cursor, fill)),
+    );
+
+    let bars: Vec<_> = page
+        .iter()
+        .filter_map(|command| match command {
+            Command::Bar(bar) if bar.color == fill => Some((bar.y, bar.height)),
+            _ => None,
+        })
+        .collect();
+    let runs: Vec<_> = page
+        .iter()
+        .filter_map(|command| match command {
+            Command::TextRun(run) => Some((run.row, run.text.as_str(), run.bg == Some(fill))),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        (bars, runs),
+        (vec![(0, 16)], vec![(0, "2:9", true), (16, "2:13", false)]),
+        "one bar over the page's first row, and only that row's label boxed in the fill",
+    );
+}
+
+/// The commands that page `index` of `text` draws, `height` rows tall and 12
+/// cells wide, wrapped at 8 under `numbering` and filling `cursor_line`.
+fn wrapped_line_page(
+    text: &[u8],
+    numbering: GutterNumbering,
+    (index, height): (u64, u16),
+    cursor_line: Option<(CursorLine, [u8; 3])>,
+) -> Vec<Command> {
+    use stoat::{action_handlers::dispatch, app::focused_editor_mut};
 
     let mut h = TestHarness::default();
     let root = PathBuf::from("/page-cursor-line");
     let path = root.join("doc.txt");
-    h.fake_fs().insert_file(&path, b"a\nabcdefghij\nc\n");
+    h.fake_fs().insert_file(&path, text);
     h.stoat.active_workspace_mut().git_root = root;
     dispatch(&mut h.stoat, &OpenFile { path });
     h.settle();
@@ -2402,47 +2460,31 @@ fn a_page_draws_its_cursor_line_as_one_bar() {
     let fallback = theme.get(scope::UI_TEXT);
     let rich = resolve_rich_gutter(&theme, fallback)
         .expect("the shipped theme resolves the rich gutter colors");
-    let editor = app::focused_editor_mut(&mut h.stoat).expect("focused editor");
-    // Line 2 breaks into two rows at width 8.
+    let editor = focused_editor_mut(&mut h.stoat).expect("focused editor");
     editor.display_map.set_wrap_width(Some(8));
-    let snapshot = editor.display_map.snapshot();
+    editor.display_map.set_gutter_numbering(numbering);
 
-    let fill = [0x1b, 0x1e, 0x24];
-    let bars = |cursor_line| -> Vec<_> {
-        let gutter = PageGutter::new(
-            true,
-            Arc::new(RowSeverity::default()),
-            theme.clone(),
-            Some(rich.clone()),
-            None,
-        )
-        .cursor_line(cursor_line);
-        let decorations = render_page_decorations(
-            &snapshot,
-            3,
-            0,
-            12,
-            4,
-            &gutter,
-            false,
-            fallback,
-            0.0,
-            DiffDials::shipped(),
-            None,
-        );
-        decode_stream(&decorations)
-            .into_iter()
-            .filter_map(|command| match command {
-                Command::Bar(bar) => Some((bar.x, bar.y, bar.width, bar.height, bar.color)),
-                _ => None,
-            })
-            .collect()
-    };
-    assert_eq!(
-        bars(Some((2, fill))),
-        [vec![(0, 16, 12 * 16, 32, fill)], bars(None)].concat(),
-        "the fill spans the page over line 2's two rows, ahead of the gutter's own bars",
-    );
+    let gutter = PageGutter::new(
+        true,
+        Arc::new(RowSeverity::default()),
+        theme,
+        Some(rich),
+        None,
+    )
+    .cursor_line(cursor_line);
+    decode_stream(&smooth_scroll::render_page_decorations(
+        &editor.display_map.snapshot(),
+        3,
+        index,
+        12,
+        height,
+        &gutter,
+        false,
+        fallback,
+        0.0,
+        DiffDials::shipped(),
+        None,
+    ))
 }
 
 /// A pooled page marks an error with its icon for a terminal that stores

@@ -11,6 +11,7 @@ use stoat::{
     app::{MessageKind, ModalKind, Stoat, modal_split_share, modal_zoom_steps},
     badge::{Anchor as BadgeAnchor, Badge, BadgeSource, BadgeState},
     cursor_motion, debounce, diff_changes,
+    display_map::GutterNumbering,
     editor_state::{EditorId, ScrollGlide},
     editor_view,
     lsp::hover::HoverFrame,
@@ -1472,6 +1473,55 @@ fn a_cursor_step_redecorates_the_held_pages_and_refills_none() {
         (Vec::new(), vec![0, 1]),
         "the whole fills, then the decorations-only fills",
     );
+}
+
+/// Under `line:column` numbering the cursor fill covers the cursor's display
+/// row, so a step onto the next row of one wrapped line redecorates the held
+/// pages. Under line numbering the fill covers the whole line and holds still,
+/// and a wheel glide holds the row it baked as it holds the line.
+#[test]
+fn a_step_between_rows_of_one_line_redecorates_under_line_column_numbering() {
+    assert_eq!(
+        [
+            wrap_row_step_fills(GutterNumbering::LineColumn, ScrollGlide::None),
+            wrap_row_step_fills(GutterNumbering::Line, ScrollGlide::None),
+            wrap_row_step_fills(GutterNumbering::LineColumn, ScrollGlide::Wheel),
+        ],
+        [
+            (Vec::new(), vec![0, 1]),
+            (Vec::new(), Vec::new()),
+            (Vec::new(), Vec::new()),
+        ],
+    );
+}
+
+/// The whole fills and the decorations-only fills that a step from the first
+/// row of a wrapped line onto its second sends under `numbering`, emitted
+/// with the pool's target moved one row under `glide`.
+fn wrap_row_step_fills(numbering: GutterNumbering, glide: ScrollGlide) -> (Vec<u64>, Vec<u64>) {
+    let lines: String = (0..40).map(|i| format!("line {i}\n")).collect();
+    let mut h = stoat::test_harness::TestHarness::with_size(120, 24);
+    h.stoat.stoatty_protocol = stoatty_protocol::PROTOCOL_VERSION;
+    h.stoat.settings.editor_line_numbers = Some(LineNumbers::Absolute);
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
+    h.stoat.set_apc_tx(tx);
+    let path = h.write_file("a.txt", &format!("{}\n{lines}", "word ".repeat(30)));
+    h.open_file(&path);
+    h.set_gutter_numbering(numbering);
+    h.settle();
+    h.stoat.render();
+    emit_smooth_scroll(&mut h.stoat);
+    let _ = drain_apc(&mut rx);
+
+    h.stoat.collapse_focused_cursor_to(140);
+    {
+        let editor = app::focused_editor_mut(&mut h.stoat).expect("focused editor");
+        editor.scroll_row = 1;
+        editor.scroll_offset = 1.0;
+        editor.scroll_glide = glide;
+    }
+    emit_smooth_scroll(&mut h.stoat);
+    fill_pages(drain_apc(&mut rx))
 }
 
 /// Before the decorations-only fill, the window takes a move of the

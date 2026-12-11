@@ -13,6 +13,7 @@
 
 use crate::render::{
     diff_changes::{PagePaint, merge_note},
+    editor::CursorLine,
     pixel_rows::RowMetrics,
     review::DiffDials,
     undercurl::UndercurlBatch,
@@ -1383,23 +1384,25 @@ pub fn emit_smooth_scroll(stoat: &mut Stoat) {
             editor.pool_current_line = line;
             line
         };
+        let snapshot = editor.display_map.snapshot();
         // The Blame Column selects the commit of the cursor's line in any
         // numbering mode, and a wheel glide holds that line as it holds the
-        // numbered one.
+        // numbered one. The cursor fill covers the line, or its display row
+        // under line:column numbering, and the glide holds that row too.
         let cursor_line = if editor.scroll_glide == ScrollGlide::Wheel {
-            editor.pool_cursor_line
+            editor
+                .pool_cursor_line
+                .map(|(line, row)| CursorLine { line, row })
         } else {
-            let line = (focused_editor == Some(*editor_id))
-                .then(|| {
-                    crate::render::editor::editor_cursor_position(editor).map(|(line, _)| line)
-                })
+            let cursor = (focused_editor == Some(*editor_id))
+                .then(|| CursorLine::of(editor, &snapshot))
                 .flatten();
-            editor.pool_cursor_line = line;
-            line
+            editor.pool_cursor_line = cursor.map(|cursor| (cursor.line, cursor.row));
+            cursor
         };
         let blame_selected = blame
             .and(cursor_line)
-            .and_then(|line| ws.blame.commit_index(editor.buffer_id, line - 1));
+            .and_then(|cursor| ws.blame.commit_index(editor.buffer_id, cursor.line - 1));
 
         // The rich gutter lays its numbers over the page as runs, so a
         // terminal that reads decorations-only fills takes a cursor line change
@@ -1439,10 +1442,10 @@ pub fn emit_smooth_scroll(stoat: &mut Stoat) {
             false => 0,
         };
 
-        // Version-cached, so the extra query is cheap. The pair carries every
-        // edit and every layer reflow into the content hash below.
+        // The pair carries every edit and every layer reflow into the content
+        // hash below.
         let buffer_version = editor.display_map.buffer_snapshot().version();
-        let paint_version = editor.display_map.snapshot().paint_version();
+        let paint_version = snapshot.paint_version();
         let spans = editor
             .gutter_severity_cache
             .as_ref()
@@ -1484,7 +1487,6 @@ pub fn emit_smooth_scroll(stoat: &mut Stoat) {
             },
             None => content_version,
         };
-        let snapshot = editor.display_map.snapshot();
         // The spotlight recolors only the rows it lights, so where it falls is
         // each page's own version. A diff-view page draws no spotlight.
         let lit = page_spotlight

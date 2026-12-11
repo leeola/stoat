@@ -12,11 +12,13 @@ use stoat::{
     buffer::BufferId,
     diagnostic_spans::RowSeverity,
     diff_map::{DiffHunk, DiffHunkStatus, DiffMap, MarkKind, MarkState, StagedMark, TokenDetail},
+    display_map::GutterNumbering,
     multi_buffer::ShownRange,
     render::{
         review,
         review::{DiffColumns, DiffDials, DiffLayout},
     },
+    test_harness::editor::place_cursor,
     theme::scope as s,
     undercurl::UnderlineKind,
 };
@@ -1318,16 +1320,77 @@ fn the_cursor_line_number_composites_over_the_fill() {
     h.open_file(&path);
     h.type_keys("j");
 
-    let chrome = stoat::render::editor::resolve_chrome(&theme);
+    let mut boxes: Vec<_> = gutter_runs(&mut h, &theme)
+        .into_iter()
+        .map(|run| (run.text, run.bg))
+        .collect();
+    boxes.sort();
+    let gutter = stoat::render::editor::resolve_chrome(&theme).gutter_bg;
+    let fill = Some([0x1b, 0x1e, 0x24]);
+    assert_eq!(
+        boxes,
+        [
+            ("1".to_string(), gutter),
+            ("2".to_string(), fill),
+            ("3".to_string(), gutter),
+            ("4".to_string(), gutter),
+        ],
+        "only the cursor line's number takes the fill as its box",
+    );
+}
+
+/// Under `line:column` numbering the rich gutter boxes the label of the
+/// cursor's display row alone in the fill, on a pane scrolled past its first
+/// row whose cursor line wraps onto the row above the cursor.
+#[test]
+fn the_cursor_row_label_composites_over_the_fill_under_line_column_numbering() {
+    let theme = shipped_theme("ermine_night");
+    let mut h = stoat::test_harness::TestHarness::with_size(40, 8);
+    let path = h.write_file(
+        "wrap.txt",
+        &format!("zero\none\n{}\nend\n", "word ".repeat(10)),
+    );
+    h.open_file(&path);
+    h.set_gutter_numbering(GutterNumbering::LineColumn);
+    let editor = stoat::app::focused_editor_mut(&mut h.stoat).expect("focused editor");
+    place_cursor(editor, 2, 45);
+    editor.scroll_row = 1;
+
+    let mut boxes: Vec<_> = gutter_runs(&mut h, &theme)
+        .into_iter()
+        .map(|run| (run.row, run.text, run.bg))
+        .collect();
+    boxes.sort();
+    let gutter = stoat::render::editor::resolve_chrome(&theme).gutter_bg;
+    let fill = Some([0x1b, 0x1e, 0x24]);
+    assert_eq!(
+        boxes,
+        [
+            (0, "2:1".to_string(), gutter),
+            (16, "3:1".to_string(), gutter),
+            (32, "3:26".to_string(), fill),
+            (48, "4:1".to_string(), gutter),
+        ],
+        "only the label of the cursor's row takes the fill as its box",
+    );
+}
+
+/// The text runs the rich gutter of the focused editor of `h` draws, painted
+/// under `theme` into a 40 by 4 pane that fills the cursor line.
+fn gutter_runs(
+    h: &mut stoat::test_harness::TestHarness,
+    theme: &stoat::theme::Theme,
+) -> Vec<TextRunCommand> {
+    let chrome = stoat::render::editor::resolve_chrome(theme);
     let area = Rect::new(0, 0, 40, 4);
-    let mut buf = Buffer::filled(area, stoat::render::surface_blank(&theme));
+    let mut buf = Buffer::filled(area, stoat::render::surface_blank(theme));
     let mut scene = stoat_widgets::ApcScene::new();
     let editor = stoat::app::focused_editor_mut(&mut h.stoat).expect("focused editor");
     stoat::render::editor::render_editor_with_overlay(
         editor,
         area,
         theme.get(stoat::theme::scope::UI_TEXT),
-        &theme,
+        theme,
         &chrome,
         &mut buf,
         true,
@@ -1352,25 +1415,13 @@ fn the_cursor_line_number_composites_over_the_fill() {
         true,
     );
 
-    let mut boxes: Vec<_> = decode_stream(scene.buffer())
+    decode_stream(scene.buffer())
         .into_iter()
         .filter_map(|command| match command {
-            Command::TextRun(run) => Some((run.text, run.bg)),
+            Command::TextRun(run) => Some(run),
             _ => None,
         })
-        .collect();
-    boxes.sort();
-    let (gutter, fill) = (chrome.gutter_bg, Some([0x1b, 0x1e, 0x24]));
-    assert_eq!(
-        boxes,
-        [
-            ("1".to_string(), gutter),
-            ("2".to_string(), fill),
-            ("3".to_string(), gutter),
-            ("4".to_string(), gutter),
-        ],
-        "only the cursor line's number takes the fill as its box",
-    );
+        .collect()
 }
 
 /// The theme `name` of the shipped config.

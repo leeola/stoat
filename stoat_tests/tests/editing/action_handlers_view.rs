@@ -18,6 +18,7 @@ use stoat::{
     host::FsHost,
     multi_buffer::ShownRange,
     pane::View,
+    render::editor::resolve_chrome,
     test_harness::{
         TestHarness, editor,
         editor::{focused_cursor_point, focused_head_row, place_cursor},
@@ -2325,6 +2326,47 @@ fn line_column_numbering_labels_shown_ranges_with_real_lines() {
             "",
             ""
         ]
+    );
+}
+
+/// Under `line:column` numbering every row of a soft-wrapped line carries a
+/// label of its own, so the cursor fill covers the cursor's display row alone.
+#[test]
+fn one_row_of_a_wrapped_line_fills_under_line_column_numbering() {
+    let mut h = TestHarness::with_size(40, 10);
+    let path = h.write_file(
+        "wrap.txt",
+        &format!("alpha\n{}\nomega\n", "word ".repeat(12)),
+    );
+    h.open_file(&path);
+    h.set_gutter_numbering(GutterNumbering::LineColumn);
+    place_cursor(
+        focused_editor_mut(&mut h.stoat).expect("focused editor"),
+        1,
+        40,
+    );
+    h.snapshot();
+
+    let fill = resolve_chrome(&h.stoat.theme)
+        .cursor_line
+        .expect("the shipped theme fills the cursor line");
+    let text = focused_editor_mut(&mut h.stoat)
+        .expect("focused editor")
+        .text_rect
+        .expect("a painted text rect");
+    let buf = h.rendered_buffer();
+    let filled: Vec<usize> = (text.top()..text.bottom())
+        .map(|y| {
+            let cells = text.left()..text.right();
+            cells.filter(|&x| buf[(x, y)].bg == fill).count()
+        })
+        .collect();
+
+    let mut expected = vec![0; usize::from(text.height)];
+    expected[2] = usize::from(text.width);
+    assert_eq!(
+        filled, expected,
+        "every text cell of the cursor's row, the line's second, fills, and no other"
     );
 }
 

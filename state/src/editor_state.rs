@@ -194,14 +194,18 @@ pub struct EditorState {
     /// keeps the content version stable so the buffered window does not refill
     /// per dragged row. The settle emit refreshes it. Transient, not persisted.
     pub pool_current_line: Option<u32>,
-    /// The cursor buffer line that a pooled page's Blame Column last selected
-    /// its commit from, in any numbering mode.
+    /// The 1-based cursor buffer line that a pooled page's Blame Column last
+    /// selected its commit from, in any numbering mode, with the cursor's
+    /// display row under `line:column` numbering.
+    ///
+    /// The pages fill that line behind their text, or that row alone where
+    /// the row is set, since each row then carries a label of its own.
     ///
     /// Held through a wheel glide as [`Self::pool_current_line`] is, so the
-    /// dragged cursor does not move the selection and redecorate the window
-    /// per row. `None` for an editor whose pane holds no focus. Transient, not
-    /// persisted.
-    pub pool_cursor_line: Option<u32>,
+    /// dragged cursor does not move the selection or the fill and redecorate
+    /// the window per row. `None` for an editor whose pane holds no focus.
+    /// Transient, not persisted.
+    pub pool_cursor_line: Option<(u32, Option<u32>)>,
     /// A reload's seat placed the view with the text under it, so the terminal
     /// takes the next scroll target with no ease. The emit drops the pane's
     /// pool when that target moved and declares it again on the target.

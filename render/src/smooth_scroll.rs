@@ -23,12 +23,11 @@ use crate::render::{
     completion::paint_completion_rows,
     conflict_view::{GridPaint, render_conflict_rows},
     editor::{
-        ChipSpot, GutterInk, RowSeverity, chip_style, draw_fallback_line_numbers,
+        ChipSpot, CursorLine, GutterInk, RowSeverity, chip_style, draw_fallback_line_numbers,
         gutter_background, gutter_component_lines, gutter_diff_marks, gutter_fold_arrows,
-        gutter_geometry, gutter_width_digits, line_display_rows, measure_gutter_width,
-        paint_chunk_rows, paint_diagnostic_spans, paint_fold_chips, paint_hidden_run_rows,
-        paint_line_diagnostics, paint_severity_column, rich_gutter, severity_rows,
-        visible_byte_ranges, wrap_mark_style,
+        gutter_geometry, gutter_width_digits, measure_gutter_width, paint_chunk_rows,
+        paint_diagnostic_spans, paint_fold_chips, paint_hidden_run_rows, paint_line_diagnostics,
+        paint_severity_column, rich_gutter, severity_rows, visible_byte_ranges, wrap_mark_style,
     },
     file_finder::paint_finder_rows,
     help::{paint_help_detail_rows, paint_help_list_rows},
@@ -853,9 +852,9 @@ pub struct PageGutter {
     /// The Blame Column of a blamed pane's page, or `None` for a page that
     /// shows no column.
     blame: Option<PageBlame>,
-    /// The 1-based cursor line a plain editor's page fills, with the fill
-    /// color, or `None` for a page that fills no line.
-    cursor_line: Option<(u32, [u8; 3])>,
+    /// The cursor line a plain editor's page fills, with the fill color, or
+    /// `None` for a page that fills no line.
+    cursor_line: Option<(CursorLine, [u8; 3])>,
     /// The metrics a plain editor's page draws its fold chips and its line
     /// notes at, or `None` for a page that leaves its placeholders in the
     /// chip's cell colors and its notes in cells.
@@ -953,12 +952,12 @@ impl PageGutter {
         PageGutter { blame, ..self }
     }
 
-    /// This gutter filling the rows of `cursor_line`, the 1-based line and the
-    /// fill color, with one bar under the page's text.
+    /// This gutter filling the rows of `cursor_line` in its fill color, with
+    /// one bar under the page's text.
     ///
     /// Off until set. Only a page whose gutter draws rich runs draws the bar,
     /// and the line's number composites over the fill.
-    pub fn cursor_line(self, cursor_line: Option<(u32, [u8; 3])>) -> PageGutter {
+    pub fn cursor_line(self, cursor_line: Option<(CursorLine, [u8; 3])>) -> PageGutter {
         PageGutter {
             cursor_line,
             ..self
@@ -1205,8 +1204,9 @@ pub fn paint_page_gutter(
     (blame_w + width, frames)
 }
 
-/// The APC bytes of the bar that fills the rows of the gutter's cursor line
-/// that `rows` shows, across the page's whole width.
+/// The APC bytes of the bar that fills the gutter's cursor line, over the
+/// rows [`CursorLine::rows`] gives that `rows` shows, across the page's whole
+/// width.
 ///
 /// The bar fades toward the gutter's background by `dim`, as the gutter's
 /// other colors fade. A gutter with no cursor line or no rich colors, or a
@@ -1219,10 +1219,10 @@ fn cursor_line_bar(
     dim: f32,
     buf: &mut Buffer,
 ) -> Vec<u8> {
-    let (Some((line, fill)), Some(rich)) = (gutter.cursor_line, gutter.rich.as_ref()) else {
+    let (Some((cursor, fill)), Some(rich)) = (gutter.cursor_line, gutter.rich.as_ref()) else {
         return Vec::new();
     };
-    let line_rows = line_display_rows(snapshot, line);
+    let line_rows = cursor.rows(snapshot);
     let (first, last) = (line_rows.start.max(rows.start), line_rows.end.min(rows.end));
     if first >= last {
         return Vec::new();
@@ -1319,13 +1319,14 @@ fn paint_page_line_gutter(
         Some(rich) => {
             let mut lines = gutter_component_lines(
                 &folded,
+                top_row,
                 &gutter.severity,
                 &diff_marks,
                 (&rich.diff, &rich.colors),
                 gutter.current_line,
                 gutter
                     .cursor_line
-                    .map(|(line, fill)| (line, dim_rgb(fill, rich.bg, dim))),
+                    .map(|(cursor, fill)| (cursor, dim_rgb(fill, rich.bg, dim))),
                 fold_arrows.as_ref(),
             );
             // A terminal before the page icon protocol drops the icons a page

@@ -193,6 +193,7 @@ pub fn render_editor(
 ///
 /// With `cursor_line`, a focused plain editor fills every row of its cursor
 /// line in `ui.cursorline`, from the pane's left edge to the text's right edge.
+/// Under `line:column` numbering it fills the cursor's display row alone.
 /// An editor that [`EditorState::data_chrome`] marks as showing a data file
 /// fills it in `ui.cursorline.data` instead. A cell with a background of its
 /// own keeps it, such as a selection wash, a search match, or an inlay hint.
@@ -406,11 +407,11 @@ pub fn render_editor_with_overlay(
         true => chrome.data_cursor_line,
         false => chrome.cursor_line,
     };
-    // The 1-based line the paint fills and its fill, which the gutter's runs
+    // The cursor line the paint fills and its fill, which the gutter's runs
     // composite over.
     let fill_line = line_fill
         .filter(|_| cursor_line && is_focused)
-        .and_then(|fill| editor_cursor_position(editor).map(|(line, _)| (line, fill)));
+        .and_then(|fill| CursorLine::of(editor, &snapshot).map(|cursor| (cursor, fill)));
 
     let severity_version = diagnostic_info.map_or(0, |(path, set)| set.version_for(path));
 
@@ -676,8 +677,8 @@ pub fn render_editor_with_overlay(
         scene.is_some() && delegates_cursor,
     );
 
-    if let Some((line, fill)) = fill_line {
-        let rows = line_display_rows(&snapshot, line);
+    if let Some((cursor, fill)) = fill_line {
+        let rows = cursor.rows(&snapshot);
         let shown = rows.start.max(editor.scroll_row)..rows.end.min(end_row);
         let top = |row: u32| content_area.y + (row - editor.scroll_row) as u16;
         fill_cursor_line(
@@ -1991,10 +1992,18 @@ fn line_column_rows(snapshot: &DisplaySnapshot, rows: Range<u32>) -> Vec<GutterR
             continue;
         };
 
+        // A row a layout inlay opens starts at the inlay's offset, which is
+        // where the blank run an empty fold hides begins, so the row's first
+        // shown character is the one at the run's end.
+        let offset = {
+            let offset = rope.point_to_offset(point);
+            snapshot
+                .hidden_span_at(offset)
+                .map_or(offset, |span| span.end)
+        };
+        let point = rope.offset_to_point(offset);
         let line_start = rope.point_to_offset(Point::new(point.row, 0));
-        let column = rope
-            .text_summary_for_range(line_start..rope.point_to_offset(point))
-            .chars;
+        let column = rope.text_summary_for_range(line_start..offset).chars;
         text.clear();
         write!(text, "{}:{}", point.row + 1, column + 1)
             .expect("writing to a String is infallible");
@@ -2135,9 +2144,11 @@ pub(crate) fn gutter_diff_marks_from(
 /// `current_line` selects relative numbering per [`gutter_display_number`]. The
 /// diagnostic mark stays keyed to the absolute buffer line.
 ///
-/// `cursor_fill` names the 1-based cursor line that the editor fills, with the
-/// fill's color. That line's runs composite over the fill, so their boxes match
-/// the row beneath them.
+/// `cursor_fill` holds the cursor line that the editor fills, with the fill's
+/// color. The entries of that line's filled rows composite their runs over the
+/// fill, so their boxes match the row beneath them. `top_row` is the display
+/// row the first entry starts on, which places each entry against the
+/// cursor's display row under `line:column` numbering.
 ///
 /// An entry with no number becomes a [`GutterLine::detached`] line, which draws
 /// nothing. An entry's label carries over and draws in place of its number,
@@ -2147,18 +2158,23 @@ pub(crate) fn gutter_diff_marks_from(
 /// [`gutter_fold_arrows`] finds them, or is `None` for a gutter without the
 /// lane. A lane gutter's filled cursor line draws its number
 /// [`GutterLine::selected`].
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn gutter_component_lines(
     folded: &[GutterRow],
+    top_row: u32,
     row_severity: &RowSeverity,
     diff_marks: &BTreeMap<u32, GutterMark>,
     (diff_colors, colors): (&DiffMarkColors, &SeverityColors),
     current_line: Option<u32>,
-    cursor_fill: Option<(u32, [u8; 3])>,
+    cursor_fill: Option<(CursorLine, [u8; 3])>,
     fold_arrows: Option<&BTreeMap<u32, bool>>,
 ) -> Vec<GutterLine> {
+    let mut next_row = top_row;
     folded
         .iter()
         .map(|entry| {
+            let entry_row = next_row;
+            next_row += u32::from(entry.height);
             let Some(number) = entry.number else {
                 return GutterLine {
                     number: 0,
@@ -2172,7 +2188,9 @@ pub(crate) fn gutter_component_lines(
                     selected: false,
                 };
             };
-            let filled = cursor_fill.filter(|&(line, _)| line == number);
+            let filled = cursor_fill.filter(|(cursor, _)| {
+                cursor.line == number && cursor.row.is_none_or(|row| row == entry_row)
+            });
             GutterLine {
                 number: gutter_display_number(number, current_line),
                 label: entry.label,
@@ -2341,7 +2359,7 @@ fn gutter_geometry_key(
 fn gutter_lines_key(
     geometry_key: u64,
     current_line: Option<u32>,
-    cursor_fill: Option<(u32, [u8; 3])>,
+    cursor_fill: Option<(CursorLine, [u8; 3])>,
     colors: (DiffMarkColors, &SeverityColors),
 ) -> u64 {
     let mut hasher = DefaultHasher::new();
@@ -2387,8 +2405,8 @@ fn gutter_scene_key(
 /// numbers and a one-column severity mark styled from the theme, so the numbers
 /// still show.
 ///
-/// `fill_line` is the 1-based cursor line whose rows the editor fills and the
-/// color it fills them in. The line's rich runs composite over that fill.
+/// `fill_line` is the cursor line the editor fills and the color it fills it
+/// in. The rich runs of its filled rows composite over that fill.
 #[allow(clippy::too_many_arguments)]
 fn draw_line_number_gutter(
     snapshot: &DisplaySnapshot,
@@ -2399,7 +2417,7 @@ fn draw_line_number_gutter(
     theme: &Theme,
     chrome: &ResolvedChrome,
     current_line: Option<u32>,
-    fill_line: Option<(u32, Color)>,
+    fill_line: Option<(CursorLine, Color)>,
     severity_version: u64,
     fold_lane: bool,
     cache: &mut Option<GutterGeometryCache>,
@@ -2465,8 +2483,8 @@ fn draw_line_number_gutter(
     if let Some((colors, ink, _)) = gutter_rgb {
         // The pane's fade dims the filled cells toward the gutter background
         // as `dimmed` dims the gutter's colors, so the runs' boxes fade alike.
-        let cursor_fill = fill_line.and_then(|(line, fill)| {
-            style_rgb(Some(fill)).map(|fill| (line, dim_rgb(fill, ink.bg, dim)))
+        let cursor_fill = fill_line.and_then(|(cursor, fill)| {
+            style_rgb(Some(fill)).map(|fill| (cursor, dim_rgb(fill, ink.bg, dim)))
         });
         let lines_key = gutter_lines_key(
             geometry_key,
@@ -2477,6 +2495,7 @@ fn draw_line_number_gutter(
         if geometry.lines_key != Some(lines_key) {
             geometry.lines = gutter_component_lines(
                 &geometry.folded,
+                scroll_row,
                 row_severity,
                 &geometry.marks,
                 (&diff_colors, colors),
@@ -3524,6 +3543,44 @@ pub fn visible_byte_ranges(
     snapshot.shown_byte_ranges(scroll_row..end_row)
 }
 
+/// The rows of the cursor's line that the editor fills behind its text.
+///
+/// Under line numbering the fill covers every display row of the cursor's
+/// buffer line, so a soft-wrapped line fills whole beside its one number.
+/// Under `line:column` numbering every row carries a label of its own, so the
+/// fill covers the cursor's display row alone, beside the label it belongs to.
+#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
+pub struct CursorLine {
+    /// The cursor's 1-based buffer line.
+    pub line: u32,
+    /// The cursor's display row under `line:column` numbering, or `None` under
+    /// line numbering, where the fill covers the whole line.
+    pub row: Option<u32>,
+}
+
+impl CursorLine {
+    /// The cursor line of `editor`, with its display row read from
+    /// `snapshot`, or `None` where [`editor_cursor_position`] reports no
+    /// cursor.
+    pub(crate) fn of(editor: &EditorState, snapshot: &DisplaySnapshot) -> Option<CursorLine> {
+        let (line, column) = editor_cursor_position(editor)?;
+        let row = (snapshot.gutter_numbering() == GutterNumbering::LineColumn).then(|| {
+            snapshot
+                .buffer_to_display(Point::new(line - 1, column - 1))
+                .row
+        });
+        Some(CursorLine { line, row })
+    }
+
+    /// The display rows the fill covers.
+    pub(crate) fn rows(self, snapshot: &DisplaySnapshot) -> Range<u32> {
+        match self.row {
+            Some(row) => row..row + 1,
+            None => line_display_rows(snapshot, self.line),
+        }
+    }
+}
+
 /// The 1-based line and column of `editor`'s newest cursor, or `None` for a
 /// review view, which has no single cursor to report.
 ///
@@ -3567,7 +3624,7 @@ mod tests {
         style::{Color, Style},
     };
     use std::{
-        ops::RangeInclusive,
+        ops::{Range, RangeInclusive},
         sync::{Arc, RwLock},
     };
     use stoat_scheduler::{Executor, TestScheduler};
@@ -3584,6 +3641,9 @@ mod tests {
     };
     use stoat_text::{Bias, Point, SelectionGoal};
     use stoat_widgets::gutter::{GutterLabel, GutterRow};
+
+    /// The fill the cursor line tests paint in.
+    const CURSOR_FILL: [u8; 3] = [27, 30, 36];
 
     /// A gutter entry for line `number`, `height` rows tall.
     fn numbered(number: u32, height: u16) -> GutterRow {
@@ -3887,6 +3947,109 @@ mod tests {
         );
     }
 
+    /// A row a layout inlay opens over a blank run that an empty fold hides
+    /// labels the character past the run, which is the first one it shows.
+    #[test]
+    fn a_row_label_reads_the_end_of_a_hidden_blank_run() {
+        let mut editor = editor_over("[1,   2]");
+        let buffer = editor.display_map.buffer_snapshot();
+        editor.display_map.fold_anchored(
+            vec![buffer.anchor_at(3, Bias::Right)..buffer.anchor_at(6, Bias::Left)],
+            FoldPlaceholder {
+                text: Arc::from(""),
+                ..FoldPlaceholder::default()
+            },
+        );
+        editor.display_map.splice_inlays(
+            Vec::new(),
+            vec![(
+                buffer.anchor_at(3, Bias::Right),
+                "\n  ".to_string(),
+                InlayKind::Layout,
+            )],
+        );
+        editor
+            .display_map
+            .set_gutter_numbering(GutterNumbering::LineColumn);
+
+        assert_eq!(
+            super::gutter_geometry(&editor.display_map.snapshot(), 0, 2).0,
+            [labeled(1, "1:1"), labeled(1, "1:7")]
+        );
+    }
+
+    /// Under `line:column` numbering the fill covers the cursor's display row
+    /// alone, here the last of three that layout inlays open in one line, and
+    /// only that row's entry takes the fill.
+    #[test]
+    fn the_cursor_fill_covers_one_display_row_under_line_column_numbering() {
+        let mut editor = editor_over("abc");
+        let buffer = editor.display_map.buffer_snapshot();
+        editor.display_map.splice_inlays(
+            Vec::new(),
+            [1, 2]
+                .map(|offset| {
+                    let anchor = buffer.anchor_at(offset, Bias::Right);
+                    (anchor, "\n".to_string(), InlayKind::Layout)
+                })
+                .to_vec(),
+        );
+        editor
+            .display_map
+            .set_gutter_numbering(GutterNumbering::LineColumn);
+
+        assert_eq!(
+            cursor_fill(&mut editor, 2, 3),
+            (2..3, vec![None, None, Some(CURSOR_FILL)])
+        );
+    }
+
+    /// Under line numbering the fill covers every row of the cursor's line
+    /// from a cursor on its soft-wrap row, and the line's one entry takes it.
+    #[test]
+    fn the_cursor_fill_covers_every_wrap_row_under_line_numbering() {
+        let mut editor = editor_over("abcdefghijklmno\nz");
+        editor.display_map.set_wrap_width(Some(10));
+
+        assert_eq!(
+            cursor_fill(&mut editor, 12, 3),
+            (0..2, vec![Some(CURSOR_FILL), None])
+        );
+    }
+
+    /// The display rows the cursor fill covers with the cursor on `offset`,
+    /// and the fill each gutter entry of the first `rows` display rows takes.
+    fn cursor_fill(
+        editor: &mut EditorState,
+        offset: usize,
+        rows: u32,
+    ) -> (Range<u32>, Vec<Option<[u8; 3]>>) {
+        let buffer = editor.display_map.buffer_snapshot();
+        editor.selections.set_single_range(
+            buffer.anchor_at(offset, Bias::Left),
+            buffer.anchor_at(offset + 1, Bias::Right),
+            false,
+            SelectionGoal::None,
+        );
+        let snapshot = editor.display_map.snapshot();
+        let cursor = super::CursorLine::of(editor, &snapshot).expect("an editor has a cursor");
+
+        let lines = super::gutter_component_lines(
+            &super::gutter_geometry(&snapshot, 0, rows).0,
+            0,
+            &RowSeverity::default(),
+            &Default::default(),
+            (&distinct_mark_colors(), &no_severity()),
+            None,
+            Some((cursor, CURSOR_FILL)),
+            None,
+        );
+        (
+            cursor.rows(&snapshot),
+            lines.iter().map(|line| line.bg).collect(),
+        )
+    }
+
     /// A label wider than the number column writes its last characters, which
     /// keeps the column digits beside the text.
     #[test]
@@ -4134,6 +4297,7 @@ mod tests {
 
         let lines = super::gutter_component_lines(
             &folded,
+            0,
             &RowSeverity::default(),
             &diff_marks,
             (&distinct_mark_colors(), &no_severity()),
