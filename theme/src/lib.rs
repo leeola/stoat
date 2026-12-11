@@ -827,6 +827,12 @@ pub mod scope {
     /// A theme that leaves it unset draws the number as the others.
     pub const UI_GUTTER_FOLD_SELECTED: &str = "ui.gutter.fold.selected";
 
+    /// The colon and column of a gutter's `line:column` label, as their
+    /// foreground, after the line in the numbers' color.
+    ///
+    /// A theme that leaves it unset draws the whole label as the numbers.
+    pub const UI_GUTTER_COLUMN: &str = "ui.gutter.column";
+
     pub const UI_CURSOR: &str = "ui.cursor";
     pub const UI_CURSOR_INPUT: &str = "ui.cursor.input";
 

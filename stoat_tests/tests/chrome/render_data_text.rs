@@ -6,6 +6,7 @@ use ratatui::{
 use std::{ops::Range, path::Path};
 use stoat::{
     EventLoop, action_handlers, apc_emit, buffer_lifecycle,
+    display_map::GutterNumbering,
     editor_state::EditorState,
     pane::View,
     render::editor,
@@ -68,6 +69,14 @@ const GUIDE: [u8; 3] = [0x27, 0x2b, 0x33];
 /// Sixteenths from a data file's gutter's left edge to its text, 63 px of a
 /// 9 px cell, which is the seventh cell.
 const LANE_TEXT: i16 = 112;
+
+/// Sixteenths from a data file's label gutter's left edge to its text, nine
+/// cells, the first cell edge past the View Format board's 73 px.
+const LABEL_TEXT: i16 = 144;
+
+/// ermine_night's `ui.gutter.column`, the View Format board's `#5b616d` colon
+/// and column of a `line:column` label.
+const COLUMN: [u8; 3] = [0x5b, 0x61, 0x6d];
 
 /// ermine_night's colors for the Structured strip's words, as the StructText
 /// board draws them. In order they color the format word, the lit view word,
@@ -1241,6 +1250,65 @@ fn a_pooled_page_sets_the_same_arrow_lane() {
     );
 }
 
+/// Under `line:column` numbering a data file's gutter sets each label in the
+/// View Format board's 44 px box. The label ends at 48 px, the arrow centres
+/// at 58 px, the rule stands at 64 px, and the text starts nine cells in, past
+/// the board's 73 px. A press takes the arrow between the label's end and the
+/// rule.
+///
+/// The cursor's row draws its whole label in the cursor line's color, and the
+/// next row draws its line in the number color and its colon and column in
+/// the quieter column color.
+#[test]
+fn a_label_gutter_places_label_arrow_and_rule_in_px() {
+    let mut h = structured_in_pixels();
+    h.set_gutter_numbering(GutterNumbering::LineColumn);
+    h.snapshot();
+    let left = focused_area(&h).x as i16 * 16;
+    let [text_x, text_y] = text_origin(&h);
+    let commands = unbatched(decode_stream(&h.stoat.apc_scene.all_bytes()));
+    let row = |top| marks_before(commands.clone(), [left, top], LABEL_TEXT);
+    let next_row = vec![
+        (37..53, "2".to_string(), MUTED),
+        (53..85, ":1".to_string(), COLUMN),
+    ];
+
+    assert_eq!(
+        (
+            [row(text_y), row(text_y + 16)],
+            text_x - left,
+            focused_editor(&h).fold_arrow_lane.clone(),
+        ),
+        (
+            [order_label_gutter(), (next_row, Vec::new())],
+            LABEL_TEXT,
+            Some(85..114),
+        ),
+    );
+}
+
+/// A pooled page sets a label gutter as the live grid sets it, over the bar
+/// that fills the cursor's line across the page.
+#[test]
+fn a_pooled_page_sets_the_same_label_lane() {
+    let mut h = structured_in_pixels();
+    h.set_gutter_numbering(GutterNumbering::LineColumn);
+    h.snapshot();
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    h.stoat.set_apc_tx(tx);
+
+    apc_emit::emit_smooth_scroll(&mut h.stoat);
+    h.settle();
+    let page = first_page(drain_apc(&mut rx), focused_pool(&h));
+    let fill = (0, focused_area(&h).width * 16, DATA_CURSOR_FILL);
+    let (runs, rule) = order_label_gutter();
+
+    assert_eq!(
+        marks_before(unbatched(page), [0, 0], LABEL_TEXT),
+        (runs, [vec![fill], rule].concat()),
+    );
+}
+
 /// A pooled page of a file that is not data fills its cursor line in the plain
 /// fill.
 #[test]
@@ -1760,20 +1828,39 @@ fn order_gutter() -> GutterMarks {
     )
 }
 
+/// The gutter of [`ORDER`]'s first line under `line:column` numbering, as
+/// [`a_label_gutter_places_label_arrow_and_rule_in_px`] measures it.
+fn order_label_gutter() -> GutterMarks {
+    (
+        vec![
+            (37..53, "1".to_string(), CURSOR_NUMBER),
+            (53..85, ":1".to_string(), CURSOR_NUMBER),
+            (95..111, "\u{25be}".to_string(), ARROW),
+        ],
+        vec![(114, 1, GUTTER_RULE)],
+    )
+}
+
 /// The runs and bars of `commands` that [`marks_at`] reads on the row that
 /// starts `origin`, as [`GutterMarks`].
 ///
 /// Only the marks that start left of the text, [`LANE_TEXT`] past `origin`,
 /// count, so a fold's chip after the text stays out.
 fn gutter_marks(commands: Vec<Command>, origin: [i16; 2]) -> GutterMarks {
+    marks_before(commands, origin, LANE_TEXT)
+}
+
+/// The marks [`gutter_marks`] reads, for a gutter whose text starts `text`
+/// sixteenths past `origin`.
+fn marks_before(commands: Vec<Command>, origin: [i16; 2], text: i16) -> GutterMarks {
     let mut marks: GutterMarks = (Vec::new(), Vec::new());
     for (_, command) in marks_at(commands, origin) {
         match command {
-            Command::TextRun(run) if run.col < LANE_TEXT => {
+            Command::TextRun(run) if run.col < text => {
                 let end = run.col + 16 * run.text.chars().count() as i16;
                 marks.0.push((run.col..end, run.text, run.color));
             },
-            Command::Bar(bar) if bar.x < LANE_TEXT => marks.1.push((bar.x, bar.width, bar.color)),
+            Command::Bar(bar) if bar.x < text => marks.1.push((bar.x, bar.width, bar.color)),
             _ => {},
         }
     }

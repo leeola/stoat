@@ -532,9 +532,32 @@ fn measure_gutter_width_matches_the_painted_fallback_gutter() {
             stoat::render::editor::gutter_width_digits(&snapshot),
             None,
             false,
+            GutterNumbering::Line,
         ),
         editor.gutter_width,
         "the measured fallback width matches the painted gutter",
+    );
+}
+
+/// Under `line:column` numbering the painted gutter reserves the digits of the
+/// column after the longest line, so a 1,200-character line widens it a cell
+/// past a file of short lines.
+#[test]
+fn a_long_line_widens_the_painted_label_column() {
+    let width = |text: String| {
+        let mut h = stoat::test_harness::TestHarness::default();
+        let path = h.write_file("long.txt", &text);
+        h.open_file(&path);
+        h.set_gutter_numbering(GutterNumbering::LineColumn);
+        rendered_gutter(&mut h.stoat, true, false, LineNumbers::Absolute, 2);
+        stoat::app::focused_editor_mut(&mut h.stoat)
+            .expect("focused editor")
+            .gutter_width
+    };
+
+    assert_eq!(
+        [width("ab\n".to_string()), width("x".repeat(1200))],
+        [9, 10]
     );
 }
 
@@ -1366,10 +1389,14 @@ fn the_cursor_row_label_composites_over_the_fill_under_line_column_numbering() {
     assert_eq!(
         boxes,
         [
-            (0, "2:1".to_string(), gutter),
-            (16, "3:1".to_string(), gutter),
-            (32, "3:26".to_string(), fill),
-            (48, "4:1".to_string(), gutter),
+            (0, "2".to_string(), gutter),
+            (0, ":1".to_string(), gutter),
+            (16, "3".to_string(), gutter),
+            (16, ":1".to_string(), gutter),
+            (32, "3".to_string(), fill),
+            (32, ":26".to_string(), fill),
+            (48, "4".to_string(), gutter),
+            (48, ":1".to_string(), gutter),
         ],
         "only the label of the cursor's row takes the fill as its box",
     );

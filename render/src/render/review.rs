@@ -24,7 +24,7 @@ use stoat_state::{
     diff_rows::{self, DiffRowCache, DiffRowKind},
     display_map::{
         BaseLineLayout, CachedHighlightEndpoints, DisplayPoint, DisplaySnapshot, FoldScope,
-        RowHighlightCursor, WrapPoint, highlights::HighlightStyle, tab_map,
+        GutterNumbering, RowHighlightCursor, WrapPoint, highlights::HighlightStyle, tab_map,
     },
     editor_state::EditorState,
     theme::{FULL_CELL_SCALE, TypeRole, scope as s},
@@ -627,7 +627,14 @@ fn diff_gutter(digits: u16, number_scale: u16) -> Gutter<'static> {
     Gutter {
         pad: DIFF_GUTTER_LANE_GAP,
         lead: BASE_SIDE_LEAD,
-        ..editor::rich_gutter(&[], digits, GutterInk::default(), number_scale, false)
+        ..editor::rich_gutter(
+            &[],
+            digits,
+            GutterInk::default(),
+            number_scale,
+            false,
+            GutterNumbering::Line,
+        )
     }
 }
 

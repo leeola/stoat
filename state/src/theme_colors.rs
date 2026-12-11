@@ -129,6 +129,9 @@ pub struct RichGutterColors {
     pub colors: SeverityColors,
     pub diff: DiffMarkColors,
     pub number_fg: [u8; 3],
+    /// The color a `line:column` label's colon and column draw in, after its
+    /// line in the numbers' color.
+    pub column_fg: [u8; 3],
     /// The color the cursor line's number draws in, in a gutter with a fold
     /// lane.
     pub selected_number_fg: [u8; 3],
@@ -150,6 +153,7 @@ impl RichGutterColors {
             colors: self.colors.dim(self.bg, amount),
             diff: self.diff.dim(self.bg, amount),
             number_fg: dim_rgb(self.number_fg, self.bg, amount),
+            column_fg: dim_rgb(self.column_fg, self.bg, amount),
             selected_number_fg: dim_rgb(self.selected_number_fg, self.bg, amount),
             fold_fg: dim_rgb(self.fold_fg, self.bg, amount),
             separator: dim_rgb(self.separator, self.bg, amount),

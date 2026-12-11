@@ -1251,6 +1251,7 @@ fn line_gutter_width(snapshot: &DisplaySnapshot, gutter: &PageGutter) -> u16 {
             gutter_width_digits(snapshot),
             gutter.rich.as_ref().map(|rich| rich.number_scale),
             gutter.fold_lane,
+            snapshot.gutter_numbering(),
         ),
         (false, true) => 0,
         (false, false) => 1,
@@ -1343,6 +1344,7 @@ fn paint_page_line_gutter(
                 GutterInk::of(rich),
                 rich.number_scale,
                 gutter.fold_lane,
+                snapshot.gutter_numbering(),
             );
             let mut scene = gutter.scene();
             // The components write only the scene, so `buf` keeps its cells.
@@ -2202,11 +2204,14 @@ mod tests {
     /// A page measures its line-number gutter as the live grid measures it,
     /// four label characters wider under `line:column` numbering and a cell
     /// wider with the fold-arrow lane, so at the pane width where the Blame
-    /// Column stops fitting both paints leave it out.
+    /// Column stops fitting both paints leave it out. At the Small scale a
+    /// sub-cell lane sets a seven-character label's box two cells wider than
+    /// a three-digit number's.
     #[test]
     fn a_page_counts_labels_and_the_arrow_lane_in_its_gutter_width() {
         use super::{PageGutter, line_gutter_width};
-        use crate::render::editor::RowSeverity;
+        use crate::render::editor::{RowSeverity, resolve_rich_gutter};
+        use ratatui::style::Style;
         use std::sync::RwLock;
         use stoat_scheduler::{Executor, TestScheduler};
         use stoat_state::{
@@ -2214,33 +2219,51 @@ mod tests {
             display_map::{DisplayMap, GutterNumbering},
             multi_buffer::MultiBuffer,
             theme::Theme,
+            theme_colors::RichGutterColors,
         };
 
-        let buffer = TextBuffer::with_text(BufferId::new(0), "one\ntwo\n");
-        let mut display_map = DisplayMap::new(
-            MultiBuffer::singleton(Arc::new(RwLock::new(buffer))),
-            Executor::new(Arc::new(TestScheduler::new())),
-            stoat_state::test_notify(),
-        );
-        let gutter = PageGutter::new(
-            true,
-            Arc::new(RowSeverity::default()),
-            Arc::new(Theme::empty()),
-            None,
-            None,
-        );
-        let mut width = |numbering, lane| {
+        let rich = {
+            let src = r##"theme t {
+                ui.text.fg = "#111111";
+                ui.background.bg = "#000000";
+                ui.diagnostic.fg = "#ff0000";
+            }"##;
+            let (config, _) = stoat_config::parse(src);
+            let theme =
+                Theme::from_config(&config.expect("theme parses"), "t").expect("theme loads");
+            resolve_rich_gutter(&theme, Style::default())
+                .expect("every gutter color resolves to RGB")
+        };
+        let gutter = |rich| {
+            let severity = Arc::new(RowSeverity::default());
+            PageGutter::new(true, severity, Arc::new(Theme::empty()), rich, None)
+        };
+        let cells = gutter(None);
+        let sub_cell = gutter(Some(RichGutterColors {
+            number_scale: 208,
+            ..rich
+        }));
+        let width = |text: &str, gutter: &PageGutter, numbering, lane| {
+            let buffer = TextBuffer::with_text(BufferId::new(0), text);
+            let mut display_map = DisplayMap::new(
+                MultiBuffer::singleton(Arc::new(RwLock::new(buffer))),
+                Executor::new(Arc::new(TestScheduler::new())),
+                stoat_state::test_notify(),
+            );
             display_map.set_gutter_numbering(numbering);
             line_gutter_width(&display_map.snapshot(), &gutter.clone().fold_lane(lane))
         };
+        let (short, long) = ("one\ntwo\n", "line\n".repeat(120));
 
         assert_eq!(
             [
-                width(GutterNumbering::Line, false),
-                width(GutterNumbering::LineColumn, false),
-                width(GutterNumbering::Line, true),
+                width(short, &cells, GutterNumbering::Line, false),
+                width(short, &cells, GutterNumbering::LineColumn, false),
+                width(short, &cells, GutterNumbering::Line, true),
+                width(&long, &sub_cell, GutterNumbering::Line, true),
+                width(&long, &sub_cell, GutterNumbering::LineColumn, true),
             ],
-            [5, 9, 6]
+            [5, 9, 6, 7, 9]
         );
     }
 }

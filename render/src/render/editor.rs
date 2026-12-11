@@ -82,9 +82,9 @@ pub const MAX_UNWRAPPED_COLUMNS: u32 = 4096;
 /// label seven cells in.
 const HIDDEN_RUN_LABEL_COL: u16 = 114;
 
-/// Characters a `line:column` label takes past its line's digits, which are
-/// the colon and three column digits.
-const COLUMN_LABEL_CHARS: u16 = 4;
+/// The column digits a `line:column` label column reserves at the least, so
+/// a file of short lines keeps one width as its lines grow to 999 characters.
+const MIN_COLUMN_DIGITS: u16 = 3;
 
 /// Blank cells between a line's text and the diagnostic message after it.
 ///
@@ -303,14 +303,7 @@ pub fn render_editor_with_overlay(
         .map(|rich| rich.number_scale);
     let fold_lane = editor.has_data_folds();
     let (measured_gutter_w, arrow_lane) = if line_numbers != LineNumbers::Off {
-        let digits = number_column_digits(
-            editor.display_map.buffer_snapshot().line_count(),
-            editor.display_map.gutter_numbering(),
-        );
-        (
-            measure_gutter_width(digits, rich_number_scale, fold_lane),
-            fold_lane.then(|| measure_fold_arrow_lane(digits, rich_number_scale)),
-        )
+        measure_line_gutter(editor, rich_number_scale, fold_lane)
     } else {
         let severity_column = match diagnostic_info {
             Some((path, set)) if !set.get(path).is_empty() => 1,
@@ -1551,10 +1544,10 @@ pub fn resolve_rich_gutter(theme: &Theme, fallback_style: Style) -> Option<RichG
         .and_then(|style| style.fg)
         .or(theme.get(s::UI_BORDER_INACTIVE).fg);
     let separator = style_rgb(separator).unwrap_or(number_fg);
-    // Each lane scope is read alone, since the cursor line's number would
-    // otherwise broaden to the arrows' color. A theme that sets neither draws
-    // both as the other numbers.
-    let lane_fg = |scope| {
+    // Each gutter scope is read alone, since the cursor line's number would
+    // otherwise broaden to the arrows' color. A theme that sets none draws
+    // each as the other numbers.
+    let own_fg = |scope| {
         theme
             .try_get_own(scope)
             .and_then(|style| style_rgb(style.fg))
@@ -1569,8 +1562,9 @@ pub fn resolve_rich_gutter(theme: &Theme, fallback_style: Style) -> Option<RichG
         colors,
         diff,
         number_fg,
-        selected_number_fg: lane_fg(s::UI_GUTTER_FOLD_SELECTED),
-        fold_fg: lane_fg(s::UI_GUTTER_FOLD),
+        column_fg: own_fg(s::UI_GUTTER_COLUMN),
+        selected_number_fg: own_fg(s::UI_GUTTER_FOLD_SELECTED),
+        fold_fg: own_fg(s::UI_GUTTER_FOLD),
         separator,
         bg,
         number_scale: theme.type_scale(TypeRole::Small),
@@ -2018,20 +2012,38 @@ fn line_column_rows(snapshot: &DisplaySnapshot, rows: Range<u32>) -> Vec<GutterR
 
 /// [`number_column_digits`] for a snapshot the caller already holds.
 pub fn gutter_width_digits(snapshot: &DisplaySnapshot) -> u16 {
-    number_column_digits(snapshot.buffer_line_count(), snapshot.gutter_numbering())
+    let longest = snapshot
+        .buffer_snapshot()
+        .rope()
+        .summary()
+        .longest_row_chars;
+    number_column_digits(
+        snapshot.buffer_line_count(),
+        longest,
+        snapshot.gutter_numbering(),
+    )
 }
 
 /// The characters the gutter's number column reserves for a buffer of
-/// `line_count` lines under `numbering`.
+/// `line_count` lines, the longest `longest_row_chars` characters long, under
+/// `numbering`.
 ///
-/// A `line:column` label takes [`COLUMN_LABEL_CHARS`] more than the line's
-/// digits, so the column holds still while a scroll passes wider columns, and
-/// a longer label draws its tail.
-pub(crate) fn number_column_digits(line_count: u32, numbering: GutterNumbering) -> u16 {
+/// A `line:column` label takes the colon and the digits of the column after
+/// the longest line's last character, at least [`MIN_COLUMN_DIGITS`]. The
+/// column holds still while a scroll passes wider columns, and no label is
+/// cut.
+pub(crate) fn number_column_digits(
+    line_count: u32,
+    longest_row_chars: u32,
+    numbering: GutterNumbering,
+) -> u16 {
     let line = gutter_digits(line_count);
     match numbering {
         GutterNumbering::Line => line,
-        GutterNumbering::LineColumn => line + COLUMN_LABEL_CHARS,
+        GutterNumbering::LineColumn => {
+            let column = decimal_digits(longest_row_chars.saturating_add(1));
+            line + 1 + column.max(MIN_COLUMN_DIGITS)
+        },
     }
 }
 
@@ -2045,6 +2057,30 @@ pub(crate) fn gutter_digits(line_count: u32) -> u16 {
     decimal_digits(line_count).max(2)
 }
 
+/// The cell columns `editor`'s line-number gutter reserves, and the lane its
+/// fold arrows take when `fold_lane` holds, measured from buffer facts alone.
+///
+/// `rich` and `fold_lane` are as [`measure_gutter_width`] takes them. The
+/// paint sets the wrap width from this measure before the display snapshot
+/// exists, and the gutter it paints from that snapshot must take the same
+/// width.
+fn measure_line_gutter(
+    editor: &EditorState,
+    rich: Option<u16>,
+    fold_lane: bool,
+) -> (u16, Option<Range<u32>>) {
+    let numbering = editor.display_map.gutter_numbering();
+    let digits = {
+        let buffer = editor.display_map.buffer_snapshot();
+        let longest = buffer.rope().summary().longest_row_chars;
+        number_column_digits(buffer.line_count(), longest, numbering)
+    };
+    (
+        measure_gutter_width(digits, rich, fold_lane, numbering),
+        fold_lane.then(|| measure_fold_arrow_lane(digits, rich, numbering)),
+    )
+}
+
 /// The cell columns the line-number gutter reserves, measured without painting.
 ///
 /// `rich` is the number scale of a sub-cell [`Gutter::cell_width`] layout, or
@@ -2054,8 +2090,14 @@ pub(crate) fn gutter_digits(line_count: u32) -> u16 {
 /// resolves the wrap width before the wrapped snapshot exists.
 ///
 /// A `fold_lane` gutter holds a fold-arrow lane, which the degraded gutter
-/// draws as one more cell after the digits.
-pub fn measure_gutter_width(width_digits: u16, rich: Option<u16>, fold_lane: bool) -> u16 {
+/// draws as one more cell after the digits. Under `line:column` `numbering`,
+/// the sub-cell lane sets its parts around a label's box.
+pub fn measure_gutter_width(
+    width_digits: u16,
+    rich: Option<u16>,
+    fold_lane: bool,
+    numbering: GutterNumbering,
+) -> u16 {
     match rich {
         Some(number_scale) => rich_gutter(
             &[],
@@ -2063,6 +2105,7 @@ pub fn measure_gutter_width(width_digits: u16, rich: Option<u16>, fold_lane: boo
             GutterInk::default(),
             number_scale,
             fold_lane,
+            numbering,
         )
         .cell_width(),
         None => width_digits + 3 + u16::from(fold_lane),
@@ -2072,13 +2115,24 @@ pub fn measure_gutter_width(width_digits: u16, rich: Option<u16>, fold_lane: boo
 /// The left and right edges of the lane a fold-lane gutter of `width_digits`
 /// draws its arrows in, in sixteenths from the gutter's left edge.
 ///
-/// `rich` is as [`measure_gutter_width`] takes it. The sub-cell gutter draws
-/// its arrows between the line number and the rule, and the degraded gutter
-/// draws each in the cell after the digits.
-fn measure_fold_arrow_lane(width_digits: u16, rich: Option<u16>) -> Range<u32> {
+/// `rich` and `numbering` are as [`measure_gutter_width`] takes them. The
+/// sub-cell gutter draws its arrows between the line number and the rule, and
+/// the degraded gutter draws each in the cell after the digits.
+fn measure_fold_arrow_lane(
+    width_digits: u16,
+    rich: Option<u16>,
+    numbering: GutterNumbering,
+) -> Range<u32> {
     match rich {
         Some(number_scale) => {
-            let gutter = rich_gutter(&[], width_digits, GutterInk::default(), number_scale, true);
+            let gutter = rich_gutter(
+                &[],
+                width_digits,
+                GutterInk::default(),
+                number_scale,
+                true,
+                numbering,
+            );
             u32::from(gutter.number_right_edge())..u32::from(gutter.separator_x())
         },
         None => {
@@ -2260,13 +2314,16 @@ const GUTTER_LANE_GAP: u16 = 1;
 /// the same widget, with its lanes [`review::DIFF_GUTTER_LANE_GAP`] apart.
 ///
 /// The numbers draw at `number_scale`, which also sets the gutter's width, so a
-/// measure and the paint it sizes pass the same scale and the same `fold_lane`.
+/// measure and the paint it sizes pass the same scale, the same `fold_lane`,
+/// and the same `numbering`. Under `line:column` numbering the lane sets its
+/// parts around a label's box.
 pub(crate) fn rich_gutter(
     lines: &[GutterLine],
     width_digits: u16,
     ink: GutterInk,
     number_scale: u16,
     fold_lane: bool,
+    numbering: GutterNumbering,
 ) -> Gutter<'_> {
     Gutter {
         lines,
@@ -2277,10 +2334,12 @@ pub(crate) fn rich_gutter(
         number_scale,
         width_digits,
         number_fg: ink.number,
+        column_fg: ink.column,
         separator: ink.separator,
         bg: ink.bg,
         bound_to_line_layout: false,
         fold_lane,
+        labels: numbering == GutterNumbering::LineColumn,
         fold_fg: ink.fold,
         selected_number_fg: ink.selected_number,
     }
@@ -2293,6 +2352,7 @@ pub(crate) fn rich_gutter(
 #[derive(Clone, Copy, Default, Hash)]
 pub(crate) struct GutterInk {
     pub(crate) number: [u8; 3],
+    pub(crate) column: [u8; 3],
     pub(crate) selected_number: [u8; 3],
     pub(crate) fold: [u8; 3],
     pub(crate) separator: [u8; 3],
@@ -2304,6 +2364,7 @@ impl GutterInk {
     pub(crate) fn of(rich: &RichGutterColors) -> GutterInk {
         GutterInk {
             number: rich.number_fg,
+            column: rich.column_fg,
             selected_number: rich.selected_number_fg,
             fold: rich.fold_fg,
             separator: rich.separator,
@@ -2380,7 +2441,9 @@ fn gutter_lines_key(
 /// offset.
 ///
 /// The fold lane moves the frame's parts, and the lines key covers it through
-/// the geometry key, which moves whenever the lane turns on or off.
+/// the geometry key, which moves whenever the lane turns on or off. The
+/// numbering moves them too, under `line:column` labels, and the geometry key
+/// covers it through the paint version, whose settings part moves with it.
 fn gutter_scene_key(
     lines_key: Option<u64>,
     inner: Rect,
@@ -2509,7 +2572,17 @@ fn draw_line_number_gutter(
 
     match rich {
         Some((scene, (_colors, ink, number_scale))) => {
-            draw_rich_gutter(geometry, inner, ink, number_scale, fold_lane, buf, scene)
+            let numbering = snapshot.gutter_numbering();
+            draw_rich_gutter(
+                geometry,
+                inner,
+                ink,
+                number_scale,
+                fold_lane,
+                numbering,
+                buf,
+                scene,
+            )
         },
         None => draw_fallback_line_numbers(
             &geometry.folded,
@@ -2532,12 +2605,14 @@ fn draw_line_number_gutter(
 /// time. Splicing is only sound because [`Gutter::draw_components`] reads
 /// nothing outside what [`gutter_scene_key`] covers, and writes nothing but the
 /// scene, so a skipped emit leaves no cell unpainted.
+#[allow(clippy::too_many_arguments)]
 fn draw_rich_gutter(
     geometry: &mut GutterGeometryCache,
     inner: Rect,
     ink: GutterInk,
     number_scale: u16,
     fold_lane: bool,
+    numbering: GutterNumbering,
     buf: &mut Buffer,
     scene: &mut ApcScene,
 ) -> u16 {
@@ -2555,6 +2630,7 @@ fn draw_rich_gutter(
         ink,
         number_scale,
         fold_lane,
+        numbering,
     );
     let cell_width = gutter.cell_width();
 
@@ -3853,7 +3929,8 @@ mod tests {
     }
 
     /// The number column reserves four characters past the line count's digits
-    /// for a `line:column` label, which are the colon and three column digits.
+    /// for a `line:column` label of a file of short lines, which are the colon
+    /// and three column digits.
     #[test]
     fn line_column_numbering_widens_the_number_column() {
         let mut editor = editor_over(&"line\n".repeat(120));
@@ -3868,6 +3945,32 @@ mod tests {
                 digits(GutterNumbering::LineColumn),
             ],
             [3, 7]
+        );
+    }
+
+    /// A `line:column` label column takes the digits of the column after the
+    /// longest line, so a 999-character line and a 1,200-character line each
+    /// widen it a character past a file of short lines, and a hundredth line
+    /// widens it one more.
+    #[test]
+    fn a_long_line_widens_the_label_column() {
+        let digits = |text: &str| {
+            let mut editor = editor_over(text);
+            editor
+                .display_map
+                .set_gutter_numbering(GutterNumbering::LineColumn);
+            super::gutter_width_digits(&editor.display_map.snapshot())
+        };
+        let long = "x".repeat(1200);
+
+        assert_eq!(
+            [
+                digits("ab\n"),
+                digits(&"x".repeat(999)),
+                digits(&long),
+                digits(&format!("{long}{}", "\n".repeat(99))),
+            ],
+            [6, 7, 7, 8]
         );
     }
 
@@ -4159,8 +4262,9 @@ mod tests {
         );
     }
 
-    /// The cursor line's number reads only its own scope, so a theme that
-    /// colors the fold arrows alone leaves that number in the numbers' color.
+    /// The cursor line's number and a label's column each read only their own
+    /// scope, so a theme that colors the fold arrows alone leaves both in the
+    /// numbers' color.
     #[test]
     fn a_theme_coloring_only_the_arrows_keeps_the_cursor_number_plain() {
         let theme = {
@@ -4178,8 +4282,13 @@ mod tests {
             .expect("every gutter color resolves to RGB");
 
         assert_eq!(
-            [rich.number_fg, rich.selected_number_fg, rich.fold_fg],
-            [[0x11; 3], [0x11; 3], [0x5b, 0x61, 0x6d]],
+            [
+                rich.number_fg,
+                rich.column_fg,
+                rich.selected_number_fg,
+                rich.fold_fg,
+            ],
+            [[0x11; 3], [0x11; 3], [0x11; 3], [0x5b, 0x61, 0x6d]],
         );
     }
 
@@ -4241,16 +4350,35 @@ mod tests {
 
     /// A sub-cell gutter's arrow lane runs from its number's right edge to its
     /// rule, both a digit's advance right for each digit past four, and the
-    /// degraded gutter's lane is the cell after its digits.
+    /// degraded gutter's lane is the cell after its digits. A label gutter's
+    /// lane runs from the label's end at 48 px to its rule at 64 px.
     #[test]
     fn the_arrow_lane_spans_number_to_rule_or_the_cell_after_the_digits() {
         assert_eq!(
             [
-                super::measure_fold_arrow_lane(2, Some(256)),
-                super::measure_fold_arrow_lane(5, Some(208)),
-                super::measure_fold_arrow_lane(2, None),
+                super::measure_fold_arrow_lane(2, Some(256), GutterNumbering::Line),
+                super::measure_fold_arrow_lane(5, Some(208), GutterNumbering::Line),
+                super::measure_fold_arrow_lane(2, None, GutterNumbering::Line),
+                super::measure_fold_arrow_lane(6, Some(256), GutterNumbering::LineColumn),
             ],
-            [68..96, 81..109, 48..64],
+            [68..96, 81..109, 48..64, 85..114],
+        );
+    }
+
+    /// The live measure sets a fold lane around a label's box under
+    /// `line:column` numbering. At the Small scale a seven-character label
+    /// takes nine cells, and its arrows take the lane between the label's end
+    /// and the rule, each a Small advance right of its place.
+    #[test]
+    fn the_live_measure_sets_a_label_lane() {
+        let mut editor = editor_over(&"line\n".repeat(120));
+        editor
+            .display_map
+            .set_gutter_numbering(GutterNumbering::LineColumn);
+
+        assert_eq!(
+            super::measure_line_gutter(&editor, Some(208), true),
+            (9, Some(98..127))
         );
     }
 

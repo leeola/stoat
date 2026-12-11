@@ -1852,7 +1852,8 @@ fn fold_chip_page(dim: f32) -> (Vec<Command>, bool, i16) {
     let fallback = theme.get(scope::UI_TEXT);
     let rich = resolve_rich_gutter(&theme, fallback)
         .expect("the shipped theme resolves the rich gutter colors");
-    let gutter_w = measure_gutter_width(2, Some(rich.number_scale), false) as i16 * 16;
+    let gutter_w =
+        measure_gutter_width(2, Some(rich.number_scale), false, GutterNumbering::Line) as i16 * 16;
     let gutter = PageGutter::new(
         true,
         Arc::new(RowSeverity::default()),
@@ -1971,6 +1972,7 @@ fn a_decorations_batch_carries_the_guides_a_whole_fill_lays() {
         gutter_width_digits(&snapshot),
         Some(rich.number_scale),
         false,
+        snapshot.gutter_numbering(),
     ) as i16
         * 16;
     let marks = {
@@ -2433,7 +2435,15 @@ fn a_page_fills_the_cursor_row_alone_under_line_column_numbering() {
         .collect();
     assert_eq!(
         (bars, runs),
-        (vec![(0, 16)], vec![(0, "2:9", true), (16, "2:13", false)]),
+        (
+            vec![(0, 16)],
+            vec![
+                (0, "2", true),
+                (0, ":9", true),
+                (16, "2", false),
+                (16, ":13", false),
+            ],
+        ),
         "one bar over the page's first row, and only that row's label boxed in the fill",
     );
 }

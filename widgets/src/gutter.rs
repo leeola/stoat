@@ -28,24 +28,32 @@ const HINT_DOT: &str = "\u{b7}";
 /// lane, 4 px of a 9 px cell, the middle of the lane's 8 px.
 const LANE_MARK_CENTRE: u16 = 7;
 
-/// Sixteenths from a fold-lane gutter's left edge to where its number ends,
-/// 38 px of a 9 px cell, for a number of [`LANE_DIGITS`] digits or fewer.
-const LANE_NUMBER_RIGHT: u16 = 68;
+/// Where a number gutter's fold lane sets its parts.
+///
+/// The number ends 38 px in, the arrow centres at 48 px, the hairline stands
+/// at 54 px, and the text starts at 63 px, seven cells in. The box holds four
+/// digits.
+const NUMBER_LANE: LanePlaces = LanePlaces {
+    number_right: 68,
+    arrow_centre: 85,
+    separator: 96,
+    text: 112,
+    chars: 4,
+};
 
-/// Sixteenths from a fold-lane gutter's left edge to its arrow's centre, 48 px
-/// of a 9 px cell.
-const LANE_ARROW_CENTRE: u16 = 85;
-
-/// Sixteenths from a fold-lane gutter's left edge to its hairline, 54 px of a
-/// 9 px cell.
-const LANE_SEPARATOR: u16 = 96;
-
-/// Sixteenths from a fold-lane gutter's left edge to its text, 63 px, which is
-/// its seventh cell.
-const LANE_TEXT: u16 = 112;
-
-/// The digits a fold-lane gutter's number box holds before it widens.
-const LANE_DIGITS: u16 = 4;
+/// Where a [`Gutter::labels`] gutter's fold lane sets its parts, around the
+/// board's 44 px box, which holds six characters.
+///
+/// The label ends 48 px in, the arrow centres at 58 px, and the hairline
+/// stands at 64 px. The text would start at 73 px, which no cell edge meets,
+/// so it starts at the next edge, 81 px, nine cells in.
+const LABEL_LANE: LanePlaces = LanePlaces {
+    number_right: 85,
+    arrow_centre: 103,
+    separator: 114,
+    text: 130,
+    chars: 6,
+};
 
 /// Bytes a [`GutterLabel`] holds.
 ///
@@ -97,6 +105,9 @@ pub struct Gutter<'a> {
     /// Digit count of the widest line number, sizing the number column.
     pub width_digits: u16,
     pub number_fg: [u8; 3],
+    /// The color a label's colon and column draw in, after its line in
+    /// [`Self::number_fg`].
+    pub column_fg: [u8; 3],
     pub separator: [u8; 3],
     /// Background the sub-cell runs composite over; must match the editor body.
     pub bg: [u8; 3],
@@ -120,7 +131,8 @@ pub struct Gutter<'a> {
     /// A lane gutter sets its parts at fixed places, so its text column stays
     /// put as a file grows. The number box holds four digits, and each digit
     /// past four moves the number, the arrow, and the hairline right by one
-    /// digit advance and widens the gutter to the next whole cell.
+    /// digit advance and widens the gutter to the next whole cell. A
+    /// [`Self::labels`] gutter's box holds six characters in the same way.
     ///
     /// The places count from the gutter's left edge, so [`Self::lead`] moves
     /// only the git lanes. A diagnostic takes the gutter's first cell, since
@@ -129,6 +141,13 @@ pub struct Gutter<'a> {
     /// [`lane_mark`] as a run centred 4 px in, where the board's mark lane
     /// sets it, rather than an icon.
     pub fold_lane: bool,
+    /// Whether the lines carry `line:column` labels, which a
+    /// [`Self::fold_lane`] gutter sets in a wider box.
+    ///
+    /// The label ends 48 px in, the arrow and the hairline stand 10 px right
+    /// of a number gutter's, and the text starts nine cells in. A gutter
+    /// without the lane sets a label where its number would go.
+    pub labels: bool,
     /// The color a fold lane's arrows draw in.
     pub fold_fg: [u8; 3],
     /// The color a [`GutterLine::selected`] line's number draws in.
@@ -275,6 +294,23 @@ pub struct Diagnostic {
     pub kind: Option<IconKind>,
 }
 
+/// Where a fold-lane gutter sets its parts, in sixteenths from its left edge,
+/// before a long number or label widens its box.
+///
+/// Each place is the board's px at a 9 px cell, rounded to the nearest
+/// sixteenth.
+struct LanePlaces {
+    /// Where the number or the label ends.
+    number_right: u16,
+    arrow_centre: u16,
+    separator: u16,
+    /// Where the text starts, before [`Gutter::cell_width`] rounds it up to a
+    /// whole cell.
+    text: u16,
+    /// The characters the box holds before it widens.
+    chars: u16,
+}
+
 impl StatefulWidget for Gutter<'_> {
     type State = ApcScene;
 
@@ -293,11 +329,12 @@ impl Gutter<'_> {
     /// lands left of the right-aligned numbers and right of the icon cell
     /// rather than around the hairline.
     ///
-    /// A [`Self::fold_lane`] gutter takes seven cells, and more for a number
-    /// past four digits.
+    /// A [`Self::fold_lane`] gutter takes seven cells, or nine with
+    /// [`Self::labels`], and more for a number or a label longer than its box
+    /// holds.
     pub fn cell_width(&self) -> u16 {
         if self.fold_lane {
-            return (LANE_TEXT + self.lane_shift()).div_ceil(16);
+            return (self.places().text + self.lane_shift()).div_ceil(16);
         }
         let tail = NUMBER_GAP + 1 + TEXT_GAP;
         self.icon_x() / 16 + 1 + tail.div_ceil(16)
@@ -333,7 +370,7 @@ impl Gutter<'_> {
     /// Where a right-aligned line number ends, in sixteenths from the gutter's left edge.
     pub fn number_right_edge(&self) -> u16 {
         match self.fold_lane {
-            true => LANE_NUMBER_RIGHT + self.lane_shift(),
+            true => self.places().number_right + self.lane_shift(),
             false => self.icon_x() - NUMBER_GAP,
         }
     }
@@ -341,7 +378,7 @@ impl Gutter<'_> {
     /// The separator hairline's left edge, in sixteenths from the gutter's left edge.
     pub fn separator_x(&self) -> u16 {
         match self.fold_lane {
-            true => LANE_SEPARATOR + self.lane_shift(),
+            true => self.places().separator + self.lane_shift(),
             false => self.cell_width() * 16 - 1 - TEXT_GAP,
         }
     }
@@ -349,13 +386,23 @@ impl Gutter<'_> {
     /// Where a fold lane's arrow centres, in sixteenths from the gutter's left
     /// edge.
     fn arrow_centre(&self) -> u16 {
-        LANE_ARROW_CENTRE + self.lane_shift()
+        self.places().arrow_centre + self.lane_shift()
     }
 
     /// Sixteenths a fold lane's parts sit right of their places, the advance of
-    /// the digits past the [`LANE_DIGITS`] its number box holds.
+    /// the characters past those its box holds.
     fn lane_shift(&self) -> u16 {
-        self.number_advance(usize::from(self.width_digits.saturating_sub(LANE_DIGITS)))
+        let held = self.places().chars;
+        self.number_advance(usize::from(self.width_digits.saturating_sub(held)))
+    }
+
+    /// The places a fold lane sets its parts at, around a label's box or a
+    /// number's.
+    fn places(&self) -> &'static LanePlaces {
+        match self.labels {
+            true => &LABEL_LANE,
+            false => &NUMBER_LANE,
+        }
     }
 
     /// Sixteenths the lead, the left lanes, and the pad between them span.
@@ -413,25 +460,35 @@ impl Gutter<'_> {
                 Some(label) => label.tail(usize::from(self.width_digits)),
                 None => format_u32(&mut digits, line.number),
             };
-            let col = cells::signed_sixteenths(
-                number_right.saturating_sub(self.number_advance(text.chars().count())),
-            );
             let bg = line.bg.unwrap_or(self.bg);
-            numbers.push(
-                area,
-                TextRun {
-                    col,
-                    row,
-                    scale: self.number_scale,
-                    color: self.number_color(line),
-                    bg: Some(bg),
-                    text,
-                    bold: false,
-                    italic: false,
-                    follow: 0,
-                    anchor: None,
-                },
-            );
+
+            let (head, column) = split_column(text);
+            let column_left =
+                number_right.saturating_sub(self.number_advance(column.chars().count()));
+            let head_left = column_left.saturating_sub(self.number_advance(head.chars().count()));
+            for (left, text, color) in [
+                (head_left, head, self.number_color(line)),
+                (column_left, column, self.column_color(line)),
+            ] {
+                if text.is_empty() {
+                    continue;
+                }
+                numbers.push(
+                    area,
+                    TextRun {
+                        col: cells::signed_sixteenths(left),
+                        row,
+                        scale: self.number_scale,
+                        color,
+                        bg: Some(bg),
+                        text,
+                        bold: false,
+                        italic: false,
+                        follow: 0,
+                        anchor: None,
+                    },
+                );
+            }
 
             if let Some(open) = line.fold.filter(|_| self.fold_lane) {
                 let advance = self.number_advance(1);
@@ -605,16 +662,20 @@ impl Gutter<'_> {
     /// off-grid components.
     ///
     /// The mark takes the icon cell, and the number ends against it. A label
-    /// wider than the cells left of the icon cell draws the tail that fits.
+    /// wider than the cells left of the icon cell draws the tail that fits,
+    /// its colon and column in [`Self::column_fg`].
     ///
     /// A [`Self::fold_lane`] gutter writes the mark in its first cell and the
-    /// number right-aligned in a box of [`LANE_DIGITS`] cells after it, a cell
-    /// wider for each digit past those. The arrow takes the cell after the
-    /// box.
+    /// number right-aligned in a box of four cells after it, six for a label,
+    /// a cell wider for each character past those. The arrow takes the cell
+    /// after the box.
     pub fn draw_fallback(&self, area: Rect, buf: &mut Buffer) {
         let icon_col = area.x + self.icon_x() / 16;
         let (number_left, number_end) = match self.fold_lane {
-            true => (area.x + 1, area.x + 1 + self.width_digits.max(LANE_DIGITS)),
+            true => (
+                area.x + 1,
+                area.x + 1 + self.width_digits.max(self.places().chars),
+            ),
             false => (area.x, icon_col),
         };
 
@@ -651,15 +712,21 @@ impl Gutter<'_> {
             let start = number_end
                 .saturating_sub(text.chars().count() as u16)
                 .max(number_left);
-            let max = number_end.saturating_sub(start) as usize;
-            buf.set_stringn(
+            let style = Style::default().bg(cells::rgb(line.bg.unwrap_or(self.bg)));
+            let (head, column) = split_column(text);
+            let (after, _) = buf.set_stringn(
                 start,
                 y,
-                text,
-                max,
-                Style::default()
-                    .fg(cells::rgb(self.number_color(line)))
-                    .bg(cells::rgb(line.bg.unwrap_or(self.bg))),
+                head,
+                usize::from(number_end.saturating_sub(start)),
+                style.fg(cells::rgb(self.number_color(line))),
+            );
+            buf.set_stringn(
+                after,
+                y,
+                column,
+                usize::from(number_end.saturating_sub(after)),
+                style.fg(cells::rgb(self.column_color(line))),
             );
 
             if let Some(open) = line.fold.filter(|_| self.fold_lane) {
@@ -681,6 +748,14 @@ impl Gutter<'_> {
         match line.selected {
             true => self.selected_number_fg,
             false => self.number_fg,
+        }
+    }
+
+    /// The color `line`'s label draws its colon and column in.
+    fn column_color(&self, line: &GutterLine) -> [u8; 3] {
+        match line.selected {
+            true => self.selected_number_fg,
+            false => self.column_fg,
         }
     }
 }
@@ -709,6 +784,14 @@ pub fn fold_arrow(open: bool) -> &'static str {
     }
 }
 
+/// `text` split before its first colon, into the line a label draws in the
+/// number color and the colon and column it draws after it.
+///
+/// A number holds no colon, so all of it stays in the first part.
+fn split_column(text: &str) -> (&str, &str) {
+    text.split_at(text.find(':').unwrap_or(text.len()))
+}
+
 /// Format `n` into `buf` and return the decimal string, avoiding a per-call
 /// allocation in the per-row render path.
 fn format_u32(buf: &mut [u8; 10], mut n: u32) -> &str {
@@ -728,7 +811,8 @@ fn format_u32(buf: &mut [u8; 10], mut n: u32) -> &str {
 mod tests {
     use super::{Diagnostic, GitMark, Gutter, GutterLabel, GutterLine, HINT_DOT};
     use crate::ApcScene;
-    use ratatui::{buffer::Buffer, layout::Rect, widgets::StatefulWidget};
+    use ratatui::{buffer::Buffer, layout::Rect, style::Color, widgets::StatefulWidget};
+    use std::ops::Range;
     use stoatty_protocol::command::{
         BarCommand, Command, IconCommand, IconKind, TextRunCommand, decode_stream, encode_bar,
         encode_icon, encode_text_run,
@@ -741,6 +825,7 @@ mod tests {
     const YELLOW: [u8; 3] = [229, 192, 123];
     const ARROW: [u8; 3] = [91, 97, 109];
     const SELECTED: [u8; 3] = [223, 226, 232];
+    const COLUMN: [u8; 3] = [70, 75, 85];
 
     /// Both lanes at scale 160 and two digits. The lanes 13, the number 20, and
     /// the gap 4 fill 37 sixteenths, so the icon cell lands at cell 3 and the
@@ -756,10 +841,12 @@ mod tests {
             number_scale: 160,
             width_digits: 2,
             number_fg: [99, 109, 131],
+            column_fg: COLUMN,
             separator: [60, 66, 77],
             bg: [40, 44, 52],
             bound_to_line_layout: false,
             fold_lane: false,
+            labels: false,
             fold_fg: ARROW,
             selected_number_fg: SELECTED,
         }
@@ -811,13 +898,53 @@ mod tests {
             .collect()
     }
 
+    /// The test lane gutter with labels, its box six characters wide.
+    fn label_lane(lines: &[GutterLine]) -> Gutter<'_> {
+        Gutter {
+            labels: true,
+            width_digits: 6,
+            ..lane(lines)
+        }
+    }
+
+    /// The runs `gutter` draws on its first row, as each one's column, text,
+    /// and color.
+    fn first_row_runs(gutter: &Gutter<'_>) -> Vec<(i16, String, [u8; 3])> {
+        singles(&emit(gutter, 1))
+            .into_iter()
+            .filter_map(|command| match command {
+                Command::TextRun(run) => Some((run.col, run.text, run.color)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The foreground of each of the `cols` cells the fallback gutter writes
+    /// on its first row.
+    fn first_row_fgs(gutter: &Gutter<'_>, cols: Range<u16>) -> Vec<Color> {
+        let area = Rect::new(0, 0, gutter.cell_width(), 1);
+        let mut buf = Buffer::empty(area);
+        gutter.draw_fallback(area, &mut buf);
+        cols.map(|x| buf[(x, 0)].fg).collect()
+    }
+
+    fn rgb([r, g, b]: [u8; 3]) -> Color {
+        Color::Rgb(r, g, b)
+    }
+
     /// A number run at `col` sixteenths and `row`, in the test gutter's colors.
     fn run_at(col: i16, row: i16, text: &str) -> Command {
+        run_in([99, 109, 131], col, row, text)
+    }
+
+    /// A run at `col` sixteenths and `row` in `color`, at the test gutter's
+    /// scale and over its background.
+    fn run_in(color: [u8; 3], col: i16, row: i16, text: &str) -> Command {
         Command::TextRun(TextRunCommand {
             col,
             row,
             scale: 160,
-            color: [99, 109, 131],
+            color,
             bg: Some([40, 44, 52]),
             bold: false,
             italic: false,
@@ -1513,7 +1640,8 @@ mod tests {
     }
 
     /// A label draws where its line's number would, right-aligned at the
-    /// number's edge, in both forms.
+    /// number's edge, in both forms. Its colon and column draw in the column
+    /// color, apart from its line.
     ///
     /// Six columns at scale 160 put the icon cell at cell 5, the number's edge
     /// at 76, and the hairline at 107. A label aligns by its characters, so the
@@ -1530,9 +1658,11 @@ mod tests {
             (singles(&emit(&gutter, 3)), cell_rows(&gutter, 3)),
             (
                 vec![
-                    run_at(46, 0, "9:1"),
-                    run_at(26, 16, "10:24"),
+                    run_at(46, 0, "9"),
+                    run_at(26, 16, "10"),
                     run_at(56, 32, "\u{e9}9"),
+                    run_in(COLUMN, 56, 0, ":1"),
+                    run_in(COLUMN, 46, 16, ":24"),
                     hairline(107, 0, 48),
                 ],
                 ["  9:1  ", "10:24  ", "   \u{e9}9  "]
@@ -1555,7 +1685,7 @@ mod tests {
         assert_eq!(
             (singles(&emit(&gutter, 1)), cell_rows(&gutter, 1)),
             (
-                vec![run_at(16, 0, ":12345"), hairline(107, 0, 16)],
+                vec![run_in(COLUMN, 16, 0, ":12345"), hairline(107, 0, 16)],
                 vec!["12345  ".to_owned()],
             ),
         );
@@ -1579,6 +1709,79 @@ mod tests {
                 short.tail(0),
             ],
             ["34567890:12345", "1234567890123", ":1", "9:1", ""],
+        );
+    }
+
+    /// A label gutter's lane ends a label of up to six characters at 48 px,
+    /// centres the arrow at 58 px, stands the rule at 64 px, and starts the
+    /// text nine cells in. Two characters more move each part two Small
+    /// advances right and widen the gutter a cell.
+    #[test]
+    fn a_label_gutter_with_a_fold_lane_ends_its_label_at_48_px_and_rules_at_64() {
+        let geometry = |width_digits| {
+            let gutter = Gutter {
+                width_digits,
+                ..label_lane(&[])
+            };
+            (
+                gutter.cell_width(),
+                gutter.number_right_edge(),
+                gutter.arrow_centre(),
+                gutter.separator_x(),
+            )
+        };
+
+        assert_eq!(
+            [2, 6, 8].map(geometry),
+            [(9, 85, 103, 114), (9, 85, 103, 114), (10, 111, 129, 140)],
+        );
+    }
+
+    /// A label draws its line in the number color and its colon and column in
+    /// the column color. The column ends where a number would, and the line
+    /// ends where the column starts. The cell form colors the same parts.
+    #[test]
+    fn a_label_draws_its_line_and_its_column_in_two_colors() {
+        let lines = [labeled("1:60")];
+        let gutter = label_lane(&lines);
+        let number = gutter.number_fg;
+
+        assert_eq!(
+            (
+                first_row_runs(&gutter),
+                cell_rows(&gutter, 1),
+                first_row_fgs(&gutter, 3..7),
+            ),
+            (
+                vec![
+                    (33, "1".to_string(), number),
+                    (46, ":60".to_string(), COLUMN)
+                ],
+                vec!["   1:60  ".to_string()],
+                [number, COLUMN, COLUMN, COLUMN].map(rgb).to_vec(),
+            ),
+        );
+    }
+
+    /// The cursor row's label draws its line and its column in the selected
+    /// number color, in both forms.
+    #[test]
+    fn the_cursor_rows_label_draws_in_the_selected_color() {
+        let lines = [GutterLine {
+            selected: true,
+            ..labeled("1:60")
+        }];
+        let gutter = label_lane(&lines);
+
+        assert_eq!(
+            (first_row_runs(&gutter), first_row_fgs(&gutter, 3..7)),
+            (
+                vec![
+                    (33, "1".to_string(), SELECTED),
+                    (46, ":60".to_string(), SELECTED)
+                ],
+                [SELECTED; 4].map(rgb).to_vec(),
+            ),
         );
     }
 }

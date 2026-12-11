@@ -308,10 +308,12 @@ fn pane_gutter<'a>(pane: &Pane, lines: &'a [GutterLine]) -> Gutter<'a> {
         number_scale: NUMBER_SCALE,
         width_digits: width_digits(),
         number_fg: NUMBER_FG,
+        column_fg: NUMBER_FG,
         separator: SEPARATOR_COLOR,
         bg: EDITOR_BG,
         bound_to_line_layout: true,
         fold_lane: false,
+        labels: false,
         fold_fg: NUMBER_FG,
         selected_number_fg: NUMBER_FG,
     }
