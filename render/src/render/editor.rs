@@ -582,20 +582,20 @@ pub fn render_editor_with_overlay(
         }
     }
 
-    if let Some(marks) = editor.marks.as_deref() {
-        line_marks::paint_grounds(
-            marks,
-            &snapshot,
-            inner,
-            editor.scroll_row,
-            end_row,
-            theme,
-            buf,
-        );
-    }
+    let layers = editor.mark_layers();
+    line_marks::paint_grounds(
+        editor.marks.as_deref(),
+        &layers,
+        &snapshot,
+        inner,
+        editor.scroll_row..end_row,
+        theme,
+        buf,
+    );
     let by_display_row = snapshot.gutter_numbering() == GutterNumbering::LineColumn;
     let notes = line_marks::notes_in_view(
         editor.marks.as_deref(),
+        &layers,
         &editor.list_tails,
         is_focused
             .then(|| structured::cursor_note(editor))
@@ -603,7 +603,6 @@ pub fn render_editor_with_overlay(
         &snapshot,
         editor.scroll_row,
         end_row,
-        by_display_row,
     );
     line_marks::paint_notes(
         &notes,

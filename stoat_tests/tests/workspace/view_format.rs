@@ -8,8 +8,9 @@ use stoat::{
     table,
     test_fixture::mouse_event,
     test_harness::{TestHarness, editor},
+    theme::scope,
 };
-use stoat_action::{CollapseSelection, ShowText};
+use stoat_action::{CollapseSelection, DeleteSelection, SaveBuffer, ShowText};
 use stoat_text::Point;
 
 /// The response of the StructViewFormat board, minified on one line.
@@ -135,8 +136,9 @@ fn an_eleven_line_file_stays_as_written_until_toggled() {
 }
 
 /// `r 3` on the `2` of `"qty":2` writes that byte alone. The row of the first
-/// item reads it before and after the parse of the edit lands, noted with the
-/// path of the value under the cursor.
+/// item reads it before and after the parse of the edit lands. It is noted
+/// with the path of the value under the cursor until the parse lands, and
+/// with the byte the file held there at its save after.
 #[test]
 fn typing_in_view_format_changes_only_the_typed_bytes() {
     let (mut h, path) = open("response.json", RESPONSE);
@@ -148,20 +150,100 @@ fn typing_in_view_format_changes_only_the_typed_bytes() {
     h.advance_clock(table::TABLE_RUN_DEBOUNCE);
     let landed = (rows(&mut h), parse_is_current(&h));
 
-    let mut item = response_laid_out();
-    item[5] = row(
-        "1:60",
-        &format!(
-            "{}   $.items[0].qty",
-            guided("    { \"sku\": \"ERM-01\", \"qty\": 3, \"price\": 18.5 },")
-        ),
-    );
+    let item = guided("    { \"sku\": \"ERM-01\", \"qty\": 3, \"price\": 18.5 },");
+    let item_noted = |note: &str| {
+        let mut rows = response_laid_out();
+        rows[5] = row("1:60", &format!("{item}   {note}"));
+        rows
+    };
     assert_eq!(
         (h.buffer_text_at(&path), [typed, landed]),
         (
             RESPONSE.replacen("\"qty\":2", "\"qty\":3", 1),
-            [(item.clone(), false), (item, true)]
+            [
+                (item_noted("$.items[0].qty"), false),
+                (item_noted("edited: was 2"), true),
+            ]
         ),
+    );
+}
+
+/// An edit notes its row with the bytes the file held there at its save and
+/// grounds the token it changed. The status row leads its count of what a
+/// save would write with the modified mark, after the format words. A save
+/// takes the note, the ground, and the count away.
+#[test]
+fn a_save_takes_away_the_note_ground_and_count_of_an_edit() {
+    let mut h = open_in_cells("response.json", RESPONSE);
+    edit_qty(&mut h);
+    place_cursor(&mut h, 0);
+    let edited = edit_marks(&mut h, "\"qty\": 3,");
+    action_handlers::dispatch(&mut h.stoat, &SaveBuffer);
+    h.settle();
+
+    let item = guided("    { \"sku\": \"ERM-01\", \"qty\": 3, \"price\": 18.5 },");
+    let mut grounded = [false; 9];
+    grounded[7] = true;
+    assert_eq!(
+        [edited, edit_marks(&mut h, "\"qty\": 3,")],
+        [
+            (
+                format!("   1:60   {item}   edited: was 2"),
+                grounded.to_vec(),
+                response_status("[+] 1 edit \u{b7} saves 1 byte", "$  1:1"),
+            ),
+            (
+                format!("   1:60   {item}"),
+                [false; 9].to_vec(),
+                response_status("parsed \u{b7} 5 keys", "$  1:1"),
+            ),
+        ],
+    );
+}
+
+/// A frame painted before the count of the edits catches up with the text
+/// reads the facts of the last parse after the modified mark, so the row
+/// never shows a count read from an earlier text. The count returns once the
+/// pumps run.
+#[test]
+fn the_status_row_reads_the_facts_while_the_count_trails_the_text() {
+    let mut h = open_in_cells("response.json", RESPONSE);
+    edit_qty(&mut h);
+    action_handlers::dispatch(&mut h.stoat, &DeleteSelection);
+    let bottom_row = |h: &mut TestHarness| {
+        let painted = h.stoat.render();
+        let bottom = painted.area.bottom() - 1;
+        let row: String = (0..painted.area.width)
+            .map(|x| painted[(x, bottom)].symbol())
+            .collect();
+        row.trim_end().to_owned()
+    };
+    let trailing = bottom_row(&mut h);
+    h.settle();
+
+    assert_eq!(
+        [trailing, bottom_row(&mut h)],
+        [
+            response_status("[+] parsed \u{b7} 5 keys", "$.items[0].qty  1:82"),
+            response_status("[+] 1 edit \u{b7} saves 1 byte", "$.items[0].qty  1:82"),
+        ],
+    );
+}
+
+/// The pass that lands a save takes the notes of the edits it wrote away and
+/// counts no edit, so the frame that pass paints reads none of them.
+#[test]
+fn the_pass_that_lands_a_save_takes_its_edit_notes_away() {
+    let (mut h, _) = open("response.json", RESPONSE);
+    edit_qty(&mut h);
+    let edited = notes_and_count(&mut h);
+    action_handlers::dispatch(&mut h.stoat, &SaveBuffer);
+    h.run_until_parked();
+    h.stoat.drive_pumps();
+
+    assert_eq!(
+        [edited, notes_and_count(&mut h)],
+        [(1, Some((1, 1))), (0, Some((0, 0)))],
     );
 }
 
@@ -370,7 +452,8 @@ fn the_toggle_opens_a_folded_list_tail() {
 
 /// A space typed at the start of a laid-out row, where the row's line break
 /// is drawn, stands before the row's key. Once the parse of the edit lands,
-/// the layout hides it in the gap the break draws over.
+/// the layout hides it in the gap the break draws over, and the row notes it
+/// as an addition over its size.
 #[test]
 fn a_space_typed_at_a_row_start_joins_the_gap_once_parsed() {
     let (mut h, path) = open("order.json", LINKS);
@@ -399,7 +482,7 @@ fn a_space_typed_at_a_row_start_joins_the_gap_once_parsed() {
             LINKS.replacen(",\"links\"", ", \"links\"", 1),
             [
                 (links_rows("1:19", "   \"links\": {   2 keys"), false),
-                (links_rows("1:20", "  \"links\": {   2 keys"), true),
+                (links_rows("1:20", "  \"links\": {   edited: added"), true),
             ],
         ),
     );
@@ -580,6 +663,16 @@ fn place_cursor(h: &mut TestHarness, offset: usize) {
     editor::place_cursor(editor, 0, column);
 }
 
+/// Puts the cursor on the `2` of the first item's `"qty":2` in [`RESPONSE`],
+/// types `r 3`, and lets the parse of the edit land.
+fn edit_qty(h: &mut TestHarness) {
+    let qty = RESPONSE.find("\"qty\":2").expect("in the text") + "\"qty\":".len();
+    place_cursor(h, qty);
+    h.type_keys("r 3");
+    h.settle();
+    h.advance_clock(table::TABLE_RUN_DEBOUNCE);
+}
+
 /// A harness showing [`SPACED`] after `keys`, typed with the cursor on byte
 /// `at`.
 fn spaced_after(at: usize, keys: &str) -> TestHarness {
@@ -709,4 +802,47 @@ fn gutter_numbering(h: &mut TestHarness) -> GutterNumbering {
 fn tails_and_rows(h: &mut TestHarness) -> (usize, u32) {
     let editor = app::focused_editor_mut(&mut h.stoat).expect("an editor");
     (editor.list_tails.len(), editor.display_map.line_count())
+}
+
+/// The first screen row that holds `text`, whether each cell of `text` there
+/// stands on the ground of an unsaved edit, and the status row.
+fn edit_marks(h: &mut TestHarness, text: &str) -> (String, Vec<bool>, String) {
+    h.snapshot();
+    let ground = h.stoat.theme.get(scope::UI_DATA_NOTE_EDIT_GROUND).bg;
+    let screen = h.rendered_text();
+    let (y, row, x) = screen
+        .lines()
+        .enumerate()
+        .find_map(|(y, line)| Some((y, line, line[..line.find(text)?].chars().count())))
+        .expect("a row that holds the text");
+    let cell = |at: usize| u16::try_from(at).expect("a cell on the screen");
+    let buf = h.rendered_buffer();
+    let grounded = (x..x + text.chars().count())
+        .map(|x| Some(buf[(cell(x), cell(y))].bg) == ground)
+        .collect();
+    let status = screen.lines().last().expect("a status row").to_owned();
+    (row.to_owned(), grounded, status)
+}
+
+/// How many notes of unsaved edits the focused editor draws, and the edits
+/// and bytes its status row counts.
+fn notes_and_count(h: &mut TestHarness) -> (usize, Option<(usize, usize)>) {
+    let editor = app::focused_editor_mut(&mut h.stoat).expect("an editor");
+    (
+        editor
+            .view_marks
+            .as_ref()
+            .map_or(0, |layer| layer.notes.len()),
+        editor.save_delta.map(|(_, edits, bytes)| (edits, bytes)),
+    )
+}
+
+/// The status row of [`RESPONSE`]'s pane in View Format, as a paint 260 cells
+/// wide reads it, with `facts` after the format words and `right` at its end.
+fn response_status(facts: &str, right: &str) -> String {
+    let left = format!(
+        " NOR  (unnamed)  data view \u{b7} structured text  /test/response.json  json  view \
+         formatted  {facts}"
+    );
+    format!("{left:<width$}{right}", width = 259 - right.chars().count())
 }

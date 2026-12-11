@@ -16,7 +16,7 @@ use stoat::{
     test_harness::{self, TestHarness},
     theme_colors::dim_rgb,
 };
-use stoat_action::SetTheme;
+use stoat_action::{SaveBuffer, SetTheme};
 use stoat_text::Bias;
 use stoatty_protocol::{
     PROTOCOL_VERSION,
@@ -60,6 +60,10 @@ const NOTE: [u8; 3] = [0x5b, 0x61, 0x6d];
 /// ermine_night's `ui.diagnostic.warning`, the StructText board's `#e8bd6a`,
 /// which a schema note draws in.
 const WARNING: [u8; 3] = [0xe8, 0xbd, 0x6a];
+
+/// ermine_night's `ui.data.note.edit`, the StructViewFormat board's `#8fd18a`,
+/// which the note of an unsaved edit draws in.
+const EDIT_NOTE: [u8; 3] = [0x8f, 0xd1, 0x8a];
 
 /// The sixteenths of a 9 px cell that the board's 24 px gap before a
 /// line-end note takes.
@@ -1477,6 +1481,60 @@ fn a_pooled_page_marks_notes_and_guides_a_laid_out_line_alike() {
     );
 }
 
+/// A pooled page notes an unsaved edit at the end of its row as the live grid
+/// does, and fills again without the note once a save writes the edit.
+///
+/// `r 3` changes the first item's quantity in [`RESPONSE`], whose row is the
+/// sixth, 49 cells long, with a guide in each of its two indents. The pages
+/// go out with the view resting between two rows, where the composite reads
+/// them, so a change of their version refills them without a move.
+#[test]
+fn a_pooled_page_notes_an_unsaved_edit_until_a_save() {
+    let mut h = in_pixels(120, "response.json", RESPONSE.as_bytes());
+    let place = |h: &mut TestHarness, offset: usize| {
+        let editor = app::focused_editor_mut(&mut h.stoat).expect("a focused editor");
+        let column = u32::try_from(offset).expect("a short line");
+        test_harness::editor::place_cursor(editor, 0, column);
+    };
+    place(
+        &mut h,
+        RESPONSE.find("\"qty\":2").expect("in the text") + "\"qty\":".len(),
+    );
+    h.type_keys("r 3");
+    h.advance_clock(TABLE_RUN_DEBOUNCE);
+    place(&mut h, 0);
+    h.snapshot();
+    let [text_x, text_y] = text_origin(&h);
+    let live = marks_at(
+        unbatched(decode_stream(&h.stoat.apc_scene.all_bytes())),
+        [text_x, text_y + 5 * 16],
+    );
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    h.stoat.set_apc_tx(tx);
+    app::focused_editor_mut(&mut h.stoat)
+        .expect("a focused editor")
+        .scroll_frac = 0.5;
+    let gutter = text_x - focused_area(&h).x as i16 * 16;
+    let mut paged = |h: &mut TestHarness| {
+        apc_emit::emit_smooth_scroll(&mut h.stoat);
+        h.settle();
+        let page = first_page(drain_apc(&mut rx), focused_pool(h));
+        marks_at(unbatched(page), [gutter, 5 * 16])
+    };
+    let edited = paged(&mut h);
+    action_handlers::dispatch(&mut h.stoat, &SaveBuffer);
+    h.settle();
+
+    let noted = |nudge| {
+        let note = note_run(49 * 16 + NOTE_GAP, "edited: was 2", EDIT_NOTE);
+        [vec![(nudge, note)], guides(nudge, &[0, 32])].concat()
+    };
+    assert_eq!(
+        [live, edited, paged(&mut h)],
+        [noted([0, -9]), noted([0, 0]), guides([0, 0], &[0, 32])],
+    );
+}
+
 /// A pooled page of a file that is not data fills its cursor line in the plain
 /// fill.
 #[test]
@@ -1660,8 +1718,9 @@ fn the_path_follows_the_cursor() {
 /// the last document reads the text from before the edit.
 ///
 /// The edit types a letter into the `status` key before the cursor, so the
-/// key's path changes once the parse lands, and the name reads its modified
-/// mark.
+/// key's path changes once the parse lands. The modified mark leaves the name
+/// to lead the facts after the format word, which count the edit in place of
+/// the document's shape.
 #[test]
 fn an_edit_keeps_the_path_until_its_parse_lands() {
     let mut h = structured_in_pixels();
@@ -1672,9 +1731,9 @@ fn an_edit_keeps_the_path_until_its_parse_lands() {
     h.snapshot();
     let tail = |path| {
         inked(&[
-            ("[+]", MUTED),
             ("json", JSON_WORD),
-            ("parsed \u{b7} 2 keys", MUTED),
+            ("[+]", MUTED),
+            ("1 edit \u{b7} saves 1 byte", MUTED),
             (path, MUTED),
             ("3:5", MUTED),
         ])

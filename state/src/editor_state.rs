@@ -6,7 +6,7 @@ use crate::{
     diff_map::GutterMark,
     display_map::{CachedHighlightEndpoints, CreaseId, DisplayMap, DisplayPoint, DisplaySnapshot},
     editor_view,
-    line_marks::LineMarks,
+    line_marks::{LineMarks, MarkLayer},
     minimap::density::Density,
     multi_buffer::{MultiBuffer, ShownRange},
     selection::SelectionsCollection,
@@ -468,6 +468,21 @@ pub struct EditorState {
     ///
     /// Transient state, not persisted.
     pub(crate) view_format: Option<ViewFormat>,
+    /// The notes and grounds of the buffer's unsaved edits that the editor
+    /// draws in View Format, where the gutter's git and dirty marks cannot
+    /// tell the rows of one real line apart.
+    ///
+    /// `None` while the editor shows its text as written and while the
+    /// buffer holds no unsaved edit. Transient state, not persisted.
+    pub view_marks: Option<Arc<MarkLayer>>,
+    /// The unsaved edits of the editor's buffer that the status row of its
+    /// Structured Text counts, as the buffer version they were counted at,
+    /// the spans a save would change, and the bytes those spans change.
+    ///
+    /// A span changes the longer of its saved and its present length. `None`
+    /// while the buffer does not show in Data View. Transient state, not
+    /// persisted.
+    pub save_delta: Option<(u64, usize, usize)>,
     /// The lists of the editor's buffer whose tails stand folded past their
     /// first items, in document order.
     ///
@@ -584,6 +599,8 @@ impl EditorState {
             data_path: None,
             data_creases: (0, Vec::new()),
             view_format: None,
+            view_marks: None,
+            save_delta: None,
             list_tails: Vec::new(),
             marks: None,
             conflict_layout: None,
@@ -703,6 +720,13 @@ impl EditorState {
     /// document has landed.
     pub fn view_formatted(&self) -> bool {
         self.view_format.is_some()
+    }
+
+    /// The mark layers the editor draws over the marks of its document, such
+    /// as the notes of its buffer's unsaved edits in View Format, in the
+    /// order they join a row.
+    pub fn mark_layers(&self) -> Vec<&MarkLayer> {
+        self.view_marks.as_deref().into_iter().collect()
     }
 
     pub(crate) fn snapshot(&self) -> EditorStateSnapshot {

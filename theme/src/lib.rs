@@ -939,6 +939,15 @@ pub mod scope {
     /// Under a terminal that reads pixel rows the chip is a box and a run, so
     /// a theme that leaves either color unset or not RGB draws no chip there.
     pub const UI_DATA_FIX: &str = "ui.data.fix";
+    /// The note an unsaved edit draws at the end of its row in View Format,
+    /// such as `edited: was 2`, as its foreground.
+    pub const UI_DATA_NOTE_EDIT: &str = "ui.data.note.edit";
+    /// The ground the token of an unsaved edit stands on in View Format, as
+    /// its background.
+    ///
+    /// The ground is cell backgrounds, so a theme that leaves the background
+    /// unset grounds nothing.
+    pub const UI_DATA_NOTE_EDIT_GROUND: &str = "ui.data.note.edit.ground";
     /// The surface of the Blame Column at the left of a blamed pane, as its
     /// background.
     ///
@@ -2536,6 +2545,25 @@ mod tests {
         assert_eq!(
             shipped_themes().each_ref().map(chip),
             [[0x6cc7d6, 0x1b2a2d], [0x56b6c2, 0x333842]]
+                .map(|colors| colors.map(|hex| Some(rgb(hex)))),
+        );
+    }
+
+    /// Both shipped themes draw an unsaved edit's note in their success color
+    /// and ground its token in a dark color, the StructViewFormat board's
+    /// `#8fd18a` note on `#2a3a26` under ermine.
+    #[test]
+    fn the_shipped_themes_color_the_edit_note_and_its_ground() {
+        let edit = |theme: &Theme| {
+            [
+                theme.get(scope::UI_DATA_NOTE_EDIT).fg,
+                theme.get(scope::UI_DATA_NOTE_EDIT_GROUND).bg,
+            ]
+        };
+
+        assert_eq!(
+            shipped_themes().each_ref().map(edit),
+            [[0x8fd18a, 0x2a3a26], [0x98c379, 0x333842]]
                 .map(|colors| colors.map(|hex| Some(rgb(hex)))),
         );
     }

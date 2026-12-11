@@ -36,6 +36,10 @@
 //! while an editor shows the file in Data View, under the source `data`, so
 //! its editors underline them, their gutters mark the lines, and the
 //! diagnostic keys walk them. A note stands nowhere.
+//!
+//! An editor of a file in Data View also counts the file's unsaved edits for
+//! its status row, and in View Format it notes each one on its row with the
+//! bytes the last save left there, as [`sync_edits`] keeps them.
 
 use crate::{
     app::Stoat,
@@ -51,7 +55,7 @@ use crate::{
     },
     editor_state::{EditorId, EditorState},
     host::OffsetEncoding,
-    line_marks::{LineMarks, LineNote, NoteKind},
+    line_marks::{LineMarks, LineNote, MarkLayer, NoteKind},
     lsp::{pending::Pending, semantic_tokens, util},
     table::{self, SourceFormat, TABLE_RUN_DEBOUNCE},
     workspace::Workspace,
@@ -136,6 +140,17 @@ const DATA_SOURCE: &str = "data";
 /// The mean bytes a line of a JSON or RON text runs past which the text reads
 /// as minified, so it opens in View Format.
 const MINIFIED_LINE: usize = 200;
+
+/// The most unsaved edits of a buffer that View Format notes, the first ones
+/// in text order.
+///
+/// An editor resolves each note's anchor at every paint, so the cap bounds
+/// that cost on a buffer that a replace-all changed in thousands of places.
+const EDIT_NOTES: usize = 200;
+
+/// The most characters an edit's note reads of the bytes the last save left
+/// in its span.
+const EDIT_NOTE_CHARS: usize = 24;
 
 /// The most places one document's layout may differ from its text for View
 /// Format to draw it.
@@ -432,6 +447,21 @@ struct Read {
     format: SourceFormat,
     /// Whether an editor shows the buffer in Data View.
     shown: bool,
+}
+
+/// The unsaved edits of one buffer, read once for all of its editors.
+struct BufferEdits {
+    /// The text the edits were read from, which a layer's anchors are made in.
+    snapshot: TextBufferSnapshot,
+    /// The spans a save would change, as
+    /// [`TextBuffer::changes_since_save`](crate::buffer::TextBuffer::changes_since_save)
+    /// reads them.
+    changes: Vec<(Range<usize>, String)>,
+    /// The bytes the spans change, each the longer of its saved and its
+    /// present length.
+    bytes: usize,
+    /// The layer of the spans, made for the first editor that asks for it.
+    layer: Option<Arc<MarkLayer>>,
 }
 
 impl StructuredDocs {
@@ -758,6 +788,33 @@ impl FoldRanges {
     }
 }
 
+impl BufferEdits {
+    /// The unsaved edits of `source` as its text stands.
+    fn of(source: &SharedBuffer) -> BufferEdits {
+        let guard = source.read().expect("buffer poisoned");
+        let changes = guard.changes_since_save();
+        let bytes = changes
+            .iter()
+            .map(|(range, saved)| range.len().max(saved.len()))
+            .sum();
+        BufferEdits {
+            snapshot: guard.snapshot.clone(),
+            changes,
+            bytes,
+            layer: None,
+        }
+    }
+
+    /// The layer of the edits, stamped `stamp`, with `doc` read from the text
+    /// they were read from, as [`edit_layer`] makes it.
+    fn layer(&mut self, doc: &Doc, stamp: u64) -> Arc<MarkLayer> {
+        let layer = self
+            .layer
+            .get_or_insert_with(|| Arc::new(edit_layer(&self.changes, doc, &self.snapshot, stamp)));
+        Arc::clone(layer)
+    }
+}
+
 /// Takes in each parse that landed and starts each one a buffer's text wants,
 /// over the structured buffers that the active workspace's views read.
 ///
@@ -807,6 +864,9 @@ impl FoldRanges {
 /// comes off when View Format turns off, when it would differ from the text in
 /// more than 100,000 places, and when the buffer turns away or leaves the
 /// store.
+///
+/// Each pump ends by bringing the editors' unsaved edits in line with their
+/// buffers, as [`sync_edits`] does, so a landing notes them in its frame.
 ///
 /// Answers whether a parse started or landed or an editor's View Format
 /// changed, so a caller that drives the pumps to rest runs a started parse to
@@ -918,7 +978,82 @@ pub fn pump(stoat: &mut Stoat) -> bool {
         mark(&mut ws.editors, buffer, None);
         forget_paths(&mut ws.editors, buffer);
     }
+    sync_edits(ws);
     moved
+}
+
+/// Brings each editor's count of its buffer's unsaved edits, and the notes
+/// of those edits that View Format draws, in line with the buffer.
+///
+/// An editor of a buffer shown in Data View counts the spans a save would
+/// change and the bytes they change, again whenever the buffer's version
+/// moves or a save leaves the buffer clean. While the editor draws View
+/// Format over a modified buffer, it also notes each of the first 200 spans
+/// on its row with the bytes the last save left there, over a ground on the
+/// token that holds the span.
+///
+/// The notes are read once a document of the buffer's text as it stands has
+/// landed, since the token comes from that document. Until then the editor
+/// keeps the notes it holds, each anchored to its bytes. A save, a turn to
+/// the text as written, and a buffer that leaves Data View take the notes
+/// away, and the last takes the count away too.
+///
+/// [`pump`] runs it after its landings. A save lands after that pump, so the
+/// run loop runs it again once the saves and reloads are in, which takes the
+/// notes away in the frame the save lands.
+pub fn sync_edits(ws: &mut Workspace) {
+    let Workspace {
+        editors,
+        buffers,
+        structured,
+        ..
+    } = ws;
+    let mut read: HashMap<BufferId, BufferEdits> = HashMap::new();
+    for editor in editors.values_mut() {
+        let buffer = editor.buffer_id;
+        let shown = structured.entries.get(&buffer).filter(|entry| entry.shown);
+        let Some((entry, source)) = shown.zip(buffers.get(buffer)) else {
+            editor.save_delta = None;
+            editor.view_marks = None;
+            continue;
+        };
+
+        let (version, dirty) = {
+            let guard = source.read().expect("buffer poisoned");
+            (guard.version(), guard.dirty)
+        };
+        let doc = entry
+            .doc
+            .as_ref()
+            .filter(|(parsed, _)| *parsed == version)
+            .map(|(_, doc)| doc);
+        let stale = editor
+            .save_delta
+            .is_none_or(|(counted, edits, _)| counted != version || (edits > 0 && !dirty));
+        let laid = editor.view_format.is_some() && dirty;
+        let unmarked = laid
+            && doc.is_some()
+            && editor
+                .view_marks
+                .as_ref()
+                .is_none_or(|layer| layer.stamp != version);
+        if !laid {
+            editor.view_marks = None;
+        }
+        if !stale && !unmarked {
+            continue;
+        }
+
+        let edits = read
+            .entry(buffer)
+            .or_insert_with(|| BufferEdits::of(&source));
+        if stale {
+            editor.save_delta = Some((version, edits.changes.len(), edits.bytes));
+        }
+        if let Some(doc) = doc.filter(|_| unmarked) {
+            editor.view_marks = Some(edits.layer(doc, version));
+        }
+    }
 }
 
 /// The last document parsed from `buffer`, when it was parsed from the text as
@@ -2058,13 +2193,104 @@ fn problem_notes(doc: &Doc, text: &Rope) -> Vec<FoundNote> {
 }
 
 /// The grounds of `doc`'s problems that [`ground_spans`] reads, anchored in
-/// `snapshot`, the text `doc` was read from.
+/// `snapshot`, the text `doc` was read from, as [`anchored_grounds`] anchors
+/// them.
+fn grounds(doc: &Doc, snapshot: &TextBufferSnapshot) -> Vec<(Range<Anchor>, NoteKind)> {
+    anchored_grounds(ground_spans(doc, &snapshot.visible_text), snapshot)
+}
+
+/// The notes and grounds View Format draws for `changes`, the spans a save
+/// would change in `snapshot` as
+/// [`TextBuffer::changes_since_save`](crate::buffer::TextBuffer::changes_since_save)
+/// reads them, with `doc` read from that same text, stamped `stamp`.
+///
+/// Each of the first [`EDIT_NOTES`] spans notes its start with the bytes the
+/// last save left in it, as [`edit_note`] words them. It grounds the token of
+/// `doc` that holds the whole span, or the span itself where no token does,
+/// one ground a line, as a problem's bytes are grounded.
+fn edit_layer(
+    changes: &[(Range<usize>, String)],
+    doc: &Doc,
+    snapshot: &TextBufferSnapshot,
+    stamp: u64,
+) -> MarkLayer {
+    let changes = &changes[..changes.len().min(EDIT_NOTES)];
+    let starts: Vec<usize> = changes.iter().map(|(range, _)| range.start).collect();
+    let notes = snapshot
+        .anchors_at_batch(&starts, Bias::Right)
+        .into_iter()
+        .zip(changes)
+        .map(|(at, (_, saved))| LineNote {
+            at,
+            kind: NoteKind::Edit,
+            text: edit_note(saved),
+            chip: None,
+        })
+        .collect();
+
+    let text = &snapshot.visible_text;
+    let mut spans: Vec<(Range<usize>, NoteKind)> = changes
+        .iter()
+        .map(|(range, _)| holding_token(doc, range).unwrap_or_else(|| range.clone()))
+        .flat_map(|span| line_parts(text, span))
+        .map(|part| (part, NoteKind::Edit))
+        .collect();
+    spans.sort_by_key(|(span, _)| (span.start, span.end));
+    spans.dedup();
+
+    MarkLayer {
+        stamp,
+        notes,
+        grounds: anchored_grounds(spans, snapshot),
+        signs: Vec::new(),
+    }
+}
+
+/// The span of the token of `doc` that holds all of `range`, or `None` where
+/// no one token does, as for a range between two tokens or over several.
+fn holding_token(doc: &Doc, range: &Range<usize>) -> Option<Range<usize>> {
+    doc.tokens_in(range.clone())
+        .iter()
+        .map(|token| token.start as usize..token.end as usize)
+        .find(|token| token.start <= range.start && range.end <= token.end)
+}
+
+/// The note of an unsaved edit whose span held `saved` at the last save, such
+/// as `edited: was 2`.
+///
+/// The saved bytes read with each run of blanks and line breaks as one space
+/// and none at either end, since a note draws on one row. They are cut to
+/// [`EDIT_NOTE_CHARS`] characters, the last an ellipsis where any were cut. A
+/// span that held nothing reads `edited: added`, and one that held only
+/// blanks reads `edited: was blanks`.
+fn edit_note(saved: &str) -> String {
+    if saved.is_empty() {
+        return "edited: added".to_string();
+    }
+    let was = saved.split_whitespace().collect::<Vec<_>>().join(" ");
+    if was.is_empty() {
+        return "edited: was blanks".to_string();
+    }
+
+    match was.chars().count() > EDIT_NOTE_CHARS {
+        true => {
+            let kept: String = was.chars().take(EDIT_NOTE_CHARS - 1).collect();
+            format!("edited: was {kept}\u{2026}")
+        },
+        false => format!("edited: was {was}"),
+    }
+}
+
+/// `found`, grounds of bytes of `snapshot` in the order of their starts,
+/// anchored in `snapshot`.
 ///
 /// A ground's start binds right and its end left, as a published span's do,
 /// so text typed at either edge stays out of it. An empty ground ends at its
 /// own start anchor, which keeps it empty however the text moves.
-fn grounds(doc: &Doc, snapshot: &TextBufferSnapshot) -> Vec<(Range<Anchor>, NoteKind)> {
-    let found = ground_spans(doc, &snapshot.visible_text);
+fn anchored_grounds(
+    found: Vec<(Range<usize>, NoteKind)>,
+    snapshot: &TextBufferSnapshot,
+) -> Vec<(Range<Anchor>, NoteKind)> {
     let (starts, ends): (Vec<usize>, Vec<usize>) =
         found.iter().map(|(span, _)| (span.start, span.end)).unzip();
     let starts = snapshot.anchors_at_batch(&starts, Bias::Right);
@@ -2415,8 +2641,8 @@ fn data_format(format: SourceFormat) -> DataFormat {
 #[cfg(test)]
 mod tests {
     use super::{
-        FOLD_LIMIT, NOTES_PER_LINE, ParseFacts, data_format, doc_marks, fold_ranges, inlay_plan,
-        stem, view_format_on,
+        FOLD_LIMIT, NOTES_PER_LINE, ParseFacts, data_format, doc_marks, edit_layer, fold_ranges,
+        inlay_plan, stem, view_format_on,
     };
     use crate::{
         buffer::{BufferId, TextBuffer},
@@ -3002,6 +3228,69 @@ mod tests {
                 (38..38, NoteKind::Error),
                 (48..48, NoteKind::Error),
             ],
+        );
+    }
+
+    /// Each changed span notes its start with the bytes the save left there
+    /// and grounds the token that holds it. The `2` replaced by a `3` reads
+    /// `was 2` over the `3`, and the `X` typed into `ab` reads `added` over
+    /// the string's text. A space taken from between two tokens reads
+    /// `blanks` on an empty ground where it stood. A long memo collapses its
+    /// double space and is cut with an ellipsis.
+    #[test]
+    fn an_edit_notes_its_saved_bytes_and_grounds_its_token() {
+        let saved = r#"{"qty": 2, "sku": "ab", "memo": "first  line of a long memo"}"#;
+        let mut buffer = TextBuffer::with_text(BufferId::new(0), saved);
+        buffer.mark_clean();
+        buffer.edit(33..59, "x");
+        buffer.edit(20..20, "X");
+        buffer.edit(10..11, "");
+        buffer.edit(8..9, "3");
+        let text = buffer.rope().to_string();
+        let doc = table::read_doc("a", Arc::from(text.as_str()), SourceFormat::Json, None)
+            .expect("the text reads");
+        let layer = edit_layer(&buffer.changes_since_save(), &doc, &buffer.snapshot, 7);
+
+        let multi = MultiBuffer::singleton(Arc::new(RwLock::new(buffer)));
+        let snapshot = multi.snapshot();
+        let notes: Vec<(usize, NoteKind, &str)> = layer
+            .notes
+            .iter()
+            .map(|note| {
+                (
+                    snapshot.resolve_anchor(&note.at),
+                    note.kind,
+                    note.text.as_str(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            (
+                text.as_str(),
+                layer.stamp,
+                notes,
+                layer.grounds_in(&snapshot, 0..text.len()),
+            ),
+            (
+                r#"{"qty": 3,"sku": "aXb", "memo": "x"}"#,
+                7,
+                vec![
+                    (8, NoteKind::Edit, "edited: was 2"),
+                    (10, NoteKind::Edit, "edited: was blanks"),
+                    (19, NoteKind::Edit, "edited: added"),
+                    (
+                        33,
+                        NoteKind::Edit,
+                        "edited: was first line of a long me\u{2026}"
+                    ),
+                ],
+                vec![
+                    (8..9, NoteKind::Edit),
+                    (10..10, NoteKind::Edit),
+                    (18..21, NoteKind::Edit),
+                    (33..34, NoteKind::Edit),
+                ],
+            ),
         );
     }
 

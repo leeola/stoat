@@ -1,5 +1,6 @@
 use lsp_types::{Diagnostic, DiagnosticSeverity};
 use ratatui::{
+    buffer::Buffer,
     layout::Rect,
     style::{Color, Style},
 };
@@ -8,7 +9,7 @@ use stoat::{
     EventLoop, LineNumbers,
     diagnostic_spans::RowSeverity,
     display_map::{DisplaySnapshot, GutterNumbering, InlayKind},
-    line_marks::{LineMarks, NoteKind},
+    line_marks::{LineMarks, LineNote, MarkLayer, NoteKind},
     multi_buffer::ShownRange,
     picker::RowMetrics,
     render::{
@@ -2210,18 +2211,10 @@ fn a_pooled_page_paints_a_fold_placeholder_as_the_live_grid_does() {
 /// sets them.
 #[test]
 fn a_pooled_page_grounds_an_error_as_the_live_grid_does() {
-    let mut h = TestHarness::default();
-    let root = PathBuf::from("/page-ground");
-    let path = root.join("doc.txt");
-    h.fake_fs().insert_file(&path, b"alpha bravo\ncharlie\n");
-    h.stoat.active_workspace_mut().git_root = root;
-    stoat::action_handlers::dispatch(&mut h.stoat, &OpenFile { path });
-    h.settle();
-
-    let theme = h.stoat.theme.clone();
-    let fallback = theme.get(scope::UI_TEXT);
-    let chrome = stoat::render::editor::resolve_chrome(&theme);
-    let ground = theme
+    let mut h = alpha_bravo("/page-ground");
+    let ground = h
+        .stoat
+        .theme
         .get(scope::UI_DIAGNOSTIC_ERROR_GROUND)
         .bg
         .expect("the shipped theme grounds an error");
@@ -2237,72 +2230,61 @@ fn a_pooled_page_grounds_an_error_as_the_live_grid_does() {
         })
     };
     editor.marks = Some(Arc::clone(&marks));
-    let gutter = PageGutter::new(
-        true,
-        Arc::new(RowSeverity::default()),
-        theme.clone(),
-        None,
-        None,
-    )
-    .marks(Some(marks));
-
-    let area = Rect::new(0, 0, 20, 2);
-    let mut live = smooth_scroll::page_buffer(area, &theme);
-    render_editor_with_overlay(
-        editor,
-        area,
-        fallback,
-        &theme,
-        &chrome,
-        &mut live,
-        false,
-        false,
-        LineNumbers::Absolute,
-        false,
-        None,
-        None,
-        None,
-        None,
-        true,
-        None,
-        0.0,
-        DiffDials::shipped(),
-        WrapMode::None,
-        80,
-        0,
-        &[],
-        false,
-        None,
-        None,
-        false,
-    );
-    let grounded = |y: u16| -> String {
-        (0..20)
-            .filter(|&x| live[(x, y)].bg == ground)
-            .map(|x| live[(x, y)].symbol())
-            .collect()
-    };
-
-    let snapshot = editor.display_map.snapshot();
-    let page = smooth_scroll::render_page_from_snapshot(
-        &snapshot,
-        0,
-        fallback,
-        20,
-        2,
-        &gutter,
-        false,
-        0.0,
-        DiffDials::shipped(),
-        page_endpoints(&snapshot, 0, 2),
-        None,
-        None,
-    );
+    let gutter = plain_page_gutter(&h).marks(Some(marks));
+    let (live, page) = live_and_page(&mut h, &gutter, 20);
 
     assert_eq!(
-        ([grounded(0), grounded(1)], page),
+        ([0, 1].map(|y| grounded(&live, y, ground)), page),
         (
             ["bravo".to_string(), " ".to_string()],
+            serialize_buffer(&live)
+        ),
+    );
+}
+
+/// A pooled page sets an unsaved edit's ground under its text and notes the
+/// edit after its line, cell for cell as the live grid does, from the mark
+/// layer the editor holds.
+#[test]
+fn a_pooled_page_grounds_and_notes_an_edit_as_the_live_grid_does() {
+    let mut h = alpha_bravo("/page-edit");
+    let ground = h
+        .stoat
+        .theme
+        .get(scope::UI_DATA_NOTE_EDIT_GROUND)
+        .bg
+        .expect("the shipped theme grounds an edit");
+    let editor = stoat::app::focused_editor_mut(&mut h.stoat).expect("focused editor");
+    let layer = {
+        let buffer = editor.display_map.buffer_snapshot();
+        let bravo = buffer.anchor_at(6, stoat_text::Bias::Right)
+            ..buffer.anchor_at(11, stoat_text::Bias::Left);
+        let note = LineNote {
+            at: bravo.start,
+            kind: NoteKind::Edit,
+            text: "edited: was b".to_string(),
+            chip: None,
+        };
+        Arc::new(MarkLayer {
+            notes: vec![note],
+            grounds: vec![(bravo, NoteKind::Edit)],
+            ..MarkLayer::default()
+        })
+    };
+    editor.view_marks = Some(Arc::clone(&layer));
+    let gutter = plain_page_gutter(&h).layers(vec![layer]);
+    let (live, page) = live_and_page(&mut h, &gutter, 40);
+    let first_row: String = (0..40).map(|x| live[(x, 0)].symbol()).collect();
+
+    assert_eq!(
+        (
+            grounded(&live, 0, ground),
+            first_row.trim_end().to_string(),
+            page
+        ),
+        (
+            "bravo".to_string(),
+            "  1  alpha bravo   edited: was b".to_string(),
             serialize_buffer(&live)
         ),
     );
@@ -2893,4 +2875,92 @@ fn a_page_marks_the_target_row_as_the_live_paint_does() {
         vec![],
         "a line past the file's end marks no row",
     );
+}
+
+/// A harness showing `alpha bravo` over `charlie` from a file under `root`.
+fn alpha_bravo(root: &str) -> TestHarness {
+    let mut h = TestHarness::default();
+    let root = PathBuf::from(root);
+    let path = root.join("doc.txt");
+    h.fake_fs().insert_file(&path, b"alpha bravo\ncharlie\n");
+    h.stoat.active_workspace_mut().git_root = root;
+    stoat::action_handlers::dispatch(&mut h.stoat, &OpenFile { path });
+    h.settle();
+    h
+}
+
+/// A page gutter that numbers its lines in `h`'s theme, with no marks.
+fn plain_page_gutter(h: &TestHarness) -> PageGutter {
+    PageGutter::new(
+        true,
+        Arc::new(RowSeverity::default()),
+        h.stoat.theme.clone(),
+        None,
+        None,
+    )
+}
+
+/// The focused editor's first two rows `width` cells wide, painted by the
+/// live grid, and as a pooled page with `gutter`, serialized.
+fn live_and_page(h: &mut TestHarness, gutter: &PageGutter, width: u16) -> (Buffer, Vec<u8>) {
+    let theme = h.stoat.theme.clone();
+    let fallback = theme.get(scope::UI_TEXT);
+    let chrome = stoat::render::editor::resolve_chrome(&theme);
+    let editor = stoat::app::focused_editor_mut(&mut h.stoat).expect("focused editor");
+
+    let area = Rect::new(0, 0, width, 2);
+    let mut live = smooth_scroll::page_buffer(area, &theme);
+    render_editor_with_overlay(
+        editor,
+        area,
+        fallback,
+        &theme,
+        &chrome,
+        &mut live,
+        false,
+        false,
+        LineNumbers::Absolute,
+        false,
+        None,
+        None,
+        None,
+        None,
+        true,
+        None,
+        0.0,
+        DiffDials::shipped(),
+        WrapMode::None,
+        80,
+        0,
+        &[],
+        false,
+        None,
+        None,
+        false,
+    );
+
+    let snapshot = editor.display_map.snapshot();
+    let page = smooth_scroll::render_page_from_snapshot(
+        &snapshot,
+        0,
+        fallback,
+        width,
+        2,
+        gutter,
+        false,
+        0.0,
+        DiffDials::shipped(),
+        page_endpoints(&snapshot, 0, 2),
+        None,
+        None,
+    );
+    (live, page)
+}
+
+/// The symbols of the cells of row `y` of `buf` that stand on `ground`.
+fn grounded(buf: &Buffer, y: u16, ground: Color) -> String {
+    (0..buf.area.width)
+        .filter(|&x| buf[(x, y)].bg == ground)
+        .map(|x| buf[(x, y)].symbol())
+        .collect()
 }

@@ -1382,6 +1382,44 @@ impl TextBuffer {
         )
     }
 
+    /// The spans a save would change, in text order, each as its range in the
+    /// text as it stands with the bytes the last clean point left there.
+    ///
+    /// A span that holds its saved bytes again counts for nothing, so a change
+    /// typed and then undone answers none, and so does a text whose bytes
+    /// match the saved ones as a whole. A buffer with no saved text, before its
+    /// first clean point or restored from a session, answers none.
+    ///
+    /// Costs a walk over the edits since the clean point and a read of each
+    /// one's bytes, as the dirty check after an edit does.
+    pub fn changes_since_save(&self) -> Vec<(Range<usize>, String)> {
+        let (Some(saved), Some(saved_version)) = (&self.saved_text, self.saved_version) else {
+            return Vec::new();
+        };
+        if self.matches_saved_text() {
+            return Vec::new();
+        }
+
+        let current = &self.snapshot.visible_text;
+        let patch = self.snapshot.edits_since(saved_version);
+        patch
+            .edits()
+            .iter()
+            .filter(|edit| {
+                !chunk_streams_match(
+                    saved.chunks_in_range(edit.old.clone()),
+                    current.chunks_in_range(edit.new.clone()),
+                )
+            })
+            .map(|edit| {
+                (
+                    edit.new.clone(),
+                    saved.chunks_in_range(edit.old.clone()).collect(),
+                )
+            })
+            .collect()
+    }
+
     /// Undo the top edit group, reverting all of its edits as one step. Returns
     /// the editor selections captured when the group opened, to restore the
     /// cursor to edit time, or `None` when there is nothing to undo.
@@ -4221,6 +4259,42 @@ mod tests {
         assert!(!b.dirty, "undo to the marked frontier is clean");
         b.undo();
         assert!(b.dirty, "undo past the marked frontier is dirty");
+    }
+
+    /// After a clean point, a quote typed over itself, a byte replaced, and
+    /// three bytes inserted answer as the two spans whose bytes changed, each
+    /// with the bytes the save left there. A change typed and then undone
+    /// answers none, and so do two changes that leave the saved bytes whole.
+    #[test]
+    fn changes_since_save_answers_each_changed_span_with_its_saved_text() {
+        let mut b = buf("{\"qty\": 2, \"sku\": \"a\"}");
+        b.mark_clean();
+        b.edit(1..2, "\"");
+        b.edit(8..9, "3");
+        b.edit(20..20, "bcd");
+
+        let mut undone = buf("[1]");
+        undone.mark_clean();
+        undone.edit(1..2, "7");
+        undone.undo();
+
+        let mut same = buf("aa");
+        same.mark_clean();
+        same.edit(0..1, "");
+        same.edit(1..1, "a");
+
+        assert_eq!(
+            [
+                b.changes_since_save(),
+                undone.changes_since_save(),
+                same.changes_since_save(),
+            ],
+            [
+                vec![(8..9, "2".to_string()), (20..23, String::new())],
+                Vec::new(),
+                Vec::new(),
+            ],
+        );
     }
 
     #[test]

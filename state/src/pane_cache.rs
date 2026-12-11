@@ -159,9 +159,10 @@ pub struct PaneCacheKey {
     /// The stamp of the line notes an editor pane draws, as
     /// [`crate::line_marks::stamp`] makes it. Zero for any other pane.
     ///
-    /// A landing hands the editor a new set while the text holds still, and
-    /// the fold key pages a folded list's tail with no edit, so no version of
-    /// the buffer moves with either. The path a focused pane notes on its
+    /// A landing hands the editor a new set while the text holds still, the
+    /// fold key pages a folded list's tail with no edit, and a save takes the
+    /// notes of the buffer's unsaved edits away, so no version of the buffer
+    /// moves with any of them. The path a focused pane notes on its
     /// cursor's line lands when the structured store reads it, which trails
     /// the cursor's move for as long as a parse is out.
     pub marks: u64,

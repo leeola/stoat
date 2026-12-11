@@ -3053,7 +3053,7 @@ fn status_segments(
             name_segments(
                 name,
                 pad,
-                status.dirty,
+                status.dirty && !dirty_in_facts(&status),
                 status.buffer_id.is_some() || status.table.is_some(),
                 name_style,
                 bar_style,
@@ -3552,6 +3552,17 @@ fn structured_format(status: &PaneStatusInfo) -> Option<DataFormat> {
     (status.table.is_none() && format.kind() == DataKind::StructuredText).then_some(format)
 }
 
+/// Whether the status row says that the buffer of `status` is modified after
+/// the format word of its Structured Text, where the facts of its parse
+/// stand, rather than after its name.
+///
+/// The `[+]` there leads the count of what a save would write, as the
+/// StructViewFormat board draws it. Before a document lands there are no
+/// facts to lead, so the name keeps it.
+fn dirty_in_facts(status: &PaneStatusInfo) -> bool {
+    structured_format(status).is_some() && status.parse.is_some()
+}
+
 /// The status row's segments after the name of a file an editor pane shows as
 /// Structured Text in Data View, or none for any other pane.
 ///
@@ -3564,6 +3575,12 @@ fn structured_format(status: &PaneStatusInfo) -> Option<DataFormat> {
 /// with errors counts them in `ui.diagnostic.error`, then says that a save
 /// writes the text as typed whatever the parse found. Before the first
 /// document lands the word stands alone.
+///
+/// A modified buffer leads the facts with the `[+]` that the name then leaves
+/// out, as [`dirty_in_facts`] decides. A clean parse there reads what a save
+/// would write in place of its facts, such as `1 edit · saves 1 byte`. A parse
+/// with errors keeps its count, and a clean one keeps its facts while the
+/// count of the edits trails the text.
 fn structured_segments(
     status: &PaneStatusInfo,
     bar_style: Style,
@@ -3587,10 +3604,24 @@ fn structured_segments(
     };
 
     let muted = muted_tint(bar_style, theme);
-    match facts.errors {
-        0 if facts.named => segments.push((format!(" {} ", facts.shape), muted)),
-        0 => segments.push((format!(" parsed \u{b7} {} ", facts.shape), muted)),
-        errors => {
+    if status.dirty {
+        segments.push((" [+]".to_owned(), muted));
+    }
+    let edits = status
+        .save_delta
+        .filter(|&(edits, _)| status.dirty && edits > 0);
+    match (facts.errors, edits) {
+        (0, Some((edits, bytes))) => segments.push((
+            format!(
+                " {} \u{b7} saves {} ",
+                table::counted(edits, "edit"),
+                table::counted(bytes, "byte")
+            ),
+            muted,
+        )),
+        (0, None) if facts.named => segments.push((format!(" {} ", facts.shape), muted)),
+        (0, None) => segments.push((format!(" parsed \u{b7} {} ", facts.shape), muted)),
+        (errors, _) => {
             let error = tinted(
                 bar_style,
                 theme,
@@ -4778,7 +4809,7 @@ fn editor_status_info(
     // wants them together. One acquisition answers for all of them, so the
     // staged label takes no lock of its own.
     let shared = buffers.get(buffer_id);
-    let (dirty, staged_counts, mark_kind, text_len, lines) = shared
+    let (dirty, staged_counts, mark_kind, text_len, lines, version) = shared
         .as_ref()
         .and_then(|b| b.read().ok())
         .map(|g| {
@@ -4790,6 +4821,7 @@ fn editor_status_info(
                 map.map(|dm| dm.mark_kind()).unwrap_or_default(),
                 g.rope().len(),
                 end.row + u32::from(end.column > 0),
+                Some(g.version()),
             )
         })
         .unwrap_or_default();
@@ -4812,6 +4844,10 @@ fn editor_status_info(
         data,
         parse: editor.parse.clone(),
         view_format: editor.view_formatted(),
+        save_delta: editor
+            .save_delta
+            .filter(|&(counted, ..)| Some(counted) == version)
+            .map(|(_, edits, bytes)| (edits, bytes)),
         path: editor
             .data_path
             .as_ref()
@@ -4902,6 +4938,10 @@ struct PaneStatusInfo {
     /// Whether the editor draws its text in View Format, which the bar says
     /// after the format word of Structured Text in Data View.
     view_format: bool,
+    /// The spans a save of the buffer would change and the bytes they change,
+    /// which the bar reads after the format word of a modified Structured
+    /// Text, or `None` while the count trails the buffer's text.
+    save_delta: Option<(usize, usize)>,
     /// The path of the value under the cursor in that document, which the bar
     /// reads before the position of Structured Text in Data View.
     path: Option<String>,

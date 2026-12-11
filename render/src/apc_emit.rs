@@ -1471,7 +1471,12 @@ pub fn emit_smooth_scroll(stoat: &mut Stoat) {
             eol_page_stamp(editor.eol_cursor, &spans),
             blame,
             blame_selected.filter(|_| !split_gutter),
-            line_marks::stamp(editor.marks.as_deref(), &editor.list_tails, None),
+            line_marks::stamp(
+                editor.marks.as_deref(),
+                &editor.mark_layers(),
+                &editor.list_tails,
+                None,
+            ),
         );
         // A conflict page draws the chip menu's pick buttons, which change no
         // buffer or paint version, so the open menu joins the page's version.
@@ -1555,6 +1560,7 @@ pub fn emit_smooth_scroll(stoat: &mut Stoat) {
         .pixel_rows(pixel_rows)
         .fold_lane(editor.has_data_folds())
         .marks(editor.marks.clone())
+        .layers(editor.view_marks.iter().cloned().collect())
         .list_tails(editor.list_tails.clone());
         let diff_view = editor.diff_view;
         let mut rendered = Vec::new();
@@ -2258,7 +2264,12 @@ pub fn emit_smooth_scroll(stoat: &mut Stoat) {
                 0,
                 None,
                 None,
-                line_marks::stamp(editor.marks.as_deref(), &editor.list_tails, None),
+                line_marks::stamp(
+                    editor.marks.as_deref(),
+                    &editor.mark_layers(),
+                    &editor.list_tails,
+                    None,
+                ),
             );
             // A step between two matches in one file moves the mark and leaves
             // the text as it was, so the mark's line versions the pages too.
@@ -2291,6 +2302,7 @@ pub fn emit_smooth_scroll(stoat: &mut Stoat) {
             .number_column(number_column)
             .target_line(target_line)
             .marks(editor.marks.clone())
+            .layers(editor.view_marks.iter().cloned().collect())
             .list_tails(editor.list_tails.clone());
 
             let mut rendered = Vec::new();
@@ -4385,7 +4397,8 @@ pub fn display_map_stamp(buffer_version: u64, paint_version: PaintVersion) -> u6
 ///
 /// `marks` is the stamp of the line notes the pages draw, as
 /// [`line_marks::stamp`] makes it, so a page refills when a new set lands,
-/// when the notes go, and when a folded list's tail pages.
+/// when the notes go, when a mark layer lands or goes, and when a folded
+/// list's tail pages.
 #[allow(clippy::too_many_arguments)]
 pub fn editor_page_content_version(
     syntax_highlight: bool,

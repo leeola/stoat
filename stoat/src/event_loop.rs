@@ -2203,6 +2203,10 @@ impl EventLoop for Stoat {
 
         let format_on_save = action_handlers::file::pump_format_on_save(self);
         let pending_save = action_handlers::file::pump_pending_save(self);
+        // The saves and reloads above land after the structured pump, and one
+        // can leave a buffer clean, so the notes of its unsaved edits follow
+        // here in the same frame.
+        crate::structured::sync_edits(self.active_workspace_mut());
         let completion = crate::completion::request::pump(self);
         let completion_resolve = crate::completion::resolve::pump_completion_resolve(self);
         let completion_accept = crate::completion::accept::pump_completion_accept(self);

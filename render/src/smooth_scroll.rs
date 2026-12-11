@@ -72,7 +72,7 @@ use stoat_state::{
     file_finder::FileFinder,
     help::Help,
     keymap::ActionKeys,
-    line_marks::{LineMarks, NoteKind},
+    line_marks::{LineMarks, MarkLayer, NoteKind},
     picker::RowStart,
     structured::ListTailFold,
     symbol_finder::SymbolFinder,
@@ -563,17 +563,15 @@ pub fn render_page_from_snapshot(
                 );
             }
         }
-        if let Some(marks) = gutter.marks.as_deref() {
-            line_marks::paint_grounds(
-                marks,
-                snapshot,
-                inner,
-                top_row,
-                end_row,
-                gutter.theme(),
-                &mut buf,
-            );
-        }
+        line_marks::paint_grounds(
+            gutter.marks.as_deref(),
+            &gutter.mark_layers(),
+            snapshot,
+            inner,
+            top_row..end_row,
+            gutter.theme(),
+            &mut buf,
+        );
         notes = page_note_frames(
             &page_notes,
             snapshot,
@@ -665,10 +663,10 @@ fn page_fold_chips(
     mem::take(scene.buffer())
 }
 
-/// The notes of the gutter's [`PageGutter::marks`] and its folded list tails
-/// on the lines that display rows `rows` of a page end, in line order, or on
-/// the display rows that show them under `line:column` numbering, as the live
-/// grid keys them.
+/// The notes of the gutter's [`PageGutter::marks`], its mark layers, and its
+/// folded list tails on the lines that display rows `rows` of a page end, in
+/// line order, or on the display rows that show them under `line:column`
+/// numbering, as the live grid keys them.
 ///
 /// A page carries no cursor, so it draws no cursor's note.
 fn page_notes(
@@ -678,12 +676,12 @@ fn page_notes(
 ) -> Vec<(u32, NoteKind, String, Option<String>)> {
     line_marks::notes_in_view(
         gutter.marks.as_deref(),
+        &gutter.mark_layers(),
         &gutter.list_tails,
         None,
         snapshot,
         rows.start,
         rows.end,
-        snapshot.gutter_numbering() == GutterNumbering::LineColumn,
     )
 }
 
@@ -873,6 +871,9 @@ pub struct PageGutter {
     /// The notes a plain editor's page draws after the ends of its lines, or
     /// `None` for a page that draws none.
     marks: Option<Arc<LineMarks>>,
+    /// The mark layers a plain editor's page draws over [`Self::marks`], such
+    /// as the notes of unsaved edits in View Format.
+    layers: Vec<Arc<MarkLayer>>,
     /// The lists of a plain editor whose tails stand folded, whose counts a
     /// page notes over [`Self::marks`].
     list_tails: Vec<ListTailFold>,
@@ -932,6 +933,7 @@ impl PageGutter {
             pixel_rows: None,
             fold_lane: false,
             marks: None,
+            layers: Vec::new(),
             list_tails: Vec::new(),
         }
     }
@@ -994,6 +996,14 @@ impl PageGutter {
     /// diagnostic message.
     pub fn marks(self, marks: Option<Arc<LineMarks>>) -> PageGutter {
         PageGutter { marks, ..self }
+    }
+
+    /// This gutter with the mark layers a plain editor's page draws over its
+    /// marks, as the live grid draws them.
+    ///
+    /// Empty until set.
+    pub fn layers(self, layers: Vec<Arc<MarkLayer>>) -> PageGutter {
+        PageGutter { layers, ..self }
     }
 
     /// This gutter with the lists whose tails stand folded in a plain editor,
@@ -1067,6 +1077,11 @@ impl PageGutter {
     /// its two columns off the loop.
     pub fn theme(&self) -> &stoat_state::theme::Theme {
         &self.theme
+    }
+
+    /// The gutter's [`Self::layers`], in the order they join a row.
+    fn mark_layers(&self) -> Vec<&MarkLayer> {
+        self.layers.iter().map(Arc::as_ref).collect()
     }
 }
 

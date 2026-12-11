@@ -212,6 +212,7 @@ pub(crate) fn pane_cache_key(
         terminal: 0,
         marks: line_marks::stamp(
             editor.marks.as_deref(),
+            &editor.mark_layers(),
             &editor.list_tails,
             is_focused
                 .then(|| structured::cursor_note(editor))

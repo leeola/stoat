@@ -15,6 +15,10 @@
 //! editor draws as indent guides in the line's leading blanks, and the bytes
 //! each problem of the document marks, which the editor sets on a ground of
 //! their own.
+//!
+//! A [`MarkLayer`] lays notes and grounds of another source over a set for as
+//! long as one state of the buffer lasts, such as the unsaved edits that View
+//! Format notes on their rows.
 
 use crate::{cell_text, multi_buffer::MultiBufferSnapshot, structured::ListTailFold};
 use std::{
@@ -31,6 +35,9 @@ use stoat_text::Anchor;
 pub enum NoteKind {
     /// A fact about the line, such as a container's size.
     Quiet,
+    /// A change to the line that no save has written yet, which says what
+    /// the line held when the file was last saved.
+    Edit,
     Warning,
     Error,
 }
@@ -77,6 +84,31 @@ pub struct LineMarks {
     /// with no text of its own at a line's end, such as a closer missing
     /// after the line. It stands for the cell after the line's text.
     pub grounds: Vec<(Range<Anchor>, NoteKind)>,
+}
+
+/// The notes and grounds one source lays over an editor's text while one state
+/// of the buffer lasts, beside the document's [`LineMarks`].
+///
+/// The source replaces or drops the layer when that state ends, such as the
+/// edits of View Format when a save writes them. Until then each anchor keeps
+/// its mark on its bytes through the edits made in the meantime.
+///
+/// A layer's notes join the document's notes on their rows, where the heavier
+/// kind keeps a row, as [`overlaid`] joins them.
+#[derive(Clone, Debug, Default)]
+pub struct MarkLayer {
+    /// The buffer version the source read the layer at. A pane's cache key
+    /// holds it, so a layer that lands or goes repaints the pane.
+    pub stamp: u64,
+    /// The notes, in the order of their anchors.
+    pub notes: Vec<LineNote>,
+    /// The bytes each mark of the layer stands on, with the mark's kind, in
+    /// the order of their starts, held as [`LineMarks::grounds`] holds them.
+    pub grounds: Vec<(Range<Anchor>, NoteKind)>,
+    /// The lines the layer singles out in the gutter, such as the lines a
+    /// sort moved, each anchored at a byte of its line, in line order.
+    // FIXME: No gutter draws a layer's signs.
+    pub signs: Vec<Anchor>,
 }
 
 impl LineMarks {
@@ -181,32 +213,29 @@ impl LineMarks {
         snapshot: &MultiBufferSnapshot,
         range: Range<usize>,
     ) -> Vec<(Range<usize>, NoteKind)> {
-        let rope = snapshot.rope();
-        let start = |(span, _): &(Range<Anchor>, NoteKind)| snapshot.resolve_anchor(&span.start);
-        let line_start = range.start - rope.offset_to_point(range.start).column as usize;
-        let reaches = |at: usize| at < range.end || (at == range.end && at == rope.len());
-        let first = self
-            .grounds
-            .partition_point(|ground| start(ground) < line_start);
-        let last = first + self.grounds[first..].partition_point(|ground| reaches(start(ground)));
-
-        let found = &self.grounds[first..last];
-        let ends: Vec<Anchor> = found
-            .iter()
-            .flat_map(|(span, _)| [span.start, span.end])
-            .collect();
-        let offsets = snapshot.resolve_anchors_batch(&ends);
-        found
-            .iter()
-            .zip(offsets.as_chunks::<2>().0)
-            .filter(|((span, _), at)| span.start == span.end || at[1] > at[0].max(range.start))
-            .map(|((_, kind), at)| (at[0]..at[1], *kind))
-            .collect()
+        grounds_meeting(&self.grounds, snapshot, range)
     }
 }
 
-/// `notes`, the notes of some rows in row order, with the notes of each list
-/// of `tails` whose tail stands folded and the cursor's note `cursor`.
+impl MarkLayer {
+    /// The grounds of the layer that meet the bytes `range`, resolved, in the
+    /// order of their starts, by the rule and at the cost of
+    /// [`LineMarks::grounds_in`].
+    pub fn grounds_in(
+        &self,
+        snapshot: &MultiBufferSnapshot,
+        range: Range<usize>,
+    ) -> Vec<(Range<usize>, NoteKind)> {
+        grounds_meeting(&self.grounds, snapshot, range)
+    }
+}
+
+/// `notes`, the notes of some rows in row order, with the notes of `layers`,
+/// the notes of each list of `tails` whose tail stands folded, and the
+/// cursor's note `cursor`.
+///
+/// A layer's note joins the note of its row by the rule of
+/// [`LineMarks::notes_in`], so the heavier kind keeps the row.
 ///
 /// The list's opening row reads how many items the list holds and shows, such
 /// as `48,210 items · showing 3`, in place of its size note. Its closing row
@@ -221,17 +250,24 @@ impl LineMarks {
 ///
 /// `row_of` keys an offset as `notes` are keyed, by its line for the notes of
 /// [`LineMarks::notes_in`] and by the caller's row for those of
-/// [`LineMarks::notes_by`]. A tail's rows are those of its anchors in
-/// `snapshot`, whether or not `notes` were read for them, so a caller draws
-/// only the rows it reads.
+/// [`LineMarks::notes_by`]. The rows of a layer's notes and of a tail are
+/// those of their anchors in `snapshot`, whether or not `notes` were read for
+/// them, so a caller draws only the rows it reads.
+///
+/// Costs an anchor resolve for each note of `layers`, so a source keeps its
+/// layers small.
 pub fn overlaid(
     mut notes: Vec<(u32, NoteKind, String, Option<String>)>,
+    layers: &[&MarkLayer],
     tails: &[ListTailFold],
     cursor: Option<(usize, &str)>,
     snapshot: &MultiBufferSnapshot,
     row_of: impl Fn(usize) -> u32,
 ) -> Vec<(u32, NoteKind, String, Option<String>)> {
     let line = |at: &Anchor| row_of(snapshot.resolve_anchor(at));
+    for note in layers.iter().flat_map(|layer| &layer.notes) {
+        join(&mut notes, line(&note.at), note);
+    }
     for tail in tails {
         let shown = format!(
             "{} items \u{b7} showing {}",
@@ -251,20 +287,25 @@ pub fn overlaid(
     notes
 }
 
-/// A stamp of the notes an editor draws from `marks`, its folded list
-/// `tails`, and its cursor's note `cursor`, which moves when a set lands,
-/// when the notes go, when a tail pages, and when the cursor moves or its
-/// note reads another path.
+/// A stamp of the notes an editor draws from `marks`, its mark `layers`, its
+/// folded list `tails`, and its cursor's note `cursor`, which moves when a set
+/// lands, when the notes go, when a layer lands or goes, when a tail pages,
+/// and when the cursor moves or its note reads another path.
 ///
 /// A pane's cache key holds it. A set read from a file's unedited text has
 /// the revision 0, and the stamp of no set differs from that set's stamp.
 pub fn stamp(
     marks: Option<&LineMarks>,
+    layers: &[&MarkLayer],
     tails: &[ListTailFold],
     cursor: Option<(usize, &str)>,
 ) -> u64 {
     let mut hasher = DefaultHasher::new();
     marks.map(|marks| marks.revision).hash(&mut hasher);
+    layers.len().hash(&mut hasher);
+    for layer in layers {
+        layer.stamp.hash(&mut hasher);
+    }
     tails.len().hash(&mut hasher);
     for tail in tails {
         (tail.total, tail.shown).hash(&mut hasher);
@@ -284,37 +325,77 @@ fn overlay(notes: &mut Vec<(u32, NoteKind, String, Option<String>)>, row: u32, t
 }
 
 /// The notes of `keyed`, each with its row in row order, joined into one
-/// note a row.
-///
-/// Of several notes on one row, the heaviest kind wins, and the texts of the
-/// notes of that kind join with ` · ` in order. The row's chip is the first
-/// chip among those notes.
+/// note a row by the rule of [`join`].
 fn joined<'a>(
     keyed: impl Iterator<Item = (u32, &'a LineNote)>,
 ) -> Vec<(u32, NoteKind, String, Option<String>)> {
     let mut rows: Vec<(u32, NoteKind, String, Option<String>)> = Vec::new();
     for (row, note) in keyed {
-        match rows.last_mut() {
-            Some((last, kind, text, chip)) if *last == row => {
-                if note.kind > *kind {
-                    (*kind, *text, *chip) = (note.kind, note.text.clone(), note.chip.clone());
-                } else if note.kind == *kind {
-                    text.push_str(" \u{b7} ");
-                    text.push_str(&note.text);
-                    if chip.is_none() {
-                        chip.clone_from(&note.chip);
-                    }
-                }
-            },
-            _ => rows.push((row, note.kind, note.text.clone(), note.chip.clone())),
-        }
+        join(&mut rows, row, note);
     }
     rows
 }
 
+/// Joins `note` into the note of `row` in `notes`, one note a row in row
+/// order.
+///
+/// Of several notes on one row, the heaviest kind wins, and the texts of the
+/// notes of that kind join with ` · ` in the order they join. The row's chip
+/// is the first chip among those notes.
+fn join(notes: &mut Vec<(u32, NoteKind, String, Option<String>)>, row: u32, note: &LineNote) {
+    let index = match notes.binary_search_by_key(&row, |(row, ..)| *row) {
+        Ok(index) => index,
+        Err(index) => {
+            let joined = (row, note.kind, note.text.clone(), note.chip.clone());
+            notes.insert(index, joined);
+            return;
+        },
+    };
+
+    let (_, kind, text, chip) = &mut notes[index];
+    if note.kind > *kind {
+        (*kind, *text, *chip) = (note.kind, note.text.clone(), note.chip.clone());
+    } else if note.kind == *kind {
+        text.push_str(" \u{b7} ");
+        text.push_str(&note.text);
+        if chip.is_none() {
+            chip.clone_from(&note.chip);
+        }
+    }
+}
+
+/// The grounds of `grounds`, a set of grounds in the order of their starts,
+/// that meet the bytes `range`, resolved in `snapshot`, as
+/// [`LineMarks::grounds_in`] reads them.
+fn grounds_meeting(
+    grounds: &[(Range<Anchor>, NoteKind)],
+    snapshot: &MultiBufferSnapshot,
+    range: Range<usize>,
+) -> Vec<(Range<usize>, NoteKind)> {
+    let rope = snapshot.rope();
+    let start = |(span, _): &(Range<Anchor>, NoteKind)| snapshot.resolve_anchor(&span.start);
+    let line_start = range.start - rope.offset_to_point(range.start).column as usize;
+    let reaches = |at: usize| at < range.end || (at == range.end && at == rope.len());
+    let first = grounds.partition_point(|ground| start(ground) < line_start);
+    let last = first + grounds[first..].partition_point(|ground| reaches(start(ground)));
+
+    let found = &grounds[first..last];
+    let ends: Vec<Anchor> = found
+        .iter()
+        .flat_map(|(span, _)| [span.start, span.end])
+        .collect();
+    let offsets = snapshot.resolve_anchors_batch(&ends);
+    found
+        .iter()
+        .zip(offsets.as_chunks::<2>().0)
+        .filter(|((span, _), at)| span.start == span.end || at[1] > at[0].max(range.start))
+        .map(|((_, kind), at)| (at[0]..at[1], *kind))
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{LineMarks, LineNote, NoteKind, overlaid, stamp};
+    use super::{LineMarks, LineNote, MarkLayer, NoteKind, overlaid, stamp};
     use crate::{
         buffer::{BufferId, SharedBuffer, TextBuffer},
         multi_buffer::{MultiBuffer, MultiBufferSnapshot},
@@ -402,7 +483,7 @@ mod tests {
         let notes = marks(&snapshot).notes_in(&snapshot, 0..5);
 
         assert_eq!(
-            by_line(notes, &tails, None, &snapshot),
+            by_line(notes, &[], &tails, None, &snapshot),
             owned(&[
                 (0, NoteKind::Quiet, "48,210 items \u{b7} showing 3", None),
                 (
@@ -440,15 +521,15 @@ mod tests {
         };
         let tails = [tail(&snapshot, (0, 6), 500, 3)];
         let paged = [tail(&snapshot, (0, 6), 500, 203)];
-        let first = stamp(Some(&set(0)), &tails, None);
+        let first = stamp(Some(&set(0)), &[], &tails, None);
 
         assert_eq!(
             [
-                stamp(None, &tails, None),
-                stamp(Some(&set(1)), &tails, None),
-                stamp(Some(&set(0)), &paged, None),
-                stamp(Some(&set(0)), &[], None),
-                stamp(Some(&set(0)), &tails, None),
+                stamp(None, &[], &tails, None),
+                stamp(Some(&set(1)), &[], &tails, None),
+                stamp(Some(&set(0)), &[], &paged, None),
+                stamp(Some(&set(0)), &[], &[], None),
+                stamp(Some(&set(0)), &[], &tails, None),
             ]
             .map(|other| other == first),
             [false, false, false, false, true],
@@ -471,6 +552,7 @@ mod tests {
             [7, 4, 9].map(|offset| by_line(
                 notes.clone(),
                 &[],
+                &[],
                 Some((offset, "$.a.b.c")),
                 &snapshot
             )),
@@ -482,13 +564,71 @@ mod tests {
     /// path.
     #[test]
     fn the_stamp_moves_with_the_cursor_note() {
-        let noted = |cursor| stamp(None, &[], cursor);
+        let noted = |cursor| stamp(None, &[], &[], cursor);
         let first = noted(Some((2, "$.a")));
 
         assert_eq!(
             [None, Some((3, "$.a")), Some((2, "$.b")), Some((2, "$.a"))]
                 .map(|cursor| noted(cursor) == first),
             [false, false, false, true],
+        );
+    }
+
+    /// A layer's edit notes take the quiet lines 0 and 1 with no chip, join
+    /// each other on line 2, and leave line 3 its warning. Line 4's note was
+    /// not read, so its edit note stands alone.
+    #[test]
+    fn a_layer_s_notes_join_their_lines_by_weight() {
+        let (_, multi) = buffer(LINES);
+        let snapshot = multi.snapshot();
+        let notes = marks(&snapshot).notes_in(&snapshot, 0..4);
+        let edit = |offset, text: &str| LineNote {
+            at: snapshot.anchor_at(offset, Bias::Right),
+            kind: NoteKind::Edit,
+            text: text.to_string(),
+            chip: None,
+        };
+        let layer = MarkLayer {
+            notes: [
+                (1, "was a"),
+                (4, "was b"),
+                (7, "added"),
+                (8, "was c"),
+                (10, "was d"),
+                (13, "was e"),
+            ]
+            .map(|(offset, text)| edit(offset, text))
+            .to_vec(),
+            ..MarkLayer::default()
+        };
+
+        assert_eq!(
+            by_line(notes, &[&layer], &[], None, &snapshot),
+            owned(&[
+                (0, NoteKind::Edit, "was a", None),
+                (1, NoteKind::Edit, "was b", None),
+                (2, NoteKind::Edit, "added \u{b7} was c", None),
+                (3, NoteKind::Warning, "only in 2 of 3", None),
+                (4, NoteKind::Edit, "was e", None),
+            ]),
+        );
+    }
+
+    /// The stamp moves when a layer lands, when it goes, and when it holds
+    /// another stamp.
+    #[test]
+    fn the_stamp_moves_with_each_layer() {
+        let layer = |stamp| MarkLayer {
+            stamp,
+            ..MarkLayer::default()
+        };
+        let (one, two) = (layer(1), layer(2));
+        let layered = |layers: &[&MarkLayer]| stamp(None, layers, &[], None);
+        let first = layered(&[&one]);
+
+        assert_eq!(
+            [layered(&[]), layered(&[&two]), layered(&[&one])].map(|other| other == first),
+            [false, false, true],
         );
     }
 
@@ -576,12 +716,13 @@ mod tests {
     /// [`overlaid`] keyed by line, as a view under line numbering keys it.
     fn by_line(
         notes: Vec<(u32, NoteKind, String, Option<String>)>,
+        layers: &[&MarkLayer],
         tails: &[ListTailFold],
         cursor: Option<(usize, &str)>,
         snapshot: &MultiBufferSnapshot,
     ) -> Vec<(u32, NoteKind, String, Option<String>)> {
         let line = |offset| snapshot.rope().offset_to_point(offset).row;
-        overlaid(notes, tails, cursor, snapshot, line)
+        overlaid(notes, layers, tails, cursor, snapshot, line)
     }
 
     /// A list of `total` items that opens at offset `open` and closes at

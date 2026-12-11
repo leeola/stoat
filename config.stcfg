@@ -119,6 +119,8 @@ theme default_dark {
     ui.data.strip.state = { fg: info, bg: subtle };
     ui.data.chip = { fg: info, bg: subtle };
     ui.data.fix = { fg: info, bg: subtle };
+    ui.data.note.edit.fg = success;
+    ui.data.note.edit.ground.bg = subtle;
 
     ui.walkthrough.focus.fg = danger;
     ui.walkthrough.card = { fg: warning, bg: subtle };
@@ -361,6 +363,7 @@ theme ermine_night inherits default_dark {
     let tint_internal    = "#1b2a2d";
     let tint_filter      = "#29251b";
     let tint_sort        = "#1d2433";
+    let edit_ground      = "#2a3a26";
     let error_ground     = "#3a1e22";
 
     let black     = base;
@@ -501,6 +504,8 @@ theme ermine_night inherits default_dark {
     ui.data.strip.state = { fg: cyan, bg: tint_internal };
     ui.data.chip = { fg: info, bg: tint_internal };
     ui.data.fix = { fg: cyan, bg: tint_internal };
+    ui.data.note.edit.fg = green;
+    ui.data.note.edit.ground.bg = edit_ground;
 
     ui.blame.column.bg = blame_surface;
     ui.blame.age.1.fg  = blame_age_1;
