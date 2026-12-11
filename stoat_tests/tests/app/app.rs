@@ -7800,6 +7800,27 @@ fn a_set_of_notes_that_lands_repaints_its_pane() {
     );
 }
 
+/// A path the focused editor comes to hold for a value deep in its cursor's
+/// line repaints that pane alone, though no edit, move, or set of notes
+/// comes with it.
+#[test]
+fn a_cursor_path_note_that_lands_repaints_its_pane() {
+    let mut h = stoat::test_harness::TestHarness::default();
+    split_pair(&mut h);
+    let _ = h.stoat.render();
+
+    let painted_before = h.stoat.pane_paints;
+    let editor = app::focused_editor_mut(&mut h.stoat).expect("an editor");
+    editor.data_path = Some((0, 0, "$.a.b.c".to_string(), true));
+    let _ = h.stoat.render();
+
+    assert_eq!(
+        h.stoat.pane_paints - painted_before,
+        1,
+        "the noted pane repaints alone"
+    );
+}
+
 /// The bytes the status lane held in the last frame.
 fn status_lane_bytes(h: &stoat::test_harness::TestHarness) -> Vec<u8> {
     h.stoat.apc_scene.lane_bytes(STATUS_LANE).to_vec()

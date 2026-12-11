@@ -70,6 +70,7 @@ use stoat_state::{
     editor_state::{EditorId, EditorState},
     line_marks,
     pane::{Pane, Placement, View},
+    structured,
     term_session::{TermId, TermSession},
 };
 
@@ -209,7 +210,13 @@ pub(crate) fn pane_cache_key(
         blame: pane.blames(editor).then_some(frame.blame.epoch),
         stack: 0,
         terminal: 0,
-        marks: line_marks::stamp(editor.marks.as_deref(), &editor.list_tails),
+        marks: line_marks::stamp(
+            editor.marks.as_deref(),
+            &editor.list_tails,
+            is_focused
+                .then(|| structured::cursor_note(editor))
+                .flatten(),
+        ),
     })
 }
 

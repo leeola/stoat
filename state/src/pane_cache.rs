@@ -161,7 +161,9 @@ pub struct PaneCacheKey {
     ///
     /// A landing hands the editor a new set while the text holds still, and
     /// the fold key pages a folded list's tail with no edit, so no version of
-    /// the buffer moves with either.
+    /// the buffer moves with either. The path a focused pane notes on its
+    /// cursor's line lands when the structured store reads it, which trails
+    /// the cursor's move for as long as a parse is out.
     pub marks: u64,
 }
 

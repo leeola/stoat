@@ -1,15 +1,31 @@
 use std::{sync::Arc, time::Duration};
 use stoat::{
-    action_handlers,
+    action_handlers, app,
     buffer::BufferId,
     data_view::DataFormat,
     structured::{self, ParseFacts},
     table,
-    test_harness::TestHarness,
+    test_harness::{TestHarness, editor},
 };
 use stoat_action::{SetTheme, ShowDataView, ShowText, SplitRight, TableView};
 
 const ORDERS: &str = "[{\"a\":1}]";
+
+/// Three deep values, one per line. The `1` stands three levels inside the
+/// record its line opens with, and the `2` two. The `3` stands four levels
+/// below the root, but its line opens with its own key.
+const NESTED: &str = r#"{
+  "x": {"a": {"b": {"c": 1}}},
+  "y": {"a": {"b": 2}},
+  "z": {
+    "a": {
+      "b": {
+        "c": 3
+      }
+    }
+  }
+}
+"#;
 
 /// Opens `text` as the file `name` in the focused pane and answers its buffer.
 fn open(h: &mut TestHarness, name: &str, text: &str) -> BufferId {
@@ -450,7 +466,12 @@ fn paths(h: &TestHarness, buffer: BufferId) -> Vec<Option<String>> {
         .editors
         .values()
         .filter(|editor| editor.buffer_id == buffer)
-        .map(|editor| editor.data_path.as_ref().map(|(.., path)| path.clone()))
+        .map(|editor| {
+            editor
+                .data_path
+                .as_ref()
+                .map(|(_, _, path, _)| path.clone())
+        })
         .collect()
 }
 
@@ -491,6 +512,33 @@ fn a_buffer_turned_to_text_under_a_table_takes_its_paths_back() {
             vec![None; 2],
             Some(version(&h, buffer)),
         ),
+    );
+}
+
+/// The path of a value three or more levels inside the first value of its
+/// line asks for the cursor line's note. One two levels in does not, nor
+/// does a deep value whose line opens with its own key.
+#[test]
+fn a_value_three_levels_inside_its_line_flags_its_path() {
+    let mut h = TestHarness::with_size(120, 30);
+    open(&mut h, "nested.json", NESTED);
+    let read = [(1, 25), (2, 19), (6, 13)].map(|(row, column)| {
+        let editor = app::focused_editor_mut(&mut h.stoat).expect("an editor");
+        editor::place_cursor(editor, row, column);
+        structured::pump(&mut h.stoat);
+        let editor = app::focused_editor_mut(&mut h.stoat).expect("an editor");
+        let (_, _, path, inline) = editor.data_path.clone().expect("a path");
+        (path, inline)
+    });
+
+    assert_eq!(
+        read,
+        [
+            ("$.x.a.b.c", true),
+            ("$.y.a.b", false),
+            ("$.z.a.b.c", false)
+        ]
+        .map(|(path, inline)| (path.to_string(), inline)),
     );
 }
 

@@ -119,16 +119,17 @@ impl FixChip<'_> {
 
 /// The notes of `marks` on the lines that display rows `scroll_row..end_row`
 /// of `snapshot` end, in line order, with the counts of the folded list
-/// `tails` over them.
+/// `tails` and the cursor's note `cursor` over them.
 ///
 /// Only the lines a row ends are resolved, so a fold over thousands of noted
 /// lines costs nothing.
 ///
 /// See also:
-/// - [`line_marks::with_list_tails`] for how a tail's counts take a line.
+/// - [`line_marks::overlaid`] for how a tail's counts and the cursor's path take a line.
 pub(crate) fn notes_in_view(
     marks: Option<&LineMarks>,
     tails: &[ListTailFold],
+    cursor: Option<(u32, &str)>,
     snapshot: &DisplaySnapshot,
     scroll_row: u32,
     end_row: u32,
@@ -141,7 +142,7 @@ pub(crate) fn notes_in_view(
             .collect()
     });
     notes.sort_by_key(|(line, ..)| *line);
-    line_marks::with_list_tails(notes, tails, buffer)
+    line_marks::overlaid(notes, tails, cursor, buffer)
 }
 
 /// Paint each of `notes` after the end of its line, on the line's last row in
@@ -590,7 +591,7 @@ mod tests {
         for (y, line) in text.lines().enumerate() {
             buf.set_string(0, y as u16, line, Style::default());
         }
-        let notes = notes_in_view(Some(&marks), &[], &snapshot, 0, 3);
+        let notes = notes_in_view(Some(&marks), &[], None, &snapshot, 0, 3);
         let theme = Theme::empty();
         paint_notes(
             &notes,
@@ -661,7 +662,7 @@ mod tests {
         for (y, line) in text.lines().enumerate() {
             buf.set_string(0, y as u16, line, Style::default());
         }
-        let notes = notes_in_view(Some(&marks), &[], &snapshot, 0, 3);
+        let notes = notes_in_view(Some(&marks), &[], None, &snapshot, 0, 3);
         let theme = theme_of("ui.data.fix.bg = \"#1b2a2d\";");
         paint_notes(
             &notes,
@@ -1028,7 +1029,7 @@ mod tests {
 
         let rows = text.lines().count() as u16;
         let area = Rect::new(0, 0, 30, rows);
-        let in_view = notes_in_view(Some(&marks), &[], &snapshot, 0, u32::from(rows));
+        let in_view = notes_in_view(Some(&marks), &[], None, &snapshot, 0, u32::from(rows));
         let metrics = RowMetrics {
             cell: [9, 18],
             scale: 1.0,

@@ -43,7 +43,7 @@ use stoat_state::{
         TabPoint, WRAP_MARK, display_width, tab_map,
     },
     editor_state::{EditorState, GutterGeometryCache, display_cell_to_offset},
-    editor_view,
+    editor_view, structured,
     theme::{Theme, TypeRole},
     theme_colors::{DiffMarkColors, RichGutterColors, SeverityColors},
 };
@@ -605,6 +605,9 @@ pub fn render_editor_with_overlay(
     let notes = line_marks::notes_in_view(
         editor.marks.as_deref(),
         &editor.list_tails,
+        is_focused
+            .then(|| structured::cursor_note(editor))
+            .flatten(),
         &snapshot,
         editor.scroll_row,
         end_row,

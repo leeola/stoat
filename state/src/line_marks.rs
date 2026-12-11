@@ -192,18 +192,25 @@ impl LineMarks {
 }
 
 /// `notes`, the notes of some lines in line order, with the notes of each
-/// list of `tails` whose tail stands folded.
+/// list of `tails` whose tail stands folded and the cursor's note `cursor`.
 ///
 /// The list's opening line reads how many items the list holds and shows, such
 /// as `48,210 items · showing 3`, in place of its size note. Its closing line
-/// reads how many stand folded and how to open them. A tail's note is quiet
-/// and has no chip, so a heavier note on its line keeps the line.
+/// reads how many stand folded and how to open them.
+///
+/// `cursor` is the cursor's line with the path of the value under the cursor,
+/// as [`cursor_note`](crate::structured::cursor_note) answers them, and the
+/// line reads that path in place of its size note.
+///
+/// A tail's note and the cursor's are quiet and have no chip, so a heavier
+/// note on their line keeps the line.
 ///
 /// The lines are those of the tails' anchors in `snapshot`, whether or not
 /// `notes` were read for them, so a caller draws only the lines it reads.
-pub fn with_list_tails(
+pub fn overlaid(
     mut notes: Vec<(u32, NoteKind, String, Option<String>)>,
     tails: &[ListTailFold],
+    cursor: Option<(u32, &str)>,
     snapshot: &MultiBufferSnapshot,
 ) -> Vec<(u32, NoteKind, String, Option<String>)> {
     let rope = snapshot.rope();
@@ -221,22 +228,31 @@ pub fn with_list_tails(
         overlay(&mut notes, line(&tail.open), shown);
         overlay(&mut notes, line(&tail.close), folded);
     }
+    if let Some((line, path)) = cursor {
+        overlay(&mut notes, line, path.to_string());
+    }
     notes
 }
 
-/// A stamp of the notes an editor draws from `marks` and its folded list
-/// `tails`, which moves when a set lands, when the notes go, and when a tail
-/// pages.
+/// A stamp of the notes an editor draws from `marks`, its folded list
+/// `tails`, and its cursor's note `cursor`, which moves when a set lands,
+/// when the notes go, when a tail pages, and when the cursor's note moves or
+/// reads another path.
 ///
 /// A pane's cache key holds it. A set read from a file's unedited text has
 /// the revision 0, and the stamp of no set differs from that set's stamp.
-pub fn stamp(marks: Option<&LineMarks>, tails: &[ListTailFold]) -> u64 {
+pub fn stamp(
+    marks: Option<&LineMarks>,
+    tails: &[ListTailFold],
+    cursor: Option<(u32, &str)>,
+) -> u64 {
     let mut hasher = DefaultHasher::new();
     marks.map(|marks| marks.revision).hash(&mut hasher);
     tails.len().hash(&mut hasher);
     for tail in tails {
         (tail.total, tail.shown).hash(&mut hasher);
     }
+    cursor.hash(&mut hasher);
     hasher.finish()
 }
 
@@ -252,7 +268,7 @@ fn overlay(notes: &mut Vec<(u32, NoteKind, String, Option<String>)>, line: u32, 
 
 #[cfg(test)]
 mod tests {
-    use super::{LineMarks, LineNote, NoteKind, stamp, with_list_tails};
+    use super::{LineMarks, LineNote, NoteKind, overlaid, stamp};
     use crate::{
         buffer::{BufferId, SharedBuffer, TextBuffer},
         multi_buffer::{MultiBuffer, MultiBufferSnapshot},
@@ -316,7 +332,7 @@ mod tests {
         let notes = marks(&snapshot).notes_in(&snapshot, 0..5);
 
         assert_eq!(
-            with_list_tails(notes, &tails, &snapshot),
+            overlaid(notes, &tails, None, &snapshot),
             owned(&[
                 (0, NoteKind::Quiet, "48,210 items \u{b7} showing 3", None),
                 (
@@ -354,18 +370,50 @@ mod tests {
         };
         let tails = [tail(&snapshot, (0, 6), 500, 3)];
         let paged = [tail(&snapshot, (0, 6), 500, 203)];
-        let first = stamp(Some(&set(0)), &tails);
+        let first = stamp(Some(&set(0)), &tails, None);
 
         assert_eq!(
             [
-                stamp(None, &tails),
-                stamp(Some(&set(1)), &tails),
-                stamp(Some(&set(0)), &paged),
-                stamp(Some(&set(0)), &[]),
-                stamp(Some(&set(0)), &tails),
+                stamp(None, &tails, None),
+                stamp(Some(&set(1)), &tails, None),
+                stamp(Some(&set(0)), &paged, None),
+                stamp(Some(&set(0)), &[], None),
+                stamp(Some(&set(0)), &tails, None),
             ]
             .map(|other| other == first),
             [false, false, false, false, true],
+        );
+    }
+
+    /// The cursor's path takes an unnoted line, and a quiet line in place of
+    /// its note and the note's chip. A warning keeps its line.
+    #[test]
+    fn the_cursor_path_takes_a_line_unless_a_heavier_note_holds_it() {
+        let (_, multi) = buffer(LINES);
+        let snapshot = multi.snapshot();
+        let notes = marks(&snapshot).notes_in(&snapshot, 0..5);
+        let path = |line| (line, NoteKind::Quiet, "$.a.b.c".to_string(), None);
+        let (mut unnoted, mut quiet) = (notes.clone(), notes.clone());
+        unnoted.insert(2, path(2));
+        quiet[1] = path(1);
+
+        assert_eq!(
+            [2, 1, 3].map(|line| overlaid(notes.clone(), &[], Some((line, "$.a.b.c")), &snapshot)),
+            [unnoted, quiet, notes],
+        );
+    }
+
+    /// The stamp moves with the cursor's note, with its line and with its
+    /// path.
+    #[test]
+    fn the_stamp_moves_with_the_cursor_note() {
+        let noted = |cursor| stamp(None, &[], cursor);
+        let first = noted(Some((2, "$.a")));
+
+        assert_eq!(
+            [None, Some((3, "$.a")), Some((2, "$.b")), Some((2, "$.a"))]
+                .map(|cursor| noted(cursor) == first),
+            [false, false, false, true],
         );
     }
 

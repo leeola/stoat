@@ -113,6 +113,10 @@ const NOTES_PER_LINE: usize = 8;
 /// The mark before a schema note, the tree view's up triangle.
 const SCHEMA_NOTE_MARK: &str = "\u{25b2} ";
 
+/// The fewest levels the value under the cursor lies inside the first value
+/// of its line for the cursor line to note the value's path.
+const PATH_NOTE_DEPTH: usize = 3;
+
 /// The chord a problem note's chip shows before the labels of the line's
 /// fixes, as the StructTextErrors board writes it.
 const FIX_CHORD: &str = "Space T a";
@@ -783,9 +787,36 @@ pub fn cursor_path(ws: &Workspace, editor: EditorId) -> Option<String> {
         .get(&editor.buffer_id)
         .and_then(|entry| entry.doc.as_ref());
     match read_path(editor, doc) {
-        Some((.., path)) => Some(path),
-        None => editor.data_path.as_ref().map(|(.., path)| path.clone()),
+        Some((_, _, path, _)) => Some(path),
+        None => editor
+            .data_path
+            .as_ref()
+            .map(|(_, _, path, _)| path.clone()),
     }
+}
+
+/// The note the cursor line of `editor` reads at its end, as the line's
+/// buffer row and the path of the value under the cursor.
+///
+/// Only a value three or more levels inside the first value of its line
+/// takes the note, as [`EditorState::data_path`] records it. The note stands
+/// on the line the cursor stands on with the path the editor holds, as the
+/// status row reads the two. `None` for any other cursor and for an editor
+/// that holds no path.
+pub fn cursor_note(editor: &EditorState) -> Option<(u32, &str)> {
+    let (_, _, path, inline) = editor.data_path.as_ref()?;
+    if !inline {
+        return None;
+    }
+
+    let (_, offset) = cursor_byte(editor);
+    let row = editor
+        .display_map
+        .buffer_snapshot()
+        .rope()
+        .offset_to_point(offset)
+        .row;
+    Some((row, path))
 }
 
 /// Shows a page more of the folded tail of the list that closes on buffer row
@@ -927,20 +958,47 @@ fn locate(
 }
 
 /// The path under `editor`'s cursor in `doc`, with the buffer version and
-/// cursor offset it reads at, or `None` where the editor keeps the path it
-/// holds.
+/// cursor offset it reads at and whether the cursor line notes it, or `None`
+/// where the editor keeps the path it holds.
 ///
 /// The editor keeps a path that reads its cursor where it stands, and keeps
 /// any path while `doc` is of another version than its buffer's, since the
 /// parse of that version is out.
-fn read_path(editor: &EditorState, doc: Option<&(u64, Arc<Doc>)>) -> Option<(u64, usize, String)> {
+///
+/// The line notes a path [`PATH_NOTE_DEPTH`] or more levels inside the node
+/// that the line's first non-blank byte reads. That byte reads the value of
+/// a key the line opens on, so a line of one key and a scalar notes nothing.
+fn read_path(
+    editor: &EditorState,
+    doc: Option<&(u64, Arc<Doc>)>,
+) -> Option<(u64, usize, String, bool)> {
     let (version, offset) = cursor_byte(editor);
     let held = editor
         .data_path
         .as_ref()
-        .is_some_and(|&(at, from, _)| (at, from) == (version, offset));
+        .is_some_and(|&(at, from, ..)| (at, from) == (version, offset));
     let (_, standing) = doc.filter(|(parsed, _)| !held && *parsed == version)?;
-    Some((version, offset, standing.path_at(offset)))
+
+    let node = standing.node_at(offset);
+    let first = first_non_blank(editor.display_map.buffer_snapshot().rope(), offset);
+    let inside = depth(&node).saturating_sub(depth(&standing.node_at(first)));
+    Some((version, offset, node.path(), inside >= PATH_NOTE_DEPTH))
+}
+
+/// The offset of the first byte of the line of `offset` in `rope` that is not
+/// a blank, or of the line's end where the line holds only blanks.
+fn first_non_blank(rope: &Rope, offset: usize) -> usize {
+    let start = offset - rope.offset_to_point(offset).column as usize;
+    let blanks = rope
+        .chars_at(start)
+        .take_while(|c| matches!(c, ' ' | '\t'))
+        .count();
+    start + blanks
+}
+
+/// How many nodes hold `node`, 0 for the root.
+fn depth(node: &NodeRef) -> usize {
+    iter::successors(node.parent(), NodeRef::parent).count()
 }
 
 /// The buffer version `editor` reads and the byte offset of its newest

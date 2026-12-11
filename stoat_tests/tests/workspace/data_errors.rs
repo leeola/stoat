@@ -6,6 +6,7 @@ use std::{
 use stoat::{
     action_handlers, app,
     host::FsHost,
+    pane::View,
     structured, table,
     test_harness::{TestHarness, editor},
 };
@@ -23,6 +24,10 @@ const ERRORS: &str = "{\"a\": 1 \"b\": 2,}";
 /// stands at row 2, column 22, each counted from 0.
 const ORDERS: &str =
     "[\n  {\"id\": 1, \"status\": \"paid\"},\n  {\"id\": 2, \"status\": \"sent\"}\n]\n";
+
+/// A record of one key on one line. Its `1`, at column 26, stands six levels
+/// inside it.
+const DEEP: &str = "{\"a\":{\"b\":{\"c\":[{\"d\":{\"e\":1}}]}}}\n";
 
 /// The settings file of the StructTextErrors board, which breaks JSON nine
 /// times and holds one comment.
@@ -154,6 +159,28 @@ fn copied(h: &TestHarness) -> (Vec<String>, Option<String>) {
 fn copy_told(writes: &[&str], status: &str) -> (Vec<String>, Option<String>) {
     let writes = writes.iter().map(ToString::to_string).collect();
     (writes, Some(status.to_string()))
+}
+
+/// The first text row each editor pane draws in a fresh frame, in pane
+/// order, without its trailing blanks.
+fn first_rows(h: &mut TestHarness) -> Vec<String> {
+    h.snapshot();
+    let ws = h.stoat.active_workspace();
+    let buf = h.rendered_buffer();
+    ws.panes
+        .split_pane_ids()
+        .into_iter()
+        .filter_map(|pane| match ws.panes.pane(pane).view {
+            View::Editor(editor) => ws.editors[editor].text_rect,
+            _ => None,
+        })
+        .map(|text| {
+            let row: String = (text.left()..text.right())
+                .map(|x| buf[(x, text.y)].symbol())
+                .collect();
+            row.trim_end().to_string()
+        })
+        .collect()
 }
 
 /// The bytes of the focused buffer that each diagnostic standing for `path`
@@ -666,5 +693,27 @@ fn a_copy_before_the_pumps_run_reads_the_cursor_where_it_stands() {
     assert_eq!(
         copied(&h),
         copy_told(&["$[1].status"], "copied $[1].status"),
+    );
+}
+
+/// The cursor line of a value six levels inside a one-line record notes the
+/// value's path in place of the record's size. The other pane over the file,
+/// its cursor on the same value, keeps the size, since only the focused pane
+/// notes its cursor's path.
+#[test]
+fn a_cursor_deep_in_a_one_line_value_notes_its_path() {
+    let mut h = TestHarness::with_size(160, 20);
+    open(&mut h, "deep.json", DEEP);
+    h.type_keys("2 6 l");
+    action_handlers::dispatch(&mut h.stoat, &SplitRight);
+    h.settle();
+    let line = DEEP.trim_end();
+
+    assert_eq!(
+        first_rows(&mut h),
+        [
+            format!("{line}   object \u{b7} 1 key"),
+            format!("{line}   $.a.b.c[0].d.e"),
+        ],
     );
 }

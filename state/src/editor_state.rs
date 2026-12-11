@@ -446,7 +446,11 @@ pub struct EditorState {
     /// while the parse of an edit is out the editor keeps the path it holds.
     /// `None` before a document of the buffer's text lands and while the
     /// buffer does not show in Data View. Transient state, not persisted.
-    pub data_path: Option<(u64, usize, String)>,
+    ///
+    /// The fourth element says whether the value lies three or more levels
+    /// inside the first value of its line, where the line's text buries the
+    /// path, so the cursor line notes the path at its end.
+    pub data_path: Option<(u64, usize, String, bool)>,
     /// The creases the structured store made from the fold ranges of the last
     /// document parsed from the editor's buffer, with a hash of the ranges they
     /// were made from.

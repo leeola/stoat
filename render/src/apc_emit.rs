@@ -1468,7 +1468,7 @@ pub fn emit_smooth_scroll(stoat: &mut Stoat) {
             eol_page_stamp(editor.eol_cursor, &spans),
             blame,
             blame_selected.filter(|_| !split_gutter),
-            line_marks::stamp(editor.marks.as_deref(), &editor.list_tails),
+            line_marks::stamp(editor.marks.as_deref(), &editor.list_tails, None),
         );
         // A conflict page draws the chip menu's pick buttons, which change no
         // buffer or paint version, so the open menu joins the page's version.
@@ -2256,7 +2256,7 @@ pub fn emit_smooth_scroll(stoat: &mut Stoat) {
                 0,
                 None,
                 None,
-                line_marks::stamp(editor.marks.as_deref(), &editor.list_tails),
+                line_marks::stamp(editor.marks.as_deref(), &editor.list_tails, None),
             );
             // A step between two matches in one file moves the mark and leaves
             // the text as it was, so the mark's line versions the pages too.

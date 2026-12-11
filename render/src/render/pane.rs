@@ -4801,7 +4801,10 @@ fn editor_status_info(
         table: None,
         data,
         parse: editor.parse.clone(),
-        path: editor.data_path.as_ref().map(|(.., path)| path.clone()),
+        path: editor
+            .data_path
+            .as_ref()
+            .map(|(_, _, path, _)| path.clone()),
         lines,
     }
 }

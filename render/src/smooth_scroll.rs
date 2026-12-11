@@ -664,6 +664,8 @@ fn page_fold_chips(
 
 /// The notes of the gutter's [`PageGutter::marks`] and its folded list tails
 /// on the lines that display rows `rows` of a page end, in line order.
+///
+/// A page carries no cursor, so it draws no cursor's note.
 fn page_notes(
     snapshot: &DisplaySnapshot,
     rows: Range<u32>,
@@ -672,6 +674,7 @@ fn page_notes(
     line_marks::notes_in_view(
         gutter.marks.as_deref(),
         &gutter.list_tails,
+        None,
         snapshot,
         rows.start,
         rows.end,
