@@ -4,20 +4,25 @@ use std::{
     path::{Path, PathBuf},
 };
 use stoat::{
-    action_handlers,
+    action_handlers, app,
     host::FsHost,
     structured, table,
     test_harness::{TestHarness, editor},
 };
 use stoat_action::{
-    ApplyDataFix, ApplyDataFixes, FocusLeft, SaveBuffer, ShowDataView, ShowText, SplitRight,
-    TableView,
+    ApplyDataFix, ApplyDataFixes, CopyDataPath, FocusLeft, SaveBuffer, ShowDataView, ShowText,
+    SplitRight, TableView,
 };
 use stoat_text::Point;
 
 /// A JSON object missing the comma after its first entry, with a trailing
 /// comma after its last.
 const ERRORS: &str = "{\"a\": 1 \"b\": 2,}";
+
+/// Two orders, one a line. The opening quote of the second order's status
+/// stands at row 2, column 22, each counted from 0.
+const ORDERS: &str =
+    "[\n  {\"id\": 1, \"status\": \"paid\"},\n  {\"id\": 2, \"status\": \"sent\"}\n]\n";
 
 /// The settings file of the StructTextErrors board, which breaks JSON nine
 /// times and holds one comment.
@@ -138,6 +143,17 @@ fn outcome(h: &TestHarness) -> (String, Option<String>) {
 /// An [`outcome`] of `text` under the status `status`.
 fn told(text: &str, status: &str) -> (String, Option<String>) {
     (text.to_string(), Some(status.to_string()))
+}
+
+/// What the system clipboard took, with the status line's message.
+fn copied(h: &TestHarness) -> (Vec<String>, Option<String>) {
+    (h.fake_clipboard().writes(), h.stoat.pending_message.clone())
+}
+
+/// A [`copied`] of the clipboard writes `writes` under the status `status`.
+fn copy_told(writes: &[&str], status: &str) -> (Vec<String>, Option<String>) {
+    let writes = writes.iter().map(ToString::to_string).collect();
+    (writes, Some(status.to_string()))
 }
 
 /// The bytes of the focused buffer that each diagnostic standing for `path`
@@ -542,5 +558,113 @@ fn a_fix_in_a_csv_excerpt_sets_a_status() {
     assert_eq!(
         outcome(&h),
         told("a,b\n1,2,3\n", "no data view for this file")
+    );
+}
+
+/// The copy chord puts the path of the value under the cursor on the system
+/// clipboard, and the status reads what it copied.
+#[test]
+fn the_copy_chord_puts_the_cursor_path_on_the_clipboard() {
+    let mut h = TestHarness::with_size(120, 30);
+    open(&mut h, "orders.json", ORDERS);
+    h.type_keys("j j 2 2 l space T y");
+
+    assert_eq!(
+        copied(&h),
+        copy_told(&["$[1].status"], "copied $[1].status"),
+    );
+}
+
+/// The copy chord in the tree copies the path of the cursor's row, as the
+/// tree's status place reads it.
+///
+/// The tree opens on the value under the text cursor, and its cursor moves a
+/// row up before the copy, so the copy reads the tree rather than the text.
+#[test]
+fn the_copy_chord_in_the_tree_copies_the_row_path() {
+    let mut h = TestHarness::with_size(120, 30);
+    open(&mut h, "orders.json", ORDERS);
+    h.type_keys("j j 2 2 l space T c");
+    h.settle();
+    h.type_keys("k space T y");
+    let ws = h.stoat.active_workspace();
+    let place = table::status(ws.focused_table().expect("a table"), false).place;
+
+    assert_eq!(
+        (copied(&h), place),
+        (
+            copy_told(&["$[1].id"], "copied $[1].id"),
+            Some("$[1].id".to_string()),
+        ),
+    );
+}
+
+/// A focus that shows no path copies nothing and says so.
+///
+/// A Rust file is no data. A data file shown as text reads no value under
+/// the cursor, even while a table in another pane keeps its document, and
+/// neither does a table's grid. A file whose first parse is still out has no
+/// document to read. The copy runs as the palette runs it, since the chord's
+/// `Space T` stands only on a data file or a table.
+#[test]
+fn a_copy_where_no_path_shows_sets_a_status() {
+    let rust: fn(&mut TestHarness) = |h| {
+        open(h, "main.rs", "fn main() {}\n");
+    };
+    let text: fn(&mut TestHarness) = |h| {
+        open(h, "orders.json", ORDERS);
+        action_handlers::dispatch(&mut h.stoat, &ShowText);
+        h.settle();
+    };
+    let text_beside_a_table: fn(&mut TestHarness) = |h| {
+        open(h, "orders.json", ORDERS);
+        action_handlers::dispatch(&mut h.stoat, &SplitRight);
+        action_handlers::dispatch(&mut h.stoat, &TableView);
+        h.settle();
+        h.stoat.active_workspace_mut().panes.focus_next();
+        action_handlers::dispatch(&mut h.stoat, &ShowText);
+        h.settle();
+    };
+    let grid: fn(&mut TestHarness) = |h| {
+        open(h, "orders.json", ORDERS);
+        for _ in 0..2 {
+            h.type_keys("space T c");
+            h.settle();
+        }
+    };
+    let parsing: fn(&mut TestHarness) = |h| {
+        open(h, "orders.json", ORDERS);
+        action_handlers::dispatch(&mut h.stoat, &ShowText);
+        h.settle();
+        action_handlers::dispatch(&mut h.stoat, &ShowDataView);
+        h.hold_blocking();
+        h.settle();
+    };
+    let outcomes: Vec<_> = [rust, text, text_beside_a_table, grid, parsing]
+        .into_iter()
+        .map(|setup| {
+            let mut h = TestHarness::with_size(120, 30);
+            setup(&mut h);
+            action_handlers::dispatch(&mut h.stoat, &CopyDataPath);
+            copied(&h)
+        })
+        .collect();
+
+    assert_eq!(outcomes, vec![copy_told(&[], "no path here"); 5]);
+}
+
+/// A copy that keys of one batch bring before the pumps read the moved
+/// cursor copies the path of the value the cursor moved to.
+#[test]
+fn a_copy_before_the_pumps_run_reads_the_cursor_where_it_stands() {
+    let mut h = TestHarness::with_size(120, 30);
+    open(&mut h, "orders.json", ORDERS);
+    let editor = app::focused_editor_mut(&mut h.stoat).expect("an editor");
+    editor::place_cursor(editor, 2, 22);
+    action_handlers::dispatch(&mut h.stoat, &CopyDataPath);
+
+    assert_eq!(
+        copied(&h),
+        copy_told(&["$[1].status"], "copied $[1].status"),
     );
 }

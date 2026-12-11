@@ -1,4 +1,4 @@
-//! The keys that write the fixes of a data file's problems into its text.
+//! The keys that act on what the parse of a data file found.
 //!
 //! A reader of a JSON, NDJSON, RON, or YAML file records each place where the
 //! text breaks its format, and most of those problems carry a fix, an edit
@@ -6,12 +6,17 @@
 //! their fixes. One key applies the chip's fixes and another every fix that
 //! writes what the text certainly means, so a broken file mends without
 //! retyping it.
+//!
+//! The parse also places each value at a path, such as `$[1].status`, which
+//! the status row reads for the value under the cursor. A third key copies
+//! that path.
 
 use super::table::NO_DATA_VIEW;
 use crate::{
     app::{self, Stoat, UpdateEffect},
     data_view::{self, DataKind, Presentation},
     editor_state::EditorId,
+    host::{self, ClipboardKind},
     kit::{
         doc::{Doc, problem},
         edit::TextEdit,
@@ -32,6 +37,8 @@ const READ_ONLY: &str = "read only";
 const NO_LINE_FIX: &str = "no fix on this line";
 
 const NO_SAFE_FIX: &str = "no safe fixes";
+
+const NO_PATH: &str = "no path here";
 
 /// Write the fixes of the focused Structured Text's problems into its buffer
 /// as one undo step.
@@ -62,11 +69,7 @@ pub(super) fn fix(stoat: &mut Stoat, all: bool) -> UpdateEffect {
 fn fixes(stoat: &Stoat, all: bool) -> Result<(BufferId, Vec<TextEdit>), &'static str> {
     let ws = stoat.active_workspace();
     let (editor, buffer) = stoat.focused_editor_ids().ok_or(NO_DATA_VIEW)?;
-    let structured_view = matches!(
-        data_view::presented(&ws.buffers, &stoat.settings.data_view_open, buffer),
-        Some((format, Presentation::DataView)) if format.kind() == DataKind::StructuredText
-    );
-    if !structured_view {
+    if !shows_structured_text(stoat, buffer) {
         return Err(NO_DATA_VIEW);
     }
     if ws.buffers.read_only(buffer).is_some() {
@@ -156,4 +159,52 @@ fn apply(stoat: &Stoat, buffer: BufferId, edits: &[TextEdit]) {
     if was_open {
         source.begin_group(selections);
     }
+}
+
+/// Copy the path of the value under the focused cursor to the system
+/// clipboard.
+///
+/// Structured Text in Data View copies the path its status row reads, and a
+/// tree copies its cursor row's path, each behind a `$`. The status then
+/// reads `copied` and the path. Any other focus, and a file whose first parse
+/// is still out, copies nothing and sets a status that says so.
+pub(super) fn copy_path(stoat: &mut Stoat) -> UpdateEffect {
+    let status = match focused_path(stoat) {
+        Some(path) => {
+            host::clipboard_copy(
+                stoat.clipboard_host().as_ref(),
+                stoat.env_host().as_ref(),
+                ClipboardKind::System,
+                &path,
+            );
+            format!("copied {path}")
+        },
+        None => NO_PATH.to_string(),
+    };
+    stoat.set_status(status);
+    UpdateEffect::Redraw
+}
+
+/// The path [`copy_path`] copies from the focus, or `None` for a focus that
+/// shows none.
+fn focused_path(stoat: &Stoat) -> Option<String> {
+    let ws = stoat.active_workspace();
+    if let Some(table) = ws.focused_table() {
+        return table.tree_path();
+    }
+    let (editor, buffer) = stoat.focused_editor_ids()?;
+    if !shows_structured_text(stoat, buffer) {
+        return None;
+    }
+    structured::cursor_path(ws, editor)
+}
+
+/// Whether `buffer` shows as Structured Text in Data View, where the notes,
+/// fixes, and paths of its parse show.
+fn shows_structured_text(stoat: &Stoat, buffer: BufferId) -> bool {
+    let buffers = &stoat.active_workspace().buffers;
+    matches!(
+        data_view::presented(buffers, &stoat.settings.data_view_open, buffer),
+        Some((format, Presentation::DataView)) if format.kind() == DataKind::StructuredText
+    )
 }

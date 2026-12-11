@@ -622,6 +622,7 @@ action_kinds! {
     CycleDataView,
     ApplyDataFix,
     ApplyDataFixes,
+    CopyDataPath,
     TableCellEdit,
     TableCellCancel,
     TableCellCommit,

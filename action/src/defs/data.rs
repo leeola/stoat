@@ -93,3 +93,18 @@ define_action!(
      status that says so.",
     ActionPriority::Common
 );
+
+define_action!(
+    CopyDataPathDef,
+    CopyDataPath,
+    "CopyDataPath",
+    ActionKind::CopyDataPath,
+    "copy the path of the value under the cursor",
+    "Copy the path of the value under the cursor, such as $[1].status, to \
+     the system clipboard, from a JSON, NDJSON, RON, or YAML file shown in \
+     Data View or from the tree of its records. The status then reads the \
+     path it copied. A file shown as text, a table's grid, a file that is \
+     not data, and a file whose first parse is still out have no path, and \
+     the status says so.",
+    ActionPriority::Common
+);

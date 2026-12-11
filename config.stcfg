@@ -2423,6 +2423,7 @@ on key {
         i -> [TableImport(), SetMode(normal)] "import to DuckDB";
         a -> [ApplyDataFix(), SetMode(normal)] "fix line";
         A -> [ApplyDataFixes(), SetMode(normal)] "fix all";
+        y -> [CopyDataPath(), SetMode(normal)] "copy path";
     }
     # The goto chord. `a` mirrors the normal-mode `g a` so both spellings of
     # goto reach the last buffer, and n/p repeat the change hops that the

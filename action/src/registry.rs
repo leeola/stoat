@@ -26,7 +26,8 @@ use crate::{
             ConflictPickTheirsLine, ConflictPrevChunk, ConflictPrevFile, ConflictResetChunk,
         },
         data::{
-            ApplyDataFix, ApplyDataFixes, CycleDataView, ShowDataView, ShowText, ToggleDataView,
+            ApplyDataFix, ApplyDataFixes, CopyDataPath, CycleDataView, ShowDataView, ShowText,
+            ToggleDataView,
         },
         diff_changes::{
             CloseDiffChanges, DiffChanges, DiffChangesCollapse, DiffChangesExpandAll,
@@ -1159,6 +1160,7 @@ fn init() -> HashMap<&'static str, RegistryEntry> {
     add(CycleDataView::DEF, |_| Ok(Box::new(CycleDataView)));
     add(ApplyDataFix::DEF, |_| Ok(Box::new(ApplyDataFix)));
     add(ApplyDataFixes::DEF, |_| Ok(Box::new(ApplyDataFixes)));
+    add(CopyDataPath::DEF, |_| Ok(Box::new(CopyDataPath)));
     add(TableCellEdit::DEF, |_| Ok(Box::new(TableCellEdit)));
     add(TableCellCancel::DEF, |_| Ok(Box::new(TableCellCancel)));
     add(TableCellCommit::DEF, |_| Ok(Box::new(TableCellCommit)));
@@ -1940,6 +1942,7 @@ mod tests {
         "CycleDataView",
         "ApplyDataFix",
         "ApplyDataFixes",
+        "CopyDataPath",
         "TableCellEdit",
         "TableCellCancel",
         "TableCellCommit",
@@ -2723,7 +2726,8 @@ mod tests {
         // + 1 CycleDataView.
         // + 1 ToggleFold.
         // + 2 ApplyDataFix/ApplyDataFixes.
-        assert_eq!(all().count(), 607);
+        // + 1 CopyDataPath.
+        assert_eq!(all().count(), 608);
     }
 
     #[test]

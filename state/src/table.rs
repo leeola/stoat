@@ -1515,6 +1515,14 @@ impl TableState {
             .set_block_cursor(offset.min(buffer.rope().len()), buffer);
     }
 
+    /// The path of the value under the tree's cursor behind a `$`, such as
+    /// `$[1].status`, or `None` under the grid layout and on the root row.
+    pub fn tree_path(&self) -> Option<String> {
+        self.tree_row()
+            .filter(|row| !row.path.is_empty())
+            .map(|row| format!("${}", row.path))
+    }
+
     /// Open the tree row under the cursor, or move to its first child when it
     /// is open already.
     ///
@@ -4105,11 +4113,7 @@ pub fn status(table: &TableState, compressed: bool) -> TableStatus {
                     },
                 }
             }),
-        TableLayout::Tree => table
-            .tree
-            .get(table.tree_cursor)
-            .filter(|row| !row.path.is_empty())
-            .map(|row| format!("${}", row.path)),
+        TableLayout::Tree => table.tree_path(),
     };
 
     if let Some(catalog) = &table.catalog {

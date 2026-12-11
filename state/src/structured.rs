@@ -767,6 +767,27 @@ pub fn standing_doc(ws: &Workspace, buffer: BufferId) -> Option<Arc<Doc>> {
     }
 }
 
+/// The path of the value under the cursor of `editor`, an editor of a buffer
+/// shown in Data View.
+///
+/// It reads as [`EditorState::data_path`] does once [`pump`] has read the
+/// cursor where it stands, so it holds for a cursor that moved since the last
+/// pump, as the keys of one batch move it. While the parse of an edit is out
+/// it reads the path the editor holds, and before a document of the buffer
+/// lands it reads `None`.
+pub fn cursor_path(ws: &Workspace, editor: EditorId) -> Option<String> {
+    let editor = ws.editors.get(editor)?;
+    let doc = ws
+        .structured
+        .entries
+        .get(&editor.buffer_id)
+        .and_then(|entry| entry.doc.as_ref());
+    match read_path(editor, doc) {
+        Some((.., path)) => Some(path),
+        None => editor.data_path.as_ref().map(|(.., path)| path.clone()),
+    }
+}
+
 /// Shows a page more of the folded tail of the list that closes on buffer row
 /// `row` of `editor`, as the fold key does on that list's closing line.
 ///
@@ -899,16 +920,27 @@ fn locate(
         .values_mut()
         .filter(|editor| editor.buffer_id == buffer)
     {
-        let (version, offset) = cursor_byte(editor);
-        let held = editor
-            .data_path
-            .as_ref()
-            .is_some_and(|&(at, from, _)| (at, from) == (version, offset));
-        let Some((_, standing)) = doc.filter(|(parsed, _)| !held && *parsed == version) else {
-            continue;
-        };
-        editor.data_path = Some((version, offset, standing.path_at(offset)));
+        if let Some(read) = read_path(editor, doc) {
+            editor.data_path = Some(read);
+        }
     }
+}
+
+/// The path under `editor`'s cursor in `doc`, with the buffer version and
+/// cursor offset it reads at, or `None` where the editor keeps the path it
+/// holds.
+///
+/// The editor keeps a path that reads its cursor where it stands, and keeps
+/// any path while `doc` is of another version than its buffer's, since the
+/// parse of that version is out.
+fn read_path(editor: &EditorState, doc: Option<&(u64, Arc<Doc>)>) -> Option<(u64, usize, String)> {
+    let (version, offset) = cursor_byte(editor);
+    let held = editor
+        .data_path
+        .as_ref()
+        .is_some_and(|&(at, from, _)| (at, from) == (version, offset));
+    let (_, standing) = doc.filter(|(parsed, _)| !held && *parsed == version)?;
+    Some((version, offset, standing.path_at(offset)))
 }
 
 /// The buffer version `editor` reads and the byte offset of its newest
