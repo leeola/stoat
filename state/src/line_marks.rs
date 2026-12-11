@@ -41,6 +41,10 @@ pub struct LineNote {
     pub at: Anchor,
     pub kind: NoteKind,
     pub text: String,
+    /// The words of the chip a view draws after the note, such as `Space T
+    /// a remove`, a fix chord and the labels of the fixes for what the note
+    /// reports.
+    pub chip: Option<String>,
 }
 
 /// The notes one source read from one version of a buffer's text.
@@ -104,10 +108,11 @@ impl LineMarks {
     }
 
     /// The note of each line of `rows` that has one, in line order, with its
-    /// kind and its text.
+    /// kind, its text, and its chip.
     ///
     /// Of several notes on one line, the heaviest kind wins, and the texts of
-    /// the notes of that kind join with ` · ` in anchor order.
+    /// the notes of that kind join with ` · ` in anchor order. The line's
+    /// chip is the first chip among those notes.
     ///
     /// Costs a binary search over the set, with an anchor resolve a step, and
     /// then one resolve for each note on the lines of `rows`.
@@ -115,12 +120,12 @@ impl LineMarks {
         &self,
         snapshot: &MultiBufferSnapshot,
         rows: Range<u32>,
-    ) -> Vec<(u32, NoteKind, String)> {
+    ) -> Vec<(u32, NoteKind, String, Option<String>)> {
         let rope = snapshot.rope();
         let line = |note: &LineNote| rope.offset_to_point(snapshot.resolve_anchor(&note.at)).row;
         let first = self.notes.partition_point(|note| line(note) < rows.start);
 
-        let mut lines: Vec<(u32, NoteKind, String)> = Vec::new();
+        let mut lines: Vec<(u32, NoteKind, String, Option<String>)> = Vec::new();
         for note in &self.notes[first..] {
             let row = line(note);
             if row >= rows.end {
@@ -128,15 +133,18 @@ impl LineMarks {
             }
 
             match lines.last_mut() {
-                Some((last, kind, text)) if *last == row => {
+                Some((last, kind, text, chip)) if *last == row => {
                     if note.kind > *kind {
-                        (*kind, *text) = (note.kind, note.text.clone());
+                        (*kind, *text, *chip) = (note.kind, note.text.clone(), note.chip.clone());
                     } else if note.kind == *kind {
                         text.push_str(" \u{b7} ");
                         text.push_str(&note.text);
+                        if chip.is_none() {
+                            chip.clone_from(&note.chip);
+                        }
                     }
                 },
-                _ => lines.push((row, note.kind, note.text.clone())),
+                _ => lines.push((row, note.kind, note.text.clone(), note.chip.clone())),
             }
         }
         lines
@@ -188,16 +196,16 @@ impl LineMarks {
 ///
 /// The list's opening line reads how many items the list holds and shows, such
 /// as `48,210 items · showing 3`, in place of its size note. Its closing line
-/// reads how many stand folded and how to open them. A tail's note is quiet,
-/// so a heavier note on its line keeps the line.
+/// reads how many stand folded and how to open them. A tail's note is quiet
+/// and has no chip, so a heavier note on its line keeps the line.
 ///
 /// The lines are those of the tails' anchors in `snapshot`, whether or not
 /// `notes` were read for them, so a caller draws only the lines it reads.
 pub fn with_list_tails(
-    mut notes: Vec<(u32, NoteKind, String)>,
+    mut notes: Vec<(u32, NoteKind, String, Option<String>)>,
     tails: &[ListTailFold],
     snapshot: &MultiBufferSnapshot,
-) -> Vec<(u32, NoteKind, String)> {
+) -> Vec<(u32, NoteKind, String, Option<String>)> {
     let rope = snapshot.rope();
     let line = |at: &Anchor| rope.offset_to_point(snapshot.resolve_anchor(at)).row;
     for tail in tails {
@@ -232,13 +240,13 @@ pub fn stamp(marks: Option<&LineMarks>, tails: &[ListTailFold]) -> u64 {
     hasher.finish()
 }
 
-/// Sets `text` as the quiet note of `line` in `notes`, unless a heavier note
-/// stands there.
-fn overlay(notes: &mut Vec<(u32, NoteKind, String)>, line: u32, text: String) {
+/// Sets `text` as the quiet note of `line` in `notes`, with no chip, unless a
+/// heavier note stands there.
+fn overlay(notes: &mut Vec<(u32, NoteKind, String, Option<String>)>, line: u32, text: String) {
     match notes.binary_search_by_key(&line, |(line, ..)| *line) {
         Ok(index) if notes[index].1 > NoteKind::Quiet => {},
-        Ok(index) => notes[index] = (line, NoteKind::Quiet, text),
-        Err(index) => notes.insert(index, (line, NoteKind::Quiet, text)),
+        Ok(index) => notes[index] = (line, NoteKind::Quiet, text, None),
+        Err(index) => notes.insert(index, (line, NoteKind::Quiet, text, None)),
     }
 }
 
@@ -259,8 +267,9 @@ mod tests {
     /// Five lines of two chars each, with notes on lines 0, 1, 3, and 4.
     const LINES: &str = "aa\nbb\ncc\ndd\nee\n";
 
-    /// A view of lines 1 to 3 reads line 1's two quiet notes joined and line
-    /// 3's warning over its quiet note, and leaves out lines 0 and 4.
+    /// A view of lines 1 to 3 reads line 1's three quiet notes joined, with the
+    /// chip of the second, the first that has one, and line 3's warning over
+    /// its quiet note, without that note's chip. It leaves out lines 0 and 4.
     #[test]
     fn notes_in_answers_the_rows_in_view_with_the_highest_kind() {
         let (_, multi) = buffer(LINES);
@@ -268,10 +277,15 @@ mod tests {
 
         assert_eq!(
             marks.notes_in(&multi.snapshot(), 1..4),
-            [
-                (1, NoteKind::Quiet, "2 items \u{b7} empty array".to_string()),
-                (3, NoteKind::Warning, "only in 2 of 3".to_string()),
-            ],
+            owned(&[
+                (
+                    1,
+                    NoteKind::Quiet,
+                    "2 items \u{b7} empty array \u{b7} 3 keys",
+                    Some("open")
+                ),
+                (3, NoteKind::Warning, "only in 2 of 3", None),
+            ]),
         );
     }
 
@@ -284,7 +298,7 @@ mod tests {
 
         assert_eq!(
             marks.notes_in(&multi.snapshot(), 0..2),
-            [(1, NoteKind::Quiet, "root".to_string())],
+            owned(&[(1, NoteKind::Quiet, "root", None)]),
         );
     }
 
@@ -303,18 +317,28 @@ mod tests {
 
         assert_eq!(
             with_list_tails(notes, &tails, &snapshot),
-            [
-                (0, NoteKind::Quiet, "48,210 items \u{b7} showing 3"),
-                (1, NoteKind::Quiet, "2 items \u{b7} empty array"),
+            owned(&[
+                (0, NoteKind::Quiet, "48,210 items \u{b7} showing 3", None),
+                (
+                    1,
+                    NoteKind::Quiet,
+                    "2 items \u{b7} empty array \u{b7} 3 keys",
+                    Some("open")
+                ),
                 (
                     2,
                     NoteKind::Quiet,
-                    "\u{2026} 48,207 folded \u{b7} z a opens \u{b7} a page at a time"
+                    "\u{2026} 48,207 folded \u{b7} z a opens \u{b7} a page at a time",
+                    None,
                 ),
-                (3, NoteKind::Warning, "only in 2 of 3"),
-                (4, NoteKind::Error, "past the view"),
-            ]
-            .map(|(line, kind, text)| (line, kind, text.to_string())),
+                (3, NoteKind::Warning, "only in 2 of 3", None),
+                (
+                    4,
+                    NoteKind::Error,
+                    "past the view",
+                    Some("Space T a remove")
+                ),
+            ]),
         );
     }
 
@@ -466,25 +490,45 @@ mod tests {
         (shared.clone(), MultiBuffer::singleton(shared))
     }
 
-    /// A set over [`LINES`] with a quiet note on line 0, two on line 1, a
-    /// quiet note and a warning on line 3, and an error on line 4.
+    /// A set over [`LINES`] with a quiet note on line 0, two on line 1, the
+    /// second with a chip, a quiet note with a chip and a warning on line 3,
+    /// and an error with a chip on line 4.
     fn marks(snapshot: &MultiBufferSnapshot) -> LineMarks {
-        let note = |offset, kind, text: &str| LineNote {
+        let note = |offset, kind, text: &str, chip: Option<&str>| LineNote {
             at: snapshot.anchor_at(offset, Bias::Right),
             kind,
             text: text.to_string(),
+            chip: chip.map(str::to_string),
         };
         LineMarks {
             revision: 1,
             notes: vec![
-                note(0, NoteKind::Quiet, "root"),
-                note(3, NoteKind::Quiet, "2 items"),
-                note(4, NoteKind::Quiet, "empty array"),
-                note(9, NoteKind::Quiet, "7 keys"),
-                note(10, NoteKind::Warning, "only in 2 of 3"),
-                note(12, NoteKind::Error, "past the view"),
+                note(0, NoteKind::Quiet, "root", None),
+                note(3, NoteKind::Quiet, "2 items", None),
+                note(4, NoteKind::Quiet, "empty array", Some("open")),
+                note(5, NoteKind::Quiet, "3 keys", Some("fold")),
+                note(9, NoteKind::Quiet, "7 keys", Some("expand")),
+                note(10, NoteKind::Warning, "only in 2 of 3", None),
+                note(
+                    12,
+                    NoteKind::Error,
+                    "past the view",
+                    Some("Space T a remove"),
+                ),
             ],
             ..LineMarks::default()
         }
+    }
+
+    /// Each of `notes` as `notes_in` answers it, its texts owned.
+    fn owned(
+        notes: &[(u32, NoteKind, &str, Option<&str>)],
+    ) -> Vec<(u32, NoteKind, String, Option<String>)> {
+        notes
+            .iter()
+            .map(|&(line, kind, text, chip)| {
+                (line, kind, text.to_string(), chip.map(str::to_string))
+            })
+            .collect()
     }
 }

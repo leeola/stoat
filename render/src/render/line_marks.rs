@@ -6,6 +6,9 @@
 //! takes it in italic cells, [`EOL_MESSAGE_GAP`] cells past the text, where a
 //! diagnostic's message would otherwise stand.
 //!
+//! A note that reports a problem with a fix ends in a chip that shows the
+//! fix's chord and label. The chip keeps its room where the note is cut.
+//!
 //! The live grid and a pooled page both draw them, so a page reads the same
 //! notes as the grid it stands in for.
 //!
@@ -39,15 +42,80 @@ use stoat_text::Rope;
 use stoat_widgets::{
     ApcScene,
     bar::{Bar, BarBatch},
-    text_run::TextRun,
+    text_run::{self, TextRun},
 };
 
 /// The board px between the end of a line's text and its note.
 const NOTE_GAP_PX: u16 = 24;
 
+/// The board px between the end of a note and its fix chip.
+const CHIP_GAP_PX: u16 = 10;
+
+/// The board px between a fix chip's box and its label, on each side.
+const CHIP_PAD_PX: u16 = 5;
+
 /// The cells a continuation row's wrap mark and the space after it take, at
 /// the end of the row's indent.
 const WRAP_MARK_CELLS: u32 = 2;
+
+/// A fix chip as a pixel note draws it after its run, a box 14 px tall with a
+/// 4 px radius, 2 px under its row's top, and its label at the small type 5 px
+/// inside it.
+struct FixChip<'a> {
+    label: &'a str,
+    fg: [u8; 3],
+    bg: [u8; 3],
+    scale: u16,
+    metrics: RowMetrics,
+}
+
+impl FixChip<'_> {
+    /// The sixteenths the chip takes after its note's end, its gap and its
+    /// box.
+    fn reach(&self) -> u32 {
+        u32::from(self.metrics.cols(CHIP_GAP_PX)) + u32::from(self.width())
+    }
+
+    /// The width of the chip's box, its label's advance and a pad each side.
+    fn width(&self) -> u16 {
+        text_run::advance_sixteenths(self.label.chars().count(), self.scale)
+            .saturating_add(self.metrics.cols(2 * CHIP_PAD_PX))
+    }
+
+    /// Draw the chip on `row` after a note whose run ends `end` sixteenths from
+    /// the row's left.
+    fn render(&self, end: u32, row: Rect, buf: &mut Buffer, scene: &mut ApcScene) {
+        let x = end + u32::from(self.metrics.cols(CHIP_GAP_PX));
+        let label = x + u32::from(self.metrics.cols(CHIP_PAD_PX));
+        let (Ok(x), Ok(label)) = (i16::try_from(x), i16::try_from(label)) else {
+            return;
+        };
+
+        Bar {
+            x,
+            y: self.metrics.rows16(2) as i16,
+            width: self.width(),
+            height: self.metrics.rows16(14),
+            color: self.bg,
+            radius: 4,
+            corners: 0,
+        }
+        .render(row, buf, scene);
+        TextRun {
+            col: label,
+            row: 0,
+            scale: self.scale,
+            color: self.fg,
+            bg: None,
+            bold: false,
+            italic: false,
+            follow: 0,
+            anchor: None,
+            text: self.label,
+        }
+        .render(row, buf, scene);
+    }
+}
 
 /// The notes of `marks` on the lines that display rows `scroll_row..end_row`
 /// of `snapshot` end, in line order, with the counts of the folded list
@@ -64,7 +132,7 @@ pub(crate) fn notes_in_view(
     snapshot: &DisplaySnapshot,
     scroll_row: u32,
     end_row: u32,
-) -> Vec<(u32, NoteKind, String)> {
+) -> Vec<(u32, NoteKind, String, Option<String>)> {
     let buffer = snapshot.buffer_snapshot();
     let mut notes: Vec<_> = marks.map_or_else(Vec::new, |marks| {
         line_runs(&line_end_rows(snapshot, scroll_row, end_row))
@@ -84,9 +152,15 @@ pub(crate) fn notes_in_view(
 /// With `pixels`, a note whose color is RGB draws as one italic run. The run
 /// fades by `dim` toward the ground of `pane`, as the pane's cells fade. Any
 /// other note takes italic cells.
+///
+/// A note's chip draws after it in [`scope::UI_DATA_FIX`], 10 px after a run
+/// and a blank cell after cells. Where the room runs out the note is cut
+/// first, and a row with no room for the chip alone leaves the chip out. A
+/// run's chip needs both colors of the scope in RGB, and fades as the run
+/// does.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn paint_notes(
-    notes: &[(u32, NoteKind, String)],
+    notes: &[(u32, NoteKind, String, Option<String>)],
     snapshot: &DisplaySnapshot,
     inner: Rect,
     scroll_row: u32,
@@ -106,12 +180,15 @@ pub(crate) fn paint_notes(
         _ => color,
     };
     let scale = theme.type_scale(TypeRole::Caption);
+    let chip_scale = theme.type_scale(TypeRole::Small);
+    let chip_style = theme.get(scope::UI_DATA_FIX);
+    let chip_colors = style_rgb(chip_style.fg).zip(style_rgb(chip_style.bg));
 
     for (display_row, line) in line_end_rows(snapshot, scroll_row, end_row) {
         let Ok(index) = notes.binary_search_by_key(&line, |(line, ..)| *line) else {
             continue;
         };
-        let (_, kind, text) = &notes[index];
+        let (_, kind, text, chip) = &notes[index];
         let style = note_style(theme, *kind);
         let y = inner.y + (display_row - scroll_row) as u16;
         let end = snapshot.line_len(display_row);
@@ -120,11 +197,22 @@ pub(crate) fn paint_notes(
             (Some((metrics, scene)), Some(color)) => {
                 let row = Rect::new(inner.x, y, inner.width, 1);
                 let col = end * 16 + u32::from(metrics.cols(NOTE_GAP_PX));
-                note_run(text, col, scale, fade(color), row, buf, scene);
+                let chip = chip
+                    .as_deref()
+                    .zip(chip_colors)
+                    .map(|(label, (fg, bg))| FixChip {
+                        label,
+                        fg: fade(fg),
+                        bg: fade(bg),
+                        scale: chip_scale,
+                        metrics: *metrics,
+                    });
+                note_run(text, col, scale, fade(color), chip, row, buf, scene);
             },
             _ => {
                 let x = u32::from(inner.x) + end + EOL_MESSAGE_GAP;
-                paint_clipped_message(buf, text, x, y, inner.x + inner.width, style);
+                let chip = chip.as_deref().map(|label| (label, chip_style));
+                note_cells(buf, text, style, chip, x, y, inner.x + inner.width);
             },
         }
     }
@@ -338,15 +426,19 @@ fn note_style(theme: &Theme, kind: NoteKind) -> Style {
 }
 
 /// Draw `text` as one italic run at `scale` on `row`, `col` sixteenths from
-/// its left.
+/// its left, with `chip` after it.
 ///
-/// The run holds what fits before the row's right edge and ends in an ellipsis
-/// where it was cut. A note with no room draws nothing.
+/// The run holds what fits before the row's right edge, less the chip's
+/// reach, and ends in an ellipsis where it was cut. A chip whose reach the
+/// room after `col` cannot hold is left out, and a note with no room draws
+/// nothing.
+#[allow(clippy::too_many_arguments)]
 fn note_run(
     text: &str,
     col: u32,
     scale: u16,
     color: [u8; 3],
+    chip: Option<FixChip<'_>>,
     row: Rect,
     buf: &mut Buffer,
     scene: &mut ApcScene,
@@ -354,27 +446,64 @@ fn note_run(
     let Some(room) = (u32::from(row.width) * 16).checked_sub(col) else {
         return;
     };
-    let (Ok(col), Ok(room)) = (i16::try_from(col), u16::try_from(room)) else {
+    let chip = chip.filter(|chip| chip.reach() <= room);
+    let room = room - chip.as_ref().map_or(0, FixChip::reach);
+    let (Ok(start), Ok(room)) = (i16::try_from(col), u16::try_from(room)) else {
         return;
     };
-    let text = clipped(text, pixel_rows::chars_within(room, scale));
-    if text.is_empty() {
-        return;
-    }
 
-    TextRun {
-        col,
-        row: 0,
-        scale,
-        color,
-        bg: None,
-        bold: false,
-        italic: true,
-        follow: 0,
-        anchor: None,
-        text: &text,
+    let text = clipped(text, pixel_rows::chars_within(room, scale));
+    if !text.is_empty() {
+        TextRun {
+            col: start,
+            row: 0,
+            scale,
+            color,
+            bg: None,
+            bold: false,
+            italic: true,
+            follow: 0,
+            anchor: None,
+            text: &text,
+        }
+        .render(row, buf, scene);
     }
-    .render(row, buf, scene);
+    if let Some(chip) = chip {
+        let end = col + u32::from(text_run::advance_sixteenths(text.chars().count(), scale));
+        chip.render(end, row, buf, scene);
+    }
+}
+
+/// Write the note `text` in its italic `style` from cell `x` on row `y`, and
+/// the label of `chip` after it in the chip's style, short of `right`.
+///
+/// The chip takes one blank cell after the note and then its label with a
+/// space each side. It cuts the note first, and a row with no room for the
+/// chip alone writes the note into the whole room with no chip.
+fn note_cells(
+    buf: &mut Buffer,
+    text: &str,
+    style: Style,
+    chip: Option<(&str, Style)>,
+    x: u32,
+    y: u16,
+    right: u16,
+) {
+    let room = u32::from(right).saturating_sub(x);
+    let chip = chip
+        .map(|(label, style)| (label, style, label.chars().count() as u32 + 3))
+        .filter(|&(.., cells)| cells <= room);
+    let note_room = room - chip.map_or(0, |(.., cells)| cells);
+    paint_clipped_message(buf, text, x, y, (x + note_room) as u16, style);
+
+    let Some((label, chip_style, _)) = chip else {
+        return;
+    };
+    let shown = (text.chars().count() as u32).min(note_room);
+    let cells = [' '].into_iter().chain(label.chars()).chain([' ']);
+    for (col, ch) in (x + shown + 1..).zip(cells) {
+        buf[(col as u16, y)].set_char(ch).set_style(chip_style);
+    }
 }
 
 /// `text` cut to at most `chars` chars, the last of them an ellipsis where any
@@ -409,7 +538,7 @@ fn line_runs(rows: &[(u32, u32)]) -> Vec<Range<u32>> {
 mod tests {
     use super::{notes_in_view, paint_grounds, paint_guides, paint_notes};
     use ratatui::{
-        buffer::Buffer,
+        buffer::{Buffer, Cell},
         layout::Rect,
         style::{Color, Modifier, Style},
     };
@@ -419,9 +548,19 @@ mod tests {
         buffer::{BufferId, TextBuffer},
         editor_state::EditorState,
         line_marks::{LineMarks, LineNote, NoteKind},
+        picker::RowMetrics,
         theme::Theme,
+        theme_colors,
     };
     use stoat_text::{Bias, Point};
+    use stoat_widgets::ApcScene;
+    use stoatty_protocol::command::{self, BarCommand, Command, TextRunCommand};
+
+    /// The colors [`pixel_notes`] draws an error note in, and a fix chip's
+    /// label and box.
+    const ERROR: [u8; 3] = [0xf2, 0x77, 0x7f];
+    const FIX_LABEL: [u8; 3] = [0x6c, 0xc7, 0xd6];
+    const FIX_BOX: [u8; 3] = [0x1b, 0x2a, 0x2d];
 
     /// A note stands three cells past its line in italic cells. One that runs
     /// past the pane's edge keeps what fits less a cell, and ends in an
@@ -435,6 +574,7 @@ mod tests {
             at: snapshot.buffer_snapshot().anchor_at(offset, Bias::Right),
             kind: NoteKind::Quiet,
             text: text.to_string(),
+            chip: None,
         };
         let marks = LineMarks {
             revision: 1,
@@ -484,6 +624,170 @@ mod tests {
                 ),
                 ("]".to_string() + &" ".repeat(23), String::new()),
             ],
+        );
+    }
+
+    /// A note's fix chip stands a blank cell after the note, its label in the
+    /// chip's colors between two spaces. A row too short for both cuts the
+    /// note and keeps the chip whole, and a row with no room for the chip
+    /// alone gives the note the whole room and draws no chip.
+    #[test]
+    fn a_fix_chip_follows_the_note_and_survives_the_cut() {
+        let text = "a\nabcdef\nabcdefghijklmnopqrstuvwxyz";
+        let mut editor = editor_of(text);
+        let snapshot = editor.display_map.snapshot();
+        let note = |offset, text: &str, chip: &str| LineNote {
+            at: snapshot.buffer_snapshot().anchor_at(offset, Bias::Right),
+            kind: NoteKind::Error,
+            text: text.to_string(),
+            chip: Some(chip.to_string()),
+        };
+        let marks = LineMarks {
+            revision: 1,
+            notes: vec![
+                note(0, "trailing comma", "Space T a remove"),
+                note(
+                    2,
+                    "missing comma before \"line_numbers\"",
+                    "Space T a insert ,",
+                ),
+                note(9, "trailing comma", "Space T a remove"),
+            ],
+            ..LineMarks::default()
+        };
+
+        let area = Rect::new(0, 0, 40, 3);
+        let mut buf = Buffer::empty(area);
+        for (y, line) in text.lines().enumerate() {
+            buf.set_string(0, y as u16, line, Style::default());
+        }
+        let notes = notes_in_view(Some(&marks), &[], &snapshot, 0, 3);
+        let theme = theme_of("ui.data.fix.bg = \"#1b2a2d\";");
+        paint_notes(
+            &notes,
+            &snapshot,
+            area,
+            0,
+            3,
+            Style::default(),
+            0.0,
+            &theme,
+            &mut buf,
+            None,
+        );
+
+        let look = |cell: &Cell| match (cell.modifier.contains(Modifier::ITALIC), cell.bg) {
+            (true, Color::Reset) => 'n',
+            (false, Color::Rgb(0x1b, 0x2a, 0x2d)) => 'c',
+            (false, Color::Reset) => ' ',
+            _ => '?',
+        };
+        let (rows, looks): (Vec<String>, Vec<String>) = (0..3)
+            .map(|y| {
+                let cells: Vec<&Cell> = (0..40).map(|x| &buf[(x, y)]).collect();
+                (
+                    cells.iter().map(|cell| cell.symbol()).collect(),
+                    cells.into_iter().map(look).collect(),
+                )
+            })
+            .unzip();
+        let runs = |runs: &[(usize, char)]| -> String {
+            runs.iter()
+                .map(|&(count, look)| look.to_string().repeat(count))
+                .collect()
+        };
+        assert_eq!(
+            (rows, looks),
+            (
+                padded(
+                    40,
+                    &[
+                        "a   trailing comma  Space T a remove",
+                        "abcdef   missing c\u{2026}  Space T a insert ,",
+                        "abcdefghijklmnopqrstuvwxyz   trailing c\u{2026}",
+                    ]
+                ),
+                vec![
+                    runs(&[(4, ' '), (14, 'n'), (1, ' '), (18, 'c'), (3, ' ')]),
+                    runs(&[(9, ' '), (10, 'n'), (1, ' '), (20, 'c')]),
+                    runs(&[(29, ' '), (11, 'n')]),
+                ],
+            ),
+        );
+    }
+
+    /// Under pixel rows a note too long for its row is cut short of its fix
+    /// chip's reach, and the chip follows the cut note. A row with no room for
+    /// the chip's reach alone gives the note the whole room and draws no chip.
+    ///
+    /// Of a 9 by 18 px cell, the 24 px gap is 43 sixteenths, the 10 px gap and
+    /// the two 5 px pads 18 each, one pad 9, and the 2 px down and 14 px tall
+    /// 2 and 12. This crate's tests draw type at a full cell, 16 a char.
+    #[test]
+    fn a_pixel_note_is_cut_before_its_chip_and_a_short_row_drops_the_chip() {
+        let (text, chip) = ("trailing comma", "Space T a remove");
+        let painted = pixel_notes(
+            "a\nabcdefghijklmnopqrstuvwxyz",
+            &[(0, text, chip), (2, text, chip)],
+            Style::default(),
+            0.0,
+        );
+
+        let run = |col, row, color, italic, text: &str| {
+            Command::TextRun(TextRunCommand {
+                col,
+                row,
+                scale: 256,
+                color,
+                bg: None,
+                bold: false,
+                italic,
+                follow: 0,
+                anchor: None,
+                text: text.to_string(),
+            })
+        };
+        let chip_x = 16 + 43 + 128 + 18;
+        let chip_box = Command::Bar(BarCommand {
+            x: chip_x,
+            y: 2,
+            width: 256 + 18,
+            height: 12,
+            color: FIX_BOX,
+            occludes: false,
+            hatch: None,
+            radius: 4,
+            corners: 0,
+        });
+        assert_eq!(
+            painted,
+            [
+                run(16 + 43, 0, ERROR, true, "trailin\u{2026}"),
+                chip_box,
+                run(chip_x + 9, 0, FIX_LABEL, false, chip),
+                run(26 * 16 + 43, 16, ERROR, true, "\u{2026}"),
+            ],
+        );
+    }
+
+    /// A dimmed pane fades a note's chip with its run, toward the pane's
+    /// ground.
+    #[test]
+    fn a_dimmed_pane_fades_the_chip_with_its_note() {
+        let ground = [0x10, 0x20, 0x30];
+        let pane = Style::default().bg(Color::Rgb(0x10, 0x20, 0x30));
+        let colors: Vec<[u8; 3]> = pixel_notes("a", &[(0, "x", "y")], pane, 0.5)
+            .into_iter()
+            .filter_map(|command| match command {
+                Command::TextRun(run) => Some(run.color),
+                Command::Bar(bar) => Some(bar.color),
+                _ => None,
+            })
+            .collect();
+
+        assert_eq!(
+            colors,
+            [ERROR, FIX_BOX, FIX_LABEL].map(|color| theme_colors::dim_rgb(color, ground, 0.5)),
         );
     }
 
@@ -688,5 +992,64 @@ mod tests {
     fn theme_of(body: &str) -> Theme {
         let (config, _) = stoat_config::parse(&format!("theme t {{ {body} }}"));
         Theme::from_config(&config.expect("theme parses"), "t").expect("theme loads")
+    }
+
+    /// The scene commands that `notes` paint over `text` in pixel rows of a 9
+    /// by 18 px cell, in a pane 30 cells wide whose style is `pane` and that
+    /// fades by `dim`.
+    ///
+    /// Each note is an error at its byte with its text and its chip, under a
+    /// theme that draws errors in [`ERROR`] and chips in [`FIX_LABEL`] over
+    /// [`FIX_BOX`].
+    fn pixel_notes(
+        text: &str,
+        notes: &[(usize, &str, &str)],
+        pane: Style,
+        dim: f32,
+    ) -> Vec<Command> {
+        let mut editor = editor_of(text);
+        let snapshot = editor.display_map.snapshot();
+        let marks = LineMarks {
+            revision: 1,
+            notes: notes
+                .iter()
+                .map(|&(offset, text, chip)| LineNote {
+                    at: snapshot.buffer_snapshot().anchor_at(offset, Bias::Right),
+                    kind: NoteKind::Error,
+                    text: text.to_string(),
+                    chip: Some(chip.to_string()),
+                })
+                .collect(),
+            ..LineMarks::default()
+        };
+        let theme = theme_of(
+            r##"ui.diagnostic.error.fg = "#f2777f"; ui.data.fix = { fg: "#6cc7d6", bg: "#1b2a2d" };"##,
+        );
+
+        let rows = text.lines().count() as u16;
+        let area = Rect::new(0, 0, 30, rows);
+        let in_view = notes_in_view(Some(&marks), &[], &snapshot, 0, u32::from(rows));
+        let metrics = RowMetrics {
+            cell: [9, 18],
+            scale: 1.0,
+        };
+        let mut scene = ApcScene::new();
+        paint_notes(
+            &in_view,
+            &snapshot,
+            area,
+            0,
+            u32::from(rows),
+            pane,
+            dim,
+            &theme,
+            &mut Buffer::empty(area),
+            Some((metrics, &mut scene)),
+        );
+
+        command::decode_stream(scene.bytes())
+            .into_iter()
+            .filter(|command| *command != Command::TextRunEnd)
+            .collect()
     }
 }

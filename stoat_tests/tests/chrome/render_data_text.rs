@@ -92,6 +92,11 @@ const DIAGNOSTIC_ERROR: [u8; 3] = [0xf2, 0x77, 0x7f];
 /// `#3a1e22`, which an error's text stands on.
 const ERROR_GROUND: [u8; 3] = [0x3a, 0x1e, 0x22];
 
+/// ermine_night's `ui.data.fix`, the StructTextErrors board's `#6cc7d6` over
+/// `#1b2a2d`, which a fix chip's label and box take.
+const FIX_LABEL: [u8; 3] = [0x6c, 0xc7, 0xd6];
+const FIX_BOX: [u8; 3] = [0x1b, 0x2a, 0x2d];
+
 /// ermine_night's colors for a data file's tokens, as the StructText and
 /// StructTextRon boards draw them.
 const KEY: Color = Color::Rgb(0x7f, 0xb0, 0xff);
@@ -219,8 +224,8 @@ fn filled(h: &TestHarness, fill: char) -> String {
 }
 
 /// The background of each cell of row `y` of `h`'s frame from the focused
-/// editor's text to its pane's right edge, `g` on the error ground, `b` on
-/// the editor surface, and `?` on any other color.
+/// editor's text to its pane's right edge, `g` on the error ground, `c` on a
+/// fix chip's box, `b` on the editor surface, and `?` on any other color.
 fn grounds(h: &TestHarness, y: u16) -> String {
     let text = focused_editor(h)
         .text_rect
@@ -230,6 +235,7 @@ fn grounds(h: &TestHarness, y: u16) -> String {
     (text.x..focused_area(h).right())
         .map(|x| match buf[(x, y)].bg {
             bg if bg == rgb(ERROR_GROUND) => 'g',
+            bg if bg == rgb(FIX_BOX) => 'c',
             bg if bg == rgb(SURFACE) => 'b',
             _ => '?',
         })
@@ -958,6 +964,55 @@ fn a_schema_note_draws_in_the_warning_color() {
     );
 }
 
+/// A trailing comma's note ends in a fix chip as the StructTextErrors board
+/// draws one, a box 14 px tall with a 4 px radius in `#1b2a2d` 10 px after the
+/// note, and the fix's chord and label in `#6cc7d6` 5 px inside it.
+///
+/// The harness draws type at a full cell, so the note's 14 chars advance 224
+/// sixteenths and the label's 16 chars 256. Of a 9 by 18 px cell, the 10 px
+/// gap and the box's two 5 px pads are 18 sixteenths each, one pad 9, and the
+/// 2 px down and 14 px tall 2 and 12.
+#[test]
+fn the_fix_chip_is_a_14_px_bar_10_px_after_the_note() {
+    let line = "  \"id\": 10245,";
+    let mut h = in_pixels(120, "order.json", format!("{{\n{line}\n}}\n").as_bytes());
+    h.snapshot();
+    let [x, y] = text_origin(&h);
+    let note = line.len() as i16 * 16 + NOTE_GAP;
+    let chip = note + 224 + 18;
+
+    assert_eq!(
+        marks_at(decode_stream(&h.stoat.apc_scene.all_bytes()), [x, y + 16]),
+        [
+            note_run(note, "trailing comma", DIAGNOSTIC_ERROR),
+            Command::Bar(BarCommand {
+                x: chip,
+                y: 2,
+                width: 256 + 18,
+                height: 12,
+                color: FIX_BOX,
+                occludes: false,
+                hatch: None,
+                radius: 4,
+                corners: 0,
+            }),
+            Command::TextRun(TextRunCommand {
+                col: chip + 9,
+                row: 0,
+                scale: 256,
+                color: FIX_LABEL,
+                bg: None,
+                bold: false,
+                italic: false,
+                follow: 0,
+                anchor: None,
+                text: "Space T a remove".to_string(),
+            }),
+        ]
+        .map(|command| ([0, -9], command)),
+    );
+}
+
 /// A data file's gutter sets the StructText board's number box and arrow lane
 /// before its rule. Of a 9 px cell, the number ends at 38 px (68 sixteenths
 /// from the pane's left), the arrow centres on 48 px (85), the rule stands at
@@ -1079,7 +1134,8 @@ fn a_cell_gutter_writes_the_lane_marks_in_its_mark_cell() {
 
 /// An error's text stands on the error ground in its cells, and a comma
 /// missing at a line's end grounds the cell after the line. The rest of each
-/// row keeps the editor surface.
+/// row keeps the editor surface, but for the box of the fix chip that ends
+/// the line's note, a blank cell after the note.
 #[test]
 fn an_error_grounds_its_cells_and_a_missing_comma_the_cell_after_its_line() {
     let h = shown(
@@ -1090,9 +1146,20 @@ fn an_error_grounds_its_cells_and_a_missing_comma_the_cell_after_its_line() {
         .text_rect
         .expect("the editor painted its text");
     let width = usize::from(focused_area(&h).right() - text.x);
-    let row = |col: usize| format!("{}g{}", "b".repeat(col), "b".repeat(width - col - 1));
+    let row = |ground: usize, chip: Range<usize>| -> String {
+        (0..width)
+            .map(|col| match col {
+                col if col == ground => 'g',
+                col if chip.contains(&col) => 'c',
+                _ => 'b',
+            })
+            .collect()
+    };
 
-    assert_eq!([grounds(&h, 2), grounds(&h, 3)], [row(13), row(21)]);
+    assert_eq!(
+        [grounds(&h, 2), grounds(&h, 3)],
+        [row(13, 46..66), row(21, 40..58)],
+    );
 }
 
 /// An editor with no data folds keeps the gutter without the arrow lane, six

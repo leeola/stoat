@@ -7787,6 +7787,7 @@ fn a_set_of_notes_that_lands_repaints_its_pane() {
             at,
             kind: NoteKind::Quiet,
             text: "a note".to_string(),
+            chip: None,
         }],
         ..LineMarks::default()
     }));

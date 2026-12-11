@@ -920,6 +920,13 @@ pub mod scope {
     /// A theme that leaves the background unset draws the chip's words with
     /// no box.
     pub const UI_DATA_CHIP: &str = "ui.data.chip";
+    /// The chip after a problem's line note in Structured Text, which shows
+    /// a fix chord and the labels of the line's fixes, such as `Space T a
+    /// remove`, as its foreground and its box.
+    ///
+    /// Under a terminal that reads pixel rows the chip is a box and a run, so
+    /// a theme that leaves either color unset or not RGB draws no chip there.
+    pub const UI_DATA_FIX: &str = "ui.data.fix";
     /// The surface of the Blame Column at the left of a blamed pane, as its
     /// background.
     ///
@@ -2478,6 +2485,22 @@ mod tests {
     fn the_shipped_themes_color_the_data_chip() {
         let chip = |theme: &Theme| {
             let style = theme.get(scope::UI_DATA_CHIP);
+            [style.fg, style.bg]
+        };
+
+        assert_eq!(
+            shipped_themes().each_ref().map(chip),
+            [[0x6cc7d6, 0x1b2a2d], [0x56b6c2, 0x333842]]
+                .map(|colors| colors.map(|hex| Some(rgb(hex)))),
+        );
+    }
+
+    /// Both shipped themes draw a problem note's fix chip in their info color
+    /// over a box, the board's teal over its dark teal under ermine.
+    #[test]
+    fn the_shipped_themes_color_the_fix_chip() {
+        let chip = |theme: &Theme| {
+            let style = theme.get(scope::UI_DATA_FIX);
             [style.fg, style.bg]
         };
 

@@ -668,7 +668,7 @@ fn page_notes(
     snapshot: &DisplaySnapshot,
     rows: Range<u32>,
     gutter: &PageGutter,
-) -> Vec<(u32, NoteKind, String)> {
+) -> Vec<(u32, NoteKind, String, Option<String>)> {
     line_marks::notes_in_view(
         gutter.marks.as_deref(),
         &gutter.list_tails,
@@ -685,7 +685,7 @@ fn page_notes(
 /// answers no frame, as does a page with no note.
 #[allow(clippy::too_many_arguments)]
 fn page_note_frames(
-    notes: &[(u32, NoteKind, String)],
+    notes: &[(u32, NoteKind, String, Option<String>)],
     snapshot: &DisplaySnapshot,
     rows: Range<u32>,
     inner: Rect,

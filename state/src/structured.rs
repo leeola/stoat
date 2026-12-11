@@ -68,7 +68,11 @@ use std::{
 };
 use stoat_config::DataOpen;
 use stoat_kit::{
-    doc::{Doc, DocError, Format, NodeRef, problem::Level, token::TokenKind},
+    doc::{
+        Doc, DocError, Format, NodeRef,
+        problem::{self, Level, Problem},
+        token::TokenKind,
+    },
     shape,
     value::Kind,
 };
@@ -109,6 +113,10 @@ const NOTES_PER_LINE: usize = 8;
 /// The mark before a schema note, the tree view's up triangle.
 const SCHEMA_NOTE_MARK: &str = "\u{25b2} ";
 
+/// The chord a problem note's chip shows before the labels of the line's
+/// fixes, as the StructTextErrors board writes it.
+const FIX_CHORD: &str = "Space T a";
+
 /// The columns between two indent guides of a text whose indentation shows
 /// no unit, the step of a two-space file.
 const FALLBACK_INDENT: u32 = 2;
@@ -117,6 +125,10 @@ const FALLBACK_INDENT: u32 = 2;
 /// diagnostics, which each of their diagnostics also carries as its
 /// `source`.
 const DATA_SOURCE: &str = "data";
+
+/// A note the marks builder found, as the byte it stands at, its kind, its
+/// text, and its chip, before the note is anchored.
+type FoundNote = (usize, NoteKind, String, Option<String>);
 
 /// The last document of each structured buffer that a view of the workspace
 /// reads.
@@ -1258,7 +1270,8 @@ fn long_lists(doc: &Arc<Doc>, snapshot: &TextBufferSnapshot) -> Vec<Tail> {
 /// or at the start of its entry for a node the text opens with no bracket,
 /// such as a YAML block under a key. Each schema note of [`shape::doc_notes`]
 /// is a warning at the start of its node's entry, behind the tree view's up
-/// triangle, such as `▲ only in 2 of 3`.
+/// triangle, such as `▲ only in 2 of 3`. Each line that holds the start of a
+/// problem notes what [`problem_notes`] reads of the line's problems.
 ///
 /// A line keeps at most [`NOTES_PER_LINE`] notes, the heaviest first and
 /// then in text order.
@@ -1274,7 +1287,7 @@ fn doc_marks(doc: &Arc<Doc>, snapshot: &TextBufferSnapshot, revision: u64) -> Li
         let at = node
             .open_bracket()
             .map_or(node.entry_span().start, |open| open.start);
-        Some((at, NoteKind::Quiet, text))
+        Some((at, NoteKind::Quiet, text, None))
     });
     let schema = shape::doc_notes(doc).into_iter().filter_map(|note| {
         let at = doc.get(note.node)?.entry_span().start;
@@ -1282,16 +1295,26 @@ fn doc_marks(doc: &Arc<Doc>, snapshot: &TextBufferSnapshot, revision: u64) -> Li
             at,
             NoteKind::Warning,
             format!("{SCHEMA_NOTE_MARK}{}", note.text),
+            None,
         ))
     });
-    let found = cap_lines(quiet.chain(schema).collect(), &snapshot.visible_text);
+    let problems = problem_notes(doc, &snapshot.visible_text);
+    let found = cap_lines(
+        quiet.chain(schema).chain(problems).collect(),
+        &snapshot.visible_text,
+    );
 
     let offsets: Vec<usize> = found.iter().map(|(at, ..)| *at).collect();
     let notes = snapshot
         .anchors_at_batch(&offsets, Bias::Right)
         .into_iter()
         .zip(found)
-        .map(|(at, (_, kind, text))| LineNote { at, kind, text })
+        .map(|(at, (_, kind, text, chip))| LineNote {
+            at,
+            kind,
+            text,
+            chip,
+        })
         .collect();
 
     let depths = {
@@ -1316,6 +1339,39 @@ fn doc_marks(doc: &Arc<Doc>, snapshot: &TextBufferSnapshot, revision: u64) -> Li
         indent_width,
         grounds: grounds(doc, snapshot),
     }
+}
+
+/// The note of each line of `text`, the text `doc` was read from, that holds
+/// the start of a problem of `doc`, at the line's first problem.
+///
+/// The note is what [`problem::line_note`] words of the line's problems in
+/// text order, of the kind of the line's heaviest problem, with a remark
+/// reading as a quiet note. A line whose problems carry fixes takes a chip
+/// of [`FIX_CHORD`] and the fixes' labels, such as `Space T a remove`.
+fn problem_notes(doc: &Doc, text: &Rope) -> Vec<FoundNote> {
+    let lined: Vec<(u32, &Problem)> = doc
+        .problems()
+        .iter()
+        .map(|problem| (text.offset_to_point(problem.span.start).row, problem))
+        .collect();
+
+    lined
+        .chunk_by(|(above, _), (below, _)| above == below)
+        .map(|line| {
+            let problems: Vec<&Problem> = line.iter().map(|(_, problem)| *problem).collect();
+            let kind = problems
+                .iter()
+                .map(|problem| match problem.level {
+                    Level::Error => NoteKind::Error,
+                    Level::Warning => NoteKind::Warning,
+                    Level::Note => NoteKind::Quiet,
+                })
+                .fold(NoteKind::Quiet, NoteKind::max);
+            let (note, label) = problem::line_note(&problems);
+            let chip = (!label.is_empty()).then(|| format!("{FIX_CHORD} {label}"));
+            (problems[0].span.start, kind, note, chip)
+        })
+        .collect()
 }
 
 /// The grounds of `doc`'s problems that [`ground_spans`] reads, anchored in
@@ -1445,12 +1501,12 @@ fn line_depth(node: &NodeRef, depth: u8, start: usize, first: usize) -> u8 {
 ///
 /// A line keeps its heaviest notes first, and of one kind the earliest, so it
 /// keeps the notes it draws.
-fn cap_lines(found: Vec<(usize, NoteKind, String)>, rope: &Rope) -> Vec<(usize, NoteKind, String)> {
-    let mut lined: Vec<(u32, (usize, NoteKind, String))> = found
+fn cap_lines(found: Vec<FoundNote>, rope: &Rope) -> Vec<FoundNote> {
+    let mut lined: Vec<(u32, FoundNote)> = found
         .into_iter()
         .map(|note| (rope.offset_to_point(note.0).row, note))
         .collect();
-    lined.sort_by_key(|(line, (at, kind, _))| (*line, Reverse(*kind), *at));
+    lined.sort_by_key(|(line, (at, kind, ..))| (*line, Reverse(*kind), *at));
 
     let mut kept = Vec::with_capacity(lined.len());
     let mut last_line = None;
@@ -1675,6 +1731,24 @@ mod tests {
     use stoat_kit::doc::token::TokenKind;
     use stoat_language::LanguageRegistry;
 
+    /// The settings file of the StructTextErrors board, which breaks JSON
+    /// nine times and holds one comment.
+    const BOARD_JSON: &str = r#"{
+  "name": "stoat",
+  "version": "0.4.0",
+  "features": ["diff", "tables", "ron",],
+  "editor": {
+    "tab_width": 4
+    "line_numbers": "relative",
+    'theme': "ermine_night",
+    wrap: true,
+  },
+  // local overrides
+  "limits": { "max_files": 2_000, "timeout": .5 },
+  "motd": "welcome to
+  "owner": "lee"
+"#;
+
     /// The facts count a document's errors and warnings apart, and read a
     /// list root's records, a record root's keys, and a named RON struct's
     /// name.
@@ -1826,12 +1900,13 @@ mod tests {
 
     /// Each container notes its size on the line its bracket opens. A record
     /// on one line notes itself alone, and a RON container reads its Rust
-    /// type.
+    /// type. A RON line whose comma ends its container also reads that RON
+    /// allows the comma.
     #[test]
     fn each_container_notes_its_size_on_the_line_that_opens_it() {
         let json = "[\n  {\n    \"id\": 1,\n    \"tags\": [\"a\", \"b\"],\n    \"none\": []\n  },\n  {\"id\": 2, \"tags\": [[1]], \"none\": []}\n]";
         let ron = "Theme(\n    name: \"a\",\n    colors: {\n        \"bg\": (1, 2),\n    },\n    sizes: [1, 2, 3],\n    pad: (1, 2),\n)";
-        let quiet = |line, text: &str| (line, NoteKind::Quiet, text.to_string());
+        let quiet = |line, text: &str| (line, NoteKind::Quiet, text.to_string(), None);
 
         assert_eq!(
             (
@@ -1849,9 +1924,9 @@ mod tests {
                 vec![
                     quiet(0, "struct Theme \u{b7} 4 fields"),
                     quiet(2, "map \u{b7} 1"),
-                    quiet(3, "tuple (u8, u8)"),
+                    quiet(3, "tuple (u8, u8) \u{b7} trailing comma: allowed in RON"),
                     quiet(5, "list \u{b7} 3"),
-                    quiet(6, "tuple (u8, u8)"),
+                    quiet(6, "tuple (u8, u8) \u{b7} trailing comma: allowed in RON"),
                 ],
             ),
         );
@@ -1859,6 +1934,8 @@ mod tests {
 
     /// A RON value notes the Rust type its text spells. A named struct notes
     /// its name on its tag's line, and its fields read none of their own.
+    /// The commas after `Panel`'s one field and after `Panel` itself, the last
+    /// field of each struct, read that RON allows them.
     #[test]
     fn a_ron_value_notes_the_rust_type_it_spells() {
         let ron = r##"(
@@ -1872,7 +1949,7 @@ mod tests {
         radius: 2,
     ),
 )"##;
-        let quiet = |line, text: &str| (line, NoteKind::Quiet, text.to_string());
+        let quiet = |line, text: &str| (line, NoteKind::Quiet, text.to_string(), None);
 
         assert_eq!(
             notes(SourceFormat::Ron, ron),
@@ -1885,6 +1962,8 @@ mod tests {
                 quiet(5, "unit variant"),
                 quiet(6, "tuple variant"),
                 quiet(7, "struct Panel \u{b7} 1 field"),
+                quiet(8, "trailing comma: allowed in RON"),
+                quiet(9, "trailing comma: allowed in RON"),
             ],
         );
     }
@@ -1894,14 +1973,19 @@ mod tests {
     #[test]
     fn a_key_missing_from_most_records_notes_its_line_as_a_warning() {
         let json = "[\n  {\"id\": 1},\n  {\"id\": 2, \"coupon\": \"x\"},\n  {\"id\": 3}\n]";
-        let quiet = |line, text: &str| (line, NoteKind::Quiet, text.to_string());
+        let quiet = |line, text: &str| (line, NoteKind::Quiet, text.to_string(), None);
 
         assert_eq!(
             notes(SourceFormat::Json, json),
             [
                 quiet(0, "array \u{b7} 3 objects"),
                 quiet(1, "$[0] \u{b7} 1 key"),
-                (2, NoteKind::Warning, "\u{25b2} only in 1 of 3".to_string()),
+                (
+                    2,
+                    NoteKind::Warning,
+                    "\u{25b2} only in 1 of 3".to_string(),
+                    None,
+                ),
                 quiet(3, "$[2] \u{b7} 1 key"),
             ],
         );
@@ -1916,11 +2000,12 @@ mod tests {
         assert_eq!(
             notes(SourceFormat::Json, json),
             [
-                (0, NoteKind::Quiet, "object \u{b7} 2 keys".to_string()),
+                (0, NoteKind::Quiet, "object \u{b7} 2 keys".to_string(), None),
                 (
                     2,
                     NoteKind::Warning,
-                    "\u{25b2} above 2^53: shown as typed, never rounded".to_string()
+                    "\u{25b2} above 2^53: shown as typed, never rounded".to_string(),
+                    None,
                 ),
             ],
         );
@@ -1928,11 +2013,13 @@ mod tests {
 
     /// A string's escapes stay as its text spells them, and the string's
     /// line says so in the board's words in each format that writes
-    /// escapes. A named struct around the string notes only its name.
+    /// escapes. A named struct around the string notes only its name. The
+    /// RON string's comma ends the struct, so its line also reads that RON
+    /// allows the comma.
     #[test]
     fn a_string_with_two_escapes_names_both() {
         let string = r#""leave at the \"back\" door\nring twice""#;
-        let quiet = |line, text: &str| (line, NoteKind::Quiet, text.to_string());
+        let quiet = |line, text: &str| (line, NoteKind::Quiet, text.to_string(), None);
         let escapes = |line| quiet(line, r#"escapes kept as typed: \" and \n"#);
 
         assert_eq!(
@@ -1949,7 +2036,13 @@ mod tests {
             ),
             (
                 vec![quiet(0, "object \u{b7} 2 keys"), escapes(2)],
-                vec![quiet(0, "struct Order \u{b7} 2 fields"), escapes(2)],
+                vec![
+                    quiet(0, "struct Order \u{b7} 2 fields"),
+                    quiet(
+                        2,
+                        "escapes kept as typed: \\\" and \\n \u{b7} trailing comma: allowed in RON",
+                    ),
+                ],
                 vec![quiet(0, "object \u{b7} 2 keys"), escapes(1)],
             ),
         );
@@ -1966,11 +2059,12 @@ mod tests {
         assert_eq!(
             notes(SourceFormat::Json, json),
             [
-                (0, NoteKind::Quiet, "object \u{b7} 1 key".to_string()),
+                (0, NoteKind::Quiet, "object \u{b7} 1 key".to_string(), None),
                 (
                     1,
                     NoteKind::Quiet,
-                    r#"escapes kept as typed: \\ and \t and more"#.to_string()
+                    r#"escapes kept as typed: \\ and \t and more"#.to_string(),
+                    None,
                 ),
             ],
         );
@@ -1981,7 +2075,7 @@ mod tests {
     fn a_plain_string_has_no_note() {
         assert_eq!(
             notes(SourceFormat::Json, "{\n  \"note\": \"ring twice\"\n}"),
-            [(0, NoteKind::Quiet, "object \u{b7} 1 key".to_string())],
+            [(0, NoteKind::Quiet, "object \u{b7} 1 key".to_string(), None)],
         );
     }
 
@@ -1998,7 +2092,8 @@ mod tests {
             [(
                 0,
                 NoteKind::Warning,
-                [warning; NOTES_PER_LINE].join(" \u{b7} ")
+                [warning; NOTES_PER_LINE].join(" \u{b7} "),
+                None,
             )],
         );
     }
@@ -2050,6 +2145,41 @@ mod tests {
         );
     }
 
+    /// The board file notes each line that holds a problem with the line's
+    /// messages in the kind of its heaviest problem, and a line whose
+    /// problems have fixes with a chip of the fix chord and their labels. A
+    /// line with two problems reads both, and the comment's warning has no
+    /// fix. A problem's note takes its line from the line's quiet note.
+    #[test]
+    fn the_board_file_notes_each_problem_line_with_its_message_and_fix() {
+        let quiet = |line, text: &str| (line, NoteKind::Quiet, text.to_string(), None);
+        let error = |line, text: &str, fix: &str| {
+            let chip = Some(format!("Space T a {fix}"));
+            (line, NoteKind::Error, text.to_string(), chip)
+        };
+        let comment = "comment: not JSON, kept \u{b7} JSONC would allow it";
+
+        assert_eq!(
+            notes(SourceFormat::Json, BOARD_JSON),
+            [
+                quiet(0, "object \u{b7} 7 keys (2 recovered)"),
+                error(3, "trailing comma", "remove"),
+                quiet(4, "4 keys (2 recovered)"),
+                error(5, "missing comma before \"line_numbers\"", "insert ,"),
+                error(7, "single quotes", "use \"theme\""),
+                error(8, "unquoted key, trailing comma", "quote it \u{b7} remove"),
+                (10, NoteKind::Warning, comment.to_string(), None),
+                error(
+                    11,
+                    "number: no _ separators, no leading .",
+                    "2000 \u{b7} 0.5"
+                ),
+                error(12, "unterminated string: closed at end of line", "close \""),
+                error(14, "missing } for the object on line 1", "insert }"),
+            ],
+        );
+    }
+
     /// The grounds of a read take each error's and warning's bytes, one ground
     /// a line. A comment over three lines grounds the text of each and none
     /// on its blank line, a comma missing inside a line grounds the blank
@@ -2074,8 +2204,8 @@ mod tests {
     }
 
     /// The line notes of `text` read as `format`, each as the line it stands
-    /// on, its kind, and its text.
-    fn notes(format: SourceFormat, text: &str) -> Vec<(u32, NoteKind, String)> {
+    /// on, its kind, its text, and its chip.
+    fn notes(format: SourceFormat, text: &str) -> Vec<(u32, NoteKind, String, Option<String>)> {
         let (marks, multi) = read_marks(format, text);
         marks.notes_in(&multi.snapshot(), 0..u32::MAX)
     }
