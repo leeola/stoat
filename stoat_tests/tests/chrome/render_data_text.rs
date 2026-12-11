@@ -84,6 +84,11 @@ const GAP_RULE: [u8; 3] = [0x3e, 0x43, 0x4e];
 const ERROR_COUNT: [u8; 3] = [0xf2, 0x77, 0x7f];
 const WARNING_COUNT: [u8; 3] = [0xe8, 0xbd, 0x6a];
 
+/// ermine_night's `ui.tag.data` and `ui.tag.data.config`, the colors the
+/// StructText and StructTextRon boards' status rows draw `json` and `ron` in.
+const JSON_WORD: [u8; 3] = [0x8f, 0xd1, 0x8a];
+const RON_WORD: [u8; 3] = [0xe8, 0xbd, 0x6a];
+
 /// ermine_night's `ui.diagnostic.error`, the StructTextErrors board's
 /// `#f2777f`, which an error line's mark draws in.
 const DIAGNOSTIC_ERROR: [u8; 3] = [0xf2, 0x77, 0x7f];
@@ -119,6 +124,13 @@ const NESTED: &str = "{\n  \"a\": {\n    \"b\": 1\n  }\n}\n";
 /// [`ORDER`] with a comment, which JSON does not define, and a trailing comma,
 /// which breaks its grammar.
 const BROKEN_ORDER: &str = "// shipped\n{\n  \"id\": 10245,\n  \"status\": \"shipped\",\n}\n";
+
+/// [`ORDER`] with no comma after its first entry and one after its last, two
+/// breaks of its grammar.
+const TWO_ERRORS: &str = "{\n  \"id\": 10245\n  \"status\": \"shipped\",\n}\n";
+
+/// A RON struct named `Theme`, whose shape is its name.
+const NAMED_THEME: &str = "Theme(\n    name: \"ermine\",\n    dark: true,\n)\n";
 
 /// A RON struct with a comment, an escape, a literal, a named payload, and a
 /// stray byte where an entry should start.
@@ -1276,6 +1288,149 @@ fn the_cursor_number_of_a_data_file_stands_on_the_data_fill() {
     );
 }
 
+/// A Structured Text file's status row reads its format in the color of its
+/// extension, then the facts of its parse, and at its right end the path of
+/// the value under the cursor before the position, as the StructText board
+/// draws them.
+///
+/// Line 20 holds the second order's `status`, and column 15 is the opening
+/// quote of its value.
+#[test]
+fn the_status_row_reads_format_facts_path_and_position() {
+    let mut h = in_pixels(120, "orders.json", orders(60).as_bytes());
+    h.type_keys("2 0 G 1 4 l");
+    h.snapshot();
+
+    assert_eq!(
+        status_tail(&h),
+        inked(&[
+            ("json", JSON_WORD),
+            ("parsed \u{b7} 60 records", MUTED),
+            ("$[1].status", MUTED),
+            ("20:15", MUTED),
+        ]),
+    );
+}
+
+/// A parse with errors counts them in the error color, then says that it
+/// recovered and that a save writes the text as typed, as the
+/// StructTextErrors board draws them. One error reads in the singular, as
+/// the StructTextPair board draws it, and a warning beside it goes uncounted.
+///
+/// The parse's problems stand in the diagnostics too, whose counts read left
+/// of the path. The row is 160 wide, so it holds every part.
+#[test]
+fn the_status_row_counts_errors_and_says_saving_writes_as_typed() {
+    let tail = |text: &str| status_tail(&in_pixels(160, "order.json", text.as_bytes()));
+    let row = |count: &'static str, marks: &[(&'static str, [u8; 3])]| {
+        let words = [
+            ("json", JSON_WORD),
+            (count, ERROR_COUNT),
+            ("recovered \u{b7} saving writes the text as typed", MUTED),
+        ];
+        inked(&[&words[..], marks, &[("$", MUTED), ("1:1", MUTED)]].concat())
+    };
+
+    assert_eq!(
+        [tail(TWO_ERRORS), tail(BROKEN_ORDER)],
+        [
+            row("2 errors", &[("\u{25cf} 2", ERROR_COUNT)]),
+            row(
+                "1 error",
+                &[("\u{25cf} 1", ERROR_COUNT), ("\u{25b2} 1", WARNING_COUNT)],
+            ),
+        ],
+    );
+}
+
+/// A RON file whose root is a named struct reads the struct's name alone,
+/// after `ron` in the color of its extension, as the StructTextRon board
+/// draws them.
+#[test]
+fn a_ron_file_reads_its_struct_name() {
+    let mut h = in_pixels(120, "theme.ron", NAMED_THEME.as_bytes());
+    h.type_keys("j 4 l");
+    h.snapshot();
+
+    assert_eq!(
+        status_tail(&h),
+        inked(&[
+            ("ron", RON_WORD),
+            ("struct Theme", MUTED),
+            ("$.name", MUTED),
+            ("2:5", MUTED),
+        ]),
+    );
+}
+
+/// The path reads the value that holds the cursor's byte wherever the cursor
+/// moves.
+///
+/// It reads the root on the object's brace, an entry on its key and on the
+/// comma after its value, and the next entry inside its value.
+///
+/// The cursor's byte is the cell it draws on, so on the comma the path reads
+/// the comma's entry rather than the blank space the selection's head stands
+/// on.
+#[test]
+fn the_path_follows_the_cursor() {
+    let mut h = structured_in_pixels();
+    let mut tails = vec![status_tail(&h)];
+    for keys in ["j 2 l", "1 1 l", "j"] {
+        h.type_keys(keys);
+        h.snapshot();
+        tails.push(status_tail(&h));
+    }
+    let tail = |path, position| {
+        inked(&[
+            ("json", JSON_WORD),
+            ("parsed \u{b7} 2 keys", MUTED),
+            (path, MUTED),
+            (position, MUTED),
+        ])
+    };
+
+    assert_eq!(
+        tails,
+        [
+            tail("$", "1:1"),
+            tail("$.id", "2:3"),
+            tail("$.id", "2:14"),
+            tail("$.status", "3:14"),
+        ],
+    );
+}
+
+/// An edit keeps the path the row reads until the edit's parse lands, since
+/// the last document reads the text from before the edit.
+///
+/// The edit types a letter into the `status` key before the cursor, so the
+/// key's path changes once the parse lands, and the name reads its modified
+/// mark.
+#[test]
+fn an_edit_keeps_the_path_until_its_parse_lands() {
+    let mut h = structured_in_pixels();
+    h.type_keys("j j 3 l i x");
+    h.snapshot();
+    let parsing = status_tail(&h);
+    h.advance_clock(TABLE_RUN_DEBOUNCE);
+    h.snapshot();
+    let tail = |path| {
+        inked(&[
+            ("[+]", MUTED),
+            ("json", JSON_WORD),
+            ("parsed \u{b7} 2 keys", MUTED),
+            (path, MUTED),
+            ("3:5", MUTED),
+        ])
+    };
+
+    assert_eq!(
+        (parsing, status_tail(&h)),
+        (tail("$.status"), tail("$.xstatus")),
+    );
+}
+
 /// [`ORDER`] shown in Data View under ermine_night, on a 120 by 24 harness
 /// whose stoatty reads pixel rows at a 9 by 18 px cell and the scale 1.
 ///
@@ -1319,6 +1474,20 @@ fn in_pixels(width: u16, name: &str, bytes: &[u8]) -> TestHarness {
 fn objects(count: usize) -> String {
     let records: Vec<String> = (0..count).map(|id| format!("  {{\"id\": {id}}}")).collect();
     format!("[\n{}\n]\n", records.join(",\n"))
+}
+
+/// A JSON array of `count` orders, each a record over ten lines that ends with
+/// its `status`, so the second order's status stands on line 20.
+fn orders(count: usize) -> String {
+    let order = |id| {
+        format!(
+            "  {{\n    \"id\": {id},\n    \"customer\": {{\n      \"name\": \"Ada\",\n      \
+             \"tier\": \"gold\"\n    }},\n    \"items\": [1, 2],\n    \"total\": 52.0,\n    \
+             \"status\": \"paid\"\n  }}"
+        )
+    };
+    let orders: Vec<String> = (0..count).map(order).collect();
+    format!("[\n{}\n]\n", orders.join(",\n"))
 }
 
 fn focused_area(h: &TestHarness) -> Rect {
@@ -1392,6 +1561,37 @@ fn strip_runs(h: &TestHarness, area: Rect) -> Vec<(i16, String, [u8; 3], bool)> 
             },
             _ => None,
         })
+        .collect()
+}
+
+/// The text runs that `h`'s scene sets on its status row after the file's
+/// name, left to right, each as its text without its pads and its color.
+///
+/// The row's first runs are the mode chip's, the workspace's, the Data View
+/// chip's, and the name's directory, stem, and extension. A run of a pad
+/// alone, such as the one that closes the diagnostic counts, is left out.
+fn status_tail(h: &TestHarness) -> Vec<(String, [u8; 3])> {
+    let row = (h.rendered_buffer().area.bottom() - 1) as i16 * 16;
+    let mut runs: Vec<_> = unbatched(decode_stream(&h.stoat.apc_scene.all_bytes()))
+        .into_iter()
+        .filter_map(|command| match command {
+            Command::TextRun(run) if run.row == row && !run.text.trim().is_empty() => {
+                Some((run.col, run.text.trim().to_string(), run.color))
+            },
+            _ => None,
+        })
+        .collect();
+    runs.sort_by_key(|&(col, ..)| col);
+    runs.into_iter()
+        .skip(6)
+        .map(|(_, text, color)| (text, color))
+        .collect()
+}
+
+/// The runs `runs` as [`status_tail`] reads them.
+fn inked(runs: &[(&str, [u8; 3])]) -> Vec<(String, [u8; 3])> {
+    runs.iter()
+        .map(|&(text, color)| (text.to_string(), color))
         .collect()
 }
 

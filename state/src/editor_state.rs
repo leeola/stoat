@@ -436,6 +436,17 @@ pub struct EditorState {
     /// `None` before the first document lands and while no view reads the
     /// buffer. Transient state, not persisted.
     pub parse: Option<Arc<ParseFacts>>,
+    /// The path of the innermost value that holds the byte under the cursor,
+    /// such as `$[1].status`, which the status row of Structured Text reads
+    /// before the position.
+    ///
+    /// It comes with the buffer version and the cursor's byte offset it was
+    /// read at. The structured store reads it again when either moves, from
+    /// the last document once that document is of the buffer's version, so
+    /// while the parse of an edit is out the editor keeps the path it holds.
+    /// `None` before a document of the buffer's text lands and while the
+    /// buffer does not show in Data View. Transient state, not persisted.
+    pub data_path: Option<(u64, usize, String)>,
     /// The creases the structured store made from the fold ranges of the last
     /// document parsed from the editor's buffer, with a hash of the ranges they
     /// were made from.
@@ -557,6 +568,7 @@ impl EditorState {
             text_inset: 0,
             data_chrome: false,
             parse: None,
+            data_path: None,
             data_creases: (0, Vec::new()),
             list_tails: Vec::new(),
             marks: None,

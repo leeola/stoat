@@ -1157,6 +1157,7 @@ mod tests {
             errors,
             warnings,
             shape: shape.to_string(),
+            named: false,
         })
     }
 

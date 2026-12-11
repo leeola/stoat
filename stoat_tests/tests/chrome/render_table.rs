@@ -5410,7 +5410,7 @@ fn the_status_row_chips_a_table_as_data_view() {
 }
 
 /// A Structured Text file in Data View names it in a chip before the name of
-/// the editor's file.
+/// the editor's file, and reads its format and facts after the name.
 #[test]
 fn the_status_row_chips_structured_text() {
     let h = opened(TestHarness::with_size(120, 24), "orders.json", ORDERS_JSON);
@@ -5418,8 +5418,9 @@ fn the_status_row_chips_structured_text() {
     assert_eq!(
         status_runs(&h),
         [
-            " NOR  (unnamed)  data view \u{b7} structured text  /test/orders.json ",
-            " 1:1",
+            " NOR  (unnamed)  data view \u{b7} structured text  /test/orders.json  json  parsed \
+             \u{b7} 3 records ",
+            " $  1:1",
         ],
     );
 }
@@ -5428,7 +5429,8 @@ fn the_status_row_chips_structured_text() {
 /// after it, so a row one cell too narrow for both keeps the name alone.
 ///
 /// At 64 columns the name's closing pad is the row's last cell, which the
-/// frame's text trims.
+/// frame's text trims. At 63 the row holds the format's word after the name,
+/// but not the facts, since those would leave the position no room.
 #[test]
 fn a_row_too_narrow_for_the_chip_keeps_the_name() {
     let runs = |width| {
@@ -5443,8 +5445,34 @@ fn a_row_too_narrow_for_the_chip_keeps_the_name() {
         [runs(64), runs(63)],
         [
             vec![" NOR  (unnamed)  data view \u{b7} structured text  /test/orders.json"],
-            vec![" NOR  (unnamed) /test/orders.json ", " 1:1"],
+            vec![" NOR  (unnamed) /test/orders.json  json ", " $  1:1"],
         ],
+    );
+}
+
+/// A row too narrow for the path and the position keeps the position, since
+/// the path only says where the position's byte sits in the document.
+///
+/// At 48 columns the path stands between the format's word and the position.
+/// At 47 the row drops the path. The rich bar and the cell fallback that a
+/// foreign terminal gets read alike once the rich bar's rule reads blank.
+#[test]
+fn a_row_too_narrow_for_the_path_keeps_the_position() {
+    let row = |width, stoatty| {
+        let mut h = TestHarness::with_size(width, 24);
+        h.stoat.stoatty = stoatty;
+        let text = opened(h, "orders.json", ORDERS_JSON).rendered_text();
+        let last = text.lines().last().unwrap_or_default();
+        last.replace('\u{2500}', " ").trim_end().to_string()
+    };
+    let rows = [
+        " NOR  (unnamed) /test/orders.json  json  $  1:1",
+        " NOR  (unnamed) /test/orders.json  json    1:1",
+    ];
+
+    assert_eq!(
+        [true, false].map(|stoatty| [row(48, stoatty), row(47, stoatty)]),
+        [rows, rows],
     );
 }
 

@@ -97,7 +97,7 @@ impl DataFormat {
     }
 
     /// The data format a lowercase extension reads as.
-    fn of_extension(ext: &str) -> Option<Self> {
+    pub(crate) fn of_extension(ext: &str) -> Option<Self> {
         match ext {
             "csv" => Some(Self::Csv),
             "tsv" => Some(Self::Tsv),

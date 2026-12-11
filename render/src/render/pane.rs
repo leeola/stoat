@@ -35,6 +35,7 @@ use std::{
     hash::{DefaultHasher, Hash, Hasher},
     ops::Range,
     path::Path,
+    sync::Arc,
 };
 use stoat_config::DataOpen;
 use stoat_state::{
@@ -55,6 +56,7 @@ use stoat_state::{
     pane::{Divider, DividerOrientation, FocusTarget, Pane, PaneTree, Placement, View},
     run::{Cmd, CmdId, RunId, RunState},
     search_state::StatusPrompt,
+    structured::ParseFacts,
     table::{self, FrameKind, TableId, TableState, TableStatus, catalog},
     term_session::{TermId, TermSession},
     theme::{FULL_CELL_SCALE, PanelRole, TypeRole},
@@ -2887,6 +2889,13 @@ fn status_message_style(
 /// name. The Scope takes the room that the rest of the pane row leaves, less
 /// the position's, so the position keeps its place.
 ///
+/// An editor that shows Structured Text in Data View reads its format and the
+/// facts of its last parse after the file name, as [`structured_segments`]
+/// words them. Each word enters whole, and only where the row still holds the
+/// position after it, so a narrow row drops the words before the position.
+/// Left of the position it reads, muted, the path of the value that holds the
+/// cursor's byte, where the row holds both.
+///
 /// With `blame`, the row names the commit of the cursor line left of the
 /// position, as [`blame_label`] words it. Before the blame lands, it names
 /// none.
@@ -3017,6 +3026,14 @@ fn status_segments(
 
     let status = pane_status_info(view, frame, editors, buffers, terms, changes, tables);
     let cursor_pos = status.cursor_pos;
+    let place = status
+        .table
+        .as_ref()
+        .and_then(|table| table.place.as_deref());
+    let position = match place {
+        Some(place) => Some(format!(" {place} ")),
+        None => cursor_pos.map(|(line, col)| format!(" {line}:{col} ")),
+    };
     let metrics =
         sides.map(|_| diff_metrics(view, status.buffer_id, is_focused, frame, buffers, changes));
     let name = match &conflict {
@@ -3072,6 +3089,17 @@ fn status_segments(
             None => named(""),
         };
         for (text, style) in segments {
+            push_left(&mut left, &mut cursor, pane_end, text, style);
+        }
+        // The words say what the file holds, and the position says where the
+        // cursor stands in it, so each word enters whole and only where it
+        // leaves the position its room.
+        let reserve = position.as_ref().map_or(0, |text| text.chars().count());
+        for (text, style) in structured_segments(&status, bar_style, theme) {
+            let end = usize::from(cursor) + text.chars().count() + reserve;
+            if end > usize::from(pane_end) {
+                break;
+            }
             push_left(&mut left, &mut cursor, pane_end, text, style);
         }
         if let (Some((position, merge)), None) = (&conflict, &thirds) {
@@ -3188,14 +3216,6 @@ fn status_segments(
         );
     }
 
-    let place = status
-        .table
-        .as_ref()
-        .and_then(|table| table.place.as_deref());
-    let position = match place {
-        Some(place) => Some(format!(" {place} ")),
-        None => cursor_pos.map(|(line, col)| format!(" {line}:{col} ")),
-    };
     if let Some((id, at)) = scope_at
         && let Some(scope) = changes
             .get_mut(id)
@@ -3218,13 +3238,21 @@ fn status_segments(
 
     let mut right: Vec<(String, Style)> = Vec::new();
     let mut right_anchor = pane_end;
-    if let Some(text) = position {
+    // The path stands only beside the position, since it says where the
+    // position's byte sits in the document.
+    let path = status
+        .path
+        .as_ref()
+        .filter(|_| structured_format(&status).is_some())
+        .map(|path| format!(" {path} "));
+    for text in [position, path].into_iter().map_while(|text| text) {
         let width = text.chars().count() as u16;
         let start = right_anchor.saturating_sub(width);
-        if start >= cursor {
-            right.push((text, muted_tint(bar_style, theme)));
-            right_anchor = start;
+        if start < cursor {
+            break;
         }
+        right.push((text, muted_tint(bar_style, theme)));
+        right_anchor = start;
     }
     let commit_label = cursor_pos
         .zip(status.buffer_id)
@@ -3513,6 +3541,59 @@ fn data_text_note(status: &PaneStatusInfo) -> Option<String> {
         (DataKind::Table, lines) => format!(" text \u{b7} {label} \u{b7} {lines} lines "),
         (DataKind::StructuredText, _) => format!(" text \u{b7} {label} "),
     })
+}
+
+/// The format of the file an editor pane shows as Structured Text in Data
+/// View, or `None` for any other pane.
+fn structured_format(status: &PaneStatusInfo) -> Option<DataFormat> {
+    let (format, Presentation::DataView) = status.data? else {
+        return None;
+    };
+    (status.table.is_none() && format.kind() == DataKind::StructuredText).then_some(format)
+}
+
+/// The status row's segments after the name of a file an editor pane shows as
+/// Structured Text in Data View, or none for any other pane.
+///
+/// The format's word reads in the color the format's extensions take, as
+/// [`stoat_state::file_tag::data_tag`] gives it. The facts of the last parse
+/// follow, muted. A clean parse reads `parsed` and the document's shape, or
+/// the shape alone where it names a struct, such as `struct Theme`. A parse
+/// with errors counts them in `ui.diagnostic.error`, then says that a save
+/// writes the text as typed whatever the parse found. Before the first
+/// document lands the word stands alone.
+fn structured_segments(
+    status: &PaneStatusInfo,
+    bar_style: Style,
+    theme: &stoat_state::theme::Theme,
+) -> Vec<StatusSeg> {
+    let Some(format) = structured_format(status) else {
+        return Vec::new();
+    };
+    let word = tinted(bar_style, theme, stoat_state::file_tag::data_tag(format));
+    let mut segments = vec![(format!(" {} ", format.label()), word)];
+    let Some(facts) = status.parse.as_deref() else {
+        return segments;
+    };
+
+    let muted = muted_tint(bar_style, theme);
+    match facts.errors {
+        0 if facts.named => segments.push((format!(" {} ", facts.shape), muted)),
+        0 => segments.push((format!(" parsed \u{b7} {} ", facts.shape), muted)),
+        errors => {
+            let error = tinted(
+                bar_style,
+                theme,
+                stoat_state::theme::scope::UI_DIAGNOSTIC_ERROR,
+            );
+            segments.push((format!(" {} ", table::counted(errors, "error")), error));
+            segments.push((
+                " recovered \u{b7} saving writes the text as typed ".to_owned(),
+                muted,
+            ));
+        },
+    }
+    segments
 }
 
 /// The status row's segment for the commit of a blamed pane's cursor line.
@@ -4719,6 +4800,8 @@ fn editor_status_info(
         mark_kind,
         table: None,
         data,
+        parse: editor.parse.clone(),
+        path: editor.data_path.as_ref().map(|(.., path)| path.clone()),
         lines,
     }
 }
@@ -4799,6 +4882,12 @@ struct PaneStatusInfo {
     /// after it in Text. `None` for a file that is not data, and for a diff or
     /// a conflict view.
     data: Option<(DataFormat, Presentation)>,
+    /// The facts of the last document parsed from the buffer, which the bar
+    /// reads after the name of Structured Text in Data View.
+    parse: Option<Arc<ParseFacts>>,
+    /// The path of the value under the cursor in that document, which the bar
+    /// reads before the position of Structured Text in Data View.
+    path: Option<String>,
     /// The buffer's line count, which the Text words of a table format name.
     ///
     /// A final newline ends the last line rather than opening an empty one, so

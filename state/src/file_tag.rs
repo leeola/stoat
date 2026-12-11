@@ -5,7 +5,7 @@
 //! name this way, and the workspace's tab titles do too, so the split sits with
 //! the state rather than in render's chrome.
 
-use crate::{buffer_lifecycle, theme::scope};
+use crate::{buffer_lifecycle, data_view::DataFormat, theme::scope};
 use std::path::Path;
 
 /// The theme scope that colors the extension of a file whose type takes a
@@ -47,15 +47,29 @@ pub fn type_tag(path: &Path) -> Option<TypeTag> {
         "md" => scope::UI_TAG_MARKDOWN,
         "toml" | "stcfg" | "cfg" => scope::UI_TAG_CONFIG,
         "c" | "h" => scope::UI_TAG_C,
-        "csv" | "tsv" | "json" | "json5" | "ndjson" | "jsonl" => scope::UI_TAG_DATA,
-        "ron" | "yaml" | "yml" => scope::UI_TAG_DATA_CONFIG,
-        "jsonc" => scope::UI_TAG_DATA_JSONC,
-        _ => return None,
+        ext => data_tag(DataFormat::of_extension(ext)?),
     };
     Some(TypeTag {
         scope: tag_scope,
         gzip,
     })
+}
+
+/// The theme scope that colors the extension of a file of data format
+/// `format`.
+///
+/// A status row reads the format's word in it too, so the word and the
+/// extension take one color.
+pub fn data_tag(format: DataFormat) -> &'static str {
+    match format {
+        DataFormat::Csv
+        | DataFormat::Tsv
+        | DataFormat::Json
+        | DataFormat::Json5
+        | DataFormat::Ndjson => scope::UI_TAG_DATA,
+        DataFormat::Ron | DataFormat::Yaml => scope::UI_TAG_DATA_CONFIG,
+        DataFormat::Jsonc => scope::UI_TAG_DATA_JSONC,
+    }
 }
 
 /// The name of the file at `path` split at the extension its [`TypeTag`]

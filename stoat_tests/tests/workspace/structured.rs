@@ -414,6 +414,7 @@ fn a_landed_parse_gives_the_files_editor_its_facts() {
             errors: 0,
             warnings: 0,
             shape: "1 record".to_string(),
+            named: false,
         })],
     );
 }
@@ -440,6 +441,57 @@ fn a_buffer_that_leaves_the_store_takes_its_facts_back() {
     h.settle();
 
     assert_eq!((held, facts(&h, buffer)), (vec![true], vec![None]));
+}
+
+/// The path under the cursor that each editor of `buffer` holds.
+fn paths(h: &TestHarness, buffer: BufferId) -> Vec<Option<String>> {
+    h.stoat
+        .active_workspace()
+        .editors
+        .values()
+        .filter(|editor| editor.buffer_id == buffer)
+        .map(|editor| editor.data_path.as_ref().map(|(.., path)| path.clone()))
+        .collect()
+}
+
+/// A file turned to Text with no table over it leaves the store, and its
+/// editor gives back the path under its cursor.
+#[test]
+fn a_buffer_that_leaves_the_store_takes_its_paths_back() {
+    let mut h = TestHarness::with_size(120, 30);
+    let buffer = open(&mut h, "a.json", ORDERS);
+    let held = paths(&h, buffer);
+    action_handlers::dispatch(&mut h.stoat, &ShowText);
+    h.settle();
+
+    assert_eq!(
+        (held, paths(&h, buffer)),
+        (vec![Some("$".to_string())], vec![None]),
+    );
+}
+
+/// A file turned to Text stays in the store while a table in another pane
+/// reads it, but its editors give back the paths under their cursors.
+#[test]
+fn a_buffer_turned_to_text_under_a_table_takes_its_paths_back() {
+    let mut h = TestHarness::with_size(120, 30);
+    let buffer = open(&mut h, "a.json", ORDERS);
+    action_handlers::dispatch(&mut h.stoat, &SplitRight);
+    action_handlers::dispatch(&mut h.stoat, &TableView);
+    h.settle();
+    h.stoat.active_workspace_mut().panes.focus_next();
+    let held = paths(&h, buffer);
+    action_handlers::dispatch(&mut h.stoat, &ShowText);
+    h.settle();
+
+    assert_eq!(
+        (held, paths(&h, buffer), parsed(&h, buffer)),
+        (
+            vec![Some("$".to_string()); 2],
+            vec![None; 2],
+            Some(version(&h, buffer)),
+        ),
+    );
 }
 
 /// The store's facts of a file reach only the editors of that file.

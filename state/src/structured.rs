@@ -157,6 +157,12 @@ pub struct ParseFacts {
     /// a list at the root, `7 keys` for a record, or `struct Theme` for a
     /// named RON struct.
     pub shape: String,
+    /// Whether [`Self::shape`] names the struct at the document's root rather
+    /// than counting its parts.
+    ///
+    /// A status row reads a name alone, where it reads a count after the
+    /// word `parsed`.
+    pub named: bool,
 }
 
 /// A list whose tail an editor holds folded past its first items.
@@ -399,11 +405,18 @@ impl ParseFacts {
                     .to_string()
             },
         };
+        // The one shape `table::facts` words as a name, `struct Theme`, is a
+        // RON root tagged over a record.
+        let named = format == SourceFormat::Ron
+            && root
+                .payload()
+                .is_some_and(|payload| payload.kind() == Kind::Record);
         ParseFacts {
             format: data_format(format),
             errors: count(Level::Error),
             warnings: count(Level::Warning),
             shape,
+            named,
         }
     }
 }
@@ -625,6 +638,12 @@ impl Folds {
 /// them. Each landing replaces them, and they clear when the buffer turns
 /// away or leaves the store.
 ///
+/// While an editor shows the buffer in Data View, it holds the path of the
+/// value under its cursor in the last document, which is read again when the
+/// cursor or the buffer's version moves and the document is of that version.
+/// The editors give their paths back when the buffer turns away or leaves the
+/// store.
+///
 /// Answers whether a parse started or landed, so a caller that drives the
 /// pumps to rest runs a started parse to its landing.
 pub fn pump(stoat: &mut Stoat) -> bool {
@@ -709,6 +728,11 @@ pub fn pump(stoat: &mut Stoat) -> bool {
             buffer,
             entry.marks.as_ref().filter(|_| shown),
         );
+        if shown {
+            locate(&mut ws.editors, buffer, entry.doc.as_ref());
+        } else {
+            forget_paths(&mut ws.editors, buffer);
+        }
     }
 
     for buffer in left {
@@ -720,6 +744,7 @@ pub fn pump(stoat: &mut Stoat) -> bool {
         note(&mut ws.editors, buffer, None);
         crease(&mut ws.editors, buffer, None);
         mark(&mut ws.editors, buffer, None);
+        forget_paths(&mut ws.editors, buffer);
     }
     moved
 }
@@ -855,6 +880,57 @@ fn mark(
         .filter(|editor| editor.buffer_id == buffer)
     {
         editor.marks = marks.cloned();
+    }
+}
+
+/// Brings [`EditorState::data_path`] of each editor of `buffer` to the path
+/// under its cursor in `doc`, the last document parsed from the buffer with
+/// the version it was parsed from.
+///
+/// An editor whose buffer version and cursor offset match its path keeps it,
+/// and so does one that reads another version than `doc`'s, since the parse
+/// of its version is out.
+fn locate(
+    editors: &mut SlotMap<EditorId, EditorState>,
+    buffer: BufferId,
+    doc: Option<&(u64, Arc<Doc>)>,
+) {
+    for editor in editors
+        .values_mut()
+        .filter(|editor| editor.buffer_id == buffer)
+    {
+        let (version, offset) = cursor_byte(editor);
+        let held = editor
+            .data_path
+            .as_ref()
+            .is_some_and(|&(at, from, _)| (at, from) == (version, offset));
+        let Some((_, standing)) = doc.filter(|(parsed, _)| !held && *parsed == version) else {
+            continue;
+        };
+        editor.data_path = Some((version, offset, standing.path_at(offset)));
+    }
+}
+
+/// The buffer version `editor` reads and the byte offset of its newest
+/// cursor's cell, the byte whose line and column its status row reads.
+fn cursor_byte(editor: &EditorState) -> (u64, usize) {
+    let buffer = editor.display_map.buffer_snapshot();
+    let selection = editor.selections.newest_anchor();
+    let offset = cursor_offset(
+        buffer.rope(),
+        buffer.resolve_anchor(&selection.tail()),
+        buffer.resolve_anchor(&selection.head()),
+    );
+    (buffer.version(), offset)
+}
+
+/// Takes the path under the cursor from each editor of `buffer`.
+fn forget_paths(editors: &mut SlotMap<EditorId, EditorState>, buffer: BufferId) {
+    for editor in editors
+        .values_mut()
+        .filter(|editor| editor.buffer_id == buffer)
+    {
+        editor.data_path = None;
     }
 }
 
@@ -1751,18 +1827,19 @@ mod tests {
 
     /// The facts count a document's errors and warnings apart, and read a
     /// list root's records, a record root's keys, and a named RON struct's
-    /// name.
+    /// name, the one shape that names rather than counts.
     #[test]
     fn the_facts_count_problems_by_level_and_read_the_shape() {
         let facts = |format, text: &str| {
             let doc = table::read_doc("a", Arc::from(text), format, None).expect("the text reads");
             ParseFacts::of(&doc, format)
         };
-        let read = |format, errors, warnings, shape: &str| ParseFacts {
+        let read = |format, errors, warnings, shape: &str, named| ParseFacts {
             format,
             errors,
             warnings,
             shape: shape.to_string(),
+            named,
         };
 
         assert_eq!(
@@ -1770,13 +1847,15 @@ mod tests {
                 facts(SourceFormat::Json, "[{\"a\": 1}, {\"a\": 2}, {\"a\": 3}]"),
                 facts(SourceFormat::Json, "// a\n{\"a\": [1,], \"b\": 2,}"),
                 facts(SourceFormat::Ron, "Theme(name: \"a\", dark: true)"),
+                facts(SourceFormat::Ron, "Shade(1)"),
                 facts(SourceFormat::Ndjson, "{\"a\": 1}\n{\"a\": 2}\n"),
             ],
             [
-                read(DataFormat::Json, 0, 0, "3 records"),
-                read(DataFormat::Json, 2, 1, "2 keys"),
-                read(DataFormat::Ron, 0, 0, "struct Theme"),
-                read(DataFormat::Ndjson, 0, 0, "2 records"),
+                read(DataFormat::Json, 0, 0, "3 records", false),
+                read(DataFormat::Json, 2, 1, "2 keys", false),
+                read(DataFormat::Ron, 0, 0, "struct Theme", true),
+                read(DataFormat::Ron, 0, 0, "1 object", false),
+                read(DataFormat::Ndjson, 0, 0, "2 records", false),
             ],
         );
     }
