@@ -538,6 +538,28 @@ jobs:
       - run: cargo test --workspace
 ";
 
+/// The settings file of the StructTextErrors board, which the `data-view`
+/// fixture commits. It breaks JSON nine times and holds one comment.
+const DATA_VIEW_STOAT_JSON: &str = r#"{
+  "name": "stoat",
+  "version": "0.4.0",
+  "features": ["diff", "tables", "ron",],
+  "editor": {
+    "tab_width": 4
+    "line_numbers": "relative",
+    'theme': "ermine_night",
+    wrap: true,
+  },
+  // local overrides
+  "limits": { "max_files": 2_000, "timeout": .5 },
+  "motd": "welcome to
+  "owner": "lee"
+"#;
+
+/// How many items the list that ends the `data-view` fixture's shapes file
+/// holds, more than the 200 past which a list opens folded.
+const DATA_VIEW_SAMPLES: u32 = 250;
+
 /// The NDJSON the `duck-nested` fixture commits, the StructTable board's three
 /// orders one to a line, in the order its `main.orders` table holds them.
 const DUCK_NESTED_ORDERS_NDJSON: &str = r#"{"order_id": 10245, "customer": {"name": "Rue", "tier": "gold", "since": "2021"}, "items": [{"sku": "lamp", "qty": 2}], "tags": ["gift", "vip"], "meta": {"source": "web", "coupon": null}, "total": 118.00}
@@ -883,8 +905,11 @@ pub enum FixtureError {
 ///   gzip, so the file opens read-only and its pane draws the read-only ring and label.
 /// - `data-view`: one commit of the Data View boards' files. `data/sales.csv` is a header and 59
 ///   orders, so its Text runs 60 lines, and `data/sales.csv.gz` holds the same text under gzip.
-///   `orders.json`, `theme.ron`, and `ci.yaml` are Structured Text. The csv opens as the table
-///   grid, and the chord that flips it to Text shows the header strip over its text.
+///   `orders.json`, `theme.ron`, and `ci.yaml` are Structured Text, and so are the two board files
+///   beside the csv. `data/stoat.json` breaks JSON nine times, and `data/shapes.json` holds
+///   escapes, an integer above 2^53, a value nested five deep, and a list of 250 items that opens
+///   folded. The csv opens as the table grid, and the chord that flips it to Text shows the header
+///   strip over its text.
 /// - `data-tour`: one commit of the `data-view` fixture's `data/sales.csv` with a one-stop tour
 ///   under `.stoat/walkthroughs/tour.json` that rings one order and labels it. Flipped to Text, the
 ///   csv's rows stand under the header strip off their cells, and the tour's slide stands over
@@ -1195,18 +1220,42 @@ fn materialize_data_view(dest: &Path) -> Result<(), FixtureError> {
             })?
     };
 
+    let shapes = data_view_shapes_json();
+
     let mut repo = FixtureRepo::init(dest)?;
     repo.commit_bytes(
         "initial commit",
         &[
             ("data/sales.csv", DATA_VIEW_SALES_CSV.as_bytes()),
             (gzip_name, &sales_gzip),
+            ("data/shapes.json", shapes.as_bytes()),
+            ("data/stoat.json", DATA_VIEW_STOAT_JSON.as_bytes()),
             ("orders.json", DATA_VIEW_ORDERS_JSON.as_bytes()),
             ("theme.ron", DATA_VIEW_THEME_RON.as_bytes()),
             ("ci.yaml", DATA_VIEW_CI_YAML.as_bytes()),
         ],
     )?;
     Ok(())
+}
+
+/// The odd-shaped JSON of the StructTextShapes board, which the `data-view`
+/// fixture commits.
+///
+/// One object holds a string with the escapes `\"` and `\n`, an integer above
+/// 2^53, and a value nested five deep on one line. A list of
+/// [`DATA_VIEW_SAMPLES`] items, one a line, ends it. The nested value's key is
+/// `a`, so the cursor on its `1` notes the board's path `$.a.b.c[0].d.e`.
+fn data_view_shapes_json() -> String {
+    let head = r#"{
+  "motto": "say \"hi\"\nthen go",
+  "big": 9007199254740993,
+  "a": {"b": {"c": [{"d": {"e": 1}}]}},
+  "samples": [
+"#;
+    let items: Vec<String> = (1..=DATA_VIEW_SAMPLES)
+        .map(|item| format!("    {item}"))
+        .collect();
+    format!("{head}{}\n  ]\n}}\n", items.join(",\n"))
 }
 
 /// Commit the sales csv with [`data_tour`] beside it.
@@ -2002,10 +2051,11 @@ mod tests {
         );
     }
 
-    /// The five data files are the commit's whole tree, the gzip csv decodes
-    /// to the plain csv, and the csv runs 60 lines.
+    /// The seven data files are the commit's whole tree, the gzip csv decodes
+    /// to the plain csv, the csv runs 60 lines, and the list that ends the
+    /// shapes file holds 250 items, one a line.
     #[test]
-    fn data_view_commits_five_data_files() {
+    fn data_view_commits_seven_data_files() {
         use std::io::Read;
 
         let dir = tempfile::tempdir().unwrap();
@@ -2020,13 +2070,21 @@ mod tests {
         .read_to_string(&mut gunzipped)
         .unwrap();
 
+        let shapes = std::fs::read_to_string(dir.path().join("data/shapes.json")).unwrap();
+        let items = shapes
+            .lines()
+            .filter(|line| line.starts_with("    "))
+            .count();
+
         assert_eq!(
-            (names, gunzipped == csv, csv.lines().count()),
+            (names, gunzipped == csv, csv.lines().count(), items),
             (
                 [
                     "ci.yaml",
                     "data/sales.csv",
                     "data/sales.csv.gz",
+                    "data/shapes.json",
+                    "data/stoat.json",
                     "orders.json",
                     "theme.ron",
                 ]
@@ -2034,6 +2092,7 @@ mod tests {
                 .to_vec(),
                 true,
                 60,
+                250,
             ),
         );
     }

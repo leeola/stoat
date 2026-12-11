@@ -78,6 +78,18 @@ const CURSOR_LINE: [u8; 3] = [0x1b, 0x1e, 0x24];
 /// The cursor line's fill in an editor that shows a data file,
 /// `ui.cursorline.data`.
 const DATA_CURSOR_LINE: [u8; 3] = [0x1c, 0x22, 0x30];
+/// A key's quotes in Structured Text, `syntax.property.quote.data`, dimmer
+/// than the key's [`ACCENT`].
+const KEY_QUOTE: [u8; 3] = [0x4d, 0x6a, 0x94];
+/// A string's quotes in Structured Text, `syntax.string.quote.data`, dimmer
+/// than the string's [`SUCCESS`].
+const STRING_QUOTE: [u8; 3] = [0x5f, 0x8a, 0x5c];
+/// The ground under a problem's text, `ui.diagnostic.error.ground`.
+const ERROR_GROUND: [u8; 3] = [0x3a, 0x1e, 0x22];
+/// An indent guide's bar, `ui.virtual.indent_guide`.
+const INDENT_GUIDE: [u8; 3] = [0x27, 0x2b, 0x33];
+/// A quiet line-end note, such as a container's size, `ui.text.disabled`.
+const QUIET_NOTE: [u8; 3] = [0x5b, 0x61, 0x6d];
 const READONLY_FRAME: [u8; 3] = [0x8a, 0x76, 0x50];
 /// The solid ring of a DuckDB relation's table, `ui.table.frame.duck`.
 const DUCK_FRAME: [u8; 3] = [0x2f, 0x5a, 0x61];
@@ -5353,11 +5365,11 @@ fn the_table_status_row_names_the_file_and_its_kind() {
 /// tint.
 ///
 /// The finder's list takes cells 33 to 65 from pixel row 216, and its results
-/// stand 21 px apart, 20 px each. An empty query lists the fixture's five
-/// files in path order, so `orders.json` is the fourth, in the pixel rows 279
-/// to 298. Its `json` chip ends the row, inside the list's right third, the
+/// stand 21 px apart, 20 px each. An empty query lists the fixture's seven
+/// files in path order, so `orders.json` is the sixth, in the pixel rows 321
+/// to 340. Its `json` chip ends the row, inside the list's right third, the
 /// cells 55 to 65 from pixel column 495. There the tint takes exactly the 16
-/// pixel rows 281 to 296, 2 px inside the row's top and bottom.
+/// pixel rows 323 to 338, 2 px inside the row's top and bottom.
 #[test]
 fn a_finder_row_of_a_data_file_carries_its_tag_chip() {
     let mut home = support::scratch_home();
@@ -5368,17 +5380,399 @@ fn a_finder_row_of_a_data_file_carries_its_tag_chip() {
         "<Space>p<Settle>",
     );
 
-    let tinted: Vec<u32> = (279..299)
+    let tinted: Vec<u32> = (321..341)
         .filter(|&y| pixels_of(&shot, (495, y, 99, 1), TINT_INTERNAL) > 0)
         .collect();
-    if tinted != (281..297).collect::<Vec<u32>>() {
+    if tinted != (323..339).collect::<Vec<u32>>() {
         let frame = keep_frame(&shot, &mut home, "finder_tag_chip");
         panic!(
             "the right third of the orders.json row holds the chip's tint on the pixel rows \
-             {tinted:?}, not 281 to 296; the frame is {}",
+             {tinted:?}, not 323 to 338; the frame is {}",
             frame.display(),
         );
     }
+}
+
+/// The strip over Structured Text lights `text` in its view switch and rules
+/// itself off across the pane, as the board StructText draws them.
+///
+/// The tab bar's band takes rows 0 and 1, so the content top is pixel row 36,
+/// and the pane's left is pixel column 9. The switch's lit box stands 3 px
+/// down for 16 px, the pixel rows 39 to 54. It starts past a 10 px pad,
+/// `json`, an 8 px gap, `view`, and another 8 px gap. At the caption's 13.5
+/// sixteenths of the 9 px cell a char, those come to 18, 54, 14, 54, and 14
+/// sixteenths, so the box starts 86.6 px into the pane. It holds `text` inside
+/// two 6 px pads, 76 sixteenths or 42.75 px, so it snaps to the pixel columns
+/// 96 to 137. No pixel of the strip's left half takes the lit `#3e434e`
+/// outside that box. Only the box's left corners round, so the reads of its
+/// sides take pixel row 47, between the corners and clear of `text`, and the
+/// reads of its top and bottom take pixel column 120, which `text` leaves
+/// clear on those rows.
+///
+/// The rule takes pixel row 58, 22 px down, across the pane's 150 cells, and
+/// the pixel rows 57 and 59 read the base on either side of it.
+#[test]
+fn structured_text_strip_lights_text_and_draws_its_rule() {
+    let mut home = support::scratch_home();
+    let shot = structured_frame(home.path(), "orders.json", "");
+    let lit = |rect| pixels_of(&shot, rect, STRONG);
+
+    let checks = [
+        (
+            "every lit pixel of the switch in the box",
+            lit((96, 39, 42, 16)) > 0 && lit((96, 39, 42, 16)) == lit((9, 36, 720, 22)),
+        ),
+        (
+            "the box's left side at pixel column 96",
+            pixel(&shot, 95, 47) == BASE && pixel(&shot, 96, 47) == STRONG,
+        ),
+        (
+            "the box's right side at pixel column 137",
+            pixel(&shot, 137, 47) == STRONG && pixel(&shot, 138, 47) == BASE,
+        ),
+        (
+            "the box's top at pixel row 39",
+            pixel(&shot, 120, 38) == BASE && pixel(&shot, 120, 39) == STRONG,
+        ),
+        (
+            "the box's bottom at pixel row 54",
+            pixel(&shot, 120, 54) == STRONG && pixel(&shot, 120, 55) == BASE,
+        ),
+        (
+            "the rule spans the pane",
+            longest_run(&shot, (9, 58, 1350), DIVIDER) == 1350,
+        ),
+        (
+            "the base on either side of the rule",
+            pixels_of(&shot, (9, 57, 1350, 1), BASE) == 1350
+                && pixels_of(&shot, (9, 59, 1350, 1), BASE) == 1350,
+        ),
+    ];
+    expect_checks(&shot, &mut home, &checks, "structured_strip");
+}
+
+/// A key and a string value of Structured Text take the board StructText's
+/// token colors, each with its quotes dimmer than its word.
+///
+/// The first record's line, line 2, is the second text row, the pixel rows 81
+/// to 98. Its text starts at pixel column 72, past the pane's 63 px gutter
+/// from pixel column 9. After two blanks and `{`, the key `"order_id"` takes
+/// the text columns 3 to 12. Its word takes the pixel columns 108 to 179, and
+/// its quotes take 99 to 107 and 180 to 188. The value `"paid"` takes the
+/// text columns 32 to 37. Its word takes 369 to 404, and its quotes take 360
+/// to 368 and 405 to 413.
+///
+/// The words draw at the body size, so their strokes cover pixels of their
+/// exact colors, `#7fb0ff` and `#8fd18a`. A thin quote covers no pixel whole,
+/// so no pixel shows its exact color, and its color shows as a bound instead.
+/// The quote inks its cell in its word's hue, and no pixel of it is brighter
+/// in any channel than `#4d6a94` for a key or `#5f8a5c` for a string. A quote
+/// in its word's color would exceed that bound at the same coverage. No pixel
+/// of the key takes the string's green.
+#[test]
+fn structured_text_tokens_take_the_board_colors() {
+    let mut home = support::scratch_home();
+    let shot = structured_frame(home.path(), "orders.json", "");
+    let row = |x, width| (x, 81, width, 18);
+    let blue = |[r, g, b]: [u8; 3]| b > r.saturating_add(40) && r.max(g).max(b) > 0x40;
+    let green = |[r, g, b]: [u8; 3]| g > r.saturating_add(20) && g > b.saturating_add(20);
+    let quoted = |cells: [u32; 2], color: [u8; 3], hue: fn([u8; 3]) -> bool| {
+        let bound = color.into_iter().max().expect("a color has channels");
+        cells.into_iter().all(|x| {
+            pixels_where(&shot, row(x, 9), hue) > 0
+                && pixels_where(&shot, row(x, 9), |[r, g, b]| r.max(g).max(b) > bound) == 0
+        })
+    };
+
+    let checks = [
+        (
+            "the key's word in the accent",
+            pixels_of(&shot, row(108, 72), ACCENT) > 0,
+        ),
+        (
+            "the key's quotes in the key quote color",
+            quoted([99, 180], KEY_QUOTE, blue),
+        ),
+        (
+            "no string green in the key",
+            pixels_where(&shot, row(99, 90), |[r, g, b]| {
+                g > r.saturating_add(30) && g > b.saturating_add(30)
+            }) == 0,
+        ),
+        (
+            "the string's word in the green",
+            pixels_of(&shot, row(369, 36), SUCCESS) > 0,
+        ),
+        (
+            "the string's quotes in the string quote color",
+            quoted([360, 405], STRING_QUOTE, green),
+        ),
+    ];
+    expect_checks(&shot, &mut home, &checks, "structured_tokens");
+}
+
+/// The gutter of Structured Text ends in its rule 54 px into the pane, and
+/// the text starts 63 px in, as the board StructText draws them.
+///
+/// The pane's left is pixel column 9, so the rule takes pixel column 63 and
+/// the text starts at 72, past the 63 px gutter. The rule runs down every row
+/// of text. `orders.json` holds nine lines and a final newline, so the editor
+/// shows ten lines, whose rows rise 9 px under the strip to the pixel rows 63
+/// to 242. The 8 px between the rule and the text, the pixel columns 64 to 71,
+/// hold no ink on any of those rows. The `]` that closes the list on line 9,
+/// the pixel rows 207 to 224, inks the first text column, the pixel columns 72
+/// to 80.
+#[test]
+fn the_gutter_rule_stands_54_px_in_and_the_text_63() {
+    let mut home = support::scratch_home();
+    let shot = structured_frame(home.path(), "orders.json", "");
+    let ink = |[r, g, b]: [u8; 3]| r.max(g).max(b) > 0x40;
+
+    let checks = [
+        (
+            "the rule down the ten text rows",
+            pixels_of(&shot, (63, 63, 1, 180), DIVIDER) == 180,
+        ),
+        (
+            "the base on either side of the rule",
+            pixel(&shot, 62, 90) == BASE && pixel(&shot, 64, 90) == BASE,
+        ),
+        (
+            "no ink between the rule and the text",
+            pixels_where(&shot, (64, 63, 8, 180), ink) == 0,
+        ),
+        (
+            "the `]` in the first text column",
+            pixels_where(&shot, (72, 207, 9, 18), ink) > 0,
+        ),
+    ];
+    expect_checks(&shot, &mut home, &checks, "structured_gutter_rule");
+}
+
+/// A container's size note stands 24 px past its line's end in the quiet
+/// color, as the board StructText draws the root list's count of its objects.
+///
+/// The root line, line 1, is the first text row, the pixel rows 63 to 80. Its
+/// text is `[` alone at pixel column 72, so the line ends at pixel column 81,
+/// and the note's run starts 24 px later, 43 sixteenths of a 9 px cell, at
+/// 105.2 px. No pixel from 81 to 104 holds ink, and the note's italic `a`
+/// inks the 4 pixel columns from 105.
+///
+/// The note draws at the caption size, so its color shows in its brightest
+/// pixels rather than in a count of exact ones. Those reach within 13 steps of
+/// 0x6d, the brightest channel of the quiet color `#5b616d`, and none passes
+/// it, so a note in a brighter or a dimmer gray fails.
+#[test]
+fn a_size_note_follows_its_line_in_the_quiet_color() {
+    let mut home = support::scratch_home();
+    let shot = structured_frame(home.path(), "orders.json", "");
+    let quiet = QUIET_NOTE.into_iter().max().expect("a color has channels");
+
+    let checks = [
+        (
+            "no ink between the line's end and the note",
+            pixels_where(&shot, (81, 63, 24, 18), quiet_ink) == 0,
+        ),
+        (
+            "the note's ink from pixel column 105",
+            pixels_where(&shot, (105, 63, 4, 18), quiet_ink) > 0,
+        ),
+        (
+            "the note's brightest pixel near the quiet color's",
+            (quiet - 13..=quiet).contains(&brightest(&shot, (105, 63, 200, 18))),
+        ),
+    ];
+    expect_checks(&shot, &mut home, &checks, "structured_size_note");
+}
+
+/// A folded record draws its placeholder as a chip after its opening brace,
+/// as the board StructText draws it.
+///
+/// `jj` puts the cursor on line 3, inside the first record, and `za` folds the
+/// record onto its first line, line 2, the pixel rows 81 to 98. `k` takes the
+/// cursor and its line's fill up to line 1, so the chip stands on the base.
+/// The brace takes text column 2, the pixel columns 90 to 98, and the chip's
+/// box starts 4 px inside the next cell, at pixel column 103. It stands 2 px
+/// under the row's top for 14 px, the pixel rows 83 to 96.
+///
+/// The box's corners round, so the reads of its left side take pixel row 88,
+/// and the reads of its top and bottom take pixel column 160, which the chip's
+/// caption text leaves clear on those rows.
+#[test]
+fn a_folded_record_draws_its_chip() {
+    let mut home = support::scratch_home();
+    let shot = structured_frame(home.path(), "orders.json", "jjza<Settle>k<Settle>");
+
+    let checks = [
+        (
+            "the box's left side at pixel column 103",
+            pixel(&shot, 102, 88) == BASE && pixel(&shot, 103, 88) == DIVIDER,
+        ),
+        (
+            "the box's top at pixel row 83",
+            pixel(&shot, 160, 82) == BASE && pixel(&shot, 160, 83) == DIVIDER,
+        ),
+        (
+            "the box's bottom at pixel row 96",
+            pixel(&shot, 160, 96) == DIVIDER && pixel(&shot, 160, 97) == BASE,
+        ),
+    ];
+    expect_checks(&shot, &mut home, &checks, "structured_fold_chip");
+}
+
+/// A line with a problem stands the problem's text on the error ground, marks
+/// the gutter's lane with a dot, and ends its note in a fix chip, as the board
+/// StructTextErrors draws them.
+///
+/// `data/stoat.json` holds the board's nine problems. Line 4, the pixel rows
+/// 117 to 134, ends its list in a trailing comma at text column 38, the pixel
+/// columns 414 to 422. The ground `#3a1e22` fills that cell, and the columns
+/// 413 and 423 and the rows 116 and 135 beside it read the base. The gutter's
+/// mark lane, its first 8 px from the pane's left at pixel column 9, holds the
+/// dot in `#f2777f` on that row, and none on line 2, which holds no problem.
+///
+/// The line ends at text column 41, pixel column 441, and its note `trailing
+/// comma` starts 24 px later, so one fix chip stands past the line's end.
+/// The chip's box, `#1b2a2d`, stands 2 px under the row's top for 14 px, the
+/// pixel rows 119 to 132, whose top and bottom its caption label leaves clear.
+#[test]
+fn an_error_line_has_its_ground_dot_and_fix_chip() {
+    let mut home = support::scratch_home();
+    let shot = structured_frame(home.path(), "data/stoat.json", "");
+    let red = |[r, g, b]: [u8; 3]| r > g.saturating_add(60) && r > b.saturating_add(60);
+    let chips = fill_runs(&shot, (441, 119, 900), TINT_INTERNAL);
+    let middle = chips.first().map(|&(x, width)| x + width / 2);
+
+    let checks = [
+        (
+            "the comma's cell on the ground across",
+            pixel(&shot, 413, 120) == BASE
+                && pixel(&shot, 414, 120) == ERROR_GROUND
+                && pixel(&shot, 422, 120) == ERROR_GROUND
+                && pixel(&shot, 423, 120) == BASE,
+        ),
+        (
+            "the comma's cell on the ground down",
+            pixel(&shot, 418, 116) == BASE
+                && pixel(&shot, 418, 117) == ERROR_GROUND
+                && pixel(&shot, 418, 134) == ERROR_GROUND
+                && pixel(&shot, 418, 135) == BASE,
+        ),
+        (
+            "the dot in the mark lane",
+            pixels_where(&shot, (9, 117, 8, 18), red) > 0,
+        ),
+        (
+            "no dot on a line without a problem",
+            pixels_where(&shot, (9, 81, 8, 18), red) == 0,
+        ),
+        ("one chip past the note", chips.len() == 1),
+        (
+            "the chip's box from pixel row 119 to 132",
+            middle.is_some_and(|x| {
+                pixel(&shot, x, 118) == BASE
+                    && pixel(&shot, x, 119) == TINT_INTERNAL
+                    && pixel(&shot, x, 132) == TINT_INTERNAL
+                    && pixel(&shot, x, 133) == BASE
+            }),
+        ),
+    ];
+    expect_checks(&shot, &mut home, &checks, "structured_error_line");
+}
+
+/// A line of Structured Text draws an indent guide at each two-cell step of
+/// its indent, as deep as the document nests on the line, as the board
+/// StructText draws them.
+///
+/// `data/shapes.json` ends in a list of 250 items, one a line under its
+/// `samples` key, so each item nests two deep behind four blanks. The list
+/// opens folded with its first three items shown, lines 6 to 8, the pixel rows
+/// 153 to 206. The text starts at pixel column 72, so each item's guides stand
+/// at the pixel columns 72 and 90, the text's left and two cells, 18 px, past
+/// it. Each guide is one pixel wide in `#272b33`, with the base at 73 and 91.
+#[test]
+fn indent_guides_stand_at_two_cell_steps() {
+    let mut home = support::scratch_home();
+    let shot = structured_frame(home.path(), "data/shapes.json", "");
+    let column = |x, color| pixels_of(&shot, (x, 153, 1, 54), color) == 54;
+
+    let checks = [
+        ("a guide at the text's left", column(72, INDENT_GUIDE)),
+        ("the base past the first guide", column(73, BASE)),
+        ("a guide two cells in", column(90, INDENT_GUIDE)),
+        ("the base past the second guide", column(91, BASE)),
+    ];
+    expect_checks(&shot, &mut home, &checks, "structured_indent_guides");
+}
+
+/// The cursor line of a data file fills in the boards' blue-black, `#1c2230`,
+/// from its text row's top to its bottom.
+///
+/// The cursor opens on `orders.json`'s first line. Its text row stands 27 px
+/// under the content top at pixel row 36, so it takes the pixel rows 63 to 80.
+/// At cell 80, past the line's text and its note, the fill covers the row, and
+/// the pixel rows 62 and 81 read the base on either side of it.
+#[test]
+fn the_cursor_line_of_a_data_file_is_blue_black() {
+    let mut home = support::scratch_home();
+    let shot = structured_frame(home.path(), "orders.json", "");
+    let (x, _, width, height) = cell_rect(80, 0, 1, 1);
+
+    expect_region(
+        &shot,
+        &mut home,
+        (x, 63, width, height),
+        DATA_CURSOR_LINE,
+        "structured_cursor_line",
+    );
+    let checks = [
+        ("pixel row 62 reads the base", pixel(&shot, x, 62) == BASE),
+        (
+            "pixel row 63 reads the cursor line",
+            pixel(&shot, x, 63) == DATA_CURSOR_LINE,
+        ),
+        (
+            "pixel row 80 reads the cursor line",
+            pixel(&shot, x, 80) == DATA_CURSOR_LINE,
+        ),
+        ("pixel row 81 reads the base", pixel(&shot, x, 81) == BASE),
+    ];
+    expect_checks(&shot, &mut home, &checks, "structured_cursor_line_edges");
+}
+
+/// A list of more than 200 items opens with its first three items shown and
+/// the rest folded, its opening line counting its items and its closing line
+/// the folded ones, as the board StructTextShapes draws them.
+///
+/// `data/shapes.json`'s `samples` list opens on line 5, the pixel rows 135 to
+/// 152, where `"samples": [` ends at text column 14, pixel column 198. Its
+/// note, which counts the 250 items and the 3 shown, starts 24 px later, at
+/// pixel column 222. The three shown items take the next three rows, and the
+/// fold hides the other 247, so the list's closing line, line 256, takes the
+/// next row, the pixel rows 207 to 224. There `]` takes text column 2, the
+/// pixel columns 90 to 98, and its note, which counts the 247 folded items,
+/// starts 24 px past the line's end, at pixel column 123. Each note inks the 4
+/// px from its start, and no ink stands between its line's end and its start.
+#[test]
+fn a_big_array_opens_folded_with_its_two_notes() {
+    let mut home = support::scratch_home();
+    let shot = structured_frame(home.path(), "data/shapes.json", "");
+    let noted = |end: u32, y: u32| {
+        pixels_where(&shot, (end, y, 24, 18), quiet_ink) == 0
+            && pixels_where(&shot, (end + 24, y, 4, 18), quiet_ink) > 0
+    };
+
+    let checks = [
+        (
+            "the opening line's note from pixel column 222",
+            noted(198, 135),
+        ),
+        (
+            "the closing line's note from pixel column 123",
+            noted(99, 207),
+        ),
+    ];
+    expect_checks(&shot, &mut home, &checks, "structured_big_array");
 }
 
 /// The conflict view paints as the MergeGrid on the Ermine palette.
@@ -5770,6 +6164,33 @@ fn table_frame(home: &Path, fixture: &str, file: &str, keys: &str) -> Snapshot {
     );
     play(&mut session, keys);
     session.snapshot().expect("a snapshot")
+}
+
+/// The frame the `data-view` scene settles on with `file` open as Structured
+/// Text, once its parse lands and `keys` play.
+///
+/// The parse lands off the main thread, so the first frame can settle before
+/// the text takes its colors and notes. The root's size note lands with them,
+/// 24 px past the root line's one character, from pixel column 105 of the
+/// first text row, the pixel rows 63 to 80, so the scene waits for its ink
+/// there. The session ends before this returns, as in [`settled_frame`].
+fn structured_frame(home: &Path, file: &str, keys: &str) -> Snapshot {
+    let mut session = spawn_settled(home, "data-view", file);
+    wait_for(&mut session, "the root's size note", |shot| {
+        pixels_where(shot, (105, 63, 400, 18), quiet_ink) > 0
+    });
+    play(&mut session, keys);
+    session.snapshot().expect("a snapshot")
+}
+
+/// Whether `pixel` reads as a quiet note's ink in a data file's text rows.
+///
+/// A note draws in a gray at the caption size, where few strokes cover a
+/// pixel whole. Its ink is any gray brighter than the fills those rows hold,
+/// such as the cursor line, the indent guides, and the chips.
+fn quiet_ink([r, g, b]: [u8; 3]) -> bool {
+    let (high, low) = (r.max(g).max(b), r.min(g).min(b));
+    high > 70 && high - low < 24
 }
 
 /// The frame the blame scene settles on with its Blame Column on, once the
