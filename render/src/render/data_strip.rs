@@ -13,6 +13,11 @@
 //! found. A parse with problems counts them, since the text saves as typed
 //! whatever the parse found.
 //!
+//! A pane that draws Structured Text in View Format lays the document out
+//! without changing a byte. Its strip says so in a chip in place of the
+//! parse's facts, counts the lines and bytes a save writes, and offers the
+//! chords that show the text as written and rewrite the file in the layout.
+//!
 //! Under pixel rows the strip, its box, and its rule stand at the board's px
 //! from the pane's top, and the text starts on the first cell edge under
 //! [`HEAD_PX`]. Otherwise the strip takes one cell row.
@@ -20,6 +25,7 @@
 use crate::render::{
     TypeScale,
     paint::{dim_rgb, style_rgb},
+    pane,
     pixel_rows::{self, PixelBar, Placer, RowMetrics, row_metrics_of},
 };
 use ratatui::{
@@ -35,6 +41,7 @@ use std::{
 };
 use stoat_config::DataOpen;
 use stoat_state::{
+    buffer::BufferId,
     buffer_registry::{BufferRegistry, ReadOnly},
     data_view::{self, DataFormat, DataKind, Presentation},
     editor_state::EditorState,
@@ -122,6 +129,19 @@ const READ_ONLY_HINTS: [(&str, bool); 4] = [
     (" copy path", false),
 ];
 
+/// The chip that opens the right end of a Structured strip whose pane draws
+/// its text in View Format.
+const VIEW_FORMATTED: &str = "view formatted";
+
+/// The hints at the right end of a View Format strip, which show the text as
+/// written and rewrite the file in the layout.
+const VIEW_FORMAT_HINTS: [(&str, bool); 4] = [
+    ("Space T v", true),
+    (" view as written \u{b7} ", false),
+    ("Space T f", true),
+    (" format file", false),
+];
+
 /// A run of spans that a Structured strip's tail draws as one stretch.
 type Piece<'a> = Vec<(Cow<'a, str>, Style)>;
 
@@ -157,6 +177,10 @@ pub(crate) struct StructuredStrip {
     /// Whether the buffer refuses edits, which the strip says after its view
     /// switch.
     read_only: bool,
+    /// The lines and bytes of the buffer's text while the pane draws it in
+    /// View Format, which the strip reads in place of the parse's facts, or
+    /// `None` while the pane shows the text as written.
+    view: Option<(u32, u64)>,
 }
 
 /// The widths the strip lays its parts out by, all in one unit, which is
@@ -203,6 +227,9 @@ struct Inks {
     error: [u8; 3],
     /// The count of a parse's warnings.
     warning: [u8; 3],
+    /// The View Format chip's words.
+    state: [u8; 3],
+    state_box: [u8; 3],
 }
 
 /// The styles that a Structured strip's tail draws its words in.
@@ -213,6 +240,29 @@ struct TailStyles {
     key: Style,
     error: Style,
     warning: Style,
+}
+
+/// The widths a View Format strip lays its right group out by, in the unit of
+/// [`Measure`].
+struct ViewMeasure {
+    /// The room between two parts and each side of the rule.
+    gap: u32,
+    /// The chip with its two pads.
+    chip: u32,
+    /// The words that count the buffer's lines and bytes.
+    sizes: u32,
+    rule: u32,
+    /// The chords with the words after them.
+    hints: u32,
+}
+
+/// The parts of a View Format strip's right group that a row keeps past its
+/// chip, which it keeps wherever the chip fits.
+#[derive(Clone, Copy)]
+struct ViewKept {
+    sizes: bool,
+    /// The hints with the rule before them.
+    hints: bool,
 }
 
 impl Measure {
@@ -280,6 +330,7 @@ impl Inks {
         let ink = |color| style_rgb(color).map(|rgb| dim_rgb(rgb, surface, dim));
         let chip = theme.get(scope::UI_DATA_STRIP_CHIP);
         let lit = theme.get(scope::UI_DATA_STRIP_VIEW_LIT);
+        let state = theme.get(scope::UI_DATA_STRIP_STATE);
         Some(Inks {
             chip: ink(chip.fg)?,
             chip_box: ink(chip.bg)?,
@@ -293,7 +344,49 @@ impl Inks {
             lit_box: ink(lit.bg)?,
             error: ink(theme.get(scope::UI_DIAGNOSTIC_ERROR).fg)?,
             warning: ink(theme.get(scope::UI_DIAGNOSTIC_WARNING).fg)?,
+            state: ink(state.fg)?,
+            state_box: ink(state.bg)?,
         })
+    }
+}
+
+impl ViewMeasure {
+    /// The widths of a View Format group whose size words read `sizes`, where
+    /// `text` gives the width of a run of chars, the chip's two pads take
+    /// `pads`, and `gap` parts two parts.
+    ///
+    /// The hints draw as one stretch of runs, whose end rounds the advance of
+    /// all their chars at once.
+    fn of(sizes: &str, text: impl Fn(usize) -> u32, pads: u32, gap: u32) -> ViewMeasure {
+        let count = |words: &str| words.chars().count();
+        ViewMeasure {
+            gap,
+            chip: pads + text(count(VIEW_FORMATTED)),
+            sizes: text(count(sizes)),
+            rule: text(count(GAP)),
+            hints: text(VIEW_FORMAT_HINTS.iter().map(|(hint, _)| count(hint)).sum()),
+        }
+    }
+
+    /// The parts that fit in `room`, or `None` for a room too narrow for the
+    /// chip.
+    ///
+    /// A room too narrow for every part drops the hints with their rule first,
+    /// then the size words, so the chip stays wherever it fits.
+    fn kept(&self, room: u32) -> Option<ViewKept> {
+        [(true, true), (true, false), (false, false)]
+            .into_iter()
+            .map(|(sizes, hints)| ViewKept { sizes, hints })
+            .find(|kept| self.span(*kept) <= room)
+    }
+
+    /// The width of the parts `kept`, the chip and the gaps between them
+    /// included.
+    fn span(&self, kept: ViewKept) -> u32 {
+        let part = |on: bool, width: u32| if on { self.gap + width } else { 0 };
+        self.chip
+            + part(kept.sizes, self.sizes)
+            + part(kept.hints, self.rule + self.gap + self.hints)
     }
 }
 
@@ -321,10 +414,26 @@ pub(crate) fn model(
                 format,
                 facts: editor.parse.clone(),
                 read_only: buffers.read_only(editor.buffer_id).is_some(),
+                view: editor
+                    .view_formatted()
+                    .then(|| text_sizes(buffers, editor.buffer_id))
+                    .flatten(),
             }))
         },
         (Presentation::DataView, DataKind::Table) => None,
     }
+}
+
+/// The lines and bytes of `buffer`'s text, or `None` for an unknown buffer.
+///
+/// A line break at the text's end closes its last line rather than opening an
+/// empty one, so a file of 60 newline-ended rows counts 60.
+fn text_sizes(buffers: &BufferRegistry, buffer: BufferId) -> Option<(u32, u64)> {
+    let source = buffers.get(buffer)?;
+    let guard = source.read().ok()?;
+    let summary = guard.rope().summary();
+    let lines = summary.lines.row + u32::from(summary.lines.column > 0);
+    Some((lines, summary.len as u64))
 }
 
 /// The data format of the file `editor` shows and the presentation it shows
@@ -489,6 +598,10 @@ fn text_pixels(
 /// the switch's joined box. A strip too narrow for its left words draws only
 /// its rule.
 ///
+/// A View Format strip stands its chip, its size words, and its hints against
+/// the right end in place of the units, as [`ViewMeasure::kept`] keeps them.
+/// The chip's box stands as the lit word's does, with every corner round.
+///
 /// Each switch word a press takes answers its box, the word with its 6 px pad
 /// each side, as [`render`] answers it.
 fn structured_pixels(
@@ -527,6 +640,14 @@ fn structured_pixels(
     let mut placer = Placer::default();
     let mut hits = Vec::new();
     if left_end + pad <= width {
+        let room = width.saturating_sub(left_end + gap + pad);
+        let view = strip.view.map(|(lines, bytes)| {
+            let sizes = size_words(lines, bytes);
+            let measure = ViewMeasure::of(&sizes, advance, 2 * word_pad, gap);
+            let kept = measure.kept(room);
+            (sizes, measure, kept)
+        });
+
         pixel_rows::bar(
             &mut placer,
             &m,
@@ -543,6 +664,26 @@ fn structured_pixels(
             buf,
             scene,
         );
+        // The chip's box draws before the words' line, since a bar sets the
+        // nudge that the runs after it draw under.
+        if let Some((_, measure, Some(kept))) = &view {
+            pixel_rows::bar(
+                &mut placer,
+                &m,
+                area,
+                &PixelBar {
+                    x: i16::try_from(width - pad - measure.span(*kept)).unwrap_or(i16::MAX),
+                    y: m.px(3),
+                    width: col(measure.chip),
+                    height: m.rows16(16),
+                    color: inks.state_box,
+                    radius: 4,
+                    corners: 0,
+                },
+                buf,
+                scene,
+            );
+        }
 
         let line = placer.line(&m, area, m.px(2), scene);
         let ink = |[r, g, b]: [u8; 3]| Style::default().fg(Color::Rgb(r, g, b));
@@ -572,20 +713,37 @@ fn structured_pixels(
             error: ink(inks.error),
             warning: ink(inks.warning),
         };
-        let rule = advance(count(GAP));
-        let room = width.saturating_sub(left_end + gap + pad);
-        let (units, span) = kept_units(strip, styles, advance, rule, gap, room);
-        let mut x = width - pad - span;
-        for (nth, unit) in units.iter().enumerate() {
-            if nth > 0 {
-                let spans = [(GAP, ink(inks.gap))];
-                pixel_rows::emit_spans(&spans, col(x), scale, line, inks.muted, buf, scene);
-                x += rule + gap;
-            }
-            for piece in unit {
-                pixel_rows::emit_spans(piece, col(x), scale, line, inks.muted, buf, scene);
-                x += piece_width(piece, advance) + gap;
-            }
+        match view {
+            Some((sizes, measure, Some(kept))) => {
+                let mut x = width - pad - measure.span(kept);
+                words(&[(VIEW_FORMATTED, ink(inks.state))], x + word_pad);
+                x += measure.chip + gap;
+                if kept.sizes {
+                    words(&[(sizes.as_str(), ink(inks.muted))], x);
+                    x += measure.sizes + gap;
+                }
+                if kept.hints {
+                    words(&[(GAP, ink(inks.gap))], x);
+                    words(&view_hints(styles), x + measure.rule + gap);
+                }
+            },
+            Some((.., None)) => {},
+            None => {
+                let rule = advance(count(GAP));
+                let (units, span) = kept_units(strip, styles, advance, rule, gap, room);
+                let mut x = width - pad - span;
+                for (nth, unit) in units.iter().enumerate() {
+                    if nth > 0 {
+                        let spans = [(GAP, ink(inks.gap))];
+                        pixel_rows::emit_spans(&spans, col(x), scale, line, inks.muted, buf, scene);
+                        x += rule + gap;
+                    }
+                    for piece in unit {
+                        pixel_rows::emit_spans(piece, col(x), scale, line, inks.muted, buf, scene);
+                        x += piece_width(piece, advance) + gap;
+                    }
+                }
+            },
         }
     }
 
@@ -678,6 +836,10 @@ fn text_cells(strip: &TextStrip, area: Rect, theme: &Theme, buf: &mut Buffer) {
 /// right end with one blank after them. A row too narrow for the left words
 /// draws no part.
 ///
+/// A View Format strip stands its chip, its size words, and its hints there in
+/// place of the units, a blank apart, as [`ViewMeasure::kept`] keeps them. The
+/// chip's box takes its words and a blank each side.
+///
 /// Each switch word a press takes answers its cells and a blank each side,
 /// as [`render`] answers it.
 fn structured_cells(
@@ -735,23 +897,70 @@ fn structured_cells(
     };
     let measure = |count: usize| count as u32;
     let room = width.saturating_sub(left_end + 2);
-    let (units, span) = kept_units(strip, styles, measure, chars(GAP), 1, room);
-    let mut x = width - 1 - span;
-    for (nth, unit) in units.iter().enumerate() {
-        if nth > 0 {
-            buf.set_string(at(x), y, GAP, theme.get(scope::UI_DATA_STRIP_GAP));
-            x += chars(GAP) + 1;
-        }
-        for piece in unit {
-            let mut span_x = x;
-            for (text, style) in piece {
-                buf.set_string(at(span_x), y, text, *style);
-                span_x += chars(text);
+    match strip.view {
+        Some((lines, bytes)) => {
+            let sizes = size_words(lines, bytes);
+            let view = ViewMeasure::of(&sizes, measure, 2, 1);
+            let Some(kept) = view.kept(room) else {
+                return hits;
+            };
+            let mut x = width - 1 - view.span(kept);
+            let chip = theme.get(scope::UI_DATA_STRIP_STATE);
+            buf.set_style(Rect::new(at(x), y, view.chip as u16, 1), chip);
+            buf.set_string(at(x + 1), y, VIEW_FORMATTED, chip);
+            x += view.chip + 1;
+            if kept.sizes {
+                buf.set_string(at(x), y, &sizes, muted);
+                x += view.sizes + 1;
             }
-            x += piece_width(piece, measure) + 1;
-        }
+            if kept.hints {
+                buf.set_string(at(x), y, GAP, theme.get(scope::UI_DATA_STRIP_GAP));
+                x += view.rule + 1;
+                for (text, style) in view_hints(styles) {
+                    buf.set_string(at(x), y, text, style);
+                    x += chars(text);
+                }
+            }
+        },
+        None => {
+            let (units, span) = kept_units(strip, styles, measure, chars(GAP), 1, room);
+            let mut x = width - 1 - span;
+            for (nth, unit) in units.iter().enumerate() {
+                if nth > 0 {
+                    buf.set_string(at(x), y, GAP, theme.get(scope::UI_DATA_STRIP_GAP));
+                    x += chars(GAP) + 1;
+                }
+                for piece in unit {
+                    let mut span_x = x;
+                    for (text, style) in piece {
+                        buf.set_string(at(span_x), y, text, *style);
+                        span_x += chars(text);
+                    }
+                    x += piece_width(piece, measure) + 1;
+                }
+            }
+        },
     }
     hits
+}
+
+/// The words of a View Format strip that count the `lines` lines and `bytes`
+/// bytes a save writes, such as `file unchanged · 1 line · 223 B`.
+fn size_words(lines: u32, bytes: u64) -> String {
+    format!(
+        "file unchanged \u{b7} {} \u{b7} {}",
+        table::counted(lines as usize, "line"),
+        pane::byte_size(bytes)
+    )
+}
+
+/// The spans of a View Format strip's hints, each chord in the key style of
+/// `styles` and the words after it in the muted style.
+fn view_hints(styles: TailStyles) -> [(&'static str, Style); 4] {
+    VIEW_FORMAT_HINTS.map(|(text, chord)| {
+        let style = if chord { styles.key } else { styles.words };
+        (text, style)
+    })
 }
 
 /// The units of `strip`'s tail that a row keeps in `room`, left to right, and
@@ -909,10 +1118,22 @@ mod tests {
     const PROBLEM_HINT_ROW: &str =
         "]d [d next / prev \u{b7} Space T a fix \u{b7} Space T A fix all";
 
+    /// The right of a View Format strip in cells over the StructViewFormat
+    /// board's file, its chip with a blank each side, its size words, a rule,
+    /// and its hints.
+    const VIEW_ROW: &str = " view formatted  file unchanged \u{b7} 1 line \u{b7} 223 B \u{2502} \
+                            Space T v view as written \u{b7} Space T f format file";
+
     /// ermine_night's colors for a parse's error and warning counts, the
     /// board's `#f2777f` and `#e8bd6a`.
     const ERROR: Color = Color::Rgb(0xf2, 0x77, 0x7f);
     const WARNING: Color = Color::Rgb(0xe8, 0xbd, 0x6a);
+
+    /// ermine_night's `ui.data.strip.state`, the StructViewFormat board's
+    /// `#6cc7d6` chip words over its `#1b2a2d` box. The strip's chords take the
+    /// same `#6cc7d6`.
+    const STATE: Color = Color::Rgb(0x6c, 0xc7, 0xd6);
+    const STATE_BOX: Color = Color::Rgb(0x1b, 0x2a, 0x2d);
 
     /// The metrics of a 9 by 18 px cell at a display scale of 1.
     const M1: RowMetrics = RowMetrics {
@@ -1113,6 +1334,7 @@ mod tests {
                 metrics,
                 None,
                 false,
+                None,
             )
         };
 
@@ -1128,6 +1350,49 @@ mod tests {
                 vec![],
                 vec![(TableLayout::Tree, 260, 346), (TableLayout::Grid, 346, 448)],
                 vec![],
+            ],
+        );
+    }
+
+    /// A View Format strip in cells reads its chip, the lines and bytes of its
+    /// buffer, a rule, and the chords that show the text as written and format
+    /// the file, in place of the parse's facts. The chip's box takes its words
+    /// and a blank each side, and its words and the chords read in the info
+    /// color.
+    #[test]
+    fn a_view_format_strip_reads_chip_counts_and_chords_in_cells() {
+        let buf = view_row(130);
+
+        assert_eq!(
+            (
+                row_text(&buf),
+                (0..130).filter(|&x| buf[(x, 0)].bg == STATE_BOX).collect(),
+                inked(&buf, STATE),
+            ),
+            (
+                padded(LEFT, VIEW_ROW, 130),
+                (29..45).collect::<Vec<u16>>(),
+                [29..45, 80..89, 108..117].into_iter().flatten().collect(),
+            ),
+        );
+    }
+
+    /// A row too narrow for the whole group drops the hints with their rule,
+    /// then the size words, and keeps the chip until the chip itself does not
+    /// fit.
+    #[test]
+    fn a_narrow_strip_keeps_the_chip() {
+        let chip = " view formatted ";
+        let sizes = format!("{chip} file unchanged \u{b7} 1 line \u{b7} 223 B");
+
+        assert_eq!(
+            [129, 78, 77, 46, 45].map(|width| row_text(&view_row(width))),
+            [
+                padded(LEFT, &sizes, 129),
+                padded(LEFT, &sizes, 78),
+                padded(LEFT, chip, 77),
+                padded(LEFT, chip, 46),
+                padded(LEFT, "", 45),
             ],
         );
     }
@@ -1166,18 +1431,29 @@ mod tests {
     /// ermine_night.
     fn structured_row(width: u16, facts: Option<ParseFacts>, read_only: bool) -> Buffer {
         let mut buf = Buffer::empty(Rect::new(0, 0, width, 1));
-        paint(&mut buf, None, facts, read_only);
+        paint(&mut buf, None, facts, read_only, None);
         buf
     }
 
-    /// Paint the Structured strip of a json file whose buffer has `facts` and
-    /// refuses edits under `read_only` over `buf` under ermine_night, in px at
-    /// `metrics` or in cells without, and answer the switch's words.
+    /// The Structured strip of a json file in View Format whose buffer holds
+    /// the StructViewFormat board's one line of 223 bytes, drawn in cells on a
+    /// row `width` wide under ermine_night.
+    fn view_row(width: u16) -> Buffer {
+        let mut buf = Buffer::empty(Rect::new(0, 0, width, 1));
+        paint(&mut buf, None, records(), false, Some((1, 223)));
+        buf
+    }
+
+    /// Paint the Structured strip of a json file whose buffer has `facts`,
+    /// refuses edits under `read_only`, and holds the lines and bytes of
+    /// `view` in View Format over `buf` under ermine_night, in px at `metrics`
+    /// or in cells without, and answer the switch's words.
     fn paint(
         buf: &mut Buffer,
         metrics: Option<RowMetrics>,
         facts: Option<ParseFacts>,
         read_only: bool,
+        view: Option<(u32, u64)>,
     ) -> Vec<(TableLayout, u32, u32)> {
         let (config, _) = stoat_config::parse(DEFAULT_KEYMAP);
         let theme = Theme::from_config(&config.expect("the shipped config parses"), "ermine_night")
@@ -1186,6 +1462,7 @@ mod tests {
             format: DataFormat::Json,
             facts: facts.map(Arc::new),
             read_only,
+            view,
         });
         render(
             &model,

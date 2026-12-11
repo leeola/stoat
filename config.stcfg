@@ -116,6 +116,7 @@ theme default_dark {
     ui.data.strip.format = { fg: success, modifiers: [bold] };
     ui.data.strip.view.fg = muted;
     ui.data.strip.view.lit = { fg: text, bg: subtle };
+    ui.data.strip.state = { fg: info, bg: subtle };
     ui.data.chip = { fg: info, bg: subtle };
     ui.data.fix = { fg: info, bg: subtle };
 
@@ -497,6 +498,7 @@ theme ermine_night inherits default_dark {
     ui.data.strip.format = { fg: green, modifiers: [bold] };
     ui.data.strip.view.fg = dark_gray;
     ui.data.strip.view.lit = { fg: white, bg: strong };
+    ui.data.strip.state = { fg: cyan, bg: tint_internal };
     ui.data.chip = { fg: info, bg: tint_internal };
     ui.data.fix = { fg: cyan, bg: tint_internal };
 

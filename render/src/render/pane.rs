@@ -3556,8 +3556,10 @@ fn structured_format(status: &PaneStatusInfo) -> Option<DataFormat> {
 /// Structured Text in Data View, or none for any other pane.
 ///
 /// The format's word reads in the color the format's extensions take, as
-/// [`stoat_state::file_tag::data_tag`] gives it. The facts of the last parse
-/// follow, muted. A clean parse reads `parsed` and the document's shape, or
+/// [`stoat_state::file_tag::data_tag`] gives it. An editor that draws its text
+/// in View Format reads `view formatted` after it, in the strip chip's color.
+/// The facts of the last parse follow, muted. A clean parse reads `parsed` and
+/// the document's shape, or
 /// the shape alone where it names a struct, such as `struct Theme`. A parse
 /// with errors counts them in `ui.diagnostic.error`, then says that a save
 /// writes the text as typed whatever the parse found. Before the first
@@ -3572,6 +3574,14 @@ fn structured_segments(
     };
     let word = tinted(bar_style, theme, stoat_state::file_tag::data_tag(format));
     let mut segments = vec![(format!(" {} ", format.label()), word)];
+    if status.view_format {
+        let state = tinted(
+            bar_style,
+            theme,
+            stoat_state::theme::scope::UI_DATA_STRIP_STATE,
+        );
+        segments.push((" view formatted ".to_owned(), state));
+    }
     let Some(facts) = status.parse.as_deref() else {
         return segments;
     };
@@ -4182,7 +4192,7 @@ fn table_segments(
 ///
 /// Bytes and KiB read as whole numbers, the KiB rounded. MiB and GiB keep one
 /// decimal place.
-fn byte_size(bytes: u64) -> String {
+pub(crate) fn byte_size(bytes: u64) -> String {
     const KIB: u64 = 1024;
     const MIB: u64 = KIB * 1024;
     const GIB: u64 = MIB * 1024;
@@ -4801,6 +4811,7 @@ fn editor_status_info(
         table: None,
         data,
         parse: editor.parse.clone(),
+        view_format: editor.view_formatted(),
         path: editor
             .data_path
             .as_ref()
@@ -4888,6 +4899,9 @@ struct PaneStatusInfo {
     /// The facts of the last document parsed from the buffer, which the bar
     /// reads after the name of Structured Text in Data View.
     parse: Option<Arc<ParseFacts>>,
+    /// Whether the editor draws its text in View Format, which the bar says
+    /// after the format word of Structured Text in Data View.
+    view_format: bool,
     /// The path of the value under the cursor in that document, which the bar
     /// reads before the position of Structured Text in Data View.
     path: Option<String>,

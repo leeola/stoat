@@ -695,6 +695,16 @@ impl EditorState {
         !self.data_creases.1.is_empty()
     }
 
+    /// Whether the editor draws its text in View Format, the layout of the
+    /// last document parsed from its buffer.
+    ///
+    /// It follows what the editor draws rather than the reader's choice. A
+    /// toggle takes effect at the structured store's next pump, once a
+    /// document has landed.
+    pub fn view_formatted(&self) -> bool {
+        self.view_format.is_some()
+    }
+
     pub(crate) fn snapshot(&self) -> EditorStateSnapshot {
         EditorStateSnapshot {
             buffer_id: self.buffer_id,

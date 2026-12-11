@@ -920,6 +920,12 @@ pub mod scope {
     /// A theme that sets only `ui.data.strip.view` draws this word as the
     /// others, with no box.
     pub const UI_DATA_STRIP_VIEW_LIT: &str = "ui.data.strip.view.lit";
+    /// The `view formatted` chip of a Structured Text strip whose pane draws
+    /// its text in View Format, as its foreground and its box.
+    ///
+    /// The status row reads the chip's words after the format word in its
+    /// foreground.
+    pub const UI_DATA_STRIP_STATE: &str = "ui.data.strip.state";
     /// The chip before the status row's file name that says the file shows
     /// in Data View, as its foreground and its box.
     ///
@@ -2482,6 +2488,23 @@ mod tests {
                 (true, [0x98c379, 0x636d83, 0xfafafa, 0x333842]),
             ]
             .map(|(bold, colors)| (bold, colors.map(|hex| Some(rgb(hex))))),
+        );
+    }
+
+    /// Both shipped themes draw the View Format chip of the Structured strip
+    /// in their info color over a box, the StructViewFormat board's `#6cc7d6`
+    /// over `#1b2a2d` under ermine.
+    #[test]
+    fn the_shipped_themes_color_the_view_format_chip() {
+        let chip = |theme: &Theme| {
+            let state = theme.get(scope::UI_DATA_STRIP_STATE);
+            [state.fg, state.bg]
+        };
+
+        assert_eq!(
+            shipped_themes().each_ref().map(chip),
+            [[0x6cc7d6, 0x1b2a2d], [0x56b6c2, 0x333842]]
+                .map(|colors| colors.map(|hex| Some(rgb(hex)))),
         );
     }
 

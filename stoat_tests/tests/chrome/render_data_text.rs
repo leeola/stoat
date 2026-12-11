@@ -90,6 +90,12 @@ const MUTED: [u8; 3] = [0x83, 0x8a, 0x98];
 const CHORD: [u8; 3] = [0x6c, 0xc7, 0xd6];
 const GAP_RULE: [u8; 3] = [0x3e, 0x43, 0x4e];
 
+/// ermine_night's `ui.data.strip.state`, the StructViewFormat board's
+/// `#6cc7d6` over `#1b2a2d`, which the View Format chip's words and box take.
+/// The status row reads `view formatted` in the same `#6cc7d6`.
+const STATE: [u8; 3] = [0x6c, 0xc7, 0xd6];
+const STATE_BOX: [u8; 3] = [0x1b, 0x2a, 0x2d];
+
 /// ermine_night's colors for a parse's error and warning counts, as the
 /// StructTextErrors board draws them.
 const ERROR_COUNT: [u8; 3] = [0xf2, 0x77, 0x7f];
@@ -755,6 +761,80 @@ fn a_landed_parse_repaints_the_strip_with_its_facts() {
             strip(
                 "1 error \u{2502} recovered \u{b7} 2 keys parsed \u{2502} ]d [d next / prev \u{b7} Space T a fix \u{b7} Space T A fix all"
             ),
+        ),
+    );
+}
+
+/// A View Format strip's chip is a box 3 px down and 16 px tall with every
+/// corner round, as the StructViewFormat board draws it, where the group
+/// against the pane's right end starts.
+///
+/// The harness draws type at a full cell, so the chip's 14 chars and two 6 px
+/// pads take 246 sixteenths of a 9 px cell. The group ends 10 px, 18
+/// sixteenths, inside the pane, and its 1584 sixteenths hold the chip, 31
+/// chars of size words, a rule, 49 chars of hints, and three 8 px gaps.
+#[test]
+fn the_view_format_chip_is_a_16_px_bar_3_px_under_the_strip_top() {
+    let h = in_pixels(160, "response.json", RESPONSE.as_bytes());
+    let area = focused_area(&h);
+    let chip = |(_, bar): &([i16; 2], BarCommand)| bar.color == STATE_BOX;
+
+    assert_eq!(
+        strip_bars(&h, area)
+            .into_iter()
+            .filter(chip)
+            .collect::<Vec<_>>(),
+        [(
+            [0, 3],
+            BarCommand {
+                x: area.right() as i16 * 16 - 18 - 1584,
+                y: area.y as i16 * 16,
+                width: 246,
+                height: 14,
+                color: STATE_BOX,
+                occludes: false,
+                hatch: None,
+                radius: 4,
+                corners: 0,
+            },
+        )],
+    );
+}
+
+/// A View Format strip sets, in place of the parse's facts, its chip's words
+/// 6 px inside the chip, the lines and bytes of its buffer, a rule, and the
+/// chords that show the text as written and format the file, 8 px apart. The
+/// board's file is 201 bytes on one line.
+///
+/// Every run draws under the nudge of the strip's words, though the chip's box
+/// before them draws under its own.
+#[test]
+fn a_view_format_strip_sets_its_counts_and_chords_at_the_board_gaps() {
+    let h = in_pixels(160, "response.json", RESPONSE.as_bytes());
+    let area = focused_area(&h);
+    let chip = area.width as i16 * 16 - 18 - 1584;
+
+    assert_eq!(
+        (strip_runs(&h, area), strip_run_nudges(&h, area)),
+        (
+            [
+                left_runs(),
+                plain_runs(&[
+                    (chip + 11, "view formatted", STATE),
+                    (
+                        chip + 260,
+                        "file unchanged \u{b7} 1 line \u{b7} 201 B",
+                        MUTED,
+                    ),
+                    (chip + 770, "\u{2502}", GAP_RULE),
+                    (chip + 800, "Space T v", CHORD),
+                    (chip + 944, " view as written \u{b7} ", MUTED),
+                    (chip + 1248, "Space T f", CHORD),
+                    (chip + 1392, " format file", MUTED),
+                ]),
+            ]
+            .concat(),
+            vec![[0, 2]; 12],
         ),
     );
 }
@@ -1519,6 +1599,25 @@ fn a_ron_file_reads_its_struct_name() {
     );
 }
 
+/// A file shown in View Format reads `view formatted` after its format word,
+/// in the strip chip's color, as the StructViewFormat board's status row draws
+/// it. The facts of its parse follow.
+#[test]
+fn the_status_row_reads_view_formatted_after_the_format_word() {
+    let h = in_pixels(160, "response.json", RESPONSE.as_bytes());
+
+    assert_eq!(
+        status_tail(&h),
+        inked(&[
+            ("json", JSON_WORD),
+            ("view formatted", STATE),
+            ("parsed \u{b7} 5 keys", MUTED),
+            ("$", MUTED),
+            ("1:1", MUTED),
+        ]),
+    );
+}
+
 /// The path reads the value that holds the cursor's byte wherever the cursor
 /// moves.
 ///
@@ -1715,6 +1814,24 @@ fn strip_runs(h: &TestHarness, area: Rect) -> Vec<(i16, String, [u8; 3], bool)> 
             Command::TextRun(run) if run.row == row => {
                 Some((run.col - left, run.text, run.color, run.bold))
             },
+            _ => None,
+        })
+        .collect()
+}
+
+/// The nudge that each text run on the first row of `area` draws under, in
+/// the order `h`'s scene sets them.
+fn strip_run_nudges(h: &TestHarness, area: Rect) -> Vec<[i16; 2]> {
+    let row = area.y as i16 * 16;
+    let mut nudge = [0, 0];
+    decode_stream(&h.stoat.apc_scene.all_bytes())
+        .into_iter()
+        .filter_map(|command| match command {
+            Command::Nudge(offset) => {
+                nudge = offset;
+                None
+            },
+            Command::TextRun(run) if run.row == row => Some(nudge),
             _ => None,
         })
         .collect()
