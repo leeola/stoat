@@ -671,7 +671,7 @@ fn line_runs(rows: &[(u32, u32)]) -> Vec<Range<u32>> {
 
 /// The display row of `snapshot` that ends the row showing real `offset`, the
 /// last row its soft wrap continues on.
-fn row_end_of(snapshot: &DisplaySnapshot, offset: usize) -> u32 {
+pub(crate) fn row_end_of(snapshot: &DisplaySnapshot, offset: usize) -> u32 {
     let point = snapshot.buffer_snapshot().rope().offset_to_point(offset);
     let mut row = snapshot.buffer_to_display(point).row;
     let last = snapshot.line_count().saturating_sub(1);

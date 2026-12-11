@@ -1746,36 +1746,82 @@ fn an_unfocused_pane_s_page_prints_no_message() {
 /// the third line still prints after that line's text.
 #[test]
 fn a_laid_out_page_holds_back_only_the_noted_line_s_message() {
+    let expected = [
+        "          {   object \u{b7} 2 keys",
+        "          \u{258f} \"id\":10245,",
+        "          \u{258f} \"tags\":[1,2],   trailing comma  Space T a remove",
+        "          }",
+        "",
+        "          \u{258f}    blank line",
+    ]
+    .map(String::from)
+    .to_vec();
+
+    assert_eq!(
+        laid_out_page_and_live_rows(
+            "order.json",
+            "{\"id\":10245,\"tags\":[1,2],}\n\n  \n",
+            vec![warning_over((2, 0), (2, 2), "blank line")],
+            &[(1, 2), (12, 2), (25, 0)],
+            6,
+        ),
+        [expected.clone(), expected],
+    );
+}
+
+/// Under `line:column` numbering a pooled page of a line that a layout inlay
+/// breaks over two rows prints the line's warning once, after the row that
+/// shows its first byte, as the live grid does.
+#[test]
+fn a_laid_out_page_prints_a_message_once() {
+    let expected = ["          let x = 1;", "          let y = 2;   unused y"]
+        .map(String::from)
+        .to_vec();
+
+    assert_eq!(
+        laid_out_page_and_live_rows(
+            "a.txt",
+            "let x = 1; let y = 2;\n",
+            vec![warning_over((0, 15), (0, 16), "unused y")],
+            &[(11, 0)],
+            2,
+        ),
+        [expected.clone(), expected],
+    );
+}
+
+/// The first `count` rows of the focused editor's first pooled page and of
+/// its live grid, each trimmed at the end, for `text` written to `name` with
+/// `diagnostics`, after layout inlays break it at `breaks` under
+/// `line:column` numbering.
+///
+/// Each break is an offset with the blanks that open its row.
+fn laid_out_page_and_live_rows(
+    name: &str,
+    text: &str,
+    diagnostics: Vec<lsp_types::Diagnostic>,
+    breaks: &[(usize, usize)],
+    count: usize,
+) -> [Vec<String>; 2] {
     let mut h = stoat::test_harness::TestHarness::with_size(80, 24);
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
     h.stoat.set_apc_tx(tx);
-    let path = h.write_file("order.json", "{\"id\":10245,\"tags\":[1,2],}\n\n  \n");
+    let path = h.write_file(name, text);
     h.open_file(&path);
     h.settle();
-    let warning = lsp_types::Diagnostic {
-        range: lsp_types::Range::new(
-            lsp_types::Position::new(2, 0),
-            lsp_types::Position::new(2, 2),
-        ),
-        severity: Some(lsp_types::DiagnosticSeverity::WARNING),
-        message: "blank line".to_string(),
-        ..Default::default()
-    };
-    h.seed_diagnostics(&path, vec![warning]);
+    h.seed_diagnostics(&path, diagnostics);
     {
         let editor = app::focused_editor_mut(&mut h.stoat).expect("focused editor");
         let inlays = {
             let buffer = editor.display_map.buffer_snapshot();
-            [(1, 2), (12, 2), (25, 0)]
-                .map(|(offset, blanks)| {
+            breaks
+                .iter()
+                .map(|&(offset, blanks)| {
                     let anchor = buffer.anchor_at(offset, Bias::Right);
-                    (
-                        anchor,
-                        format!("\n{}", " ".repeat(blanks)),
-                        InlayKind::Layout,
-                    )
+                    let text = format!("\n{}", " ".repeat(blanks));
+                    (anchor, text, InlayKind::Layout)
                 })
-                .to_vec()
+                .collect()
         };
         editor.display_map.splice_inlays(Vec::new(), inlays);
         editor
@@ -1799,22 +1845,23 @@ fn a_laid_out_page_holds_back_only_the_noted_line_s_message() {
     );
     let live = buffer_cells(&live, rect);
     let rows = |cells: &CellRows| {
-        (0..6)
+        (0..count)
             .map(|row| row_text(cells, row).trim_end().to_string())
             .collect::<Vec<_>>()
     };
-    let expected = [
-        "          {   object \u{b7} 2 keys",
-        "          \u{258f} \"id\":10245,",
-        "          \u{258f} \"tags\":[1,2],   trailing comma  Space T a remove",
-        "          }",
-        "",
-        "          \u{258f}    blank line",
-    ]
-    .map(String::from)
-    .to_vec();
+    [rows(&page), rows(&live)]
+}
 
-    assert_eq!([rows(&page), rows(&live)], [expected.clone(), expected]);
+/// A warning over `start..end`, each a `(line, character)` pair, that reads
+/// `message`.
+fn warning_over(start: (u32, u32), end: (u32, u32), message: &str) -> lsp_types::Diagnostic {
+    let at = |(line, character)| lsp_types::Position::new(line, character);
+    lsp_types::Diagnostic {
+        range: lsp_types::Range::new(at(start), at(end)),
+        severity: Some(lsp_types::DiagnosticSeverity::WARNING),
+        message: message.to_string(),
+        ..Default::default()
+    }
 }
 
 /// [`editor_page_around`]'s split under [`rgb_diagnostic_theme`], over the

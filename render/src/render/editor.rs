@@ -3056,6 +3056,14 @@ fn push_undercurl_runs(
 ///
 /// A line of `noted`, sorted, prints no message, since its line-end note
 /// stands where the message would.
+///
+/// Under `line:column` numbering each row that a layout inlay opens prints as
+/// a line of its own. A message prints after the row that shows its
+/// diagnostic's first byte, so a span prints once however many rows its line
+/// takes. A span reaching the cursor's line from above reads out after the
+/// row that shows the line's first byte. `noted` holds buffer lines under
+/// both numberings, so a note on any row of a line holds back the messages of
+/// all its rows.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn paint_line_diagnostics(
     spans: &[ResolvedDiag],
@@ -3070,20 +3078,17 @@ pub(crate) fn paint_line_diagnostics(
     right: u16,
     buf: &mut Buffer,
 ) {
-    let line_ends = line_end_rows(snapshot, scroll_row, end_row);
-    let lines: Vec<u32> = line_ends.iter().map(|&(_, line)| line).collect();
-    let starts = line_start_diagnostics(spans, &lines);
+    let picks = match snapshot.gutter_numbering() {
+        GutterNumbering::Line => line_end_diagnostics(spans, cursor, snapshot, scroll_row, end_row),
+        GutterNumbering::LineColumn => {
+            row_end_diagnostics(spans, cursor, snapshot, scroll_row, end_row)
+        },
+    };
 
-    for (&(display_row, line), start) in line_ends.iter().zip(starts) {
+    for (display_row, line, found) in picks {
         if noted.binary_search(&line).is_ok() {
             continue;
         }
-        // Containment is by line rather than by offset, so a diagnostic
-        // reaching the cursor's line from anywhere on it wins the readout.
-        let found = match line == cursor.line {
-            true => cursor.readout,
-            false => start,
-        };
         let Some(found) = found.filter(|found| Some(found.index) != cursor.suppress) else {
             continue;
         };
@@ -3096,6 +3101,110 @@ pub(crate) fn paint_line_diagnostics(
         let y = inner.y + (display_row - scroll_row) as u16;
         paint_clipped_message(buf, message, x, y, right, style);
     }
+}
+
+/// The diagnostic that each line in `scroll_row..end_row` prints under line
+/// numbering, with the display row that ends the line and the line.
+///
+/// A line prints the worst diagnostic that starts on it, and the cursor's line
+/// prints `cursor.readout`. See [`paint_line_diagnostics`] for the painting.
+fn line_end_diagnostics(
+    spans: &[ResolvedDiag],
+    cursor: EolCursor,
+    snapshot: &DisplaySnapshot,
+    scroll_row: u32,
+    end_row: u32,
+) -> Vec<(u32, u32, Option<ResolvedDiag>)> {
+    let line_ends = line_end_rows(snapshot, scroll_row, end_row);
+    let lines: Vec<u32> = line_ends.iter().map(|&(_, line)| line).collect();
+    let starts = line_start_diagnostics(spans, &lines);
+
+    line_ends
+        .into_iter()
+        .zip(starts)
+        .map(|((row, line), start)| {
+            // Containment is by line rather than by offset, so a diagnostic
+            // reaching the cursor's line from anywhere on it wins the readout.
+            let found = match line == cursor.line {
+                true => cursor.readout,
+                false => start,
+            };
+            (row, line, found)
+        })
+        .collect()
+}
+
+/// The diagnostic that each row in `scroll_row..end_row` prints under
+/// `line:column` numbering, with the display row that ends the row and the
+/// buffer line it shows.
+///
+/// A row prints the worst diagnostic whose first byte it shows, and a tie
+/// goes to the earliest span. A row that soft-wraps prints after its last wrap
+/// row. A span reaching the cursor's line from above prints in place of the
+/// pick of the row that shows the line's first byte.
+///
+/// A message's row depends on the snapshot alone and not on
+/// `scroll_row..end_row`, so a pooled page prints each message on the row
+/// the live grid prints it on.
+fn row_end_diagnostics(
+    spans: &[ResolvedDiag],
+    cursor: EolCursor,
+    snapshot: &DisplaySnapshot,
+    scroll_row: u32,
+    end_row: u32,
+) -> Vec<(u32, u32, Option<ResolvedDiag>)> {
+    // A view that opens partway into a soft-wrapped row ends that row in
+    // view, so the scan reaches back to the row's first wrap row for the spans
+    // it prints. Rows past the last read as wrap continuations, so the walk
+    // starts at the last row at most.
+    let first_row = {
+        let last = snapshot.line_count().saturating_sub(1);
+        (0..=scroll_row.min(last))
+            .rev()
+            .find(|&row| !snapshot.is_wrap_continuation(row))
+            .unwrap_or(0)
+    };
+    let mut starts: BTreeMap<u32, ResolvedDiag> = BTreeMap::new();
+    for bytes in visible_byte_ranges(snapshot, first_row, end_row) {
+        let first = spans.partition_point(|span| span.start < bytes.start);
+        let starting = spans[first..]
+            .iter()
+            .take_while(|span| span.start < bytes.end);
+        for span in starting {
+            starts
+                .entry(line_marks::row_end_of(snapshot, span.start))
+                .and_modify(|held| {
+                    if severity_rank(span.severity) < severity_rank(held.severity) {
+                        *held = *span;
+                    }
+                })
+                .or_insert(*span);
+        }
+    }
+
+    // A readout that starts on the cursor's line is the worst span starting
+    // there, so the row that shows its first byte picks it already.
+    let readout_row = cursor
+        .readout
+        .filter(|readout| readout.start_line < cursor.line)
+        .map(|_| {
+            let line_start = snapshot
+                .buffer_snapshot()
+                .rope()
+                .point_to_offset(Point::new(cursor.line, 0));
+            line_marks::row_end_of(snapshot, line_start)
+        });
+
+    line_end_rows(snapshot, scroll_row, end_row)
+        .into_iter()
+        .map(|(row, line)| {
+            let found = match Some(row) == readout_row {
+                true => cursor.readout,
+                false => starts.get(&row).copied(),
+            };
+            (row, line, found)
+        })
+        .collect()
 }
 
 /// The display rows in `scroll_row..end_row` that end a buffer line, each with
@@ -3779,7 +3888,7 @@ mod tests {
     use stoat_scheduler::{Executor, TestScheduler};
     use stoat_state::{
         buffer::{BufferId, TextBuffer},
-        diagnostic_spans::ResolvedDiag,
+        diagnostic_spans::{EolCursor, ResolvedDiag},
         diff_map::{DiffHunkStatus, GutterMark},
         display_map::{
             BlockPlacement, BlockProperties, BlockStyle, FoldPlaceholder, GutterNumbering,
@@ -3971,6 +4080,27 @@ mod tests {
             Executor::new(Arc::new(TestScheduler::new())),
             stoat_state::test_notify(),
         )
+    }
+
+    /// An editor over `text` under `line:column` numbering, with a layout
+    /// inlay opening a row at each of `offsets`.
+    fn laid_out_over(text: &str, offsets: &[usize]) -> EditorState {
+        let mut editor = editor_over(text);
+        let inlays = {
+            let buffer = editor.display_map.buffer_snapshot();
+            offsets
+                .iter()
+                .map(|&offset| {
+                    let anchor = buffer.anchor_at(offset, Bias::Right);
+                    (anchor, "\n".to_string(), InlayKind::Layout)
+                })
+                .collect()
+        };
+        editor.display_map.splice_inlays(Vec::new(), inlays);
+        editor
+            .display_map
+            .set_gutter_numbering(GutterNumbering::LineColumn);
+        editor
     }
 
     /// A one-row gutter entry for line `number`, labeled `label`.
@@ -4166,20 +4296,7 @@ mod tests {
     /// only that row's entry takes the fill.
     #[test]
     fn the_cursor_fill_covers_one_display_row_under_line_column_numbering() {
-        let mut editor = editor_over("abc");
-        let buffer = editor.display_map.buffer_snapshot();
-        editor.display_map.splice_inlays(
-            Vec::new(),
-            [1, 2]
-                .map(|offset| {
-                    let anchor = buffer.anchor_at(offset, Bias::Right);
-                    (anchor, "\n".to_string(), InlayKind::Layout)
-                })
-                .to_vec(),
-        );
-        editor
-            .display_map
-            .set_gutter_numbering(GutterNumbering::LineColumn);
+        let mut editor = laid_out_over("abc", &[1, 2]);
 
         assert_eq!(
             cursor_fill(&mut editor, 2, 3),
@@ -4193,20 +4310,7 @@ mod tests {
     /// warning and an error that start there, the error marks the row.
     #[test]
     fn a_diagnostic_marks_only_the_display_row_that_shows_it() {
-        let mut editor = editor_over("abc");
-        let buffer = editor.display_map.buffer_snapshot();
-        editor.display_map.splice_inlays(
-            Vec::new(),
-            [1, 2]
-                .map(|offset| {
-                    let anchor = buffer.anchor_at(offset, Bias::Right);
-                    (anchor, "\n".to_string(), InlayKind::Layout)
-                })
-                .to_vec(),
-        );
-        editor
-            .display_map
-            .set_gutter_numbering(GutterNumbering::LineColumn);
+        let mut editor = laid_out_over("abc", &[1, 2]);
         let snapshot = editor.display_map.snapshot();
         let span = |severity| ResolvedDiag {
             start: 2,
@@ -4246,6 +4350,184 @@ mod tests {
                 .collect::<Vec<_>>(),
             [None, None, Some(([1, 0, 0], Some(IconKind::Error)))],
         );
+    }
+
+    /// Under `line:column` numbering a message prints once, after the row
+    /// that shows its diagnostic's first byte, though layout inlays open three
+    /// rows in its line and the cursor's line reads the error out. Of the spans
+    /// starting on the last row the errors outrank the warning, and the
+    /// earlier error prints.
+    #[test]
+    fn a_laid_out_line_prints_each_message_after_the_row_of_its_first_byte() {
+        let mut editor = laid_out_over("abc", &[1, 2]);
+        let spans = indexed_spans(&[
+            (1..2, 0..=0, DiagnosticSeverity::WARNING),
+            (2..3, 0..=0, DiagnosticSeverity::WARNING),
+            (2..3, 0..=0, DiagnosticSeverity::ERROR),
+            (2..3, 0..=0, DiagnosticSeverity::ERROR),
+        ]);
+
+        assert_eq!(
+            line_end_messages(&mut editor, &spans, (0, Some(spans[2])), &[], 0..3),
+            ["", "m0", "m2"],
+        );
+    }
+
+    /// Under `line:column` numbering a span reaching the cursor's line from
+    /// above reads out after the row that shows the line's first byte, past
+    /// that row's soft wrap and in place of the hint that starts there. The
+    /// line's later row keeps its own message.
+    #[test]
+    fn a_span_reaching_a_laid_out_cursor_line_reads_out_after_its_first_row() {
+        let mut editor = laid_out_over("ab\ncdefghijklmnoXY", &[16]);
+        editor.display_map.set_wrap_width(Some(10));
+        let spans = indexed_spans(&[
+            (1..4, 0..=1, DiagnosticSeverity::WARNING),
+            (3..4, 1..=1, DiagnosticSeverity::HINT),
+            (16..17, 1..=1, DiagnosticSeverity::INFORMATION),
+        ]);
+
+        assert_eq!(
+            line_end_messages(&mut editor, &spans, (1, Some(spans[0])), &[], 0..4),
+            ["m0", "", "m0", "m2"],
+        );
+    }
+
+    /// Under `line:column` numbering a message whose row soft-wraps prints
+    /// after the row's last wrap row, from a view that opens on that wrap row
+    /// below the diagnostic's first byte as well.
+    #[test]
+    fn a_message_on_a_wrapped_layout_row_prints_after_its_last_wrap_row() {
+        let mut editor = laid_out_over("abcdefghijklmnop\nz", &[2]);
+        editor.display_map.set_wrap_width(Some(10));
+        let spans = indexed_spans(&[(2..3, 0..=0, DiagnosticSeverity::WARNING)]);
+
+        assert_eq!(
+            [0..3, 2..3].map(|rows| line_end_messages(&mut editor, &spans, (1, None), &[], rows)),
+            [vec!["", "", "m0"], vec!["m0"]],
+        );
+    }
+
+    /// Under `line:column` numbering a note on one row of a line holds back
+    /// the messages of every row of that line, and the next line keeps its
+    /// own.
+    #[test]
+    fn a_note_holds_back_the_messages_of_every_row_of_its_line() {
+        let mut editor = laid_out_over("abc\nz", &[1, 2]);
+        let spans = indexed_spans(&[
+            (1..2, 0..=0, DiagnosticSeverity::WARNING),
+            (4..5, 1..=1, DiagnosticSeverity::WARNING),
+        ]);
+
+        assert_eq!(
+            line_end_messages(&mut editor, &spans, (1, None), &[0], 0..4),
+            ["", "", "", "m1"],
+        );
+    }
+
+    /// A diagnostic on a line that a fold hides prints no message under line
+    /// numbering, where a line prints what starts on it. Under `line:column`
+    /// numbering it prints after the fold's row, which stands for its first
+    /// byte, as its gutter mark does.
+    #[test]
+    fn a_folded_diagnostic_prints_after_the_fold_row_under_line_column_numbering() {
+        let mut editor = editor_over("ab\ncd\nef");
+        let buffer = editor.display_map.buffer_snapshot();
+        editor.display_map.fold_anchored(
+            vec![buffer.anchor_at(2, Bias::Right)..buffer.anchor_at(5, Bias::Left)],
+            FoldPlaceholder::default(),
+        );
+        let spans = indexed_spans(&[(4..5, 1..=1, DiagnosticSeverity::ERROR)]);
+        let mut messages = |numbering| {
+            editor.display_map.set_gutter_numbering(numbering);
+            line_end_messages(&mut editor, &spans, (2, None), &[], 0..2)
+        };
+
+        assert_eq!(
+            [GutterNumbering::Line, GutterNumbering::LineColumn].map(&mut messages),
+            [["", ""], ["m0", ""]],
+        );
+    }
+
+    /// Under `line:column` numbering a span that starts on a row no shown
+    /// range holds prints no message, though its start maps to the first row
+    /// of the next shown range.
+    #[test]
+    fn a_span_starting_on_a_hidden_row_prints_no_message() {
+        let mut editor = seven_line_editor(&[(0, 2), (4, 6)]);
+        editor
+            .display_map
+            .set_gutter_numbering(GutterNumbering::LineColumn);
+        let spans = indexed_spans(&[(9..12, 2..=2, DiagnosticSeverity::ERROR)]);
+
+        assert_eq!(
+            line_end_messages(&mut editor, &spans, (0, None), &[], 0..4),
+            ["", "", "", ""],
+        );
+    }
+
+    /// Each row of `rows` of `editor` past its text, trimmed, as
+    /// [`super::paint_line_diagnostics`] paints `spans` for a cursor on the
+    /// line of `cursor` with its readout, holding back the lines of `noted`.
+    /// Span `i` reads `m{i}`.
+    fn line_end_messages(
+        editor: &mut EditorState,
+        spans: &[ResolvedDiag],
+        (line, readout): (u32, Option<ResolvedDiag>),
+        noted: &[u32],
+        rows: Range<u32>,
+    ) -> Vec<String> {
+        let snapshot = editor.display_map.snapshot();
+        let messages: Vec<Box<str>> = (0..spans.len())
+            .map(|index| format!("m{index}").into())
+            .collect();
+        let area = Rect::new(0, 0, 20, (rows.end - rows.start) as u16);
+        let mut buf = Buffer::empty(area);
+        let cursor = EolCursor {
+            line,
+            readout,
+            suppress: None,
+        };
+
+        super::paint_line_diagnostics(
+            spans,
+            &messages,
+            cursor,
+            noted,
+            &stoat_state::theme::Theme::empty(),
+            &snapshot,
+            rows.start,
+            rows.end,
+            area,
+            area.width,
+            &mut buf,
+        );
+        (0..area.height)
+            .map(|y| {
+                let row: String = (0..area.width).map(|x| buf[(x, y)].symbol()).collect();
+                row.trim().to_string()
+            })
+            .collect()
+    }
+
+    /// Resolved spans, each over its bytes and lines with its severity, the
+    /// one at position `i` holding index `i`.
+    fn indexed_spans(
+        spans: &[(Range<usize>, RangeInclusive<u32>, DiagnosticSeverity)],
+    ) -> Vec<ResolvedDiag> {
+        spans
+            .iter()
+            .enumerate()
+            .map(|(index, (bytes, lines, severity))| ResolvedDiag {
+                start: bytes.start,
+                end: bytes.end,
+                severity: *severity,
+                unnecessary: false,
+                start_line: *lines.start(),
+                end_line: *lines.end(),
+                index,
+            })
+            .collect()
     }
 
     /// Under line numbering the fill covers every row of the cursor's line
