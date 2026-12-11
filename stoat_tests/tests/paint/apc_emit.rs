@@ -11,7 +11,7 @@ use stoat::{
     app::{MessageKind, ModalKind, Stoat, modal_split_share, modal_zoom_steps},
     badge::{Anchor as BadgeAnchor, Badge, BadgeSource, BadgeState},
     cursor_motion, debounce, diff_changes,
-    display_map::GutterNumbering,
+    display_map::{GutterNumbering, InlayKind},
     editor_state::{EditorId, ScrollGlide},
     editor_view,
     lsp::hover::HoverFrame,
@@ -22,7 +22,7 @@ use stoat::{
     workspace::{Workspace, diff},
 };
 use stoat_config::{DataOpen, LineNumbers, WrapMode};
-use stoat_text::Point;
+use stoat_text::{Bias, Point};
 use stoat_widgets::{ApcScene, pool};
 use stoatty_protocol::{
     BATCHED_DECORATIONS_PROTOCOL, GRID_INSET_PROTOCOL, PAGE_ICONS_PROTOCOL, POOL_POINTER_PROTOCOL,
@@ -1738,6 +1738,83 @@ fn an_unfocused_pane_s_page_prints_no_message() {
     let unfocused = row_6(&emit_raw(&mut h, &mut rx));
 
     assert_eq!([focused, unfocused], [(true, true), (true, false)]);
+}
+
+/// Under `line:column` numbering a pooled page of a laid-out line prints the
+/// rows the live grid prints. Each note stands after its own row, and the
+/// object's notes hold back only their own line's message, so the warning on
+/// the third line still prints after that line's text.
+#[test]
+fn a_laid_out_page_holds_back_only_the_noted_line_s_message() {
+    let mut h = stoat::test_harness::TestHarness::with_size(80, 24);
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
+    h.stoat.set_apc_tx(tx);
+    let path = h.write_file("order.json", "{\"id\":10245,\"tags\":[1,2],}\n\n  \n");
+    h.open_file(&path);
+    h.settle();
+    let warning = lsp_types::Diagnostic {
+        range: lsp_types::Range::new(
+            lsp_types::Position::new(2, 0),
+            lsp_types::Position::new(2, 2),
+        ),
+        severity: Some(lsp_types::DiagnosticSeverity::WARNING),
+        message: "blank line".to_string(),
+        ..Default::default()
+    };
+    h.seed_diagnostics(&path, vec![warning]);
+    {
+        let editor = app::focused_editor_mut(&mut h.stoat).expect("focused editor");
+        let inlays = {
+            let buffer = editor.display_map.buffer_snapshot();
+            [(1, 2), (12, 2), (25, 0)]
+                .map(|(offset, blanks)| {
+                    let anchor = buffer.anchor_at(offset, Bias::Right);
+                    (
+                        anchor,
+                        format!("\n{}", " ".repeat(blanks)),
+                        InlayKind::Layout,
+                    )
+                })
+                .to_vec()
+        };
+        editor.display_map.splice_inlays(Vec::new(), inlays);
+        editor
+            .display_map
+            .set_gutter_numbering(GutterNumbering::LineColumn);
+    }
+
+    let live = h.stoat.render();
+    let bytes = emit_raw(&mut h, &mut rx);
+    let ws = h.stoat.active_workspace();
+    let pool = ws.panes.pane(ws.panes.focus()).index;
+    let (_, _, region) = editor_pool_panes(&h.stoat)
+        .into_iter()
+        .find(|(index, _, _)| *index == pool)
+        .expect("the focused editor pools");
+    let rect = Rect::new(region.left, region.top, region.width, region.height);
+    let page = page_cells(
+        fill_payload(&bytes, region.pool, 0),
+        region.width,
+        region.height,
+    );
+    let live = buffer_cells(&live, rect);
+    let rows = |cells: &CellRows| {
+        (0..6)
+            .map(|row| row_text(cells, row).trim_end().to_string())
+            .collect::<Vec<_>>()
+    };
+    let expected = [
+        "          {   object \u{b7} 2 keys",
+        "          \u{258f} \"id\":10245,",
+        "          \u{258f} \"tags\":[1,2],   trailing comma  Space T a remove",
+        "          }",
+        "",
+        "          \u{258f}    blank line",
+    ]
+    .map(String::from)
+    .to_vec();
+
+    assert_eq!([rows(&page), rows(&live)], [expected.clone(), expected]);
 }
 
 /// [`editor_page_around`]'s split under [`rgb_diagnostic_theme`], over the

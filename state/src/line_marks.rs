@@ -125,29 +125,43 @@ impl LineMarks {
         let line = |note: &LineNote| rope.offset_to_point(snapshot.resolve_anchor(&note.at)).row;
         let first = self.notes.partition_point(|note| line(note) < rows.start);
 
-        let mut lines: Vec<(u32, NoteKind, String, Option<String>)> = Vec::new();
-        for note in &self.notes[first..] {
-            let row = line(note);
-            if row >= rows.end {
-                break;
-            }
+        joined(
+            self.notes[first..]
+                .iter()
+                .map(|note| (line(note), note))
+                .take_while(|(row, _)| *row < rows.end),
+        )
+    }
 
-            match lines.last_mut() {
-                Some((last, kind, text, chip)) if *last == row => {
-                    if note.kind > *kind {
-                        (*kind, *text, *chip) = (note.kind, note.text.clone(), note.chip.clone());
-                    } else if note.kind == *kind {
-                        text.push_str(" \u{b7} ");
-                        text.push_str(&note.text);
-                        if chip.is_none() {
-                            chip.clone_from(&note.chip);
-                        }
-                    }
-                },
-                _ => lines.push((row, note.kind, note.text.clone(), note.chip.clone())),
-            }
-        }
-        lines
+    /// The note of each row that the notes anchored in the bytes `bytes`
+    /// stand on, in row order, keyed by `row_of` of each note's offset.
+    ///
+    /// A view whose rows are not the buffer's lines reads its notes here. A
+    /// `line:column` view keys each note by the display row that shows its
+    /// anchor, so a line that layout breaks over several rows notes each row
+    /// with its own notes. `row_of` must not decrease along `bytes`. The notes
+    /// that share a row join by the rule of [`Self::notes_in`].
+    ///
+    /// Costs a binary search over the set, with an anchor resolve a step, and
+    /// then one resolve and one `row_of` for each note in `bytes`.
+    pub fn notes_by<F: Fn(usize) -> u32>(
+        &self,
+        snapshot: &MultiBufferSnapshot,
+        bytes: Range<usize>,
+        row_of: F,
+    ) -> Vec<(u32, NoteKind, String, Option<String>)> {
+        let offset = |note: &LineNote| snapshot.resolve_anchor(&note.at);
+        let first = self
+            .notes
+            .partition_point(|note| offset(note) < bytes.start);
+
+        joined(
+            self.notes[first..]
+                .iter()
+                .map(|note| (offset(note), note))
+                .take_while(|(at, _)| *at < bytes.end)
+                .map(|(at, note)| (row_of(at), note)),
+        )
     }
 
     /// The grounds that meet the bytes `range`, resolved, in the order of
@@ -191,30 +205,33 @@ impl LineMarks {
     }
 }
 
-/// `notes`, the notes of some lines in line order, with the notes of each
-/// list of `tails` whose tail stands folded and the cursor's note `cursor`.
+/// `notes`, the notes of some rows in row order, with the notes of each list
+/// of `tails` whose tail stands folded and the cursor's note `cursor`.
 ///
-/// The list's opening line reads how many items the list holds and shows, such
-/// as `48,210 items · showing 3`, in place of its size note. Its closing line
+/// The list's opening row reads how many items the list holds and shows, such
+/// as `48,210 items · showing 3`, in place of its size note. Its closing row
 /// reads how many stand folded and how to open them.
 ///
-/// `cursor` is the cursor's line with the path of the value under the cursor,
-/// as [`cursor_note`](crate::structured::cursor_note) answers them, and the
-/// line reads that path in place of its size note.
+/// `cursor` is the cursor's byte offset with the path of the value under the
+/// cursor, as [`cursor_note`](crate::structured::cursor_note) answers them,
+/// and the cursor's row reads that path in place of its size note.
 ///
 /// A tail's note and the cursor's are quiet and have no chip, so a heavier
-/// note on their line keeps the line.
+/// note on their row keeps the row.
 ///
-/// The lines are those of the tails' anchors in `snapshot`, whether or not
-/// `notes` were read for them, so a caller draws only the lines it reads.
+/// `row_of` keys an offset as `notes` are keyed, by its line for the notes of
+/// [`LineMarks::notes_in`] and by the caller's row for those of
+/// [`LineMarks::notes_by`]. A tail's rows are those of its anchors in
+/// `snapshot`, whether or not `notes` were read for them, so a caller draws
+/// only the rows it reads.
 pub fn overlaid(
     mut notes: Vec<(u32, NoteKind, String, Option<String>)>,
     tails: &[ListTailFold],
-    cursor: Option<(u32, &str)>,
+    cursor: Option<(usize, &str)>,
     snapshot: &MultiBufferSnapshot,
+    row_of: impl Fn(usize) -> u32,
 ) -> Vec<(u32, NoteKind, String, Option<String>)> {
-    let rope = snapshot.rope();
-    let line = |at: &Anchor| rope.offset_to_point(snapshot.resolve_anchor(at)).row;
+    let line = |at: &Anchor| row_of(snapshot.resolve_anchor(at));
     for tail in tails {
         let shown = format!(
             "{} items \u{b7} showing {}",
@@ -228,23 +245,23 @@ pub fn overlaid(
         overlay(&mut notes, line(&tail.open), shown);
         overlay(&mut notes, line(&tail.close), folded);
     }
-    if let Some((line, path)) = cursor {
-        overlay(&mut notes, line, path.to_string());
+    if let Some((offset, path)) = cursor {
+        overlay(&mut notes, row_of(offset), path.to_string());
     }
     notes
 }
 
 /// A stamp of the notes an editor draws from `marks`, its folded list
 /// `tails`, and its cursor's note `cursor`, which moves when a set lands,
-/// when the notes go, when a tail pages, and when the cursor's note moves or
-/// reads another path.
+/// when the notes go, when a tail pages, and when the cursor moves or its
+/// note reads another path.
 ///
 /// A pane's cache key holds it. A set read from a file's unedited text has
 /// the revision 0, and the stamp of no set differs from that set's stamp.
 pub fn stamp(
     marks: Option<&LineMarks>,
     tails: &[ListTailFold],
-    cursor: Option<(u32, &str)>,
+    cursor: Option<(usize, &str)>,
 ) -> u64 {
     let mut hasher = DefaultHasher::new();
     marks.map(|marks| marks.revision).hash(&mut hasher);
@@ -256,14 +273,43 @@ pub fn stamp(
     hasher.finish()
 }
 
-/// Sets `text` as the quiet note of `line` in `notes`, with no chip, unless a
+/// Sets `text` as the quiet note of `row` in `notes`, with no chip, unless a
 /// heavier note stands there.
-fn overlay(notes: &mut Vec<(u32, NoteKind, String, Option<String>)>, line: u32, text: String) {
-    match notes.binary_search_by_key(&line, |(line, ..)| *line) {
+fn overlay(notes: &mut Vec<(u32, NoteKind, String, Option<String>)>, row: u32, text: String) {
+    match notes.binary_search_by_key(&row, |(row, ..)| *row) {
         Ok(index) if notes[index].1 > NoteKind::Quiet => {},
-        Ok(index) => notes[index] = (line, NoteKind::Quiet, text, None),
-        Err(index) => notes.insert(index, (line, NoteKind::Quiet, text, None)),
+        Ok(index) => notes[index] = (row, NoteKind::Quiet, text, None),
+        Err(index) => notes.insert(index, (row, NoteKind::Quiet, text, None)),
     }
+}
+
+/// The notes of `keyed`, each with its row in row order, joined into one
+/// note a row.
+///
+/// Of several notes on one row, the heaviest kind wins, and the texts of the
+/// notes of that kind join with ` · ` in order. The row's chip is the first
+/// chip among those notes.
+fn joined<'a>(
+    keyed: impl Iterator<Item = (u32, &'a LineNote)>,
+) -> Vec<(u32, NoteKind, String, Option<String>)> {
+    let mut rows: Vec<(u32, NoteKind, String, Option<String>)> = Vec::new();
+    for (row, note) in keyed {
+        match rows.last_mut() {
+            Some((last, kind, text, chip)) if *last == row => {
+                if note.kind > *kind {
+                    (*kind, *text, *chip) = (note.kind, note.text.clone(), note.chip.clone());
+                } else if note.kind == *kind {
+                    text.push_str(" \u{b7} ");
+                    text.push_str(&note.text);
+                    if chip.is_none() {
+                        chip.clone_from(&note.chip);
+                    }
+                }
+            },
+            _ => rows.push((row, note.kind, note.text.clone(), note.chip.clone())),
+        }
+    }
+    rows
 }
 
 #[cfg(test)]
@@ -305,6 +351,30 @@ mod tests {
         );
     }
 
+    /// A range reads the notes anchored in it, keyed by the caller's row of
+    /// each, so line 1's notes split over two rows. The second row joins its
+    /// two notes with the chip of the first. The note before the range and
+    /// the one at its end stay out.
+    #[test]
+    fn notes_by_keys_each_note_by_the_callers_row() {
+        let (_, multi) = buffer(LINES);
+        let snapshot = multi.snapshot();
+        let row_of = |offset: usize| 10 + u32::from(offset > 3);
+
+        assert_eq!(
+            marks(&snapshot).notes_by(&snapshot, 3..9, row_of),
+            owned(&[
+                (10, NoteKind::Quiet, "2 items", None),
+                (
+                    11,
+                    NoteKind::Quiet,
+                    "empty array \u{b7} 3 keys",
+                    Some("open")
+                ),
+            ]),
+        );
+    }
+
     /// A line opened above every note moves each note down with its line.
     #[test]
     fn a_note_keeps_its_line_through_an_edit_above_it() {
@@ -332,7 +402,7 @@ mod tests {
         let notes = marks(&snapshot).notes_in(&snapshot, 0..5);
 
         assert_eq!(
-            overlaid(notes, &tails, None, &snapshot),
+            by_line(notes, &tails, None, &snapshot),
             owned(&[
                 (0, NoteKind::Quiet, "48,210 items \u{b7} showing 3", None),
                 (
@@ -385,8 +455,8 @@ mod tests {
         );
     }
 
-    /// The cursor's path takes an unnoted line, and a quiet line in place of
-    /// its note and the note's chip. A warning keeps its line.
+    /// The cursor's path takes the unnoted line of its offset, and a quiet line
+    /// in place of its note and the note's chip. A warning keeps its line.
     #[test]
     fn the_cursor_path_takes_a_line_unless_a_heavier_note_holds_it() {
         let (_, multi) = buffer(LINES);
@@ -398,12 +468,17 @@ mod tests {
         quiet[1] = path(1);
 
         assert_eq!(
-            [2, 1, 3].map(|line| overlaid(notes.clone(), &[], Some((line, "$.a.b.c")), &snapshot)),
+            [7, 4, 9].map(|offset| by_line(
+                notes.clone(),
+                &[],
+                Some((offset, "$.a.b.c")),
+                &snapshot
+            )),
             [unnoted, quiet, notes],
         );
     }
 
-    /// The stamp moves with the cursor's note, with its line and with its
+    /// The stamp moves with the cursor's note, with its offset and with its
     /// path.
     #[test]
     fn the_stamp_moves_with_the_cursor_note() {
@@ -496,6 +571,17 @@ mod tests {
             marks.grounds_in(&multi.snapshot(), 0..19),
             [(7..8, NoteKind::Warning), (12..12, NoteKind::Error)],
         );
+    }
+
+    /// [`overlaid`] keyed by line, as a view under line numbering keys it.
+    fn by_line(
+        notes: Vec<(u32, NoteKind, String, Option<String>)>,
+        tails: &[ListTailFold],
+        cursor: Option<(usize, &str)>,
+        snapshot: &MultiBufferSnapshot,
+    ) -> Vec<(u32, NoteKind, String, Option<String>)> {
+        let line = |offset| snapshot.rope().offset_to_point(offset).row;
+        overlaid(notes, tails, cursor, snapshot, line)
     }
 
     /// A list of `total` items that opens at offset `open` and closes at

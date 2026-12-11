@@ -33,7 +33,7 @@ use ratatui::{
 };
 use std::{borrow::Cow, ops::Range};
 use stoat_state::{
-    display_map::{BlockRowKind, DEFAULT_TAB_SIZE, DisplaySnapshot},
+    display_map::{BlockRowKind, DEFAULT_TAB_SIZE, DisplaySnapshot, GutterNumbering},
     line_marks::{self, LineMarks, NoteKind},
     structured::ListTailFold,
     theme::{Theme, TypeRole, scope},
@@ -57,6 +57,10 @@ const CHIP_PAD_PX: u16 = 5;
 /// The cells a continuation row's wrap mark and the space after it take, at
 /// the end of the row's indent.
 const WRAP_MARK_CELLS: u32 = 2;
+
+/// The columns between two indent guides of a row under `line:column`
+/// numbering, the board's guide of `2ch`.
+const LAYOUT_GUIDE_STEP: u32 = 2;
 
 /// A fix chip as a pixel note draws it after its run, a box 14 px tall with a
 /// 4 px radius, 2 px under its row's top, and its label at the small type 5 px
@@ -117,24 +121,52 @@ impl FixChip<'_> {
     }
 }
 
+/// The guides one display row draws, `count` of them `step` columns apart,
+/// within its first `blank` columns.
+struct RowGuides {
+    row: u32,
+    count: u32,
+    step: u32,
+    blank: u32,
+}
+
 /// The notes of `marks` on the lines that display rows `scroll_row..end_row`
 /// of `snapshot` end, in line order, with the counts of the folded list
 /// `tails` and the cursor's note `cursor` over them.
 ///
-/// Only the lines a row ends are resolved, so a fold over thousands of noted
-/// lines costs nothing.
+/// With `by_display_row` each note is keyed by the display row that ends the
+/// row showing its anchor, as a `line:column` view places it, so a line that
+/// layout breaks over several rows notes each row with its own notes. A row
+/// that soft-wraps ends on its last wrap row, as a wrapped line does.
+///
+/// Only the lines a row ends, or the bytes the rows show, are resolved, so a
+/// fold over thousands of noted lines costs nothing.
 ///
 /// See also:
-/// - [`line_marks::overlaid`] for how a tail's counts and the cursor's path take a line.
+/// - [`line_marks::overlaid`] for how a tail's counts and the cursor's path take a row.
 pub(crate) fn notes_in_view(
     marks: Option<&LineMarks>,
     tails: &[ListTailFold],
-    cursor: Option<(u32, &str)>,
+    cursor: Option<(usize, &str)>,
     snapshot: &DisplaySnapshot,
     scroll_row: u32,
     end_row: u32,
+    by_display_row: bool,
 ) -> Vec<(u32, NoteKind, String, Option<String>)> {
     let buffer = snapshot.buffer_snapshot();
+    let rope = buffer.rope();
+    if by_display_row {
+        let row_of = |offset| row_end_of(snapshot, offset);
+        let mut notes: Vec<_> = marks.map_or_else(Vec::new, |marks| {
+            visible_byte_ranges(snapshot, scroll_row, end_row)
+                .into_iter()
+                .flat_map(|bytes| marks.notes_by(buffer, bytes, row_of))
+                .collect()
+        });
+        notes.sort_by_key(|(row, ..)| *row);
+        return line_marks::overlaid(notes, tails, cursor, buffer, row_of);
+    }
+
     let mut notes: Vec<_> = marks.map_or_else(Vec::new, |marks| {
         line_runs(&line_end_rows(snapshot, scroll_row, end_row))
             .into_iter()
@@ -142,13 +174,43 @@ pub(crate) fn notes_in_view(
             .collect()
     });
     notes.sort_by_key(|(line, ..)| *line);
-    line_marks::overlaid(notes, tails, cursor, buffer)
+    let line = |offset| rope.offset_to_point(offset).row;
+    line_marks::overlaid(notes, tails, cursor, buffer, line)
+}
+
+/// The buffer lines that `notes` stand on, sorted, as
+/// [`paint_line_diagnostics`](crate::render::editor::paint_line_diagnostics)
+/// reads them to print no message on a noted line.
+///
+/// With `by_display_row` each note's row is a display row of `snapshot`,
+/// which reads as the line it shows.
+pub(crate) fn noted_lines(
+    notes: &[(u32, NoteKind, String, Option<String>)],
+    by_display_row: bool,
+    snapshot: &DisplaySnapshot,
+) -> Vec<u32> {
+    let mut lines: Vec<u32> = notes
+        .iter()
+        .filter_map(|&(row, ..)| match by_display_row {
+            true => match snapshot.classify_row(row) {
+                BlockRowKind::BufferRow { buffer_row } => Some(buffer_row),
+                BlockRowKind::Block { .. } => None,
+            },
+            false => Some(row),
+        })
+        .collect();
+    lines.sort_unstable();
+    lines.dedup();
+    lines
 }
 
 /// Paint each of `notes` after the end of its line, on the line's last row in
 /// `scroll_row..end_row` of `snapshot`, whose text starts at `inner`'s left.
 ///
-/// `notes` stand in line order, as [`notes_in_view`] answers them.
+/// `notes` stand in line order, as [`notes_in_view`] answers them. With
+/// `by_display_row` each note's row is a display row, as [`notes_in_view`]
+/// keys it under the same flag, and the note stands after the end of that
+/// row.
 ///
 /// With `pixels`, a note whose color is RGB draws as one italic run. The run
 /// fades by `dim` toward the ground of `pane`, as the pane's cells fade. Any
@@ -162,6 +224,7 @@ pub(crate) fn notes_in_view(
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn paint_notes(
     notes: &[(u32, NoteKind, String, Option<String>)],
+    by_display_row: bool,
     snapshot: &DisplaySnapshot,
     inner: Rect,
     scroll_row: u32,
@@ -185,10 +248,22 @@ pub(crate) fn paint_notes(
     let chip_style = theme.get(scope::UI_DATA_FIX);
     let chip_colors = style_rgb(chip_style.fg).zip(style_rgb(chip_style.bg));
 
-    for (display_row, line) in line_end_rows(snapshot, scroll_row, end_row) {
-        let Ok(index) = notes.binary_search_by_key(&line, |(line, ..)| *line) else {
-            continue;
-        };
+    let placed: Vec<(u32, usize)> = match by_display_row {
+        true => notes
+            .iter()
+            .enumerate()
+            .map(|(index, (row, ..))| (*row, index))
+            .filter(|(row, _)| (scroll_row..end_row).contains(row))
+            .collect(),
+        false => line_end_rows(snapshot, scroll_row, end_row)
+            .into_iter()
+            .filter_map(|(display_row, line)| {
+                let index = notes.binary_search_by_key(&line, |(line, ..)| *line);
+                index.ok().map(|index| (display_row, index))
+            })
+            .collect(),
+    };
+    for (display_row, index) in placed {
         let (_, kind, text, chip) = &notes[index];
         let style = note_style(theme, *kind);
         let y = inner.y + (display_row - scroll_row) as u16;
@@ -228,6 +303,11 @@ pub(crate) fn paint_notes(
 /// wrapped line repeat them short of the wrap mark. A theme that gives the
 /// scope no foreground draws none.
 ///
+/// Under `line:column` numbering a layout breaks a line over rows, each at its
+/// own indent, so each row draws a guide at each [`LAYOUT_GUIDE_STEP`] columns
+/// of its own leading blanks, with no cap by depth. A row that continues a
+/// soft wrap draws none.
+///
 /// With `pixels`, an RGB guide draws as a bar one px wide and a row tall at
 /// its step's left edge, faded by `dim` toward the ground of `pane`. A bar's
 /// place follows from the text alone, so a page's fill and its decorations
@@ -249,21 +329,13 @@ pub(crate) fn paint_guides(
     let Some(color) = theme.get(scope::UI_INDENT_GUIDE).fg else {
         return;
     };
-    if marks.depths.is_empty() {
+    let rows = match snapshot.gutter_numbering() {
+        GutterNumbering::LineColumn => layout_row_guides(snapshot, scroll_row..end_row),
+        GutterNumbering::Line => line_guides(marks, snapshot, scroll_row..end_row),
+    };
+    if rows.is_empty() {
         return;
     }
-
-    let buffer = snapshot.buffer_snapshot();
-    let rows: Vec<(u32, u32)> = (scroll_row..end_row)
-        .filter_map(|row| match snapshot.classify_row(row) {
-            BlockRowKind::BufferRow { buffer_row } => Some((row, buffer_row)),
-            BlockRowKind::Block { .. } => None,
-        })
-        .collect();
-    let depths: Vec<(u32, u8)> = line_runs(&rows)
-        .into_iter()
-        .flat_map(|run| run.clone().zip(marks.depths_in(buffer, run)))
-        .collect();
 
     let ground = gutter_background(theme, pane);
     let mut bars = pixels.and_then(|(metrics, scene)| {
@@ -275,31 +347,17 @@ pub(crate) fn paint_guides(
         Some((metrics, scene, rgb, BarBatch::default()))
     });
 
-    let step = marks.indent_width.max(1);
-    let rope = buffer.rope();
-    for (display_row, line) in rows {
-        let depth = depths
-            .binary_search_by_key(&line, |(line, _)| *line)
-            .map_or(0, |index| depths[index].1);
-        if depth == 0 {
-            continue;
-        }
-
-        let leading = leading_columns(rope, line);
-        // A narrow pane caps a continuation row's indent, which can bring
-        // its wrap mark in over the line's leading blanks.
-        let blank = if snapshot.is_wrap_continuation(display_row) {
-            snapshot
-                .soft_wrap_indent(display_row)
-                .saturating_sub(WRAP_MARK_CELLS)
-        } else {
-            leading
-        };
+    for RowGuides {
+        row: display_row,
+        count,
+        step,
+        blank,
+    } in rows
+    {
         let room = blank.min(u32::from(inner.width));
-        let guides = u32::from(depth).min(leading / step);
         let y = inner.y + (display_row - scroll_row) as u16;
 
-        for col in (0..guides)
+        for col in (0..count)
             .map(|guide| guide * step)
             .take_while(|col| *col < room)
         {
@@ -401,12 +459,88 @@ pub(crate) fn paint_grounds(
     }
 }
 
-/// The display columns the blanks that open line `row` of `rope` take, a tab
-/// reaching the next multiple of [`DEFAULT_TAB_SIZE`] as the display map
-/// expands it.
+/// The guides each display row in `rows` of `snapshot` draws by the depth of
+/// its line in `marks`, as line numbering draws them.
+fn line_guides(marks: &LineMarks, snapshot: &DisplaySnapshot, rows: Range<u32>) -> Vec<RowGuides> {
+    if marks.depths.is_empty() {
+        return Vec::new();
+    }
+
+    let buffer = snapshot.buffer_snapshot();
+    let rows: Vec<(u32, u32)> = rows
+        .filter_map(|row| match snapshot.classify_row(row) {
+            BlockRowKind::BufferRow { buffer_row } => Some((row, buffer_row)),
+            BlockRowKind::Block { .. } => None,
+        })
+        .collect();
+    let depths: Vec<(u32, u8)> = line_runs(&rows)
+        .into_iter()
+        .flat_map(|run| run.clone().zip(marks.depths_in(buffer, run)))
+        .collect();
+
+    let step = marks.indent_width.max(1);
+    let rope = buffer.rope();
+    rows.into_iter()
+        .filter_map(|(row, line)| {
+            let depth = depths
+                .binary_search_by_key(&line, |(line, _)| *line)
+                .map_or(0, |index| depths[index].1);
+            if depth == 0 {
+                return None;
+            }
+
+            let leading = leading_columns(rope, line);
+            // A narrow pane caps a continuation row's indent, which can bring
+            // its wrap mark in over the line's leading blanks.
+            let blank = match snapshot.is_wrap_continuation(row) {
+                true => snapshot
+                    .soft_wrap_indent(row)
+                    .saturating_sub(WRAP_MARK_CELLS),
+                false => leading,
+            };
+            Some(RowGuides {
+                row,
+                count: u32::from(depth).min(leading / step),
+                step,
+                blank,
+            })
+        })
+        .collect()
+}
+
+/// The guides each display row in `rows` of `snapshot` draws by its own
+/// leading blanks, as `line:column` numbering draws them.
+fn layout_row_guides(snapshot: &DisplaySnapshot, rows: Range<u32>) -> Vec<RowGuides> {
+    let mut text = String::new();
+    rows.filter(|&row| {
+        let shows_text = matches!(snapshot.classify_row(row), BlockRowKind::BufferRow { .. });
+        shows_text && !snapshot.is_wrap_continuation(row)
+    })
+    .map(|row| {
+        text.clear();
+        snapshot.write_display_line(&mut text, row);
+        let blank = blank_columns(text.chars());
+        RowGuides {
+            row,
+            count: blank / LAYOUT_GUIDE_STEP,
+            step: LAYOUT_GUIDE_STEP,
+            blank,
+        }
+    })
+    .collect()
+}
+
+/// The display columns the blanks that open line `row` of `rope` take, as
+/// [`blank_columns`] counts them.
 fn leading_columns(rope: &Rope, row: u32) -> u32 {
+    blank_columns(rope.chunks_in_line(row).flat_map(str::chars))
+}
+
+/// The display columns the blanks that open `chars` take, a tab reaching the
+/// next multiple of [`DEFAULT_TAB_SIZE`] as the display map expands it.
+fn blank_columns(chars: impl Iterator<Item = char>) -> u32 {
     let mut columns = 0;
-    for ch in rope.chunks_in_line(row).flat_map(str::chars) {
+    for ch in chars {
         match ch {
             ' ' => columns += 1,
             '\t' => columns += DEFAULT_TAB_SIZE - columns % DEFAULT_TAB_SIZE,
@@ -535,9 +669,21 @@ fn line_runs(rows: &[(u32, u32)]) -> Vec<Range<u32>> {
     runs
 }
 
+/// The display row of `snapshot` that ends the row showing real `offset`, the
+/// last row its soft wrap continues on.
+fn row_end_of(snapshot: &DisplaySnapshot, offset: usize) -> u32 {
+    let point = snapshot.buffer_snapshot().rope().offset_to_point(offset);
+    let mut row = snapshot.buffer_to_display(point).row;
+    let last = snapshot.line_count().saturating_sub(1);
+    while row < last && snapshot.is_wrap_continuation(row + 1) {
+        row += 1;
+    }
+    row
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{notes_in_view, paint_grounds, paint_guides, paint_notes};
+    use super::{noted_lines, notes_in_view, paint_grounds, paint_guides, paint_notes};
     use ratatui::{
         buffer::{Buffer, Cell},
         layout::Rect,
@@ -547,6 +693,7 @@ mod tests {
     use stoat_scheduler::{Executor, TestScheduler};
     use stoat_state::{
         buffer::{BufferId, TextBuffer},
+        display_map::{DisplaySnapshot, GutterNumbering, InlayKind},
         editor_state::EditorState,
         line_marks::{LineMarks, LineNote, NoteKind},
         picker::RowMetrics,
@@ -591,10 +738,11 @@ mod tests {
         for (y, line) in text.lines().enumerate() {
             buf.set_string(0, y as u16, line, Style::default());
         }
-        let notes = notes_in_view(Some(&marks), &[], None, &snapshot, 0, 3);
+        let notes = notes_in_view(Some(&marks), &[], None, &snapshot, 0, 3, false);
         let theme = Theme::empty();
         paint_notes(
             &notes,
+            false,
             &snapshot,
             area,
             0,
@@ -662,10 +810,11 @@ mod tests {
         for (y, line) in text.lines().enumerate() {
             buf.set_string(0, y as u16, line, Style::default());
         }
-        let notes = notes_in_view(Some(&marks), &[], None, &snapshot, 0, 3);
+        let notes = notes_in_view(Some(&marks), &[], None, &snapshot, 0, 3, false);
         let theme = theme_of("ui.data.fix.bg = \"#1b2a2d\";");
         paint_notes(
             &notes,
+            false,
             &snapshot,
             area,
             0,
@@ -911,6 +1060,144 @@ mod tests {
         );
     }
 
+    /// Under `line:column` numbering a note stands after the end of the row
+    /// that shows its anchor. The two notes of a line that layout breaks over
+    /// three rows each take their own row, and the closing row takes none.
+    #[test]
+    fn a_note_stands_at_the_end_of_its_own_display_row() {
+        let mut editor = laid_out("{\"a\":[1,2]}", &[(1, 2), (10, 0)]);
+        let snapshot = editor.display_map.snapshot();
+        let marks = quiet_marks(&snapshot, &[(0, "object \u{b7} 1 key"), (5, "2 items")]);
+
+        assert_eq!(
+            noted_rows(&snapshot, &marks, 24),
+            padded(
+                24,
+                &["{   object \u{b7} 1 key", "  \"a\":[1,2]   2 items", "}"]
+            ),
+        );
+    }
+
+    /// A note on a row that soft-wraps stands after the row's last wrap row,
+    /// where the row's text ends, as a wrapped line's note does.
+    #[test]
+    fn a_note_on_a_wrapped_row_stands_after_its_last_wrap_row() {
+        let mut editor = laid_out("[\"abcdef ghijkl\"]", &[(1, 2), (16, 0)]);
+        editor.display_map.set_wrap_width(Some(12));
+        let snapshot = editor.display_map.snapshot();
+        let marks = quiet_marks(&snapshot, &[(1, "a note")]);
+
+        assert_eq!(
+            noted_rows(&snapshot, &marks, 24),
+            padded(
+                24,
+                &["[", "  \"abcdef", "      ghijkl", "      \"   a note", "]"]
+            ),
+        );
+    }
+
+    /// Under `line:column` numbering each row draws a guide at each two
+    /// columns of its own leading blanks, whatever its line's depth and the
+    /// text's indent width, and a row that continues a soft wrap draws none.
+    #[test]
+    fn guides_follow_a_layout_rows_own_indent() {
+        let mut editor = laid_out("[[1,22,333]]", &[(1, 2), (2, 4)]);
+        let marks = depth_marks(&editor, 4, &[(0, 1)]);
+
+        assert_eq!(
+            guides_over(&mut editor, 10, &marks).0,
+            padded(
+                10,
+                &["[", "\u{258f} [", "\u{258f} \u{258f} 1,22,3", "     33]]"]
+            ),
+        );
+    }
+
+    /// A note's display row reads as the line it shows, so two rows of one
+    /// line give the line once. Without the flag a note's row is its line.
+    #[test]
+    fn noted_lines_reads_each_display_row_as_its_line() {
+        let mut editor = laid_out("abc\nd", &[(1, 0)]);
+        let snapshot = editor.display_map.snapshot();
+        let notes: Vec<_> = [0, 1, 2]
+            .map(|row| (row, NoteKind::Quiet, String::new(), None))
+            .to_vec();
+
+        assert_eq!(
+            [true, false].map(|by_display_row| noted_lines(&notes, by_display_row, &snapshot)),
+            [vec![0, 1], vec![0, 1, 2]],
+        );
+    }
+
+    /// An editor over `text` numbered by `line:column`, whose layout inlays
+    /// each open a row at an offset of `breaks` with the blanks it gives, as
+    /// View Format lays a line out.
+    fn laid_out(text: &str, breaks: &[(usize, usize)]) -> EditorState {
+        let mut editor = editor_of(text);
+        let inlays = {
+            let buffer = editor.display_map.buffer_snapshot();
+            breaks
+                .iter()
+                .map(|&(offset, blanks)| {
+                    let anchor = buffer.anchor_at(offset, Bias::Right);
+                    let text = format!("\n{}", " ".repeat(blanks));
+                    (anchor, text, InlayKind::Layout)
+                })
+                .collect()
+        };
+        editor.display_map.splice_inlays(Vec::new(), inlays);
+        editor
+            .display_map
+            .set_gutter_numbering(GutterNumbering::LineColumn);
+        editor
+    }
+
+    /// A set of quiet notes, each at its byte with its text.
+    fn quiet_marks(snapshot: &DisplaySnapshot, notes: &[(usize, &str)]) -> LineMarks {
+        LineMarks {
+            revision: 1,
+            notes: notes
+                .iter()
+                .map(|&(offset, text)| LineNote {
+                    at: snapshot.buffer_snapshot().anchor_at(offset, Bias::Right),
+                    kind: NoteKind::Quiet,
+                    text: text.to_string(),
+                    chip: None,
+                })
+                .collect(),
+            ..LineMarks::default()
+        }
+    }
+
+    /// The rows of `snapshot` in a pane `width` cells wide after the notes of
+    /// `marks` paint in cells, each on the display row that shows it.
+    fn noted_rows(snapshot: &DisplaySnapshot, marks: &LineMarks, width: u16) -> Vec<String> {
+        let rows = snapshot.line_count();
+        let area = Rect::new(0, 0, width, rows as u16);
+        let mut buf = Buffer::empty(area);
+        for row in 0..rows {
+            buf.set_string(0, row as u16, snapshot.display_line(row), Style::default());
+        }
+        let notes = notes_in_view(Some(marks), &[], None, snapshot, 0, rows, true);
+        paint_notes(
+            &notes,
+            true,
+            snapshot,
+            area,
+            0,
+            rows,
+            Style::default(),
+            0.0,
+            &Theme::empty(),
+            &mut buf,
+            None,
+        );
+
+        (0..area.height)
+            .map(|y| (0..width).map(|x| buf[(x, y)].symbol()).collect())
+            .collect()
+    }
+
     /// [`painted_guides_at`] with guides two columns apart.
     fn painted_guides(text: &str, width: u16, depths: &[(u32, u8)]) -> (Vec<String>, Vec<Color>) {
         painted_guides_at(text, width, 2, depths)
@@ -927,10 +1214,15 @@ mod tests {
         depths: &[(u32, u8)],
     ) -> (Vec<String>, Vec<Color>) {
         let mut editor = editor_of(text);
-        editor.display_map.set_wrap_width(Some(u32::from(width)));
-        let snapshot = editor.display_map.snapshot();
-        let buffer = snapshot.buffer_snapshot();
-        let marks = LineMarks {
+        let marks = depth_marks(&editor, step, depths);
+        guides_over(&mut editor, width, &marks)
+    }
+
+    /// A set that holds the depth of each line in `depths` from that line on,
+    /// stepping `step` columns a level.
+    fn depth_marks(editor: &EditorState, step: u32, depths: &[(u32, u8)]) -> LineMarks {
+        let buffer = editor.display_map.buffer_snapshot();
+        LineMarks {
             depths: depths
                 .iter()
                 .map(|&(row, depth)| {
@@ -940,7 +1232,19 @@ mod tests {
                 .collect(),
             indent_width: step,
             ..LineMarks::default()
-        };
+        }
+    }
+
+    /// The rows of `editor`, wrapped at `width` in a pane as wide, after the
+    /// guides of `marks` paint in cells, with the colors of the guide cells in
+    /// row order.
+    fn guides_over(
+        editor: &mut EditorState,
+        width: u16,
+        marks: &LineMarks,
+    ) -> (Vec<String>, Vec<Color>) {
+        editor.display_map.set_wrap_width(Some(u32::from(width)));
+        let snapshot = editor.display_map.snapshot();
 
         let rows = snapshot.line_count();
         let area = Rect::new(0, 0, width, rows as u16);
@@ -950,7 +1254,7 @@ mod tests {
         }
         let theme = theme_of("ui.virtual.indent_guide.fg = \"#272b33\";");
         paint_guides(
-            &marks,
+            marks,
             &snapshot,
             area,
             0,
@@ -1029,7 +1333,15 @@ mod tests {
 
         let rows = text.lines().count() as u16;
         let area = Rect::new(0, 0, 30, rows);
-        let in_view = notes_in_view(Some(&marks), &[], None, &snapshot, 0, u32::from(rows));
+        let in_view = notes_in_view(
+            Some(&marks),
+            &[],
+            None,
+            &snapshot,
+            0,
+            u32::from(rows),
+            false,
+        );
         let metrics = RowMetrics {
             cell: [9, 18],
             scale: 1.0,
@@ -1037,6 +1349,7 @@ mod tests {
         let mut scene = ApcScene::new();
         paint_notes(
             &in_view,
+            false,
             &snapshot,
             area,
             0,

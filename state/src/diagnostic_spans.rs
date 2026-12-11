@@ -244,7 +244,8 @@ impl RowSeverity {
 
     /// Build from single rows, for a caller naming the rows directly rather
     /// than the spans they came from.
-    #[cfg(any(test, feature = "test-support"))]
+    ///
+    /// Each row stands once, so the runs stay disjoint.
     pub fn for_rows(rows: impl IntoIterator<Item = (u32, DiagnosticSeverity)>) -> Self {
         let mut runs: Vec<(Range<u32>, DiagnosticSeverity)> = rows
             .into_iter()

@@ -795,28 +795,23 @@ pub fn cursor_path(ws: &Workspace, editor: EditorId) -> Option<String> {
     }
 }
 
-/// The note the cursor line of `editor` reads at its end, as the line's
-/// buffer row and the path of the value under the cursor.
+/// The note the cursor of `editor` reads at the end of its row, as the
+/// cursor's byte offset and the path of the value under the cursor.
 ///
 /// Only a value three or more levels inside the first value of its line
 /// takes the note, as [`EditorState::data_path`] records it. The note stands
-/// on the line the cursor stands on with the path the editor holds, as the
-/// status row reads the two. `None` for any other cursor and for an editor
-/// that holds no path.
-pub fn cursor_note(editor: &EditorState) -> Option<(u32, &str)> {
+/// on the row of the cursor's offset with the path the editor holds, as the
+/// status row reads the two. That row is the cursor's line under line
+/// numbering and its display row under `line:column` numbering. `None` for
+/// any other cursor and for an editor that holds no path.
+pub fn cursor_note(editor: &EditorState) -> Option<(usize, &str)> {
     let (_, _, path, inline) = editor.data_path.as_ref()?;
     if !inline {
         return None;
     }
 
     let (_, offset) = cursor_byte(editor);
-    let row = editor
-        .display_map
-        .buffer_snapshot()
-        .rope()
-        .offset_to_point(offset)
-        .row;
-    Some((row, path))
+    Some((offset, path))
 }
 
 /// Shows a page more of the folded tail of the list that closes on buffer row

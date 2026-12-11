@@ -343,7 +343,7 @@ pub fn render_editor_with_overlay(
     }
 
     let empty_severity = RowSeverity::default();
-    let row_severity: &RowSeverity = match diagnostic_info {
+    let (row_severity, severity_spans): (&RowSeverity, &[ResolvedDiag]) = match diagnostic_info {
         Some((path, set)) => {
             let version = set.version_for(path);
             let buffer_snapshot = snapshot.buffer_snapshot();
@@ -368,13 +368,10 @@ pub fn render_editor_with_overlay(
                     spans,
                 });
             }
-            &editor
-                .gutter_severity_cache
-                .as_ref()
-                .expect("set above")
-                .map
+            let cache = editor.gutter_severity_cache.as_ref().expect("set above");
+            (&cache.map, &cache.spans)
         },
-        None => &empty_severity,
+        None => (&empty_severity, &[]),
     };
     let severity = chrome.severity.clone();
     // The pane content area before the gutter inset below, used to resolve a
@@ -439,7 +436,7 @@ pub fn render_editor_with_overlay(
             editor.scroll_row,
             gutter_area,
             end_row,
-            row_severity,
+            (row_severity, severity_spans),
             theme,
             chrome,
             current_line,
@@ -596,6 +593,7 @@ pub fn render_editor_with_overlay(
             buf,
         );
     }
+    let by_display_row = snapshot.gutter_numbering() == GutterNumbering::LineColumn;
     let notes = line_marks::notes_in_view(
         editor.marks.as_deref(),
         &editor.list_tails,
@@ -605,9 +603,11 @@ pub fn render_editor_with_overlay(
         &snapshot,
         editor.scroll_row,
         end_row,
+        by_display_row,
     );
     line_marks::paint_notes(
         &notes,
+        by_display_row,
         &snapshot,
         inner,
         editor.scroll_row,
@@ -636,7 +636,7 @@ pub fn render_editor_with_overlay(
             }),
         );
     }
-    let noted: Vec<u32> = notes.iter().map(|(line, ..)| *line).collect();
+    let noted = line_marks::noted_lines(&notes, by_display_row, &snapshot);
 
     paint_reload_flash(
         reload_flashes,
@@ -2198,6 +2198,11 @@ pub(crate) fn gutter_diff_marks_from(
 /// `current_line` selects relative numbering per [`gutter_display_number`]. The
 /// diagnostic mark stays keyed to the absolute buffer line.
 ///
+/// `row_marks` holds the marks by display row under `line:column` numbering,
+/// as [`display_row_severity`] finds them, in place of `row_severity`'s marks
+/// by line. A line that layout breaks over several rows then marks only the
+/// row that shows where each diagnostic starts.
+///
 /// `cursor_fill` holds the cursor line that the editor fills, with the fill's
 /// color. The entries of that line's filled rows composite their runs over the
 /// fill, so their boxes match the row beneath them. `top_row` is the display
@@ -2217,6 +2222,7 @@ pub(crate) fn gutter_component_lines(
     folded: &[GutterRow],
     top_row: u32,
     row_severity: &RowSeverity,
+    row_marks: Option<&RowSeverity>,
     diff_marks: &BTreeMap<u32, GutterMark>,
     (diff_colors, colors): (&DiffMarkColors, &SeverityColors),
     current_line: Option<u32>,
@@ -2256,7 +2262,11 @@ pub(crate) fn gutter_component_lines(
                     ],
                     seam: mark.status == DiffHunkStatus::Deleted,
                 }),
-                diagnostic: row_severity.at(number - 1).map(|sev| Diagnostic {
+                diagnostic: match row_marks {
+                    Some(marks) => marks.at(entry_row),
+                    None => row_severity.at(number - 1),
+                }
+                .map(|sev| Diagnostic {
                     color: severity_color(sev, colors),
                     kind: gutter_icon(sev),
                 }),
@@ -2267,6 +2277,45 @@ pub(crate) fn gutter_component_lines(
             }
         })
         .collect()
+}
+
+/// The severity of each display row in `rows` of `snapshot` that shows the
+/// first byte of one of `spans`, the most severe where several start on one
+/// row.
+///
+/// Under `line:column` numbering each row carries a label of its own, so a
+/// diagnostic marks the row that shows where it starts. Under line numbering
+/// [`row_severity_from_spans`] marks every line a diagnostic covers.
+///
+/// `spans` stand in start order, as the gutter refresh resolves them. Only the
+/// spans that start in the bytes `rows` show are mapped to a row.
+pub(crate) fn display_row_severity(
+    snapshot: &DisplaySnapshot,
+    spans: &[ResolvedDiag],
+    rows: Range<u32>,
+) -> RowSeverity {
+    let rope = snapshot.buffer_snapshot().rope();
+    let mut marks: BTreeMap<u32, DiagnosticSeverity> = BTreeMap::new();
+    for bytes in visible_byte_ranges(snapshot, rows.start, rows.end) {
+        let first = spans.partition_point(|span| span.start < bytes.start);
+        let starting = spans[first..]
+            .iter()
+            .take_while(|span| span.start < bytes.end);
+        for span in starting {
+            let row = snapshot
+                .buffer_to_display(rope.offset_to_point(span.start))
+                .row;
+            marks
+                .entry(row)
+                .and_modify(|held| {
+                    if severity_rank(span.severity) < severity_rank(*held) {
+                        *held = span.severity;
+                    }
+                })
+                .or_insert(span.severity);
+        }
+    }
+    RowSeverity::for_rows(marks)
 }
 
 /// The fold arrow of each row of `folded` that an inline crease starts on,
@@ -2470,13 +2519,17 @@ fn gutter_scene_key(
 ///
 /// `fill_line` is the cursor line the editor fills and the color it fills it
 /// in. The rich runs of its filled rows composite over that fill.
+///
+/// The severity marks come from `row_severity`, the marks by line, except
+/// under `line:column` numbering, where each row's mark comes from the spans
+/// that start on it, as [`display_row_severity`] finds them.
 #[allow(clippy::too_many_arguments)]
 fn draw_line_number_gutter(
     snapshot: &DisplaySnapshot,
     scroll_row: u32,
     inner: Rect,
     end_row: u32,
-    row_severity: &RowSeverity,
+    (row_severity, spans): (&RowSeverity, &[ResolvedDiag]),
     theme: &Theme,
     chrome: &ResolvedChrome,
     current_line: Option<u32>,
@@ -2489,6 +2542,13 @@ fn draw_line_number_gutter(
     dim: f32,
 ) -> u16 {
     let visible = end_row.saturating_sub(scroll_row).min(inner.height as u32);
+    // Built only where the lines are, since the lines key moves with every
+    // input. The spans move with the set and buffer versions, the rows with
+    // the scroll, and the layout with the paint version.
+    let row_marks = || {
+        (snapshot.gutter_numbering() == GutterNumbering::LineColumn)
+            .then(|| display_row_severity(snapshot, spans, scroll_row..end_row))
+    };
 
     // Dimmed owned gutter colors, borrowed by the Copy `gutter_rgb` tuple and the
     // lines key below. That key hashes them, so a dim change refills the lines.
@@ -2560,6 +2620,7 @@ fn draw_line_number_gutter(
                 &geometry.folded,
                 scroll_row,
                 row_severity,
+                row_marks().as_ref(),
                 &geometry.marks,
                 (&diff_colors, colors),
                 current_line,
@@ -2586,8 +2647,10 @@ fn draw_line_number_gutter(
         },
         None => draw_fallback_line_numbers(
             &geometry.folded,
+            scroll_row,
             geometry.width_digits,
             row_severity,
+            row_marks().as_ref(),
             &geometry.marks,
             fold_lane.then_some(&geometry.fold_arrows),
             current_line,
@@ -2671,11 +2734,17 @@ fn draw_rich_gutter(
 /// its own between the number and the git glyph, in the lane's scope, or as
 /// the numbers where the theme leaves the scope unset. Its severity mark is
 /// the glyph of [`gutter::lane_mark`] where the severity has one.
+///
+/// `top_row` is the display row the first entry starts on. `row_marks` holds
+/// the marks by display row in place of `row_severity`'s marks by line, as
+/// [`gutter_component_lines`] reads them.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn draw_fallback_line_numbers(
     folded: &[GutterRow],
+    top_row: u32,
     width_digits: u16,
     row_severity: &RowSeverity,
+    row_marks: Option<&RowSeverity>,
     diff_marks: &BTreeMap<u32, GutterMark>,
     fold_arrows: Option<&BTreeMap<u32, bool>>,
     current_line: Option<u32>,
@@ -2734,7 +2803,11 @@ pub(crate) fn draw_fallback_line_numbers(
             top += height;
             continue;
         };
-        if let Some(sev) = row_severity.at(line - 1)
+        let severity = match row_marks {
+            Some(marks) => marks.at(top_row + u32::from(top)),
+            None => row_severity.at(line - 1),
+        };
+        if let Some(sev) = severity
             && inner.x < right
         {
             let cell = &mut buf[(inner.x, y)];
@@ -3706,6 +3779,7 @@ mod tests {
     use stoat_scheduler::{Executor, TestScheduler};
     use stoat_state::{
         buffer::{BufferId, TextBuffer},
+        diagnostic_spans::ResolvedDiag,
         diff_map::{DiffHunkStatus, GutterMark},
         display_map::{
             BlockPlacement, BlockProperties, BlockStyle, FoldPlaceholder, GutterNumbering,
@@ -3714,9 +3788,11 @@ mod tests {
         editor_state::EditorState,
         multi_buffer::ShownRange,
         test_fixture::mark,
+        theme_colors::SeverityColors,
     };
     use stoat_text::{Bias, Point, SelectionGoal};
     use stoat_widgets::gutter::{GutterLabel, GutterRow};
+    use stoatty_protocol::command::IconKind;
 
     /// The fill the cursor line tests paint in.
     const CURSOR_FILL: [u8; 3] = [27, 30, 36];
@@ -3822,8 +3898,10 @@ mod tests {
 
         let width = super::draw_fallback_line_numbers(
             &folded,
+            0,
             1,
             &RowSeverity::default(),
+            None,
             &diff_marks,
             None,
             None,
@@ -3866,8 +3944,10 @@ mod tests {
 
         super::draw_fallback_line_numbers(
             &folded,
+            0,
             1,
             &RowSeverity::default(),
+            None,
             &diff_marks,
             None,
             None,
@@ -4107,6 +4187,67 @@ mod tests {
         );
     }
 
+    /// Under `line:column` numbering a diagnostic marks only the row that
+    /// shows its first byte, here the last of three rows that layout inlays
+    /// open in one line, though the marks by line hold the whole line. Of a
+    /// warning and an error that start there, the error marks the row.
+    #[test]
+    fn a_diagnostic_marks_only_the_display_row_that_shows_it() {
+        let mut editor = editor_over("abc");
+        let buffer = editor.display_map.buffer_snapshot();
+        editor.display_map.splice_inlays(
+            Vec::new(),
+            [1, 2]
+                .map(|offset| {
+                    let anchor = buffer.anchor_at(offset, Bias::Right);
+                    (anchor, "\n".to_string(), InlayKind::Layout)
+                })
+                .to_vec(),
+        );
+        editor
+            .display_map
+            .set_gutter_numbering(GutterNumbering::LineColumn);
+        let snapshot = editor.display_map.snapshot();
+        let span = |severity| ResolvedDiag {
+            start: 2,
+            end: 3,
+            severity,
+            unnecessary: false,
+            start_line: 0,
+            end_line: 0,
+            index: 0,
+        };
+        let spans = [
+            span(DiagnosticSeverity::WARNING),
+            span(DiagnosticSeverity::ERROR),
+        ];
+        let colors = SeverityColors {
+            error: [1, 0, 0],
+            warning: [0, 1, 0],
+            info: [0, 0, 1],
+            hint: [1, 1, 1],
+        };
+
+        let lines = super::gutter_component_lines(
+            &super::gutter_geometry(&snapshot, 0, 3).0,
+            0,
+            &super::row_severity_from_spans(&spans),
+            Some(&super::display_row_severity(&snapshot, &spans, 0..3)),
+            &Default::default(),
+            (&distinct_mark_colors(), &colors),
+            None,
+            None,
+            None,
+        );
+        assert_eq!(
+            lines
+                .iter()
+                .map(|line| line.diagnostic.map(|mark| (mark.color, mark.kind)))
+                .collect::<Vec<_>>(),
+            [None, None, Some(([1, 0, 0], Some(IconKind::Error)))],
+        );
+    }
+
     /// Under line numbering the fill covers every row of the cursor's line
     /// from a cursor on its soft-wrap row, and the line's one entry takes it.
     #[test]
@@ -4141,6 +4282,7 @@ mod tests {
             &super::gutter_geometry(&snapshot, 0, rows).0,
             0,
             &RowSeverity::default(),
+            None,
             &Default::default(),
             (&distinct_mark_colors(), &no_severity()),
             None,
@@ -4153,6 +4295,36 @@ mod tests {
         )
     }
 
+    /// Given marks by display row, the fallback gutter reads each entry's mark
+    /// at the display row the entry stands on, counted from `top_row`, and
+    /// ignores the marks by line.
+    #[test]
+    fn fallback_gutter_reads_row_marks_from_its_top_row() {
+        let theme = stoat_state::theme::Theme::empty();
+        let area = Rect::new(0, 0, 4, 3);
+        let mut buf = Buffer::empty(area);
+
+        super::draw_fallback_line_numbers(
+            &[numbered(1, 1), numbered(1, 1), numbered(1, 1)],
+            4,
+            1,
+            &RowSeverity::for_rows([(0, DiagnosticSeverity::WARNING)]),
+            Some(&RowSeverity::for_rows([(5, DiagnosticSeverity::ERROR)])),
+            &Default::default(),
+            None,
+            None,
+            area,
+            &theme,
+            &mut buf,
+        );
+
+        let row = |y: u16| (0..4).map(|x| buf[(x, y)].symbol()).collect::<String>();
+        assert_eq!(
+            (0..3).map(row).collect::<Vec<_>>(),
+            [" 1  ", "E1  ", " 1  "]
+        );
+    }
+
     /// A label wider than the number column writes its last characters, which
     /// keeps the column digits beside the text.
     #[test]
@@ -4163,8 +4335,10 @@ mod tests {
 
         super::draw_fallback_line_numbers(
             &[labeled(1, "1:12345")],
+            0,
             6,
             &RowSeverity::default(),
+            None,
             &Default::default(),
             None,
             None,
@@ -4190,8 +4364,10 @@ mod tests {
 
         let width = super::draw_fallback_line_numbers(
             &folded,
+            0,
             2,
             &RowSeverity::for_rows([(0, DiagnosticSeverity::ERROR)]),
+            None,
             &diff_marks,
             None,
             None,
@@ -4238,8 +4414,10 @@ mod tests {
 
         super::draw_fallback_line_numbers(
             &folded,
+            0,
             1,
             &RowSeverity::default(),
+            None,
             &diff_marks,
             None,
             None,
@@ -4314,8 +4492,10 @@ mod tests {
 
         let width = super::draw_fallback_line_numbers(
             &single_rows(1..=3),
+            0,
             2,
             &RowSeverity::default(),
+            None,
             &diff_marks,
             Some(&arrows),
             None,
@@ -4399,8 +4579,8 @@ mod tests {
     }
 
     /// Severity colors for a gutter test with no diagnostic in it.
-    fn no_severity() -> stoat_state::theme_colors::SeverityColors {
-        stoat_state::theme_colors::SeverityColors {
+    fn no_severity() -> SeverityColors {
+        SeverityColors {
             error: [0, 0, 0],
             warning: [0, 0, 0],
             info: [0, 0, 0],
@@ -4427,6 +4607,7 @@ mod tests {
             &folded,
             0,
             &RowSeverity::default(),
+            None,
             &diff_marks,
             (&distinct_mark_colors(), &no_severity()),
             None,

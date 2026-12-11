@@ -23,11 +23,12 @@ use crate::render::{
     completion::paint_completion_rows,
     conflict_view::{GridPaint, render_conflict_rows},
     editor::{
-        ChipSpot, CursorLine, GutterInk, RowSeverity, chip_style, draw_fallback_line_numbers,
-        gutter_background, gutter_component_lines, gutter_diff_marks, gutter_fold_arrows,
-        gutter_geometry, gutter_width_digits, measure_gutter_width, paint_chunk_rows,
-        paint_diagnostic_spans, paint_fold_chips, paint_hidden_run_rows, paint_line_diagnostics,
-        paint_severity_column, rich_gutter, severity_rows, visible_byte_ranges, wrap_mark_style,
+        ChipSpot, CursorLine, GutterInk, RowSeverity, chip_style, display_row_severity,
+        draw_fallback_line_numbers, gutter_background, gutter_component_lines, gutter_diff_marks,
+        gutter_fold_arrows, gutter_geometry, gutter_width_digits, measure_gutter_width,
+        paint_chunk_rows, paint_diagnostic_spans, paint_fold_chips, paint_hidden_run_rows,
+        paint_line_diagnostics, paint_severity_column, rich_gutter, severity_rows,
+        visible_byte_ranges, wrap_mark_style,
     },
     file_finder::paint_finder_rows,
     help::{paint_help_detail_rows, paint_help_list_rows},
@@ -65,7 +66,9 @@ use stoat_state::{
     completion::CompletionPopup,
     conflict_session::ConflictViewState,
     diagnostic_spans::{DiagnosticPaintScratch, EolCursor, ResolvedDiag},
-    display_map::{DisplayPoint, DisplaySnapshot, Highlights, highlights::HighlightEndpoints},
+    display_map::{
+        DisplayPoint, DisplaySnapshot, GutterNumbering, Highlights, highlights::HighlightEndpoints,
+    },
     file_finder::FileFinder,
     help::Help,
     keymap::ActionKeys,
@@ -543,7 +546,8 @@ pub fn render_page_from_snapshot(
                 );
             }
             if let Some(cursor) = gutter.diagnostics.eol {
-                let noted: Vec<u32> = page_notes.iter().map(|(line, ..)| *line).collect();
+                let by_display_row = snapshot.gutter_numbering() == GutterNumbering::LineColumn;
+                let noted = line_marks::noted_lines(&page_notes, by_display_row, snapshot);
                 paint_line_diagnostics(
                     &gutter.diagnostics.spans,
                     &gutter.diagnostics.messages,
@@ -662,7 +666,9 @@ fn page_fold_chips(
 }
 
 /// The notes of the gutter's [`PageGutter::marks`] and its folded list tails
-/// on the lines that display rows `rows` of a page end, in line order.
+/// on the lines that display rows `rows` of a page end, in line order, or on
+/// the display rows that show them under `line:column` numbering, as the live
+/// grid keys them.
 ///
 /// A page carries no cursor, so it draws no cursor's note.
 fn page_notes(
@@ -677,6 +683,7 @@ fn page_notes(
         snapshot,
         rows.start,
         rows.end,
+        snapshot.gutter_numbering() == GutterNumbering::LineColumn,
     )
 }
 
@@ -703,6 +710,7 @@ fn page_note_frames(
     let mut scene = gutter.scene();
     line_marks::paint_notes(
         notes,
+        snapshot.gutter_numbering() == GutterNumbering::LineColumn,
         snapshot,
         inner,
         rows.start,
@@ -1315,6 +1323,8 @@ fn paint_page_line_gutter(
     let fold_arrows = gutter
         .fold_lane
         .then(|| gutter_fold_arrows(snapshot, &folded));
+    let row_marks = (snapshot.gutter_numbering() == GutterNumbering::LineColumn)
+        .then(|| display_row_severity(snapshot, &gutter.diagnostics.spans, top_row..end_row));
 
     match &gutter.rich {
         Some(rich) => {
@@ -1322,6 +1332,7 @@ fn paint_page_line_gutter(
                 &folded,
                 top_row,
                 &gutter.severity,
+                row_marks.as_ref(),
                 &diff_marks,
                 (&rich.diff, &rich.colors),
                 gutter.current_line,
@@ -1354,8 +1365,10 @@ fn paint_page_line_gutter(
         None => {
             let width = draw_fallback_line_numbers(
                 &folded,
+                top_row,
                 width_digits,
                 &gutter.severity,
+                row_marks.as_ref(),
                 &diff_marks,
                 fold_arrows.as_ref(),
                 gutter.current_line,

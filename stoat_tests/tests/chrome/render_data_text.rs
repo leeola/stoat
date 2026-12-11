@@ -1,3 +1,4 @@
+use lsp_types::{Diagnostic, DiagnosticSeverity, Position, Range as LspRange};
 use ratatui::{
     buffer::Cell,
     layout::Rect,
@@ -5,8 +6,8 @@ use ratatui::{
 };
 use std::{ops::Range, path::Path};
 use stoat::{
-    EventLoop, action_handlers, apc_emit, buffer_lifecycle,
-    display_map::GutterNumbering,
+    EventLoop, action_handlers, apc_emit, app, buffer_lifecycle,
+    display_map::{GutterNumbering, InlayKind},
     editor_state::EditorState,
     pane::View,
     render::editor,
@@ -16,10 +17,11 @@ use stoat::{
     theme_colors::dim_rgb,
 };
 use stoat_action::SetTheme;
+use stoat_text::Bias;
 use stoatty_protocol::{
     PROTOCOL_VERSION,
     command::{
-        BarCommand, Command, TextRunCommand, decode_stream,
+        BarCommand, Command, IconKind, TextRunCommand, decode_stream,
         panel::{CORNER_BOTTOM_LEFT, CORNER_TOP_LEFT},
     },
 };
@@ -137,6 +139,15 @@ const BROKEN_ORDER: &str = "// shipped\n{\n  \"id\": 10245,\n  \"status\": \"shi
 /// [`ORDER`] with no comma after its first entry and one after its last, two
 /// breaks of its grammar.
 const TWO_ERRORS: &str = "{\n  \"id\": 10245\n  \"status\": \"shipped\",\n}\n";
+
+/// An object on one line whose second key holds a list, with a comma after
+/// its last entry, which [`lay_out`] breaks over four rows at [`ONE_LINE_ROWS`].
+const ONE_LINE: &str = "{\"id\":10245,\"tags\":[1,2],}\n";
+
+/// Where a layout breaks [`ONE_LINE`], each break's offset with the blanks
+/// that open its row. The rows read `{`, `  "id":10245,`, `  "tags":[1,2],`
+/// and `}`.
+const ONE_LINE_ROWS: [(usize, usize); 3] = [(1, 2), (12, 2), (25, 0)];
 
 /// A RON struct named `Theme`, whose shape is its name.
 const NAMED_THEME: &str = "Theme(\n    name: \"ermine\",\n    dark: true,\n)\n";
@@ -999,38 +1010,10 @@ fn the_fix_chip_is_a_14_px_bar_10_px_after_the_note() {
     let mut h = in_pixels(120, "order.json", format!("{{\n{line}\n}}\n").as_bytes());
     h.snapshot();
     let [x, y] = text_origin(&h);
-    let note = line.len() as i16 * 16 + NOTE_GAP;
-    let chip = note + 224 + 18;
 
     assert_eq!(
         marks_at(decode_stream(&h.stoat.apc_scene.all_bytes()), [x, y + 16]),
-        [
-            note_run(note, "trailing comma", DIAGNOSTIC_ERROR),
-            Command::Bar(BarCommand {
-                x: chip,
-                y: 2,
-                width: 256 + 18,
-                height: 12,
-                color: FIX_BOX,
-                occludes: false,
-                hatch: None,
-                radius: 4,
-                corners: 0,
-            }),
-            Command::TextRun(TextRunCommand {
-                col: chip + 9,
-                row: 0,
-                scale: 256,
-                color: FIX_LABEL,
-                bg: None,
-                bold: false,
-                italic: false,
-                follow: 0,
-                anchor: None,
-                text: "Space T a remove".to_string(),
-            }),
-        ]
-        .map(|command| ([0, -9], command)),
+        trailing_comma_note(line.len() as i16 * 16).map(|command| ([0, -9], command)),
     );
 }
 
@@ -1151,6 +1134,45 @@ fn a_cell_gutter_writes_the_lane_marks_in_its_mark_cell() {
             ("\u{25cf} 3 ".to_string(), rgb(DIAGNOSTIC_ERROR)),
         ],
     );
+}
+
+/// Without pixel rows, under `line:column` numbering, a line that layout
+/// breaks over rows writes the trailing comma's mark in the mark cell of the
+/// row that shows the comma, and in no other row's.
+#[test]
+fn a_cell_gutter_marks_the_laid_out_row_that_shows_a_diagnostic() {
+    let mut h = shown("order.json", ONE_LINE);
+    lay_out(&mut h, &ONE_LINE_ROWS);
+    let buf = h.rendered_buffer();
+
+    assert_eq!(
+        (1..5).map(|y| buf[(0, y)].symbol()).collect::<String>(),
+        "  E ",
+    );
+}
+
+/// Under `line:column` numbering a laid-out line's notes hold back only that
+/// line's own message. The object's notes stand on its first and third rows,
+/// and the warning on the third line still prints after that line's text.
+#[test]
+fn a_laid_out_line_s_notes_hold_back_only_its_own_message() {
+    let mut h = shown("order.json", &format!("{ONE_LINE}\n  \n"));
+    let warning = Diagnostic {
+        range: LspRange::new(Position::new(2, 0), Position::new(2, 2)),
+        severity: Some(DiagnosticSeverity::WARNING),
+        message: "blank line".to_string(),
+        ..Diagnostic::default()
+    };
+    h.seed_diagnostics("/test/order.json", vec![warning]);
+    lay_out(&mut h, &ONE_LINE_ROWS);
+    let buf = h.rendered_buffer();
+    let row = |y: u16| {
+        (0..buf.area.width)
+            .map(|x| buf[(x, y)].symbol())
+            .collect::<String>()
+    };
+
+    assert_eq!(row(6).trim_end(), "W   3:1  \u{258f}    blank line");
 }
 
 /// An error's text stands on the error ground in its cells, and a comma
@@ -1306,6 +1328,49 @@ fn a_pooled_page_sets_the_same_label_lane() {
     assert_eq!(
         marks_before(unbatched(page), [0, 0], LABEL_TEXT),
         (runs, [vec![fill], rule].concat()),
+    );
+}
+
+/// Under `line:column` numbering a line that layout breaks over rows takes
+/// each mark, note, and guide on the row of its own bytes. The trailing
+/// comma's error icon stands on the row that shows the comma alone, the
+/// root's note after its brace, and each row the layout indents draws its own
+/// guide.
+#[test]
+fn a_laid_out_line_marks_notes_and_guides_each_row_by_its_bytes() {
+    let mut h = in_pixels(120, "order.json", ONE_LINE.as_bytes());
+    lay_out(&mut h, &ONE_LINE_ROWS);
+    let [text_x, text_y] = text_origin(&h);
+    let commands = unbatched(decode_stream(&h.stoat.apc_scene.all_bytes()));
+    let row = |index: i16| marks_at(commands.clone(), [text_x, text_y + index * 16]);
+
+    assert_eq!(
+        (
+            icon_rows(&commands, text_y as u16 / 16),
+            [0, 1, 2, 3].map(row)
+        ),
+        ([(2, IconKind::Error)].to_vec(), one_line_marks([0, -9])),
+    );
+}
+
+/// A pooled page of a laid-out line takes its icon, notes, and guides on the
+/// rows the live grid takes them on.
+#[test]
+fn a_pooled_page_marks_notes_and_guides_a_laid_out_line_alike() {
+    let mut h = in_pixels(120, "order.json", ONE_LINE.as_bytes());
+    lay_out(&mut h, &ONE_LINE_ROWS);
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    h.stoat.set_apc_tx(tx);
+    let gutter = text_origin(&h)[0] - focused_area(&h).x as i16 * 16;
+
+    apc_emit::emit_smooth_scroll(&mut h.stoat);
+    h.settle();
+    let page = unbatched(first_page(drain_apc(&mut rx), focused_pool(&h)));
+    let row = |index: i16| marks_at(page.clone(), [gutter, index * 16]);
+
+    assert_eq!(
+        (icon_rows(&page, 0), [0, 1, 2, 3].map(row)),
+        ([(2, IconKind::Error)].to_vec(), one_line_marks([0, 0])),
     );
 }
 
@@ -1865,6 +1930,95 @@ fn marks_before(commands: Vec<Command>, origin: [i16; 2], text: i16) -> GutterMa
         }
     }
     marks
+}
+
+/// The note of a trailing comma on a row whose text ends `end` sixteenths
+/// from its left, with the chip of the fix that removes the comma.
+///
+/// The chip is a 14 px bar 10 px after the note, as
+/// [`the_fix_chip_is_a_14_px_bar_10_px_after_the_note`] measures it.
+fn trailing_comma_note(end: i16) -> [Command; 3] {
+    let note = end + NOTE_GAP;
+    let chip = note + 224 + 18;
+    [
+        note_run(note, "trailing comma", DIAGNOSTIC_ERROR),
+        Command::Bar(BarCommand {
+            x: chip,
+            y: 2,
+            width: 256 + 18,
+            height: 12,
+            color: FIX_BOX,
+            occludes: false,
+            hatch: None,
+            radius: 4,
+            corners: 0,
+        }),
+        Command::TextRun(TextRunCommand {
+            col: chip + 9,
+            row: 0,
+            scale: 256,
+            color: FIX_LABEL,
+            bg: None,
+            bold: false,
+            italic: false,
+            follow: 0,
+            anchor: None,
+            text: "Space T a remove".to_string(),
+        }),
+    ]
+}
+
+/// The marks [`lay_out`] gives each row of [`ONE_LINE`] at [`ONE_LINE_ROWS`]
+/// past the text's left, under `nudge`.
+///
+/// The root's note stands after the brace, the trailing comma's note and fix
+/// chip after the third row's text, and each row the layout indents two
+/// columns draws one guide.
+fn one_line_marks(nudge: [i16; 2]) -> [Vec<([i16; 2], Command)>; 4] {
+    let comma = trailing_comma_note(15 * 16).map(|command| (nudge, command));
+    [
+        vec![(nudge, note_run(16 + NOTE_GAP, "object \u{b7} 2 keys", NOTE))],
+        guides(nudge, &[0]),
+        [comma.to_vec(), guides(nudge, &[0])].concat(),
+        Vec::new(),
+    ]
+}
+
+/// Each status icon of `commands` as its row below the cell row `top`, with
+/// its kind.
+fn icon_rows(commands: &[Command], top: u16) -> Vec<(u16, IconKind)> {
+    commands
+        .iter()
+        .filter_map(|command| match command {
+            Command::Icon(icon) => Some((icon.top - top, icon.kind)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Lay the focused editor's text out over rows as View Format does, under
+/// `line:column` numbering, and render a frame.
+///
+/// Each of `breaks` holds an offset where a layout inlay opens a row and the
+/// blanks the inlay gives that row.
+fn lay_out(h: &mut TestHarness, breaks: &[(usize, usize)]) {
+    let editor = app::focused_editor_mut(&mut h.stoat).expect("a focused editor");
+    let inlays = {
+        let buffer = editor.display_map.buffer_snapshot();
+        breaks
+            .iter()
+            .map(|&(offset, blanks)| {
+                let anchor = buffer.anchor_at(offset, Bias::Right);
+                let text = format!("\n{}", " ".repeat(blanks));
+                (anchor, text, InlayKind::Layout)
+            })
+            .collect()
+    };
+    editor.display_map.splice_inlays(Vec::new(), inlays);
+    editor
+        .display_map
+        .set_gutter_numbering(GutterNumbering::LineColumn);
+    h.snapshot();
 }
 
 /// `commands` with each batch expanded into the single runs or bars it stands

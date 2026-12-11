@@ -7,7 +7,7 @@ use std::{ops::Range, path::PathBuf, sync::Arc};
 use stoat::{
     EventLoop, LineNumbers,
     diagnostic_spans::RowSeverity,
-    display_map::{DisplaySnapshot, GutterNumbering},
+    display_map::{DisplaySnapshot, GutterNumbering, InlayKind},
     line_marks::{LineMarks, NoteKind},
     multi_buffer::ShownRange,
     picker::RowMetrics,
@@ -181,6 +181,7 @@ fn a_page_paints_the_diagnostic_spans_of_the_unfocused_live_grid() {
         &[],
         &[0, 4, 8],
         GutterNumbering::Line,
+        &[],
     );
 
     for (top_row, (live, page)) in [0, 4, 8].into_iter().zip(&pages) {
@@ -211,6 +212,7 @@ fn a_page_of_shown_ranges_paints_the_diagnostic_spans_of_the_live_grid() {
         &[(51, 70), (12, 30)],
         &[0],
         GutterNumbering::Line,
+        &[],
     );
 
     assert_eq!(
@@ -236,6 +238,7 @@ fn a_numberless_page_keeps_the_severity_column() {
         &[],
         &[0, 4],
         GutterNumbering::Line,
+        &[],
     );
 
     for (top_row, (live, page)) in [0, 4].into_iter().zip(&pages) {
@@ -255,6 +258,7 @@ fn a_line_column_page_labels_its_rows_as_the_live_grid_does() {
         &[],
         &[0, 4],
         GutterNumbering::LineColumn,
+        &[],
     );
 
     for (top_row, (live, page)) in [0, 4].into_iter().zip(&pages) {
@@ -263,6 +267,39 @@ fn a_line_column_page_labels_its_rows_as_the_live_grid_does() {
     assert!(
         find(&pages[1].1, b"5:1").is_some(),
         "the second page labels line five"
+    );
+}
+
+/// A page of an editor that labels its rows by `line:column` marks the row
+/// that shows where a diagnostic starts, as the live grid does, when a layout
+/// breaks the diagnostic's line over rows.
+///
+/// The error covers "one", which the break at byte 17 moves to the third row,
+/// so the row of "line " carries no mark. Under a theme whose severity colors
+/// are not RGB, each paint writes the error's letter once.
+#[test]
+fn a_line_column_page_marks_the_laid_out_row_of_a_diagnostic_as_the_live_grid_does() {
+    let pages = live_and_page_bytes(
+        Some(Theme::empty()),
+        LineNumbers::Absolute,
+        vec![diagnostic(DiagnosticSeverity::ERROR, (1, 5), (1, 8))],
+        &[],
+        &[0, 2],
+        GutterNumbering::LineColumn,
+        &[(17, 0)],
+    );
+    let letters = |bytes: &[u8]| bytes.iter().filter(|&&byte| byte == b'E').count();
+
+    for (top_row, (live, page)) in [0, 2].into_iter().zip(&pages) {
+        assert_eq!(page, live, "page at top_row {top_row}");
+    }
+    assert_eq!(
+        pages
+            .iter()
+            .map(|(live, _)| letters(live))
+            .collect::<Vec<_>>(),
+        [1, 1],
+        "the error's letter in each paint",
     );
 }
 
@@ -667,6 +704,9 @@ fn surface_only_blame() -> PageBlame {
 /// replaces the shipped theme when given. The editor shows the byte ranges
 /// of `shown` in list order when any are given, and its gutter shows what
 /// `numbering` chooses.
+///
+/// Each of `breaks` holds a byte offset where a layout inlay opens a row and
+/// the blanks it gives that row, as View Format lays a line out.
 fn live_and_page_bytes(
     theme: Option<Theme>,
     line_numbers: LineNumbers,
@@ -674,6 +714,7 @@ fn live_and_page_bytes(
     shown: &[(usize, usize)],
     top_rows: &[u32],
     numbering: GutterNumbering,
+    breaks: &[(usize, usize)],
 ) -> Vec<(Vec<u8>, Vec<u8>)> {
     use ratatui::layout::Rect;
     use std::path::PathBuf;
@@ -717,6 +758,21 @@ fn live_and_page_bytes(
         .expect("focused editor")
         .display_map
         .set_gutter_numbering(numbering);
+    if !breaks.is_empty() {
+        let editor = app::focused_editor_mut(&mut h.stoat).expect("focused editor");
+        let inlays = {
+            let buffer = editor.display_map.buffer_snapshot();
+            breaks
+                .iter()
+                .map(|&(offset, blanks)| {
+                    let anchor = buffer.anchor_at(offset, stoat_text::Bias::Right);
+                    let text = format!("\n{}", " ".repeat(blanks));
+                    (anchor, text, InlayKind::Layout)
+                })
+                .collect()
+        };
+        editor.display_map.splice_inlays(Vec::new(), inlays);
+    }
 
     let theme = theme.map_or_else(|| h.stoat.theme.clone(), Arc::new);
     let fallback = theme.get(scope::UI_TEXT);
