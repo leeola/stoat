@@ -58,6 +58,9 @@ const WARNING: [u8; 3] = [0xe8, 0xbd, 0x6a];
 /// line-end note takes.
 const NOTE_GAP: i16 = 43;
 
+/// ermine_night's indent guide, the StructText board's `#272b33`.
+const GUIDE: [u8; 3] = [0x27, 0x2b, 0x33];
+
 /// Sixteenths from a data file's gutter's left edge to its text, 63 px of a
 /// 9 px cell, which is the seventh cell.
 const LANE_TEXT: i16 = 112;
@@ -92,6 +95,9 @@ const TYPE_NAME: Color = Color::Rgb(0xe8, 0xbd, 0x6a);
 const ERROR: Color = Color::Rgb(0xf2, 0x77, 0x7f);
 
 const ORDER: &str = "{\n  \"id\": 10245,\n  \"status\": \"shipped\"\n}\n";
+
+/// An object in an object, whose innermost line stands two levels deep.
+const NESTED: &str = "{\n  \"a\": {\n    \"b\": 1\n  }\n}\n";
 
 /// [`ORDER`] with a comment, which JSON does not define, and a trailing comma,
 /// which breaks its grammar.
@@ -792,6 +798,42 @@ fn a_pooled_page_draws_the_tail_counts() {
     );
 }
 
+/// A line of Structured Text draws a guide at each two-cell step of its
+/// indent, as deep as the document nests there, each a bar 1 px wide and a
+/// row tall in ermine_night's guide color.
+#[test]
+fn guides_are_one_px_bars_at_each_two_cell_step() {
+    let h = in_pixels(120, "nested.json", NESTED.as_bytes());
+    let [x, y] = text_origin(&h);
+    let drawn = unbatched(decode_stream(&h.stoat.apc_scene.all_bytes()));
+
+    assert_eq!(
+        [1, 2, 3, 4].map(|row| bars_at(drawn.clone(), [x, y + row * 16])),
+        [&[0][..], &[0, 32], &[0], &[]].map(|cols| guides([0, -9], cols)),
+    );
+}
+
+/// A pooled page draws the guides as the live grid draws them, at the same
+/// places past the page's gutter and under no nudge.
+#[test]
+fn a_pooled_page_draws_the_same_guides() {
+    let mut h = in_pixels(120, "nested.json", NESTED.as_bytes());
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    h.stoat.set_apc_tx(tx);
+    h.snapshot();
+    let area = focused_area(&h);
+    let gutter = text_origin(&h)[0] - area.x as i16 * 16;
+
+    apc_emit::emit_smooth_scroll(&mut h.stoat);
+    h.settle();
+    let page = unbatched(first_page(drain_apc(&mut rx), focused_pool(&h)));
+
+    assert_eq!(
+        [1, 2, 3, 4].map(|row| bars_at(page.clone(), [gutter, row * 16])),
+        [&[0][..], &[0, 32], &[0], &[]].map(|cols| guides([0, 0], cols)),
+    );
+}
+
 /// A key that one record of three holds notes that record's line as the
 /// StructText board draws a schema note, one italic caption run in the
 /// warning color behind the tree view's up triangle, 24 px past the line.
@@ -1113,6 +1155,36 @@ fn marks_at(commands: Vec<Command>, origin: [i16; 2]) -> Vec<([i16; 2], Command)
                 Some((nudge, Command::TextRun(run)))
             },
             _ => None,
+        })
+        .collect()
+}
+
+/// The bars of `commands` on the row that starts `origin`, as [`marks_at`]
+/// places them.
+fn bars_at(commands: Vec<Command>, origin: [i16; 2]) -> Vec<([i16; 2], Command)> {
+    marks_at(commands, origin)
+        .into_iter()
+        .filter(|(_, command)| matches!(command, Command::Bar(_)))
+        .collect()
+}
+
+/// The indent guides of a row at `cols` sixteenths from its text's left,
+/// each 1 px of a 9 px cell wide and a row tall, under `nudge`.
+fn guides(nudge: [i16; 2], cols: &[i16]) -> Vec<([i16; 2], Command)> {
+    cols.iter()
+        .map(|&x| {
+            let bar = BarCommand {
+                x,
+                y: 0,
+                width: 2,
+                height: 16,
+                color: GUIDE,
+                occludes: false,
+                hatch: None,
+                radius: 0,
+                corners: 0,
+            };
+            (nudge, Command::Bar(bar))
         })
         .collect()
 }

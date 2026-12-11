@@ -372,7 +372,7 @@ fn a_list_past_200_items_opens_showing_three() {
     assert_eq!(
         (numbered(&mut h), tails(&mut h)),
         (
-            rows.map(|(number, text)| (number.to_owned(), text.to_owned()))
+            rows.map(|(number, text)| (number.to_owned(), guided(text)))
                 .to_vec(),
             vec![(500, 3)]
         )
@@ -410,7 +410,7 @@ fn a_page_keeps_the_closing_line_in_view() {
         (
             (0.0, ScrollGlide::Page),
             &[
-                ("204".to_owned(), "  203,".to_owned()),
+                ("204".to_owned(), guided("  203,")),
                 ("502".to_owned(), format!("]   {}", folded(297))),
             ][..]
         )
@@ -738,12 +738,19 @@ fn lines(text: &str) -> Vec<String> {
 /// The rows of `text` as Data View draws them, with each of `notes` three
 /// cells past the end of the line of `text` at the same place in `at`.
 fn noted(text: &str, at: &[usize], notes: &[&str]) -> Vec<String> {
-    let mut rows = lines(text);
+    let mut rows: Vec<String> = text.lines().map(guided).collect();
     for (&line, note) in at.iter().zip(notes) {
         rows[line].push_str("   ");
         rows[line].push_str(note);
     }
     rows
+}
+
+/// `line` as Data View draws a line of JSON indented by two, an indent guide
+/// in the first cell of each pair of blanks the line opens with.
+fn guided(line: &str) -> String {
+    let pairs = (line.len() - line.trim_start_matches(' ').len()) / 2;
+    format!("{}{}", "\u{258f} ".repeat(pairs), &line[pairs * 2..])
 }
 
 /// The note of the opening line of a list of `total` items whose first

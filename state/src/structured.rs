@@ -28,6 +28,9 @@
 //! `escapes kept as typed: \" and \n`. A line whose value breaks its
 //! siblings' shape reads the tree view's schema note there as a warning, such
 //! as `▲ only in 2 of 3`.
+//!
+//! The same marks hold how deep the document nests on each line, which the
+//! editors draw as indent guides.
 
 use crate::{
     app::Stoat,
@@ -35,7 +38,7 @@ use crate::{
     data_view::{self, DataFormat, Presentation},
     data_yaml,
     display_map::{
-        BufferSemanticTokens, Crease, DisplaySnapshot, FoldId, FoldPlaceholder,
+        BufferSemanticTokens, Crease, DEFAULT_TAB_SIZE, DisplaySnapshot, FoldId, FoldPlaceholder,
         HighlightStyleInterner, InlayPoint, syntax_theme::SyntaxStyles,
     },
     editor_state::{EditorId, EditorState},
@@ -97,6 +100,10 @@ const NOTES_PER_LINE: usize = 8;
 
 /// The mark before a schema note, the tree view's up triangle.
 const SCHEMA_NOTE_MARK: &str = "\u{25b2} ";
+
+/// The columns between two indent guides of a text whose indentation shows
+/// no unit, the step of a two-space file.
+const FALLBACK_INDENT: u32 = 2;
 
 /// The last document of each structured buffer that a view of the workspace
 /// reads.
@@ -1047,6 +1054,10 @@ fn long_lists(doc: &Arc<Doc>, snapshot: &TextBufferSnapshot) -> Vec<Tail> {
 ///
 /// A line keeps at most [`NOTES_PER_LINE`] notes, the heaviest first and
 /// then in text order.
+///
+/// The marks also carry the depth of each line, as [`line_depths`] reads
+/// it, and the text's indent width, as the editor's own indent detection
+/// reads it, so the guides step as the text indents.
 fn doc_marks(doc: &Arc<Doc>, snapshot: &TextBufferSnapshot, revision: u64) -> LineMarks {
     let ron = doc.format() == Format::Ron;
     let quiet = noted_nodes(doc).filter_map(|node| {
@@ -1073,7 +1084,127 @@ fn doc_marks(doc: &Arc<Doc>, snapshot: &TextBufferSnapshot, revision: u64) -> Li
         .zip(found)
         .map(|(at, (_, kind, text))| LineNote { at, kind, text })
         .collect();
-    LineMarks { revision, notes }
+
+    let depths = {
+        let found = line_depths(doc);
+        let offsets: Vec<usize> = found.iter().map(|(at, _)| *at).collect();
+        snapshot
+            .anchors_at_batch(&offsets, Bias::Right)
+            .into_iter()
+            .zip(found)
+            .map(|(at, (_, depth))| (at, depth))
+            .collect()
+    };
+    let indent_width = stoat_text::detect_indent_style(&snapshot.visible_text)
+        .map_or(FALLBACK_INDENT, |style| {
+            style.indent_width(DEFAULT_TAB_SIZE as usize) as u32
+        });
+
+    LineMarks {
+        revision,
+        notes,
+        depths,
+        indent_width,
+    }
+}
+
+/// The depth of each line of `doc`'s text whose depth differs from the line
+/// before it, as the line's first byte and its depth, in line order.
+///
+/// A line reads the deepest node whose entry holds its first non-blank byte,
+/// or its end where it has none, as [`Doc::node_at`] finds that node, and
+/// takes its depth as [`line_depth`] reads it. One walk over the nodes in
+/// text order serves every line, since `node_at` walks a container's
+/// entries from its first, which a line at a time would make quadratic in a
+/// long object.
+fn line_depths(doc: &Arc<Doc>) -> Vec<(usize, u8)> {
+    let text = doc.text();
+    let bytes = text.as_bytes();
+    let holds = |node: &NodeRef, offset: usize| {
+        let entry = node.entry_span();
+        entry.contains(&offset) || (offset == entry.end && offset == text.len())
+    };
+
+    let mut nodes = in_text_order(doc).peekable();
+    let mut chain = vec![(doc.root(), 0)];
+    let mut depths = Vec::new();
+    let mut last = None;
+    let starts = iter::once(0).chain(text.match_indices('\n').map(|(at, _)| at + 1));
+    for start in starts {
+        let blanks = bytes[start..]
+            .iter()
+            .take_while(|byte| matches!(byte, b' ' | b'\t'))
+            .count();
+        let first = start + blanks;
+
+        while let Some((node, depth)) = nodes.next_if(|(node, _)| node.entry_span().start <= first)
+        {
+            let opens = node.entry_span().start;
+            while chain.len() > 1 && chain.last().is_some_and(|(top, _)| !holds(top, opens)) {
+                chain.pop();
+            }
+            chain.push((node, depth));
+        }
+        while chain.len() > 1 && chain.last().is_some_and(|(top, _)| !holds(top, first)) {
+            chain.pop();
+        }
+
+        let depth = chain
+            .last()
+            .map_or(0, |(node, depth)| line_depth(node, *depth, start, first));
+        if last != Some(depth) {
+            depths.push((start, depth));
+            last = Some(depth);
+        }
+    }
+    depths
+}
+
+/// Every node of `doc` below its root with its depth, the root's children at
+/// 1, in the order their entries start in the text.
+///
+/// A tagged node's payload stands a level under it, as its first child.
+fn in_text_order(doc: &Arc<Doc>) -> impl Iterator<Item = (NodeRef, u8)> {
+    let mut stack: Vec<(NodeRef, u8)> = doc
+        .root()
+        .first_child()
+        .map(|child| (child, 1))
+        .into_iter()
+        .collect();
+    iter::from_fn(move || {
+        let (node, depth) = stack.pop()?;
+        stack.extend(node.next_sibling().map(|sibling| (sibling, depth)));
+        stack.extend(
+            node.first_child()
+                .map(|child| (child, depth.saturating_add(1))),
+        );
+        Some((node, depth))
+    })
+}
+
+/// The depth of a line that starts at byte `start`, read from `node`, the
+/// deepest node at depth `depth` whose entry holds the line's first byte
+/// `first`.
+///
+/// A byte between a container's brackets that no entry of the container
+/// holds is blank space or a comment among its entries, so the line takes
+/// their depth, one under the container. A byte on the container's key,
+/// its opening, or its closing bracket takes the container's own depth.
+///
+/// A line that starts inside a value whose text began on an earlier line,
+/// such as a string spanning lines or one no quote closes, reads 0, since
+/// its leading blanks are that value's text and no indent.
+fn line_depth(node: &NodeRef, depth: u8, start: usize, first: usize) -> u8 {
+    let span = node.span();
+    match node.kind() {
+        Kind::List | Kind::Record | Kind::Tagged => {
+            let opens = node.open_bracket().map_or(span.start + 1, |open| open.end);
+            let closes = node.close_bracket().map_or(span.end, |close| close.start);
+            depth.saturating_add(u8::from((opens..closes).contains(&first)))
+        },
+        _ if span.start < start && span.contains(&first) => 0,
+        _ => depth,
+    }
 }
 
 /// The notes of `found` that their lines of `rope` keep, at most
@@ -1303,7 +1434,7 @@ mod tests {
         data_view::DataFormat,
         data_yaml,
         display_map::syntax_theme,
-        line_marks::NoteKind,
+        line_marks::{LineMarks, NoteKind},
         multi_buffer::MultiBuffer,
         table::{self, SourceFormat},
     };
@@ -1639,15 +1770,76 @@ mod tests {
         );
     }
 
+    /// Each line takes the depth of the first value on it. A comment among
+    /// an object's keys takes the keys' depth, and a closing bracket takes
+    /// its own container's.
+    #[test]
+    fn depths_follow_the_nesting_of_each_line() {
+        let jsonc = "{\n  \"a\": {\n    // three\n    \"b\": [\n      1,\n      2\n    ],\n    \"c\": 3\n  }\n}";
+
+        assert_eq!(
+            depths(SourceFormat::Jsonc, jsonc),
+            (2, vec![0, 1, 2, 2, 3, 3, 2, 2, 1, 0])
+        );
+    }
+
+    /// The lines after a RON string that no quote closes stand inside the
+    /// string, so they read no depth.
+    #[test]
+    fn the_lines_inside_an_unclosed_string_read_no_depth() {
+        let ron = "(\n    name: \"open,\n    other: 1,\n)";
+
+        assert_eq!(depths(SourceFormat::Ron, ron), (4, vec![0, 1, 0, 0]));
+    }
+
+    /// The guides step by the width the text indents by, a tab by the tab
+    /// size, and by two columns in a text that indents nowhere.
+    #[test]
+    fn the_indent_width_follows_the_text() {
+        let indented =
+            |unit: &str| format!("{{\n{unit}\"a\": {{\n{unit}{unit}\"b\": 1\n{unit}}}\n}}");
+        let texts = [
+            indented("  "),
+            indented("    "),
+            indented("\t"),
+            "{\"a\": 1}".to_string(),
+        ];
+        let nested = vec![0, 1, 2, 1, 0];
+
+        assert_eq!(
+            texts.map(|text| depths(SourceFormat::Json, &text)),
+            [
+                (2, nested.clone()),
+                (4, nested.clone()),
+                (4, nested),
+                (2, vec![0])
+            ],
+        );
+    }
+
     /// The line notes of `text` read as `format`, each as the line it stands
     /// on, its kind, and its text.
     fn notes(format: SourceFormat, text: &str) -> Vec<(u32, NoteKind, String)> {
+        let (marks, multi) = read_marks(format, text);
+        marks.notes_in(&multi.snapshot(), 0..u32::MAX)
+    }
+
+    /// The indent width the marks of `text` read as `format` step by, and the
+    /// depth each line of `text` takes.
+    fn depths(format: SourceFormat, text: &str) -> (u32, Vec<u8>) {
+        let (marks, multi) = read_marks(format, text);
+        let lines = text.split('\n').count() as u32;
+        let depths = marks.depths_in(&multi.snapshot(), 0..lines);
+        (marks.indent_width, depths)
+    }
+
+    /// The marks of `text` read as `format`, with the buffer they anchor in.
+    fn read_marks(format: SourceFormat, text: &str) -> (LineMarks, MultiBuffer) {
         let yaml = data_yaml::grammar(&LanguageRegistry::deferred());
         let doc =
             table::read_doc("a", Arc::from(text), format, yaml.as_deref()).expect("the text reads");
         let buffer = TextBuffer::with_text(BufferId::new(0), text);
         let marks = doc_marks(&doc, &buffer.snapshot, 1);
-        let multi = MultiBuffer::singleton(Arc::new(RwLock::new(buffer)));
-        marks.notes_in(&multi.snapshot(), 0..u32::MAX)
+        (marks, MultiBuffer::singleton(Arc::new(RwLock::new(buffer))))
     }
 }

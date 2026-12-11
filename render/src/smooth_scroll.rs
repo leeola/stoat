@@ -138,9 +138,9 @@ pub fn render_page_fill(
 /// decorations-only fill, for a page whose cells the terminal already holds.
 ///
 /// A plain editor page lays nothing over its cells but these components, its
-/// fold chips, and its line notes, so the batch replaces everything
-/// [`render_page_fill`] put there. Empty when `gutter` has no rich colors, since
-/// the fallback gutter paints its numbers into the cells.
+/// fold chips, its line notes, and its indent guides, so the batch replaces
+/// everything [`render_page_fill`] put there. Empty when `gutter` has no rich
+/// colors, since the fallback gutter paints its numbers into the cells.
 ///
 /// A diff page's decorations are its whole gutter: the numbers, the bars, and
 /// the separators of both columns. They repaint together, because the terminal
@@ -235,12 +235,23 @@ pub fn render_page_decorations(
         fallback_style,
         dim,
     );
+    let guides = decoration_guides(
+        snapshot,
+        top_row..end_row,
+        area,
+        gutter_w,
+        gutter,
+        fallback_style,
+        dim,
+    );
 
-    let mut frame = Vec::with_capacity(components.len() + chips.len() + notes.len() + 32);
+    let mut frame =
+        Vec::with_capacity(components.len() + chips.len() + notes.len() + guides.len() + 32);
     encode_fill_decorations_scope(&mut frame, pool, index, |out| {
         out.extend_from_slice(&components);
         out.extend_from_slice(&chips);
         out.extend_from_slice(&notes);
+        out.extend_from_slice(&guides);
     });
     frame
 }
@@ -321,6 +332,42 @@ fn decoration_notes(
     )
 }
 
+/// The indent guide bars of a page whose `rows` show their text `gutter_w`
+/// cells into `area`, for a decorations-only batch.
+///
+/// The terminal keeps the page's cells, so a guide the page keeps in cells
+/// paints into cells nothing reads. A gutter with no
+/// [`PageGutter::pixel_rows`] metrics draws its guides in cells alone and
+/// answers nothing.
+fn decoration_guides(
+    snapshot: &DisplaySnapshot,
+    rows: Range<u32>,
+    area: Rect,
+    gutter_w: u16,
+    gutter: &PageGutter,
+    pane: Style,
+    dim: f32,
+) -> Vec<u8> {
+    if gutter.pixel_rows.is_none() {
+        return Vec::new();
+    }
+
+    let inner = Rect {
+        x: area.x + gutter_w,
+        width: area.width.saturating_sub(gutter_w),
+        ..area
+    };
+    page_guide_frames(
+        snapshot,
+        rows,
+        inner,
+        gutter,
+        pane,
+        dim,
+        &mut Buffer::empty(area),
+    )
+}
+
 /// Paint `region_height` document rows starting at display row `top_row` from an
 /// owned [`DisplaySnapshot`] into a self-contained VT byte stream.
 ///
@@ -338,7 +385,8 @@ fn decoration_notes(
 /// the text.
 /// A page of the focused editor also prints each line's diagnostic message after
 /// the text, and a line with a note of [`PageGutter::marks`] draws the note
-/// there in place of a message. These are the cells the live grid paints for
+/// there in place of a message. The same marks draw each line's indent guides
+/// in its leading blanks. These are the cells the live grid paints for
 /// these rows, minus the cursor and selection a pooled page never carries. Rows
 /// past the document end stay blank, and the [`serialize_buffer`] bytes fully
 /// repaint the slot regardless of its prior contents.
@@ -432,6 +480,7 @@ pub fn render_page_from_snapshot(
     let mut hidden_runs = gutter.rich.is_some().then(|| gutter.scene());
     let mut chips = Vec::new();
     let mut notes = Vec::new();
+    let mut guides = Vec::new();
     if end_row > top_row {
         let mut spots = Vec::new();
         paint_chunk_rows(
@@ -521,6 +570,15 @@ pub fn render_page_from_snapshot(
             dim,
             &mut buf,
         );
+        guides = page_guide_frames(
+            snapshot,
+            top_row..end_row,
+            inner,
+            gutter,
+            fallback_style,
+            dim,
+            &mut buf,
+        );
     }
 
     // A text style that sets a background writes it into the cells the text
@@ -549,12 +607,13 @@ pub fn render_page_from_snapshot(
     undercurl::snapshot_cells(&buf, undercurls.spans_mut());
     let mut bytes = serialize_buffer(&buf);
     bytes.extend(undercurl::build(&buf, undercurls.spans()));
-    // The chips and the notes follow the gutter's components at once, as a
-    // decorations-only batch lays all three, so the batch that stands in for
-    // them ends the same way.
+    // The chips, the notes, and the guides follow the gutter's components at
+    // once, as a decorations-only batch lays all four, so the batch that
+    // stands in for them ends the same way.
     bytes.extend_from_slice(&apc);
     bytes.extend_from_slice(&chips);
     bytes.extend_from_slice(&notes);
+    bytes.extend_from_slice(&guides);
     if let Some(mut scene) = hidden_runs {
         bytes.extend_from_slice(scene.buffer());
     }
@@ -631,6 +690,41 @@ fn page_note_frames(
     let mut scene = gutter.scene();
     line_marks::paint_notes(
         notes,
+        snapshot,
+        inner,
+        rows.start,
+        rows.end,
+        pane,
+        dim,
+        gutter.theme(),
+        buf,
+        gutter.pixel_rows.map(|metrics| (metrics, &mut scene)),
+    );
+    mem::take(scene.buffer())
+}
+
+/// The frames of the indent guides of the gutter's [`PageGutter::marks`] on a
+/// page whose `rows` show their text in `inner`, at the gutter's
+/// [`PageGutter::pixel_rows`] metrics.
+///
+/// A gutter with no metrics paints the guides into the cells of `buf` and
+/// answers no frame, as does a gutter with no marks.
+fn page_guide_frames(
+    snapshot: &DisplaySnapshot,
+    rows: Range<u32>,
+    inner: Rect,
+    gutter: &PageGutter,
+    pane: Style,
+    dim: f32,
+    buf: &mut Buffer,
+) -> Vec<u8> {
+    let Some(marks) = gutter.marks.as_deref() else {
+        return Vec::new();
+    };
+
+    let mut scene = gutter.scene();
+    line_marks::paint_guides(
+        marks,
         snapshot,
         inner,
         rows.start,

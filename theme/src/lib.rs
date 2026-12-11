@@ -803,6 +803,11 @@ pub mod scope {
     /// [`UI_TEXT_DISABLED`].
     pub const UI_VIRTUAL_WRAP: &str = "ui.virtual.wrap";
 
+    /// The guide a line of Structured Text draws at each indent step its
+    /// nesting reaches, in its foreground. A theme that gives it no
+    /// foreground draws no guides.
+    pub const UI_INDENT_GUIDE: &str = "ui.virtual.indent_guide";
+
     /// The chip a fold's placeholder draws as in a plain editor, as its
     /// foreground and its box.
     ///

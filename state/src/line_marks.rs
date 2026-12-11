@@ -10,6 +10,9 @@
 //!
 //! A list whose tail an editor holds folded notes its lines from the fold, so
 //! they count on as the fold key pages and need no new set.
+//!
+//! The same set reads how deep the document nests on each line, which the
+//! editor draws as indent guides in the line's leading blanks.
 
 use crate::{cell_text, multi_buffer::MultiBufferSnapshot, structured::ListTailFold};
 use std::{
@@ -46,9 +49,47 @@ pub struct LineMarks {
     pub revision: u64,
     /// The notes, in the order of their anchors.
     pub notes: Vec<LineNote>,
+    /// The nesting depth of each line whose depth differs from the line
+    /// before it, anchored at the line's first byte, in line order.
+    ///
+    /// A run of lines at one depth costs one entry, and a line edited in
+    /// since the read takes the depth of the entry above it. Depth 0 draws no
+    /// guide, which is also what a line inside a value that spans lines
+    /// reads, since its leading blanks are the value's text.
+    pub depths: Vec<(Anchor, u8)>,
+    /// The columns one indent step of the read text takes, which is the step
+    /// between two guides.
+    pub indent_width: u32,
 }
 
 impl LineMarks {
+    /// The nesting depth of each line in `rows`, in line order, as the last
+    /// entry of [`Self::depths`] at or before the line reads it, and 0 above
+    /// the first.
+    ///
+    /// Costs a binary search over the entries for the first line, with an
+    /// anchor resolve a step, then one resolve per entry within `rows`.
+    pub fn depths_in(&self, snapshot: &MultiBufferSnapshot, rows: Range<u32>) -> Vec<u8> {
+        let rope = snapshot.rope();
+        let line = |at: &Anchor| rope.offset_to_point(snapshot.resolve_anchor(at)).row;
+        let first = self
+            .depths
+            .partition_point(|(at, _)| line(at) <= rows.start);
+
+        let mut depth = first.checked_sub(1).map_or(0, |index| self.depths[index].1);
+        let mut upcoming = self.depths[first..]
+            .iter()
+            .map(|(at, depth)| (line(at), *depth))
+            .peekable();
+        rows.map(|row| {
+            while let Some((_, next)) = upcoming.next_if(|(line, _)| *line <= row) {
+                depth = next;
+            }
+            depth
+        })
+        .collect()
+    }
+
     /// The note of each line of `rows` that has one, in line order, with its
     /// kind and its text.
     ///
@@ -229,7 +270,7 @@ mod tests {
         let snapshot = multi.snapshot();
         let set = |revision| LineMarks {
             revision,
-            notes: Vec::new(),
+            ..LineMarks::default()
         };
         let tails = [tail(&snapshot, (0, 6), 500, 3)];
         let paged = [tail(&snapshot, (0, 6), 500, 203)];
@@ -245,6 +286,30 @@ mod tests {
             ]
             .map(|other| other == first),
             [false, false, false, false, true],
+        );
+    }
+
+    /// A line reads the depth of the last entry at or before it, and 0 above
+    /// the first, from whichever line a read starts at. A line opened above
+    /// every entry moves each entry down with its line.
+    #[test]
+    fn a_line_reads_the_depth_of_the_last_entry_at_or_before_it() {
+        let (shared, multi) = buffer(LINES);
+        let marks = {
+            let snapshot = multi.snapshot();
+            let entry = |offset, depth| (snapshot.anchor_at(offset, Bias::Right), depth);
+            LineMarks {
+                depths: vec![entry(3, 1), entry(9, 2)],
+                ..LineMarks::default()
+            }
+        };
+        let read = |rows| marks.depths_in(&multi.snapshot(), rows);
+        let before = (read(0..5), read(2..4));
+        shared.write().expect("buffer").edit(0..0, "new\n");
+
+        assert_eq!(
+            (before, read(0..6)),
+            ((vec![0, 1, 1, 2, 2], vec![1, 2]), vec![0, 0, 1, 1, 2, 2])
         );
     }
 
@@ -289,6 +354,7 @@ mod tests {
                 note(10, NoteKind::Warning, "only in 2 of 3"),
                 note(12, NoteKind::Error, "past the view"),
             ],
+            ..LineMarks::default()
         }
     }
 }

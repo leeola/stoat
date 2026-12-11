@@ -8,10 +8,14 @@ use stoat::{
     EventLoop, LineNumbers,
     diagnostic_spans::RowSeverity,
     display_map::{DisplaySnapshot, GutterNumbering},
+    line_marks::LineMarks,
     multi_buffer::ShownRange,
     picker::RowMetrics,
     render::{
-        editor::{measure_gutter_width, render_editor_with_overlay, resolve_rich_gutter},
+        editor::{
+            gutter_width_digits, measure_gutter_width, render_editor_with_overlay,
+            resolve_rich_gutter,
+        },
         review::DiffDials,
         serialize_buffer,
     },
@@ -1943,6 +1947,119 @@ fn fold_chip_draws(gutter: i16, color: [u8; 3], label: [u8; 3]) -> Vec<Command> 
         }),
         Command::TextRunEnd,
     ]
+}
+
+/// A decorations-only batch closes with the indent guides a whole fill lays,
+/// so a refill that keeps a page's cells keeps its guides.
+#[test]
+fn a_decorations_batch_carries_the_guides_a_whole_fill_lays() {
+    let mut h = TestHarness::default();
+    let root = PathBuf::from("/guides");
+    let path = root.join("doc.txt");
+    h.fake_fs().insert_file(&path, b"{\n  a\n    b\n  c\n}\n");
+    h.stoat.active_workspace_mut().git_root = root;
+    stoat::action_handlers::dispatch(&mut h.stoat, &OpenFile { path });
+    h.settle();
+
+    let theme = h.stoat.theme.clone();
+    let fallback = theme.get(scope::UI_TEXT);
+    let rich = resolve_rich_gutter(&theme, fallback)
+        .expect("the shipped theme resolves the rich gutter colors");
+    let editor = stoat::app::focused_editor_mut(&mut h.stoat).expect("focused editor");
+    let snapshot = editor.display_map.snapshot();
+    let gutter_w = measure_gutter_width(
+        gutter_width_digits(&snapshot),
+        Some(rich.number_scale),
+        false,
+    ) as i16
+        * 16;
+    let marks = {
+        let buffer = snapshot.buffer_snapshot();
+        let entry = |row, depth| {
+            let start = buffer
+                .rope()
+                .point_to_offset(stoat_text::Point::new(row, 0));
+            (buffer.anchor_at(start, stoat_text::Bias::Right), depth)
+        };
+        LineMarks {
+            depths: vec![entry(1, 1), entry(2, 2), entry(3, 1), entry(4, 0)],
+            indent_width: 2,
+            ..LineMarks::default()
+        }
+    };
+    let gutter = PageGutter::new(
+        true,
+        Arc::new(RowSeverity::default()),
+        theme,
+        Some(rich),
+        None,
+    )
+    .pixel_rows(Some(RowMetrics {
+        cell: [9, 18],
+        scale: 1.0,
+    }))
+    .marks(Some(Arc::new(marks)));
+
+    let fill = smooth_scroll::render_page_fill(
+        &snapshot,
+        3,
+        0,
+        fallback,
+        12,
+        5,
+        &gutter,
+        false,
+        0.0,
+        DiffDials::shipped(),
+        page_endpoints(&snapshot, 0, 5),
+        None,
+        None,
+    );
+    let decorations = smooth_scroll::render_page_decorations(
+        &snapshot,
+        3,
+        0,
+        12,
+        5,
+        &gutter,
+        false,
+        fallback,
+        0.0,
+        DiffDials::shipped(),
+        None,
+    );
+    let mut open = Vec::new();
+    encode_fill_decorations_into(&mut open, 3, 0);
+    let close = encode_fill_end();
+    let components = decorations
+        .strip_prefix(open.as_slice())
+        .and_then(|rest| rest.strip_suffix(close.as_slice()))
+        .expect("the batch is one decorations-only scope for page 0");
+    let drawn = decode_stream(components);
+    let guide = |col: i16, row: i16| {
+        Command::Bar(BarCommand {
+            x: gutter_w + col,
+            y: row * 16,
+            width: 2,
+            height: 16,
+            color: [0x27, 0x2b, 0x33],
+            occludes: false,
+            hatch: None,
+            radius: 0,
+            corners: 0,
+        })
+    };
+
+    assert_eq!(
+        (
+            drawn[drawn.len().saturating_sub(4)..].to_vec(),
+            fill.ends_with(&[components, close.as_slice()].concat()),
+        ),
+        (
+            vec![guide(0, 1), guide(0, 2), guide(32, 2), guide(0, 3)],
+            true
+        ),
+    );
 }
 
 /// Without fold chip metrics a pooled page paints a fold's placeholder in the

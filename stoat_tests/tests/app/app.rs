@@ -7788,6 +7788,7 @@ fn a_set_of_notes_that_lands_repaints_its_pane() {
             kind: NoteKind::Quiet,
             text: "a note".to_string(),
         }],
+        ..LineMarks::default()
     }));
     let _ = h.stoat.render();
 

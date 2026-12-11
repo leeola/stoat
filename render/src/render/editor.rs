@@ -606,6 +606,22 @@ pub fn render_editor_with_overlay(
             pixel_rows::row_metrics_of(theme, scene).map(|metrics| (metrics, scene))
         }),
     );
+    if let Some(marks) = editor.marks.as_deref() {
+        line_marks::paint_guides(
+            marks,
+            &snapshot,
+            inner,
+            editor.scroll_row,
+            end_row,
+            fallback_style,
+            dim,
+            theme,
+            buf,
+            scene.as_deref_mut().and_then(|scene| {
+                pixel_rows::row_metrics_of(theme, scene).map(|metrics| (metrics, scene))
+            }),
+        );
+    }
     let noted: Vec<u32> = notes.iter().map(|(line, ..)| *line).collect();
 
     paint_reload_flash(
