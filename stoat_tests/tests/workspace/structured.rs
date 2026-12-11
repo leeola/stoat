@@ -175,6 +175,8 @@ fn a_run_waits_for_a_parse_that_waits_on_its_debounce() {
 fn a_parse_wakes_the_run_loop_when_it_lands() {
     let mut h = TestHarness::with_size(120, 30);
     open(&mut h, "a.json", ORDERS);
+    h.type_keys("space T v");
+    h.settle();
     action_handlers::dispatch(&mut h.stoat, &ShowText);
     let dropped = structured::pump(&mut h.stoat);
     action_handlers::dispatch(&mut h.stoat, &ShowDataView);

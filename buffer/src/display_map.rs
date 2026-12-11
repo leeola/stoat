@@ -1819,6 +1819,26 @@ impl DisplaySnapshot {
         })
     }
 
+    /// The real bytes of each fold whose placeholder `keep` accepts, in the
+    /// order of their starts.
+    ///
+    /// A fold that an edit emptied answers nothing, and so does one with no
+    /// place in the layers' text, such as a fold over a hidden row. Nested
+    /// folds each answer their own bytes.
+    pub fn fold_spans(&self, keep: impl Fn(&FoldPlaceholder) -> bool) -> Vec<Range<usize>> {
+        let folds = self.fold_snapshot();
+        let inlays = self.inlay_snapshot();
+        let rope = self.buffer_snapshot().rope();
+        let real_offset = |point| rope.point_to_offset(self.to_real(inlays.to_buffer_point(point)));
+        let everything = InlayPoint::default()..folds.to_inlay_point(folds.max_point());
+        folds
+            .folds_in_range(everything)
+            .into_iter()
+            .filter(|fold| keep(&fold.placeholder))
+            .map(|fold| real_offset(fold.range.start)..real_offset(fold.range.end))
+            .collect()
+    }
+
     /// The inlay point real `offset` stands at in the layers' text, and the
     /// folds whose range holds it, or `None` for an offset on a hidden row.
     ///

@@ -40,12 +40,14 @@
 use crate::{
     app::Stoat,
     buffer::{BufferId, SharedBuffer, TextBufferSnapshot},
+    buffer_registry::BufferRegistry,
     data_view::{self, DataFormat, Presentation},
     data_yaml,
     diagnostics::{DiagnosticSet, PublishedSpan},
     display_map::{
         BufferSemanticTokens, Crease, DEFAULT_TAB_SIZE, DisplaySnapshot, FoldId, FoldPlaceholder,
-        HighlightStyleInterner, InlayPoint, syntax_theme::SyntaxStyles,
+        GutterNumbering, HighlightStyleInterner, InlayId, InlayKind, InlayPoint,
+        syntax_theme::SyntaxStyles,
     },
     editor_state::{EditorId, EditorState},
     host::OffsetEncoding,
@@ -58,7 +60,7 @@ use lsp_types::{Diagnostic, DiagnosticSeverity, Range as LspRange};
 use slotmap::SlotMap;
 use std::{
     any::TypeId,
-    cmp::Reverse,
+    cmp::{Ordering, Reverse},
     collections::{BTreeMap, HashMap},
     hash::{DefaultHasher, Hash, Hasher},
     iter, mem,
@@ -74,6 +76,7 @@ use stoat_kit::{
         token::TokenKind,
     },
     shape,
+    style::layout,
     value::Kind,
 };
 use stoat_language::LanguageRegistry;
@@ -130,9 +133,24 @@ const FALLBACK_INDENT: u32 = 2;
 /// `source`.
 const DATA_SOURCE: &str = "data";
 
+/// The mean bytes a line of a JSON or RON text runs past which the text reads
+/// as minified, so it opens in View Format.
+const MINIFIED_LINE: usize = 200;
+
+/// The most places one document's layout may differ from its text for View
+/// Format to draw it.
+///
+/// Each place costs every editor of the file an inlay or a fold, which a
+/// landing compares again, so a document past this many shows as written.
+const GAP_LIMIT: usize = 100_000;
+
 /// A note the marks builder found, as the byte it stands at, its kind, its
 /// text, and its chip, before the note is anchored.
 type FoundNote = (usize, NoteKind, String, Option<String>);
+
+/// A layout inlay an editor holds, with the anchor and text it was spliced in
+/// with, which a later install matches against the layout it wants.
+type LayoutInlay = (InlayId, Anchor, Arc<str>);
 
 /// The last document of each structured buffer that a view of the workspace
 /// reads.
@@ -217,6 +235,24 @@ pub(crate) enum SharedDoc {
     Absent,
 }
 
+/// The layout View Format drew over an editor's text, which the next install
+/// compares, so a landing changes only the inlays that differ.
+///
+/// An editor holds one in [`EditorState::view_format`] while [`pump`] shows
+/// its buffer in View Format.
+pub(crate) struct ViewFormat {
+    /// The revision of the document whose layout stands, and the fold layer's
+    /// version after the install.
+    ///
+    /// A landing moves the first, and a fold made or opened moves the second.
+    /// Either lays the text out again, since a fold the reader holds wins over
+    /// the layout inside it.
+    stamp: (u64, usize),
+    /// Each layout inlay with the anchor and text it was spliced in with, in
+    /// text order.
+    inlays: Vec<LayoutInlay>,
+}
+
 /// The store's part of one buffer.
 #[derive(Default)]
 struct Entry {
@@ -241,6 +277,12 @@ struct Entry {
     /// The diagnostics of the last document's problems, which stand in the
     /// workspace's diagnostics while an editor shows the buffer in Data View.
     problems: Option<Problems>,
+    /// The canonical layout of the last document, which the buffer's editors
+    /// draw in View Format.
+    ///
+    /// Only a parse that starts while View Format is on lays its document out,
+    /// so a document parsed while it was off holds [`Layout::Unasked`].
+    layout: Layout,
     /// The path the problems stand published under, or `None` while they
     /// stand nowhere.
     ///
@@ -256,10 +298,16 @@ struct Entry {
     /// The version the last parse started from or the debounce waits for,
     /// `None` until the first parse starts.
     wanted: Option<u64>,
+    /// The version the last parse that laid its document out started from.
+    ///
+    /// A turn to View Format starts that parse at once. When it fails to read
+    /// the text, no parse starts again until the text changes.
+    laid: Option<u64>,
 }
 
 /// A document a parse read, with the token channel of its text, its facts,
-/// its fold ranges, its line notes, and the diagnostics of its problems.
+/// its fold ranges, its line notes, the diagnostics of its problems, and its
+/// layout when the parse was asked for one.
 struct Parsed {
     doc: Arc<Doc>,
     channel: BufferSemanticTokens,
@@ -267,6 +315,7 @@ struct Parsed {
     folds: Folds,
     marks: LineMarks,
     problems: Problems,
+    layout: Layout,
 }
 
 /// The diagnostics of a document's errors and warnings, each with its span
@@ -305,6 +354,39 @@ struct Tail {
     total: usize,
 }
 
+/// The canonical layout of one document, which View Format draws over the
+/// unchanged text.
+#[derive(Default)]
+enum Layout {
+    /// No parse laid the document out, as for one that ran while View Format
+    /// was off.
+    #[default]
+    Unasked,
+    /// The places where the layout differs from the text, in text order.
+    Gaps(Arc<[LayoutGap]>),
+    /// The layout differs from the text in more than [`GAP_LIMIT`] places, so
+    /// the document shows as written.
+    TooLarge,
+}
+
+/// A place between two tokens where the canonical layout differs from the
+/// text, anchored in the text the document was read from.
+struct LayoutGap {
+    /// The end of the token before the place, where the layout's blank text
+    /// draws.
+    ///
+    /// It binds left, so text typed there lands after the blank text, on the
+    /// row the layout opens.
+    at: Anchor,
+    /// The real blank bytes between the two tokens, empty where the tokens
+    /// touch.
+    ///
+    /// It binds as a fold does, so text typed at either edge stays shown.
+    hide: Range<Anchor>,
+    /// The blank text the layout draws in place of `hide`.
+    text: Arc<str>,
+}
+
 /// The tag of the placeholder of a fold over a container of a structured
 /// file, which tells the folds the store relabels and takes back from the
 /// rest.
@@ -314,10 +396,16 @@ struct DataFold;
 /// those folds from the ones over whole containers.
 struct ListTail;
 
+/// The tag of the empty placeholder of a fold over real blank bytes that View
+/// Format draws its own blank text in place of.
+struct LayoutFold;
+
 /// How a buffer's text parses into a document, its colors, and its facts.
 struct Reader<'a> {
     path: &'a Path,
     format: SourceFormat,
+    /// Whether the parse lays the document out for View Format.
+    layout: bool,
     /// The editor's languages, whose YAML grammar a YAML text parses with.
     languages: &'a LanguageRegistry,
     /// The theme's syntax styles, which the document's tokens draw in.
@@ -365,6 +453,17 @@ impl StructuredDocs {
     /// buffer with no document.
     pub fn facts(&self, buffer: BufferId) -> Option<&Arc<ParseFacts>> {
         self.entries.get(&buffer)?.facts.as_ref()
+    }
+
+    /// Whether the layout of the last document parsed from `buffer` differs
+    /// from its text in too many places for View Format to draw, so the file
+    /// shows as written.
+    ///
+    /// False before a parse has laid the document out.
+    pub fn too_large_to_lay_out(&self, buffer: BufferId) -> bool {
+        self.entries
+            .get(&buffer)
+            .is_some_and(|entry| matches!(entry.layout, Layout::TooLarge))
     }
 
     /// Re-point every token channel the store keeps at `interner`.
@@ -435,8 +534,8 @@ impl Entry {
     /// Takes in the parse that landed, answering whether one did.
     ///
     /// A parse that read the text replaces the document, its channel, its
-    /// facts, its fold ranges, its notes, and its problems, and one that
-    /// failed leaves them in place.
+    /// facts, its fold ranges, its notes, its problems, and its layout, and one
+    /// that failed leaves them in place.
     fn land(&mut self, redraw: &Arc<Notify>) -> bool {
         let Some((version, parsed)) = self.job.poll(redraw) else {
             return false;
@@ -448,6 +547,7 @@ impl Entry {
             folds,
             marks,
             problems,
+            layout,
         }) = parsed
         {
             self.doc = Some((version, doc));
@@ -456,8 +556,18 @@ impl Entry {
             self.folds = Some(folds);
             self.marks = Some(Arc::new(marks));
             self.problems = Some(problems);
+            self.layout = layout;
         }
         true
+    }
+
+    /// The gaps of the last document's layout with the buffer version the
+    /// document was parsed from, or `None` while no layout stands to draw.
+    fn laid_out(&self) -> Option<(u64, &[LayoutGap])> {
+        match (&self.layout, &self.doc) {
+            (Layout::Gaps(gaps), Some((version, _))) => Some((*version, gaps)),
+            _ => None,
+        }
     }
 
     /// Brings what the buffer publishes in `diagnostics` in line with whether
@@ -496,6 +606,9 @@ impl Entry {
     ///
     /// The first parse starts at once. A later one waits for the text to hold
     /// still for [`TABLE_RUN_DEBOUNCE`], and only one parse is out at a time.
+    /// A reader that lays the document out starts a parse at once while the
+    /// last document has no layout, so a turn to View Format shows without
+    /// waiting for an edit.
     fn advance(
         &mut self,
         source: &SharedBuffer,
@@ -508,7 +621,12 @@ impl Entry {
         }
 
         let version = source.read().expect("buffer poisoned").version();
-        if self.wanted != Some(version) {
+        let unlaid =
+            reader.layout && matches!(self.layout, Layout::Unasked) && self.laid != Some(version);
+        if unlaid {
+            self.wanted = Some(version);
+            self.debounce.clear();
+        } else if self.wanted != Some(version) {
             let first = self.wanted.is_none();
             self.wanted = Some(version);
             if !first {
@@ -530,10 +648,10 @@ impl Entry {
     ///
     /// The document comes back marked with the version it was parsed from, so
     /// a write computed over it records the text it read. Its channel, its
-    /// fold ranges, its notes, and its problems are anchored in that same
-    /// text, so the colors land on their tokens, the ranges and notes on their
-    /// containers, and each problem on its bytes however the buffer moved
-    /// since.
+    /// fold ranges, its notes, its problems, and its layout are anchored in
+    /// that same text, so the colors land on their tokens, the ranges and
+    /// notes on their containers, each problem on its bytes, and each gap
+    /// between its tokens however the buffer moved since.
     fn start(
         &mut self,
         source: &SharedBuffer,
@@ -551,6 +669,10 @@ impl Entry {
         let format = reader.format;
         let yaml = data_yaml::grammar(reader.languages);
         let styles = reader.styles.clone();
+        let lays_out = reader.layout;
+        if lays_out {
+            self.laid = Some(version);
+        }
 
         let parse = executor.spawn_blocking(move || {
             let text = Arc::from(snapshot.visible_text.to_string());
@@ -561,6 +683,10 @@ impl Entry {
                 let folds = Folds::of(&doc, &snapshot);
                 let marks = doc_marks(&doc, &snapshot, version);
                 let problems = problems_of(&doc, &snapshot);
+                let layout = match lays_out {
+                    true => lay_out(&doc, &snapshot),
+                    false => Layout::Unasked,
+                };
                 Parsed {
                     doc,
                     channel,
@@ -568,6 +694,7 @@ impl Entry {
                     folds,
                     marks,
                     problems,
+                    layout,
                 }
             });
             (version, parsed)
@@ -648,8 +775,17 @@ impl Folds {
 /// The editors give their paths back when the buffer turns away or leaves the
 /// store.
 ///
-/// Answers whether a parse started or landed, so a caller that drives the
-/// pumps to rest runs a started parse to its landing.
+/// While an editor shows the buffer in Data View and View Format is on, by the
+/// reader's choice or else by the shape of the text, every editor of the
+/// buffer draws the last document's canonical layout over its text, and a
+/// turn to View Format with no layout standing parses at once. The layout
+/// comes off when View Format turns off, when it would differ from the text in
+/// more than 100,000 places, and when the buffer turns away or leaves the
+/// store.
+///
+/// Answers whether a parse started or landed or an editor's View Format
+/// changed, so a caller that drives the pumps to rest runs a started parse to
+/// its landing.
 pub fn pump(stoat: &mut Stoat) -> bool {
     let Stoat {
         workspaces,
@@ -698,6 +834,7 @@ pub fn pump(stoat: &mut Stoat) -> bool {
         let reader = Reader {
             path,
             format,
+            layout: shown && shows_view_format(&ws.buffers, buffer, data_format(format)),
             languages: language_registry,
             styles: syntax_styles,
         };
@@ -722,6 +859,11 @@ pub fn pump(stoat: &mut Stoat) -> bool {
         if let Some(channel) = entry.colors().filter(|_| landed || turned) {
             install(&mut ws.editors, buffer, channel);
         }
+        moved |= format_view(
+            &mut ws.editors,
+            buffer,
+            entry.laid_out().filter(|_| reader.layout),
+        );
         crease(
             &mut ws.editors,
             buffer,
@@ -746,6 +888,7 @@ pub fn pump(stoat: &mut Stoat) -> bool {
     }
     for buffer in gone {
         note(&mut ws.editors, buffer, None);
+        moved |= format_view(&mut ws.editors, buffer, None);
         crease(&mut ws.editors, buffer, None);
         mark(&mut ws.editors, buffer, None);
         forget_paths(&mut ws.editors, buffer);
@@ -870,6 +1013,63 @@ pub fn drop_unfolded_tails(editor: &mut EditorState) {
         .retain(|tail| tail_fold(&snapshot, tail).is_some());
 }
 
+/// Whether a file of `format` has a canonical layout for View Format to draw,
+/// as JSON in each dialect and RON have.
+///
+/// YAML and the delimited formats have none.
+pub fn has_layout(format: DataFormat) -> bool {
+    match format {
+        DataFormat::Json
+        | DataFormat::Jsonc
+        | DataFormat::Json5
+        | DataFormat::Ndjson
+        | DataFormat::Ron => true,
+        DataFormat::Yaml | DataFormat::Csv | DataFormat::Tsv => false,
+    }
+}
+
+/// Whether a data file of `format` shows in View Format, given the reader's
+/// `choice` and the `lines` and `len` bytes of its text.
+///
+/// A file with no layout never does. Otherwise the choice decides, and with
+/// none a JSON, JSONC, JSON5, or RON text of one line shows laid out, as does
+/// one whose lines run longer than 200 bytes on average. An NDJSON text holds
+/// a record a line by design, so it shows laid out only by choice.
+pub fn view_format_on(format: DataFormat, choice: Option<bool>, lines: u32, len: usize) -> bool {
+    if !has_layout(format) {
+        return false;
+    }
+
+    match (choice, format) {
+        (Some(on), _) => on,
+        (None, DataFormat::Ndjson) => false,
+        (None, _) => lines == 1 || len > MINIFIED_LINE.saturating_mul(lines as usize),
+    }
+}
+
+/// Whether `buffer`, a data file of `format`, shows in View Format by the
+/// reader's choice or else by the shape of its text, as [`view_format_on`]
+/// reads them.
+///
+/// False for an unknown buffer.
+pub fn shows_view_format(buffers: &BufferRegistry, buffer: BufferId, format: DataFormat) -> bool {
+    let Some(source) = buffers.get(buffer) else {
+        return false;
+    };
+    let (lines, len) = {
+        let guard = source.read().expect("buffer poisoned");
+        (text_lines(guard.rope()), guard.rope().len())
+    };
+    view_format_on(format, buffers.view_format(buffer), lines, len)
+}
+
+/// The lines of `rope`'s text, where a line break at its end opens no line of
+/// its own, so an empty text has none.
+fn text_lines(rope: &Rope) -> u32 {
+    let end = rope.max_point();
+    end.row + u32::from(end.column > 0)
+}
+
 /// Installs `channel` as the token channel of each editor of `buffer`.
 fn install(
     editors: &mut SlotMap<EditorId, EditorState>,
@@ -913,6 +1113,27 @@ fn crease(editors: &mut SlotMap<EditorId, EditorState>, buffer: BufferId, folds:
             None => take_folds(editor),
         }
     }
+}
+
+/// Brings the View Format of each editor of `buffer` in line with `layout`,
+/// the gaps of the document parsed from the buffer version beside them, or
+/// takes it away for `None`, answering whether any editor changed.
+fn format_view(
+    editors: &mut SlotMap<EditorId, EditorState>,
+    buffer: BufferId,
+    layout: Option<(u64, &[LayoutGap])>,
+) -> bool {
+    let mut changed = false;
+    for editor in editors
+        .values_mut()
+        .filter(|editor| editor.buffer_id == buffer)
+    {
+        changed |= match layout {
+            Some((revision, gaps)) => install_layout(editor, revision, gaps),
+            None => remove_layout(editor),
+        };
+    }
+    changed
 }
 
 /// Gives each editor of `buffer` the notes `marks`, or takes its notes away
@@ -1028,7 +1249,8 @@ fn forget_paths(editors: &mut SlotMap<EditorId, EditorState>, buffer: BufferId) 
 ///
 /// An editor that held no data creases also folds the document's list tails,
 /// so the default applies when a document first lands in the editor, and a
-/// later landing folds none.
+/// later landing folds none. An editor in View Format folds none either, since
+/// its layout keeps them open.
 fn install_folds(editor: &mut EditorState, folds: &Folds) {
     if editor.data_creases.0 == folds.hash {
         return;
@@ -1044,7 +1266,7 @@ fn install_folds(editor: &mut EditorState, folds: &Folds) {
     editor.data_creases = (folds.hash, ids);
 
     relabel(editor, folds);
-    if held == 0 {
+    if held == 0 && editor.view_format.is_none() {
         fold_tails(editor, &folds.tails);
     }
 }
@@ -1198,6 +1420,233 @@ fn tail_placeholder() -> FoldPlaceholder {
     }
 }
 
+/// Draws `gaps`, the layout of the document parsed from buffer version
+/// `revision`, over `editor`'s text, answering whether it laid the text out
+/// again.
+///
+/// Each gap draws its blank text as a layout inlay at its start, and a fold
+/// with an empty placeholder hides its real bytes. An editor whose layout
+/// stands from the same document under the same folds keeps it, and any other
+/// changes only the inlays and folds that differ from the ones it holds.
+///
+/// The editor numbers its rows by line and column. The tails of its long lists
+/// open, since a tail's fold ends past the line break of its last item's line
+/// and would swallow the break the layout draws before the closing bracket.
+fn install_layout(editor: &mut EditorState, revision: u64, gaps: &[LayoutGap]) -> bool {
+    let folded = editor.display_map.snapshot().version();
+    if editor.view_format.as_ref().map(|held| held.stamp) == Some((revision, folded)) {
+        return false;
+    }
+
+    editor.list_tails.clear();
+    editor
+        .display_map
+        .remove_folds_tagged(TypeId::of::<ListTail>());
+
+    let snapshot = editor.display_map.snapshot();
+    let drawn = drawing_gaps(&snapshot, gaps);
+    let held = editor
+        .view_format
+        .take()
+        .map(|held| held.inlays)
+        .unwrap_or_default();
+    let inlays = splice_layout(editor, held, &drawn);
+    fold_layout(editor, &snapshot, &drawn);
+    editor
+        .display_map
+        .set_gutter_numbering(GutterNumbering::LineColumn);
+
+    let stamp = (revision, editor.display_map.snapshot().version());
+    editor.view_format = Some(ViewFormat { stamp, inlays });
+    true
+}
+
+/// Each gap of `gaps` that draws over `snapshot`'s text, as the real offset of
+/// its start, the real bytes it hides, and the gap, in text order.
+///
+/// A gap whose start lies in a fold that draws a placeholder draws nothing, so
+/// a container the reader folded keeps its chip on one row. While ranges show,
+/// a gap outside them draws nothing either, nor does one whose bytes reach
+/// from one range into another.
+fn drawing_gaps<'a>(
+    snapshot: &DisplaySnapshot,
+    gaps: &'a [LayoutGap],
+) -> Vec<(usize, Range<usize>, &'a LayoutGap)> {
+    let offsets = {
+        let anchors: Vec<Anchor> = gaps
+            .iter()
+            .flat_map(|gap| [gap.at, gap.hide.start, gap.hide.end])
+            .collect();
+        snapshot.buffer_snapshot().resolve_anchors_batch(&anchors)
+    };
+
+    // The spans run in the order of their starts, so the first one a gap has
+    // not passed is the earliest-starting fold that could hold it, and a fold
+    // nested in another ends before the outer one is passed.
+    let mut chips = snapshot
+        .fold_spans(|placeholder| !placeholder.text.is_empty())
+        .into_iter()
+        .peekable();
+    let ranged = snapshot.shows_ranges();
+
+    gaps.iter()
+        .zip(offsets.as_chunks::<3>().0)
+        .filter_map(|(gap, &[start, hide_start, hide_end])| {
+            let hide = hide_start..hide_end;
+            while chips.next_if(|chip| chip.end <= start).is_some() {}
+            let folded = chips.peek().is_some_and(|chip| chip.start <= start);
+            let split = ranged && {
+                let slot = snapshot.shown_slot(start);
+                slot.is_none() || slot != snapshot.shown_slot(hide.end)
+            };
+            (!folded && !split).then_some((start, hide, gap))
+        })
+        .collect()
+}
+
+/// Splices `editor`'s layout inlays from `held` to one for each gap of `drawn`
+/// with blank text to draw, answering the inlays it holds after, in text
+/// order.
+fn splice_layout(
+    editor: &mut EditorState,
+    held: Vec<LayoutInlay>,
+    drawn: &[(usize, Range<usize>, &LayoutGap)],
+) -> Vec<LayoutInlay> {
+    let mut held: Vec<(usize, LayoutInlay)> = {
+        let anchors: Vec<Anchor> = held.iter().map(|&(_, at, _)| at).collect();
+        let offsets = editor
+            .display_map
+            .buffer_snapshot()
+            .resolve_anchors_batch(&anchors);
+        offsets.into_iter().zip(held).collect()
+    };
+    held.sort_by(|(a, (.., a_text)), (b, (.., b_text))| (a, a_text).cmp(&(b, b_text)));
+    let wanted: Vec<(usize, &LayoutGap)> = drawn
+        .iter()
+        .filter(|(.., gap)| !gap.text.is_empty())
+        .map(|&(at, _, gap)| (at, gap))
+        .collect();
+
+    let (remove, insert) = {
+        let held: Vec<(usize, &str)> = held.iter().map(|(at, (.., text))| (*at, &**text)).collect();
+        let wanted: Vec<(usize, &str)> = wanted.iter().map(|(at, gap)| (*at, &*gap.text)).collect();
+        inlay_plan(&held, &wanted)
+    };
+    if remove.is_empty() && insert.is_empty() {
+        return held.into_iter().map(|(_, inlay)| inlay).collect();
+    }
+
+    let removed = remove.iter().map(|&index| held[index].1.0).collect();
+    let inserted = insert
+        .iter()
+        .map(|&index| {
+            let (_, gap) = wanted[index];
+            (gap.at, gap.text.to_string(), InlayKind::Layout)
+        })
+        .collect();
+    let ids = editor.display_map.splice_inlays(removed, inserted);
+
+    let mut kept: Vec<(usize, LayoutInlay)> = held
+        .into_iter()
+        .enumerate()
+        .filter(|(index, _)| remove.binary_search(index).is_err())
+        .map(|(_, inlay)| inlay)
+        .collect();
+    kept.extend(insert.iter().zip(ids).map(|(&index, id)| {
+        let (at, gap) = wanted[index];
+        (at, (id, gap.at, Arc::clone(&gap.text)))
+    }));
+    kept.sort_by_key(|&(at, _)| at);
+    kept.into_iter().map(|(_, inlay)| inlay).collect()
+}
+
+/// Which of the `held` inlays to remove and which of the `wanted` ones to
+/// insert, as indexes in ascending order, so the inlays held after are the
+/// wanted ones.
+///
+/// Each inlay is its offset and its text, and both lists run in that order.
+/// An inlay held at the offset and with the text of one wanted stays, so a
+/// landing that changes a few places splices a few inlays.
+fn inlay_plan(held: &[(usize, &str)], wanted: &[(usize, &str)]) -> (Vec<usize>, Vec<usize>) {
+    let (mut remove, mut insert) = (Vec::new(), Vec::new());
+    let (mut h, mut w) = (0, 0);
+    while h < held.len() && w < wanted.len() {
+        match held[h].cmp(&wanted[w]) {
+            Ordering::Equal => {
+                h += 1;
+                w += 1;
+            },
+            Ordering::Less => {
+                remove.push(h);
+                h += 1;
+            },
+            Ordering::Greater => {
+                insert.push(w);
+                w += 1;
+            },
+        }
+    }
+    remove.extend(h..held.len());
+    insert.extend(w..wanted.len());
+    (remove, insert)
+}
+
+/// Folds the real bytes each gap of `drawn` hides under an empty placeholder,
+/// unless the layout folds of `snapshot` hide just those bytes.
+///
+/// The folds stand in `editor`'s fold layer, where a fold key can open one, so
+/// the check reads the folds standing rather than the ones last made.
+fn fold_layout(
+    editor: &mut EditorState,
+    snapshot: &DisplaySnapshot,
+    drawn: &[(usize, Range<usize>, &LayoutGap)],
+) {
+    let tag = Some(TypeId::of::<LayoutFold>());
+    let hidden: Vec<(&Range<usize>, &LayoutGap)> = drawn
+        .iter()
+        .filter(|(_, hide, _)| !hide.is_empty())
+        .map(|(_, hide, gap)| (hide, *gap))
+        .collect();
+    let standing = snapshot.fold_spans(|placeholder| placeholder.type_tag == tag);
+    if hidden.iter().map(|&(hide, _)| hide).eq(&standing) {
+        return;
+    }
+
+    editor
+        .display_map
+        .remove_folds_tagged(TypeId::of::<LayoutFold>());
+    let ranges = hidden.iter().map(|(_, gap)| gap.hide.clone()).collect();
+    editor.display_map.fold_anchored(
+        ranges,
+        FoldPlaceholder {
+            text: Arc::from(""),
+            merge_adjacent: false,
+            type_tag: tag,
+            ..FoldPlaceholder::default()
+        },
+    );
+}
+
+/// Takes View Format's layout out of `editor`, answering whether it held one.
+///
+/// The inlays and the folds over hidden runs go, and the rows number by line
+/// again.
+fn remove_layout(editor: &mut EditorState) -> bool {
+    let Some(held) = editor.view_format.take() else {
+        return false;
+    };
+
+    let ids = held.inlays.into_iter().map(|(id, ..)| id).collect();
+    editor.display_map.splice_inlays(ids, Vec::new());
+    editor
+        .display_map
+        .remove_folds_tagged(TypeId::of::<LayoutFold>());
+    editor
+        .display_map
+        .set_gutter_numbering(GutterNumbering::Line);
+    true
+}
+
 /// The structured buffers of `ws` that a view reads, each with how the views
 /// read it.
 ///
@@ -1251,6 +1700,41 @@ fn channel(
         .collect();
     let (tokens, ends, _) = semantic_tokens::anchor_tokens(&items, snapshot, styles);
     BufferSemanticTokens::with_resolved_ends(tokens, Arc::clone(&styles.interner), &ends)
+}
+
+/// The places where the canonical layout of `doc` differs from its text,
+/// anchored in `snapshot`, the text `doc` was read from.
+///
+/// The gap after the last token is left out, since the text's own end stands
+/// for the line break the layout wants there. A layout that differs in more
+/// than [`GAP_LIMIT`] places answers [`Layout::TooLarge`].
+fn lay_out(doc: &Arc<Doc>, snapshot: &TextBufferSnapshot) -> Layout {
+    let text = doc.text();
+    let mut gaps = layout::gaps(doc);
+    gaps.pop();
+    gaps.retain(|gap| gap.text != text[gap.span.clone()]);
+    if gaps.len() > GAP_LIMIT {
+        return Layout::TooLarge;
+    }
+
+    let (starts, ends): (Vec<usize>, Vec<usize>) = gaps
+        .iter()
+        .map(|gap| (gap.span.start, gap.span.end))
+        .unzip();
+    let at = snapshot.anchors_at_batch(&starts, Bias::Left);
+    let hide_starts = snapshot.anchors_at_batch(&starts, Bias::Right);
+    let hide_ends = snapshot.anchors_at_batch(&ends, Bias::Left);
+    let gaps = gaps
+        .into_iter()
+        .zip(at)
+        .zip(hide_starts.into_iter().zip(hide_ends))
+        .map(|((gap, at), (start, end))| LayoutGap {
+            at,
+            hide: start..end,
+            text: Arc::from(gap.text),
+        })
+        .collect();
+    Layout::Gaps(gaps)
 }
 
 /// The diagnostics of `doc`'s errors and warnings, each anchored in
@@ -1877,7 +2361,8 @@ fn data_format(format: SourceFormat) -> DataFormat {
 #[cfg(test)]
 mod tests {
     use super::{
-        FOLD_LIMIT, NOTES_PER_LINE, ParseFacts, data_format, doc_marks, fold_ranges, stem,
+        FOLD_LIMIT, NOTES_PER_LINE, ParseFacts, data_format, doc_marks, fold_ranges, inlay_plan,
+        stem, view_format_on,
     };
     use crate::{
         buffer::{BufferId, TextBuffer},
@@ -1972,6 +2457,39 @@ mod tests {
                 DataFormat::Yaml,
             ],
         );
+    }
+
+    /// A one-line or long-line JSON text opens in View Format and a short-line
+    /// one does not. The reader's choice overrides that, except on YAML, which
+    /// has no layout, and NDJSON opens laid out only by choice.
+    #[test]
+    fn view_format_is_automatic_for_one_line_and_long_line_json_only() {
+        let rows = [
+            (DataFormat::Json, None, 1, 40),
+            (DataFormat::Jsonc, None, 11, 300),
+            (DataFormat::Json, None, 3, 900),
+            (DataFormat::Json, None, 3, 600),
+            (DataFormat::Json, Some(false), 1, 40),
+            (DataFormat::Ndjson, None, 1, 40),
+            (DataFormat::Ndjson, Some(true), 1, 40),
+            (DataFormat::Yaml, Some(true), 1, 40),
+        ];
+
+        assert_eq!(
+            rows.map(|(format, choice, lines, len)| view_format_on(format, choice, lines, len)),
+            [true, false, true, false, false, false, true, false],
+        );
+    }
+
+    /// An inlay held at the offset and with the text of one wanted stays. Every
+    /// other held inlay goes and every other wanted one comes, a changed text
+    /// at a kept offset among them.
+    #[test]
+    fn inlay_plan_keeps_what_matches_and_names_the_rest() {
+        let held = [(1, "\n  "), (12, " "), (18, "\n  "), (30, " ")];
+        let wanted = [(1, "\n  "), (12, "\n"), (18, "\n  "), (25, " "), (40, "\n")];
+
+        assert_eq!(inlay_plan(&held, &wanted), (vec![1, 3], vec![1, 3, 4]));
     }
 
     /// Each kind draws through a key the syntax theme knows, so no token goes

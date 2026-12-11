@@ -27,7 +27,7 @@ use crate::{
         },
         data::{
             ApplyDataFix, ApplyDataFixes, CopyDataPath, CycleDataView, ShowDataView, ShowText,
-            ToggleDataView,
+            ToggleDataView, ToggleViewFormat,
         },
         diff_changes::{
             CloseDiffChanges, DiffChanges, DiffChangesCollapse, DiffChangesExpandAll,
@@ -1161,6 +1161,7 @@ fn init() -> HashMap<&'static str, RegistryEntry> {
     add(ApplyDataFix::DEF, |_| Ok(Box::new(ApplyDataFix)));
     add(ApplyDataFixes::DEF, |_| Ok(Box::new(ApplyDataFixes)));
     add(CopyDataPath::DEF, |_| Ok(Box::new(CopyDataPath)));
+    add(ToggleViewFormat::DEF, |_| Ok(Box::new(ToggleViewFormat)));
     add(TableCellEdit::DEF, |_| Ok(Box::new(TableCellEdit)));
     add(TableCellCancel::DEF, |_| Ok(Box::new(TableCellCancel)));
     add(TableCellCommit::DEF, |_| Ok(Box::new(TableCellCommit)));
@@ -1943,6 +1944,7 @@ mod tests {
         "ApplyDataFix",
         "ApplyDataFixes",
         "CopyDataPath",
+        "ToggleViewFormat",
         "TableCellEdit",
         "TableCellCancel",
         "TableCellCommit",
@@ -2727,7 +2729,8 @@ mod tests {
         // + 1 ToggleFold.
         // + 2 ApplyDataFix/ApplyDataFixes.
         // + 1 CopyDataPath.
-        assert_eq!(all().count(), 608);
+        // + 1 ToggleViewFormat.
+        assert_eq!(all().count(), 609);
     }
 
     #[test]

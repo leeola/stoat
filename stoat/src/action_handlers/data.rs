@@ -10,6 +10,9 @@
 //! The parse also places each value at a path, such as `$[1].status`, which
 //! the status row reads for the value under the cursor. A third key copies
 //! that path.
+//!
+//! A fourth key shows a JSON or RON file in View Format, the canonical layout
+//! of its document drawn over its unchanged text, or as written.
 
 use super::table::NO_DATA_VIEW;
 use crate::{
@@ -39,6 +42,17 @@ const NO_LINE_FIX: &str = "no fix on this line";
 const NO_SAFE_FIX: &str = "no safe fixes";
 
 const NO_PATH: &str = "no path here";
+
+/// The status of the View Format key on a YAML, CSV, or TSV file, which has no
+/// canonical layout.
+const NO_LAYOUT: &str = "View Format reads json and ron";
+
+/// The status of the View Format key on a data file shown as plain text.
+const NEEDS_DATA_VIEW: &str = "View Format needs Data View";
+
+/// The status of the View Format key on a file whose layout differs from its
+/// text in too many places to draw, which shows as written.
+const TOO_LARGE: &str = "too large for View Format";
 
 /// Write the fixes of the focused Structured Text's problems into its buffer
 /// as one undo step.
@@ -207,4 +221,36 @@ fn shows_structured_text(stoat: &Stoat, buffer: BufferId) -> bool {
         data_view::presented(buffers, &stoat.settings.data_view_open, buffer),
         Some((format, Presentation::DataView)) if format.kind() == DataKind::StructuredText
     )
+}
+
+/// Show the focused JSON or RON file in View Format when it shows as written,
+/// and as written when it shows in View Format.
+///
+/// The choice is the buffer's, so every pane over the buffer follows it, and
+/// the structured store draws or takes away the layout at its next pump. A
+/// file with no layout, a file shown as text, and a focus that shows no data
+/// file change nothing and set a status that says so. A file whose layout is
+/// too large to draw records the choice and sets a status that it stays as
+/// written.
+pub(super) fn toggle_view_format(stoat: &mut Stoat) -> UpdateEffect {
+    let focused = stoat
+        .focused_presentation()
+        .zip(stoat.active_workspace().focused_buffer());
+    let status = match focused {
+        None => Some(NO_DATA_VIEW),
+        Some(((format, _), _)) if !structured::has_layout(format) => Some(NO_LAYOUT),
+        Some(((_, Presentation::Text), _)) => Some(NEEDS_DATA_VIEW),
+        Some(((format, Presentation::DataView), buffer)) => {
+            let ws = stoat.active_workspace_mut();
+            let on = structured::shows_view_format(&ws.buffers, buffer, format);
+            ws.buffers.set_view_format(buffer, Some(!on));
+            ws.structured
+                .too_large_to_lay_out(buffer)
+                .then_some(TOO_LARGE)
+        },
+    };
+    if let Some(status) = status {
+        stoat.set_status(status);
+    }
+    UpdateEffect::Redraw
 }

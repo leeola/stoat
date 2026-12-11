@@ -10,7 +10,7 @@ use crate::{
     minimap::density::Density,
     multi_buffer::{MultiBuffer, ShownRange},
     selection::SelectionsCollection,
-    structured::{ListTailFold, ParseFacts},
+    structured::{ListTailFold, ParseFacts, ViewFormat},
     table::TableLayout,
 };
 use ratatui::layout::Rect;
@@ -463,6 +463,11 @@ pub struct EditorState {
     /// ranges hash the same leaves them in place. Transient state, not
     /// persisted.
     pub(crate) data_creases: (u64, Vec<CreaseId>),
+    /// The layout the structured store drew over the editor's text in View
+    /// Format, or `None` while the editor shows its text as written.
+    ///
+    /// Transient state, not persisted.
+    pub(crate) view_format: Option<ViewFormat>,
     /// The lists of the editor's buffer whose tails stand folded past their
     /// first items, in document order.
     ///
@@ -578,6 +583,7 @@ impl EditorState {
             parse: None,
             data_path: None,
             data_creases: (0, Vec::new()),
+            view_format: None,
             list_tails: Vec::new(),
             marks: None,
             conflict_layout: None,

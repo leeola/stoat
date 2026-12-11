@@ -717,6 +717,7 @@ pub fn dispatch(stoat: &mut Stoat, action: &dyn Action) -> UpdateEffect {
         ActionKind::ApplyDataFix => data::fix(stoat, false),
         ActionKind::ApplyDataFixes => data::fix(stoat, true),
         ActionKind::CopyDataPath => data::copy_path(stoat),
+        ActionKind::ToggleViewFormat => data::toggle_view_format(stoat),
         ActionKind::TableDown => table::step(stoat, 1, 0),
         ActionKind::TableUp => table::step(stoat, -1, 0),
         ActionKind::TableLeft => table::step(stoat, 0, -1),

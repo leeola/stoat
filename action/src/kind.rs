@@ -623,6 +623,7 @@ action_kinds! {
     ApplyDataFix,
     ApplyDataFixes,
     CopyDataPath,
+    ToggleViewFormat,
     TableCellEdit,
     TableCellCancel,
     TableCellCommit,

@@ -704,6 +704,8 @@ fn a_copy_before_the_pumps_run_reads_the_cursor_where_it_stands() {
 fn a_cursor_deep_in_a_one_line_value_notes_its_path() {
     let mut h = TestHarness::with_size(160, 20);
     open(&mut h, "deep.json", DEEP);
+    h.type_keys("space T v");
+    h.settle();
     h.type_keys("2 6 l");
     action_handlers::dispatch(&mut h.stoat, &SplitRight);
     h.settle();

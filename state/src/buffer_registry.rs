@@ -209,6 +209,13 @@ struct BufferEntry {
     /// How the reader chose to show a data file's buffer, Data View or Text, or
     /// `None` while no choice was made.
     presentation: Option<Presentation>,
+    /// Whether the reader chose to show a JSON or RON file's buffer in View
+    /// Format, or `None` while the shape of its text decides.
+    ///
+    /// The choice describes the text rather than a pane, so every pane over
+    /// the buffer shows it the same way. It lasts the session and is not
+    /// persisted.
+    view_format: Option<bool>,
 }
 
 pub struct BufferRegistry {
@@ -316,6 +323,7 @@ impl BufferRegistry {
                 last_shown: 0,
                 line_ending: LineEnding::default(),
                 presentation: None,
+                view_format: None,
             },
         );
         (id, buffer)
@@ -378,6 +386,7 @@ impl BufferRegistry {
                 last_shown: 0,
                 line_ending: LineEnding::default(),
                 presentation: None,
+                view_format: None,
             },
         );
         (id, buffer)
@@ -422,6 +431,7 @@ impl BufferRegistry {
                 last_shown: 0,
                 line_ending: LineEnding::default(),
                 presentation: None,
+                view_format: None,
             },
         );
         (id, buffer)
@@ -523,6 +533,20 @@ impl BufferRegistry {
     /// and for an unknown id.
     pub fn presentation(&self, id: BufferId) -> Option<Presentation> {
         self.buffers.get(&id).and_then(|e| e.presentation)
+    }
+
+    /// Record whether the reader chose to show `id` in View Format, or `None`
+    /// to let the shape of its text decide. No-op for an unknown id.
+    pub fn set_view_format(&mut self, id: BufferId, choice: Option<bool>) {
+        if let Some(entry) = self.buffers.get_mut(&id) {
+            entry.view_format = choice;
+        }
+    }
+
+    /// Whether the reader chose to show `id` in View Format, or `None` while
+    /// no choice was made and for an unknown id.
+    pub fn view_format(&self, id: BufferId) -> Option<bool> {
+        self.buffers.get(&id).and_then(|e| e.view_format)
     }
 
     /// The file and the commit that `id` holds a revision of, or `None` for a
@@ -1099,6 +1123,7 @@ impl BufferRegistry {
                     last_shown: 0,
                     line_ending: entry.line_ending,
                     presentation: entry.presentation,
+                    view_format: None,
                 },
             );
         }

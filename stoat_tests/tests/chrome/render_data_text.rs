@@ -1996,12 +1996,18 @@ fn icon_rows(commands: &[Command], top: u16) -> Vec<(u16, IconKind)> {
         .collect()
 }
 
-/// Lay the focused editor's text out over rows as View Format does, under
-/// `line:column` numbering, and render a frame.
+/// Lay the focused editor's text out over rows by hand as View Format does,
+/// under `line:column` numbering, and render a frame.
 ///
 /// Each of `breaks` holds an offset where a layout inlay opens a row and the
-/// blanks the inlay gives that row.
+/// blanks the inlay gives that row. The file shows as written first, so a
+/// one-line file's own View Format draws nothing beside the hand layout.
 fn lay_out(h: &mut TestHarness, breaks: &[(usize, usize)]) {
+    let ws = h.stoat.active_workspace_mut();
+    let buffer = ws.focused_buffer().expect("a focused buffer");
+    ws.buffers.set_view_format(buffer, Some(false));
+    h.settle();
+
     let editor = app::focused_editor_mut(&mut h.stoat).expect("a focused editor");
     let inlays = {
         let buffer = editor.display_map.buffer_snapshot();

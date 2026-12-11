@@ -17,4 +17,5 @@ mod session_log;
 mod session_report;
 mod structured;
 mod table;
+mod view_format;
 mod workspace;
