@@ -39,8 +39,8 @@ use stoat_state::{
     },
     diff_map::{DiffHunkStatus, GutterMark},
     display_map::{
-        BlockChunks, BlockRowKind, DisplayPoint, DisplaySnapshot, GutterNumbering, PaintVersion,
-        TabPoint, WRAP_MARK, display_width, tab_map,
+        BlockChunks, BlockRowKind, DisplayPoint, DisplaySnapshot, GutterNumbering, InlayKind,
+        PaintVersion, TabPoint, WRAP_MARK, display_width, tab_map,
     },
     editor_state::{EditorState, GutterGeometryCache, display_cell_to_offset},
     editor_view, structured,
@@ -1242,6 +1242,9 @@ pub(crate) struct ChipSpot {
 /// `left` is both the first column and the column a newline returns to, so a
 /// caller reserving a gutter passes the column just past it.
 ///
+/// An inlay takes `inlay_style`, except a [`InlayKind::Layout`] inlay, whose
+/// blanks take `fallback_style` as the text around them does.
+///
 /// Each fold placeholder takes `chip_style`. One that fits whole before
 /// `right` also lands in `chips`, which [`paint_fold_chips`] draws over. One
 /// that the edge cuts keeps the chip's colors in its cells alone.
@@ -1278,6 +1281,8 @@ pub(crate) fn paint_chunk_rows(
     'chunks: for chunk in chunks {
         let style = if chunk.is_wrap_mark {
             wrap_style
+        } else if chunk.inlay_kind == Some(InlayKind::Layout) {
+            fallback_style
         } else if chunk.is_inlay {
             inlay_style
         } else if chunk.renderer.is_some() {
@@ -3571,6 +3576,7 @@ mod tests {
         diff_map::{DiffHunkStatus, GutterMark},
         display_map::{
             BlockPlacement, BlockProperties, BlockStyle, FoldPlaceholder, GutterNumbering,
+            InlayKind,
         },
         editor_state::EditorState,
         multi_buffer::ShownRange,
@@ -4461,6 +4467,47 @@ mod tests {
         assert_eq!(
             [paint_folded(" 2 keys ", 10), paint_folded("", 11)],
             [((3..10).collect(), vec![]), (vec![], vec![])]
+        );
+    }
+
+    /// A layout inlay's blanks paint in the text style, so the row it indents
+    /// paints cell for cell like a row indented by real spaces. The inlay style
+    /// here carries a background of its own, which would mark the blanks.
+    #[test]
+    fn a_layout_inlay_paints_in_the_text_style() {
+        let mut editor = editor_over("ab\n  c\n");
+        let anchor = editor
+            .display_map
+            .buffer_snapshot()
+            .anchor_at(1, Bias::Right);
+        editor.display_map.splice_inlays(
+            Vec::new(),
+            vec![(anchor, "\n  ".to_string(), InlayKind::Layout)],
+        );
+        let snapshot = editor.display_map.snapshot();
+        let text = Style::new().fg(Color::Rgb(1, 1, 1)).bg(Color::Rgb(2, 2, 2));
+        let inlay = Style::new().fg(Color::Rgb(5, 5, 5)).bg(Color::Rgb(6, 6, 6));
+
+        let mut buf = Buffer::empty(Rect::new(0, 0, 8, 3));
+        super::paint_chunk_rows(
+            snapshot.highlighted_chunks(0..3),
+            0,
+            8,
+            0,
+            3,
+            text,
+            inlay,
+            text,
+            text,
+            &mut Vec::new(),
+            &mut buf,
+        );
+
+        let styles = |y| (0..8).map(|x| buf[(x, y)].style()).collect::<Vec<Style>>();
+        assert_eq!(
+            (styles(1), buf[(0, 1)].bg),
+            (styles(2), Color::Rgb(2, 2, 2)),
+            "the inlay's blanks and b paint as the real blanks and c below them",
         );
     }
 }

@@ -1467,6 +1467,65 @@ fn clip_point_moves_out_of_the_soft_wrap_indent() {
     );
 }
 
+/// In a canonical layout an indented row opens with a layout inlay's blanks,
+/// so a step up from the row below one asks for a column among them. The clip
+/// lands on the indented row's first caret, after the blanks, and not on the
+/// end of the row the inlay starts on.
+#[test]
+fn a_step_up_from_a_layout_row_lands_on_the_row_above_it() {
+    use stoat_text::Bias;
+    let snapshot = layout_indented_abc().snapshot();
+
+    let landed = snapshot.clip_point(DisplayPoint::new(1, 0), Bias::Left);
+    assert_eq!(
+        (landed, snapshot.display_to_buffer(landed)),
+        (DisplayPoint::new(1, 2), Some(Point::new(0, 1))),
+        "row 1 holds the first inlay's blanks and then b",
+    );
+}
+
+/// A stream that opens on a layout row, as a viewport scrolled to the row
+/// does, emits the row's blanks. Soft wrap is on because a wrapped stream
+/// opens a row at its first column's clip, which lands past the blanks.
+#[test]
+fn a_stream_opening_on_a_layout_row_emits_its_blanks() {
+    let mut display_map = layout_indented_abc();
+    display_map.set_wrap_width(Some(12));
+    let snapshot = display_map.snapshot();
+    let text = |rows: Range<u32>| -> String {
+        snapshot
+            .highlighted_chunks(rows)
+            .map(|chunk| chunk.text.to_string())
+            .collect()
+    };
+
+    assert_eq!(
+        [text(0..3), text(1..3), text(2..3)],
+        ["a\n  b\n  c", "  b\n  c", "  c"],
+    );
+}
+
+/// A display map over `abc` that sets `b` and `c` on rows of their own, each
+/// behind a layout inlay of a newline and two blanks.
+fn layout_indented_abc() -> DisplayMap {
+    use stoat_text::Bias;
+    let mut display_map = create_display_map("abc");
+    let inlays = {
+        let snap = display_map.multi_buffer.snapshot();
+        [1, 2]
+            .map(|offset| {
+                (
+                    snap.anchor_at(offset, Bias::Right),
+                    "\n  ".to_string(),
+                    InlayKind::Layout,
+                )
+            })
+            .to_vec()
+    };
+    display_map.splice_inlays(Vec::new(), inlays);
+    display_map
+}
+
 /// Clipping names a position the rest of the display map agrees exists.
 /// A clipped point converts to a buffer point and back to itself, and
 /// clipping it again leaves it alone.

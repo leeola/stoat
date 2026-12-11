@@ -46,6 +46,12 @@ pub enum InlayKind {
     Hint,
     EditPrediction,
     Other,
+    /// Blank space a caller lays between two tokens, such as the line breaks
+    /// and indent of a canonical layout over text written without them.
+    ///
+    /// It paints as the text around it, so a row it indents reads like a row
+    /// indented by real spaces, where a hint paints in the hint style.
+    Layout,
 }
 
 #[derive(Copy, Clone, Default, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -906,13 +912,22 @@ impl InlaySnapshot {
     /// unable to cross. A point landing inside a hint is sent to whichever edge
     /// the bias asks for instead, the way a fold placeholder is treated. A point
     /// already on an edge is a position in its own right and stays there.
+    ///
+    /// A point inside an inlay on a row below the inlay's first row goes to the
+    /// inlay's end whatever the bias. A row the inlay's newline opens starts
+    /// inside the inlay, so the end is the first caret position on that row or
+    /// past it. The start lies on an earlier row, and a caller clipping a column
+    /// of a row means that row, as a step up or a press among a layout inlay's
+    /// blanks does.
     pub fn clip_point(&self, point: InlayPoint, bias: Bias) -> InlayPoint {
         let (start, end, item) =
             self.transforms
                 .find::<Dimensions<Point, InlayPoint>, _>((), &point, Bias::Right);
 
         if let Some(Transform::Inlay(_)) = item {
-            return if bias == Bias::Left || point == start.1 {
+            return if point.row() > start.1.row() {
+                end.1
+            } else if bias == Bias::Left || point == start.1 {
                 start.1
             } else {
                 end.1
@@ -1762,6 +1777,57 @@ mod tests {
             InlayPoint::new(0, 0),
             "so does a row past the end",
         );
+    }
+
+    /// A row an inlay's newline opens starts among the inlay's blanks, and its
+    /// first caret position is the inlay's end. A point among those blanks
+    /// clips there whatever the bias, since the inlay's start lies on the row
+    /// above. The start itself, on the inlay's first row, stays.
+    #[test]
+    fn a_point_inside_a_row_an_inlay_opened_clips_to_that_rows_first_caret() {
+        // "a", then "  b", with the inlay's blanks in row 1's columns 0 and 1.
+        let snap = make_snapshot_with_inlays("ab", vec![(Point::new(0, 1), "\n  ".to_string())]);
+
+        let clipped: Vec<InlayPoint> = [(1, 0), (1, 1), (0, 1)]
+            .into_iter()
+            .flat_map(|(row, column)| {
+                [Bias::Left, Bias::Right]
+                    .map(|bias| snap.clip_point(InlayPoint::new(row, column), bias))
+            })
+            .collect();
+        assert_eq!(
+            clipped,
+            [(1, 2), (1, 2), (1, 2), (1, 2), (0, 1), (0, 1)]
+                .map(|(row, column)| InlayPoint::new(row, column)),
+        );
+    }
+
+    /// Around an inlay that opens two rows, the two biases stay in the order
+    /// they name, and clipping a clipped point leaves it alone.
+    #[test]
+    fn clip_point_stays_ordered_and_idempotent_with_a_multi_row_inlay() {
+        // "a", an empty row, then "  b".
+        let snap = make_snapshot_with_inlays("ab", vec![(Point::new(0, 1), "\n\n  ".to_string())]);
+
+        for row in 0..3 {
+            for column in 0..=snap.line_len(row) + 1 {
+                let point = InlayPoint::new(row, column);
+                let left = snap.clip_point(point, Bias::Left);
+                let right = snap.clip_point(point, Bias::Right);
+
+                assert!(
+                    left <= right,
+                    "{point:?} clips to {left:?} left of {right:?} right"
+                );
+                for (clipped, bias) in [(left, Bias::Left), (right, Bias::Right)] {
+                    assert_eq!(
+                        snap.clip_point(clipped, bias),
+                        clipped,
+                        "{point:?} clipped {bias:?} to {clipped:?}, which moves again",
+                    );
+                }
+            }
+        }
     }
 
     /// Every row a hint produces has to measure what it paints, which is what a

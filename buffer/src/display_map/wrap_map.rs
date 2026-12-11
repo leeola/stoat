@@ -1753,17 +1753,20 @@ impl<'a> WrappedChunksInner<'a> {
         // the tab row's column zero would leave the window's own offset for
         // slice_chunk_to_window to decode and discard, a character at a time.
         let tab_snapshot = &self.snapshot.tab_snapshot;
-        let target = TabPoint::new(tab_row, window.target_start);
+        let target =
+            tab_snapshot.to_fold_point(TabPoint::new(tab_row, window.target_start), Bias::Left);
         // Clipped, because a fold is one indivisible position: a stream opened
         // inside a placeholder emits the whole placeholder, and the window would
         // then measure the bytes before its own start as its own.
-        let start_fold =
-            fold.clip_point(tab_snapshot.to_fold_point(target, Bias::Left), Bias::Left);
+        let start_fold = fold.clip_point(target, Bias::Left);
 
         // A multi-row placeholder clips to a row above this one, whose offset
-        // this row's start does not name. The row's own start always reads
-        // correctly, so it stands in.
-        let (start_offset, start_column) = match start_fold.row() == tab_row {
+        // this row's start does not name. A row an inlay's newline opened clips
+        // forward to the inlay's end, past inlay text the row's stream has to
+        // emit. The row's own start always reads correctly, so it stands in for
+        // both.
+        let opens_at_clip = start_fold.row() == tab_row && start_fold <= target;
+        let (start_offset, start_column) = match opens_at_clip {
             // Not target_start itself. The clip, and a left bias off a column
             // landing inside a character's width, both open the stream below the
             // column asked for.
