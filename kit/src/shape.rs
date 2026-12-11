@@ -162,6 +162,11 @@ pub struct TreeRow {
     /// The kind of the node's value, which picks the style its value draws
     /// in.
     pub value_kind: Kind,
+    /// Whether the reader of the node's text had to guess at the node or at
+    /// something it holds, as [`NodeRef::recovered`] answers.
+    ///
+    /// A value no document read, as one a query computed, never is.
+    pub recovered: bool,
 }
 
 /// How many keys a result's records hold, and how many of those keys are
@@ -296,6 +301,7 @@ impl Walk<'_> {
             record,
             column,
             value_kind: kind,
+            recovered: value.origin().is_some_and(NodeRef::recovered),
         });
         if !expanded {
             return;

@@ -157,6 +157,16 @@ const TREE_TYPE: [u8; 3] = [0x5b, 0x61, 0x6d];
 const TREE_STRING: [u8; 3] = [0x8f, 0xd1, 0x8a];
 const TREE_NOTE: [u8; 3] = [0xe8, 0xbd, 0x6a];
 
+/// ermine_night's colors of the dot of a tree row whose value the parse
+/// recovered, and of a closed list's preview, the null color.
+const TREE_ERROR: [u8; 3] = [0xf2, 0x77, 0x7f];
+const TREE_NULL: [u8; 3] = [0x83, 0x8a, 0x98];
+
+/// Two records, each with a list of tags, the first list ending in a trailing
+/// comma. The comma is the file's one problem, and the table reads the file
+/// as its safe fix would repair it.
+const TAGS_JSON: &str = r#"[{"id": 1, "tags": ["a",]}, {"id": 2, "tags": []}]"#;
+
 /// ermine_night's `ui.table.detail`, the board's fill of an open row's detail
 /// block and the accent at its left.
 const DETAIL_FILL: [u8; 3] = [0x1b, 0x1d, 0x22];
@@ -687,6 +697,28 @@ fn tree_cells(h: &TestHarness, y: u16) -> [String; 4] {
     [6..35, 36..53, 54..77, 78..118].map(|cols| field(h, y, cols).trim_end().to_string())
 }
 
+/// The root row and the first record's rows of the tree of [`TAGS_JSON`] in
+/// [`shown_in_cells`]'s frame as [`rows`] reads them, each path behind its
+/// entry of `marks`.
+fn tags_tree(marks: [&str; 4]) -> Vec<String> {
+    let parts = [
+        ("\u{25be} $", "array \u{b7} 2", ""),
+        ("  \u{25be} [0]", "object \u{b7} 2 keys", ""),
+        ("      id", "number", "1"),
+        ("    \u{25b8} tags", "array \u{b7} 1", "[\"a\"]"),
+    ];
+    marks
+        .into_iter()
+        .zip(parts)
+        .map(|(mark, (path, kind, value))| {
+            let path = format!("      {mark}{path}");
+            format!("{path:<36}{kind:<18}{value}")
+                .trim_end()
+                .to_string()
+        })
+        .collect()
+}
+
 /// The foreground of the cell at `(x, y)` of `h`'s frame.
 fn ink(h: &TestHarness, x: u16, y: u16) -> Color {
     h.rendered_buffer()[(x, y)].fg
@@ -1086,6 +1118,52 @@ fn the_tree_opens_under_a_root_row() {
         [
             row("\u{25be} $", "array \u{b7} 3"),
             row("  \u{25be} [0]", "object \u{b7} 6 keys"),
+        ],
+    );
+}
+
+/// A tree over a file with a problem leads each row with a mark column, the
+/// root's too, so every label stands two cells right of a clean file's. The
+/// rows of the values the parse recovered, the list that ended in a trailing
+/// comma and the record around it, hold a dot there in `ui.diagnostic.error`.
+#[test]
+fn a_recovered_tree_row_opens_with_a_red_dot() {
+    let h = shown_in_cells("tags.json", TAGS_JSON);
+
+    assert_eq!(
+        (rows(&h, 8)[4..].to_vec(), ink(&h, 6, 7)),
+        (
+            tags_tree(["  ", "\u{25cf} ", "  ", "\u{25cf} "]),
+            scope_fg(&h, scope::UI_DIAGNOSTIC_ERROR),
+        ),
+    );
+}
+
+/// The same records with no trailing comma hold no problem, so their tree
+/// draws no mark column and each label keeps its cells.
+#[test]
+fn a_clean_file_draws_no_mark_column() {
+    let h = shown_in_cells("tags.json", &TAGS_JSON.replace(",]", "]"));
+
+    assert_eq!(rows(&h, 8)[4..], tags_tree([""; 4]));
+}
+
+/// A marked tree gives each label two cells less room, so a key that a clean
+/// tree's path column holds whole ends in U+2026 once a trailing comma marks
+/// the tree.
+#[test]
+fn a_marked_tree_cuts_a_label_two_cells_sooner() {
+    let key = "k".repeat(21);
+    let label = |text: String| tree_cells(&shown_in_cells("long.json", &text), 6)[0].clone();
+
+    assert_eq!(
+        [
+            label(format!("[{{\"{key}\": 1}}]")),
+            label(format!("[{{\"{key}\": 1,}}]")),
+        ],
+        [
+            format!("      {key}"),
+            format!("        {}\u{2026}", &key[..19])
         ],
     );
 }
@@ -7414,6 +7492,32 @@ fn a_scrolled_pixel_tree_draws_from_its_scroll() {
                 tree_run(&h, 478, ui, false, CELL_INT, "77.50"),
             ],
         ),
+    );
+}
+
+/// A pixel tree over a file with a problem steps each path 16 px further in,
+/// the root's too, past the board's 8 px mark and its 8 px gap. The row of a
+/// value the parse recovered draws its dot at the path column's left at the
+/// Small size in the error color.
+#[test]
+fn a_recovered_pixel_tree_row_opens_with_a_red_dot() {
+    let h = shown_in_pixels("tags.json", TAGS_JSON);
+    let (ui, small) = (TypeRole::Ui, TypeRole::Small);
+
+    assert_eq!(
+        [0, 3].map(|row| tree_runs(&h, Some(row))),
+        [
+            vec![
+                tree_run(&h, 58, ui, false, CARET, "\u{25be} $"),
+                tree_run(&h, 310, small, false, TREE_TYPE, "array \u{b7} 2"),
+            ],
+            vec![
+                tree_run(&h, 42, small, false, TREE_ERROR, "\u{25cf}"),
+                tree_run(&h, 90, ui, false, TREE_KEY, "\u{25b8} tags"),
+                tree_run(&h, 310, small, false, TREE_TYPE, "array \u{b7} 1"),
+                tree_run(&h, 478, ui, false, TREE_NULL, "[\"a\"]"),
+            ],
+        ],
     );
 }
 

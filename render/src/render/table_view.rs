@@ -101,6 +101,13 @@ const TREE_NOTE_MARK: char = '\u{25b2}';
 /// The label of a tree's root row, the path of the whole result.
 const TREE_ROOT: &str = "$";
 
+/// The mark in the mark column of a tree row whose value the parse
+/// recovered, a dot.
+const TREE_RECOVERED: &str = "\u{25cf}";
+
+/// The cells of a tree's mark column, the dot and a space.
+const TREE_MARK_CELLS: u16 = 2;
+
 /// The px of a pixel tree's `path`, `type`, and `value` columns, as the
 /// StructRaw board sets them. The `schema` column takes the rest of the frame.
 const TREE_PX: [u16; 3] = [260, 160, 200];
@@ -111,6 +118,10 @@ const TREE_GAP_PX: u16 = 8;
 
 /// The px a pixel tree row's path steps in per level of depth.
 const TREE_INDENT_PX: u16 = 16;
+
+/// The px of a pixel tree's mark column, the board's dot or spacer, which the
+/// flex gap of [`TREE_GAP_PX`] parts from the path.
+const TREE_MARK_PX: u16 = 8;
 
 /// The narrowest the Column Menu's rows run, in cells, the width of the
 /// TableDuck board's 230 px popout.
@@ -532,6 +543,7 @@ struct TreeStyles {
     null: Style,
     date: Style,
     note: Style,
+    recovered: Style,
 }
 
 impl TreeStyles {
@@ -547,6 +559,7 @@ impl TreeStyles {
             null: over(scope::UI_TABLE_CELL_NULL),
             date: over(scope::UI_TABLE_CELL_DATE),
             note: over(scope::UI_TABLE_TREE_NOTE),
+            recovered: over(scope::UI_DIAGNOSTIC_ERROR),
         }
     }
 
@@ -3429,6 +3442,11 @@ fn paint_menu_px(
 /// grid row does. A text longer than its column ends in U+2026 at the column's
 /// right, and each color fades as the pane's colors do.
 ///
+/// Under [`TableState::tree_marks`] each row's path, the root's too, stands
+/// [`TREE_MARK_PX`] and a [`TREE_GAP_PX`] gap further in, past a mark column
+/// at the path column's left. The row of a recovered value draws
+/// [`TREE_RECOVERED`] there at the Small size in `ui.diagnostic.error`.
+///
 /// A `grid_focused` tree fills each row [`tree_fill`] picks across the frame,
 /// in `ui.table.row.cursor`'s background for the cursor's own row or
 /// `ui.table.column.cursor`'s for each row of the cursor's column. A tree with
@@ -3488,13 +3506,17 @@ fn paint_tree_px(
     }
 
     let styles = TreeStyles::new(theme);
+    let path_left = match state.tree_marks {
+        true => spans[0].start + m.px(TREE_MARK_PX) + gap,
+        false => spans[0].start,
+    };
     let anchor = placer.line(m, area, first.line, scene);
     let (root, root_kind) = (
         format!("{TREE_OPEN}{TREE_ROOT}"),
         tree_root_kind(&state.result),
     );
     let texts = [
-        (spans[0].clone(), root.as_str(), styles.text, ui),
+        (path_left..spans[0].end, root.as_str(), styles.text, ui),
         (spans[1].clone(), root_kind.as_str(), styles.kind, small),
     ];
     draw_tree_texts(scratch, anchor, &texts, buf, scene);
@@ -3537,9 +3559,13 @@ fn paint_tree_px(
                 .render(anchor, buf, scene);
         }
 
+        let mark = match state.tree_marks && row.recovered {
+            true => TREE_RECOVERED,
+            false => "",
+        };
         let path = format!("{}{}", tree_mark(row), row.label);
         let indent = (u32::from(row.depth) + 1) * m.px(TREE_INDENT_PX);
-        let path_span = spans[0].start + indent..spans[0].end;
+        let path_span = path_left + indent..spans[0].end;
         let key = match row.depth {
             0 => styles.text,
             _ => styles.key,
@@ -3548,6 +3574,7 @@ fn paint_tree_px(
         let note = tree_note(&state.result, row).unwrap_or_default();
 
         let texts = [
+            (spans[0].clone(), mark, styles.recovered, small),
             (path_span, path.as_str(), key, ui),
             (spans[1].clone(), row.kind.as_str(), styles.kind, small),
             (spans[2].clone(), row.value.as_str(), value, ui),
@@ -3830,6 +3857,11 @@ fn no_rows_message(result: &TableResult) -> &str {
 /// kind. A row that a Path Column reads ends in its schema note, in
 /// `ui.table.tree.note` behind a small up triangle.
 ///
+/// Under [`TableState::tree_marks`] the path column of each row, the root's
+/// too, opens with a mark column of [`TREE_MARK_CELLS`] cells, and the label
+/// stands after it with as much less room. The row of a recovered value
+/// holds [`TREE_RECOVERED`] there in `ui.diagnostic.error`.
+///
 /// In a `focused` pane each row [`tree_fill`] picks fills across the body, in
 /// `ui.table.row.cursor` for the cursor's own row or `ui.table.column.cursor`
 /// for each row of the cursor's column.
@@ -3874,10 +3906,16 @@ fn paint_tree(
         .and_then(|style| style.bg);
     let scale = theme.type_scale(TypeRole::Small);
     let result = &state.result;
+    let marks = match state.tree_marks {
+        true => TREE_MARK_CELLS,
+        false => 0,
+    };
+    let path_at = at(0).saturating_add(marks);
+    let path_room = room(0).saturating_sub(usize::from(marks));
 
     let root = format!("{TREE_OPEN}{TREE_ROOT}");
-    let root = fitted(&root, room(0));
-    text::write_str_clipped(buf, at(0), body.y, &root, styles.text, ends[0]);
+    let root = fitted(&root, path_room);
+    text::write_str_clipped(buf, path_at, body.y, &root, styles.text, ends[0]);
     chrome::text(
         buf,
         at(1),
@@ -3907,13 +3945,17 @@ fn paint_tree(
             None => surface,
         };
 
+        if state.tree_marks && row.recovered {
+            text::write_str_clipped(buf, at(0), y, TREE_RECOVERED, styles.recovered, ends[0]);
+        }
         let indent = "  ".repeat(usize::from(row.depth) + 1);
         let label = format!("{indent}{}{}", tree_mark(row), row.label);
         let key = match row.depth {
             0 => styles.text,
             _ => styles.key,
         };
-        text::write_str_clipped(buf, at(0), y, &fitted(&label, room(0)), key, ends[0]);
+        let label = fitted(&label, path_room);
+        text::write_str_clipped(buf, path_at, y, &label, key, ends[0]);
         let kind = fitted(&row.kind, room(1));
         chrome::text(
             buf,

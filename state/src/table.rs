@@ -1152,6 +1152,12 @@ pub struct TableState {
     pub tree_cursor: usize,
     /// The first tree row the tree layout shows.
     pub tree_scroll: usize,
+    /// Whether each tree row leads with a mark column, which marks the rows
+    /// of [`TreeRow::recovered`] values.
+    ///
+    /// Only a table whose document has problems draws the column, so the
+    /// tree of a clean file keeps its labels where they stand.
+    pub tree_marks: bool,
     /// The Column Menu while it is open.
     pub menu: Option<ColumnMenu>,
     /// Whether the view shows the Import Notice, which offers to import its
@@ -1252,6 +1258,7 @@ impl TableState {
             tree_expanded: HashSet::new(),
             tree_cursor: 0,
             tree_scroll: 0,
+            tree_marks: false,
             menu: None,
             notice: false,
             cell_edit: None,
@@ -2152,6 +2159,9 @@ impl TableState {
     /// A result of more than [`TREE_RECORD_LIMIT`] rows walks that many, and a
     /// last row counts the rest. The cursor waits for a run's end, as the
     /// grid's does, so a run's first batch does not pull it in.
+    ///
+    /// [`Self::tree_marks`] is set here rather than where the document
+    /// arrives, so the mark column shows or hides with the rows it marks.
     fn refresh_tree(&mut self) {
         let result = &self.result;
         let mut tree = shape::tree_rows(
@@ -2177,9 +2187,14 @@ impl TableState {
                 record: TREE_RECORD_LIMIT,
                 column: None,
                 value_kind: Kind::Null,
+                recovered: false,
             });
         }
         self.tree = tree;
+        self.tree_marks = self
+            .doc
+            .as_ref()
+            .is_some_and(|(_, doc)| !doc.problems().is_empty());
         if !self.result.running {
             self.clamp_tree();
         }
@@ -4708,6 +4723,24 @@ mod tests {
     /// cannot read.
     const LOCKED: &str = "a.duckdb: cannot open /w/a.duckdb: locked";
 
+    /// The settings file of the StructTextErrors board, which breaks JSON
+    /// nine times and holds one comment.
+    const BOARD_JSON: &str = r#"{
+  "name": "stoat",
+  "version": "0.4.0",
+  "features": ["diff", "tables", "ron",],
+  "editor": {
+    "tab_width": 4
+    "line_numbers": "relative",
+    'theme': "ermine_night",
+    wrap: true,
+  },
+  // local overrides
+  "limits": { "max_files": 2_000, "timeout": .5 },
+  "motd": "welcome to
+  "owner": "lee"
+"#;
+
     fn csv(text: &str) -> Arc<Doc> {
         read_doc("sales.csv", Arc::from(text), SourceFormat::Csv, None).expect("the CSV reads")
     }
@@ -6639,6 +6672,51 @@ mod tests {
                 Some("\u{2026} 2 more records \u{b7} filter to narrow"),
                 TREE_RECORD_LIMIT,
                 None
+            ),
+        );
+    }
+
+    /// A tree over a document with problems draws its mark column and flags
+    /// the row of each value the reader recovered. That takes in a container
+    /// that holds a broken separator or a recovered value, a value under a
+    /// quoted or bare key, a respelled number, and a string with no closing
+    /// quote. The record's own row is the document's root, which never reads
+    /// recovered.
+    #[test]
+    fn rows_of_recovered_values_are_flagged() {
+        let mut table = json_table(BOARD_JSON);
+        let open = ["[0].features", "[0].editor", "[0].limits"];
+        table.tree_expanded.extend(open.map(String::from));
+        table.refresh_tree();
+        let flags: Vec<(&str, bool)> = table
+            .tree
+            .iter()
+            .map(|row| (row.path.as_str(), row.recovered))
+            .collect();
+
+        assert_eq!(
+            (table.tree_marks, flags),
+            (
+                true,
+                vec![
+                    ("[0]", false),
+                    ("[0].name", false),
+                    ("[0].version", false),
+                    ("[0].features", true),
+                    ("[0].features[0]", false),
+                    ("[0].features[1]", false),
+                    ("[0].features[2]", false),
+                    ("[0].editor", true),
+                    ("[0].editor.tab_width", false),
+                    ("[0].editor.line_numbers", false),
+                    ("[0].editor.theme", true),
+                    ("[0].editor.wrap", true),
+                    ("[0].limits", true),
+                    ("[0].limits.max_files", true),
+                    ("[0].limits.timeout", true),
+                    ("[0].motd", true),
+                    ("[0].owner", false),
+                ],
             ),
         );
     }
