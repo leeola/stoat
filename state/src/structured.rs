@@ -76,7 +76,7 @@ use stoat_kit::{
         token::TokenKind,
     },
     shape,
-    style::layout,
+    style::layout::{self, Gap},
     value::Kind,
 };
 use stoat_language::LanguageRegistry;
@@ -328,19 +328,34 @@ struct Problems {
 
 /// The fold ranges of one document, anchored in the text it was read from.
 struct Folds {
+    /// The ranges an editor creases while it shows the text as written, each
+    /// container whose brackets stand on different lines.
+    written: FoldRanges,
+    /// The ranges an editor creases while it draws the document's layout, each
+    /// container the layout breaks over rows, or `None` for a document parsed
+    /// with no layout.
+    ///
+    /// Both sets stand, so an editor's creases follow View Format as it turns
+    /// on and off without a parse.
+    laid: Option<FoldRanges>,
+    /// The lists of more than [`LIST_FOLD_OVER`] items, in document order,
+    /// whose tails an editor folds when it first takes the document.
+    ///
+    /// They stay out of each set's hash, since only an editor that holds no
+    /// creases folds them.
+    tails: Vec<Tail>,
+}
+
+/// One set of fold ranges of a document, anchored in the text it was read
+/// from.
+struct FoldRanges {
     /// A hash of `ranges`, which an editor keeps beside the creases it made
     /// from them, so a landing with the same ranges and labels changes no
     /// crease.
     hash: u64,
-    /// The span between the brackets of each container whose brackets stand
-    /// on different lines, in document order, with the label its fold reads.
+    /// The span between the brackets of each container, in document order,
+    /// with the label its fold reads.
     ranges: Arc<[(Range<Anchor>, Arc<str>)]>,
-    /// The lists of more than [`LIST_FOLD_OVER`] items, in document order,
-    /// whose tails an editor folds when it first takes the document.
-    ///
-    /// They stay out of `hash`, since only an editor that holds no creases
-    /// folds them.
-    tails: Vec<Tail>,
 }
 
 /// A list of more than [`LIST_FOLD_OVER`] items, anchored in the text it was
@@ -680,12 +695,13 @@ impl Entry {
                 let doc = doc.at_revision(version);
                 let channel = channel(&doc, &snapshot, &styles);
                 let facts = ParseFacts::of(&doc, format);
-                let folds = Folds::of(&doc, &snapshot);
+                let gaps = lays_out.then(|| layout::gaps(&doc));
+                let folds = Folds::of(&doc, &snapshot, gaps.as_deref());
                 let marks = doc_marks(&doc, &snapshot, version);
                 let problems = problems_of(&doc, &snapshot);
-                let layout = match lays_out {
-                    true => lay_out(&doc, &snapshot),
-                    false => Layout::Unasked,
+                let layout = match gaps {
+                    Some(gaps) => lay_out(gaps, &doc, &snapshot),
+                    None => Layout::Unasked,
                 };
                 Parsed {
                     doc,
@@ -708,12 +724,24 @@ impl Entry {
 
 impl Folds {
     /// The fold ranges and the long lists of `doc`, anchored in `snapshot`, the
-    /// text it was read from.
+    /// text it was read from, with the ranges of its layout when `gaps`, the
+    /// gaps of its canonical layout, are given.
+    fn of(doc: &Arc<Doc>, snapshot: &TextBufferSnapshot, gaps: Option<&[Gap]>) -> Folds {
+        Folds {
+            written: FoldRanges::of(fold_ranges(doc, None), snapshot),
+            laid: gaps.map(|gaps| FoldRanges::of(fold_ranges(doc, Some(gaps)), snapshot)),
+            tails: long_lists(doc, snapshot),
+        }
+    }
+}
+
+impl FoldRanges {
+    /// `ranges` anchored in `snapshot`, the text they were read from.
     ///
     /// Each range binds its start right and its end left, as a fold does, so
     /// text typed just inside a bracket stays out of it.
-    fn of(doc: &Arc<Doc>, snapshot: &TextBufferSnapshot) -> Folds {
-        let ranges: Arc<[_]> = fold_ranges(doc)
+    fn of(ranges: Vec<(Range<usize>, String)>, snapshot: &TextBufferSnapshot) -> FoldRanges {
+        let ranges: Arc<[_]> = ranges
             .into_iter()
             .map(|(range, label)| {
                 let start = snapshot.anchor_at(range.start, Bias::Right);
@@ -726,11 +754,7 @@ impl Folds {
             ranges.hash(&mut hasher);
             hasher.finish()
         };
-        Folds {
-            hash,
-            ranges,
-            tails: long_lists(doc, snapshot),
-        }
+        FoldRanges { hash, ranges }
     }
 }
 
@@ -1244,6 +1268,9 @@ fn forget_paths(editors: &mut SlotMap<EditorId, EditorState>, buffer: BufferId) 
 /// Replaces `editor`'s data creases with a crease over each range of `folds`,
 /// unless they were made from the same ranges and labels.
 ///
+/// An editor that draws the document's layout takes the ranges of the layout,
+/// and any other the ranges of the text as written.
+///
 /// A data fold keeps the placeholder it was folded under, so each one whose
 /// container's label differs from its own folds again under the container's
 /// label.
@@ -1253,20 +1280,24 @@ fn forget_paths(editors: &mut SlotMap<EditorId, EditorState>, buffer: BufferId) 
 /// later landing folds none. An editor in View Format folds none either, since
 /// its layout keeps them open.
 fn install_folds(editor: &mut EditorState, folds: &Folds) {
-    if editor.data_creases.0 == folds.hash {
+    let set = match &folds.laid {
+        Some(laid) if editor.view_format.is_some() => laid,
+        _ => &folds.written,
+    };
+    if editor.data_creases.0 == set.hash {
         return;
     }
 
     let (held, stale) = mem::take(&mut editor.data_creases);
     editor.display_map.remove_creases(stale);
-    let creases = folds
+    let creases = set
         .ranges
         .iter()
         .map(|(range, label)| Crease::inline(range.clone(), placeholder(label)));
     let ids = editor.display_map.insert_creases(creases);
-    editor.data_creases = (folds.hash, ids);
+    editor.data_creases = (set.hash, ids);
 
-    relabel(editor, folds);
+    relabel(editor, set);
     if held == 0 && editor.view_format.is_none() {
         fold_tails(editor, &folds.tails);
     }
@@ -1343,7 +1374,7 @@ fn tail_fold(snapshot: &DisplaySnapshot, tail: &ListTailFold) -> Option<FoldId> 
 ///
 /// A fold's range is the one that starts where the fold starts. The fold is
 /// replaced alone, so the folds inside it and around it stay folded.
-fn relabel(editor: &mut EditorState, folds: &Folds) {
+fn relabel(editor: &mut EditorState, folds: &FoldRanges) {
     let (stale, fresh): (Vec<FoldId>, Vec<(Range<Point>, FoldPlaceholder)>) = {
         let snapshot = editor.display_map.snapshot();
         let whole = snapshot.buffer_snapshot();
@@ -1707,15 +1738,14 @@ fn channel(
     BufferSemanticTokens::with_resolved_ends(tokens, Arc::clone(&styles.interner), &ends)
 }
 
-/// The places where the canonical layout of `doc` differs from its text,
-/// anchored in `snapshot`, the text `doc` was read from.
+/// The places where `gaps`, the canonical layout of `doc`, differs from its
+/// text, anchored in `snapshot`, the text `doc` was read from.
 ///
 /// The gap after the last token is left out, since the text's own end stands
 /// for the line break the layout wants there. A layout that differs in more
 /// than [`GAP_LIMIT`] places answers [`Layout::TooLarge`].
-fn lay_out(doc: &Arc<Doc>, snapshot: &TextBufferSnapshot) -> Layout {
+fn lay_out(mut gaps: Vec<Gap>, doc: &Arc<Doc>, snapshot: &TextBufferSnapshot) -> Layout {
     let text = doc.text();
-    let mut gaps = layout::gaps(doc);
     gaps.pop();
     gaps.retain(|gap| gap.text != text[gap.span.clone()]);
     if gaps.len() > GAP_LIMIT {
@@ -1871,15 +1901,18 @@ fn clear(diagnostics: &mut DiagnosticSet, path: PathBuf) {
     diagnostics.replace_from_server(path, DATA_SOURCE.into(), Vec::new(), Vec::new());
 }
 
-/// The span between the brackets of each container of `doc` whose brackets
-/// stand on different lines, in document order, with the label its fold
-/// reads.
+/// The span between the brackets of each container of `doc` that breaks over
+/// rows, in document order, with the label its fold reads.
+///
+/// Without `gaps` a container breaks over the lines of the text. With `gaps`,
+/// the gaps of `doc`'s canonical layout, it breaks over the rows of the
+/// layout, which View Format draws in place of the text's lines.
 ///
 /// The label is the container's size note between two spaces, so a folded
 /// record reads as `{ $[2] · 7 keys }`. The list stops at [`FOLD_LIMIT`]
 /// ranges.
-fn fold_ranges(doc: &Arc<Doc>) -> Vec<(Range<usize>, String)> {
-    spanning_containers(doc)
+fn fold_ranges(doc: &Arc<Doc>, gaps: Option<&[Gap]>) -> Vec<(Range<usize>, String)> {
+    spanning_containers(doc, gaps)
         .filter_map(|node| {
             let note = shape::size_note(&node)?;
             let inside = node.open_bracket()?.end..node.close_bracket()?.start;
@@ -1897,7 +1930,7 @@ fn fold_ranges(doc: &Arc<Doc>) -> Vec<(Range<usize>, String)> {
 /// has no tail to fold, so it is left out.
 fn long_lists(doc: &Arc<Doc>, snapshot: &TextBufferSnapshot) -> Vec<Tail> {
     let rope = &snapshot.visible_text;
-    spanning_containers(doc)
+    spanning_containers(doc, None)
         .filter(|node| node.kind() == Kind::List)
         .filter_map(|list| {
             let total = list.len().filter(|&len| len > LIST_FOLD_OVER)?;
@@ -2255,22 +2288,22 @@ fn noted_nodes(doc: &Arc<Doc>) -> impl Iterator<Item = NodeRef> {
     })
 }
 
-/// Each container of `doc` whose brackets stand on different lines, in
-/// document order.
-fn spanning_containers(doc: &Arc<Doc>) -> impl Iterator<Item = NodeRef> {
+/// Each container of `doc` that breaks over rows, in document order.
+///
+/// Without `gaps` a container breaks where its brackets stand on different
+/// lines of the text. With `gaps`, the gaps of `doc`'s canonical layout, it
+/// breaks where the layout puts its brackets on different rows.
+fn spanning_containers(doc: &Arc<Doc>, gaps: Option<&[Gap]>) -> impl Iterator<Item = NodeRef> {
     let doc = Arc::clone(doc);
     let mut nodes = vec![doc.root()];
     iter::from_fn(move || {
         while let Some(node) = nodes.pop() {
             let brackets = node.open_bracket().zip(node.close_bracket());
-            // A container whose brackets share a line holds nothing on another
-            // line, so the walk skips what it holds, and a minified file costs
-            // one check.
+            // A container that stays on one row holds none that breaks, so the
+            // walk skips what it holds, and a file with no break costs one
+            // check.
             if let Some((open, close)) = &brackets
-                && !doc
-                    .text()
-                    .get(open.end..close.start)
-                    .is_some_and(|span| span.contains('\n'))
+                && !breaks(doc.text(), gaps, open.end..close.start)
             {
                 continue;
             }
@@ -2287,6 +2320,22 @@ fn spanning_containers(doc: &Arc<Doc>) -> impl Iterator<Item = NodeRef> {
         }
         None
     })
+}
+
+/// Whether the container whose brackets hold `inside`, bytes of `text`,
+/// breaks over the lines of the text or, with `gaps`, over the rows of the
+/// canonical layout.
+fn breaks(text: &str, gaps: Option<&[Gap]>, inside: Range<usize>) -> bool {
+    match gaps {
+        // The gap before the closing bracket tells rather than the one after
+        // the opening bracket, since a comment that follows the opening
+        // bracket keeps the bracket's line and puts the break after itself.
+        // The gaps stand in text order, so their ends rise.
+        Some(gaps) => gaps
+            .binary_search_by_key(&inside.end, |gap| gap.span.end)
+            .is_ok_and(|found| gaps[found].text.contains('\n')),
+        None => text.get(inside).is_some_and(|span| span.contains('\n')),
+    }
 }
 
 /// The span of `list`'s tail past its first `shown` items, in the bytes of
@@ -2379,7 +2428,7 @@ mod tests {
         table::{self, SourceFormat},
     };
     use std::sync::{Arc, RwLock};
-    use stoat_kit::doc::token::TokenKind;
+    use stoat_kit::{doc::token::TokenKind, style::layout};
     use stoat_language::LanguageRegistry;
 
     /// The settings file of the StructTextErrors board, which breaks JSON
@@ -2546,7 +2595,7 @@ mod tests {
     fn fold_ranges_cover_each_multi_line_container_between_its_brackets() {
         let ranges = |format, text: &str| {
             let doc = table::read_doc("a", Arc::from(text), format, None).expect("the text reads");
-            fold_ranges(&doc)
+            fold_ranges(&doc, None)
         };
         let json =
             "{\n  \"a\": [\n    1,\n    {\"b\": 2}\n  ],\n  \"c\": {\n    \"d\": true\n  }\n}";
@@ -2577,12 +2626,78 @@ mod tests {
         let text = format!("[\n{}[\n]\n]", "[\n],\n".repeat(FOLD_LIMIT - 1));
         let doc = table::read_doc("a", Arc::from(text), SourceFormat::Json, None)
             .expect("the text reads");
-        let ranges = fold_ranges(&doc);
+        let ranges = fold_ranges(&doc, None);
 
         assert_eq!(
             (ranges.len(), ranges.last().map(|(range, _)| range.start)),
             (FOLD_LIMIT, Some(3 + 5 * (FOLD_LIMIT - 2))),
         );
+    }
+
+    /// The StructViewFormat board's response, minified on one line, has no
+    /// container that spans lines. With its layout's gaps the ranges hold the
+    /// root, the `items` list, and the `links` record, the containers the
+    /// layout breaks over rows, and not the two item records it keeps inline.
+    #[test]
+    fn fold_ranges_with_a_layout_cover_each_container_the_layout_breaks() {
+        let text = r#"{"order_id":10245,"status":"pending","total":37.0,"items":[{"sku":"ERM-01","qty":2,"price":18.5},{"sku":"ERM-07","qty":1,"price":15.0}],"links":{"self":"/v1/orders/10245","pay":"/v1/orders/10245/pay"}}"#;
+        let doc = table::read_doc("a", Arc::from(text), SourceFormat::Json, None)
+            .expect("the text reads");
+        let at = |needle: &str| text.find(needle).expect("in the text");
+        let label = |note: &str| format!(" {note} ");
+
+        assert_eq!(
+            (
+                fold_ranges(&doc, None),
+                fold_ranges(&doc, Some(&layout::gaps(&doc)))
+            ),
+            (
+                vec![],
+                vec![
+                    (1..text.len() - 1, label("object \u{b7} 5 keys")),
+                    (at("[") + 1..at("]"), label("2 items")),
+                    (at("{\"self\"") + 1..text.len() - 2, label("2 keys")),
+                ],
+            ),
+        );
+    }
+
+    /// A list the text spells over lines and the layout keeps on its key's
+    /// row folds in the text and not under the layout, which View Format draws
+    /// in place of the text's lines.
+    #[test]
+    fn fold_ranges_with_a_layout_leave_out_a_container_the_layout_keeps_inline() {
+        let text = "{\n  \"a\": [\n    1\n  ]\n}\n";
+        let doc = table::read_doc("a", Arc::from(text), SourceFormat::Json, None)
+            .expect("the text reads");
+        let gaps = layout::gaps(&doc);
+        let starts = |gaps| {
+            fold_ranges(&doc, gaps)
+                .into_iter()
+                .map(|(range, _)| range.start)
+                .collect::<Vec<_>>()
+        };
+
+        assert_eq!(
+            (starts(None), starts(Some(&gaps))),
+            (vec![1, text.find('[').expect("a list") + 1], vec![1]),
+        );
+    }
+
+    /// A comment after a list's `[` stays on the bracket's line, and the
+    /// layout breaks the list after the comment, so the list folds under the
+    /// layout though the blank right after its bracket holds no line break.
+    #[test]
+    fn fold_ranges_with_a_layout_cover_a_list_a_comment_breaks() {
+        let text = "{\"a\":[ // why\n1]}";
+        let doc = table::read_doc("a", Arc::from(text), SourceFormat::Jsonc, None)
+            .expect("the text reads");
+        let starts: Vec<usize> = fold_ranges(&doc, Some(&layout::gaps(&doc)))
+            .into_iter()
+            .map(|(range, _)| range.start)
+            .collect();
+
+        assert_eq!(starts, [1, text.find('[').expect("a list") + 1]);
     }
 
     /// Each container notes its size on the line its bracket opens. A record

@@ -140,6 +140,10 @@ const BROKEN_ORDER: &str = "// shipped\n{\n  \"id\": 10245,\n  \"status\": \"shi
 /// breaks of its grammar.
 const TWO_ERRORS: &str = "{\n  \"id\": 10245\n  \"status\": \"shipped\",\n}\n";
 
+/// The response of the StructViewFormat board, minified on one line, which
+/// View Format lays out over 13 rows.
+const RESPONSE: &str = r#"{"order_id":10245,"status":"pending","total":37.0,"items":[{"sku":"ERM-01","qty":2,"price":18.5},{"sku":"ERM-07","qty":1,"price":15.0}],"links":{"self":"/v1/orders/10245","pay":"/v1/orders/10245/pay"}}"#;
+
 /// An object on one line whose second key holds a list, with a comma after
 /// its last entry, which [`lay_out`] breaks over four rows at [`ONE_LINE_ROWS`].
 const ONE_LINE: &str = "{\"id\":10245,\"tags\":[1,2],}\n";
@@ -1307,6 +1311,25 @@ fn a_label_gutter_places_label_arrow_and_rule_in_px() {
             Some(85..114),
         ),
     );
+}
+
+/// View Format draws an arrow beside each row that opens a container its
+/// layout breaks, the first, fifth, and ninth rows of [`RESPONSE`], and
+/// beside no other row of the one line.
+#[test]
+fn a_laid_out_line_draws_an_arrow_beside_each_row_that_opens_a_broken_container() {
+    let h = in_pixels(120, "response.json", RESPONSE.as_bytes());
+    let left = focused_area(&h).x as i16 * 16;
+    let [text_x, text_y] = text_origin(&h);
+    let commands = unbatched(decode_stream(&h.stoat.apc_scene.all_bytes()));
+    let arrowed = |row: &i16| {
+        marks_before(commands.clone(), [left, text_y + row * 16], text_x - left)
+            .0
+            .iter()
+            .any(|(_, text, _)| text == "\u{25be}")
+    };
+
+    assert_eq!((0..13).filter(arrowed).collect::<Vec<i16>>(), [0, 4, 8]);
 }
 
 /// A pooled page sets a label gutter as the live grid sets it, over the bar

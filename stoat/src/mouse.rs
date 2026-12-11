@@ -2575,8 +2575,8 @@ fn handle_editor_pane_mouse(stoat: &mut Stoat, kind: MouseEventKind, col: u16, r
 
     match kind {
         MouseEventKind::Down(MouseButton::Left) => {
-            if let Some(buffer_row) = fold_arrow_row(stoat, editor_id, area, col, row)
-                && action_handlers::fold::toggle_row(stoat, editor_id, buffer_row)
+            if let Some(offset) = fold_arrow_offset(stoat, editor_id, area, col, row)
+                && action_handlers::fold::toggle_row(stoat, editor_id, offset)
             {
                 return true;
             }
@@ -2639,21 +2639,21 @@ fn handle_editor_pane_mouse(stoat: &mut Stoat, kind: MouseEventKind, col: u16, r
     }
 }
 
-/// The buffer row of the line that the press at cell `col`, `row` of the
-/// editor pane at `area` lands beside in the fold-arrow lane, or `None` for a
-/// cell off the lane.
+/// The buffer offset that starts the display row a press at cell `col`, `row`
+/// of the editor pane at `area` lands beside in the fold-arrow lane, or `None`
+/// for a cell off the lane.
 ///
 /// The lane is the one the last paint drew, which
 /// [`EditorState::fold_arrow_lane`] keeps, and a press takes it when the
-/// lane's edges hold the middle of its cell. The row is the one the pressed
-/// display row starts in, whether or not an arrow shows on it.
-fn fold_arrow_row(
+/// lane's edges hold the middle of its cell. The offset is the row's start
+/// whether or not an arrow shows on the row.
+fn fold_arrow_offset(
     stoat: &mut Stoat,
     editor_id: EditorId,
     area: Rect,
     col: u16,
     row: u16,
-) -> Option<u32> {
+) -> Option<usize> {
     let middle = u32::from(col) * 16 + 8;
     let editor = stoat.active_workspace().editors.get(editor_id)?;
     if !editor.fold_arrow_lane.as_ref()?.contains(&middle) {
@@ -2662,16 +2662,7 @@ fn fold_arrow_row(
 
     // The lane lies in the gutter, left of the text, so the press reads the
     // start of its display row.
-    let offset = editor_screen_to_offset(stoat, editor_id, area, col, row)?;
-    let editor = stoat.active_workspace().editors.get(editor_id)?;
-    Some(
-        editor
-            .display_map
-            .buffer_snapshot()
-            .rope()
-            .offset_to_point(offset)
-            .row,
-    )
+    editor_screen_to_offset(stoat, editor_id, area, col, row)
 }
 
 /// Move the head of `editor`'s selection to buffer offset `offset`, and report

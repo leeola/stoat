@@ -42,6 +42,17 @@ const RESPONSE_LABELS: [&str; 13] = [
 /// The note at the end of the line that opens the response's root.
 const RESPONSE_NOTE: &str = "object \u{b7} 5 keys";
 
+/// The fold arrow beside a row whose container stands open.
+const OPEN: char = '\u{25be}';
+
+/// The fold arrow beside a row whose container stands folded.
+const FOLDED: char = '\u{25b8}';
+
+/// The screen row and glyph of each fold arrow beside [`RESPONSE_LAID_OUT`],
+/// on the rows that open the root, `items`, and `links`, the containers the
+/// layout breaks. The text starts on the screen's second row.
+const RESPONSE_ARROWS: [(usize, char); 3] = [(1, OPEN), (5, OPEN), (9, OPEN)];
+
 /// Eleven lines of JSONC written without blanks, none of them long.
 const SETTINGS: &str = "{\n\"name\":\"stoat\",\n\"tab_width\":4,\n\"wrap\":true,\n\"theme\":\"ermine\",\n\
                         \"owner\":\"lee\",\n\"motd\":\"hi\",\n\"lang\":\"en\",\n\"dark\":true,\n\
@@ -192,6 +203,7 @@ fn a_folded_container_keeps_its_chip_on_one_row() {
     let (mut h, _) = open("order.json", LINKS);
     h.type_keys("space T v");
     h.settle();
+    place_cursor(&mut h, LINKS.find(":{").expect("in the text") + 1);
     h.type_keys("z a");
     h.settle();
 
@@ -202,6 +214,91 @@ fn a_folded_container_keeps_its_chip_on_one_row() {
             row("1:2", &guided("  \"order_id\": 10245,")),
             row("1:19", &guided("  \"links\": { 2 keys }   2 keys")),
             row("3:30", "}"),
+        ],
+    );
+}
+
+/// Each row that opens a container the layout breaks holds an open arrow,
+/// and the rows of the two item records the layout keeps inline hold none.
+#[test]
+fn the_arrows_stand_on_the_rows_that_open_a_broken_container() {
+    let mut h = open_in_cells("response.json", RESPONSE);
+
+    assert_eq!(arrows(&mut h), RESPONSE_ARROWS);
+}
+
+/// The line as written breaks no container, so the toggle takes the arrows
+/// away with the layout's rows and brings them back with them.
+#[test]
+fn the_toggle_takes_the_arrows_away_and_back() {
+    let mut h = open_in_cells("response.json", RESPONSE);
+    h.type_keys("space T v");
+    h.settle();
+    let written = arrows(&mut h);
+    h.type_keys("space T v");
+    h.settle();
+
+    assert_eq!(
+        [written, arrows(&mut h)],
+        [vec![], RESPONSE_ARROWS.to_vec()]
+    );
+}
+
+/// `z a` with the cursor on `"pay"` folds `links`, the innermost container
+/// around it, onto its key's row, and a second `z a` opens it.
+#[test]
+fn z_a_folds_the_innermost_container_around_the_cursor_and_opens_it_again() {
+    let (mut h, _) = open("response.json", RESPONSE);
+    place_cursor(&mut h, RESPONSE.find("\"pay\"").expect("in the text"));
+    h.type_keys("z a");
+    h.settle();
+    let folded = rows(&mut h);
+    h.type_keys("z a");
+    h.settle();
+
+    assert_eq!(
+        [folded, rows(&mut h)],
+        [links_folded(), response_laid_out()]
+    );
+}
+
+/// `z a` folds the innermost container whose brackets, either one included,
+/// hold the cursor's byte. On the root's `{` and on the `:` before `items`'s
+/// `[` that is the root, whose arrow turns right over the containers it
+/// hides, and on `items`'s `[` or `]` it is `items`.
+#[test]
+fn z_a_folds_the_container_whose_brackets_hold_the_cursor() {
+    let folded_from = |offset: usize| {
+        let mut h = open_in_cells("response.json", RESPONSE);
+        place_cursor(&mut h, offset);
+        h.type_keys("z a");
+        h.settle();
+        arrows(&mut h)
+    };
+    let bracket = RESPONSE.find('[').expect("a list");
+    let root = vec![(1, FOLDED)];
+    let items = vec![(1, OPEN), (5, FOLDED), (6, OPEN)];
+
+    assert_eq!(
+        [0, bracket - 1, bracket, RESPONSE.find(']').expect("a list")].map(folded_from),
+        [root.clone(), root, items.clone(), items],
+    );
+}
+
+/// A press on the arrow of the row that opens `links` folds `links` alone and
+/// turns its arrow right, and a second press opens it.
+#[test]
+fn a_press_on_an_arrow_folds_its_row() {
+    let mut h = open_in_cells("response.json", RESPONSE);
+    press_arrow(&mut h, 9);
+    let folded = arrows(&mut h);
+    press_arrow(&mut h, 9);
+
+    assert_eq!(
+        [folded, arrows(&mut h)],
+        [
+            vec![(1, OPEN), (5, OPEN), (9, FOLDED)],
+            RESPONSE_ARROWS.to_vec()
         ],
     );
 }
@@ -433,6 +530,48 @@ fn open(name: &str, text: &str) -> (TestHarness, PathBuf) {
     (h, path)
 }
 
+/// [`open`] with the gutter drawn in cells, where each fold arrow takes a cell
+/// of its own.
+fn open_in_cells(name: &str, text: &str) -> TestHarness {
+    let (mut h, _) = open(name, text);
+    h.stoat.stoatty = false;
+    h
+}
+
+/// The screen row and glyph of each fold arrow a paint in cells draws.
+fn arrows(h: &mut TestHarness) -> Vec<(usize, char)> {
+    h.snapshot();
+    h.rendered_text()
+        .lines()
+        .enumerate()
+        .flat_map(|(row, line)| {
+            line.chars()
+                .filter(|c| matches!(*c, OPEN | FOLDED))
+                .map(move |arrow| (row, arrow))
+        })
+        .collect()
+}
+
+/// Presses and lets go of the left button on the fold arrow a paint in cells
+/// draws on screen row `row`.
+fn press_arrow(h: &mut TestHarness, row: usize) {
+    h.snapshot();
+    let column = h
+        .rendered_text()
+        .lines()
+        .nth(row)
+        .and_then(|line| line.chars().position(|c| matches!(c, OPEN | FOLDED)))
+        .expect("an arrow on the row");
+    let cell = |at: usize| u16::try_from(at).expect("a cell on the screen");
+    for kind in [
+        MouseEventKind::Down(MouseButton::Left),
+        MouseEventKind::Up(MouseButton::Left),
+    ] {
+        h.stoat.update(mouse_event(kind, cell(column), cell(row)));
+    }
+    h.settle();
+}
+
 /// Places the focused editor's cursor on byte `offset` of its one-line
 /// buffer.
 fn place_cursor(h: &mut TestHarness, offset: usize) {
@@ -517,6 +656,14 @@ fn response_laid_out() -> Vec<(String, String)> {
         &RESPONSE_LAID_OUT,
         &format!("   {RESPONSE_NOTE}"),
     )
+}
+
+/// [`response_laid_out`] with `links` folded onto the row of its key, its
+/// chip between its brackets.
+fn links_folded() -> Vec<(String, String)> {
+    let mut rows = response_laid_out();
+    rows.splice(8..12, [row("1:137", &guided("  \"links\": { 2 keys }"))]);
+    rows
 }
 
 /// Each of `lines` as Data View draws it behind the label beside it, with

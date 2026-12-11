@@ -209,6 +209,23 @@ pub enum GutterNumbering {
     LineColumn,
 }
 
+/// An inline crease, placed on the display row where the reader sees it open.
+///
+/// A gutter draws the crease's fold arrow on that row, and a press on the
+/// arrow toggles the crease. See [`DisplaySnapshot::crease_rows`].
+#[derive(Clone, Debug)]
+pub struct CreaseRow {
+    /// The display row that shows the character before the crease's start,
+    /// the bracket that opens it.
+    pub row: u32,
+    /// The real bytes the crease folds.
+    pub range: Range<usize>,
+    /// What a fold of the crease draws in place of its bytes.
+    pub placeholder: FoldPlaceholder,
+    /// Whether no fold that draws a placeholder starts at the crease's start.
+    pub open: bool,
+}
+
 /// One sync of the display layers through wrapping, and the by-products a
 /// caller with more to do against the same text would otherwise rebuild.
 pub struct WrapSync {
@@ -1817,6 +1834,40 @@ impl DisplaySnapshot {
                 .iter()
                 .any(|fold| fold.range.start == at && !fold.placeholder.display_text().is_empty())
         })
+    }
+
+    /// Each inline crease that opens on display rows `rows`, in the order of
+    /// their starts.
+    ///
+    /// A crease's range starts just past the bracket that opens it, so a
+    /// crease opens on the row that shows the character before its start.
+    /// Under a layout that draws one line over many rows, that row is the one
+    /// its container opens on rather than its line's first. A crease inside a
+    /// fold that draws opens on the fold's row.
+    pub fn crease_rows(&self, rows: Range<u32>) -> Vec<CreaseRow> {
+        let buffer = self.buffer_snapshot();
+        let rope = buffer.rope();
+        let offset = |anchor: &Anchor| buffer.resolve_anchor(anchor);
+        let creases = self.crease_snapshot();
+        self.shown_byte_ranges(rows)
+            .into_iter()
+            .flat_map(|bytes| creases.creases_starting_in(bytes.start + 1..bytes.end + 1, &offset))
+            .filter_map(|crease| match crease {
+                Crease::Inline {
+                    range, placeholder, ..
+                } => Some((offset(&range.start)..offset(&range.end), placeholder)),
+                Crease::Block { .. } => None,
+            })
+            .map(|(range, placeholder)| {
+                let bracket = rope.offset_to_point(rope.prev_grapheme_boundary(range.start));
+                CreaseRow {
+                    row: self.buffer_to_display(bracket).row,
+                    open: !self.fold_shown_at(range.start),
+                    placeholder: placeholder.clone(),
+                    range,
+                }
+            })
+            .collect()
     }
 
     /// The real bytes of each fold whose placeholder `keep` accepts, in the

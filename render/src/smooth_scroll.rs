@@ -1322,7 +1322,7 @@ fn paint_page_line_gutter(
     };
     let fold_arrows = gutter
         .fold_lane
-        .then(|| gutter_fold_arrows(snapshot, &folded));
+        .then(|| gutter_fold_arrows(snapshot, &folded, top_row..top_row + visible));
     let row_marks = (snapshot.gutter_numbering() == GutterNumbering::LineColumn)
         .then(|| display_row_severity(snapshot, &gutter.diagnostics.spans, top_row..end_row));
 

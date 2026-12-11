@@ -2213,7 +2213,7 @@ pub(crate) fn gutter_diff_marks_from(
 /// nothing. An entry's label carries over and draws in place of its number,
 /// which relative numbering then leaves alone.
 ///
-/// `fold_arrows` holds a fold-lane gutter's arrows by 0-based row, as
+/// `fold_arrows` holds a fold-lane gutter's arrows by display row, as
 /// [`gutter_fold_arrows`] finds them, or is `None` for a gutter without the
 /// lane. A lane gutter's filled cursor line draws its number
 /// [`GutterLine::selected`].
@@ -2272,7 +2272,7 @@ pub(crate) fn gutter_component_lines(
                 }),
                 bg: filled.map(|(_, fill)| fill),
                 detached: false,
-                fold: fold_arrows.and_then(|arrows| arrows.get(&(number - 1)).copied()),
+                fold: fold_arrows.and_then(|arrows| arrows.get(&entry_row).copied()),
                 selected: fold_arrows.is_some() && filled.is_some(),
             }
         })
@@ -2318,26 +2318,42 @@ pub(crate) fn display_row_severity(
     RowSeverity::for_rows(marks)
 }
 
-/// The fold arrow of each row of `folded` that an inline crease starts on,
-/// keyed by its 0-based buffer row, `true` while the row is open and `false`
-/// once a fold covers it.
+/// The fold arrow of each display row of `rows` that an inline crease opens
+/// on, `true` while the row is open and `false` once a fold covers it.
+///
+/// `folded` holds the gutter entries of `rows`. Under line numbering a crease
+/// opens on the first row of the line it starts on. Under `line:column`
+/// numbering a layout draws one line over many rows, so a crease opens on the
+/// row that shows its bracket, as [`DisplaySnapshot::crease_rows`] places it.
 ///
 /// A row that opens two containers holds two creases, and its arrow points
 /// right while either is folded, since a toggle on the row unfolds it first.
 pub(crate) fn gutter_fold_arrows(
     snapshot: &DisplaySnapshot,
     folded: &[GutterRow],
+    rows: Range<u32>,
 ) -> BTreeMap<u32, bool> {
+    if snapshot.gutter_numbering() == GutterNumbering::LineColumn {
+        let mut arrows = BTreeMap::new();
+        for crease in snapshot.crease_rows(rows) {
+            *arrows.entry(crease.row).or_insert(true) &= crease.open;
+        }
+        return arrows;
+    }
+
     let creases = snapshot.crease_snapshot();
     let buffer = snapshot.buffer_snapshot();
     let point = |anchor: &Anchor| buffer.rope().offset_to_point(buffer.resolve_anchor(anchor));
+    let mut entry_row = rows.start;
     folded
         .iter()
         .filter_map(|entry| {
+            let at = entry_row;
+            entry_row += u32::from(entry.height);
             let row = entry.number? - 1;
             creases
                 .has_inline_start(row, &point)
-                .then(|| (row, !snapshot.is_line_folded(row)))
+                .then(|| (at, !snapshot.is_line_folded(row)))
         })
         .collect()
 }
@@ -2584,7 +2600,7 @@ fn draw_line_number_gutter(
         let (folded, width_digits) = gutter_geometry(snapshot, scroll_row, visible);
         let marks = gutter_diff_marks(snapshot, &folded);
         let fold_arrows = match fold_lane {
-            true => gutter_fold_arrows(snapshot, &folded),
+            true => gutter_fold_arrows(snapshot, &folded, scroll_row..scroll_row + visible),
             false => BTreeMap::new(),
         };
         *cache = Some(GutterGeometryCache {
@@ -2729,11 +2745,11 @@ fn draw_rich_gutter(
 /// An entry with no number leaves its cells blank. An entry with a label writes
 /// the label's last `width_digits` characters in its number's place.
 ///
-/// `fold_arrows` holds a fold-lane gutter's arrows by 0-based row, or is `None`
-/// for a gutter without the lane. A lane gutter writes each arrow in a cell of
-/// its own between the number and the git glyph, in the lane's scope, or as
-/// the numbers where the theme leaves the scope unset. Its severity mark is
-/// the glyph of [`gutter::lane_mark`] where the severity has one.
+/// `fold_arrows` holds a fold-lane gutter's arrows by display row, or is
+/// `None` for a gutter without the lane. A lane gutter writes each arrow in a
+/// cell of its own between the number and the git glyph, in the lane's scope,
+/// or as the numbers where the theme leaves the scope unset. Its severity mark
+/// is the glyph of [`gutter::lane_mark`] where the severity has one.
 ///
 /// `top_row` is the display row the first entry starts on. `row_marks` holds
 /// the marks by display row in place of `row_severity`'s marks by line, as
@@ -2830,7 +2846,7 @@ pub(crate) fn draw_fallback_line_numbers(
             buf.set_stringn(start, y, &number, max_width, number_style);
         }
 
-        if let Some(&open) = fold_arrows.and_then(|arrows| arrows.get(&(line - 1)))
+        if let Some(&open) = fold_arrows.and_then(|arrows| arrows.get(&(top_row + u32::from(top))))
             && arrow_x < right
         {
             let style = theme.try_get_own(s::UI_GUTTER_FOLD).unwrap_or(number_style);

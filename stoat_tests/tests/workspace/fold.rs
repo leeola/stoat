@@ -36,6 +36,9 @@ const ORDERS_THIRD_FOLDED: &str = "[\n  {\"order_id\": 10241},\n  {\"order_id\":
 /// An order whose tags list spans lines.
 const TAGGED: &str = "{\n  \"tags\": [\n    \"gift\",\n    \"vip\"\n  ]\n}";
 
+/// A list of two records, each over three lines.
+const TWO_RECORDS: &str = "[\n  {\n    \"a\": 1\n  },\n  {\n    \"b\": 2\n  }\n]";
+
 /// The size notes Data View draws for [`ORDERS`], the array's and then each
 /// record's, in line order.
 const ORDERS_NOTES: [&str; 5] = [
@@ -293,6 +296,28 @@ fn a_press_on_the_arrow_cell_of_a_cell_gutter_folds_the_line() {
         ),
         (Vec::from_iter(3..=11), Point::zero())
     );
+}
+
+/// Folding the first record moves the line that opens the second up two rows,
+/// and the second record's arrow moves up with its line.
+#[test]
+fn an_arrow_below_a_fold_moves_up_with_its_line() {
+    let mut h = open_data("pair.json", TWO_RECORDS);
+    h.stoat.stoatty = false;
+    h.type_keys("j z a");
+    h.snapshot();
+    let arrows: Vec<(usize, char)> = h
+        .rendered_text()
+        .lines()
+        .enumerate()
+        .flat_map(|(row, line)| {
+            line.chars()
+                .filter(|c| matches!(c, '\u{25be}' | '\u{25b8}'))
+                .map(move |arrow| (row, arrow))
+        })
+        .collect();
+
+    assert_eq!(arrows, [(1, '\u{25be}'), (2, '\u{25b8}'), (3, '\u{25be}')]);
 }
 
 /// The Blame Column moves the seven-cell gutter right, and the arrow lane with

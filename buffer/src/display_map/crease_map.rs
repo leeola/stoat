@@ -273,6 +273,26 @@ impl CreaseSnapshot {
             .any(|item| matches!(item.crease, Crease::Inline { .. }))
     }
 
+    /// The creases whose start lies in `starts`, in the order of their starts.
+    ///
+    /// A gutter asks this of the bytes its rows show, and a file can hold
+    /// thousands of creases, so finding the first costs a binary search, as
+    /// [`Self::has_inline_start`] does.
+    pub fn creases_starting_in(
+        &self,
+        starts: Range<usize>,
+        resolve_to_offset: &impl Fn(&Anchor) -> usize,
+    ) -> impl Iterator<Item = &Crease<Anchor>> {
+        let start = move |item: &CreaseItem| resolve_to_offset(&item.crease.range().start);
+        let first = self
+            .items
+            .partition_point(|item| start(item) < starts.start);
+        self.items[first..]
+            .iter()
+            .take_while(move |item| start(item) < starts.end)
+            .map(|item| &item.crease)
+    }
+
     pub fn creases_in_range<'a>(
         &'a self,
         range: Range<u32>,

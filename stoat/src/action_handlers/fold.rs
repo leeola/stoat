@@ -8,7 +8,7 @@
 use super::focused_editor_mut;
 use crate::{
     app::{Stoat, UpdateEffect},
-    display_map::{Crease, DisplaySnapshot, FoldPlaceholder},
+    display_map::{Crease, DisplaySnapshot, FoldPlaceholder, GutterNumbering},
     editor_state::{EditorId, EditorState},
     editor_view,
     selection::land_block_cursor,
@@ -31,6 +31,11 @@ const PARSING: &str = "parsing";
 /// of the tail, as [`structured::page_list_tail`] does, and the view follows
 /// the cursor down with that line. While the parse of an edit is out it sets
 /// the status `parsing` there instead.
+///
+/// Under `line:column` numbering a layout draws one line over many rows, so
+/// the fold goes by the cursor's byte rather than its line. The creases whose
+/// bytes, from the bracket before the start through the end, hold the cursor
+/// are the ones it picks among, as [`toggle_among`] picks.
 pub(super) fn toggle(stoat: &mut Stoat) -> UpdateEffect {
     let scrolloff = stoat.settings.scrolloff.unwrap_or(3);
     let doc = {
@@ -42,15 +47,27 @@ pub(super) fn toggle(stoat: &mut Stoat) -> UpdateEffect {
     };
     let snapshot = editor.display_map.snapshot();
 
-    let row = {
+    let cursor = {
         let buffer = snapshot.buffer_snapshot();
-        let rope = buffer.rope();
         let newest = editor.selections.newest_anchor();
         let tail = buffer.resolve_anchor(&newest.tail());
         let head = buffer.resolve_anchor(&newest.head());
-        rope.offset_to_point(cursor_offset(rope, tail, head)).row
+        cursor_offset(buffer.rope(), tail, head)
     };
 
+    if snapshot.gutter_numbering() == GutterNumbering::LineColumn {
+        let holding = creases_holding(&snapshot, cursor);
+        if !toggle_among(editor, &snapshot, &holding) {
+            stoat.set_status(NO_FOLD);
+        }
+        return UpdateEffect::Redraw;
+    }
+
+    let row = snapshot
+        .buffer_snapshot()
+        .rope()
+        .offset_to_point(cursor)
+        .row;
     if snapshot.is_line_folded(row) {
         unfold_row(editor, &snapshot, row);
         return UpdateEffect::Redraw;
@@ -79,17 +96,34 @@ pub(super) fn toggle(stoat: &mut Stoat) -> UpdateEffect {
     UpdateEffect::Redraw
 }
 
-/// Fold or unfold the crease that starts on buffer row `row` of `editor`, as
-/// [`toggle`] does with the cursor on that row.
+/// Fold or unfold the crease that opens on the display row that starts at real
+/// `offset` of `editor`, as [`toggle`] does with the cursor on that row.
 ///
-/// Answers whether a crease starts on the row. A row that starts none changes
+/// Answers whether a crease opens on the row. A row that opens none changes
 /// nothing.
-pub(crate) fn toggle_row(stoat: &mut Stoat, editor: EditorId, row: u32) -> bool {
+///
+/// Under line numbers a crease opens on the first row of the line it starts
+/// on. Under `line:column` numbering it opens on the row that shows its
+/// bracket, as [`DisplaySnapshot::crease_rows`] places it, and the gutter
+/// draws its arrow there.
+pub(crate) fn toggle_row(stoat: &mut Stoat, editor: EditorId, offset: usize) -> bool {
     let Some(editor) = stoat.active_workspace_mut().editors.get_mut(editor) else {
         return false;
     };
     let snapshot = editor.display_map.snapshot();
+    let point = snapshot.buffer_snapshot().rope().offset_to_point(offset);
 
+    if snapshot.gutter_numbering() == GutterNumbering::LineColumn {
+        let row = snapshot.buffer_to_display(point).row;
+        let opening: Vec<_> = snapshot
+            .crease_rows(row..row + 1)
+            .into_iter()
+            .map(|crease| (crease.range, crease.placeholder))
+            .collect();
+        return toggle_among(editor, &snapshot, &opening);
+    }
+
+    let row = point.row;
     // The innermost crease that holds a row starts on it whenever any crease
     // does, so this takes the crease the fold key takes on the row.
     let Some((range, placeholder)) =
@@ -126,6 +160,53 @@ fn unfold_row(editor: &mut EditorState, snapshot: &DisplaySnapshot, row: u32) {
     structured::drop_unfolded_tails(editor);
 }
 
+/// Unfold the outermost of `creases` that stands folded, or with none folded,
+/// fold the innermost, answering whether `creases` holds any.
+///
+/// `creases` holds the real range and placeholder of each of a nest of
+/// creases in the order of their starts, as the creases around one byte or on
+/// one row are. A fold hides the creases inside it, so it opens before any of
+/// them folds.
+fn toggle_among(
+    editor: &mut EditorState,
+    snapshot: &DisplaySnapshot,
+    creases: &[(Range<usize>, FoldPlaceholder)],
+) -> bool {
+    if let Some((folded, _)) = creases
+        .iter()
+        .find(|(range, _)| snapshot.fold_shown_at(range.start))
+    {
+        unfold_at(editor, snapshot, folded.start);
+        return true;
+    }
+
+    let Some((innermost, placeholder)) = creases
+        .iter()
+        .max_by_key(|(range, _)| (range.start, Reverse(range.end)))
+    else {
+        return false;
+    };
+    let rope = snapshot.buffer_snapshot().rope();
+    let range = rope.offset_to_point(innermost.start)..rope.offset_to_point(innermost.end);
+    fold_crease(editor, snapshot, range, placeholder.clone());
+    true
+}
+
+/// Open the fold of `editor` that starts at real `start`, leaving a fold
+/// inside it folded, and drop the record of a list tail whose fold opened.
+fn unfold_at(editor: &mut EditorState, snapshot: &DisplaySnapshot, start: usize) {
+    let rope = snapshot.buffer_snapshot().rope();
+
+    // The range holds the fold's first character alone. A fold nested inside
+    // starts past it and stays folded. A View Format fold over a blank there
+    // opens too, and comes back when the layout reinstalls for the fold
+    // version the unfold moves.
+    let first =
+        rope.offset_to_point(start)..rope.offset_to_point(rope.next_grapheme_boundary(start));
+    editor.display_map.unfold(vec![first]);
+    structured::drop_unfolded_tails(editor);
+}
+
 /// Fold `range` of `editor` behind `placeholder`, moving a cursor the fold
 /// hides to the range's start.
 fn fold_crease(
@@ -156,6 +237,37 @@ fn fold_crease(
                 false => selection.clone(),
             }
         });
+}
+
+/// The real range and placeholder of each inline crease whose bytes, from the
+/// character before its start through its end, hold real offset `cursor`, in
+/// the order of their starts.
+///
+/// The character before a crease's start is the bracket that opens it, and its
+/// end is where the closing bracket stands, so a cursor on either bracket holds
+/// the crease.
+fn creases_holding(
+    snapshot: &DisplaySnapshot,
+    cursor: usize,
+) -> Vec<(Range<usize>, FoldPlaceholder)> {
+    let buffer = snapshot.buffer_snapshot();
+    let offset = |anchor: &Anchor| buffer.resolve_anchor(anchor);
+
+    // A crease whose bracket is the character at the cursor starts just past
+    // it, the latest start that can hold the cursor.
+    let past = buffer.rope().next_grapheme_boundary(cursor);
+    snapshot
+        .crease_snapshot()
+        .creases_starting_in(0..past + 1, &offset)
+        .filter_map(|crease| match crease {
+            Crease::Inline {
+                range, placeholder, ..
+            } => Some((offset(&range.start)..offset(&range.end), placeholder)),
+            Crease::Block { .. } => None,
+        })
+        .filter(|(range, _)| cursor <= range.end)
+        .map(|(range, placeholder)| (range, placeholder.clone()))
+        .collect()
 }
 
 /// The range and placeholder of the crease that starts latest among those whose
