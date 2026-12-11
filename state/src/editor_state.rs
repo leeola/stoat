@@ -423,6 +423,13 @@ pub struct EditorState {
     /// this far under the last head row instead, and the pane's pool region
     /// starts its pages there too. Transient render state, not persisted.
     pub text_inset: u8,
+    /// Whether the last paint showed the buffer as a data file, as Structured
+    /// Text or as Text under its header strip.
+    ///
+    /// Such an editor fills its cursor line from `ui.cursorline.data` in place
+    /// of `ui.cursorline`, in the live paint and on its pooled pages. False
+    /// before the first paint. Transient render state, not persisted.
+    pub data_chrome: bool,
     /// The facts of the last document the structured store parsed from the
     /// editor's buffer, which the header strip of Structured Text reads.
     ///
@@ -548,6 +555,7 @@ impl EditorState {
             head_rows: 0,
             head_hits: Vec::new(),
             text_inset: 0,
+            data_chrome: false,
             parse: None,
             data_creases: (0, Vec::new()),
             list_tails: Vec::new(),

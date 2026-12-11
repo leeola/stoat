@@ -1288,6 +1288,10 @@ pub fn emit_smooth_scroll(stoat: &mut Stoat) {
         .chrome
         .as_ref()
         .and_then(|(_, chrome)| crate::render::paint::style_rgb(chrome.cursor_line));
+    let data_cursor_line_fill = stoat
+        .chrome
+        .as_ref()
+        .and_then(|(_, chrome)| crate::render::paint::style_rgb(chrome.data_cursor_line));
     let now_epoch = stoat_state::commit_picker::now_epoch(&stoat.executor);
     // A diff page draws its gutter as runs only when the page gutter colors and
     // the diff colors both resolve. The dim only fades the colors, so one answer
@@ -1420,7 +1424,10 @@ pub fn emit_smooth_scroll(stoat: &mut Stoat) {
         // none.
         let fill_line = cursor_line
             .filter(|_| split_gutter && !editor.diff_view && editor.conflict_view.is_none())
-            .zip(cursor_line_fill);
+            .zip(match editor.data_chrome {
+                true => data_cursor_line_fill,
+                false => cursor_line_fill,
+            });
         let decoration_version = match split_gutter {
             true => {
                 let mut hasher = DefaultHasher::new();

@@ -184,6 +184,15 @@ pub struct ResolvedChrome {
     /// The fill behind the focused plain editor's cursor line, or `None` when
     /// the theme gives `ui.cursorline` no background and the line takes none.
     pub cursor_line: Option<Color>,
+    /// The fill behind the cursor line of an editor that shows a data file,
+    /// from `ui.cursorline.data`, or from `ui.cursorline` where the theme
+    /// leaves that unset.
+    ///
+    /// See also:
+    /// - [`EditorState::data_chrome`] for which editors take it.
+    ///
+    /// [`EditorState::data_chrome`]: crate::editor_state::EditorState::data_chrome
+    pub data_cursor_line: Option<Color>,
 }
 
 /// The colors the Blame Column draws in, resolved once per theme.

@@ -6,7 +6,9 @@ use ratatui::{
 use std::{ops::Range, path::Path};
 use stoat::{
     EventLoop, action_handlers, apc_emit, buffer_lifecycle,
+    editor_state::EditorState,
     pane::View,
+    render::editor,
     table::TABLE_RUN_DEBOUNCE,
     test_fixture::drain_apc,
     test_harness::{self, TestHarness},
@@ -43,8 +45,10 @@ const ARROW: [u8; 3] = [0x5b, 0x61, 0x6d];
 const CURSOR_NUMBER: [u8; 3] = [0xdf, 0xe2, 0xe8];
 const GUTTER_RULE: [u8; 3] = [0x22, 0x25, 0x2b];
 
-/// ermine_night's fill of the cursor's line.
+/// ermine_night's fill of a plain file's cursor line, and of a data file's,
+/// the boards' `#1c2230`.
 const CURSOR_FILL: [u8; 3] = [0x1b, 0x1e, 0x24];
+const DATA_CURSOR_FILL: [u8; 3] = [0x1c, 0x22, 0x30];
 
 /// ermine_night's `ui.text.disabled`, the StructText board's `#5b616d`, which
 /// a quiet line-end note draws in.
@@ -161,6 +165,58 @@ fn inks(h: &TestHarness, line: &str) -> Vec<(char, Color)> {
         .iter()
         .map(|cell| (cell.symbol().chars().next().expect("a glyph"), cell.fg))
         .collect()
+}
+
+/// The background of each cell of the row that holds the focused editor's
+/// cursor in `h`'s frame, across the focused pane.
+///
+/// A cell reads `d` on the data fill, `f` on the plain fill, `b` on the editor
+/// surface, `c` on the cursor, and `?` on any other color. The lines above the
+/// cursor's must take a row each.
+fn cursor_row(h: &TestHarness) -> String {
+    let focused = focused_editor(h);
+    let (line, _) = editor::editor_cursor_position(focused).expect("the editor has a cursor");
+    let text = focused.text_rect.expect("the editor painted its text");
+    let y = text.y + (line - 1 - focused.scroll_row) as u16;
+    let rgb = |[r, g, b]: [u8; 3]| Color::Rgb(r, g, b);
+    let cursor = h.stoat.theme.cursor_style().bg;
+    let kind = |color: Color| match color {
+        color if color == rgb(DATA_CURSOR_FILL) => 'd',
+        color if color == rgb(CURSOR_FILL) => 'f',
+        color if color == rgb(SURFACE) => 'b',
+        color if Some(color) == cursor => 'c',
+        _ => '?',
+    };
+    let buf = h.rendered_buffer();
+    let area = focused_area(h);
+    (area.left()..area.right())
+        .map(|x| kind(buf[(x, y)].bg))
+        .collect()
+}
+
+/// The row [`cursor_row`] reads when the fill `fill` covers the row across
+/// `h`'s focused pane, all but the cursor's cell.
+fn filled(h: &TestHarness, fill: char) -> String {
+    let focused = focused_editor(h);
+    let (_, col) = editor::editor_cursor_position(focused).expect("the editor has a cursor");
+    let text = focused.text_rect.expect("the editor painted its text");
+    let area = focused_area(h);
+    let cursor = (text.x - area.x) as usize + col as usize - 1;
+    let fill = fill.to_string();
+    format!(
+        "{}c{}",
+        fill.repeat(cursor),
+        fill.repeat(area.width as usize - cursor - 1)
+    )
+}
+
+/// The editor of `h`'s focused pane.
+fn focused_editor(h: &TestHarness) -> &EditorState {
+    let ws = h.stoat.active_workspace();
+    let View::Editor(id) = ws.panes.pane(ws.panes.focus()).view else {
+        panic!("the focused pane shows no editor");
+    };
+    &ws.editors[id]
 }
 
 /// `runs` a glyph at a time, each glyph in its run's color, blanks left out.
@@ -286,6 +342,27 @@ fn default_dark_mutes_quotes_and_reds_stray_bytes() {
         ],
         [('"', muted), ('"', muted), ('@', red)],
     );
+}
+
+/// A json file fills its cursor line in the boards' blue-black, across the
+/// gutter and the text, in Data View and in Text alike.
+#[test]
+fn the_cursor_line_of_a_json_file_fills_in_the_data_color() {
+    let mut h = shown("orders.json", ORDER);
+    assert_eq!(cursor_row(&h), filled(&h, 'd'), "Data View");
+    h.type_keys("space T t");
+    h.settle();
+    h.snapshot();
+
+    assert_eq!(cursor_row(&h), filled(&h, 'd'), "Text");
+}
+
+/// A file that is not data fills its cursor line in the plain fill.
+#[test]
+fn a_rust_file_keeps_the_plain_cursor_line() {
+    let h = shown("main.rs", "fn main() {}\n");
+
+    assert_eq!(cursor_row(&h), filled(&h, 'f'));
 }
 
 /// Under pixel rows a json file's Structured strip boxes its lit word 3 px down
@@ -968,12 +1045,59 @@ fn a_pooled_page_sets_the_same_arrow_lane() {
     apc_emit::emit_smooth_scroll(&mut h.stoat);
     h.settle();
     let page = first_page(drain_apc(&mut rx), focused_pool(&h));
-    let fill = (0, focused_area(&h).width * 16, CURSOR_FILL);
+    let fill = (0, focused_area(&h).width * 16, DATA_CURSOR_FILL);
     let (runs, rule) = order_gutter();
 
     assert_eq!(
         gutter_marks(unbatched(page), [0, 0]),
         (runs, [vec![fill], rule].concat()),
+    );
+}
+
+/// A pooled page of a file that is not data fills its cursor line in the plain
+/// fill.
+#[test]
+fn a_plain_file_s_pooled_page_keeps_the_plain_fill() {
+    let mut h = in_pixels(120, "main.rs", b"fn main() {}\n");
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    h.stoat.set_apc_tx(tx);
+
+    apc_emit::emit_smooth_scroll(&mut h.stoat);
+    h.settle();
+    let page = first_page(drain_apc(&mut rx), focused_pool(&h));
+    let fill = (0, focused_area(&h).width * 16, CURSOR_FILL);
+
+    assert_eq!(
+        gutter_marks(unbatched(page), [0, 0]),
+        (
+            vec![(44..60, "1".to_string(), MUTED)],
+            vec![fill, (91, 1, GUTTER_RULE)],
+        ),
+    );
+}
+
+/// The live gutter boxes the number of a data file's cursor line in the data
+/// fill, as the line's cells take it.
+#[test]
+fn the_cursor_number_of_a_data_file_stands_on_the_data_fill() {
+    let h = structured_in_pixels();
+    let left = focused_area(&h).x as i16 * 16;
+    let [_, text_y] = text_origin(&h);
+    let commands = unbatched(decode_stream(&h.stoat.apc_scene.all_bytes()));
+    let boxes: Vec<_> = marks_at(commands, [left, text_y])
+        .into_iter()
+        .filter_map(|(_, command)| match command {
+            Command::TextRun(run) if run.col < LANE_TEXT => Some((run.text, run.bg)),
+            _ => None,
+        })
+        .collect();
+
+    assert_eq!(
+        boxes,
+        [
+            ("1".to_string(), Some(DATA_CURSOR_FILL)),
+            ("\u{25be}".to_string(), Some(DATA_CURSOR_FILL)),
+        ],
     );
 }
 

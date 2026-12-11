@@ -75,6 +75,9 @@ const WASH: [u8; 3] = [0x2a, 0x3c, 0x5a];
 const TAB_WASH: [u8; 3] = [0x24, 0x35, 0x52];
 const CURSOR_SECONDARY: [u8; 3] = [0x8a, 0x90, 0x9c];
 const CURSOR_LINE: [u8; 3] = [0x1b, 0x1e, 0x24];
+/// The cursor line's fill in an editor that shows a data file,
+/// `ui.cursorline.data`.
+const DATA_CURSOR_LINE: [u8; 3] = [0x1c, 0x22, 0x30];
 const READONLY_FRAME: [u8; 3] = [0x8a, 0x76, 0x50];
 /// The solid ring of a DuckDB relation's table, `ui.table.frame.duck`.
 const DUCK_FRAME: [u8; 3] = [0x2f, 0x5a, 0x61];
@@ -4884,7 +4887,7 @@ fn the_text_strip_sets_its_first_row_27_pixels_under_the_pane_top() {
         &shot,
         &mut home,
         (x, 63, width, height),
-        CURSOR_LINE,
+        DATA_CURSOR_LINE,
         "first_text_row",
     );
     let half = height / 2;
@@ -4892,11 +4895,11 @@ fn the_text_strip_sets_its_first_row_27_pixels_under_the_pane_top() {
         ("pixel row 62 reads the base", pixel(&shot, x, 62) == BASE),
         (
             "pixel row 63 reads the cursor line",
-            pixel(&shot, x, 63) == CURSOR_LINE,
+            pixel(&shot, x, 63) == DATA_CURSOR_LINE,
         ),
         (
             "pixel row 80 reads the cursor line",
-            pixel(&shot, x, 80) == CURSOR_LINE,
+            pixel(&shot, x, 80) == DATA_CURSOR_LINE,
         ),
         ("pixel row 81 reads the base", pixel(&shot, x, 81) == BASE),
         ("the header's ink in the risen row", ink(63, height) > 0),
@@ -4950,7 +4953,7 @@ fn a_text_strip_float_sets_its_first_row_27_pixels_under_its_body_top() {
         &shot,
         &mut home,
         (x, 189, width, height),
-        CURSOR_LINE,
+        DATA_CURSOR_LINE,
         "first_float_row",
     );
     let half = height / 2;
@@ -4958,11 +4961,11 @@ fn a_text_strip_float_sets_its_first_row_27_pixels_under_its_body_top() {
         ("pixel row 188 reads the base", pixel(&shot, x, 188) == BASE),
         (
             "pixel row 189 reads the cursor line",
-            pixel(&shot, x, 189) == CURSOR_LINE,
+            pixel(&shot, x, 189) == DATA_CURSOR_LINE,
         ),
         (
             "pixel row 206 reads the cursor line",
-            pixel(&shot, x, 206) == CURSOR_LINE,
+            pixel(&shot, x, 206) == DATA_CURSOR_LINE,
         ),
         ("pixel row 207 reads the base", pixel(&shot, x, 207) == BASE),
         (
@@ -5011,7 +5014,7 @@ fn the_blame_card_stands_4_px_under_a_risen_cursor_line() {
     let checks = [
         (
             "pixel row 170 reads the cursor line",
-            pixels_of(&shot, (x, 170, width, 1), CURSOR_LINE) == width as usize,
+            pixels_of(&shot, (x, 170, width, 1), DATA_CURSOR_LINE) == width as usize,
         ),
         (
             "the pixel rows 171 to 174 read the base",

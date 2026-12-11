@@ -4060,6 +4060,7 @@ fn paint_query(
         diff_marks: frame.chrome.diff_marks,
         blame: frame.chrome.blame.clone(),
         cursor_line: frame.chrome.cursor_line,
+        data_cursor_line: frame.chrome.data_cursor_line,
     });
     let editor_focused = focused && state.focus == TableFocus::Query;
     editor::render_editor_with_overlay(

@@ -193,8 +193,9 @@ pub fn render_editor(
 ///
 /// With `cursor_line`, a focused plain editor fills every row of its cursor
 /// line in `ui.cursorline`, from the pane's left edge to the text's right edge.
-/// A cell with a background of its own keeps it, such as a selection wash, a
-/// search match, or an inlay hint.
+/// An editor that [`EditorState::data_chrome`] marks as showing a data file
+/// fills it in `ui.cursorline.data` instead. A cell with a background of its
+/// own keeps it, such as a selection wash, a search match, or an inlay hint.
 #[allow(clippy::too_many_arguments)]
 pub fn render_editor_with_overlay(
     editor: &mut EditorState,
@@ -401,10 +402,15 @@ pub fn render_editor_with_overlay(
             );
             rope.offset_to_point(cursor).row + 1
         });
-    // The 1-based line the paint fills, which the gutter's runs composite over.
-    let fill_line = (cursor_line && is_focused && chrome.cursor_line.is_some())
-        .then(|| editor_cursor_position(editor).map(|(line, _)| line))
-        .flatten();
+    let line_fill = match editor.data_chrome {
+        true => chrome.data_cursor_line,
+        false => chrome.cursor_line,
+    };
+    // The 1-based line the paint fills and its fill, which the gutter's runs
+    // composite over.
+    let fill_line = line_fill
+        .filter(|_| cursor_line && is_focused)
+        .and_then(|fill| editor_cursor_position(editor).map(|(line, _)| (line, fill)));
 
     let severity_version = diagnostic_info.map_or(0, |(path, set)| set.version_for(path));
 
@@ -656,7 +662,7 @@ pub fn render_editor_with_overlay(
         scene.is_some() && delegates_cursor,
     );
 
-    if let (Some(line), Some(fill)) = (fill_line, chrome.cursor_line) {
+    if let Some((line, fill)) = fill_line {
         let rows = line_display_rows(&snapshot, line);
         let shown = rows.start.max(editor.scroll_row)..rows.end.min(end_row);
         let top = |row: u32| content_area.y + (row - editor.scroll_row) as u16;
@@ -1562,6 +1568,9 @@ pub fn resolve_chrome(theme: &Theme) -> ResolvedChrome {
         cursor_line: theme
             .try_get(stoat_state::theme::scope::UI_CURSORLINE)
             .and_then(|style| style.bg),
+        data_cursor_line: theme
+            .try_get(stoat_state::theme::scope::UI_CURSORLINE_DATA)
+            .and_then(|style| style.bg),
     }
 }
 
@@ -2359,8 +2368,8 @@ fn gutter_scene_key(
 /// numbers and a one-column severity mark styled from the theme, so the numbers
 /// still show.
 ///
-/// `fill_line` is the 1-based cursor line whose rows the editor fills, whose
-/// rich runs then composite over the fill.
+/// `fill_line` is the 1-based cursor line whose rows the editor fills and the
+/// color it fills them in. The line's rich runs composite over that fill.
 #[allow(clippy::too_many_arguments)]
 fn draw_line_number_gutter(
     snapshot: &DisplaySnapshot,
@@ -2371,7 +2380,7 @@ fn draw_line_number_gutter(
     theme: &Theme,
     chrome: &ResolvedChrome,
     current_line: Option<u32>,
-    fill_line: Option<u32>,
+    fill_line: Option<(u32, Color)>,
     severity_version: u64,
     fold_lane: bool,
     cache: &mut Option<GutterGeometryCache>,
@@ -2437,9 +2446,9 @@ fn draw_line_number_gutter(
     if let Some((colors, ink, _)) = gutter_rgb {
         // The pane's fade dims the filled cells toward the gutter background
         // as `dimmed` dims the gutter's colors, so the runs' boxes fade alike.
-        let cursor_fill = fill_line
-            .zip(style_rgb(chrome.cursor_line))
-            .map(|(line, fill)| (line, dim_rgb(fill, ink.bg, dim)));
+        let cursor_fill = fill_line.and_then(|(line, fill)| {
+            style_rgb(Some(fill)).map(|fill| (line, dim_rgb(fill, ink.bg, dim)))
+        });
         let lines_key = gutter_lines_key(
             geometry_key,
             current_line,

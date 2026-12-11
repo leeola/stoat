@@ -247,12 +247,13 @@ pub(crate) fn render_pane(
                 // A data file shown as Text or as Structured Text keeps the head
                 // rows for its header strip, while the pane holds a row of text
                 // under them.
-                let strip =
-                    data_strip::model(editor, buffers, frame.data_view_open).and_then(|model| {
-                        let metrics = data_strip::metrics(theme, scene);
-                        let head = head_reserve(data_strip::HEAD_PX, metrics);
-                        (head.1 < content_area.height).then_some((model, metrics))
-                    });
+                let model = data_strip::model(editor, buffers, frame.data_view_open);
+                editor.data_chrome = model.is_some();
+                let strip = model.and_then(|model| {
+                    let metrics = data_strip::metrics(theme, scene);
+                    let head = head_reserve(data_strip::HEAD_PX, metrics);
+                    (head.1 < content_area.height).then_some((model, metrics))
+                });
                 (editor.head_px, editor.head_rows) =
                     strip.as_ref().map_or((0, 0), |(_, metrics)| {
                         head_reserve(data_strip::HEAD_PX, *metrics)

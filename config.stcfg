@@ -315,6 +315,7 @@ theme ermine_night inherits default_dark {
     let tab_wash         = "#243552";
     let cursor_secondary = "#8a909c";
     let cursor_line      = "#1b1e24";
+    let cursor_line_data = "#1c2230";
     let divider          = "#22252b";
     let guide            = "#272b33";
     let scroll_thumb     = "#4a505c";
@@ -405,6 +406,7 @@ theme ermine_night inherits default_dark {
     ui.selection.editor.bg = wash;
     ui.cursor              = { fg: base, bg: cursor_secondary, modifiers: [] };
     ui.cursorline.bg       = cursor_line;
+    ui.cursorline.data.bg  = cursor_line_data;
     ui.virtual.inlay       = { fg: dim, bg: hover, modifiers: [italic] };
     ui.virtual.wrap.fg     = disabled;
     ui.virtual.indent_guide.fg = guide;

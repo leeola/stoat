@@ -834,6 +834,12 @@ pub mod scope {
     /// across its gutter. A theme that gives it no background fills no line.
     pub const UI_CURSORLINE: &str = "ui.cursorline";
 
+    /// The fill behind the cursor line of an editor that shows a data file,
+    /// as Structured Text or as Text under its header strip.
+    ///
+    /// A theme that leaves it unset fills the line in [`UI_CURSORLINE`].
+    pub const UI_CURSORLINE_DATA: &str = "ui.cursorline.data";
+
     pub const UI_SELECTION: &str = "ui.selection";
     pub const UI_SELECTION_EDITOR: &str = "ui.selection.editor";
     pub const UI_SELECTION_REVERSED: &str = "ui.selection.reversed";
