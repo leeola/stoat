@@ -7,6 +7,7 @@ pub mod commits;
 pub mod completion;
 pub(crate) mod conflict;
 pub mod conflict_view;
+mod data;
 pub mod diff_changes;
 pub mod diff_nav;
 pub mod file;
@@ -713,6 +714,8 @@ pub fn dispatch(stoat: &mut Stoat, action: &dyn Action) -> UpdateEffect {
         ActionKind::ShowDataView => table::set_presentation(stoat, Some(Presentation::DataView)),
         ActionKind::ShowText => table::set_presentation(stoat, Some(Presentation::Text)),
         ActionKind::CycleDataView => table::cycle_view(stoat),
+        ActionKind::ApplyDataFix => data::fix(stoat, false),
+        ActionKind::ApplyDataFixes => data::fix(stoat, true),
         ActionKind::TableDown => table::step(stoat, 1, 0),
         ActionKind::TableUp => table::step(stoat, -1, 0),
         ActionKind::TableLeft => table::step(stoat, 0, -1),

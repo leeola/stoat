@@ -38,7 +38,7 @@ const NOT_ON_A_COLUMN: &str = "join picks a column of the grid";
 
 /// The status of a Data View key on a focus that shows no data file in Data
 /// View.
-const NO_DATA_VIEW: &str = "no data view for this file";
+pub(super) const NO_DATA_VIEW: &str = "no data view for this file";
 
 /// The status of the view cycle on a CSV or TSV file or a database's relation,
 /// whose Data View is its grid alone.

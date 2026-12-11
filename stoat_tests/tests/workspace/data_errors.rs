@@ -9,12 +9,51 @@ use stoat::{
     structured, table,
     test_harness::{TestHarness, editor},
 };
-use stoat_action::{FocusLeft, SaveBuffer, ShowDataView, ShowText, SplitRight, TableView};
+use stoat_action::{
+    ApplyDataFix, ApplyDataFixes, FocusLeft, SaveBuffer, ShowDataView, ShowText, SplitRight,
+    TableView,
+};
 use stoat_text::Point;
 
 /// A JSON object missing the comma after its first entry, with a trailing
 /// comma after its last.
 const ERRORS: &str = "{\"a\": 1 \"b\": 2,}";
+
+/// The settings file of the StructTextErrors board, which breaks JSON nine
+/// times and holds one comment.
+const BOARD: &str = r#"{
+  "name": "stoat",
+  "version": "0.4.0",
+  "features": ["diff", "tables", "ron",],
+  "editor": {
+    "tab_width": 4
+    "line_numbers": "relative",
+    'theme': "ermine_night",
+    wrap: true,
+  },
+  // local overrides
+  "limits": { "max_files": 2_000, "timeout": .5 },
+  "motd": "welcome to
+  "owner": "lee"
+"#;
+
+/// [`BOARD`] with its seven safe fixes written. The unterminated string and
+/// the missing closer, whose fixes are guesses, stay as the board has them.
+const REPAIRED: &str = r#"{
+  "name": "stoat",
+  "version": "0.4.0",
+  "features": ["diff", "tables", "ron"],
+  "editor": {
+    "tab_width": 4,
+    "line_numbers": "relative",
+    "theme": "ermine_night",
+    "wrap": true
+  },
+  // local overrides
+  "limits": { "max_files": 2000, "timeout": 0.5 },
+  "motd": "welcome to
+  "owner": "lee"
+"#;
 
 /// A diagnostic as its range, its severity, and its message.
 type Published = (LspRange, Option<DiagnosticSeverity>, String);
@@ -89,6 +128,16 @@ fn focused_text(h: &TestHarness) -> String {
     let buffer = ws.focused_buffer().expect("a buffer");
     let source = ws.buffers.get(buffer).expect("the buffer");
     source.read().expect("poisoned").rope().to_string()
+}
+
+/// The focused buffer's text with the status line's message.
+fn outcome(h: &TestHarness) -> (String, Option<String>) {
+    (focused_text(h), h.stoat.pending_message.clone())
+}
+
+/// An [`outcome`] of `text` under the status `status`.
+fn told(text: &str, status: &str) -> (String, Option<String>) {
+    (text.to_string(), Some(status.to_string()))
 }
 
 /// The bytes of the focused buffer that each diagnostic standing for `path`
@@ -314,5 +363,184 @@ fn saving_a_file_with_errors_writes_its_bytes_unchanged() {
     assert_eq!(
         (String::from_utf8(written), focused_text(&h)),
         (Ok(typed.clone()), typed),
+    );
+}
+
+#[test]
+fn the_fix_chord_removes_a_trailing_comma_and_one_undo_restores_it() {
+    let mut h = TestHarness::with_size(120, 30);
+    open(&mut h, "t.json", "[1, 2,]");
+    h.type_keys("space T a");
+    let fixed = outcome(&h);
+    h.type_keys("u");
+
+    assert_eq!(
+        (fixed, focused_text(&h)),
+        (told("[1, 2]", "fixed 1"), "[1, 2,]".to_string()),
+    );
+}
+
+#[test]
+fn fix_all_applies_every_safe_fix_in_one_undo_step() {
+    let mut h = TestHarness::with_size(120, 30);
+    open(&mut h, "board.json", BOARD);
+    h.type_keys("space T A");
+    let fixed = outcome(&h);
+    h.type_keys("u");
+
+    assert_eq!(
+        (fixed, focused_text(&h)),
+        (told(REPAIRED, "fixed 7"), BOARD.to_string()),
+    );
+}
+
+#[test]
+fn a_fix_on_a_read_only_buffer_sets_a_status_and_changes_nothing() {
+    let mut h = TestHarness::with_size(120, 30);
+    let path = h.write_file("t.json", "[1, 2,]");
+    h.fake_fs().set_read_only(&path, true);
+    h.open_file(&path);
+    h.settle();
+    h.type_keys("space T a");
+    let line = outcome(&h);
+    h.type_keys("space T A");
+
+    let refused = told("[1, 2,]", "read only");
+    assert_eq!([line, outcome(&h)], [refused.clone(), refused]);
+}
+
+#[test]
+fn the_fix_chord_fixes_the_cursor_line_alone() {
+    let mut h = TestHarness::with_size(120, 30);
+    open(&mut h, "t.json", "{\n  \"a\": [1,],\n  \"b\": [2,]\n}");
+    h.type_keys("j j space T a");
+
+    assert_eq!(
+        outcome(&h),
+        told("{\n  \"a\": [1,],\n  \"b\": [2]\n}", "fixed 1"),
+    );
+}
+
+/// The two broken rules of `+.5` share one respelling, which the chord
+/// writes once.
+#[test]
+fn a_fix_two_problems_share_is_written_once() {
+    let mut h = TestHarness::with_size(120, 30);
+    open(&mut h, "t.json", "{\"t\": +.5}");
+    h.type_keys("space T a");
+
+    assert_eq!(outcome(&h), told("{\"t\": 0.5}", "fixed 1"));
+}
+
+/// A line that misses two closers at one offset takes one per press, and
+/// the next parse places the other.
+#[test]
+fn closers_at_one_offset_land_one_press_at_a_time() {
+    let mut h = TestHarness::with_size(120, 30);
+    open(&mut h, "t.json", "[{\"a\": 1");
+    h.type_keys("space T a");
+    let first = outcome(&h);
+    h.settle();
+    h.advance_clock(table::TABLE_RUN_DEBOUNCE);
+    h.type_keys("space T a");
+
+    assert_eq!(
+        [first, outcome(&h)],
+        [
+            told("[{\"a\": 1}", "fixed 1"),
+            told("[{\"a\": 1}]", "fixed 1")
+        ],
+    );
+}
+
+/// A fix in an insert session is an undo step of its own, and the session
+/// goes on collecting what is typed after it.
+#[test]
+fn a_fix_mid_insert_is_an_undo_step_of_its_own() {
+    let mut h = TestHarness::with_size(120, 30);
+    open(&mut h, "t.json", "[1, 2,]");
+    h.type_keys("i space");
+    h.settle();
+    h.advance_clock(table::TABLE_RUN_DEBOUNCE);
+    action_handlers::dispatch(&mut h.stoat, &ApplyDataFix);
+    h.type_keys("space space Escape");
+    let undone: Vec<String> = (0..3)
+        .map(|_| {
+            h.type_keys("u");
+            focused_text(&h)
+        })
+        .collect();
+
+    assert_eq!(undone, [" [1, 2]", " [1, 2,]", "[1, 2,]"]);
+}
+
+#[test]
+fn a_line_with_no_problem_sets_a_status() {
+    let mut h = TestHarness::with_size(120, 30);
+    open(&mut h, "t.json", "[\n  1,\n]");
+    h.type_keys("space T a");
+
+    assert_eq!(outcome(&h), told("[\n  1,\n]", "no fix on this line"));
+}
+
+/// A guessed fix, such as where a missing closer belongs, is left to the key
+/// of its line.
+#[test]
+fn fix_all_leaves_a_guess_to_the_line_key() {
+    let mut h = TestHarness::with_size(120, 30);
+    open(&mut h, "t.json", "{\"a\": 1");
+    h.type_keys("space T A");
+    let all = outcome(&h);
+    h.type_keys("space T a");
+
+    assert_eq!(
+        [all, outcome(&h)],
+        [
+            told("{\"a\": 1", "no safe fixes"),
+            told("{\"a\": 1}", "fixed 1")
+        ],
+    );
+}
+
+/// While the parse of an edit is out, the last parse's fixes hold the
+/// offsets of the text before the edit, so neither key writes them.
+#[test]
+fn a_fix_while_an_edit_parses_sets_a_status() {
+    let mut h = TestHarness::with_size(120, 30);
+    open(&mut h, "t.json", "[1, 2,]");
+    edit(&h, 0..0, " ");
+    h.settle();
+    action_handlers::dispatch(&mut h.stoat, &ApplyDataFix);
+    let line = outcome(&h);
+    action_handlers::dispatch(&mut h.stoat, &ApplyDataFixes);
+
+    let refused = told(" [1, 2,]", "parsing");
+    assert_eq!([line, outcome(&h)], [refused.clone(), refused]);
+}
+
+#[test]
+fn a_fix_on_a_file_shown_as_text_sets_a_status() {
+    let mut h = TestHarness::with_size(120, 30);
+    open(&mut h, "t.json", "[1, 2,]");
+    action_handlers::dispatch(&mut h.stoat, &ShowText);
+    h.settle();
+    h.type_keys("space T a");
+
+    assert_eq!(outcome(&h), told("[1, 2,]", "no data view for this file"));
+}
+
+/// A changes view's excerpt edits a CSV file's buffer, which Data View shows
+/// as its table and no parse of problems reads, so the excerpt has no fixes.
+#[test]
+fn a_fix_in_a_csv_excerpt_sets_a_status() {
+    let mut h = TestHarness::with_size(120, 30);
+    h.stage_review_scenario("/repo", &[("t.csv", "a,b\n1,2\n", "a,b\n1,2,3\n")]);
+    h.cover_with_diff_changes(false);
+    h.settle_diff_jobs();
+    action_handlers::dispatch(&mut h.stoat, &ApplyDataFix);
+
+    assert_eq!(
+        outcome(&h),
+        told("a,b\n1,2,3\n", "no data view for this file")
     );
 }

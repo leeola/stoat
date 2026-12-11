@@ -620,6 +620,8 @@ action_kinds! {
     ShowDataView,
     ShowText,
     CycleDataView,
+    ApplyDataFix,
+    ApplyDataFixes,
     TableCellEdit,
     TableCellCancel,
     TableCellCommit,

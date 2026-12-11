@@ -60,3 +60,36 @@ define_action!(
      shown as plain text or that is not data, it sets a status that says so.",
     ActionPriority::Common
 );
+
+define_action!(
+    ApplyDataFixDef,
+    ApplyDataFix,
+    "ApplyDataFix",
+    ActionKind::ApplyDataFix,
+    "apply the fix on the cursor line",
+    "Apply the fixes that the problems starting on the cursor's line offer, \
+     in the focused JSON, NDJSON, RON, or YAML file shown in Data View, as \
+     one undo step. These are the fixes the chip beside the line's note \
+     shows, a guess such as where a missing closer belongs included. The \
+     status then reads how many edits it made. A read-only file, a parse of \
+     the latest edit still out, a line with no fix, and a focus that shows \
+     no such file in Data View each set a status that says so.",
+    ActionPriority::Common
+);
+
+define_action!(
+    ApplyDataFixesDef,
+    ApplyDataFixes,
+    "ApplyDataFixes",
+    ActionKind::ApplyDataFixes,
+    "apply every safe fix",
+    "Apply every safe fix of the focused JSON, NDJSON, RON, or YAML file \
+     shown in Data View as one undo step. A safe fix writes what the text \
+     certainly means, as the removal of a trailing comma does, and a fix \
+     that guesses, such as where a missing closer belongs, waits for its \
+     line's own fix key. The status then reads how many edits it made. A \
+     read-only file, a parse of the latest edit still out, a file with no \
+     safe fix, and a focus that shows no such file in Data View each set a \
+     status that says so.",
+    ActionPriority::Common
+);
