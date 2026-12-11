@@ -6,6 +6,7 @@ mod agent_ipc;
 mod auto_reload;
 mod buffer_lifecycle;
 mod completion_e2e;
+mod data_errors;
 mod dump;
 mod dump_save;
 mod floats;

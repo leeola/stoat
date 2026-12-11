@@ -31,22 +31,30 @@
 //!
 //! The same marks hold how deep the document nests on each line, which the
 //! editors draw as indent guides.
+//!
+//! The document's errors and warnings stand in the workspace's diagnostics
+//! while an editor shows the file in Data View, under the source `data`, so
+//! its editors underline them, their gutters mark the lines, and the
+//! diagnostic keys walk them. A note stands nowhere.
 
 use crate::{
     app::Stoat,
     buffer::{BufferId, SharedBuffer, TextBufferSnapshot},
     data_view::{self, DataFormat, Presentation},
     data_yaml,
+    diagnostics::{DiagnosticSet, PublishedSpan},
     display_map::{
         BufferSemanticTokens, Crease, DEFAULT_TAB_SIZE, DisplaySnapshot, FoldId, FoldPlaceholder,
         HighlightStyleInterner, InlayPoint, syntax_theme::SyntaxStyles,
     },
     editor_state::{EditorId, EditorState},
+    host::OffsetEncoding,
     line_marks::{LineMarks, LineNote, NoteKind},
-    lsp::{pending::Pending, semantic_tokens},
+    lsp::{pending::Pending, semantic_tokens, util},
     table::{self, SourceFormat, TABLE_RUN_DEBOUNCE},
     workspace::Workspace,
 };
+use lsp_types::{Diagnostic, DiagnosticSeverity, Range as LspRange};
 use slotmap::SlotMap;
 use std::{
     any::TypeId,
@@ -55,7 +63,7 @@ use std::{
     hash::{DefaultHasher, Hash, Hasher},
     iter, mem,
     ops::Range,
-    path::Path,
+    path::{Path, PathBuf},
     sync::Arc,
 };
 use stoat_config::DataOpen;
@@ -104,6 +112,11 @@ const SCHEMA_NOTE_MARK: &str = "\u{25b2} ";
 /// The columns between two indent guides of a text whose indentation shows
 /// no unit, the step of a two-space file.
 const FALLBACK_INDENT: u32 = 2;
+
+/// The source a document's problems stand under in the workspace's
+/// diagnostics, which each of their diagnostics also carries as its
+/// `source`.
+const DATA_SOURCE: &str = "data";
 
 /// The last document of each structured buffer that a view of the workspace
 /// reads.
@@ -203,6 +216,15 @@ struct Entry {
     /// The line notes of the last document, which each editor of the buffer
     /// draws while one shows the buffer in Data View.
     marks: Option<Arc<LineMarks>>,
+    /// The diagnostics of the last document's problems, which stand in the
+    /// workspace's diagnostics while an editor shows the buffer in Data View.
+    problems: Option<Problems>,
+    /// The path the problems stand published under, or `None` while they
+    /// stand nowhere.
+    ///
+    /// The store clears this path when the buffer leaves Data View, so a
+    /// buffer whose path moved or went away clears what it published.
+    published: Option<PathBuf>,
     /// Whether an editor showed the buffer in Data View at the last pump.
     shown: bool,
     /// The parse that is out, which answers with the version it parsed.
@@ -215,13 +237,22 @@ struct Entry {
 }
 
 /// A document a parse read, with the token channel of its text, its facts,
-/// its fold ranges, and its line notes.
+/// its fold ranges, its line notes, and the diagnostics of its problems.
 struct Parsed {
     doc: Arc<Doc>,
     channel: BufferSemanticTokens,
     facts: ParseFacts,
     folds: Folds,
     marks: LineMarks,
+    problems: Problems,
+}
+
+/// The diagnostics of a document's errors and warnings, each with its span
+/// anchored in the text the document was read from.
+struct Problems {
+    diagnostics: Vec<Diagnostic>,
+    /// One per entry of `diagnostics`, in the same order.
+    spans: Vec<PublishedSpan>,
 }
 
 /// The fold ranges of one document, anchored in the text it was read from.
@@ -375,8 +406,8 @@ impl Entry {
     /// Takes in the parse that landed, answering whether one did.
     ///
     /// A parse that read the text replaces the document, its channel, its
-    /// facts, its fold ranges, and its notes, and one that failed leaves them
-    /// in place.
+    /// facts, its fold ranges, its notes, and its problems, and one that
+    /// failed leaves them in place.
     fn land(&mut self, redraw: &Arc<Notify>) -> bool {
         let Some((version, parsed)) = self.job.poll(redraw) else {
             return false;
@@ -387,6 +418,7 @@ impl Entry {
             facts,
             folds,
             marks,
+            problems,
         }) = parsed
         {
             self.doc = Some((version, doc));
@@ -394,8 +426,40 @@ impl Entry {
             self.facts = Some(Arc::new(facts));
             self.folds = Some(folds);
             self.marks = Some(Arc::new(marks));
+            self.problems = Some(problems);
         }
         true
+    }
+
+    /// Brings what the buffer publishes in `diagnostics` in line with whether
+    /// an editor shows it in Data View.
+    ///
+    /// While one does, the last document's problems stand under `path`, and
+    /// a landing publishes them again. Once none does, they clear. A call that
+    /// would publish what already stands leaves the set alone, since every
+    /// publish moves the set's versions and the caches that watch them.
+    fn publish(&mut self, diagnostics: &mut DiagnosticSet, path: &Path, shown: bool, landed: bool) {
+        let standing = self.published.as_deref() == Some(path);
+        if let Some(published) = self
+            .published
+            .take_if(|published| !shown || published != path)
+        {
+            clear(diagnostics, published);
+        }
+        let Some(problems) = self
+            .problems
+            .as_ref()
+            .filter(|_| shown && (landed || !standing))
+        else {
+            return;
+        };
+        diagnostics.replace_from_server(
+            path.to_path_buf(),
+            DATA_SOURCE.into(),
+            problems.diagnostics.clone(),
+            problems.spans.clone(),
+        );
+        self.published = Some(path.to_path_buf());
     }
 
     /// Starts the parse the text of `source` wants, answering whether one
@@ -437,9 +501,10 @@ impl Entry {
     ///
     /// The document comes back marked with the version it was parsed from, so
     /// a write computed over it records the text it read. Its channel, its
-    /// fold ranges, and its notes are anchored in that same text, so the
-    /// colors land on their tokens and the ranges and notes on their
-    /// containers however the buffer moved since.
+    /// fold ranges, its notes, and its problems are anchored in that same
+    /// text, so the colors land on their tokens, the ranges and notes on their
+    /// containers, and each problem on its bytes however the buffer moved
+    /// since.
     fn start(
         &mut self,
         source: &SharedBuffer,
@@ -466,12 +531,14 @@ impl Entry {
                 let facts = ParseFacts::of(&doc, format);
                 let folds = Folds::of(&doc, &snapshot);
                 let marks = doc_marks(&doc, &snapshot, version);
+                let problems = problems_of(&doc, &snapshot);
                 Parsed {
                     doc,
                     channel,
                     facts,
                     folds,
                     marks,
+                    problems,
                 }
             });
             (version, parsed)
@@ -540,6 +607,12 @@ impl Folds {
 /// also draws the line notes of the last document, and it gives them up when
 /// the buffer turns away or leaves the store.
 ///
+/// While an editor shows the buffer in Data View, the last document's errors
+/// and warnings also stand in the diagnostics of the buffer's path under the
+/// source `data`, so its editors underline them and the diagnostic keys walk
+/// them. Each landing replaces them, and they clear when the buffer turns
+/// away or leaves the store.
+///
 /// Answers whether a parse started or landed, so a caller that drives the
 /// pumps to rest runs a started parse to its landing.
 pub fn pump(stoat: &mut Stoat) -> bool {
@@ -551,6 +624,7 @@ pub fn pump(stoat: &mut Stoat) -> bool {
         settings,
         language_registry,
         syntax_styles,
+        diagnostics,
         ..
     } = stoat;
     let ws = &mut workspaces[*active_workspace];
@@ -572,9 +646,13 @@ pub fn pump(stoat: &mut Stoat) -> bool {
         .filter(|buffer| !read.contains_key(buffer))
         .copied()
         .collect();
-    ws.structured
-        .entries
-        .retain(|buffer, _| read.contains_key(buffer));
+    ws.structured.entries.retain(|buffer, entry| {
+        let kept = read.contains_key(buffer);
+        if !kept && let Some(path) = entry.published.take() {
+            clear(diagnostics, path);
+        }
+        kept
+    });
 
     let mut moved = false;
     for (buffer, Read { format, shown }) in read {
@@ -605,6 +683,7 @@ pub fn pump(stoat: &mut Stoat) -> bool {
 
         let turned = shown && !entry.shown;
         entry.shown = shown;
+        entry.publish(diagnostics, path, shown, landed);
         if let Some(channel) = entry.colors().filter(|_| landed || turned) {
             install(&mut ws.editors, buffer, channel);
         }
@@ -999,6 +1078,80 @@ fn channel(
         .collect();
     let (tokens, ends, _) = semantic_tokens::anchor_tokens(&items, snapshot, styles);
     BufferSemanticTokens::with_resolved_ends(tokens, Arc::clone(&styles.interner), &ends)
+}
+
+/// The diagnostics of `doc`'s errors and warnings, each anchored in
+/// `snapshot`, the text `doc` was read from.
+///
+/// A note publishes nothing. Each diagnostic covers the bytes [`covered`]
+/// gives its problem, and its range counts UTF-16 units, the encoding a
+/// reader assumes of a source that negotiated none.
+fn problems_of(doc: &Doc, snapshot: &TextBufferSnapshot) -> Problems {
+    let text = &snapshot.visible_text;
+    let position = |offset| util::byte_offset_to_lsp_pos(text, offset, OffsetEncoding::Utf16);
+    let (diagnostics, spans) = doc
+        .problems()
+        .iter()
+        .filter_map(|problem| {
+            let severity = match problem.level {
+                Level::Error => DiagnosticSeverity::ERROR,
+                Level::Warning => DiagnosticSeverity::WARNING,
+                Level::Note => return None,
+            };
+            let span = covered(text, problem.span.clone());
+            let diagnostic = Diagnostic {
+                range: LspRange::new(position(span.start), position(span.end)),
+                severity: Some(severity),
+                source: Some(DATA_SOURCE.into()),
+                message: problem.message.clone(),
+                ..Diagnostic::default()
+            };
+            let anchors = (
+                snapshot.anchor_at(span.start, Bias::Right),
+                snapshot.anchor_at(span.end, Bias::Left),
+            );
+            Some((
+                diagnostic,
+                PublishedSpan {
+                    anchors: Some(anchors),
+                },
+            ))
+        })
+        .unzip();
+    Problems { diagnostics, spans }
+}
+
+/// The bytes of `text` that a problem at `span` marks.
+///
+/// An empty span, where something is missing, marks the char at its offset.
+/// Where the offset ends a line it marks the last char before it past any
+/// line breaks, so a closer missing after a file's last line marks that
+/// line's last char. Only a text with no char before the offset keeps the
+/// span empty.
+fn covered(text: &Rope, span: Range<usize>) -> Range<usize> {
+    let start = span.start.min(text.len());
+    let end = span.end.clamp(start, text.len());
+    if end > start {
+        return start..end;
+    }
+
+    let line_break = |at: char| matches!(at, '\n' | '\r');
+    if let Some(at) = text.chars_at(start).next().filter(|&at| !line_break(at)) {
+        return start..start + at.len_utf8();
+    }
+    let mut after = start;
+    for before in text.reversed_chars_at(start) {
+        if !line_break(before) {
+            return after - before.len_utf8()..after;
+        }
+        after -= before.len_utf8();
+    }
+    start..start
+}
+
+/// Clears the problems the store published under `path`.
+fn clear(diagnostics: &mut DiagnosticSet, path: PathBuf) {
+    diagnostics.replace_from_server(path, DATA_SOURCE.into(), Vec::new(), Vec::new());
 }
 
 /// The span between the brackets of each container of `doc` whose brackets
