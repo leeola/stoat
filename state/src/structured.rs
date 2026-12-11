@@ -1129,24 +1129,79 @@ fn problems_of(doc: &Doc, snapshot: &TextBufferSnapshot) -> Problems {
 /// line's last char. Only a text with no char before the offset keeps the
 /// span empty.
 fn covered(text: &Rope, span: Range<usize>) -> Range<usize> {
+    let marked = marked(text, span);
+    if !marked.is_empty() {
+        return marked;
+    }
+
+    let mut after = marked.start;
+    for before in text.reversed_chars_at(marked.start) {
+        if !line_break(before) {
+            return after - before.len_utf8()..after;
+        }
+        after -= before.len_utf8();
+    }
+    marked
+}
+
+/// The bytes of `text` that a problem at `span` grounds.
+///
+/// An empty span, where something is missing, marks the char at its offset,
+/// so a missing comma grounds the blank where it belongs. Where the offset
+/// ends a line or the text, the span stays empty, and stands for the cell
+/// after the line's text.
+fn marked(text: &Rope, span: Range<usize>) -> Range<usize> {
     let start = span.start.min(text.len());
     let end = span.end.clamp(start, text.len());
     if end > start {
         return start..end;
     }
 
-    let line_break = |at: char| matches!(at, '\n' | '\r');
-    if let Some(at) = text.chars_at(start).next().filter(|&at| !line_break(at)) {
-        return start..start + at.len_utf8();
+    match text.chars_at(start).next().filter(|&at| !line_break(at)) {
+        Some(at) => start..start + at.len_utf8(),
+        None => start..start,
     }
-    let mut after = start;
-    for before in text.reversed_chars_at(start) {
-        if !line_break(before) {
-            return after - before.len_utf8()..after;
-        }
-        after -= before.len_utf8();
-    }
-    start..start
+}
+
+fn line_break(at: char) -> bool {
+    matches!(at, '\n' | '\r')
+}
+
+/// The grounds of `doc`'s errors and warnings in `text`, the text it was read
+/// from, in the order of their starts.
+///
+/// Each problem grounds the bytes [`marked`] gives it, one ground for each
+/// line those bytes reach, so no ground spans two lines. A problem whose
+/// bytes hold no text of a line is an empty ground at its start.
+fn ground_spans(doc: &Doc, text: &Rope) -> Vec<(Range<usize>, NoteKind)> {
+    let mut grounds: Vec<(Range<usize>, NoteKind)> = doc
+        .problems()
+        .iter()
+        .filter_map(|problem| {
+            let kind = match problem.level {
+                Level::Error => NoteKind::Error,
+                Level::Warning => NoteKind::Warning,
+                Level::Note => return None,
+            };
+            Some((marked(text, problem.span.clone()), kind))
+        })
+        .flat_map(|(span, kind)| line_parts(text, span).map(move |part| (part, kind)))
+        .collect();
+    grounds.sort_by_key(|(span, _)| (span.start, span.end));
+    grounds
+}
+
+/// The parts of `span` that hold text of a line of `text`, one a line, or the
+/// empty span at `span`'s start where no part does.
+fn line_parts(text: &Rope, span: Range<usize>) -> impl Iterator<Item = Range<usize>> {
+    let rows = text.offset_to_point(span.start).row..=text.offset_to_point(span.end).row;
+    let parts: Vec<Range<usize>> = rows
+        .map(|row| text.row_byte_range(row))
+        .map(|line| span.start.max(line.start)..span.end.min(line.end))
+        .filter(|part| !part.is_empty())
+        .collect();
+    let empty = parts.is_empty().then_some(span.start..span.start);
+    parts.into_iter().chain(empty)
 }
 
 /// Clears the problems the store published under `path`.
@@ -1210,7 +1265,8 @@ fn long_lists(doc: &Arc<Doc>, snapshot: &TextBufferSnapshot) -> Vec<Tail> {
 ///
 /// The marks also carry the depth of each line, as [`line_depths`] reads
 /// it, and the text's indent width, as the editor's own indent detection
-/// reads it, so the guides step as the text indents.
+/// reads it, so the guides step as the text indents. They carry the bytes
+/// each error and warning marks as its ground, as [`grounds`] anchors them.
 fn doc_marks(doc: &Arc<Doc>, snapshot: &TextBufferSnapshot, revision: u64) -> LineMarks {
     let ron = doc.format() == Format::Ron;
     let quiet = noted_nodes(doc).filter_map(|node| {
@@ -1258,7 +1314,31 @@ fn doc_marks(doc: &Arc<Doc>, snapshot: &TextBufferSnapshot, revision: u64) -> Li
         notes,
         depths,
         indent_width,
+        grounds: grounds(doc, snapshot),
     }
+}
+
+/// The grounds of `doc`'s problems that [`ground_spans`] reads, anchored in
+/// `snapshot`, the text `doc` was read from.
+///
+/// A ground's start binds right and its end left, as a published span's do,
+/// so text typed at either edge stays out of it. An empty ground ends at its
+/// own start anchor, which keeps it empty however the text moves.
+fn grounds(doc: &Doc, snapshot: &TextBufferSnapshot) -> Vec<(Range<Anchor>, NoteKind)> {
+    let found = ground_spans(doc, &snapshot.visible_text);
+    let (starts, ends): (Vec<usize>, Vec<usize>) =
+        found.iter().map(|(span, _)| (span.start, span.end)).unzip();
+    let starts = snapshot.anchors_at_batch(&starts, Bias::Right);
+    let ends = snapshot.anchors_at_batch(&ends, Bias::Left);
+
+    found
+        .into_iter()
+        .zip(starts.into_iter().zip(ends))
+        .map(|((span, kind), (start, end))| match span.is_empty() {
+            true => (start..start, kind),
+            false => (start..end, kind),
+        })
+        .collect()
 }
 
 /// The depth of each line of `doc`'s text whose depth differs from the line
@@ -1966,6 +2046,29 @@ mod tests {
                 (4, nested.clone()),
                 (4, nested),
                 (2, vec![0])
+            ],
+        );
+    }
+
+    /// The grounds of a read take each error's and warning's bytes, one ground
+    /// a line. A comment over three lines grounds the text of each and none
+    /// on its blank line, a comma missing inside a line grounds the blank
+    /// where it belongs, and a comma or a closer missing at a line's end is an
+    /// empty ground there.
+    #[test]
+    fn the_grounds_take_each_problem_s_bytes_a_line_at_a_time() {
+        let text = "/* a\n\nb */\n{\"a\": 1 \"b\": [2,],\n  \"c\": 3\n  \"d\": 4\n";
+        let (marks, multi) = read_marks(SourceFormat::Json, text);
+
+        assert_eq!(
+            marks.grounds_in(&multi.snapshot(), 0..text.len()),
+            [
+                (0..4, NoteKind::Warning),
+                (6..10, NoteKind::Warning),
+                (18..19, NoteKind::Error),
+                (26..27, NoteKind::Error),
+                (38..38, NoteKind::Error),
+                (48..48, NoteKind::Error),
             ],
         );
     }

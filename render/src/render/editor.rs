@@ -591,6 +591,17 @@ pub fn render_editor_with_overlay(
         }
     }
 
+    if let Some(marks) = editor.marks.as_deref() {
+        line_marks::paint_grounds(
+            marks,
+            &snapshot,
+            inner,
+            editor.scroll_row,
+            end_row,
+            theme,
+            buf,
+        );
+    }
     let notes = line_marks::notes_in_view(
         editor.marks.as_deref(),
         &editor.list_tails,
@@ -2555,7 +2566,8 @@ fn draw_rich_gutter(
 /// `fold_arrows` holds a fold-lane gutter's arrows by 0-based row, or is `None`
 /// for a gutter without the lane. A lane gutter writes each arrow in a cell of
 /// its own between the number and the git glyph, in the lane's scope, or as
-/// the numbers where the theme leaves the scope unset.
+/// the numbers where the theme leaves the scope unset. Its severity mark is
+/// the glyph of [`gutter::lane_mark`] where the severity has one.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn draw_fallback_line_numbers(
     folded: &[GutterRow],
@@ -2622,9 +2634,12 @@ pub(crate) fn draw_fallback_line_numbers(
         if let Some(sev) = row_severity.at(line - 1)
             && inner.x < right
         {
-            buf[(inner.x, y)]
-                .set_char(severity_mark(sev))
-                .set_style(style_for(severity_scope(sev)));
+            let cell = &mut buf[(inner.x, y)];
+            match fold_arrows.and_then(|_| gutter::lane_mark(icon_kind(sev))) {
+                Some(mark) => cell.set_symbol(mark),
+                None => cell.set_char(severity_mark(sev)),
+            }
+            .set_style(style_for(severity_scope(sev)));
         }
 
         number.clear();
@@ -3287,7 +3302,7 @@ fn severity_word(sev: DiagnosticSeverity) -> &'static str {
 /// should break too. A wide character or a tab contributes all of its columns
 /// to one run rather than starting a new one after each.
 #[allow(clippy::too_many_arguments)]
-fn paint_offset_range(
+pub(crate) fn paint_offset_range(
     rope: &Rope,
     snapshot: &DisplaySnapshot,
     range: Range<usize>,

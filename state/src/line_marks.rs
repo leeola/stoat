@@ -12,7 +12,9 @@
 //! they count on as the fold key pages and need no new set.
 //!
 //! The same set reads how deep the document nests on each line, which the
-//! editor draws as indent guides in the line's leading blanks.
+//! editor draws as indent guides in the line's leading blanks, and the bytes
+//! each problem of the document marks, which the editor sets on a ground of
+//! their own.
 
 use crate::{cell_text, multi_buffer::MultiBufferSnapshot, structured::ListTailFold};
 use std::{
@@ -60,6 +62,17 @@ pub struct LineMarks {
     /// The columns one indent step of the read text takes, which is the step
     /// between two guides.
     pub indent_width: u32,
+    /// The bytes each error and warning of the read text marks, with the
+    /// problem's kind, in the order of their starts.
+    ///
+    /// No ground spans two lines, since a source splits a problem over
+    /// several lines into a ground for each, so a view finds the grounds of
+    /// its rows from the start of its first line.
+    ///
+    /// An empty ground, whose start and end are one anchor, marks a problem
+    /// with no text of its own at a line's end, such as a closer missing
+    /// after the line. It stands for the cell after the line's text.
+    pub grounds: Vec<(Range<Anchor>, NoteKind)>,
 }
 
 impl LineMarks {
@@ -127,6 +140,46 @@ impl LineMarks {
             }
         }
         lines
+    }
+
+    /// The grounds that meet the bytes `range`, resolved, in the order of
+    /// their starts, each with its kind.
+    ///
+    /// An empty ground answers as the empty range at its offset, and meets
+    /// `range` where it stands in it, or at its end where that ends the text.
+    /// A ground whose bytes an edit has removed answers nothing.
+    ///
+    /// Costs two binary searches over the set, with an anchor resolve a step,
+    /// and then one resolve for each end of the grounds that start from the
+    /// first line of `range` to its end. A ground an edit has since broken
+    /// over two lines starts on the first of them, so a range that starts
+    /// below that line misses it until the next set lands.
+    pub fn grounds_in(
+        &self,
+        snapshot: &MultiBufferSnapshot,
+        range: Range<usize>,
+    ) -> Vec<(Range<usize>, NoteKind)> {
+        let rope = snapshot.rope();
+        let start = |(span, _): &(Range<Anchor>, NoteKind)| snapshot.resolve_anchor(&span.start);
+        let line_start = range.start - rope.offset_to_point(range.start).column as usize;
+        let reaches = |at: usize| at < range.end || (at == range.end && at == rope.len());
+        let first = self
+            .grounds
+            .partition_point(|ground| start(ground) < line_start);
+        let last = first + self.grounds[first..].partition_point(|ground| reaches(start(ground)));
+
+        let found = &self.grounds[first..last];
+        let ends: Vec<Anchor> = found
+            .iter()
+            .flat_map(|(span, _)| [span.start, span.end])
+            .collect();
+        let offsets = snapshot.resolve_anchors_batch(&ends);
+        found
+            .iter()
+            .zip(offsets.as_chunks::<2>().0)
+            .filter(|((span, _), at)| span.start == span.end || at[1] > at[0].max(range.start))
+            .map(|((_, kind), at)| (at[0]..at[1], *kind))
+            .collect()
     }
 }
 
@@ -197,7 +250,10 @@ mod tests {
         multi_buffer::{MultiBuffer, MultiBufferSnapshot},
         structured::ListTailFold,
     };
-    use std::sync::{Arc, RwLock};
+    use std::{
+        ops::Range,
+        sync::{Arc, RwLock},
+    };
     use stoat_text::Bias;
 
     /// Five lines of two chars each, with notes on lines 0, 1, 3, and 4.
@@ -313,6 +369,63 @@ mod tests {
         );
     }
 
+    /// A range reads the grounds that reach into it from the start of its
+    /// first line, and an empty ground where it stands in the range or ends
+    /// the text. A ground that ends where the range starts, or starts where it
+    /// ends, stays out.
+    #[test]
+    fn a_range_reads_the_grounds_that_meet_it() {
+        let (_, multi) = buffer(LINES);
+        let snapshot = multi.snapshot();
+        let marks = grounded(
+            &snapshot,
+            &[
+                (1..2, NoteKind::Error),
+                (3..4, NoteKind::Error),
+                (3..5, NoteKind::Warning),
+                (8..8, NoteKind::Error),
+                (9..10, NoteKind::Error),
+                (15..15, NoteKind::Error),
+            ],
+        );
+
+        assert_eq!(
+            [4..9, 9..12, 12..15].map(|range| marks.grounds_in(&snapshot, range)),
+            [
+                vec![(3..5, NoteKind::Warning), (8..8, NoteKind::Error)],
+                vec![(9..10, NoteKind::Error)],
+                vec![(15..15, NoteKind::Error)],
+            ],
+        );
+    }
+
+    /// A ground keeps its bytes through an edit before it, and an empty one
+    /// stays after its line's text as the line grows. A ground whose bytes go
+    /// answers nothing.
+    #[test]
+    fn a_ground_follows_its_bytes_through_edits() {
+        let (shared, multi) = buffer(LINES);
+        let marks = grounded(
+            &multi.snapshot(),
+            &[
+                (1..2, NoteKind::Error),
+                (4..5, NoteKind::Warning),
+                (8..8, NoteKind::Error),
+            ],
+        );
+        {
+            let mut buffer = shared.write().expect("buffer");
+            buffer.edit(8..8, "x");
+            buffer.edit(1..2, "");
+            buffer.edit(0..0, "new\n");
+        }
+
+        assert_eq!(
+            marks.grounds_in(&multi.snapshot(), 0..19),
+            [(7..8, NoteKind::Warning), (12..12, NoteKind::Error)],
+        );
+    }
+
     /// A list of `total` items that opens at offset `open` and closes at
     /// offset `close`, its tail folded past `shown` items.
     fn tail(
@@ -328,6 +441,23 @@ mod tests {
             start: at(open),
             total,
             shown,
+        }
+    }
+
+    /// A set with a ground at each of `spans`, anchored as a source anchors
+    /// them.
+    fn grounded(snapshot: &MultiBufferSnapshot, spans: &[(Range<usize>, NoteKind)]) -> LineMarks {
+        let ground = |(span, kind): &(Range<usize>, NoteKind)| {
+            let start = snapshot.anchor_at(span.start, Bias::Right);
+            let end = match span.is_empty() {
+                true => start,
+                false => snapshot.anchor_at(span.end, Bias::Left),
+            };
+            (start..end, *kind)
+        };
+        LineMarks {
+            grounds: spans.iter().map(ground).collect(),
+            ..LineMarks::default()
         }
     }
 

@@ -8,7 +8,7 @@ use stoat::{
     EventLoop, LineNumbers,
     diagnostic_spans::RowSeverity,
     display_map::{DisplaySnapshot, GutterNumbering},
-    line_marks::LineMarks,
+    line_marks::{LineMarks, NoteKind},
     multi_buffer::ShownRange,
     picker::RowMetrics,
     render::{
@@ -2144,6 +2144,109 @@ fn a_pooled_page_paints_a_fold_placeholder_as_the_live_grid_does() {
     assert_eq!(
         (chipped, page),
         ("...".to_string(), serialize_buffer(&live))
+    );
+}
+
+/// A pooled page sets an error's ground under its text, and an empty
+/// error's ground in the cell after its line, cell for cell as the live grid
+/// sets them.
+#[test]
+fn a_pooled_page_grounds_an_error_as_the_live_grid_does() {
+    let mut h = TestHarness::default();
+    let root = PathBuf::from("/page-ground");
+    let path = root.join("doc.txt");
+    h.fake_fs().insert_file(&path, b"alpha bravo\ncharlie\n");
+    h.stoat.active_workspace_mut().git_root = root;
+    stoat::action_handlers::dispatch(&mut h.stoat, &OpenFile { path });
+    h.settle();
+
+    let theme = h.stoat.theme.clone();
+    let fallback = theme.get(scope::UI_TEXT);
+    let chrome = stoat::render::editor::resolve_chrome(&theme);
+    let ground = theme
+        .get(scope::UI_DIAGNOSTIC_ERROR_GROUND)
+        .bg
+        .expect("the shipped theme grounds an error");
+    let editor = stoat::app::focused_editor_mut(&mut h.stoat).expect("focused editor");
+    let marks = {
+        let buffer = editor.display_map.buffer_snapshot();
+        let bravo = buffer.anchor_at(6, stoat_text::Bias::Right)
+            ..buffer.anchor_at(11, stoat_text::Bias::Left);
+        let after = buffer.anchor_at(19, stoat_text::Bias::Right);
+        Arc::new(LineMarks {
+            grounds: vec![(bravo, NoteKind::Error), (after..after, NoteKind::Error)],
+            ..LineMarks::default()
+        })
+    };
+    editor.marks = Some(Arc::clone(&marks));
+    let gutter = PageGutter::new(
+        true,
+        Arc::new(RowSeverity::default()),
+        theme.clone(),
+        None,
+        None,
+    )
+    .marks(Some(marks));
+
+    let area = Rect::new(0, 0, 20, 2);
+    let mut live = smooth_scroll::page_buffer(area, &theme);
+    render_editor_with_overlay(
+        editor,
+        area,
+        fallback,
+        &theme,
+        &chrome,
+        &mut live,
+        false,
+        false,
+        LineNumbers::Absolute,
+        false,
+        None,
+        None,
+        None,
+        None,
+        true,
+        None,
+        0.0,
+        DiffDials::shipped(),
+        WrapMode::None,
+        80,
+        0,
+        &[],
+        false,
+        None,
+        None,
+        false,
+    );
+    let grounded = |y: u16| -> String {
+        (0..20)
+            .filter(|&x| live[(x, y)].bg == ground)
+            .map(|x| live[(x, y)].symbol())
+            .collect()
+    };
+
+    let snapshot = editor.display_map.snapshot();
+    let page = smooth_scroll::render_page_from_snapshot(
+        &snapshot,
+        0,
+        fallback,
+        20,
+        2,
+        &gutter,
+        false,
+        0.0,
+        DiffDials::shipped(),
+        page_endpoints(&snapshot, 0, 2),
+        None,
+        None,
+    );
+
+    assert_eq!(
+        ([grounded(0), grounded(1)], page),
+        (
+            ["bravo".to_string(), " ".to_string()],
+            serialize_buffer(&live)
+        ),
     );
 }
 

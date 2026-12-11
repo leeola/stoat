@@ -560,6 +560,17 @@ pub fn render_page_from_snapshot(
                 );
             }
         }
+        if let Some(marks) = gutter.marks.as_deref() {
+            line_marks::paint_grounds(
+                marks,
+                snapshot,
+                inner,
+                top_row,
+                end_row,
+                gutter.theme(),
+                &mut buf,
+            );
+        }
         notes = page_note_frames(
             &page_notes,
             snapshot,

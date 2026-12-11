@@ -24,6 +24,10 @@ const TEXT_GAP: u16 = 4;
 /// The mark a hint draws in the icon cell, since a hint has no icon of its own.
 const HINT_DOT: &str = "\u{b7}";
 
+/// Sixteenths from a fold-lane gutter's left edge to the centre of its mark
+/// lane, 4 px of a 9 px cell, the middle of the lane's 8 px.
+const LANE_MARK_CENTRE: u16 = 7;
+
 /// Sixteenths from a fold-lane gutter's left edge to where its number ends,
 /// 38 px of a 9 px cell, for a number of [`LANE_DIGITS`] digits or fewer.
 const LANE_NUMBER_RIGHT: u16 = 68;
@@ -121,7 +125,9 @@ pub struct Gutter<'a> {
     /// The places count from the gutter's left edge, so [`Self::lead`] moves
     /// only the git lanes. A diagnostic takes the gutter's first cell, since
     /// the icon cell of a gutter without the lane stands where the lane's
-    /// number goes.
+    /// number goes. There an error or a warning draws the glyph of
+    /// [`lane_mark`] as a run centred 4 px in, where the board's mark lane
+    /// sets it, rather than an icon.
     pub fold_lane: bool,
     /// The color a fold lane's arrows draw in.
     pub fold_fg: [u8; 3],
@@ -521,7 +527,12 @@ impl Gutter<'_> {
     ///
     /// An icon command names an absolute grid cell and takes no nudge, so the
     /// icon takes the physical row and rises by the scene's cell rise in its
-    /// offset. A hint's dot is a run, so it takes `row` as the numbers do.
+    /// offset. A hint's dot is a run, so it takes `row` as the numbers do, and
+    /// so does a fold lane's mark.
+    ///
+    /// A fold lane's mark centres on [`LANE_MARK_CENTRE`]. A glyph wider than
+    /// the lane starts at the gutter's left edge instead, as a centred line
+    /// too wide for its box starts at the box's edge.
     fn draw_diagnostic(
         &self,
         diag: Diagnostic,
@@ -531,6 +542,26 @@ impl Gutter<'_> {
         numbers: &mut TextRunBatch,
         scene: &mut ApcScene,
     ) {
+        if let Some(mark) = diag.kind.and_then(lane_mark).filter(|_| self.fold_lane) {
+            let advance = self.number_advance(1);
+            numbers.push(
+                area,
+                TextRun {
+                    col: cells::signed_sixteenths(LANE_MARK_CENTRE.saturating_sub(advance / 2)),
+                    row,
+                    scale: self.number_scale,
+                    color: diag.color,
+                    bg: Some(bg),
+                    text: mark,
+                    bold: false,
+                    italic: false,
+                    follow: 0,
+                    anchor: None,
+                },
+            );
+            return;
+        }
+
         let icon_x = self.icon_x();
         match diag.kind {
             Some(kind) => Icon {
@@ -599,11 +630,12 @@ impl Gutter<'_> {
             let y = area.y + top;
 
             if let Some(diag) = line.diagnostic {
+                let mark = diag.kind.and_then(lane_mark).filter(|_| self.fold_lane);
                 cells::put(
                     buf,
                     icon_col,
                     y,
-                    diag.kind.map_or("H", icon::sigil),
+                    mark.unwrap_or_else(|| diag.kind.map_or("H", icon::sigil)),
                     Style::default().fg(cells::rgb(diag.color)),
                 );
             }
@@ -653,6 +685,19 @@ impl Gutter<'_> {
     }
 }
 
+/// The glyph a fold lane's mark lane draws for a line's diagnostic of `kind`,
+/// a dot for an error and an up triangle for a warning, or `None` for a kind
+/// the lane draws as any gutter does.
+///
+/// A cell gutter drawn apart from [`Gutter`] writes the same glyphs with it.
+pub fn lane_mark(kind: IconKind) -> Option<&'static str> {
+    match kind {
+        IconKind::Error => Some("\u{25cf}"),
+        IconKind::Warning => Some("\u{25b2}"),
+        IconKind::Info => None,
+    }
+}
+
 /// The arrow a fold lane draws on the first line of an `open` fold range, or
 /// of a folded one.
 ///
@@ -693,6 +738,7 @@ mod tests {
     const GREEN: [u8; 3] = [152, 195, 121];
     const GRAY: [u8; 3] = [80, 90, 100];
     const BLUE: [u8; 3] = [97, 175, 239];
+    const YELLOW: [u8; 3] = [229, 192, 123];
     const ARROW: [u8; 3] = [91, 97, 109];
     const SELECTED: [u8; 3] = [223, 226, 232];
 
@@ -805,6 +851,13 @@ mod tests {
         Some(Diagnostic {
             color: RED,
             kind: Some(IconKind::Error),
+        })
+    }
+
+    fn warning() -> Option<Diagnostic> {
+        Some(Diagnostic {
+            color: YELLOW,
+            kind: Some(IconKind::Warning),
         })
     }
 
@@ -1056,7 +1109,74 @@ mod tests {
 
         assert_eq!(
             cell_rows(&lane(&lines), 3),
-            ["    9\u{25be} ", "   10  ", "E  11\u{25b8} "],
+            ["    9\u{25be} ", "   10  ", "\u{25cf}  11\u{25b8} "],
+        );
+    }
+
+    /// The cell form of a lane gutter writes a dot in the mark cell of an
+    /// error's line and an up triangle in that of a warning's, and keeps the
+    /// letter of any other diagnostic.
+    #[test]
+    fn a_lane_gutter_marks_an_error_line_with_a_dot_and_a_warning_line_with_a_triangle() {
+        let info = Diagnostic {
+            color: BLUE,
+            kind: Some(IconKind::Info),
+        };
+        let lines = [
+            line(1, None, error()),
+            line(2, None, warning()),
+            line(3, None, Some(info)),
+        ];
+
+        assert_eq!(
+            cell_rows(&lane(&lines), 3),
+            ["\u{25cf}   1  ", "\u{25b2}   2  ", "I   3  "],
+        );
+    }
+
+    /// A lane gutter sets an error's dot and a warning's triangle as runs at
+    /// the numbers' scale, centred on the lane's middle 7 sixteenths in, in
+    /// place of an icon. At a full cell the glyph is wider than the lane, so
+    /// it starts at the gutter's left edge.
+    #[test]
+    fn a_lane_mark_is_a_run_centred_on_the_lane() {
+        let lines = [line(1, None, error()), line(2, None, warning())];
+        let marks = |number_scale| {
+            let gutter = Gutter {
+                number_scale,
+                ..lane(&lines)
+            };
+            singles(&emit(&gutter, 2))
+                .into_iter()
+                .filter_map(|command| match command {
+                    Command::TextRun(run) if run.color != gutter.number_fg => {
+                        Some((run.col, run.row, run.scale, run.text, run.color))
+                    },
+                    Command::Icon(icon) => Some((
+                        icon.left as i16,
+                        icon.top as i16,
+                        0,
+                        "icon".into(),
+                        icon.color,
+                    )),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        let mark = |col, row, scale, text: &str, color| (col, row, scale, text.to_string(), color);
+
+        assert_eq!(
+            [marks(208), marks(256)],
+            [
+                vec![
+                    mark(1, 0, 208, "\u{25cf}", RED),
+                    mark(1, 16, 208, "\u{25b2}", YELLOW),
+                ],
+                vec![
+                    mark(0, 0, 256, "\u{25cf}", RED),
+                    mark(0, 16, 256, "\u{25b2}", YELLOW),
+                ],
+            ],
         );
     }
 

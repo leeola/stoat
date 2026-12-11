@@ -10,11 +10,15 @@
 //! notes as the grid it stands in for.
 //!
 //! The same marks give the indent guides a line draws in its leading blanks,
-//! one at each indent step as deep as the document nests on the line.
+//! one at each indent step as deep as the document nests on the line, and the
+//! ground an error's text stands on.
 
 use crate::render::{
     TypeScale,
-    editor::{EOL_MESSAGE_GAP, gutter_background, line_end_rows, paint_clipped_message},
+    editor::{
+        EOL_MESSAGE_GAP, gutter_background, line_end_rows, paint_clipped_message,
+        paint_offset_range, visible_byte_ranges,
+    },
     paint::{dim_rgb, style_rgb},
     pixel_rows::{self, RowMetrics},
 };
@@ -238,6 +242,76 @@ pub(crate) fn paint_guides(
     }
 }
 
+/// Set the ground of each error of `marks` on display rows
+/// `scroll_row..end_row` of `snapshot`, whose text starts at `inner`'s left.
+///
+/// The ground is the background of [`scope::UI_DIAGNOSTIC_ERROR_GROUND`] in
+/// the cells the error's text takes, or in the cell after its line's text for
+/// an empty ground. A warning sets none, and neither does a theme that gives
+/// the scope no background.
+///
+/// The ground is cells, so it moves and fades with the text it stands under,
+/// and the board's rounded corners are not drawn.
+pub(crate) fn paint_grounds(
+    marks: &LineMarks,
+    snapshot: &DisplaySnapshot,
+    inner: Rect,
+    scroll_row: u32,
+    end_row: u32,
+    theme: &Theme,
+    buf: &mut Buffer,
+) {
+    let Some(ground) = theme.get(scope::UI_DIAGNOSTIC_ERROR_GROUND).bg else {
+        return;
+    };
+    if marks.grounds.is_empty() {
+        return;
+    }
+
+    let buffer = snapshot.buffer_snapshot();
+    let rope = buffer.rope();
+    let (right, bottom) = (inner.x + inner.width, inner.y + inner.height);
+    let errors = visible_byte_ranges(snapshot, scroll_row, end_row)
+        .into_iter()
+        .flat_map(|visible| marks.grounds_in(buffer, visible))
+        .filter(|(_, kind)| *kind == NoteKind::Error);
+    for (span, _) in errors {
+        if !span.is_empty() {
+            paint_offset_range(
+                rope,
+                snapshot,
+                span,
+                None,
+                &mut |_, _, cell| {
+                    cell.set_bg(ground);
+                },
+                scroll_row,
+                end_row,
+                inner,
+                right,
+                bottom,
+                buf,
+                None,
+            );
+            continue;
+        }
+
+        let point = rope.offset_to_point(span.start);
+        if snapshot.layer_row(point.row).is_none() {
+            continue;
+        }
+        let at = snapshot.buffer_to_display(point);
+        if !(scroll_row..end_row).contains(&at.row) {
+            continue;
+        }
+        let x = u32::from(inner.x) + at.column;
+        let y = inner.y + (at.row - scroll_row) as u16;
+        if x < u32::from(right) && y < bottom {
+            buf[(x as u16, y)].set_bg(ground);
+        }
+    }
+}
+
 /// The display columns the blanks that open line `row` of `rope` take, a tab
 /// reaching the next multiple of [`DEFAULT_TAB_SIZE`] as the display map
 /// expands it.
@@ -333,7 +407,7 @@ fn line_runs(rows: &[(u32, u32)]) -> Vec<Range<u32>> {
 
 #[cfg(test)]
 mod tests {
-    use super::{notes_in_view, paint_guides, paint_notes};
+    use super::{notes_in_view, paint_grounds, paint_guides, paint_notes};
     use ratatui::{
         buffer::Buffer,
         layout::Rect,
@@ -411,6 +485,53 @@ mod tests {
                 ("]".to_string() + &" ".repeat(23), String::new()),
             ],
         );
+    }
+
+    /// An error's ground sets the background of the cells its text takes, and
+    /// an empty error ground that of the cell after its line's text. A warning
+    /// sets no ground, and neither does an empty ground past the pane's right
+    /// edge or below its last row.
+    #[test]
+    fn an_error_span_grounds_its_cells_and_an_empty_one_grounds_the_cell_after_the_line() {
+        let mut editor = editor_of("ab cd\nef\nghijklmn\n");
+        let snapshot = editor.display_map.snapshot();
+        let buffer = snapshot.buffer_snapshot();
+        let ground = |(start, end), kind| {
+            let from = buffer.anchor_at(start, Bias::Right);
+            let to = match start == end {
+                true => from,
+                false => buffer.anchor_at(end, Bias::Left),
+            };
+            (from..to, kind)
+        };
+        let marks = LineMarks {
+            grounds: vec![
+                ground((1, 2), NoteKind::Error),
+                ground((3, 5), NoteKind::Warning),
+                ground((8, 8), NoteKind::Error),
+                ground((17, 17), NoteKind::Error),
+                ground((18, 18), NoteKind::Error),
+            ],
+            ..LineMarks::default()
+        };
+
+        let area = Rect::new(0, 0, 8, 4);
+        let mut buf = Buffer::empty(area);
+        let theme = theme_of("ui.diagnostic.error.ground.bg = \"#3a1e22\";");
+        paint_grounds(&marks, &snapshot, area, 0, 3, &theme, &mut buf);
+
+        let rows: Vec<Vec<Color>> = (0..4)
+            .map(|y| (0..8).map(|x| buf[(x, y)].bg).collect())
+            .collect();
+        let row = |grounded: &[u16]| -> Vec<Color> {
+            (0..8)
+                .map(|x| match grounded.contains(&x) {
+                    true => Color::Rgb(0x3a, 0x1e, 0x22),
+                    false => Color::Reset,
+                })
+                .collect()
+        };
+        assert_eq!(rows, [row(&[1]), row(&[2]), row(&[]), row(&[])]);
     }
 
     /// A line draws a guide in the first cell of each indent pair of its

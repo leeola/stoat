@@ -84,6 +84,14 @@ const GAP_RULE: [u8; 3] = [0x3e, 0x43, 0x4e];
 const ERROR_COUNT: [u8; 3] = [0xf2, 0x77, 0x7f];
 const WARNING_COUNT: [u8; 3] = [0xe8, 0xbd, 0x6a];
 
+/// ermine_night's `ui.diagnostic.error`, the StructTextErrors board's
+/// `#f2777f`, which an error line's mark draws in.
+const DIAGNOSTIC_ERROR: [u8; 3] = [0xf2, 0x77, 0x7f];
+
+/// ermine_night's `ui.diagnostic.error.ground`, the StructTextErrors board's
+/// `#3a1e22`, which an error's text stands on.
+const ERROR_GROUND: [u8; 3] = [0x3a, 0x1e, 0x22];
+
 /// ermine_night's colors for a data file's tokens, as the StructText and
 /// StructTextRon boards draw them.
 const KEY: Color = Color::Rgb(0x7f, 0xb0, 0xff);
@@ -208,6 +216,24 @@ fn filled(h: &TestHarness, fill: char) -> String {
         fill.repeat(cursor),
         fill.repeat(area.width as usize - cursor - 1)
     )
+}
+
+/// The background of each cell of row `y` of `h`'s frame from the focused
+/// editor's text to its pane's right edge, `g` on the error ground, `b` on
+/// the editor surface, and `?` on any other color.
+fn grounds(h: &TestHarness, y: u16) -> String {
+    let text = focused_editor(h)
+        .text_rect
+        .expect("the editor painted its text");
+    let rgb = |[r, g, b]: [u8; 3]| Color::Rgb(r, g, b);
+    let buf = h.rendered_buffer();
+    (text.x..focused_area(h).right())
+        .map(|x| match buf[(x, y)].bg {
+            bg if bg == rgb(ERROR_GROUND) => 'g',
+            bg if bg == rgb(SURFACE) => 'b',
+            _ => '?',
+        })
+        .collect()
 }
 
 /// The editor of `h`'s focused pane.
@@ -985,6 +1011,88 @@ fn a_cell_gutter_writes_the_arrow_after_the_number() {
         ),
         ("  1\u{25be}  {".to_string(), Color::Rgb(r, g, b)),
     );
+}
+
+/// A data file's gutter sets a warning's line an up triangle and an error's
+/// line a dot in its mark lane, each a run at the numbers' scale in its
+/// diagnostic's color, where the StructTextErrors board centres it in an 8 px
+/// lane 4 px in. The harness draws type at a full cell, wider than the lane,
+/// so each run starts at the gutter's left edge.
+///
+/// The comment, which JSON does not define, warns on the first line, and the
+/// trailing comma breaks the fourth. The cursor stands on the first line, so
+/// the fourth numbers 3 from it, and the rule is one bar down from the first
+/// line.
+#[test]
+fn the_mark_lane_sets_a_triangle_on_a_warning_line_and_a_dot_on_an_error_line() {
+    let h = in_pixels(120, "order.json", BROKEN_ORDER.as_bytes());
+    let left = focused_area(&h).x as i16 * 16;
+    let [_, text_y] = text_origin(&h);
+    let row = |line: i16| {
+        let commands = unbatched(decode_stream(&h.stoat.apc_scene.all_bytes()));
+        gutter_marks(commands, [left, text_y + line * 16])
+    };
+
+    assert_eq!(
+        [row(0), row(3)],
+        [
+            (
+                vec![
+                    (52..68, "1".to_string(), CURSOR_NUMBER),
+                    (0..16, "\u{25b2}".to_string(), WARNING),
+                ],
+                vec![(96, 1, GUTTER_RULE)],
+            ),
+            (
+                vec![
+                    (52..68, "3".to_string(), MUTED),
+                    (0..16, "\u{25cf}".to_string(), DIAGNOSTIC_ERROR),
+                ],
+                Vec::new(),
+            ),
+        ],
+    );
+}
+
+/// Without pixel rows a data file's gutter writes a warning's line an up
+/// triangle and an error's line a dot in its mark cell, each in its
+/// diagnostic's color. The cursor stands on the first line, so the fourth
+/// numbers 3 from it.
+#[test]
+fn a_cell_gutter_writes_the_lane_marks_in_its_mark_cell() {
+    let h = shown("orders.json", BROKEN_ORDER);
+    let buf = h.rendered_buffer();
+    let mark = |y: u16| {
+        let cells: String = (0..4u16).map(|x| buf[(x, y)].symbol()).collect();
+        (cells, buf[(0, y)].fg)
+    };
+    let rgb = |[r, g, b]: [u8; 3]| Color::Rgb(r, g, b);
+
+    assert_eq!(
+        [mark(1), mark(4)],
+        [
+            ("\u{25b2} 1 ".to_string(), rgb(WARNING)),
+            ("\u{25cf} 3 ".to_string(), rgb(DIAGNOSTIC_ERROR)),
+        ],
+    );
+}
+
+/// An error's text stands on the error ground in its cells, and a comma
+/// missing at a line's end grounds the cell after the line. The rest of each
+/// row keeps the editor surface.
+#[test]
+fn an_error_grounds_its_cells_and_a_missing_comma_the_cell_after_its_line() {
+    let h = shown(
+        "orders.json",
+        "{\n  \"id\": 10245\n  \"status\": \"shipped\",\n}\n",
+    );
+    let text = focused_editor(&h)
+        .text_rect
+        .expect("the editor painted its text");
+    let width = usize::from(focused_area(&h).right() - text.x);
+    let row = |col: usize| format!("{}g{}", "b".repeat(col), "b".repeat(width - col - 1));
+
+    assert_eq!([grounds(&h, 2), grounds(&h, 3)], [row(13), row(21)]);
 }
 
 /// An editor with no data folds keeps the gutter without the arrow lane, six
