@@ -5806,6 +5806,10 @@ impl Stoat {
     /// insert-run buffer. Entering any insert-like mode (`insert`,
     /// `reword_insert`) starts a fresh run, and leaving discards it, having
     /// read whether it holds anything.
+    ///
+    /// An insert caret may rest at the start of a run of blanks View Format
+    /// hides, where a block cursor may not, so leaving insert steps such a
+    /// cursor onto the byte after the run.
     pub fn transition_mode(&mut self, next: String) {
         let was_insert = is_insert_run_mode(self.focused_mode());
         let now_insert = is_insert_run_mode(&next);
@@ -5838,6 +5842,9 @@ impl Stoat {
         // the pin does not survive.
         self.set_focused_pinned(false);
         self.set_focused_mode(next);
+        if leaving_insert && let Some(editor) = focused_editor_mut(self) {
+            editor.leave_hidden_runs(None, false);
+        }
     }
 
     /// Open an undo group so the whole insert session collapses into one undo

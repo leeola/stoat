@@ -2338,7 +2338,9 @@ pub(crate) fn pump_lsp_jumps(stoat: &mut Stoat) -> bool {
 /// band.
 ///
 /// In an editor showing chosen ranges, a destination on a hidden row lands on
-/// the nearest shown point per [`EditorState::confine_selections`].
+/// the nearest shown point per [`EditorState::confine_selections`]. In View
+/// Format, a destination on a blank the layout hides lands on the byte after
+/// the blanks per [`EditorState::leave_hidden_runs`].
 pub fn apply_jump(stoat: &mut Stoat, path: &Path, offset: usize, block: Option<ops::Range<usize>>) {
     super::jump::push_jump(stoat);
     if super::diff_changes::land_jump_in_stack(stoat, path, offset) {
@@ -2361,6 +2363,7 @@ pub fn apply_jump(stoat: &mut Stoat, path: &Path, offset: usize, block: Option<o
         return;
     };
     editor.confine_selections(None);
+    editor.leave_hidden_runs(None, false);
 
     // Landing in another file shows its editor in the pane, so the center
     // waits for the rows the next paint measures.

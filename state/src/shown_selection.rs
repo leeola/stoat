@@ -1,4 +1,4 @@
-//! Where selections stand in an editor that shows chosen ranges of its buffer.
+//! Where selections stand in an editor that hides part of its buffer.
 //!
 //! A shown range is a run of whole rows, and the ranges draw in list order
 //! rather than file order, so the rows between them are hidden. A cursor on a
@@ -6,6 +6,11 @@
 //! text the reader cannot see. After anything moves the selections,
 //! [`EditorState::confine_selections`] brings each one back inside one shown
 //! range.
+//!
+//! View Format hides the real blanks between two tokens wherever its layout
+//! draws other blank text in their place. A cursor on one of those bytes draws
+//! nowhere either, so [`EditorState::leave_hidden_runs`] steps each cursor off
+//! them onto a byte that draws.
 
 use crate::{
     cursor_motion,
@@ -18,9 +23,14 @@ use stoat_text::{Rope, SelectionGoal, cursor_offset};
 /// Where each selection's block cursor stood before an action.
 ///
 /// [`EditorState::confine_selections`] reads it to tell a cursor that stepped
-/// off the edge of a shown range from one that jumped. It holds the offset of
-/// the cell each cursor covered rather than the raw head, since a cursor on the
-/// newline ending a range's last row has its head on the hidden row below.
+/// off the edge of a shown range from one that jumped.
+/// [`EditorState::leave_hidden_runs`] reads it to tell a cursor that moved
+/// backward into a run of blanks View Format hides from one that moved
+/// forward.
+///
+/// It holds the offset of the cell each cursor covered rather than the raw
+/// head, since a cursor on the newline ending a range's last row has its head
+/// on the hidden row below.
 pub struct CaretSnapshot(Vec<(usize, usize)>);
 
 impl CaretSnapshot {
@@ -30,16 +40,24 @@ impl CaretSnapshot {
         let found = self.0.binary_search_by_key(&id, |&(id, _)| id).ok()?;
         Some(self.0[found].1)
     }
+
+    /// The cell the newest selection's cursor covered, the cursor a jump
+    /// measures from.
+    fn newest(&self) -> Option<usize> {
+        // The snapshot sorts by id, and the newest selection holds the greatest.
+        self.0.last().map(|&(_, caret)| caret)
+    }
 }
 
 impl EditorState {
     /// Where every selection's block cursor stands, for
-    /// [`Self::confine_selections`] to compare against once an action ran.
+    /// [`Self::confine_selections`] and [`Self::leave_hidden_runs`] to compare
+    /// against once an action ran.
     ///
-    /// `None` for an editor showing the whole buffer, which has nothing to
-    /// confine.
+    /// `None` for an editor that shows the whole buffer outside View Format,
+    /// which hides nothing a cursor could stand on.
     pub fn caret_snapshot(&self) -> Option<CaretSnapshot> {
-        if !self.display_map.shows_ranges() {
+        if !self.display_map.shows_ranges() && self.view_format.is_none() {
             return None;
         }
 
@@ -88,6 +106,51 @@ impl EditorState {
             .resolved_reads(buffer)
             .iter()
             .filter_map(|read| confine(&snapshot, rope, read, before))
+            .collect();
+        if landings.is_empty() {
+            return;
+        }
+
+        landings.sort_unstable_by_key(|landing| landing.id);
+        self.selections.replace_from_offsets(&landings, buffer);
+    }
+
+    /// Step every cursor off the blanks View Format hides, so each one stands
+    /// on a byte that draws.
+    ///
+    /// A cursor that moved backward stands on the last character before its
+    /// run, and any other cursor stands on the first byte after it. A run at
+    /// the start of the text has no character before it, so a cursor that
+    /// moved backward into it stands after it too.
+    ///
+    /// A cursor moved backward when `before` shows it further on. A selection
+    /// the action made rather than moved, as a jump to a diagnostic makes one,
+    /// measures from the newest cursor in `before`, so a walk back through
+    /// diagnostics passes one that sits in a run. With no `before`, every
+    /// cursor stands after its run.
+    ///
+    /// An insert caret may stand at a run's start, the end of the token before
+    /// it, where the text it types shows after the layout's blank text. A
+    /// caret is an insert caret in insert mode, and also when `insert_follows`
+    /// says the switch to insert mode comes next, as it does for the editing
+    /// half of a key that enters insert mode.
+    ///
+    /// A selection whose anchor stands outside the run keeps it, and its head
+    /// moves alone. No-op for an editor not in View Format.
+    pub fn leave_hidden_runs(&mut self, before: Option<&CaretSnapshot>, insert_follows: bool) {
+        if self.view_format.is_none() {
+            return;
+        }
+
+        let inserting = insert_follows || self.mode == "insert";
+        let snapshot = self.display_map.snapshot();
+        let buffer = snapshot.buffer_snapshot();
+        let rope = buffer.rope();
+        let mut landings: Vec<SpanLanding> = self
+            .selections
+            .resolved_reads(buffer)
+            .iter()
+            .filter_map(|read| leave_run(&snapshot, rope, read, before, inserting))
             .collect();
         if landings.is_empty() {
             return;
@@ -224,4 +287,40 @@ fn nearest_shown(snapshot: &DisplaySnapshot, rope: &Rope, offset: usize) -> Opti
     let point = rope.offset_to_point(offset);
     let shown = snapshot.display_to_buffer(snapshot.buffer_to_display(point))?;
     Some(rope.point_to_offset(shown))
+}
+
+/// Where `read` lands once its cursor leaves the hidden run it stands in, or
+/// `None` for a cursor on a byte that draws and for an insert caret at its
+/// run's start.
+fn leave_run(
+    snapshot: &DisplaySnapshot,
+    rope: &Rope,
+    read: &ResolvedRead,
+    before: Option<&CaretSnapshot>,
+    inserting: bool,
+) -> Option<SpanLanding> {
+    let caret = cursor_offset(rope, read.tail, read.head);
+    let run = snapshot.hidden_span_at(caret)?;
+    if inserting && caret == run.start {
+        return None;
+    }
+
+    let backward = before
+        .and_then(|before| before.caret(read.id).or_else(|| before.newest()))
+        .is_some_and(|from| from > caret);
+    let target = match backward && run.start > 0 {
+        true => rope.prev_grapheme_boundary(run.start),
+        false => run.end,
+    };
+
+    // A selection whose anchor shares the run is a cursor with nothing of its
+    // own to keep, so it lands whole, as `confine` lands a hidden anchor.
+    let anchor = cursor_offset(rope, read.head, read.tail);
+    let (head, tail, reversed) = match run.contains(&anchor) {
+        true => (rope.next_grapheme_boundary(target), target, false),
+        false => (read.head, read.tail, read.reversed),
+    };
+    Some(cursor_motion::extend_head_to_cursor(
+        read.id, reversed, target, head, tail, read.goal, rope,
+    ))
 }

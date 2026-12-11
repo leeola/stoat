@@ -1,11 +1,15 @@
+use crossterm::event::{MouseButton, MouseEventKind};
 use std::path::PathBuf;
 use stoat::{
-    action_handlers, app,
+    EventLoop,
+    action_handlers::{self, lsp},
+    app,
     display_map::GutterNumbering,
     table,
+    test_fixture::mouse_event,
     test_harness::{TestHarness, editor},
 };
-use stoat_action::ShowText;
+use stoat_action::{CollapseSelection, ShowText};
 use stoat_text::Point;
 
 /// The response of the StructViewFormat board, minified on one line.
@@ -61,6 +65,11 @@ const SETTINGS_LAID_OUT: [&str; 11] = [
 /// An order whose links record opens at the end of its first line and closes
 /// with the order on its third.
 const LINKS: &str = "{\"order_id\":10245,\"links\":{\n\"self\":\"/v1/orders/10245\",\n\"pay\":\"/v1/orders/10245/pay\"}}";
+
+/// A two-item array with three blanks after its comma. The layout opens a row
+/// for each item, so it hides the blanks, bytes 3 to 5, behind the line break
+/// it draws before the `2` at byte 6.
+const SPACED: &str = "[1,   2]";
 
 #[test]
 fn a_one_line_json_file_opens_as_thirteen_rows_and_keeps_its_bytes() {
@@ -299,6 +308,121 @@ fn a_space_typed_at_a_row_start_joins_the_gap_once_parsed() {
     );
 }
 
+/// `l` from the `,` puts the cursor on the `2` the row below starts with. The
+/// selections `w` makes and `v` extends keep their anchor on the `,` and put
+/// their cursor on the `2`, past the blanks the layout hides.
+#[test]
+fn l_and_w_step_over_a_hidden_run_onto_the_next_token() {
+    assert_eq!(
+        ["l", "w", "v l"].map(|keys| editor::selection_spans(&mut spaced_after(2, keys).stoat)),
+        [
+            vec![(6, 7, false)],
+            vec![(2, 7, false)],
+            vec![(2, 7, false)]
+        ],
+    );
+}
+
+/// `h` and `b` from the `2` put the cursor on the `,` that ends the row
+/// above, and a selection that `v` extends back keeps its anchor on the `2`.
+#[test]
+fn h_and_b_step_back_over_it() {
+    assert_eq!(
+        ["h", "b", "v h"].map(|keys| editor::selection_spans(&mut spaced_after(6, keys).stoat)),
+        [vec![(2, 3, false)], vec![(2, 6, true)], vec![(2, 7, true)]],
+    );
+}
+
+/// Blanks that start the text have no character before them, so `h` into
+/// them from the first token stays on that token.
+#[test]
+fn h_into_blanks_that_start_the_text_stays_after_them() {
+    let (mut h, _) = open("lead.json", "   [1]");
+    place_cursor(&mut h, 3);
+    h.type_keys("h");
+
+    assert_eq!(editor::selection_spans(&mut h.stoat), [(3, 4, false)]);
+}
+
+/// A cursor set down inside the run, as a jump sets one, stands on the `2`
+/// once an action that moves nothing runs.
+#[test]
+fn a_jump_into_the_run_lands_after_it() {
+    let (mut h, _) = open("pair.json", SPACED);
+    place_cursor(&mut h, 4);
+    action_handlers::dispatch(&mut h.stoat, &CollapseSelection);
+
+    assert_eq!(editor::focused_cursor_point(&mut h.stoat), Point::new(0, 6));
+}
+
+/// `a` on the `,`, and Right from an insert caret before it, leave the insert
+/// caret at the run's start, which is the end of the token before it.
+#[test]
+fn an_insert_caret_may_stand_at_the_runs_start() {
+    assert_eq!(
+        ["a", "i right"].map(|keys| editor::focused_cursor_point(&mut spaced_after(2, keys).stoat)),
+        [Point::new(0, 3); 2],
+    );
+}
+
+/// An insert caret moved onto the run's start leaves it for the `2` when
+/// Escape ends the insert.
+#[test]
+fn escape_from_the_runs_start_lands_after_it() {
+    let mut h = spaced_after(2, "i right escape");
+
+    assert_eq!(editor::focused_cursor_point(&mut h.stoat), Point::new(0, 6));
+}
+
+#[test]
+fn an_lsp_jump_into_the_run_lands_after_it() {
+    let (mut h, path) = open("pair.json", SPACED);
+    lsp::apply_jump(&mut h.stoat, &path, 4, None);
+
+    assert_eq!(editor::focused_cursor_point(&mut h.stoat), Point::new(0, 6));
+}
+
+/// A press on the `2`, on the indent the layout draws before it, or past the
+/// end of the row above, where the line break the blanks lie under draws,
+/// puts the cursor on the `2`, where a jump lands.
+#[test]
+fn a_press_into_the_run_lands_after_it() {
+    let down = MouseEventKind::Down(MouseButton::Left);
+
+    assert_eq!(
+        [(0, 0), (-2, 0), (3, -1)].map(|(columns, rows)| {
+            let mut h = spaced_after_mouse(&[(down, columns, rows)]);
+            editor::focused_cursor_point(&mut h.stoat)
+        }),
+        [Point::new(0, 6); 3],
+    );
+}
+
+/// A drag from the `]` back to past the end of the `1,` row moved backward,
+/// so the selection it makes ends on the `,` that ends that row.
+#[test]
+fn a_drag_back_into_the_run_lands_before_it() {
+    let mut h = spaced_after_mouse(&[
+        (MouseEventKind::Down(MouseButton::Left), -2, 1),
+        (MouseEventKind::Drag(MouseButton::Left), 3, -1),
+    ]);
+
+    assert_eq!(editor::selection_spans(&mut h.stoat), [(2, 7, true)]);
+}
+
+/// A cursor on a blank that the layout comes to hide, when `Space T v` lays
+/// out a file shown as written, moves onto the token after the blanks.
+#[test]
+fn a_layout_landing_over_the_cursor_moves_it_past_the_run() {
+    let (mut h, _) = open("pair.json", "[1,\n   2]");
+    let editor = app::focused_editor_mut(&mut h.stoat).expect("an editor");
+    editor::place_cursor(editor, 1, 1);
+    h.type_keys("space T v");
+    h.settle();
+
+    assert_eq!(editor::focused_cursor_point(&mut h.stoat), Point::new(1, 3));
+}
+
 /// A harness wide enough for [`RESPONSE`] as written on one row, showing
 /// `text` as the file `name` once its first parse lands.
 fn open(name: &str, text: &str) -> (TestHarness, PathBuf) {
@@ -315,6 +439,42 @@ fn place_cursor(h: &mut TestHarness, offset: usize) {
     let column = u32::try_from(offset).expect("a short line");
     let editor = app::focused_editor_mut(&mut h.stoat).expect("an editor");
     editor::place_cursor(editor, 0, column);
+}
+
+/// A harness showing [`SPACED`] after `keys`, typed with the cursor on byte
+/// `at`.
+fn spaced_after(at: usize, keys: &str) -> TestHarness {
+    let (mut h, _) = open("pair.json", SPACED);
+    place_cursor(&mut h, at);
+    h.type_keys(keys);
+    h
+}
+
+/// A harness showing [`SPACED`] after mouse `events`, each placed by the
+/// cells right of and the rows below the cell its `2` draws in.
+fn spaced_after_mouse(events: &[(MouseEventKind, i32, i32)]) -> TestHarness {
+    let (mut h, _) = open("pair.json", SPACED);
+    h.snapshot();
+    let (column, row) = h
+        .rendered_text()
+        .lines()
+        .enumerate()
+        .find_map(|(row, line)| {
+            let (gutter, text) = line.split_once('\u{2502}')?;
+            let two = text.chars().position(|c| c == '2')?;
+            let item_row = text.trim() == guided("  2");
+            item_row.then(|| (gutter.chars().count() + 1 + two, row))
+        })
+        .expect("a row draws the second item");
+    let cell = |at: usize, by: i32| {
+        let at = i32::try_from(at).expect("a cell on the screen") + by;
+        u16::try_from(at).expect("a cell on the screen")
+    };
+    for &(kind, columns, rows) in events {
+        h.stoat
+            .update(mouse_event(kind, cell(column, columns), cell(row, rows)));
+    }
+    h
 }
 
 /// The gutter label and the text of each row the focused editor draws, after

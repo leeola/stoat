@@ -1457,8 +1457,10 @@ pub fn dispatch(stoat: &mut Stoat, action: &dyn Action) -> UpdateEffect {
         ActionKind::OpenLastPicker => open_last_picker(stoat),
     };
     end_action_group(stoat, group_buffer);
+    let insert_follows = stoat.group_held_for_insert;
     if let Some(editor) = focused_editor_mut(stoat) {
         editor.confine_selections(carets.as_ref());
+        editor.leave_hidden_runs(carets.as_ref(), insert_follows);
     }
     if matches!(effect, UpdateEffect::Redraw) && is_picker_open_kind(action.kind()) {
         stoat.last_picker_action = Some(action.def().name());

@@ -2564,6 +2564,7 @@ fn place_cursor_at_click(
     let buf_snap = snapshot.buffer_snapshot();
     editor.selections.set_block_cursor(offset, buf_snap);
     editor.confine_selections(None);
+    editor.leave_hidden_runs(None, false);
     Some((editor.buffer_id, offset))
 }
 
@@ -2618,8 +2619,10 @@ fn handle_editor_pane_mouse(stoat: &mut Stoat, kind: MouseEventKind, col: u16, r
             stoat.editor_drag = Some((drag_editor, drag_buffer, true));
             let ws = stoat.active_workspace_mut();
             let editor = ws.editors.get_mut(editor_id).expect("editor exists");
+            let carets = editor.caret_snapshot();
             let moved = extend_drag_head(editor, offset);
             editor.confine_selections(None);
+            editor.leave_hidden_runs(carets.as_ref(), false);
             moved
         },
         MouseEventKind::Up(MouseButton::Left) => {

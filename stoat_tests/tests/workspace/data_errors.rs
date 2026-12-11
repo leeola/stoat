@@ -285,6 +285,9 @@ fn a_warning_publishes_and_a_note_does_not() {
     );
 }
 
+/// The first error stands on the blank between the `1` and the `"b"`, which
+/// View Format hides. `] d` puts the cursor on the `"` after it, and `[ d`,
+/// moving back, on the `1` before it.
 #[test]
 fn the_next_diagnostic_key_walks_the_parse_errors() {
     let mut h = TestHarness::with_size(120, 30);
@@ -298,7 +301,7 @@ fn the_next_diagnostic_key_walks_the_parse_errors() {
 
     assert_eq!(
         [first, second, back],
-        [Point::new(0, 7), Point::new(0, 14), Point::new(0, 7)],
+        [Point::new(0, 8), Point::new(0, 14), Point::new(0, 6)],
     );
 }
 

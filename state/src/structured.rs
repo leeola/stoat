@@ -778,7 +778,8 @@ impl Folds {
 /// While an editor shows the buffer in Data View and View Format is on, by the
 /// reader's choice or else by the shape of the text, every editor of the
 /// buffer draws the last document's canonical layout over its text, and a
-/// turn to View Format with no layout standing parses at once. The layout
+/// turn to View Format with no layout standing parses at once. A cursor on a
+/// blank the layout comes to hide steps past the hidden blanks. The layout
 /// comes off when View Format turns off, when it would differ from the text in
 /// more than 100,000 places, and when the buffer turns away or leaves the
 /// store.
@@ -1432,6 +1433,9 @@ fn tail_placeholder() -> FoldPlaceholder {
 /// The editor numbers its rows by line and column. The tails of its long lists
 /// open, since a tail's fold ends past the line break of its last item's line
 /// and would swallow the break the layout draws before the closing bracket.
+///
+/// A cursor on a blank the layout comes to hide steps onto the byte after its
+/// run, as [`EditorState::leave_hidden_runs`] lands a cursor that jumped.
 fn install_layout(editor: &mut EditorState, revision: u64, gaps: &[LayoutGap]) -> bool {
     let folded = editor.display_map.snapshot().version();
     if editor.view_format.as_ref().map(|held| held.stamp) == Some((revision, folded)) {
@@ -1458,6 +1462,7 @@ fn install_layout(editor: &mut EditorState, revision: u64, gaps: &[LayoutGap]) -
 
     let stamp = (revision, editor.display_map.snapshot().version());
     editor.view_format = Some(ViewFormat { stamp, inlays });
+    editor.leave_hidden_runs(None, false);
     true
 }
 
