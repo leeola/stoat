@@ -757,7 +757,9 @@ fn sync_incremental(
     let new_rope = buffer_snapshot.rope();
 
     let mut new_transforms = SumTree::new(());
-    let mut cursor = old_snapshot.transforms.cursor::<InputOffset>(());
+    let mut cursor = old_snapshot
+        .transforms
+        .cursor::<Dimensions<InputOffset, InlayPoint>>(());
     let mut row_edits = Patch::empty();
     let mut inlay_ix = 0;
 
@@ -768,17 +770,25 @@ fn sync_incremental(
 
         // If cursor item ends exactly at edit start, merge it with prefix
         if let Some(Transform::Isomorphic(summary)) = cursor.item()
-            && cursor.start().0 + summary.len == edit.old.start
+            && cursor.start().0.0 + summary.len == edit.old.start
         {
             push_isomorphic(&mut new_transforms, summary.clone());
             cursor.next();
         }
 
-        // Record old output rows
+        // The prefix stops before the inlays at the edit's start, and the seek
+        // below drops them with the old text to place them again from their
+        // new offsets, so their rows belong to the edit. The old rows start
+        // where the cursor stands, since the buffer point converts to a spot
+        // past those inlays. An empty edit's rows reach past their breaks too.
+        let at_inlay = matches!(cursor.item(), Some(Transform::Inlay(_)));
         let old_start_point = old_rope.offset_to_point(edit.old.start);
         let old_end_point = old_rope.offset_to_point(edit.old.end);
-        let old_inlay_start_row = old_snapshot.to_inlay_point(old_start_point).row();
-        let old_inlay_end_row = if edit.old.start == edit.old.end {
+        let old_inlay_start_row = match at_inlay {
+            true => cursor.start().1.row(),
+            false => old_snapshot.to_inlay_point(old_start_point).row(),
+        };
+        let old_inlay_end_row = if edit.old.start == edit.old.end && !at_inlay {
             old_inlay_start_row + 1
         } else {
             old_snapshot.to_inlay_point(old_end_point).row() + 1
@@ -839,7 +849,7 @@ fn sync_incremental(
 
         // Handle tail of current transform
         if let Some(item) = cursor.item() {
-            let cursor_end = cursor.start().0 + item.summary(()).input.len;
+            let cursor_end = cursor.start().0.0 + item.summary(()).input.len;
             if edits_iter
                 .peek()
                 .is_none_or(|next| next.old.start >= cursor_end)
@@ -2149,6 +2159,81 @@ mod tests {
                 "{what}",
             );
         }
+    }
+
+    /// An edit at the offset of an inlay that breaks a row takes the inlay out
+    /// with the old text and places it again, so the rows it reports on both
+    /// sides reach over the inlay's line break.
+    ///
+    /// An insert there leaves a left-biased inlay before the inserted text, and
+    /// an undo that brings back the byte the inlay follows places it past that
+    /// byte.
+    #[test]
+    fn an_edit_at_a_row_breaking_inlay_reports_the_rows_it_breaks() {
+        let insert = rows_across(
+            "ab",
+            1,
+            |_| {},
+            |buffer| {
+                buffer.edit(1..1, "X");
+            },
+        );
+        let undo = rows_across(
+            "a,]",
+            2,
+            |buffer| {
+                buffer.edit(1..2, "");
+            },
+            |buffer| {
+                buffer.undo();
+            },
+        );
+
+        assert_eq!(
+            [insert, undo],
+            [
+                (vec![(0..2, 0..2)], "a\nXb".to_string()),
+                (vec![(0..2, 0..2)], "a,\n]".to_string()),
+            ],
+        );
+    }
+
+    /// The old and new inlay rows of each edit a sync reports.
+    type RowEdits = Vec<(std::ops::Range<u32>, std::ops::Range<u32>)>;
+
+    /// The rows the sync after `change` reports and the text it paints, for
+    /// `text` with a line break inlaid after byte `inlay_at` and with `prepare`
+    /// already synced.
+    fn rows_across(
+        text: &str,
+        inlay_at: usize,
+        prepare: impl FnOnce(&mut TextBuffer),
+        change: impl FnOnce(&mut TextBuffer),
+    ) -> (RowEdits, String) {
+        let shared = Arc::new(RwLock::new(TextBuffer::with_text(BufferId::new(0), text)));
+        let multi_buffer = MultiBuffer::singleton(shared.clone());
+        let start = multi_buffer.snapshot();
+        let (mut map, _) = InlayMap::new(start.clone());
+        let anchor = start.anchor_at(inlay_at, Bias::Left);
+        map.splice(
+            &start,
+            Vec::new(),
+            vec![(anchor, "\n".to_string(), super::InlayKind::Layout)],
+        );
+
+        prepare(&mut shared.write().expect("poisoned"));
+        let prepared = multi_buffer.snapshot();
+        map.sync(prepared.clone(), &prepared.edits_since(start.version()));
+
+        change(&mut shared.write().expect("poisoned"));
+        let changed = multi_buffer.snapshot();
+        let (snapshot, rows) = map.sync(changed.clone(), &changed.edits_since(prepared.version()));
+        let rows = rows
+            .edits()
+            .iter()
+            .map(|edit| (edit.old.clone(), edit.new.clone()))
+            .collect();
+        (rows, painted_text(&snapshot))
     }
 
     /// A point converted up from the buffer names a position the caret can
