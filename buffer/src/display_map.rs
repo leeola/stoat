@@ -23,6 +23,7 @@ pub use block_map::{
 pub use crease_map::{
     Crease, CreaseId, CreaseMap, CreaseMetadata, CreaseSnapshot, RenderToggleFn, RenderTrailerFn,
 };
+use fold_map::Fold;
 pub use fold_map::{
     FoldEnd, FoldId, FoldMap, FoldMetadata, FoldOffset, FoldPlaceholder, FoldPoint, FoldScope,
     FoldSnapshot, ScopeMark,
@@ -37,6 +38,7 @@ pub use highlights::{
 };
 pub use inlay_map::{InlayId, InlayKind, InlayMap, InlayOffset, InlayPoint, InlaySnapshot};
 use std::{
+    any::TypeId,
     cmp::Ordering,
     collections::{BTreeMap, HashMap},
     mem,
@@ -518,6 +520,24 @@ impl DisplayMap {
         }
     }
 
+    /// Fold each of `ranges` under `placeholder` and answer the new folds' ids
+    /// in the order of `ranges`.
+    ///
+    /// The folds land in one edit of the fold tree, where [`Self::fold_with`]
+    /// makes one edit per fold, so a caller installing thousands at once pays
+    /// for one. Each range's anchors decide how its fold follows an edit at
+    /// its edges. A start anchored with [`Bias::Right`] and an end anchored
+    /// with [`Bias::Left`] keep text typed at either edge outside the fold, as
+    /// [`Self::fold`] anchors its folds.
+    pub fn fold_anchored(
+        &mut self,
+        ranges: Vec<Range<Anchor>>,
+        placeholder: FoldPlaceholder,
+    ) -> Vec<FoldId> {
+        let layer = self.layer_buffer_snapshot();
+        self.fold_map.fold(ranges, placeholder, &layer)
+    }
+
     pub fn unfold(&mut self, ranges: Vec<Range<Point>>) {
         let buffer_snapshot = self.multi_buffer.snapshot();
         let offset_ranges = ranges
@@ -539,6 +559,15 @@ impl DisplayMap {
     /// leaves the folds around and inside them standing through this.
     pub fn retain_folds(&mut self, keep: impl FnMut(FoldId, &FoldPlaceholder) -> bool) {
         self.fold_map.retain(keep);
+    }
+
+    /// Drop every fold whose placeholder carries `tag` as its type tag.
+    ///
+    /// A feature that installs folds of its own tags them, so it can take them
+    /// all back and leave standing the folds a reader made, which
+    /// [`Self::unfold`] over the same ranges would drop as well.
+    pub fn remove_folds_tagged(&mut self, tag: TypeId) {
+        self.retain_folds(|_, placeholder| placeholder.type_tag != Some(tag));
     }
 
     pub fn toggle_fold(&mut self, ranges: Vec<Range<Point>>) {
@@ -1756,6 +1785,53 @@ impl DisplaySnapshot {
             .inlay_snapshot()
             .to_inlay_point(Point::new(row, 0));
         self.fold_snapshot().is_line_folded(inlay_point.row())
+    }
+
+    /// The real bytes of a fold that hides `offset` and draws nothing in their
+    /// place, or `None` when no such fold holds it.
+    ///
+    /// A fold holds the offsets from its start up to its end, so the offset
+    /// just past a hidden run answers `None`. A fold that draws a placeholder
+    /// answers `None` too, as does an offset on a row the snapshot does not
+    /// show.
+    pub fn hidden_span_at(&self, offset: usize) -> Option<Range<usize>> {
+        let (_, folds) = self.folds_holding(offset)?;
+        let fold = folds
+            .into_iter()
+            .find(|fold| fold.placeholder.display_text().is_empty())?;
+
+        let inlays = self.inlay_snapshot();
+        let rope = self.buffer_snapshot().rope();
+        let real_offset = |point| rope.point_to_offset(self.to_real(inlays.to_buffer_point(point)));
+        Some(real_offset(fold.range.start)..real_offset(fold.range.end))
+    }
+
+    /// Whether a fold that draws a placeholder starts at real `offset`.
+    ///
+    /// A fold that draws nothing in place of its bytes answers false at its
+    /// start, so a caller tells a fold the reader sees from a hidden run that
+    /// begins at the same byte.
+    pub fn fold_shown_at(&self, offset: usize) -> bool {
+        self.folds_holding(offset).is_some_and(|(at, folds)| {
+            folds
+                .iter()
+                .any(|fold| fold.range.start == at && !fold.placeholder.display_text().is_empty())
+        })
+    }
+
+    /// The inlay point real `offset` stands at in the layers' text, and the
+    /// folds whose range holds it, or `None` for an offset on a hidden row.
+    ///
+    /// A fold holds the offsets from its start up to its end, so the one inlay
+    /// column at the offset meets exactly the folds that hold it.
+    fn folds_holding(&self, offset: usize) -> Option<(InlayPoint, Vec<&Fold>)> {
+        let point = self.buffer_snapshot().rope().offset_to_point(offset);
+        let row = self.layer_row(point.row)?;
+        let at = self
+            .inlay_snapshot()
+            .to_inlay_point(Point::new(row, point.column));
+        let next = InlayPoint::new(at.row(), at.column() + 1);
+        Some((at, self.fold_snapshot().folds_in_range(at..next)))
     }
 
     /// Display position of real `point`.

@@ -185,7 +185,7 @@ impl FoldPlaceholder {
     /// collapsed text of a different length than the ellipsis would otherwise
     /// paint one width and measure another, putting everything to its right on
     /// the row at the wrong column.
-    fn display_text(&self) -> &Arc<str> {
+    pub(super) fn display_text(&self) -> &Arc<str> {
         self.collapsed_text.as_ref().unwrap_or(&self.text)
     }
 }

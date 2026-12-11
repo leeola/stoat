@@ -10,6 +10,7 @@ use crate::{
     multi_buffer::{MultiBuffer, ShownRange},
 };
 use std::{
+    any::TypeId,
     ops::Range,
     sync::{Arc, RwLock},
 };
@@ -2155,6 +2156,143 @@ fn is_line_folded_through_display() {
     assert!(snapshot.is_line_folded(1));
     assert!(snapshot.is_line_folded(2));
     assert!(!snapshot.is_line_folded(3));
+}
+
+/// Three runs of blank space folded in one call under an empty placeholder
+/// read as the one row they join. The ids follow the order of the ranges, not
+/// the text's, so dropping the first id brings back the middle run alone.
+#[test]
+fn fold_anchored_hides_each_range_under_the_one_placeholder() {
+    let mut display_map = create_display_map("[1,\n  2,\n  3\n]");
+    let ranges = {
+        let snap = display_map.multi_buffer.snapshot();
+        [
+            Point::new(1, 4)..Point::new(2, 2),
+            Point::new(0, 3)..Point::new(1, 2),
+            Point::new(2, 3)..Point::new(3, 0),
+        ]
+        .map(|range| super::fold_anchors(&snap, range))
+        .to_vec()
+    };
+    let ids = display_map.fold_anchored(ranges, empty_placeholder());
+    let folded = display_rows(&mut display_map);
+
+    display_map.retain_folds(|id, _| id != ids[0]);
+    assert_eq!(
+        [folded, display_rows(&mut display_map)],
+        [vec!["[1,2,3]"], vec!["[1,2,", "  3]"]],
+    );
+}
+
+/// Only the folds of the one tag go. A fold the reader made and a fold of
+/// another tag stay, though all three sit on one row.
+#[test]
+fn remove_folds_tagged_leaves_other_folds() {
+    struct Hidden;
+    struct Other;
+    let tagged = |tag| FoldPlaceholder {
+        type_tag: Some(tag),
+        ..empty_placeholder()
+    };
+    let mut display_map = create_display_map("a  b  c  d");
+    display_map.fold_with(vec![
+        (
+            Point::new(0, 1)..Point::new(0, 3),
+            tagged(TypeId::of::<Hidden>()),
+        ),
+        (
+            Point::new(0, 4)..Point::new(0, 6),
+            FoldPlaceholder::default(),
+        ),
+        (
+            Point::new(0, 7)..Point::new(0, 9),
+            tagged(TypeId::of::<Other>()),
+        ),
+    ]);
+    let folded = display_rows(&mut display_map);
+
+    display_map.remove_folds_tagged(TypeId::of::<Hidden>());
+    assert_eq!(
+        [folded, display_rows(&mut display_map)],
+        [["ab...cd"], ["a  b...cd"]],
+    );
+}
+
+/// The span answers for a hidden run's first and last byte, and not for the
+/// byte past it or a byte under a fold that draws a placeholder.
+#[test]
+fn hidden_span_at_answers_only_inside_an_empty_fold() {
+    let mut display_map = create_display_map("a  b  c");
+    display_map.fold_with(vec![
+        (Point::new(0, 1)..Point::new(0, 3), empty_placeholder()),
+        (
+            Point::new(0, 4)..Point::new(0, 6),
+            FoldPlaceholder::default(),
+        ),
+    ]);
+    let snapshot = display_map.snapshot();
+
+    assert_eq!(
+        [1, 2, 3, 5].map(|offset| snapshot.hidden_span_at(offset)),
+        [Some(1..3), Some(1..3), None, None],
+    );
+}
+
+/// A drawn fold answers at its start alone, and an empty fold over the same
+/// bytes answers nowhere.
+#[test]
+fn fold_shown_at_tells_a_drawn_fold_from_an_empty_one_at_the_same_start() {
+    let shown = |placeholder| {
+        let mut display_map = create_display_map("a  b");
+        display_map.fold_with(vec![(Point::new(0, 1)..Point::new(0, 3), placeholder)]);
+        let snapshot = display_map.snapshot();
+        (0..4)
+            .map(|offset| snapshot.fold_shown_at(offset))
+            .collect::<Vec<_>>()
+    };
+
+    assert_eq!(
+        [
+            shown(FoldPlaceholder::default()),
+            shown(empty_placeholder())
+        ],
+        [[false, true, false, false], [false; 4]],
+    );
+}
+
+/// Under shown ranges the folds sit in the joined text of the shown rows, and
+/// the span still answers in the whole buffer's offsets. An offset on a hidden
+/// row answers `None`, though the joined text would place it at the shown
+/// fold's start.
+#[test]
+fn hidden_span_at_reads_real_offsets_under_shown_ranges() {
+    let (_, mut map) = showing(&[(4, 6)]);
+    map.fold_with(vec![(
+        Point::new(4, 0)..Point::new(4, 2),
+        empty_placeholder(),
+    )]);
+    let snapshot = map.snapshot();
+
+    assert_eq!(
+        [0, 19, 20, 21].map(|offset| snapshot.hidden_span_at(offset)),
+        [None, Some(19..21), Some(19..21), None],
+        "row four starts at offset 19",
+    );
+}
+
+/// A placeholder that draws nothing, as a fold over blank space that a layout
+/// hides takes.
+fn empty_placeholder() -> FoldPlaceholder {
+    FoldPlaceholder {
+        text: Arc::from(""),
+        ..FoldPlaceholder::default()
+    }
+}
+
+/// Each display row's text, top to bottom.
+fn display_rows(map: &mut DisplayMap) -> Vec<String> {
+    let snapshot = map.snapshot();
+    snapshot.display_lines(0..snapshot.line_count()).collect()
 }
 
 #[test]
