@@ -5476,6 +5476,42 @@ fn a_row_too_narrow_for_the_path_keeps_the_position() {
     );
 }
 
+/// A modified file's mark follows the format's word only where the row holds
+/// the word and the mark before the position. Elsewhere the name keeps the
+/// mark, so a narrow row still says that the file is modified.
+///
+/// At 48 columns the name keeps the mark, and the format's word finds no room
+/// after it. At 49 the mark follows the format's word. The chip measures the
+/// name with its mark, so at 67 the row leaves the chip out and keeps the
+/// mark after the format's word, and at 68 the chip stands before the marked
+/// name.
+#[test]
+fn a_row_too_narrow_for_the_mark_after_the_format_keeps_it_with_the_name() {
+    let runs = |width| {
+        let mut h = opened(
+            TestHarness::with_size(width, 24),
+            "orders.json",
+            ORDERS_JSON,
+        );
+        h.type_keys("j 4 l i x escape");
+        h.snapshot();
+        status_runs(&h)
+    };
+
+    assert_eq!(
+        [48, 49, 67, 68].map(runs),
+        [
+            vec![" NOR  (unnamed) /test/orders.json [+] ", " 2:6"],
+            vec![" NOR  (unnamed) /test/orders.json  json  [+] 2:6"],
+            vec![
+                " NOR  (unnamed) /test/orders.json  json  [+]",
+                " $[0].order_id  2:6",
+            ],
+            vec![" NOR  (unnamed)  data view \u{b7} structured text  /test/orders.json [+]"],
+        ],
+    );
+}
+
 /// A table format shown as Text reads its format and its line count after
 /// the name, and no chip. A final newline ends the last line, and a single
 /// line reads in the singular.

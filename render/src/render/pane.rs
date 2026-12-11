@@ -2893,6 +2893,8 @@ fn status_message_style(
 /// facts of its last parse after the file name, as [`structured_segments`]
 /// words them. Each word enters whole, and only where the row still holds the
 /// position after it, so a narrow row drops the words before the position.
+/// A modified buffer's mark leads the facts where the row holds the words
+/// through the mark, and follows the name elsewhere, as in any other pane.
 /// Left of the position it reads, muted, the path of the value that holds the
 /// cursor's byte, where the row holds both.
 ///
@@ -3049,53 +3051,69 @@ fn status_segments(
         } else {
             bar_style
         };
-        let named = |pad| {
+        let named = |pad, dirty| {
             name_segments(
                 name,
                 pad,
-                status.dirty && !dirty_in_facts(&status),
+                dirty,
                 status.buffer_id.is_some() || status.table.is_some(),
                 name_style,
                 bar_style,
                 theme,
             )
         };
-        // The chip stands before the name only where the row holds the whole
-        // name after it, since the name says which file the row is about.
-        let chipped = data_chip_text(&status)
-            .map(|text| (text, named(" ")))
-            .filter(|(text, segments)| {
-                let width = segments
-                    .iter()
-                    .fold(text.chars().count(), |sum, (text, _)| {
-                        sum + text.chars().count()
-                    });
-                usize::from(cursor) + width <= usize::from(pane_end)
-            });
-        let segments = match chipped {
-            Some((text, segments)) => {
-                let style = theme.get(stoat_state::theme::scope::UI_DATA_CHIP);
-                let chars = text.chars().count() as u16;
-                data_box = Some(RunBox {
-                    segments: left.len()..left.len() + 1,
-                    shape: style.bg.is_some().then_some(BoxShape::Data { chars }),
-                });
-                push_left(&mut left, &mut cursor, pane_end, text.to_owned(), style);
-                segments
-            },
-            // A name that opens the row or meets the mode chip takes a pad
-            // cell, so it stands clear of the row's edge or of the chip's box.
-            None if cursor == pane_x || chip_end == Some(cursor) => named(" "),
-            None => named(""),
+        let cells = |segments: &[StatusSeg]| -> usize {
+            segments.iter().map(|(text, _)| text.chars().count()).sum()
         };
+        // The chip stands before the name only where the row holds the whole
+        // name after it, since the name says which file the row is about. It
+        // measures the name with the modified mark, so it never crowds the
+        // mark out. That costs the facts nothing, since a row that holds the
+        // chip, the name, and the words through the mark holds the chip and
+        // the marked name too.
+        let chip = data_chip_text(&status).filter(|text| {
+            let width = text.chars().count() + cells(&named(" ", status.dirty));
+            usize::from(cursor) + width <= usize::from(pane_end)
+        });
+        // A name that opens the row or meets the mode chip takes a pad cell,
+        // so it stands clear of the row's edge or of the chip's box.
+        let pad = if chip.is_some() || cursor == pane_x || chip_end == Some(cursor) {
+            " "
+        } else {
+            ""
+        };
+        let reserve = position.as_ref().map_or(0, |text| text.chars().count());
+        let (mut words, mark) = structured_segments(&status, bar_style, theme);
+        // The facts lead with the modified mark only where the row holds the
+        // words through the mark before the position. Elsewhere the name keeps
+        // the mark, since a word that finds no room drops whole and would take
+        // the mark with it.
+        let in_facts = mark.is_some_and(|at| {
+            let width = chip.map_or(0, |text| text.chars().count())
+                + cells(&named(pad, false))
+                + cells(&words[..=at]);
+            usize::from(cursor) + width + reserve <= usize::from(pane_end)
+        });
+        if let Some(at) = mark.filter(|_| !in_facts) {
+            words.remove(at);
+        }
+        let segments = named(pad, status.dirty && !in_facts);
+        if let Some(text) = chip {
+            let style = theme.get(stoat_state::theme::scope::UI_DATA_CHIP);
+            let chars = text.chars().count() as u16;
+            data_box = Some(RunBox {
+                segments: left.len()..left.len() + 1,
+                shape: style.bg.is_some().then_some(BoxShape::Data { chars }),
+            });
+            push_left(&mut left, &mut cursor, pane_end, text.to_owned(), style);
+        }
         for (text, style) in segments {
             push_left(&mut left, &mut cursor, pane_end, text, style);
         }
         // The words say what the file holds, and the position says where the
         // cursor stands in it, so each word enters whole and only where it
         // leaves the position its room.
-        let reserve = position.as_ref().map_or(0, |text| text.chars().count());
-        for (text, style) in structured_segments(&status, bar_style, theme) {
+        for (text, style) in words {
             let end = usize::from(cursor) + text.chars().count() + reserve;
             if end > usize::from(pane_end) {
                 break;
@@ -3552,19 +3570,9 @@ fn structured_format(status: &PaneStatusInfo) -> Option<DataFormat> {
     (status.table.is_none() && format.kind() == DataKind::StructuredText).then_some(format)
 }
 
-/// Whether the status row says that the buffer of `status` is modified after
-/// the format word of its Structured Text, where the facts of its parse
-/// stand, rather than after its name.
-///
-/// The `[+]` there leads the count of what a save would write, as the
-/// StructViewFormat board draws it. Before a document lands there are no
-/// facts to lead, so the name keeps it.
-fn dirty_in_facts(status: &PaneStatusInfo) -> bool {
-    structured_format(status).is_some() && status.parse.is_some()
-}
-
 /// The status row's segments after the name of a file an editor pane shows as
-/// Structured Text in Data View, or none for any other pane.
+/// Structured Text in Data View, or none for any other pane, with the index
+/// of the modified mark among them.
 ///
 /// The format's word reads in the color the format's extensions take, as
 /// [`stoat_state::file_tag::data_tag`] gives it. An editor that draws its text
@@ -3576,18 +3584,18 @@ fn dirty_in_facts(status: &PaneStatusInfo) -> bool {
 /// writes the text as typed whatever the parse found. Before the first
 /// document lands the word stands alone.
 ///
-/// A modified buffer leads the facts with the `[+]` that the name then leaves
-/// out, as [`dirty_in_facts`] decides. A clean parse there reads what a save
-/// would write in place of its facts, such as `1 edit · saves 1 byte`. A parse
-/// with errors keeps its count, and a clean one keeps its facts while the
-/// count of the edits trails the text.
+/// A modified buffer leads the facts with the `[+]`, which the row moves to
+/// the name where it cannot hold the mark here. A clean parse there reads what
+/// a save would write in place of its facts, such as `1 edit · saves 1 byte`.
+/// A parse with errors keeps its count, and a clean one keeps its facts while
+/// the count of the edits trails the text.
 fn structured_segments(
     status: &PaneStatusInfo,
     bar_style: Style,
     theme: &stoat_state::theme::Theme,
-) -> Vec<StatusSeg> {
+) -> (Vec<StatusSeg>, Option<usize>) {
     let Some(format) = structured_format(status) else {
-        return Vec::new();
+        return (Vec::new(), None);
     };
     let word = tinted(bar_style, theme, stoat_state::file_tag::data_tag(format));
     let mut segments = vec![(format!(" {} ", format.label()), word)];
@@ -3600,10 +3608,11 @@ fn structured_segments(
         segments.push((" view formatted ".to_owned(), state));
     }
     let Some(facts) = status.parse.as_deref() else {
-        return segments;
+        return (segments, None);
     };
 
     let muted = muted_tint(bar_style, theme);
+    let mark = status.dirty.then_some(segments.len());
     if status.dirty {
         segments.push((" [+]".to_owned(), muted));
     }
@@ -3634,7 +3643,7 @@ fn structured_segments(
             ));
         },
     }
-    segments
+    (segments, mark)
 }
 
 /// The status row's segment for the commit of a blamed pane's cursor line.
