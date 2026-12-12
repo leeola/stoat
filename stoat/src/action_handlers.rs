@@ -78,6 +78,7 @@ use crate::{
     workspace::diff::WorktreeBase,
 };
 pub use commits::{pump_commits, respawn_commits_panes};
+use data::SortWhat;
 pub(crate) use file_finder::close_file_finder;
 pub use file_finder::{file_finder_move_selection, sync_file_finder_preview};
 pub(crate) use palette::{
@@ -90,7 +91,7 @@ use stoat_action::{
     Action, ActionKind, AutoReload, AutoReloadConfig, DiffFiles, Dump, FocusPane, GitAdd,
     GitCheckout, GitLs, GitMerge, GitRebase, GitReset, GitReview, GitStashPush, GotoTab, Mosh,
     Notify, OpenBuffer, OpenConfig, OpenFile, OpenLogs, OpenReviewAgentEdits, RenameTab,
-    RenameWorkspace, Review, Run, SetCwd, SetTheme, Ssh, WalkthroughOpen,
+    RenameWorkspace, Review, Run, SetCwd, SetTheme, SortData, Ssh, WalkthroughOpen,
 };
 use stoat_text::BufferId;
 pub use terminal::respawn_terminal_panes;
@@ -718,6 +719,14 @@ pub fn dispatch(stoat: &mut Stoat, action: &dyn Action) -> UpdateEffect {
         ActionKind::ApplyDataFixes => data::fix(stoat, true),
         ActionKind::CopyDataPath => data::copy_path(stoat),
         ActionKind::ToggleViewFormat => data::toggle_view_format(stoat),
+        ActionKind::SortKeys => data::sort(stoat, SortWhat::Keys),
+        ActionKind::SortData => {
+            let sort = action
+                .as_any()
+                .downcast_ref::<SortData>()
+                .expect("SortData action downcast");
+            data::sort_word(stoat, &sort.what)
+        },
         ActionKind::TableDown => table::step(stoat, 1, 0),
         ActionKind::TableUp => table::step(stoat, -1, 0),
         ActionKind::TableLeft => table::step(stoat, 0, -1),

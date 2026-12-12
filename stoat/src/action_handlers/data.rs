@@ -13,22 +13,28 @@
 //!
 //! A fourth key shows a JSON or RON file in View Format, the canonical layout
 //! of its document drawn over its unchanged text, or as written.
+//!
+//! A sort writes the keys of the object under the cursor, or the values of
+//! the array, into the file in order, each entry with its spacing and its
+//! comments.
 
 use super::table::NO_DATA_VIEW;
 use crate::{
     app::{self, Stoat, UpdateEffect},
-    data_view::{self, DataKind, Presentation},
+    data_view::{self, DataFormat, DataKind, Presentation},
     editor_state::EditorId,
     host::{self, ClipboardKind},
     kit::{
-        doc::{Doc, problem},
+        doc::{Doc, NodeRef, problem},
         edit::TextEdit,
+        style,
+        value::Kind,
     },
-    structured,
+    structured, table,
     workspace::Workspace,
 };
-use std::{cmp::Reverse, ops::Range, sync::Arc};
-use stoat_text::{BufferId, cursor_offset};
+use std::{cmp::Reverse, collections::BTreeSet, iter, ops::Range, sync::Arc};
+use stoat_text::{BufferId, Rope, cursor_offset};
 
 /// The status of a fix key while the parse of the buffer's latest edit is
 /// out, since the last parse read the text before that edit and its fixes
@@ -49,6 +55,50 @@ const NO_LAYOUT: &str = "View Format reads json and ron";
 
 /// The status of the View Format key on a data file shown as plain text.
 const NEEDS_DATA_VIEW: &str = "View Format needs Data View";
+
+/// The status of a sort on a YAML, CSV, or TSV file.
+const NO_SORT: &str = "sort reads json and ron";
+
+/// The status of a sort on a data file shown as plain text.
+const SORT_NEEDS_DATA_VIEW: &str = "sort needs Data View";
+
+const NO_OBJECT: &str = "no object here";
+
+const NO_ARRAY: &str = "no array here";
+
+const ALREADY_SORTED: &str = "already sorted";
+
+/// The status of `:sort` with a word that is no sort.
+const SORT_WORDS: &str = "sort keys or sort values";
+
+/// What a sort puts in order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum SortWhat {
+    /// The keys of the innermost object around the cursor, and of the
+    /// objects inside it.
+    Keys,
+    /// The elements of the innermost array around the cursor, whose insides
+    /// stay as they are.
+    Values,
+}
+
+impl SortWhat {
+    /// The kind of the container the sort puts in order.
+    fn kind(self) -> Kind {
+        match self {
+            SortWhat::Keys => Kind::Record,
+            SortWhat::Values => Kind::List,
+        }
+    }
+
+    /// The status of the sort with no such container around the cursor.
+    fn missing(self) -> &'static str {
+        match self {
+            SortWhat::Keys => NO_OBJECT,
+            SortWhat::Values => NO_ARRAY,
+        }
+    }
+}
 
 /// Write the fixes of the focused Structured Text's problems into its buffer
 /// as one undo step.
@@ -253,4 +303,155 @@ pub(super) fn toggle_view_format(stoat: &mut Stoat) -> UpdateEffect {
         stoat.set_status(status);
     }
     UpdateEffect::Redraw
+}
+
+/// Write the sort of the container around the focused cursor into its file
+/// as one undo step.
+///
+/// The container is the innermost object or array that holds the cursor's
+/// byte. In a tree or table of the file it is the node of the cursor's row
+/// or cell, or the innermost one that holds that node. Each entry keeps its
+/// spacing, its alignment, and its comments. The status then reads the container's path and the
+/// count of lines the sort wrote, and the next parse of the text refreshes
+/// the notes.
+///
+/// A focus that shows no JSON or RON file in Data View, a read-only buffer, a
+/// parse still out, no such container around the cursor, and a container
+/// already in order each change nothing and set a status that says so.
+///
+/// See also:
+/// - [`style::sorted_keys`] and [`style::sorted_values`] for the edits.
+pub(super) fn sort(stoat: &mut Stoat, what: SortWhat) -> UpdateEffect {
+    let status = match sort_edits(stoat, what) {
+        Ok((buffer, path, mut edits)) => {
+            edits.reverse();
+            apply(stoat, buffer, &edits);
+            let lines = stoat
+                .active_workspace()
+                .buffers
+                .get(buffer)
+                .map_or(0, |source| {
+                    written_lines(source.read().expect("buffer poisoned").rope(), &edits)
+                });
+            format!(
+                "sorted {path} \u{b7} {} moved",
+                table::counted(lines, "line")
+            )
+        },
+        Err(refusal) => refusal.to_string(),
+    };
+    stoat.set_status(status);
+    UpdateEffect::Redraw
+}
+
+/// [`sort`] by the word `:sort` takes, `keys` or `values`, or for any other
+/// word a status that names the two.
+pub(super) fn sort_word(stoat: &mut Stoat, word: &str) -> UpdateEffect {
+    let what = match word {
+        "keys" => SortWhat::Keys,
+        "values" => SortWhat::Values,
+        _ => {
+            stoat.set_status(SORT_WORDS);
+            return UpdateEffect::Redraw;
+        },
+    };
+    sort(stoat, what)
+}
+
+/// The focused buffer, the path of the container [`sort`] puts in order, and
+/// the edits that do it in text order, or the status that says why it writes
+/// none.
+fn sort_edits(
+    stoat: &mut Stoat,
+    what: SortWhat,
+) -> Result<(BufferId, String, Vec<TextEdit>), &'static str> {
+    let focused = stoat
+        .focused_presentation()
+        .zip(stoat.active_workspace().focused_buffer());
+    let buffer = match focused {
+        None => return Err(NO_DATA_VIEW),
+        Some(((format, _), _)) if !sorts(format) => return Err(NO_SORT),
+        Some(((_, Presentation::Text), _)) => return Err(SORT_NEEDS_DATA_VIEW),
+        Some(((_, Presentation::DataView), buffer)) => buffer,
+    };
+    let cursor = stoat
+        .focused_editor_ids()
+        .and_then(|(editor, _)| stoat.newest_cursor_offset(editor));
+
+    let ws = stoat.active_workspace();
+    if ws.buffers.read_only(buffer).is_some() {
+        return Err(READ_ONLY);
+    }
+    let doc = structured::standing_doc(ws, buffer).ok_or(PARSING)?;
+    let start = match (ws.focused_table(), cursor) {
+        (Some(table), _) => {
+            // A table's rows hold the nodes of the document its last run
+            // read, which trails an edit until the run over the edit's parse
+            // lands. A run takes the new document as it starts, so while it
+            // reads, the rows it replaces hold none of the table's nodes.
+            if table.result.running {
+                return Err(PARSING);
+            }
+            let node = table.cursor_node().ok_or(what.missing())?;
+            if !Arc::ptr_eq(node.doc(), &doc) {
+                return Err(PARSING);
+            }
+            node
+        },
+        (None, Some(offset)) => doc.node_at(offset),
+        (None, None) => return Err(NO_DATA_VIEW),
+    };
+
+    let container = iter::successors(Some(start), NodeRef::parent)
+        .find(|node| node.kind() == what.kind() && node.open_bracket().is_some())
+        .ok_or(what.missing())?;
+    let sorted = match what {
+        SortWhat::Keys => style::sorted_keys(&container),
+        SortWhat::Values => style::sorted_values(&container),
+    };
+    match sorted.edits.is_empty() {
+        true => Err(ALREADY_SORTED),
+        false => Ok((buffer, container.path(), sorted.edits)),
+    }
+}
+
+/// Whether a sort reads files of `format`, the JSON dialects and RON.
+///
+/// The containers of the others keep their order in kit, a YAML block
+/// mapping since its entries take no commas and a delimited file's rows
+/// since they must stay under their header, so a sort there writes nothing.
+fn sorts(format: DataFormat) -> bool {
+    match format {
+        DataFormat::Json
+        | DataFormat::Jsonc
+        | DataFormat::Json5
+        | DataFormat::Ndjson
+        | DataFormat::Ron => true,
+        DataFormat::Yaml | DataFormat::Csv | DataFormat::Tsv => false,
+    }
+}
+
+/// The count of the lines of `rope` that hold a byte of the text `edits`
+/// wrote, past the blank space at either end of each edit's text.
+///
+/// `rope` is the text after the write, and `edits` are disjoint and from the
+/// last in the text to the first, with ranges in the text before it.
+fn written_lines(rope: &Rope, edits: &[TextEdit]) -> usize {
+    let mut rows = BTreeSet::new();
+    let (mut added, mut removed) = (0, 0);
+    for edit in edits.iter().rev() {
+        let start = edit.range.start + added - removed;
+        added += edit.text.len();
+        removed += edit.range.len();
+
+        let lead = edit.text.len() - edit.text.trim_start().len();
+        let written = edit.text.trim();
+        if written.is_empty() {
+            continue;
+        }
+        let first = rope.offset_to_point(start + lead).row;
+        let breaks = u32::try_from(written.matches('\n').count()).unwrap_or(u32::MAX);
+        rows.extend(first..=first.saturating_add(breaks));
+    }
+    rows.len()
 }

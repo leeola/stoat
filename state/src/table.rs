@@ -1515,6 +1515,21 @@ impl TableState {
             .set_block_cursor(offset.min(buffer.rope().len()), buffer);
     }
 
+    /// The node of the source's document under the cursor, which a sort of
+    /// the file climbs from to the object or array it sorts.
+    ///
+    /// The grid's is the node of the cell under the cursor, or of its row's
+    /// record for a cell a step computed, as the step to text lands on it.
+    /// The tree's is the node of the row under the cursor, or of the nearest
+    /// row above it that a document read. `None` for a row that no record of
+    /// the source's document holds, as a grouped row or a row of another file.
+    pub fn cursor_node(&self) -> Option<NodeRef> {
+        match self.layout {
+            TableLayout::Grid => self.grid_node(),
+            TableLayout::Tree => self.tree_node(),
+        }
+    }
+
     /// The path of the value under the tree's cursor behind a `$`, such as
     /// `$[1].status`, or `None` under the grid layout and on the root row.
     pub fn tree_path(&self) -> Option<String> {
@@ -2712,12 +2727,18 @@ impl TableState {
         })
     }
 
-    /// The offset in the source's text of the cell under the cursor, or of the
-    /// start of its row's record for a cell a step computed.
+    /// The offset in the source's text of the cell under the grid's cursor, or
+    /// of the start of its row's record for a cell a step computed.
     ///
     /// `None` for a row that no record of the source's document holds, as a
     /// grouped row or a row of another file.
     fn cursor_offset(&self) -> Option<usize> {
+        self.grid_node().map(|node| node.span().start)
+    }
+
+    /// The node of the source's document in the cell under the grid's cursor,
+    /// or its row's record for a cell a step computed.
+    fn grid_node(&self) -> Option<NodeRef> {
         let (_, doc) = self.doc.as_ref()?;
         let row = self.result.rows.get(self.cursor.0)?;
         let cell = self
@@ -2730,7 +2751,50 @@ impl TableState {
             .and_then(Value::origin)
             .filter(read_here)
             .or(row.origin.as_ref().filter(read_here))
-            .map(|node| node.span().start)
+            .cloned()
+    }
+
+    /// The node of the source's document that the tree row under the cursor
+    /// shows, or that the nearest row above it shows, since a value a step
+    /// computed has no node.
+    ///
+    /// The tree keeps no node of its rows, so the walk takes the row's value
+    /// down from its result row's, one container at a time. The grid's cell
+    /// is no stand-in, since a row with no column of its own lands on the
+    /// first column under it, and for a record inside a list that column is
+    /// the list's.
+    fn tree_node(&self) -> Option<NodeRef> {
+        let (_, doc) = self.doc.as_ref()?;
+        let mut chain: Vec<usize> =
+            iter::successors(Some(self.tree_cursor), |&at| self.tree_parent(at)).collect();
+        chain.reverse();
+        // The last row of a long tree counts the records past the limit and
+        // shows no value, which leaves its path empty.
+        let top = self
+            .tree
+            .get(*chain.first()?)
+            .filter(|row| !row.path.is_empty())?;
+        let row = self.result.rows.get(top.record)?;
+
+        let mut value = row.value.clone();
+        let mut node = value.origin().or(row.origin.as_ref()).cloned();
+        for pair in chain.windows(2) {
+            let (parent, at) = (pair[0], pair[1]);
+            // A container's rows follow it in the order of its values, each
+            // value's own rows after it, so the rows of the value's depth
+            // since its container count the values before it.
+            let depth = self.tree[at].depth;
+            let place = self.tree[parent + 1..at]
+                .iter()
+                .filter(|row| row.depth == depth)
+                .count();
+            value = match value.kind() {
+                Kind::List => value.children().into_iter().nth(place)?,
+                _ => value.entries().into_iter().nth(place)?.1,
+            };
+            node = value.origin().cloned().or(node);
+        }
+        node.filter(|node| Arc::ptr_eq(node.doc(), doc))
     }
 }
 
@@ -6348,6 +6412,79 @@ mod tests {
                 (0, 0, place("$[0]")),
                 (19, 17, place("$[2].total")),
             ],
+        );
+    }
+
+    /// Each tree row's cursor node is the node its row shows, a closed
+    /// sibling before an open one included, down to the fields of a record
+    /// inside a list.
+    #[test]
+    fn the_tree_s_cursor_node_is_the_node_of_its_row() {
+        let mut table =
+            json_table(r#"[{"id": 1, "items": [{"sku": "mug"}, {"sku": "tee", "qty": 1}]}]"#);
+        table.tree_expanded = ["[0].items", "[0].items[1]"].map(String::from).into();
+        table.refresh_tree();
+
+        let nodes: Vec<Option<String>> = (0..table.tree.len())
+            .map(|row| {
+                table.tree_cursor = row;
+                table.cursor_node().map(|node| node.path())
+            })
+            .collect();
+        assert_eq!(
+            nodes,
+            [
+                "$[0]",
+                "$[0].id",
+                "$[0].items",
+                "$[0].items[0]",
+                "$[0].items[1]",
+                "$[0].items[1].sku",
+                "$[0].items[1].qty",
+            ]
+            .map(|path| Some(path.to_string())),
+        );
+    }
+
+    /// A tree row of a value a step computed takes the node of the nearest
+    /// row above it that a document read, and a computed record's own row
+    /// takes its result row's record.
+    #[test]
+    fn a_computed_tree_row_takes_the_node_above_it() {
+        let mut table = json_table(r#"[{"id": 1}]"#);
+        let record = table.result.rows[0].origin.clone().expect("a read record");
+        let id = record.child("id").expect("an id");
+        table.result.rows[0].value = Value::Record(Arc::new(Record::new(vec![
+            (Arc::from("id"), Value::Node(id)),
+            (Arc::from("total"), Value::Int(3)),
+        ])));
+        table.refresh_tree();
+
+        let nodes: Vec<Option<String>> = (0..table.tree.len())
+            .map(|row| {
+                table.tree_cursor = row;
+                table.cursor_node().map(|node| node.path())
+            })
+            .collect();
+        assert_eq!(
+            nodes,
+            ["$[0]", "$[0].id", "$[0]"].map(|path| Some(path.to_string())),
+        );
+    }
+
+    /// The row that counts the records past the tree's limit shows none of
+    /// them, so it has no cursor node.
+    #[test]
+    fn the_row_past_the_tree_s_limit_has_no_cursor_node() {
+        let mut table = json_table(&format!("[{}]", vec!["1"; TREE_RECORD_LIMIT + 1].join(",")));
+        table.tree_cursor = table.tree.len() - 1;
+
+        assert_eq!(
+            (
+                table.tree.len(),
+                table.cursor_node().map(|node| node.path())
+            ),
+            (TREE_RECORD_LIMIT + 1, None),
         );
     }
 

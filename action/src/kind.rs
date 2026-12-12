@@ -624,6 +624,8 @@ action_kinds! {
     ApplyDataFixes,
     CopyDataPath,
     ToggleViewFormat,
+    SortKeys,
+    SortData,
     TableCellEdit,
     TableCellCancel,
     TableCellCommit,

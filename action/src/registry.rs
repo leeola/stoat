@@ -27,7 +27,7 @@ use crate::{
         },
         data::{
             ApplyDataFix, ApplyDataFixes, CopyDataPath, CycleDataView, ShowDataView, ShowText,
-            ToggleDataView, ToggleViewFormat,
+            SortData, SortKeys, ToggleDataView, ToggleViewFormat,
         },
         diff_changes::{
             CloseDiffChanges, DiffChanges, DiffChangesCollapse, DiffChangesExpandAll,
@@ -1162,6 +1162,20 @@ fn init() -> HashMap<&'static str, RegistryEntry> {
     add(ApplyDataFixes::DEF, |_| Ok(Box::new(ApplyDataFixes)));
     add(CopyDataPath::DEF, |_| Ok(Box::new(CopyDataPath)));
     add(ToggleViewFormat::DEF, |_| Ok(Box::new(ToggleViewFormat)));
+    add(SortKeys::DEF, |_| Ok(Box::new(SortKeys)));
+    add(SortData::DEF, |params| {
+        let raw = params
+            .first()
+            .context(MissingSnafu { name: "what" })?
+            .as_string()
+            .context(WrongKindSnafu {
+                name: "what",
+                expected: ParamKind::String,
+            })?;
+        Ok(Box::new(SortData {
+            what: raw.to_string(),
+        }))
+    });
     add(TableCellEdit::DEF, |_| Ok(Box::new(TableCellEdit)));
     add(TableCellCancel::DEF, |_| Ok(Box::new(TableCellCancel)));
     add(TableCellCommit::DEF, |_| Ok(Box::new(TableCellCommit)));
@@ -1945,6 +1959,7 @@ mod tests {
         "ApplyDataFixes",
         "CopyDataPath",
         "ToggleViewFormat",
+        "SortKeys",
         "TableCellEdit",
         "TableCellCancel",
         "TableCellCommit",
@@ -1986,6 +2001,11 @@ mod tests {
             ["data", "text"].map(|token| lookup_alias(token).map(|e| e.def.name())),
             [Some("ShowDataView"), Some("ShowText")],
         );
+    }
+
+    #[test]
+    fn sort_is_a_command_name() {
+        assert_eq!(lookup_alias("sort").map(|e| e.def.name()), Some("SortData"));
     }
 
     /// Curating a command name lets the identical alias be deleted, so this
@@ -2391,6 +2411,40 @@ mod tests {
         ));
     }
 
+    /// The sort's factory keeps its word as typed, since the handler answers
+    /// a word other than `keys` or `values` with a status.
+    #[test]
+    fn sort_data_factory_reads_what_it_sorts() {
+        let entry = lookup("SortData").expect("SortData");
+        let what = |params: &[ParamValue]| {
+            (entry.create)(params).map(|action| {
+                let sort = action
+                    .as_any()
+                    .downcast_ref::<SortData>()
+                    .expect("downcast");
+                sort.what.clone()
+            })
+        };
+        assert!(matches!(
+            [
+                what(&[ParamValue::String("values".into())]),
+                what(&[ParamValue::String("rows".into())]),
+                what(&[]),
+                what(&[ParamValue::Number(1.0)]),
+            ],
+            [
+                Ok(values),
+                Ok(rows),
+                Err(ParamError::Missing { name: "what", .. }),
+                Err(ParamError::WrongKind {
+                    name: "what",
+                    expected: ParamKind::String,
+                    ..
+                }),
+            ] if values == "values" && rows == "rows"
+        ));
+    }
+
     #[test]
     fn focus_pane_factory_rejects_fractional_and_nonpositive() {
         let entry = lookup("FocusPane").expect("FocusPane");
@@ -2730,7 +2784,8 @@ mod tests {
         // + 2 ApplyDataFix/ApplyDataFixes.
         // + 1 CopyDataPath.
         // + 1 ToggleViewFormat.
-        assert_eq!(all().count(), 609);
+        // + 2 SortKeys/SortData.
+        assert_eq!(all().count(), 611);
     }
 
     #[test]

@@ -4816,6 +4816,27 @@ mod tests {
         );
     }
 
+    #[test]
+    fn space_data_binds_s_to_sort_keys() {
+        let config = parse_config(DEFAULT_KEYMAP);
+        let keymap = Keymap::compile(&config);
+
+        let space_data = TestState::new().set("mode", StateValue::String("space_data".into()));
+        let s = keymap
+            .lookup(
+                &space_data,
+                &key_event(KeyCode::Char('s'), KeyModifiers::NONE),
+            )
+            .expect("s is bound in space_data");
+
+        assert_eq!(
+            s.iter()
+                .map(|action| action.name.as_str())
+                .collect::<Vec<_>>(),
+            ["SortKeys", "SetMode"],
+        );
+    }
+
     /// The view menu folds on `a` and hands back the mode it was opened from.
     #[test]
     fn z_binds_a_to_the_fold_toggle() {

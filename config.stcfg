@@ -2434,6 +2434,7 @@ on key {
         A -> [ApplyDataFixes(), SetMode(normal)] "fix all";
         y -> [CopyDataPath(), SetMode(normal)] "copy path";
         v -> [ToggleViewFormat(), SetMode(normal)] "view format";
+        s -> [SortKeys(), SetMode(normal)] "sort keys";
     }
     # The goto chord. `a` mirrors the normal-mode `g a` so both spellings of
     # goto reach the last buffer, and n/p repeat the change hops that the

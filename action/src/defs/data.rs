@@ -1,4 +1,8 @@
-use crate::{ActionKind, ActionPriority, action::define_action};
+use crate::{
+    Action, ActionDef, ActionKind, ActionPriority, ParamDef, ParamKind, ValueSource,
+    action::{define_action, define_action_def},
+};
+use std::any::Any;
 
 define_action!(
     ToggleDataViewDef,
@@ -127,3 +131,67 @@ define_action!(
     ActionPriority::Common,
     command_name = "view-format"
 );
+
+define_action!(
+    SortKeysDef,
+    SortKeys,
+    "SortKeys",
+    ActionKind::SortKeys,
+    "sort the keys of the object under the cursor",
+    "Sort the keys of the innermost object around the cursor, and of the \
+     objects inside it, in the focused JSON or RON file shown in Data View, \
+     as one undo step. Each entry keeps its spacing, its alignment, and its \
+     comments, and a comma changes only where the new order needs one. In \
+     the tree or table view of the file the sort writes the object of the \
+     cursor's row or cell. The status then reads the object's path and how \
+     many lines the sort wrote. A read-only file, a parse of the latest edit \
+     still out, a cursor in no object, an object already in order, a YAML or \
+     delimited file, and a file shown as text each set a status that says \
+     so.",
+    ActionPriority::Common
+);
+
+const SORT_PARAMS: &[ParamDef] = &[ParamDef {
+    name: "what",
+    kind: ParamKind::String,
+    value_source: ValueSource::Values(&["keys", "values"]),
+    required: true,
+    description: "keys or values",
+}];
+
+define_action_def!(
+    SortDataDef,
+    "SortData",
+    ActionKind::SortData,
+    "sort the keys of the object or the values of the array under the cursor",
+    "Sort the focused JSON or RON file shown in Data View as one undo step. \
+     \"keys\" sorts the keys of the innermost object around the cursor and of \
+     the objects inside it, as SortKeys does. \"values\" sorts the elements \
+     of the innermost array around the cursor in the order a query's sort \
+     step uses, and leaves the arrays inside them as they are. Each entry \
+     keeps its spacing, its alignment, and its comments, and in the tree or \
+     table view of the file the sort writes the object or array of the \
+     cursor's row or cell. Any other word sets a status that names the two.",
+    ActionPriority::Common,
+    command_name = "sort",
+    params = SORT_PARAMS
+);
+
+#[derive(Debug)]
+pub struct SortData {
+    pub what: String,
+}
+
+impl SortData {
+    pub const DEF: &SortDataDef = &SortDataDef;
+}
+
+impl Action for SortData {
+    fn def(&self) -> &'static dyn ActionDef {
+        Self::DEF
+    }
+
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+}
