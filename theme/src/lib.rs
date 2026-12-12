@@ -909,7 +909,8 @@ pub mod scope {
     /// The rule along the foot of the header strip, as its foreground.
     pub const UI_DATA_STRIP_RULE: &str = "ui.data.strip.rule";
     /// The vertical rule that parts the header strip's gzip words from its
-    /// chord, as its foreground.
+    /// chord, and the count on the chip row of a query hosted over a file's
+    /// text from the words after it, as its foreground.
     pub const UI_DATA_STRIP_GAP: &str = "ui.data.strip.gap";
     /// The chord that flips the header strip's file back to Data View, as
     /// its foreground.

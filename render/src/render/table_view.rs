@@ -691,6 +691,28 @@ pub(crate) struct StripCells {
     entries: usize,
 }
 
+/// What closes a chip strip's row on the right, which [`paint_chips`] fits the
+/// chips short of.
+#[derive(Clone, Copy)]
+pub(crate) enum StripEnd {
+    /// A table view's row count and Capability Strip, whose `edit` is lit for
+    /// an `editable` table, with the strip's hint between them and the chips.
+    Table { editable: bool },
+    /// The words that a query hosted over a file's text wrote at the row's
+    /// right end from this column, which take no hint beside them.
+    Written(u16),
+}
+
+/// Which of a chip strip's chips the pixel form draws, by [`paint_strip_px`].
+#[derive(Clone, Copy)]
+enum ChipFit {
+    /// The chips the cell form fit, which a table view's pixel strip mirrors.
+    Cells(StripCells),
+    /// The chips that end a gap short of this px, where a hosted head's right
+    /// side starts.
+    Before(u32),
+}
+
 /// The hairline ring around a pixel Capability Strip word the table cannot
 /// do, where [`paint_capabilities_px`] places it.
 ///
@@ -1470,7 +1492,7 @@ fn paint_regions(
     let result = &state.result;
     let strip = paint_chips(
         state,
-        editable,
+        StripEnd::Table { editable },
         regions.chips,
         frame.theme,
         buf,
@@ -1892,7 +1914,7 @@ fn paint_surface(
             let left_end = paint_strip_px(
                 &scratch,
                 state,
-                strip,
+                ChipFit::Cells(strip),
                 placed,
                 theme,
                 &mut placer,
@@ -2005,22 +2027,24 @@ fn paint_surface(
 /// Paint the query of `state`, a table parked behind a file's text, and its
 /// chips in pixels, in the head that `look` lays out over the text.
 ///
-/// The cell painters draw the query and its chip row into a scratch grid,
-/// which fades as the pane's cells do. The query's rows draw where `look`
-/// places them by [`paint_query_px`], and the chip row by [`paint_strip_px`],
-/// with no cell under them written. The caller fills the head and draws its
-/// rules across the Island.
+/// The cell painter draws the query into a scratch grid, which fades as the
+/// pane's cells do. The query's rows draw where `look` places them by
+/// [`paint_query_px`], and the chips by [`paint_strip_px`] short of px `edge`,
+/// where the chip row's right side starts, with no cell under them written.
+/// The caller fills the head, draws its rules across the Island, and draws the
+/// chip row's right side.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn paint_hosted_px(
     look: &TableBox,
     focused: bool,
     state: &TableState,
+    edge: u32,
     ctx: TableCtx<'_>,
     frame: FrameCtx<'_>,
     buf: &mut Buffer,
     scene: &mut ApcScene,
 ) {
     let theme = frame.theme;
-    let editable = state.editable(ctx.buffers);
     let regions = look.scratch(0);
     let mut grid = Buffer::filled(look.scratch_area(), render::surface_blank(theme));
     // The grid stands nowhere on screen, as a table view's does in
@@ -2050,15 +2074,6 @@ pub(crate) fn paint_hosted_px(
         &mut grid,
         &mut cells_only,
     );
-    let strip = paint_chips(
-        state,
-        editable,
-        regions.chips,
-        theme,
-        &mut grid,
-        &mut cells_only,
-        &mut Vec::new(),
-    );
     resolve_reversed(&mut grid);
     pane::dim_pane(grid.area, focused, frame, &mut grid);
 
@@ -2081,12 +2096,11 @@ pub(crate) fn paint_hosted_px(
         buf,
         scene,
     );
-    if let (Some(strip), Some(placed)) = (strip, rows.find(|placed| placed.row == regions.chips.y))
-    {
+    if let Some(placed) = rows.find(|placed| placed.row == regions.chips.y) {
         paint_strip_px(
             &scratch,
             state,
-            strip,
+            ChipFit::Before(edge),
             placed,
             theme,
             &mut placer,
@@ -2325,14 +2339,14 @@ fn paint_query_corner(
 /// `placed`, as the TableRaw board sets them, and answer the px past them and
 /// the gap after them, where the strip's hint may start.
 ///
-/// The chips are the first of `state`'s chips that the cell form fit, as
-/// `strip` says, and a count of the rest follows them. The pieces draw at the
-/// Caption size from 8 px into the frame, 6 px apart, and the word `sort`
-/// stands a further 8 px off the piece before it. A word and the count draw in
-/// `ui.text.muted`. The count keeps the chars that end 6 px short of the
-/// grid's cell `strip.end`, where the cell form's view switch starts. A
-/// structured table's view switch follows them by [`paint_view_px`] when the
-/// cell form fit it.
+/// The chips are the first of `state`'s chips that `fit` takes, and a count of
+/// the rest follows them. The pieces draw at the Caption size from 8 px into
+/// the frame, 6 px apart, and the word `sort` stands a further 8 px off the
+/// piece before it. A word and the count draw in `ui.text.muted`. A table
+/// view's strip draws the chips that its cell form fit, and the count keeps the
+/// chars that end 6 px short of the grid's cell where the cell form's view
+/// switch starts. A structured table's view switch follows them by
+/// [`paint_view_px`] when the cell form fit it.
 ///
 /// A chip is a box 16 px tall with 4 px corners, centered in the strip by
 /// [`chip_drop`], in its scope's background. Its label starts 6 px into the
@@ -2343,7 +2357,9 @@ fn paint_query_corner(
 ///
 /// A hosted head's row sets its pieces as the StructQueryFilter board does.
 /// They start 10 px in, with no word before them, and each close mark stands
-/// 6 px past its label in `ui.text.muted`'s foreground.
+/// 6 px past its label in `ui.text.muted`'s foreground. Its chips and their
+/// count end 6 px short of the px that `fit` gives, where the row's right side
+/// starts.
 ///
 /// Each close mark goes into `hits` with [`STRIP_CLOSE_SLACK_PX`] at each
 /// side, and the view switch's halves by their boxes.
@@ -2351,7 +2367,7 @@ fn paint_query_corner(
 fn paint_strip_px(
     scratch: &Scratch<'_>,
     state: &TableState,
-    strip: StripCells,
+    fit: ChipFit,
     placed: PlacedRow,
     theme: &Theme,
     placer: &mut Placer,
@@ -2378,22 +2394,32 @@ fn paint_strip_px(
     });
     let pending = state.pending_into().is_some();
     let left = look.inner()[0];
+    let (shown, limit) = match fit {
+        ChipFit::Cells(strip) => (strip.shown, None),
+        ChipFit::Before(edge) => (chips.len(), Some(edge.saturating_sub(gap))),
+    };
     let mut pen = left + m.px(look.strip_pad_px());
-    for (index, (word, chip)) in worded(chips).take(strip.shown).enumerate() {
-        if let Some(word) = word.filter(|_| !look.hosted) {
-            if chip.kind == ChipKind::Sort {
-                pen += m.px(STRIP_SORT_MARGIN_PX);
-            }
-            let anchor = placer.line(m, area, placed.line, scene);
-            strip_run(m.px_cols(pen), word, muted, scale).render(anchor, buf, scene);
-            pen += text_px(word) + gap;
+    let mut drawn = 0;
+    for (index, (word, chip)) in worded(chips).take(shown).enumerate() {
+        let word = word.filter(|_| !look.hosted);
+        let margin = match (word, chip.kind) {
+            (Some(_), ChipKind::Sort) => m.px(STRIP_SORT_MARGIN_PX),
+            _ => 0,
+        };
+        let start = pen + margin + word.map_or(0, |word| text_px(word) + gap);
+        let close_at = start + pad + text_px(&chip.label) + m.px(look.close_gap_px());
+        let end = close_at + text_px("\u{d7}") + pad;
+        if limit.is_some_and(|limit| end > limit) {
+            break;
         }
 
+        if let Some(word) = word {
+            let anchor = placer.line(m, area, placed.line, scene);
+            strip_run(m.px_cols(pen + margin), word, muted, scale).render(anchor, buf, scene);
+        }
         let style = text_style.patch(theme.get(chip_scope(chip.kind, pending)));
-        let close_at = pen + pad + text_px(&chip.label) + m.px(look.close_gap_px());
-        let end = close_at + text_px("\u{d7}") + pad;
         if let Some(rgb) = paint::style_rgb(style.bg) {
-            let x = m.px_cols(pen);
+            let x = m.px_cols(start);
             let chip_box = PixelBar {
                 x: i16::try_from(x).unwrap_or(i16::MAX),
                 y: placed.top + chip_drop(look),
@@ -2407,7 +2433,7 @@ fn paint_strip_px(
         }
 
         let anchor = placer.line(m, area, placed.line, scene);
-        let label = strip_run(m.px_cols(pen + pad), &chip.label, fg(style), scale);
+        let label = strip_run(m.px_cols(start + pad), &chip.label, fg(style), scale);
         label.render(anchor, buf, scene);
         let mark = strip_run(m.px_cols(close_at), "\u{d7}", fg(style.patch(close)), scale);
         mark.render(anchor, buf, scene);
@@ -2415,17 +2441,22 @@ fn paint_strip_px(
         let mark_end = close_at + text_px("\u{d7}") + slack;
         hits.push((StripHit::CloseChip(index), close_at - slack, mark_end));
         pen = end + gap;
+        drawn = index + 1;
     }
 
-    let more = chips.len().saturating_sub(strip.shown);
+    let more = chips.len().saturating_sub(drawn);
     if more > 0 {
-        let skipped = usize::from(strip.end.saturating_sub(1));
-        let bridged = m
-            .px_cols(left)
-            .saturating_add(text_run::advance_sixteenths(skipped, FULL_CELL_SCALE));
-        let room = bridged.saturating_sub(m.px_cols(pen + gap));
-        let fit = pixel_rows::chars_within(room, scale);
-        let count: String = format!("+{more}").chars().take(fit).collect();
+        let room_end = match fit {
+            ChipFit::Cells(strip) => {
+                let skipped = usize::from(strip.end.saturating_sub(1));
+                m.px_cols(left)
+                    .saturating_add(text_run::advance_sixteenths(skipped, FULL_CELL_SCALE))
+            },
+            ChipFit::Before(edge) => m.px_cols(edge),
+        };
+        let room = room_end.saturating_sub(m.px_cols(pen + gap));
+        let fits = pixel_rows::chars_within(room, scale);
+        let count: String = format!("+{more}").chars().take(fits).collect();
         if !count.is_empty() {
             let anchor = placer.line(m, area, placed.line, scene);
             strip_run(m.px_cols(pen), &count, muted, scale).render(anchor, buf, scene);
@@ -2433,6 +2464,9 @@ fn paint_strip_px(
         }
     }
 
+    let ChipFit::Cells(strip) = fit else {
+        return pen;
+    };
     if strip.view_end == strip.end {
         return pen;
     }
@@ -4466,14 +4500,15 @@ fn numbered_rows(editor: &mut EditorState, text: Rect) -> Vec<(u16, u32)> {
 }
 
 /// Paint the chip strip over `area`, the row between `state`'s query and its
-/// header, with the query's chips from the left and its count and Capability
-/// Strip from the right.
+/// header, with the query's chips from the left, short of the right side that
+/// `right` gives.
 ///
-/// The Capability Strip lights `edit` when `state` is `editable`. The chips
-/// stop short of the count, and the ones that do not fit give way to a `+<n>`
-/// of how many are left off. A JSON, NDJSON, RON, or YAML source's layout
-/// chips follow them, by [`paint_view_chips`], unless the table is parked
-/// behind the file's text, which shows neither layout. The hint fills the cells
+/// A table view's right side is its count and Capability Strip, which this
+/// paints, lighting `edit` for an editable table. The chips stop short of the
+/// right side, and the ones that do not fit give way to a `+<n>` of how many
+/// are left off. A JSON, NDJSON, RON, or YAML source's layout chips follow
+/// them, by [`paint_view_chips`], unless the table is parked behind the file's
+/// text, which shows neither layout. In a table view the hint fills the cells
 /// between the two sides when [`HINT_MIN`] or more stay free, in
 /// `ui.text.disabled` with a key in `ui.data.strip.key`'s foreground, as
 /// [`strip_hint`] gives it. Inside stoatty a hairline in `ui.divider` rules
@@ -4484,7 +4519,7 @@ fn numbered_rows(editor: &mut EditorState, text: Rect) -> Vec<(u16, u32)> {
 /// the cells they take.
 pub(crate) fn paint_chips(
     state: &TableState,
-    editable: bool,
+    right: StripEnd,
     area: Rect,
     theme: &Theme,
     buf: &mut Buffer,
@@ -4494,8 +4529,10 @@ pub(crate) fn paint_chips(
     if area.height == 0 {
         return None;
     }
-    let (row_count, capabilities, entries) =
-        paint_strip_end(state, editable, area, theme, buf, scene);
+    let (row_count, capabilities, entries) = match right {
+        StripEnd::Table { editable } => paint_strip_end(state, editable, area, theme, buf, scene),
+        StripEnd::Written(start) => (start, start, 0),
+    };
     let limit = row_count.saturating_sub(1);
     let left = area.x.saturating_add(1);
     let pending = state.pending_into().is_some();
@@ -4516,7 +4553,7 @@ pub(crate) fn paint_chips(
     };
 
     let free = limit.saturating_sub(view_end);
-    if free >= HINT_MIN {
+    if free >= HINT_MIN && matches!(right, StripEnd::Table { .. }) {
         let (key_chars, hint) = strip_hint(state);
         let hint = fitted(&hint, usize::from(free));
         let (key, words) = split_at_char(&hint, key_chars);

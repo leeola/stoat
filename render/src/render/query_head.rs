@@ -6,22 +6,55 @@
 //! with the table's own painters, laid out by [`TableBox::hosted`] in pixels.
 
 use crate::render::{
-    FrameCtx, paint,
+    self, FrameCtx, TypeScale, paint,
     pane::{self, head_reserve},
     pixel_rows::{self, PixelBar, Placer},
-    table_view::{self, TableCtx},
+    table_view::{self, StripEnd, TableCtx},
 };
 use ratatui::{buffer::Buffer, layout::Rect, widgets::StatefulWidget};
 use slotmap::SlotMap;
-use std::hash::{DefaultHasher, Hash, Hasher};
-use stoat_state::{
-    buffer_registry::BufferRegistry,
-    editor_state::{EditorId, EditorState},
-    table::{self, TableBox, TableState},
-    theme::{PanelRole, scope},
+use std::{
+    borrow::Cow,
+    hash::{DefaultHasher, Hash, Hasher},
 };
-use stoat_widgets::{ApcScene, bar::Bar};
+use stoat_state::{
+    cell_text,
+    editor_state::{EditorId, EditorState},
+    table::{self, QueryFacts, TableBox, TableState},
+    theme::{PanelRole, Theme, TypeRole, scope},
+};
+use stoat_widgets::{
+    ApcScene,
+    bar::Bar,
+    text_run::{self, TextRun},
+};
 use stoatty_protocol::command::panel::{CORNER_TOP_LEFT, CORNER_TOP_RIGHT};
+
+/// The words that close a hosted head's chip row over a run whose rows are
+/// records of the file, which say the head only shows them.
+const UNTOUCHED: &str = "view only \u{b7} file untouched";
+
+/// The rule that parts a hosted head's count from [`UNTOUCHED`].
+const RULE: &str = "\u{2502}";
+
+/// The runs that close a hosted head's chip row over a run with no record of
+/// the file, each in its scope's foreground, which name the chord that cycles
+/// the file's views to its table.
+///
+/// The chord spells out `CycleDataView`'s binding, as the data strip's hints
+/// do, so a rebinding of it has to change it here too.
+const UNSOURCED: [(&str, &str); 3] = [
+    ("result has no source records \u{b7} ", scope::UI_TEXT_MUTED),
+    ("Space T c", scope::UI_DATA_STRIP_KEY),
+    (" table", scope::UI_TEXT_MUTED),
+];
+
+/// The board px between the pieces of a hosted head chip row's right side.
+const END_GAP_PX: u16 = 6;
+
+/// One piece of a hosted head chip row's right side, its runs drawn edge to
+/// edge, each in its scope's foreground.
+type Piece = Vec<(Cow<'static, str>, &'static str)>;
 
 /// Paint the head of the query that `table` hosts over its file's text at the
 /// top of `content`, the pane's content, and answer the head's logical px and
@@ -33,6 +66,9 @@ use stoatty_protocol::command::panel::{CORNER_TOP_LEFT, CORNER_TOP_RIGHT};
 /// Island, over the Island's top pad too, and 1 px rules in `ui.divider` close
 /// off the box and the chip row. Every other terminal draws the query on a
 /// row per line and its chips on the row after them, with no px.
+///
+/// The chip row's right side counts what the table's last run kept, by
+/// [`end_pieces`], and the chips stop short of it.
 ///
 /// Answers `None` and paints nothing where the head's rows would leave the
 /// pane no row of text.
@@ -46,13 +82,13 @@ pub(crate) fn paint(
     scene: &mut ApcScene,
 ) -> Option<(u16, u16)> {
     let lines = table_view::query_lines(table, ctx.buffers);
+    let pieces = end_pieces(table.query_facts.as_ref());
     let Some(m) = table_view::pixel_metrics(frame, scene) else {
         let rows = u16::try_from(lines.clamp(1, table::QUERY_ROWS_MAX)).unwrap_or(1);
         if rows.saturating_add(1) >= content.height {
             return None;
         }
 
-        let editable = table.editable(ctx.buffers);
         let query = Rect {
             height: rows,
             ..content
@@ -63,9 +99,10 @@ pub(crate) fn paint(
             ..content
         };
         table_view::paint_query(table, focused, query, false, &mut ctx, frame, buf, scene);
+        let start = write_head_end(&pieces, chips, frame.theme, buf);
         table_view::paint_chips(
             table,
-            editable,
+            StripEnd::Written(start),
             chips,
             frame.theme,
             buf,
@@ -82,32 +119,29 @@ pub(crate) fn paint(
     let reach = pane::island_reach(content, frame, m);
     let look = TableBox::hosted(m, content, reach, lines);
     paint_ground(&look, reach, focused, frame, buf, scene);
-    table_view::paint_hosted_px(&look, focused, table, ctx, frame, buf, scene);
+    let edge = paint_head_end(&pieces, &look, focused, frame, buf, scene);
+    table_view::paint_hosted_px(&look, focused, table, edge, ctx, frame, buf, scene);
     Some(reserve)
 }
 
 /// A hash of what the head of `table`'s query paints from, which an editor
 /// pane's cache key holds beside its own editor's parts.
 ///
-/// The head reads the table's focus, chips, pending write, frame kind, row
-/// count, hint, and diagnostics, and whether its file takes edits. It reads the
-/// query editor's text, highlights, scroll, and selections, and whether the
-/// terminal draws the query's cursor. None of those moves the pane's own
-/// editor, so a caret move in the query or a run that lands would otherwise
-/// replay a stale head.
+/// The head reads the table's focus, chips, pending write, frame kind,
+/// diagnostics, and the facts of its last run. It reads the query editor's
+/// text, highlights, scroll, and selections, and whether the terminal draws
+/// the query's cursor. None of those moves the pane's own editor, so a caret
+/// move in the query or a run that lands would otherwise replay a stale head.
 pub(crate) fn head_key(
     table: &TableState,
     editors: &mut SlotMap<EditorId, EditorState>,
-    buffers: &BufferRegistry,
     frame: FrameCtx<'_>,
 ) -> u64 {
     let mut hasher = DefaultHasher::new();
     table.focus.hash(&mut hasher);
     table.pending_into().is_some().hash(&mut hasher);
     table::query_label(table.frame).hash(&mut hasher);
-    table::count_text(table).hash(&mut hasher);
-    table::sink_hint(table).hash(&mut hasher);
-    table.editable(buffers).hash(&mut hasher);
+    table.query_facts.hash(&mut hasher);
     table.diagnostics.version().hash(&mut hasher);
     (frame.terminal_cursor_editor == Some(table.query_editor)).hash(&mut hasher);
     for chip in &table.chips {
@@ -131,6 +165,63 @@ pub(crate) fn head_key(
     hasher.finish()
 }
 
+/// The pieces that close a hosted head's chip row on the right for a run that
+/// kept `facts`, left to right, or none before a run ends.
+///
+/// A run whose rows are records of the file counts them in `ui.text`, out of
+/// the file's records in `ui.text.muted`, then a rule in `ui.data.strip.gap`
+/// and the muted [`UNTOUCHED`]. Any other run reads [`UNSOURCED`].
+fn end_pieces(facts: Option<&QueryFacts>) -> Vec<Piece> {
+    let Some(facts) = facts else {
+        return Vec::new();
+    };
+    if !facts.sourced {
+        let runs = UNSOURCED.map(|(text, scope)| (Cow::Borrowed(text), scope));
+        return vec![runs.to_vec()];
+    }
+
+    let noun = match facts.total {
+        1 => "record",
+        _ => "records",
+    };
+    let total = format!(" of {} {noun}", cell_text::grouped(facts.total));
+    vec![
+        vec![
+            (cell_text::grouped(facts.shown).into(), scope::UI_TEXT),
+            (total.into(), scope::UI_TEXT_MUTED),
+        ],
+        vec![(RULE.into(), scope::UI_DATA_STRIP_GAP)],
+        vec![(UNTOUCHED.into(), scope::UI_TEXT_MUTED)],
+    ]
+}
+
+/// Write `pieces` into the cells of chip row `row`, right to left from one
+/// cell inside its right end, one cell apart, and answer the column the
+/// leftmost of them starts at, the row's right end when none is written.
+///
+/// A piece that would start in the row's first cell leaves off, with every
+/// piece left of it.
+fn write_head_end(pieces: &[Piece], row: Rect, theme: &Theme, buf: &mut Buffer) -> u16 {
+    let width = |text: &str| u16::try_from(text.chars().count()).unwrap_or(u16::MAX);
+    let floor = row.x.saturating_add(1);
+    let mut end = row.right().saturating_sub(1);
+    let mut start = row.right();
+    for piece in pieces.iter().rev() {
+        let cells = piece.iter().map(|(text, _)| width(text)).sum();
+        let Some(at) = end.checked_sub(cells).filter(|&at| at >= floor) else {
+            break;
+        };
+        let mut x = at;
+        for (text, scope) in piece {
+            cell_text::write_str(buf, x, row.y, text, theme.get(scope));
+            x = x.saturating_add(width(text));
+        }
+        start = at;
+        end = at.saturating_sub(1);
+    }
+    start
+}
+
 /// Fill the query box of the head that `look` lays out in `ui.table.query`'s
 /// background, and rule the box and the chip row off in `ui.divider`, each
 /// from the Island's left side to its right, which stand `reach` physical px
@@ -138,8 +229,8 @@ pub(crate) fn head_key(
 ///
 /// The fill reaches up over the Island's top pad and rounds its top corners at
 /// the Island's radius, so the box closes the Island's top as the board's box
-/// opens its pane. Each color fades toward the editor surface as the pane's
-/// colors do unless it is `focused`, and a color with no RGB value draws
+/// opens its pane. Each color fades toward the editor surface as the colors of
+/// a pane that is `focused` or not do, and a color with no RGB value draws
 /// nothing.
 fn paint_ground(
     look: &TableBox,
@@ -151,9 +242,7 @@ fn paint_ground(
 ) {
     let theme = frame.theme;
     let (m, area) = (&look.metrics, look.area);
-    let surface = paint::style_rgb(theme.get(scope::UI_BACKGROUND).bg);
-    let fade = frame.pane_dim(focused);
-    let faded = |rgb| surface.map_or(rgb, |surface| paint::dim_rgb(rgb, surface, fade));
+    let faded = fader(frame, focused);
 
     let right = i64::from(area.width) * i64::from(m.cell[0]) + i64::from(reach[1]);
     let x = table_view::signed_cols(m, -i64::from(reach[3]));
@@ -196,4 +285,82 @@ fn paint_ground(
         }
     }
     placer.end(scene);
+}
+
+/// Draw `pieces` on the chip row of the head that `look` lays out, right to
+/// left from 10 px inside the row's right end, and answer the px the leftmost
+/// of them starts at, the row's right pad when none draws.
+///
+/// The pieces draw at the Caption size, 6 px apart, so the last ends where the
+/// query's corner label does. Each color fades toward the editor surface as
+/// the colors of a pane that is `focused` or not do, and a scope with no RGB
+/// foreground draws in the theme's text color. A piece that would start left
+/// of the row's 10 px pad leaves off, with every piece left of it.
+fn paint_head_end(
+    pieces: &[Piece],
+    look: &TableBox,
+    focused: bool,
+    frame: FrameCtx<'_>,
+    buf: &mut Buffer,
+    scene: &mut ApcScene,
+) -> u32 {
+    let theme = frame.theme;
+    let (m, area) = (&look.metrics, look.area);
+    let [left, _, width, _] = look.inner();
+    let pad = m.px(look.strip_pad_px());
+    let right = (left + width).saturating_sub(pad);
+    let regions = look.scratch(0);
+    let Some(placed) = look
+        .placed_rows(regions)
+        .find(|placed| placed.row == regions.chips.y)
+    else {
+        return right;
+    };
+
+    let scale = theme.type_scale(TypeRole::Caption);
+    let advance = |text: &str| text_run::advance_sixteenths(text.chars().count(), scale);
+    let faded = fader(frame, focused);
+    let fallback = paint::style_rgb(Some(render::themed_fg(theme))).unwrap_or([0xff; 3]);
+    let floor = m.px_cols(left + pad);
+    let mut end = m.px_cols(right);
+    let mut start = None;
+    let mut placer = Placer::default();
+    for piece in pieces.iter().rev() {
+        let sixteenths = piece.iter().map(|(text, _)| advance(text)).sum();
+        let Some(at) = end.checked_sub(sixteenths).filter(|&at| at >= floor) else {
+            break;
+        };
+        let anchor = placer.line(m, area, placed.line, scene);
+        let mut col = at;
+        for (text, scope) in piece {
+            let color = paint::style_rgb(theme.get(scope).fg).unwrap_or(fallback);
+            TextRun {
+                col: i16::try_from(col).unwrap_or(i16::MAX),
+                row: 0,
+                scale,
+                color: faded(color),
+                bg: None,
+                text,
+                bold: false,
+                italic: false,
+                follow: 0,
+                anchor: None,
+            }
+            .render(anchor, buf, scene);
+            col = col.saturating_add(advance(text));
+        }
+        start = Some(at);
+        end = at.saturating_sub(m.cols(END_GAP_PX));
+    }
+    placer.end(scene);
+    start.map_or(right, |at| u32::from(at) * u32::from(m.cell[0]) / 16)
+}
+
+/// A blend of a color toward the editor surface by the fade that `frame` gives
+/// a pane, `focused` or not, which leaves the color as it is when the theme's
+/// surface has no RGB value.
+fn fader(frame: FrameCtx<'_>, focused: bool) -> impl Fn([u8; 3]) -> [u8; 3] {
+    let surface = paint::style_rgb(frame.theme.get(scope::UI_BACKGROUND).bg);
+    let fade = frame.pane_dim(focused);
+    move |rgb| surface.map_or(rgb, |surface| paint::dim_rgb(rgb, surface, fade))
 }

@@ -25,8 +25,8 @@ use stoat::{
     keymap_state::{self, StoatKeymapState},
     pane::{PaneId, PaneTree, View},
     table::{
-        self, CellEdit, GridSpot, MenuEntry, SourceFormat, TableFocus, TableId, TableLayout,
-        TableResult, TableSource, TableState,
+        self, CellEdit, GridSpot, MenuEntry, QueryFacts, SourceFormat, TableFocus, TableId,
+        TableLayout, TableResult, TableSource, TableState,
         catalog::{
             self, Catalog, CatalogKind, CatalogRow, JoinCount, JoinSide, PANEL_CELLS, PanelPlace,
             TableDrop,
@@ -938,6 +938,82 @@ fn a_hosted_query_runs_while_parked() {
     let table = hosted_table(&h, editor);
 
     assert_eq!((blank, table.result.rows.len(), table.parked), (3, 2, true));
+}
+
+/// A hosted query's last run counts the rows it kept and the file's records,
+/// and says whether each row is one of those records, which a group's rows
+/// and an `at`'s values inside the records are not.
+#[test]
+fn query_facts_count_rows_and_records() {
+    let facts = |query: &str| {
+        let (mut h, editor, _) = hosted_query(query);
+        h.advance_clock(table::TABLE_RUN_DEBOUNCE);
+        hosted_table(&h, editor).query_facts
+    };
+    let kept = |filtered, sorted, shown, sourced| {
+        Some(QueryFacts {
+            filtered,
+            sorted,
+            shown,
+            total: 3,
+            sourced,
+        })
+    };
+
+    assert_eq!(
+        [PAID, "sort {-total}", "group {status} (take 1)", "at items"].map(facts),
+        [
+            kept(true, false, 2, true),
+            kept(false, true, 3, true),
+            kept(false, false, 2, false),
+            kept(false, false, 6, false),
+        ],
+    );
+}
+
+/// A run that is out over an edit of the file keeps the facts of the run
+/// before, and its own replace them once it lands.
+///
+/// The edited text's parse lands on the pool before the run starts there, so
+/// the run holds the edited text's document while its rows are still out.
+#[test]
+fn a_run_in_flight_keeps_the_last_query_facts() {
+    let (mut h, editor, buffer) = hosted_query(PAID);
+    h.advance_clock(table::TABLE_RUN_DEBOUNCE);
+    let before = hosted_table(&h, editor).query_facts;
+    {
+        let ws = h.stoat.active_workspace();
+        let text = ws.buffers.get(buffer).expect("the file");
+        let mut text = text.write().expect("poisoned");
+        let at = ORDERS_JSON.find("refunded").expect("a status");
+        text.edit(at..at + "refunded".len(), "paid");
+    }
+    h.settle();
+    h.hold_blocking();
+    h.advance_clock(table::TABLE_RUN_DEBOUNCE);
+    h.run_held_blocking();
+    h.hold_blocking();
+    h.settle();
+    let out = {
+        let table = hosted_table(&h, editor);
+        (table.result.running, table.query_facts)
+    };
+    h.run_held_blocking();
+    h.settle();
+    let paid = |shown| {
+        Some(QueryFacts {
+            filtered: true,
+            sorted: false,
+            shown,
+            total: 3,
+            sourced: true,
+        })
+    };
+
+    assert_eq!(
+        (before, out, hosted_table(&h, editor).query_facts),
+        (paid(2), (true, paid(2)), paid(3)),
+    );
 }
 
 /// The query key on a plain file and on a YAML file shown as text sets a status

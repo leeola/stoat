@@ -622,8 +622,9 @@ impl TableBox {
         }
     }
 
-    /// The board px from the frame's inner left to the chip strip's first
-    /// piece, 8 in a table view and 10 in a hosted head.
+    /// The board px between each of the frame's inner sides and the chip
+    /// strip's outermost piece on that side, 8 in a table view and 10 in a
+    /// hosted head.
     pub fn strip_pad_px(&self) -> u16 {
         match self.hosted {
             true => 10,
@@ -914,6 +915,31 @@ pub struct TableStatus {
     pub place: Option<String>,
     /// The frame the grid draws in, whose label's color the kind takes.
     pub frame: FrameKind,
+}
+
+/// What the last run that ended kept of its file's records, which the head of
+/// a query hosted over a JSON, NDJSON, RON, or YAML file's text counts.
+///
+/// See also:
+/// - [`TableState::query_facts`] for the facts of a table's last run.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct QueryFacts {
+    /// Whether the query holds a filter, which can leave records out.
+    pub filtered: bool,
+    /// Whether the query holds a sort, which can reorder the records.
+    pub sorted: bool,
+    /// The rows the run kept.
+    pub shown: usize,
+    /// The records of the document the run read, before any step.
+    pub total: usize,
+    /// Whether each row the run kept is one record of the table's own
+    /// document, so the count reads as records of the file.
+    ///
+    /// A `group`, an `aggregate`, or a `join` makes rows that stand for many
+    /// records or for none, and an `at` or a `flatten` moves the rows to the
+    /// values inside the records. A query that reads another file keeps none
+    /// of this one's records.
+    pub sourced: bool,
 }
 
 /// Which part of a table view takes the keys, its grid, its query, its Column
@@ -1240,6 +1266,13 @@ pub struct TableState {
     /// that is refused, since the count beside the time stays the earlier
     /// run's.
     pub took: Option<Duration>,
+    /// What the last run that ended kept of the file's records, `None` before
+    /// a run over a file's document ends.
+    ///
+    /// A run that is reading keeps the facts of the run before, though it
+    /// empties [`Self::result`] as its first rows arrive, so a count drawn from
+    /// them holds still while a run is out. So does a run that is refused.
+    pub query_facts: Option<QueryFacts>,
     /// What the last run said is wrong with the query, under
     /// [`QUERY_DIAGNOSTICS_PATH`], each pinned to its place in the query's text.
     pub diagnostics: DiagnosticSet,
@@ -1364,6 +1397,7 @@ impl TableState {
             relation: None,
             created: None,
             took: None,
+            query_facts: None,
             diagnostics: DiagnosticSet::default(),
             resolved: Vec::new(),
             frame,
@@ -2598,6 +2632,7 @@ impl TableState {
                 self.clear_once();
                 self.result.summary = Some(summary);
                 self.result.running = false;
+                self.query_facts = self.counted_facts();
                 if self.open_row.is_some_and(|row| !self.expands(row)) {
                     self.open_row = None;
                     self.details.clear();
@@ -2612,6 +2647,32 @@ impl TableState {
                 self.result.running = false;
             },
         }
+    }
+
+    /// The facts of [`Self::result`] once its run has ended, or `None` for a
+    /// table that holds no document, as a database's does.
+    fn counted_facts(&self) -> Option<QueryFacts> {
+        let summary = self.result.summary.as_ref()?;
+        let (_, doc) = self.doc.as_ref()?;
+        let holds = |kind| self.chips.iter().any(|chip| chip.kind == kind);
+        let read_here = |row: &Row| {
+            row.origin
+                .as_ref()
+                .is_some_and(|origin| Arc::ptr_eq(origin.doc(), doc))
+        };
+
+        // The engine leaves the total unset for an `at` or a `flatten`, whose
+        // rows are values inside the records though they keep their origins.
+        let sourced = self.frame == FrameKind::Raw
+            && summary.total.is_some()
+            && self.result.rows.iter().all(read_here);
+        Some(QueryFacts {
+            filtered: holds(ChipKind::Filter),
+            sorted: holds(ChipKind::Sort),
+            shown: self.result.rows.len(),
+            total: doc.record_count(),
+            sourced,
+        })
     }
 
     /// Publish `diagnostics` against `query`'s text when it is still the text

@@ -192,10 +192,21 @@ const THREE_LINES: &str = "filter status == \"paid\"\nsort {-total}\ntake 2";
 /// The corner label of a query over a file.
 const RAW_CORNER: &str = "query \u{b7} Kit \u{b7} raw";
 
-/// The chip strip a cell terminal draws under a hosted query of a filter line
-/// and a sort line over [`ORDERS_JSON`], as a 120 cell pane shows it.
-const CELL_CHIPS: &str = " filter  status == \"paid\" \u{d7}  sort  \u{2193} total \u{d7}  chips \
-                          and \u{2026} 2 of 3 records \u{2502}  sort   filter   group   join   edit";
+/// The chips a cell terminal draws under a hosted query of a filter line and a
+/// sort line.
+const CELL_CHIPS: &str = " filter  status == \"paid\" \u{d7}  sort  \u{2193} total \u{d7}";
+
+/// The words that end the chip row a cell terminal draws under a hosted query
+/// that keeps two of [`ORDERS_JSON`]'s three records.
+const CELL_END: &str = "2 of 3 records \u{2502} view only \u{b7} file untouched";
+
+/// The words that end a hosted chip row over a run that kept records of the
+/// file.
+const UNTOUCHED: &str = "view only \u{b7} file untouched";
+
+/// ermine_night's `ui.text`, the StructQueryFilter board's `#dfe2e8`, which a
+/// hosted chip row's count of kept records draws in.
+const COUNT_INK: [u8; 3] = [0xdf, 0xe2, 0xe8];
 
 /// ermine_night's `ui.table.query` background, the StructQueryFilter board's
 /// `#141619`, which fills a hosted query's box.
@@ -210,6 +221,9 @@ const CORNER_INK: [u8; 3] = [0x5b, 0x61, 0x6d];
 const FILTER_CHIP: [[u8; 3]; 2] = [[0x29, 0x25, 0x1b], [0xe8, 0xbd, 0x6a]];
 const SORT_CHIP: [[u8; 3]; 2] = [[0x1d, 0x24, 0x33], [0x7f, 0xb0, 0xff]];
 const SET_CHIP: [[u8; 3]; 2] = [[0x18, 0x24, 0x1b], [0x8f, 0xd1, 0x8a]];
+
+/// ermine_night's Step Chip foreground, which a group's chip label draws in.
+const STEP_INK: [u8; 3] = [0xa3, 0xa9, 0xb5];
 
 /// A row's gutter runs, each as the sixteenths it spans at the harness's
 /// full-cell type, its text, and its color, then its bars, each as its x,
@@ -2093,7 +2107,7 @@ fn the_corner_label_sits_10_px_in_and_4_px_down() {
 /// The harness draws type at a full cell, 9 px a char. The filter chip's box
 /// runs from 10 px to 181 px, with its 16 chars from 16 px and its mark from
 /// 166 px, and the sort chip's from 187 px to 277 px, with its 7 chars from
-/// 193 px and its mark from 262 px.
+/// 193 px and its mark from 262 px. The count of kept records ends the row.
 #[test]
 fn the_hosted_chips_draw_no_lead_word_on_a_26_px_band() {
     let h = hosted_in_pixels("filter status == \"paid\"\nsort {-total}");
@@ -2109,28 +2123,98 @@ fn the_hosted_chips_draw_no_lead_word_on_a_26_px_band() {
             0,
         )
     };
-    let words: Vec<_> = runs_at(&h, 49)
-        .into_iter()
-        .map(|(col, _, text, color)| (col, text, color))
-        .collect();
+    let chips = vec![
+        (col(16), "status == \"paid\"".to_string(), FILTER_CHIP[1]),
+        (col(166), "\u{d7}".to_string(), MUTED),
+        (col(193), "\u{2193} total".to_string(), SORT_CHIP[1]),
+        (col(262), "\u{d7}".to_string(), MUTED),
+    ];
 
     assert_eq!(
-        (words, bars_in(&h, 45..71)),
+        (row_words(&h, 49), bars_in(&h, 45..71)),
         (
-            vec![
-                (col(16), "status == \"paid\"".to_string(), FILTER_CHIP[1]),
-                (col(166), "\u{d7}".to_string(), MUTED),
-                (col(193), "\u{2193} total".to_string(), SORT_CHIP[1]),
-                (col(262), "\u{d7}".to_string(), MUTED),
-            ],
+            [chips, counted_runs(&h, "2")].concat(),
             vec![chip(10, 181, FILTER_CHIP), chip(187, 277, SORT_CHIP)],
         ),
     );
 }
 
+/// The right side of a hosted chip row counts the records the query kept in
+/// `ui.text`, out of the file's in `ui.text.muted`, then a rule and the words
+/// that say the head only shows them, as the StructQueryFilter board sets them
+/// 6 px apart and 10 px inside the row's right end.
+#[test]
+fn the_hosted_chip_row_counts_kept_records() {
+    let h = hosted_in_pixels(PAID);
+    let col = |px| M1.px_cols(px) as i16;
+    let chip = vec![
+        (col(16), "status == \"paid\"".to_string(), FILTER_CHIP[1]),
+        (col(166), "\u{d7}".to_string(), MUTED),
+    ];
+
+    assert_eq!(row_words(&h, 31), [chip, counted_runs(&h, "2")].concat());
+}
+
+/// A hosted chip that would cross into the chip row's right side gives way,
+/// with every chip after it, to a count of how many are left off.
+///
+/// The pane is 72 cells, so the count of kept records starts at 258 px. The
+/// filter chip ends at 181 px, more than 6 px short of it, and the sort chip
+/// would end at 277 px, so `+1` stands 6 px past the filter chip.
+#[test]
+fn a_hosted_chip_gives_way_to_the_count_of_kept_records() {
+    let mut h = in_pixels(74, "orders.json", ORDERS_JSON.as_bytes());
+    host_query(&mut h, "filter status == \"paid\"\nsort {-total}");
+    h.type_keys("Escape");
+    h.snapshot();
+    let col = |px| M1.px_cols(px) as i16;
+    let chips = [
+        (col(16), "status == \"paid\"".to_string(), FILTER_CHIP[1]),
+        (col(166), "\u{d7}".to_string(), MUTED),
+        (col(187), "+1".to_string(), MUTED),
+    ];
+
+    assert_eq!(
+        (focused_area(&h).width, row_words(&h, 49)),
+        (72, [&chips[..], &counted_runs(&h, "2")[..]].concat()),
+    );
+}
+
+/// A grouped result's rows stand for many records, so the right side of its
+/// hosted chip row says it holds none of the file's and names the chord that
+/// shows the result as a table, in the hint color.
+///
+/// The harness draws type at a full cell, 9 px a char, so the group's chip
+/// label runs from 16 px and its mark stands at 229 px.
+#[test]
+fn a_grouped_result_says_it_has_no_source_records() {
+    let h = hosted_in_pixels("group {status} (take 1)");
+    let caption = h.stoat.theme.type_scale(TypeRole::Caption);
+    let col = |px| M1.px_cols(px) as i16;
+    let runs = [
+        ("result has no source records \u{b7} ", MUTED),
+        ("Space T c", CHORD),
+        (" table", MUTED),
+    ];
+    let chars: usize = runs.iter().map(|(text, _)| text.chars().count()).sum();
+    let mut pen = col(1053) - advance(chars, caption);
+    let unsourced = runs.map(|(text, color)| {
+        let at = pen;
+        pen += advance(text.chars().count(), caption);
+        (at, text.to_string(), color)
+    });
+    let chip = [
+        (col(16), "group {status} (take 1)".to_string(), STEP_INK),
+        (col(229), "\u{d7}".to_string(), MUTED),
+    ];
+
+    assert_eq!(row_words(&h, 31), [&chip[..], &unsourced[..]].concat());
+}
+
 /// A terminal that draws no pixel rows draws a hosted query's lines a row
 /// each, its corner label ending a cell inside the first, and its chip strip
-/// on the row under them. The text follows with no pad row between.
+/// on the row under them, its words ending a cell inside it with no hint
+/// before them. The text follows with no pad row between.
 #[test]
 fn a_cell_terminal_draws_the_query_rows_and_one_chip_row() {
     let mut h = shown("orders.json", ORDERS_JSON);
@@ -2139,8 +2223,10 @@ fn a_cell_terminal_draws_the_query_rows_and_one_chip_row() {
     h.type_keys("Escape");
     h.snapshot();
     let editor = focused_editor(&h);
-    let lead = usize::from(focused_area(&h).width) - RAW_CORNER.chars().count() - 1;
-    let first = format!("{:<lead$}{RAW_CORNER}", "  1  filter status == \"paid\"");
+    let ends = |words: &str, opening: &str| {
+        let lead = usize::from(focused_area(&h).width) - words.chars().count() - 1;
+        format!("{opening:<lead$}{words}")
+    };
 
     assert_eq!(
         (
@@ -2150,14 +2236,34 @@ fn a_cell_terminal_draws_the_query_rows_and_one_chip_row() {
         ),
         (
             vec![
-                first,
+                ends(RAW_CORNER, "  1  filter status == \"paid\""),
                 "  2  sort {-total}".to_string(),
-                CELL_CHIPS.to_string(),
+                ends(CELL_END, CELL_CHIPS),
                 "  1\u{25be}  [   array \u{b7} 3 objects".to_string(),
             ],
             (0, 3),
             Some(focused_area(&h).y + 3),
         ),
+    );
+}
+
+/// A cell terminal's hosted chip that would reach the words ending its chip
+/// row gives way, with every chip after it, to a count of how many are left
+/// off.
+///
+/// The pane is 80 cells, so the words start at column 36. The sort chip would
+/// end at column 45, so `+1` stands where its word would start.
+#[test]
+fn a_cell_chip_gives_way_to_the_count_of_kept_records() {
+    let mut h = shown("orders.json", ORDERS_JSON);
+    host_query(&mut h, "filter status == \"paid\"\nsort {-total}");
+    h.type_keys("Escape");
+    h.snapshot();
+    let chips = format!("{:<36}{CELL_END}", " filter  status == \"paid\" \u{d7}  +1");
+
+    assert_eq!(
+        (focused_area(&h).width, pane_rows(&h, 4).swap_remove(2)),
+        (80, chips),
     );
 }
 
@@ -2351,6 +2457,40 @@ fn runs_at(h: &TestHarness, top: i32) -> Vec<(i16, u16, String, [u8; 3])> {
             _ => None,
         })
         .collect()
+}
+
+/// The text runs of `h`'s scene whose top stands `top` px down from the
+/// focused pane's top, as [`runs_at`] reads them less their scale, left to
+/// right.
+fn row_words(h: &TestHarness, top: i32) -> Vec<(i16, String, [u8; 3])> {
+    let mut words: Vec<_> = runs_at(h, top)
+        .into_iter()
+        .map(|(col, _, text, color)| (col, text, color))
+        .collect();
+    words.sort_by_key(|word| word.0);
+    words
+}
+
+/// The runs that end `h`'s hosted chip row over a run that kept `shown` of
+/// [`ORDERS_JSON`]'s three records, as [`row_words`] reads them.
+///
+/// The last ends 10 px inside the Island's right side, which stands 1 px past
+/// the pane's 9 px cells, and each piece stands 6 px from the next.
+fn counted_runs(h: &TestHarness, shown: &str) -> Vec<(i16, String, [u8; 3])> {
+    let caption = h.stoat.theme.type_scale(TypeRole::Caption);
+    let width = |text: &str| advance(text.chars().count(), caption);
+    let gap = M1.cols(6) as i16;
+    let total = " of 3 records";
+    let end = u32::from(focused_area(h).width) * 9 + 1 - 10;
+    let view = M1.px_cols(end) as i16 - width(UNTOUCHED);
+    let rule = view - gap - width("\u{2502}");
+    let count = rule - gap - width(total) - width(shown);
+    vec![
+        (count, shown.to_string(), COUNT_INK),
+        (count + width(shown), total.to_string(), MUTED),
+        (rule, "\u{2502}".to_string(), GAP_RULE),
+        (view, UNTOUCHED.to_string(), MUTED),
+    ]
 }
 
 /// The px down from `area`'s top, at an 18 px row and to the nearest px, of a
