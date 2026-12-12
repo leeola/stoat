@@ -1026,8 +1026,10 @@ pub struct TableState {
     /// Whether the table left its pane for the editor it covers.
     ///
     /// A parked table keeps its query, its sort, and its layout, and runs
-    /// nothing, until its buffer presents as Data View again and it takes the
-    /// pane back.
+    /// nothing, until it takes the pane back. A csv or tsv file's table
+    /// returns once its buffer presents as Data View again, and a JSON,
+    /// NDJSON, RON, or YAML file's once a view of the file opens over the
+    /// editor.
     pub parked: bool,
     /// The keymap mode of the grid's keys, `normal` when the table opens. The
     /// query's editor keeps a mode of its own.
@@ -4446,6 +4448,19 @@ pub fn take_table(ws: &mut Workspace, id: TableId) -> Option<TableState> {
         edit.input.dispose(ws);
     }
     Some(table)
+}
+
+/// The table parked behind `editor`, the editor of a JSON, NDJSON, RON, or
+/// YAML file, which a view of the file shows again with its query.
+///
+/// A csv or tsv file's parked table returns as its buffer presents, as
+/// [`sync_data_views`] shows it, so no editor hosts one.
+pub fn hosted(ws: &Workspace, editor: EditorId) -> Option<TableId> {
+    let covered = Some(View::Editor(editor));
+    ws.tables
+        .iter()
+        .find(|(_, table)| table.parked && table.source.structured() && table.covered == covered)
+        .map(|(id, _)| id)
 }
 
 /// Close the table that pane `pane_id` shows and put back the view it

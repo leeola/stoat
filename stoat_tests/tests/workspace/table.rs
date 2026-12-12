@@ -827,6 +827,49 @@ fn opening_another_file_drops_a_parked_table() {
     );
 }
 
+/// A JSON file's table parks behind its text on close, and the next view of
+/// the file shows it again with the query typed into it.
+#[test]
+fn a_structured_table_parks_on_close_and_returns_with_its_query() {
+    let mut h = shown_table("orders.json", ORDERS_JSON, 24);
+    type_query(&mut h, "filter status == \"paid\"");
+    h.type_keys("q");
+    show_table(&mut h);
+
+    assert_eq!(
+        (parked_flags(&h), query_text(&h)),
+        (vec![false], "filter status == \"paid\"".to_string()),
+    );
+}
+
+/// A JSON file's parked table leaves with the editor it covers once the pane
+/// opens another file, since nothing could bring the table back.
+#[test]
+fn a_parked_structured_table_leaves_with_its_editor() {
+    let mut h = TestHarness::default();
+    let editor = open(&mut h, "orders.json", ORDERS_JSON);
+    show_table(&mut h);
+    h.type_keys("q");
+    let parked = parked_flags(&h);
+    open(&mut h, "notes.txt", "plain\n");
+    let ws = h.stoat.active_workspace();
+
+    assert_eq!(
+        (parked, ws.tables.len(), ws.editors.contains_key(editor)),
+        (vec![true], 0, false),
+    );
+}
+
+/// Whether each table of the workspace is parked.
+fn parked_flags(h: &TestHarness) -> Vec<bool> {
+    h.stoat
+        .active_workspace()
+        .tables
+        .values()
+        .map(|table| table.parked)
+        .collect()
+}
+
 #[test]
 fn opening_the_same_file_again_keeps_the_table() {
     let mut h = TestHarness::default();
@@ -1087,12 +1130,12 @@ fn the_chord_closes_a_json_summary_table() {
     assert_eq!(
         (
             focused_view(&h),
-            h.stoat.active_workspace().tables.len(),
+            parked_flags(&h),
             h.stoat.focused_presentation(),
         ),
         (
             View::Editor(editor),
-            0,
+            vec![true],
             Some((DataFormat::Json, Presentation::Text)),
         ),
     );
@@ -1725,24 +1768,31 @@ fn showing_the_text_keeps_the_query_for_the_return() {
     );
 }
 
+/// A database's table takes its query's editor and buffer with it as it
+/// closes, and a JSON table parks behind its text with them.
 #[test]
 fn closing_the_table_drops_the_query_editor_and_buffer() {
-    let mut h = shown_table("orders.json", ORDERS_JSON, 24);
-    let (editor, buffer) = {
-        let table = focused_table(&h);
-        (table.query_editor, table.query_buffer)
-    };
-    let held = h.stoat.active_workspace().editor_referenced(editor);
-    h.type_keys("q");
-    let ws = h.stoat.active_workspace();
-
-    assert_eq!(
+    let closed = |mut h: TestHarness| {
+        let (editor, buffer) = {
+            let table = focused_table(&h);
+            (table.query_editor, table.query_buffer)
+        };
+        let held = h.stoat.active_workspace().editor_referenced(editor);
+        h.type_keys("q");
+        let ws = h.stoat.active_workspace();
         (
             held,
             ws.editors.contains_key(editor),
-            ws.buffers.get(buffer).is_none()
-        ),
-        (true, false, true),
+            ws.buffers.get(buffer).is_some(),
+        )
+    };
+
+    assert_eq!(
+        [
+            closed(duck_table("stoat.duckdb", SALES_SQL)),
+            closed(shown_table("orders.json", ORDERS_JSON, 24)),
+        ],
+        [(true, false, false), (true, true, true)],
     );
 }
 
@@ -4356,7 +4406,7 @@ fn a_json_table_opens_as_a_tree_and_the_layout_toggle_flips_it() {
 }
 
 /// A bare `t` steps a JSON file's tree to its grid and the grid back to the
-/// editor its table covers.
+/// editor its table covers, which the table parks behind.
 #[test]
 fn a_bare_t_steps_the_tree_to_the_grid_and_the_grid_to_the_text() {
     let mut h = TestHarness::default();
@@ -4367,12 +4417,8 @@ fn a_bare_t_steps_the_tree_to_the_grid_and_the_grid_to_the_text() {
     h.type_keys("t");
 
     assert_eq!(
-        (
-            grid,
-            focused_view(&h),
-            h.stoat.active_workspace().tables.len()
-        ),
-        (TableLayout::Grid, View::Editor(editor), 0),
+        (grid, focused_view(&h), parked_flags(&h)),
+        (TableLayout::Grid, View::Editor(editor), vec![true]),
     );
 }
 

@@ -51,9 +51,10 @@ const ONE_VIEW: &str = "one view for this file";
 /// A CSV or TSV switch sets the buffer's presentation, so every pane over the
 /// buffer follows it, and a table that gives way to the text keeps its query
 /// for its return. A JSON, NDJSON, RON, or YAML table covers the editor, which
-/// keeps its cursor and undo history for the close to show again. A focus that
-/// is neither a table nor an editor of a file a table reads sets a status that
-/// says so.
+/// keeps its cursor and undo history for the close to show again. The close
+/// parks the table behind the editor, and the next open over the editor shows
+/// it again with its query, its sort, and its layout. A focus that is neither
+/// a table nor an editor of a file a table reads sets a status that says so.
 pub(super) fn toggle_table(stoat: &mut Stoat) -> UpdateEffect {
     if stoat
         .focused_presentation()
@@ -91,9 +92,20 @@ pub(super) fn toggle_table(stoat: &mut Stoat) -> UpdateEffect {
     if let Some(editor) = ws.editors.get_mut(editor_id) {
         editor.mode = "normal".to_string();
     }
-    let covered = Some(View::Editor(editor_id));
-    let source = TableSource::File { buffer, format };
-    let id = table::insert_table(ws, executor, source, name, covered);
+    let id = match table::hosted(ws, editor_id) {
+        Some(id) => {
+            if let Some(table) = ws.tables.get_mut(id) {
+                table.parked = false;
+                table.focus = TableFocus::Grid;
+            }
+            id
+        },
+        None => {
+            let covered = Some(View::Editor(editor_id));
+            let source = TableSource::File { buffer, format };
+            table::insert_table(ws, executor, source, name, covered)
+        },
+    };
     ws.panes.pane_mut(focus).view = View::Table(id);
     UpdateEffect::Redraw
 }
@@ -103,7 +115,8 @@ pub(super) fn toggle_table(stoat: &mut Stoat) -> UpdateEffect {
 ///
 /// The choice is the buffer's, so every pane over the buffer follows it. A CSV
 /// or TSV file swaps between its table and its text. A Structured Text file
-/// records the choice, and its turn to Text closes a focused table view of it.
+/// records the choice, and its turn to Text parks a focused table view of it
+/// behind the text.
 /// A file that already shows `to` stays as it is, and a focus that shows no
 /// data file sets a status that says so.
 pub(super) fn set_presentation(stoat: &mut Stoat, to: Option<Presentation>) -> UpdateEffect {
@@ -929,14 +942,26 @@ fn delimiter_of(format: SourceFormat) -> Option<char> {
     }
 }
 
-/// Take the focused table out of the workspace and show the view it covers in
-/// its pane, answering whether a table held the focus.
+/// Close the focused table back to the view it covers in its pane, answering
+/// whether a table held the focus.
+///
+/// A JSON, NDJSON, RON, or YAML table over a live editor parks behind it, so
+/// its query outlives the close and [`table::hosted`] finds it for the next
+/// view of the file. Any other table leaves the workspace.
 fn close_focused_table(stoat: &mut Stoat) -> bool {
     let ws = stoat.active_workspace_mut();
     let Some(id) = ws.focused_table_id() else {
         return false;
     };
     let focus = ws.panes.focus();
+    let structured = ws
+        .tables
+        .get(id)
+        .is_some_and(|table| table.source.structured());
+    if structured && table::park_table(ws, focus) {
+        return true;
+    }
+
     let covered = table::take_table(ws, id).and_then(|table| table.covered);
     pane::show_view_or_scratch(stoat, focus, covered);
     true
