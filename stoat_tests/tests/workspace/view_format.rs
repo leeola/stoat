@@ -516,19 +516,43 @@ fn x_selects_the_real_line() {
 
 /// A layout that differs from its text in 100,000 places draws, and one that
 /// differs in more leaves its one-line file as written, where the toggle says
-/// why.
+/// why. The file opens without a word, since its View Format stands by the
+/// shape of the text.
 #[test]
 fn a_layout_past_100_000_places_shows_as_written_and_the_toggle_says_so() {
     let toggled = |count: usize| {
         let ones = format!("[{}]", vec!["1"; count].join(","));
         let (mut h, _) = open("ones.json", &ones);
-        let numbering = gutter_numbering(&mut h);
+        let opened = (gutter_numbering(&mut h), h.stoat.pending_message.clone());
         h.type_keys("space T v");
-        (numbering, h.stoat.pending_message.clone())
+        (opened, h.stoat.pending_message.clone())
     };
+    let status = Some("too large for View Format".to_string());
 
     assert_eq!(
         [toggled(99_999), toggled(100_000)],
+        [
+            ((GutterNumbering::LineColumn, None), None),
+            ((GutterNumbering::Line, None), status),
+        ],
+    );
+}
+
+/// A file of short lines opens as written. Its first toggle draws a layout
+/// that differs from its text in 100,000 places, and where the layout differs
+/// in more, the toggle says why the file stays as written once the parse that
+/// lays it out lands.
+#[test]
+fn the_first_toggle_of_a_written_file_too_large_to_lay_out_says_so() {
+    let toggled = |count: usize| {
+        let (mut h, _) = open("ones.json", &ones_a_line(count));
+        h.type_keys("space T v");
+        h.settle();
+        (gutter_numbering(&mut h), h.stoat.pending_message.clone())
+    };
+
+    assert_eq!(
+        [toggled(100_000), toggled(100_001)],
         [
             (GutterNumbering::LineColumn, None),
             (
@@ -536,6 +560,31 @@ fn a_layout_past_100_000_places_shows_as_written_and_the_toggle_says_so() {
                 Some("too large for View Format".to_string())
             ),
         ],
+    );
+}
+
+/// The parse of an edit to a file whose layout the toggle found too large
+/// finds it too large again and sets no status, so the toggle's status keeps
+/// its deadline.
+#[test]
+fn an_edit_of_a_file_too_large_to_lay_out_says_nothing_again() {
+    let (mut h, _) = open("ones.json", &ones_a_line(100_001));
+    h.type_keys("space T v");
+    h.settle();
+    let deadline = h.stoat.pending_message_deadline;
+    h.type_keys("j r 2");
+    h.settle();
+    h.advance_clock(table::TABLE_RUN_DEBOUNCE);
+    let ws = h.stoat.active_workspace();
+    let buffer = ws.focused_buffer().expect("a focused buffer");
+
+    assert_eq!(
+        (
+            deadline.is_some(),
+            structured::standing_doc(ws, buffer).is_some(),
+            h.stoat.pending_message_deadline
+        ),
+        (true, true, deadline),
     );
 }
 
@@ -907,6 +956,12 @@ fn gutter_numbering(h: &mut TestHarness) -> GutterNumbering {
         .expect("an editor")
         .display_map
         .gutter_numbering()
+}
+
+/// An array of `count` ones written one a line without indentation, whose
+/// layout differs from its text at the start of each entry's line.
+fn ones_a_line(count: usize) -> String {
+    format!("[\n{}\n]", vec!["1"; count].join(",\n"))
 }
 
 /// How many list tails the focused editor holds folded, and the rows its text

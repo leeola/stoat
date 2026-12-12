@@ -50,10 +50,6 @@ const NO_LAYOUT: &str = "View Format reads json and ron";
 /// The status of the View Format key on a data file shown as plain text.
 const NEEDS_DATA_VIEW: &str = "View Format needs Data View";
 
-/// The status of the View Format key on a file whose layout differs from its
-/// text in too many places to draw, which shows as written.
-const TOO_LARGE: &str = "too large for View Format";
-
 /// Write the fixes of the focused Structured Text's problems into its buffer
 /// as one undo step.
 ///
@@ -232,6 +228,10 @@ fn shows_structured_text(stoat: &Stoat, buffer: BufferId) -> bool {
 /// file change nothing and set a status that says so. A file whose layout is
 /// too large to draw records the choice and sets a status that it stays as
 /// written.
+///
+/// A file that no parse has laid out yet, as one that opened as written, has
+/// no layout to measure here. The structured pump sets its status once the
+/// parse the turn starts lands, as [`structured::pump`] tells.
 pub(super) fn toggle_view_format(stoat: &mut Stoat) -> UpdateEffect {
     let focused = stoat
         .focused_presentation()
@@ -246,7 +246,7 @@ pub(super) fn toggle_view_format(stoat: &mut Stoat) -> UpdateEffect {
             ws.buffers.set_view_format(buffer, Some(!on));
             ws.structured
                 .too_large_to_lay_out(buffer)
-                .then_some(TOO_LARGE)
+                .then_some(structured::TOO_LARGE_STATUS)
         },
     };
     if let Some(status) = status {

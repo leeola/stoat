@@ -145,6 +145,10 @@ const MINIFIED_LINE: usize = 200;
 /// chose to show as written, which says what the toggle gives back.
 const MINIFIED_NOTE: &str = "minified opens in View Format by default";
 
+/// The status of a turn to View Format on a file whose layout differs from
+/// its text in too many places to draw, so the file shows as written.
+pub const TOO_LARGE_STATUS: &str = "too large for View Format";
+
 /// The most unsaved edits of a buffer that View Format notes, the first ones
 /// in text order.
 ///
@@ -869,6 +873,13 @@ impl BufferEdits {
 /// more than 100,000 places, and when the buffer turns away or leaves the
 /// store.
 ///
+/// The parse that first lays a document out sets the status
+/// [`TOO_LARGE_STATUS`] when it lands with a layout too large to draw while
+/// the reader chose View Format for the buffer. The turn that asked for that
+/// layout had none to read, so this is where a file that opened as written
+/// says why it stays so. A View Format that stands by the shape of the text
+/// says nothing, nor does a later parse that finds the layout too large again.
+///
 /// Each pump ends by bringing the editors' unsaved edits in line with their
 /// buffers, as [`sync_edits`] does, so a landing notes them in its frame.
 ///
@@ -915,6 +926,7 @@ pub fn pump(stoat: &mut Stoat) -> bool {
     });
 
     let mut moved = false;
+    let mut too_large = false;
     for (buffer, Read { format, shown }) in read {
         let (Some(source), Some(path)) = (ws.buffers.get(buffer), ws.buffers.path_for(buffer))
         else {
@@ -928,7 +940,11 @@ pub fn pump(stoat: &mut Stoat) -> bool {
             styles: syntax_styles,
         };
         let entry = ws.structured.entries.entry(buffer).or_default();
+        let unasked = matches!(entry.layout, Layout::Unasked);
         let landed = entry.land(redraw_notify);
+        too_large |= unasked
+            && matches!(entry.layout, Layout::TooLarge)
+            && ws.buffers.view_format(buffer) == Some(true);
         let started = entry.advance(&source, &reader, executor, redraw_notify);
         moved |= landed || started;
         if landed {
@@ -983,6 +999,9 @@ pub fn pump(stoat: &mut Stoat) -> bool {
         forget_paths(&mut ws.editors, buffer);
     }
     sync_edits(ws);
+    if too_large {
+        stoat.set_status(TOO_LARGE_STATUS);
+    }
     moved
 }
 
