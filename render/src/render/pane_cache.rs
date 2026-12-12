@@ -217,6 +217,7 @@ pub(crate) fn pane_cache_key(
             is_focused
                 .then(|| structured::cursor_note(editor))
                 .flatten(),
+            editor.sort_target,
         ),
     })
 }

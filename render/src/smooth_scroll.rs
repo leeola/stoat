@@ -668,7 +668,7 @@ fn page_fold_chips(
 /// line order, or on the display rows that show them under `line:column`
 /// numbering, as the live grid keys them.
 ///
-/// A page carries no cursor, so it draws no cursor's note.
+/// A page carries no cursor, so it draws no cursor's note and no sort target.
 fn page_notes(
     snapshot: &DisplaySnapshot,
     rows: Range<u32>,
@@ -679,9 +679,9 @@ fn page_notes(
         &gutter.mark_layers(),
         &gutter.list_tails,
         None,
+        None,
         snapshot,
-        rows.start,
-        rows.end,
+        rows,
     )
 }
 

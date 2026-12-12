@@ -164,7 +164,9 @@ pub struct PaneCacheKey {
     /// notes of the buffer's unsaved edits away, so no version of the buffer
     /// moves with any of them. The path a focused pane notes on its
     /// cursor's line lands when the structured store reads it, which trails
-    /// the cursor's move for as long as a parse is out.
+    /// the cursor's move for as long as a parse is out. The object the open
+    /// data menu would sort notes its line while the menu stays open, and
+    /// opening the menu moves no version either.
     pub marks: u64,
 }
 

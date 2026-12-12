@@ -22,11 +22,11 @@ use super::table::NO_DATA_VIEW;
 use crate::{
     app::{self, Stoat, UpdateEffect},
     buffer::TextBuffer,
-    data_view::{self, DataFormat, DataKind, Presentation},
+    data_view::{self, DataKind, Presentation},
     editor_state::EditorId,
     host::{self, ClipboardKind},
     kit::{
-        doc::{Doc, NodeRef, problem},
+        doc::{Doc, problem},
         edit::TextEdit,
         style::{self, CommaChange, Reorder},
         value::Kind,
@@ -370,7 +370,7 @@ fn sort_edits(
         .zip(stoat.active_workspace().focused_buffer());
     let buffer = match focused {
         None => return Err(NO_DATA_VIEW),
-        Some(((format, _), _)) if !sorts(format) => return Err(NO_SORT),
+        Some(((format, _), _)) if !structured::sorts(format) => return Err(NO_SORT),
         Some(((_, Presentation::Text), _)) => return Err(SORT_NEEDS_DATA_VIEW),
         Some(((_, Presentation::DataView), buffer)) => buffer,
     };
@@ -402,9 +402,7 @@ fn sort_edits(
         (None, None) => return Err(NO_DATA_VIEW),
     };
 
-    let container = iter::successors(Some(start), NodeRef::parent)
-        .find(|node| node.kind() == what.kind() && node.open_bracket().is_some())
-        .ok_or(what.missing())?;
+    let container = structured::container_around(start, what.kind()).ok_or(what.missing())?;
     let sorted = match what {
         SortWhat::Keys => style::sorted_keys(&container),
         SortWhat::Values => style::sorted_values(&container),
@@ -412,22 +410,6 @@ fn sort_edits(
     match sorted.edits.is_empty() {
         true => Err(ALREADY_SORTED),
         false => Ok((buffer, container.path(), sorted)),
-    }
-}
-
-/// Whether a sort reads files of `format`, the JSON dialects and RON.
-///
-/// The containers of the others keep their order in kit, a YAML block
-/// mapping since its entries take no commas and a delimited file's rows
-/// since they must stay under their header, so a sort there writes nothing.
-fn sorts(format: DataFormat) -> bool {
-    match format {
-        DataFormat::Json
-        | DataFormat::Jsonc
-        | DataFormat::Json5
-        | DataFormat::Ndjson
-        | DataFormat::Ron => true,
-        DataFormat::Yaml | DataFormat::Csv | DataFormat::Tsv => false,
     }
 }
 

@@ -1093,6 +1093,28 @@ fn a_schema_note_draws_in_the_warning_color() {
     );
 }
 
+/// The open data menu notes the object its `s` would sort as the
+/// StructStyleEdits board's before frame draws it, one italic caption run in
+/// the chord color where the object's size note stood.
+#[test]
+fn the_open_data_menu_notes_its_target_in_the_chord_color() {
+    let line = "{\"b\": 1,";
+    let mut h = in_pixels(
+        120,
+        "pair.json",
+        format!("{line}\n \"a\": 2}}\n").as_bytes(),
+    );
+    h.type_keys("j space T");
+    h.snapshot();
+    let [x, y] = text_origin(&h);
+    let col = line.len() as i16 * 16 + NOTE_GAP;
+
+    assert_eq!(
+        marks_at(decode_stream(&h.stoat.apc_scene.all_bytes()), [x, y]),
+        [([0, -9], note_run(col, "sort keys \u{2193}", CHORD))],
+    );
+}
+
 /// A trailing comma's note ends in a fix chip as the StructTextErrors board
 /// draws one, a box 14 px tall with a 4 px radius in `#1b2a2d` 10 px after the
 /// note, and the fix's chord and label in `#6cc7d6` 5 px inside it.

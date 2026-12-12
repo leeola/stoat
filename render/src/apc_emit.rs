@@ -1476,6 +1476,7 @@ pub fn emit_smooth_scroll(stoat: &mut Stoat) {
                 &editor.mark_layers(),
                 &editor.list_tails,
                 None,
+                None,
             ),
         );
         // A conflict page draws the chip menu's pick buttons, which change no
@@ -2268,6 +2269,7 @@ pub fn emit_smooth_scroll(stoat: &mut Stoat) {
                     editor.marks.as_deref(),
                     &editor.mark_layers(),
                     &editor.list_tails,
+                    None,
                     None,
                 ),
             );

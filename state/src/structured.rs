@@ -128,6 +128,10 @@ const PATH_NOTE_DEPTH: usize = 3;
 /// fixes, as the StructTextErrors board writes it.
 const FIX_CHORD: &str = "Space T a";
 
+/// The mode of the data menu that Space T opens, whose `s` sorts the keys of
+/// the object around the cursor.
+const DATA_MENU: &str = "space_data";
+
 /// The columns between two indent guides of a text whose indentation shows
 /// no unit, the step of a two-space file.
 const FALLBACK_INDENT: u32 = 2;
@@ -882,12 +886,16 @@ impl BufferEdits {
 ///
 /// Each pump ends by bringing the editors' unsaved edits and sort marks in
 /// line with their buffers, as [`sync_edits`] does, so a landing notes them
-/// in its frame.
+/// in its frame. It then aims the focused editor's
+/// [`EditorState::sort_target`] while that editor holds the data menu open,
+/// and takes the target away once the menu closes.
 ///
 /// Answers whether a parse started or landed, an editor's View Format
-/// changed, or an editor's sort marks went, so a caller that drives the pumps
-/// to rest runs a started parse to its landing.
+/// changed, an editor's sort marks went, or a sort target landed, moved, or
+/// went, so a caller that drives the pumps to rest runs a started parse to
+/// its landing.
 pub fn pump(stoat: &mut Stoat) -> bool {
+    let focused = stoat.focused_editor_ids().map(|(editor, _)| editor);
     let Stoat {
         workspaces,
         active_workspace,
@@ -1000,6 +1008,7 @@ pub fn pump(stoat: &mut Stoat) -> bool {
         forget_paths(&mut ws.editors, buffer);
     }
     moved |= sync_edits(ws);
+    moved |= aim_sorts(ws, &settings.data_view_open, focused);
     if too_large {
         stoat.set_status(TOO_LARGE_STATUS);
     }
@@ -1180,6 +1189,30 @@ pub fn cursor_note(editor: &EditorState) -> Option<(usize, &str)> {
 
     let (_, offset) = cursor_byte(editor);
     Some((offset, path))
+}
+
+/// The innermost container of `kind` that holds `node` or is `node`, of
+/// those the text opens with a bracket, which is the container a sort from
+/// `node` puts in order.
+pub fn container_around(node: NodeRef, kind: Kind) -> Option<NodeRef> {
+    iter::successors(Some(node), NodeRef::parent)
+        .find(|node| node.kind() == kind && node.open_bracket().is_some())
+}
+
+/// Whether a sort reads files of `format`, the JSON dialects and RON.
+///
+/// The containers of the others keep their order in kit, a YAML block
+/// mapping since its entries take no commas and a delimited file's rows
+/// since they must stay under their header, so a sort there writes nothing.
+pub fn sorts(format: DataFormat) -> bool {
+    match format {
+        DataFormat::Json
+        | DataFormat::Jsonc
+        | DataFormat::Json5
+        | DataFormat::Ndjson
+        | DataFormat::Ron => true,
+        DataFormat::Yaml | DataFormat::Csv | DataFormat::Tsv => false,
+    }
 }
 
 /// Shows a page more of the folded tail of the list that closes on buffer row
@@ -1463,6 +1496,57 @@ fn forget_paths(editors: &mut SlotMap<EditorId, EditorState>, buffer: BufferId) 
     {
         editor.data_path = None;
     }
+}
+
+/// Aims [`EditorState::sort_target`] of the `focused` editor as
+/// [`sort_target`] reads it, and takes the target from every other editor.
+///
+/// Answers whether a target landed, moved, or went.
+fn aim_sorts(
+    ws: &mut Workspace,
+    open: &BTreeMap<String, DataOpen>,
+    focused: Option<EditorId>,
+) -> bool {
+    let aimed = focused.and_then(|id| Some((id, sort_target(ws, open, id)?)));
+    let mut moved = false;
+    for (id, editor) in ws.editors.iter_mut() {
+        let target = aimed.filter(|&(at, _)| at == id).map(|(_, target)| target);
+        moved |= mem::replace(&mut editor.sort_target, target) != target;
+    }
+    moved
+}
+
+/// The opening bracket of the object that `s` of the data menu open in editor
+/// `id` would put in order, anchored in the editor's text, or `None` where
+/// the sort would refuse.
+///
+/// It reads the object as the sort does, around the cursor in the document of
+/// the buffer's text as it stands, for a buffer the sort reads and the editor
+/// may write, shown in Data View. An object already in order still reads,
+/// since telling so walks the whole object.
+fn sort_target(ws: &Workspace, open: &BTreeMap<String, DataOpen>, id: EditorId) -> Option<Anchor> {
+    let editor = ws
+        .editors
+        .get(id)
+        .filter(|editor| editor.mode == DATA_MENU)?;
+    let buffer = editor.buffer_id;
+    let Some((format, Presentation::DataView)) = data_view::presented(&ws.buffers, open, buffer)
+    else {
+        return None;
+    };
+    if !sorts(format) || ws.buffers.read_only(buffer).is_some() {
+        return None;
+    }
+
+    let doc = standing_doc(ws, buffer)?;
+    let (_, offset) = cursor_byte(editor);
+    let bracket = container_around(doc.node_at(offset), Kind::Record)?.open_bracket()?;
+    Some(
+        editor
+            .display_map
+            .buffer_snapshot()
+            .anchor_at(bracket.start, Bias::Right),
+    )
 }
 
 /// Replaces `editor`'s data creases with a crease over each range of `folds`,

@@ -6,7 +6,7 @@ use stoat::{
     EventLoop, action_handlers, app, table,
     test_harness::{TestHarness, editor},
 };
-use stoat_action::{DeleteSelection, ShowDataView, ShowText};
+use stoat_action::{DeleteSelection, ShowDataView, ShowText, SplitRight};
 use stoat_text::BufferId;
 
 /// The settings file of the StructStyleEdits board, a JSONC object with a
@@ -56,6 +56,16 @@ const ROWS: usize = 12;
 /// The glyph a gutter in cells writes in the mark cell of a line that a sort
 /// wrote.
 const SIGN: char = '\u{2195}';
+
+/// The note the open data menu sets on the opening line of the object its
+/// `s` would sort.
+const TARGET: &str = "sort keys \u{2193}";
+
+/// The text of [`SETTINGS`]' line 3, which opens `$.editor`.
+const EDITOR: &str = "\"editor\": {";
+
+/// The size note of `$.editor` on its opening line.
+const EDITOR_SIZE: &str = "4 keys";
 
 #[test]
 fn sort_keys_moves_the_boards_four_entries_and_nothing_else() {
@@ -401,6 +411,112 @@ fn a_sort_in_view_format_signs_the_row_of_each_entry_it_wrote() {
     );
 }
 
+/// The StructStyleEdits board's before frame. While the data menu is open,
+/// the opening line of the object around the cursor reads what `s` would do
+/// in place of its size note, which comes back once the menu closes and
+/// stands in the after frame.
+#[test]
+fn the_open_data_menu_names_the_object_it_would_sort() {
+    let (mut h, _) = settings_at(TAB_WIDTH);
+    h.stoat.stoatty = false;
+    h.type_keys("space T");
+    let open = note_after(&mut h, 3, EDITOR);
+    h.type_keys("escape");
+    let closed = note_after(&mut h, 3, EDITOR);
+    h.type_keys("space T s");
+
+    assert_eq!(
+        [open, closed, note_after(&mut h, 3, EDITOR)],
+        [TARGET, EDITOR_SIZE, EDITOR_SIZE],
+    );
+}
+
+/// A cursor in an array inside an object names the object, whose keys `s`
+/// sorts, and leaves the array its size note.
+#[test]
+fn a_cursor_in_an_array_names_the_object_around_it() {
+    let (mut h, _) = open("list.json", "{\n  \"list\": [\n    3,\n    1\n  ]\n}\n");
+    h.stoat.stoatty = false;
+    let editor = app::focused_editor_mut(&mut h.stoat).expect("an editor");
+    editor::place_cursor(editor, 2, 4);
+    h.type_keys("space T");
+
+    assert_eq!(
+        [note_after(&mut h, 1, "{"), note_after(&mut h, 2, "[")],
+        [TARGET, "2 items"],
+    );
+}
+
+/// While the parse of an edit is out the menu names no object, as `s` says
+/// `parsing` there, and the object takes the note once the parse lands.
+#[test]
+fn the_menu_names_no_object_while_the_parse_of_an_edit_is_out() {
+    let (mut h, _) = settings_at(TAB_WIDTH);
+    h.stoat.stoatty = false;
+    let buffer = h.stoat.active_workspace().focused_buffer().expect("a file");
+    let font_size = SETTINGS.find("13").expect("in the text");
+    write(&h, buffer, font_size..font_size + 2, "12");
+    h.type_keys("space T");
+    let parsing = note_after(&mut h, 3, EDITOR);
+    h.advance_clock(table::TABLE_RUN_DEBOUNCE);
+
+    assert_eq!(
+        [parsing, note_after(&mut h, 3, EDITOR)],
+        [EDITOR_SIZE, TARGET],
+    );
+}
+
+/// A file the sort refuses names no object while the menu is open. The cases
+/// are a flow mapping in a YAML file and a read-only JSON file's object.
+#[test]
+fn a_file_the_sort_refuses_names_no_object() {
+    let named = |mut h: TestHarness, text: &str| {
+        h.stoat.stoatty = false;
+        let closed = note_after(&mut h, 1, text);
+        h.type_keys("space T");
+        [closed, note_after(&mut h, 1, text)]
+    };
+    let yaml = {
+        let (mut h, _) = open("ci.yaml", "cfg: {b: 1, a: 2}\n");
+        let editor = app::focused_editor_mut(&mut h.stoat).expect("an editor");
+        editor::place_cursor(editor, 0, 6);
+        named(h, "{b: 1, a: 2}")
+    };
+    let read_only = {
+        let mut h = TestHarness::with_size(WIDTH, 30);
+        let path = h.write_file("a.json", "{\n  \"b\": 1,\n  \"a\": 2\n}\n");
+        h.fake_fs().set_read_only(&path, true);
+        h.open_file(&path);
+        h.settle();
+        named(h, "{")
+    };
+
+    assert_eq!(
+        [yaml, read_only],
+        [["object \u{b7} 1 key"; 2], ["object \u{b7} 2 keys"; 2]],
+    );
+}
+
+/// Of two panes over one file, only the one that holds the open menu holds
+/// the object it names.
+#[test]
+fn only_the_focused_pane_names_the_object() {
+    let (mut h, _) = settings_at(TAB_WIDTH);
+    action_handlers::dispatch(&mut h.stoat, &SplitRight);
+    h.type_keys("space T");
+    let focused = h.stoat.focused_editor_ids().map(|(editor, _)| editor);
+    let mut aimed: Vec<_> = h
+        .stoat
+        .active_workspace()
+        .editors
+        .iter()
+        .map(|(id, editor)| (Some(id) == focused, editor.sort_target.is_some()))
+        .collect();
+    aimed.sort();
+
+    assert_eq!(aimed, [(false, false), (true, true)]);
+}
+
 /// A harness showing `text` as the file `name` once its first parse lands.
 fn open(name: &str, text: &str) -> (TestHarness, PathBuf) {
     let mut h = TestHarness::with_size(WIDTH, 30);
@@ -507,4 +623,15 @@ fn status_row(file: &str, facts: &str, right: &str) -> String {
     let left = format!(" NOR  (unnamed)  data view \u{b7} structured text  /test/{file}  {facts}");
     let width = usize::from(WIDTH) - 1 - right.chars().count();
     format!("{left:<width$}{right}")
+}
+
+/// The note at the end of `line`, counted from 1, on a paint in cells, as the
+/// words after `text`, the end of the line's own text. Empty for a line with
+/// no note.
+fn note_after(h: &mut TestHarness, line: usize, text: &str) -> String {
+    h.snapshot();
+    let screen = h.rendered_text();
+    let row = screen.lines().nth(line).unwrap_or_default();
+    row.split_once(text)
+        .map_or_else(String::new, |(_, note)| note.trim().to_string())
 }

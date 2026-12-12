@@ -39,7 +39,7 @@ use stoat_state::{
     structured::ListTailFold,
     theme::{Theme, TypeRole, scope},
 };
-use stoat_text::Rope;
+use stoat_text::{Anchor, Rope};
 use stoat_widgets::{
     ApcScene,
     bar::{Bar, BarBatch},
@@ -131,10 +131,10 @@ struct RowGuides {
     blank: u32,
 }
 
-/// The notes of `marks` on the lines that display rows `scroll_row..end_row`
-/// of `snapshot` end, in line order, with the notes of the mark `layers`, the
-/// counts of the folded list `tails`, and the cursor's note `cursor` over
-/// them.
+/// The notes of `marks` on the lines that display `rows` of `snapshot` end, in
+/// line order, with the notes of the mark `layers`, the counts of the folded
+/// list `tails`, the cursor's note `cursor`, and the note of the sort `target`
+/// over them.
 ///
 /// Under `line:column` numbering each note is keyed by the display row that
 /// ends the row showing its anchor, so a line that layout breaks over several
@@ -145,39 +145,40 @@ struct RowGuides {
 /// fold over thousands of noted lines costs nothing.
 ///
 /// See also:
-/// - [`line_marks::overlaid`] for how a layer's note, a tail, and the cursor's path take a row.
+/// - [`line_marks::overlaid`] for how a layer's note, a tail, the cursor's path, and the target
+///   take a row.
 pub(crate) fn notes_in_view(
     marks: Option<&LineMarks>,
     layers: &[&MarkLayer],
     tails: &[ListTailFold],
     cursor: Option<(usize, &str)>,
+    target: Option<Anchor>,
     snapshot: &DisplaySnapshot,
-    scroll_row: u32,
-    end_row: u32,
+    rows: Range<u32>,
 ) -> Vec<(u32, NoteKind, String, Option<String>)> {
     let buffer = snapshot.buffer_snapshot();
     let rope = buffer.rope();
     if snapshot.gutter_numbering() == GutterNumbering::LineColumn {
         let row_of = |offset| row_end_of(snapshot, offset);
         let mut notes: Vec<_> = marks.map_or_else(Vec::new, |marks| {
-            visible_byte_ranges(snapshot, scroll_row, end_row)
+            visible_byte_ranges(snapshot, rows.start, rows.end)
                 .into_iter()
                 .flat_map(|bytes| marks.notes_by(buffer, bytes, row_of))
                 .collect()
         });
         notes.sort_by_key(|(row, ..)| *row);
-        return line_marks::overlaid(notes, layers, tails, cursor, buffer, row_of);
+        return line_marks::overlaid(notes, layers, tails, cursor, target, buffer, row_of);
     }
 
     let mut notes: Vec<_> = marks.map_or_else(Vec::new, |marks| {
-        line_runs(&line_end_rows(snapshot, scroll_row, end_row))
+        line_runs(&line_end_rows(snapshot, rows.start, rows.end))
             .into_iter()
-            .flat_map(|rows| marks.notes_in(buffer, rows))
+            .flat_map(|lines| marks.notes_in(buffer, lines))
             .collect()
     });
     notes.sort_by_key(|(line, ..)| *line);
     let line = |offset| rope.offset_to_point(offset).row;
-    line_marks::overlaid(notes, layers, tails, cursor, buffer, line)
+    line_marks::overlaid(notes, layers, tails, cursor, target, buffer, line)
 }
 
 /// The buffer lines that `notes` stand on, sorted, as
@@ -486,7 +487,7 @@ pub(crate) fn paint_grounds(
         let ground = match kind {
             NoteKind::Edit => edit,
             NoteKind::Error => error,
-            NoteKind::Quiet | NoteKind::Warning => None,
+            NoteKind::Quiet | NoteKind::Action | NoteKind::Warning => None,
         };
         let Some(ground) = ground else {
             continue;
@@ -623,6 +624,7 @@ fn note_style(theme: &Theme, kind: NoteKind) -> Style {
     let scope = match kind {
         NoteKind::Quiet => scope::UI_TEXT_DISABLED,
         NoteKind::Edit => scope::UI_DATA_NOTE_EDIT,
+        NoteKind::Action => scope::UI_DATA_STRIP_KEY,
         NoteKind::Warning => scope::UI_DIAGNOSTIC_WARNING,
         NoteKind::Error => scope::UI_DIAGNOSTIC_ERROR,
     };
@@ -807,7 +809,7 @@ mod tests {
         for (y, line) in text.lines().enumerate() {
             buf.set_string(0, y as u16, line, Style::default());
         }
-        let notes = notes_in_view(Some(&marks), &[], &[], None, &snapshot, 0, 3);
+        let notes = notes_in_view(Some(&marks), &[], &[], None, None, &snapshot, 0..3);
         let theme = Theme::empty();
         paint_notes(
             &notes,
@@ -879,7 +881,7 @@ mod tests {
         for (y, line) in text.lines().enumerate() {
             buf.set_string(0, y as u16, line, Style::default());
         }
-        let notes = notes_in_view(Some(&marks), &[], &[], None, &snapshot, 0, 3);
+        let notes = notes_in_view(Some(&marks), &[], &[], None, None, &snapshot, 0..3);
         let theme = theme_of("ui.data.fix.bg = \"#1b2a2d\";");
         paint_notes(
             &notes,
@@ -1247,7 +1249,7 @@ mod tests {
         for row in 0..rows {
             buf.set_string(0, row as u16, snapshot.display_line(row), Style::default());
         }
-        let notes = notes_in_view(Some(marks), &[], &[], None, snapshot, 0, rows);
+        let notes = notes_in_view(Some(marks), &[], &[], None, None, snapshot, 0..rows);
         paint_notes(
             &notes,
             true,
@@ -1402,7 +1404,15 @@ mod tests {
 
         let rows = text.lines().count() as u16;
         let area = Rect::new(0, 0, 30, rows);
-        let in_view = notes_in_view(Some(&marks), &[], &[], None, &snapshot, 0, u32::from(rows));
+        let in_view = notes_in_view(
+            Some(&marks),
+            &[],
+            &[],
+            None,
+            None,
+            &snapshot,
+            0..u32::from(rows),
+        );
         let metrics = RowMetrics {
             cell: [9, 18],
             scale: 1.0,

@@ -603,9 +603,9 @@ pub fn render_editor_with_overlay(
         is_focused
             .then(|| structured::cursor_note(editor))
             .flatten(),
+        editor.sort_target,
         &snapshot,
-        editor.scroll_row,
-        end_row,
+        editor.scroll_row..end_row,
     );
     line_marks::paint_notes(
         &notes,

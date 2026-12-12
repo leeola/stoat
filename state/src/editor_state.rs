@@ -485,6 +485,14 @@ pub struct EditorState {
     /// while the buffer's version is the layer's stamp and the buffer shows
     /// in Data View. Transient state, not persisted.
     pub style_marks: Option<(Arc<MarkLayer>, String)>,
+    /// The opening bracket of the object that `s` of the open data menu would
+    /// put in order, which the editor notes at the end of that line.
+    ///
+    /// The structured store aims it while this editor holds the focus in the
+    /// data menu over a JSON or RON buffer it may write, shown in Data View,
+    /// once a document of the buffer's text as it stands has landed. `None`
+    /// at any other time. Transient state, not persisted.
+    pub sort_target: Option<Anchor>,
     /// The unsaved edits of the editor's buffer that the status row of its
     /// Structured Text counts, as the buffer version they were counted at,
     /// the spans a save would change, and the bytes those spans change.
@@ -611,6 +619,7 @@ impl EditorState {
             view_format: None,
             view_marks: None,
             style_marks: None,
+            sort_target: None,
             save_delta: None,
             list_tails: Vec::new(),
             marks: None,
