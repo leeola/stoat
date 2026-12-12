@@ -458,11 +458,15 @@ impl WrapMap {
     /// would hide the change if this entry were ever dropped. Marking the
     /// snapshot interpolated is what keeps [`Self::flush_edits`] from draining
     /// the entry as already-applied, since a width change moves no version.
+    ///
+    /// The entry goes ahead of every edit that waits. Those edits start from
+    /// the snapshot's rows, which are the rows this entry rebuilds, and behind
+    /// them it would count rows that they have already changed.
     fn queue_rewrap(&mut self, tab_snapshot: TabSnapshot) {
         let old_tab_rows = self.snapshot.tab_snapshot.line_count();
         let new_tab_rows = tab_snapshot.line_count();
         self.snapshot.interpolated = true;
-        self.pending_edits.push_back((
+        self.pending_edits.push_front((
             tab_snapshot,
             Patch::new(vec![Edit {
                 old: 0..old_tab_rows,
@@ -3341,6 +3345,38 @@ mod tests {
         assert_eq!(
             (landed.line_count(), rig.wrap_map.background_pending()),
             (fresh, false),
+        );
+    }
+
+    /// A width change during a rewrap keeps a fold that waits for the rewrap
+    /// to land.
+    ///
+    /// The rewrap lands at a width that is not the wanted one, so another goes
+    /// to the pool. The fold starts from the rows the second one rewraps, and
+    /// the rows it leaves settle at the wanted width.
+    #[test]
+    fn a_width_change_during_a_rewrap_keeps_a_waiting_fold() {
+        let mut rig = FoldRig::new();
+        rig.wrap_map.set_wrap_width(Some(10));
+        rig.sync(&Patch::empty());
+        rig.refold(145..148, true);
+        rig.wrap_map.set_wrap_width(Some(15));
+
+        rig.scheduler.run_until_parked();
+        rig.sync(&Patch::empty());
+        rig.scheduler.run_until_parked();
+        let settled = rig.sync(&Patch::empty());
+
+        let fresh = folded_snapshot(&rig.content, (145, 0)..(148, 0), Some(15));
+        let lines = |snapshot: &super::WrapSnapshot| {
+            (0..snapshot.line_count())
+                .map(|row| snapshot.display_line(row))
+                .collect::<Vec<_>>()
+        };
+
+        assert_eq!(
+            (lines(&settled), rig.wrap_map.background_pending()),
+            (lines(&fresh), false),
         );
     }
 
