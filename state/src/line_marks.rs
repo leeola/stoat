@@ -46,6 +46,12 @@ pub enum NoteKind {
     /// What a key of an open menu would act on, such as the object the data
     /// menu's sort would put in order.
     Action,
+    /// A value that a filter of the query hosted over the file tests, such as
+    /// the `"paid"` of a kept record's `status`.
+    ///
+    /// The kind marks a ground rather than a note, so a note of it draws as a
+    /// quiet one.
+    Tested,
     Warning,
     Error,
 }
@@ -102,7 +108,8 @@ pub struct LineMarks {
 /// its mark on its bytes through the edits made in the meantime.
 ///
 /// A layer's notes join the document's notes on their rows, where the heavier
-/// kind keeps a row, as [`overlaid`] joins them.
+/// kind keeps a row, or take the place of the document's notes for a layer
+/// that [`Self::replaces`] them, as [`overlaid`] lays them.
 #[derive(Clone, Debug, Default)]
 pub struct MarkLayer {
     /// The buffer version the source read the layer at. A pane's cache key
@@ -121,6 +128,12 @@ pub struct MarkLayer {
     /// `line:column` numbering the rows are display rows, so a line that
     /// layout breaks over rows carries a sign on each row its span reaches.
     pub signs: Vec<Range<Anchor>>,
+    /// Whether the layer's notes take the place of the document's notes on
+    /// their rows rather than join them.
+    ///
+    /// The notes of a reshaped file's query count the records the query
+    /// keeps, which the document's notes would count for the whole file.
+    pub replaces: bool,
 }
 
 impl LineMarks {
@@ -251,6 +264,13 @@ impl MarkLayer {
 /// the tails and the cursor set their notes, so a quiet note of a layer reads
 /// after the counts or the path that stand in place of a size note.
 ///
+/// The notes of a layer that [`MarkLayer::replaces`] the document's notes
+/// join each other on their rows by that rule. Each row's joined note then
+/// takes the row's note in `notes`, chip and all, unless a heavier note
+/// stands there, so a warning or an error keeps its row. They take their rows
+/// before the tails and the cursor set their notes, which then stand in place
+/// of the layer's as they would of a size note.
+///
 /// The list's opening row reads how many items the list holds and shows, such
 /// as `48,210 items · showing 3`, in place of its size note. Its closing row
 /// reads how many stand folded and how to open them.
@@ -286,6 +306,17 @@ pub fn overlaid(
     row_of: impl Fn(usize) -> u32,
 ) -> Vec<(u32, NoteKind, String, Option<String>)> {
     let line = |at: &Anchor| row_of(snapshot.resolve_anchor(at));
+    let noted_by = |replaces: bool| {
+        layers
+            .iter()
+            .filter(move |layer| layer.replaces == replaces)
+            .flat_map(|layer| &layer.notes)
+    };
+
+    let replacing = joined(noted_by(true).map(|note| (line(&note.at), note)));
+    for note in replacing {
+        overlay(&mut notes, note);
+    }
     for tail in tails {
         let shown = format!(
             "{} items \u{b7} showing {}",
@@ -296,23 +327,23 @@ pub fn overlaid(
             "\u{2026} {} folded \u{b7} z a opens \u{b7} a page at a time",
             cell_text::grouped(tail.total.saturating_sub(tail.shown))
         );
-        overlay(&mut notes, line(&tail.open), NoteKind::Quiet, shown);
-        overlay(&mut notes, line(&tail.close), NoteKind::Quiet, folded);
-    }
-    if let Some((offset, path)) = cursor {
+        overlay(&mut notes, (line(&tail.open), NoteKind::Quiet, shown, None));
         overlay(
             &mut notes,
-            row_of(offset),
-            NoteKind::Quiet,
-            path.to_string(),
+            (line(&tail.close), NoteKind::Quiet, folded, None),
         );
     }
-    for note in layers.iter().flat_map(|layer| &layer.notes) {
+    if let Some((offset, path)) = cursor {
+        let path = (row_of(offset), NoteKind::Quiet, path.to_string(), None);
+        overlay(&mut notes, path);
+    }
+
+    for note in noted_by(false) {
         join(&mut notes, line(&note.at), note);
     }
     if let Some(at) = target {
         let text = SORT_TARGET.to_string();
-        overlay(&mut notes, line(&at), NoteKind::Action, text);
+        overlay(&mut notes, (line(&at), NoteKind::Action, text, None));
     }
     notes
 }
@@ -347,18 +378,16 @@ pub fn stamp(
     hasher.finish()
 }
 
-/// Sets `text` as the note of `kind` on `row` in `notes`, with no chip,
-/// unless a heavier note stands there.
+/// Sets `note`, a row with its note's kind, text, and chip, in `notes` in
+/// place of the note of its row, unless a heavier note stands there.
 fn overlay(
     notes: &mut Vec<(u32, NoteKind, String, Option<String>)>,
-    row: u32,
-    kind: NoteKind,
-    text: String,
+    note: (u32, NoteKind, String, Option<String>),
 ) {
-    match notes.binary_search_by_key(&row, |(row, ..)| *row) {
-        Ok(index) if notes[index].1 > kind => {},
-        Ok(index) => notes[index] = (row, kind, text, None),
-        Err(index) => notes.insert(index, (row, kind, text, None)),
+    match notes.binary_search_by_key(&note.0, |(row, ..)| *row) {
+        Ok(index) if notes[index].1 > note.1 => {},
+        Ok(index) => notes[index] = note,
+        Err(index) => notes.insert(index, note),
     }
 }
 
@@ -750,6 +779,62 @@ mod tests {
                     "\u{2026} 48,207 folded \u{b7} z a opens \u{b7} a page at a time \u{b7} default",
                     None,
                 ),
+                (3, NoteKind::Warning, "only in 2 of 3", None),
+                (
+                    4,
+                    NoteKind::Error,
+                    "past the view",
+                    Some("Space T a remove")
+                ),
+            ]),
+        );
+    }
+
+    /// A replacing layer's notes join each other on line 1 and take lines 0
+    /// and 1 in place of the document's quiet notes, their chip with them,
+    /// though a joining layer comes first. The cursor's path then takes line
+    /// 2 from the layer, line 3 keeps its warning, and the joining layer's
+    /// note joins line 0 after the layer's.
+    #[test]
+    fn a_replacing_layer_takes_the_place_of_the_document_s_quiet_notes() {
+        let (_, multi) = buffer(LINES);
+        let snapshot = multi.snapshot();
+        let notes = marks(&snapshot).notes_in(&snapshot, 0..5);
+        let quiet = |offset, text: &str, chip: Option<&str>| LineNote {
+            at: snapshot.anchor_at(offset, Bias::Right),
+            kind: NoteKind::Quiet,
+            text: text.to_string(),
+            chip: chip.map(str::to_string),
+        };
+        let replacing = MarkLayer {
+            notes: vec![
+                quiet(0, "array", None),
+                quiet(4, "$[0]", None),
+                quiet(5, "$[1]", Some("open all")),
+                quiet(7, "$[2]", None),
+                quiet(9, "$[3]", None),
+            ],
+            replaces: true,
+            ..MarkLayer::default()
+        };
+        let joining = MarkLayer {
+            notes: vec![quiet(1, "default", None)],
+            ..MarkLayer::default()
+        };
+
+        assert_eq!(
+            by_line(
+                notes,
+                &[&joining, &replacing],
+                &[],
+                Some((7, "$.a.b.c")),
+                None,
+                &snapshot
+            ),
+            owned(&[
+                (0, NoteKind::Quiet, "array \u{b7} default", None),
+                (1, NoteKind::Quiet, "$[0] \u{b7} $[1]", Some("open all")),
+                (2, NoteKind::Quiet, "$.a.b.c", None),
                 (3, NoteKind::Warning, "only in 2 of 3", None),
                 (
                     4,

@@ -5,11 +5,12 @@ use ratatui::{
     layout::Rect,
     style::{Color, Modifier},
 };
-use std::{ops::Range, path::Path};
+use std::{ops::Range, path::Path, sync::Arc};
 use stoat::{
     EventLoop, action_handlers, apc_emit, app, buffer_lifecycle,
     display_map::{GutterNumbering, InlayKind},
     editor_state::EditorState,
+    line_marks::MarkLayer,
     pane::View,
     render::{TypeScale, editor},
     table::{self, TABLE_RUN_DEBOUNCE},
@@ -125,6 +126,10 @@ const DIAGNOSTIC_ERROR: [u8; 3] = [0xf2, 0x77, 0x7f];
 /// ermine_night's `ui.diagnostic.error.ground`, the StructTextErrors board's
 /// `#3a1e22`, which an error's text stands on.
 const ERROR_GROUND: [u8; 3] = [0x3a, 0x1e, 0x22];
+
+/// ermine_night's `ui.data.ground.tested`, the StructQueryFilter board's
+/// `#3a3220`, which a value a hosted filter tests stands on.
+const TESTED_GROUND: [u8; 3] = [0x3a, 0x32, 0x20];
 
 /// ermine_night's `ui.data.fix`, the StructTextErrors board's `#6cc7d6` over
 /// `#1b2a2d`, which a fix chip's label and box take.
@@ -334,8 +339,9 @@ fn filled(h: &TestHarness, fill: char) -> String {
 }
 
 /// The background of each cell of row `y` of `h`'s frame from the focused
-/// editor's text to its pane's right edge, `g` on the error ground, `c` on a
-/// fix chip's box, `b` on the editor surface, and `?` on any other color.
+/// editor's text to its pane's right edge, `g` on the error ground, `t` on the
+/// tested ground, `c` on a fix chip's box, `b` on the editor surface, and `?`
+/// on any other color.
 fn grounds(h: &TestHarness, y: u16) -> String {
     let text = focused_editor(h)
         .text_rect
@@ -345,6 +351,7 @@ fn grounds(h: &TestHarness, y: u16) -> String {
     (text.x..focused_area(h).right())
         .map(|x| match buf[(x, y)].bg {
             bg if bg == rgb(ERROR_GROUND) => 'g',
+            bg if bg == rgb(TESTED_GROUND) => 't',
             bg if bg == rgb(FIX_BOX) => 'c',
             bg if bg == rgb(SURFACE) => 'b',
             _ => '?',
@@ -2311,7 +2318,8 @@ fn a_cell_terminal_draws_the_query_rows_and_one_chip_row() {
                 ends_row(width, "  1  filter status == \"paid\"", RAW_CORNER),
                 "  2  sort {-total}".to_string(),
                 ends_row(width, CELL_CHIPS, CELL_END),
-                "  1\u{25be}  [   array \u{b7} 3 objects".to_string(),
+                "  1\u{25be}  [   array \u{b7} 2 shown of 3 \u{b7} sorted by total \u{2193}"
+                    .to_string(),
             ],
             (0, 3),
             Some(focused_area(&h).y + 3),
@@ -2359,7 +2367,8 @@ fn a_cell_chip_gives_way_to_the_count_of_kept_records() {
 /// row of its own under the query's lines, four cells in, in
 /// `ui.diagnostic.error` over the query's surface. The query's line keeps its
 /// error sign. The chip row follows the refusal, still counting the records
-/// of the run before it, and the text follows the chip row.
+/// of the run before it, and the text follows the chip row, its opening line
+/// counting them too.
 #[test]
 fn a_cell_terminal_draws_the_refusal_on_its_own_row() {
     let h = hosted_in_cells(80, "filter (");
@@ -2391,7 +2400,7 @@ fn a_cell_terminal_draws_the_refusal_on_its_own_row() {
                 ends_row(area.width, "E 1  filter (", RAW_CORNER),
                 format!("    {REFUSAL}"),
                 ends_row(area.width, " filter  ( \u{d7}", kept),
-                "  1\u{25be}  [   array \u{b7} 3 objects".to_string(),
+                "  1\u{25be}  [   array \u{b7} 3 shown of 3".to_string(),
             ],
             (0, 3),
             inked,
@@ -2559,6 +2568,74 @@ fn records_coming_to_share_a_line_repaint_the_head() {
 
     assert_ne!(steady.1, repainted.1, "the flat head draws other words");
     assert_eq!(flat, repainted, "the flat frame matches a fresh paint");
+}
+
+/// A value that a hosted filter tests stands on the tested ground in its
+/// cells, as the first paid order's status does. The rest of its row keeps
+/// the editor surface.
+#[test]
+fn a_tested_value_stands_on_the_amber_ground() {
+    let h = hosted_in_cells(120, PAID);
+    let text = focused_editor(&h)
+        .text_rect
+        .expect("the editor painted its text");
+    let width = usize::from(focused_area(&h).right() - text.x);
+    let paid = 32..38;
+    let row: String = (0..width)
+        .map(|col| if paid.contains(&col) { 't' } else { 'b' })
+        .collect();
+
+    assert_eq!(grounds(&h, text.y + 1), row);
+}
+
+/// A pooled page draws the reshaped array's note on its opening line. A move
+/// of the query's marks repaints the pane, so its frame shows what a fresh
+/// paint of the pane would.
+///
+/// The pool takes the move at the next glide, since a pool resting on a whole
+/// row leaves the region to the live grid.
+#[test]
+fn a_pooled_page_carries_the_query_notes() {
+    let mut h = hosted_in_pixels(PAID);
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    h.stoat.set_apc_tx(tx);
+    let gutter = text_origin(&h)[0] - focused_area(&h).x as i16 * 16;
+    apc_emit::emit_smooth_scroll(&mut h.stoat);
+    h.settle();
+    let pooled = marks_at(
+        first_page(drain_apc(&mut rx), focused_pool(&h)),
+        [gutter, 0],
+    );
+
+    let frame = |h: &mut TestHarness| (h.stoat.render(), h.stoat.apc_scene.all_bytes());
+    frame(&mut h);
+    let steady = frame(&mut h);
+    {
+        let ws = h.stoat.active_workspace_mut();
+        let View::Editor(id) = ws.panes.pane(ws.panes.focus()).view else {
+            panic!("the focused pane shows no editor");
+        };
+        let editor = &mut ws.editors[id];
+        let mut layer = MarkLayer::clone(editor.query_marks.as_deref().expect("the marks"));
+        layer.stamp += 1;
+        layer.notes[0].text = "array \u{b7} 9 shown of 9".to_string();
+        editor.query_marks = Some(Arc::new(layer));
+    }
+    let moved = frame(&mut h);
+    h.stoat.pane_cache.clear();
+    let repainted = frame(&mut h);
+
+    assert_eq!(
+        (pooled, steady == repainted, moved == repainted),
+        (
+            vec![(
+                [0, 0],
+                note_run(16 + NOTE_GAP, "array \u{b7} 2 shown of 3", NOTE)
+            )],
+            false,
+            true
+        ),
+    );
 }
 
 /// The text paints as an unfocused pane's while its hosted query holds the

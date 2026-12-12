@@ -438,16 +438,18 @@ pub(crate) fn paint_guides(
     }
 }
 
-/// Set the ground of each error of `marks` and each unsaved edit of the mark
-/// `layers` on the display rows `rows` of `snapshot`, whose text starts at
-/// `inner`'s left and whose first row stands at `inner`'s top.
+/// Set the ground of each error of `marks` and each unsaved edit and tested
+/// value of the mark `layers` on the display rows `rows` of `snapshot`, whose
+/// text starts at `inner`'s left and whose first row stands at `inner`'s top.
 ///
 /// An error's ground is the background of
-/// [`scope::UI_DIAGNOSTIC_ERROR_GROUND`] and an edit's that of
-/// [`scope::UI_DATA_NOTE_EDIT_GROUND`], in the cells the ground's text takes,
-/// or in the cell after its line's text for an empty ground. A warning sets
+/// [`scope::UI_DIAGNOSTIC_ERROR_GROUND`], an edit's that of
+/// [`scope::UI_DATA_NOTE_EDIT_GROUND`], and a tested value's that of
+/// [`scope::UI_DATA_GROUND_TESTED`], in the cells the ground's text takes, or
+/// in the cell after its line's text for an empty ground. A warning sets
 /// none, and neither does a theme that gives the kind's scope no background.
-/// An error's ground sets over an edit's.
+/// A later layer's ground sets over an earlier one's, and an error's over
+/// every layer's.
 ///
 /// The ground is cells, so it moves and fades with the text it stands under,
 /// and the board's rounded corners are not drawn.
@@ -467,6 +469,7 @@ pub(crate) fn paint_grounds(
     }
 
     let edit = theme.get(scope::UI_DATA_NOTE_EDIT_GROUND).bg;
+    let tested = theme.get(scope::UI_DATA_GROUND_TESTED).bg;
     let error = theme.get(scope::UI_DIAGNOSTIC_ERROR_GROUND).bg;
     let buffer = snapshot.buffer_snapshot();
     let rope = buffer.rope();
@@ -486,6 +489,7 @@ pub(crate) fn paint_grounds(
     for (span, kind) in layered.chain(marked) {
         let ground = match kind {
             NoteKind::Edit => edit,
+            NoteKind::Tested => tested,
             NoteKind::Error => error,
             NoteKind::Quiet | NoteKind::Action | NoteKind::Warning => None,
         };
@@ -622,7 +626,7 @@ fn blank_columns(chars: impl Iterator<Item = char>) -> u32 {
 /// The style a note of `kind` draws in, italic in the color its weight takes.
 fn note_style(theme: &Theme, kind: NoteKind) -> Style {
     let scope = match kind {
-        NoteKind::Quiet => scope::UI_TEXT_DISABLED,
+        NoteKind::Quiet | NoteKind::Tested => scope::UI_TEXT_DISABLED,
         NoteKind::Edit => scope::UI_DATA_NOTE_EDIT,
         NoteKind::Action => scope::UI_DATA_STRIP_KEY,
         NoteKind::Warning => scope::UI_DIAGNOSTIC_WARNING,

@@ -496,6 +496,15 @@ pub struct EditorState {
     /// stamp and the buffer shows in Data View. Transient state, not
     /// persisted.
     pub style_marks: Option<(Arc<MarkLayer>, String)>,
+    /// The marks of the query hosted over the editor's text, which stand
+    /// while the query's last run reshapes the text.
+    ///
+    /// The layer's notes count the reshaped array's records and give its
+    /// sort on the array's opening line, and give each kept record's path on
+    /// its opening line, in place of the document's notes there. Its grounds
+    /// mark the values the query's filters test. Transient state, not
+    /// persisted.
+    pub query_marks: Option<Arc<MarkLayer>>,
     /// The opening bracket of the object that `s` of the open data menu would
     /// put in order, which the editor notes at the end of that line.
     ///
@@ -631,6 +640,7 @@ impl EditorState {
             view_format: None,
             view_marks: None,
             style_marks: None,
+            query_marks: None,
             sort_target: None,
             save_delta: None,
             list_tails: Vec::new(),
@@ -755,8 +765,9 @@ impl EditorState {
     }
 
     /// The mark layers the editor draws over the marks of its document, such
-    /// as the notes of its buffer's unsaved edits in View Format and the
-    /// marks of its last sort or format, in the order they join a row.
+    /// as the notes of its buffer's unsaved edits in View Format, the marks
+    /// of its last sort or format, and the marks of the query hosted over its
+    /// text, in the order they lay their notes and grounds.
     pub fn mark_layers(&self) -> Vec<&MarkLayer> {
         self.layer_handles().map(Arc::as_ref).collect()
     }
@@ -770,7 +781,10 @@ impl EditorState {
 
     fn layer_handles(&self) -> impl Iterator<Item = &Arc<MarkLayer>> {
         let style = self.style_marks.iter().map(|(layer, _)| layer);
-        self.view_marks.iter().chain(style)
+        self.view_marks
+            .iter()
+            .chain(style)
+            .chain(self.query_marks.iter())
     }
 
     pub(crate) fn snapshot(&self) -> EditorStateSnapshot {

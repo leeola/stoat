@@ -9,27 +9,38 @@
 //! The ranges cover whole lines of the real text, so every shown line keeps
 //! its bytes and its number. A file whose records share lines therefore keeps
 //! its text whole, since a shown line would carry a record the run left out.
+//!
+//! The reshaped text carries the query's own notes in place of the ones the
+//! whole file reads. The array's opening line counts the kept records and
+//! gives the sort, each record's opening line gives its path, and each value
+//! a filter tests stands on a ground of its own.
 
 use crate::{
+    buffer::{SharedBuffer, TextBufferSnapshot},
     buffer_registry::BufferRegistry,
+    cell_text,
     data_view::{self, Presentation},
     editor_state::{EditorId, EditorState},
+    line_marks::{LineNote, MarkLayer, NoteKind},
     multi_buffer::ShownRange,
     pane::View,
-    structured::LIST_PAGE,
-    table::{self, TableId, TableState},
+    structured::{self, LIST_PAGE},
+    table::{self, QueryFacts, TableId, TableState},
     workspace::Workspace,
 };
 use std::{
     collections::{BTreeMap, HashSet},
+    hash::{DefaultHasher, Hash, Hasher},
     ops::Range,
     sync::Arc,
 };
 use stoat_config::DataOpen;
 use stoat_kit::{
+    chip::{Chip, ChipKind},
     doc::{Doc, NodeRef},
     source::Row,
 };
+use stoat_text::{Bias, Rope};
 
 /// What a run's rows show of the text they came from.
 struct Shape {
@@ -38,6 +49,11 @@ struct Shape {
     ranges: Vec<ShownRange>,
     /// The label of the hidden run drawn under the last part.
     tail: Option<Arc<str>>,
+    /// The records that show, in the order they show.
+    records: Vec<NodeRef>,
+    /// Whether the line of the root's opening bracket shows, over records
+    /// that stand in the root.
+    opened: bool,
 }
 
 /// Why a run's rows leave the text they came from whole.
@@ -147,12 +163,8 @@ fn sync_editor(
         return clear(table, editor);
     }
 
-    let present = table
-        .source
-        .buffer()
-        .and_then(|buffer| buffers.get(buffer))
-        .map(|buffer| buffer.read().expect("buffer poisoned").version());
-    reshape(table, editor, present)
+    let source = table.source.buffer().and_then(|buffer| buffers.get(buffer));
+    reshape(table, editor, source.as_ref())
 }
 
 /// Whether `editor` shows its file in Data View, as the strip over its pane
@@ -168,29 +180,36 @@ fn presents_data(
             .is_some_and(|(_, shown)| shown == Presentation::DataView)
 }
 
-/// Show `editor`'s whole text again once `table` has shaped it, answering
-/// whether it had.
+/// Show `editor`'s whole text again, without the query's marks, once `table`
+/// has shaped it, answering whether it had.
 fn clear(table: &mut TableState, editor: &mut EditorState) -> bool {
     if table.shaped.take().is_none() {
         return false;
     }
     table.flat = false;
+    editor.query_marks = None;
     editor.clear_shown_ranges();
     true
 }
 
-/// Give `editor` the shape of `table`'s last run once that run has ended over
-/// the buffer's `present` version, answering whether the shape changed.
+/// Give `editor` the shape of `table`'s last run, with the run's marks, once
+/// that run has ended over the present version of `buffer`, the file's text,
+/// answering whether the shape changed.
 ///
 /// The shape holds [`TableState::pages`] pages of records, and a query edit
 /// returns it to one.
-fn reshape(table: &mut TableState, editor: &mut EditorState, present: Option<u64>) -> bool {
+fn reshape(
+    table: &mut TableState,
+    editor: &mut EditorState,
+    buffer: Option<&SharedBuffer>,
+) -> bool {
+    let Some(buffer) = buffer else {
+        return false;
+    };
+    let present = buffer.read().expect("buffer poisoned").version();
     let result = &table.result;
     let ended = !result.running && result.summary.is_some() && result.diagnostics.is_empty();
-    let Some((source, query)) = table
-        .ran
-        .filter(|&(source, _)| ended && Some(source) == present)
-    else {
+    let Some((source, query)) = table.ran.filter(|&(source, _)| ended && source == present) else {
         return false;
     };
     if table.shaped.map(|(_, read, _)| read) != Some(query) {
@@ -204,17 +223,25 @@ fn reshape(table: &mut TableState, editor: &mut EditorState, present: Option<u64
     let cap = LIST_PAGE * table.pages as usize;
     let shape = match (&table.doc, table.query_facts) {
         (Some((_, doc)), Some(facts)) if facts.sourced => {
-            shape(&result.rows, doc, facts.filtered, cap)
+            shape(&result.rows, doc, facts.filtered, cap).map(|shape| (shape, doc, facts))
         },
         _ => Err(Whole::Unsourced),
     };
     table.shaped = Some(shaped);
     table.flat = matches!(shape, Err(Whole::SharedLine));
     match shape {
-        Ok(Shape { ranges, tail }) if !ranges.is_empty() => {
-            editor.set_shown_ranges(ranges, tail);
+        Ok((shape, doc, facts)) if !shape.ranges.is_empty() => {
+            let layer = {
+                let buffer = buffer.read().expect("buffer poisoned");
+                marks(&shape, &table.chips, &facts, doc, &buffer.snapshot, shaped)
+            };
+            editor.query_marks = Some(Arc::new(layer));
+            editor.set_shown_ranges(shape.ranges, shape.tail);
         },
-        _ => editor.clear_shown_ranges(),
+        _ => {
+            editor.query_marks = None;
+            editor.clear_shown_ranges();
+        },
     }
     true
 }
@@ -250,12 +277,23 @@ fn shape(rows: &[Row], doc: &Arc<Doc>, filtered: bool, cap: usize) -> Result<Sha
 
     let mut order: Vec<(u32, u32)> = parts.iter().map(|part| part.lines).collect();
     order.sort_unstable();
-    if let Some([open, close]) = bracket_lines(doc, &records) {
+    let in_root = rooted(doc, &records);
+    if in_root && let Some([open, close]) = bracket_lines(doc) {
         order.insert(0, open.lines);
         order.push(close.lines);
         parts.insert(0, open);
         parts.push(close);
     }
+    let opened = doc
+        .root()
+        .open_bracket()
+        .filter(|_| in_root)
+        .map(|open| doc.position(open.start).0)
+        .is_some_and(|top| {
+            order
+                .iter()
+                .any(|&(first, last)| (first..=last).contains(&top))
+        });
 
     let reason = match filtered {
         true => "not matching",
@@ -276,6 +314,8 @@ fn shape(rows: &[Row], doc: &Arc<Doc>, filtered: bool, cap: usize) -> Result<Sha
     Ok(Shape {
         ranges,
         tail: above,
+        records: records.into_iter().cloned().collect(),
+        opened,
     })
 }
 
@@ -295,22 +335,27 @@ fn crowded(record: &NodeRef, (first, last): (u32, u32)) -> bool {
     before || after
 }
 
-/// The root's opening and closing lines, which frame `records` when each of
-/// them and each record of `doc` stands in the root, and neither line holds a
-/// record of `doc`.
+/// Whether each of `records` and each record of `doc` stands in the root,
+/// whose brackets then hold the document's records.
 ///
-/// A root that is itself the one record, as an object is, frames nothing.
-fn bracket_lines(doc: &Arc<Doc>, records: &[&NodeRef]) -> Option<[Part; 2]> {
+/// A root that is itself the one record, as an object is, holds none.
+fn rooted(doc: &Arc<Doc>, records: &[&NodeRef]) -> bool {
     let root = doc.root();
     let in_root = |node: &NodeRef| node.parent().is_some_and(|parent| parent.id() == root.id());
-    let first = doc.record(0);
-    if !first.iter().chain(records.iter().copied()).all(in_root) {
-        return None;
-    }
+    doc.record(0)
+        .iter()
+        .chain(records.iter().copied())
+        .all(in_root)
+}
 
+/// The root's opening and closing lines, which frame the records of `doc`
+/// standing in the root when neither line holds a record.
+fn bracket_lines(doc: &Arc<Doc>) -> Option<[Part; 2]> {
+    let root = doc.root();
     let open = root.open_bracket()?;
     let close = root.close_bracket()?;
     let (top, bottom) = (doc.position(open.start).0, doc.position(close.start).0);
+    let first = doc.record(0);
     let last = doc
         .record_count()
         .checked_sub(1)
@@ -352,23 +397,166 @@ fn lines_of(doc: &Doc, bytes: &Range<usize>) -> (u32, u32) {
     (doc.position(bytes.start).0, doc.position(end).0)
 }
 
+/// The marks the query lays over `shape`, a shape of its last run's rows of
+/// `doc`, whose records `facts` counts, anchored in `snapshot`, the text
+/// `doc` was read from.
+///
+/// The array's opening line, where it shows, notes the kept records of the
+/// file's and the first key of the query's sort, as [`array_note`] words
+/// them. Each shown record but the root notes its path on its opening line,
+/// such as `$[2]`, since the root's own note reads its type. The notes are
+/// quiet, and they take the place of the document's notes on their rows.
+///
+/// Each value of a shown record that a filter of `chips` tests stands on a
+/// tested ground, as [`tested`] finds them. The layer's stamp moves with
+/// `shaped`, the run and the pages the shape shows, and with the notes and
+/// the grounds.
+fn marks(
+    shape: &Shape,
+    chips: &[Chip],
+    facts: &QueryFacts,
+    doc: &Arc<Doc>,
+    snapshot: &TextBufferSnapshot,
+    shaped: (u64, u64, u32),
+) -> MarkLayer {
+    let opening = doc
+        .root()
+        .open_bracket()
+        .filter(|_| shape.opened)
+        .map(|open| (open.start, array_note(chips, facts)));
+    let paths = shape
+        .records
+        .iter()
+        .filter(|record| record.parent().is_some())
+        .map(|record| {
+            let at = record
+                .open_bracket()
+                .map_or(record.entry_span().start, |open| open.start);
+            (at, record.path())
+        });
+    let mut found: Vec<(usize, String)> = opening.into_iter().chain(paths).collect();
+    found.sort_unstable_by_key(|(at, _)| *at);
+    let grounds = tested(&shape.records, chips, &snapshot.visible_text);
+
+    let mut hasher = DefaultHasher::new();
+    (shaped, &found, &grounds).hash(&mut hasher);
+
+    let offsets: Vec<usize> = found.iter().map(|(at, _)| *at).collect();
+    let notes = snapshot
+        .anchors_at_batch(&offsets, Bias::Right)
+        .into_iter()
+        .zip(found)
+        .map(|(at, (_, text))| LineNote {
+            at,
+            kind: NoteKind::Quiet,
+            text,
+            chip: None,
+        })
+        .collect();
+    MarkLayer {
+        stamp: hasher.finish(),
+        notes,
+        grounds: structured::anchored_grounds(grounds, snapshot),
+        signs: Vec::new(),
+        replaces: true,
+    }
+}
+
+/// The note on a reshaped array's opening line, which counts the records the
+/// run kept of the file's, as `facts` holds them, and gives the key of the
+/// first sort chip of `chips` that orders by a path, such as `array · 2 shown
+/// of 3 · sorted by total ↓`.
+///
+/// The key's arrow points down for a descending key, as its chip's label
+/// reads it, and up for any other.
+fn array_note(chips: &[Chip], facts: &QueryFacts) -> String {
+    let counts = format!(
+        "array \u{b7} {} shown of {}",
+        cell_text::grouped(facts.shown),
+        cell_text::grouped(facts.total)
+    );
+    let sort = chips.iter().find_map(|chip| match chip.kind {
+        ChipKind::Sort => chip
+            .column
+            .as_deref()
+            .map(|key| (key, chip.label.starts_with('\u{2193}'))),
+        _ => None,
+    });
+    match sort {
+        Some((key, true)) => format!("{counts} \u{b7} sorted by {key} \u{2193}"),
+        Some((key, false)) => format!("{counts} \u{b7} sorted by {key} \u{2191}"),
+        None => counts,
+    }
+}
+
+/// The ground of each value of `records` that a filter of `chips` tests, over
+/// the value's bytes of `text`, one a line, in the order of their starts.
+///
+/// A filter's chip tests the value its column reaches through the record's
+/// keys, so `customer.tier` grounds the tier of each record's customer. A
+/// record without that value grounds nothing for the chip.
+fn tested(records: &[NodeRef], chips: &[Chip], text: &Rope) -> Vec<(Range<usize>, NoteKind)> {
+    let columns: Vec<&str> = chips
+        .iter()
+        .filter(|chip| chip.kind == ChipKind::Filter)
+        .filter_map(|chip| chip.column.as_deref())
+        .collect();
+    let mut grounds: Vec<(Range<usize>, NoteKind)> = records
+        .iter()
+        .flat_map(|record| {
+            columns
+                .iter()
+                .filter_map(move |column| reach(record, column))
+        })
+        .flat_map(|value| structured::line_parts(text, value.span()))
+        .map(|part| (part, NoteKind::Tested))
+        .collect();
+    grounds.sort_unstable_by_key(|(span, _)| (span.start, span.end));
+    grounds.dedup();
+    grounds
+}
+
+/// The value of `record` that `column`, a filter's path of keys joined by
+/// dots, reaches.
+fn reach(record: &NodeRef, column: &str) -> Option<NodeRef> {
+    column
+        .split('.')
+        .try_fold(record.clone(), |node, key| node.child(key))
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{Shape, Whole, lines_of, shape};
-    use crate::test_fixture::table::ORDERS_JSON;
-    use std::sync::Arc;
+    use super::{Shape, Whole, lines_of, marks, shape};
+    use crate::{
+        buffer::{BufferId, TextBuffer},
+        line_marks::NoteKind,
+        table::QueryFacts,
+        test_fixture::table::ORDERS_JSON,
+    };
+    use std::{ops::Range, sync::Arc};
     use stoat_kit::{
+        chip,
         doc::{
             Doc,
             json::{self, Dialect},
         },
         source::Row,
+        syntax::parser,
         value::Value,
     };
+
+    const PAID: &str = "filter status == \"paid\"";
+
+    /// [`PAID`] with the paid orders sorted by their totals, highest first.
+    const SORTED: &str = "filter status == \"paid\"\nsort {-total}";
 
     /// The lines of each range of a shape, from 1, each range's label, and
     /// the label under the last.
     type Lines = (Vec<(u32, u32)>, Vec<Option<String>>, Option<String>);
+
+    /// The notes of a mark layer, each with its line from 1, its grounds, and
+    /// its stamp.
+    type Layer = (Vec<(u32, String)>, Vec<(Range<usize>, NoteKind)>, u64);
 
     fn read(text: &str) -> Arc<Doc> {
         json::read("orders.json", text.into(), Dialect::Json)
@@ -395,7 +583,7 @@ mod tests {
     /// The [`Lines`] of the shape that `rows` show of `doc`, at most `cap`
     /// records of them, under a filter.
     fn lines(doc: &Arc<Doc>, rows: &[Row], cap: usize) -> Lines {
-        let Shape { ranges, tail } = shape(rows, doc, true, cap).expect("a shape");
+        let Shape { ranges, tail, .. } = shape(rows, doc, true, cap).expect("a shape");
         let label = |label: Option<&str>| label.map(str::to_owned);
         (
             ranges
@@ -417,6 +605,40 @@ mod tests {
 
     fn hidden(run: &str) -> Option<String> {
         Some(format!("\u{22ef} {run}"))
+    }
+
+    /// The [`Layer`] that `query` lays over the shape that rows of the
+    /// `records` of `text` show, read as `orders.json`, once a run of the
+    /// query has kept those records.
+    fn layer(text: &str, query: &str, records: &[usize]) -> Layer {
+        let doc = read(text);
+        let shape = shape(&rows(&doc, records), &doc, true, 200).expect("a shape");
+        let chips = chip::chips(query, &parser::parse(query).node);
+        let facts = QueryFacts {
+            filtered: true,
+            sorted: true,
+            shown: records.len(),
+            total: doc.record_count(),
+            sourced: true,
+        };
+        let snapshot = TextBuffer::with_text(BufferId::new(0), text).snapshot;
+        let layer = marks(&shape, &chips, &facts, &doc, &snapshot, (0, 0, 1));
+
+        let line = |at| doc.position(snapshot.resolve_anchor(at)).0;
+        let notes = layer
+            .notes
+            .iter()
+            .map(|note| (line(&note.at), note.text.clone()))
+            .collect();
+        let grounds = layer
+            .grounds
+            .iter()
+            .map(|(span, kind)| {
+                let [start, end] = [&span.start, &span.end].map(|at| snapshot.resolve_anchor(at));
+                (start..end, *kind)
+            })
+            .collect();
+        (notes, grounds, layer.stamp)
     }
 
     #[test]
@@ -580,7 +802,7 @@ mod tests {
             .map(|n| format!("{{\"n\": {n}}}\n"))
             .collect::<String>();
         let doc = json::read("n.ndjson", text.into(), Dialect::Ndjson);
-        let Shape { ranges, tail } =
+        let Shape { ranges, tail, .. } =
             shape(&rows(&doc, &[1, 3]), &doc, false, 200).expect("a shape");
         let out = |run: &str| {
             Some(format!(
@@ -639,6 +861,102 @@ mod tests {
                 vec![None, None],
                 hidden("3 hidden \u{b7} lines 6\u{2013}8 \u{b7} not matching"),
             ),
+        );
+    }
+
+    /// The array's opening line counts the kept records of the file's and
+    /// gives the first sort key that is a path, its arrow down for a
+    /// descending key and up for another. A query with no such key gives no
+    /// sort.
+    #[test]
+    fn the_opening_line_counts_the_records_and_gives_the_sort() {
+        let opening = |query| layer(ORDERS_JSON, query, &[2, 0]).0.swap_remove(0);
+        let counts = "array \u{b7} 2 shown of 3";
+
+        assert_eq!(
+            [SORTED, "sort {total * 2, order_id}", PAID].map(opening),
+            [
+                (1, format!("{counts} \u{b7} sorted by total \u{2193}")),
+                (1, format!("{counts} \u{b7} sorted by order_id \u{2191}")),
+                (1, counts.to_string()),
+            ],
+        );
+    }
+
+    /// An opening line that the shape hides takes no note, as when an order
+    /// the run left out shares the line.
+    #[test]
+    fn a_hidden_opening_line_takes_no_note() {
+        let text = "[{\"status\": \"void\"},\n {\"status\": \"paid\"}]";
+
+        assert_eq!(layer(text, PAID, &[1]).0, vec![(2, "$[1]".to_string())]);
+    }
+
+    /// Each shown record notes its path on its opening line, the notes in the
+    /// order of their lines though the sort shows `$[2]` first. An object at
+    /// the root is the one record, whose own note reads its type, so it notes
+    /// no path.
+    #[test]
+    fn each_record_notes_its_path() {
+        let object = "{\n  \"status\": \"paid\"\n}";
+
+        assert_eq!(
+            (
+                layer(ORDERS_JSON, SORTED, &[2, 0]).0.split_off(1),
+                layer(object, PAID, &[0]).0
+            ),
+            (
+                vec![(2, "$[0]".to_string()), (6, "$[2]".to_string())],
+                vec![]
+            ),
+        );
+    }
+
+    /// Each shown record grounds the value each filter chip tests, by its path
+    /// of keys, once however many chips test it. The grounds come in the order
+    /// of the text, though the sort shows `$[2]` first. A value that spans
+    /// lines grounds its part of each line.
+    #[test]
+    fn a_filter_chip_grounds_the_value_it_tests() {
+        let grounds = |text, query, records: &[usize]| layer(text, query, records).1;
+        let found = |needle: &str| -> Vec<(Range<usize>, NoteKind)> {
+            ORDERS_JSON
+                .match_indices(needle)
+                .map(|(at, text)| (at..at + text.len(), NoteKind::Tested))
+                .collect()
+        };
+        let twice = "filter status == \"paid\" && status != \"void\"";
+        let tags = "[\n  {\"tags\": [\"a\",\n    \"b\"]}\n]";
+
+        assert_eq!(
+            [
+                grounds(ORDERS_JSON, SORTED, &[2, 0]),
+                grounds(ORDERS_JSON, twice, &[0, 2]),
+                grounds(ORDERS_JSON, "filter customer.tier == \"gold\"", &[2]),
+                grounds(tags, "filter has tags \"a\"", &[0]),
+            ],
+            [
+                found("\"paid\""),
+                found("\"paid\""),
+                found("\"gold\"").split_off(1),
+                vec![(13..18, NoteKind::Tested), (19..27, NoteKind::Tested)],
+            ],
+        );
+    }
+
+    /// The layer's stamp moves with its notes and with its grounds, though the
+    /// run and the pages the shape shows hold still.
+    #[test]
+    fn the_stamp_moves_with_the_notes_and_the_grounds() {
+        let stamp = |query| layer(ORDERS_JSON, query, &[2, 0]).2;
+
+        assert_eq!(
+            [
+                stamp(SORTED) == stamp(SORTED),
+                stamp(SORTED) == stamp(PAID),
+                stamp(PAID) == stamp("filter total > 0"),
+            ],
+            [true, false, false],
         );
     }
 }

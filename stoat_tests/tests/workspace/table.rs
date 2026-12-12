@@ -876,15 +876,13 @@ const PAID: &str = "filter status == \"paid\"";
 /// A filter that keeps the one refunded order of [`ORDERS_JSON`].
 const REFUNDED: &str = "filter status == \"refunded\"";
 
-/// The note Data View writes after the opening line of [`ORDERS_JSON`].
-const ARRAY_NOTE: &str = "   array \u{b7} 3 objects";
-
 /// The lines View Format lays the paid orders of [`ORDERS_JSON`] out in, a key
 /// a line, with their notes, around the row that counts the refunded order's
-/// lines.
+/// lines. The query's notes stand on the opening lines of the array and of
+/// each order.
 const FORMATTED_PAID: [&str; 26] = [
-    "[   array \u{b7} 3 objects",
-    "  {   $[0] \u{b7} 6 keys",
+    "[   array \u{b7} 2 shown of 3",
+    "  {   $[0]",
     "    \"order_id\": 10241,",
     "    \"status\": \"paid\",",
     "    \"customer\": { \"name\": \"Ada\", \"tier\": \"gold\" },   2 keys",
@@ -896,7 +894,7 @@ const FORMATTED_PAID: [&str; 26] = [
     "    \"total\": 52.00",
     "  },",
     "\u{22ef} 2 hidden \u{b7} lines 4\u{2013}5 \u{b7} not matching",
-    "  {   $[2] \u{b7} 6 keys",
+    "  {   $[2]",
     "    \"order_id\": 10243,",
     "    \"status\": \"paid\",",
     "    \"customer\": { \"name\": \"Kai\", \"tier\": \"gold\" },   2 keys",
@@ -1104,7 +1102,7 @@ fn a_result_past_a_page_shows_its_first_page() {
         [
             (
                 "201".to_string(),
-                "\u{258f} {\"n\": 199},   $[199] \u{b7} 1 key".to_string(),
+                "\u{258f} {\"n\": 199},   $[199]".to_string(),
             ),
             hidden_row("1 hidden \u{b7} line 202"),
         ],
@@ -1153,19 +1151,16 @@ fn a_query_shown_as_its_tree_leaves_the_text_whole() {
 }
 
 /// A query whose rows are not records of the file, as a group's are, shows
-/// the whole file, also after a filter shaped it.
+/// the whole file, also after a filter shaped it, each line with the note
+/// Data View writes after it.
 #[test]
 fn a_grouped_result_shows_the_whole_file() {
     let (mut h, editor, _) = reshaped(PAID);
     write_query(&h, editor, "group {status} (take 1)");
     h.settle();
     h.advance_clock(table::TABLE_RUN_DEBOUNCE);
-    let numbers: Vec<String> = text_rows(&mut h, editor)
-        .into_iter()
-        .map(|(number, _)| number)
-        .collect();
 
-    assert_eq!(numbers, (1..=9).map(|n| n.to_string()).collect::<Vec<_>>());
+    assert_eq!(text_rows(&mut h, editor), whole_rows());
 }
 
 /// Records that share a line leave the text whole and mark the table flat,
@@ -1182,21 +1177,18 @@ fn records_on_a_shared_line_stay_flat_until_the_query_clears() {
     assert_eq!((shared, flat(&mut h)), ((true, false), (false, false)));
 }
 
-/// A query cleared to blank shows the whole file again.
+/// A query cleared to blank shows the whole file again, each line with the
+/// note Data View writes after it.
 #[test]
 fn clearing_the_query_shows_the_whole_file() {
     let (mut h, editor, _) = reshaped(PAID);
     let filtered = text_rows(&mut h, editor);
     h.type_keys("% d");
     h.settle();
-    let numbers: Vec<String> = text_rows(&mut h, editor)
-        .into_iter()
-        .map(|(number, _)| number)
-        .collect();
 
     assert_eq!(
-        (filtered, numbers),
-        (paid_rows(), (1..=9).map(|n| n.to_string()).collect()),
+        (filtered, text_rows(&mut h, editor)),
+        (paid_rows(), whole_rows()),
     );
 }
 
@@ -1214,7 +1206,13 @@ fn an_edit_in_a_shown_record_keeps_the_ranges_until_the_run_lands() {
     let mut edited = paid_rows();
     edited[1].1 = edited[1].1.replacen("\"paid\"", "\"void\"", 1);
     let mut landed = paid_rows();
-    landed.splice(1..4, [hidden_row("4 hidden \u{b7} lines 2\u{2013}5")]);
+    landed.splice(
+        0..4,
+        [
+            order_row(1, &kept_note(1)),
+            hidden_row("4 hidden \u{b7} lines 2\u{2013}5"),
+        ],
+    );
 
     assert_eq!((out, text_rows(&mut h, editor)), (edited, landed));
 }
@@ -1661,21 +1659,40 @@ fn text_rows(h: &mut TestHarness, editor: EditorId) -> Vec<(String, String)> {
         .collect()
 }
 
+/// The rows [`text_rows`] reads over the whole of [`ORDERS_JSON`], each line
+/// with the note Data View writes after it.
+fn whole_rows() -> Vec<(String, String)> {
+    let keys = |at: usize, count: usize| format!("   $[{at}] \u{b7} {count} keys \u{b7} 2 keys");
+    let coupon = "   \u{25b2} only in 2 of 3";
+    vec![
+        order_row(1, "   array \u{b7} 3 objects"),
+        order_row(2, &keys(0, 6)),
+        order_row(3, coupon),
+        order_row(4, &keys(1, 5)),
+        order_row(5, "   \u{25b2} string here, number in 2 others"),
+        order_row(6, &keys(2, 6)),
+        order_row(7, "   3 items"),
+        order_row(8, coupon),
+        order_row(9, ""),
+    ]
+}
+
 /// The rows [`text_rows`] reads under [`PAID`] over [`ORDERS_JSON`], the
 /// array's brackets and the paid orders' lines around the row that counts the
 /// refunded order's lines.
 ///
-/// Each shown line keeps the note Data View writes after it, which counts the
-/// whole file's records.
+/// The array's opening line counts the paid orders and each order's opening
+/// line gives its path, as the query's notes write them in place of the
+/// document's. Every other shown line keeps the note Data View writes after
+/// it.
 fn paid_rows() -> Vec<(String, String)> {
-    let keys = |at: usize| format!("   $[{at}] \u{b7} 6 keys \u{b7} 2 keys");
     let coupon = "   \u{25b2} only in 2 of 3";
     vec![
-        order_row(1, ARRAY_NOTE),
-        order_row(2, &keys(0)),
+        order_row(1, &kept_note(2)),
+        order_row(2, "   $[0]"),
         order_row(3, coupon),
         hidden_row("2 hidden \u{b7} lines 4\u{2013}5"),
-        order_row(6, &keys(2)),
+        order_row(6, "   $[2]"),
         order_row(7, "   3 items"),
         order_row(8, coupon),
         order_row(9, ""),
@@ -1687,13 +1704,19 @@ fn paid_rows() -> Vec<(String, String)> {
 /// the paid orders' lines.
 fn refunded_rows() -> Vec<(String, String)> {
     vec![
-        order_row(1, ARRAY_NOTE),
+        order_row(1, &kept_note(1)),
         hidden_row("2 hidden \u{b7} lines 2\u{2013}3"),
-        order_row(4, "   $[1] \u{b7} 5 keys \u{b7} 2 keys"),
+        order_row(4, "   $[1]"),
         order_row(5, "   \u{25b2} string here, number in 2 others"),
         hidden_row("3 hidden \u{b7} lines 6\u{2013}8"),
         order_row(9, ""),
     ]
+}
+
+/// The note the query writes after the opening line of [`ORDERS_JSON`] once
+/// its run keeps `shown` of the three orders.
+fn kept_note(shown: usize) -> String {
+    format!("   array \u{b7} {shown} shown of 3")
 }
 
 /// Line `n` of [`ORDERS_JSON`] as [`text_rows`] reads it, behind its number,

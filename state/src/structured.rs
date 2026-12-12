@@ -2169,7 +2169,7 @@ fn ground_spans(doc: &Doc, text: &Rope) -> Vec<(Range<usize>, NoteKind)> {
 
 /// The parts of `span` that hold text of a line of `text`, one a line, or the
 /// empty span at `span`'s start where no part does.
-fn line_parts(text: &Rope, span: Range<usize>) -> impl Iterator<Item = Range<usize>> {
+pub(crate) fn line_parts(text: &Rope, span: Range<usize>) -> impl Iterator<Item = Range<usize>> {
     let rows = text.offset_to_point(span.start).row..=text.offset_to_point(span.end).row;
     let parts: Vec<Range<usize>> = rows
         .map(|row| text.row_byte_range(row))
@@ -2392,6 +2392,7 @@ fn edit_layer(
         notes,
         grounds: anchored_grounds(spans, snapshot),
         signs: Vec::new(),
+        replaces: false,
     }
 }
 
@@ -2464,7 +2465,7 @@ fn written_layer(source: &SharedBuffer, format: DataFormat, version: u64) -> Opt
 /// A ground's start binds right and its end left, as a published span's do,
 /// so text typed at either edge stays out of it. An empty ground ends at its
 /// own start anchor, which keeps it empty however the text moves.
-fn anchored_grounds(
+pub(crate) fn anchored_grounds(
     found: Vec<(Range<usize>, NoteKind)>,
     snapshot: &TextBufferSnapshot,
 ) -> Vec<(Range<Anchor>, NoteKind)> {

@@ -955,6 +955,13 @@ pub mod scope {
     /// The ground is cell backgrounds, so a theme that leaves the background
     /// unset grounds nothing.
     pub const UI_DATA_NOTE_EDIT_GROUND: &str = "ui.data.note.edit.ground";
+    /// The ground a value stands on where a filter of the query hosted over
+    /// its file tests it, in a kept record of the reshaped text, as its
+    /// background.
+    ///
+    /// The ground is cell backgrounds, so a theme that leaves the background
+    /// unset grounds nothing.
+    pub const UI_DATA_GROUND_TESTED: &str = "ui.data.ground.tested";
     /// The surface of the Blame Column at the left of a blamed pane, as its
     /// background.
     ///
@@ -2576,6 +2583,18 @@ mod tests {
             shipped_themes().each_ref().map(edit),
             [[0x8fd18a, 0x2a3a26], [0x98c379, 0x333842]]
                 .map(|colors| colors.map(|hex| Some(rgb(hex)))),
+        );
+    }
+
+    /// Both shipped themes ground a value a hosted filter tests in a dark
+    /// color, the StructQueryFilter board's `#3a3220` under ermine.
+    #[test]
+    fn the_shipped_themes_ground_a_tested_value() {
+        assert_eq!(
+            shipped_themes()
+                .each_ref()
+                .map(|theme| theme.get(scope::UI_DATA_GROUND_TESTED).bg),
+            [0x3a3220, 0x333842].map(|hex| Some(rgb(hex))),
         );
     }
 
