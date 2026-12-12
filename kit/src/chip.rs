@@ -17,7 +17,7 @@ use crate::{
 const LABEL_MAX: usize = 32;
 
 /// What a chip stands for, which decides how the strip draws it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ChipKind {
     /// One condition of a `filter`.
     Filter,

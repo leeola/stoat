@@ -200,6 +200,7 @@ theme default_dark {
     ui.table.chip.sort      = { fg: dim, bg: subtle };
     ui.table.chip.scope     = { fg: dim, bg: subtle };
     ui.table.chip.step      = { fg: dim, bg: subtle };
+    ui.table.chip.set       = { fg: dim, bg: subtle };
     ui.table.chip.sink      = { fg: dim, bg: subtle };
     ui.table.chip.close.fg  = dim;
     ui.table.strip.rule.fg  = subtle;
@@ -541,6 +542,7 @@ theme ermine_night inherits default_dark {
     ui.table.chip.sort      = { fg: blue, bg: tint_sort };
     ui.table.chip.scope     = { fg: cyan, bg: tint_internal };
     ui.table.chip.step      = { fg: gray, bg: overlay };
+    ui.table.chip.set       = { fg: green, bg: tint_ours };
     ui.table.chip.sink      = { fg: green, bg: tint_ours };
     ui.table.chip.close.fg  = disabled;
     ui.table.strip.rule.fg  = hairline;

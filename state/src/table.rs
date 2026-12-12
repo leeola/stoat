@@ -106,9 +106,9 @@ const MIN_WIDTH: u16 = 3;
 /// The widest a column draws, in cells.
 const MAX_WIDTH: u16 = 40;
 
-/// The most rows the Query Editor takes above the grid, past which its text
-/// scrolls.
-const QUERY_ROWS_MAX: u32 = 8;
+/// The most rows the Query Editor takes above the grid, or above the text it
+/// is hosted over, past which its text scrolls.
+pub const QUERY_ROWS_MAX: u32 = 8;
 
 /// The fewest body rows the Query Editor leaves the grid, below which it gives
 /// up its own rows first.
@@ -128,6 +128,14 @@ pub const ROW_PX: u16 = 18;
 
 /// The px of a pixel table's chip strip.
 const STRIP_PX: u16 = 24;
+
+/// The px of the chip row of a query hosted over a file's text, which the
+/// StructQueryFilter board sets by `height: 26px`.
+const HOSTED_STRIP_PX: u16 = 26;
+
+/// The px between a hosted query's head and the text under it, which the
+/// StructQueryFilter board sets by the text's `padding-top: 4px`.
+const HOSTED_TEXT_PAD_PX: u16 = 4;
 
 /// The px of a pixel table's header row.
 const HEADER_PX: u16 = 20;
@@ -388,6 +396,8 @@ pub struct TableBox {
     pub area: Rect,
     /// The frame's left, top, width, and height in physical px from the area's
     /// top-left cell corner, its 1 px border included.
+    ///
+    /// A hosted head's frame is the whole head, which has no border.
     pub frame: [u32; 4],
     /// The query lines the Query Editor shows, which a pane too short for three
     /// body rows lowers first.
@@ -397,6 +407,13 @@ pub struct TableBox {
     /// The px over the frame's inner bottom that the join box and its margin
     /// take from the body, 0 while the view holds no join pick.
     pub join_height: u32,
+    /// Whether the box is the head of a query hosted over a file's text, as
+    /// [`Self::hosted`] lays it out.
+    ///
+    /// The StructQueryFilter board draws that head with no frame, no grid, and
+    /// a gutter, a corner label, and a chip row of its own sizes, so each
+    /// measure that differs from the TableRaw board's answers by this.
+    pub hosted: bool,
 }
 
 /// A row of a pixel table's scratch grid and where it draws in its
@@ -490,6 +507,7 @@ impl TableBox {
                 },
                 false => 0,
             },
+            hosted: false,
         };
 
         look.body_rows = look.fitted_rows();
@@ -500,10 +518,41 @@ impl TableBox {
         look
     }
 
+    /// The box of the head that a query of `query_lines` lines draws over a
+    /// file's text in `area`, under an Island whose sides stand `reach`
+    /// physical px outside `area`, top, right, bottom, then left.
+    ///
+    /// The head stands at the area's top with no frame and shows every line of
+    /// the query, at least one and at most eight, [`head_height`] tall in all.
+    /// It runs to the Island's right side, and from its left side or from the
+    /// area's left where the Island stands outside it, so the query's numbers
+    /// and chips line up with the head of a file that hosts no query.
+    pub fn hosted(metrics: RowMetrics, area: Rect, reach: [i32; 4], query_lines: u32) -> TableBox {
+        let lines = query_lines.clamp(1, QUERY_ROWS_MAX);
+        let left = u32::try_from(-i64::from(reach[3])).unwrap_or(0);
+        let right = i64::from(area.width) * i64::from(metrics.cell[0]) + i64::from(reach[1]);
+        let width = u32::try_from(right - i64::from(left)).unwrap_or(0);
+
+        TableBox {
+            metrics,
+            area,
+            frame: [left, 0, width, metrics.px(head_height(lines))],
+            query_lines: u16::try_from(lines).unwrap_or(1),
+            body_rows: 0,
+            join_height: 0,
+            hosted: true,
+        }
+    }
+
     /// The frame inside its 1 px border, left, top, width, and height in
     /// physical px from the area's top-left cell corner.
+    ///
+    /// A hosted head has no border, so its inner frame is its frame.
     pub fn inner(&self) -> [u32; 4] {
-        let border = self.metrics.px(RULE_PX);
+        let border = match self.hosted {
+            true => 0,
+            false => self.metrics.px(RULE_PX),
+        };
         let [left, top, width, height] = self.frame;
         [
             left + border,
@@ -528,7 +577,67 @@ impl TableBox {
 
     /// The top of the header row, under the chip strip and its rule.
     pub fn header_top(&self) -> u32 {
-        self.strip_top() + self.metrics.px(STRIP_PX) + self.metrics.px(RULE_PX)
+        self.strip_top() + self.metrics.px(self.strip_px()) + self.metrics.px(RULE_PX)
+    }
+
+    /// The board px of the chip strip's band, 24 in a table view and 26 in a
+    /// hosted head.
+    pub fn strip_px(&self) -> u16 {
+        match self.hosted {
+            true => HOSTED_STRIP_PX,
+            false => STRIP_PX,
+        }
+    }
+
+    /// The board px from the frame's inner left to the right edge of a query
+    /// line's number, 26 in a table view and 20 in a hosted head.
+    pub fn number_end_px(&self) -> u16 {
+        match self.hosted {
+            true => 20,
+            false => 26,
+        }
+    }
+
+    /// The board px from the frame's inner left to the 1 px rule after the
+    /// query's numbers, or `None` in a hosted head, whose board draws no rule.
+    pub fn gutter_rule_px(&self) -> Option<u16> {
+        (!self.hosted).then_some(34)
+    }
+
+    /// The board px from the frame's inner left to the query's text, 43 in a
+    /// table view and 30 in a hosted head.
+    pub fn text_left_px(&self) -> u16 {
+        match self.hosted {
+            true => 30,
+            false => 43,
+        }
+    }
+
+    /// The board px between the end of the query's corner label and the
+    /// frame's inner right, 8 in a table view and 10 in a hosted head.
+    pub fn corner_right_px(&self) -> u16 {
+        match self.hosted {
+            true => 10,
+            false => 8,
+        }
+    }
+
+    /// The board px from the frame's inner left to the chip strip's first
+    /// piece, 8 in a table view and 10 in a hosted head.
+    pub fn strip_pad_px(&self) -> u16 {
+        match self.hosted {
+            true => 10,
+            false => 8,
+        }
+    }
+
+    /// The board px between a chip's label and its close mark, 8 in a table
+    /// view and 6 in a hosted head.
+    pub fn close_gap_px(&self) -> u16 {
+        match self.hosted {
+            true => 6,
+            false => 8,
+        }
     }
 
     /// The top of the first body row, under the header and its rule.
@@ -638,8 +747,9 @@ impl TableBox {
                 line,
             )
         });
-        let chips = (regions.chips.y..regions.chips.bottom())
-            .map(move |row| place(row, strip_top, m.px(STRIP_PX)));
+        let strip = m.px(self.strip_px());
+        let chips =
+            (regions.chips.y..regions.chips.bottom()).map(move |row| place(row, strip_top, strip));
         let header = (regions.header.y..regions.header.bottom())
             .map(move |row| place(row, header_top, m.px(HEADER_PX)));
         let body = (0..regions.body.height.min(self.body_rows)).map(move |shown| {
@@ -680,7 +790,7 @@ impl TableBox {
             return None;
         }
         let strip = self.strip_top();
-        if (strip..strip + self.metrics.px(STRIP_PX)).contains(&y) {
+        if (strip..strip + self.metrics.px(self.strip_px())).contains(&y) {
             return Some(Band::Strip);
         }
         let header = self.header_top();
@@ -808,7 +918,7 @@ pub struct TableStatus {
 
 /// Which part of a table view takes the keys, its grid, its query, its Column
 /// Menu, the editor over one of its cells, or its catalog panel.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum TableFocus {
     Grid,
     /// The Query Editor above the grid, a real editor whose keys and mode are
@@ -4168,8 +4278,11 @@ pub fn sink_hint(table: &TableState) -> Option<(&'static str, String)> {
     Some(("Enter", format!(" apply \u{b7} {does} {}", into.table)))
 }
 
-/// The words in the bottom right corner of the Query Editor of a table whose
-/// frame is `frame`, which give the query's language and the frame's kind.
+/// The words in a corner of the Query Editor of a table whose frame is
+/// `frame`, which give the query's language and the frame's kind.
+///
+/// A table view sets them in its query's bottom right corner, and a query
+/// hosted over a file's text in its top right corner.
 pub fn query_label(frame: FrameKind) -> &'static str {
     match frame {
         FrameKind::Raw => "query \u{b7} Kit \u{b7} raw",
@@ -4485,8 +4598,43 @@ pub fn take_table(ws: &mut Workspace, id: TableId) -> Option<TableState> {
 /// A csv or tsv file's parked table returns as its buffer presents, as
 /// [`sync_data_views`] shows it, so no editor hosts one.
 pub fn hosted(ws: &Workspace, editor: EditorId) -> Option<TableId> {
+    hosted_among(&ws.tables, editor)
+}
+
+/// The table [`hosted`] behind `editor` whose query draws as a head over the
+/// editor's text, while the query holds the keys or any text.
+///
+/// A blank query whose table has the keys on the text draws no head, so the
+/// file keeps the strip a Data View draws over it.
+///
+/// See also:
+/// - [`head_height`] for the px the head takes.
+pub fn hosted_head(
+    tables: &SlotMap<TableId, TableState>,
+    buffers: &BufferRegistry,
+    editor: EditorId,
+) -> Option<TableId> {
+    hosted_among(tables, editor).filter(|&id| !tables[id].rests(buffers))
+}
+
+/// The board px of a hosted query's head over a file's text, for a query of
+/// `lines` lines.
+///
+/// The head stacks the query's lines between a 4 px pad over and under them,
+/// a 1 px rule, the 26 px chip row, a 1 px rule, and the 4 px pad over the
+/// text, as the StructQueryFilter board sets them. That is 18N + 40 px for N
+/// lines, where N counts from one to eight as the head shows them.
+pub fn head_height(lines: u32) -> u16 {
+    let lines = u16::try_from(lines.clamp(1, QUERY_ROWS_MAX)).unwrap_or(1);
+    let query = 2 * QUERY_PAD_PX + lines * ROW_PX;
+    query + RULE_PX + HOSTED_STRIP_PX + RULE_PX + HOSTED_TEXT_PAD_PX
+}
+
+/// The parked table of a JSON, NDJSON, RON, or YAML file that `editor`
+/// covers, among `tables`, which [`hosted`] and [`hosted_head`] answer from.
+fn hosted_among(tables: &SlotMap<TableId, TableState>, editor: EditorId) -> Option<TableId> {
     let covered = Some(View::Editor(editor));
-    ws.tables
+    tables
         .iter()
         .find(|(_, table)| table.parked && table.source.structured() && table.covered == covered)
         .map(|(id, _)| id)
@@ -4836,8 +4984,8 @@ mod tests {
         TableBox, TableCatalog, TableHit, TableLayout, TableMsg, TablePoint, TableSource,
         TableState, TableStatus, capabilities,
         catalog::{self, Catalog, JoinCount},
-        column_widths, count_text, frame_label, header_marks, publish, query_label, read_doc,
-        regions,
+        column_widths, count_text, frame_label, head_height, header_marks, publish, query_label,
+        read_doc, regions,
         relation::RelationRef,
         sink_hint, span_in, status, type_tag,
     };
@@ -6346,6 +6494,40 @@ mod tests {
             ),
             ([5, 4, 1412, 830], [5, 32, 57, 78, 96], (1, 41, 156)),
         );
+    }
+
+    /// A hosted query's head stands at the area's top with no border, from the
+    /// Island's left side or the area's left to the Island's right side, and
+    /// stacks its padded lines, a rule, and a 26 px chip row, 18N + 40 px in
+    /// all for one to eight lines.
+    #[test]
+    fn a_hosted_head_stacks_its_lines_over_a_taller_chip_row() {
+        let head = |reach, lines| {
+            let look = TableBox::hosted(M1, Rect::new(1, 2, 80, 20), reach, lines);
+            let strip = (look.strip_top(), look.strip_px());
+            (
+                look.frame,
+                look.inner() == look.frame,
+                strip,
+                look.query_lines,
+            )
+        };
+
+        assert_eq!(
+            [
+                head([1, 1, 1, 1], 1),
+                head([0, 1, 0, -4], 3),
+                head([1; 4], 0),
+                head([1; 4], 12),
+            ],
+            [
+                ([0, 0, 721, 58], true, (27, 26), 1),
+                ([4, 0, 717, 94], true, (63, 26), 3),
+                ([0, 0, 721, 58], true, (27, 26), 1),
+                ([0, 0, 721, 184], true, (153, 26), 8),
+            ],
+        );
+        assert_eq!([0, 1, 3, 8, 9].map(head_height), [58, 58, 94, 184, 184]);
     }
 
     /// A pane too short for three body rows under the query's lines takes lines

@@ -44,6 +44,7 @@ pub(crate) mod pane_finder;
 pub mod picker;
 pub mod pixel_rows;
 pub(crate) mod popout;
+pub(crate) mod query_head;
 pub(crate) mod quit_all_confirm;
 pub mod rebase;
 pub(crate) mod rename_input;
@@ -1710,6 +1711,7 @@ pub fn frame(
             is_focused,
             &mut ws.editors,
             &ws.buffers,
+            &ws.tables,
             &mut ws.diff_changes_views,
             &ws.terms,
             &ws.term_pool_grids,

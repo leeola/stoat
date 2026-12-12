@@ -140,6 +140,11 @@ pub struct PaneCacheKey {
     /// between Data View and Text moves the strip and no version of the
     /// buffer, so the key holds the strip itself.
     pub head: u64,
+    /// A hash of the head that a query hosted over the pane's Structured Text
+    /// draws in place of the strip, and 0 for a pane with none. A caret move in
+    /// the query, a key typed into it, and a run that lands move no version of
+    /// the pane's buffer, so the key holds the head itself.
+    pub query: u64,
     /// The landed blames, as [`BlameState::epoch`] counts them, for a pane
     /// that shows the Blame Column, and `None` for any other pane.
     ///
@@ -454,6 +459,7 @@ mod tests {
             commit_message: false,
             commit_tray: 0,
             head: 0,
+            query: 0,
             blame: None,
             stack: 0,
             terminal: 0,
@@ -470,7 +476,7 @@ mod tests {
     #[test]
     fn each_field_tells_two_keys_apart() {
         let base = key(PaintVersion::default());
-        let moved: [(&str, PaneCacheKey); 30] = [
+        let moved: [(&str, PaneCacheKey); 31] = [
             (
                 "buffer",
                 PaneCacheKey {
@@ -647,6 +653,7 @@ mod tests {
                 },
             ),
             ("head", PaneCacheKey { head: 1, ..base }),
+            ("query", PaneCacheKey { query: 1, ..base }),
             (
                 "blame",
                 PaneCacheKey {

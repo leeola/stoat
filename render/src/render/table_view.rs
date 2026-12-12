@@ -187,30 +187,9 @@ const LABEL_RISE_PX: u16 = 7;
 /// text.
 const LABEL_PAD_PX: u16 = 5;
 
-/// The board px from a pixel table's frame inner left to its Query Editor's
-/// text, past the board's 26 px number column and its 1 px rule with 8 px on
-/// each side.
-const QUERY_TEXT_PX: u16 = 43;
-
-/// The board px from a pixel table's frame inner left to where its Query
-/// Editor's line numbers end, the right edge of the board's number column.
-const QUERY_NUMBER_PX: u16 = 26;
-
-/// The board px from a pixel table's frame inner left to its Query Editor's
-/// 1 px rule, past the number column and the rule's 8 px margin.
-const QUERY_RULE_PX: u16 = 34;
-
 /// The board px width of the accent at the left edge of a pixel query's row
-/// that a Filter or Sort Chip's clause takes.
+/// that a chip's clause takes, by [`clause_rows`].
 const CLAUSE_ACCENT_PX: u16 = 2;
-
-/// The board px from where a pixel query's corner label ends to the frame's
-/// inner right edge.
-const CORNER_RIGHT_PX: u16 = 8;
-
-/// The board px from a pixel table's frame inner left to the chip strip's
-/// first piece, the strip's left padding.
-const STRIP_PAD_PX: u16 = 8;
 
 /// The board px between two pieces of a pixel chip strip.
 const STRIP_GAP_PX: u16 = 6;
@@ -224,19 +203,13 @@ const STRIP_SORT_MARGIN_PX: u16 = 8;
 const STRIP_VIEW_MARGIN_PX: u16 = 8;
 
 /// The height of a pixel strip chip's box in board px, the line height the
-/// TableRaw board sets a chip's text in.
+/// TableRaw and StructQueryFilter boards set a chip's text in.
+///
+/// The box stands centered in its strip's band, as [`chip_drop`] places it.
 const STRIP_CHIP_PX: u16 = 16;
-
-/// The board px from the top of a pixel chip strip to its chips' boxes, which
-/// centers a box in the 24 px strip.
-const STRIP_CHIP_DROP_PX: u16 = 4;
 
 /// The board px between each end of a pixel strip chip's box and its text.
 const STRIP_CHIP_PAD_PX: u16 = 6;
-
-/// The board px from a pixel strip chip's label to its close mark, the chip's
-/// 4 px gap and the mark's 4 px margin.
-const STRIP_CLOSE_PX: u16 = 8;
 
 /// The board px at each side of a pixel strip chip's close mark that a press
 /// still takes as the mark.
@@ -692,7 +665,7 @@ struct FramePixels<'a> {
 /// Where the pieces of a chip strip landed in the grid [`paint_chips`] painted
 /// them into.
 #[derive(Clone, Copy)]
-struct StripCells {
+pub(crate) struct StripCells {
     /// The chips that fit before the strip's right part, the table's first
     /// this many. A count of the rest follows them when any are left off.
     shown: usize,
@@ -786,7 +759,7 @@ impl WordRing {
 
 /// Where a Query Editor's text landed in the grid [`paint_query`] painted it
 /// into.
-struct QueryText {
+pub(crate) struct QueryText {
     /// The editor's text cells, right of its gutter.
     rect: Rect,
     /// Each row of the grid that a line's first row lands on, with the line's
@@ -795,22 +768,26 @@ struct QueryText {
     /// The line of the primary cursor, from 1, while the query holds the
     /// focus.
     cursor_line: Option<u32>,
-    /// Each row of the grid that a Filter or Sort Chip's clause takes, with the
-    /// chip's style. A paint in pixels leaves the rows untinted in the grid.
+    /// Each row of the grid that a chip's clause takes by [`clause_rows`], with
+    /// the chip's style. A paint in pixels leaves the rows untinted in the grid.
     clauses: Vec<(u16, Style)>,
     /// The words of the query's corner label, by [`table::query_label`].
     corner: &'static str,
-    /// The column past the last char the editor painted on the query's last
-    /// row, the char under the cursor's block among them.
-    last_end: u16,
+    /// The row of the grid that the corner label stands on, the query's last
+    /// in a table view and its first in a hosted head, where the
+    /// StructQueryFilter board sets the label in the box's top corner.
+    corner_row: u16,
+    /// The column past the last char the editor painted on `corner_row`, the
+    /// char under the cursor's block among them.
+    corner_end: u16,
     /// The cell of the primary cursor whose block [`paint_query`] lifted off
     /// the grid, and the char the block covered.
     caret: Option<((u16, u16), String)>,
 }
 
 /// A pixel query's gutter, the board's line numbers right-aligned in its
-/// number column and the 1 px rule after them, with its colors resolved once
-/// for every line.
+/// number column and the 1 px rule after them where the box draws one, with
+/// its colors resolved once for every line.
 struct QueryGutter {
     /// The text scale the numbers draw at.
     scale: u16,
@@ -822,7 +799,8 @@ struct QueryGutter {
     /// The color of every other line's number.
     muted: [u8; 3],
     /// The rule's left edge in sixteenths from the pane's left, and its color,
-    /// or `None` under a theme whose divider has no RGB value.
+    /// or `None` in a hosted head, which draws no rule, and under a theme whose
+    /// divider has no RGB value.
     rule: Option<(i16, [u8; 3])>,
     /// The digits of the number a line draws, kept from line to line.
     digits: String,
@@ -843,13 +821,16 @@ impl QueryGutter {
 
         Self {
             scale: theme.type_scale(TypeRole::Small),
-            end: m.px_cols(left + m.px(QUERY_NUMBER_PX)),
+            end: m.px_cols(left + m.px(look.number_end_px())),
             cursor: number(scope::UI_TEXT),
             muted: number(scope::UI_TEXT_MUTED),
-            rule: fg(scope::UI_DIVIDER).map(|rgb| {
-                let x = m.px_cols(left + m.px(QUERY_RULE_PX));
-                (i16::try_from(x).unwrap_or(i16::MAX), scratch.faded(rgb))
-            }),
+            rule: look
+                .gutter_rule_px()
+                .zip(fg(scope::UI_DIVIDER))
+                .map(|(px, rgb)| {
+                    let x = m.px_cols(left + m.px(px));
+                    (i16::try_from(x).unwrap_or(i16::MAX), scratch.faded(rgb))
+                }),
             digits: String::new(),
         }
     }
@@ -972,10 +953,7 @@ pub(crate) fn render_table(
         state.focus = TableFocus::Grid;
     }
 
-    let query_lines = ctx.buffers.get(state.query_buffer).map_or(1, |query| {
-        let query = query.read().expect("buffer poisoned");
-        query.rope().max_point().row + 1
-    });
+    let query_lines = query_lines(state, ctx.buffers);
     let joined = state.join().is_some();
     let mut place = None;
     match pixel_metrics(frame, scene) {
@@ -1071,6 +1049,15 @@ pub(crate) fn render_table(
     if let Some(catalog) = &mut state.catalog {
         catalog.panel_at = place;
     }
+}
+
+/// The lines of `state`'s query text, which its Query Editor shows a row each
+/// up to [`table::QUERY_ROWS_MAX`].
+pub(crate) fn query_lines(state: &TableState, buffers: &BufferRegistry) -> u32 {
+    buffers.get(state.query_buffer).map_or(1, |query| {
+        let query = query.read().expect("buffer poisoned");
+        query.rope().max_point().row + 1
+    })
 }
 
 /// The cell and the scale that a table draws its pixel surface by on the
@@ -1436,7 +1423,7 @@ fn catalog_indent(kind: CatalogKind) -> (u16, u16) {
 
 /// The sixteenths of a cell's width nearest `px` physical px from a cell's
 /// left edge, negative for a px left of the edge.
-fn signed_cols(m: &RowMetrics, px: i64) -> i16 {
+pub(crate) fn signed_cols(m: &RowMetrics, px: i64) -> i16 {
     let width = i64::from(m.cell[0]);
     i16::try_from((px * 16 + width / 2).div_euclid(width)).unwrap_or(i16::MAX)
 }
@@ -2015,24 +2002,123 @@ fn paint_surface(
     placer.end(scene);
 }
 
+/// Paint the query of `state`, a table parked behind a file's text, and its
+/// chips in pixels, in the head that `look` lays out over the text.
+///
+/// The cell painters draw the query and its chip row into a scratch grid,
+/// which fades as the pane's cells do. The query's rows draw where `look`
+/// places them by [`paint_query_px`], and the chip row by [`paint_strip_px`],
+/// with no cell under them written. The caller fills the head and draws its
+/// rules across the Island.
+pub(crate) fn paint_hosted_px(
+    look: &TableBox,
+    focused: bool,
+    state: &TableState,
+    ctx: TableCtx<'_>,
+    frame: FrameCtx<'_>,
+    buf: &mut Buffer,
+    scene: &mut ApcScene,
+) {
+    let theme = frame.theme;
+    let editable = state.editable(ctx.buffers);
+    let regions = look.scratch(0);
+    let mut grid = Buffer::filled(look.scratch_area(), render::surface_blank(theme));
+    // The grid stands nowhere on screen, as a table view's does in
+    // `paint_surface`, so the query's cursor paints as a block that
+    // `paint_query` lifts for the caret and its undercurls stay off the
+    // frame's batch.
+    let mut undercurls = UndercurlBatch::default();
+    let mut ctx = TableCtx {
+        undercurls: &mut undercurls,
+        ..ctx
+    };
+    let frame = FrameCtx {
+        terminal_cursor_editor: None,
+        line_numbers: LineNumbers::Absolute,
+        ..frame
+    };
+    let mut cells_only = ApcScene::new();
+    cells_only.set_live(false);
+
+    let query = paint_query(
+        state,
+        focused,
+        regions.query,
+        true,
+        &mut ctx,
+        frame,
+        &mut grid,
+        &mut cells_only,
+    );
+    let strip = paint_chips(
+        state,
+        editable,
+        regions.chips,
+        theme,
+        &mut grid,
+        &mut cells_only,
+        &mut Vec::new(),
+    );
+    resolve_reversed(&mut grid);
+    pane::dim_pane(grid.area, focused, frame, &mut grid);
+
+    let scratch = Scratch {
+        grid: &grid,
+        look,
+        surface: paint::style_rgb(theme.get(scope::UI_BACKGROUND).bg),
+        fallback: paint::style_rgb(Some(render::themed_fg(theme))).unwrap_or([0xff; 3]),
+        fade: frame.pane_dim(focused),
+    };
+    let mut placer = Placer::default();
+    let mut rows = look.placed_rows(regions);
+    let query_rows = rows.by_ref().take(usize::from(regions.query.height));
+    paint_query_px(
+        &scratch,
+        query.as_ref(),
+        query_rows,
+        theme,
+        &mut placer,
+        buf,
+        scene,
+    );
+    if let (Some(strip), Some(placed)) = (strip, rows.find(|placed| placed.row == regions.chips.y))
+    {
+        paint_strip_px(
+            &scratch,
+            state,
+            strip,
+            placed,
+            theme,
+            &mut placer,
+            buf,
+            scene,
+            &mut Vec::new(),
+        );
+    }
+    placer.end(scene);
+}
+
 /// Draw a pixel table's Query Editor on its lines `rows` from `scratch`'s
 /// grid, where [`paint_query`] painted it as `query`.
 ///
 /// One bar in `ui.table.query`'s background fills the box from the frame's
-/// inner top to the rule under it, its pads with its lines. A line's text cells
-/// draw at the Ui size from 43 px into the frame, past the board's number
-/// column, and stop at the frame's inner right. A bar spans each stretch of
-/// them off the box's color, such as a selection's wash.
+/// inner top to the rule under it, its pads with its lines. A hosted head
+/// draws no bar of its own, since its caller fills the head across the Island.
+/// A line's text cells draw past the board's number column, at the Ui size
+/// from 43 px into the frame, or at the cell's size from 30 px into a hosted
+/// head, and stop at the frame's inner right. A bar spans each stretch of them
+/// off the box's color, such as a selection's wash.
 ///
 /// Each line's row starts with the board's gutter, by [`QueryGutter`]. The
 /// number of a line that starts on the row draws at the Small size and ends
-/// 26 px into the frame, in `ui.text.muted`, or in `ui.text` on the cursor's
-/// line while the query holds the focus. A 1 px rule in `ui.divider` runs down
-/// the row 34 px into the frame. A wrapped line numbers only its first row.
+/// 26 px into the frame, or 20 px into a hosted head, in `ui.text.muted`, or
+/// in `ui.text` on the cursor's line while the query holds the focus. In a
+/// table view a 1 px rule in `ui.divider` runs down the row 34 px into the
+/// frame. A wrapped line numbers only its first row.
 ///
-/// A row that a Filter or Sort Chip's clause takes tints under its gutter and
-/// text, by [`tint_clause_px`]. The last line ends in the query's corner
-/// label, by [`paint_query_corner`].
+/// A row that a chip's clause takes by [`clause_rows`] tints under its gutter
+/// and text, by [`tint_clause_px`]. The query's corner label ends the row
+/// that [`QueryText::corner_row`] gives, by [`paint_query_corner`].
 ///
 /// A focused query's caret is the board's block in `ui.table.query.cursor`'s
 /// background, one char wide and 15 px tall under 1 px of its line, with the
@@ -2051,7 +2137,7 @@ fn paint_query_px(
     let [left, top, width, _] = look.inner();
     let ground =
         paint::style_rgb(theme.get(scope::UI_TABLE_QUERY).bg).map(|rgb| scratch.faded(rgb));
-    if let Some(color) = ground {
+    if let Some(color) = ground.filter(|_| !look.hosted) {
         let fill = PixelBar {
             x: i16::try_from(m.px_cols(left)).unwrap_or(i16::MAX),
             y: top,
@@ -2067,9 +2153,13 @@ fn paint_query_px(
     let Some(query) = query else {
         return;
     };
-    let scale = theme.type_scale(TypeRole::Ui);
-    let col = m.px_cols(left + m.px(QUERY_TEXT_PX));
-    let room = m.px_cols(width.saturating_sub(m.px(QUERY_TEXT_PX)));
+    let scale = match look.hosted {
+        true => FULL_CELL_SCALE,
+        false => theme.type_scale(TypeRole::Ui),
+    };
+    let text_left = m.px(look.text_left_px());
+    let col = m.px_cols(left + text_left);
+    let room = m.px_cols(width.saturating_sub(text_left));
     let fit = u16::try_from(pixel_rows::chars_within(room, scale)).unwrap_or(u16::MAX);
 
     let text = query.rect;
@@ -2078,7 +2168,7 @@ fn paint_query_px(
 
     let caret_row = query.caret.as_ref().map(|&((_, y), _)| y);
     let mut caret_line = None;
-    let mut last = None;
+    let mut corner_line = None;
     let mut gutter = QueryGutter::new(scratch, theme);
     for placed in rows {
         if Some(placed.row) == caret_row {
@@ -2095,11 +2185,13 @@ fn paint_query_px(
             bare,
         };
         scratch.emit_span(placed, span, placer, buf, scene);
-        last = Some(placed);
+        if placed.row == query.corner_row {
+            corner_line = Some(placed);
+        }
     }
 
-    if let Some(placed) = last {
-        let chars = usize::from(query.last_end.saturating_sub(text.x));
+    if let Some(placed) = corner_line {
+        let chars = usize::from(query.corner_end.saturating_sub(text.x));
         let after = col.saturating_add(text_run::advance_sixteenths(chars + 1, scale));
         paint_query_corner(
             scratch,
@@ -2181,14 +2273,14 @@ fn tint_clause_px(
 }
 
 /// Draw `words`, the Query Editor's corner label, at the right end of
-/// `scratch`'s last query line `placed`, where the TableRaw board labels the
-/// query's language.
+/// `scratch`'s query line `placed`, where the TableRaw and StructQueryFilter
+/// boards label the query's language.
 ///
 /// The words draw at the Small size in `ui.table.chip.close`'s foreground,
 /// faded as the pane's colors are, and end 8 px inside the frame's inner
-/// right. They draw only where they start at or past `after`, which stands one
-/// char at the Ui size past the line's text, so a frame too narrow to hold
-/// them draws none.
+/// right, or 10 px inside a hosted head's. They draw only where they start at
+/// or past `after`, which stands one char of the query's text past the line's
+/// text, so a frame too narrow to hold them draws none.
 #[allow(clippy::too_many_arguments)]
 fn paint_query_corner(
     scratch: &Scratch<'_>,
@@ -2204,7 +2296,7 @@ fn paint_query_corner(
     let (m, area) = (&look.metrics, look.area);
     let [left, _, width, _] = look.inner();
     let scale = theme.type_scale(TypeRole::Small);
-    let end = m.px_cols((left + width).saturating_sub(m.px(CORNER_RIGHT_PX)));
+    let end = m.px_cols((left + width).saturating_sub(m.px(look.corner_right_px())));
     let Some(start) = end
         .checked_sub(text_run::advance_sixteenths(words.chars().count(), scale))
         .filter(|&start| start >= after)
@@ -2242,11 +2334,16 @@ fn paint_query_corner(
 /// structured table's view switch follows them by [`paint_view_px`] when the
 /// cell form fit it.
 ///
-/// A chip is a box 16 px tall with 4 px corners, 4 px under the strip's top, in
-/// its scope's background. Its label starts 6 px into the box in the scope's
-/// foreground, its close mark 8 px past the label in `ui.table.chip.close`'s,
-/// and the box ends 6 px past the mark. Each color fades as the pane's colors
-/// do, and a background with no RGB value draws no box.
+/// A chip is a box 16 px tall with 4 px corners, centered in the strip by
+/// [`chip_drop`], in its scope's background. Its label starts 6 px into the
+/// box in the scope's foreground, its close mark 8 px past the label in
+/// `ui.table.chip.close`'s, and the box ends 6 px past the mark. Each color
+/// fades as the pane's colors do, and a background with no RGB value draws no
+/// box.
+///
+/// A hosted head's row sets its pieces as the StructQueryFilter board does.
+/// They start 10 px in, with no word before them, and each close mark stands
+/// 6 px past its label in `ui.text.muted`'s foreground.
 ///
 /// Each close mark goes into `hits` with [`STRIP_CLOSE_SLACK_PX`] at each
 /// side, and the view switch's halves by their boxes.
@@ -2275,12 +2372,15 @@ fn paint_strip_px(
 
     let text_style = theme.get(scope::UI_TEXT);
     let muted = fg(theme.get(scope::UI_TEXT_MUTED));
-    let close = theme.get(scope::UI_TABLE_CHIP_CLOSE);
+    let close = theme.get(match look.hosted {
+        true => scope::UI_TEXT_MUTED,
+        false => scope::UI_TABLE_CHIP_CLOSE,
+    });
     let pending = state.pending_into().is_some();
     let left = look.inner()[0];
-    let mut pen = left + m.px(STRIP_PAD_PX);
+    let mut pen = left + m.px(look.strip_pad_px());
     for (index, (word, chip)) in worded(chips).take(strip.shown).enumerate() {
-        if let Some(word) = word {
+        if let Some(word) = word.filter(|_| !look.hosted) {
             if chip.kind == ChipKind::Sort {
                 pen += m.px(STRIP_SORT_MARGIN_PX);
             }
@@ -2290,13 +2390,13 @@ fn paint_strip_px(
         }
 
         let style = text_style.patch(theme.get(chip_scope(chip.kind, pending)));
-        let close_at = pen + pad + text_px(&chip.label) + m.px(STRIP_CLOSE_PX);
+        let close_at = pen + pad + text_px(&chip.label) + m.px(look.close_gap_px());
         let end = close_at + text_px("\u{d7}") + pad;
         if let Some(rgb) = paint::style_rgb(style.bg) {
             let x = m.px_cols(pen);
             let chip_box = PixelBar {
                 x: i16::try_from(x).unwrap_or(i16::MAX),
-                y: placed.top + m.px(STRIP_CHIP_DROP_PX),
+                y: placed.top + chip_drop(look),
                 width: m.px_cols(end) - x,
                 height: m.rows16(STRIP_CHIP_PX),
                 color: scratch.faded(rgb),
@@ -2354,8 +2454,8 @@ fn paint_strip_px(
 /// it.
 ///
 /// The muted word `view` stands 8 px off `pen` at the Caption size. 6 px past
-/// it the switch is one box 16 px tall, 4 px under the strip's top, with its
-/// outer corners rounded at 4 px. Its halves read `tree` and `table` 6 px in
+/// it the switch is one box 16 px tall, centered in the strip by [`chip_drop`],
+/// with its outer corners rounded at 4 px. Its halves read `tree` and `table` 6 px in
 /// from each end, the half of `layout` in `ui.table.view.on` and the other in
 /// `ui.table.view.off`. Each color fades as the pane's colors do, and a
 /// background with no RGB value draws no fill. Each half goes into `hits` by
@@ -2408,7 +2508,7 @@ fn paint_view_px(
             let x = m.px_cols(pen);
             let half = PixelBar {
                 x: i16::try_from(x).unwrap_or(i16::MAX),
-                y: placed.top + m.px(STRIP_CHIP_DROP_PX),
+                y: placed.top + chip_drop(look),
                 width: m.px_cols(end) - x,
                 height: m.rows16(STRIP_CHIP_PX),
                 color: scratch.faded(rgb),
@@ -2424,6 +2524,14 @@ fn paint_view_px(
         pen = end;
     }
     pen + gap
+}
+
+/// The physical px from the top of `look`'s chip strip to its chips' boxes,
+/// which centers a box in the strip's band, 4 px down in a table view's 24 px
+/// and 5 px down in a hosted head's 26 px.
+fn chip_drop(look: &TableBox) -> u32 {
+    let band = look.strip_px().saturating_sub(STRIP_CHIP_PX);
+    look.metrics.px(band / 2)
 }
 
 /// Draw the hint, row count, and Capability Strip that close `scratch`'s chip
@@ -2480,7 +2588,7 @@ fn paint_strip_end_px(
     let gap = m.px(STRIP_GAP_PX);
     let [left, _, width, _] = look.inner();
     // The pen stands where the next piece to the left ends.
-    let mut pen = (left + width).saturating_sub(m.px(STRIP_PAD_PX));
+    let mut pen = (left + width).saturating_sub(m.px(look.strip_pad_px()));
 
     let mut rings = Vec::new();
     if strip.entries > 0 {
@@ -4049,17 +4157,21 @@ fn tree_fill<T>(
 ///
 /// With `pixels` the caller draws the query in pixels from `buf`, with a caret,
 /// clause tints, and a corner label of its own. The focused editor's primary
-/// cursor then leaves no block, and the rows a Filter or Sort Chip's clause
-/// takes keep the query's surface. Without it those rows are tinted after the
-/// editor paints, by [`tint_clauses`], and the last row takes the corner label
-/// by [`write_query_corner`].
+/// cursor then leaves no block, and the rows a chip's clause takes keep the
+/// query's surface. Without it those rows are tinted after the editor paints,
+/// by [`tint_clauses`], and the corner label goes down by
+/// [`write_query_corner`].
+///
+/// The corner label stands on the last row of a table view's query, and on the
+/// first row of a parked table's, the query hosted over a file's text, as the
+/// StructQueryFilter board sets it in the box's top corner.
 ///
 /// The answer says where the editor's text landed, which of its rows start a
 /// line, where the lifted block stood, which rows the clauses take, and the
-/// corner label with how far the last row's text runs. It is `None` where the
-/// editor drew no text.
+/// corner label with its row and how far that row's text runs. It is `None`
+/// where the editor drew no text.
 #[allow(clippy::too_many_arguments)]
-fn paint_query(
+pub(crate) fn paint_query(
     state: &TableState,
     focused: bool,
     area: Rect,
@@ -4137,7 +4249,11 @@ fn paint_query(
         false,
     );
     let rect = editor.text_rect;
-    let last_end = painted_end(buf, area.bottom() - 1, area.left()..area.right());
+    let corner_row = match state.parked {
+        true => area.top(),
+        false => area.bottom() - 1,
+    };
+    let corner_end = painted_end(buf, corner_row, area.left()..area.right());
     let caret = rect
         .filter(|_| pixels && editor_focused)
         .and_then(|rect| lift_caret_block(editor, rect, body, buf));
@@ -4145,7 +4261,12 @@ fn paint_query(
     let corner = table::query_label(state.frame);
     if !pixels {
         tint_clauses(&clauses, area, body, buf, scene);
-        write_query_corner(corner, last_end, area, theme, buf);
+        let row = Rect {
+            y: corner_row,
+            height: 1,
+            ..area
+        };
+        write_query_corner(corner, corner_end, row, theme, buf);
     }
 
     let rect = rect?;
@@ -4158,7 +4279,8 @@ fn paint_query(
         cursor_line,
         clauses,
         corner,
-        last_end,
+        corner_row,
+        corner_end,
         caret,
     })
 }
@@ -4202,8 +4324,8 @@ fn lift_caret_block(
     Some(((x, y), covered))
 }
 
-/// Tint `rows`, the rows of the query in `area` that the clauses of Filter and
-/// Sort Chips take by [`clause_rows`], each in its chip's background.
+/// Tint `rows`, the rows of the query in `area` that the clauses of chips take
+/// by [`clause_rows`], each in its chip's background.
 ///
 /// The editor paints first, and only the cells it left on the query's `body`
 /// background take the tint, so a selection, a search match, and the cursor
@@ -4242,9 +4364,9 @@ fn tint_clauses(
     }
 }
 
-/// Each row of the query in `area` that the clause of a Filter or Sort Chip of
-/// `state` takes, with the chip's style, the first chip's where two take a
-/// row.
+/// Each row of the query in `area` that the clause of a Filter Chip, a Sort
+/// Chip, or a mutation's chip of `state` takes, with the chip's style, the
+/// first chip's where two take a row.
 ///
 /// A wrapped line gives each row it takes. A chip whose style has no
 /// background takes no row, so a later chip's clause can take it.
@@ -4262,6 +4384,7 @@ fn clause_rows(
         let scope = match chip.kind {
             ChipKind::Filter => scope::UI_TABLE_CHIP_FILTER,
             ChipKind::Sort => scope::UI_TABLE_CHIP_SORT,
+            ChipKind::Mutation => scope::UI_TABLE_CHIP_SET,
             _ => continue,
         };
         let style = theme.get(scope);
@@ -4292,16 +4415,16 @@ fn clause_rows(
     rows
 }
 
-/// Write `words`, the Query Editor's corner label, at the right end of
-/// `area`'s last row, ending one cell inside its right edge, in
+/// Write `words`, the Query Editor's corner label, at the right end of `row`, a
+/// row of the query, ending one cell inside its right edge, in
 /// `ui.table.chip.close`'s foreground over the row's own background.
 ///
 /// The words go down only where they start past `painted`, the column after
 /// the last char the editor painted on the row, which leaves that column blank
 /// between them.
-fn write_query_corner(words: &str, painted: u16, area: Rect, theme: &Theme, buf: &mut Buffer) {
+fn write_query_corner(words: &str, painted: u16, row: Rect, theme: &Theme, buf: &mut Buffer) {
     let width = u16::try_from(words.width()).unwrap_or(u16::MAX);
-    let Some(x) = area
+    let Some(x) = row
         .right()
         .checked_sub(width.saturating_add(1))
         .filter(|&x| x > painted)
@@ -4313,8 +4436,7 @@ fn write_query_corner(words: &str, painted: u16, area: Rect, theme: &Theme, buf:
         fg: theme.get(scope::UI_TABLE_CHIP_CLOSE).fg,
         ..Style::default()
     };
-    let y = area.bottom() - 1;
-    text::write_str_clipped(buf, x, y, words, style, area.right() - 1);
+    text::write_str_clipped(buf, x, row.y, words, style, row.right() - 1);
 }
 
 /// Each row of `text` that a line of `editor` starts on, with the line's
@@ -4350,7 +4472,8 @@ fn numbered_rows(editor: &mut EditorState, text: Rect) -> Vec<(u16, u32)> {
 /// The Capability Strip lights `edit` when `state` is `editable`. The chips
 /// stop short of the count, and the ones that do not fit give way to a `+<n>`
 /// of how many are left off. A JSON, NDJSON, RON, or YAML source's layout
-/// chips follow them, by [`paint_view_chips`]. The hint fills the cells
+/// chips follow them, by [`paint_view_chips`], unless the table is parked
+/// behind the file's text, which shows neither layout. The hint fills the cells
 /// between the two sides when [`HINT_MIN`] or more stay free, in
 /// `ui.text.disabled` with a key in `ui.data.strip.key`'s foreground, as
 /// [`strip_hint`] gives it. Inside stoatty a hairline in `ui.divider` rules
@@ -4359,7 +4482,7 @@ fn numbered_rows(editor: &mut EditorState, text: Rect) -> Vec<(u16, u32)> {
 /// Answers where the strip's pieces landed, or `None` for an `area` with no
 /// row, and adds the close marks and the view switch's halves to `hits` by
 /// the cells they take.
-fn paint_chips(
+pub(crate) fn paint_chips(
     state: &TableState,
     editable: bool,
     area: Rect,
@@ -4387,7 +4510,7 @@ fn paint_chips(
         scene,
         hits,
     );
-    let view_end = match state.source.structured() {
+    let view_end = match state.source.structured() && !state.parked {
         true => paint_view_chips(state.layout, end, area.y, limit, theme, buf, scene, hits),
         false => end,
     };
@@ -4604,7 +4727,7 @@ fn worded(chips: &[Chip]) -> impl Iterator<Item = (Option<&'static str>, &Chip)>
     })
 }
 
-/// The scope a chip of `kind` draws in, a mutation's the step scope and an
+/// The scope a chip of `kind` draws in, a mutation's the set scope and an
 /// `into`'s the sink scope while its table's write is `pending`.
 ///
 /// An `into` with no pending write, whose run still reads or was refused,
@@ -4614,8 +4737,9 @@ fn chip_scope(kind: ChipKind, pending: bool) -> &'static str {
         ChipKind::Filter => scope::UI_TABLE_CHIP_FILTER,
         ChipKind::Sort => scope::UI_TABLE_CHIP_SORT,
         ChipKind::Scope => scope::UI_TABLE_CHIP_SCOPE,
+        ChipKind::Mutation => scope::UI_TABLE_CHIP_SET,
         ChipKind::Sink if pending => scope::UI_TABLE_CHIP_SINK,
-        ChipKind::Step | ChipKind::Mutation | ChipKind::Sink => scope::UI_TABLE_CHIP_STEP,
+        ChipKind::Step | ChipKind::Sink => scope::UI_TABLE_CHIP_STEP,
     }
 }
 

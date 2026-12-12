@@ -1116,9 +1116,13 @@ pub mod scope {
     /// as [`UI_TABLE_CHIP_FILTER`] draws a filter's.
     pub const UI_TABLE_CHIP_SCOPE: &str = "ui.table.chip.scope";
     /// The chip of any other step in a table view's chip strip, such as a
-    /// `select`, a mutation, or an `into` whose write is not pending, drawn as
+    /// `select` or an `into` whose write is not pending, drawn as
     /// [`UI_TABLE_CHIP_FILTER`] draws a filter's.
     pub const UI_TABLE_CHIP_STEP: &str = "ui.table.chip.step";
+    /// The chip of a step that writes the records in a table view's chip
+    /// strip, such as a `set` or a `delete`, drawn as [`UI_TABLE_CHIP_FILTER`]
+    /// draws a filter's.
+    pub const UI_TABLE_CHIP_SET: &str = "ui.table.chip.set";
     /// The Sink Chip of a query whose `into` write waits to be applied, drawn
     /// as [`UI_TABLE_CHIP_FILTER`] draws a filter's.
     pub const UI_TABLE_CHIP_SINK: &str = "ui.table.chip.sink";
@@ -3008,6 +3012,7 @@ mod tests {
                 scope::UI_TABLE_CHIP_SORT,
                 scope::UI_TABLE_CHIP_SCOPE,
                 scope::UI_TABLE_CHIP_STEP,
+                scope::UI_TABLE_CHIP_SET,
                 scope::UI_TABLE_CHIP_SINK,
                 scope::UI_TABLE_CHIP_CLOSE,
                 scope::UI_TABLE_CAPABILITY_ON,
@@ -3033,6 +3038,7 @@ mod tests {
                     Some((Some(rgb(0x6cc7d6)), Some(rgb(0x1b2a2d)), none)),
                     Some((Some(rgb(0xa3a9b5)), Some(rgb(0x252830)), none)),
                     Some((Some(rgb(0x8fd18a)), Some(rgb(0x18241b)), none)),
+                    Some((Some(rgb(0x8fd18a)), Some(rgb(0x18241b)), none)),
                     Some((Some(rgb(0x5b616d)), None, none)),
                     Some((Some(rgb(0x6cc7d6)), Some(rgb(0x1b2a2d)), none)),
                     Some((Some(rgb(0x5b616d)), None, Modifier::CROSSED_OUT)),
@@ -3040,6 +3046,7 @@ mod tests {
                     Some((Some(rgb(0xa3a9b5)), None, none)),
                 ],
                 [
+                    Some((dim, subtle, none)),
                     Some((dim, subtle, none)),
                     Some((dim, subtle, none)),
                     Some((dim, subtle, none)),

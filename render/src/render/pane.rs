@@ -4,7 +4,8 @@ use crate::render::{
     chrome::{self, LabeledRing},
     commit_message,
     commit_tray::{self, TrayLook},
-    commits, data_strip,
+    commits,
+    data_strip::{self, StripModel},
     diff_changes::{self, MergeNote},
     editor::{editor_cursor_position, render_editor_with_overlay, split_minimap_strip},
     job_tray,
@@ -14,7 +15,7 @@ use crate::render::{
         paint_popout_card, popout_area, popout_card_bg, popout_inset, scaled_char_capacity,
         wrap_popout_lines,
     },
-    review,
+    query_head, review,
     run_pane::render_run_pane,
     table_view::{self, TableCtx},
     term_pane::render_term_pane,
@@ -57,7 +58,7 @@ use stoat_state::{
     run::{Cmd, CmdId, RunId, RunState},
     search_state::StatusPrompt,
     structured::ParseFacts,
-    table::{self, FrameKind, TableId, TableState, TableStatus, catalog},
+    table::{self, FrameKind, TableFocus, TableId, TableState, TableStatus, catalog},
     term_session::{TermId, TermSession},
     theme::{FULL_CELL_SCALE, PanelRole, TypeRole},
     theme_colors,
@@ -189,6 +190,31 @@ pub(crate) fn render_pane(
         // a table, so it paints nothing.
         View::Database { .. } => {},
         View::Editor(editor_id) => {
+            // A data file shown as Text or as Structured Text keeps the head
+            // rows for its header strip, while the pane holds a row of text
+            // under them.
+            let model = editors
+                .get(*editor_id)
+                .and_then(|editor| data_strip::model(editor, buffers, frame.data_view_open));
+            // A query hosted over Structured Text draws its head there in
+            // place of the strip. The query's editor shares the map the text's
+            // editor stays borrowed from for the rest of the paint, so the
+            // head paints first.
+            let head = match &model {
+                Some(StripModel::Structured(_)) => table::hosted_head(tables, buffers, *editor_id),
+                _ => None,
+            }
+            .and_then(|id| {
+                let table = &tables[id];
+                let ctx = TableCtx {
+                    editors: &mut *editors,
+                    buffers,
+                    undercurls: &mut *undercurls,
+                };
+                let reserve =
+                    query_head::paint(table, is_focused, content_area, ctx, frame, buf, scene)?;
+                Some((reserve, table.focus == TableFocus::Query))
+            });
             if let Some(editor) = editors.get_mut(*editor_id) {
                 let diagnostic_info = buffers
                     .path_for(editor.buffer_id)
@@ -238,28 +264,29 @@ pub(crate) fn render_pane(
                         commit_tray::tray_layout(model, content_area, look)
                             .map(|layout| (model, layout))
                     });
-                // While its tray holds the keys, the message paints as an
-                // unfocused pane's text, with no cursor the keys would move.
-                let reads = is_focused && !tray.as_ref().is_some_and(|(model, _)| model.focused);
+                // While its tray or its hosted query holds the keys, the text
+                // paints as an unfocused pane's, with no cursor the keys would
+                // move.
+                let reads = is_focused
+                    && !tray.as_ref().is_some_and(|(model, _)| model.focused)
+                    && !head.is_some_and(|(_, query)| query);
                 let labels = if reads { frame.goto_word_labels } else { None };
                 editor.foot_rows = tray.as_ref().map_or(0, |(_, layout)| layout.rows);
                 editor.foot_list_rows = tray.as_ref().map_or(0, |(_, layout)| {
                     u16::try_from(layout.commits.len()).unwrap_or(u16::MAX)
                 });
-                // A data file shown as Text or as Structured Text keeps the head
-                // rows for its header strip, while the pane holds a row of text
-                // under them.
-                let model = data_strip::model(editor, buffers, frame.data_view_open);
                 editor.data_chrome = model.is_some();
-                let strip = model.and_then(|model| {
+                let strip = model.filter(|_| head.is_none()).and_then(|model| {
                     let metrics = data_strip::metrics(theme, scene);
                     let head = head_reserve(data_strip::HEAD_PX, metrics);
                     (head.1 < content_area.height).then_some((model, metrics))
                 });
-                (editor.head_px, editor.head_rows) =
-                    strip.as_ref().map_or((0, 0), |(_, metrics)| {
+                (editor.head_px, editor.head_rows) = match head {
+                    Some((reserve, _)) => reserve,
+                    None => strip.as_ref().map_or((0, 0), |(_, metrics)| {
                         head_reserve(data_strip::HEAD_PX, *metrics)
-                    });
+                    }),
+                };
                 let text_area = text_rows(content_area, editor);
                 let rise = TextRise::of((editor.head_px, editor.head_rows), scene);
                 editor.text_inset = rise.map_or(0, |rise| rise.inset);
@@ -331,12 +358,14 @@ pub(crate) fn render_pane(
                     ),
                     None => Vec::new(),
                 };
-                // The boards draw no ring under the strip. The Text strip marks
-                // a gzip file's text read only with its gzip words, and the
-                // Structured strip marks any read-only buffer `read only`.
+                // The boards draw no ring under the strip or a hosted query's
+                // head. The Text strip marks a gzip file's text read only with
+                // its gzip words, and the Structured strip marks any read-only
+                // buffer `read only`.
                 if !editor.diff_view
                     && editor.conflict_view.is_none()
                     && strip.is_none()
+                    && head.is_none()
                     && let Some(kind) = buffers.read_only(editor.buffer_id)
                     && let Some(text_area) = editor.text_rect
                 {

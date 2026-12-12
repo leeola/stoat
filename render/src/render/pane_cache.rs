@@ -36,6 +36,10 @@
 //! moves no version, and neither does a parse that lands the facts the
 //! Structured strip reads, so the key holds the strip.
 //!
+//! A Structured Text that hosts a query draws the query's head in place of
+//! the strip. The query's editor and its table move with no version of the
+//! pane's buffer, so the key holds a hash of what the head reads.
+//!
 //! A changes view paints one diff view per excerpt its window shows. Its key
 //! holds the parts an editor key holds for the focused excerpt, and it folds
 //! the placement and the versions of every shown excerpt into one hash. An
@@ -52,6 +56,7 @@ use crate::render::{
     FrameCtx, commit_message, data_strip,
     diff_changes::{merge_note, stack_composited},
     pixel_rows::RowMetrics,
+    query_head,
     review::DiffDials,
 };
 use lsp_types::MessageType;
@@ -71,6 +76,7 @@ use stoat_state::{
     line_marks,
     pane::{Pane, Placement, View},
     structured,
+    table::{self, TableId, TableState},
     term_session::{TermId, TermSession},
 };
 
@@ -96,13 +102,16 @@ use stoat_state::{
 /// A terminal pane qualifies too, as [`terminal_cache_key`] describes.
 ///
 /// `strip_metrics` are what the header strip of a data file lays its px out
-/// by, as [`data_strip::metrics`] reads them off the frame's scene.
+/// by, as [`data_strip::metrics`] reads them off the frame's scene. `tables`
+/// holds the table whose query an editor's Structured Text may host, whose
+/// head the key reads by [`query_head::head_key`].
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn pane_cache_key(
     pane: &Pane,
     is_focused: bool,
     editors: &mut SlotMap<EditorId, EditorState>,
     buffers: &BufferRegistry,
+    tables: &SlotMap<TableId, TableState>,
     diff_changes_views: &mut SlotMap<DiffChangesId, DiffChangesState>,
     terms: &SlotMap<TermId, TermSession>,
     term_pool_grids: &HashMap<TermId, (u16, u16)>,
@@ -140,6 +149,9 @@ pub(crate) fn pane_cache_key(
         },
         _ => return None,
     };
+    let query = table::hosted_head(tables, buffers, editor_id).map_or(0, |id| {
+        query_head::head_key(&tables[id], editors, buffers, frame)
+    });
     let editor = editors.get_mut(editor_id)?;
     if editor.conflict_view.is_some()
         || editor.held_screen_row.is_some()
@@ -207,6 +219,7 @@ pub(crate) fn pane_cache_key(
             data_strip::model(editor, buffers, frame.data_view_open),
             strip_metrics,
         ),
+        query,
         blame: pane.blames(editor).then_some(frame.blame.epoch),
         stack: 0,
         terminal: 0,
@@ -308,6 +321,7 @@ fn terminal_cache_key(
         commit_message: false,
         commit_tray: 0,
         head: 0,
+        query: 0,
         blame: None,
         stack: 0,
         terminal: terminal.finish(),
@@ -470,6 +484,7 @@ fn stack_cache_key(
         commit_message: false,
         commit_tray: 0,
         head: 0,
+        query: 0,
         blame: None,
         stack: stack.finish(),
         terminal: 0,

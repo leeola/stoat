@@ -2193,8 +2193,8 @@ fn each_kind_of_chip_has_one_word() {
 }
 
 /// A label cell of each kind of chip takes its kind's colors, and the close
-/// mark takes the close color on its chip's box. A mutation's chip and an
-/// `into`'s take the step colors.
+/// mark takes the close color on its chip's box. A mutation's chip takes the
+/// set colors, and an `into`'s with no pending write the step colors.
 #[test]
 fn chips_take_their_kind_colors() {
     let mut h = shown_in_cells("sales.csv", SALES_CSV);
@@ -2236,7 +2236,7 @@ fn chips_take_their_kind_colors() {
                 colors(scope::UI_TABLE_CHIP_SORT),
                 colors(scope::UI_TABLE_CHIP_SCOPE),
                 step,
-                step,
+                colors(scope::UI_TABLE_CHIP_SET),
                 step,
                 (
                     colors(scope::UI_TABLE_CHIP_CLOSE).0,

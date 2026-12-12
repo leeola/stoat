@@ -10,19 +10,22 @@ use stoat::{
     display_map::{GutterNumbering, InlayKind},
     editor_state::EditorState,
     pane::View,
-    render::editor,
-    table::TABLE_RUN_DEBOUNCE,
-    test_fixture::drain_apc,
+    render::{TypeScale, editor},
+    table::{self, TABLE_RUN_DEBOUNCE},
+    test_fixture::{drain_apc, render_job_list::M1, table::ORDERS_JSON},
     test_harness::{self, TestHarness},
+    theme::{FULL_CELL_SCALE, PanelRole, TypeRole},
     theme_colors::dim_rgb,
 };
 use stoat_action::{SaveBuffer, SetTheme};
+use stoat_config::TabBarMode;
 use stoat_text::Bias;
+use stoat_widgets::text_run;
 use stoatty_protocol::{
     PROTOCOL_VERSION,
     command::{
         BarCommand, Command, IconKind, TextRunCommand, decode_stream,
-        panel::{CORNER_BOTTOM_LEFT, CORNER_TOP_LEFT},
+        panel::{CORNER_BOTTOM_LEFT, CORNER_TOP_LEFT, CORNER_TOP_RIGHT},
     },
 };
 use tokio::sync::mpsc;
@@ -180,10 +183,43 @@ const NAMED_THEME: &str = "Theme(\n    name: \"ermine\",\n    dark: true,\n)\n";
 const THEME: &str =
     "(\n    // shades\n    name: \"a\\tb\",\n    dark: true,\n    base: Shade(1),\n    @\n)\n";
 
+/// A query of one filter line, which the data chord hosts over a file's text.
+const PAID: &str = "filter status == \"paid\"";
+
+/// A query of three lines, a filter, a sort, and a take.
+const THREE_LINES: &str = "filter status == \"paid\"\nsort {-total}\ntake 2";
+
+/// The corner label of a query over a file.
+const RAW_CORNER: &str = "query \u{b7} Kit \u{b7} raw";
+
+/// The chip strip a cell terminal draws under a hosted query of a filter line
+/// and a sort line over [`ORDERS_JSON`], as a 120 cell pane shows it.
+const CELL_CHIPS: &str = " filter  status == \"paid\" \u{d7}  sort  \u{2193} total \u{d7}  chips \
+                          and \u{2026} 2 of 3 records \u{2502}  sort   filter   group   join   edit";
+
+/// ermine_night's `ui.table.query` background, the StructQueryFilter board's
+/// `#141619`, which fills a hosted query's box.
+const QUERY_SURFACE: [u8; 3] = [0x14, 0x16, 0x19];
+
+/// ermine_night's `ui.table.chip.close`, the StructQueryFilter board's
+/// `#5b616d`, which a query's corner label draws in.
+const CORNER_INK: [u8; 3] = [0x5b, 0x61, 0x6d];
+
+/// ermine_night's Filter, Sort, and Set Chip backgrounds then foregrounds,
+/// which tint a hosted query's clause lines and mark their left edges.
+const FILTER_CHIP: [[u8; 3]; 2] = [[0x29, 0x25, 0x1b], [0xe8, 0xbd, 0x6a]];
+const SORT_CHIP: [[u8; 3]; 2] = [[0x1d, 0x24, 0x33], [0x7f, 0xb0, 0xff]];
+const SET_CHIP: [[u8; 3]; 2] = [[0x18, 0x24, 0x1b], [0x8f, 0xd1, 0x8a]];
+
 /// A row's gutter runs, each as the sixteenths it spans at the harness's
 /// full-cell type, its text, and its color, then its bars, each as its x,
 /// width, and color.
 type GutterMarks = (Vec<(Range<i16>, String, [u8; 3])>, Vec<(i16, u16, [u8; 3])>);
+
+/// A bar as [`bars_in`] reads it: its top and its height in px from the
+/// focused pane's top at an 18 px row, its x and its width in sixteenths from
+/// the pane's left, its color, its corner radius, and the corners it rounds.
+type HeadBar = (i32, i32, i16, u16, [u8; 3], u8, u8);
 
 /// Opens `text` as the file `name`, which shows in Data View, and renders a
 /// frame with no stoatty scene, so its text lands in cells with its colors.
@@ -1877,6 +1913,318 @@ fn an_edit_keeps_the_path_until_its_parse_lands() {
     );
 }
 
+/// A hosted query's head is 18 px a line and 40 px more, as the
+/// StructQueryFilter board stacks it. The query box fills from the pane's top
+/// through its lines and their 4 px pads, a 1 px rule closes it off, the 26 px
+/// chip row follows with a rule of its own, and a 4 px pad parts the head from
+/// the text, which keeps the cells under the head's rows.
+///
+/// The box and its rules run across the Island, which stands 1 px outside the
+/// pane at either side, what its 8 px margin leaves of the window's 9 px cell.
+/// So they start 2 sixteenths left of the pane and end 1890 right of its left,
+/// and the box rounds its top corners as the Island does.
+#[test]
+fn a_hosted_query_head_is_18n_plus_40_px() {
+    let heads = [PAID, THREE_LINES].map(|query| {
+        let h = hosted_in_pixels(query);
+        let editor = focused_editor(&h);
+        let colors = [QUERY_SURFACE, STRIP_RULE];
+        let head: Vec<HeadBar> = bars_in(&h, 0..i32::from(editor.head_px))
+            .into_iter()
+            .filter(|bar| colors.contains(&bar.4))
+            .collect();
+        let radius = h.stoat.theme.panel(PanelRole::Island).corner_radius;
+        (head, radius, (editor.head_px, editor.head_rows))
+    });
+    let radius = heads[0].1;
+    let bars = |rule| {
+        vec![
+            (
+                0,
+                rule,
+                -2,
+                1892,
+                QUERY_SURFACE,
+                radius,
+                CORNER_TOP_LEFT | CORNER_TOP_RIGHT,
+            ),
+            (rule, 1, -2, 1892, STRIP_RULE, 0, 0),
+            (rule + 27, 1, -2, 1892, STRIP_RULE, 0, 0),
+        ]
+    };
+
+    assert_eq!(
+        heads.map(|(head, _, reserve)| (head, reserve)),
+        [(bars(26), (58, 4)), (bars(62), (94, 6))],
+    );
+}
+
+/// Under a shown tab bar the Island's top stands 4 px over the pane, what the
+/// bar's 32 px band leaves of its second row. The query box reaches up over
+/// that pad, 4 sixteenths of a row, so it closes the Island's top with the
+/// Island's rounded corners.
+#[test]
+fn the_query_box_fills_the_island_top_pad() {
+    let mut h = in_pixels(120, "orders.json", ORDERS_JSON.as_bytes());
+    h.stoat.settings.ui_tab_bar = Some(TabBarMode::Always);
+    host_query(&mut h, PAID);
+    h.type_keys("Escape");
+    h.snapshot();
+    let radius = h.stoat.theme.panel(PanelRole::Island).corner_radius;
+    let grounds: Vec<HeadBar> = bars_in(&h, -18..58)
+        .into_iter()
+        .filter(|bar| bar.4 == QUERY_SURFACE)
+        .collect();
+
+    assert_eq!(
+        grounds,
+        [(
+            -4,
+            30,
+            -2,
+            1892,
+            QUERY_SURFACE,
+            radius,
+            CORNER_TOP_LEFT | CORNER_TOP_RIGHT
+        )],
+    );
+}
+
+/// A file shown as Text draws its strip and no head, though the query its data
+/// chord hosts still holds text, since the head stands over Structured Text
+/// alone.
+#[test]
+fn a_file_shown_as_text_draws_no_query_head() {
+    let mut h = hosted_in_pixels(PAID);
+    h.type_keys("space T t");
+    h.settle();
+    h.snapshot();
+    let editor = focused_editor(&h);
+    let grounds = bars_in(&h, 0..58)
+        .into_iter()
+        .filter(|bar| bar.4 == QUERY_SURFACE)
+        .count();
+
+    assert_eq!(((editor.head_px, editor.head_rows), grounds), ((27, 2), 0));
+}
+
+/// A hosted query's line sets its number at the Small size ending 20 px into
+/// the head, 36 sixteenths of a 9 px cell, with no rule after the numbers, and
+/// its text at the cell's size from 30 px, 53 sixteenths, all 4 px under the
+/// head's top. The corner label ends the line.
+#[test]
+fn the_hosted_query_numbers_end_at_20_px_and_text_starts_at_30_px() {
+    let h = hosted_in_pixels("take 2");
+    let small = h.stoat.theme.type_scale(TypeRole::Small);
+    let col = |chars| 53 + advance(chars, FULL_CELL_SCALE);
+    let line: Vec<_> = runs_at(&h, 4)
+        .into_iter()
+        .map(|(col, scale, text, _)| (col, scale, text))
+        .collect();
+
+    assert_eq!(
+        (line, bars_in(&h, 4..22).iter().any(|bar| bar.3 == 1)),
+        (
+            vec![
+                (36 - advance(1, small), small, "1".to_string()),
+                (col(0), FULL_CELL_SCALE, "take".to_string()),
+                (col(5), FULL_CELL_SCALE, "2".to_string()),
+                (1872 - advance(17, small), small, RAW_CORNER.to_string()),
+            ],
+            false,
+        ),
+    );
+}
+
+/// A hosted query's filter line takes the Filter Chip's ground with a 2 px
+/// accent in its ink at the line's left, as the StructQueryFilter board tints
+/// it, and a set line the Set Chip's, as the StructQueryMutate board does.
+/// Each tint runs from the pane's left to the Island's right side.
+#[test]
+fn a_filter_line_and_a_set_line_tint_with_their_accents() {
+    let h = hosted_in_pixels("filter status == \"paid\"\nset {total = 0}");
+    let tints = |top, [ground, ink]: [[u8; 3]; 2]| {
+        [
+            (top, 18, 0, 1890, ground, 0, 0),
+            (top, 18, 0, M1.cols(2), ink, 0, 0),
+        ]
+    };
+    let lines: Vec<HeadBar> = bars_in(&h, 0..44)
+        .into_iter()
+        .filter(|bar| bar.1 == 18)
+        .collect();
+
+    assert_eq!(lines, [tints(4, FILTER_CHIP), tints(22, SET_CHIP)].concat());
+}
+
+/// A hosted query's corner label draws on its first line at the Small size in
+/// `ui.table.chip.close`, as the StructQueryFilter board sets it 4 px down,
+/// its advance ending 10 px inside the Island's right side, 1872 sixteenths
+/// from the pane's left.
+#[test]
+fn the_corner_label_sits_10_px_in_and_4_px_down() {
+    let h = hosted_in_pixels(THREE_LINES);
+    let small = h.stoat.theme.type_scale(TypeRole::Small);
+    let corners: Vec<_> = (0..94)
+        .flat_map(|top| runs_at(&h, top).into_iter().map(move |run| (top, run)))
+        .filter(|(_, (_, _, text, _))| text == RAW_CORNER)
+        .collect();
+
+    assert_eq!(
+        corners,
+        [(
+            4,
+            (
+                1872 - advance(17, small),
+                small,
+                RAW_CORNER.to_string(),
+                CORNER_INK
+            )
+        )],
+    );
+}
+
+/// A hosted query's chip row sets its chips with no `filter` or `sort` word,
+/// from 10 px in and 6 px apart. Each label stands 6 px inside its box, and its
+/// close mark 6 px past the label in `ui.text.muted`. Each box is 16 px tall,
+/// 5 px under the top of the 26 px row the query box's rule opens at 45 px,
+/// and its words center on the row.
+///
+/// The harness draws type at a full cell, 9 px a char. The filter chip's box
+/// runs from 10 px to 181 px, with its 16 chars from 16 px and its mark from
+/// 166 px, and the sort chip's from 187 px to 277 px, with its 7 chars from
+/// 193 px and its mark from 262 px.
+#[test]
+fn the_hosted_chips_draw_no_lead_word_on_a_26_px_band() {
+    let h = hosted_in_pixels("filter status == \"paid\"\nsort {-total}");
+    let col = |px| M1.px_cols(px) as i16;
+    let chip = |from, to, [ground, _]: [[u8; 3]; 2]| {
+        (
+            50,
+            16,
+            col(from),
+            M1.px_cols(to) - M1.px_cols(from),
+            ground,
+            4,
+            0,
+        )
+    };
+    let words: Vec<_> = runs_at(&h, 49)
+        .into_iter()
+        .map(|(col, _, text, color)| (col, text, color))
+        .collect();
+
+    assert_eq!(
+        (words, bars_in(&h, 45..71)),
+        (
+            vec![
+                (col(16), "status == \"paid\"".to_string(), FILTER_CHIP[1]),
+                (col(166), "\u{d7}".to_string(), MUTED),
+                (col(193), "\u{2193} total".to_string(), SORT_CHIP[1]),
+                (col(262), "\u{d7}".to_string(), MUTED),
+            ],
+            vec![chip(10, 181, FILTER_CHIP), chip(187, 277, SORT_CHIP)],
+        ),
+    );
+}
+
+/// A terminal that draws no pixel rows draws a hosted query's lines a row
+/// each, its corner label ending a cell inside the first, and its chip strip
+/// on the row under them. The text follows with no pad row between.
+#[test]
+fn a_cell_terminal_draws_the_query_rows_and_one_chip_row() {
+    let mut h = shown("orders.json", ORDERS_JSON);
+    h.resize(120, 12);
+    host_query(&mut h, "filter status == \"paid\"\nsort {-total}");
+    h.type_keys("Escape");
+    h.snapshot();
+    let editor = focused_editor(&h);
+    let lead = usize::from(focused_area(&h).width) - RAW_CORNER.chars().count() - 1;
+    let first = format!("{:<lead$}{RAW_CORNER}", "  1  filter status == \"paid\"");
+
+    assert_eq!(
+        (
+            pane_rows(&h, 4),
+            (editor.head_px, editor.head_rows),
+            editor.text_rect.map(|text| text.y),
+        ),
+        (
+            vec![
+                first,
+                "  2  sort {-total}".to_string(),
+                CELL_CHIPS.to_string(),
+                "  1\u{25be}  [   array \u{b7} 3 objects".to_string(),
+            ],
+            (0, 3),
+            Some(focused_area(&h).y + 3),
+        ),
+    );
+}
+
+/// A blank query that gives the keys back to the text draws no head, and the
+/// Structured strip stands over the text in its place, as it does over a file
+/// that never hosted a query.
+#[test]
+fn a_blank_unfocused_query_shows_the_strip() {
+    let fresh = in_pixels(120, "orders.json", ORDERS_JSON.as_bytes());
+    let mut h = in_pixels(120, "orders.json", ORDERS_JSON.as_bytes());
+    h.type_keys("space T q Escape");
+    h.snapshot();
+    let area = focused_area(&h);
+    let editor = focused_editor(&h);
+
+    assert_eq!(
+        (
+            (editor.head_px, editor.head_rows),
+            strip_runs(&h, area)[..5].to_vec(),
+            strip_runs(&h, area),
+        ),
+        ((27, 2), left_runs(), strip_runs(&fresh, area)),
+    );
+}
+
+/// A caret move in a hosted query repaints its pane, though the text's editor
+/// holds still, so the frame shows what a fresh paint of the pane would.
+#[test]
+fn a_caret_move_in_a_hosted_query_repaints_its_head() {
+    let mut h = in_pixels(120, "orders.json", ORDERS_JSON.as_bytes());
+    h.type_keys("space T q i");
+    h.type_text(PAID);
+    h.type_keys("Escape");
+    h.advance_clock(TABLE_RUN_DEBOUNCE);
+    h.settle();
+    let frame = |h: &mut TestHarness| (h.stoat.render(), h.stoat.apc_scene.all_bytes());
+    frame(&mut h);
+    let steady = frame(&mut h);
+    h.type_keys("h");
+    let moved = frame(&mut h);
+    h.stoat.pane_cache.clear();
+    let repainted = frame(&mut h);
+
+    assert_ne!(steady.1, repainted.1, "the move draws the caret elsewhere");
+    assert_eq!(moved, repainted, "the moved frame matches a fresh paint");
+}
+
+/// The text paints as an unfocused pane's while its hosted query holds the
+/// keys, with no cursor line fill and no cursor, and takes both back with the
+/// keys.
+#[test]
+fn the_text_paints_unfocused_while_its_query_holds_the_keys() {
+    let mut h = shown("orders.json", ORDERS_JSON);
+    host_query(&mut h, PAID);
+    let held = cursor_row(&h);
+    h.type_keys("Escape");
+    h.snapshot();
+
+    assert_eq!(
+        (held, cursor_row(&h)),
+        (
+            "b".repeat(usize::from(focused_area(&h).width)),
+            filled(&h, 'd')
+        ),
+    );
+}
+
 /// [`ORDER`] shown in Data View under ermine_night, on a 120 by 24 harness
 /// whose stoatty reads pixel rows at a 9 by 18 px cell and the scale 1.
 ///
@@ -1914,6 +2262,123 @@ fn in_pixels(width: u16, name: &str, bytes: &[u8]) -> TestHarness {
     h.settle();
     h.snapshot();
     h
+}
+
+/// [`ORDERS_JSON`] shown as [`in_pixels`] shows a file, with the query that
+/// its data chord hosts over the text holding `query`, run, and the keys
+/// given back to the text.
+fn hosted_in_pixels(query: &str) -> TestHarness {
+    let mut h = in_pixels(120, "orders.json", ORDERS_JSON.as_bytes());
+    host_query(&mut h, query);
+    h.type_keys("Escape");
+    h.snapshot();
+    h
+}
+
+/// Gives the query that the data chord hosts over `h`'s focused text the keys,
+/// writes `text` over it, and paints a frame once its run's debounce passes,
+/// with the keys still in the query in normal mode.
+fn host_query(h: &mut TestHarness, text: &str) {
+    h.type_keys("space T q");
+    {
+        let ws = h.stoat.active_workspace();
+        let table = &ws.tables[table::query_table_id(ws).expect("a hosted query")];
+        let query = ws.buffers.get(table.query_buffer).expect("the query");
+        let mut query = query.write().expect("poisoned");
+        let len = query.rope().len();
+        query.edit(0..len, text);
+    }
+    h.settle();
+    h.advance_clock(TABLE_RUN_DEBOUNCE);
+    h.settle();
+    h.snapshot();
+}
+
+/// Each command of `h`'s scene with the nudge it draws under, each batch
+/// expanded into the single runs or bars it stands for.
+fn placed(h: &TestHarness) -> Vec<([i16; 2], Command)> {
+    let mut nudge = [0, 0];
+    unbatched(decode_stream(&h.stoat.apc_scene.all_bytes()))
+        .into_iter()
+        .filter_map(|command| match command {
+            Command::Nudge(offset) => {
+                nudge = offset;
+                None
+            },
+            command => Some((nudge, command)),
+        })
+        .collect()
+}
+
+/// Each bar of `h`'s scene whose top stands in `tops`, px down from the
+/// focused pane's top, in the order the scene draws them.
+fn bars_in(h: &TestHarness, tops: Range<i32>) -> Vec<HeadBar> {
+    let area = focused_area(h);
+    placed(h)
+        .into_iter()
+        .filter_map(|(nudge, command)| match command {
+            Command::Bar(bar) => {
+                let top = pane_px(area, bar.y, nudge);
+                let height = (i32::from(bar.height) * 18 + 8) / 16;
+                let x = bar.x - area.x as i16 * 16;
+                let read = (
+                    top,
+                    height,
+                    x,
+                    bar.width,
+                    bar.color,
+                    bar.radius,
+                    bar.corners,
+                );
+                tops.contains(&top).then_some(read)
+            },
+            _ => None,
+        })
+        .collect()
+}
+
+/// Each text run of `h`'s scene whose top stands `top` px down from the
+/// focused pane's top, as its col in sixteenths from the pane's left, its
+/// scale, its text, and its color, in the order the scene draws them.
+fn runs_at(h: &TestHarness, top: i32) -> Vec<(i16, u16, String, [u8; 3])> {
+    let area = focused_area(h);
+    placed(h)
+        .into_iter()
+        .filter_map(|(nudge, command)| match command {
+            Command::TextRun(run) if pane_px(area, run.row, nudge) == top => {
+                Some((run.col - area.x as i16 * 16, run.scale, run.text, run.color))
+            },
+            _ => None,
+        })
+        .collect()
+}
+
+/// The px down from `area`'s top, at an 18 px row and to the nearest px, of a
+/// command on `row`, in sixteenths of a row, drawn under `nudge`.
+fn pane_px(area: Rect, row: i16, nudge: [i16; 2]) -> i32 {
+    let top = (i32::from(row) * 18 + 8).div_euclid(16);
+    top + i32::from(nudge[1]) - i32::from(area.y) * 18
+}
+
+/// The sixteenths that `chars` chars advance at `scale`, signed to offset a
+/// run's col.
+fn advance(chars: usize, scale: u16) -> i16 {
+    text_run::advance_sixteenths(chars, scale) as i16
+}
+
+/// The first `count` rows of `h`'s focused pane as text, each trimmed at its
+/// end.
+fn pane_rows(h: &TestHarness, count: u16) -> Vec<String> {
+    let area = focused_area(h);
+    let buf = h.rendered_buffer();
+    (area.y..area.y + count)
+        .map(|y| {
+            let row: String = (area.left()..area.right())
+                .map(|x| buf[(x, y)].symbol())
+                .collect();
+            row.trim_end().to_string()
+        })
+        .collect()
 }
 
 /// A JSON array of `count` one-key records, one record a line.
