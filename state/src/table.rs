@@ -2915,6 +2915,7 @@ impl Job {
         } = self;
         let mut catalog = TableCatalog {
             implied: None,
+            own: None,
             sources,
             docs: RefCell::default(),
             attached: RefCell::default(),
@@ -2953,6 +2954,7 @@ impl Job {
                         },
                     },
                 };
+                catalog.own = Some(Arc::clone(&doc));
                 Some(Arc::new(DocRelation(doc)))
             },
             JobInput::Database {
@@ -3038,6 +3040,8 @@ struct Sources {
     /// The directory a relative file path reads from, that of the table's own
     /// file or database.
     dir: PathBuf,
+    /// The path of the table's own file, `None` for a database's table.
+    own: Option<PathBuf>,
     /// The path and the text of each open buffer of a data file.
     buffers: Vec<(PathBuf, Rope)>,
     /// The workspace's files as the file finder last listed them, which spares
@@ -3141,13 +3145,15 @@ impl RunContext<'_> {
     /// database. A database's table attaches its own database beside the
     /// workspace's, so a name reaches its other relations.
     fn sources(&self, source: &TableSource) -> Sources {
-        let own = match source {
-            TableSource::File { buffer, .. } => self.buffers.path_for(*buffer),
+        let file = source
+            .buffer()
+            .and_then(|buffer| self.buffers.path_for(buffer));
+        let dir = match source {
+            TableSource::File { .. } => file,
             TableSource::Database { path, .. } => Some(path.as_path()),
-        };
-        let dir = own
-            .and_then(Path::parent)
-            .map_or_else(|| self.root.to_path_buf(), Path::to_path_buf);
+        }
+        .and_then(Path::parent)
+        .map_or_else(|| self.root.to_path_buf(), Path::to_path_buf);
         let buffers = self
             .buffers
             .open_paths()
@@ -3169,6 +3175,7 @@ impl RunContext<'_> {
         Sources {
             root: self.root.to_path_buf(),
             dir,
+            own: file.map(Path::to_path_buf),
             buffers,
             files: self.files.cloned(),
             fs: Arc::clone(self.fs),
@@ -3221,7 +3228,10 @@ impl Sink {
 /// before the catalog sees it.
 ///
 /// A file an open buffer holds reads from the buffer's text, so a query
-/// follows unsaved edits as the table's own document does.
+/// follows unsaved edits as the table's own document does. The table's own
+/// file, read with no option, is the table's own document, so the rows a
+/// query reads from it are nodes of the document the table and its text
+/// hold, and a write computed over them can apply.
 ///
 /// A database opens at the first name that reaches it and stays open until
 /// the run's plan drops, so no table holds a database between runs. A name
@@ -3230,6 +3240,8 @@ struct TableCatalog {
     /// The table's own source, which a query with no `from` reads, `None` for
     /// a database that holds no relation.
     implied: Option<Arc<dyn Relation>>,
+    /// The document of the table's own file, `None` for a database's table.
+    own: Option<Arc<Doc>>,
     sources: Sources,
     /// Each document a source read, by its path and its CSV options, kept for
     /// the rest of the run so a file two sources read parses once.
@@ -3241,6 +3253,13 @@ struct TableCatalog {
 impl TableCatalog {
     /// The document of the data file at `path`, read with `options`.
     fn doc(&self, path: &Path, options: &[SourceOption]) -> Result<Arc<Doc>, SourceError> {
+        if options.is_empty()
+            && self.sources.own.as_deref() == Some(path)
+            && let Some(own) = &self.own
+        {
+            return Ok(Arc::clone(own));
+        }
+
         let name = self.sources.shown(path);
         let format = source_format(path)
             .ok_or_else(|| SourceError::Failed(format!("no table format for {name}")))?;
@@ -4833,6 +4852,7 @@ mod tests {
         Sources {
             root: PathBuf::new(),
             dir: PathBuf::new(),
+            own: None,
             buffers: Vec::new(),
             files: None,
             fs: Arc::new(FakeFs::new()),
@@ -5318,6 +5338,7 @@ mod tests {
     fn a_file_source_refuses_a_guessed_json_text() {
         let catalog = TableCatalog {
             implied: None,
+            own: None,
             sources: Sources {
                 root: PathBuf::from("/w"),
                 dir: PathBuf::from("/w"),
@@ -5358,6 +5379,7 @@ mod tests {
     fn a_csv_source_reads_by_its_own_delimiter_unless_given_one() {
         let catalog = TableCatalog {
             implied: None,
+            own: None,
             sources: Sources {
                 root: PathBuf::from("/w"),
                 dir: PathBuf::from("/w"),
@@ -5383,6 +5405,37 @@ mod tests {
             [columns(&[]), columns(&[comma]), columns(&[])],
             ["id name", "id;name", "id name"],
         );
+    }
+
+    /// The table's own file with no option reads as the table's own document,
+    /// and given an option it reads from its text again.
+    #[test]
+    fn the_tables_own_file_is_its_document_unless_given_an_option() {
+        let own = csv(SALES);
+        let catalog = TableCatalog {
+            implied: None,
+            own: Some(Arc::clone(&own)),
+            sources: Sources {
+                dir: PathBuf::from("/w"),
+                own: Some(PathBuf::from("/w/sales.csv")),
+                buffers: vec![(PathBuf::from("/w/sales.csv"), Rope::from(SALES))],
+                ..sources()
+            },
+            docs: RefCell::default(),
+            attached: RefCell::default(),
+        };
+        let comma = SourceOption {
+            name: "delimiter".to_string(),
+            value: Value::Str(Arc::from(",")),
+            span: Span::new(0, 0),
+        };
+        let reads_own = |options: &[SourceOption]| {
+            catalog
+                .doc(Path::new("/w/sales.csv"), options)
+                .map(|doc| Arc::ptr_eq(&doc, &own))
+        };
+
+        assert_eq!([reads_own(&[]), reads_own(&[comma])], [Ok(true), Ok(false)]);
     }
 
     /// Each format reads its text, a CSV text whose cells stand apart by tabs
@@ -5546,6 +5599,7 @@ mod tests {
         }
         TableCatalog {
             implied: Some(Arc::new(DocRelation(csv(SALES)))),
+            own: None,
             sources: Sources {
                 root: PathBuf::from("/w"),
                 fs: Arc::new(fs),

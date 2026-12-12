@@ -382,6 +382,48 @@ fn a_set_preview_carries_the_version_of_the_buffer_it_read() {
     assert_eq!((version > 0, revision), (true, Some(version)));
 }
 
+/// A query that reads the table's own file by its path reads the document
+/// the table holds, so its rows are nodes of the document the file's text
+/// marks come from.
+#[test]
+fn a_query_from_its_own_file_keeps_the_tables_document() {
+    let mut h = shown_table("orders.json", ORDERS_JSON, 24);
+    let buffer = source_buffer(focused_table(&h));
+    set_query(&h, "from \"orders.json\" | filter status == \"paid\"");
+    h.settle();
+    h.advance_clock(table::TABLE_RUN_DEBOUNCE);
+
+    let held = h
+        .stoat
+        .active_workspace()
+        .structured
+        .latest(buffer)
+        .map(|(_, doc)| doc);
+    let rows = &focused_table(&h).result.rows;
+    let shared: Vec<bool> = rows
+        .iter()
+        .map(|row| {
+            row.origin
+                .as_ref()
+                .zip(held)
+                .is_some_and(|(node, doc)| Arc::ptr_eq(node.doc(), doc))
+        })
+        .collect();
+    let paths: Vec<String> = rows
+        .iter()
+        .filter_map(|row| row.origin.as_ref())
+        .map(|node| node.path())
+        .collect();
+
+    assert_eq!(
+        (shared, paths),
+        (
+            vec![true, true],
+            vec!["$[0]".to_string(), "$[2]".to_string()]
+        ),
+    );
+}
+
 #[test]
 fn source_formats_read_through_one_gz() {
     let found = [
