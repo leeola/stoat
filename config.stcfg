@@ -899,10 +899,14 @@ on init {
 #   blame          the focused pane shows the Blame Column
 #   blame_card     the Blame Card shows, which Escape closes
 #   tabular        the focused file has a data extension (csv, tsv, json,
-#                  jsonc, json5, ndjson, jsonl, ron, yaml, yml)
+#                  jsonc, json5, ndjson, jsonl, ron, yaml, yml), which a
+#                  query hosted over the file's text reads too while it has
+#                  the keys
 #   table_focus    the part of the focused table view that takes the keys,
 #                  grid, query, menu, cell, or catalog, absent with no table
-#                  focused
+#                  focused. Over a structured text pane that hosts a query it
+#                  reads grid, query, or menu, grid while the text has the
+#                  keys
 #   table_layout   the focused table view's layout, grid or tree, absent with
 #                  no table focused
 #   table_catalog  the focused table view draws its catalog panel
@@ -1917,6 +1921,12 @@ on key {
     view == table && table_focus == query && table_catalog && mode == normal {
         Tab -> TableFocusCatalog() "catalog";
     }
+    # A structured text pane's query, which space T q gives the keys, hands
+    # them back to the text.
+    view == file && table_focus == query && mode == normal {
+        Escape -> TableFocusGrid() "text";
+        Tab -> TableFocusGrid() "text";
+    }
     # The catalog panel's foot lists the labeled bindings of this block in
     # their order here. The modal guard keeps the panel's keys from running
     # under a confirm that opens over the panel.
@@ -2438,6 +2448,7 @@ on key {
         v -> [ToggleViewFormat(), SetMode(normal)] "view format";
         s -> [SortKeys(), SetMode(normal)] "sort keys";
         f -> [Format(), SetMode(normal)] "format file";
+        q -> [TableFocusQuery(), SetMode(normal)] "query";
     }
     # The goto chord. `a` mirrors the normal-mode `g a` so both spellings of
     # goto reach the last buffer, and n/p repeat the change hops that the

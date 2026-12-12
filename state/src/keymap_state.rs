@@ -9,7 +9,7 @@ use crate::{
     lsp::{LspSymbolKind, registry::LspRegistry},
     pane::{FocusTarget, Placement, View},
     rebase::RebasePause,
-    table::{GridSpot, TableFocus, TableLayout, TableState},
+    table::{self, GridSpot, TableFocus, TableLayout, TableState},
     workspace::{self, Workspace},
 };
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
@@ -96,6 +96,10 @@ pub struct Flags {
     /// Which part of the focused table view takes the keys, `grid`, `query`,
     /// `menu`, `cell`, or `catalog`, or `None` with no table focused. See
     /// [`TableState::focus`].
+    ///
+    /// A Structured Text pane that hosts a query reads the focus of the table
+    /// behind its text, `grid` while the text takes the keys. See
+    /// [`table::query_table_id`].
     pub(crate) table_focus: Option<&'static str>,
     /// The focused table view's layout, `grid` or `tree`, or `None` with no
     /// table focused. See [`TableState::layout`].
@@ -182,13 +186,15 @@ impl Flags {
             walkthrough: ws.walkthrough.is_some(),
             checkout: ws.review_walk.is_some(),
             trail: ws.trail.as_ref().and_then(|trail| trail.phase()),
-            table_focus: ws.focused_table().map(|table| match table.focus {
-                TableFocus::Grid => "grid",
-                TableFocus::Query => "query",
-                TableFocus::Menu => "menu",
-                TableFocus::Cell => "cell",
-                TableFocus::Catalog => "catalog",
-            }),
+            table_focus: table::query_table_id(ws)
+                .and_then(|id| ws.tables.get(id))
+                .map(|table| match table.focus {
+                    TableFocus::Grid => "grid",
+                    TableFocus::Query => "query",
+                    TableFocus::Menu => "menu",
+                    TableFocus::Cell => "cell",
+                    TableFocus::Catalog => "catalog",
+                }),
             table_layout: ws.focused_table().map(|table| match table.layout {
                 TableLayout::Grid => "grid",
                 TableLayout::Tree => "tree",
@@ -280,7 +286,8 @@ pub struct StoatKeymapState<'a> {
     /// so a bare `trail` reads false.
     trail: Option<StateValue>,
     /// Which part of the focused table view takes the keys, `grid`, `query`,
-    /// `menu`, `cell`, or `catalog`. Absent with no table focused, so a bare
+    /// `menu`, `cell`, or `catalog`, or of the table behind a Structured Text
+    /// pane that hosts a query. Absent with neither focused, so a bare
     /// `table_focus` reads false.
     table_focus: Option<StateValue>,
     /// The focused table view's layout, `grid` or `tree`. Absent with no table
@@ -645,11 +652,12 @@ pub fn focused_pane_pinned(ws: &Workspace) -> bool {
 ///
 /// A changes view resolves to its focused excerpt, so the editor's chords,
 /// staging keys included, bind there, and a table view to its query's editor
-/// or its cell editor while either holds the focus. `None` when the focused
-/// pane shows no editor or its editor is gone.
+/// or its cell editor while either holds the focus. An editor resolves to the
+/// query hosted behind its text while the query holds the focus. `None` when
+/// the focused pane shows no editor or its editor is gone.
 pub fn resolve_focus(ws: &Workspace) -> Option<(&EditorState, BufferId)> {
     let editor_id = match ws.panes.pane(ws.panes.focus()).view {
-        View::Editor(editor_id) => editor_id,
+        View::Editor(editor_id) => ws.pane_editor(editor_id),
         View::DiffChanges(id) => ws.diff_changes_views.get(id)?.focused_excerpt()?.editor_id,
         View::Table(id) => ws.tables.get(id)?.focused_editor()?,
         _ => return None,
@@ -752,7 +760,8 @@ pub fn focus_flags(
     let tabular = ws
         .buffers
         .path_for(buffer_id)
-        .is_some_and(|path| DataFormat::of(path).is_some());
+        .is_some_and(|path| DataFormat::of(path).is_some())
+        || hosted_query_has_keys(ws);
     FocusFlags {
         lsp,
         lang,
@@ -765,6 +774,20 @@ pub fn focus_flags(
         blame,
         tabular,
     }
+}
+
+/// Whether the focused split pane shows a Structured Text whose hosted query
+/// has the keys.
+///
+/// The query's scratch buffer has no path, so the data file's flag reads
+/// through the pane's own editor and the data chord still opens from the query.
+fn hosted_query_has_keys(ws: &Workspace) -> bool {
+    let View::Editor(editor) = ws.panes.pane(ws.panes.focus()).view else {
+        return false;
+    };
+    table::hosted(ws, editor)
+        .and_then(|id| ws.tables.get(id))
+        .is_some_and(|table| table.focus != TableFocus::Grid)
 }
 
 /// Whether the row of `editor`'s cursor opens with one of `tokens`, read

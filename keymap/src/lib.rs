@@ -4858,6 +4858,49 @@ mod tests {
         );
     }
 
+    #[test]
+    fn the_data_submenu_binds_q() {
+        let config = parse_config(DEFAULT_KEYMAP);
+        let keymap = Keymap::compile(&config);
+
+        let space_data = TestState::new().set("mode", StateValue::String("space_data".into()));
+        let q = keymap
+            .lookup(
+                &space_data,
+                &key_event(KeyCode::Char('q'), KeyModifiers::NONE),
+            )
+            .expect("q is bound in space_data");
+
+        assert_eq!(
+            q.iter()
+                .map(|action| action.name.as_str())
+                .collect::<Vec<_>>(),
+            ["TableFocusQuery", "SetMode"],
+        );
+    }
+
+    /// Escape and Tab in the normal mode of a query hosted over a structured
+    /// file's text give the keys back to the text.
+    #[test]
+    fn escape_and_tab_in_a_hosted_query_give_the_text_the_keys() {
+        let keymap = Keymap::compile(&parse_config(DEFAULT_KEYMAP));
+        let state = TestState::new()
+            .set("mode", StateValue::String("normal".into()))
+            .set("view", StateValue::String("file".into()))
+            .set("pane", StateValue::String("editor".into()))
+            .set("table_focus", StateValue::String("query".into()));
+        let names = [KeyCode::Esc, KeyCode::Tab].map(|code| {
+            keymap
+                .lookup(&state, &key_event(code, KeyModifiers::NONE))
+                .expect("the key is bound in the hosted query")
+                .iter()
+                .map(|action| action.name.clone())
+                .collect::<Vec<_>>()
+        });
+
+        assert_eq!(names, [["TableFocusGrid"], ["TableFocusGrid"]]);
+    }
+
     /// A bare `=` formats the selection, which a language server serves,
     /// while the data menu's `f` formats a whole data file without one.
     #[test]

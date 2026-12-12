@@ -43,7 +43,7 @@ use crate::{
     ssh::RemoteTarget,
     structured::StructuredDocs,
     syntax_parse::{ParseJobOutput, parse_buffer_step},
-    table::{TableId, TableState, relation::RelationRef},
+    table::{self, TableFocus, TableId, TableState, relation::RelationRef},
     term_session::{TermId, TermSession, ViewLocation},
     walkthrough::run::SlideParts,
     workspace::diff::{
@@ -883,6 +883,18 @@ impl Workspace {
         self.tables.get_mut(id)
     }
 
+    /// The editor that takes the keys of a pane that shows `editor`.
+    ///
+    /// The query [`table::hosted`] behind a Structured Text editor takes them
+    /// while it holds the focus, and the text keeps its own cursor and mode
+    /// under it. Any other editor takes its own keys.
+    pub fn pane_editor(&self, editor: EditorId) -> EditorId {
+        table::hosted(self, editor)
+            .and_then(|id| self.tables.get(id))
+            .filter(|table| table.focus == TableFocus::Query)
+            .map_or(editor, |table| table.query_editor)
+    }
+
     /// The changes view the focused split pane shows, or `None` when focus sits
     /// on a dock or the focused pane shows something else.
     pub fn focused_diff_changes_id(&self) -> Option<DiffChangesId> {
@@ -1197,8 +1209,10 @@ impl Workspace {
     ///
     /// A run pane counts through its input editor, a changes view through its
     /// focused excerpt, so an empty stack has none, and a table view through its
-    /// query or its cell editor while either holds the focus. A modal or a
-    /// paused rebase takes input ahead of the pane but is not part of it, so
+    /// query or its cell editor while either holds the focus. An editor counts
+    /// through the query hosted behind its text while the query holds the
+    /// focus, as [`Self::pane_editor`] answers. A modal or a paused rebase
+    /// takes input ahead of the pane but is not part of it, so
     /// [`crate::app::Stoat::focused_editor_ids`] checks those first.
     pub fn focused_editor(&self) -> Option<(EditorId, BufferId)> {
         let view = match self.focus {
@@ -1206,7 +1220,10 @@ impl Workspace {
             FocusTarget::Dock(dock_id) => &self.docks.get(dock_id)?.view,
         };
         match view {
-            View::Editor(id) => Some((*id, self.editors.get(*id)?.buffer_id)),
+            View::Editor(id) => {
+                let editor = self.pane_editor(*id);
+                Some((editor, self.editors.get(editor)?.buffer_id))
+            },
             View::Run(id) => {
                 let input = &self.runs.get(*id)?.input;
                 Some((input.editor_id, input.buffer_id))

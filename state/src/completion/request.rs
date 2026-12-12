@@ -948,7 +948,14 @@ fn insert_mode_in_editor_pane(stoat: &Stoat) -> bool {
         return false;
     };
     let pane_id = ws.panes.focus();
-    matches!(ws.panes.pane(pane_id).view, View::Editor(_))
+    // A query hosted behind a Structured Text pane takes the keys while the
+    // pane still shows the text, and the reads below take the pane's editor,
+    // so completion arms only where the two agree, as a table view's query
+    // arms none.
+    match ws.panes.pane(pane_id).view {
+        View::Editor(editor_id) => ws.pane_editor(editor_id) == editor_id,
+        _ => false,
+    }
 }
 
 /// The focused editor's [`EditorSnapshot`], or `None` when the focus is not an

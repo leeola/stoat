@@ -5388,8 +5388,8 @@ impl Stoat {
     }
 
     /// Absolute terminal cell `(col, row)` of the primary cursor when the
-    /// focused pane is a document editor, a changes view, or a table view whose
-    /// query holds the focus, else `None`.
+    /// focused pane is a document editor, a changes view, or a table view or a
+    /// Structured Text whose query holds the focus, else `None`.
     ///
     /// Returns the position render's `render_editor_with_overlay`
     /// recorded while painting the current frame, so it is exactly where the
@@ -5417,7 +5417,7 @@ impl Stoat {
             return None;
         }
         let pane_editor = match focused_pane.view {
-            View::Editor(id) => id,
+            View::Editor(id) => ws.pane_editor(id),
             View::DiffChanges(id) => ws.diff_changes_views.get(id)?.focused_excerpt()?.editor_id,
             View::Table(id) => ws.tables.get(id)?.focused_editor()?,
             _ => return None,
@@ -7480,7 +7480,10 @@ pub fn focused_editor_mut(stoat: &mut Stoat) -> Option<&mut EditorState> {
         },
     };
     match view {
-        View::Editor(id) => ws.editors.get_mut(id),
+        View::Editor(id) => {
+            let editor_id = ws.pane_editor(id);
+            ws.editors.get_mut(editor_id)
+        },
         View::DiffChanges(id) => {
             let editor_id = ws.diff_changes_views.get(id)?.focused_excerpt()?.editor_id;
             ws.editors.get_mut(editor_id)
@@ -7496,7 +7499,8 @@ pub fn focused_editor_mut(stoat: &mut Stoat) -> Option<&mut EditorState> {
 /// The editor that the focused split pane's editing keys act on, and the buffer
 /// it shows.
 ///
-/// A plain editor pane answers its editor. A changes view answers its focused
+/// A plain editor pane answers its editor, or the query hosted behind its text
+/// while the query holds the focus. A changes view answers its focused
 /// excerpt's editor, folded or not, so an edit there changes the excerpt's
 /// file. A table view answers its query's editor or its cell editor while
 /// either holds the focus. A run pane's input editor and a dock take no editing
@@ -7508,7 +7512,10 @@ pub fn focused_editor_mut(stoat: &mut Stoat) -> Option<&mut EditorState> {
 ///   reword and a focused dock.
 pub fn pane_editor_ids(ws: &Workspace) -> Option<(EditorId, BufferId)> {
     match ws.panes.pane(ws.panes.focus()).view {
-        View::Editor(id) => Some((id, ws.editors.get(id)?.buffer_id)),
+        View::Editor(id) => {
+            let id = ws.pane_editor(id);
+            Some((id, ws.editors.get(id)?.buffer_id))
+        },
         View::DiffChanges(id) => {
             let excerpt = ws.diff_changes_views.get(id)?.focused_excerpt()?;
             Some((excerpt.editor_id, excerpt.buffer_id))

@@ -44,6 +44,10 @@ pub(super) const NO_DATA_VIEW: &str = "no data view for this file";
 /// whose Data View is its grid alone.
 const ONE_VIEW: &str = "one view for this file";
 
+/// The status of the query key on a focus with no table and no Structured Text
+/// in Data View to host a query.
+const NO_QUERY: &str = "no query for this file";
+
 /// Switch the focused CSV or TSV file between its table and its text, or open
 /// a table view over the focused JSON, NDJSON, RON, or YAML file's editor and
 /// close a focused one back to the view it covers.
@@ -119,7 +123,11 @@ pub(super) fn toggle_table(stoat: &mut Stoat) -> UpdateEffect {
 /// behind the text.
 /// A file that already shows `to` stays as it is, and a focus that shows no
 /// data file sets a status that says so.
+///
+/// A query hosted behind the focused text gives the keys back to the text
+/// first, so the switch reads the file rather than the query.
 pub(super) fn set_presentation(stoat: &mut Stoat, to: Option<Presentation>) -> UpdateEffect {
+    leave_query(stoat);
     let focused = stoat
         .focused_presentation()
         .zip(stoat.active_workspace().focused_buffer());
@@ -177,29 +185,94 @@ pub(super) fn edit_query(stoat: &mut Stoat) -> UpdateEffect {
     type_into_query(stoat, usize::MAX)
 }
 
-/// Give the focused table's query the keys in normal mode.
+/// Give the focused table's query the keys in normal mode, or the query of the
+/// focused Structured Text.
+///
+/// A JSON, NDJSON, RON, or YAML editor in Data View hosts the query of the
+/// table parked behind its text, which the first focus parks there. The text
+/// keeps its own cursor and mode under the query. Any other focus sets a status
+/// that says it has no query.
 pub(super) fn focus_query(stoat: &mut Stoat) -> UpdateEffect {
-    let Some(table) = stoat.active_workspace_mut().focused_table_mut() else {
-        return UpdateEffect::None;
+    if let Some(table) = stoat.active_workspace_mut().focused_table_mut() {
+        // The grid waits under the query, so the chord mode that reached this
+        // key would come back with it.
+        table.mode = "normal".to_string();
+        table.focus = TableFocus::Query;
+        stoat.set_focused_mode("normal".to_string());
+        return UpdateEffect::Redraw;
+    }
+
+    leave_query(stoat);
+    let structured = stoat.focused_presentation().is_some_and(|(format, shown)| {
+        format.kind() == DataKind::StructuredText && shown == Presentation::DataView
+    });
+    let executor = stoat.executor.clone();
+    let ws = stoat.active_workspace_mut();
+    let editor = match (ws.focus, &ws.panes.pane(ws.panes.focus()).view) {
+        (FocusTarget::SplitPane, View::Editor(editor)) if structured => Some(*editor),
+        _ => None,
+    };
+
+    // The text waits under the query, so the chord mode that reached this key
+    // would come back with it.
+    let hosted = editor.and_then(|editor| {
+        if let Some(text) = ws.editors.get_mut(editor) {
+            text.mode = "normal".to_string();
+        }
+        table::host_query(ws, executor, editor)
+    });
+    let Some(table) = hosted.and_then(|id| ws.tables.get_mut(id)) else {
+        stoat.set_status(NO_QUERY);
+        return UpdateEffect::Redraw;
     };
     table.focus = TableFocus::Query;
     stoat.set_focused_mode("normal".to_string());
     UpdateEffect::Redraw
 }
 
-/// Leave the focused table's query in normal mode and give the grid the keys.
+/// Leave the focused table's query in normal mode and give the grid the keys,
+/// or give the keys of a Structured Text pane back to its text from the query
+/// it hosts.
 ///
 /// The mode is set while the query still holds the focus, so it lands on the
-/// query's editor rather than on the grid.
+/// query's editor rather than on the grid or the text.
 pub(crate) fn focus_grid(stoat: &mut Stoat) -> UpdateEffect {
-    if stoat.active_workspace().focused_table().is_none() {
+    let Some(id) = table::query_table_id(stoat.active_workspace()) else {
         return UpdateEffect::None;
-    }
+    };
     stoat.set_focused_mode("normal".to_string());
-    if let Some(table) = stoat.active_workspace_mut().focused_table_mut() {
+    if let Some(table) = stoat.active_workspace_mut().tables.get_mut(id) {
         table.focus = TableFocus::Grid;
     }
     UpdateEffect::Redraw
+}
+
+/// Give the focused Structured Text's keys back to its text from the query
+/// hosted behind it, leaving the query in normal mode.
+///
+/// A view switch reads the file the pane shows, which the query's scratch
+/// buffer is not, so each switch calls this first. A table view keeps its
+/// focus.
+fn leave_query(stoat: &mut Stoat) {
+    let ws = stoat.active_workspace_mut();
+    let FocusTarget::SplitPane = ws.focus else {
+        return;
+    };
+    let View::Editor(editor) = ws.panes.pane(ws.panes.focus()).view else {
+        return;
+    };
+    let Some(table) = table::hosted(ws, editor).and_then(|id| ws.tables.get_mut(id)) else {
+        return;
+    };
+    if !matches!(table.focus, TableFocus::Query | TableFocus::Menu) {
+        return;
+    }
+
+    table.focus = TableFocus::Grid;
+    let query = table.query_editor;
+    if let Some(query) = ws.editors.get_mut(query) {
+        query.mode = "normal".to_string();
+    }
 }
 
 /// Leave the focused table's query in normal mode and give its catalog panel
@@ -412,7 +485,11 @@ pub(crate) fn set_layout(stoat: &mut Stoat, layout: TableLayout) -> UpdateEffect
 /// takes the cell of the tree row's value, and the text cursor goes to the
 /// first byte of the value under the grid's cursor. A value the table's
 /// query left out leaves the cursor of the next view where it was.
+///
+/// A query hosted behind the focused text gives the keys back to the text
+/// first, and the tree that opens shows that query.
 pub(super) fn cycle_view(stoat: &mut Stoat) -> UpdateEffect {
+    leave_query(stoat);
     let table = stoat
         .active_workspace()
         .focused_table()
@@ -1012,6 +1089,9 @@ fn write_at_cursor(
 /// Apply the edit `edit` computes from the focused table's query text as one
 /// edit of its query buffer, which the next pump reads and runs.
 ///
+/// The table is the one [`table::query_table_id`] answers, so the query hosted
+/// behind a focused Structured Text takes the edit too.
+///
 /// An `Err` from `edit` is a status that says why it wrote nothing. No undo
 /// group is open on the query while the grid or the Column Menu takes the
 /// keys, so the edit is one undo step of its own. An edit that changes
@@ -1021,8 +1101,8 @@ fn write_query(
     edit: impl FnOnce(&str, &Query) -> Result<TextEdit, &'static str>,
 ) -> UpdateEffect {
     let ws = stoat.active_workspace();
-    let Some(query) = ws
-        .focused_table()
+    let Some(query) = table::query_table_id(ws)
+        .and_then(|id| ws.tables.get(id))
         .and_then(|table| ws.buffers.get(table.query_buffer))
     else {
         return UpdateEffect::None;
@@ -1063,9 +1143,12 @@ fn add_step_and_type(stoat: &mut Stoat, step: &str, hole: usize) -> UpdateEffect
 
 /// Give the focused table's query the keys in insert mode, with its cursor at
 /// offset `at` of its text, or at its end for an offset past it.
+///
+/// The table is the one [`table::query_table_id`] answers, as for
+/// [`write_query`].
 fn type_into_query(stoat: &mut Stoat, at: usize) -> UpdateEffect {
     let ws = stoat.active_workspace_mut();
-    let Some(table) = ws.focused_table_mut() else {
+    let Some(table) = table::query_table_id(ws).and_then(|id| ws.tables.get_mut(id)) else {
         return UpdateEffect::None;
     };
     table.focus = TableFocus::Query;
@@ -1083,13 +1166,16 @@ fn type_into_query(stoat: &mut Stoat, at: usize) -> UpdateEffect {
 
 /// Run `step` on the focused table's query buffer, and redraw when it answers
 /// that it found an edit to undo or redo.
+///
+/// The table is the one [`table::query_table_id`] answers, as for
+/// [`write_query`].
 fn step_query_history(
     stoat: &mut Stoat,
     step: impl FnOnce(&mut TextBuffer) -> bool,
 ) -> UpdateEffect {
     let ws = stoat.active_workspace();
-    let Some(query) = ws
-        .focused_table()
+    let Some(query) = table::query_table_id(ws)
+        .and_then(|id| ws.tables.get(id))
         .and_then(|table| ws.buffers.get(table.query_buffer))
     else {
         return UpdateEffect::None;

@@ -28,7 +28,7 @@ use crate::{
         kit::{self, KIT_SOURCE},
         pending::Pending,
     },
-    pane::{PaneId, View},
+    pane::{FocusTarget, PaneId, View},
     paths,
     picker::RowMetrics,
     structured::{SharedDoc, StructuredDocs},
@@ -1025,11 +1025,14 @@ pub struct TableState {
     pub covered: Option<View>,
     /// Whether the table left its pane for the editor it covers.
     ///
-    /// A parked table keeps its query, its sort, and its layout, and runs
-    /// nothing, until it takes the pane back. A csv or tsv file's table
-    /// returns once its buffer presents as Data View again, and a JSON,
-    /// NDJSON, RON, or YAML file's once a view of the file opens over the
-    /// editor.
+    /// A parked table keeps its query, its sort, and its layout until it
+    /// takes the pane back. A csv or tsv file's table returns once its buffer
+    /// presents as Data View again, and a JSON, NDJSON, RON, or YAML file's
+    /// once a view of the file opens over the editor.
+    ///
+    /// A parked table runs nothing, except a JSON, NDJSON, RON, or YAML
+    /// file's while the query it hosts over the text holds the keys or any
+    /// text. See [`hosted`].
     pub parked: bool,
     /// The keymap mode of the grid's keys, `normal` when the table opens. The
     /// query's editor keeps a mode of its own.
@@ -2223,6 +2226,26 @@ impl TableState {
         if !self.result.running {
             self.clamp_tree();
         }
+    }
+
+    /// Whether the table runs nothing on this pump.
+    ///
+    /// A parked table rests until it takes its pane back. A JSON, NDJSON, RON,
+    /// or YAML file's parked table also runs while its query holds the keys or
+    /// any text, since that query works over the text it is [`hosted`] behind.
+    fn rests(&self, buffers: &BufferRegistry) -> bool {
+        if !self.parked {
+            return false;
+        }
+        if !self.source.structured() {
+            return true;
+        }
+
+        let blank = buffers.get(self.query_buffer).is_none_or(|query| {
+            let query = query.read().expect("buffer poisoned");
+            query.rope().chars().all(char::is_whitespace)
+        });
+        self.focus == TableFocus::Grid && blank
     }
 
     /// Reads the `query` buffer's text once its version moved since the last
@@ -3680,10 +3703,12 @@ fn drop_stranded_tables(ws: &mut Workspace) -> bool {
 /// starts a run for each table whose buffer or query changed since its last
 /// run, and takes in what the runs have sent.
 ///
-/// A parked table runs nothing until it returns to its pane. A file's table of
-/// the active tab whose buffer has left the registry closes back to the view
-/// it covered, and one elsewhere stays as it is. A table whose run over the
-/// current text has ended moves its cursor to its [`TableState::seek`].
+/// A parked table runs nothing until it returns to its pane, except a JSON,
+/// NDJSON, RON, or YAML file's while its query holds the keys or any text. A
+/// file's table of the active tab whose buffer has left the registry closes
+/// back to the view it covered, and one elsewhere stays as it is. A table
+/// whose run over the current text has ended moves its cursor to its
+/// [`TableState::seek`].
 ///
 /// A cell editor lives only while its table gives it the keys. A press on the
 /// table or a palette action can give them to another part, and the editor of
@@ -3759,7 +3784,11 @@ pub fn pump_tables(stoat: &mut Stoat) -> bool {
         yaml: data_yaml::grammar(language_registry),
         structured: &ws.structured,
     };
-    for table in ws.tables.values_mut().filter(|table| !table.parked) {
+    for table in ws
+        .tables
+        .values_mut()
+        .filter(|table| !table.rests(&ws.buffers))
+    {
         let source = match table.source.buffer().map(|id| ws.buffers.get(id)) {
             Some(None) => continue,
             source => source.flatten(),
@@ -4461,6 +4490,43 @@ pub fn hosted(ws: &Workspace, editor: EditorId) -> Option<TableId> {
         .iter()
         .find(|(_, table)| table.parked && table.source.structured() && table.covered == covered)
         .map(|(id, _)| id)
+}
+
+/// The table that holds the query of `editor`, the editor of a JSON, NDJSON,
+/// RON, or YAML file, parking a new table of the file behind it when none is
+/// [`hosted`] there.
+///
+/// Answers `None` for the editor of any other file.
+pub fn host_query(ws: &mut Workspace, executor: Executor, editor: EditorId) -> Option<TableId> {
+    if let Some(id) = hosted(ws, editor) {
+        return Some(id);
+    }
+
+    let buffer = ws.editors.get(editor)?.buffer_id;
+    let path = ws.buffers.path_for(buffer)?;
+    let format = source_format(path).filter(|format| format.structured())?;
+    let name = path.file_name()?.to_string_lossy().into_owned();
+    let source = TableSource::File { buffer, format };
+    let id = insert_table(ws, executor, source, name, Some(View::Editor(editor)));
+    ws.tables[id].parked = true;
+    Some(id)
+}
+
+/// The table whose query the focused split pane edits, the table view the
+/// pane shows or the table [`hosted`] behind the Structured Text it shows.
+///
+/// A dock, or a pane that shows anything else, answers `None`.
+pub fn query_table_id(ws: &Workspace) -> Option<TableId> {
+    if let Some(id) = ws.focused_table_id() {
+        return Some(id);
+    }
+    let FocusTarget::SplitPane = ws.focus else {
+        return None;
+    };
+    match ws.panes.pane(ws.panes.focus()).view {
+        View::Editor(editor) => hosted(ws, editor),
+        _ => None,
+    }
 }
 
 /// Close the table that pane `pane_id` shows and put back the view it

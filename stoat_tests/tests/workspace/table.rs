@@ -42,8 +42,8 @@ use stoat::{
 };
 use stoat_action::{
     CycleDataView, GotoLastAccessed, NewTab, ShowDataView, ShowText, SplitRight, TableCatalogDrop,
-    TableDown, TableDropAccept, TableFocusCatalog, TableRedoQuery, TableToggleLayout, TableView,
-    ToggleDataView,
+    TableDown, TableDropAccept, TableEditQuery, TableFocusCatalog, TableFocusQuery,
+    TableFormatQuery, TableRedoQuery, TableToggleLayout, TableUndoQuery, TableView, ToggleDataView,
 };
 use stoat_config::DataOpen;
 
@@ -868,6 +868,212 @@ fn parked_flags(h: &TestHarness) -> Vec<bool> {
         .values()
         .map(|table| table.parked)
         .collect()
+}
+
+const PAID: &str = "filter status == \"paid\"";
+
+/// The data chord's `q` gives the keys of a JSON file's text to the query of a
+/// table it parks behind the text, so the keys typed there write the query and
+/// leave the file as it was.
+#[test]
+fn the_data_chord_q_focuses_a_query_over_structured_text() {
+    let (h, editor, buffer) = hosted_query(PAID);
+    let table = hosted_table(&h, editor);
+
+    assert_eq!(
+        (
+            focused_view(&h),
+            table.parked,
+            table.focus,
+            buffer_text(&h, table.query_buffer),
+            buffer_text(&h, buffer),
+        ),
+        (
+            View::Editor(editor),
+            true,
+            TableFocus::Query,
+            PAID.to_string(),
+            ORDERS_JSON.to_string(),
+        ),
+    );
+}
+
+/// Escape in the hosted query's normal mode gives the keys back to the text,
+/// whose cursor deletes the file's first character while the query keeps its
+/// text.
+#[test]
+fn escape_returns_the_keys_to_the_text() {
+    let (mut h, editor, buffer) = hosted_query(PAID);
+    h.type_keys("Escape d");
+    let table = hosted_table(&h, editor);
+
+    assert_eq!(
+        (
+            buffer_text(&h, buffer),
+            buffer_text(&h, table.query_buffer),
+            table.focus,
+        ),
+        (
+            ORDERS_JSON[1..].to_string(),
+            PAID.to_string(),
+            TableFocus::Grid,
+        ),
+    );
+}
+
+/// The parked table behind the text runs its query while the query holds the
+/// keys, blank or not, and while it holds text once the text has the keys.
+#[test]
+fn a_hosted_query_runs_while_parked() {
+    let mut h = TestHarness::default();
+    let editor = open(&mut h, "orders.json", ORDERS_JSON);
+    h.type_keys("space T q");
+    h.settle();
+    let blank = hosted_table(&h, editor).result.rows.len();
+    h.type_keys("i");
+    h.type_text(PAID);
+    h.type_keys("Escape Escape");
+    h.advance_clock(table::TABLE_RUN_DEBOUNCE);
+    h.settle();
+    let table = hosted_table(&h, editor);
+
+    assert_eq!((blank, table.result.rows.len(), table.parked), (3, 2, true));
+}
+
+/// The query key on a plain file and on a YAML file shown as text sets a status
+/// and hosts no query.
+#[test]
+fn the_chord_refuses_a_plain_file() {
+    let mut h = TestHarness::default();
+    h.stoat
+        .settings
+        .data_view_open
+        .insert("yaml".to_string(), DataOpen::Text);
+    let refused = [("notes.txt", "plain\n"), ("a.yaml", "a: 1\n")].map(|(name, text)| {
+        open(&mut h, name, text);
+        action_handlers::dispatch(&mut h.stoat, &TableFocusQuery);
+        let ws = h.stoat.active_workspace();
+        (h.stoat.pending_message.clone(), ws.tables.len())
+    });
+    let status = (Some("no query for this file".to_string()), 0);
+
+    assert_eq!(refused, [status.clone(), status]);
+}
+
+/// The data chord opens from the hosted query, which gives the keys back to
+/// the text before a view key reads the file. `c` opens the file's table with
+/// the query, `t` shows the file as text, and `q` keeps the query's keys, each
+/// leaving the query in normal mode.
+#[test]
+fn the_data_chord_reaches_the_file_from_a_hosted_query() {
+    let views = ["c", "t", "q"].map(|key| {
+        let (mut h, editor, _) = hosted_query(PAID);
+        h.type_keys(&format!("space T {key}"));
+        h.settle();
+        let ws = h.stoat.active_workspace();
+        let table = &ws.tables[table::query_table_id(ws).expect("the file's table")];
+        (
+            focused_view(&h) == View::Editor(editor),
+            h.stoat.focused_presentation().map(|(_, shown)| shown),
+            buffer_text(&h, table.query_buffer),
+            ws.editors[table.query_editor].mode.clone(),
+            h.stoat.pending_message.clone(),
+        )
+    });
+    let kept = |text: bool, shown: Option<Presentation>| {
+        (text, shown, PAID.to_string(), "normal".to_string(), None)
+    };
+
+    assert_eq!(
+        views,
+        [
+            kept(false, Some(Presentation::DataView)),
+            kept(true, Some(Presentation::Text)),
+            kept(true, None),
+        ],
+    );
+}
+
+/// The table's query actions act on the query hosted behind the focused text.
+/// The format rewrites it, the undo takes the rewrite back, and the edit
+/// action gives the query the keys in insert mode from the text.
+#[test]
+fn the_query_actions_reach_a_hosted_query() {
+    let raw = "filter status=='paid'";
+    let (mut h, editor, _) = hosted_query(raw);
+    let query = hosted_table(&h, editor).query_buffer;
+    action_handlers::dispatch(&mut h.stoat, &TableFormatQuery);
+    let formatted = buffer_text(&h, query);
+    action_handlers::dispatch(&mut h.stoat, &TableUndoQuery);
+    let undone = buffer_text(&h, query);
+    h.type_keys("Escape");
+    action_handlers::dispatch(&mut h.stoat, &TableEditQuery);
+
+    assert_eq!(
+        (
+            formatted,
+            undone,
+            hosted_table(&h, editor).focus,
+            h.stoat.focused_mode(),
+        ),
+        (
+            PAID.to_string(),
+            raw.to_string(),
+            TableFocus::Query,
+            "insert",
+        ),
+    );
+}
+
+/// The data chord's `q` in a table view gives the query the keys, and Escape
+/// gives them back to a grid in normal mode rather than the chord's mode.
+#[test]
+fn the_data_chord_q_in_a_table_hands_back_a_normal_grid() {
+    let mut h = sales_table(24);
+    h.type_keys("space T q");
+    let query = focused_table(&h).focus;
+    h.type_keys("Escape");
+
+    assert_eq!(
+        (query, focused_table(&h).focus, h.stoat.focused_mode()),
+        (TableFocus::Query, TableFocus::Grid, "normal"),
+    );
+}
+
+/// Typing into the hosted query arms no completion, which would read the text
+/// the pane still shows and write its pick there.
+#[test]
+fn a_hosted_query_arms_no_completion_over_the_text() {
+    let mut h = TestHarness::default();
+    open(&mut h, "orders.json", ORDERS_JSON);
+    h.type_keys("space T q i");
+    h.type_text("st");
+
+    assert_eq!(
+        (h.stoat.focused_mode(), h.stoat.last_completion_signature),
+        ("insert", None),
+    );
+}
+
+/// Opens `ORDERS_JSON` as `orders.json`, types `text` into the query its data
+/// chord hosts, and leaves the query in normal mode with the keys.
+///
+/// Answers the harness, the file's editor, and the file's buffer.
+fn hosted_query(text: &str) -> (TestHarness, EditorId, BufferId) {
+    let mut h = TestHarness::default();
+    let editor = open(&mut h, "orders.json", ORDERS_JSON);
+    let buffer = h.stoat.active_workspace().editors[editor].buffer_id;
+    h.type_keys("space T q i");
+    h.type_text(text);
+    h.type_keys("Escape");
+    (h, editor, buffer)
+}
+
+/// The table hosted behind `editor`'s text.
+fn hosted_table(h: &TestHarness, editor: EditorId) -> &TableState {
+    let ws = h.stoat.active_workspace();
+    let id = table::hosted(ws, editor).expect("a hosted table");
+    &ws.tables[id]
 }
 
 #[test]

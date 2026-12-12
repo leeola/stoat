@@ -147,7 +147,9 @@ define_action!(
     ActionKind::TableFocusQuery,
     "focus the table's query",
     "Give the focused table view's Query Editor the keys in normal mode, where \
-     the editor's motions and edits act on the query.",
+     the editor's motions and edits act on the query. Over a JSON, NDJSON, \
+     RON, or YAML file's text in Data View, the query of the table parked \
+     behind the text takes the keys, and the text keeps its own cursor.",
     ActionPriority::Rare
 );
 
