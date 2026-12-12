@@ -192,7 +192,7 @@ pub(super) fn edit_query(stoat: &mut Stoat) -> UpdateEffect {
 /// table parked behind its text, which the first focus parks there. The text
 /// keeps its own cursor and mode under the query. Any other focus sets a status
 /// that says it has no query.
-pub(super) fn focus_query(stoat: &mut Stoat) -> UpdateEffect {
+pub(crate) fn focus_query(stoat: &mut Stoat) -> UpdateEffect {
     if let Some(table) = stoat.active_workspace_mut().focused_table_mut() {
         // The grid waits under the query, so the chord mode that reached this
         // key would come back with it.
@@ -248,24 +248,25 @@ pub(crate) fn focus_grid(stoat: &mut Stoat) -> UpdateEffect {
 }
 
 /// Give the focused Structured Text's keys back to its text from the query
-/// hosted behind it, leaving the query in normal mode.
+/// hosted behind it, leaving the query in normal mode, and answer whether the
+/// keys moved.
 ///
 /// A view switch reads the file the pane shows, which the query's scratch
-/// buffer is not, so each switch calls this first. A table view keeps its
-/// focus.
-fn leave_query(stoat: &mut Stoat) {
+/// buffer is not, so each switch calls this first, as a press on the text
+/// does. A table view keeps its focus.
+pub(crate) fn leave_query(stoat: &mut Stoat) -> bool {
     let ws = stoat.active_workspace_mut();
     let FocusTarget::SplitPane = ws.focus else {
-        return;
+        return false;
     };
     let View::Editor(editor) = ws.panes.pane(ws.panes.focus()).view else {
-        return;
+        return false;
     };
     let Some(table) = table::hosted(ws, editor).and_then(|id| ws.tables.get_mut(id)) else {
-        return;
+        return false;
     };
     if !matches!(table.focus, TableFocus::Query | TableFocus::Menu) {
-        return;
+        return false;
     }
 
     table.focus = TableFocus::Grid;
@@ -273,6 +274,7 @@ fn leave_query(stoat: &mut Stoat) {
     if let Some(query) = ws.editors.get_mut(query) {
         query.mode = "normal".to_string();
     }
+    true
 }
 
 /// Leave the focused table's query in normal mode and give its catalog panel

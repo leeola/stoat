@@ -49,7 +49,9 @@ use crate::{
         },
     },
     run::{CmdId, GridSelection},
-    table::{self, StripHit, TableFocus, TableHit, TableId, TableLayout, TablePoint, catalog},
+    table::{
+        self, HeadHit, StripHit, TableFocus, TableHit, TableId, TableLayout, TablePoint, catalog,
+    },
     term_session::TermId,
     theme::TypeRole,
     workspace::Workspace,
@@ -944,12 +946,21 @@ pub(crate) fn handle_mouse(stoat: &mut Stoat, mouse: MouseEvent) -> UpdateEffect
     // The rows a pane keeps at its head and its foot hold chrome, such as the
     // header strip of a data file's Text and the Commit Context tray, and no
     // text, so a press there focuses the pane and moves no cursor. A left
-    // press on a word of the strip's view switch shows that view.
+    // press on a word of the strip's view switch shows that view. On the head
+    // of a query hosted over the text, a left press on the query's lines gives
+    // the query the keys, and one on a chip's close mark removes its clause.
     if mouse.kind == MouseEventKind::Down(MouseButton::Left)
         && on_head_rows(stoat, &mouse)
         && let Some(layout) = switch_word_at(stoat, &mouse)
     {
         return closed_effect(action_handlers::table::show_structured(stoat, layout));
+    }
+    if mouse.kind == MouseEventKind::Down(MouseButton::Left)
+        && on_head_rows(stoat, &mouse)
+        && let Some((id, hit)) = hosted_head_hit(stoat, &mouse)
+    {
+        press_hosted_head(stoat, id, hit);
+        return closed_effect(UpdateEffect::Redraw);
     }
     if on_head_rows(stoat, &mouse) || on_foot_rows(stoat, &mouse) {
         return closed_effect(match mouse.kind {
@@ -1054,6 +1065,43 @@ fn switch_word_at(stoat: &Stoat, mouse: &MouseEvent) -> Option<TableLayout> {
         .iter()
         .find(|&&(_, left, right)| (left..right).contains(&x))
         .map(|&(layout, ..)| layout)
+}
+
+/// The table whose query the head over the focused pane's text hosts, and
+/// what a press on `mouse` lands on in the head, or `None` off the head's
+/// lines and close marks.
+///
+/// The head is the one the last paint drew, whose rows the pane's editor
+/// keeps in [`EditorState::query_head`].
+fn hosted_head_hit(stoat: &Stoat, mouse: &MouseEvent) -> Option<(TableId, HeadHit)> {
+    let ws = stoat.active_workspace();
+    let View::Editor(editor) = ws.panes.pane(ws.panes.focus()).view else {
+        return None;
+    };
+    let rows = ws.editors.get(editor)?.query_head.as_ref()?;
+    let id = table::hosted_head(&ws.tables, &ws.buffers, editor)?;
+    let hit = ws.tables.get(id)?.head_hit(rows, mouse.column, mouse.row)?;
+    Some((id, hit))
+}
+
+/// Act on a press that landed on `hit` in the head of table `id`'s query,
+/// hosted over the focused pane's text.
+///
+/// A press on the lines gives the query the keys and places no cursor in it.
+/// While the query holds the keys the press leaves them there, so a query in
+/// insert mode stays in it.
+fn press_hosted_head(stoat: &mut Stoat, id: TableId, hit: HeadHit) {
+    match hit {
+        HeadHit::Query => {
+            let focus = stoat.active_workspace().tables.get(id).map(|t| t.focus);
+            if focus != Some(TableFocus::Query) {
+                action_handlers::table::focus_query(stoat);
+            }
+        },
+        HeadHit::Close(index) => {
+            action_handlers::table::remove_chip_at(stoat, index);
+        },
+    }
 }
 
 /// Whether row `row` of pane `pane` lies on the Commit Context tray that the
@@ -2575,6 +2623,12 @@ fn handle_editor_pane_mouse(stoat: &mut Stoat, kind: MouseEventKind, col: u16, r
 
     match kind {
         MouseEventKind::Down(MouseButton::Left) => {
+            // A press on the text takes the keys back from a query hosted over
+            // it, which then owes a repaint even where the press places no
+            // cursor. The head-row guard takes a press on the head first, and
+            // a press off the pane, such as on the status row, keeps them.
+            let on_pane = col < area.width && row < area.height;
+            let left_query = on_pane && action_handlers::table::leave_query(stoat);
             if let Some(offset) = fold_arrow_offset(stoat, editor_id, area, col, row)
                 && action_handlers::fold::toggle_row(stoat, editor_id, offset)
             {
@@ -2582,7 +2636,7 @@ fn handle_editor_pane_mouse(stoat: &mut Stoat, kind: MouseEventKind, col: u16, r
             }
             let Some((buffer_id, offset)) = place_cursor_at_click(stoat, editor_id, area, col, row)
             else {
-                return false;
+                return left_query;
             };
             // The completed pair arms no drag, so a pointer that moves while
             // the second press is held selects nothing in the file the jump

@@ -38,7 +38,7 @@ use stoat::{
         mouse_event,
         table::{ORDERS_JSON, ORDERS_SQL, SALES_CSV, SALES_SQL, catalog_sql},
     },
-    test_harness::{self, TestHarness},
+    test_harness::{self, TestHarness, editor},
 };
 use stoat_action::{
     CycleDataView, GotoLastAccessed, NewTab, ShowDataView, ShowText, SplitRight, TableCatalogDrop,
@@ -46,6 +46,7 @@ use stoat_action::{
     TableFormatQuery, TableRedoQuery, TableToggleLayout, TableUndoQuery, TableView, ToggleDataView,
 };
 use stoat_config::DataOpen;
+use stoat_text::Point;
 
 /// Opens `text` as the file `name` in the focused pane and returns the editor
 /// that shows it, the one under the table when the file shows as a table.
@@ -1129,6 +1130,137 @@ fn a_hosted_query_arms_no_completion_over_the_text() {
         (h.stoat.focused_mode(), h.stoat.last_completion_signature),
         ("insert", None),
     );
+}
+
+/// A press on the close mark of a hosted chip removes the chip's clause from
+/// the query, and the first mark the chip row draws is the first clause's. The
+/// chip row of a refused query stands under the row of its refusal.
+#[test]
+fn a_press_on_a_hosted_chip_close_removes_the_clause() {
+    let sort = "sort {-total}";
+    let queries = [
+        format!("{PAID} | {sort}"),
+        format!("{sort} | filter status =="),
+    ];
+    let removed = queries.map(|query| {
+        let (mut h, editor, _) = hosted_query(&query);
+        h.advance_clock(table::TABLE_RUN_DEBOUNCE);
+        h.snapshot();
+        let refused = hosted_table(&h, editor).refusal().is_some();
+        let (x, y) = drawn_at(&h, "\u{d7}");
+        click(&mut h, x, y);
+        let query = buffer_text(&h, hosted_table(&h, editor).query_buffer);
+        (refused, query)
+    });
+
+    assert_eq!(
+        removed,
+        [
+            (false, sort.to_string()),
+            (true, "filter status ==".to_string())
+        ],
+    );
+}
+
+/// A press on a hosted query's line gives the query the keys from the text in
+/// normal mode, and places no cursor in the query or in the text. While the
+/// query holds the keys in insert mode, a press there keeps the mode.
+#[test]
+fn a_press_on_a_query_line_focuses_the_query() {
+    let (mut h, editor, _) = hosted_query(PAID);
+    h.type_keys("Escape");
+    h.snapshot();
+    let query = hosted_table(&h, editor).query_editor;
+    let cursors = |h: &mut TestHarness| {
+        (
+            h.stoat.newest_cursor_offset(query),
+            h.stoat.newest_cursor_offset(editor),
+        )
+    };
+    let placed = cursors(&mut h);
+    let (x, y) = drawn_at(&h, "status");
+    let mut pressed = vec![];
+    for keys in [None, Some("i")] {
+        if let Some(keys) = keys {
+            h.type_keys(keys);
+        }
+        click(&mut h, x, y);
+        let focus = hosted_table(&h, editor).focus;
+        let mode = h.stoat.focused_mode().to_string();
+        pressed.push((focus, mode, cursors(&mut h)));
+    }
+
+    assert_eq!(
+        pressed,
+        [
+            (TableFocus::Query, "normal".to_string(), placed),
+            (TableFocus::Query, "insert".to_string(), placed),
+        ],
+    );
+}
+
+/// A press on the text while the hosted query holds the keys gives them back
+/// to the text, whose cursor lands on the pressed `r` of `refunded`, at row 3
+/// and column 33. A press on the status row under the pane keeps them in the
+/// query.
+#[test]
+fn a_press_on_the_text_returns_the_keys() {
+    let (mut h, text, _) = hosted_query(PAID);
+    h.snapshot();
+    let area = focused_area(&h);
+    click(&mut h, area.x, area.bottom());
+    let kept = hosted_table(&h, text).focus;
+    let (x, y) = drawn_at(&h, "refunded");
+    click(&mut h, x, y);
+
+    assert_eq!(
+        (
+            kept,
+            hosted_table(&h, text).focus,
+            editor::focused_cursor_point(&mut h.stoat),
+        ),
+        (TableFocus::Query, TableFocus::Grid, Point::new(3, 33)),
+    );
+}
+
+/// A file shown as Text draws its strip over the text in place of the head of
+/// the query it hosts, so a press on the strip's row where the query's line
+/// stood leaves the query alone.
+#[test]
+fn a_press_on_the_text_strip_leaves_a_hosted_query_alone() {
+    let (mut h, editor, _) = hosted_query(PAID);
+    h.type_keys("Escape");
+    h.snapshot();
+    let (x, y) = drawn_at(&h, "status");
+    h.type_keys("space T t");
+    h.snapshot();
+    let shown = h.stoat.pending_message.clone();
+    click(&mut h, x, y);
+
+    assert_eq!(
+        (
+            hosted_table(&h, editor).focus,
+            h.stoat.pending_message.clone()
+        ),
+        (TableFocus::Grid, shown),
+    );
+}
+
+/// The screen cell of the first char of the first `text` that the last paint
+/// drew in the focused pane, searched row by row from the pane's top.
+fn drawn_at(h: &TestHarness, text: &str) -> (u16, u16) {
+    let area = focused_area(h);
+    let buf = h.rendered_buffer();
+    let starts_at = |x: u16, y| {
+        text.chars().enumerate().all(|(at, glyph)| {
+            let x = x + u16::try_from(at).expect("a short text");
+            x < area.right() && buf[(x, y)].symbol().chars().eq([glyph])
+        })
+    };
+    (area.y..area.bottom())
+        .flat_map(|y| (area.x..area.right()).map(move |x| (x, y)))
+        .find(|&(x, y)| starts_at(x, y))
+        .expect("the text in the pane")
 }
 
 /// Opens `ORDERS_JSON` as `orders.json`, types `text` into the query its data

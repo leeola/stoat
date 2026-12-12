@@ -11,7 +11,7 @@ use crate::{
     multi_buffer::{MultiBuffer, ShownRange},
     selection::SelectionsCollection,
     structured::{ListTailFold, ParseFacts, ViewFormat},
-    table::TableLayout,
+    table::{HeadRows, TableLayout},
 };
 use ratatui::layout::Rect;
 use serde::{Deserialize, Serialize};
@@ -418,6 +418,14 @@ pub struct EditorState {
     /// press there. Empty for a pane that draws no switch. Transient render
     /// state, not persisted.
     pub head_hits: Vec<(TableLayout, u32, u32)>,
+    /// The rows that the last paint gave the head of the query hosted over the
+    /// text, which a press on the head reads, or `None` while the head rows
+    /// hold a header strip or nothing.
+    ///
+    /// The paint keeps them on the editor, not the table, since a layout of
+    /// Text or a pane too short for the head draws the text with no head while
+    /// the table still hosts its query. Transient render state, not persisted.
+    pub query_head: Option<HeadRows>,
     /// The logical px from the top of the last head row down to the top of
     /// the first text row that the last paint asked the terminal to draw, and
     /// 0 where the rows keep their cells.
@@ -614,6 +622,7 @@ impl EditorState {
             head_px: 0,
             head_rows: 0,
             head_hits: Vec::new(),
+            query_head: None,
             text_inset: 0,
             data_chrome: false,
             parse: None,

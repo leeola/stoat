@@ -597,18 +597,38 @@ impl TableBox {
     /// hosted head's refusal row, and the box's rule.
     pub fn strip_top(&self) -> u32 {
         let m = &self.metrics;
-        let lines = u32::from(self.query_lines) * m.px(ROW_PX);
-        self.query_top() + 2 * m.px(QUERY_PAD_PX) + lines + self.refusal + m.px(RULE_PX)
+        self.lines_end() + m.px(QUERY_PAD_PX) + self.refusal + m.px(RULE_PX)
     }
 
     /// The top of the line that a hosted head's refusal reads on, 4 px into
     /// the row under the query's last line, or `None` while the head keeps no
     /// such row.
     pub fn refusal_line(&self) -> Option<u32> {
-        let m = &self.metrics;
-        let lines = u32::from(self.query_lines) * m.px(ROW_PX);
-        (self.refusal > 0)
-            .then(|| self.query_top() + m.px(QUERY_PAD_PX) + lines + m.px(REFUSAL_PAD_PX))
+        (self.refusal > 0).then(|| self.lines_end() + self.metrics.px(REFUSAL_PAD_PX))
+    }
+
+    /// The screen rows of a hosted head that a press reads as the query's
+    /// lines and as the chip row.
+    ///
+    /// The head stands off the cell grid, so a row belongs to the part of the
+    /// head that its middle stands on. A row whose middle stands on a pad, a
+    /// rule, or the refusal's row belongs to neither.
+    pub fn head_rows(&self) -> HeadRows {
+        let height = u32::from(self.metrics.cell[1]);
+        // The rows whose middles stand above `px`, counted from the area's top.
+        let row = |px: u32| {
+            let rows = (px.saturating_sub(height / 2) + height.saturating_sub(1)) / height.max(1);
+            self.area
+                .y
+                .saturating_add(u16::try_from(rows).unwrap_or(u16::MAX))
+        };
+        let strip = self.strip_top();
+        let strip_end = strip + self.metrics.px(self.strip_px());
+
+        HeadRows {
+            query: self.area.y..row(self.lines_end()),
+            chips: row(strip)..row(strip_end),
+        }
     }
 
     /// The top of the header row, under the chip strip and its rule.
@@ -813,6 +833,13 @@ impl TableBox {
         let bottom = (top + height).saturating_sub(self.join_height);
         let room = bottom.saturating_sub(self.body_top());
         u16::try_from(room / self.metrics.px(ROW_PX).max(1)).unwrap_or(u16::MAX)
+    }
+
+    /// The px past the last of the Query Editor's lines, where a hosted head's
+    /// refusal row or the box's lower pad starts.
+    fn lines_end(&self) -> u32 {
+        let m = &self.metrics;
+        self.query_top() + m.px(QUERY_PAD_PX) + u32::from(self.query_lines) * m.px(ROW_PX)
     }
 
     /// The band of the grid that px `x`, `y` from the area's top-left stands
@@ -1165,6 +1192,29 @@ pub enum StripHit {
     Layout(TableLayout),
 }
 
+/// What a press on the head of a query hosted over a file's text lands on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HeadHit {
+    /// A line of the query, which takes the keys.
+    Query,
+    /// The close mark of the chip at this index of [`TableState::chips`],
+    /// which removes the chip's clause from the query.
+    Close(usize),
+}
+
+/// The screen rows of the head of a query hosted over a file's text that a
+/// press on the head reads, as the head's last paint laid them out.
+///
+/// The editor of the text keeps them, since its pane's paint decides every
+/// time whether the head draws there.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HeadRows {
+    /// The rows that the query's lines take, from the head's first row.
+    pub query: Range<u16>,
+    /// The rows that the chip row takes, under the lines and any refusal.
+    pub chips: Range<u16>,
+}
+
 /// Where a press on a table view stands, in the units its last paint laid the
 /// table out in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1265,7 +1315,9 @@ pub struct TableState {
     /// sizes, or `None` while it lays out in cells.
     ///
     /// A press reads the layout after the paint, so the paint keeps the box
-    /// here, as a Run pane keeps its measure.
+    /// here, as a Run pane keeps its measure. A parked table's query hosted
+    /// over the file's text keeps the box of its head here, since no table
+    /// view shows the table while it hosts.
     pub pixel_box: Option<TableBox>,
     /// The grid columns the last paint showed, each as its index in the
     /// result's columns and the left and right edges it spans, the right one
@@ -1598,6 +1650,35 @@ impl TableState {
                     (row < self.tree.len()).then_some(TableHit::Row(row))
                 },
             },
+        }
+    }
+
+    /// What a press on screen cell `x`, `y` lands on in the head of the query
+    /// hosted over the file's text, which the head's last paint laid out in
+    /// `rows`, or `None` off the query's lines and the chip row's close marks.
+    ///
+    /// A head at the boards' pixel sizes reads the press at the middle of its
+    /// cell.
+    pub fn head_hit(&self, rows: &HeadRows, x: u16, y: u16) -> Option<HeadHit> {
+        if rows.query.contains(&y) {
+            return Some(HeadHit::Query);
+        }
+        if !rows.chips.contains(&y) {
+            return None;
+        }
+
+        // The head draws outside every pool, so a press on it carries no
+        // pixel report and the middle of its cell stands for the pointer.
+        let x = match self.pixel_box {
+            Some(look) => {
+                let width = u32::from(look.metrics.cell[0]);
+                u32::from(x.checked_sub(look.area.x)?) * width + width / 2
+            },
+            None => u32::from(x),
+        };
+        match spanning(&self.strip_hits, x)? {
+            StripHit::CloseChip(index) => Some(HeadHit::Close(index)),
+            StripHit::Layout(_) => None,
         }
     }
 
@@ -5092,10 +5173,10 @@ fn key_columns(columns: &[Column], rows: &[Row]) -> Vec<bool> {
 #[cfg(test)]
 mod tests {
     use super::{
-        DetailSpan, EngineType, FrameKind, HEADER_PX, HeaderMarks, Job, JobInput, PendingRun,
-        QUERY_DIAGNOSTICS_PATH, STRIP_PX, Sink, SourceFormat, Sources, StripHit, TREE_RECORD_LIMIT,
-        TableBox, TableCatalog, TableHit, TableLayout, TableMsg, TablePoint, TableSource,
-        TableState, TableStatus, capabilities,
+        DetailSpan, EngineType, FrameKind, HEADER_PX, HeadHit, HeadRows, HeaderMarks, Job,
+        JobInput, PendingRun, QUERY_DIAGNOSTICS_PATH, STRIP_PX, Sink, SourceFormat, Sources,
+        StripHit, TREE_RECORD_LIMIT, TableBox, TableCatalog, TableHit, TableLayout, TableMsg,
+        TablePoint, TableSource, TableState, TableStatus, capabilities,
         catalog::{self, Catalog, JoinCount},
         column_widths, count_text, frame_label, head_height, header_marks, publish, query_label,
         read_doc, regions,
@@ -6663,6 +6744,73 @@ mod tests {
                 (58, 58, 27, None),
                 (86, 86, 55, Some(26)),
                 (122, 122, 91, Some(62))
+            ],
+        );
+    }
+
+    /// A row of a hosted head belongs to the query's lines or to the chip row
+    /// where its middle stands on them, so the refusal's row, the rules, and
+    /// the pad over the text belong to neither.
+    #[test]
+    fn a_hosted_head_reads_its_rows_by_their_middles() {
+        let rows = |lines, refused| {
+            TableBox::hosted(M1, Rect::new(1, 2, 80, 20), [1; 4], lines, refused).head_rows()
+        };
+        let place = |query, chips| HeadRows { query, chips };
+
+        assert_eq!(
+            [rows(1, false), rows(1, true), rows(3, false)],
+            [place(2..3, 3..5), place(2..3, 5..6), place(2..5, 5..7)],
+        );
+    }
+
+    /// A press on a hosted head lands on the query's lines anywhere across
+    /// them, and on the chip row only on a close mark, in cells and in pixels
+    /// alike. In pixels the middle of the pressed cell stands for the pointer.
+    #[test]
+    fn a_press_on_a_hosted_head_lands_on_a_line_or_a_close_mark() {
+        let mut cells = unloaded("sales.csv", SourceFormat::Csv);
+        cells.strip_hits = vec![
+            (StripHit::CloseChip(1), 20, 21),
+            (StripHit::Layout(TableLayout::Grid), 30, 40),
+        ];
+        let cell_rows = HeadRows {
+            query: 0..2,
+            chips: 2..3,
+        };
+        let cell = |x, y| cells.head_hit(&cell_rows, x, y);
+        let mut px = unloaded("sales.csv", SourceFormat::Csv);
+        let look = TableBox::hosted(M1, Rect::new(1, 2, 80, 20), [1; 4], 1, false);
+        px.pixel_box = Some(look);
+        px.strip_hits = vec![(StripHit::CloseChip(0), 100, 117)];
+        let px_rows = look.head_rows();
+        let px = |x, y| px.head_hit(&px_rows, x, y);
+        let close = |index| Some(HeadHit::Close(index));
+
+        assert_eq!(
+            [
+                cell(5, 1),
+                cell(20, 2),
+                cell(21, 2),
+                cell(35, 2),
+                cell(20, 3),
+                px(40, 2),
+                px(12, 3),
+                px(13, 4),
+                px(14, 3),
+                px(12, 5),
+            ],
+            [
+                Some(HeadHit::Query),
+                close(1),
+                None,
+                None,
+                None,
+                Some(HeadHit::Query),
+                close(0),
+                close(0),
+                None,
+                None,
             ],
         );
     }

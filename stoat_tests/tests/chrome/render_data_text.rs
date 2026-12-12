@@ -1,3 +1,4 @@
+use crossterm::event::{MouseButton, MouseEventKind};
 use lsp_types::{Diagnostic, DiagnosticSeverity, Position, Range as LspRange};
 use ratatui::{
     buffer::Cell,
@@ -12,7 +13,7 @@ use stoat::{
     pane::View,
     render::{TypeScale, editor},
     table::{self, TABLE_RUN_DEBOUNCE},
-    test_fixture::{drain_apc, render_job_list::M1, table::ORDERS_JSON},
+    test_fixture::{drain_apc, mouse_event, render_job_list::M1, table::ORDERS_JSON},
     test_harness::{self, TestHarness},
     theme::{FULL_CELL_SCALE, PanelRole, TypeRole},
     theme_colors::dim_rgb,
@@ -2179,6 +2180,47 @@ fn the_hosted_chips_draw_no_lead_word_on_a_26_px_band() {
     );
 }
 
+/// A press on a cell whose middle lies within 4 px of a hosted chip's close
+/// mark removes the chip's clause, and a press beside the mark or on a head
+/// row under the chip row's band removes nothing.
+///
+/// The filter's mark draws from 166 px, 9 px wide, so a press takes it from
+/// 162 px to 179 px. Cell 18's middle at 166 px and cell 19's at 175 px lie on
+/// it, and cell 17's at 157 px does not. The band from 45 px to 71 px holds
+/// the middles of rows 2 and 3, and row 4's at 81 px lies under it.
+#[test]
+fn a_pixel_press_on_a_hosted_close_mark_removes_its_clause() {
+    let query = "filter status == \"paid\"\nsort {-total}";
+    let mut h = hosted_in_pixels(query);
+    let area = focused_area(&h);
+    let mut texts = vec![];
+    for (x, y) in [(17, 3), (18, 4), (19, 2)] {
+        click(&mut h, area.x + x, area.y + y);
+        texts.push(hosted_text(&h));
+    }
+
+    assert_eq!(texts, [query, query, "sort {-total}"]);
+}
+
+/// A head that paints in cells after a paint in pixels reads a press by the
+/// cells it drew, as on a terminal that stops drawing panels, so a press on
+/// the filter's cell close mark removes the filter.
+#[test]
+fn a_cell_paint_after_a_pixel_paint_reads_presses_in_cells() {
+    let mut h = hosted_in_pixels("filter status == \"paid\"\nsort {-total}");
+    h.stoat.stoatty_protocol = 0;
+    h.snapshot();
+    let area = focused_area(&h);
+    let buf = h.rendered_buffer();
+    let (x, y) = (area.y..area.bottom())
+        .flat_map(|y| (area.x..area.right()).map(move |x| (x, y)))
+        .find(|&cell| buf[cell].symbol() == "\u{d7}")
+        .expect("a close mark");
+    click(&mut h, x, y);
+
+    assert_eq!(hosted_text(&h), "sort {-total}");
+}
+
 /// The right side of a hosted chip row counts the records the query kept in
 /// `ui.text`, out of the file's in `ui.text.muted`, then a rule and the words
 /// that say the head only shows them, as the StructQueryFilter board sets them
@@ -2588,6 +2630,24 @@ fn host_query(h: &mut TestHarness, text: &str) {
     h.advance_clock(TABLE_RUN_DEBOUNCE);
     h.settle();
     h.snapshot();
+}
+
+/// A left press and its release at screen cell `x`, `y` of `h`.
+fn click(h: &mut TestHarness, x: u16, y: u16) {
+    for kind in [
+        MouseEventKind::Down(MouseButton::Left),
+        MouseEventKind::Up(MouseButton::Left),
+    ] {
+        h.stoat.update(mouse_event(kind, x, y));
+    }
+}
+
+/// The text of the query hosted over `h`'s focused text.
+fn hosted_text(h: &TestHarness) -> String {
+    let ws = h.stoat.active_workspace();
+    let table = &ws.tables[table::query_table_id(ws).expect("a hosted query")];
+    let query = ws.buffers.get(table.query_buffer).expect("the query");
+    query.read().expect("poisoned").rope().to_string()
 }
 
 /// Each command of `h`'s scene with the nudge it draws under, each batch

@@ -2033,6 +2033,9 @@ fn paint_surface(
 /// where the chip row's right side starts, with no cell under them written.
 /// The caller fills the head, draws its rules across the Island, and draws the
 /// chip row's right side.
+///
+/// Answers the close marks the chip row drew, in the units of
+/// [`TableState::strip_hits`] under the box.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn paint_hosted_px(
     look: &TableBox,
@@ -2043,7 +2046,7 @@ pub(crate) fn paint_hosted_px(
     frame: FrameCtx<'_>,
     buf: &mut Buffer,
     scene: &mut ApcScene,
-) {
+) -> Vec<(StripHit, u32, u32)> {
     let theme = frame.theme;
     let regions = look.scratch(0);
     let mut grid = Buffer::filled(look.scratch_area(), render::surface_blank(theme));
@@ -2096,6 +2099,7 @@ pub(crate) fn paint_hosted_px(
         buf,
         scene,
     );
+    let mut hits = Vec::new();
     if let Some(placed) = rows.find(|placed| placed.row == regions.chips.y) {
         paint_strip_px(
             &scratch,
@@ -2106,10 +2110,11 @@ pub(crate) fn paint_hosted_px(
             &mut placer,
             buf,
             scene,
-            &mut Vec::new(),
+            &mut hits,
         );
     }
     placer.end(scene);
+    hits
 }
 
 /// Draw a pixel table's Query Editor on its lines `rows` from `scratch`'s

@@ -20,7 +20,7 @@ use std::{
 use stoat_state::{
     cell_text,
     editor_state::{EditorId, EditorState},
-    table::{self, QueryFacts, TableBox, TableState},
+    table::{self, HeadRows, QueryFacts, TableBox, TableState},
     theme::{PanelRole, Theme, TypeRole, scope},
 };
 use stoat_widgets::{
@@ -68,8 +68,12 @@ const REFUSAL_CELLS: u16 = 4;
 type Piece = Vec<(Cow<'static, str>, &'static str)>;
 
 /// Paint the head of the query that `table` hosts over its file's text at the
-/// top of `content`, the pane's content, and answer the head's logical px and
-/// the cell rows it keeps.
+/// top of `content`, the pane's content, and answer the head's logical px, the
+/// cell rows it keeps, and the rows that a press on it reads.
+///
+/// The chip row's close marks go into the table's
+/// [`TableState::strip_hits`], and in pixels the head's box into its
+/// [`TableState::pixel_box`], which [`TableState::head_hit`] reads them by.
 ///
 /// On a terminal that draws a table in pixels, as
 /// [`table_view::pixel_metrics`] gates it, the head is [`table::head_height`]
@@ -89,14 +93,14 @@ type Piece = Vec<(Cow<'static, str>, &'static str)>;
 /// Answers `None` and paints nothing where the head's rows would leave the
 /// pane no row of text.
 pub(crate) fn paint(
-    table: &TableState,
+    table: &mut TableState,
     focused: bool,
     content: Rect,
     mut ctx: TableCtx<'_>,
     frame: FrameCtx<'_>,
     buf: &mut Buffer,
     scene: &mut ApcScene,
-) -> Option<(u16, u16)> {
+) -> Option<((u16, u16), HeadRows)> {
     let lines = table_view::query_lines(table, ctx.buffers);
     let pieces = end_pieces(table.query_facts.as_ref());
     let refusal = refusal_text(table);
@@ -126,6 +130,7 @@ pub(crate) fn paint(
             write_refusal(text, row, frame.theme, buf);
         }
         let start = write_head_end(&pieces, chips, frame.theme, buf);
+        let mut hits = Vec::new();
         table_view::paint_chips(
             table,
             StripEnd::Written(start),
@@ -133,9 +138,15 @@ pub(crate) fn paint(
             frame.theme,
             buf,
             scene,
-            &mut Vec::new(),
+            &mut hits,
         );
-        return Some((0, rows + refused + 1));
+        table.strip_hits = hits;
+        table.pixel_box = None;
+        let rows_at = HeadRows {
+            query: query.y..query.bottom(),
+            chips: chips.y..chips.bottom(),
+        };
+        return Some(((0, rows + refused + 1), rows_at));
     };
 
     let reserve = head_reserve(table::head_height(lines, refusal.is_some()), Some(m));
@@ -149,8 +160,10 @@ pub(crate) fn paint(
         paint_refusal_px(text, &look, focused, frame, buf, scene);
     }
     let edge = paint_head_end(&pieces, &look, focused, frame, buf, scene);
-    table_view::paint_hosted_px(&look, focused, table, edge, ctx, frame, buf, scene);
-    Some(reserve)
+    table.strip_hits =
+        table_view::paint_hosted_px(&look, focused, table, edge, ctx, frame, buf, scene);
+    table.pixel_box = Some(look);
+    Some((reserve, look.head_rows()))
 }
 
 /// A hash of what the head of `table`'s query paints from, which an editor

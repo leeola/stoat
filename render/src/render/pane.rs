@@ -205,15 +205,15 @@ pub(crate) fn render_pane(
                 _ => None,
             }
             .and_then(|id| {
-                let table = &tables[id];
+                let table = &mut tables[id];
                 let ctx = TableCtx {
                     editors: &mut *editors,
                     buffers,
                     undercurls: &mut *undercurls,
                 };
-                let reserve =
+                let (reserve, rows) =
                     query_head::paint(table, is_focused, content_area, ctx, frame, buf, scene)?;
-                Some((reserve, table.focus == TableFocus::Query))
+                Some((reserve, rows, table.focus == TableFocus::Query))
             });
             if let Some(editor) = editors.get_mut(*editor_id) {
                 let diagnostic_info = buffers
@@ -269,7 +269,7 @@ pub(crate) fn render_pane(
                 // move.
                 let reads = is_focused
                     && !tray.as_ref().is_some_and(|(model, _)| model.focused)
-                    && !head.is_some_and(|(_, query)| query);
+                    && !head.as_ref().is_some_and(|&(.., query)| query);
                 let labels = if reads { frame.goto_word_labels } else { None };
                 editor.foot_rows = tray.as_ref().map_or(0, |(_, layout)| layout.rows);
                 editor.foot_list_rows = tray.as_ref().map_or(0, |(_, layout)| {
@@ -281,12 +281,13 @@ pub(crate) fn render_pane(
                     let head = head_reserve(data_strip::HEAD_PX, metrics);
                     (head.1 < content_area.height).then_some((model, metrics))
                 });
-                (editor.head_px, editor.head_rows) = match head {
-                    Some((reserve, _)) => reserve,
+                (editor.head_px, editor.head_rows) = match &head {
+                    Some((reserve, ..)) => *reserve,
                     None => strip.as_ref().map_or((0, 0), |(_, metrics)| {
                         head_reserve(data_strip::HEAD_PX, *metrics)
                     }),
                 };
+                editor.query_head = head.as_ref().map(|(_, rows, _)| rows.clone());
                 let text_area = text_rows(content_area, editor);
                 let rise = TextRise::of((editor.head_px, editor.head_rows), scene);
                 editor.text_inset = rise.map_or(0, |rise| rise.inset);
