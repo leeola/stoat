@@ -4964,10 +4964,10 @@ struct PaneStatusInfo {
     /// which the bar reads after the format word of a modified Structured
     /// Text, or `None` while the count trails the buffer's text.
     save_delta: Option<(usize, usize)>,
-    /// The words of the last sort of the buffer, such as `sorted $.editor ·
-    /// 4 lines moved`, which the bar reads in place of the parse facts of
-    /// Structured Text, or `None` once the buffer's version moves past the
-    /// sort's.
+    /// The words of the last sort or format of the buffer, such as `sorted
+    /// $.editor · 4 lines moved`, which the bar reads in place of the parse
+    /// facts of Structured Text, or `None` once the buffer's version moves
+    /// past that edit's.
     style_note: Option<String>,
     /// The path of the value under the cursor in that document, which the bar
     /// reads before the position of Structured Text in Data View.

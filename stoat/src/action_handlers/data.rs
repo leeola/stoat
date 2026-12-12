@@ -17,11 +17,15 @@
 //! A sort writes the keys of the object under the cursor, or the values of
 //! the array, into the file in order, each entry with its spacing and its
 //! comments, and marks the lines it wrote until the text moves on.
+//!
+//! Format rewrites a JSON or RON file in the canonical layout with no
+//! language server, and notes how far its line count moved.
 
 use super::table::NO_DATA_VIEW;
 use crate::{
     app::{self, Stoat, UpdateEffect},
     buffer::TextBuffer,
+    cell_text,
     data_view::{self, DataKind, Presentation},
     editor_state::EditorId,
     host::{self, ClipboardKind},
@@ -32,11 +36,12 @@ use crate::{
         value::Kind,
     },
     line_marks::{LineNote, MarkLayer, NoteKind},
+    selection::{ResolvedRead, SpanLanding},
     structured, table,
     workspace::Workspace,
 };
 use std::{cmp::Reverse, iter, ops::Range, sync::Arc};
-use stoat_text::{Bias, BufferId, cursor_offset};
+use stoat_text::{Bias, BufferId, SelectionGoal, cursor_offset, next_char_boundary};
 
 /// The status of a fix key while the parse of the buffer's latest edit is
 /// out, since the last parse read the text before that edit and its fixes
@@ -80,6 +85,12 @@ const COMMA_ADDED: &str = "comma added";
 /// The note on an entry that a sort moved into the last place, which lost its
 /// comma.
 const COMMA_DROPPED: &str = "now last: comma dropped";
+
+const ALREADY_FORMATTED: &str = "already formatted";
+
+/// The words after the line counts in the note a format leaves on a file's
+/// first line, since the layout may change the blank space anywhere.
+const REWRITTEN: &str = "whole file rewritten";
 
 /// What a sort puts in order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -433,16 +444,21 @@ fn write_sort(stoat: &mut Stoat, buffer: BufferId, path: &str, sorted: Reorder) 
         "sorted {path} \u{b7} {} moved",
         table::counted(lines, "line")
     );
+    leave_marks(ws, buffer, layer, &said);
+    said
+}
 
+/// Leaves `layer` and the words `said` as the style marks of every editor of
+/// `buffer` in `ws`.
+fn leave_marks(ws: &mut Workspace, buffer: BufferId, layer: MarkLayer, said: &str) {
     let layer = Arc::new(layer);
     for editor in ws
         .editors
         .values_mut()
         .filter(|editor| editor.buffer_id == buffer)
     {
-        editor.style_marks = Some((Arc::clone(&layer), said.clone()));
+        editor.style_marks = Some((Arc::clone(&layer), said.to_string()));
     }
-    said
 }
 
 /// The marks a sort leaves in `source`, the buffer it wrote, with the count
@@ -520,4 +536,199 @@ fn sort_marks(
         ..MarkLayer::default()
     };
     (layer, rows.len())
+}
+
+/// Rewrite the focused JSON or RON file in the canonical layout as one undo
+/// step.
+///
+/// Answers `None`, writing nothing, when the focused editor shows no such
+/// file as Structured Text in Data View, so the caller can ask a language
+/// server to format it instead.
+///
+/// The status then reads the lines the file had and has. Each editor of the
+/// file notes the counts on the file's first line in the warning color, and
+/// its status row reads them, until the buffer's version moves or the file
+/// leaves Data View. Each selection keeps the bytes it covered.
+///
+/// A read-only buffer, a parse still out, and a file already in the layout
+/// each change nothing and set a status that says so.
+///
+/// See also:
+/// - [`style::format`] for the edits.
+pub(super) fn format_file(stoat: &mut Stoat) -> Option<UpdateEffect> {
+    let buffer = formatted_buffer(stoat)?;
+    let status = match format_edits(stoat.active_workspace(), buffer) {
+        Ok(edits) => write_format(stoat, buffer, edits),
+        Err(refusal) => refusal.to_string(),
+    };
+    stoat.set_status(status);
+    Some(UpdateEffect::Redraw)
+}
+
+/// The buffer [`format_file`] rewrites, the focused editor's while it shows a
+/// file of a format with a canonical layout as Structured Text in Data View.
+fn formatted_buffer(stoat: &Stoat) -> Option<BufferId> {
+    let ws = stoat.active_workspace();
+    if ws.focused_table().is_some() {
+        return None;
+    }
+    match stoat.focused_presentation().zip(ws.focused_buffer()) {
+        Some(((format, Presentation::DataView), buffer)) if structured::has_layout(format) => {
+            Some(buffer)
+        },
+        _ => None,
+    }
+}
+
+/// The edits of the canonical layout of `buffer`'s text, in text order, or
+/// the status that says why [`format_file`] writes none.
+fn format_edits(ws: &Workspace, buffer: BufferId) -> Result<Vec<TextEdit>, &'static str> {
+    if ws.buffers.read_only(buffer).is_some() {
+        return Err(READ_ONLY);
+    }
+    let doc = structured::standing_doc(ws, buffer).ok_or(PARSING)?;
+    let edits = style::format(&doc);
+    match edits.is_empty() {
+        true => Err(ALREADY_FORMATTED),
+        false => Ok(edits),
+    }
+}
+
+/// Writes `edits`, in text order, into `buffer`, lands the selections of
+/// every editor of the buffer in the active workspace on the bytes they
+/// covered, and leaves the note of the line counts on each, answering the
+/// words the status reads.
+fn write_format(stoat: &mut Stoat, buffer: BufferId, mut edits: Vec<TextEdit>) -> String {
+    let lines = |stoat: &Stoat| {
+        stoat.active_workspace().buffers.get(buffer).map(|source| {
+            let source = source.read().expect("buffer poisoned");
+            structured::text_lines(source.rope()) as usize
+        })
+    };
+    let before = lines(stoat).unwrap_or_default();
+    let held = held_selections(stoat.active_workspace(), buffer);
+    edits.reverse();
+    apply(stoat, buffer, &edits);
+    let after = lines(stoat).unwrap_or_default();
+    keep_selections(stoat.active_workspace_mut(), held, &edits);
+
+    let counts = format!(
+        "{} \u{2192} {}",
+        cell_text::grouped(before),
+        table::counted(after, "line")
+    );
+    let said = format!("formatted \u{b7} {counts}");
+
+    let ws = stoat.active_workspace_mut();
+    let layer = ws.buffers.get(buffer).map(|source| {
+        let source = source.read().expect("buffer poisoned");
+        MarkLayer {
+            stamp: source.version(),
+            notes: vec![LineNote {
+                at: source.anchor_at(0, Bias::Right),
+                kind: NoteKind::Warning,
+                text: format!("{counts} \u{b7} {REWRITTEN}"),
+                chip: None,
+            }],
+            ..MarkLayer::default()
+        }
+    });
+    if let Some(layer) = layer {
+        leave_marks(ws, buffer, layer, &said);
+    }
+    said
+}
+
+/// The selections of each editor of `buffer` in `ws`, read as offsets.
+fn held_selections(ws: &Workspace, buffer: BufferId) -> Vec<(EditorId, Vec<ResolvedRead>)> {
+    ws.editors
+        .iter()
+        .filter(|(_, editor)| editor.buffer_id == buffer)
+        .map(|(id, editor)| {
+            let snapshot = editor.display_map.buffer_snapshot();
+            (id, editor.selections.resolved_reads(&snapshot))
+        })
+        .collect()
+}
+
+/// Lands the selections `held` read before `edits` on the text the edits
+/// left, each on the bytes it covered.
+///
+/// `edits` are disjoint and from the last in the text to the first, with
+/// ranges in the text before them. A format writes only blank space, so a
+/// selection keeps every token it covered. Its start moves past the text an
+/// edit writes at it and its end stays before, so a selection takes in none
+/// of the blank space written at its edges. A cursor that collapses to a
+/// point, as one on blank space the format rewrote does, covers the token
+/// after that space.
+fn keep_selections(
+    ws: &mut Workspace,
+    held: Vec<(EditorId, Vec<ResolvedRead>)>,
+    edits: &[TextEdit],
+) {
+    for (id, reads) in held {
+        let Some(editor) = ws.editors.get_mut(id) else {
+            continue;
+        };
+        let snapshot = editor.display_map.buffer_snapshot();
+        let mut spans: Vec<SpanLanding> = reads
+            .iter()
+            .map(|read| {
+                let (start, end) = (read.head.min(read.tail), read.head.max(read.tail));
+                let landed_start = landed(edits, start, true);
+                let landed_end = match start == end {
+                    true => landed_start,
+                    false => landed(edits, end, false).max(landed_start),
+                };
+                let collapsed = start < end && landed_start == landed_end;
+
+                SpanLanding {
+                    id: read.id,
+                    start: landed_start,
+                    end: match collapsed {
+                        true => next_char_boundary(snapshot.rope(), landed_start),
+                        false => landed_end,
+                    },
+                    reversed: read.reversed && !collapsed,
+                    goal: SelectionGoal::None,
+                }
+            })
+            .collect();
+        spans.sort_unstable_by_key(|span| span.id);
+        editor.selections.replace_from_offsets(&spans, &snapshot);
+    }
+}
+
+/// Where `offset` of a text lands once `edits` replace their ranges.
+///
+/// `edits` are disjoint and from the last in the text to the first, with
+/// ranges in the text before them. An edit wholly before `offset` moves it by
+/// the length it adds or takes away. One whose range holds `offset`, or starts
+/// at it, takes `offset` to the start of the text it writes, or past that text
+/// when `after` is true. An insertion at `offset` moves it only when `after`
+/// is true.
+fn landed(edits: &[TextEdit], offset: usize, after: bool) -> usize {
+    // `old` and `new` are one place in the text before and after the edits
+    // walked so far.
+    let (mut old, mut new) = (0, 0);
+    for edit in edits.iter().rev() {
+        let range = &edit.range;
+        let before = range.end < offset || (range.end == offset && !range.is_empty());
+        if before {
+            new += range.start - old + edit.text.len();
+            old = range.end;
+            continue;
+        }
+        let holds = range.start < offset || (range.start == offset && (after || !range.is_empty()));
+        if holds {
+            let start = new + range.start - old;
+            return if after {
+                start + edit.text.len()
+            } else {
+                start
+            };
+        }
+        break;
+    }
+    new + offset - old
 }

@@ -6,7 +6,8 @@ use stoat::{
     EventLoop, action_handlers, app, table,
     test_harness::{TestHarness, editor},
 };
-use stoat_action::{DeleteSelection, ShowDataView, ShowText, SplitRight};
+use stoat_action::{DeleteSelection, Format, ShowDataView, ShowText, SplitRight};
+use stoat_config::LineNumbers;
 use stoat_text::BufferId;
 
 /// The settings file of the StructStyleEdits board, a JSONC object with a
@@ -67,6 +68,17 @@ const EDITOR: &str = "\"editor\": {";
 /// The size note of `$.editor` on its opening line.
 const EDITOR_SIZE: &str = "4 keys";
 
+/// [`MINIFIED`] with its keys in order, the file the board's Format rewrites.
+const IN_ORDER: &str = r#"{"a":1,"b":2,"c":{"y":9,"z":0}}"#;
+
+/// [`IN_ORDER`] in the canonical layout, the board's five lines after its
+/// Format.
+const FORMATTED: &str = "{\n  \"a\": 1,\n  \"b\": 2,\n  \"c\": { \"y\": 9, \"z\": 0 }\n}\n";
+
+/// The status of the format on a file the harness's language server does
+/// not format.
+const NO_FORMATTER: &str = "lsp: server does not support format";
+
 #[test]
 fn sort_keys_moves_the_boards_four_entries_and_nothing_else() {
     let (mut h, path) = settings_at(0);
@@ -102,10 +114,7 @@ fn the_chord_sorts_a_minified_file_in_view_format_and_it_stays_one_line() {
         h.type_keys("space T s");
         told(&h, &path)
     };
-    let one_line = (
-        r#"{"a":1,"b":2,"c":{"y":9,"z":0}}"#.to_string(),
-        status("sorted $ \u{b7} 1 line moved"),
-    );
+    let one_line = (IN_ORDER.to_string(), status("sorted $ \u{b7} 1 line moved"));
 
     assert_eq!([sorted(false), sorted(true)], [one_line.clone(), one_line]);
 }
@@ -517,6 +526,161 @@ fn only_the_focused_pane_names_the_object() {
     assert_eq!(aimed, [(false, false), (true, true)]);
 }
 
+/// The StructStyleEdits board's Format. The file opens in View Format by the
+/// shape of its text, and the five lines the format writes turn that off, so
+/// the gutter numbers them. The cursor stays on the brace it stood on.
+#[test]
+fn format_rewrites_a_minified_file_to_the_boards_five_lines_in_one_undo_step() {
+    let (mut h, path) = open("min.json", IN_ORDER);
+    h.stoat.stoatty = false;
+    h.stoat.settings.editor_line_numbers = Some(LineNumbers::Absolute);
+    h.type_keys("space T f");
+    h.advance_clock(app::STATUS_MESSAGE_TTL);
+    let formatted = (
+        h.buffer_text_at(&path),
+        note_after(&mut h, 1, "{"),
+        numbers(&mut h, 5),
+        h.rendered_text()
+            .lines()
+            .last()
+            .unwrap_or_default()
+            .to_string(),
+    );
+    h.type_keys("u");
+
+    assert_eq!(
+        (formatted, h.buffer_text_at(&path)),
+        (
+            (
+                FORMATTED.to_string(),
+                "1 \u{2192} 5 lines \u{b7} whole file rewritten".to_string(),
+                ["1", "2", "3", "4", "5"].map(String::from).to_vec(),
+                status_row(
+                    "min.json  json",
+                    "[+] formatted \u{b7} 1 \u{2192} 5 lines",
+                    "$  1:1",
+                ),
+            ),
+            IN_ORDER.to_string(),
+        ),
+    );
+}
+
+/// A format writes only blank space, so a cursor on a token keeps its byte
+/// and takes in none of the space written beside it. A cursor on blank space
+/// the format rewrote covers the token after that space.
+#[test]
+fn a_format_keeps_each_cursor_on_its_token() {
+    let spans = |text: &str, line: u32, column: u32| {
+        let (mut h, _) = open("a.json", text);
+        let editor = app::focused_editor_mut(&mut h.stoat).expect("an editor");
+        editor::place_cursor(editor, line, column);
+        h.type_keys("space T f");
+        h.selection_spans()
+    };
+    let on = |text: &str, token: char| {
+        let at = text.find(token).expect("in the text");
+        vec![(at, at + 1, false)]
+    };
+    let nine = IN_ORDER.find('9').expect("in the text");
+
+    assert_eq!(
+        [
+            spans(IN_ORDER, 0, nine as u32),
+            spans("{\n    \"a\": 1\n}\n", 1, 1)
+        ],
+        [on(FORMATTED, '9'), on("{\n  \"a\": 1\n}\n", '"')],
+    );
+}
+
+/// The tree view shows no text to rewrite, so the format leaves the file.
+#[test]
+fn format_from_the_tree_view_writes_nothing() {
+    let (mut h, path) = open("min.json", IN_ORDER);
+    h.type_keys("space T c");
+    h.settle();
+    h.type_keys("space T f");
+
+    assert_eq!(h.buffer_text_at(&path), IN_ORDER);
+}
+
+#[test]
+fn format_on_a_formatted_file_sets_a_status() {
+    let (mut h, path) = open("pair.json", FORMATTED);
+    h.type_keys("space T f");
+
+    assert_eq!(
+        told(&h, &path),
+        (FORMATTED.to_string(), status("already formatted"))
+    );
+}
+
+/// A parse still out and a read-only file each keep their text, with a
+/// status that says why.
+#[test]
+fn format_writes_nothing_while_a_parse_is_out_or_into_a_read_only_file() {
+    let parsing = {
+        let (mut h, path) = open("min.json", IN_ORDER);
+        let buffer = h.stoat.active_workspace().focused_buffer().expect("a file");
+        let one = IN_ORDER.find('1').expect("in the text");
+        write(&h, buffer, one..one + 1, "3");
+        h.type_keys("space T f");
+        told(&h, &path)
+    };
+    let read_only = {
+        let mut h = TestHarness::with_size(WIDTH, 30);
+        let path = h.write_file("min.json", IN_ORDER);
+        h.fake_fs().set_read_only(&path, true);
+        h.open_file(&path);
+        h.settle();
+        h.type_keys("space T f");
+        told(&h, &path)
+    };
+
+    assert_eq!(
+        [parsing, read_only],
+        [
+            (IN_ORDER.replacen('1', "3", 1), status("parsing")),
+            (IN_ORDER.to_string(), status("read only")),
+        ],
+    );
+}
+
+#[test]
+fn format_on_a_rust_file_reports_no_formatter() {
+    let text = "fn  main (){}\n";
+    let (mut h, path) = open("main.rs", text);
+    action_handlers::dispatch(&mut h.stoat, &Format);
+    h.settle();
+
+    assert_eq!(told(&h, &path), (text.to_string(), status(NO_FORMATTER)));
+}
+
+/// A YAML file in Data View and a JSON file shown as text take the format of
+/// the language server, which the harness's server does not serve.
+#[test]
+fn yaml_and_a_file_shown_as_text_take_the_servers_format() {
+    let yaml = "cfg: {b: 1,   a: 2}\n";
+    let formats = |name: &str, text: &str, keys: &str| {
+        let (mut h, path) = open(name, text);
+        h.type_keys(keys);
+        h.settle();
+        h.type_keys("space T f");
+        told(&h, &path)
+    };
+
+    assert_eq!(
+        [
+            formats("ci.yaml", yaml, ""),
+            formats("min.json", IN_ORDER, "space T t")
+        ],
+        [
+            (yaml.to_string(), status(NO_FORMATTER)),
+            (IN_ORDER.to_string(), status(NO_FORMATTER)),
+        ],
+    );
+}
+
 /// A harness showing `text` as the file `name` once its first parse lands.
 fn open(name: &str, text: &str) -> (TestHarness, PathBuf) {
     let mut h = TestHarness::with_size(WIDTH, 30);
@@ -634,4 +798,25 @@ fn note_after(h: &mut TestHarness, line: usize, text: &str) -> String {
     let row = screen.lines().nth(line).unwrap_or_default();
     row.split_once(text)
         .map_or_else(String::new, |(_, note)| note.trim().to_string())
+}
+
+/// The digits that open the gutter of each of the first `lines` rows under
+/// the view's header on a paint in cells, which a line number starts with.
+///
+/// A fold mark after a number, and a column after it under `line:column`
+/// numbering, are left out.
+fn numbers(h: &mut TestHarness, lines: usize) -> Vec<String> {
+    h.snapshot();
+    h.rendered_text()
+        .lines()
+        .skip(1)
+        .take(lines)
+        .map(|row| {
+            let gutter = row.trim_start();
+            let digits = gutter
+                .find(|c: char| !c.is_ascii_digit())
+                .unwrap_or(gutter.len());
+            gutter[..digits].to_string()
+        })
+        .collect()
 }

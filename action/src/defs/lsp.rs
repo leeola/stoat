@@ -200,11 +200,13 @@ define_action!(
     Format,
     "Format",
     ActionKind::Format,
-    "format document via LSP",
-    "Issue an LSP `textDocument/formatting` request for the whole \
-     focused document and apply the returned text edits to the \
-     buffer. No-op when the server does not advertise the formatting \
-     capability or returns no edits.",
+    "format document",
+    "Rewrite the whole focused document in its format's layout. A JSON \
+     or RON file shown as Structured Text in Data View takes the \
+     canonical layout as one undo step, with no language server. Any \
+     other document takes the text edits of an LSP \
+     `textDocument/formatting` request. No-op when the server does not \
+     advertise the formatting capability or returns no edits.",
     ActionPriority::Common
 );
 

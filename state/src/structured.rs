@@ -884,16 +884,16 @@ impl BufferEdits {
 /// says why it stays so. A View Format that stands by the shape of the text
 /// says nothing, nor does a later parse that finds the layout too large again.
 ///
-/// Each pump ends by bringing the editors' unsaved edits and sort marks in
-/// line with their buffers, as [`sync_edits`] does, so a landing notes them
-/// in its frame. It then aims the focused editor's
+/// Each pump ends by bringing the editors' unsaved edits and the marks of a
+/// sort or format in line with their buffers, as [`sync_edits`] does, so a
+/// landing notes them in its frame. It then aims the focused editor's
 /// [`EditorState::sort_target`] while that editor holds the data menu open,
 /// and takes the target away once the menu closes.
 ///
 /// Answers whether a parse started or landed, an editor's View Format
-/// changed, an editor's sort marks went, or a sort target landed, moved, or
-/// went, so a caller that drives the pumps to rest runs a started parse to
-/// its landing.
+/// changed, an editor's sort or format marks went, or a sort target landed,
+/// moved, or went, so a caller that drives the pumps to rest runs a started
+/// parse to its landing.
 pub fn pump(stoat: &mut Stoat) -> bool {
     let focused = stoat.focused_editor_ids().map(|(editor, _)| editor);
     let Stoat {
@@ -1041,10 +1041,10 @@ pub fn pump(stoat: &mut Stoat) -> bool {
 /// finding only until a parse runs while the file shows as written, so an
 /// edit there brings the note back.
 ///
-/// The marks of an editor's last sort describe the text the sort left. They
-/// go once the buffer's version moves past the one the sort left, which any
-/// edit, undo, or redo does, and when the buffer leaves Data View. Answers
-/// whether the sort marks of an editor went.
+/// The marks of an editor's last sort or format describe the text that edit
+/// left. They go once the buffer's version moves past the one it left, which
+/// any edit, undo, or redo does, and when the buffer leaves Data View.
+/// Answers whether the sort or format marks of an editor went.
 ///
 /// [`pump`] runs it after its landings. A save lands after that pump, so the
 /// run loop runs it again once the saves and reloads are in, which takes the
@@ -1057,14 +1057,14 @@ pub fn sync_edits(ws: &mut Workspace) -> bool {
         ..
     } = ws;
     let mut read: HashMap<BufferId, BufferEdits> = HashMap::new();
-    let mut unsorted = false;
+    let mut marks_went = false;
     for editor in editors.values_mut() {
         let buffer = editor.buffer_id;
         let shown = structured.entries.get(&buffer).filter(|entry| entry.shown);
         let Some((entry, source)) = shown.zip(buffers.get(buffer)) else {
             editor.save_delta = None;
             editor.view_marks = None;
-            unsorted |= editor.style_marks.take().is_some();
+            marks_went |= editor.style_marks.take().is_some();
             continue;
         };
 
@@ -1078,7 +1078,7 @@ pub fn sync_edits(ws: &mut Workspace) -> bool {
             .is_some_and(|(layer, _)| layer.stamp != version);
         if outdated {
             editor.style_marks = None;
-            unsorted = true;
+            marks_went = true;
         }
         let doc = entry
             .doc
@@ -1127,7 +1127,7 @@ pub fn sync_edits(ws: &mut Workspace) -> bool {
             editor.view_marks = Some(edits.layer(doc, version));
         }
     }
-    unsorted
+    marks_went
 }
 
 /// The last document parsed from `buffer`, when it was parsed from the text as
@@ -1323,7 +1323,7 @@ pub fn shows_view_format(buffers: &BufferRegistry, buffer: BufferId, format: Dat
 
 /// The lines of `rope`'s text, where a line break at its end opens no line of
 /// its own, so an empty text has none.
-fn text_lines(rope: &Rope) -> u32 {
+pub fn text_lines(rope: &Rope) -> u32 {
     let end = rope.max_point();
     end.row + u32::from(end.column > 0)
 }

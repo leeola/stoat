@@ -477,13 +477,16 @@ pub struct EditorState {
     ///
     /// `None` while neither holds. Transient state, not persisted.
     pub view_marks: Option<Arc<MarkLayer>>,
-    /// The marks of the last sort of the editor's buffer, with the words the
-    /// status row reads for it, such as `sorted $.editor · 4 lines moved`.
+    /// The marks of the last sort or format of the editor's buffer, with the
+    /// words the status row reads for it, such as `sorted $.editor · 4 lines
+    /// moved`.
     ///
-    /// The layer signs the text the sort wrote and notes each entry whose
-    /// comma it changed. It describes the text the sort left, so it stands
-    /// while the buffer's version is the layer's stamp and the buffer shows
-    /// in Data View. Transient state, not persisted.
+    /// A sort's layer signs the text the sort wrote and notes each entry
+    /// whose comma it changed. A format's layer notes the file's line counts
+    /// before and after on its first line. The layer describes the text that
+    /// edit left, so it stands while the buffer's version is the layer's
+    /// stamp and the buffer shows in Data View. Transient state, not
+    /// persisted.
     pub style_marks: Option<(Arc<MarkLayer>, String)>,
     /// The opening bracket of the object that `s` of the open data menu would
     /// put in order, which the editor notes at the end of that line.
@@ -744,7 +747,7 @@ impl EditorState {
 
     /// The mark layers the editor draws over the marks of its document, such
     /// as the notes of its buffer's unsaved edits in View Format and the
-    /// marks of its last sort, in the order they join a row.
+    /// marks of its last sort or format, in the order they join a row.
     pub fn mark_layers(&self) -> Vec<&MarkLayer> {
         self.layer_handles().map(Arc::as_ref).collect()
     }

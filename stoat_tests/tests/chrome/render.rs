@@ -1902,7 +1902,7 @@ mod lsp_filter_tests {
             "token rows fail open without an index"
         );
         assert!(
-            !scratch.contains("format document via LSP"),
+            !scratch.contains("format document"),
             "the format row is hidden without a language server"
         );
         assert_eq!(
@@ -1921,7 +1921,7 @@ mod lsp_filter_tests {
         h.type_keys("space l");
         let served = box_text(&mut h);
         assert!(
-            served.contains("format document via LSP"),
+            served.contains("format document"),
             "the format row shows once a server serves the buffer"
         );
         assert_eq!(

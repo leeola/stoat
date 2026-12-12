@@ -4837,6 +4837,52 @@ mod tests {
         );
     }
 
+    #[test]
+    fn space_data_binds_f_to_format() {
+        let config = parse_config(DEFAULT_KEYMAP);
+        let keymap = Keymap::compile(&config);
+
+        let space_data = TestState::new().set("mode", StateValue::String("space_data".into()));
+        let f = keymap
+            .lookup(
+                &space_data,
+                &key_event(KeyCode::Char('f'), KeyModifiers::NONE),
+            )
+            .expect("f is bound in space_data");
+
+        assert_eq!(
+            f.iter()
+                .map(|action| action.name.as_str())
+                .collect::<Vec<_>>(),
+            ["Format", "SetMode"],
+        );
+    }
+
+    /// A bare `=` formats the selection, which a language server serves,
+    /// while the data menu's `f` formats a whole data file without one.
+    #[test]
+    fn a_bare_equals_formats_the_selection_through_the_server() {
+        let config = parse_config(DEFAULT_KEYMAP);
+        let keymap = Keymap::compile(&config);
+        let names = |mode: &str| {
+            let state = TestState::new().set("mode", StateValue::String(mode.into()));
+            keymap
+                .lookup(&state, &key_event(KeyCode::Char('='), KeyModifiers::NONE))
+                .map(|actions| {
+                    actions
+                        .iter()
+                        .map(|action| action.name.clone())
+                        .collect::<Vec<_>>()
+                })
+        };
+
+        let selection = Some(vec!["FormatSelections".to_string()]);
+        assert_eq!(
+            ["normal", "select"].map(names),
+            [selection.clone(), selection]
+        );
+    }
+
     /// The view menu folds on `a` and hands back the mode it was opened from.
     #[test]
     fn z_binds_a_to_the_fold_toggle() {

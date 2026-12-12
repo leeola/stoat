@@ -2173,7 +2173,15 @@ pub(crate) fn format_selections(stoat: &mut Stoat) -> UpdateEffect {
 /// path. When the server does not advertise
 /// [`LanguageServerFeature::Format`], reports the language-server state
 /// to the status bar instead.
+///
+/// A JSON or RON file that the focused editor shows as Structured Text in
+/// Data View sends no request. It takes the canonical layout as one undo
+/// step, as [`super::data::format_file`] tells. A YAML file and a data file
+/// shown as text take the request like any other buffer.
 pub(crate) fn format_document(stoat: &mut Stoat) -> UpdateEffect {
+    if let Some(effect) = super::data::format_file(stoat) {
+        return effect;
+    }
     let Some(buffer_id) = crate::action_handlers::focused_editor_mut(stoat).map(|e| e.buffer_id)
     else {
         return UpdateEffect::None;

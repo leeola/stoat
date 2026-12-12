@@ -1115,6 +1115,24 @@ fn the_open_data_menu_notes_its_target_in_the_chord_color() {
     );
 }
 
+/// A format notes the file's line counts before and after as the
+/// StructStyleEdits board draws it, one italic caption run in the warning
+/// color after the brace on the file's first line.
+#[test]
+fn a_format_notes_its_line_counts_in_the_warning_color() {
+    let mut h = in_pixels(120, "pair.json", b"{\"b\":1}");
+    h.type_keys("space T f");
+    h.snapshot();
+    let [x, y] = text_origin(&h);
+    let col = "{".len() as i16 * 16 + NOTE_GAP;
+    let note = "1 \u{2192} 3 lines \u{b7} whole file rewritten";
+
+    assert_eq!(
+        marks_at(decode_stream(&h.stoat.apc_scene.all_bytes()), [x, y]),
+        [([0, -9], note_run(col, note, WARNING))],
+    );
+}
+
 /// A trailing comma's note ends in a fix chip as the StructTextErrors board
 /// draws one, a box 14 px tall with a 4 px radius in `#1b2a2d` 10 px after the
 /// note, and the fix's chord and label in `#6cc7d6` 5 px inside it.
