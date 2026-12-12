@@ -66,7 +66,7 @@ pub const FIXTURES: &[(&str, &str)] = &[
     ),
     (
         "data-view",
-        "nine data files, a csv also under gzip, for the Data View",
+        "eleven data files, a csv also under gzip, for the Data View",
     ),
     (
         "data-tour",

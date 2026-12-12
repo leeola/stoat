@@ -5365,11 +5365,11 @@ fn the_table_status_row_names_the_file_and_its_kind() {
 /// tint.
 ///
 /// The finder's list takes cells 33 to 65 from pixel row 216, and its results
-/// stand 21 px apart, 20 px each. An empty query lists the fixture's nine
-/// files in path order, so `orders.json` is the eighth, in the pixel rows 363
-/// to 382. Its `json` chip ends the row, inside the list's right third, the
+/// stand 21 px apart, 20 px each. An empty query lists the fixture's eleven
+/// files in path order, so `orders.json` is the tenth, in the pixel rows 405
+/// to 424. Its `json` chip ends the row, inside the list's right third, the
 /// cells 55 to 65 from pixel column 495. There the tint takes exactly the 16
-/// pixel rows 365 to 380, 2 px inside the row's top and bottom.
+/// pixel rows 407 to 422, 2 px inside the row's top and bottom.
 #[test]
 fn a_finder_row_of_a_data_file_carries_its_tag_chip() {
     let mut home = support::scratch_home();
@@ -5380,14 +5380,14 @@ fn a_finder_row_of_a_data_file_carries_its_tag_chip() {
         "<Space>p<Settle>",
     );
 
-    let tinted: Vec<u32> = (363..383)
+    let tinted: Vec<u32> = (405..425)
         .filter(|&y| pixels_of(&shot, (495, y, 99, 1), TINT_INTERNAL) > 0)
         .collect();
-    if tinted != (365..381).collect::<Vec<u32>>() {
+    if tinted != (407..423).collect::<Vec<u32>>() {
         let frame = keep_frame(&shot, &mut home, "finder_tag_chip");
         panic!(
             "the right third of the orders.json row holds the chip's tint on the pixel rows \
-             {tinted:?}, not 365 to 380; the frame is {}",
+             {tinted:?}, not 407 to 422; the frame is {}",
             frame.display(),
         );
     }
@@ -5797,7 +5797,7 @@ fn a_big_array_opens_folded_with_its_two_notes() {
 #[test]
 fn view_format_lays_a_one_line_file_out_in_thirteen_rows() {
     let mut home = support::scratch_home();
-    let shot = view_format_frame(home.path(), "");
+    let shot = view_format_frame(home.path(), "data/response.json", 13, "");
     let tinted: Vec<u32> = (36..63)
         .filter(|&y| pixels_of(&shot, (9, y, 1350, 1), TINT_INTERNAL) > 0)
         .collect();
@@ -5853,7 +5853,7 @@ fn view_format_lays_a_one_line_file_out_in_thirteen_rows() {
 #[test]
 fn view_format_off_shows_one_line_and_its_note() {
     let mut home = support::scratch_home();
-    let shot = view_format_frame(home.path(), "<Space>Tv<Settle>");
+    let shot = view_format_frame(home.path(), "data/response.json", 13, "<Space>Tv<Settle>");
 
     let checks = [
         (
@@ -5866,6 +5866,94 @@ fn view_format_off_shows_one_line_and_its_note() {
         ),
     ];
     expect_checks(&shot, &mut home, &checks, "view_format_off");
+}
+
+/// A sort of `$.editor` marks the four lines it moved in the gutter's lane
+/// and notes the two whose comma it changed, as the board StructStyleEdits
+/// draws `data/settings.jsonc` after its sort.
+///
+/// The pane's left is pixel column 9 and its top is pixel row 36, and the
+/// strip's 27 px put text row n at the pixel rows from 63 + 18 (n - 1). Four
+/// steps down put the cursor on line 5, inside `$.editor`, so the data menu's
+/// `s` sorts that object's keys. Its four entries land on lines 4 to 7, and
+/// each of those rows sets the sign in `#7fb0ff` in the gutter's mark lane,
+/// the first 8 px of the pane. No other row of the file's 11 sets one.
+///
+/// Once the git diff of the sorted buffer lands, its hunk lane takes the
+/// lane's first pixel column, 9, on the same rows in the same blue, so the
+/// sign counts in the 7 px after it. The sign's thin strokes cover no pixel
+/// whole, so it counts by its hue, blue more than 40 over red with a channel
+/// over 0x40, which neither the base nor the cursor line's fill reaches.
+///
+/// The text starts at pixel column 72, and the sorted lines 4 to 7 end after
+/// 23, 31, 22, and 40 characters. `line_numbers` takes a comma on line 5 and
+/// `wrap` gives its own up on line 7, so each of those lines ends in a quiet
+/// note in `#5b616d` past its text. Lines 4 and 6 keep their commas and end in
+/// no note. The plain gutter's rule stands 54 px into the pane, at pixel
+/// column 63, down the 11 rows.
+#[test]
+fn a_sort_marks_its_moved_lines() {
+    let mut home = support::scratch_home();
+    let shot = structured_frame(home.path(), "data/settings.jsonc", "jjjj<Space>Ts<Settle>");
+    let top = |line: u32| 63 + (line - 1) * 18;
+    let blue = |[r, g, b]: [u8; 3]| b > r.saturating_add(40) && r.max(g).max(b) > 0x40;
+    let signed: Vec<u32> = (1..=11)
+        .filter(|&line| pixels_where(&shot, (10, top(line), 7, 18), blue) > 0)
+        .collect();
+    let noted: Vec<u32> = [(4, 23), (5, 31), (6, 22), (7, 40)]
+        .into_iter()
+        .filter(|&(line, chars)| {
+            let end = 72 + chars * 9;
+            pixels_of(&shot, (end, top(line), 1359 - end, 18), QUIET_NOTE) > 0
+        })
+        .map(|(line, _)| line)
+        .collect();
+
+    let checks = [
+        ("the sign on lines 4 to 7 alone", signed == [4, 5, 6, 7]),
+        ("a note past lines 5 and 7 alone", noted == [5, 7]),
+        (
+            "the rule 54 px in down the 11 rows",
+            pixels_of(&shot, (63, 63, 1, 198), DIVIDER) == 198,
+        ),
+    ];
+    expect_checks(&shot, &mut home, &checks, "sort_marks");
+}
+
+/// A Format lays the board's minified object out over five lines and notes
+/// the line counts on the first, as the board StructStyleEdits draws
+/// `data/min.json` after its Format.
+///
+/// The file opens in View Format, and `space T v` shows it as written, one
+/// line. The Format writes its five lines, so the text rows 1 to 5, the pixel
+/// rows 63 to 152, hold ink from the text's left at pixel column 72, and row 6
+/// holds none. The note of the counts, one line before and five after, stands
+/// 24 px past the `{` that is line 1, in the warning color `#e8bd6a`, so the
+/// pixels of row 1 past the brace's cell take that color.
+#[test]
+fn format_notes_the_rewrite() {
+    let mut home = support::scratch_home();
+    let shot = view_format_frame(
+        home.path(),
+        "data/min.json",
+        5,
+        "<Space>Tv<Settle><Space>Tf<Settle>",
+    );
+    let inked_rows: Vec<u32> = (1..=6)
+        .filter(|&line| pixels_where(&shot, (72, 63 + (line - 1) * 18, 1287, 18), inked) > 0)
+        .collect();
+
+    let checks = [
+        (
+            "ink on the text rows 1 to 5 alone",
+            inked_rows == [1, 2, 3, 4, 5],
+        ),
+        (
+            "the warning color past the brace on row 1",
+            pixels_of(&shot, (81, 63, 1278, 18), WARNING) > 0,
+        ),
+    ];
+    expect_checks(&shot, &mut home, &checks, "format_note");
 }
 
 /// The conflict view paints as the MergeGrid on the Ermine palette.
@@ -6276,18 +6364,20 @@ fn structured_frame(home: &Path, file: &str, keys: &str) -> Snapshot {
     session.snapshot().expect("a snapshot")
 }
 
-/// The frame the `data-view` scene settles on with `data/response.json` open
-/// in View Format, once its layout lands and `keys` play.
+/// The frame the `data-view` scene settles on with the one-line `file` open in
+/// View Format, once its layout over `rows` rows lands and `keys` play.
 ///
 /// The layout lands off the main thread, so the first frame can settle on the
-/// line as written. The layout's last row, row 13, the pixel rows 279 to 296,
-/// opens with the `}` that closes the line, in the pixel columns 90 to 98, so
-/// the scene waits for its ink there. The session ends before this returns,
-/// as in [`settled_frame`].
-fn view_format_frame(home: &Path, keys: &str) -> Snapshot {
-    let mut session = spawn_settled(home, "data-view", "data/response.json");
+/// line as written. The layout's last row opens with the `}` that closes the
+/// line, in the pixel columns 90 to 98, so the scene waits for its ink there.
+/// The first text row takes the pixel rows 63 to 80, and each row after it
+/// 18 px more. The session ends before this returns, as in
+/// [`settled_frame`].
+fn view_format_frame(home: &Path, file: &str, rows: u32, keys: &str) -> Snapshot {
+    let mut session = spawn_settled(home, "data-view", file);
+    let last = 63 + (rows - 1) * 18;
     wait_for(&mut session, "the layout's last row", |shot| {
-        pixels_where(shot, (90, 279, 9, 18), inked) > 0
+        pixels_where(shot, (90, last, 9, 18), inked) > 0
     });
     play(&mut session, keys);
     session.snapshot().expect("a snapshot")
