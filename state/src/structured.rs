@@ -1130,6 +1130,29 @@ pub fn sync_edits(ws: &mut Workspace) -> bool {
     marks_went
 }
 
+/// Lays the text of editor `id` out again over the ranges it shows, when the
+/// editor draws View Format.
+///
+/// A layout draws nothing outside the shown ranges, so a change of the ranges
+/// brings out text that still draws as written. [`pump`] would lay that text
+/// out a turn later, and nothing wakes the run loop for that turn. Code that
+/// changes the ranges after the pump runs this in the same turn.
+pub(crate) fn lay_out_shown(ws: &mut Workspace, id: EditorId) {
+    let Workspace {
+        editors,
+        structured,
+        ..
+    } = ws;
+    let Some(editor) = editors.get_mut(id).filter(|editor| editor.view_formatted()) else {
+        return;
+    };
+
+    let entry = structured.entries.get(&editor.buffer_id);
+    if let Some((revision, gaps)) = entry.and_then(Entry::laid_out) {
+        install_layout(editor, revision, gaps);
+    }
+}
+
 /// The last document parsed from `buffer`, when it was parsed from the text as
 /// it stands.
 ///

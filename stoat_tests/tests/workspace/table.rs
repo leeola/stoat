@@ -1,6 +1,9 @@
 use crossterm::event::{MouseButton, MouseEventKind};
 use lsp_types::{Diagnostic, DiagnosticSeverity, NumberOrString};
-use ratatui::layout::{Position, Rect};
+use ratatui::{
+    buffer::Buffer,
+    layout::{Position, Rect},
+};
 use std::{
     collections::{BTreeMap, BTreeSet},
     io::ErrorKind,
@@ -1085,6 +1088,31 @@ fn view_format_lays_the_shown_records_out() {
     assert_eq!(texts, FORMATTED_PAID.map(laid));
 }
 
+/// The frame a reshape lands in draws its records as they stay, both as a run
+/// ends and as the query clears. The first query runs under View Format and
+/// the second as written, once the same keys have turned the layout off.
+/// Nothing after a reshape wakes the run loop, so a frame that still had to
+/// change would stand.
+#[test]
+fn a_reshape_lands_drawn_as_it_stays() {
+    let (mut h, editor, _) = reshaped(PAID);
+    let moved = [REFUNDED, PAID].map(|query| {
+        h.type_keys("Escape space T v");
+        hold_a_run(&mut h, editor, query);
+        let mut frames = vec![h.stoat.render()];
+        h.run_held_blocking();
+        frames.extend(turn_and_rest(&mut h));
+        write_query(&h, editor, "");
+        frames.extend(turn_and_rest(&mut h));
+        frames
+            .windows(2)
+            .map(|pair| pair[0] != pair[1])
+            .collect::<Vec<_>>()
+    });
+
+    assert_eq!(moved, [[true, false, true, false]; 2]);
+}
+
 /// A result of more than a page of records shows the first page, and the
 /// lines of the records past it hide under the last record shown.
 #[test]
@@ -1657,6 +1685,15 @@ fn text_rows(h: &mut TestHarness, editor: EditorId) -> Vec<(String, String)> {
         })
         .filter(|(number, text)| !number.is_empty() || !text.is_empty())
         .collect()
+}
+
+/// The frame that one turn of the run loop paints, then the one it paints once
+/// nothing is left to land.
+fn turn_and_rest(h: &mut TestHarness) -> [Buffer; 2] {
+    h.stoat.drive_background();
+    let turn = h.stoat.render();
+    h.settle();
+    [turn, h.stoat.render()]
 }
 
 /// The rows [`text_rows`] reads over the whole of [`ORDERS_JSON`], each line

@@ -86,6 +86,9 @@ struct Part {
 /// of the file or whose records share a line. [`TableState::flat`] tells the
 /// last case apart.
 ///
+/// Under View Format the lines a reshape shows draw laid out in the frame it
+/// lands.
+///
 /// A table that shows in its own pane hosts nothing, so its file's text shows
 /// whole until the table parks behind it again. `open` is the
 /// `data_view.open` setting, which decides how a file with no choice of its
@@ -102,7 +105,10 @@ pub(crate) fn sync(ws: &mut Workspace, open: &BTreeMap<String, DataOpen>) -> boo
 
     let mut moved = false;
     for (id, editor) in hosts {
-        moved |= sync_editor(ws, open, id, editor);
+        if sync_editor(ws, open, id, editor) {
+            structured::lay_out_shown(ws, editor);
+            moved = true;
+        }
     }
     moved
 }
