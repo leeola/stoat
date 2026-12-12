@@ -108,7 +108,7 @@ const LIST_SHOWN: usize = 3;
 
 /// The items the fold key on a list's closing line brings out of the list's
 /// folded tail.
-const LIST_PAGE: usize = 200;
+pub(crate) const LIST_PAGE: usize = 200;
 
 /// The most notes one line of a data file keeps, more than fit after the
 /// line's text in a pane.

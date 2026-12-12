@@ -90,6 +90,7 @@ use tokio::sync::{
 
 pub mod catalog;
 pub mod detail;
+mod hosted;
 pub mod relation;
 pub mod write;
 
@@ -991,7 +992,8 @@ pub struct QueryFacts {
     pub filtered: bool,
     /// Whether the query holds a sort, which can reorder the records.
     pub sorted: bool,
-    /// The rows the run kept.
+    /// The records the run kept, each counted once however many of its rows
+    /// hold it, or the rows it kept when they are not [`Self::sourced`].
     pub shown: usize,
     /// The records of the document the run read, before any step.
     pub total: usize,
@@ -1361,6 +1363,14 @@ pub struct TableState {
     /// empties [`Self::result`] as its first rows arrive, so a count drawn from
     /// them holds still while a run is out. So does a run that is refused.
     pub query_facts: Option<QueryFacts>,
+    /// Whether the records the last run kept share a line of the file, so the
+    /// text the query is hosted over shows whole, as the head's chip row says.
+    pub flat: bool,
+    /// How many pages of 200 records the text a query is hosted over shows of
+    /// the query's result, one until the reader asks for more.
+    ///
+    /// A run of an edited query shows one page again.
+    pub pages: u32,
     /// What the last run said is wrong with the query, under
     /// [`QUERY_DIAGNOSTICS_PATH`], each pinned to its place in the query's text.
     pub diagnostics: DiagnosticSet,
@@ -1419,6 +1429,9 @@ pub struct TableState {
     pub catalog: Option<Catalog>,
     /// The source's and the query's buffer versions of the last run started.
     ran: Option<(u64, u64)>,
+    /// The versions of the run whose shape the text the query is hosted over
+    /// shows, with the pages it shows, or `None` while the text shows whole.
+    shaped: Option<(u64, u64, u32)>,
     /// When the pump started the run that has not yet ended, which
     /// [`Self::took`] counts from.
     started: Option<Instant>,
@@ -1486,6 +1499,8 @@ impl TableState {
             created: None,
             took: None,
             query_facts: None,
+            flat: false,
+            pages: 1,
             diagnostics: DiagnosticSet::default(),
             resolved: Vec::new(),
             frame,
@@ -1502,6 +1517,7 @@ impl TableState {
             hidden: Vec::new(),
             catalog: None,
             ran: None,
+            shaped: None,
             started: None,
             wanted: None,
             debounce: Pending::default(),
@@ -2511,12 +2527,15 @@ impl TableState {
         if !self.source.structured() {
             return true;
         }
+        self.focus == TableFocus::Grid && self.query_blank(buffers)
+    }
 
-        let blank = buffers.get(self.query_buffer).is_none_or(|query| {
+    /// Whether the query's text is blank, as a query with no buffer is.
+    fn query_blank(&self, buffers: &BufferRegistry) -> bool {
+        buffers.get(self.query_buffer).is_none_or(|query| {
             let query = query.read().expect("buffer poisoned");
             query.rope().chars().all(char::is_whitespace)
-        });
-        self.focus == TableFocus::Grid && blank
+        })
     }
 
     /// Reads the `query` buffer's text once its version moved since the last
@@ -2782,23 +2801,18 @@ impl TableState {
         let summary = self.result.summary.as_ref()?;
         let (_, doc) = self.doc.as_ref()?;
         let holds = |kind| self.chips.iter().any(|chip| chip.kind == kind);
-        let read_here = |row: &Row| {
-            row.origin
-                .as_ref()
-                .is_some_and(|origin| Arc::ptr_eq(origin.doc(), doc))
-        };
 
         // The engine leaves the total unset for an `at` or a `flatten`, whose
         // rows are values inside the records though they keep their origins.
-        let sourced = self.frame == FrameKind::Raw
-            && summary.total.is_some()
-            && self.result.rows.iter().all(read_here);
+        let records = (self.frame == FrameKind::Raw && summary.total.is_some())
+            .then(|| hosted::kept(&self.result.rows, doc))
+            .flatten();
         Some(QueryFacts {
             filtered: holds(ChipKind::Filter),
             sorted: holds(ChipKind::Sort),
-            shown: self.result.rows.len(),
+            shown: records.as_ref().map_or(self.result.rows.len(), Vec::len),
             total: doc.record_count(),
-            sourced,
+            sourced: records.is_some(),
         })
     }
 
@@ -4008,14 +4022,18 @@ fn drop_stranded_tables(ws: &mut Workspace) -> bool {
 /// whose run over the current text has ended moves its cursor to its
 /// [`TableState::seek`].
 ///
+/// The text a query is hosted over then shows only the lines of the records
+/// that the query's last run over that text kept, in the run's order, with a
+/// row that counts each run of lines it hides.
+///
 /// A cell editor lives only while its table gives it the keys. A press on the
 /// table or a palette action can give them to another part, and the editor of
 /// such a table closes here without a write.
 ///
 /// Answers whether a write or a walk landed, a pane changed its view, a table
 /// closed, a cell editor closed, a query was read, a run started, a message
-/// came in, or a seek moved a cursor, so a caller that drives the pumps to
-/// rest stops once nothing moves.
+/// came in, a seek moved a cursor, or a hosted query's text changed shape, so
+/// a caller that drives the pumps to rest stops once nothing moves.
 ///
 /// See also:
 /// - [`write::apply`], whose writes land here before any run starts.
@@ -4027,6 +4045,7 @@ pub fn pump_tables(stoat: &mut Stoat) -> bool {
     let Stoat {
         workspaces,
         active_workspace,
+        settings,
         executor,
         redraw_notify,
         syntax_styles,
@@ -4112,6 +4131,7 @@ pub fn pump_tables(stoat: &mut Stoat) -> bool {
             moved |= table.land_seek(version);
         }
     }
+    moved |= hosted::sync(ws, &settings.data_view_open);
     moved
 }
 

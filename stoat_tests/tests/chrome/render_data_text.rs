@@ -2319,6 +2319,25 @@ fn a_cell_terminal_draws_the_query_rows_and_one_chip_row() {
     );
 }
 
+/// A run whose records share a line of the file leaves the text whole, so the
+/// right side of its chip row shows the chord that formats the file in place
+/// of saying the file is untouched.
+#[test]
+fn a_chip_row_over_shared_lines_shows_the_format_chord() {
+    let one_line = r#"[{"status": "paid"}, {"status": "void"}, {"status": "paid"}]"#;
+    let h = hosted_text_in_cells(120, one_line, PAID);
+    let shared = "2 of 3 records \u{2502} records share a line \u{b7} Space T f formats the file";
+
+    assert_eq!(
+        pane_rows(&h, 2).swap_remove(1),
+        ends_row(
+            focused_area(&h).width,
+            " filter  status == \"paid\" \u{d7}",
+            shared
+        ),
+    );
+}
+
 /// A cell terminal's hosted chip that would reach the words ending its chip
 /// row gives way, with every chip after it, to a count of how many are left
 /// off.
@@ -2519,6 +2538,29 @@ fn a_refusal_landing_under_newer_text_repaints_the_head() {
     assert_eq!(landed, repainted, "the landed frame matches a fresh paint");
 }
 
+/// A head whose run's records come to share a line repaints with the words
+/// that say so, though the run's counts hold still, so the frame shows what a
+/// fresh paint of the pane would.
+#[test]
+fn records_coming_to_share_a_line_repaint_the_head() {
+    let mut h = in_pixels(120, "orders.json", ORDERS_JSON.as_bytes());
+    host_query(&mut h, PAID);
+    let frame = |h: &mut TestHarness| (h.stoat.render(), h.stoat.apc_scene.all_bytes());
+    frame(&mut h);
+    let steady = frame(&mut h);
+    {
+        let ws = h.stoat.active_workspace_mut();
+        let id = table::query_table_id(ws).expect("a hosted query");
+        ws.tables[id].flat = true;
+    }
+    let flat = frame(&mut h);
+    h.stoat.pane_cache.clear();
+    let repainted = frame(&mut h);
+
+    assert_ne!(steady.1, repainted.1, "the flat head draws other words");
+    assert_eq!(flat, repainted, "the flat frame matches a fresh paint");
+}
+
 /// The text paints as an unfocused pane's while its hosted query holds the
 /// keys, with no cursor line fill and no cursor, and takes both back with the
 /// keys.
@@ -2598,7 +2640,12 @@ fn hosted_in_pixels_of(width: u16, query: &str) -> TestHarness {
 /// wide, with the query that its data chord hosts over the text holding
 /// `query`, run, and the keys given back to the text.
 fn hosted_in_cells(width: u16, query: &str) -> TestHarness {
-    let mut h = shown("orders.json", ORDERS_JSON);
+    hosted_text_in_cells(width, ORDERS_JSON, query)
+}
+
+/// [`hosted_in_cells`] over `text` as the file `orders.json`.
+fn hosted_text_in_cells(width: u16, text: &str, query: &str) -> TestHarness {
+    let mut h = shown("orders.json", text);
     h.resize(width, 12);
     host_query(&mut h, query);
     h.type_keys("Escape");

@@ -45,7 +45,7 @@ use stoat_action::{
     TableDown, TableDropAccept, TableEditQuery, TableFocusCatalog, TableFocusQuery,
     TableFormatQuery, TableRedoQuery, TableToggleLayout, TableUndoQuery, TableView, ToggleDataView,
 };
-use stoat_config::DataOpen;
+use stoat_config::{DataOpen, LineNumbers};
 use stoat_text::Point;
 
 /// Opens `text` as the file `name` in the focused pane and returns the editor
@@ -873,6 +873,44 @@ fn parked_flags(h: &TestHarness) -> Vec<bool> {
 
 const PAID: &str = "filter status == \"paid\"";
 
+/// A filter that keeps the one refunded order of [`ORDERS_JSON`].
+const REFUNDED: &str = "filter status == \"refunded\"";
+
+/// The note Data View writes after the opening line of [`ORDERS_JSON`].
+const ARRAY_NOTE: &str = "   array \u{b7} 3 objects";
+
+/// The lines View Format lays the paid orders of [`ORDERS_JSON`] out in, a key
+/// a line, with their notes, around the row that counts the refunded order's
+/// lines.
+const FORMATTED_PAID: [&str; 26] = [
+    "[   array \u{b7} 3 objects",
+    "  {   $[0] \u{b7} 6 keys",
+    "    \"order_id\": 10241,",
+    "    \"status\": \"paid\",",
+    "    \"customer\": { \"name\": \"Ada\", \"tier\": \"gold\" },   2 keys",
+    "    \"items\": [   2 items",
+    "      { \"sku\": \"mug\", \"qty\": 2 },",
+    "      { \"sku\": \"tee\", \"qty\": 1 }",
+    "    ],",
+    "    \"coupon\": \"ERM10\",   \u{25b2} only in 2 of 3",
+    "    \"total\": 52.00",
+    "  },",
+    "\u{22ef} 2 hidden \u{b7} lines 4\u{2013}5 \u{b7} not matching",
+    "  {   $[2] \u{b7} 6 keys",
+    "    \"order_id\": 10243,",
+    "    \"status\": \"paid\",",
+    "    \"customer\": { \"name\": \"Kai\", \"tier\": \"gold\" },   2 keys",
+    "    \"items\": [   3 items",
+    "      { \"sku\": \"mat\", \"qty\": 1 },",
+    "      { \"sku\": \"pen\", \"qty\": 4 },",
+    "      { \"sku\": \"mug\", \"qty\": 1 }",
+    "    ],",
+    "    \"coupon\": null,   \u{25b2} only in 2 of 3",
+    "    \"total\": 77.50",
+    "  }",
+    "]",
+];
+
 /// The data chord's `q` gives the keys of a JSON file's text to the query of a
 /// table it parks behind the text, so the keys typed there write the query and
 /// leave the file as it was.
@@ -1014,6 +1052,242 @@ fn a_run_in_flight_keeps_the_last_query_facts() {
     assert_eq!(
         (before, out, hosted_table(&h, editor).query_facts),
         (paid(2), (true, paid(2)), paid(3)),
+    );
+}
+
+/// A hosted filter's run shows only the lines of the records it kept, each
+/// behind its own number, between the array's brackets, and counts the lines
+/// it hides on a row of their own.
+#[test]
+fn a_hosted_filter_hides_the_other_records() {
+    let (mut h, editor, _) = reshaped(PAID);
+
+    assert_eq!(text_rows(&mut h, editor), paid_rows());
+}
+
+/// View Format lays the shown records out over the joined text, and the row
+/// between them keeps the real numbers of the lines it hides.
+#[test]
+fn view_format_lays_the_shown_records_out() {
+    let (mut h, editor, _) = reshaped(PAID);
+    h.type_keys("Escape space T v");
+    h.settle();
+    let texts: Vec<String> = text_rows(&mut h, editor)
+        .into_iter()
+        .map(|(_, text)| text)
+        .collect();
+    let laid = |line: &str| {
+        if line.starts_with('\u{22ef}') {
+            line.to_owned()
+        } else {
+            format!(" {}", guided(line))
+        }
+    };
+
+    assert_eq!(texts, FORMATTED_PAID.map(laid));
+}
+
+/// A result of more than a page of records shows the first page, and the
+/// lines of the records past it hide under the last record shown.
+#[test]
+fn a_result_past_a_page_shows_its_first_page() {
+    let records: Vec<String> = (0..=200).map(|n| format!("  {{\"n\": {n}}}")).collect();
+    let text = format!("[\n{}\n]\n", records.join(",\n"));
+    let (mut h, editor, _) = hosted_over("many.json", &text, "filter n >= 0");
+    h.stoat.settings.editor_line_numbers = Some(LineNumbers::Absolute);
+    h.advance_clock(table::TABLE_RUN_DEBOUNCE);
+    h.type_keys("Escape g e");
+    let rows = text_rows(&mut h, editor);
+
+    assert_eq!(
+        rows[rows.len() - 3..rows.len() - 1],
+        [
+            (
+                "201".to_string(),
+                "\u{258f} {\"n\": 199},   $[199] \u{b7} 1 key".to_string(),
+            ),
+            hidden_row("1 hidden \u{b7} line 202"),
+        ],
+    );
+}
+
+/// A file that shows as Text or as a diff shows its whole text, and takes its
+/// query's shape again back in Data View.
+#[test]
+fn the_text_shows_whole_outside_data_view() {
+    let (mut h, editor, _) = reshaped(PAID);
+    let diff = |h: &mut TestHarness, on| {
+        h.stoat.active_workspace_mut().editors[editor].set_diff_view(on);
+        shows_ranges(h, editor)
+    };
+    h.type_keys("Escape space T t");
+    let text = shows_ranges(&mut h, editor);
+    h.type_keys("space T t");
+    let data = shows_ranges(&mut h, editor);
+
+    assert_eq!(
+        [text, data, diff(&mut h, true), diff(&mut h, false)],
+        [false, true, false, true],
+    );
+}
+
+/// The tree a cycle of the views opens shows the hosted query in its own
+/// pane, so the text it covers shows whole until the cycle parks the query
+/// behind the text again.
+#[test]
+fn a_query_shown_as_its_tree_leaves_the_text_whole() {
+    let (mut h, editor, _) = reshaped(PAID);
+    h.type_keys("space T c");
+    let tree = (focused_view(&h), shows_ranges(&mut h, editor));
+    h.type_keys("space T c space T c");
+
+    assert_eq!(
+        (
+            matches!(tree.0, View::Table(_)),
+            tree.1,
+            focused_view(&h),
+            shows_ranges(&mut h, editor)
+        ),
+        (true, false, View::Editor(editor), true),
+    );
+}
+
+/// A query whose rows are not records of the file, as a group's are, shows
+/// the whole file, also after a filter shaped it.
+#[test]
+fn a_grouped_result_shows_the_whole_file() {
+    let (mut h, editor, _) = reshaped(PAID);
+    write_query(&h, editor, "group {status} (take 1)");
+    h.settle();
+    h.advance_clock(table::TABLE_RUN_DEBOUNCE);
+    let numbers: Vec<String> = text_rows(&mut h, editor)
+        .into_iter()
+        .map(|(number, _)| number)
+        .collect();
+
+    assert_eq!(numbers, (1..=9).map(|n| n.to_string()).collect::<Vec<_>>());
+}
+
+/// Records that share a line leave the text whole and mark the table flat,
+/// which a cleared query takes back.
+#[test]
+fn records_on_a_shared_line_stay_flat_until_the_query_clears() {
+    let one_line = r#"[{"status": "paid"}, {"status": "void"}, {"status": "paid"}]"#;
+    let (mut h, editor, _) = hosted_over("line.json", one_line, PAID);
+    h.advance_clock(table::TABLE_RUN_DEBOUNCE);
+    let flat = |h: &mut TestHarness| (hosted_table(h, editor).flat, shows_ranges(h, editor));
+    let shared = flat(&mut h);
+    h.type_keys("% d");
+
+    assert_eq!((shared, flat(&mut h)), ((true, false), (false, false)));
+}
+
+/// A query cleared to blank shows the whole file again.
+#[test]
+fn clearing_the_query_shows_the_whole_file() {
+    let (mut h, editor, _) = reshaped(PAID);
+    let filtered = text_rows(&mut h, editor);
+    h.type_keys("% d");
+    h.settle();
+    let numbers: Vec<String> = text_rows(&mut h, editor)
+        .into_iter()
+        .map(|(number, _)| number)
+        .collect();
+
+    assert_eq!(
+        (filtered, numbers),
+        (paid_rows(), (1..=9).map(|n| n.to_string()).collect()),
+    );
+}
+
+/// An edit that takes a shown record out of the filter keeps the ranges,
+/// which follow the edit, until the run of the edited text lands and hides
+/// the record.
+#[test]
+fn an_edit_in_a_shown_record_keeps_the_ranges_until_the_run_lands() {
+    let (mut h, editor, buffer) = reshaped(PAID);
+    replace_first(&h, buffer, "\"paid\"", "\"void\"");
+    h.settle();
+    let out = text_rows(&mut h, editor);
+    h.advance_clock(table::TABLE_RUN_DEBOUNCE);
+    h.settle();
+    let mut edited = paid_rows();
+    edited[1].1 = edited[1].1.replacen("\"paid\"", "\"void\"", 1);
+    let mut landed = paid_rows();
+    landed.splice(1..4, [hidden_row("4 hidden \u{b7} lines 2\u{2013}5")]);
+
+    assert_eq!((out, text_rows(&mut h, editor)), (edited, landed));
+}
+
+/// A run of an edited query keeps the shape of the run before while it is out,
+/// and takes the shape of its own records once it ends.
+#[test]
+fn a_run_still_out_keeps_the_shape_of_the_run_before() {
+    let (mut h, editor, _) = reshaped(PAID);
+    hold_a_run(&mut h, editor, REFUNDED);
+    let out = text_rows(&mut h, editor);
+    h.run_held_blocking();
+    h.settle();
+
+    assert_eq!(
+        (out, text_rows(&mut h, editor)),
+        (paid_rows(), refunded_rows())
+    );
+}
+
+/// The pages a reader asked for hold across a landing of the same query, and
+/// a run of an edited query shows one page again.
+#[test]
+fn a_query_edit_shows_one_page_again() {
+    let (mut h, editor, buffer) = reshaped(PAID);
+    {
+        let ws = h.stoat.active_workspace_mut();
+        let id = table::hosted(ws, editor).expect("a hosted table");
+        ws.tables[id].pages = 2;
+    }
+    replace_first(&h, buffer, "Ada", "Bea");
+    h.advance_clock(table::TABLE_RUN_DEBOUNCE);
+    let held = hosted_table(&h, editor).pages;
+    write_query(&h, editor, REFUNDED);
+    h.settle();
+    h.advance_clock(table::TABLE_RUN_DEBOUNCE);
+
+    assert_eq!((held, hosted_table(&h, editor).pages), (2, 1));
+}
+
+/// A refused run over edited text keeps the shape of the run before, whose
+/// ranges follow the edit.
+#[test]
+fn a_refused_run_keeps_the_shape() {
+    let (mut h, editor, buffer) = reshaped(PAID);
+    replace_first(&h, buffer, "Ada", "Bea");
+    write_query(&h, editor, "filter (");
+    h.settle();
+    h.advance_clock(table::TABLE_RUN_DEBOUNCE);
+    let mut edited = paid_rows();
+    edited[1].1 = edited[1].1.replacen("Ada", "Bea", 1);
+
+    assert_eq!(text_rows(&mut h, editor), edited);
+}
+
+/// A run that ends over text edited since it started keeps the shape of the
+/// run before, whose ranges follow the edit, until the run over the edited
+/// text ends.
+#[test]
+fn a_run_over_text_edited_since_keeps_the_shape() {
+    let (mut h, editor, buffer) = reshaped(PAID);
+    hold_a_run(&mut h, editor, REFUNDED);
+    replace_first(&h, buffer, "Ada", "Bea");
+    h.run_held_blocking();
+    h.settle();
+    let stale = text_rows(&mut h, editor);
+    h.advance_clock(table::TABLE_RUN_DEBOUNCE);
+    let mut edited = paid_rows();
+    edited[1].1 = edited[1].1.replacen("Ada", "Bea", 1);
+
+    assert_eq!(
+        (stale, text_rows(&mut h, editor)),
+        (edited, refunded_rows())
     );
 }
 
@@ -1352,6 +1626,136 @@ fn hosted_table(h: &TestHarness, editor: EditorId) -> &TableState {
     let ws = h.stoat.active_workspace();
     let id = table::hosted(ws, editor).expect("a hosted table");
     &ws.tables[id]
+}
+
+/// [`hosted_query`] in a window wide enough for [`ORDERS_JSON`]'s lines,
+/// numbered from 1, once the query's run has landed.
+fn reshaped(query: &str) -> (TestHarness, EditorId, BufferId) {
+    let (mut h, editor, buffer) = hosted_query(query);
+    h.resize(160, 30);
+    h.stoat.settings.editor_line_numbers = Some(LineNumbers::Absolute);
+    h.advance_clock(table::TABLE_RUN_DEBOUNCE);
+    h.settle();
+    (h, editor, buffer)
+}
+
+/// The line number and the text of each row that `editor` draws, from one
+/// frame, where the row of a hidden run reads its label behind no number.
+fn text_rows(h: &mut TestHarness, editor: EditorId) -> Vec<(String, String)> {
+    h.snapshot();
+    let text = h.stoat.active_workspace().editors[editor]
+        .text_rect
+        .expect("the editor paints its text");
+    h.rendered_text()
+        .lines()
+        .skip(usize::from(text.y))
+        .take(usize::from(text.height))
+        .map(|row| match row.split_once('\u{2502}') {
+            Some((gutter, text)) => (
+                gutter.chars().filter(char::is_ascii_digit).collect(),
+                text.trim_end().to_owned(),
+            ),
+            None => (String::new(), row.trim().to_owned()),
+        })
+        .filter(|(number, text)| !number.is_empty() || !text.is_empty())
+        .collect()
+}
+
+/// The rows [`text_rows`] reads under [`PAID`] over [`ORDERS_JSON`], the
+/// array's brackets and the paid orders' lines around the row that counts the
+/// refunded order's lines.
+///
+/// Each shown line keeps the note Data View writes after it, which counts the
+/// whole file's records.
+fn paid_rows() -> Vec<(String, String)> {
+    let keys = |at: usize| format!("   $[{at}] \u{b7} 6 keys \u{b7} 2 keys");
+    let coupon = "   \u{25b2} only in 2 of 3";
+    vec![
+        order_row(1, ARRAY_NOTE),
+        order_row(2, &keys(0)),
+        order_row(3, coupon),
+        hidden_row("2 hidden \u{b7} lines 4\u{2013}5"),
+        order_row(6, &keys(2)),
+        order_row(7, "   3 items"),
+        order_row(8, coupon),
+        order_row(9, ""),
+    ]
+}
+
+/// The rows [`text_rows`] reads under [`REFUNDED`] over [`ORDERS_JSON`], the
+/// refunded order's lines between the array's brackets and the rows that count
+/// the paid orders' lines.
+fn refunded_rows() -> Vec<(String, String)> {
+    vec![
+        order_row(1, ARRAY_NOTE),
+        hidden_row("2 hidden \u{b7} lines 2\u{2013}3"),
+        order_row(4, "   $[1] \u{b7} 5 keys \u{b7} 2 keys"),
+        order_row(5, "   \u{25b2} string here, number in 2 others"),
+        hidden_row("3 hidden \u{b7} lines 6\u{2013}8"),
+        order_row(9, ""),
+    ]
+}
+
+/// Line `n` of [`ORDERS_JSON`] as [`text_rows`] reads it, behind its number,
+/// with `note` after it.
+fn order_row(n: usize, note: &str) -> (String, String) {
+    let line = ORDERS_JSON
+        .lines()
+        .nth(n - 1)
+        .expect("a line of the orders");
+    (n.to_string(), format!("{}{note}", guided(line)))
+}
+
+/// The row of a run of hidden lines that `run` counts and numbers, which no
+/// filter keeps.
+fn hidden_row(run: &str) -> (String, String) {
+    (String::new(), format!("\u{22ef} {run} \u{b7} not matching"))
+}
+
+/// Writes `query` over the query hosted behind `editor`'s text and starts
+/// its run on a held pool, where it stays out until the test runs the held
+/// jobs.
+fn hold_a_run(h: &mut TestHarness, editor: EditorId, query: &str) {
+    write_query(h, editor, query);
+    h.settle();
+    h.hold_blocking();
+    h.advance_clock(table::TABLE_RUN_DEBOUNCE);
+}
+
+/// Writes `query` over the query hosted behind `editor`'s text.
+fn write_query(h: &TestHarness, editor: EditorId, query: &str) {
+    let ws = h.stoat.active_workspace();
+    let buffer = ws
+        .buffers
+        .get(hosted_table(h, editor).query_buffer)
+        .expect("the query");
+    let mut buffer = buffer.write().expect("poisoned");
+    let len = buffer.rope().len();
+    buffer.edit(0..len, query);
+}
+
+/// Whether `editor` shows chosen ranges of its text once the pumps settle.
+fn shows_ranges(h: &mut TestHarness, editor: EditorId) -> bool {
+    h.settle();
+    h.stoat.active_workspace().editors[editor]
+        .display_map
+        .shows_ranges()
+}
+
+/// Replaces the first `from` in `buffer`'s text with `to`.
+fn replace_first(h: &TestHarness, buffer: BufferId, from: &str, to: &str) {
+    let ws = h.stoat.active_workspace();
+    let text = ws.buffers.get(buffer).expect("the file");
+    let mut text = text.write().expect("poisoned");
+    let at = text.rope().to_string().find(from).expect("in the text");
+    text.edit(at..at + from.len(), to);
+}
+
+/// `line` with an indent guide over each pair of its leading spaces, as Data
+/// View draws it.
+fn guided(line: &str) -> String {
+    let pairs = (line.len() - line.trim_start_matches(' ').len()) / 2;
+    format!("{}{}", "\u{258f} ".repeat(pairs), &line[pairs * 2..])
 }
 
 #[test]

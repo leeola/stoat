@@ -49,6 +49,19 @@ const UNSOURCED: [(&str, &str); 3] = [
     (" table", scope::UI_TEXT_MUTED),
 ];
 
+/// The runs that close a hosted head's chip row in place of [`UNTOUCHED`]
+/// over a run whose records share a line of the file, so the text shows
+/// whole. Each run takes its scope's foreground, and the chord formats the
+/// file onto lines of its own.
+///
+/// The chord spells out `Format`'s binding in the data chord, so a rebinding
+/// of it has to change it here too.
+const SHARED: [(&str, &str); 3] = [
+    ("records share a line \u{b7} ", scope::UI_TEXT_MUTED),
+    ("Space T f", scope::UI_DATA_STRIP_KEY),
+    (" formats the file", scope::UI_TEXT_MUTED),
+];
+
 /// The board px between the pieces of a hosted head chip row's right side.
 const END_GAP_PX: u16 = 6;
 
@@ -102,7 +115,7 @@ pub(crate) fn paint(
     scene: &mut ApcScene,
 ) -> Option<((u16, u16), HeadRows)> {
     let lines = table_view::query_lines(table, ctx.buffers);
-    let pieces = end_pieces(table.query_facts.as_ref());
+    let pieces = end_pieces(table.query_facts.as_ref(), table.flat);
     let refusal = refusal_text(table);
     let Some(m) = table_view::pixel_metrics(frame, scene) else {
         let rows = u16::try_from(lines.clamp(1, table::QUERY_ROWS_MAX)).unwrap_or(1);
@@ -170,11 +183,11 @@ pub(crate) fn paint(
 /// pane's cache key holds beside its own editor's parts.
 ///
 /// The head reads the table's focus, chips, pending write, frame kind,
-/// diagnostics, refusal, and the facts of its last run. It reads the query
-/// editor's text, highlights, scroll, and selections, and whether the terminal
-/// draws the query's cursor. None of those moves the pane's own editor, so a
-/// caret move in the query or a run that lands would otherwise replay a stale
-/// head.
+/// diagnostics, refusal, and the facts of its last run, with whether that
+/// run's records share lines. It reads the query editor's text, highlights,
+/// scroll, and selections, and whether the terminal draws the query's cursor.
+/// None of those moves the pane's own editor, so a caret move in the query or
+/// a run that lands would otherwise replay a stale head.
 pub(crate) fn head_key(
     table: &TableState,
     editors: &mut SlotMap<EditorId, EditorState>,
@@ -185,6 +198,7 @@ pub(crate) fn head_key(
     table.pending_into().is_some().hash(&mut hasher);
     table::query_label(table.frame).hash(&mut hasher);
     table.query_facts.hash(&mut hasher);
+    table.flat.hash(&mut hasher);
     table.diagnostics.version().hash(&mut hasher);
     // The diagnostics' version moves only when a refusal lands on the text its
     // run read, so a refusal of text typed past the run keys on its own.
@@ -219,14 +233,18 @@ pub(crate) fn head_key(
 ///
 /// A run whose rows are records of the file counts them in `ui.text`, out of
 /// the file's records in `ui.text.muted`, then a rule in `ui.data.strip.gap`
-/// and the muted [`UNTOUCHED`]. Any other run reads [`UNSOURCED`].
-fn end_pieces(facts: Option<&QueryFacts>) -> Vec<Piece> {
+/// and the muted [`UNTOUCHED`], or [`SHARED`] for a run whose records are
+/// `flat` on shared lines. Any other run reads [`UNSOURCED`].
+fn end_pieces(facts: Option<&QueryFacts>, flat: bool) -> Vec<Piece> {
     let Some(facts) = facts else {
         return Vec::new();
     };
+    let runs = |runs: [(&'static str, &'static str); 3]| {
+        runs.map(|(text, scope)| (Cow::Borrowed(text), scope))
+            .to_vec()
+    };
     if !facts.sourced {
-        let runs = UNSOURCED.map(|(text, scope)| (Cow::Borrowed(text), scope));
-        return vec![runs.to_vec()];
+        return vec![runs(UNSOURCED)];
     }
 
     let noun = match facts.total {
@@ -234,13 +252,17 @@ fn end_pieces(facts: Option<&QueryFacts>) -> Vec<Piece> {
         _ => "records",
     };
     let total = format!(" of {} {noun}", cell_text::grouped(facts.total));
+    let view = match flat {
+        true => runs(SHARED),
+        false => vec![(UNTOUCHED.into(), scope::UI_TEXT_MUTED)],
+    };
     vec![
         vec![
             (cell_text::grouped(facts.shown).into(), scope::UI_TEXT),
             (total.into(), scope::UI_TEXT_MUTED),
         ],
         vec![(RULE.into(), scope::UI_DATA_STRIP_GAP)],
-        vec![(UNTOUCHED.into(), scope::UI_TEXT_MUTED)],
+        view,
     ]
 }
 
