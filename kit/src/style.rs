@@ -24,6 +24,33 @@ use std::{borrow::Cow, cmp::Ordering, iter, ops::Range, sync::Arc};
 
 pub mod layout;
 
+/// Which way a sort changed the comma after an entry it moved.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CommaChange {
+    /// The entry left the last place and took a comma.
+    Added,
+    /// The entry took the last place and lost its comma.
+    Dropped,
+}
+
+/// The edits of a sort, with the places where it changed an entry's comma.
+///
+/// A sort puts a comma after each slot that needs one, whichever entry moves
+/// in, so the sorted text cannot tell which entry took a comma and which lost
+/// one. An editor that notes those entries reads them here.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Reorder {
+    /// The edits, in text order, which do not overlap.
+    pub edits: Vec<TextEdit>,
+    /// Each comma the sort changed, in text order, at the source offset of
+    /// the first non-blank byte of the slot the entry moved into.
+    ///
+    /// Only the slots of the sorted node count. A container inside it can
+    /// move with its entry, which leaves the source offsets of its own slots
+    /// pointing elsewhere.
+    pub commas: Vec<(usize, CommaChange)>,
+}
+
 /// The text around a record's last entry that a new entry copies.
 struct Neighbor<'a> {
     /// The blank space before the entry.
@@ -188,9 +215,24 @@ pub fn delete_entry(node: &NodeRef) -> Option<Vec<TextEdit>> {
 /// See also:
 /// - [`NodeRef::chunk_span`] for the comments that move with an entry.
 pub fn sort_keys(node: &NodeRef) -> Vec<TextEdit> {
-    let mut edits = Vec::new();
-    reorder(node, true, &|a, b| a.key().cmp(&b.key()), &mut edits);
-    edits
+    sorted_keys(node).edits
+}
+
+/// The sort of [`sort_keys`], with the places where it changed the comma
+/// after an entry of `node`.
+///
+/// The records inside `node` change their commas by the same rules, but
+/// their slots can move with them, so their changes go unreported.
+pub fn sorted_keys(node: &NodeRef) -> Reorder {
+    let mut sorted = Reorder::default();
+    reorder(
+        node,
+        true,
+        &|a, b| a.key().cmp(&b.key()),
+        &mut sorted.edits,
+        Some(&mut sorted.commas),
+    );
+    sorted
 }
 
 /// The edits that sort the elements of `list` by value.
@@ -205,14 +247,26 @@ pub fn sort_keys(node: &NodeRef) -> Vec<TextEdit> {
 /// See also:
 /// - [`Value::sort_cmp`] for the order.
 pub fn sort_values(list: &NodeRef) -> Vec<TextEdit> {
+    sorted_values(list).edits
+}
+
+/// The sort of [`sort_values`], with the places where it changed the comma
+/// after an element of `list`.
+pub fn sorted_values(list: &NodeRef) -> Reorder {
+    let mut sorted = Reorder::default();
     if list.kind() != Kind::List {
-        return Vec::new();
+        return sorted;
     }
 
-    let mut edits = Vec::new();
     let order = |a: &NodeRef, b: &NodeRef| Value::from(a.clone()).sort_cmp(&Value::from(b.clone()));
-    reorder(list, false, &order, &mut edits);
-    edits
+    reorder(
+        list,
+        false,
+        &order,
+        &mut sorted.edits,
+        Some(&mut sorted.commas),
+    );
+    sorted
 }
 
 /// The edits that rewrite `doc`'s text in the canonical layout.
@@ -357,7 +411,8 @@ fn removal(range: Range<usize>) -> TextEdit {
 }
 
 /// Adds to `out` the edits that sort the entries of `node` by `order`, and
-/// with `deep` those of every container inside it.
+/// with `deep` those of every container inside it, and to `commas` the
+/// comma changes of `node`'s own slots.
 ///
 /// Each slot, the chunk of the entry the source has there, takes the chunk
 /// of the entry the order puts there, with that entry's own edits spliced
@@ -371,6 +426,7 @@ fn reorder(
     deep: bool,
     order: &dyn Fn(&NodeRef, &NodeRef) -> Ordering,
     out: &mut Vec<TextEdit>,
+    mut commas: Option<&mut Vec<(usize, CommaChange)>>,
 ) {
     let children: Vec<NodeRef> =
         iter::successors(node.first_child(), NodeRef::next_sibling).collect();
@@ -379,7 +435,7 @@ fn reorder(
         .map(|child| {
             let mut edits = Vec::new();
             if deep {
-                reorder(child, deep, order, &mut edits);
+                reorder(child, deep, order, &mut edits, None);
             }
             edits
         })
@@ -401,7 +457,18 @@ fn reorder(
         .is_some_and(|last| last.separator().is_some());
     for (slot, &index) in sorted.iter().enumerate() {
         let comma = slot + 1 < children.len() || trailing;
-        let mut moved = piece(text, &children[index], &chunks[index], &local[index], comma);
+        let change = comma_change(&children[index], comma);
+        if let (Some(change), Some(commas)) = (change, commas.as_deref_mut()) {
+            commas.push((chunks[slot].start, change));
+        }
+
+        let mut moved = piece(
+            text,
+            &children[index],
+            &chunks[index],
+            &local[index],
+            change,
+        );
         // A comment that runs to the end of its line would swallow the text
         // after its new slot, such as a closing bracket on the last line.
         if ends_in_line_comment(&children[index]) && line_end(text, chunks[slot].end).is_none() {
@@ -416,20 +483,29 @@ fn reorder(
     }
 }
 
-/// The text of `chunk`, the chunk of `entry`, with `edits` spliced in, and a
-/// comma after the entry's value when `comma` holds and none when it does
-/// not.
+/// How the comma after `entry` changes in a slot that takes a comma when
+/// `comma` holds, or `None` when the entry already fits the slot.
+fn comma_change(entry: &NodeRef, comma: bool) -> Option<CommaChange> {
+    match (entry.separator().is_some(), comma) {
+        (true, false) => Some(CommaChange::Dropped),
+        (false, true) => Some(CommaChange::Added),
+        _ => None,
+    }
+}
+
+/// The text of `chunk`, the chunk of `entry`, with `edits` spliced in, and
+/// the comma after the entry's value added or dropped by `change`.
 fn piece(
     text: &str,
     entry: &NodeRef,
     chunk: &Range<usize>,
     edits: &[TextEdit],
-    comma: bool,
+    change: Option<CommaChange>,
 ) -> String {
-    let fix = match (entry.separator().is_some(), comma) {
-        (true, false) => drop_comma(entry),
-        (false, true) => Some(add_comma(text, entry)),
-        _ => None,
+    let fix = match change {
+        Some(CommaChange::Dropped) => drop_comma(entry),
+        Some(CommaChange::Added) => Some(add_comma(text, entry)),
+        None => None,
     };
 
     let mut spliced = String::with_capacity(chunk.len() + 1);
@@ -475,10 +551,13 @@ fn ends_in_line_comment(entry: &NodeRef) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{delete_entry, format, insert_keys, sort_keys, sort_values};
+    use super::{
+        CommaChange, Reorder, delete_entry, format, insert_keys, sort_keys, sort_values,
+        sorted_keys, sorted_values,
+    };
     use crate::{
         doc::{
-            NodeRef,
+            Doc, NodeRef,
             csv::{self, CsvOptions},
             json::{self, Dialect},
         },
@@ -882,6 +961,48 @@ mod tests {
         assert_eq!(sort_values(&doc.root()), Vec::new());
     }
 
+    /// `line_numbers` leaves the last place of the board's `$.editor` for
+    /// line 5 and takes a comma there, and `wrap` takes the last place on
+    /// line 7 and loses its own.
+    #[test]
+    fn a_sort_reports_the_comma_it_added_and_the_one_it_dropped() {
+        let doc = json::read("settings.jsonc", Arc::from(SETTINGS_JSONC), Dialect::Jsonc);
+        let editor = doc.root().child("editor").expect("the board has an editor");
+        let sorted = sorted_keys(&editor);
+        assert_eq!(
+            (comma_lines(&doc, &sorted), sorted.edits),
+            (
+                vec![(5, CommaChange::Added), (7, CommaChange::Dropped)],
+                sort_keys(&editor)
+            )
+        );
+    }
+
+    /// The root's last entry stays last, so its sort reports no comma. The
+    /// record inside it trades a comma between its two entries, which goes
+    /// unreported.
+    #[test]
+    fn a_minified_sort_changes_no_comma() {
+        let doc = json::read(
+            "min.json",
+            Arc::from(r#"{"b":2,"a":1,"c":{"z":0,"y":9}}"#),
+            Dialect::Json,
+        );
+        assert_eq!(sorted_keys(&doc.root()).commas, Vec::new());
+    }
+
+    /// `mug` leaves the last place for line 2 and takes a comma there, and
+    /// `tee` takes the last place on line 3 and loses its own.
+    #[test]
+    fn sorted_values_reports_its_commas() {
+        let text = "[\n  \"tee\", // shirt\n  \"mug\"\n]";
+        let doc = json::read("t.json", Arc::from(text), Dialect::Json5);
+        assert_eq!(
+            comma_lines(&doc, &sorted_values(&doc.root())),
+            [(2, CommaChange::Added), (3, CommaChange::Dropped)]
+        );
+    }
+
     #[test]
     fn a_minified_file_formats_to_the_boards_five_lines() {
         assert_eq!(formatted(r#"{"a":1,"b":2,"c":{"y":9,"z":0}}"#), FORMATTED);
@@ -937,6 +1058,16 @@ mod tests {
     fn formatted(text: &str) -> String {
         let doc = json::read("t.json", Arc::from(text), Dialect::Json5);
         apply(text, &format(&doc))
+    }
+
+    /// The line of `doc` that each comma change of `sorted` stands on, with
+    /// the change.
+    fn comma_lines(doc: &Doc, sorted: &Reorder) -> Vec<(u32, CommaChange)> {
+        sorted
+            .commas
+            .iter()
+            .map(|&(at, change)| (doc.position(at).0, change))
+            .collect()
     }
 
     /// The edits that add `entries` to the root record of `text`, read as
