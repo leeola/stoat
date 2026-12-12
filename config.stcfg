@@ -90,6 +90,7 @@ theme default_dark {
     ui.gutter.fold.fg = muted;
     ui.gutter.fold.selected.fg = text;
     ui.gutter.column.fg = dim;
+    ui.gutter.moved.fg = info;
     ui.list.current.bg = subtle;
 
     ui.completion.kind.function = { fg: accent, bg: subtle, modifiers: [bold] };
@@ -422,6 +423,7 @@ theme ermine_night inherits default_dark {
     ui.gutter.fold.fg      = disabled;
     ui.gutter.fold.selected.fg = white;
     ui.gutter.column.fg    = disabled;
+    ui.gutter.moved.fg     = blue;
     ui.diagnostic.error.ground.bg = error_ground;
 
     # Every list reads these two. default_dark leaves them unset, so its lists

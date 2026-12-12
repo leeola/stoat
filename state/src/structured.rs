@@ -880,12 +880,13 @@ impl BufferEdits {
 /// says why it stays so. A View Format that stands by the shape of the text
 /// says nothing, nor does a later parse that finds the layout too large again.
 ///
-/// Each pump ends by bringing the editors' unsaved edits in line with their
-/// buffers, as [`sync_edits`] does, so a landing notes them in its frame.
+/// Each pump ends by bringing the editors' unsaved edits and sort marks in
+/// line with their buffers, as [`sync_edits`] does, so a landing notes them
+/// in its frame.
 ///
-/// Answers whether a parse started or landed or an editor's View Format
-/// changed, so a caller that drives the pumps to rest runs a started parse to
-/// its landing.
+/// Answers whether a parse started or landed, an editor's View Format
+/// changed, or an editor's sort marks went, so a caller that drives the pumps
+/// to rest runs a started parse to its landing.
 pub fn pump(stoat: &mut Stoat) -> bool {
     let Stoat {
         workspaces,
@@ -998,7 +999,7 @@ pub fn pump(stoat: &mut Stoat) -> bool {
         mark(&mut ws.editors, buffer, None);
         forget_paths(&mut ws.editors, buffer);
     }
-    sync_edits(ws);
+    moved |= sync_edits(ws);
     if too_large {
         stoat.set_status(TOO_LARGE_STATUS);
     }
@@ -1031,10 +1032,15 @@ pub fn pump(stoat: &mut Stoat) -> bool {
 /// finding only until a parse runs while the file shows as written, so an
 /// edit there brings the note back.
 ///
+/// The marks of an editor's last sort describe the text the sort left. They
+/// go once the buffer's version moves past the one the sort left, which any
+/// edit, undo, or redo does, and when the buffer leaves Data View. Answers
+/// whether the sort marks of an editor went.
+///
 /// [`pump`] runs it after its landings. A save lands after that pump, so the
 /// run loop runs it again once the saves and reloads are in, which takes the
 /// notes away in the frame the save lands.
-pub fn sync_edits(ws: &mut Workspace) {
+pub fn sync_edits(ws: &mut Workspace) -> bool {
     let Workspace {
         editors,
         buffers,
@@ -1042,12 +1048,14 @@ pub fn sync_edits(ws: &mut Workspace) {
         ..
     } = ws;
     let mut read: HashMap<BufferId, BufferEdits> = HashMap::new();
+    let mut unsorted = false;
     for editor in editors.values_mut() {
         let buffer = editor.buffer_id;
         let shown = structured.entries.get(&buffer).filter(|entry| entry.shown);
         let Some((entry, source)) = shown.zip(buffers.get(buffer)) else {
             editor.save_delta = None;
             editor.view_marks = None;
+            unsorted |= editor.style_marks.take().is_some();
             continue;
         };
 
@@ -1055,6 +1063,14 @@ pub fn sync_edits(ws: &mut Workspace) {
             let guard = source.read().expect("buffer poisoned");
             (guard.version(), guard.dirty)
         };
+        let outdated = editor
+            .style_marks
+            .as_ref()
+            .is_some_and(|(layer, _)| layer.stamp != version);
+        if outdated {
+            editor.style_marks = None;
+            unsorted = true;
+        }
         let doc = entry
             .doc
             .as_ref()
@@ -1102,6 +1118,7 @@ pub fn sync_edits(ws: &mut Workspace) {
             editor.view_marks = Some(edits.layer(doc, version));
         }
     }
+    unsorted
 }
 
 /// The last document parsed from `buffer`, when it was parsed from the text as

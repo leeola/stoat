@@ -1340,6 +1340,7 @@ fn paint_page_line_gutter(
         .then(|| gutter_fold_arrows(snapshot, &folded, top_row..top_row + visible));
     let row_marks = (snapshot.gutter_numbering() == GutterNumbering::LineColumn)
         .then(|| display_row_severity(snapshot, &gutter.diagnostics.spans, top_row..end_row));
+    let signs = line_marks::sign_rows(&gutter.mark_layers(), snapshot, top_row..end_row);
 
     match &gutter.rich {
         Some(rich) => {
@@ -1355,6 +1356,7 @@ fn paint_page_line_gutter(
                     .cursor_line
                     .map(|(cursor, fill)| (cursor, dim_rgb(fill, rich.bg, dim))),
                 fold_arrows.as_ref(),
+                (&signs, rich.moved_fg),
             );
             // A terminal before the page icon protocol drops the icons a page
             // declares. A page for such a terminal marks each diagnostic with
@@ -1386,6 +1388,7 @@ fn paint_page_line_gutter(
                 row_marks.as_ref(),
                 &diff_marks,
                 fold_arrows.as_ref(),
+                &signs,
                 gutter.current_line,
                 area,
                 &gutter.theme,

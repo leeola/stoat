@@ -14,7 +14,8 @@
 //!
 //! The same marks give the indent guides a line draws in its leading blanks,
 //! one at each indent step as deep as the document nests on the line, and the
-//! ground an error's text stands on.
+//! ground an error's text stands on. A mark layer's signs give the rows the
+//! gutter marks, such as the rows that show the text a sort wrote.
 
 use crate::render::{
     TypeScale,
@@ -203,6 +204,52 @@ pub(crate) fn noted_lines(
     lines.sort_unstable();
     lines.dedup();
     lines
+}
+
+/// The rows in display rows `rows` of `snapshot` that show a byte of a sign
+/// of `layers`, sorted, each once.
+///
+/// Under `line:column` numbering a row is a display row, and otherwise a
+/// buffer line, as the gutter keys its severity marks.
+///
+/// Costs a binary search over each layer's signs for each range of bytes
+/// `rows` show, with an anchor resolve a step, then two resolves for each
+/// sign in those bytes.
+pub(crate) fn sign_rows(
+    layers: &[&MarkLayer],
+    snapshot: &DisplaySnapshot,
+    rows: Range<u32>,
+) -> Vec<u32> {
+    let buffer = snapshot.buffer_snapshot();
+    let rope = buffer.rope();
+    let by_display_row = snapshot.gutter_numbering() == GutterNumbering::LineColumn;
+    let row_of = |at: usize| {
+        let point = rope.offset_to_point(at);
+        match by_display_row {
+            true => snapshot.buffer_to_display(point).row,
+            false => point.row,
+        }
+    };
+
+    let mut signed = Vec::new();
+    for bytes in visible_byte_ranges(snapshot, rows.start, rows.end) {
+        for layer in layers {
+            let first = layer
+                .signs
+                .partition_point(|span| buffer.resolve_anchor(&span.end) <= bytes.start);
+            for span in &layer.signs[first..] {
+                let start = buffer.resolve_anchor(&span.start).max(bytes.start);
+                let end = buffer.resolve_anchor(&span.end).min(bytes.end);
+                if start >= end {
+                    break;
+                }
+                signed.extend(row_of(start)..=row_of(end - 1));
+            }
+        }
+    }
+    signed.sort_unstable();
+    signed.dedup();
+    signed
 }
 
 /// Paint each of `notes` after the end of its line, on the line's last row in

@@ -477,6 +477,14 @@ pub struct EditorState {
     ///
     /// `None` while neither holds. Transient state, not persisted.
     pub view_marks: Option<Arc<MarkLayer>>,
+    /// The marks of the last sort of the editor's buffer, with the words the
+    /// status row reads for it, such as `sorted $.editor · 4 lines moved`.
+    ///
+    /// The layer signs the text the sort wrote and notes each entry whose
+    /// comma it changed. It describes the text the sort left, so it stands
+    /// while the buffer's version is the layer's stamp and the buffer shows
+    /// in Data View. Transient state, not persisted.
+    pub style_marks: Option<(Arc<MarkLayer>, String)>,
     /// The unsaved edits of the editor's buffer that the status row of its
     /// Structured Text counts, as the buffer version they were counted at,
     /// the spans a save would change, and the bytes those spans change.
@@ -602,6 +610,7 @@ impl EditorState {
             data_creases: (0, Vec::new()),
             view_format: None,
             view_marks: None,
+            style_marks: None,
             save_delta: None,
             list_tails: Vec::new(),
             marks: None,
@@ -725,10 +734,22 @@ impl EditorState {
     }
 
     /// The mark layers the editor draws over the marks of its document, such
-    /// as the notes of its buffer's unsaved edits in View Format, in the
-    /// order they join a row.
+    /// as the notes of its buffer's unsaved edits in View Format and the
+    /// marks of its last sort, in the order they join a row.
     pub fn mark_layers(&self) -> Vec<&MarkLayer> {
-        self.view_marks.as_deref().into_iter().collect()
+        self.layer_handles().map(Arc::as_ref).collect()
+    }
+
+    /// The layers of [`Self::mark_layers`] as shared handles, for a paint
+    /// that holds them past its borrow of the editor, such as a page drawn
+    /// off the run loop.
+    pub fn shared_mark_layers(&self) -> Vec<Arc<MarkLayer>> {
+        self.layer_handles().cloned().collect()
+    }
+
+    fn layer_handles(&self) -> impl Iterator<Item = &Arc<MarkLayer>> {
+        let style = self.style_marks.iter().map(|(layer, _)| layer);
+        self.view_marks.iter().chain(style)
     }
 
     pub(crate) fn snapshot(&self) -> EditorStateSnapshot {

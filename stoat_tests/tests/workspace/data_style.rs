@@ -3,10 +3,10 @@ use std::{
     path::{Path, PathBuf},
 };
 use stoat::{
-    action_handlers, app, table,
+    EventLoop, action_handlers, app, table,
     test_harness::{TestHarness, editor},
 };
-use stoat_action::{ShowDataView, ShowText};
+use stoat_action::{DeleteSelection, ShowDataView, ShowText};
 use stoat_text::BufferId;
 
 /// The settings file of the StructStyleEdits board, a JSONC object with a
@@ -44,6 +44,18 @@ const TAB_WIDTH: u32 = 20;
 
 /// The board's minified object.
 const MINIFIED: &str = r#"{"b":2,"a":1,"c":{"z":0,"y":9}}"#;
+
+/// The width of the harness [`open`] makes, room for every segment of a
+/// pane's status row, so a segment that should be gone cannot hide in a cut.
+const WIDTH: u16 = 200;
+
+/// The screen rows [`SORTED`] takes, its eleven lines and the empty one after
+/// its last line break.
+const ROWS: usize = 12;
+
+/// The glyph a gutter in cells writes in the mark cell of a line that a sort
+/// wrote.
+const SIGN: char = '\u{2195}';
 
 #[test]
 fn sort_keys_moves_the_boards_four_entries_and_nothing_else() {
@@ -260,9 +272,138 @@ fn a_sort_that_writes_nothing_says_why() {
     );
 }
 
+/// The StructStyleEdits board's after frame. The four lines the sort wrote
+/// carry the sign, the entry that left the last place and the one that took
+/// it note their commas, and the status row reads the sort in place of the
+/// parse facts once the sort's transient message goes.
+#[test]
+fn a_sort_marks_the_four_moved_lines_and_notes_the_two_commas() {
+    let mut h = sorted_in_cells();
+
+    assert_eq!(marks(&mut h, ROWS), after_sort("$.editor  5:1"));
+}
+
+/// The marks describe the text the sort left. A cursor move keeps them, and
+/// an edit ends them, when the status row reads what a save would write.
+#[test]
+fn a_cursor_move_keeps_the_marks_and_an_edit_ends_them() {
+    let mut h = sorted_in_cells();
+    h.type_keys("j");
+    let moved = marks(&mut h, ROWS);
+    h.type_keys("i x escape");
+
+    assert_eq!(
+        [moved, marks(&mut h, ROWS)],
+        [
+            after_sort("$.editor  6:1"),
+            (
+                vec![(' ', None); ROWS],
+                settings_status("[+] 5 edits \u{b7} saves 119 bytes", "$.editor  6:2"),
+            ),
+        ],
+    );
+}
+
+/// A frame painted after an edit and before the pumps run reads the facts of
+/// the last parse, as the count of the edits trails the text, and not the
+/// sort that the edit moved past.
+#[test]
+fn a_frame_before_the_pumps_reads_no_sort_past_an_edit() {
+    let mut h = sorted_in_cells();
+    action_handlers::dispatch(&mut h.stoat, &DeleteSelection);
+    let painted = h.stoat.render();
+    let bottom = painted.area.bottom() - 1;
+    let status: String = (0..painted.area.width)
+        .map(|x| painted[(x, bottom)].symbol())
+        .collect();
+
+    assert_eq!(
+        status.trim_end(),
+        settings_status("[+] parsed \u{b7} 2 keys", "$.editor  5:1"),
+    );
+}
+
+#[test]
+fn undo_ends_the_marks() {
+    let mut h = sorted_in_cells();
+    h.type_keys("u");
+
+    assert_eq!(
+        marks(&mut h, ROWS),
+        (
+            vec![(' ', None); ROWS],
+            settings_status("parsed \u{b7} 2 keys", "$.editor  5:1"),
+        ),
+    );
+}
+
+/// Only a Data View gutter reads the marks, so showing the file as text ends
+/// them, and they stay gone back in Data View.
+#[test]
+fn showing_the_file_as_text_ends_the_marks() {
+    let mut h = sorted_in_cells();
+    action_handlers::dispatch(&mut h.stoat, &ShowText);
+    h.settle();
+    action_handlers::dispatch(&mut h.stoat, &ShowDataView);
+    h.settle();
+
+    assert_eq!(marks(&mut h, ROWS).0, vec![(' ', None); ROWS]);
+}
+
+/// A comma note stands on its entry's line in the sorted text. The long
+/// entry that moves up to the first slot pushes the last slot's bytes on,
+/// and the dropped comma's note follows them to the last entry's line.
+#[test]
+fn a_comma_note_follows_its_entry_past_a_longer_one() {
+    let text = "{\n  \"b\": 1,\n  \"c\": 2,\n  \"a\": \"a value long enough to fill a line\"\n}\n";
+    let (mut h, _) = open("pair.json", text);
+    h.stoat.stoatty = false;
+    h.type_keys("space T s");
+
+    assert_eq!(
+        marks(&mut h, 5).0,
+        [
+            (' ', None),
+            (SIGN, Some("comma added")),
+            (SIGN, None),
+            (SIGN, Some("now last: comma dropped")),
+            (' ', None),
+        ],
+    );
+}
+
+/// View Format breaks the minified file's one line into a row for each
+/// entry, and the sign stands on the row of each entry the sort wrote. The
+/// inner object of `c` takes its sort with `c`'s entry, on `c`'s row.
+#[test]
+fn a_sort_in_view_format_signs_the_row_of_each_entry_it_wrote() {
+    let (mut h, _) = open("min.json", MINIFIED);
+    h.stoat.stoatty = false;
+    h.type_keys("space T s");
+    h.advance_clock(app::STATUS_MESSAGE_TTL);
+
+    assert_eq!(
+        marks(&mut h, 5),
+        (
+            vec![
+                (' ', None),
+                (SIGN, None),
+                (SIGN, None),
+                (SIGN, None),
+                (' ', None)
+            ],
+            status_row(
+                "min.json  json  view formatted",
+                "[+] sorted $ \u{b7} 1 line moved",
+                "$.a  1:7",
+            ),
+        ),
+    );
+}
+
 /// A harness showing `text` as the file `name` once its first parse lands.
 fn open(name: &str, text: &str) -> (TestHarness, PathBuf) {
-    let mut h = TestHarness::with_size(120, 30);
+    let mut h = TestHarness::with_size(WIDTH, 30);
     let path = h.write_file(name, text);
     h.open_file(&path);
     h.settle();
@@ -309,4 +450,61 @@ fn unchanged(h: &TestHarness, path: &Path, text: &str) -> Option<String> {
 
 fn status(text: &str) -> Option<String> {
     Some(text.to_string())
+}
+
+/// [`settings_at`] painting in cells, after `:sort keys` of `$.editor` and
+/// once the sort's transient status message has gone.
+fn sorted_in_cells() -> TestHarness {
+    let (mut h, path) = settings_at(0);
+    h.stoat.stoatty = false;
+    sort_keys(&mut h, &path);
+    h.advance_clock(app::STATUS_MESSAGE_TTL);
+    h
+}
+
+/// What [`marks`] reads after `:sort keys` of `$.editor` in [`SETTINGS`],
+/// with `right` at the end of the status row.
+fn after_sort(right: &str) -> (Vec<(char, Option<&'static str>)>, String) {
+    let mut rows = vec![(' ', None); ROWS];
+    rows[3..7].fill((SIGN, None));
+    rows[4].1 = Some("comma added");
+    rows[6].1 = Some("now last: comma dropped");
+    let status = settings_status("[+] sorted $.editor \u{b7} 4 lines moved", right);
+    (rows, status)
+}
+
+/// The mark cell of each of the first `lines` rows under the view's header
+/// on a paint in cells, with the comma note the row ends in, and the status
+/// row.
+fn marks(h: &mut TestHarness, lines: usize) -> (Vec<(char, Option<&'static str>)>, String) {
+    h.snapshot();
+    let screen = h.rendered_text();
+    let rows = screen
+        .lines()
+        .skip(1)
+        .take(lines)
+        .map(|row| {
+            let mark = row.chars().next().unwrap_or(' ');
+            let note = ["comma added", "now last: comma dropped"]
+                .into_iter()
+                .find(|note| row.ends_with(note));
+            (mark, note)
+        })
+        .collect();
+    let status = screen.lines().last().unwrap_or_default().to_string();
+    (rows, status)
+}
+
+/// The status row of [`SETTINGS`]'s pane, as [`status_row`] reads it.
+fn settings_status(facts: &str, right: &str) -> String {
+    status_row("settings.jsonc  jsonc", facts, right)
+}
+
+/// The status row of a pane in Data View over the file `/test/{file}`, with
+/// the words of `file` after the path, as a paint [`WIDTH`] cells wide reads it,
+/// with `facts` after those words and `right` at its end.
+fn status_row(file: &str, facts: &str, right: &str) -> String {
+    let left = format!(" NOR  (unnamed)  data view \u{b7} structured text  /test/{file}  {facts}");
+    let width = usize::from(WIDTH) - 1 - right.chars().count();
+    format!("{left:<width$}{right}")
 }

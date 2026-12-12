@@ -24,6 +24,10 @@ const TEXT_GAP: u16 = 4;
 /// The mark a hint draws in the icon cell, since a hint has no icon of its own.
 const HINT_DOT: &str = "\u{b7}";
 
+/// The glyph of a line's [`GutterLine::sign`], an up-down arrow, which marks
+/// a line that a sort moved.
+pub const SIGN: &str = "\u{2195}";
+
 /// Sixteenths from a fold-lane gutter's left edge to the centre of its mark
 /// lane, 4 px of a 9 px cell, the middle of the lane's 8 px.
 const LANE_MARK_CENTRE: u16 = 7;
@@ -189,6 +193,13 @@ pub struct GutterLine {
     /// The diagnostic drawn in the icon cell of the line's first row, or
     /// `None` for a line without one.
     pub diagnostic: Option<Diagnostic>,
+    /// The color of the [`SIGN`] the line sets in its mark cell, as for a line
+    /// that a sort moved, or `None` for a line without one.
+    ///
+    /// A fold lane centres the sign 4 px in, as it sets a diagnostic's mark,
+    /// and a gutter without the lane centres it in its icon cell. A
+    /// [`Self::diagnostic`] takes the cell in its place.
+    pub sign: Option<[u8; 3]>,
     /// The background the line's runs composite over in place of
     /// [`Gutter::bg`], or `None` for the gutter's own.
     ///
@@ -510,6 +521,8 @@ impl Gutter<'_> {
             }
             if let Some(diag) = line.diagnostic {
                 self.draw_diagnostic(diag, bg, area, (top, row), &mut numbers, scene);
+            } else if let Some(color) = line.sign {
+                self.draw_sign(color, bg, area, row, &mut numbers);
             }
             if let Some(git) = line.git {
                 for (slot, color) in (0u16..).zip(git.slots) {
@@ -657,13 +670,51 @@ impl Gutter<'_> {
         }
     }
 
+    /// Draw a [`SIGN`] in `color` in the mark cell of the line whose runs draw
+    /// at sixteenth row `row`.
+    ///
+    /// A fold lane's sign centres on [`LANE_MARK_CENTRE`] and starts at the
+    /// gutter's left edge where the glyph is wider than the lane, as the
+    /// lane's marks do. A gutter without the lane centres the sign in its icon
+    /// cell, as it sets a hint's dot.
+    fn draw_sign(
+        &self,
+        color: [u8; 3],
+        bg: [u8; 3],
+        area: Rect,
+        row: i16,
+        numbers: &mut TextRunBatch,
+    ) {
+        let advance = self.number_advance(1);
+        let col = match self.fold_lane {
+            true => LANE_MARK_CENTRE.saturating_sub(advance / 2),
+            false => self.icon_x() + 16u16.saturating_sub(advance) / 2,
+        };
+        numbers.push(
+            area,
+            TextRun {
+                col: cells::signed_sixteenths(col),
+                row,
+                scale: self.number_scale,
+                color,
+                bg: Some(bg),
+                text: SIGN,
+                bold: false,
+                italic: false,
+                follow: 0,
+                anchor: None,
+            },
+        );
+    }
+
     /// Draw only the degraded cell gutter (a right-aligned number and a
     /// one-column severity mark) into the buffer, for a terminal without the
     /// off-grid components.
     ///
-    /// The mark takes the icon cell, and the number ends against it. A label
-    /// wider than the cells left of the icon cell draws the tail that fits,
-    /// its colon and column in [`Self::column_fg`].
+    /// The mark takes the icon cell, and the number ends against it. A line
+    /// with no diagnostic writes its sign there. A label wider than the cells
+    /// left of the icon cell draws the tail that fits, its colon and column in
+    /// [`Self::column_fg`].
     ///
     /// A [`Self::fold_lane`] gutter writes the mark in its first cell and the
     /// number right-aligned in a box of four cells after it, six for a label,
@@ -698,6 +749,14 @@ impl Gutter<'_> {
                     y,
                     mark.unwrap_or_else(|| diag.kind.map_or("H", icon::sigil)),
                     Style::default().fg(cells::rgb(diag.color)),
+                );
+            } else if let Some(color) = line.sign {
+                cells::put(
+                    buf,
+                    icon_col,
+                    y,
+                    SIGN,
+                    Style::default().fg(cells::rgb(color)),
                 );
             }
 
@@ -868,11 +927,34 @@ mod tests {
             height: 1,
             git,
             diagnostic,
+            sign: None,
             bg: None,
             detached: false,
             fold: None,
             selected: false,
         }
+    }
+
+    /// `line` with a sign in [`BLUE`].
+    fn signed(line: GutterLine) -> GutterLine {
+        GutterLine {
+            sign: Some(BLUE),
+            ..line
+        }
+    }
+
+    /// The runs `gutter` draws over `rows` rows in any color but its numbers',
+    /// each as its col, its row, its scale, its text, and its color.
+    fn mark_runs(gutter: &Gutter<'_>, rows: u16) -> Vec<(i16, i16, u16, String, [u8; 3])> {
+        singles(&emit(gutter, rows))
+            .into_iter()
+            .filter_map(|command| match command {
+                Command::TextRun(run) if run.color != gutter.number_fg => {
+                    Some((run.col, run.row, run.scale, run.text, run.color))
+                },
+                _ => None,
+            })
+            .collect()
     }
 
     /// A plain one-row line that draws `text` in place of its number.
@@ -1304,6 +1386,49 @@ mod tests {
                     mark(0, 16, 256, "\u{25b2}", YELLOW),
                 ],
             ],
+        );
+    }
+
+    /// A lane gutter sets a moved line's sign as it sets a diagnostic's mark,
+    /// a run at the numbers' scale centred 7 sixteenths in, and writes it in
+    /// its first cell in cells. A line with a diagnostic as well keeps the
+    /// diagnostic's mark.
+    #[test]
+    fn a_moved_line_draws_its_mark_in_the_lane_and_a_diagnostic_wins() {
+        let lines = [
+            signed(line(1, None, None)),
+            signed(line(2, None, error())),
+            line(3, None, None),
+        ];
+        let gutter = lane(&lines);
+
+        assert_eq!(
+            (mark_runs(&gutter, 3), cell_rows(&gutter, 3)),
+            (
+                vec![
+                    (1, 0, 208, "\u{2195}".to_string(), BLUE),
+                    (1, 16, 208, "\u{25cf}".to_string(), RED),
+                ],
+                ["\u{2195}   1  ", "\u{25cf}   2  ", "    3  "]
+                    .map(str::to_string)
+                    .to_vec(),
+            ),
+        );
+    }
+
+    /// A gutter without the fold lane centres a moved line's sign in its icon
+    /// cell, where a hint sets its dot, and writes it there in cells.
+    #[test]
+    fn a_plain_gutter_sets_a_moved_line_s_sign_in_its_icon_cell() {
+        let lines = [signed(line(7, None, None))];
+        let gutter = config(&lines);
+
+        assert_eq!(
+            (mark_runs(&gutter, 1), cell_rows(&gutter, 1)),
+            (
+                vec![(51, 0, 160, "\u{2195}".to_string(), BLUE)],
+                vec!["  7\u{2195} ".to_string()],
+            ),
         );
     }
 

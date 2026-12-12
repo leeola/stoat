@@ -61,6 +61,10 @@ const NOTE: [u8; 3] = [0x5b, 0x61, 0x6d];
 /// which a schema note draws in.
 const WARNING: [u8; 3] = [0xe8, 0xbd, 0x6a];
 
+/// ermine_night's `ui.gutter.moved`, the StructStyleEdits board's `#7fb0ff`,
+/// the key blue, which the mark of a line that a sort wrote draws in.
+const MOVED: [u8; 3] = [0x7f, 0xb0, 0xff];
+
 /// ermine_night's `ui.data.note.edit`, the StructViewFormat board's `#8fd18a`,
 /// which the note of an unsaved edit draws in.
 const EDIT_NOTE: [u8; 3] = [0x8f, 0xd1, 0x8a];
@@ -149,6 +153,11 @@ const BROKEN_ORDER: &str = "// shipped\n{\n  \"id\": 10245,\n  \"status\": \"shi
 /// [`ORDER`] with no comma after its first entry and one after its last, two
 /// breaks of its grammar.
 const TWO_ERRORS: &str = "{\n  \"id\": 10245\n  \"status\": \"shipped\",\n}\n";
+
+/// An object whose keys stand out of order, with a comment, which JSON does
+/// not define, after its first entry. `:sort keys` writes its first two lines
+/// and moves the comment, with its warning, to the second.
+const COMMENTED_PAIR: &str = "{\"b\": 1, // b\n \"a\": 2}\n";
 
 /// The response of the StructViewFormat board, minified on one line, which
 /// View Format lays out over 13 rows.
@@ -1239,6 +1248,89 @@ fn a_cell_gutter_marks_the_laid_out_row_that_shows_a_diagnostic() {
     );
 }
 
+/// A line that a sort wrote sets U+2195 in its mark lane, a run at the
+/// numbers' scale in the key blue, where the StructStyleEdits board centres
+/// it in the 8 px lane 4 px in. The harness draws type at a full cell, wider
+/// than the lane, so the run starts at the gutter's left edge.
+///
+/// The comment's warning keeps the lane of the second line, which the sort
+/// also wrote, and the closing brace's line carries no mark.
+#[test]
+fn a_moved_line_sets_its_mark_in_the_lane_in_the_key_blue() {
+    let h = sorted_pair();
+    let left = focused_area(&h).x as i16 * 16;
+    let [_, text_y] = text_origin(&h);
+    let row = |line: i16| {
+        let commands = unbatched(decode_stream(&h.stoat.apc_scene.all_bytes()));
+        gutter_marks(commands, [left, text_y + line * 16])
+    };
+
+    assert_eq!([row(0), row(1), row(2)], sorted_pair_marks());
+}
+
+/// A pooled page sets the marks of a sort as the live grid sets them. The
+/// page boxes its cursor line with a bar of its own, so only the runs
+/// compare.
+#[test]
+fn a_pooled_page_sets_the_marks_of_a_sort() {
+    let mut h = sorted_pair();
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    h.stoat.set_apc_tx(tx);
+    h.snapshot();
+
+    apc_emit::emit_smooth_scroll(&mut h.stoat);
+    h.settle();
+    let page = unbatched(first_page(drain_apc(&mut rx), focused_pool(&h)));
+
+    assert_eq!(
+        [0, 1, 2].map(|line| gutter_marks(page.clone(), [0, line * 16]).0),
+        sorted_pair_marks().map(|(runs, _)| runs),
+    );
+}
+
+/// Under `line:column` numbering a sort signs the display rows that show the
+/// entries it wrote. View Format lays the minified object out over five
+/// rows, and the rows of `a`, `b`, and `c` carry the sign, while neither
+/// brace's row does.
+#[test]
+fn a_laid_out_line_signs_the_rows_of_the_entries_a_sort_wrote() {
+    let mut h = in_pixels(120, "min.json", br#"{"b":2,"a":1,"c":{"z":0,"y":9}}"#);
+    h.type_keys("space T s");
+    h.advance_clock(TABLE_RUN_DEBOUNCE);
+    h.snapshot();
+    let left = focused_area(&h).x as i16 * 16;
+    let [text_x, text_y] = text_origin(&h);
+    let commands = unbatched(decode_stream(&h.stoat.apc_scene.all_bytes()));
+    let signed = |row: &i16| {
+        marks_before(commands.clone(), [left, text_y + row * 16], text_x - left)
+            .0
+            .contains(&(0..16, "\u{2195}".to_string(), MOVED))
+    };
+
+    assert_eq!((0..5).filter(signed).collect::<Vec<i16>>(), [1, 2, 3]);
+}
+
+/// Without pixel rows a line that a sort wrote writes U+2195 in its mark
+/// cell in the key blue, and a line with a diagnostic as well writes the
+/// diagnostic's mark.
+#[test]
+fn a_cell_gutter_writes_the_mark_of_a_sort_and_a_diagnostic_wins() {
+    let mut h = shown("pair.json", COMMENTED_PAIR);
+    h.type_keys(": s o r t space k e y s enter");
+    h.advance_clock(TABLE_RUN_DEBOUNCE);
+    h.snapshot();
+    let buf = h.rendered_buffer();
+    let rgb = |[r, g, b]: [u8; 3]| Color::Rgb(r, g, b);
+
+    assert_eq!(
+        (
+            (1..4u16).map(|y| buf[(0, y)].symbol()).collect::<String>(),
+            [buf[(0, 1)].fg, buf[(0, 2)].fg],
+        ),
+        ("\u{2195}\u{25b2} ".to_string(), [rgb(MOVED), rgb(WARNING)]),
+    );
+}
+
 /// Under `line:column` numbering a laid-out line's notes hold back only that
 /// line's own message. The object's notes stand on its first and third rows,
 /// and the warning on the third line still prints after that line's text.
@@ -2273,4 +2365,36 @@ fn unbatched(commands: Vec<Command>) -> Vec<Command> {
             other => vec![other],
         })
         .collect()
+}
+
+/// [`COMMENTED_PAIR`] in pixels after `:sort keys` of its object, once the
+/// parse of the sorted text lands.
+fn sorted_pair() -> TestHarness {
+    let mut h = in_pixels(120, "pair.json", COMMENTED_PAIR.as_bytes());
+    h.type_keys(": s o r t space k e y s enter");
+    h.advance_clock(TABLE_RUN_DEBOUNCE);
+    h.snapshot();
+    h
+}
+
+/// The gutter marks of the three lines of [`sorted_pair`], as
+/// [`gutter_marks`] reads them. The cursor stands on the first line, so the
+/// third numbers 2 from it.
+fn sorted_pair_marks() -> [GutterMarks; 3] {
+    let number = |text: &str, color| (52..68, text.to_string(), color);
+    [
+        (
+            vec![
+                number("1", CURSOR_NUMBER),
+                (77..93, "\u{25be}".to_string(), ARROW),
+                (0..16, "\u{2195}".to_string(), MOVED),
+            ],
+            vec![(96, 1, GUTTER_RULE)],
+        ),
+        (
+            vec![number("1", MUTED), (0..16, "\u{25b2}".to_string(), WARNING)],
+            Vec::new(),
+        ),
+        (vec![number("2", MUTED)], Vec::new()),
+    ]
 }

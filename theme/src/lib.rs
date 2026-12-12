@@ -833,6 +833,12 @@ pub mod scope {
     /// A theme that leaves it unset draws the whole label as the numbers.
     pub const UI_GUTTER_COLUMN: &str = "ui.gutter.column";
 
+    /// The mark a gutter sets on each line that the last sort of a data file
+    /// wrote, as its foreground.
+    ///
+    /// A theme that leaves it unset draws the mark as the numbers.
+    pub const UI_GUTTER_MOVED: &str = "ui.gutter.moved";
+
     pub const UI_CURSOR: &str = "ui.cursor";
     pub const UI_CURSOR_INPUT: &str = "ui.cursor.input";
 

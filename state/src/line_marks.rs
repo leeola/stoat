@@ -18,7 +18,8 @@
 //!
 //! A [`MarkLayer`] lays notes and grounds of another source over a set for as
 //! long as one state of the buffer lasts, such as the unsaved edits that View
-//! Format notes on their rows.
+//! Format notes on their rows. A layer can also single out bytes for the
+//! gutter to sign, such as the text a sort wrote.
 
 use crate::{cell_text, multi_buffer::MultiBufferSnapshot, structured::ListTailFold};
 use std::{
@@ -105,10 +106,14 @@ pub struct MarkLayer {
     /// The bytes each mark of the layer stands on, with the mark's kind, in
     /// the order of their starts, held as [`LineMarks::grounds`] holds them.
     pub grounds: Vec<(Range<Anchor>, NoteKind)>,
-    /// The lines the layer singles out in the gutter, such as the lines a
-    /// sort moved, each anchored at a byte of its line, in line order.
-    // FIXME: No gutter draws a layer's signs.
-    pub signs: Vec<Anchor>,
+    /// The bytes the layer singles out in the gutter, such as the text a sort
+    /// wrote, in text order and apart.
+    ///
+    /// The gutter sets a sign in the mark cell of each row that shows a byte
+    /// of a span, unless a diagnostic of the row takes the cell. Under
+    /// `line:column` numbering the rows are display rows, so a line that
+    /// layout breaks over rows carries a sign on each row its span reaches.
+    pub signs: Vec<Range<Anchor>>,
 }
 
 impl LineMarks {

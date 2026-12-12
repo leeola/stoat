@@ -3589,6 +3589,10 @@ fn structured_format(status: &PaneStatusInfo) -> Option<DataFormat> {
 /// a save would write in place of its facts, such as `1 edit · saves 1 byte`.
 /// A parse with errors keeps its count, and a clean one keeps its facts while
 /// the count of the edits trails the text.
+///
+/// While the marks of a sort stand, the words that say what it sorted, such
+/// as `sorted $.editor · 4 lines moved`, read after the `[+]` in place of the
+/// facts and the count.
 fn structured_segments(
     status: &PaneStatusInfo,
     bar_style: Style,
@@ -3615,6 +3619,10 @@ fn structured_segments(
     let mark = status.dirty.then_some(segments.len());
     if status.dirty {
         segments.push((" [+]".to_owned(), muted));
+    }
+    if let Some(note) = &status.style_note {
+        segments.push((format!(" {note} "), muted));
+        return (segments, mark);
     }
     let edits = status
         .save_delta
@@ -4857,6 +4865,11 @@ fn editor_status_info(
             .save_delta
             .filter(|&(counted, ..)| Some(counted) == version)
             .map(|(_, edits, bytes)| (edits, bytes)),
+        style_note: editor
+            .style_marks
+            .as_ref()
+            .filter(|(layer, _)| Some(layer.stamp) == version)
+            .map(|(_, note)| note.clone()),
         path: editor
             .data_path
             .as_ref()
@@ -4951,6 +4964,11 @@ struct PaneStatusInfo {
     /// which the bar reads after the format word of a modified Structured
     /// Text, or `None` while the count trails the buffer's text.
     save_delta: Option<(usize, usize)>,
+    /// The words of the last sort of the buffer, such as `sorted $.editor ·
+    /// 4 lines moved`, which the bar reads in place of the parse facts of
+    /// Structured Text, or `None` once the buffer's version moves past the
+    /// sort's.
+    style_note: Option<String>,
     /// The path of the value under the cursor in that document, which the bar
     /// reads before the position of Structured Text in Data View.
     path: Option<String>,

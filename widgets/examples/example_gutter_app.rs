@@ -337,6 +337,7 @@ fn gutter_lines() -> Vec<GutterLine> {
                 color: diag_color(diag),
                 kind: Some(diag_kind(diag)),
             }),
+            sign: None,
             bg: None,
             detached: false,
             fold: None,

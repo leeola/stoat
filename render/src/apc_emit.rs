@@ -1560,7 +1560,7 @@ pub fn emit_smooth_scroll(stoat: &mut Stoat) {
         .pixel_rows(pixel_rows)
         .fold_lane(editor.has_data_folds())
         .marks(editor.marks.clone())
-        .layers(editor.view_marks.iter().cloned().collect())
+        .layers(editor.shared_mark_layers())
         .list_tails(editor.list_tails.clone());
         let diff_view = editor.diff_view;
         let mut rendered = Vec::new();
@@ -2302,7 +2302,7 @@ pub fn emit_smooth_scroll(stoat: &mut Stoat) {
             .number_column(number_column)
             .target_line(target_line)
             .marks(editor.marks.clone())
-            .layers(editor.view_marks.iter().cloned().collect())
+            .layers(editor.shared_mark_layers())
             .list_tails(editor.list_tails.clone());
 
             let mut rendered = Vec::new();

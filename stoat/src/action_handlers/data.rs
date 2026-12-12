@@ -16,25 +16,27 @@
 //!
 //! A sort writes the keys of the object under the cursor, or the values of
 //! the array, into the file in order, each entry with its spacing and its
-//! comments.
+//! comments, and marks the lines it wrote until the text moves on.
 
 use super::table::NO_DATA_VIEW;
 use crate::{
     app::{self, Stoat, UpdateEffect},
+    buffer::TextBuffer,
     data_view::{self, DataFormat, DataKind, Presentation},
     editor_state::EditorId,
     host::{self, ClipboardKind},
     kit::{
         doc::{Doc, NodeRef, problem},
         edit::TextEdit,
-        style,
+        style::{self, CommaChange, Reorder},
         value::Kind,
     },
+    line_marks::{LineNote, MarkLayer, NoteKind},
     structured, table,
     workspace::Workspace,
 };
-use std::{cmp::Reverse, collections::BTreeSet, iter, ops::Range, sync::Arc};
-use stoat_text::{BufferId, Rope, cursor_offset};
+use std::{cmp::Reverse, iter, ops::Range, sync::Arc};
+use stoat_text::{Bias, BufferId, cursor_offset};
 
 /// The status of a fix key while the parse of the buffer's latest edit is
 /// out, since the last parse read the text before that edit and its fixes
@@ -70,6 +72,14 @@ const ALREADY_SORTED: &str = "already sorted";
 
 /// The status of `:sort` with a word that is no sort.
 const SORT_WORDS: &str = "sort keys or sort values";
+
+/// The note on an entry that a sort moved out of the last place, which took a
+/// comma.
+const COMMA_ADDED: &str = "comma added";
+
+/// The note on an entry that a sort moved into the last place, which lost its
+/// comma.
+const COMMA_DROPPED: &str = "now last: comma dropped";
 
 /// What a sort puts in order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -311,9 +321,14 @@ pub(super) fn toggle_view_format(stoat: &mut Stoat) -> UpdateEffect {
 /// The container is the innermost object or array that holds the cursor's
 /// byte. In a tree or table of the file it is the node of the cursor's row
 /// or cell, or the innermost one that holds that node. Each entry keeps its
-/// spacing, its alignment, and its comments. The status then reads the container's path and the
-/// count of lines the sort wrote, and the next parse of the text refreshes
-/// the notes.
+/// spacing, its alignment, and its comments.
+///
+/// The status then reads the container's path and the count of lines the
+/// sort wrote. Each editor of the file marks those lines in its gutter,
+/// notes each entry whose comma the sort changed, and reads the same words
+/// in its status row, until the buffer's version moves or the file leaves
+/// Data View. The next parse of the text refreshes the notes of the
+/// document.
 ///
 /// A focus that shows no JSON or RON file in Data View, a read-only buffer, a
 /// parse still out, no such container around the cursor, and a container
@@ -323,21 +338,7 @@ pub(super) fn toggle_view_format(stoat: &mut Stoat) -> UpdateEffect {
 /// - [`style::sorted_keys`] and [`style::sorted_values`] for the edits.
 pub(super) fn sort(stoat: &mut Stoat, what: SortWhat) -> UpdateEffect {
     let status = match sort_edits(stoat, what) {
-        Ok((buffer, path, mut edits)) => {
-            edits.reverse();
-            apply(stoat, buffer, &edits);
-            let lines = stoat
-                .active_workspace()
-                .buffers
-                .get(buffer)
-                .map_or(0, |source| {
-                    written_lines(source.read().expect("buffer poisoned").rope(), &edits)
-                });
-            format!(
-                "sorted {path} \u{b7} {} moved",
-                table::counted(lines, "line")
-            )
-        },
+        Ok((buffer, path, sorted)) => write_sort(stoat, buffer, &path, sorted),
         Err(refusal) => refusal.to_string(),
     };
     stoat.set_status(status);
@@ -359,12 +360,11 @@ pub(super) fn sort_word(stoat: &mut Stoat, word: &str) -> UpdateEffect {
 }
 
 /// The focused buffer, the path of the container [`sort`] puts in order, and
-/// the edits that do it in text order, or the status that says why it writes
-/// none.
+/// the sort of it, or the status that says why it writes none.
 fn sort_edits(
     stoat: &mut Stoat,
     what: SortWhat,
-) -> Result<(BufferId, String, Vec<TextEdit>), &'static str> {
+) -> Result<(BufferId, String, Reorder), &'static str> {
     let focused = stoat
         .focused_presentation()
         .zip(stoat.active_workspace().focused_buffer());
@@ -411,7 +411,7 @@ fn sort_edits(
     };
     match sorted.edits.is_empty() {
         true => Err(ALREADY_SORTED),
-        false => Ok((buffer, container.path(), sorted.edits)),
+        false => Ok((buffer, container.path(), sorted)),
     }
 }
 
@@ -431,27 +431,111 @@ fn sorts(format: DataFormat) -> bool {
     }
 }
 
-/// The count of the lines of `rope` that hold a byte of the text `edits`
-/// wrote, past the blank space at either end of each edit's text.
+/// Writes `sorted` into `buffer` and leaves its marks on every editor of the
+/// buffer in the active workspace, answering the words that say what moved.
+fn write_sort(stoat: &mut Stoat, buffer: BufferId, path: &str, sorted: Reorder) -> String {
+    let mut edits = sorted.edits;
+    edits.reverse();
+    apply(stoat, buffer, &edits);
+
+    let ws = stoat.active_workspace_mut();
+    let (layer, lines) = ws
+        .buffers
+        .get(buffer)
+        .map(|source| {
+            let source = source.read().expect("buffer poisoned");
+            sort_marks(&source, &edits, &sorted.commas)
+        })
+        .unwrap_or_default();
+    let said = format!(
+        "sorted {path} \u{b7} {} moved",
+        table::counted(lines, "line")
+    );
+
+    let layer = Arc::new(layer);
+    for editor in ws
+        .editors
+        .values_mut()
+        .filter(|editor| editor.buffer_id == buffer)
+    {
+        editor.style_marks = Some((Arc::clone(&layer), said.clone()));
+    }
+    said
+}
+
+/// The marks a sort leaves in `source`, the buffer it wrote, with the count
+/// of the lines it wrote.
 ///
-/// `rope` is the text after the write, and `edits` are disjoint and from the
-/// last in the text to the first, with ranges in the text before it.
-fn written_lines(rope: &Rope, edits: &[TextEdit]) -> usize {
-    let mut rows = BTreeSet::new();
+/// `edits` are the sort's, disjoint and from the last in the text to the
+/// first, with ranges in the text before the write. The text each edit
+/// writes, past the blank space at either end, takes a sign, and the count
+/// reads the lines those signs reach. Each of `commas` takes a quiet note on
+/// the line of its entry. The layer's stamp is the version the write left.
+fn sort_marks(
+    source: &TextBuffer,
+    edits: &[TextEdit],
+    commas: &[(usize, CommaChange)],
+) -> (MarkLayer, usize) {
+    let mut spans = Vec::new();
+    let mut noted = Vec::new();
+    let mut commas = commas.iter().peekable();
     let (mut added, mut removed) = (0, 0);
     for edit in edits.iter().rev() {
+        // A comma stands at the start of a slot the sort rewrote, so the
+        // edits before that slot's own move it as they move the slot.
+        while let Some(&(at, change)) = commas.next_if(|&&(at, _)| at <= edit.range.start) {
+            noted.push((at + added - removed, change));
+        }
         let start = edit.range.start + added - removed;
         added += edit.text.len();
         removed += edit.range.len();
 
         let lead = edit.text.len() - edit.text.trim_start().len();
-        let written = edit.text.trim();
-        if written.is_empty() {
-            continue;
+        let written = edit.text.trim().len();
+        if written > 0 {
+            spans.push(start + lead..start + lead + written);
         }
-        let first = rope.offset_to_point(start + lead).row;
-        let breaks = u32::try_from(written.matches('\n').count()).unwrap_or(u32::MAX);
-        rows.extend(first..=first.saturating_add(breaks));
     }
-    rows.len()
+    noted.extend(commas.map(|&(at, change)| (at + added - removed, change)));
+
+    let rope = source.rope();
+    let mut rows: Vec<u32> = spans
+        .iter()
+        .flat_map(|span| {
+            let first = rope.offset_to_point(span.start).row;
+            first..=rope.offset_to_point(span.end - 1).row
+        })
+        .collect();
+    rows.dedup();
+
+    let notes = noted
+        .into_iter()
+        .map(|(at, change)| LineNote {
+            at: source.anchor_at(at, Bias::Right),
+            kind: NoteKind::Quiet,
+            text: match change {
+                CommaChange::Added => COMMA_ADDED,
+                CommaChange::Dropped => COMMA_DROPPED,
+            }
+            .to_string(),
+            chip: None,
+        })
+        .collect();
+    let signs = {
+        let starts: Vec<usize> = spans.iter().map(|span| span.start).collect();
+        let ends: Vec<usize> = spans.iter().map(|span| span.end).collect();
+        iter::zip(
+            source.snapshot.anchors_at_batch(&starts, Bias::Right),
+            source.snapshot.anchors_at_batch(&ends, Bias::Left),
+        )
+        .map(|(start, end)| start..end)
+        .collect()
+    };
+    let layer = MarkLayer {
+        stamp: source.version(),
+        notes,
+        signs,
+        ..MarkLayer::default()
+    };
+    (layer, rows.len())
 }
