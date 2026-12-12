@@ -26,6 +26,8 @@ const PARSING: &str = "parsing";
 /// Unfolding opens the folds on the cursor's row and leaves a fold inside them
 /// folded. Folding takes the crease that starts latest among those whose rows
 /// hold the cursor's row. With no such crease it sets a status that says so.
+/// A crease that reaches past its shown range does not count, since a fold of
+/// it would draw nothing until the ranges clear.
 ///
 /// On the closing line of a list whose tail stands folded, it shows a page more
 /// of the tail, as [`structured::page_list_tail`] does, and the view follows
@@ -99,8 +101,8 @@ pub(super) fn toggle(stoat: &mut Stoat) -> UpdateEffect {
 /// Fold or unfold the crease that opens on the display row that starts at real
 /// `offset` of `editor`, as [`toggle`] does with the cursor on that row.
 ///
-/// Answers whether a crease opens on the row. A row that opens none changes
-/// nothing.
+/// Answers whether a crease that [`toggle`] counts opens on the row. A row that
+/// opens none changes nothing.
 ///
 /// Under line numbers a crease opens on the first row of the line it starts
 /// on. Under `line:column` numbering it opens on the row that shows its
@@ -245,7 +247,8 @@ fn fold_crease(
 ///
 /// The character before a crease's start is the bracket that opens it, and its
 /// end is where the closing bracket stands, so a cursor on either bracket holds
-/// the crease.
+/// the crease. A crease that [`DisplaySnapshot::shows_span`] refuses is left
+/// out, since a fold of it would draw nothing.
 fn creases_holding(
     snapshot: &DisplaySnapshot,
     cursor: usize,
@@ -262,16 +265,19 @@ fn creases_holding(
         .filter_map(|crease| match crease {
             Crease::Inline {
                 range, placeholder, ..
-            } => Some((offset(&range.start)..offset(&range.end), placeholder)),
+            } => Some((offset(&range.start)..offset(&range.end), range, placeholder)),
             Crease::Block { .. } => None,
         })
-        .filter(|(range, _)| cursor <= range.end)
-        .map(|(range, placeholder)| (range, placeholder.clone()))
+        .filter(|(bytes, range, _)| cursor <= bytes.end && snapshot.shows_span(range))
+        .map(|(bytes, _, placeholder)| (bytes, placeholder.clone()))
         .collect()
 }
 
 /// The range and placeholder of the crease that starts latest among those whose
 /// rows hold `row`, and of two with one start, the one that ends first.
+///
+/// A crease that [`DisplaySnapshot::shows_span`] refuses is left out, since a
+/// fold of it would draw nothing.
 fn innermost_crease(
     snapshot: &DisplaySnapshot,
     row: u32,
@@ -287,11 +293,11 @@ fn innermost_crease(
         .filter_map(|(_, crease)| match crease {
             Crease::Inline {
                 range, placeholder, ..
-            } => Some((point(&range.start)..point(&range.end), placeholder)),
+            } => Some((point(&range.start)..point(&range.end), range, placeholder)),
             Crease::Block { .. } => None,
         })
-        .take_while(|(range, _)| range.start.row <= row)
-        .filter(|(range, _)| row <= range.end.row)
-        .max_by_key(|(range, _)| (range.start, Reverse(range.end)))
-        .map(|(range, placeholder)| (range, placeholder.clone()))
+        .take_while(|(points, ..)| points.start.row <= row)
+        .filter(|(points, range, _)| row <= points.end.row && snapshot.shows_span(range))
+        .max_by_key(|(points, ..)| (points.start, Reverse(points.end)))
+        .map(|(points, _, placeholder)| (points, placeholder.clone()))
 }

@@ -2305,6 +2305,47 @@ fn fold_spans_read_real_offsets_of_the_kept_folds() {
     );
 }
 
+/// A crease opens on a row only where a fold of it would draw. One that
+/// reaches from one shown range into another opens on none, and neither does
+/// one over a hidden row, until the whole buffer shows.
+#[test]
+fn a_crease_past_its_shown_range_opens_on_no_row() {
+    let (_, mut map) = showing(&[(0, 2), (4, 6)]);
+    let whole = map.buffer_snapshot();
+    map.insert_creases(
+        [
+            Point::new(1, 1)..Point::new(4, 2),
+            Point::new(2, 1)..Point::new(2, 2),
+            Point::new(4, 1)..Point::new(5, 2),
+        ]
+        .map(|range| {
+            Crease::inline(
+                super::fold_anchors(&whole, range),
+                FoldPlaceholder::default(),
+            )
+        }),
+    );
+    let opened = |map: &mut DisplayMap| {
+        let snapshot = map.snapshot();
+        snapshot
+            .crease_rows(0..snapshot.line_count())
+            .into_iter()
+            .map(|crease| (crease.row, crease.range))
+            .collect::<Vec<_>>()
+    };
+    let under = opened(&mut map);
+    map.clear_shown_ranges();
+
+    assert_eq!(
+        [under, opened(&mut map)],
+        [
+            vec![(2, 20..26)],
+            vec![(1, 6..21), (2, 10..11), (4, 20..26)]
+        ],
+        "rows one, two, four, and five start at offsets 5, 9, 19, and 24",
+    );
+}
+
 /// A placeholder that draws nothing, as a fold over blank space that a layout
 /// hides takes.
 fn empty_placeholder() -> FoldPlaceholder {

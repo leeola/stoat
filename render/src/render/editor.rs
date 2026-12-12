@@ -2339,6 +2339,8 @@ pub(crate) fn display_row_severity(
 /// opens on the first row of the line it starts on. Under `line:column`
 /// numbering a layout draws one line over many rows, so a crease opens on the
 /// row that shows its bracket, as [`DisplaySnapshot::crease_rows`] places it.
+/// A crease that [`DisplaySnapshot::shows_span`] refuses draws no arrow, since
+/// a press on it would fold nothing the reader can see.
 ///
 /// A row that opens two containers holds two creases, and its arrow points
 /// right while either is folded, since a toggle on the row unfolds it first.
@@ -2366,7 +2368,8 @@ pub(crate) fn gutter_fold_arrows(
             entry_row += u32::from(entry.height);
             let row = entry.number? - 1;
             creases
-                .has_inline_start(row, &point)
+                .inline_creases_starting_on(row, &point)
+                .any(|crease| snapshot.shows_span(crease.range()))
                 .then(|| (at, !snapshot.is_line_folded(row)))
         })
         .collect()
@@ -3950,7 +3953,7 @@ mod tests {
         diagnostic_spans::{EolCursor, ResolvedDiag},
         diff_map::{DiffHunkStatus, GutterMark},
         display_map::{
-            BlockPlacement, BlockProperties, BlockStyle, FoldPlaceholder, GutterNumbering,
+            BlockPlacement, BlockProperties, BlockStyle, Crease, FoldPlaceholder, GutterNumbering,
             InlayKind,
         },
         editor_state::EditorState,
@@ -5152,6 +5155,49 @@ mod tests {
             [(0, 4), (1, 3)].map(|rows| byte_spans(&mut editor, rows)),
             [vec![(19, 29), (0, 9)], vec![(24, 29), (0, 5)]],
             "each range runs to the start of the real row after its last"
+        );
+    }
+
+    /// A crease that reaches from one shown range into another draws no arrow
+    /// on the line it starts on, and takes none from a crease that starts
+    /// after it on the same line and stays in the range.
+    #[test]
+    fn a_crease_past_its_shown_range_draws_no_arrow() {
+        let arrows = |shown: &[(u32, u32)], numbering| {
+            let mut editor = seven_line_editor(shown);
+            let whole = editor.display_map.buffer_snapshot();
+            let at = |(row, column), bias| {
+                let offset = whole.rope().point_to_offset(Point::new(row, column));
+                whole.anchor_at(offset, bias)
+            };
+            editor.display_map.insert_creases(
+                [((0, 1), (6, 1)), ((2, 1), (6, 1)), ((2, 2), (3, 2))].map(|(start, end)| {
+                    Crease::inline(
+                        at(start, Bias::Right)..at(end, Bias::Left),
+                        FoldPlaceholder::default(),
+                    )
+                }),
+            );
+            editor.display_map.set_gutter_numbering(numbering);
+
+            let snapshot = editor.display_map.snapshot();
+            let rows = snapshot.line_count();
+            let (folded, _) = super::gutter_geometry(&snapshot, 0, rows);
+            super::gutter_fold_arrows(&snapshot, &folded, 0..rows)
+                .into_iter()
+                .collect::<Vec<_>>()
+        };
+        let each_numbering = |shown: &[(u32, u32)]| {
+            [GutterNumbering::Line, GutterNumbering::LineColumn]
+                .map(|numbering| arrows(shown, numbering))
+        };
+
+        assert_eq!(
+            [&[(0, 1), (2, 4), (6, 7)][..], &[]].map(each_numbering),
+            [
+                [vec![(1, true)], vec![(1, true)]],
+                [vec![(0, true), (2, true)], vec![(0, true), (2, true)]],
+            ],
         );
     }
 

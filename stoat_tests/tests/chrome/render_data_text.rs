@@ -2318,8 +2318,7 @@ fn a_cell_terminal_draws_the_query_rows_and_one_chip_row() {
                 ends_row(width, "  1  filter status == \"paid\"", RAW_CORNER),
                 "  2  sort {-total}".to_string(),
                 ends_row(width, CELL_CHIPS, CELL_END),
-                "  1\u{25be}  [   array \u{b7} 2 shown of 3 \u{b7} sorted by total \u{2193}"
-                    .to_string(),
+                "  1   [   array \u{b7} 2 shown of 3 \u{b7} sorted by total \u{2193}".to_string(),
             ],
             (0, 3),
             Some(focused_area(&h).y + 3),
@@ -2400,7 +2399,7 @@ fn a_cell_terminal_draws_the_refusal_on_its_own_row() {
                 ends_row(area.width, "E 1  filter (", RAW_CORNER),
                 format!("    {REFUSAL}"),
                 ends_row(area.width, " filter  ( \u{d7}", kept),
-                "  1\u{25be}  [   array \u{b7} 3 shown of 3".to_string(),
+                "  1   [   array \u{b7} 3 shown of 3".to_string(),
             ],
             (0, 3),
             inked,

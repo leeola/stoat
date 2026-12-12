@@ -258,26 +258,31 @@ impl CreaseSnapshot {
         None
     }
 
-    /// Whether an inline crease starts on `row`.
+    /// The inline creases that start on `row`, in the order of their starts.
     ///
     /// A gutter asks this of each row it shows, and a file can hold thousands
-    /// of creases. The creases are in the order of their starts, so the answer
-    /// costs a binary search over them rather than the scan
+    /// of creases. The creases are in the order of their starts, so finding the
+    /// first costs a binary search over them rather than the scan
     /// [`Self::query_row`] makes.
-    pub fn has_inline_start(&self, row: u32, resolve_to_point: &impl Fn(&Anchor) -> Point) -> bool {
-        let start_row = |item: &CreaseItem| resolve_to_point(&item.crease.range().start).row;
+    pub fn inline_creases_starting_on(
+        &self,
+        row: u32,
+        resolve_to_point: &impl Fn(&Anchor) -> Point,
+    ) -> impl Iterator<Item = &Crease<Anchor>> {
+        let start_row = move |item: &CreaseItem| resolve_to_point(&item.crease.range().start).row;
         let first = self.items.partition_point(|item| start_row(item) < row);
         self.items[first..]
             .iter()
-            .take_while(|item| start_row(item) == row)
-            .any(|item| matches!(item.crease, Crease::Inline { .. }))
+            .take_while(move |item| start_row(item) == row)
+            .map(|item| &item.crease)
+            .filter(|crease| matches!(crease, Crease::Inline { .. }))
     }
 
     /// The creases whose start lies in `starts`, in the order of their starts.
     ///
     /// A gutter asks this of the bytes its rows show, and a file can hold
-    /// thousands of creases, so finding the first costs a binary search, as
-    /// [`Self::has_inline_start`] does.
+    /// thousands of creases, so finding the first costs a binary search, as in
+    /// [`Self::inline_creases_starting_on`].
     pub fn creases_starting_in(
         &self,
         starts: Range<usize>,
@@ -443,7 +448,8 @@ mod tests {
         let to_point = |a: &Anchor| Point::new(a.offset, 0);
         assert_eq!(
             (0..9)
-                .filter(|&row| snap.has_inline_start(row, &to_point))
+                .flat_map(|row| snap.inline_creases_starting_on(row, &to_point))
+                .map(|crease| to_point(&crease.range().start).row)
                 .collect::<Vec<_>>(),
             [1, 3, 7],
         );

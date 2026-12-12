@@ -1117,9 +1117,7 @@ fn a_reshape_lands_drawn_as_it_stays() {
 /// lines of the records past it hide under the last record shown.
 #[test]
 fn a_result_past_a_page_shows_its_first_page() {
-    let records: Vec<String> = (0..=200).map(|n| format!("  {{\"n\": {n}}}")).collect();
-    let text = format!("[\n{}\n]\n", records.join(",\n"));
-    let (mut h, editor, _) = hosted_over("many.json", &text, "filter n >= 0");
+    let (mut h, editor, _) = hosted_over("many.json", &numbered_records(201), "filter n >= 0");
     h.stoat.settings.editor_line_numbers = Some(LineNumbers::Absolute);
     h.advance_clock(table::TABLE_RUN_DEBOUNCE);
     h.type_keys("Escape g e");
@@ -1218,6 +1216,76 @@ fn clearing_the_query_shows_the_whole_file() {
         (filtered, text_rows(&mut h, editor)),
         (paid_rows(), whole_rows()),
     );
+}
+
+/// The fold key folds nothing where the innermost crease is the array's and
+/// each record shows in a range of its own, as on a bracket's line or on a
+/// record of one line. A fold of the array would draw nothing until the query
+/// clears, so the key says that no fold is there and leaves the cursor in
+/// place, both as written and under View Format.
+#[test]
+fn z_a_folds_nothing_where_the_fold_would_not_show() {
+    let pressed = ["Escape", "Escape space T v"].map(|keys| {
+        let (mut h, editor) = all_shown(keys);
+        let refused = ["g g", "j", "g e"].map(|keys| {
+            h.type_keys(keys);
+            let cursor = editor::focused_cursor_point(&mut h.stoat);
+            h.stoat.pending_message = None;
+            h.type_keys("z a");
+            let held = editor::focused_cursor_point(&mut h.stoat) == cursor;
+            (cursor.row, held, h.stoat.pending_message.take())
+        });
+        (refused, folds_once_cleared(&mut h, editor))
+    });
+    let refused = [0, 1, 4].map(|row| (row, true, Some("no fold here".to_string())));
+    let left_whole = (refused, (false, vec![]));
+
+    assert_eq!(pressed, [left_whole.clone(), left_whole]);
+}
+
+/// The fold key folds a shown record that takes several lines, since its crease
+/// stays in the record's own shown range, and the fold stands once the query
+/// clears.
+#[test]
+fn z_a_folds_a_shown_record_of_several_lines() {
+    let folded = ["Escape", "Escape space T v"].map(|keys| {
+        let (mut h, editor, _) = reshaped(PAID);
+        h.type_keys(keys);
+        h.type_keys("g g j j z a");
+        folds_once_cleared(&mut h, editor)
+    });
+    let record = {
+        let opened = ORDERS_JSON.find('{').expect("a record") + 1;
+        let closed = ORDERS_JSON.find("},\n  {").expect("a second record");
+        opened..closed
+    };
+    let record_alone = (false, vec![record]);
+
+    assert_eq!(folded, [record_alone.clone(), record_alone]);
+}
+
+/// A press on the arrow lane beside an opening bracket whose array reaches
+/// past the bracket's shown range finds no arrow there, so it places the
+/// cursor and folds nothing.
+#[test]
+fn a_press_beside_a_reshaped_array_places_the_cursor() {
+    let pressed = ["Escape j", "Escape space T v j"].map(|keys| {
+        let (mut h, editor) = all_shown(keys);
+        h.snapshot();
+        let (x, y) = {
+            let shown = &h.stoat.active_workspace().editors[editor];
+            let lane = shown.fold_arrow_lane.clone().expect("an arrow lane");
+            let cell = u16::try_from(lane.start.div_ceil(16)).expect("a cell of the pane");
+            let text = shown.text_rect.expect("the editor paints its text");
+            (focused_area(&h).x + cell, text.y)
+        };
+        click(&mut h, x, y);
+        let cursor = editor::focused_cursor_point(&mut h.stoat);
+        (cursor, folds_once_cleared(&mut h, editor))
+    });
+    let placed = (Point::zero(), (false, vec![]));
+
+    assert_eq!(pressed, [placed.clone(), placed]);
 }
 
 /// An edit that takes a shown record out of the filter keeps the ranges,
@@ -1792,6 +1860,33 @@ fn write_query(h: &TestHarness, editor: EditorId, query: &str) {
     let mut buffer = buffer.write().expect("poisoned");
     let len = buffer.rope().len();
     buffer.edit(0..len, query);
+}
+
+/// An array of `count` records, one a line, between brackets on lines of their
+/// own.
+fn numbered_records(count: usize) -> String {
+    let records: Vec<String> = (0..count).map(|n| format!("  {{\"n\": {n}}}")).collect();
+    format!("[\n{}\n]\n", records.join(",\n"))
+}
+
+/// The three records of [`numbered_records`] under a query that keeps them
+/// all, each in a shown range of its own, once its run has landed and `keys`
+/// are typed from the query's normal mode.
+fn all_shown(keys: &str) -> (TestHarness, EditorId) {
+    let (mut h, editor, _) = hosted_over("few.json", &numbered_records(3), "filter n >= 0");
+    h.advance_clock(table::TABLE_RUN_DEBOUNCE);
+    h.type_keys(keys);
+    (h, editor)
+}
+
+/// Clears the query hosted behind `editor`'s text, and answers whether the
+/// text still shows chosen ranges and the bytes of each fold it draws.
+fn folds_once_cleared(h: &mut TestHarness, editor: EditorId) -> (bool, Vec<Range<usize>>) {
+    write_query(h, editor, "");
+    let ranges = shows_ranges(h, editor);
+    let ws = h.stoat.active_workspace_mut();
+    let snapshot = ws.editors[editor].display_map.snapshot();
+    (ranges, snapshot.fold_spans(|fold| !fold.text.is_empty()))
 }
 
 /// Whether `editor` shows chosen ranges of its text once the pumps settle.

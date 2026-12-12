@@ -1495,6 +1495,19 @@ impl DisplaySnapshot {
         self.layer().shown_slot_count()
     }
 
+    /// Whether both ends of `range` stand in one shown range, as a fold over
+    /// `range` needs to draw.
+    ///
+    /// A fold with an end on a hidden row, or one that reaches from one shown
+    /// range into another, draws nothing until the ranges clear. With no ranges
+    /// shown every span answers true.
+    ///
+    /// [`Self::buffer_snapshot`] holds the whole buffer whatever ranges show,
+    /// so [`MultiBufferSnapshot::shows_span`] answers true there for any span.
+    pub fn shows_span(&self, range: &Range<Anchor>) -> bool {
+        self.layer().shows_span(range)
+    }
+
     /// The label display row `display_row` draws, when it is the row standing
     /// for a run of rows the shown ranges hide.
     ///
@@ -1844,6 +1857,9 @@ impl DisplaySnapshot {
     /// Under a layout that draws one line over many rows, that row is the one
     /// its container opens on rather than its line's first. A crease inside a
     /// fold that draws opens on the fold's row.
+    ///
+    /// A crease that [`Self::shows_span`] refuses opens on no row, since a fold
+    /// of it would draw nothing.
     pub fn crease_rows(&self, rows: Range<u32>) -> Vec<CreaseRow> {
         let buffer = self.buffer_snapshot();
         let rope = buffer.rope();
@@ -1852,6 +1868,7 @@ impl DisplaySnapshot {
         self.shown_byte_ranges(rows)
             .into_iter()
             .flat_map(|bytes| creases.creases_starting_in(bytes.start + 1..bytes.end + 1, &offset))
+            .filter(|crease| self.shows_span(crease.range()))
             .filter_map(|crease| match crease {
                 Crease::Inline {
                     range, placeholder, ..
