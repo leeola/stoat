@@ -133,7 +133,12 @@ impl SortWhat {
 /// A focus that shows no Structured Text in Data View, a read-only buffer, a
 /// parse still out, and nothing to apply each change nothing and set a
 /// status that says so.
+///
+/// A query hosted behind the focused text gives the keys back to the text
+/// first, so the fixes read the file and the text's cursor rather than the
+/// query.
 pub(super) fn fix(stoat: &mut Stoat, all: bool) -> UpdateEffect {
+    super::table::leave_query(stoat);
     let status = match fixes(stoat, all) {
         Ok((buffer, edits)) => {
             apply(stoat, buffer, &edits);
@@ -267,7 +272,11 @@ fn apply(stoat: &mut Stoat, buffer: BufferId, edits: &[TextEdit]) {
 /// tree copies its cursor row's path, each behind a `$`. The status then
 /// reads `copied` and the path. Any other focus, and a file whose first parse
 /// is still out, copies nothing and sets a status that says so.
+///
+/// A query hosted behind the focused text gives the keys back to the text
+/// first, so the copy reads the path under the text's cursor.
 pub(super) fn copy_path(stoat: &mut Stoat) -> UpdateEffect {
+    super::table::leave_query(stoat);
     let status = match focused_path(stoat) {
         Some(path) => {
             host::clipboard_copy(
@@ -321,7 +330,11 @@ fn shows_structured_text(stoat: &Stoat, buffer: BufferId) -> bool {
 /// A file that no parse has laid out yet, as one that opened as written, has
 /// no layout to measure here. The structured pump sets its status once the
 /// parse the turn starts lands, as [`structured::pump`] tells.
+///
+/// A query hosted behind the focused text gives the keys back to the text
+/// first, so the toggle reads the file rather than the query.
 pub(super) fn toggle_view_format(stoat: &mut Stoat) -> UpdateEffect {
+    super::table::leave_query(stoat);
     let focused = stoat
         .focused_presentation()
         .zip(stoat.active_workspace().focused_buffer());
@@ -364,9 +377,13 @@ pub(super) fn toggle_view_format(stoat: &mut Stoat) -> UpdateEffect {
 /// parse still out, no such container around the cursor, and a container
 /// already in order each change nothing and set a status that says so.
 ///
+/// A query hosted behind the focused text gives the keys back to the text
+/// first, so the sort reads the container around the text's cursor.
+///
 /// See also:
 /// - [`style::sorted_keys`] and [`style::sorted_values`] for the edits.
 pub(super) fn sort(stoat: &mut Stoat, what: SortWhat) -> UpdateEffect {
+    super::table::leave_query(stoat);
     let status = match sort_edits(stoat, what) {
         Ok((buffer, path, sorted)) => write_sort(stoat, buffer, &path, sorted),
         Err(refusal) => refusal.to_string(),

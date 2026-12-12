@@ -345,16 +345,20 @@ pub fn apply(stoat: &mut Stoat) {
     }
 }
 
-/// Start the import of the focused table view's data file into the
+/// Start the import of the data file of the focused pane's table into the
 /// workspace's database on the blocking pool, or set a status that says why
 /// none starts.
 ///
+/// The table is the one the pane shows, or the one [`table::hosted`] behind
+/// the Structured Text it shows. No pane shows a hosted table, so the text
+/// keeps its pane when the write lands and the status reads what it wrote.
+///
 /// The import writes every record of the file's buffer, unsaved edits too,
-/// whatever the view's query keeps, as [`import_file`] does. The view's
+/// whatever the table's query keeps, as [`import_file`] does. The view's
 /// Import Notice goes once the import starts.
 ///
-/// Only a data file's table view imports, and only when its buffer has a
-/// path and no write of the view is going.
+/// Only a data file's table imports, and only when its buffer has a path and
+/// no write of the table is going.
 pub fn import(stoat: &mut Stoat) {
     let (id, file) = match focused_file(stoat.active_workspace()) {
         Ok(found) => found,
@@ -536,10 +540,11 @@ fn start(stoat: &mut Stoat) -> Result<(), &'static str> {
     Ok(())
 }
 
-/// The focused table view of a data file and the file's path, or why it has
-/// none to import.
+/// The table of a data file that the focused pane shows, or hosts behind its
+/// text as [`table::query_table_id`] answers, and the file's path, or why it
+/// has none to import.
 fn focused_file(ws: &Workspace) -> Result<(TableId, PathBuf), &'static str> {
-    let id = ws.focused_table_id().ok_or(NOT_A_DATA_FILE)?;
+    let id = table::query_table_id(ws).ok_or(NOT_A_DATA_FILE)?;
     let table = &ws.tables[id];
     let TableSource::File { buffer, .. } = table.source else {
         return Err(NOT_A_DATA_FILE);

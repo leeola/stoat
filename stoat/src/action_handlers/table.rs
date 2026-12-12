@@ -776,7 +776,12 @@ pub(super) fn apply(stoat: &mut Stoat) -> UpdateEffect {
 
 /// Start the import of the focused table's data file into the workspace's
 /// database, or set a status that says why none starts.
+///
+/// A query hosted behind the focused text gives the keys back to the text
+/// first, and the import reads the file through the table that hosts the
+/// query.
 pub(super) fn import(stoat: &mut Stoat) -> UpdateEffect {
+    leave_query(stoat);
     write::import(stoat);
     UpdateEffect::Redraw
 }

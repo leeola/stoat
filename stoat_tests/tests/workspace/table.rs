@@ -1071,6 +1071,70 @@ fn the_data_chord_reaches_the_file_from_a_hosted_query() {
     );
 }
 
+/// The data chord's keys that act on the file reach it from the hosted query,
+/// each giving the keys back to the text and leaving the query in normal mode.
+/// `a` and `A` fix the file, `s` sorts its keys, `f` formats it, `y` copies
+/// the path under the text's cursor, `v` shows the one line as written, and
+/// `i` imports both records.
+#[test]
+fn the_data_chord_acts_on_the_file_from_a_hosted_query() {
+    let unsorted = r#"{"b":2,"a":1,"c":{"z":0,"y":9}}"#;
+    let sorted = r#"{"a":1,"b":2,"c":{"y":9,"z":0}}"#;
+    let records = r#"[{"n": 1}, {"n": 2}]"#;
+    let acted = [
+        ("a", "[1, 2,]"),
+        ("A", "[1, 2,]"),
+        ("s", unsorted),
+        ("f", sorted),
+        ("y", records),
+        ("v", records),
+        ("i", records),
+    ]
+    .map(|(key, file)| {
+        let (mut h, editor, buffer) = hosted_over("t.json", file, "");
+        h.stoat.active_workspace_mut().git_root = PathBuf::from("/test");
+        h.type_keys(&format!("space T {key}"));
+        h.settle();
+        let ws = h.stoat.active_workspace();
+        let table = hosted_table(&h, editor);
+        (
+            buffer_text(&h, buffer),
+            h.stoat.pending_message.clone(),
+            ws.buffers.view_format(buffer),
+            (table.focus, ws.editors[table.query_editor].mode.clone()),
+        )
+    });
+    let told = |file: &str, status: Option<&str>, view_format| {
+        (
+            file.to_string(),
+            status.map(String::from),
+            view_format,
+            (TableFocus::Grid, "normal".to_string()),
+        )
+    };
+
+    assert_eq!(
+        acted,
+        [
+            told("[1, 2]", Some("fixed 1"), None),
+            told("[1, 2]", Some("fixed 1"), None),
+            told(sorted, Some("sorted $ \u{b7} 1 line moved"), None),
+            told(
+                "{\n  \"a\": 1,\n  \"b\": 2,\n  \"c\": { \"y\": 9, \"z\": 0 }\n}\n",
+                Some("formatted \u{b7} 1 \u{2192} 5 lines"),
+                None,
+            ),
+            told(records, Some("copied $"), None),
+            told(records, None, Some(false)),
+            told(
+                records,
+                Some("imported t.json into main.t \u{b7} 2 rows"),
+                None
+            ),
+        ],
+    );
+}
+
 /// The table's query actions act on the query hosted behind the focused text.
 /// The format rewrites it, the undo takes the rewrite back, and the edit
 /// action gives the query the keys in insert mode from the text.
@@ -1263,16 +1327,22 @@ fn drawn_at(h: &TestHarness, text: &str) -> (u16, u16) {
         .expect("the text in the pane")
 }
 
-/// Opens `ORDERS_JSON` as `orders.json`, types `text` into the query its data
+/// A [`hosted_over`] of `ORDERS_JSON` as `orders.json` with `text` in the
+/// query.
+fn hosted_query(text: &str) -> (TestHarness, EditorId, BufferId) {
+    hosted_over("orders.json", ORDERS_JSON, text)
+}
+
+/// Opens `file` as the file `name`, types `query` into the query its data
 /// chord hosts, and leaves the query in normal mode with the keys.
 ///
 /// Answers the harness, the file's editor, and the file's buffer.
-fn hosted_query(text: &str) -> (TestHarness, EditorId, BufferId) {
+fn hosted_over(name: &str, file: &str, query: &str) -> (TestHarness, EditorId, BufferId) {
     let mut h = TestHarness::default();
-    let editor = open(&mut h, "orders.json", ORDERS_JSON);
+    let editor = open(&mut h, name, file);
     let buffer = h.stoat.active_workspace().editors[editor].buffer_id;
     h.type_keys("space T q i");
-    h.type_text(text);
+    h.type_text(query);
     h.type_keys("Escape");
     (h, editor, buffer)
 }

@@ -2178,7 +2178,11 @@ pub(crate) fn format_selections(stoat: &mut Stoat) -> UpdateEffect {
 /// Data View sends no request. It takes the canonical layout as one undo
 /// step, as [`super::data::format_file`] tells. A YAML file and a data file
 /// shown as text take the request like any other buffer.
+///
+/// A query hosted behind the focused text gives the keys back to the text
+/// first, so the format rewrites the file rather than the query.
 pub(crate) fn format_document(stoat: &mut Stoat) -> UpdateEffect {
+    super::table::leave_query(stoat);
     if let Some(effect) = super::data::format_file(stoat) {
         return effect;
     }
