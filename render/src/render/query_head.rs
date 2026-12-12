@@ -11,7 +11,7 @@ use crate::render::{
     pixel_rows::{self, PixelBar, Placer},
     table_view::{self, StripEnd, TableCtx},
 };
-use ratatui::{buffer::Buffer, layout::Rect, widgets::StatefulWidget};
+use ratatui::{buffer::Buffer, layout::Rect, style::Style, widgets::StatefulWidget};
 use slotmap::SlotMap;
 use std::{
     borrow::Cow,
@@ -52,6 +52,17 @@ const UNSOURCED: [(&str, &str); 3] = [
 /// The board px between the pieces of a hosted head chip row's right side.
 const END_GAP_PX: u16 = 6;
 
+/// The board px from a hosted head's left side to its refusal's text, which
+/// the StructQueryMutate board sets by `padding-left: 40px`.
+const REFUSAL_LEFT_PX: u16 = 40;
+
+/// The board px between the end of a hosted head's refusal and the head's
+/// right side, the StructQueryMutate board's `padding-right: 10px`.
+const REFUSAL_RIGHT_PX: u16 = 10;
+
+/// The cells between the start of a cell terminal's refusal row and its text.
+const REFUSAL_CELLS: u16 = 4;
+
 /// One piece of a hosted head chip row's right side, its runs drawn edge to
 /// edge, each in its scope's foreground.
 type Piece = Vec<(Cow<'static, str>, &'static str)>;
@@ -70,6 +81,11 @@ type Piece = Vec<(Cow<'static, str>, &'static str)>;
 /// The chip row's right side counts what the table's last run kept, by
 /// [`end_pieces`], and the chips stop short of it.
 ///
+/// A query whose last run was refused reads why under its lines, as
+/// [`refusal_text`] gives it. In pixels the reason stands on a 28 px row
+/// inside the query box, which grows to hold it, and in cells on a row of its
+/// own.
+///
 /// Answers `None` and paints nothing where the head's rows would leave the
 /// pane no row of text.
 pub(crate) fn paint(
@@ -83,9 +99,11 @@ pub(crate) fn paint(
 ) -> Option<(u16, u16)> {
     let lines = table_view::query_lines(table, ctx.buffers);
     let pieces = end_pieces(table.query_facts.as_ref());
+    let refusal = refusal_text(table);
     let Some(m) = table_view::pixel_metrics(frame, scene) else {
         let rows = u16::try_from(lines.clamp(1, table::QUERY_ROWS_MAX)).unwrap_or(1);
-        if rows.saturating_add(1) >= content.height {
+        let refused = u16::from(refusal.is_some());
+        if rows.saturating_add(refused).saturating_add(1) >= content.height {
             return None;
         }
 
@@ -94,11 +112,19 @@ pub(crate) fn paint(
             ..content
         };
         let chips = Rect {
-            y: content.y + rows,
+            y: content.y + rows + refused,
             height: 1,
             ..content
         };
         table_view::paint_query(table, focused, query, false, &mut ctx, frame, buf, scene);
+        if let Some(text) = &refusal {
+            let row = Rect {
+                y: content.y + rows,
+                height: 1,
+                ..content
+            };
+            write_refusal(text, row, frame.theme, buf);
+        }
         let start = write_head_end(&pieces, chips, frame.theme, buf);
         table_view::paint_chips(
             table,
@@ -109,16 +135,19 @@ pub(crate) fn paint(
             scene,
             &mut Vec::new(),
         );
-        return Some((0, rows + 1));
+        return Some((0, rows + refused + 1));
     };
 
-    let reserve = head_reserve(table::head_height(lines), Some(m));
+    let reserve = head_reserve(table::head_height(lines, refusal.is_some()), Some(m));
     if reserve.1 >= content.height {
         return None;
     }
     let reach = pane::island_reach(content, frame, m);
-    let look = TableBox::hosted(m, content, reach, lines);
+    let look = TableBox::hosted(m, content, reach, lines, refusal.is_some());
     paint_ground(&look, reach, focused, frame, buf, scene);
+    if let Some(text) = &refusal {
+        paint_refusal_px(text, &look, focused, frame, buf, scene);
+    }
     let edge = paint_head_end(&pieces, &look, focused, frame, buf, scene);
     table_view::paint_hosted_px(&look, focused, table, edge, ctx, frame, buf, scene);
     Some(reserve)
@@ -128,10 +157,11 @@ pub(crate) fn paint(
 /// pane's cache key holds beside its own editor's parts.
 ///
 /// The head reads the table's focus, chips, pending write, frame kind,
-/// diagnostics, and the facts of its last run. It reads the query editor's
-/// text, highlights, scroll, and selections, and whether the terminal draws
-/// the query's cursor. None of those moves the pane's own editor, so a caret
-/// move in the query or a run that lands would otherwise replay a stale head.
+/// diagnostics, refusal, and the facts of its last run. It reads the query
+/// editor's text, highlights, scroll, and selections, and whether the terminal
+/// draws the query's cursor. None of those moves the pane's own editor, so a
+/// caret move in the query or a run that lands would otherwise replay a stale
+/// head.
 pub(crate) fn head_key(
     table: &TableState,
     editors: &mut SlotMap<EditorId, EditorState>,
@@ -143,6 +173,12 @@ pub(crate) fn head_key(
     table::query_label(table.frame).hash(&mut hasher);
     table.query_facts.hash(&mut hasher);
     table.diagnostics.version().hash(&mut hasher);
+    // The diagnostics' version moves only when a refusal lands on the text its
+    // run read, so a refusal of text typed past the run keys on its own.
+    table
+        .refusal()
+        .map(|refusal| (refusal.code, refusal.message.as_str()))
+        .hash(&mut hasher);
     (frame.terminal_cursor_editor == Some(table.query_editor)).hash(&mut hasher);
     for chip in &table.chips {
         (chip.kind, &chip.label).hash(&mut hasher);
@@ -193,6 +229,36 @@ fn end_pieces(facts: Option<&QueryFacts>) -> Vec<Piece> {
         vec![(RULE.into(), scope::UI_DATA_STRIP_GAP)],
         vec![(UNTOUCHED.into(), scope::UI_TEXT_MUTED)],
     ]
+}
+
+/// The words that say why `table`'s last run was refused, U+25CF, the
+/// refusal's code, and its message, or `None` for a run that was not.
+fn refusal_text(table: &TableState) -> Option<String> {
+    let refusal = table.refusal()?;
+    Some(format!(
+        "\u{25cf} {} \u{b7} {}",
+        refusal.code.as_str(),
+        refusal.message
+    ))
+}
+
+/// Write `text`, a refusal as [`refusal_text`] gives it, into the cells of
+/// `row` from four cells in, over the query's surface.
+///
+/// The text takes `ui.diagnostic.error`'s foreground and ends a cell inside
+/// the row's right end, cut with U+2026 where it is longer.
+fn write_refusal(text: &str, row: Rect, theme: &Theme, buf: &mut Buffer) {
+    let surface = theme.get(scope::UI_TABLE_QUERY).bg;
+    table_view::fill(buf, row.left()..row.right(), row.y, surface);
+
+    let x = row.x.saturating_add(REFUSAL_CELLS);
+    let room = row.right().saturating_sub(1).saturating_sub(x);
+    let ink = Style {
+        fg: theme.get(scope::UI_DIAGNOSTIC_ERROR).fg,
+        ..Style::default()
+    };
+    let fitted = table_view::fitted(text, usize::from(room));
+    cell_text::write_str(buf, x, row.y, &fitted, ink);
 }
 
 /// Write `pieces` into the cells of chip row `row`, right to left from one
@@ -284,6 +350,56 @@ fn paint_ground(
             pixel_rows::bar(&mut placer, m, area, &rule, buf, scene);
         }
     }
+    placer.end(scene);
+}
+
+/// Draw `text`, a refusal as [`refusal_text`] gives it, on the line that
+/// `look` keeps under the query's lines, from 40 px into the head at the Ui
+/// size, as the StructQueryMutate board sets it.
+///
+/// The text ends 10 px short of the head's right side, cut with U+2026 where
+/// it is longer. It draws in `ui.diagnostic.error`'s foreground, or in the
+/// theme's text color where that has no RGB value, and fades toward the
+/// editor surface as the colors of a pane that is `focused` or not do.
+fn paint_refusal_px(
+    text: &str,
+    look: &TableBox,
+    focused: bool,
+    frame: FrameCtx<'_>,
+    buf: &mut Buffer,
+    scene: &mut ApcScene,
+) {
+    let Some(line) = look.refusal_line() else {
+        return;
+    };
+    let theme = frame.theme;
+    let (m, area) = (&look.metrics, look.area);
+    let [left, _, width, _] = look.inner();
+    let scale = theme.type_scale(TypeRole::Ui);
+    let start = m.px_cols(left + m.px(REFUSAL_LEFT_PX));
+    let end = m.px_cols((left + width).saturating_sub(m.px(REFUSAL_RIGHT_PX)));
+    let fitted = table_view::fitted(
+        text,
+        pixel_rows::chars_within(end.saturating_sub(start), scale),
+    );
+
+    let fallback = paint::style_rgb(Some(render::themed_fg(theme))).unwrap_or([0xff; 3]);
+    let color = paint::style_rgb(theme.get(scope::UI_DIAGNOSTIC_ERROR).fg).unwrap_or(fallback);
+    let mut placer = Placer::default();
+    let anchor = placer.line(m, area, line, scene);
+    TextRun {
+        col: i16::try_from(start).unwrap_or(i16::MAX),
+        row: 0,
+        scale,
+        color: fader(frame, focused)(color),
+        bg: None,
+        text: &fitted,
+        bold: false,
+        italic: false,
+        follow: 0,
+        anchor: None,
+    }
+    .render(anchor, buf, scene);
     placer.end(scene);
 }
 

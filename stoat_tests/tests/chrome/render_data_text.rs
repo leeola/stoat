@@ -192,6 +192,10 @@ const THREE_LINES: &str = "filter status == \"paid\"\nsort {-total}\ntake 2";
 /// The corner label of a query over a file.
 const RAW_CORNER: &str = "query \u{b7} Kit \u{b7} raw";
 
+/// The words a hosted head reads under the query `filter (`, whose run the
+/// syntax refuses.
+const REFUSAL: &str = "\u{25cf} E-syntax \u{b7} expected an expression";
+
 /// The chips a cell terminal draws under a hosted query of a filter line and a
 /// sort line.
 const CELL_CHIPS: &str = " filter  status == \"paid\" \u{d7}  sort  \u{2193} total \u{d7}";
@@ -1942,34 +1946,70 @@ fn a_hosted_query_head_is_18n_plus_40_px() {
     let heads = [PAID, THREE_LINES].map(|query| {
         let h = hosted_in_pixels(query);
         let editor = focused_editor(&h);
-        let colors = [QUERY_SURFACE, STRIP_RULE];
-        let head: Vec<HeadBar> = bars_in(&h, 0..i32::from(editor.head_px))
-            .into_iter()
-            .filter(|bar| colors.contains(&bar.4))
-            .collect();
         let radius = h.stoat.theme.panel(PanelRole::Island).corner_radius;
-        (head, radius, (editor.head_px, editor.head_rows))
+        (head_bars(&h), radius, (editor.head_px, editor.head_rows))
     });
     let radius = heads[0].1;
-    let bars = |rule| {
-        vec![
-            (
-                0,
-                rule,
-                -2,
-                1892,
-                QUERY_SURFACE,
-                radius,
-                CORNER_TOP_LEFT | CORNER_TOP_RIGHT,
-            ),
-            (rule, 1, -2, 1892, STRIP_RULE, 0, 0),
-            (rule + 27, 1, -2, 1892, STRIP_RULE, 0, 0),
-        ]
-    };
 
     assert_eq!(
         heads.map(|(head, _, reserve)| (head, reserve)),
-        [(bars(26), (58, 4)), (bars(62), (94, 6))],
+        [
+            (box_bars(26, radius), (58, 4)),
+            (box_bars(62, radius), (94, 6)),
+        ],
+    );
+}
+
+/// A refused query reads why on a 28 px row under its lines, inside the query
+/// box, as the StructQueryMutate board draws it. The text opens with U+25CF
+/// and the refusal's code, from 40 px in `ui.diagnostic.error` on the line
+/// 4 px into the row. The box closes 28 px lower, and the chip row follows
+/// it, so a query of one line takes an 86 px head.
+#[test]
+fn a_refused_query_reads_in_a_28_px_row_under_its_lines() {
+    let h = hosted_in_pixels("filter (");
+    let editor = focused_editor(&h);
+    let radius = h.stoat.theme.panel(PanelRole::Island).corner_radius;
+
+    assert_eq!(
+        (
+            row_words(&h, 26),
+            head_bars(&h),
+            (editor.head_px, editor.head_rows),
+        ),
+        (
+            vec![(M1.px_cols(40) as i16, REFUSAL.to_string(), DIAGNOSTIC_ERROR)],
+            box_bars(54, radius),
+            (86, 5),
+        ),
+    );
+}
+
+/// A run refused because the file's text does not parse draws no refusal
+/// row, since the reason concerns the file and not the query.
+#[test]
+fn a_refusal_of_the_file_draws_no_row() {
+    let mut h = in_pixels(120, "orders.json", b"[{]");
+    host_query(&mut h, PAID);
+    h.type_keys("Escape");
+    h.snapshot();
+    let editor = focused_editor(&h);
+    let refused = {
+        let ws = h.stoat.active_workspace();
+        let View::Editor(id) = ws.panes.pane(ws.panes.focus()).view else {
+            panic!("the focused pane shows no editor");
+        };
+        let table = &ws.tables[table::hosted(ws, id).expect("a hosted table")];
+        (table.result.diagnostics.len(), table.refusal().is_some())
+    };
+
+    assert_eq!(
+        (
+            (editor.head_px, editor.head_rows),
+            row_words(&h, 26),
+            refused
+        ),
+        ((58, 4), Vec::new(), (1, false)),
     );
 }
 
@@ -2163,10 +2203,7 @@ fn the_hosted_chip_row_counts_kept_records() {
 /// would end at 277 px, so `+1` stands 6 px past the filter chip.
 #[test]
 fn a_hosted_chip_gives_way_to_the_count_of_kept_records() {
-    let mut h = in_pixels(74, "orders.json", ORDERS_JSON.as_bytes());
-    host_query(&mut h, "filter status == \"paid\"\nsort {-total}");
-    h.type_keys("Escape");
-    h.snapshot();
+    let h = hosted_in_pixels_of(74, "filter status == \"paid\"\nsort {-total}");
     let col = |px| M1.px_cols(px) as i16;
     let chips = [
         (col(16), "status == \"paid\"".to_string(), FILTER_CHIP[1]),
@@ -2217,16 +2254,9 @@ fn a_grouped_result_says_it_has_no_source_records() {
 /// before them. The text follows with no pad row between.
 #[test]
 fn a_cell_terminal_draws_the_query_rows_and_one_chip_row() {
-    let mut h = shown("orders.json", ORDERS_JSON);
-    h.resize(120, 12);
-    host_query(&mut h, "filter status == \"paid\"\nsort {-total}");
-    h.type_keys("Escape");
-    h.snapshot();
+    let h = hosted_in_cells(120, "filter status == \"paid\"\nsort {-total}");
     let editor = focused_editor(&h);
-    let ends = |words: &str, opening: &str| {
-        let lead = usize::from(focused_area(&h).width) - words.chars().count() - 1;
-        format!("{opening:<lead$}{words}")
-    };
+    let width = focused_area(&h).width;
 
     assert_eq!(
         (
@@ -2236,9 +2266,9 @@ fn a_cell_terminal_draws_the_query_rows_and_one_chip_row() {
         ),
         (
             vec![
-                ends(RAW_CORNER, "  1  filter status == \"paid\""),
+                ends_row(width, "  1  filter status == \"paid\"", RAW_CORNER),
                 "  2  sort {-total}".to_string(),
-                ends(CELL_END, CELL_CHIPS),
+                ends_row(width, CELL_CHIPS, CELL_END),
                 "  1\u{25be}  [   array \u{b7} 3 objects".to_string(),
             ],
             (0, 3),
@@ -2255,15 +2285,126 @@ fn a_cell_terminal_draws_the_query_rows_and_one_chip_row() {
 /// end at column 45, so `+1` stands where its word would start.
 #[test]
 fn a_cell_chip_gives_way_to_the_count_of_kept_records() {
-    let mut h = shown("orders.json", ORDERS_JSON);
-    host_query(&mut h, "filter status == \"paid\"\nsort {-total}");
-    h.type_keys("Escape");
-    h.snapshot();
+    let h = hosted_in_cells(80, "filter status == \"paid\"\nsort {-total}");
     let chips = format!("{:<36}{CELL_END}", " filter  status == \"paid\" \u{d7}  +1");
 
     assert_eq!(
         (focused_area(&h).width, pane_rows(&h, 4).swap_remove(2)),
         (80, chips),
+    );
+}
+
+/// A terminal that draws no pixel rows draws a refused query's refusal on a
+/// row of its own under the query's lines, four cells in, in
+/// `ui.diagnostic.error` over the query's surface. The query's line keeps its
+/// error sign. The chip row follows the refusal, still counting the records
+/// of the run before it, and the text follows the chip row.
+#[test]
+fn a_cell_terminal_draws_the_refusal_on_its_own_row() {
+    let h = hosted_in_cells(80, "filter (");
+    let editor = focused_editor(&h);
+    let area = focused_area(&h);
+    let kept = "3 of 3 records \u{2502} view only \u{b7} file untouched";
+    let grounds: Vec<_> = {
+        let buf = h.rendered_buffer();
+        (area.left()..area.right())
+            .map(|x| buf[(x, area.y + 1)].bg)
+            .collect()
+    };
+    let [r, g, b] = QUERY_SURFACE;
+    let inked: Vec<_> = REFUSAL
+        .chars()
+        .filter(|&glyph| glyph != ' ')
+        .map(|glyph| (glyph, ERROR))
+        .collect();
+
+    assert_eq!(
+        (
+            pane_rows(&h, 4),
+            (editor.head_px, editor.head_rows),
+            inks(&h, REFUSAL),
+            grounds,
+        ),
+        (
+            vec![
+                ends_row(area.width, "E 1  filter (", RAW_CORNER),
+                format!("    {REFUSAL}"),
+                ends_row(area.width, " filter  ( \u{d7}", kept),
+                "  1\u{25be}  [   array \u{b7} 3 objects".to_string(),
+            ],
+            (0, 3),
+            inked,
+            vec![Color::Rgb(r, g, b); usize::from(area.width)],
+        ),
+    );
+}
+
+/// An unfocused pane's refusal fades toward the surface as the pane's colors
+/// do.
+#[test]
+fn an_unfocused_refusal_fades_with_its_pane() {
+    let mut h = hosted_in_pixels("filter (");
+    h.stoat.settings.ui_inactive_dim = Some(0.5);
+    let area = focused_area(&h);
+    h.type_action("SplitDown()");
+    h.snapshot();
+    let refusal: Vec<_> = runs_in(&h, area, 26)
+        .into_iter()
+        .map(|(col, _, text, color)| (col, text, color))
+        .collect();
+    let faded = dim_rgb(DIAGNOSTIC_ERROR, SURFACE, 0.5);
+
+    assert_eq!(
+        refusal,
+        vec![(M1.px_cols(40) as i16, REFUSAL.to_string(), faded)],
+    );
+}
+
+/// A cell pane keeps a row for its text under a hosted head, so a refused
+/// query, whose head takes a row more than an accepted one's, draws no head in
+/// a pane of three rows, and the Structured strip stands there in its place.
+#[test]
+fn a_refused_cell_head_needs_a_row_more_than_an_accepted_one() {
+    let heads = [PAID, "filter ("].map(|query| {
+        let mut h = hosted_in_cells(80, query);
+        h.resize(80, 4);
+        h.snapshot();
+        (focused_area(&h).height, focused_editor(&h).head_rows)
+    });
+
+    assert_eq!(heads, [(3, 2), (3, 1)]);
+}
+
+/// A refusal longer than its row ends in U+2026, 10 px short of the head's
+/// right side in pixels and a cell inside the row's right end in cells.
+///
+/// The pixel pane is 38 cells, 342 px, so the refusal has the 292 px from
+/// 40 px to 332 px, room for 32 of the harness's 9 px chars. The cell pane is
+/// 30 cells, so the refusal has the 25 cells from its fifth to its 29th.
+#[test]
+fn a_long_refusal_ends_short_of_its_row() {
+    let px = {
+        let h = hosted_in_pixels_of(40, "filter (");
+        (focused_area(&h).width, row_words(&h, 26))
+    };
+    let cells = {
+        let h = hosted_in_cells(30, "filter (");
+        (focused_area(&h).width, pane_rows(&h, 2).swap_remove(1))
+    };
+    let cut = "\u{25cf} E-syntax \u{b7} expected an expres\u{2026}";
+
+    assert_eq!(
+        (px, cells),
+        (
+            (
+                38,
+                vec![(M1.px_cols(40) as i16, cut.to_string(), DIAGNOSTIC_ERROR)]
+            ),
+            (
+                30,
+                "    \u{25cf} E-syntax \u{b7} expected an\u{2026}".to_string()
+            ),
+        ),
     );
 }
 
@@ -2309,6 +2450,31 @@ fn a_caret_move_in_a_hosted_query_repaints_its_head() {
 
     assert_ne!(steady.1, repainted.1, "the move draws the caret elsewhere");
     assert_eq!(moved, repainted, "the moved frame matches a fresh paint");
+}
+
+/// A refusal that lands after the query's text moved past its run marks no
+/// text, yet it repaints the head, so the frame shows what a fresh paint of
+/// the pane would, the refusal's row included.
+#[test]
+fn a_refusal_landing_under_newer_text_repaints_the_head() {
+    let mut h = in_pixels(120, "orders.json", ORDERS_JSON.as_bytes());
+    h.type_keys("space T q i");
+    h.type_text("filter (");
+    h.hold_blocking();
+    h.advance_clock(TABLE_RUN_DEBOUNCE);
+    h.type_text(" x");
+    let frame = |h: &mut TestHarness| (h.stoat.render(), h.stoat.apc_scene.all_bytes());
+    frame(&mut h);
+    frame(&mut h);
+    h.run_held_blocking();
+    h.settle();
+    let landed = frame(&mut h);
+    let head = focused_editor(&h).head_px;
+    h.stoat.pane_cache.clear();
+    let repainted = frame(&mut h);
+
+    assert_eq!(head, 86, "the landed head keeps the refusal's row");
+    assert_eq!(landed, repainted, "the landed frame matches a fresh paint");
 }
 
 /// The text paints as an unfocused pane's while its hosted query holds the
@@ -2374,11 +2540,35 @@ fn in_pixels(width: u16, name: &str, bytes: &[u8]) -> TestHarness {
 /// its data chord hosts over the text holding `query`, run, and the keys
 /// given back to the text.
 fn hosted_in_pixels(query: &str) -> TestHarness {
-    let mut h = in_pixels(120, "orders.json", ORDERS_JSON.as_bytes());
+    hosted_in_pixels_of(120, query)
+}
+
+/// [`hosted_in_pixels`] in a window `width` cells wide.
+fn hosted_in_pixels_of(width: u16, query: &str) -> TestHarness {
+    let mut h = in_pixels(width, "orders.json", ORDERS_JSON.as_bytes());
     host_query(&mut h, query);
     h.type_keys("Escape");
     h.snapshot();
     h
+}
+
+/// [`ORDERS_JSON`] shown as [`shown`] shows a file in a window `width` cells
+/// wide, with the query that its data chord hosts over the text holding
+/// `query`, run, and the keys given back to the text.
+fn hosted_in_cells(width: u16, query: &str) -> TestHarness {
+    let mut h = shown("orders.json", ORDERS_JSON);
+    h.resize(width, 12);
+    host_query(&mut h, query);
+    h.type_keys("Escape");
+    h.snapshot();
+    h
+}
+
+/// A row of a pane `width` cells wide that reads `opening` from its left and
+/// `words` ending a cell inside its right end, as [`pane_rows`] reads it.
+fn ends_row(width: u16, opening: &str, words: &str) -> String {
+    let lead = usize::from(width) - words.chars().count() - 1;
+    format!("{opening:<lead$}{words}")
 }
 
 /// Gives the query that the data chord hosts over `h`'s focused text the keys,
@@ -2447,7 +2637,12 @@ fn bars_in(h: &TestHarness, tops: Range<i32>) -> Vec<HeadBar> {
 /// focused pane's top, as its col in sixteenths from the pane's left, its
 /// scale, its text, and its color, in the order the scene draws them.
 fn runs_at(h: &TestHarness, top: i32) -> Vec<(i16, u16, String, [u8; 3])> {
-    let area = focused_area(h);
+    runs_in(h, focused_area(h), top)
+}
+
+/// The runs that [`runs_at`] reads, `top` px down from `area`'s top rather
+/// than the focused pane's.
+fn runs_in(h: &TestHarness, area: Rect, top: i32) -> Vec<(i16, u16, String, [u8; 3])> {
     placed(h)
         .into_iter()
         .filter_map(|(nudge, command)| match command {
@@ -2457,6 +2652,38 @@ fn runs_at(h: &TestHarness, top: i32) -> Vec<(i16, u16, String, [u8; 3])> {
             _ => None,
         })
         .collect()
+}
+
+/// The bars of `h`'s focused head in the colors of its query box and of the
+/// rules under the box and the chip row, as [`bars_in`] reads them.
+fn head_bars(h: &TestHarness) -> Vec<HeadBar> {
+    let head = i32::from(focused_editor(h).head_px);
+    bars_in(h, 0..head)
+        .into_iter()
+        .filter(|bar| [QUERY_SURFACE, STRIP_RULE].contains(&bar.4))
+        .collect()
+}
+
+/// The bars that [`head_bars`] reads for a query box whose rule stands `rule`
+/// px down, under an Island whose corners round at `radius`.
+///
+/// The box and its rules run across the Island, which stands 1 px outside the
+/// pane at either side, so they start 2 sixteenths left of the pane and end
+/// 1890 right of its left. The chip row's rule stands 27 px under the box's.
+fn box_bars(rule: i32, radius: u8) -> Vec<HeadBar> {
+    vec![
+        (
+            0,
+            rule,
+            -2,
+            1892,
+            QUERY_SURFACE,
+            radius,
+            CORNER_TOP_LEFT | CORNER_TOP_RIGHT,
+        ),
+        (rule, 1, -2, 1892, STRIP_RULE, 0, 0),
+        (rule + 27, 1, -2, 1892, STRIP_RULE, 0, 0),
+    ]
 }
 
 /// The text runs of `h`'s scene whose top stands `top` px down from the

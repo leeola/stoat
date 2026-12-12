@@ -137,6 +137,14 @@ const HOSTED_STRIP_PX: u16 = 26;
 /// StructQueryFilter board sets by the text's `padding-top: 4px`.
 const HOSTED_TEXT_PAD_PX: u16 = 4;
 
+/// The px of the row under a hosted query's lines that says why its run was
+/// refused, which the StructQueryMutate board sets by an 18 px line in a
+/// `padding: 4px 10px 6px 40px`.
+const REFUSAL_PX: u16 = 28;
+
+/// The px between the top of a hosted query's refusal row and its line.
+const REFUSAL_PAD_PX: u16 = 4;
+
 /// The px of a pixel table's header row.
 const HEADER_PX: u16 = 20;
 
@@ -407,6 +415,12 @@ pub struct TableBox {
     /// The px over the frame's inner bottom that the join box and its margin
     /// take from the body, 0 while the view holds no join pick.
     pub join_height: u32,
+    /// The px of the row under a hosted query's lines that says why its last
+    /// run was refused, 0 while the head shows none and in a table view.
+    ///
+    /// The row stands inside the query box, so it pushes the box's lower pad,
+    /// its rule, and the chip row down.
+    pub refusal: u32,
     /// Whether the box is the head of a query hosted over a file's text, as
     /// [`Self::hosted`] lays it out.
     ///
@@ -507,6 +521,7 @@ impl TableBox {
                 },
                 false => 0,
             },
+            refusal: 0,
             hosted: false,
         };
 
@@ -526,8 +541,15 @@ impl TableBox {
     /// the query, at least one and at most eight, [`head_height`] tall in all.
     /// It runs to the Island's right side, and from its left side or from the
     /// area's left where the Island stands outside it, so the query's numbers
-    /// and chips line up with the head of a file that hosts no query.
-    pub fn hosted(metrics: RowMetrics, area: Rect, reach: [i32; 4], query_lines: u32) -> TableBox {
+    /// and chips line up with the head of a file that hosts no query. A head
+    /// whose query was `refused` keeps a row under the lines for the refusal.
+    pub fn hosted(
+        metrics: RowMetrics,
+        area: Rect,
+        reach: [i32; 4],
+        query_lines: u32,
+        refused: bool,
+    ) -> TableBox {
         let lines = query_lines.clamp(1, QUERY_ROWS_MAX);
         let left = u32::try_from(-i64::from(reach[3])).unwrap_or(0);
         let right = i64::from(area.width) * i64::from(metrics.cell[0]) + i64::from(reach[1]);
@@ -536,10 +558,14 @@ impl TableBox {
         TableBox {
             metrics,
             area,
-            frame: [left, 0, width, metrics.px(head_height(lines))],
+            frame: [left, 0, width, metrics.px(head_height(lines, refused))],
             query_lines: u16::try_from(lines).unwrap_or(1),
             body_rows: 0,
             join_height: 0,
+            refusal: match refused {
+                true => metrics.px(REFUSAL_PX),
+                false => 0,
+            },
             hosted: true,
         }
     }
@@ -567,12 +593,22 @@ impl TableBox {
         self.inner()[1]
     }
 
-    /// The top of the chip strip, under the Query Editor's padded lines and its
-    /// rule.
+    /// The top of the chip strip, under the Query Editor's padded lines, a
+    /// hosted head's refusal row, and the box's rule.
     pub fn strip_top(&self) -> u32 {
         let m = &self.metrics;
         let lines = u32::from(self.query_lines) * m.px(ROW_PX);
-        self.query_top() + 2 * m.px(QUERY_PAD_PX) + lines + m.px(RULE_PX)
+        self.query_top() + 2 * m.px(QUERY_PAD_PX) + lines + self.refusal + m.px(RULE_PX)
+    }
+
+    /// The top of the line that a hosted head's refusal reads on, 4 px into
+    /// the row under the query's last line, or `None` while the head keeps no
+    /// such row.
+    pub fn refusal_line(&self) -> Option<u32> {
+        let m = &self.metrics;
+        let lines = u32::from(self.query_lines) * m.px(ROW_PX);
+        (self.refusal > 0)
+            .then(|| self.query_top() + m.px(QUERY_PAD_PX) + lines + m.px(REFUSAL_PAD_PX))
     }
 
     /// The top of the header row, under the chip strip and its rule.
@@ -1921,6 +1957,16 @@ impl TableState {
             return None;
         }
         self.result.summary.as_ref()?.into.as_ref()
+    }
+
+    /// Why the table's last run was refused, which the head of a query hosted
+    /// over a file's text reads under the query's lines, or `None` for a run
+    /// that was not.
+    ///
+    /// An `E-source` diagnostic concerns the document rather than the query,
+    /// so the answer is the first of the others.
+    pub fn refusal(&self) -> Option<&Diagnostic> {
+        run_marks(&self.result.diagnostics).next()
     }
 
     /// Whether a write of the table, an apply or an import, has yet to land.
@@ -4679,15 +4725,21 @@ pub fn hosted_head(
 }
 
 /// The board px of a hosted query's head over a file's text, for a query of
-/// `lines` lines.
+/// `lines` lines whose last run was `refused` or not.
 ///
 /// The head stacks the query's lines between a 4 px pad over and under them,
 /// a 1 px rule, the 26 px chip row, a 1 px rule, and the 4 px pad over the
 /// text, as the StructQueryFilter board sets them. That is 18N + 40 px for N
-/// lines, where N counts from one to eight as the head shows them.
-pub fn head_height(lines: u32) -> u16 {
+/// lines, where N counts from one to eight as the head shows them. A refused
+/// query's 28 px row stands inside the pads under its lines, as the
+/// StructQueryMutate board sets it.
+pub fn head_height(lines: u32, refused: bool) -> u16 {
     let lines = u16::try_from(lines.clamp(1, QUERY_ROWS_MAX)).unwrap_or(1);
-    let query = 2 * QUERY_PAD_PX + lines * ROW_PX;
+    let refusal = match refused {
+        true => REFUSAL_PX,
+        false => 0,
+    };
+    let query = 2 * QUERY_PAD_PX + lines * ROW_PX + refusal;
     query + RULE_PX + HOSTED_STRIP_PX + RULE_PX + HOSTED_TEXT_PAD_PX
 }
 
@@ -6564,7 +6616,7 @@ mod tests {
     #[test]
     fn a_hosted_head_stacks_its_lines_over_a_taller_chip_row() {
         let head = |reach, lines| {
-            let look = TableBox::hosted(M1, Rect::new(1, 2, 80, 20), reach, lines);
+            let look = TableBox::hosted(M1, Rect::new(1, 2, 80, 20), reach, lines, false);
             let strip = (look.strip_top(), look.strip_px());
             (
                 look.frame,
@@ -6588,7 +6640,31 @@ mod tests {
                 ([0, 0, 721, 184], true, (153, 26), 8),
             ],
         );
-        assert_eq!([0, 1, 3, 8, 9].map(head_height), [58, 58, 94, 184, 184]);
+        assert_eq!(
+            [0, 1, 3, 8, 9].map(|lines| head_height(lines, false)),
+            [58, 58, 94, 184, 184],
+        );
+    }
+
+    /// A refused query's head keeps a 28 px row inside the query box under its
+    /// lines, with its line 4 px into the row, so the box's rule and the chip
+    /// row stand 28 px lower.
+    #[test]
+    fn a_refused_head_keeps_a_row_under_its_lines() {
+        let head = |lines, refused| {
+            let look = TableBox::hosted(M1, Rect::new(1, 2, 80, 20), [1; 4], lines, refused);
+            let height = head_height(lines, refused);
+            (look.frame[3], height, look.strip_top(), look.refusal_line())
+        };
+
+        assert_eq!(
+            [head(1, false), head(1, true), head(3, true)],
+            [
+                (58, 58, 27, None),
+                (86, 86, 55, Some(26)),
+                (122, 122, 91, Some(62))
+            ],
+        );
     }
 
     /// A pane too short for three body rows under the query's lines takes lines

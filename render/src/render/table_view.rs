@@ -5465,7 +5465,7 @@ fn shown_row(state: &TableState, row: usize, body_rows: u16) -> Option<u16> {
 
 /// Set the background of the cells `xs` of row `y` to `bg`, or leave them
 /// when `bg` is [`None`].
-fn fill(buf: &mut Buffer, xs: Range<u16>, y: u16, bg: Option<Color>) {
+pub(crate) fn fill(buf: &mut Buffer, xs: Range<u16>, y: u16, bg: Option<Color>) {
     let Some(bg) = bg else {
         return;
     };
@@ -5663,7 +5663,7 @@ fn previewed(value: Option<&Value>, previews: bool) -> Option<&Value> {
 }
 
 /// `text` as it fits `room` cells, ending in U+2026 when it is longer.
-fn fitted(text: &str, room: usize) -> Cow<'_, str> {
+pub(crate) fn fitted(text: &str, room: usize) -> Cow<'_, str> {
     if text.chars().count() <= room {
         return Cow::Borrowed(text);
     }
