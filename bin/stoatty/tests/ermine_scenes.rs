@@ -5365,11 +5365,11 @@ fn the_table_status_row_names_the_file_and_its_kind() {
 /// tint.
 ///
 /// The finder's list takes cells 33 to 65 from pixel row 216, and its results
-/// stand 21 px apart, 20 px each. An empty query lists the fixture's seven
-/// files in path order, so `orders.json` is the sixth, in the pixel rows 321
-/// to 340. Its `json` chip ends the row, inside the list's right third, the
+/// stand 21 px apart, 20 px each. An empty query lists the fixture's nine
+/// files in path order, so `orders.json` is the eighth, in the pixel rows 363
+/// to 382. Its `json` chip ends the row, inside the list's right third, the
 /// cells 55 to 65 from pixel column 495. There the tint takes exactly the 16
-/// pixel rows 323 to 338, 2 px inside the row's top and bottom.
+/// pixel rows 365 to 380, 2 px inside the row's top and bottom.
 #[test]
 fn a_finder_row_of_a_data_file_carries_its_tag_chip() {
     let mut home = support::scratch_home();
@@ -5380,14 +5380,14 @@ fn a_finder_row_of_a_data_file_carries_its_tag_chip() {
         "<Space>p<Settle>",
     );
 
-    let tinted: Vec<u32> = (321..341)
+    let tinted: Vec<u32> = (363..383)
         .filter(|&y| pixels_of(&shot, (495, y, 99, 1), TINT_INTERNAL) > 0)
         .collect();
-    if tinted != (323..339).collect::<Vec<u32>>() {
+    if tinted != (365..381).collect::<Vec<u32>>() {
         let frame = keep_frame(&shot, &mut home, "finder_tag_chip");
         panic!(
             "the right third of the orders.json row holds the chip's tint on the pixel rows \
-             {tinted:?}, not 323 to 338; the frame is {}",
+             {tinted:?}, not 365 to 380; the frame is {}",
             frame.display(),
         );
     }
@@ -5773,6 +5773,99 @@ fn a_big_array_opens_folded_with_its_two_notes() {
         ),
     ];
     expect_checks(&shot, &mut home, &checks, "structured_big_array");
+}
+
+/// A one-line JSON file opens in View Format, laid out over 13 rows behind the
+/// gutter's rule, as the board StructViewFormat draws `data/response.json`.
+///
+/// The pane's left is pixel column 9 and its top is pixel row 36, and the
+/// strip's 27 px put the first text row at the pixel rows 63 to 80. The
+/// gutter's lanes end in the rule 64 px into the pane, so the rule takes pixel
+/// column 73 down all 13 rows, the pixel rows 63 to 296. The plain Structured
+/// Text gutter's rule, 54 px in at pixel column 63, does not draw.
+///
+/// The board's text starts 73 px in, which is no cell edge, so the text starts
+/// at the next one, 81 px in. The pixel columns 74 to 89 hold no ink on any of
+/// the 13 rows, and the cursor's block on the `{` that opens row 1 inks the
+/// pixel columns 90 to 98.
+///
+/// The cursor's row alone takes the data cursor line's ground, which runs from
+/// the block to the pane's right edge along the row's top pixel row. The
+/// strip's `view formatted` chip takes its tint from 3 px under the pane's top
+/// for 16 px, the pixel rows 39 to 54. Row 14, the pixel rows 297 to 314,
+/// holds no ink.
+#[test]
+fn view_format_lays_a_one_line_file_out_in_thirteen_rows() {
+    let mut home = support::scratch_home();
+    let shot = view_format_frame(home.path(), "");
+    let tinted: Vec<u32> = (36..63)
+        .filter(|&y| pixels_of(&shot, (9, y, 1350, 1), TINT_INTERNAL) > 0)
+        .collect();
+
+    let checks = [
+        (
+            "the rule 64 px in down the 13 rows",
+            pixels_of(&shot, (73, 63, 1, 234), DIVIDER) == 234,
+        ),
+        (
+            "no rule 54 px in",
+            pixels_of(&shot, (63, 63, 1, 234), DIVIDER) == 0,
+        ),
+        (
+            "no ink between the rule and the text",
+            pixels_where(&shot, (74, 63, 16, 234), inked) == 0,
+        ),
+        (
+            "ink in the first text column of row 1",
+            pixels_where(&shot, (90, 63, 9, 18), inked) > 0,
+        ),
+        (
+            "the cursor row's ground from its block to the pane's edge",
+            pixels_of(&shot, (99, 63, 1260, 1), DATA_CURSOR_LINE) == 1260,
+        ),
+        (
+            "no cursor row ground on rows 2 to 13",
+            pixels_of(&shot, (9, 81, 1350, 216), DATA_CURSOR_LINE) == 0,
+        ),
+        (
+            "the chip's tint on the pixel rows 39 to 54",
+            tinted == (39..55).collect::<Vec<u32>>(),
+        ),
+        (
+            "no ink on row 14",
+            pixels_where(&shot, (9, 297, 1350, 18), inked) == 0,
+        ),
+    ];
+    expect_checks(&shot, &mut home, &checks, "view_format_layout");
+}
+
+/// `space T v` turns View Format off, so `data/response.json` shows as
+/// written, one line that ends in its quiet note.
+///
+/// The line's 201 characters hold no space, so they wrap after the `-` of the
+/// second `ERM-07`, the last place to break before the pane's right edge. The
+/// line takes the first two text rows, the pixel rows 63 to 98, and the 11
+/// rows the layout drew under them, the pixel rows 99 to 296, hold no ink.
+///
+/// The second row holds the line's last 92 characters from 81 px into the
+/// pane, behind the wrap mark, so the text ends 909 px in, at pixel column
+/// 918. The note stands past it in the quiet color.
+#[test]
+fn view_format_off_shows_one_line_and_its_note() {
+    let mut home = support::scratch_home();
+    let shot = view_format_frame(home.path(), "<Space>Tv<Settle>");
+
+    let checks = [
+        (
+            "no ink on the rows the layout drew under the line",
+            pixels_where(&shot, (9, 99, 1350, 198), inked) == 0,
+        ),
+        (
+            "the quiet color past the text's end on the line's last row",
+            pixels_of(&shot, (918, 81, 441, 18), QUIET_NOTE) > 0,
+        ),
+    ];
+    expect_checks(&shot, &mut home, &checks, "view_format_off");
 }
 
 /// The conflict view paints as the MergeGrid on the Ermine palette.
@@ -6183,6 +6276,23 @@ fn structured_frame(home: &Path, file: &str, keys: &str) -> Snapshot {
     session.snapshot().expect("a snapshot")
 }
 
+/// The frame the `data-view` scene settles on with `data/response.json` open
+/// in View Format, once its layout lands and `keys` play.
+///
+/// The layout lands off the main thread, so the first frame can settle on the
+/// line as written. The layout's last row, row 13, the pixel rows 279 to 296,
+/// opens with the `}` that closes the line, in the pixel columns 90 to 98, so
+/// the scene waits for its ink there. The session ends before this returns,
+/// as in [`settled_frame`].
+fn view_format_frame(home: &Path, keys: &str) -> Snapshot {
+    let mut session = spawn_settled(home, "data-view", "data/response.json");
+    wait_for(&mut session, "the layout's last row", |shot| {
+        pixels_where(shot, (90, 279, 9, 18), inked) > 0
+    });
+    play(&mut session, keys);
+    session.snapshot().expect("a snapshot")
+}
+
 /// Whether `pixel` reads as a quiet note's ink in a data file's text rows.
 ///
 /// A note draws in a gray at the caption size, where few strokes cover a
@@ -6191,6 +6301,15 @@ fn structured_frame(home: &Path, file: &str, keys: &str) -> Snapshot {
 fn quiet_ink([r, g, b]: [u8; 3]) -> bool {
     let (high, low) = (r.max(g).max(b), r.min(g).min(b));
     high > 70 && high - low < 24
+}
+
+/// Whether `pixel` is inked in a data file's text rows, by a glyph or the
+/// cursor's block, rather than a fill.
+///
+/// Every fill those rows hold, such as the base, the cursor line, the gutter's
+/// rule, and the indent guides, keeps each channel at or under 0x40.
+fn inked([r, g, b]: [u8; 3]) -> bool {
+    r.max(g).max(b) > 0x40
 }
 
 /// The frame the blame scene settles on with its Blame Column on, once the

@@ -556,6 +556,15 @@ const DATA_VIEW_STOAT_JSON: &str = r#"{
   "owner": "lee"
 "#;
 
+/// The response of the StructViewFormat board, which the `data-view` fixture
+/// commits minified on one line with no line break at its end, so it opens in
+/// View Format laid out over 13 rows.
+const DATA_VIEW_RESPONSE_JSON: &str = r#"{"order_id":10245,"status":"pending","total":37.0,"items":[{"sku":"ERM-01","qty":2,"price":18.5},{"sku":"ERM-07","qty":1,"price":15.0}],"links":{"self":"/v1/orders/10245","pay":"/v1/orders/10245/pay"}}"#;
+
+/// The minified line of the StructTextShapes board, which the `data-view`
+/// fixture commits with no line break at its end.
+const DATA_VIEW_MINIFIED_JSON: &str = r#"{"id":7,"ok":true,"data":{"rows":[1,2,3],"next":null}}"#;
+
 /// How many items the list that ends the `data-view` fixture's shapes file
 /// holds, more than the 200 past which a list opens folded.
 const DATA_VIEW_SAMPLES: u32 = 250;
@@ -905,11 +914,12 @@ pub enum FixtureError {
 ///   gzip, so the file opens read-only and its pane draws the read-only ring and label.
 /// - `data-view`: one commit of the Data View boards' files. `data/sales.csv` is a header and 59
 ///   orders, so its Text runs 60 lines, and `data/sales.csv.gz` holds the same text under gzip.
-///   `orders.json`, `theme.ron`, and `ci.yaml` are Structured Text, and so are the two board files
+///   `orders.json`, `theme.ron`, and `ci.yaml` are Structured Text, and so are the four board files
 ///   beside the csv. `data/stoat.json` breaks JSON nine times, and `data/shapes.json` holds
 ///   escapes, an integer above 2^53, a value nested five deep, and a list of 250 items that opens
-///   folded. The csv opens as the table grid, and the chord that flips it to Text shows the header
-///   strip over its text.
+///   folded. `data/response.json` and `data/minified.json` each hold one line of minified JSON, so
+///   each opens in View Format. The csv opens as the table grid, and the chord that flips it to
+///   Text shows the header strip over its text.
 /// - `data-tour`: one commit of the `data-view` fixture's `data/sales.csv` with a one-stop tour
 ///   under `.stoat/walkthroughs/tour.json` that rings one order and labels it. Flipped to Text, the
 ///   csv's rows stand under the header strip off their cells, and the tour's slide stands over
@@ -1230,6 +1240,8 @@ fn materialize_data_view(dest: &Path) -> Result<(), FixtureError> {
             (gzip_name, &sales_gzip),
             ("data/shapes.json", shapes.as_bytes()),
             ("data/stoat.json", DATA_VIEW_STOAT_JSON.as_bytes()),
+            ("data/response.json", DATA_VIEW_RESPONSE_JSON.as_bytes()),
+            ("data/minified.json", DATA_VIEW_MINIFIED_JSON.as_bytes()),
             ("orders.json", DATA_VIEW_ORDERS_JSON.as_bytes()),
             ("theme.ron", DATA_VIEW_THEME_RON.as_bytes()),
             ("ci.yaml", DATA_VIEW_CI_YAML.as_bytes()),
@@ -2051,11 +2063,12 @@ mod tests {
         );
     }
 
-    /// The seven data files are the commit's whole tree, the gzip csv decodes
+    /// The nine data files are the commit's whole tree, the gzip csv decodes
     /// to the plain csv, the csv runs 60 lines, and the list that ends the
-    /// shapes file holds 250 items, one a line.
+    /// shapes file holds 250 items, one a line. The two minified files hold
+    /// one line each, with no line break at the end.
     #[test]
-    fn data_view_commits_seven_data_files() {
+    fn data_view_commits_nine_data_files() {
         use std::io::Read;
 
         let dir = tempfile::tempdir().unwrap();
@@ -2075,12 +2088,24 @@ mod tests {
             .lines()
             .filter(|line| line.starts_with("    "))
             .count();
+        let unbroken = ["data/response.json", "data/minified.json"].map(|name| {
+            let text = std::fs::read_to_string(dir.path().join(name)).unwrap();
+            (text.len(), text.contains('\n'))
+        });
 
         assert_eq!(
-            (names, gunzipped == csv, csv.lines().count(), items),
+            (
+                names,
+                gunzipped == csv,
+                csv.lines().count(),
+                items,
+                unbroken
+            ),
             (
                 [
                     "ci.yaml",
+                    "data/minified.json",
+                    "data/response.json",
                     "data/sales.csv",
                     "data/sales.csv.gz",
                     "data/shapes.json",
@@ -2093,6 +2118,7 @@ mod tests {
                 true,
                 60,
                 250,
+                [(201, false), (54, false)],
             ),
         );
     }
