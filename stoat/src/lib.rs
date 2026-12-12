@@ -42,7 +42,7 @@ pub use stoat_state::{
     workspace, workspace_picker,
 };
 pub(crate) use stoat_state::{agent_goto, cell_text, goto_word, kit, markdown, walkthrough_picker};
-use stoat_state::{checkout_confirm, review_apply, term_keys};
+use stoat_state::{checkout_confirm, edit_landing, review_apply, term_keys};
 
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_harness;

@@ -119,6 +119,21 @@ fn the_chord_sorts_a_minified_file_in_view_format_and_it_stays_one_line() {
     assert_eq!([sorted(false), sorted(true)], [one_line.clone(), one_line]);
 }
 
+/// The sort writes its first entry where the cursor on the brace ends, which
+/// the cursor does not take in, and a redo lands it there again.
+#[test]
+fn a_sort_keeps_the_cursor_on_its_brace() {
+    let (mut h, _) = open("min.json", MINIFIED);
+    h.type_keys("space T s");
+    let sorted = h.selection_spans();
+    h.type_keys("u U");
+
+    assert_eq!(
+        [sorted, h.selection_spans()],
+        [vec![(0, 1, false)], vec![(0, 1, false)]]
+    );
+}
+
 #[test]
 fn sort_values_sorts_the_array_under_the_cursor() {
     let (mut h, path) = open("list.json", r#"[3, "b", 1, null, "a"]"#);
@@ -414,7 +429,7 @@ fn a_sort_in_view_format_signs_the_row_of_each_entry_it_wrote() {
             status_row(
                 "min.json  json  view formatted",
                 "[+] sorted $ \u{b7} 1 line moved",
-                "$.a  1:7",
+                "$  1:1",
             ),
         ),
     );
@@ -567,8 +582,8 @@ fn format_rewrites_a_minified_file_to_the_boards_five_lines_in_one_undo_step() {
 }
 
 /// A format writes only blank space, so a cursor on a token keeps its byte
-/// and takes in none of the space written beside it. A cursor on blank space
-/// the format rewrote covers the token after that space.
+/// and takes in none of the space written beside it. A cursor inside blank
+/// space the format rewrote covers the token after that space.
 #[test]
 fn a_format_keeps_each_cursor_on_its_token() {
     let spans = |text: &str, line: u32, column: u32| {

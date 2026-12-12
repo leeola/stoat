@@ -22,8 +22,8 @@
 //! the buffer remains addressable by its new path.
 
 use crate::{
-    app::Stoat, buffer::BufferId, buffer_registry::ReadOnly, file_content::OpenContent,
-    lsp::util::lsp_range_to_byte_range,
+    app::Stoat, buffer::BufferId, buffer_registry::ReadOnly, edit_landing,
+    file_content::OpenContent, lsp::util::lsp_range_to_byte_range,
 };
 use lsp_types::{
     DocumentChangeOperation, DocumentChanges, ResourceOp, TextEdit, Uri, WorkspaceEdit,
@@ -228,6 +228,11 @@ fn uri_to_path(uri: &Uri) -> Result<PathBuf, WorkspaceEditError> {
 /// a replace, and applying the insert first keeps its offset on text the
 /// replace has not yet moved.
 ///
+/// Every editor of the buffer keeps its selections on the spans they covered,
+/// so an edit written at a selection's edge does not join it. Redoing the step
+/// restores the focused editor's selections where they landed. A set whose
+/// ranges overlap leaves each selection where its anchors take it.
+///
 /// The whole set lands as one undo step. A server operation is one thing the
 /// reader asked for, and undoing part of it would leave a state neither they nor
 /// the server produced.
@@ -245,46 +250,68 @@ pub fn apply_text_edits_to_buffer(
     // Read before the buffer is borrowed below. Empty for a buffer the reader is
     // not looking at, which is what a cross-file edit's other documents are.
     let selections = crate::app::focused_selection_snapshot(stoat, buffer_id);
+    let held = edit_landing::held_selections(stoat.active_workspace(), buffer_id);
 
     let buffer = stoat
         .active_workspace()
         .buffers
         .get(buffer_id)
         .expect("buffer was just opened");
-    let mut guard = buffer.write().expect("buffer poisoned");
-    // Any group open here is an insert session, and folding a server edit into
-    // it would make undoing the typing undo the server's work too.
-    //
-    // The session is reopened below rather than left sealed. A format-on-save
-    // or a completion's extra edits land mid-session, and without the reopen
-    // every later keystroke of it becomes an undo step of its own.
-    let was_open = guard.group_open();
-    guard.begin_group(selections.clone());
+    let (was_open, converted) = {
+        let mut guard = buffer.write().expect("buffer poisoned");
+        // Any group open here is an insert session, and folding a server edit
+        // into it would make undoing the typing undo the server's work too.
+        //
+        // The session is reopened below rather than left sealed. A
+        // format-on-save or a completion's extra edits land mid-session, and
+        // without the reopen every later keystroke of it becomes an undo step of
+        // its own.
+        let was_open = guard.group_open();
+        guard.begin_group(selections);
 
-    let mut converted: Vec<(usize, std::ops::Range<usize>, String)> = edits
-        .into_iter()
-        .enumerate()
-        .map(|(index, edit)| {
-            let byte_range = lsp_range_to_byte_range(guard.rope(), edit.range, encoding);
-            (index, byte_range, edit.new_text)
-        })
-        .collect();
-    converted.sort_by_key(|(index, range, _)| Reverse((range.start, *index)));
-
-    if fits_one_batch(&converted) {
-        let batch: Vec<(std::ops::Range<usize>, &str)> = converted
-            .iter()
-            .map(|(_, range, new_text)| (range.clone(), new_text.as_str()))
+        let mut converted: Vec<(usize, std::ops::Range<usize>, String)> = edits
+            .into_iter()
+            .enumerate()
+            .map(|(index, edit)| {
+                let byte_range = lsp_range_to_byte_range(guard.rope(), edit.range, encoding);
+                (index, byte_range, edit.new_text)
+            })
             .collect();
-        guard.edit_batch(&batch);
-    } else {
-        // Only the shapes the batch refuses reach this loop, and each edit here
-        // rebuilds the buffer on its own.
-        converted.sort_by_key(|(index, range, _)| Reverse((range.end, range.start, *index)));
-        for (_, range, new_text) in converted {
-            guard.edit(range, &new_text);
+        converted.sort_by_key(|(index, range, _)| Reverse((range.start, *index)));
+
+        if fits_one_batch(&converted) {
+            let batch: Vec<(std::ops::Range<usize>, &str)> = converted
+                .iter()
+                .map(|(_, range, new_text)| (range.clone(), new_text.as_str()))
+                .collect();
+            guard.edit_batch(&batch);
+        } else {
+            // Only the shapes the batch refuses reach this loop, and each edit
+            // here rebuilds the buffer on its own.
+            converted.sort_by_key(|(index, range, _)| Reverse((range.end, range.start, *index)));
+            for (_, range, new_text) in &converted {
+                guard.edit(range.clone(), new_text);
+            }
         }
+        (was_open, converted)
+    };
+
+    // Each editor reads the buffer to land its selections, so the write lock is
+    // let go until the step seals on where they landed. Overlapping ranges have
+    // no landing to work out, and their selections stay on their anchors.
+    let applied: Vec<(std::ops::Range<usize>, &str)> = converted
+        .iter()
+        .map(|(_, range, new_text)| (range.clone(), new_text.as_str()))
+        .collect();
+    if applied
+        .windows(2)
+        .all(|pair| pair[1].0.end <= pair[0].0.start)
+    {
+        edit_landing::keep_selections(stoat.active_workspace_mut(), held, &applied);
     }
+
+    let selections = crate::app::focused_selection_snapshot(stoat, buffer_id);
+    let mut guard = buffer.write().expect("buffer poisoned");
     guard.seal_group(selections.clone());
     if was_open {
         guard.begin_group(selections);

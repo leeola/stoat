@@ -3641,6 +3641,78 @@ fn format_document_applies_returned_edits() {
     assert_eq!(h.buffer_text_at(&path), "fn foo() {}\n");
 }
 
+/// The server writes a space where the cursor on `a` ends, which the cursor
+/// does not take in, and a redo lands it there again.
+#[test]
+fn a_format_that_inserts_at_the_cursor_s_end_keeps_its_span() {
+    let (mut h, path) = formatted_by(
+        "a=1\n",
+        0,
+        vec![
+            format_text_edit(0, 1, 0, 1, " "),
+            format_text_edit(0, 2, 0, 2, " "),
+        ],
+    );
+    let formatted = (h.buffer_text_at(&path), h.selection_spans());
+    h.type_keys("u U");
+
+    assert_eq!(
+        (formatted, h.selection_spans()),
+        (
+            ("a = 1\n".to_string(), vec![(0, 1, false)]),
+            vec![(0, 1, false)]
+        ),
+    );
+}
+
+/// A reply that rewrites the whole file starts where the cursor starts, and
+/// the cursor stays on the first byte of the new text.
+#[test]
+fn a_format_that_rewrites_the_whole_file_keeps_the_cursor_at_its_start() {
+    let (mut h, _) = formatted_by(
+        "fn  foo (){}\n",
+        0,
+        vec![format_text_edit(0, 0, 1, 0, "fn foo() {}\n")],
+    );
+
+    assert_eq!(h.selection_spans(), vec![(0, 1, false)]);
+}
+
+/// Edits whose ranges overlap break the spec and still write, one after
+/// another from the end. The cursor on `f` past them stays on its byte.
+#[test]
+fn a_format_whose_edits_overlap_keeps_the_cursor_past_them() {
+    let (mut h, path) = formatted_by(
+        "abcdef\n",
+        5,
+        vec![
+            format_text_edit(0, 0, 0, 3, "X"),
+            format_text_edit(0, 1, 0, 4, "Y"),
+        ],
+    );
+
+    assert_eq!(
+        (h.buffer_text_at(&path), h.selection_spans()),
+        ("Xf\n".to_string(), vec![(1, 2, false)]),
+    );
+}
+
+/// A harness over `main.rs` holding `text`, after a format from a cursor at
+/// offset `at` whose server answers with `edits`.
+fn formatted_by(text: &str, at: usize, edits: Vec<lsp_types::TextEdit>) -> (TestHarness, PathBuf) {
+    let mut h = TestHarness::with_size(80, 24);
+    enable_format(&h);
+    let root = seed(&mut h, &[("main.rs", text)]);
+    let path = root.join("main.rs");
+    open_buffer(&mut h, path.clone());
+    stoat::cursor_motion::jump_to_offset(&mut h.stoat, at);
+    h.fake_lsp()
+        .set_formatting(path.to_str().expect("a utf-8 path"), edits);
+    stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::Format);
+    h.settle();
+    (h, path)
+}
+
 #[test]
 fn a_format_reply_is_dropped_when_the_buffer_moved_under_it() {
     let mut h = TestHarness::with_size(80, 24);

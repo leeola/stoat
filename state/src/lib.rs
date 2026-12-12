@@ -42,6 +42,7 @@ pub mod diff_changes;
 pub mod diff_rows;
 pub mod diff_warm;
 pub mod dump;
+pub mod edit_landing;
 pub mod editor_state;
 pub mod editor_view;
 pub mod emoji_expand;

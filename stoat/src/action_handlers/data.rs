@@ -27,6 +27,7 @@ use crate::{
     buffer::TextBuffer,
     cell_text,
     data_view::{self, DataKind, Presentation},
+    edit_landing,
     editor_state::EditorId,
     host::{self, ClipboardKind},
     kit::{
@@ -36,12 +37,11 @@ use crate::{
         value::Kind,
     },
     line_marks::{LineNote, MarkLayer, NoteKind},
-    selection::{ResolvedRead, SpanLanding},
     structured, table,
     workspace::Workspace,
 };
 use std::{cmp::Reverse, iter, ops::Range, sync::Arc};
-use stoat_text::{Bias, BufferId, SelectionGoal, cursor_offset, next_char_boundary};
+use stoat_text::{Bias, BufferId, cursor_offset};
 
 /// The status of a fix key while the parse of the buffer's latest edit is
 /// out, since the last parse read the text before that edit and its fixes
@@ -127,7 +127,8 @@ impl SortWhat {
 /// The fixes are those of the problems that start on the cursor's line, as
 /// the line's fix chip shows them, or with `all` every safe fix of the file.
 /// The status then reads `fixed <n>` for the `n` edits written, and the next
-/// parse of the text refreshes the notes.
+/// parse of the text refreshes the notes. Each selection of the file keeps the
+/// span it covered rather than taking in a fix written at its edge.
 ///
 /// A focus that shows no Structured Text in Data View, a read-only buffer, a
 /// parse still out, and nothing to apply each change nothing and set a
@@ -217,28 +218,45 @@ fn disjoint(mut edits: Vec<TextEdit>) -> Vec<TextEdit> {
 }
 
 /// Write `edits`, disjoint and from the last in the text to the first, into
-/// `buffer` as one undo step that restores the focused editor's selections.
-fn apply(stoat: &Stoat, buffer: BufferId, edits: &[TextEdit]) {
-    let selections = app::focused_selection_snapshot(stoat, buffer);
+/// `buffer` as one undo step, and land every editor's selections of the
+/// buffer on the spans they covered.
+///
+/// Undoing the step restores the focused editor's selections as they stood
+/// before the edits, and redoing it restores them where they landed.
+///
+/// See also:
+/// - [`edit_landing::keep_selections`] for where a selection lands.
+fn apply(stoat: &mut Stoat, buffer: BufferId, edits: &[TextEdit]) {
     let Some(source) = stoat.active_workspace().buffers.get(buffer) else {
         return;
     };
-    let mut source = source.write().expect("buffer poisoned");
-
-    // A group open here is an insert session's, or the empty one dispatch
-    // opens around every action. The fixes seal it and take a step of their
-    // own, so undoing what was typed leaves them in place. The group reopens
-    // so a session goes on collecting what is typed next.
-    let was_open = source.group_open();
-    source.begin_group(Arc::clone(&selections));
     let batch: Vec<(Range<usize>, &str)> = edits
         .iter()
         .map(|edit| (edit.range.clone(), edit.text.as_str()))
         .collect();
-    source.edit_batch(&batch);
-    source.seal_group(Arc::clone(&selections));
-    if was_open {
+    let held = edit_landing::held_selections(stoat.active_workspace(), buffer);
+
+    // A group open here is an insert session's, or the empty one dispatch
+    // opens around every action. The edits seal it and take a step of their
+    // own, so undoing what was typed leaves them in place. The group reopens
+    // so a session goes on collecting what is typed next.
+    let was_open = {
+        let selections = app::focused_selection_snapshot(stoat, buffer);
+        let mut source = source.write().expect("buffer poisoned");
+        let was_open = source.group_open();
         source.begin_group(selections);
+        source.edit_batch(&batch);
+        was_open
+    };
+
+    // Each editor reads the buffer to land its selections, so the write lock
+    // is let go until the step seals on where they landed.
+    edit_landing::keep_selections(stoat.active_workspace_mut(), held, &batch);
+    let landed = app::focused_selection_snapshot(stoat, buffer);
+    let mut source = source.write().expect("buffer poisoned");
+    source.seal_group(Arc::clone(&landed));
+    if was_open {
+        source.begin_group(landed);
     }
 }
 
@@ -332,7 +350,8 @@ pub(super) fn toggle_view_format(stoat: &mut Stoat) -> UpdateEffect {
 /// The container is the innermost object or array that holds the cursor's
 /// byte. In a tree or table of the file it is the node of the cursor's row
 /// or cell, or the innermost one that holds that node. Each entry keeps its
-/// spacing, its alignment, and its comments.
+/// spacing, its alignment, and its comments. Each selection of the file keeps
+/// the span it covered rather than taking in an entry written at its edge.
 ///
 /// The status then reads the container's path and the count of lines the
 /// sort wrote. Each editor of the file marks those lines in its gutter,
@@ -606,11 +625,9 @@ fn write_format(stoat: &mut Stoat, buffer: BufferId, mut edits: Vec<TextEdit>) -
         })
     };
     let before = lines(stoat).unwrap_or_default();
-    let held = held_selections(stoat.active_workspace(), buffer);
     edits.reverse();
     apply(stoat, buffer, &edits);
     let after = lines(stoat).unwrap_or_default();
-    keep_selections(stoat.active_workspace_mut(), held, &edits);
 
     let counts = format!(
         "{} \u{2192} {}",
@@ -637,98 +654,4 @@ fn write_format(stoat: &mut Stoat, buffer: BufferId, mut edits: Vec<TextEdit>) -
         leave_marks(ws, buffer, layer, &said);
     }
     said
-}
-
-/// The selections of each editor of `buffer` in `ws`, read as offsets.
-fn held_selections(ws: &Workspace, buffer: BufferId) -> Vec<(EditorId, Vec<ResolvedRead>)> {
-    ws.editors
-        .iter()
-        .filter(|(_, editor)| editor.buffer_id == buffer)
-        .map(|(id, editor)| {
-            let snapshot = editor.display_map.buffer_snapshot();
-            (id, editor.selections.resolved_reads(&snapshot))
-        })
-        .collect()
-}
-
-/// Lands the selections `held` read before `edits` on the text the edits
-/// left, each on the bytes it covered.
-///
-/// `edits` are disjoint and from the last in the text to the first, with
-/// ranges in the text before them. A format writes only blank space, so a
-/// selection keeps every token it covered. Its start moves past the text an
-/// edit writes at it and its end stays before, so a selection takes in none
-/// of the blank space written at its edges. A cursor that collapses to a
-/// point, as one on blank space the format rewrote does, covers the token
-/// after that space.
-fn keep_selections(
-    ws: &mut Workspace,
-    held: Vec<(EditorId, Vec<ResolvedRead>)>,
-    edits: &[TextEdit],
-) {
-    for (id, reads) in held {
-        let Some(editor) = ws.editors.get_mut(id) else {
-            continue;
-        };
-        let snapshot = editor.display_map.buffer_snapshot();
-        let mut spans: Vec<SpanLanding> = reads
-            .iter()
-            .map(|read| {
-                let (start, end) = (read.head.min(read.tail), read.head.max(read.tail));
-                let landed_start = landed(edits, start, true);
-                let landed_end = match start == end {
-                    true => landed_start,
-                    false => landed(edits, end, false).max(landed_start),
-                };
-                let collapsed = start < end && landed_start == landed_end;
-
-                SpanLanding {
-                    id: read.id,
-                    start: landed_start,
-                    end: match collapsed {
-                        true => next_char_boundary(snapshot.rope(), landed_start),
-                        false => landed_end,
-                    },
-                    reversed: read.reversed && !collapsed,
-                    goal: SelectionGoal::None,
-                }
-            })
-            .collect();
-        spans.sort_unstable_by_key(|span| span.id);
-        editor.selections.replace_from_offsets(&spans, &snapshot);
-    }
-}
-
-/// Where `offset` of a text lands once `edits` replace their ranges.
-///
-/// `edits` are disjoint and from the last in the text to the first, with
-/// ranges in the text before them. An edit wholly before `offset` moves it by
-/// the length it adds or takes away. One whose range holds `offset`, or starts
-/// at it, takes `offset` to the start of the text it writes, or past that text
-/// when `after` is true. An insertion at `offset` moves it only when `after`
-/// is true.
-fn landed(edits: &[TextEdit], offset: usize, after: bool) -> usize {
-    // `old` and `new` are one place in the text before and after the edits
-    // walked so far.
-    let (mut old, mut new) = (0, 0);
-    for edit in edits.iter().rev() {
-        let range = &edit.range;
-        let before = range.end < offset || (range.end == offset && !range.is_empty());
-        if before {
-            new += range.start - old + edit.text.len();
-            old = range.end;
-            continue;
-        }
-        let holds = range.start < offset || (range.start == offset && (after || !range.is_empty()));
-        if holds {
-            let start = new + range.start - old;
-            return if after {
-                start + edit.text.len()
-            } else {
-                start
-            };
-        }
-        break;
-    }
-    new + offset - old
 }
