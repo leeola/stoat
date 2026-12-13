@@ -1473,12 +1473,7 @@ fn an_unfold_under_a_shape_keeps_the_list_tail() {
 /// That fold draws within the record's range, so once it opens it is gone.
 #[test]
 fn an_unfold_inside_a_shown_record_drops_its_nested_tail() {
-    let items: Vec<String> = (0..250).map(|n| format!("    {n}")).collect();
-    let text = format!(
-        "[\n  {{\"n\": 0, \"items\": [\n{}\n  ]}},\n  {{\"n\": 1}}\n]",
-        items.join(",\n")
-    );
-    let (mut h, editor, _) = hosted_over("nested.json", &text, "filter n == 0");
+    let (mut h, editor, _) = hosted_over("nested.json", &nested_list(250), "filter n == 0");
     h.advance_clock(table::TABLE_RUN_DEBOUNCE);
     h.type_keys("Escape g g j j j j");
     let folded = tail_records(&h, editor);
@@ -1510,6 +1505,56 @@ fn a_tail_deleted_under_a_shape_drops_its_record() {
     h.settle();
 
     assert_eq!(tails_once_cleared(&mut h, editor), (vec![], "]".to_owned()));
+}
+
+/// A reshaped array of more than 200 items draws none of its list tail's
+/// notes, since the tail's fold hides nothing while each kept record shows.
+/// The opening line reads the reshaped array's own note and the closing line
+/// none, and once `% d` clears the query both of the tail's notes are back.
+#[test]
+fn a_reshaped_array_draws_no_list_tail_notes() {
+    let (mut h, editor, _) = hosted_over("many.json", &numbered_records(201), "filter n >= 0");
+    h.resize(160, 230);
+    h.stoat.settings.editor_line_numbers = Some(LineNumbers::Absolute);
+    h.advance_clock(table::TABLE_RUN_DEBOUNCE);
+    h.settle();
+    let shaped = rows_numbered(&mut h, editor, &["1", "203"]);
+    h.type_keys("% d");
+    let row = |number: &str, text: &str| (number.to_owned(), text.to_owned());
+    let folded = "]   \u{2026} 198 folded \u{b7} z a opens \u{b7} a page at a time";
+
+    assert_eq!(
+        [shaped, rows_numbered(&mut h, editor, &["1", "203"])],
+        [
+            vec![
+                row("1", "[   array \u{b7} 201 shown of 201"),
+                row("203", "]")
+            ],
+            vec![
+                row("1", "[   201 items \u{b7} showing 3"),
+                row("203", folded)
+            ],
+        ],
+    );
+}
+
+/// The folded tail of a list inside a shown record keeps its notes under a
+/// shape, since its fold stands within the record's range and hides the items
+/// past the first three.
+#[test]
+fn a_nested_tail_under_a_shape_keeps_its_notes() {
+    let (mut h, editor, _) = hosted_over("nested.json", &nested_list(250), "filter n == 0");
+    h.stoat.settings.editor_line_numbers = Some(LineNumbers::Absolute);
+    h.advance_clock(table::TABLE_RUN_DEBOUNCE);
+    h.settle();
+    let row = |number: &str, text: &str| (number.to_owned(), text.to_owned());
+    let opening = "\u{258f} {\"n\": 0, \"items\": [   250 items \u{b7} showing 3";
+    let closing = "\u{258f} ]},   \u{2026} 247 folded \u{b7} z a opens \u{b7} a page at a time";
+
+    assert_eq!(
+        rows_numbered(&mut h, editor, &["2", "253"]),
+        [row("2", opening), row("253", closing)],
+    );
 }
 
 /// A press on the arrow lane beside an opening bracket whose array reaches
@@ -2166,6 +2211,25 @@ fn tail_of(total: usize) -> (Vec<(usize, usize)>, String) {
     let hidden = total - 3;
     let note = format!("\u{2026} {hidden} folded \u{b7} z a opens \u{b7} a page at a time");
     (vec![(total, 3)], format!("]   {note}"))
+}
+
+/// The rows of `editor` whose line numbers are among `numbers`, as
+/// [`text_rows`] reads them.
+fn rows_numbered(h: &mut TestHarness, editor: EditorId, numbers: &[&str]) -> Vec<(String, String)> {
+    text_rows(h, editor)
+        .into_iter()
+        .filter(|(number, _)| numbers.contains(&number.as_str()))
+        .collect()
+}
+
+/// Two records that each hold a list under the key `items`, the first a list
+/// of `count` numbers on lines of their own and the second an empty one.
+fn nested_list(count: usize) -> String {
+    let items: Vec<String> = (0..count).map(|n| format!("    {n}")).collect();
+    format!(
+        "[\n  {{\"n\": 0, \"items\": [\n{}\n  ]}},\n  {{\"n\": 1, \"items\": []}}\n]",
+        items.join(",\n")
+    )
 }
 
 /// How many pages of its query's result `editor`'s text shows, and how many

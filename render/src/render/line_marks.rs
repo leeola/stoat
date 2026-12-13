@@ -136,6 +136,10 @@ struct RowGuides {
 /// list `tails`, the cursor's note `cursor`, and the note of the sort `target`
 /// over them.
 ///
+/// A tail whose fold's ends do not stand in one shown range adds no counts.
+/// Such a fold hides nothing while `snapshot` shows ranges, as the tail of a
+/// reshaped array does, so its counts would describe items the text draws.
+///
 /// Under `line:column` numbering each note is keyed by the display row that
 /// ends the row showing its anchor, so a line that layout breaks over several
 /// rows notes each row with its own notes. A row that soft-wraps ends on its
@@ -158,6 +162,12 @@ pub(crate) fn notes_in_view(
 ) -> Vec<(u32, NoteKind, String, Option<String>)> {
     let buffer = snapshot.buffer_snapshot();
     let rope = buffer.rope();
+    let tails: Vec<ListTailFold> = tails
+        .iter()
+        .filter(|tail| snapshot.shows_span(&(tail.start..tail.end)))
+        .cloned()
+        .collect();
+
     if snapshot.gutter_numbering() == GutterNumbering::LineColumn {
         let row_of = |offset| row_end_of(snapshot, offset);
         let mut notes: Vec<_> = marks.map_or_else(Vec::new, |marks| {
@@ -167,7 +177,7 @@ pub(crate) fn notes_in_view(
                 .collect()
         });
         notes.sort_by_key(|(row, ..)| *row);
-        return line_marks::overlaid(notes, layers, tails, cursor, target, buffer, row_of);
+        return line_marks::overlaid(notes, layers, &tails, cursor, target, buffer, row_of);
     }
 
     let mut notes: Vec<_> = marks.map_or_else(Vec::new, |marks| {
@@ -178,7 +188,7 @@ pub(crate) fn notes_in_view(
     });
     notes.sort_by_key(|(line, ..)| *line);
     let line = |offset| rope.offset_to_point(offset).row;
-    line_marks::overlaid(notes, layers, tails, cursor, target, buffer, line)
+    line_marks::overlaid(notes, layers, &tails, cursor, target, buffer, line)
 }
 
 /// The buffer lines that `notes` stand on, sorted, as
