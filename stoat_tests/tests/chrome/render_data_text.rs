@@ -208,6 +208,10 @@ const PAID: &str = "filter status == \"paid\"";
 /// A query of three lines, a filter, a sort, and a take.
 const THREE_LINES: &str = "filter status == \"paid\"\nsort {-total}\ntake 2";
 
+/// [`PAID`] with each paid order's status set to shipped, which previews the
+/// writes in the text.
+const SHIPPED: &str = "filter status == \"paid\" | set many:true {status = \"shipped\"}";
+
 /// The corner label of a query over a file.
 const RAW_CORNER: &str = "query \u{b7} Kit \u{b7} raw";
 
@@ -1383,6 +1387,57 @@ fn a_moved_line_sets_its_mark_in_the_lane_in_the_key_blue() {
     assert_eq!([row(0), row(1), row(2)], sorted_pair_marks());
 }
 
+/// A line that a `set` would write sets `+` in its mark lane, a run at the
+/// numbers' scale in the set chip's green, where the StructQueryMutate board
+/// centres it in the 8 px lane 4 px in. The lines between the writes carry no
+/// mark.
+#[test]
+fn a_written_line_marks_plus_in_the_mark_lane() {
+    let h = hosted_in_pixels(SHIPPED);
+    let plus = vec![(0..16, "+".to_string(), SET_CHIP[1])];
+
+    assert_eq!(
+        (0..9).map(|row| mark_lane(&h, row)).collect::<Vec<_>>(),
+        [
+            vec![],
+            plus.clone(),
+            vec![],
+            vec![],
+            vec![],
+            plus,
+            vec![],
+            vec![],
+            vec![],
+        ],
+    );
+}
+
+/// A line that a sort wrote and that a `set` would write sets the `+` of the
+/// write, since the query's marks join its row after the sort's. The sort's
+/// other line keeps its arrow.
+///
+/// The sort of the first order's keys writes both its lines, and its status
+/// lands on the second.
+#[test]
+fn a_moved_line_inside_a_preview_keeps_the_plus() {
+    let mut h = in_pixels(160, "orders.json", ORDERS_JSON.as_bytes());
+    h.type_keys("j l l l : s o r t space k e y s enter");
+    h.advance_clock(TABLE_RUN_DEBOUNCE);
+    host_query(&mut h, SHIPPED);
+    h.type_keys("Escape");
+    h.snapshot();
+    let lane = |glyph: &str, color| vec![(0..16, glyph.to_string(), color)];
+
+    assert_eq!(
+        [1, 2, 5].map(|row| mark_lane(&h, row)),
+        [
+            lane("\u{2195}", MOVED),
+            lane("+", SET_CHIP[1]),
+            lane("+", SET_CHIP[1])
+        ],
+    );
+}
+
 /// A pooled page sets the marks of a sort as the live grid sets them. The
 /// page boxes its cursor line with a bar of its own, so only the runs
 /// compare.
@@ -1443,6 +1498,28 @@ fn a_cell_gutter_writes_the_mark_of_a_sort_and_a_diagnostic_wins() {
             [buf[(0, 1)].fg, buf[(0, 2)].fg],
         ),
         ("\u{2195}\u{25b2} ".to_string(), [rgb(MOVED), rgb(WARNING)]),
+    );
+}
+
+/// Without pixel rows a line that a `set` would write writes `+` in its mark
+/// cell in the set chip's green, and the lines between the writes write none.
+#[test]
+fn a_cell_gutter_writes_the_plus_of_a_written_line() {
+    let h = hosted_in_cells(120, SHIPPED);
+    let text = focused_editor(&h)
+        .text_rect
+        .expect("the editor painted its text");
+    let x = focused_area(&h).x;
+    let buf = h.rendered_buffer();
+    let rgb = |[r, g, b]: [u8; 3]| Color::Rgb(r, g, b);
+    let mark = |line: u16| &buf[(x, text.y + line - 1)];
+
+    assert_eq!(
+        (
+            (1..=6).map(|line| mark(line).symbol()).collect::<String>(),
+            [mark(2).fg, mark(6).fg],
+        ),
+        (" +   +".to_string(), [rgb(SET_CHIP[1]); 2]),
     );
 }
 
@@ -3608,6 +3685,18 @@ fn order_label_gutter() -> GutterMarks {
 /// count, so a fold's chip after the text stays out.
 fn gutter_marks(commands: Vec<Command>, origin: [i16; 2]) -> GutterMarks {
     marks_before(commands, origin, LANE_TEXT)
+}
+
+/// The runs [`gutter_marks`] reads in the mark lane of display row `row` of
+/// `h`'s focused text, the lane being the first cell of the gutter.
+fn mark_lane(h: &TestHarness, row: i16) -> Vec<(Range<i16>, String, [u8; 3])> {
+    let left = focused_area(h).x as i16 * 16;
+    let [_, text_y] = text_origin(h);
+    let commands = unbatched(decode_stream(&h.stoat.apc_scene.all_bytes()));
+    let (runs, _) = gutter_marks(commands, [left, text_y + row * 16]);
+    runs.into_iter()
+        .filter(|(cols, ..)| cols.start == 0)
+        .collect()
 }
 
 /// The marks [`gutter_marks`] reads, for a gutter whose text starts `text`

@@ -64,7 +64,7 @@ use stoat_kit::{
     chip::{self, Chip, ChipKind},
     diag::{Code, Diagnostic, Severity},
     doc::{
-        Doc, DocError, Format, NodeRef,
+        Doc, DocError, Format, NodeId, NodeRef,
         csv::{self, CsvOptions},
         json::{self, Dialect},
         ron,
@@ -949,6 +949,11 @@ pub struct TableResult {
     pub nested: Vec<bool>,
     /// What the last run that finished counted.
     pub summary: Option<Summary>,
+    /// The unwritten records between the writes of the last run's `set` that
+    /// its preview notes, each with the condition of the query it fails.
+    ///
+    /// Empty for a run that wrote nothing or read no document of its own.
+    pub(crate) gaps: Vec<(NodeId, String)>,
     /// Why the last run could not read its document or run its query.
     pub diagnostics: Vec<Diagnostic>,
     /// Whether a run is reading or running.
@@ -994,6 +999,8 @@ pub struct QueryFacts {
     pub sorted: bool,
     /// The records the run kept, each counted once however many of its rows
     /// hold it, or the rows it kept when they are not [`Self::sourced`].
+    ///
+    /// A query that ends in `set` counts the records its writes change.
     pub shown: usize,
     /// The records of the document the run read, before any step.
     pub total: usize,
@@ -1005,6 +1012,11 @@ pub struct QueryFacts {
     /// values inside the records. A query that reads another file keeps none
     /// of this one's records.
     pub sourced: bool,
+    /// The writes of a query that ends in `set`, each one value it changes or
+    /// one record it adds keys to, or `None` for a query with no `set`.
+    ///
+    /// The run writes none of them. The text previews them until they apply.
+    pub edits: Option<usize>,
 }
 
 /// Which part of a table view takes the keys, its grid, its query, its Column
@@ -2776,6 +2788,10 @@ impl TableState {
                 self.clear_once();
                 self.set_columns(columns);
             },
+            TableMsg::Gaps(gaps) => {
+                self.clear_once();
+                self.result.gaps = gaps;
+            },
             TableMsg::Event(Event::Pushed(pushed)) => {
                 self.clear_once();
                 self.result.engine = pushed
@@ -2843,12 +2859,21 @@ impl TableState {
         let records = (self.frame == FrameKind::Raw && summary.total.is_some())
             .then(|| hosted::kept(&self.result.rows, doc))
             .flatten();
+        let shown = match &summary.write {
+            Some(write) => {
+                let written: HashSet<NodeId> =
+                    write.writes.iter().map(|write| write.record).collect();
+                written.len()
+            },
+            None => records.as_ref().map_or(self.result.rows.len(), Vec::len),
+        };
         Some(QueryFacts {
             filtered: holds(ChipKind::Filter),
             sorted: holds(ChipKind::Sort),
-            shown: records.as_ref().map_or(self.result.rows.len(), Vec::len),
+            shown,
             total: doc.record_count(),
             sourced: records.is_some(),
+            edits: summary.write.as_ref().map(|write| write.writes.len()),
         })
     }
 
@@ -3239,6 +3264,9 @@ enum TableMsg {
     /// The columns of a run that keeps no rows, the document's header through
     /// the query's steps, sent before the run's end.
     Header(Vec<Column>),
+    /// The unwritten records between the writes of a `set` that its preview
+    /// notes, each with the condition it fails, sent before the run's end.
+    Gaps(Vec<(NodeId, String)>),
     Event(Event),
 }
 
@@ -3388,14 +3416,23 @@ impl Job {
         for event in run::run(&plan) {
             match &event {
                 Event::Rows(rows) => kept |= !rows.is_empty(),
-                Event::Done(_) if !kept => {
-                    let header = plan.relation().columns();
-                    let columns = shape::header_columns(&plan.fields(&header));
-                    if !sink.send(TableMsg::Header(columns)) {
+                Event::Done(summary) => {
+                    if !kept {
+                        let header = plan.relation().columns();
+                        let columns = shape::header_columns(&plan.fields(&header));
+                        if !sink.send(TableMsg::Header(columns)) {
+                            return;
+                        }
+                    }
+                    if let Some(write) = &summary.write
+                        && let Some(own) = &catalog.own
+                        && *write.source == *own.name()
+                        && !sink.send(TableMsg::Gaps(hosted::gaps(own, write, &plan)))
+                    {
                         return;
                     }
                 },
-                Event::Pushed(_) | Event::Done(_) | Event::Error(_) => {},
+                Event::Pushed(_) | Event::Error(_) => {},
             }
             if !sink.send(TableMsg::Event(event)) {
                 return;
@@ -5372,6 +5409,11 @@ mod tests {
                         columns.iter().map(|column| column.name.as_str()).collect();
                     format!("header {}", names.join(" "))
                 },
+                TableMsg::Gaps(gaps) => {
+                    let reasons: Vec<&str> =
+                        gaps.iter().map(|(_, reason)| reason.as_str()).collect();
+                    format!("gaps {}", reasons.join("; "))
+                },
                 TableMsg::Event(Event::Pushed(pushed)) => format!("pushed {}", pushed.steps),
                 TableMsg::Event(Event::Rows(rows)) => format!("rows {}", rows.len()),
                 TableMsg::Event(Event::Done(summary)) => format!("done {}", summary.rows),
@@ -5807,6 +5849,25 @@ mod tests {
         assert_eq!(
             [revisions(set(None)), revisions(set(Some(held)))],
             [vec![("loaded", 4), ("written", 4)], vec![("written", 4)]],
+        );
+    }
+
+    /// A run that ends in `set` over its own file sends, before its end, each
+    /// record between two it writes with the condition the record fails.
+    #[test]
+    fn a_set_run_sends_the_records_between_its_writes_before_done() {
+        let text = r#"[{"s": "a"}, {"s": "b"}, {"s": "a"}, {"s": "b"}]"#;
+        let set = "filter s == \"a\" | set many:true {s = \"c\"}";
+
+        assert_eq!(
+            sent(job(text, SourceFormat::Json, set), false),
+            [
+                "loaded 4",
+                "planned raw",
+                "rows 2",
+                "gaps s is \"b\"",
+                "done 2"
+            ],
         );
     }
 

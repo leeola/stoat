@@ -18,6 +18,13 @@
 //! whole file reads. The array's opening line counts the kept records and
 //! gives the sort, each record's opening line gives its path, and each value
 //! a filter tests stands on a ground of its own.
+//!
+//! A query that ends in `set` previews its writes in place of that shape. The
+//! text shows the records the writes change, with each short run of records
+//! between two of them, and each value a write replaces draws as the value it
+//! becomes. The notes say what each value was and why each record between
+//! them was not matched, and the gutter signs each written line. The buffer
+//! keeps its text until the writes apply.
 
 use crate::{
     buffer::{SharedBuffer, TextBufferSnapshot},
@@ -25,7 +32,7 @@ use crate::{
     cell_text,
     data_view::{self, Presentation},
     editor_state::{EditorId, EditorState},
-    line_marks::{LineNote, MarkLayer, NoteKind},
+    line_marks::{LineNote, MarkLayer, NoteKind, SignKind},
     multi_buffer::ShownRange,
     pane::View,
     structured::{self, LIST_PAGE},
@@ -35,16 +42,34 @@ use crate::{
 use std::{
     collections::{BTreeMap, HashSet},
     hash::{DefaultHasher, Hash, Hasher},
+    iter,
     ops::Range,
     sync::Arc,
 };
 use stoat_config::DataOpen;
 use stoat_kit::{
     chip::{Chip, ChipKind},
-    doc::{Doc, NodeRef},
+    doc::{Doc, NodeId, NodeRef},
+    eval,
+    mutate::{Write, WriteSet},
+    plan::Plan,
     source::Row,
+    span::Span,
+    value::Value,
 };
 use stoat_text::{Bias, Rope};
+
+/// The most unwritten records in a run between two written ones that a
+/// `set`'s preview shows. A longer run hides, as the lines a filter leaves out
+/// do.
+const GAP_RECORDS: usize = 3;
+
+/// The most characters the note of a write that adds keys reads of the text
+/// it adds.
+const ADDS_CHARS: usize = 40;
+
+/// Why a `set`'s preview hides the lines it hides.
+const UNMATCHED: &str = "not matched";
 
 /// What a run's rows show of the text they came from.
 struct Shape {
@@ -78,6 +103,29 @@ enum Whole {
 struct Part {
     bytes: Range<usize>,
     lines: (u32, u32),
+}
+
+/// The words of the label under the last record a shape shows, which count
+/// what stands past the page.
+struct Past {
+    /// What the lines hidden under that record read in place of the reason of
+    /// every other run of hidden lines.
+    reason: String,
+    /// The label where no lines hide under that record.
+    alone: String,
+}
+
+/// What a `set`'s preview shows of the text its run read.
+struct Preview {
+    /// The records the preview shows, or why it leaves the text whole.
+    shape: Result<Shape, Whole>,
+    /// Each value a write replaces on one line, with the text it becomes.
+    values: Vec<(Range<usize>, Arc<str>)>,
+    /// The notes, each at a byte of the line it stands on, in text order.
+    notes: Vec<(usize, NoteKind, String)>,
+    /// The bytes of each sign, one on each line a write changes, in text order
+    /// and apart.
+    signs: Vec<Range<usize>>,
 }
 
 /// Reshape the text of each JSON, NDJSON, RON, or YAML file's editor by the
@@ -150,6 +198,49 @@ pub(crate) fn kept<'a>(rows: &'a [Row], doc: &Arc<Doc>) -> Option<Vec<&'a NodeRe
     )
 }
 
+/// The records of `doc` that a `set`'s preview notes between two that `write`
+/// writes, each with the condition of `plan`'s filters it fails.
+///
+/// A run of up to [`GAP_RECORDS`] unwritten records between two written ones
+/// shows in the preview, and a longer run hides. Each record of a short run
+/// reads the first condition it fails, as [`eval::unmet`] says it. A record
+/// that fails none stays out, as does each record of a plan whose filters can
+/// read other rows.
+///
+/// Walks every record of `doc`. The job that ran the query calls it on the
+/// pool, away from the run loop.
+pub(crate) fn gaps(doc: &Arc<Doc>, write: &WriteSet, plan: &Plan) -> Vec<(NodeId, String)> {
+    let written: HashSet<NodeId> = write.writes.iter().map(|write| write.record).collect();
+    let mut gaps = Vec::new();
+    let mut run: Vec<NodeRef> = Vec::with_capacity(GAP_RECORDS + 1);
+    let mut opened = false;
+    for record in doc.records() {
+        if !written.contains(&record.id()) {
+            if opened && run.len() <= GAP_RECORDS {
+                run.push(record);
+            }
+            continue;
+        }
+
+        if run.len() <= GAP_RECORDS {
+            for node in run.drain(..) {
+                let id = node.id();
+                let row = Row {
+                    value: Value::Node(node.clone()),
+                    origin: Some(node),
+                    depth: None,
+                };
+                if let Some(reason) = eval::unmet(plan, &row) {
+                    gaps.push((id, reason));
+                }
+            }
+        }
+        run.clear();
+        opened = true;
+    }
+    gaps
+}
+
 /// Bring the shape of editor `editor_id`'s text in line with table `id`,
 /// which covers it, answering whether the shape changed.
 fn sync_editor(
@@ -220,6 +311,10 @@ fn clear(table: &mut TableState, editor: &mut EditorState) -> bool {
 /// A run that read the query before a clear, or the blank query itself,
 /// shapes nothing. So a query typed after a clear leaves the text whole until
 /// a run of its own ends.
+///
+/// A run that ends in a `set` over the text it read gives its preview in
+/// place of the shape, as [`preview`] lays it out, and its values draw as the
+/// values they become. Any other run leaves every value as the file holds it.
 fn reshape(
     table: &mut TableState,
     editor: &mut EditorState,
@@ -247,6 +342,25 @@ fn reshape(
     }
 
     let cap = LIST_PAGE * table.pages as usize;
+    if let Some(preview) = previewed(table, present, cap) {
+        table.shaped = Some(shaped);
+        table.flat = matches!(preview.shape, Err(Whole::SharedLine));
+        table.more = preview.shape.as_ref().map_or(0, |shape| shape.more);
+        let layer = {
+            let buffer = buffer.read().expect("buffer poisoned");
+            preview_marks(&preview, &buffer.snapshot, shaped)
+        };
+        editor.query_marks = Some(Arc::new(layer));
+        match preview.shape {
+            Ok(shape) if !shape.ranges.is_empty() => {
+                editor.set_shown_ranges(shape.ranges, shape.tail);
+            },
+            _ => editor.clear_shown_ranges(),
+        }
+        editor.set_value_previews(preview.values);
+        return true;
+    }
+
     let shape = match (&table.doc, table.query_facts()) {
         (Some((_, doc)), Some(facts)) if facts.sourced => {
             shape(&result.rows, doc, facts.filtered, cap).map(|shape| (shape, doc, facts))
@@ -270,22 +384,201 @@ fn reshape(
             editor.clear_shown_ranges();
         },
     }
+    editor.set_value_previews(Vec::new());
     true
+}
+
+/// The preview of the `set` that `table`'s last run ended in, at most `cap`
+/// of the records it writes, or `None` for a run that ended in no `set`.
+///
+/// A preview stands only over the text its run read, the buffer's `present`
+/// version, since each write's bytes are offsets into that text. A `set` over
+/// the rows of another file previews nothing here.
+fn previewed(table: &TableState, present: u64, cap: usize) -> Option<Preview> {
+    let write = table.result.summary.as_ref()?.write.as_ref()?;
+    let (read, doc) = table.doc.as_ref()?;
+    let step = table
+        .chips
+        .iter()
+        .find(|chip| chip.kind == ChipKind::Mutation)
+        .map_or(Span::new(0, 0), |chip| chip.span);
+    if *read != present || *write.source != *doc.name() || write.stale(present, step).is_some() {
+        return None;
+    }
+    Some(preview(write, &table.result.gaps, doc, cap))
+}
+
+/// What the `set` whose writes `write` holds previews of `doc`'s text, at most
+/// `cap` of the records it writes, with `gaps` the unwritten records between
+/// them that it notes, as [`gaps`] finds them.
+///
+/// The first `cap` written records in text order show, with each record of
+/// `gaps` that stands before the last of them. Each run of lines the preview
+/// hides reads as not matched. The label under the last record counts the
+/// writes of the records past the page, as [`more_edits`] words it.
+///
+/// Each value that a write of a shown record replaces on one line draws as
+/// the text it becomes, and the write notes what the value was on its line.
+/// Any other write, such as one that adds keys, notes the text it adds on its
+/// record's first line, as [`added`] words it. Each line that holds a note of
+/// a write takes a sign, on the value's bytes or on its record's first
+/// character. Each shown record of `gaps` notes the condition it fails on its
+/// first line.
+fn preview(write: &WriteSet, gaps: &[(NodeId, String)], doc: &Arc<Doc>, cap: usize) -> Preview {
+    let mut written: Vec<NodeRef> = {
+        let mut seen = HashSet::with_capacity(write.writes.len());
+        write
+            .writes
+            .iter()
+            .filter(|write| seen.insert(write.record))
+            .filter_map(|write| doc.get(write.record))
+            .collect()
+    };
+    written.sort_unstable_by_key(|record| record.span().start);
+    written.truncate(cap);
+    let paged: HashSet<NodeId> = written.iter().map(NodeRef::id).collect();
+    let more = write
+        .writes
+        .iter()
+        .filter(|write| !paged.contains(&write.record))
+        .count();
+
+    let last = written.last().map(|record| record.span().start);
+    let noted: Vec<(NodeRef, &str)> = gaps
+        .iter()
+        .filter_map(|(id, reason)| doc.get(*id).map(|node| (node, reason.as_str())))
+        .filter(|(node, _)| last.is_some_and(|last| node.span().start < last))
+        .collect();
+    let mut records: Vec<&NodeRef> = written
+        .iter()
+        .chain(noted.iter().map(|(node, _)| node))
+        .collect();
+    records.sort_unstable_by_key(|record| record.span().start);
+    let shape = shape_of(records, doc, UNMATCHED, more, |_, more| more_edits(more));
+
+    let text = doc.text();
+    let mut values = Vec::new();
+    let mut notes = Vec::new();
+    let mut signs = Vec::new();
+    for write in write
+        .writes
+        .iter()
+        .filter(|write| paged.contains(&write.record))
+    {
+        let mut replaced = None;
+        for edit in &write.edits {
+            if edit.range.is_empty() || text[edit.range.clone()].contains('\n') {
+                continue;
+            }
+            values.push((edit.range.clone(), Arc::from(edit.text.as_str())));
+            replaced.get_or_insert(edit.range.clone());
+        }
+
+        match (&write.was, replaced) {
+            (Some(was), Some(range)) => {
+                notes.push((range.start, NoteKind::Edit, format!("was {was}")));
+                signs.push(range);
+            },
+            _ => {
+                let Some(record) = doc.get(write.record) else {
+                    continue;
+                };
+                let at = opening_byte(&record);
+                notes.push((at, NoteKind::Edit, added(write)));
+                signs.push(at..at + text[at..].chars().next().map_or(0, char::len_utf8));
+            },
+        }
+    }
+    for (record, reason) in &noted {
+        let note = match reason.is_empty() {
+            true => UNMATCHED.to_string(),
+            false => format!("{UNMATCHED}: {reason}"),
+        };
+        notes.push((opening_byte(record), NoteKind::Quiet, note));
+    }
+    notes.sort_by_key(|&(at, ..)| at);
+    signs.sort_unstable_by_key(|span| (span.start, span.end));
+    signs.dedup();
+
+    Preview {
+        shape,
+        values,
+        notes,
+        signs,
+    }
+}
+
+/// The note of `write`, a write that changes no one line, which reads the
+/// text it adds, such as `adds "coupon": "X"`.
+///
+/// The text reads each run of blanks and line breaks as one space, with no
+/// comma or blank at either end, since a note draws on one row. It is cut to
+/// [`ADDS_CHARS`] characters, the last an ellipsis where any were cut.
+fn added(write: &Write) -> String {
+    let text: String = write.edits.iter().map(|edit| edit.text.as_str()).collect();
+    let words = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let adds = words.trim_matches(|c: char| c == ',' || c.is_whitespace());
+    match adds.chars().count() > ADDS_CHARS {
+        true => {
+            let kept: String = adds.chars().take(ADDS_CHARS - 1).collect();
+            format!("adds {kept}\u{2026}")
+        },
+        false => format!("adds {adds}"),
+    }
+}
+
+/// The marks of `preview`, anchored in `snapshot`, the text its run read.
+///
+/// The notes take the place of the document's notes on their rows, and the
+/// signs mark written lines. The stamp moves with `shaped`, the run and the
+/// pages the preview shows, and with the notes and the signs.
+fn preview_marks(
+    preview: &Preview,
+    snapshot: &TextBufferSnapshot,
+    shaped: (u64, u64, u32),
+) -> MarkLayer {
+    let mut hasher = DefaultHasher::new();
+    (shaped, &preview.notes, &preview.signs).hash(&mut hasher);
+
+    let offsets: Vec<usize> = preview.notes.iter().map(|&(at, ..)| at).collect();
+    let notes = snapshot
+        .anchors_at_batch(&offsets, Bias::Right)
+        .into_iter()
+        .zip(&preview.notes)
+        .map(|(at, (_, kind, text))| LineNote {
+            at,
+            kind: *kind,
+            text: text.clone(),
+            chip: None,
+        })
+        .collect();
+    let signs = {
+        let starts: Vec<usize> = preview.signs.iter().map(|span| span.start).collect();
+        let ends: Vec<usize> = preview.signs.iter().map(|span| span.end).collect();
+        iter::zip(
+            snapshot.anchors_at_batch(&starts, Bias::Right),
+            snapshot.anchors_at_batch(&ends, Bias::Left),
+        )
+        .map(|(start, end)| start..end)
+        .collect()
+    };
+
+    MarkLayer {
+        stamp: hasher.finish(),
+        notes,
+        signs,
+        sign: SignKind::Written,
+        replaces: true,
+        ..MarkLayer::default()
+    }
 }
 
 /// What `rows`, the rows of a run over `doc`, show of `doc`'s text, or why
 /// they leave it whole.
 ///
 /// Each record shows once, where its first row stands, and only the first
-/// `cap` records show. A record shows the lines its entry and its comments
-/// stand on. The root's opening and closing lines frame the records when they
-/// and the document's records stand in the root, and neither line holds a
-/// record of the document.
-///
-/// Each run of lines the shape hides is labeled under the part before it in
-/// the text, wherever a sort shows that part, and runs up to the next part in
-/// the text. Lines before the first part get no label. `filtered` labels the
-/// lines as not matching rather than not in the result.
+/// `cap` records show, as [`shape_of`] lays them out. `filtered` labels the
+/// lines the shape hides as not matching rather than not in the result.
 ///
 /// Records past `cap` are counted in the label under the last record that
 /// shows, as [`continued`] words it.
@@ -293,7 +586,35 @@ fn shape(rows: &[Row], doc: &Arc<Doc>, filtered: bool, cap: usize) -> Result<Sha
     let mut records = kept(rows, doc).ok_or(Whole::Unsourced)?;
     let more = records.len().saturating_sub(cap);
     records.truncate(cap);
+    let reason = match filtered {
+        true => "not matching",
+        false => "not in the result",
+    };
+    shape_of(records, doc, reason, more, continued)
+}
 
+/// What `records` show of `doc`'s text, in the order they show, or why they
+/// leave it whole.
+///
+/// A record shows the lines its entry and its comments stand on. The root's
+/// opening and closing lines frame the records when they and the document's
+/// records stand in the root, and neither line holds a record of the document.
+///
+/// Each run of lines the shape hides is labeled under the part before it in
+/// the text, wherever a sort shows that part, and runs up to the next part in
+/// the text, with `reason` as why it hides. Lines before the first part get no
+/// label.
+///
+/// Where `more` is above 0, the label under the last record that shows counts
+/// what stands past the page, in the words `past` gives for `reason` and
+/// `more`.
+fn shape_of(
+    records: Vec<&NodeRef>,
+    doc: &Arc<Doc>,
+    reason: &str,
+    more: usize,
+    past: impl FnOnce(&str, usize) -> Past,
+) -> Result<Shape, Whole> {
     // The records of a document are siblings, so two kept records that share
     // a line each share it with a neighbor, kept or not.
     let mut parts = Vec::with_capacity(records.len() + 2);
@@ -328,34 +649,29 @@ fn shape(rows: &[Row], doc: &Arc<Doc>, filtered: bool, cap: usize) -> Result<Sha
                 .any(|&(first, last)| (first..=last).contains(&top))
         });
 
-    let reason = match filtered {
-        true => "not matching",
-        false => "not in the result",
-    };
     let end = doc.position(doc.text().len().saturating_sub(1)).0;
+    let mut past = (more > 0).then(|| past(reason, more));
+    let under_last = parts.len().saturating_sub(1 + usize::from(framed));
     let mut ranges = Vec::with_capacity(parts.len());
     let mut above = None;
-    for Part { bytes, lines } in parts {
+    for (at, Part { bytes, lines }) in parts.into_iter().enumerate() {
         ranges.push(ShownRange {
             range: bytes,
             label_above: above,
         });
         let next = order.partition_point(|&shown| shown <= lines);
         let until = order.get(next).map_or(end, |&(first, _)| first - 1);
-        above = run_label(lines.1 + 1, until, reason);
+        above = match past.take_if(|_| at == under_last) {
+            Some(past) => Some(
+                run_label(lines.1 + 1, until, &past.reason).unwrap_or_else(|| past.alone.into()),
+            ),
+            None => run_label(lines.1 + 1, until, reason),
+        };
     }
 
-    let mut tail = above;
-    if more > 0 {
-        let under_last = match ranges.last_mut().filter(|_| framed) {
-            Some(close) => &mut close.label_above,
-            None => &mut tail,
-        };
-        *under_last = Some(continued(under_last.as_deref(), more));
-    }
     Ok(Shape {
         ranges,
-        tail,
+        tail: above,
         records: records.into_iter().cloned().collect(),
         more,
         opened,
@@ -434,21 +750,37 @@ fn run_label(first: u32, last: u32, reason: &str) -> Option<Arc<str>> {
     Some(format!("\u{22ef} {count} hidden \u{b7} {lines} \u{b7} {reason}").into())
 }
 
-/// The label under the last record that shows, which counts the `more` records
-/// of the result that follow it.
+/// The words of the label under the last record that shows, which count the
+/// `more` records of the result that follow it.
 ///
-/// The count joins `run`, the label of the lines hidden under that record. A
-/// sort can show a record last that stands right above another shown part in
-/// the text, with no lines to hide between them, and the count then stands
-/// alone.
-fn continued(run: Option<&str>, more: usize) -> Arc<str> {
+/// The count follows `reason`, why the lines under that record hide. A sort
+/// can show a record last that stands right above another shown part in the
+/// text, with no lines to hide between them, and the count then stands alone.
+fn continued(reason: &str, more: usize) -> Past {
     let below = match more {
         1 => "1 more match below".to_string(),
         _ => format!("{} more matches below", cell_text::grouped(more)),
     };
-    match run {
-        Some(run) => format!("{run} \u{b7} and {below}").into(),
-        None => format!("\u{22ef} {below}").into(),
+    Past {
+        reason: format!("{reason} \u{b7} and {below}"),
+        alone: format!("\u{22ef} {below}"),
+    }
+}
+
+/// The words of the label under the last record a `set`'s preview shows,
+/// which count the `more` writes of the records past the page.
+///
+/// The count stands in place of the reason of the lines hidden under that
+/// record. Those lines hold the written records past the page as well as the
+/// records the query did not match.
+fn more_edits(more: usize) -> Past {
+    let edits = match more {
+        1 => "1 more edit in the preview".to_string(),
+        _ => format!("{} more edits in the preview", cell_text::grouped(more)),
+    };
+    Past {
+        alone: format!("\u{22ef} {edits}"),
+        reason: edits,
     }
 }
 
@@ -456,6 +788,16 @@ fn continued(run: Option<&str>, more: usize) -> Arc<str> {
 fn lines_of(doc: &Doc, bytes: &Range<usize>) -> (u32, u32) {
     let end = bytes.end.max(bytes.start + 1) - 1;
     (doc.position(bytes.start).0, doc.position(end).0)
+}
+
+/// The byte where `record` opens, which the notes of its first line stand at.
+///
+/// That is its opening bracket, or the start of its entry for a record with
+/// none, such as a YAML mapping.
+fn opening_byte(record: &NodeRef) -> usize {
+    record
+        .open_bracket()
+        .map_or(record.entry_span().start, |open| open.start)
 }
 
 /// The marks the query lays over `shape`, a shape of its last run's rows of
@@ -489,12 +831,7 @@ fn marks(
         .records
         .iter()
         .filter(|record| record.parent().is_some())
-        .map(|record| {
-            let at = record
-                .open_bracket()
-                .map_or(record.entry_span().start, |open| open.start);
-            (at, record.path())
-        });
+        .map(|record| (opening_byte(record), record.path()));
     let mut found: Vec<(usize, String)> = opening.into_iter().chain(paths).collect();
     found.sort_unstable_by_key(|(at, _)| *at);
     let grounds = tested(&shape.records, chips, &snapshot.visible_text);
@@ -587,7 +924,7 @@ fn reach(record: &NodeRef, column: &str) -> Option<NodeRef> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Shape, Whole, lines_of, marks, shape};
+    use super::{Preview, Shape, Whole, gaps, lines_of, marks, preview, shape};
     use crate::{
         buffer::{BufferId, TextBuffer},
         line_marks::NoteKind,
@@ -601,7 +938,9 @@ mod tests {
             Doc,
             json::{self, Dialect},
         },
-        source::Row,
+        plan,
+        run::{self, Event},
+        source::{Catalog, DocRelation, Relation, Row, SourceError, SourceName, SourceOption},
         syntax::parser,
         value::Value,
     };
@@ -611,6 +950,12 @@ mod tests {
     /// [`PAID`] with the paid orders sorted by their totals, highest first.
     const SORTED: &str = "filter status == \"paid\"\nsort {-total}";
 
+    /// [`PAID`] with each paid order's status set to shipped.
+    const SHIPPED: &str = "filter status == \"paid\" | set many:true {status = \"shipped\"}";
+
+    /// A `set` of each record of a [`statuses`] text whose `s` is `a`.
+    const WRITE_A: &str = "filter s == \"a\" | set many:true {s = \"c\"}";
+
     /// The lines of each range of a shape, from 1, each range's label, and
     /// the label under the last.
     type Lines = (Vec<(u32, u32)>, Vec<Option<String>>, Option<String>);
@@ -618,6 +963,34 @@ mod tests {
     /// The notes of a mark layer, each with its line from 1, its grounds, and
     /// its stamp.
     type Layer = (Vec<(u32, String)>, Vec<(Range<usize>, NoteKind)>, u64);
+
+    /// What a `set`'s preview shows: the [`Lines`] of its shape, each value it
+    /// previews with the text the value becomes, each note with its line from
+    /// 1, and the line of each sign.
+    type Previewed = (
+        Lines,
+        Vec<(Range<usize>, String)>,
+        Vec<(u32, NoteKind, String)>,
+        Vec<u32>,
+    );
+
+    /// A catalog that answers its document to a query with no `from`, as a
+    /// table over its own file does.
+    struct Own(Arc<Doc>);
+
+    impl Catalog for Own {
+        fn implied(&self) -> Option<Arc<dyn Relation>> {
+            Some(Arc::new(DocRelation(Arc::clone(&self.0))))
+        }
+
+        fn resolve(
+            &self,
+            _: SourceName<'_>,
+            _: &[SourceOption],
+        ) -> Result<Arc<dyn Relation>, SourceError> {
+            Err(SourceError::Unknown)
+        }
+    }
 
     fn read(text: &str) -> Arc<Doc> {
         json::read("orders.json", text.into(), Dialect::Json)
@@ -644,7 +1017,11 @@ mod tests {
     /// The [`Lines`] of the shape that `rows` show of `doc`, at most `cap`
     /// records of them, under a filter.
     fn lines(doc: &Arc<Doc>, rows: &[Row], cap: usize) -> Lines {
-        let Shape { ranges, tail, .. } = shape(rows, doc, true, cap).expect("a shape");
+        shown_lines(doc, shape(rows, doc, true, cap).expect("a shape"))
+    }
+
+    /// The [`Lines`] of `shape`, a shape of `doc`'s text.
+    fn shown_lines(doc: &Arc<Doc>, Shape { ranges, tail, .. }: Shape) -> Lines {
         let label = |label: Option<&str>| label.map(str::to_owned);
         (
             ranges
@@ -681,6 +1058,7 @@ mod tests {
             shown: records.len(),
             total: doc.record_count(),
             sourced: true,
+            edits: None,
         };
         let snapshot = TextBuffer::with_text(BufferId::new(0), text).snapshot;
         let layer = marks(&shape, &chips, &facts, &doc, &snapshot, (0, 0, 1));
@@ -700,6 +1078,63 @@ mod tests {
             })
             .collect();
         (notes, grounds, layer.stamp)
+    }
+
+    /// The [`Previewed`] of a run of `query`, which ends in `set`, over
+    /// `text`, read as `orders.json`, with at most `cap` written records.
+    fn previewed(text: &str, query: &str, cap: usize) -> Previewed {
+        let doc = read(text);
+        let plan = plan::plan(&parser::parse(query).node, &Own(Arc::clone(&doc)))
+            .expect("the query plans");
+        let Some(Event::Done(summary)) = run::run(&plan).last() else {
+            panic!("{query:?} ends without Done");
+        };
+        let write = summary.write.expect("the query ends in set");
+        let Preview {
+            shape,
+            values,
+            notes,
+            signs,
+        } = preview(&write, &gaps(&doc, &write, &plan), &doc, cap);
+
+        let line = |at| doc.position(at).0;
+        (
+            shown_lines(&doc, shape.expect("a shape")),
+            values
+                .into_iter()
+                .map(|(range, text)| (range, text.to_string()))
+                .collect(),
+            notes
+                .into_iter()
+                .map(|(at, kind, text)| (line(at), kind, text))
+                .collect(),
+            signs.into_iter().map(|span| line(span.start)).collect(),
+        )
+    }
+
+    /// A JSON array of a record on each line, each holding `s` with one of
+    /// `values`.
+    fn statuses(values: &[&str]) -> String {
+        let records: Vec<String> = values
+            .iter()
+            .map(|value| format!("  {{\"s\": \"{value}\"}}"))
+            .collect();
+        format!("[\n{}\n]", records.join(",\n"))
+    }
+
+    /// Each span of `word` in `text`, with the text `to` it previews as.
+    fn spans(text: &str, word: &str, to: &str) -> Vec<(Range<usize>, String)> {
+        text.match_indices(word)
+            .map(|(at, word)| (at..at + word.len(), to.to_string()))
+            .collect()
+    }
+
+    fn edit(line: u32, text: &str) -> (u32, NoteKind, String) {
+        (line, NoteKind::Edit, text.to_string())
+    }
+
+    fn unmatched(line: u32, reason: &str) -> (u32, NoteKind, String) {
+        (line, NoteKind::Quiet, format!("not matched: {reason}"))
     }
 
     #[test]
@@ -1070,6 +1505,154 @@ mod tests {
                 stamp(PAID) == stamp("filter total > 0"),
             ],
             [true, false, false],
+        );
+    }
+
+    /// A `set` previews each value it writes as the value it becomes, notes
+    /// what each was, and signs its line. The record between the two it
+    /// writes shows with the condition it fails, so no line hides.
+    #[test]
+    fn a_set_previews_each_written_value_and_notes_was() {
+        assert_eq!(
+            previewed(ORDERS_JSON, SHIPPED, 200),
+            (
+                (
+                    vec![(1, 1), (2, 3), (4, 5), (6, 8), (9, 9)],
+                    vec![None; 5],
+                    None
+                ),
+                spans(ORDERS_JSON, "\"paid\"", "\"shipped\""),
+                vec![
+                    edit(2, "was \"paid\""),
+                    unmatched(4, "status is \"refunded\""),
+                    edit(6, "was \"paid\""),
+                ],
+                vec![2, 6],
+            ),
+        );
+    }
+
+    /// Three unmatched records between two written ones show, each noting the
+    /// condition it fails. Four hide as not matched.
+    #[test]
+    fn a_long_run_of_unmatched_records_hides() {
+        let [three, four] = [3, 4].map(|run| {
+            let records: Vec<&str> = ["a"]
+                .into_iter()
+                .chain(vec!["b"; run])
+                .chain(["a"])
+                .collect();
+            statuses(&records)
+        });
+        let was = |line| edit(line, "was \"a\"");
+        let b = |line| unmatched(line, "s is \"b\"");
+
+        assert_eq!(
+            [
+                previewed(&three, WRITE_A, 200),
+                previewed(&four, WRITE_A, 200)
+            ],
+            [
+                (
+                    (
+                        (1..=7).map(|line| (line, line)).collect(),
+                        vec![None; 7],
+                        None
+                    ),
+                    spans(&three, "\"a\"", "\"c\""),
+                    vec![was(2), b(3), b(4), b(5), was(6)],
+                    vec![2, 6],
+                ),
+                (
+                    (
+                        vec![(1, 1), (2, 2), (7, 7), (8, 8)],
+                        vec![
+                            None,
+                            None,
+                            hidden("4 hidden \u{b7} lines 3\u{2013}6 \u{b7} not matched"),
+                            None
+                        ],
+                        None
+                    ),
+                    spans(&four, "\"a\"", "\"c\""),
+                    vec![was(2), was(7)],
+                    vec![2, 7],
+                ),
+            ],
+        );
+    }
+
+    /// The writes of the records past the page count in the label under the
+    /// last record that shows, in place of the reason its hidden lines read.
+    /// A record between two writes past the page stays hidden.
+    #[test]
+    fn writes_past_the_page_read_in_the_last_label() {
+        let text = statuses(&["a", "b", "a", "a"]);
+        let first = |mut spans: Vec<(Range<usize>, String)>| {
+            spans.truncate(1);
+            spans
+        };
+
+        assert_eq!(
+            [
+                previewed(ORDERS_JSON, SHIPPED, 1),
+                previewed(&text, WRITE_A, 1)
+            ],
+            [
+                (
+                    (
+                        vec![(1, 1), (2, 3), (9, 9)],
+                        vec![
+                            None,
+                            None,
+                            hidden(
+                                "5 hidden \u{b7} lines 4\u{2013}8 \u{b7} 1 more edit in the preview"
+                            )
+                        ],
+                        None
+                    ),
+                    first(spans(ORDERS_JSON, "\"paid\"", "\"shipped\"")),
+                    vec![edit(2, "was \"paid\"")],
+                    vec![2],
+                ),
+                (
+                    (
+                        vec![(1, 1), (2, 2), (6, 6)],
+                        vec![
+                            None,
+                            None,
+                            hidden(
+                                "3 hidden \u{b7} lines 3\u{2013}5 \u{b7} 2 more edits in the preview"
+                            )
+                        ],
+                        None
+                    ),
+                    first(spans(&text, "\"a\"", "\"c\"")),
+                    vec![edit(2, "was \"a\"")],
+                    vec![2],
+                ),
+            ],
+        );
+    }
+
+    /// A write that adds a key previews no value. It notes the text it adds
+    /// on its record's first line, on one row and cut to 40 characters, and
+    /// signs that line.
+    #[test]
+    fn a_write_that_adds_a_key_notes_what_it_adds() {
+        let adds = |coupon: &str| {
+            let query = format!("filter status == \"refunded\" | set {{coupon = \"{coupon}\"}}");
+            let (_, values, notes, signs) = previewed(ORDERS_JSON, &query, 200);
+            (values, notes, signs)
+        };
+        let noted = |text: &str| (vec![], vec![edit(4, text)], vec![4]);
+
+        assert_eq!(
+            [adds("X"), adds("A long coupon code that runs past the cut")],
+            [
+                noted("adds \"coupon\": \"X\""),
+                noted("adds \"coupon\": \"A long coupon code that runs\u{2026}"),
+            ],
         );
     }
 }

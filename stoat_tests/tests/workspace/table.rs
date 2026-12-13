@@ -880,6 +880,12 @@ const PAID: &str = "filter status == \"paid\"";
 /// A filter that keeps the one refunded order of [`ORDERS_JSON`].
 const REFUNDED: &str = "filter status == \"refunded\"";
 
+/// [`PAID`] with each paid order's status set to shipped.
+const SHIPPED: &str = "filter status == \"paid\" | set many:true {status = \"shipped\"}";
+
+/// [`REFUNDED`] with the refunded order's status and total written over.
+const VOIDED: &str = "filter status == \"refunded\" | set {status = \"void\", total = 0}";
+
 /// The lines View Format lays the paid orders of [`ORDERS_JSON`] out in, a key
 /// a line, with their notes, around the row that counts the refunded order's
 /// lines. The query's notes stand on the opening lines of the array and of
@@ -984,6 +990,9 @@ fn a_hosted_query_runs_while_parked() {
 /// A hosted query's last run counts the rows it kept and the file's records,
 /// and says whether each row is one of those records, which a group's rows
 /// and an `at`'s values inside the records are not.
+///
+/// A run that ends in `set` counts the records it writes and its writes, here
+/// two values of one record.
 #[test]
 fn query_facts_count_rows_and_records() {
     let facts = |query: &str| {
@@ -998,16 +1007,28 @@ fn query_facts_count_rows_and_records() {
             shown,
             total: 3,
             sourced,
+            edits: None,
         })
     };
 
     assert_eq!(
-        [PAID, "sort {-total}", "group {status} (take 1)", "at items"].map(facts),
+        [
+            PAID,
+            "sort {-total}",
+            "group {status} (take 1)",
+            "at items",
+            VOIDED
+        ]
+        .map(facts),
         [
             kept(true, false, 2, true),
             kept(false, true, 3, true),
             kept(false, false, 2, false),
             kept(false, false, 6, false),
+            kept(true, false, 1, true).map(|facts| QueryFacts {
+                edits: Some(2),
+                ..facts
+            }),
         ],
     );
 }
@@ -1048,6 +1069,7 @@ fn a_run_in_flight_keeps_the_last_query_facts() {
             shown,
             total: 3,
             sourced: true,
+            edits: None,
         })
     };
 
@@ -1574,6 +1596,43 @@ fn a_tail_deleted_under_a_shape_drops_its_record() {
     h.settle();
 
     assert_eq!(tails_once_cleared(&mut h, editor), (vec![], "]".to_owned()));
+}
+
+/// A query that ends in `set` draws each value it writes as the value it
+/// becomes, with what the value was after its line, and notes the refunded
+/// order between the two it writes as not matched. The buffer's text and
+/// version stay as they were.
+#[test]
+fn a_set_preview_leaves_the_buffer_untouched() {
+    let file = |h: &TestHarness, buffer| {
+        let ws = h.stoat.active_workspace();
+        let text = ws.buffers.get(buffer).expect("the file");
+        let text = text.read().expect("poisoned");
+        (text.rope().to_string(), text.version())
+    };
+    let (mut h, editor, buffer) = hosted_query(SHIPPED);
+    let before = file(&h, buffer);
+    h.resize(160, 30);
+    h.stoat.settings.editor_line_numbers = Some(LineNumbers::Absolute);
+    h.advance_clock(table::TABLE_RUN_DEBOUNCE);
+    h.settle();
+    let shipped = |n: usize| {
+        let line = ORDERS_JSON
+            .lines()
+            .nth(n - 1)
+            .expect("a line of the orders");
+        let written = guided(&line.replace("\"paid\"", "\"shipped\""));
+        (n.to_string(), format!("{written}   was \"paid\""))
+    };
+    let mut rows = whole_rows();
+    rows[1] = shipped(2);
+    rows[3] = order_row(4, "   not matched: status is \"refunded\"");
+    rows[5] = shipped(6);
+
+    assert_eq!(
+        (file(&h, buffer), text_rows(&mut h, editor)),
+        (before, rows)
+    );
 }
 
 /// A reshaped array of more than 200 items draws none of its list tail's
