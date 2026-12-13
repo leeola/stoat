@@ -3,6 +3,7 @@ mod action_handlers_diff_nav;
 mod action_handlers_review;
 mod action_handlers_review_walk;
 mod conflict_session;
+mod data_diff;
 mod diff_changes;
 mod diff_warm;
 mod render_conflict_view;

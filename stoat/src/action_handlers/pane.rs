@@ -1,5 +1,6 @@
 use crate::{
     app::{Stoat, UpdateEffect, raise_detached_window},
+    buffer::BufferId,
     buffer_lifecycle,
     editor_state::EditorId,
     jumplist,
@@ -196,6 +197,7 @@ pub(super) fn refuses_on_float(stoat: &mut Stoat, what: &str) -> bool {
 enum FullWindowScreen {
     Commits,
     Conflict,
+    DataDiff,
     Diff,
     DiffChanges,
 }
@@ -203,12 +205,12 @@ enum FullWindowScreen {
 /// Close the full-window screen in the focused pane, and report whether one was
 /// there.
 ///
-/// The diff view, the commits list, the changes view, and the conflict view
-/// each widen their pane over the tab, and the diff view includes a latched
-/// review pane and a pair diff. A split beside such a screen or a focus move
-/// off it leaves the screen narrow in a layout it was not drawn for. So a
-/// layout action on a screen closes the screen, reports it in the status row,
-/// and does nothing else.
+/// The diff view, the commits list, the changes view, a data diff, and the
+/// conflict view each widen their pane over the tab, and the diff view
+/// includes a latched review pane and a pair diff. A split beside such a
+/// screen or a focus move off it leaves the screen narrow in a layout it was
+/// not drawn for. So a layout action on a screen closes the screen, reports it
+/// in the status row, and does nothing else.
 ///
 /// One layer closes per press. A diff opened from a commits list returns to the
 /// list, as the commits command peels it, and the next press closes the list.
@@ -224,6 +226,10 @@ pub(super) fn close_full_window_screen(stoat: &mut Stoat) -> bool {
         FullWindowScreen::Conflict => {
             super::conflict_view::close_conflict(stoat);
             "conflict view closed"
+        },
+        FullWindowScreen::DataDiff => {
+            super::review::toggle_diff_view(stoat);
+            "diff closed"
         },
         FullWindowScreen::Diff => {
             close_diff_screen(stoat);
@@ -248,6 +254,7 @@ fn focused_screen(ws: &Workspace) -> Option<FullWindowScreen> {
     match pane.view {
         View::Commits(_) => Some(FullWindowScreen::Commits),
         View::DiffChanges(_) => Some(FullWindowScreen::DiffChanges),
+        View::DataDiff(_) => Some(FullWindowScreen::DataDiff),
         View::Editor(id) => {
             let editor = ws.editors.get(id)?;
             if editor.conflict_view.is_some() {
@@ -292,6 +299,15 @@ fn close_diff_screen(stoat: &mut Stoat) {
         return;
     }
     super::review::toggle_diff_view(stoat);
+}
+
+/// A fresh editor over `buffer`, or a scratch editor when the buffer is gone.
+fn buffer_editor_view(ws: &mut Workspace, executor: Executor, buffer: BufferId) -> View {
+    let Some(shared) = ws.buffers.get(buffer) else {
+        return scratch_editor_view(ws, executor);
+    };
+    let editor = ws.seeded_editor(buffer, shared, executor);
+    View::Editor(ws.editors.insert(editor))
 }
 
 /// Closes a specific pane by id and disposes its backing view state. Returns
@@ -553,18 +569,25 @@ pub fn split_pane(stoat: &mut Stoat, axis: Axis) -> UpdateEffect {
             Some((database @ TableSource::Database { .. }, name)) => {
                 View::Table(table::insert_table(ws, executor, database, name, None))
             },
-            Some((TableSource::File { buffer, .. }, _)) => match ws.buffers.get(buffer) {
-                Some(shared) => {
-                    let editor = ws.seeded_editor(buffer, shared, executor);
-                    View::Editor(ws.editors.insert(editor))
-                },
-                None => scratch_editor_view(ws, executor),
-            },
+            Some((TableSource::File { buffer, .. }, _)) => buffer_editor_view(ws, executor, buffer),
             None => scratch_editor_view(ws, executor),
         };
         ws.panes.pane_mut(new_pane_id).view = view;
         if let Some(table) = ws.tables.get_mut(source) {
             table.mode = "normal".into();
+        }
+        return UpdateEffect::Redraw;
+    }
+    // A data diff belongs to one pane too. Its split gets an editor over the
+    // diff's buffer, as a file's table splits.
+    if let View::DataDiff(source) = ws.panes.pane(new_pane_id).view {
+        let view = match ws.data_diffs.get(source).map(|state| state.buffer) {
+            Some(buffer) => buffer_editor_view(ws, executor, buffer),
+            None => scratch_editor_view(ws, executor),
+        };
+        ws.panes.pane_mut(new_pane_id).view = view;
+        if let Some(state) = ws.data_diffs.get_mut(source) {
+            state.mode = "normal".into();
         }
         return UpdateEffect::Redraw;
     }

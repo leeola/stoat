@@ -853,11 +853,11 @@ pub fn pane_predicate(ws: &Workspace) -> Option<&'static str> {
 ///
 /// App screens are not editor modes. They are derived from the session state
 /// that already tracks them, resolved in the precedence order conflict > diff >
-/// reword > rebase_conflict > rebase > commits > table > file so that a screen
-/// stacked over another (a diff opened from the commit list, a reword paused
-/// mid-rebase) reports the topmost one. `table` is a focused table view, and
-/// `file` is any focused editor with no screen over it. The value is absent
-/// when nothing is focused.
+/// reword > rebase_conflict > rebase > commits > data_diff > table > file so
+/// that a screen stacked over another (a diff opened from the commit list, a
+/// reword paused mid-rebase) reports the topmost one. `data_diff` is a focused
+/// data diff, `table` is a focused table view, and `file` is any focused
+/// editor with no screen over it. The value is absent when nothing is focused.
 pub fn view_predicate(ws: &Workspace) -> Option<&'static str> {
     // The conflict resolve view is a swapped-in scratch editor with
     // `conflict_view` set rather than a pane variant of its own.
@@ -894,6 +894,9 @@ pub fn view_predicate(ws: &Workspace) -> Option<&'static str> {
     }
     if matches!(focused_view(ws), Some(View::Commits(_))) {
         return Some("commits");
+    }
+    if matches!(focused_view(ws), Some(View::DataDiff(_))) {
+        return Some("data_diff");
     }
     if matches!(focused_view(ws), Some(View::Table(_))) {
         return Some("table");

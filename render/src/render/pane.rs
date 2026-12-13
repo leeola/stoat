@@ -4,7 +4,7 @@ use crate::render::{
     chrome::{self, LabeledRing},
     commit_message,
     commit_tray::{self, TrayLook},
-    commits,
+    commits, data_diff,
     data_strip::{self, StripModel},
     diff_changes::{self, MergeNote},
     editor::{editor_cursor_position, render_editor_with_overlay, split_minimap_strip},
@@ -47,6 +47,7 @@ use stoat_state::{
     buffer_registry::{BufferRegistry, ReadOnly},
     cell_text,
     conflict_session::{ConflictLabels, ConflictLayout, ConflictPosition},
+    data_diff::{DataDiffId, DataDiffState},
     data_view::{DataFormat, DataKind, Presentation},
     diff_changes::{DiffChangesId, DiffChangesState, ExcerptStats},
     diff_map::{MarkKind, MarkState},
@@ -152,6 +153,7 @@ pub(crate) fn render_pane(
         commit_lists,
         diff_changes_views,
         tables,
+        data_diffs,
     } = ctx;
 
     // The frame blanks to the window ground, and a view paints only the cells
@@ -469,6 +471,13 @@ pub(crate) fn render_pane(
                     undercurls: &mut *undercurls,
                 };
                 table_view::render_table(pane, is_focused, state, ctx, frame, buf, scene);
+            }
+            dim_pane(pane.area, is_focused, frame, buf);
+            return;
+        },
+        View::DataDiff(id) => {
+            if let Some(state) = data_diffs.get_mut(*id) {
+                data_diff::render(content_area, is_focused, buffers, state, frame, buf, scene);
             }
             dim_pane(pane.area, is_focused, frame, buf);
             return;
@@ -1897,6 +1906,7 @@ pub(crate) fn status_row(
     terms: &SlotMap<TermId, TermSession>,
     changes: &mut SlotMap<DiffChangesId, DiffChangesState>,
     tables: &SlotMap<TableId, TableState>,
+    data_diffs: &SlotMap<DataDiffId, DataDiffState>,
 ) -> StatusRow {
     if area.width == 0 || area.height == 0 || matches!(pane.view, View::Commits(_)) {
         return StatusRow::default();
@@ -1916,7 +1926,7 @@ pub(crate) fn status_row(
     };
     let runs = status_segments(
         &pane.view, is_focused, blame, area, sides, layout, frame, editors, buffers, terms,
-        changes, tables,
+        changes, tables, data_diffs,
     );
     StatusRow { runs }
 }
@@ -2053,12 +2063,14 @@ pub(crate) fn pane_status_cells(
     terms: &SlotMap<TermId, TermSession>,
     changes: &mut SlotMap<DiffChangesId, DiffChangesState>,
     tables: &SlotMap<TableId, TableState>,
+    data_diffs: &SlotMap<DataDiffId, DataDiffState>,
     badge: Option<u32>,
     blame: bool,
 ) -> PaneStatusCells {
     let sides = sides_layout(view, content, frame, editors);
     let mut runs = status_segments(
-        view, is_focused, blame, area, sides, None, frame, editors, buffers, terms, changes, tables,
+        view, is_focused, blame, area, sides, None, frame, editors, buffers, terms, changes,
+        tables, data_diffs,
     );
 
     if let (Some(digit), Some(first)) = (badge, runs.first_mut()) {
@@ -2963,6 +2975,7 @@ fn status_segments(
     terms: &SlotMap<TermId, TermSession>,
     changes: &mut SlotMap<DiffChangesId, DiffChangesState>,
     tables: &SlotMap<TableId, TableState>,
+    data_diffs: &SlotMap<DataDiffId, DataDiffState>,
 ) -> Vec<StatusRun> {
     let theme = frame.theme;
     let bar_style = if is_focused {
@@ -3066,7 +3079,9 @@ fn status_segments(
         }
     }
 
-    let status = pane_status_info(view, frame, editors, buffers, terms, changes, tables);
+    let status = pane_status_info(
+        view, frame, editors, buffers, terms, changes, tables, data_diffs,
+    );
     let cursor_pos = status.cursor_pos;
     let place = status
         .table
@@ -4831,6 +4846,7 @@ pub(crate) fn screen_segment(
     Some((label, color))
 }
 
+#[allow(clippy::too_many_arguments)]
 fn pane_status_info(
     view: &View,
     frame: FrameCtx<'_>,
@@ -4839,6 +4855,7 @@ fn pane_status_info(
     terms: &SlotMap<TermId, TermSession>,
     changes: &SlotMap<DiffChangesId, DiffChangesState>,
     tables: &SlotMap<TableId, TableState>,
+    data_diffs: &SlotMap<DataDiffId, DataDiffState>,
 ) -> PaneStatusInfo {
     let owned = |name: &str| PaneStatusInfo {
         filename: Some(name.to_string()),
@@ -4874,6 +4891,21 @@ fn pane_status_info(
         View::Table(id) => match tables.get(*id) {
             Some(table) => table_status_info(table, buffers),
             None => owned("[table]"),
+        },
+        View::DataDiff(id) => {
+            let state = data_diffs.get(*id);
+            let filename = match state.and_then(|state| buffers.path_for(state.buffer)) {
+                Some(path) => stoat_state::paths::display_relative_with_home(
+                    path,
+                    frame.workspace_root,
+                    frame.home,
+                ),
+                None => state.map_or_else(|| "[diff]".to_string(), |state| state.name.clone()),
+            };
+            PaneStatusInfo {
+                filename: Some(filename),
+                ..Default::default()
+            }
         },
         View::DiffChanges(id) => match changes.get(*id).and_then(|state| state.focused_excerpt()) {
             Some(excerpt) => editor_status_info(

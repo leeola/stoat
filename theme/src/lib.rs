@@ -1565,6 +1565,22 @@ pub mod scope {
     /// A foreground stripes the background with a 135 degree hatch in that
     /// color under stoatty, and fills the cells solid in a plain terminal.
     pub const DIFF_ABSENT: &str = "diff.absent";
+    /// The half of a Table Diff row that holds a record only the working copy
+    /// has, as its text (foreground) on its fill (background).
+    pub const DIFF_DATA_ROW_ADDED: &str = "diff.data.row.added";
+    /// The half of a Table Diff row that holds a record only the base has, as
+    /// its text (foreground) on its fill (background).
+    pub const DIFF_DATA_ROW_REMOVED: &str = "diff.data.row.removed";
+    /// A changed cell of a Table Diff's working half.
+    pub const DIFF_DATA_CELL_ADDED: &str = "diff.data.cell.added";
+    /// A changed cell of a Table Diff's base half.
+    pub const DIFF_DATA_CELL_REMOVED: &str = "diff.data.cell.removed";
+    /// The chip that shows the column a Table Diff matches rows on, and the
+    /// foreground of the `key` tag on that column's header.
+    pub const DIFF_DATA_KEY: &str = "diff.data.key";
+    /// The foreground of a Table Diff's changed-rows count and of the dot on a
+    /// touched column's header.
+    pub const DIFF_DATA_TOUCHED: &str = "diff.data.touched";
     /// The fill of the row an editor draws for a run of lines its shown ranges
     /// hide, across the whole pane.
     ///

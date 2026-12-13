@@ -29,7 +29,7 @@ pub use stoat_state::{
     attach, auto_reload, badge, blame, buffer, buffer_lifecycle, buffer_registry, claude_plugin,
     cli_spec, code_index, code_search, command_palette, commit_context, commit_graph, commit_list,
     commit_message, commit_picker, commit_preview, completion, conflict_session, cursor_motion,
-    data_view, debounce, default_mouse_capture_policy, diagnostic_spans, diagnostics,
+    data_diff, data_view, debounce, default_mouse_capture_policy, diagnostic_spans, diagnostics,
     diagnostics_picker, diff, diff_cache, diff_changes, diff_map, diff_render_cli, diff_warm,
     display_map, dump, editor_state, editor_view, file_content, file_finder, fuzzy, git_jobs,
     git_status, help, host, image_emit, input_history, input_parse, input_view, job_list, jobs,

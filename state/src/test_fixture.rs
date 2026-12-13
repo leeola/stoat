@@ -857,6 +857,57 @@ pub mod table {
                                  10249,2026-10-19,north,ermine mug,9,126.00,rue\n\
                                  10250,2026-10-04,east,stoat tee,11,264.00,kai\n";
 
+    /// The twenty sales rows the TableDiff board draws on its HEAD side,
+    /// orders 10241 through 10260.
+    pub const SALES_HEAD: &str = "order_id,date,region,product,qty,revenue,rep\n\
+                                  10241,2026-10-13,west,stoat tee,6,144.00,ada\n\
+                                  10242,2026-10-12,west,ermine mug,9,126.00,rue\n\
+                                  10243,2026-10-03,south,ermine mug,4,56.00,mo\n\
+                                  10244,2026-10-03,south,stoat tee,2,48.00,ada\n\
+                                  10245,2026-10-31,east,ermine mug,10,140.00,sol\n\
+                                  10246,2026-10-31,west,den lamp,11,649.00,rue\n\
+                                  10247,2026-10-02,east,whisker pen,10,62.50,ada\n\
+                                  10248,2026-10-10,south,stoat tee,9,216.00,lin\n\
+                                  10249,2026-10-19,north,ermine mug,9,126.00,rue\n\
+                                  10250,2026-10-04,east,stoat tee,11,264.00,kai\n\
+                                  10251,2026-10-23,west,den lamp,2,118.00,rue\n\
+                                  10252,2026-10-07,south,den lamp,1,59.00,sol\n\
+                                  10253,2026-10-25,north,whisker pen,9,56.25,mo\n\
+                                  10254,2026-10-12,north,whisker pen,10,62.50,lin\n\
+                                  10255,2026-10-03,north,stoat tee,3,72.00,rue\n\
+                                  10256,2026-10-24,south,burrow mat,8,308.00,kai\n\
+                                  10257,2026-10-04,south,ermine mug,10,140.00,lin\n\
+                                  10258,2026-10-30,south,stoat tee,6,144.00,mo\n\
+                                  10259,2026-10-25,north,ermine mug,1,14.00,kai\n\
+                                  10260,2026-10-20,south,burrow mat,12,462.00,rue\n";
+
+    /// The twenty sales rows the TableDiff board draws on its working side.
+    ///
+    /// Against [`SALES_HEAD`] it drops orders 10246 and 10256, changes two
+    /// cells of 10244 and one each of 10248 and 10252, and adds 10301 and
+    /// 10302 at the end.
+    pub const SALES_WORK: &str = "order_id,date,region,product,qty,revenue,rep\n\
+                                  10241,2026-10-13,west,stoat tee,6,144.00,ada\n\
+                                  10242,2026-10-12,west,ermine mug,9,126.00,rue\n\
+                                  10243,2026-10-03,south,ermine mug,4,56.00,mo\n\
+                                  10244,2026-10-03,south,stoat tee,4,96.00,ada\n\
+                                  10245,2026-10-31,east,ermine mug,10,140.00,sol\n\
+                                  10247,2026-10-02,east,whisker pen,10,62.50,ada\n\
+                                  10248,2026-10-10,east,stoat tee,9,216.00,lin\n\
+                                  10249,2026-10-19,north,ermine mug,9,126.00,rue\n\
+                                  10250,2026-10-04,east,stoat tee,11,264.00,kai\n\
+                                  10251,2026-10-23,west,den lamp,2,118.00,rue\n\
+                                  10252,2026-10-07,south,den lamp,1,59.00,rue\n\
+                                  10253,2026-10-25,north,whisker pen,9,56.25,mo\n\
+                                  10254,2026-10-12,north,whisker pen,10,62.50,lin\n\
+                                  10255,2026-10-03,north,stoat tee,3,72.00,rue\n\
+                                  10257,2026-10-04,south,ermine mug,10,140.00,lin\n\
+                                  10258,2026-10-30,south,stoat tee,6,144.00,mo\n\
+                                  10259,2026-10-25,north,ermine mug,1,14.00,kai\n\
+                                  10260,2026-10-20,south,burrow mat,12,462.00,rue\n\
+                                  10301,2026-11-01,west,den lamp,2,118.00,sol\n\
+                                  10302,2026-11-02,north,ermine mug,6,84.00,ada\n";
+
     /// The rows of [`SALES_CSV`] as the DuckDB table `main.sales`, one batch
     /// that makes the table with native column types, fills it, and comments
     /// it, as a database the sales file was imported into holds it.

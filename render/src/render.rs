@@ -18,6 +18,7 @@ pub mod completion;
 pub mod conflict;
 pub mod conflict_view;
 pub mod cursor_popup;
+pub(crate) mod data_diff;
 pub(crate) mod data_strip;
 pub(crate) mod diagnostics_picker;
 pub mod diff_changes;
@@ -103,6 +104,7 @@ use stoat_state::{
     buffer_registry::BufferRegistry,
     commit_list::{CommitListId, CommitListState},
     conflict_session::{self, ConflictPosition},
+    data_diff::{DataDiffId, DataDiffState},
     diff_changes::{DiffChangesId, DiffChangesState},
     editor_state::{EditorId, EditorState},
     host::git::HunkTallies,
@@ -256,6 +258,8 @@ pub(crate) struct PaneCtx<'a> {
     pub(crate) diff_changes_views: &'a mut SlotMap<DiffChangesId, DiffChangesState>,
     /// Every open table view, which a [`View::Table`] pane paints from.
     pub(crate) tables: &'a mut SlotMap<TableId, TableState>,
+    /// Every open data diff, which a [`View::DataDiff`] pane paints from.
+    pub(crate) data_diffs: &'a mut SlotMap<DataDiffId, DataDiffState>,
 }
 
 /// The workspace state a rebase, reword, or conflict screen paints from, as
@@ -1777,6 +1781,7 @@ pub fn frame(
                 commit_lists: &mut ws.commit_lists,
                 diff_changes_views: &mut ws.diff_changes_views,
                 tables: &mut ws.tables,
+                data_diffs: &mut ws.data_diffs,
             },
             frame,
             buf,
@@ -1913,6 +1918,7 @@ pub fn frame(
                 commit_lists: &mut ws.commit_lists,
                 diff_changes_views: &mut ws.diff_changes_views,
                 tables: &mut ws.tables,
+                data_diffs: &mut ws.data_diffs,
             },
             frame,
             buf,
@@ -1967,6 +1973,7 @@ pub fn frame(
                 commit_lists: &mut ws.commit_lists,
                 diff_changes_views: &mut ws.diff_changes_views,
                 tables: &mut ws.tables,
+                data_diffs: &mut ws.data_diffs,
             },
             frame,
             buf,
@@ -1994,6 +2001,7 @@ pub fn frame(
                     commit_lists: &mut ws.commit_lists,
                     diff_changes_views: &mut ws.diff_changes_views,
                     tables: &mut ws.tables,
+                    data_diffs: &mut ws.data_diffs,
                 },
                 frame,
                 buf,
@@ -2047,6 +2055,7 @@ pub fn frame(
                     commit_lists: &mut ws.commit_lists,
                     diff_changes_views: &mut ws.diff_changes_views,
                     tables: &mut ws.tables,
+                    data_diffs: &mut ws.data_diffs,
                 },
                 frame,
                 buf,
@@ -3147,6 +3156,7 @@ fn render_pane_status_row(
         commit_lists,
         diff_changes_views,
         tables,
+        data_diffs,
         ..
     } = ctx;
     if screen_over {
@@ -3177,6 +3187,7 @@ fn render_pane_status_row(
         terms,
         diff_changes_views,
         tables,
+        data_diffs,
     );
     pane::render_pane_status(pane, frame, editors, &status, buf, scene);
 }

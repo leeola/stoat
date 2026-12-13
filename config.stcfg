@@ -181,6 +181,12 @@ theme default_dark {
     diff.scope.separator.fg = muted;
     diff.reveal          = { fg: info, bg: subtle };
     diff.absent.bg       = subtle;
+    diff.data.row.added.fg   = success;
+    diff.data.row.removed.fg = danger;
+    diff.data.cell.added     = { fg: success, modifiers: [bold] };
+    diff.data.cell.removed   = { fg: danger, modifiers: [bold] };
+    diff.data.key.fg         = info;
+    diff.data.touched.fg     = accent;
     ui.hidden_run.bg       = subtle;
     ui.hidden_run.label.fg = muted;
 
@@ -368,6 +374,10 @@ theme ermine_night inherits default_dark {
     let tint_internal    = "#1b2a2d";
     let tint_filter      = "#29251b";
     let tint_sort        = "#1d2433";
+    let diff_cell_removed = "#4a2328";
+    let diff_cell_added   = "#25402a";
+    let diff_row_removed  = "#24191c";
+    let diff_row_added    = "#172119";
     let edit_ground      = "#2a3a26";
     let error_ground     = "#3a1e22";
     let tested_ground    = "#3a3220";
@@ -619,6 +629,12 @@ theme ermine_night inherits default_dark {
     diff.scope.separator.fg = disabled;
     diff.reveal      = { fg: info, bg: tint_reveal };
     diff.absent      = { fg: hatch, bg: base };
+    diff.data.row.added    = { fg: gray, bg: diff_row_added };
+    diff.data.row.removed  = { fg: gray, bg: diff_row_removed };
+    diff.data.cell.added   = { fg: text, bg: diff_cell_added, modifiers: [] };
+    diff.data.cell.removed = { fg: text, bg: diff_cell_removed, modifiers: [] };
+    diff.data.key          = { fg: info, bg: tint_internal };
+    diff.data.touched.fg   = accent;
     ui.hidden_run    = { fg: hatch, bg: base };
     ui.hidden_run.label.fg = dark_gray;
 
@@ -1974,6 +1990,9 @@ on key {
     view == table && table_focus == cell && mode == insert {
         Escape -> TableCellCancel() "cancel";
         Enter -> TableCellCommit() "write";
+    }
+    view == data_diff && mode == normal {
+        q -> DiffFiles() "close";
     }
     view == rebase && mode == normal {
         Escape -> AbortRebase();

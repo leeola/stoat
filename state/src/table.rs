@@ -102,13 +102,13 @@ pub mod write;
 pub(crate) const TABLE_CLOSED: &str = "Table (closed)";
 
 /// How many rows, from the first, a column's width measures.
-const WIDTH_SAMPLE: usize = 200;
+pub(crate) const WIDTH_SAMPLE: usize = 200;
 
 /// The narrowest a column draws, in cells.
-const MIN_WIDTH: u16 = 3;
+pub(crate) const MIN_WIDTH: u16 = 3;
 
 /// The widest a column draws, in cells.
-const MAX_WIDTH: u16 = 40;
+pub(crate) const MAX_WIDTH: u16 = 40;
 
 /// The most rows the Query Editor takes above the grid, or above the text it
 /// is hosted over, past which its text scrolls.

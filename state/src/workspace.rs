@@ -23,6 +23,7 @@ use crate::{
     commit_list::{CommitListId, CommitListSnap, CommitListState},
     commit_message::CommitWait,
     conflict_session::ConflictSession,
+    data_diff::{DataDiffId, DataDiffState},
     debounce::INDEX_EDIT_DEBOUNCE,
     diff_changes::{self, DiffChangesId, DiffChangesState},
     display_map::{CachedHighlightEndpoints, DisplayPoint, syntax_theme::SyntaxStyles},
@@ -398,6 +399,12 @@ pub struct Workspace {
     /// Held here rather than by a pane, as [`Self::diff_changes_views`] holds
     /// a changes view, so a table keeps its rows while no pane shows it.
     pub tables: SlotMap<TableId, TableState>,
+    /// Every data diff of the workspace, each a data file's diff in its own
+    /// shape.
+    ///
+    /// Held here rather than by a pane, as [`Self::tables`] holds a table, so
+    /// a parked tab's id stays valid while the tab is out of sight.
+    pub data_diffs: SlotMap<DataDiffId, DataDiffState>,
     /// The last document of each structured data file a view of the workspace
     /// reads, which every view over the file shares.
     pub structured: StructuredDocs,
@@ -665,6 +672,7 @@ impl Workspace {
             diff_changes_released: Vec::new(),
             diff_changes_epoch: 0,
             tables: SlotMap::with_key(),
+            data_diffs: SlotMap::with_key(),
             structured: StructuredDocs::default(),
             import_noticed: BTreeSet::new(),
             catalog_listings: HashMap::new(),
@@ -883,6 +891,29 @@ impl Workspace {
         self.tables.get_mut(id)
     }
 
+    /// The data diff the focused split pane shows, or `None` when focus sits
+    /// on a dock or the focused pane shows something else.
+    pub fn focused_data_diff_id(&self) -> Option<DataDiffId> {
+        let FocusTarget::SplitPane = self.focus else {
+            return None;
+        };
+        match self.panes.pane(self.panes.focus()).view {
+            View::DataDiff(id) => Some(id),
+            _ => None,
+        }
+    }
+
+    /// The state of the data diff the focused split pane shows.
+    pub fn focused_data_diff(&self) -> Option<&DataDiffState> {
+        self.data_diffs.get(self.focused_data_diff_id()?)
+    }
+
+    /// The state of the data diff the focused split pane shows, to change.
+    pub fn focused_data_diff_mut(&mut self) -> Option<&mut DataDiffState> {
+        let id = self.focused_data_diff_id()?;
+        self.data_diffs.get_mut(id)
+    }
+
     /// The editor that takes the keys of a pane that shows `editor`.
     ///
     /// The query [`table::hosted`] behind a Structured Text editor takes them
@@ -1033,6 +1064,7 @@ impl Workspace {
                 let noun = if files == 1 { "file" } else { "files" };
                 format!("\u{b1} changes \u{b7} {files} {noun}")
             },
+            View::DataDiff(_) => format!("\u{b1} {}", self.view_title(view)),
             _ => self.view_title(view),
         }
     }
@@ -1044,14 +1076,19 @@ impl Workspace {
     /// [`crate::file_tag::type_tag`], or shows such a file as a table, reads
     /// as the file's stem, then its extension as a suffix in the tag's scope.
     /// A gzip file's suffix holds both extensions, so `CHANGELOG.md.gz` reads
-    /// `CHANGELOG` then `.md.gz`. Every other tab reads as [`Self::tab_title`]
-    /// names it, with no suffix. So does a renamed tab, whose name is the
-    /// user's, and a diff view, whose title leads with `±`.
+    /// `CHANGELOG` then `.md.gz`. A data diff's tab reads the same with `±`
+    /// before the stem, as its title leads. Every other tab reads as
+    /// [`Self::tab_title`] names it, with no suffix. So does a renamed tab,
+    /// whose name is the user's, and a diff view, whose title leads with `±`.
     pub fn tab_label(&self, idx: usize) -> (String, Option<(String, &'static str)>) {
-        match self.tab_file(idx).and_then(crate::file_tag::tagged_name) {
-            Some(name) => (name.stem, Some((name.suffix, name.tag.scope))),
-            None => (self.tab_title(idx), None),
-        }
+        let Some(name) = self.tab_file(idx).and_then(crate::file_tag::tagged_name) else {
+            return (self.tab_title(idx), None);
+        };
+        let stem = match self.tab_focused_view(idx) {
+            Some(View::DataDiff(_)) => format!("\u{b1} {}", name.stem),
+            _ => name.stem,
+        };
+        (stem, Some((name.suffix, name.tag.scope)))
     }
 
     /// The conflict mark tab `idx` carries, or `None` for a tab whose file is
@@ -1084,24 +1121,21 @@ impl Workspace {
             .map(|_| TabConflictMark::Conflicted)
     }
 
-    /// The file the focused editor or table of tab `idx` shows, or `None` for a
-    /// renamed tab, a diff view, the conflict view, or a pane that is neither.
+    /// The file the focused editor, table, or data diff of tab `idx` shows, or
+    /// `None` for a renamed tab, a diff view, the conflict view, or a pane
+    /// that is none of those.
     ///
     /// The conflict view's tab names its session, so it takes no file's
     /// extension and no file's mark. A table's tab is its source file's, as
     /// the file's own editor's tab would be, since the grid is that file shown
-    /// as data. A database's table answers `None`, so its tab reads the
-    /// relation's name with no extension.
+    /// as data, and so is a data diff's. A database's table answers `None`, so
+    /// its tab reads the relation's name with no extension.
     fn tab_file(&self, idx: usize) -> Option<&Path> {
         if self.conflict_tab(idx).is_some() {
             return None;
         }
-        let tab = self.tabs.get(idx).filter(|tab| tab.name.is_none())?;
-        let tree = match idx == self.active_tab {
-            true => &self.panes,
-            false => tab.parked.as_ref()?,
-        };
-        match &tree.pane(tree.focus()).view {
+        self.tabs.get(idx).filter(|tab| tab.name.is_none())?;
+        match self.tab_focused_view(idx)? {
             View::Editor(id) => {
                 self.editors.get(*id).filter(|editor| !editor.diff_view)?;
                 self.editor_file(*id)
@@ -1109,8 +1143,19 @@ impl Workspace {
             View::Table(id) => self
                 .buffers
                 .path_for(self.tables.get(*id)?.source.buffer()?),
+            View::DataDiff(id) => self.buffers.path_for(self.data_diffs.get(*id)?.buffer),
             _ => None,
         }
+    }
+
+    /// The view the focused pane of tab `idx` shows, or `None` for an index
+    /// past the last tab.
+    fn tab_focused_view(&self, idx: usize) -> Option<&View> {
+        let tree = match idx == self.active_tab {
+            true => &self.panes,
+            false => self.tabs.get(idx)?.parked.as_ref()?,
+        };
+        Some(&tree.pane(tree.focus()).view)
     }
 
     /// The conflict session whose view tab `idx` shows, or `None` for a tab
@@ -1158,8 +1203,9 @@ impl Workspace {
     /// database file's name while it shows the database's catalog. A saved
     /// relation's view reads as the table a restore makes of it reads, which
     /// is the database file's name when the table held the catalog or the view
-    /// holds no relation, and the relation's qualified name otherwise. A run
-    /// pane names its kind, an image names its file, and a label reads `pane`.
+    /// holds no relation, and the relation's qualified name otherwise. A data
+    /// diff reads as its file's name. A run pane names its kind, an image
+    /// names its file, and a label reads `pane`.
     pub fn view_title(&self, view: &View) -> String {
         match view {
             View::Editor(id) => self
@@ -1186,6 +1232,10 @@ impl Workspace {
                 .as_ref()
                 .filter(|_| !catalog)
                 .map_or_else(|| paths::display_name(path), RelationRef::qualified),
+            View::DataDiff(id) => self
+                .data_diffs
+                .get(*id)
+                .map_or_else(|| "diff".to_string(), |state| state.name.clone()),
             View::Run(_) => "run".to_string(),
             View::Image { path, .. } => path
                 .file_name()
@@ -1280,8 +1330,11 @@ impl Workspace {
     }
 
     /// Whether any pane, in any tab, shows `editor_id`, a changes view holds
-    /// it as an excerpt, the parked one included, or a table covers it or holds
-    /// it as its query's editor or its cell editor.
+    /// it as an excerpt, the parked one included, a table covers it or holds
+    /// it as its query's editor or its cell editor, or a data diff covers it.
+    ///
+    /// A data diff over a table reaches that table's editor through the table,
+    /// which stays in the workspace while the diff covers it.
     pub fn editor_referenced(&self, editor_id: EditorId) -> bool {
         let in_pane = self.pane_trees().any(|tree| {
             tree.shown_panes()
@@ -1306,6 +1359,10 @@ impl Workspace {
                         .as_ref()
                         .is_some_and(|edit| edit.input.editor_id == editor_id)
             })
+            || self
+                .data_diffs
+                .values()
+                .any(|state| state.covered == Some(View::Editor(editor_id)))
     }
 
     /// Whether a pane in any tab, split, floating, or detached into a window, or
@@ -2579,6 +2636,13 @@ impl Workspace {
                         }
                     }
                 },
+                View::DataDiff(id) => {
+                    if let Some(state) = self.data_diffs.get(id)
+                        && !visible.contains(&state.buffer)
+                    {
+                        visible.push(state.buffer);
+                    }
+                },
                 View::Label(_)
                 | View::Run(_)
                 | View::Agent(_)
@@ -2869,6 +2933,7 @@ pub fn view_kind(view: &View) -> &'static str {
         View::Commits(_) => "commits",
         View::DiffChanges(_) => "diff_changes",
         View::Table(_) | View::Database { .. } => "table",
+        View::DataDiff(_) => "data_diff",
         View::Image { .. } => "image",
     }
 }

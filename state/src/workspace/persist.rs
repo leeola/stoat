@@ -369,35 +369,59 @@ impl WorkspaceStateV1 {
 }
 
 impl Workspace {
-    /// A copy of `tree` as a save writes it, with each table in a form a
-    /// restore can bring back.
+    /// A copy of `tree` as a save writes it, with each table and data diff in
+    /// a form a restore can bring back.
+    fn persisted_tree(&self, tree: &PaneTree) -> PaneTree {
+        let mut copy = tree.persisted_copy();
+        for (_, pane) in copy.all_panes_mut() {
+            if let Some(view) = self.saved_view(&pane.view) {
+                pane.view = view;
+            }
+        }
+        copy
+    }
+
+    /// The view a save writes in place of `view`, or `None` for a view that
+    /// saves as it is.
     ///
     /// A session saves no table, since a restore can run a table again. A
     /// file's table saves as the view it covers, whose buffer the restore
     /// reads again, or as the label a table id read back becomes when it
     /// covers nothing. A relation's table saves as a [`View::Database`] of its
     /// database and relation, which says whether the table holds the
-    /// database's catalog.
-    fn persisted_tree(&self, tree: &PaneTree) -> PaneTree {
-        let mut copy = tree.persisted_copy();
-        for (_, pane) in copy.all_panes_mut() {
-            let View::Table(id) = pane.view else {
-                continue;
-            };
-
-            let table = self.tables.get(id);
-            pane.view = match table.map(|table| (&table.source, table.catalog.is_some())) {
-                Some((TableSource::Database { path, relation }, catalog)) => View::Database {
-                    path: path.clone(),
-                    relation: relation.clone(),
-                    catalog,
+    /// database's catalog. A data diff saves as the view it covers saves, so a
+    /// restore shows the file's table again.
+    fn saved_view(&self, view: &View) -> Option<View> {
+        match view {
+            View::Table(id) => {
+                let table = self.tables.get(*id);
+                Some(
+                    match table.map(|table| (&table.source, table.catalog.is_some())) {
+                        Some((TableSource::Database { path, relation }, catalog)) => {
+                            View::Database {
+                                path: path.clone(),
+                                relation: relation.clone(),
+                                catalog,
+                            }
+                        },
+                        Some((TableSource::File { .. }, _)) | None => table
+                            .and_then(|table| table.covered.clone())
+                            .unwrap_or_else(|| View::Label(TABLE_CLOSED.into())),
+                    },
+                )
+            },
+            View::DataDiff(id) => Some(
+                match self
+                    .data_diffs
+                    .get(*id)
+                    .and_then(|state| state.covered.as_ref())
+                {
+                    Some(covered) => self.saved_view(covered).unwrap_or_else(|| covered.clone()),
+                    None => View::Label(TABLE_CLOSED.into()),
                 },
-                Some((TableSource::File { .. }, _)) | None => table
-                    .and_then(|table| table.covered.clone())
-                    .unwrap_or_else(|| View::Label(TABLE_CLOSED.into())),
-            };
+            ),
+            _ => None,
         }
-        copy
     }
 
     /// Build a serializable snapshot of everything the workspace currently
@@ -1126,9 +1150,9 @@ fn stale_replacement(view: &View) -> Option<View> {
     match view {
         View::Run(_) => Some(View::Label("Terminal (closed)".into())),
         View::Agent(_) => Some(View::Label("Agent (closed)".into())),
-        // A saved session shows a table's covered view in its place, so a
-        // table id read back refers to no table.
-        View::Table(_) => Some(View::Label(TABLE_CLOSED.into())),
+        // A saved session shows a table's or a data diff's covered view in its
+        // place, so an id of either read back refers to nothing.
+        View::Table(_) | View::DataDiff(_) => Some(View::Label(TABLE_CLOSED.into())),
         // Terminal, commits, and changes view panes survive the sweep with a
         // dead id. The app respawns a fresh shell, list, or changes view for
         // each after restore. See the terminal, commits, and diff_changes

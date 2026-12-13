@@ -149,6 +149,14 @@ pub fn dispose_view(ws: &mut Workspace, executor: &Executor, view: View, editors
                 dispose_view(ws, executor, covered, EditorDisposal::GcIfUnreferenced);
             }
         },
+        // The table the diff covered is reachable through the diff alone, so
+        // it goes too, as a table's covered editor does. A read in flight drops
+        // with the state.
+        View::DataDiff(id) => {
+            if let Some(covered) = ws.data_diffs.remove(id).and_then(|state| state.covered) {
+                dispose_view(ws, executor, covered, EditorDisposal::GcIfUnreferenced);
+            }
+        },
         // An image pane owns nothing to dispose. It holds a path and a size, as
         // a saved relation's view holds a path and a relation.
         View::Label(_) | View::Image { .. } | View::Database { .. } => {},
@@ -218,6 +226,7 @@ pub fn view_is_live(ws: &Workspace, view: Option<&View>) -> bool {
         Some(View::Commits(id)) => ws.commit_lists.contains_key(*id),
         Some(View::DiffChanges(id)) => ws.diff_changes_views.contains_key(*id),
         Some(View::Table(id)) => ws.tables.contains_key(*id),
+        Some(View::DataDiff(id)) => ws.data_diffs.contains_key(*id),
         // An image pane and a saved relation's view refer to nothing that goes
         // away.
         Some(View::Image { .. } | View::Database { .. }) => true,

@@ -2193,6 +2193,7 @@ impl EventLoop for Stoat {
         let diff_changes_stack = crate::diff_changes::pump_diff_changes_stack(self);
         let structured = crate::structured::pump(self);
         let tables = crate::table::pump_tables(self);
+        let data_diffs = crate::data_diff::pump_data_diffs(self);
         let widened_screen = action_handlers::pane::widen_focused_screen(self);
         let diff_nav_jump = crate::code_index::nav::pump_diff_nav_jump(self);
         let lsp = action_handlers::lsp::pump_all(self);
@@ -2241,6 +2242,7 @@ impl EventLoop for Stoat {
             || diff_changes_stack
             || structured
             || tables
+            || data_diffs
             || widened_screen
             || diff_nav_jump
             || lsp

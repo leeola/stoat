@@ -8,6 +8,7 @@ pub mod completion;
 pub(crate) mod conflict;
 pub mod conflict_view;
 mod data;
+mod data_diff;
 pub mod diff_changes;
 pub mod diff_nav;
 pub mod file;

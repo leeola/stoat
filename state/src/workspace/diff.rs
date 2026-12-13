@@ -447,7 +447,7 @@ impl DiffState {
 
     /// The base a diff job measures `path` against, its pair when it has one
     /// and [`Self::effective_base`] otherwise.
-    fn base_for(&self, path: &Path) -> Option<DiffBase> {
+    pub(crate) fn base_for(&self, path: &Path) -> Option<DiffBase> {
         match self.pairs.get(path) {
             Some(pair) => Some(DiffBase::Pair {
                 path: path.to_path_buf(),

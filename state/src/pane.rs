@@ -1,5 +1,6 @@
 use crate::{
     commit_list::CommitListId,
+    data_diff::DataDiffId,
     diff_changes::DiffChangesId,
     editor_state::{EditorId, EditorState},
     jumplist::{ChangeLanding, JumpList},
@@ -104,6 +105,12 @@ pub enum View {
     /// Its state lives in the workspace's `tables`, as a changes view's does,
     /// and holds the view it covers, which closing the table shows again.
     Table(TableId),
+    /// A data file's diff drawn in the file's own shape, two grids for a table
+    /// file, over the view it covers.
+    ///
+    /// Its state lives in the workspace's `data_diffs`, as a table's does, and
+    /// holds the view it covers, which closing the diff shows again.
+    DataDiff(DataDiffId),
     /// A DuckDB relation's table view as a saved session holds it, by its
     /// database's path and its relation, `None` for a database that held none.
     ///

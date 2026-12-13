@@ -590,6 +590,7 @@ fn emit_window_content(stoat: &mut Stoat, out: &mut Vec<u8>) -> Vec<Vec<u8>> {
                         commit_lists: &mut ws.commit_lists,
                         diff_changes_views: &mut ws.diff_changes_views,
                         tables: &mut ws.tables,
+                        data_diffs: &mut ws.data_diffs,
                     },
                     frame,
                     &mut buf,
@@ -702,6 +703,7 @@ fn emit_window_content(stoat: &mut Stoat, out: &mut Vec<u8>) -> Vec<Vec<u8>> {
             &ws.terms,
             &mut ws.diff_changes_views,
             &ws.tables,
+            &ws.data_diffs,
             badge,
             blame,
         );
@@ -4313,14 +4315,16 @@ pub fn window_content_version(
         },
         // An image pane paints one label, so it feeds no pool. A commits list
         // pools its rows as a surface of its own rather than as a pane, and a
-        // changes view and a table paint on the live grid. A saved relation's
-        // view paints nothing before the pump turns it into a table.
+        // changes view, a table, and a data diff paint on the live grid. A
+        // saved relation's view paints nothing before the pump turns it into a
+        // table.
         View::Editor(_)
         | View::Label(_)
         | View::Image { .. }
         | View::Commits(_)
         | View::DiffChanges(_)
         | View::Table(_)
+        | View::DataDiff(_)
         | View::Database { .. } => return None,
     }
 

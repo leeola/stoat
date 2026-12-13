@@ -246,6 +246,7 @@ fn view_kind(view: &View) -> Option<&'static str> {
         View::Commits(_) => Some("commits"),
         View::DiffChanges(_) => Some("changes"),
         View::Table(_) | View::Database { .. } => Some("table"),
+        View::DataDiff(_) => Some("diff"),
         View::Image { .. } => Some("image"),
         View::Editor(_) | View::Label(_) => None,
     }

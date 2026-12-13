@@ -238,7 +238,7 @@ fn leave_conflict_view(stoat: &mut Stoat) {
 /// The base already installed with the view open costs nothing, not even a
 /// re-diff. With the view closed, the view opens over that base.
 ///
-/// On a changes view the base changes and the changes view stays.
+/// On a changes view or a data diff the base changes and the view stays.
 pub(super) fn diff_against(stoat: &mut Stoat, base: WorktreeBase) -> UpdateEffect {
     let paired = drop_focused_pair(stoat);
     let ws = stoat.active_workspace();
@@ -247,9 +247,8 @@ pub(super) fn diff_against(stoat: &mut Stoat, base: WorktreeBase) -> UpdateEffec
             (ws.diff_base(), base),
             (None, WorktreeBase::Index) | (Some(DiffBase::Head), WorktreeBase::Head)
         );
-    let changes = ws.focused_diff_changes_id().is_some();
-    let view_on =
-        changes || super::focused_editor_mut(stoat).is_some_and(|editor| editor.diff_view);
+    let stays = ws.focused_diff_changes_id().is_some() || ws.focused_data_diff_id().is_some();
+    let view_on = stays || super::focused_editor_mut(stoat).is_some_and(|editor| editor.diff_view);
     if same && view_on && !paired {
         return UpdateEffect::Redraw;
     }
@@ -422,10 +421,12 @@ pub(super) fn reopen_diff_view(stoat: &mut Stoat) {
 /// Show the diff over a base the caller installed, in the layout the reader
 /// has.
 ///
-/// A changes view stays, since its stack follows the base. Any other view
-/// opens the per-file diff, as [`reopen_diff_view`] opens it.
+/// A changes view stays, since its stack follows the base, and so does a data
+/// diff, whose next read follows it. Any other view opens the per-file diff,
+/// as [`reopen_diff_view`] opens it.
 fn show_installed_base(stoat: &mut Stoat) {
-    if stoat.active_workspace().focused_diff_changes_id().is_some() {
+    let ws = stoat.active_workspace();
+    if ws.focused_diff_changes_id().is_some() || ws.focused_data_diff_id().is_some() {
         return;
     }
     reopen_diff_view(stoat);
@@ -509,6 +510,10 @@ pub fn exit_diff_view(stoat: &mut Stoat) -> bool {
 /// it closes the changes view and turns the diff on for the file the view
 /// covered, so the key always leaves the changes view.
 ///
+/// On a focused grid of a csv or tsv file it opens the file's data diff over
+/// the grid. On a focused data diff it closes the diff and puts the grid back,
+/// and drops a revision base as closing the text diff does.
+///
 /// Opening the view lands the cursor once the file's hunks are in, which takes
 /// a frame or more when they are not current, so the loop paints the view
 /// first. [`land_toggle_jump`] places the cursor. Toggling the view off leaves
@@ -518,6 +523,14 @@ pub fn exit_diff_view(stoat: &mut Stoat) -> bool {
 /// - [`enter_diff_view`], the entry half, which turns the view on where the reader stands.
 /// - [`exit_diff_view`], the exit half, which other screens reuse.
 pub(super) fn toggle_diff_view(stoat: &mut Stoat) {
+    if super::data_diff::close_focused(stoat) {
+        stoat.active_workspace_mut().drop_diff_base();
+        return;
+    }
+    if super::data_diff::open_over_focused(stoat) {
+        return;
+    }
+
     if stoat.active_workspace().focused_diff_changes_id().is_some()
         && !super::diff_changes::close_for_covered_diff(stoat)
     {

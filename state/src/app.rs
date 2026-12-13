@@ -3522,12 +3522,13 @@ impl Stoat {
     /// Whether the screen in front of the reader paints diff rows, which is
     /// what the styling dials act on.
     ///
-    /// The diff view and the commits screen qualify. A commit preview runs the
-    /// diff view's own row painter, so a dial stepped on either shows on both.
+    /// The diff view, the changes view, a data diff, and the commits screen
+    /// qualify. A commit preview runs the diff view's own row painter, so a
+    /// dial stepped on either shows on both.
     pub fn on_a_diff_surface(&self) -> bool {
         matches!(
             keymap_state::view_predicate(self.active_workspace()),
-            Some("diff" | "commits" | "diff_changes")
+            Some("diff" | "commits" | "diff_changes" | "data_diff")
         )
     }
 
@@ -5474,9 +5475,9 @@ impl Stoat {
     /// A topmost open input modal, or else a focused editor, run pane, or
     /// changes view, supplies its editor's [`EditorState::mode`]. A changes
     /// view's editor is its focused excerpt's. A focused commits pane supplies
-    /// its list's mode, and a focused terminal or agent pane its
-    /// [`TermSession::mode`]. With no such target the mode falls back to
-    /// [`Self::fallback_mode`].
+    /// its list's mode, a focused data diff or table its own, and a focused
+    /// terminal or agent pane its [`TermSession::mode`]. With no such target
+    /// the mode falls back to [`Self::fallback_mode`].
     pub fn focused_mode(&self) -> &str {
         #[cfg(any(test, feature = "test-support"))]
         self.focused_mode_reads
@@ -5490,6 +5491,9 @@ impl Stoat {
         }
         if let Some(list) = ws.focused_commits() {
             return &list.mode;
+        }
+        if let Some(diff) = ws.focused_data_diff() {
+            return &diff.mode;
         }
         if let Some(table) = ws.focused_table() {
             return &table.mode;
@@ -5576,6 +5580,10 @@ impl Stoat {
         }
         if let Some(list) = self.active_workspace_mut().focused_commits_mut() {
             list.mode = mode;
+            return;
+        }
+        if let Some(diff) = self.active_workspace_mut().focused_data_diff_mut() {
+            diff.mode = mode;
             return;
         }
         if let Some(table) = self.active_workspace_mut().focused_table_mut() {
@@ -5731,9 +5739,10 @@ impl Stoat {
     /// An editor, a run pane, a changes view's focused excerpt, or a table's
     /// query or cell editor while it holds the focus keeps a primary mode,
     /// `insert` or `select`, and a pinned chord, which the reader holds on
-    /// purpose. A commits, terminal, or agent view, or a table's grid, has no
-    /// primary mode but normal, so any other mode ends. A changes view with no
-    /// excerpt holds its chord on the fallback mode, which ends the same way.
+    /// purpose. A commits, terminal, agent, or data diff view, or a table's
+    /// grid, has no primary mode but normal, so any other mode ends. A changes
+    /// view with no excerpt holds its chord on the fallback mode, which ends
+    /// the same way.
     ///
     /// `workspace`, `focus`, and `pane` are the active workspace, its focus
     /// target, and its focused split pane, all read before the event.
@@ -5772,6 +5781,14 @@ impl Stoat {
                     table.mode = "normal".into();
                 }
                 editor
+            },
+            Some(View::DataDiff(id)) => {
+                if let Some(diff) = ws.data_diffs.get_mut(*id)
+                    && diff.mode != "normal"
+                {
+                    diff.mode = "normal".into();
+                }
+                None
             },
             Some(View::DiffChanges(id)) => {
                 let editor = ws
