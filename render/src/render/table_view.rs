@@ -3937,9 +3937,9 @@ fn paint_menu_box(
     Some(rect)
 }
 
-/// The Column Menu's surface, `ui.surface.raised`'s background or the popout
-/// card's where the theme sets none.
-fn menu_surface(theme: &Theme) -> Color {
+/// The surface of the Column Menu and the Value Menu, `ui.surface.raised`'s
+/// background or the popout card's where the theme sets none.
+pub(crate) fn menu_surface(theme: &Theme) -> Color {
     theme
         .try_get(scope::UI_SURFACE_RAISED)
         .and_then(|style| style.bg)

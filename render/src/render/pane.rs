@@ -21,6 +21,7 @@ use crate::render::{
     term_pane::render_term_pane,
     text,
     undercurl::UndercurlBatch,
+    value_menu,
 };
 use lsp_types::DiagnosticSeverity;
 use ratatui::{
@@ -201,11 +202,11 @@ pub(crate) fn render_pane(
             // place of the strip. The query's editor shares the map the text's
             // editor stays borrowed from for the rest of the paint, so the
             // head paints first.
-            let head = match &model {
+            let hosted = match &model {
                 Some(StripModel::Structured(_)) => table::hosted_head(tables, buffers, *editor_id),
                 _ => None,
-            }
-            .and_then(|id| {
+            };
+            let head = hosted.and_then(|id| {
                 let table = &mut tables[id];
                 let ctx = TableCtx {
                     editors: &mut *editors,
@@ -408,6 +409,14 @@ pub(crate) fn render_pane(
                     if let (Some(rail_id), Some(rail_rect)) = (rail, rail_rect) {
                         rail_minimap(pane.index, rail_id, chrome).render(rail_rect, buf, scene);
                     }
+                }
+
+                // The menu may reach over any strip of the text rows, so it
+                // paints after all of them.
+                if let Some(menu) = hosted.and_then(|id| tables.get(id)?.value_menu.as_ref())
+                    && let Some(at) = value_menu::anchor(menu, editor)
+                {
+                    value_menu::paint(menu, at, text_area, editor.text_inset, frame, buf, scene);
                 }
             }
         },

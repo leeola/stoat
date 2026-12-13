@@ -63,12 +63,25 @@ pub(crate) struct RunsAt {
 
 /// The nudge that a pixel list last sent, so a line sends one only where its
 /// offset differs from the line before it.
+///
+/// A list over risen text draws each line as far above its place as the
+/// text, so its nudges add the rise that
+/// [`OverlayRise::nudge`](crate::render::pane::OverlayRise::nudge) answers.
 #[derive(Default)]
 pub(crate) struct Placer {
     nudge: i16,
+    /// The logical px that every line's nudge adds, and that the list starts
+    /// and ends under.
+    base: i16,
 }
 
 impl Placer {
+    /// A placer for a list that starts under a scene nudge of `base` logical
+    /// px down, negative for a rise.
+    pub(crate) fn with_base(base: i16) -> Placer {
+        Placer { nudge: base, base }
+    }
+
     /// The one-row rect of `area` that holds physical px row `y`, after the
     /// nudge that sets a line's top on `y`.
     pub(crate) fn line(
@@ -79,18 +92,20 @@ impl Placer {
         scene: &mut ApcScene,
     ) -> Rect {
         let (row, dy) = metrics.place(y);
-        if dy != self.nudge {
-            scene.nudge([0, dy]);
-            self.nudge = dy;
+        let nudge = dy + self.base;
+        if nudge != self.nudge {
+            scene.nudge([0, nudge]);
+            self.nudge = nudge;
         }
         Rect::new(area.x, area.y + row, area.width, 1)
     }
 
-    /// Return the decorations after the list to no nudge.
+    /// Return the decorations after the list to the nudge the list started
+    /// under.
     pub(crate) fn end(&mut self, scene: &mut ApcScene) {
-        if self.nudge != 0 {
-            scene.nudge([0, 0]);
-            self.nudge = 0;
+        if self.nudge != self.base {
+            scene.nudge([0, self.base]);
+            self.nudge = self.base;
         }
     }
 }
@@ -459,6 +474,30 @@ mod tests {
                     corners: 0,
                 }),
             ]
+        );
+    }
+
+    /// Under a base of 14 px up, a line on its row's top sends no nudge, the
+    /// lines 7 and 14 px into row 2 send their nudges less the 14, and the end
+    /// returns to the base.
+    #[test]
+    fn a_placer_adds_its_base_to_every_nudge() {
+        let mut scene = ApcScene::new();
+        let mut placer = Placer::with_base(-14);
+        let area = Rect::new(3, 5, 8, 4);
+        let rows = [0, 43, 50].map(|y| placer.line(&M1, area, y, &mut scene).y);
+        placer.end(&mut scene);
+
+        assert_eq!(
+            (rows, commands(&scene)),
+            (
+                [5, 7, 7],
+                vec![
+                    Command::Nudge([0, -7]),
+                    Command::Nudge([0, 0]),
+                    Command::Nudge([0, -14]),
+                ]
+            )
         );
     }
 }

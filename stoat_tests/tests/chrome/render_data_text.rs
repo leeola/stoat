@@ -26,8 +26,8 @@ use stoat_widgets::text_run;
 use stoatty_protocol::{
     PROTOCOL_VERSION,
     command::{
-        BarCommand, Command, IconKind, TextRunCommand, decode_stream,
-        panel::{CORNER_BOTTOM_LEFT, CORNER_TOP_LEFT, CORNER_TOP_RIGHT},
+        BarCommand, Command, Edge, IconKind, TextRunCommand, decode_stream,
+        panel::{self, CORNER_BOTTOM_LEFT, CORNER_BOTTOM_RIGHT, CORNER_TOP_LEFT, CORNER_TOP_RIGHT},
     },
 };
 use tokio::sync::mpsc;
@@ -149,6 +149,22 @@ const WRITTEN_GROUND: [u8; 3] = [0x25, 0x40, 0x2a];
 /// ermine_night's `ui.data.ground.picked`, the StructQueryMenu board's
 /// `#2a3a52`, which the value the Value Menu acts on stands on.
 const PICKED_GROUND: [u8; 3] = [0x2a, 0x3a, 0x52];
+
+/// ermine_night's `ui.surface.raised`, the StructQueryMenu board's `#1e2127`,
+/// which the Value Menu's popout fills.
+const RAISED: [u8; 3] = [0x1e, 0x21, 0x27];
+
+/// ermine_night's `ui.selection`, the StructQueryMenu board's `#23324a`,
+/// which the Value Menu's selected row fills.
+const SELECTION: [u8; 3] = [0x23, 0x32, 0x4a];
+
+/// ermine_night's `syntax.keyword.kit`, the StructQueryMenu board's
+/// `#c59af0`, which the Value Menu's select row labels in.
+const KIT_KEYWORD: [u8; 3] = [0xc5, 0x9a, 0xf0];
+
+/// Every corner of a panel, which a box that meets no value rounds.
+const EVERY_CORNER: u8 =
+    CORNER_TOP_LEFT | CORNER_TOP_RIGHT | CORNER_BOTTOM_RIGHT | CORNER_BOTTOM_LEFT;
 
 /// ermine_night's `ui.data.fix`, the StructTextErrors board's `#6cc7d6` over
 /// `#1b2a2d`, which a fix chip's label and box take.
@@ -3124,6 +3140,195 @@ fn each_way_out_of_the_menu_takes_the_ground_off_its_value() {
     );
 }
 
+/// The Value Menu hangs from its value as the StructQueryMenu board draws it,
+/// a popout 430 px by 118 px whose left edge meets the value's first cell.
+///
+/// Its top meets the bottom of the value's row at the board's 94 px, under
+/// the 58 px head and the file's first two lines. The top left corner, where
+/// the box meets the value, is square. The 48 by 7 cells under the box hold
+/// no glyph, since the box's fill covers their backgrounds alone.
+#[test]
+fn the_value_menu_is_430_by_118_px_under_its_value() {
+    let mut h = menu_in_pixels(160, "\"gold\"");
+    let (x, y) = cursor_cell(&h);
+    let under = grid_rows(&mut h, Rect::new(x, y + 1, 48, 7));
+
+    assert_eq!(
+        (menu_boxes(&h), under),
+        (
+            vec![(
+                cursor_left(&h),
+                94,
+                430,
+                118,
+                CORNER_TOP_RIGHT | CORNER_BOTTOM_RIGHT | CORNER_BOTTOM_LEFT
+            )],
+            vec![" ".repeat(48); 7]
+        )
+    );
+}
+
+/// The selected row is a band in `ui.selection` across the popout, 4 px under
+/// its top, and Down moves it a row.
+///
+/// The band takes the 20 sixteenths of an 18 px row nearest the board's
+/// 22 px, which [`bars_in`] reads as 23 px.
+#[test]
+fn the_selected_row_is_22_px_in_the_selection_color() {
+    let mut h = menu_in_pixels(160, "\"gold\"");
+    let first = selection_bands(&h);
+    h.type_keys("Down");
+    h.snapshot();
+
+    let left = (cursor_left(&h) / 9 * 16) as i16;
+    let band = |top| (top, 23, left, M1.cols(430), SELECTION, 0, 0);
+    assert_eq!(
+        [first, selection_bands(&h)],
+        [vec![band(98)], vec![band(120)]]
+    );
+}
+
+/// Each row draws its key, its label, and its Kit at the Ui scale, 10 px,
+/// 32 px, and 122 px right of the popout's left edge.
+///
+/// The labels take their clause's chip color, the select its Kit keyword's,
+/// and copy path the muted text's. A row's text stands 2 px into its 22 px,
+/// which centers an 18 px line there.
+#[test]
+fn the_rows_draw_key_label_and_kit_at_10_32_and_122_px() {
+    let h = menu_in_pixels(160, "\"gold\"");
+    let left = (cursor_left(&h) / 9 * 16) as i16;
+    let ui = h.stoat.theme.type_scale(TypeRole::Ui);
+    let rows = [
+        (
+            "f",
+            "filter ==",
+            FILTER_CHIP[1],
+            "filter customer.tier == \"gold\"",
+        ),
+        (
+            "F",
+            "filter !=",
+            FILTER_CHIP[1],
+            "filter customer.tier != \"gold\"",
+        ),
+        ("s", "sort by", SORT_CHIP[1], "sort {customer.tier}"),
+        ("k", "select key", KIT_KEYWORD, "select {customer.tier}"),
+        ("y", "copy path", MUTED, "$[0].customer.tier"),
+    ];
+    let runs: Vec<_> = rows
+        .into_iter()
+        .zip((100..).step_by(22))
+        .flat_map(|((key, label, color, kit), top)| {
+            [(10, key, CHORD), (32, label, color), (122, kit, NOTE)]
+                .map(|(px, text, ink)| (top, left + M1.cols(px) as i16, ui, text.to_string(), ink))
+        })
+        .collect();
+
+    assert_eq!(menu_runs(&h), runs);
+}
+
+/// A terminal that lays out no pixel rows draws the menu as a box 48 columns
+/// wide under the value's cell, a row for each entry with its key, its label,
+/// and its Kit at cells 1, 4, and 14.
+#[test]
+fn a_cell_terminal_draws_the_menu_as_a_48_column_box() {
+    let mut h = menu_in_cells(160, 24, "\"gold\"");
+    let (x, y) = cursor_cell(&h);
+    let rule = "\u{2500}".repeat(46);
+    let row =
+        |key: &str, label: &str, kit: &str| format!("\u{2502}{key}  {label:<10}{kit:<33}\u{2502}");
+
+    assert_eq!(
+        grid_rows(&mut h, Rect::new(x, y + 1, 48, 7)),
+        [
+            format!("\u{250c}{rule}\u{2510}"),
+            row("f", "filter ==", "filter customer.tier == \"gold\""),
+            row("F", "filter !=", "filter customer.tier != \"gold\""),
+            row("s", "sort by", "sort {customer.tier}"),
+            row("k", "select key", "select {customer.tier}"),
+            row("y", "copy path", "$[0].customer.tier"),
+            format!("\u{2514}{rule}\u{2518}"),
+        ]
+    );
+}
+
+/// A value too near the foot of the text for the menu to fit under its row
+/// hangs the menu over the row, with the bottom left corner square where the
+/// box meets the value.
+///
+/// The second order's tier stands on line 16 of the file, the last text row
+/// of a window 22 rows tall. Its risen row starts 58 + 15 * 18 = 328 px down,
+/// so the box ends there and starts at 210 px.
+#[test]
+fn the_menu_flips_above_a_cursor_on_the_last_row() {
+    let text = orders(2);
+    let mut h = in_pixels(160, "orders.json", text.as_bytes());
+    h.resize(160, 22);
+    open_value_menu(&mut h, text.rfind("\"gold\"").expect("the second tier"));
+    let last = focused_editor(&h)
+        .text_rect
+        .expect("the editor painted its text")
+        .bottom()
+        - 1;
+
+    assert_eq!(
+        (cursor_cell(&h).1, menu_boxes(&h)),
+        (
+            last,
+            vec![(
+                cursor_left(&h),
+                210,
+                430,
+                118,
+                CORNER_TOP_LEFT | CORNER_TOP_RIGHT | CORNER_BOTTOM_RIGHT
+            )]
+        )
+    );
+}
+
+/// A value that starts above the view hangs its menu from the cursor's cell.
+///
+/// The second order's customer opens on line 14 of the file and closes on
+/// line 17. With the view scrolled to start at line 15, the cursor on the
+/// closing brace stands on the third text row, so the box starts under it at
+/// 58 + 3 * 18 = 112 px. A container's menu lists two rows in 52 px.
+#[test]
+fn a_value_that_starts_above_the_view_hangs_the_menu_from_the_cursor() {
+    let text = orders(3);
+    let mut h = in_pixels(160, "orders.json", text.as_bytes());
+    app::focused_editor_mut(&mut h.stoat)
+        .expect("a focused editor")
+        .scroll_row = 14;
+    let (close, _) = text
+        .match_indices("    },")
+        .nth(1)
+        .expect("the second customer's close");
+    open_value_menu(&mut h, close + 4);
+
+    assert_eq!(
+        menu_boxes(&h),
+        [(
+            cursor_left(&h),
+            112,
+            430,
+            52,
+            CORNER_TOP_RIGHT | CORNER_BOTTOM_RIGHT | CORNER_BOTTOM_LEFT
+        )]
+    );
+}
+
+/// A value too near the pane's right edge for the menu moves the menu left to
+/// end on that edge, and a box that meets the value at no corner rounds all
+/// four.
+#[test]
+fn a_menu_past_the_right_edge_shifts_left_and_rounds_every_corner() {
+    let h = menu_in_pixels(120, "\"gold\"");
+    let right = i32::from(focused_area(&h).width) * 9;
+
+    assert_eq!(menu_boxes(&h), [(right - 430, 94, 430, 118, EVERY_CORNER)]);
+}
+
 /// A value a `set` previews draws as the value it will become, in its token
 /// colors on the written ground. A string's quotes take a color apart from its
 /// text, and a number and a literal take their own. The rest of each line
@@ -3355,14 +3560,26 @@ fn hosted_text_in_cells(width: u16, text: &str, query: &str) -> TestHarness {
 fn menu_in_cells(width: u16, rows: u16, needle: &str) -> TestHarness {
     let mut h = shown("orders.json", ORDERS_JSON);
     h.resize(width, rows);
-    open_value_menu(&mut h, needle);
+    open_value_menu(&mut h, orders_offset(needle));
     h
 }
 
-/// Puts the cursor of `h`'s focused text on the first `needle` of
-/// [`ORDERS_JSON`], opens the Value Menu there, and paints a frame.
-fn open_value_menu(h: &mut TestHarness, needle: &str) {
-    let offset = ORDERS_JSON.find(needle).expect("a needle of ORDERS_JSON");
+/// [`ORDERS_JSON`] shown as [`in_pixels`] shows a file on a terminal `width`
+/// cells wide, with the Value Menu open on the value at its first `needle`.
+fn menu_in_pixels(width: u16, needle: &str) -> TestHarness {
+    let mut h = in_pixels(width, "orders.json", ORDERS_JSON.as_bytes());
+    open_value_menu(&mut h, orders_offset(needle));
+    h
+}
+
+/// The offset of the first `needle` of [`ORDERS_JSON`].
+fn orders_offset(needle: &str) -> usize {
+    ORDERS_JSON.find(needle).expect("a needle of ORDERS_JSON")
+}
+
+/// Puts the cursor of `h`'s focused text on byte `offset`, opens the Value
+/// Menu there, and paints a frame.
+fn open_value_menu(h: &mut TestHarness, offset: usize) {
     let editor = app::focused_editor_mut(&mut h.stoat).expect("a focused editor");
     let snapshot = editor.display_map.snapshot();
     editor
@@ -3370,6 +3587,109 @@ fn open_value_menu(h: &mut TestHarness, needle: &str) {
         .set_block_cursor(offset, snapshot.buffer_snapshot());
     h.type_keys("space v");
     h.snapshot();
+}
+
+/// The box of each panel of `h`'s scene filled in [`RAISED`], as its left and
+/// top px from the focused pane's top left corner, its width and height in
+/// px, and the corners it rounds.
+///
+/// Each box resolves its edges under the nudge it draws by, as the terminal
+/// resolves them.
+fn menu_boxes(h: &TestHarness) -> Vec<(i32, i32, i32, i32, u8)> {
+    let area = focused_area(h);
+    placed(h)
+        .into_iter()
+        .filter_map(|(nudge, command)| match command {
+            Command::Panel(box_) if box_.fill == Some(RAISED) => {
+                let [top, right, bottom, left] = panel::nudged(box_.edges, nudge).map(inset_px);
+                Some((
+                    (i32::from(box_.left) - i32::from(area.x)) * 9 + left,
+                    (i32::from(box_.top) - i32::from(area.y)) * 18 + top,
+                    i32::from(box_.width) * 9 - left - right,
+                    i32::from(box_.height) * 18 - top - bottom,
+                    box_.corners,
+                ))
+            },
+            _ => None,
+        })
+        .collect()
+}
+
+/// The px that `edge` stands inside its cell edge, negative for an outset.
+fn inset_px(edge: Edge) -> i32 {
+    match edge {
+        Edge::Inset(px) => i32::from(px),
+        Edge::Outset(px) => -i32::from(px),
+        Edge::Margin(_) | Edge::Gap(_) => panic!("a box edge, not {edge:?}"),
+    }
+}
+
+/// The text runs that follow the panel of `h`'s one Value Menu box and stand
+/// inside its rows, as [`runs_in`] reads each, after its top px down from the
+/// focused pane's top.
+///
+/// The runs of the text under the box come before its panel, which hides
+/// them.
+fn menu_runs(h: &TestHarness) -> Vec<(i32, i16, u16, String, [u8; 3])> {
+    let [(_, top, _, height, _)] = menu_boxes(h)[..] else {
+        panic!("one Value Menu box");
+    };
+    let area = focused_area(h);
+    placed(h)
+        .into_iter()
+        .skip_while(
+            |(_, command)| !matches!(command, Command::Panel(box_) if box_.fill == Some(RAISED)),
+        )
+        .filter_map(|(nudge, command)| match command {
+            Command::TextRun(run) => {
+                let at = pane_px(area, run.row, nudge);
+                let col = run.col - area.x as i16 * 16;
+                (top..top + height)
+                    .contains(&at)
+                    .then_some((at, col, run.scale, run.text, run.color))
+            },
+            _ => None,
+        })
+        .collect()
+}
+
+/// The bars of `h`'s scene in [`SELECTION`], as [`bars_in`] reads them.
+fn selection_bands(h: &TestHarness) -> Vec<HeadBar> {
+    bars_in(h, 0..i32::MAX)
+        .into_iter()
+        .filter(|bar| bar.4 == SELECTION)
+        .collect()
+}
+
+/// The screen cell of the cursor of `h`'s focused text, each line above the
+/// cursor's on a row of its own.
+fn cursor_cell(h: &TestHarness) -> (u16, u16) {
+    let focused = focused_editor(h);
+    let (line, col) = editor::editor_cursor_position(focused).expect("the editor has a cursor");
+    let text = focused.text_rect.expect("the editor painted its text");
+    (
+        text.x + col as u16 - 1,
+        text.y + (line - 1 - focused.scroll_row) as u16,
+    )
+}
+
+/// The px from the focused pane's left edge to the cursor's cell, in a frame
+/// of 9 px cells.
+fn cursor_left(h: &TestHarness) -> i32 {
+    (i32::from(cursor_cell(h).0) - i32::from(focused_area(h).x)) * 9
+}
+
+/// The symbols of each row of `rect` in the grid of a frame that `h` paints,
+/// before the harness composites the scene's runs into the cells under them.
+fn grid_rows(h: &mut TestHarness, rect: Rect) -> Vec<String> {
+    let grid = h.stoat.render();
+    (rect.top()..rect.bottom())
+        .map(|y| {
+            (rect.left()..rect.right())
+                .map(|x| grid[(x, y)].symbol())
+                .collect()
+        })
+        .collect()
 }
 
 /// A row of a pane `width` cells wide that reads `opening` from its left and

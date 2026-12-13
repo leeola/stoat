@@ -241,6 +241,9 @@ pub(crate) fn paint(
 /// scroll, and selections, and whether the terminal draws the query's cursor.
 /// None of those moves the pane's own editor, so a caret move in the query or
 /// a run that lands would otherwise replay a stale head.
+///
+/// The hash also holds the value and the selected row of the table's Value
+/// Menu, which the pane paints over its text.
 pub(crate) fn head_key(
     table: &TableState,
     editors: &mut SlotMap<EditorId, EditorState>,
@@ -263,6 +266,11 @@ pub(crate) fn head_key(
     for chip in &table.chips {
         (chip.kind, &chip.label).hash(&mut hasher);
     }
+    table
+        .value_menu
+        .as_ref()
+        .map(|menu| (menu.node, menu.selected))
+        .hash(&mut hasher);
 
     if let Some(editor) = editors.get_mut(table.query_editor) {
         editor
