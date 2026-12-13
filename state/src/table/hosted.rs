@@ -246,7 +246,7 @@ fn reshape(
     }
 
     let cap = LIST_PAGE * table.pages as usize;
-    let shape = match (&table.doc, table.query_facts) {
+    let shape = match (&table.doc, table.query_facts()) {
         (Some((_, doc)), Some(facts)) if facts.sourced => {
             shape(&result.rows, doc, facts.filtered, cap).map(|shape| (shape, doc, facts))
         },

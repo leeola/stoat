@@ -115,7 +115,7 @@ pub(crate) fn paint(
     scene: &mut ApcScene,
 ) -> Option<((u16, u16), HeadRows)> {
     let lines = table_view::query_lines(table, ctx.buffers);
-    let pieces = end_pieces(table.query_facts.as_ref(), table.flat);
+    let pieces = end_pieces(table.query_facts().as_ref(), table.flat);
     let refusal = refusal_text(table);
     let Some(m) = table_view::pixel_metrics(frame, scene) else {
         let rows = u16::try_from(lines.clamp(1, table::QUERY_ROWS_MAX)).unwrap_or(1);
@@ -197,7 +197,7 @@ pub(crate) fn head_key(
     table.focus.hash(&mut hasher);
     table.pending_into().is_some().hash(&mut hasher);
     table::query_label(table.frame).hash(&mut hasher);
-    table.query_facts.hash(&mut hasher);
+    table.query_facts().hash(&mut hasher);
     table.flat.hash(&mut hasher);
     table.diagnostics.version().hash(&mut hasher);
     // The diagnostics' version moves only when a refusal lands on the text its

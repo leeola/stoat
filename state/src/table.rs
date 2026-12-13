@@ -985,7 +985,7 @@ pub struct TableStatus {
 /// a query hosted over a JSON, NDJSON, RON, or YAML file's text counts.
 ///
 /// See also:
-/// - [`TableState::query_facts`] for the facts of a table's last run.
+/// - [`TableState::query_facts()`] for the facts of a table's last run.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct QueryFacts {
     /// Whether the query holds a filter, which can leave records out.
@@ -1356,13 +1356,14 @@ pub struct TableState {
     /// that is refused, since the count beside the time stays the earlier
     /// run's.
     pub took: Option<Duration>,
-    /// What the last run that ended kept of the file's records, `None` before
-    /// a run over a file's document ends.
+    /// The query buffer version of the last run that ended and what it kept
+    /// of the file's records, which [`Self::query_facts()`] answers unless a
+    /// clear of the query came after that run.
     ///
-    /// A run that is reading keeps the facts of the run before, though it
-    /// empties [`Self::result`] as its first rows arrive, so a count drawn from
-    /// them holds still while a run is out. So does a run that is refused.
-    pub query_facts: Option<QueryFacts>,
+    /// A run that ends after [`Self::run_again`] forgot the versions it ran
+    /// leaves `None`. Without the run's version, nothing tells whether a clear
+    /// came after it.
+    query_facts: Option<(u64, QueryFacts)>,
     /// Whether the records the last run kept share a line of the file, so the
     /// text the query is hosted over shows whole, as the head's chip row says.
     pub flat: bool,
@@ -1440,7 +1441,8 @@ pub struct TableState {
     ///
     /// A run of that version or an earlier one read a query the reader cleared,
     /// so it shapes none of the text, which shows whole until a run of a query
-    /// typed since ends.
+    /// typed since ends. A run of an earlier version counted a query the clear
+    /// removed, so [`Self::query_facts()`] holds its facts back.
     blanked: Option<u64>,
     /// When the pump started the run that has not yet ended, which
     /// [`Self::took`] counts from.
@@ -2076,6 +2078,25 @@ impl TableState {
     /// so the answer is the first of the others.
     pub fn refusal(&self) -> Option<&Diagnostic> {
         run_marks(&self.result.diagnostics).next()
+    }
+
+    /// What the last run that ended kept of the file's records, which the head
+    /// of a query hosted over the file's text counts, or `None` before a run
+    /// over a file's document ends.
+    ///
+    /// A run that is reading keeps the facts of the run before, though it
+    /// empties [`Self::result`] as its first rows arrive, so a count drawn from
+    /// them holds still while a run is out. So does a run that is refused.
+    ///
+    /// A clear of a hosted query leaves the text whole, so this answers `None`
+    /// while the last run that ended read the query before the clear. The
+    /// blank query's own run kept every record, and its facts stand while a
+    /// run of a query typed since is out.
+    pub fn query_facts(&self) -> Option<QueryFacts> {
+        let (query, facts) = self.query_facts?;
+        self.blanked
+            .is_none_or(|blank| query >= blank)
+            .then_some(facts)
     }
 
     /// Whether a write of the table, an apply or an import, has yet to land.
@@ -2790,7 +2811,10 @@ impl TableState {
                 self.clear_once();
                 self.result.summary = Some(summary);
                 self.result.running = false;
-                self.query_facts = self.counted_facts();
+                self.query_facts = self
+                    .ran
+                    .zip(self.counted_facts())
+                    .map(|((_, query), facts)| (query, facts));
                 if self.open_row.is_some_and(|row| !self.expands(row)) {
                     self.open_row = None;
                     self.details.clear();

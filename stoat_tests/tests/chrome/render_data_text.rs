@@ -2080,6 +2080,62 @@ fn a_query_with_no_filter_sort_or_records_reads_the_parse_facts() {
     );
 }
 
+/// A query typed after `% d` clears the last one reads no count of the run
+/// before the clear while the text shows whole. The head's chip row ends with
+/// its chips, and the status row reads the parse's facts.
+///
+/// The blank query's own run, which lands once the clear waits out the
+/// debounce, kept every record, so its count stands until the typed query's
+/// run lands and counts what that run kept.
+///
+/// Each case reads the chip row and the status row once the query is typed
+/// and once its run lands.
+#[test]
+fn a_query_typed_after_a_clear_reads_no_count_from_before_it() {
+    let [(h, plain), (_, blank_ran)] = [false, true].map(|blank_runs| {
+        let mut h = in_pixels(120, "ids.json", objects(450).as_bytes());
+        host_query(&mut h, "filter id >= 400");
+        h.type_keys("% d");
+        if blank_runs {
+            h.advance_clock(TABLE_RUN_DEBOUNCE);
+            h.settle();
+        }
+        h.type_keys("i");
+        h.type_text("filter id < 3");
+        h.snapshot();
+        let typed = (row_words(&h, 31), status_tail(&h));
+        h.advance_clock(TABLE_RUN_DEBOUNCE);
+        h.settle();
+        h.snapshot();
+        let landed = (row_words(&h, 31), status_tail(&h));
+        (h, [typed, landed])
+    });
+    let col = |px| M1.px_cols(px) as i16;
+    let chip = vec![
+        (col(16), "id < 3".to_string(), FILTER_CHIP[1]),
+        (col(76), "\u{d7}".to_string(), MUTED),
+    ];
+    let counted = |shown| [&chip[..], &counted_runs(&h, shown, 450)[..]].concat();
+    let parsed = inked(&[
+        ("json", JSON_WORD),
+        ("parsed \u{b7} 450 records", MUTED),
+        ("$", MUTED),
+        ("1:1", MUTED),
+    ]);
+    let landed = (
+        counted("3"),
+        reshaped_tail("filtered", "3 of 450", &[], ["$", "1:1"]),
+    );
+
+    assert_eq!(
+        [plain, blank_ran],
+        [
+            [(chip.clone(), parsed.clone()), landed.clone()],
+            [(counted("450"), parsed), landed],
+        ],
+    );
+}
+
 /// The count groups its thousands, as the StructQueryFilter board's `388 of
 /// 1,200` does.
 #[test]
@@ -2364,7 +2420,7 @@ fn the_hosted_chips_draw_no_lead_word_on_a_26_px_band() {
     assert_eq!(
         (row_words(&h, 49), bars_in(&h, 45..71)),
         (
-            [chips, counted_runs(&h, "2")].concat(),
+            [chips, counted_runs(&h, "2", 3)].concat(),
             vec![chip(10, 181, FILTER_CHIP), chip(187, 277, SORT_CHIP)],
         ),
     );
@@ -2424,7 +2480,7 @@ fn the_hosted_chip_row_counts_kept_records() {
         (col(166), "\u{d7}".to_string(), MUTED),
     ];
 
-    assert_eq!(row_words(&h, 31), [chip, counted_runs(&h, "2")].concat());
+    assert_eq!(row_words(&h, 31), [chip, counted_runs(&h, "2", 3)].concat());
 }
 
 /// A hosted chip that would cross into the chip row's right side gives way,
@@ -2445,7 +2501,7 @@ fn a_hosted_chip_gives_way_to_the_count_of_kept_records() {
 
     assert_eq!(
         (focused_area(&h).width, row_words(&h, 49)),
-        (72, [&chips[..], &counted_runs(&h, "2")[..]].concat()),
+        (72, [&chips[..], &counted_runs(&h, "2", 3)[..]].concat()),
     );
 }
 
@@ -3068,15 +3124,15 @@ fn row_words(h: &TestHarness, top: i32) -> Vec<(i16, String, [u8; 3])> {
 }
 
 /// The runs that end `h`'s hosted chip row over a run that kept `shown` of
-/// [`ORDERS_JSON`]'s three records, as [`row_words`] reads them.
+/// the file's `records`, as [`row_words`] reads them.
 ///
 /// The last ends 10 px inside the Island's right side, which stands 1 px past
 /// the pane's 9 px cells, and each piece stands 6 px from the next.
-fn counted_runs(h: &TestHarness, shown: &str) -> Vec<(i16, String, [u8; 3])> {
+fn counted_runs(h: &TestHarness, shown: &str, records: usize) -> Vec<(i16, String, [u8; 3])> {
     let caption = h.stoat.theme.type_scale(TypeRole::Caption);
     let width = |text: &str| advance(text.chars().count(), caption);
     let gap = M1.cols(6) as i16;
-    let total = " of 3 records";
+    let total = &format!(" of {records} records");
     let end = u32::from(focused_area(h).width) * 9 + 1 - 10;
     let view = M1.px_cols(end) as i16 - width(UNTOUCHED);
     let rule = view - gap - width("\u{2502}");

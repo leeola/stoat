@@ -4927,7 +4927,7 @@ fn editor_status_info(
         data,
         parse: editor.parse.clone(),
         query: table::hosted_head(tables, buffers, editor_id)
-            .and_then(|id| tables[id].query_facts)
+            .and_then(|id| tables[id].query_facts())
             .filter(|facts| facts.sourced && (facts.filtered || facts.sorted)),
         view_format: editor.view_formatted(),
         save_delta: editor

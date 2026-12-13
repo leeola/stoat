@@ -989,7 +989,7 @@ fn query_facts_count_rows_and_records() {
     let facts = |query: &str| {
         let (mut h, editor, _) = hosted_query(query);
         h.advance_clock(table::TABLE_RUN_DEBOUNCE);
-        hosted_table(&h, editor).query_facts
+        hosted_table(&h, editor).query_facts()
     };
     let kept = |filtered, sorted, shown, sourced| {
         Some(QueryFacts {
@@ -1021,7 +1021,7 @@ fn query_facts_count_rows_and_records() {
 fn a_run_in_flight_keeps_the_last_query_facts() {
     let (mut h, editor, buffer) = hosted_query(PAID);
     h.advance_clock(table::TABLE_RUN_DEBOUNCE);
-    let before = hosted_table(&h, editor).query_facts;
+    let before = hosted_table(&h, editor).query_facts();
     {
         let ws = h.stoat.active_workspace();
         let text = ws.buffers.get(buffer).expect("the file");
@@ -1037,7 +1037,7 @@ fn a_run_in_flight_keeps_the_last_query_facts() {
     h.settle();
     let out = {
         let table = hosted_table(&h, editor);
-        (table.result.running, table.query_facts)
+        (table.result.running, table.query_facts())
     };
     h.run_held_blocking();
     h.settle();
@@ -1052,7 +1052,7 @@ fn a_run_in_flight_keeps_the_last_query_facts() {
     };
 
     assert_eq!(
-        (before, out, hosted_table(&h, editor).query_facts),
+        (before, out, hosted_table(&h, editor).query_facts()),
         (paid(2), (true, paid(2)), paid(3)),
     );
 }
