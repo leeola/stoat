@@ -3543,6 +3543,10 @@ fn a_running_cargo_test_draws_its_progress_bar() {
 /// The header's status draws at the caption size, where a pixel that a stroke
 /// covers in part blends with the pane, so the text checks read a pixel's hue
 /// rather than its exact color.
+///
+/// The fake runs as a child of the Cmd and can print late under load, after
+/// the frame has gone quiet, so the test waits for the summary row's danger
+/// ink rather than for a quiet frame.
 #[test]
 fn a_finished_cargo_test_draws_its_report() {
     const OUTPUT: &str = concat!(
@@ -3580,12 +3584,6 @@ fn a_finished_cargo_test_draws_its_report() {
         "unstaged.txt",
         home.path(),
     ));
-    wait_for_diff(&mut session);
-    play(
-        &mut session,
-        "<Space>t<Settle>cargo test<Enter><Settle:500>",
-    );
-    let shot = session.snapshot().expect("a snapshot");
 
     fn gap(a: u8, b: u8) -> i32 {
         i32::from(a) - i32::from(b)
@@ -3593,6 +3591,13 @@ fn a_finished_cargo_test_draws_its_report() {
     let green = |[r, g, b]: [u8; 3]| gap(g, r) > 30 && gap(g, b) > 30;
     let red = |[r, g, b]: [u8; 3]| gap(r, g) > 60 && gap(r, b) > 60;
     let summary = (30, 746, 360, 17);
+
+    wait_for_diff(&mut session);
+    play(&mut session, "<Space>t<Settle>cargo test<Enter>");
+    wait_for(&mut session, "the report's summary row", |shot| {
+        pixels_where(shot, summary, red) > 0
+    });
+    let shot = session.snapshot().expect("a snapshot");
     let inks = [
         pixels_where(&shot, summary, green),
         pixels_where(&shot, summary, red),
