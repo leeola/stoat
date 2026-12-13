@@ -1408,6 +1408,32 @@ fn a_query_typed_into_a_blank_head_leaves_the_text_whole_until_its_run_lands() {
     assert_eq!(shapes, [((false, (1, 1)), (true, (1, 5))); 3]);
 }
 
+/// A clear of the hosted query takes back the values the text previews, so
+/// each value shows as the file holds it.
+#[test]
+fn a_clear_of_the_query_takes_back_the_value_previews() {
+    let (mut h, editor) = all_shown("");
+    let value = {
+        let at = numbered_records(3)
+            .find("0}")
+            .expect("the first record's n");
+        at..at + 1
+    };
+    let previewed = {
+        let editor = &mut h.stoat.active_workspace_mut().editors[editor];
+        editor.set_value_previews(vec![(value.clone(), Arc::from("7"))]);
+        editor
+            .display_map
+            .snapshot()
+            .fold_spans(|fold| !fold.text.is_empty())
+    };
+
+    assert_eq!(
+        (previewed, folds_once_cleared(&mut h, editor)),
+        (vec![value], (false, vec![])),
+    );
+}
+
 /// The fold key folds nothing where the innermost crease is the array's and
 /// each record shows in a range of its own, as on a bracket's line or on a
 /// record of one line. A fold of the array would draw nothing until the query

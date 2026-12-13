@@ -8,7 +8,7 @@ use std::{ops::Range, path::PathBuf, sync::Arc};
 use stoat::{
     EventLoop, LineNumbers,
     diagnostic_spans::RowSeverity,
-    display_map::{DisplaySnapshot, GutterNumbering, InlayKind},
+    display_map::{DisplayMap, DisplaySnapshot, GutterNumbering, InlayKind},
     line_marks::{LineMarks, LineNote, MarkLayer, NoteKind},
     multi_buffer::ShownRange,
     picker::RowMetrics,
@@ -53,7 +53,9 @@ const PAGE_DOC: &str = "l\u{301}ine zero\nline one\nline two\nline three\nline f
 /// exercising the page offset and the bottom/right clipping.
 ///
 /// Each page paints unwrapped and wrapped at the pane width, so a
-/// continuation row's Wrap Mark lands on the page as it lands live.
+/// continuation row's Wrap Mark lands on the page as it lands live. A value
+/// previewed on line one draws on the written ground on both paths, and so
+/// do its pieces once a wrap cuts it.
 #[test]
 fn page_from_snapshot_matches_unfocused_render_editor() {
     use ratatui::layout::Rect;
@@ -78,15 +80,19 @@ fn page_from_snapshot_matches_unfocused_render_editor() {
     dispatch(&mut h.stoat, &OpenFile { path });
     h.settle();
 
-    // The mark's own color, so a page that paints it in another style shows.
+    // The mark's own color and the written ground, so a page that paints
+    // either in another style shows.
     let theme = {
-        let (config, _) =
-            stoat_config::parse(r##"theme marked { ui.text.disabled.fg = "#5b616d"; }"##);
+        let (config, _) = stoat_config::parse(
+            r##"theme marked { ui.text.disabled.fg = "#5b616d"; ui.data.ground.written.bg = "#25402a"; }"##,
+        );
         Theme::from_config(&config.expect("the theme parses"), "marked").expect("the theme builds")
     };
     let fallback = theme.get(scope::UI_TEXT);
     let chrome = stoat::render::editor::resolve_chrome(&theme);
     let editor = app::focused_editor_mut(&mut h.stoat).expect("focused editor");
+    let one = PAGE_DOC.find("one").expect("line one's word");
+    editor.set_value_previews(vec![(one..one + 3, Arc::from("\"one more\""))]);
 
     // With line numbers on in fallback mode, the page's degraded cell gutter
     // must match the live render's so the settle handoff shows no shift.
@@ -1888,14 +1894,36 @@ fn a_dimmed_page_fades_its_fold_chip_toward_the_surface() {
     );
 }
 
-/// The last three commands of the decorations-only batch for page 1 of a 12
-/// by 4 page over twelve lines, dimmed by `dim`. With them, whether the page's
-/// whole fill closes with the batch's components, and the sixteenths of the
-/// page's number gutter.
-///
-/// The page shows lines 4 to 7, and the fold of line 5's first word reads
-/// `...` on its second row. The gutter draws chips at a 9 by 18 px cell.
+/// A page draws no chip over a value a fold previews, in its whole fill or in
+/// a decorations-only batch, so it draws as a page with no fold does. The
+/// preview stands on line 5's first word, which [`fold_chip_page`] folds.
+#[test]
+fn a_page_draws_no_chip_over_a_previewed_value() {
+    let word = 5 * "line 0\n".len();
+    let previewed = page_tail(0.0, |map| {
+        map.set_value_previews(vec![(word..word + 4, Arc::from("x"))]);
+    });
+    assert_eq!(previewed, page_tail(0.0, |_| {}));
+}
+
+/// [`page_tail`] with line 5's first word folded, which reads `...` on the
+/// page's second row.
 fn fold_chip_page(dim: f32) -> (Vec<Command>, bool, i16) {
+    page_tail(dim, |map| {
+        map.fold(vec![
+            stoat_text::Point::new(5, 0)..stoat_text::Point::new(5, 4),
+        ]);
+    })
+}
+
+/// The last three commands of the decorations-only batch for page 1 of a 12
+/// by 4 page over twelve lines, dimmed by `dim`, once `install` has changed
+/// the page's display map. With them, whether the page's whole fill closes
+/// with the batch's components, and the sixteenths of the page's number
+/// gutter.
+///
+/// The page shows lines 4 to 7. The gutter draws chips at a 9 by 18 px cell.
+fn page_tail(dim: f32, install: impl FnOnce(&mut DisplayMap)) -> (Vec<Command>, bool, i16) {
     let mut h = TestHarness::default();
     let root = PathBuf::from("/fold-chips");
     let path = root.join("doc.txt");
@@ -1923,9 +1951,7 @@ fn fold_chip_page(dim: f32) -> (Vec<Command>, bool, i16) {
         scale: 1.0,
     }));
     let editor = stoat::app::focused_editor_mut(&mut h.stoat).expect("focused editor");
-    editor.display_map.fold(vec![
-        stoat_text::Point::new(5, 0)..stoat_text::Point::new(5, 4),
-    ]);
+    install(&mut editor.display_map);
     let snapshot = editor.display_map.snapshot();
 
     let fill = smooth_scroll::render_page_fill(

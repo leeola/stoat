@@ -962,6 +962,12 @@ pub mod scope {
     /// The ground is cell backgrounds, so a theme that leaves the background
     /// unset grounds nothing.
     pub const UI_DATA_GROUND_TESTED: &str = "ui.data.ground.tested";
+    /// The ground a value stands on where a `set` of the query hosted over its
+    /// file previews the value it will write there, as its background.
+    ///
+    /// The ground is cell backgrounds, so a theme that leaves the background
+    /// unset grounds nothing.
+    pub const UI_DATA_GROUND_WRITTEN: &str = "ui.data.ground.written";
     /// The surface of the Blame Column at the left of a blamed pane, as its
     /// background.
     ///
@@ -2595,6 +2601,18 @@ mod tests {
                 .each_ref()
                 .map(|theme| theme.get(scope::UI_DATA_GROUND_TESTED).bg),
             [0x3a3220, 0x333842].map(|hex| Some(rgb(hex))),
+        );
+    }
+
+    /// Both shipped themes ground a value a hosted `set` previews in a dark
+    /// color, the StructQueryMutate board's `#25402a` under ermine.
+    #[test]
+    fn the_shipped_themes_ground_a_written_value() {
+        assert_eq!(
+            shipped_themes()
+                .each_ref()
+                .map(|theme| theme.get(scope::UI_DATA_GROUND_WRITTEN).bg),
+            [0x25402a, 0x333842].map(|hex| Some(rgb(hex))),
         );
     }
 

@@ -136,6 +136,10 @@ const ERROR_GROUND: [u8; 3] = [0x3a, 0x1e, 0x22];
 /// `#3a3220`, which a value a hosted filter tests stands on.
 const TESTED_GROUND: [u8; 3] = [0x3a, 0x32, 0x20];
 
+/// ermine_night's `ui.data.ground.written`, the StructQueryMutate board's
+/// `#25402a`, which a value a hosted `set` previews stands on.
+const WRITTEN_GROUND: [u8; 3] = [0x25, 0x40, 0x2a];
+
 /// ermine_night's `ui.data.fix`, the StructTextErrors board's `#6cc7d6` over
 /// `#1b2a2d`, which a fix chip's label and box take.
 const FIX_LABEL: [u8; 3] = [0x6c, 0xc7, 0xd6];
@@ -156,6 +160,10 @@ const TYPE_NAME: Color = Color::Rgb(0xe8, 0xbd, 0x6a);
 const ERROR: Color = Color::Rgb(0xf2, 0x77, 0x7f);
 
 const ORDER: &str = "{\n  \"id\": 10245,\n  \"status\": \"shipped\"\n}\n";
+
+/// An order whose id, status, and coupon a `set` could write, a number, a
+/// string, and a literal, each with the rest of its line after it.
+const WRITABLE: &str = "{\n  \"id\": 10245,\n  \"status\": \"shipped\",\n  \"coupon\": null\n}\n";
 
 /// An object in an object, whose innermost line stands two levels deep.
 const NESTED: &str = "{\n  \"a\": {\n    \"b\": 1\n  }\n}\n";
@@ -2827,6 +2835,90 @@ fn a_tested_value_stands_on_the_amber_ground() {
         .collect();
 
     assert_eq!(grounds(&h, text.y + 1), row);
+}
+
+/// A value a `set` previews draws as the value it will become, in its token
+/// colors on the written ground. A string's quotes take a color apart from its
+/// text, and a number and a literal take their own. The rest of each line
+/// keeps its colors on the editor surface.
+#[test]
+fn a_previewed_value_draws_on_the_written_ground() {
+    let mut h = shown("order.json", WRITABLE);
+    let span = |value: &str| {
+        let at = WRITABLE.find(value).expect("the value");
+        at..at + value.len()
+    };
+    {
+        let ws = h.stoat.active_workspace_mut();
+        let View::Editor(id) = ws.panes.pane(ws.panes.focus()).view else {
+            panic!("the focused pane shows no editor");
+        };
+        ws.editors[id].set_value_previews(vec![
+            (span("10245"), Arc::from("10300")),
+            (span("\"shipped\""), Arc::from("\"refunded\"")),
+            (span("null"), Arc::from("true")),
+        ]);
+    }
+    h.snapshot();
+    let read = |line| {
+        cells(&h, line)
+            .iter()
+            .map(|cell| {
+                (
+                    cell.symbol().chars().next().expect("a glyph"),
+                    cell.fg,
+                    cell.bg,
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    let runs = |runs: &[(&str, Color, [u8; 3])]| {
+        runs.iter()
+            .flat_map(|&(text, fg, [r, g, b])| {
+                text.chars()
+                    .map(move |glyph| (glyph, fg, Color::Rgb(r, g, b)))
+            })
+            .collect::<Vec<_>>()
+    };
+    let key = |name| {
+        [
+            ("\"", KEY_QUOTE, SURFACE),
+            (name, KEY, SURFACE),
+            ("\"", KEY_QUOTE, SURFACE),
+            (":", PUNCT, SURFACE),
+        ]
+    };
+
+    assert_eq!(
+        [
+            "\"id\": 10300,",
+            "\"status\": \"refunded\",",
+            "\"coupon\": true"
+        ]
+        .map(read),
+        [
+            runs(
+                &[
+                    &key("id")[..],
+                    &[("10300", NUMBER, WRITTEN_GROUND), (",", PUNCT, SURFACE)],
+                ]
+                .concat()
+            ),
+            runs(
+                &[
+                    &key("status")[..],
+                    &[
+                        ("\"", STRING_QUOTE, WRITTEN_GROUND),
+                        ("refunded", STRING, WRITTEN_GROUND),
+                        ("\"", STRING_QUOTE, WRITTEN_GROUND),
+                        (",", PUNCT, SURFACE),
+                    ],
+                ]
+                .concat()
+            ),
+            runs(&[&key("coupon")[..], &[("true", LITERAL, WRITTEN_GROUND)]].concat()),
+        ],
+    );
 }
 
 /// A pooled page draws the reshaped array's note on its opening line. A move

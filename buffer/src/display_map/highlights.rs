@@ -546,6 +546,21 @@ pub struct ChunkRenderer {
     pub id: ChunkRendererId,
 }
 
+/// The part of a previewed value that a chunk of its placeholder draws.
+///
+/// A painter colors each part as a structured file's token of that kind
+/// draws, so a value a `set` will write reads as the file's own values read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PreviewPart {
+    /// A string's opening or closing quote.
+    Quote,
+    /// A string's text between its quotes.
+    String,
+    Number,
+    /// Any value other than a string or a number, such as `true` or `null`.
+    Literal,
+}
+
 #[derive(Clone, Debug)]
 pub enum ChunkReplacement {
     Renderer(ChunkRenderer),
@@ -571,6 +586,12 @@ pub struct Chunk<'a> {
     /// The chunk is the Wrap Mark a continuation row opens with, which a
     /// painter draws in the wrap style and which is no buffer text.
     pub is_wrap_mark: bool,
+    /// The part of a value the chunk draws, for a chunk of a value preview's
+    /// placeholder, which draws as that value rather than as a fold chip.
+    ///
+    /// Each piece that a wrap or a tab cuts from such a chunk keeps its part,
+    /// so a wrapped preview draws each part alike on every row.
+    pub preview: Option<PreviewPart>,
 }
 
 impl Default for Chunk<'_> {
@@ -584,6 +605,7 @@ impl Default for Chunk<'_> {
             diagnostic_severity: None,
             renderer: None,
             is_wrap_mark: false,
+            preview: None,
         }
     }
 }

@@ -711,6 +711,16 @@ impl EditorState {
         self.settle_shown_change(screen_row);
     }
 
+    /// Show the text beside each range of `previews` in place of the bytes the
+    /// range holds, and take back the values previewed before.
+    ///
+    /// Each text is a value a `set` will write. The buffer keeps its bytes,
+    /// and a cursor on a previewed value draws on the text's first cell, as on
+    /// any fold. An empty list shows every value as the file holds it.
+    pub fn set_value_previews(&mut self, previews: Vec<(std::ops::Range<usize>, Arc<str>)>) {
+        self.display_map.set_value_previews(previews);
+    }
+
     /// The row of the text area the primary cursor sits on, 0 for a cursor
     /// above the view and past the last row for one below it.
     fn cursor_screen_row(&mut self) -> u32 {

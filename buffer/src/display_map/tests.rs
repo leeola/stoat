@@ -1,8 +1,8 @@
 use super::{
-    BlockPlacement, BlockProperties, BlockRowKind, BlockStyle, Crease, DisplayMap, DisplayPoint,
-    DisplayRow, DisplaySnapshot, FoldPlaceholder, GutterNumbering, HighlightStyle,
-    HighlightStyleInterner, InlayKind, InlayPoint, SemanticTokenHighlight, TabPoint, WrapPoint,
-    WrapSync, display_width, highlights::HighlightEndpoints, sampler,
+    BlockPlacement, BlockProperties, BlockRowKind, BlockStyle, ChunkRendererId, Crease, DisplayMap,
+    DisplayPoint, DisplayRow, DisplaySnapshot, FoldPlaceholder, GutterNumbering, HighlightStyle,
+    HighlightStyleInterner, Highlights, InlayKind, InlayPoint, PreviewPart, SemanticTokenHighlight,
+    TabPoint, WrapPoint, WrapSync, display_width, highlights::HighlightEndpoints, sampler,
 };
 use crate::{
     buffer::{BufferId, TextBuffer},
@@ -2429,6 +2429,231 @@ fn fold_shown_at_tells_a_drawn_fold_from_an_empty_one_at_the_same_start() {
             shown(empty_placeholder())
         ],
         [[false, true, false, false], [false; 4]],
+    );
+}
+
+/// A previewed value reads as the text that will replace it, with the rest of
+/// its line after it, while the buffer keeps the file's bytes. The string's
+/// quotes and its text draw as parts of their own under the fold the set
+/// answered.
+#[test]
+fn a_value_preview_shows_its_text_in_place_of_the_value() {
+    let text = "{\n  \"status\": \"shipped\",\n  \"id\": 7\n}";
+    let mut display_map = create_display_map(text);
+    let at = text.find("\"shipped\"").expect("the status");
+    let ids = display_map.set_value_previews(vec![(at..at + 9, Arc::from("\"refunded\""))]);
+    let fold = Some(ChunkRendererId::Fold(ids[0].0));
+    let part = |text: &str, part| (text.to_string(), fold, part);
+
+    assert_eq!(
+        (
+            display_rows(&mut display_map).join("\n"),
+            display_map.buffer_snapshot().text().to_string(),
+            preview_chunks(&mut display_map),
+        ),
+        (
+            text.replace("\"shipped\"", "\"refunded\""),
+            text.to_string(),
+            vec![
+                vec![],
+                vec![
+                    part("\"", PreviewPart::Quote),
+                    part("refunded", PreviewPart::String),
+                    part("\"", PreviewPart::Quote),
+                ],
+                vec![],
+                vec![],
+            ],
+        ),
+    );
+}
+
+/// The text, renderer, and part of each chunk of `map` that draws a previewed
+/// value, by display row.
+fn preview_chunks(
+    map: &mut DisplayMap,
+) -> Vec<Vec<(String, Option<ChunkRendererId>, PreviewPart)>> {
+    let snapshot = map.snapshot();
+    (0..snapshot.line_count())
+        .map(|row| {
+            snapshot
+                .chunks(row..row + 1, Highlights::default())
+                .filter_map(|chunk| {
+                    let part = chunk.preview?;
+                    Some((chunk.text.to_string(), chunk.renderer.map(|r| r.id), part))
+                })
+                .collect()
+        })
+        .collect()
+}
+
+/// Each kind of value draws as its parts. A quote escaped inside a string
+/// draws as the string's text, and a number or a literal is one part.
+#[test]
+fn a_value_preview_draws_each_kind_as_its_parts() {
+    let mut display_map = create_display_map("a b c");
+    let ids = display_map.set_value_previews(vec![
+        (0..1, Arc::from("\"q\\\"\"")),
+        (2..3, Arc::from("-1")),
+        (4..5, Arc::from("null")),
+    ]);
+    let part = |fold: usize, text: &str, part| {
+        (
+            text.to_string(),
+            Some(ChunkRendererId::Fold(ids[fold].0)),
+            part,
+        )
+    };
+
+    assert_eq!(
+        preview_chunks(&mut display_map),
+        [[
+            part(0, "\"", PreviewPart::Quote),
+            part(0, "q\\\"", PreviewPart::String),
+            part(0, "\"", PreviewPart::Quote),
+            part(1, "-1", PreviewPart::Number),
+            part(2, "null", PreviewPart::Literal),
+        ]],
+    );
+}
+
+/// A wrap that cuts a previewed string keeps each piece's part, so the text
+/// on the row after the cut draws as the string's text and its closing quote
+/// as a quote.
+#[test]
+fn a_wrapped_preview_keeps_its_parts_on_each_row() {
+    let mut display_map = create_display_map("k: v");
+    display_map.set_wrap_width(Some(10));
+    let ids = display_map.set_value_previews(vec![(3..4, Arc::from("\"aaaa bbbb\""))]);
+    let fold = Some(ChunkRendererId::Fold(ids[0].0));
+    let part = |text: &str, part| (text.to_string(), fold, part);
+
+    assert_eq!(
+        preview_chunks(&mut display_map),
+        [
+            vec![
+                part("\"", PreviewPart::Quote),
+                part("aaaa ", PreviewPart::String),
+            ],
+            vec![
+                part("bbbb", PreviewPart::String),
+                part("\"", PreviewPart::Quote),
+            ],
+        ],
+    );
+}
+
+/// A tab in a previewed string cuts the string's text, and the text on each
+/// side of the tab keeps the string's part.
+#[test]
+fn a_tab_in_a_preview_keeps_the_string_part_around_it() {
+    let mut display_map = create_display_map("v");
+    let ids = display_map.set_value_previews(vec![(0..1, Arc::from("\"a\tb\""))]);
+    let fold = Some(ChunkRendererId::Fold(ids[0].0));
+    let part = |text: &str, part| (text.to_string(), fold, part);
+
+    assert_eq!(
+        preview_chunks(&mut display_map),
+        [[
+            part("\"", PreviewPart::Quote),
+            part("a", PreviewPart::String),
+            part("b", PreviewPart::String),
+            part("\"", PreviewPart::Quote),
+        ]],
+    );
+}
+
+/// A preview installed in the same sync as the shown ranges draws its parts in
+/// the shown rows, as the preview shape of a hosted `set` installs both.
+#[test]
+fn a_preview_installed_with_shown_ranges_draws_its_parts() {
+    let (_, mut map) = showing(&[(4, 6)]);
+    let at = SEVEN.find("four").expect("row four");
+    let ids = map.set_value_previews(vec![(at..at + 4, Arc::from("\"4\""))]);
+    let fold = Some(ChunkRendererId::Fold(ids[0].0));
+    let part = |text: &str, part| (text.to_string(), fold, part);
+
+    assert_eq!(
+        (display_rows(&mut map), preview_chunks(&mut map)),
+        (
+            vec!["\"4\"".to_string(), "five".to_string()],
+            vec![
+                vec![
+                    part("\"", PreviewPart::Quote),
+                    part("4", PreviewPart::String),
+                    part("\"", PreviewPart::Quote),
+                ],
+                vec![],
+            ],
+        ),
+    );
+}
+
+/// Two previews that touch each show their own text, where touching folds
+/// that merge show the first one's text alone.
+#[test]
+fn touching_previews_each_show_their_own_text() {
+    let mut display_map = create_display_map("ab");
+    display_map.set_value_previews(vec![(0..1, Arc::from("1")), (1..2, Arc::from("2"))]);
+    assert_eq!(display_rows(&mut display_map), ["12"]);
+}
+
+/// A second set takes back the previews of the first, and an empty set takes
+/// back every preview, so each value reads as the file holds it.
+#[test]
+fn setting_previews_again_replaces_the_earlier_ones() {
+    let mut display_map = create_display_map("a: 1\nb: 2");
+    let preview = |range: Range<usize>, text: &str| (range, Arc::from(text));
+    display_map.set_value_previews(vec![preview(3..4, "5"), preview(8..9, "6")]);
+    let shown = |map: &mut DisplayMap| display_rows(map).join("\n");
+    let both = shown(&mut display_map);
+    let second = display_map.set_value_previews(vec![preview(8..9, "7")]);
+    let replaced = (shown(&mut display_map), preview_chunks(&mut display_map));
+    display_map.set_value_previews(Vec::new());
+
+    assert_eq!(
+        (
+            both,
+            replaced,
+            shown(&mut display_map),
+            preview_chunks(&mut display_map),
+        ),
+        (
+            "a: 5\nb: 6".to_string(),
+            (
+                "a: 1\nb: 7".to_string(),
+                vec![
+                    vec![],
+                    vec![(
+                        "7".to_string(),
+                        Some(ChunkRendererId::Fold(second[0].0)),
+                        PreviewPart::Number,
+                    )],
+                ],
+            ),
+            "a: 1\nb: 2".to_string(),
+            vec![vec![], vec![]],
+        ),
+    );
+}
+
+/// A fold around a previewed value hides the preview with the rest of what it
+/// folds, and stands once the previews clear. Opened, it shows the value the
+/// file holds.
+#[test]
+fn an_enclosing_fold_survives_clearing_the_previews() {
+    let mut display_map = create_display_map("{\n  \"a\": 1\n}");
+    let container = Point::new(0, 1)..Point::new(2, 0);
+    display_map.fold(vec![container.clone()]);
+    display_map.set_value_previews(vec![(9..10, Arc::from("2"))]);
+    let folded = display_rows(&mut display_map);
+    display_map.set_value_previews(Vec::new());
+    let cleared = display_rows(&mut display_map);
+    display_map.unfold(vec![container]);
+
+    assert_eq!(
+        [folded, cleared, display_rows(&mut display_map)],
+        [vec!["{...}"], vec!["{...}"], vec!["{", "  \"a\": 1", "}"]],
     );
 }
 

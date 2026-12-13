@@ -495,6 +495,7 @@ impl<'a> TabChunks<'a> {
                     diagnostic_severity: metadata.diagnostic_severity,
                     renderer: metadata.renderer.clone(),
                     is_wrap_mark: metadata.is_wrap_mark,
+                    preview: metadata.preview,
                 });
                 advance_display_column(&prefix, &mut self.display_column);
                 Some(Chunk {
@@ -516,6 +517,7 @@ fn clone_chunk_metadata<'a>(chunk: &Chunk<'a>) -> Chunk<'a> {
         diagnostic_severity: chunk.diagnostic_severity,
         renderer: chunk.renderer.clone(),
         is_wrap_mark: chunk.is_wrap_mark,
+        preview: chunk.preview,
     }
 }
 

@@ -123,6 +123,7 @@ theme default_dark {
     ui.data.note.edit.fg = success;
     ui.data.note.edit.ground.bg = subtle;
     ui.data.ground.tested.bg = subtle;
+    ui.data.ground.written.bg = subtle;
 
     ui.walkthrough.focus.fg = danger;
     ui.walkthrough.card = { fg: warning, bg: subtle };
@@ -369,6 +370,7 @@ theme ermine_night inherits default_dark {
     let edit_ground      = "#2a3a26";
     let error_ground     = "#3a1e22";
     let tested_ground    = "#3a3220";
+    let written_ground   = "#25402a";
 
     let black     = base;
     let white     = "#dfe2e8";
@@ -512,6 +514,7 @@ theme ermine_night inherits default_dark {
     ui.data.note.edit.fg = green;
     ui.data.note.edit.ground.bg = edit_ground;
     ui.data.ground.tested.bg = tested_ground;
+    ui.data.ground.written.bg = written_ground;
 
     ui.blame.column.bg = blame_surface;
     ui.blame.age.1.fg  = blame_age_1;

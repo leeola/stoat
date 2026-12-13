@@ -51,7 +51,7 @@ use crate::{
     display_map::{
         BufferSemanticTokens, Crease, DEFAULT_TAB_SIZE, DisplaySnapshot, FoldId, FoldPlaceholder,
         GutterNumbering, HighlightStyleInterner, InlayId, InlayKind, InlayPoint,
-        syntax_theme::SyntaxStyles,
+        syntax_theme::{self, SyntaxStyles},
     },
     editor_state::{EditorId, EditorState},
     host::OffsetEncoding,
@@ -1356,6 +1356,16 @@ pub fn shows_view_format(buffers: &BufferRegistry, buffer: BufferId, format: Dat
 pub fn text_lines(rope: &Rope) -> u32 {
     let end = rope.max_point();
     end.row + u32::from(end.column > 0)
+}
+
+/// The theme scope a document token of `kind` draws in, as the token channel
+/// colors a structured file's text.
+///
+/// A painter of text that no document holds, such as a value a `set`
+/// previews, takes its colors from here, so the text draws as the file's own
+/// tokens of that kind draw.
+pub fn token_scope(kind: TokenKind) -> String {
+    syntax_theme::theme_scope_for_key(stem(kind))
 }
 
 /// Installs `channel` as the token channel of each editor of `buffer`.

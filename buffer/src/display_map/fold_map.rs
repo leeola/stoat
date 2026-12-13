@@ -1,5 +1,7 @@
 use super::{
-    highlights::{Chunk, HighlightCursor, HighlightEndpoints},
+    highlights::{
+        Chunk, ChunkRenderer, ChunkRendererId, HighlightCursor, HighlightEndpoints, PreviewPart,
+    },
     inlay_map::{InlayChunks, InlayOffset, InlayPoint, InlaySnapshot},
 };
 use crate::multi_buffer::MultiBufferSnapshot;
@@ -156,6 +158,13 @@ pub enum ScopeMark {
 /// the lines the fold hides, the row's own line among them.
 struct FoldRow;
 
+/// The tag of a value preview's placeholder.
+///
+/// A value preview is a fold over the bytes of one value whose placeholder is
+/// the text a `set` will write there. The line reads as it will once the edit
+/// lands, while the buffer keeps the file's bytes.
+pub(crate) struct ValuePreview;
+
 impl FoldPlaceholder {
     /// The placeholder of a fold row, reading `text`.
     ///
@@ -174,6 +183,26 @@ impl FoldPlaceholder {
     /// Whether this is a fold row's placeholder.
     pub fn is_fold_row(&self) -> bool {
         self.type_tag == Some(TypeId::of::<FoldRow>())
+    }
+
+    /// Whether this is a value preview's placeholder.
+    fn is_preview(&self) -> bool {
+        self.type_tag == Some(TypeId::of::<ValuePreview>())
+    }
+
+    /// The placeholder of a value preview, reading `text` in place of the
+    /// value its fold covers.
+    ///
+    /// It merges with no fold beside it, so two previewed values that touch
+    /// each keep their own text.
+    pub(crate) fn preview(text: Arc<str>) -> Self {
+        Self {
+            text,
+            collapsed_text: None,
+            merge_adjacent: false,
+            type_tag: Some(TypeId::of::<ValuePreview>()),
+            scope: None,
+        }
     }
 
     /// The string this fold renders as.
@@ -279,6 +308,9 @@ struct Transform {
     /// consumer downstream can measure one string and emit another.
     placeholder_text: Option<Arc<str>>,
     fold_id: Option<FoldId>,
+    /// Whether the transform renders a value preview, whose text is emitted
+    /// as the parts [`preview_part`] finds.
+    preview: bool,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -896,6 +928,7 @@ fn build_fold_transforms(
                     },
                     placeholder_text: None,
                     fold_id: None,
+                    preview: false,
                 },
                 (),
             );
@@ -937,6 +970,7 @@ fn build_fold_transforms(
                     },
                     placeholder_text: None,
                     fold_id: None,
+                    preview: false,
                 },
                 (),
             );
@@ -953,6 +987,7 @@ fn build_fold_transforms(
                 },
                 placeholder_text: Some(placeholder_text),
                 fold_id: Some(fold.id),
+                preview: fold.placeholder.is_preview(),
             },
             (),
         );
@@ -970,6 +1005,7 @@ fn build_fold_transforms(
                 },
                 placeholder_text: None,
                 fold_id: None,
+                preview: false,
             },
             (),
         );
@@ -1023,6 +1059,7 @@ fn push_fold_isomorphic(tree: &mut SumTree<Transform>, summary: TransformSummary
                 summary: s,
                 placeholder_text: None,
                 fold_id: None,
+                preview: false,
             },
             (),
         );
@@ -1439,6 +1476,7 @@ fn sync_fold_incremental(
                         },
                         placeholder_text: Some(placeholder_text),
                         fold_id: Some(fold.id),
+                        preview: fold.placeholder.is_preview(),
                     },
                     (),
                 );
@@ -1528,6 +1566,7 @@ fn sync_fold_incremental(
                 },
                 placeholder_text: None,
                 fold_id: None,
+                preview: false,
             },
             (),
         );
@@ -1794,6 +1833,7 @@ impl FoldSnapshot {
             inlay_chunks: None,
             offset: range.start,
             end: range.end,
+            preview_rest: None,
         }))
     }
 
@@ -2049,6 +2089,12 @@ pub struct FoldChunksInner<'a> {
     inlay_chunks: Option<InlayChunks<'a>>,
     offset: FoldOffset,
     end: FoldOffset,
+    /// The text of the value preview whose parts the iterator is answering,
+    /// with its fold and the byte its next part opens at.
+    ///
+    /// The whole preview lies before [`Self::offset`] once its first part is
+    /// answered, so the rest is answered ahead of the end check.
+    preview_rest: Option<(&'a str, Option<FoldId>, usize)>,
 }
 
 impl<'a> Iterator for FoldChunks<'a> {
@@ -2064,6 +2110,9 @@ impl<'a> Iterator for FoldChunks<'a> {
 
 impl<'a> FoldChunksInner<'a> {
     fn next(&mut self) -> Option<Chunk<'a>> {
+        if let Some((text, fold_id, at)) = self.preview_rest.take() {
+            return Some(self.preview_chunk(text, fold_id, at));
+        }
         loop {
             if self.offset >= self.end {
                 return None;
@@ -2091,22 +2140,20 @@ impl<'a> FoldChunksInner<'a> {
             }
 
             if let Some(placeholder_text) = transform.placeholder_text.as_ref() {
-                // Emit placeholder text as a single chunk. Placeholders span the
-                // entire transform in fold-offset space regardless of how many
+                // Emit placeholder text as a single chunk, or a value
+                // preview's as its parts. Placeholders span the entire
+                // transform in fold-offset space regardless of how many
                 // inlay-side bytes they collapse.
                 let text: &'a str = placeholder_text;
                 let fold_id = transform.fold_id;
+                let preview = transform.preview;
                 let trans_end = trans_end_fold;
                 self.cursor.next();
                 self.offset = trans_end;
-                return Some(Chunk {
-                    text: Cow::Borrowed(text),
-                    highlight_style: None,
-                    renderer: fold_id.map(|id| super::highlights::ChunkRenderer {
-                        id: super::highlights::ChunkRendererId::Fold(id.0),
-                    }),
-                    ..Default::default()
-                });
+                if preview {
+                    return Some(self.preview_chunk(text, fold_id, 0));
+                }
+                return Some(placeholder_chunk(text, fold_id, None));
             }
 
             // Isomorphic transform: compute the inlay range that corresponds
@@ -2120,6 +2167,54 @@ impl<'a> FoldChunksInner<'a> {
                 self.endpoints.clone(),
             ));
         }
+    }
+
+    /// The chunk of the part of value preview `text` that opens at byte `at`,
+    /// holding back the rest of the text for the calls after it.
+    fn preview_chunk(&mut self, text: &'a str, fold_id: Option<FoldId>, at: usize) -> Chunk<'a> {
+        let (end, part) = preview_part(text, at);
+        self.preview_rest = (end < text.len()).then_some((text, fold_id, end));
+        placeholder_chunk(&text[at..end], fold_id, Some(part))
+    }
+}
+
+/// A chunk of the placeholder `text` that fold `fold_id` renders, drawing
+/// `preview` when the fold previews a value.
+fn placeholder_chunk(
+    text: &str,
+    fold_id: Option<FoldId>,
+    preview: Option<PreviewPart>,
+) -> Chunk<'_> {
+    Chunk {
+        text: Cow::Borrowed(text),
+        renderer: fold_id.map(|id| ChunkRenderer {
+            id: ChunkRendererId::Fold(id.0),
+        }),
+        preview,
+        ..Default::default()
+    }
+}
+
+/// The end of the part of value preview `text` that opens at byte `at`, and
+/// the part it is.
+///
+/// A text that opens with a quote is a string. Its opening quote and a quote
+/// that closes it are parts of their own around its text, so a quote escaped
+/// inside the string draws as the string's text. A text that opens with a
+/// digit or a minus is one number, and any other text is one literal.
+fn preview_part(text: &str, at: usize) -> (usize, PreviewPart) {
+    let bytes = text.as_bytes();
+    match bytes.first() {
+        Some(b'"') => {
+            let text_end = bytes.len() - usize::from(bytes.ends_with(b"\""));
+            match at {
+                0 => (1, PreviewPart::Quote),
+                _ if at == text_end => (bytes.len(), PreviewPart::Quote),
+                _ => (text_end, PreviewPart::String),
+            }
+        },
+        Some(b'0'..=b'9' | b'-') => (bytes.len(), PreviewPart::Number),
+        _ => (bytes.len(), PreviewPart::Literal),
     }
 }
 

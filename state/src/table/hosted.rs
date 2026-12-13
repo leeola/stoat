@@ -196,8 +196,8 @@ fn presents_data(
             .is_some_and(|(_, shown)| shown == Presentation::DataView)
 }
 
-/// Show `editor`'s whole text again, without the query's marks, once `table`
-/// has shaped it, answering whether it had.
+/// Show `editor`'s whole text again, without the query's marks or the values
+/// its `set` previews, once `table` has shaped it, answering whether it had.
 fn clear(table: &mut TableState, editor: &mut EditorState) -> bool {
     if table.shaped.take().is_none() {
         return false;
@@ -205,6 +205,7 @@ fn clear(table: &mut TableState, editor: &mut EditorState) -> bool {
     table.flat = false;
     table.more = 0;
     editor.query_marks = None;
+    editor.set_value_previews(Vec::new());
     editor.clear_shown_ranges();
     true
 }

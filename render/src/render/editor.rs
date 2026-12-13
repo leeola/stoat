@@ -40,10 +40,12 @@ use stoat_state::{
     diff_map::{DiffHunkStatus, GutterMark},
     display_map::{
         BlockChunks, BlockRowKind, DisplayPoint, DisplaySnapshot, GutterNumbering, InlayKind,
-        PaintVersion, TabPoint, WRAP_MARK, display_width, tab_map,
+        PaintVersion, PreviewPart, TabPoint, WRAP_MARK, display_width, tab_map,
     },
     editor_state::{EditorState, GutterGeometryCache, display_cell_to_offset},
-    editor_view, structured,
+    editor_view,
+    kit::doc::token::TokenKind,
+    structured,
     theme::{Theme, TypeRole},
     theme_colors::{DiffMarkColors, RichGutterColors, SeverityColors},
 };
@@ -525,6 +527,7 @@ pub fn render_editor_with_overlay(
         fallback_style.patch(wrap_mark_style(theme)),
         fallback_style.patch(chip_style(theme)),
         &mut chips,
+        &value_preview_styles(theme).map(|style| fallback_style.patch(style)),
         buf,
     );
     let pixels = scene
@@ -1233,7 +1236,8 @@ pub(crate) struct ChipSpot {
 /// The live editor and a pooled smooth-scroll page both paint their text
 /// through this, so a glide and the grid it settles onto agree cell for cell.
 /// They differ only in what they hand over, which is why the chunk iterator,
-/// the inlay, wrap, and chip styles, and the geometry all arrive as arguments.
+/// the inlay, wrap, chip, and preview styles, and the geometry all arrive as
+/// arguments.
 ///
 /// `left` is both the first column and the column a newline returns to, so a
 /// caller reserving a gutter passes the column just past it.
@@ -1241,10 +1245,15 @@ pub(crate) struct ChipSpot {
 /// An inlay takes `inlay_style`, except a [`InlayKind::Layout`] inlay, whose
 /// blanks take `fallback_style` as the text around them does.
 ///
-/// Each fold placeholder takes `chip_style`. One that fits whole before
-/// `right` also lands in `chips`, which [`paint_fold_chips`] draws over. One
-/// that the edge cuts keeps the chip's colors in its cells alone.
-// Eleven arguments, because the geometry is four independent columns and rows
+/// A fold placeholder takes `chip_style`. One that fits whole before `right`
+/// also lands in `chips`, which [`paint_fold_chips`] draws over. One that the
+/// edge cuts keeps the chip's colors in its cells alone.
+///
+/// A chunk of a value preview's placeholder draws the value a `set` will
+/// write, so it lands in no spot. It takes the style of its
+/// [`PreviewPart`] from `preview`, the styles of a string's quotes, a
+/// string's text, a number, and a literal.
+// Twelve arguments, because the geometry is four independent columns and rows
 // rather than a Rect. `left` is the newline reset column, which a region's own
 // left edge is not once a gutter is reserved.
 #[allow(clippy::too_many_arguments)]
@@ -1259,6 +1268,7 @@ pub(crate) fn paint_chunk_rows(
     wrap_style: Style,
     chip_style: Style,
     chips: &mut Vec<ChipSpot>,
+    preview: &[Style; 4],
     buf: &mut Buffer,
 ) {
     let mut x = left;
@@ -1281,6 +1291,13 @@ pub(crate) fn paint_chunk_rows(
             fallback_style
         } else if chunk.is_inlay {
             inlay_style
+        } else if let Some(part) = chunk.preview {
+            match part {
+                PreviewPart::Quote => preview[0],
+                PreviewPart::String => preview[1],
+                PreviewPart::Number => preview[2],
+                PreviewPart::Literal => preview[3],
+            }
         } else if chunk.renderer.is_some() {
             chip_style
         } else {
@@ -1290,7 +1307,8 @@ pub(crate) fn paint_chunk_rows(
                 .map(|hs| hs.to_ratatui_style())
                 .unwrap_or(fallback_style)
         };
-        if chunk.renderer.is_some() {
+
+        if chunk.renderer.is_some() && chunk.preview.is_none() {
             let cells: u32 = chunk.text.chars().map(display_width).sum();
             if cells > 0 && u32::from(x) + cells <= u32::from(right) {
                 chips.push(ChipSpot {
@@ -1301,6 +1319,7 @@ pub(crate) fn paint_chunk_rows(
                 });
             }
         }
+
         let mut rest: &str = &chunk.text;
         while let Some(ch) = rest.chars().next() {
             // `x` only grows within a line and only resets on a newline, so
@@ -1450,6 +1469,31 @@ pub fn wrap_mark_style(theme: &Theme) -> Style {
 /// paints as the text around it.
 pub(crate) fn chip_style(theme: &Theme) -> Style {
     theme.get(stoat_state::theme::scope::UI_FOLD_CHIP)
+}
+
+/// The styles a fold that previews a value paints its text in, as a string's
+/// quotes, a string's text, a number, and a literal.
+///
+/// Each takes the style a structured file's token of that kind draws in, on
+/// the background of `ui.data.ground.written`. A theme that leaves that
+/// background unset draws a preview on the ground its token takes.
+pub(crate) fn value_preview_styles(theme: &Theme) -> [Style; 4] {
+    let ground = theme
+        .get(stoat_state::theme::scope::UI_DATA_GROUND_WRITTEN)
+        .bg;
+    [
+        TokenKind::StringQuote,
+        TokenKind::String,
+        TokenKind::Number,
+        TokenKind::Literal,
+    ]
+    .map(|kind| {
+        let style = theme.get(&structured::token_scope(kind));
+        match ground {
+            Some(ground) => style.bg(ground),
+            None => style,
+        }
+    })
 }
 
 /// Paints the Wrap Mark of a continuation row whose text starts `indent` cells
@@ -5309,6 +5353,7 @@ mod tests {
             text,
             chip,
             &mut spots,
+            &[text; 4],
             &mut buf,
         );
 
@@ -5337,6 +5382,52 @@ mod tests {
         assert_eq!(
             [paint_folded(" 2 keys ", 10), paint_folded("", 11)],
             [((3..10).collect(), vec![]), (vec![], vec![])]
+        );
+    }
+
+    /// A fold that previews a value paints in the preview styles where a
+    /// fold's placeholder takes the chip's. A string's quotes take a style
+    /// apart from its text, and a number and a literal take their own. It
+    /// records no spot, so no chip draws over the value.
+    #[test]
+    fn a_value_preview_paints_its_token_styles_and_records_no_spot() {
+        let mut editor = editor_over("a b c d\n");
+        editor.display_map.set_value_previews(vec![
+            (0..1, Arc::from("\"x\"")),
+            (2..3, Arc::from("-1")),
+            (4..5, Arc::from("null")),
+        ]);
+        let snapshot = editor.display_map.snapshot();
+        let ink = |n| Style::new().fg(Color::Rgb(n, n, n));
+
+        let mut buf = Buffer::empty(Rect::new(0, 0, 13, 1));
+        let mut spots = Vec::new();
+        super::paint_chunk_rows(
+            snapshot.highlighted_chunks(0..1),
+            0,
+            13,
+            0,
+            1,
+            ink(1),
+            ink(1),
+            ink(1),
+            ink(2),
+            &mut spots,
+            &[ink(3), ink(4), ink(5), ink(6)],
+            &mut buf,
+        );
+
+        let row: String = (0..13).map(|x| buf[(x, 0)].symbol()).collect();
+        let inks: Vec<Color> = (0..13).map(|x| buf[(x, 0)].fg).collect();
+        assert_eq!(
+            (row, inks, spots.len()),
+            (
+                "\"x\" -1 null d".to_string(),
+                [3, 4, 3, 1, 5, 5, 1, 6, 6, 6, 6, 1, 1]
+                    .map(|n| Color::Rgb(n, n, n))
+                    .to_vec(),
+                0,
+            ),
         );
     }
 
@@ -5370,6 +5461,7 @@ mod tests {
             text,
             text,
             &mut Vec::new(),
+            &[text; 4],
             &mut buf,
         );
 

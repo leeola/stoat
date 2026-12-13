@@ -23,7 +23,7 @@ pub use block_map::{
 pub use crease_map::{
     Crease, CreaseId, CreaseMap, CreaseMetadata, CreaseSnapshot, RenderToggleFn, RenderTrailerFn,
 };
-use fold_map::Fold;
+use fold_map::{Fold, ValuePreview};
 pub use fold_map::{
     FoldEnd, FoldId, FoldMap, FoldMetadata, FoldOffset, FoldPlaceholder, FoldPoint, FoldScope,
     FoldSnapshot, ScopeMark,
@@ -33,8 +33,8 @@ pub use highlights::{
     BufferSemanticTokens, CachedHighlightEndpoints, Chunk, ChunkRenderer, ChunkRendererId,
     ChunkReplacement, HighlightKey, HighlightLayer, HighlightStyle, HighlightStyleId,
     HighlightStyleInterner, HighlightedChunk, Highlights, InlayHighlight, InlayHighlights,
-    RowHighlightCursor, SemanticTokenHighlight, SemanticTokenSpans, SemanticTokensHighlights,
-    TextHighlights,
+    PreviewPart, RowHighlightCursor, SemanticTokenHighlight, SemanticTokenSpans,
+    SemanticTokensHighlights, TextHighlights,
 };
 pub use inlay_map::{InlayId, InlayKind, InlayMap, InlayOffset, InlayPoint, InlaySnapshot};
 use std::{
@@ -137,9 +137,21 @@ fn live_line_rows(wrap_snapshot: &WrapSnapshot, row: u32, buffer_rows: u32) -> u
 /// The start binds right and the end left, so text typed at either edge of
 /// the fold stays outside it.
 fn fold_anchors(buffer_snapshot: &MultiBufferSnapshot, range: Range<Point>) -> Range<Anchor> {
-    let start = buffer_snapshot.rope().point_to_offset(range.start);
-    let end = buffer_snapshot.rope().point_to_offset(range.end);
-    buffer_snapshot.anchor_at(start, Bias::Right)..buffer_snapshot.anchor_at(end, Bias::Left)
+    let rope = buffer_snapshot.rope();
+    offset_fold_anchors(
+        buffer_snapshot,
+        rope.point_to_offset(range.start)..rope.point_to_offset(range.end),
+    )
+}
+
+/// The anchors a fold over buffer bytes `range` holds, bound as
+/// [`fold_anchors`] binds them.
+fn offset_fold_anchors(
+    buffer_snapshot: &MultiBufferSnapshot,
+    range: Range<usize>,
+) -> Range<Anchor> {
+    buffer_snapshot.anchor_at(range.start, Bias::Right)
+        ..buffer_snapshot.anchor_at(range.end, Bias::Left)
 }
 
 /// Whether one sync's edits move the row count of some buffer line, which
@@ -604,6 +616,32 @@ impl DisplayMap {
     /// [`Self::unfold`] over the same ranges would drop as well.
     pub fn remove_folds_tagged(&mut self, tag: TypeId) {
         self.retain_folds(|_, placeholder| placeholder.type_tag != Some(tag));
+    }
+
+    /// Show the text beside each range of `previews` in place of the buffer
+    /// bytes the range holds, and take back the previews shown before.
+    ///
+    /// Each preview is a fold whose placeholder is a value a `set` will write,
+    /// so its line reads as it will once the edit lands while the buffer keeps
+    /// the file's bytes. The ranges are real buffer bytes, as [`Self::fold`]
+    /// takes real points. An empty list takes back every preview.
+    ///
+    /// The new folds' ids come back in the order of `previews`.
+    ///
+    /// See also:
+    /// - [`Chunk::preview`] for the part of a value each chunk of a preview draws.
+    pub fn set_value_previews(&mut self, previews: Vec<(Range<usize>, Arc<str>)>) -> Vec<FoldId> {
+        self.remove_folds_tagged(TypeId::of::<ValuePreview>());
+
+        let buffer_snapshot = self.multi_buffer.snapshot();
+        let layer = self.layer_buffer_snapshot();
+        let mut ids = Vec::with_capacity(previews.len());
+        for (range, text) in previews {
+            let anchors = offset_fold_anchors(&buffer_snapshot, range);
+            let placeholder = FoldPlaceholder::preview(text);
+            ids.extend(self.fold_map.fold(vec![anchors], placeholder, &layer));
+        }
+        ids
     }
 
     pub fn toggle_fold(&mut self, ranges: Vec<Range<Point>>) {

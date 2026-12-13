@@ -28,7 +28,7 @@ use crate::render::{
         gutter_fold_arrows, gutter_geometry, gutter_width_digits, measure_gutter_width,
         paint_chunk_rows, paint_diagnostic_spans, paint_fold_chips, paint_hidden_run_rows,
         paint_line_diagnostics, paint_severity_column, rich_gutter, severity_rows,
-        visible_byte_ranges, wrap_mark_style,
+        value_preview_styles, visible_byte_ranges, wrap_mark_style,
     },
     file_finder::paint_finder_rows,
     help::{paint_help_detail_rows, paint_help_list_rows},
@@ -291,6 +291,7 @@ fn decoration_fold_chips(
         pane,
         pane,
         &mut spots,
+        &[pane; 4],
         &mut cells,
     );
     page_fold_chips(&spots, gutter, pane, dim, &mut cells)
@@ -500,6 +501,7 @@ pub fn render_page_from_snapshot(
             fallback_style.patch(wrap_mark_style(gutter.theme())),
             fallback_style.patch(chip_style(gutter.theme())),
             &mut spots,
+            &value_preview_styles(gutter.theme()).map(|style| fallback_style.patch(style)),
             &mut buf,
         );
         chips = page_fold_chips(&spots, gutter, fallback_style, dim, &mut buf);
