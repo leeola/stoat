@@ -744,6 +744,111 @@ fn a_block_below_the_last_row_shows_once_through_an_insert_and_an_edit() {
     }
 }
 
+/// A block shows once, in its place, when a change meets the rows beside it.
+///
+/// A fold that joins lines, a hint that breaks one, and a typed newline each
+/// move the place of a block whose own row no edit covers.
+#[test]
+fn a_block_beside_a_changed_row_shows_once() {
+    enum Change {
+        Block(BlockPlacement),
+        /// Newline hints at these places, in place of any before them.
+        Break(&'static [(u32, u32)]),
+        Fold(Range<(u32, u32)>),
+        Type(usize, &'static str),
+    }
+
+    let above = |row| Change::Block(BlockPlacement::Above(row));
+    let below = |row| Change::Block(BlockPlacement::Below(row));
+    let near = |row| Change::Block(BlockPlacement::Near(row));
+    let hide = |start, end| Change::Block(BlockPlacement::Replace { start, end });
+
+    for (changes, expected) in [
+        (
+            vec![below(0), below(1), Change::Fold((0, 1)..(1, 1))],
+            vec!["ad", "block0", "block1", "ef", "gh"],
+        ),
+        (
+            vec![near(0), above(1), Change::Type(2, "\n")],
+            vec!["ab", "block0", "", "block1", "cd", "ef", "gh"],
+        ),
+        (
+            vec![below(0), Change::Break(&[(0, 1)]), Change::Break(&[])],
+            vec!["ab", "block0", "cd", "ef", "gh"],
+        ),
+        (
+            vec![Change::Fold((1, 0)..(2, 0)), below(1)],
+            vec!["ab", "ef", "block0", "gh"],
+        ),
+        (
+            vec![
+                Change::Fold((2, 1)..(3, 0)),
+                above(3),
+                Change::Break(&[(1, 0)]),
+            ],
+            vec!["ab", "", "cd", "block0", "egh"],
+        ),
+        (
+            vec![near(2), above(2), Change::Break(&[(0, 1), (2, 1)])],
+            vec!["a", "b", "cd", "block1", "e", "block0", "f", "gh"],
+        ),
+        (
+            vec![above(1), above(2), Change::Break(&[(0, 1), (2, 1)])],
+            vec!["a", "b", "block0", "cd", "block1", "e", "f", "gh"],
+        ),
+        (
+            vec![above(2), Change::Break(&[(2, 1)]), below(0)],
+            vec!["ab", "block1", "cd", "block0", "e", "f", "gh"],
+        ),
+        (
+            vec![above(1), hide(1, 2), Change::Break(&[(0, 1)])],
+            vec!["a", "b", "block1", "gh"],
+        ),
+    ] {
+        let shared = Arc::new(RwLock::new(TextBuffer::with_text(
+            BufferId::new(0),
+            "ab\ncd\nef\ngh",
+        )));
+        let multi = MultiBuffer::singleton(shared.clone());
+        let mut map = DisplayMap::new(multi, test_executor(), crate::test_notify());
+        let (mut rows, mut blocks, mut hints) = (display_rows(&mut map), 0, Vec::new());
+
+        for change in changes {
+            match change {
+                Change::Block(placement) => {
+                    map.insert_blocks(vec![BlockProperties::from_text(
+                        placement,
+                        vec![format!("block{blocks}")],
+                        BlockStyle::Fixed,
+                    )]);
+                    blocks += 1;
+                },
+                Change::Break(places) => {
+                    let text = map.buffer_snapshot();
+                    let breaks = places
+                        .iter()
+                        .map(|&(row, column)| {
+                            let offset = text.rope().point_to_offset(Point::new(row, column));
+                            let anchor = text.anchor_at(offset, stoat_text::Bias::Left);
+                            (anchor, "\n".to_string(), InlayKind::Hint)
+                        })
+                        .collect();
+                    hints = map.splice_inlays(hints, breaks);
+                },
+                Change::Fold(Range { start, end }) => {
+                    let range = Point::new(start.0, start.1)..Point::new(end.0, end.1);
+                    map.fold_with(vec![(range, empty_placeholder())]);
+                },
+                Change::Type(offset, text) => {
+                    shared.write().expect("poisoned").edit(offset..offset, text);
+                },
+            }
+            rows = display_rows(&mut map);
+        }
+        assert_eq!(rows, expected);
+    }
+}
+
 /// Many blocks shifted by one edit land where a from-scratch build puts them.
 ///
 /// Where a single block ends up is a weak check. A sync that leaves the

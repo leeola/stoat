@@ -1,5 +1,5 @@
 use super::{
-    fold_map::FoldPointCursor,
+    fold_map::{FoldPoint, FoldPointCursor},
     highlights::Chunk,
     inlay_map::InlayPointCursor,
     tab_map::TabPoint,
@@ -9,7 +9,7 @@ use crate::{diff_map::DiffHunkStatus, multi_buffer::MultiBufferSnapshot};
 use ratatui::text::Line;
 use std::{
     cmp::Ordering,
-    collections::{HashMap, HashSet},
+    collections::HashSet,
     ops::{Deref, Range},
     sync::{
         Arc, LazyLock, OnceLock,
@@ -318,17 +318,6 @@ impl Block {
     fn placement(&self) -> BlockPlacement {
         self.0.placement
     }
-
-    fn is_replacement(&self) -> bool {
-        matches!(self.0.placement, BlockPlacement::Replace { .. })
-    }
-
-    fn place_below(&self) -> bool {
-        matches!(
-            self.0.placement,
-            BlockPlacement::Below(_) | BlockPlacement::Near(_)
-        )
-    }
 }
 
 #[derive(Clone, Default, Debug)]
@@ -546,20 +535,11 @@ pub struct BlockMap {
     /// inserted, and carrying replaces the entry here without rewriting the
     /// tree's copies, so a placement read back off a snapshot names the row
     /// the block went in at rather than the row it now occupies. The sync
-    /// resolves against [`Self::custom_blocks_by_id`] wherever it needs the
-    /// current one.
+    /// resolves every block it places from this list.
     ///
     /// Kept as [`Block`]s, the shape the transform build reads, so a sync
     /// hands the list over as it stands.
     pub(super) custom_blocks: Vec<Block>,
-    /// Every custom block by id, at its carried placement.
-    ///
-    /// A hash map, since the map is private, never read in order, and never
-    /// snapshotted, so a persistent map's path copy on every insert buys
-    /// nothing. The carry writes one entry per moved block, and a diff view
-    /// holds a block per removed line. A path copy per entry takes most of a
-    /// row-shifting edit's time at that count.
-    custom_blocks_by_id: HashMap<CustomBlockId, Arc<CustomBlock>>,
     transforms: Option<SumTree<Transform>>,
     total_rows: u32,
     blocks_dirty: bool,
@@ -615,7 +595,6 @@ impl BlockMap {
         Self {
             next_block_id: AtomicUsize::new(0),
             custom_blocks: Vec::new(),
-            custom_blocks_by_id: HashMap::new(),
             transforms: None,
             total_rows: 0,
             blocks_dirty: true,
@@ -662,7 +641,6 @@ impl BlockMap {
                 rendered: OnceLock::new(),
             });
             self.touched_placements.push(block.placement);
-            self.custom_blocks_by_id.insert(id, block.clone());
             added.push(Block(block));
             ids.push(id);
         }
@@ -685,9 +663,6 @@ impl BlockMap {
             self.touched_placements.push(block.0.placement);
         }
         self.custom_blocks.retain(|b| !ids.contains(&b.0.id));
-        for id in ids {
-            self.custom_blocks_by_id.remove(id);
-        }
     }
 
     /// Move every custom block's placement across `buffer_row_edits`, so a
@@ -775,7 +750,7 @@ impl BlockMap {
                 self.touched_placements.push(placement);
             }
 
-            let moved = Arc::new(CustomBlock {
+            *block = Arc::new(CustomBlock {
                 id: block.id,
                 placement,
                 height: block.height,
@@ -788,8 +763,6 @@ impl BlockMap {
                 // at construction, so moving the block does not stale it.
                 rendered: block.rendered.clone(),
             });
-            *block = Arc::clone(&moved);
-            self.custom_blocks_by_id.insert(moved.id, moved);
         }
 
         self.carry_scratch = scratch;
@@ -823,20 +796,30 @@ impl BlockMap {
         // placements name the post-edit buffer, so they compose onto the wrap
         // patch rather than into it.
         if !self.touched_placements.is_empty() {
+            let line_count = wrap_snapshot.line_count();
+            let fold_snapshot = wrap_snapshot.fold_snapshot();
+            let mut inlay_cursor = fold_snapshot.inlay_snapshot().inlay_point_cursor();
+            let mut fold_cursor = fold_snapshot.fold_point_cursor();
+            let mut wrap_cursor = wrap_snapshot.wrap_point_cursor();
+
             let mut ranges: Vec<Range<u32>> = std::mem::take(&mut self.touched_placements)
-                .iter()
+                .into_iter()
                 .map(|placement| {
-                    // Widened by a row on each side. A block transform consumes
-                    // no input rows, so one whose row merely bounds the edit
-                    // gets kept by the unchanged prefix instead of rebuilt, and
-                    // the stale block survives beside its replacement. The end
+                    let placement = resolve_block_placement(
+                        placement,
+                        line_count,
+                        &mut inlay_cursor,
+                        &mut fold_cursor,
+                        &mut wrap_cursor,
+                    );
+
+                    // A block below the last row stands one past it. The range
                     // stays inside the wrap text, which the sync walks by
-                    // seeking and would otherwise run off.
-                    let rows = placement_wrap_rows(placement, &wrap_snapshot);
-                    let line_count = wrap_snapshot.line_count();
-                    rows.start.min(line_count).saturating_sub(1)..(rows.end + 1).min(line_count)
+                    // seeking, and the region over the last row owns the
+                    // blocks on the text's end.
+                    let start = placement.start_wrap_row().min(line_count.saturating_sub(1));
+                    start..start + placement.input_rows().max(1)
                 })
-                .filter(|rows| rows.start < rows.end)
                 .collect();
             ranges.sort_unstable_by_key(|r| r.start);
             ranges.dedup();
@@ -878,7 +861,6 @@ impl BlockMap {
                 &self.custom_blocks,
                 &wrap_snapshot,
                 &edits,
-                &self.custom_blocks_by_id,
             )
         } else {
             build_transforms(wrap_line_count, &self.custom_blocks, &wrap_snapshot)
@@ -1071,7 +1053,7 @@ impl BlockSnapshot {
         let inlay_point = self
             .wrap_snapshot
             .fold_snapshot()
-            .to_inlay_point(super::fold_map::FoldPoint::new(tab_point.row(), 0));
+            .to_inlay_point(FoldPoint::new(tab_point.row(), 0));
         let buffer_point = self
             .wrap_snapshot
             .fold_snapshot()
@@ -1552,7 +1534,7 @@ fn sort_and_dedup_blocks(blocks: &mut Vec<(ResolvedPlacement, &Block)>) {
     });
 }
 
-/// Where `block` sits in wrap space.
+/// Where a block at `placement` sits in wrap space.
 ///
 /// A replacement is held to the rows `wrap_line_count` says exist. Its span is
 /// the only placement that consumes input, so a span running past the last row
@@ -1563,7 +1545,7 @@ fn sort_and_dedup_blocks(blocks: &mut Vec<(ResolvedPlacement, &Block)>) {
 /// last row today, and a resolution that did would otherwise surface as a
 /// tree-extent mismatch with no mention of the placement that caused it.
 fn resolve_block_placement(
-    block: &Block,
+    placement: BlockPlacement,
     wrap_line_count: u32,
     inlay_cursor: &mut InlayPointCursor<'_>,
     fold_cursor: &mut FoldPointCursor<'_>,
@@ -1594,7 +1576,6 @@ fn resolve_block_placement(
         wrap_cursor.map(next_row).row()
     };
 
-    let placement = block.placement();
     match placement {
         BlockPlacement::Above(row) => {
             ResolvedPlacement::Above(map_row(row, inlay_cursor, fold_cursor, wrap_cursor))
@@ -1613,35 +1594,6 @@ fn resolve_block_placement(
                 start: start_wrap,
                 end: end_wrap.max(start_wrap),
             }
-        },
-    }
-}
-
-/// The wrap rows a placement's block occupies, matching where
-/// [`resolve_block_placement`] puts it.
-///
-/// A `Below` or `Near` block anchors a row past the one it names, so an edit
-/// marking the named row alone leaves the block out of the region it rebuilds,
-/// and the block is dropped rather than replaced. A `Below` block anchors the
-/// row past every wrap row of the line it names.
-fn placement_wrap_rows(placement: &BlockPlacement, wrap_snapshot: &WrapSnapshot) -> Range<u32> {
-    match placement {
-        BlockPlacement::Above(row) => {
-            let wrap_row = buffer_row_to_wrap_row(*row, wrap_snapshot);
-            wrap_row..wrap_row + 1
-        },
-        BlockPlacement::Below(row) => {
-            let wrap_row = wrap_row_after_buffer_row(*row, wrap_snapshot);
-            wrap_row..wrap_row + 1
-        },
-        BlockPlacement::Near(row) => {
-            let wrap_row = buffer_row_to_wrap_row(*row, wrap_snapshot) + 1;
-            wrap_row..wrap_row + 1
-        },
-        BlockPlacement::Replace { start, end } => {
-            let start_wrap = buffer_row_to_wrap_row(*start, wrap_snapshot);
-            let end_wrap = buffer_row_to_wrap_row(*end, wrap_snapshot);
-            start_wrap..end_wrap.max(start_wrap) + 1
         },
     }
 }
@@ -1713,13 +1665,20 @@ fn carry_rows(rows: &mut [u32], needs_touch: &mut [bool], edits: &Patch<u32>) {
     }
 }
 
+/// `old_transforms` carried across `wrap_edits`, with the rows the edits cover
+/// built again from `blocks`.
+///
+/// A block's transform takes no rows, so a block standing where a rebuilt
+/// region starts or ends is on neither side of that row. A region owns the
+/// blocks on both its ends. It drops every one the old tree has there and emits
+/// every one that stands there in `wrap_snapshot`, so a block that reaches an
+/// end or leaves one through the edit still shows once.
 fn sync_incremental(
     old_transforms: &SumTree<Transform>,
     wrap_line_count: u32,
     blocks: &[Block],
     wrap_snapshot: &WrapSnapshot,
     wrap_edits: &Patch<u32>,
-    custom_blocks_by_id: &HashMap<CustomBlockId, Arc<CustomBlock>>,
 ) -> SumTree<Transform> {
     debug_assert!(
         blocks
@@ -1749,118 +1708,46 @@ fn sync_incremental(
 
         new_transforms.append(cursor.slice(&InputRow(old_start), Bias::Left), ());
 
-        // Preserve transforms ending exactly at edit start (matching Zed lines 902-920)
-        let mut kept_below_blocks_at_start = false;
-        if let Some(item) = cursor.item() {
-            let item_end = cursor.start().0 + item.summary.input_rows;
-            if item.summary.input_rows > 0
-                && item_end == old_start
-                && !item.block.as_ref().is_some_and(|b| b.is_replacement())
-            {
-                new_transforms.push(item.clone(), ());
-                cursor.next();
-
-                while let Some(item) = cursor.item() {
-                    if item.block.as_ref().is_some_and(|b| b.place_below()) {
-                        new_transforms.push(item.clone(), ());
-                        cursor.next();
-                        kept_below_blocks_at_start = true;
-                    } else {
-                        break;
-                    }
-                }
-            }
-        }
-
         // The region has to begin on a transform boundary, and the edit may
         // start partway into one.
         if let Some(item) = cursor.item() {
             let transform_rows_before_edit = old_start - cursor.start().0;
-            if transform_rows_before_edit > 0 {
-                if item.block.is_none() {
-                    push_isomorphic(&mut new_transforms, transform_rows_before_edit);
-                } else {
-                    // A block hiding rows cannot be cut in half, so an edit
-                    // landing among them pulls the region back to where the
-                    // replacement starts. Splitting it instead would leave the
-                    // rows before the edit emitted as ordinary text, and the
-                    // block itself outside the region that re-emits it.
-                    debug_assert!(item.summary.input_rows > 0);
-                    new_start -= transform_rows_before_edit;
-                }
+            if item.block.is_none() {
+                push_isomorphic(&mut new_transforms, transform_rows_before_edit);
+            } else {
+                // A block hiding rows cannot be cut in half, so an edit
+                // landing among them pulls the region back to where the
+                // replacement starts. Splitting it instead would leave the
+                // rows before the edit emitted as ordinary text, and the
+                // block itself outside the region that re-emits it.
+                new_start -= transform_rows_before_edit;
             }
         }
 
+        // The region ends on a transform boundary too, past every block there.
+        // A replacement that starts there is one of them, since an edit inside
+        // it pulls its own region back to the same row. An edit that starts in
+        // the region or on its end joins it, so no two regions share an end.
         let mut old_end = edit.old.end;
         let mut new_end = edit.new.end;
         loop {
             cursor.seek(&InputRow(old_end), Bias::Left);
             cursor.next();
+            while cursor.item().is_some_and(|item| item.block.is_some()) {
+                cursor.next();
+            }
 
             let transform_boundary = cursor.start().0;
-            let extension = transform_boundary - old_end;
-            old_end += extension;
-            new_end += extension;
+            new_end += transform_boundary - old_end;
 
-            while let Some(next_edit) = edits.peek() {
-                if next_edit.old.start <= cursor.start().0 {
-                    old_end = next_edit.old.end;
-                    new_end = next_edit.new.end;
-                    cursor.seek(&InputRow(old_end), Bias::Left);
-                    cursor.next();
-                    edits.next();
-                } else {
-                    break;
-                }
-            }
-
-            if cursor.start().0 == old_end {
+            let Some(next_edit) = edits.next_if(|edit| edit.old.start <= transform_boundary) else {
                 break;
-            }
+            };
+            old_end = next_edit.old.end;
+            new_end = next_edit.new.end;
         }
 
         let edit_end = new_end.min(wrap_line_count);
-
-        // A block below the last row stands on the text's end, which no later
-        // region reaches. A region ending there re-emits every block on it,
-        // since the old tree's suffix lacks any block inserted since it was
-        // built.
-        let ends_text = edit_end == wrap_line_count;
-
-        // Discard the zero-width block transforms at the region's end, whose
-        // blocks are re-emitted from `blocks_in_range` below.
-        //
-        // Short of the text's end, a custom block the edit only shifted is the
-        // exception. The extension loop above runs the region out to the
-        // leading isomorphic transform's far boundary, and a shifted block
-        // lands exactly there, because the region's new end takes the same
-        // extension the block's rows took. The re-emission filter is strict
-        // there (`block_start < edit_end`), so a block at that boundary would
-        // be dropped and never put back. Keeping its transform leaves it to
-        // the suffix, which relocates it by row arithmetic. Blocks the edit
-        // collapsed, inserted, or removed resolve inside the region and
-        // re-emit normally.
-        while let Some(item) = cursor.item() {
-            if item.summary.input_rows != 0 || item.block.is_none() {
-                break;
-            }
-
-            if !ends_text
-                && let Some(Block(stale)) = item.block.as_ref()
-                && let Some(current) = custom_blocks_by_id.get(&stale.id)
-            {
-                let start = placement_wrap_rows(&current.placement, wrap_snapshot).start;
-                if start >= edit_end {
-                    debug_assert_eq!(
-                        start, edit_end,
-                        "a kept boundary block must land exactly at the region end",
-                    );
-                    break;
-                }
-            }
-
-            cursor.next();
-        }
 
         let current_rows: InputRow = new_transforms.extent(());
         if new_start > current_rows.0 {
@@ -1868,28 +1755,17 @@ fn sync_incremental(
             push_isomorphic(&mut new_transforms, gap);
         }
 
-        let edit_start_buf = wrap_row_to_buffer_row(new_start, wrap_snapshot);
-        let edit_end_buf = if edit_end >= wrap_line_count {
-            u32::MAX
-        } else {
-            wrap_row_to_buffer_row(edit_end, wrap_snapshot)
-        };
-
-        let search_start_buf = edit_start_buf.saturating_sub(1);
+        let buffer_rows = buffer_rows_around(new_start..edit_end, wrap_snapshot);
         let start_block_idx = last_block_idx
-            + blocks[last_block_idx..].partition_point(|b| block_buffer_row(b) < search_start_buf);
-        let end_block_idx = if edit_end_buf == u32::MAX {
-            blocks.len()
-        } else {
-            start_block_idx
-                + blocks[start_block_idx..].partition_point(|b| block_buffer_row(b) <= edit_end_buf)
-        };
+            + blocks[last_block_idx..].partition_point(|b| block_buffer_row(b) < buffer_rows.start);
+        let end_block_idx = start_block_idx
+            + blocks[start_block_idx..].partition_point(|b| block_buffer_row(b) < buffer_rows.end);
 
-        // The first block this region declines because it begins at or past the
+        // The first block this region declines because it stands past the
         // region's end. Such a block has not been dealt with, it simply belongs
         // to a later region, so the scan for the next one must not start past
-        // it. Blocks are ordered by row and the test is on their start, so
-        // everything from here on is declined for the same reason.
+        // it. Every block before it stands on the region's end at the latest,
+        // which no later region reaches.
         let mut deferred_block_idx = end_block_idx;
 
         blocks_in_range.clear();
@@ -1899,7 +1775,7 @@ fn sync_incremental(
                 .enumerate()
                 .filter_map(|(offset, b)| {
                     let placement = resolve_block_placement(
-                        b,
+                        b.placement(),
                         wrap_line_count,
                         &mut inlay_cursor,
                         &mut fold_cursor,
@@ -1910,24 +1786,11 @@ fn sync_incremental(
                         ResolvedPlacement::Replace { end, .. } => end,
                         _ => block_start,
                     };
-                    // A below block sitting on the edit's first row was already
-                    // carried over from the old tree above. The search deliberately
-                    // reaches a buffer row back to find below blocks anchored
-                    // outside the edit, so without this it finds that one too and
-                    // emits it a second time.
-                    let first_row = if kept_below_blocks_at_start {
-                        new_start + 1
-                    } else {
-                        new_start
-                    };
-                    if (block_start < edit_end || ends_text) && block_end >= first_row {
-                        Some((placement, b))
-                    } else {
-                        if block_start >= edit_end {
-                            deferred_block_idx = deferred_block_idx.min(start_block_idx + offset);
-                        }
-                        None
+                    if block_start > edit_end {
+                        deferred_block_idx = deferred_block_idx.min(start_block_idx + offset);
+                        return None;
                     }
+                    (block_end >= new_start).then_some((placement, b))
                 }),
         );
         sort_and_dedup_blocks(&mut blocks_in_range);
@@ -2029,7 +1892,7 @@ fn build_transforms(
     for b in blocks {
         keyed_blocks.push((
             resolve_block_placement(
-                b,
+                b.placement(),
                 wrap_line_count,
                 &mut inlay_cursor,
                 &mut fold_cursor,
@@ -2082,45 +1945,38 @@ fn block_buffer_row(block: &Block) -> u32 {
     block.placement().start_row()
 }
 
-fn wrap_row_to_buffer_row(wrap_row: u32, wrap_snapshot: &WrapSnapshot) -> u32 {
-    let tab_point = wrap_snapshot.to_tab_point(WrapPoint::new(wrap_row, 0));
-    let inlay_point = wrap_snapshot
-        .fold_snapshot()
-        .to_inlay_point(super::fold_map::FoldPoint::new(tab_point.row(), 0));
-    wrap_snapshot
-        .fold_snapshot()
-        .inlay_snapshot()
-        .to_buffer_point(inlay_point)
-        .row
-}
-
-fn buffer_row_to_wrap_row(buffer_row: u32, wrap_snapshot: &WrapSnapshot) -> u32 {
-    let inlay_point = wrap_snapshot
-        .fold_snapshot()
-        .inlay_snapshot()
-        .to_inlay_point(Point::new(buffer_row, 0));
-    let fold_point = wrap_snapshot
-        .fold_snapshot()
-        .to_fold_point(inlay_point, Bias::Left);
-    let tab_point = wrap_snapshot.tab_snapshot().to_tab_point(fold_point);
-    wrap_snapshot.to_wrap_point(tab_point).row()
-}
-
-/// The wrap row just past every wrap row of buffer row `buffer_row`, where a
-/// block placed below it sits.
+/// The buffer rows of every line that can have a block standing on a wrap row
+/// of `wrap_rows` or on its end.
 ///
-/// That is the first wrap row of the next tab row, one past the end when the
-/// row is the last.
-fn wrap_row_after_buffer_row(buffer_row: u32, wrap_snapshot: &WrapSnapshot) -> u32 {
-    let inlay_point = wrap_snapshot
-        .fold_snapshot()
-        .inlay_snapshot()
-        .to_inlay_point(Point::new(buffer_row, 0));
-    let fold_point = wrap_snapshot
-        .fold_snapshot()
-        .to_fold_point(inlay_point, Bias::Left);
-    let next_row = TabPoint::new(fold_point.row() + 1, 0);
-    wrap_snapshot.to_wrap_point(next_row).row()
+/// A fold or a layout draws several lines on one tab row, and a block below a
+/// line stands past the rows of that line. The answer therefore reaches a tab
+/// row out on each side of the ones `wrap_rows` touches, and it can hold lines
+/// whose blocks all stand elsewhere.
+fn buffer_rows_around(wrap_rows: Range<u32>, wrap_snapshot: &WrapSnapshot) -> Range<u32> {
+    let tab_row = |wrap_row: u32| {
+        wrap_snapshot
+            .to_tab_point(WrapPoint::new(wrap_row, 0))
+            .row()
+    };
+    let buffer_row = |tab_row: u32| {
+        let fold_snapshot = wrap_snapshot.fold_snapshot();
+        let inlay_point = fold_snapshot.to_inlay_point(FoldPoint::new(tab_row, 0));
+        fold_snapshot
+            .inlay_snapshot()
+            .to_buffer_point(inlay_point)
+            .row
+    };
+
+    let start = match wrap_rows.start.checked_sub(1).map(tab_row) {
+        Some(row_before) if row_before > 0 => buffer_row(row_before - 1),
+        _ => 0,
+    };
+    let end = if wrap_rows.end < wrap_snapshot.line_count() {
+        buffer_row(tab_row(wrap_rows.end) + 1) + 1
+    } else {
+        u32::MAX
+    };
+    start..end
 }
 
 fn push_isomorphic(transforms: &mut SumTree<Transform>, rows: u32) {
