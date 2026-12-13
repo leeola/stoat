@@ -1521,28 +1521,43 @@ fn sort_and_dedup_blocks(blocks: &mut Vec<(ResolvedPlacement, &Block)>) {
             })
     });
 
-    blocks.dedup_by(|right, left| match (&mut left.0, &right.0) {
-        // Near is left out. It attaches beside a row rather than occupying one,
-        // and a replaced range stands for the rows it replaces.
-        (
-            ResolvedPlacement::Replace {
-                start: left_start,
-                end: left_end,
-            },
-            ResolvedPlacement::Above(row) | ResolvedPlacement::Below(row),
-        ) => *row >= *left_start && *row <= *left_end,
-        (
-            ResolvedPlacement::Replace { end: left_end, .. },
-            ResolvedPlacement::Replace {
-                start: right_start,
-                end: right_end,
-            },
-        ) if *right_start <= *left_end => {
-            *left_end = (*left_end).max(*right_end);
-            true
-        },
-        _ => false,
-    });
+    // Each block is weighed against the last replacement kept rather than the
+    // block before it. A Near block beside a replacement sorts between it and
+    // the blocks inside its span, and comparing neighbours would keep a second
+    // replacement there, which consumes rows the first one already did. Near is
+    // left out. It attaches beside a row rather than occupying one, and a
+    // replaced range stands for the rows it replaces.
+    let mut kept = 0;
+    let mut replacement = None;
+    for index in 0..blocks.len() {
+        let placement = blocks[index].0;
+        if let Some(ResolvedPlacement::Replace { start, end }) =
+            replacement.map(|at: usize| &mut blocks[at].0)
+        {
+            match placement {
+                ResolvedPlacement::Above(row) | ResolvedPlacement::Below(row)
+                    if (*start..=*end).contains(&row) =>
+                {
+                    continue;
+                },
+                ResolvedPlacement::Replace {
+                    start: right_start,
+                    end: right_end,
+                } if right_start <= *end => {
+                    *end = (*end).max(right_end);
+                    continue;
+                },
+                _ => {},
+            }
+        }
+
+        if matches!(placement, ResolvedPlacement::Replace { .. }) {
+            replacement = Some(kept);
+        }
+        blocks.swap(kept, index);
+        kept += 1;
+    }
+    blocks.truncate(kept);
 }
 
 /// Where a block at `placement` sits in wrap space.
@@ -3085,6 +3100,52 @@ mod tests {
             .map(|row| snapshot.display_line(row))
             .collect();
         assert_eq!(rows, vec!["line0", "replacement", "near-block", "line4"]);
+    }
+
+    /// A `Near` block beside a replacement sorts between it and the blocks
+    /// inside its span. A replacement there merges into the first one, and a
+    /// block below a replaced row drops, as they do with no block between them,
+    /// whether the blocks arrive together or one sync at a time.
+    #[test]
+    fn a_near_block_keeps_no_block_out_of_a_replacement() {
+        let text = "r0\nr1\nr2\nr3\nr4";
+        let rows = |snapshot: super::BlockSnapshot| -> Vec<String> {
+            (0..snapshot.total_lines())
+                .map(|row| snapshot.display_line(row))
+                .collect()
+        };
+
+        let shown = [
+            BlockPlacement::Replace { start: 2, end: 2 },
+            BlockPlacement::Replace { start: 3, end: 4 },
+            BlockPlacement::Below(2),
+        ]
+        .map(|inside| {
+            let blocks = vec![
+                text_block(BlockPlacement::Near(0), "near"),
+                text_block(BlockPlacement::Replace { start: 1, end: 3 }, "first"),
+                text_block(inside, "inside"),
+            ];
+            let together = rows(create_block_snapshot(text, &blocks));
+            let (mut block_map, wrap_snapshot) = block_map_over(text);
+            let mut apart = Vec::new();
+            for block in blocks {
+                block_map.insert(vec![block]);
+                apart = rows(sync_blocks(&mut block_map, &wrap_snapshot));
+            }
+            [together, apart]
+        });
+
+        let last_row_shown = vec!["r0", "first", "near", "r4"];
+        let last_row_replaced = vec!["r0", "first", "near"];
+        assert_eq!(
+            shown,
+            [
+                [last_row_shown.clone(), last_row_shown.clone()],
+                [last_row_replaced.clone(), last_row_replaced],
+                [last_row_shown.clone(), last_row_shown],
+            ],
+        );
     }
 
     #[test]
