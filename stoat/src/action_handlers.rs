@@ -74,7 +74,7 @@ use crate::{
         SiblingDir,
     },
     search_state::RegexSelectKind,
-    table::catalog,
+    table::{ValueEntry, catalog},
     workspace::diff::WorktreeBase,
 };
 pub use commits::{pump_commits, respawn_commits_panes};
@@ -782,6 +782,12 @@ pub fn dispatch(stoat: &mut Stoat, action: &dyn Action) -> UpdateEffect {
         ActionKind::TableApply => table::apply(stoat),
         ActionKind::ApplyQueryWrites => table::apply_writes(stoat),
         ActionKind::DiscardQueryWrites => table::discard_writes(stoat),
+        ActionKind::ValueMenuOpen => table::open_value_menu(stoat),
+        ActionKind::ValueMenuFilter => table::pick_value_entry(stoat, ValueEntry::Filter),
+        ActionKind::ValueMenuFilterNot => table::pick_value_entry(stoat, ValueEntry::FilterNot),
+        ActionKind::ValueMenuSort => table::pick_value_entry(stoat, ValueEntry::Sort),
+        ActionKind::ValueMenuSelect => table::pick_value_entry(stoat, ValueEntry::Select),
+        ActionKind::ValueMenuCopyPath => table::pick_value_entry(stoat, ValueEntry::CopyPath),
         ActionKind::TableImport => table::import(stoat),
         ActionKind::TableNoticeClose => table::close_notice(stoat),
         ActionKind::TableCellEdit => table::edit_cell(stoat),

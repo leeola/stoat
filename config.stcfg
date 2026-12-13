@@ -1937,6 +1937,21 @@ on key {
         Tab -> TableFocusGrid() "text";
         Enter -> ApplyQueryWrites() "apply";
     }
+    # The Value Menu that space v opens on a structured text pane's value. Each
+    # row's letter carries it out, and since k is one of them, the arrow keys
+    # move the selection.
+    view == file && table_focus == menu && mode == normal {
+        Down -> TableMenuNext();
+        Up -> TableMenuPrev();
+        Enter -> TableMenuAccept() "apply";
+        Escape -> TableMenuClose() "close";
+        q -> TableMenuClose() "close";
+        f -> ValueMenuFilter() "filter ==";
+        F -> ValueMenuFilterNot() "filter !=";
+        s -> ValueMenuSort() "sort by";
+        k -> ValueMenuSelect() "select key";
+        y -> ValueMenuCopyPath() "copy path";
+    }
     # The catalog panel's foot lists the labeled bindings of this block in
     # their order here. The modal guard keeps the panel's keys from running
     # under a confirm that opens over the panel.
@@ -2379,6 +2394,10 @@ on key {
 
         tabular || view == table {
             T -> SetMode(space_data);
+        }
+
+        tabular {
+            v -> [ValueMenuOpen(), SetMode(normal)] "value menu";
         }
 
         p -> OpenFileFinder() "files";

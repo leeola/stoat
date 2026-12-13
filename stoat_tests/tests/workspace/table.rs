@@ -1813,6 +1813,179 @@ fn a_line_fix_wins_over_the_query_fix() {
     );
 }
 
+/// `space v` on the first order's tier lists the five rows of a scalar, each
+/// clause reading the tier's path from its record, and gives the menu the
+/// keys.
+#[test]
+fn space_v_lists_five_rows_for_a_scalar() {
+    let (h, editor, _) = value_menu_on("\"gold\"");
+
+    assert_eq!(
+        (menu_rows(&h, editor), hosted_table(&h, editor).focus),
+        (
+            vec![
+                menu_row('f', "filter ==", "filter customer.tier == \"gold\""),
+                menu_row('F', "filter !=", "filter customer.tier != \"gold\""),
+                menu_row('s', "sort by", "sort {customer.tier}"),
+                menu_row('k', "select key", "select {customer.tier}"),
+                menu_row('y', "copy path", "$[0].customer.tier"),
+            ],
+            TableFocus::Menu,
+        ),
+    );
+}
+
+/// `space v` on the first order's customer, a record, lists only the select
+/// and the copy of its path.
+#[test]
+fn a_container_lists_select_and_copy_path() {
+    let (h, editor, _) = value_menu_on("\"customer\"");
+
+    assert_eq!(
+        menu_rows(&h, editor),
+        [
+            menu_row('k', "select key", "select {customer}"),
+            menu_row('y', "copy path", "$[0].customer"),
+        ],
+    );
+}
+
+/// Enter on the menu's first row writes its filter into the file's new hosted
+/// query and gives the text the keys, and one undo in the query takes the
+/// filter out.
+#[test]
+fn enter_writes_the_filter_and_one_undo_removes_it() {
+    let (mut h, editor, buffer) = value_menu_on("\"gold\"");
+    let written = after_keys(&mut h, editor, buffer, "Enter");
+    let undone = after_keys(&mut h, editor, buffer, "space T q u");
+
+    assert_eq!(
+        [written, undone],
+        [
+            left_as(
+                ORDERS_JSON,
+                "filter customer.tier == \"gold\"",
+                TableFocus::Grid,
+                None
+            ),
+            left_as(ORDERS_JSON, "", TableFocus::Query, None),
+        ],
+    );
+}
+
+/// `s` on the menu writes a sort by the value's path.
+#[test]
+fn the_letter_s_writes_a_sort() {
+    let (mut h, editor, buffer) = value_menu_on("\"gold\"");
+
+    assert_eq!(
+        after_keys(&mut h, editor, buffer, "s"),
+        left_as(ORDERS_JSON, "sort {customer.tier}", TableFocus::Grid, None),
+    );
+}
+
+/// `y` on the menu copies the value's path from the document's root and
+/// leaves the query as it stands.
+#[test]
+fn y_copies_the_full_path() {
+    let (mut h, editor, buffer) = value_menu_on("\"gold\"");
+    let copied = after_keys(&mut h, editor, buffer, "y");
+
+    assert_eq!(
+        (copied, h.fake_clipboard().writes()),
+        (
+            left_as(
+                ORDERS_JSON,
+                "",
+                TableFocus::Grid,
+                Some("copied $[0].customer.tier")
+            ),
+            vec!["$[0].customer.tier".to_string()],
+        ),
+    );
+}
+
+/// `space v` while the parse of an edit is out opens no menu and says so.
+#[test]
+fn the_menu_refuses_while_parsing() {
+    let mut h = TestHarness::default();
+    let editor = open(&mut h, "orders.json", ORDERS_JSON);
+    {
+        let ws = h.stoat.active_workspace();
+        let file = ws.buffers.get(ws.editors[editor].buffer_id);
+        file.expect("the file")
+            .write()
+            .expect("poisoned")
+            .edit(0..0, " ");
+    }
+    h.type_keys("space v");
+
+    assert_eq!(refused(&h, editor), (None, Some("parsing".to_string())));
+}
+
+/// Down and Up move the menu's selection, wrapping past either end, and Enter
+/// carries out the selected row.
+#[test]
+fn the_arrows_move_the_selection_and_enter_carries_it_out() {
+    let (mut h, editor, buffer) = value_menu_on("\"gold\"");
+
+    assert_eq!(
+        after_keys(&mut h, editor, buffer, "Up Down Down Enter"),
+        left_as(
+            ORDERS_JSON,
+            "filter customer.tier != \"gold\"",
+            TableFocus::Grid,
+            None
+        ),
+    );
+}
+
+/// A letter of a row the menu lacks leaves it open, and Escape and `q` each
+/// close it and give the text the keys, writing nothing.
+#[test]
+fn escape_and_q_close_the_menu() {
+    let (mut h, editor, buffer) = value_menu_on("\"customer\"");
+    let lacking = after_keys(&mut h, editor, buffer, "f");
+    let escaped = after_keys(&mut h, editor, buffer, "Escape");
+    let quit = after_keys(&mut h, editor, buffer, "space v q");
+
+    let left = |focus| left_as(ORDERS_JSON, "", focus, None);
+    assert_eq!(
+        [lacking, escaped, quit],
+        [
+            left(TableFocus::Menu),
+            left(TableFocus::Grid),
+            left(TableFocus::Grid)
+        ],
+    );
+}
+
+/// The query key over an open menu closes the menu and gives the hosted query
+/// the keys.
+#[test]
+fn the_query_key_closes_the_menu() {
+    let (mut h, editor, _) = value_menu_on("\"gold\"");
+    h.type_keys("space T q");
+    let table = hosted_table(&h, editor);
+
+    assert_eq!(
+        (table.focus, table.value_menu.clone()),
+        (TableFocus::Query, None)
+    );
+}
+
+/// `space v` on an order itself, which no record holds, opens no menu and
+/// says so.
+#[test]
+fn a_record_refuses_the_menu() {
+    let (h, editor, _) = value_menu_on("{\"order_id\"");
+
+    assert_eq!(
+        refused(&h, editor),
+        (None, Some("no record holds this value".to_string()))
+    );
+}
+
 /// A reshaped array of more than 200 items draws none of its list tail's
 /// notes, since the tail's fold hides nothing while each kept record shows.
 /// The opening line reads the reshaped array's own note and the closing line
@@ -2357,6 +2530,54 @@ fn reshaped(query: &str) -> (TestHarness, EditorId, BufferId) {
     h.advance_clock(table::TABLE_RUN_DEBOUNCE);
     h.settle();
     (h, editor, buffer)
+}
+
+/// Opens [`ORDERS_JSON`] as `orders.json`, puts the text's cursor on the first
+/// `needle` of the file, and types `space v` there.
+///
+/// Answers the harness, the file's editor, and the file's buffer.
+fn value_menu_on(needle: &str) -> (TestHarness, EditorId, BufferId) {
+    let mut h = TestHarness::default();
+    let editor = open(&mut h, "orders.json", ORDERS_JSON);
+    let buffer = h.stoat.active_workspace().editors[editor].buffer_id;
+    put_cursor(
+        &mut h,
+        ORDERS_JSON.find(needle).expect("a needle of ORDERS_JSON"),
+    );
+    h.type_keys("space v");
+    (h, editor, buffer)
+}
+
+/// A row of the Value Menu as its key, its label, and the Kit it adds, or the
+/// path it copies.
+type MenuRow = (char, &'static str, String);
+
+/// Each [`MenuRow`] of the Value Menu open over `editor`'s text.
+fn menu_rows(h: &TestHarness, editor: EditorId) -> Vec<MenuRow> {
+    let menu = hosted_table(h, editor)
+        .value_menu
+        .as_ref()
+        .expect("an open value menu");
+    menu.entries
+        .iter()
+        .map(|&entry| {
+            let kit = menu.clause(entry).unwrap_or_else(|| menu.full_path.clone());
+            (entry.key(), entry.label(), kit)
+        })
+        .collect()
+}
+
+fn menu_row(key: char, label: &'static str, kit: &str) -> MenuRow {
+    (key, label, kit.to_string())
+}
+
+/// The table hosted behind `editor`'s text, and the status, after a key that
+/// opens no Value Menu.
+fn refused(h: &TestHarness, editor: EditorId) -> (Option<TableId>, Option<String>) {
+    (
+        table::hosted(h.stoat.active_workspace(), editor),
+        h.stoat.pending_message.clone(),
+    )
 }
 
 /// The line number and the text of each row that `editor` draws, from one

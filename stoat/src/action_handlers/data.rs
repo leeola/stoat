@@ -50,7 +50,7 @@ use stoat_text::{Bias, BufferId, cursor_offset};
 /// The status of a fix key while the parse of the buffer's latest edit is
 /// out, since the last parse read the text before that edit and its fixes
 /// hold that text's offsets.
-const PARSING: &str = "parsing";
+pub(super) const PARSING: &str = "parsing";
 
 /// The status of a key that writes into a file the editor cannot write back.
 pub(super) const READ_ONLY: &str = "read only";
@@ -322,19 +322,10 @@ pub(super) fn apply(stoat: &mut Stoat, buffer: BufferId, edits: &[TextEdit]) {
 /// first, so the copy reads the path under the text's cursor.
 pub(super) fn copy_path(stoat: &mut Stoat) -> UpdateEffect {
     super::table::leave_query(stoat);
-    let status = match focused_path(stoat) {
-        Some(path) => {
-            host::clipboard_copy(
-                stoat.clipboard_host().as_ref(),
-                stoat.env_host().as_ref(),
-                ClipboardKind::System,
-                &path,
-            );
-            format!("copied {path}")
-        },
-        None => NO_PATH.to_string(),
-    };
-    stoat.set_status(status);
+    match focused_path(stoat) {
+        Some(path) => copy_to_clipboard(stoat, &path),
+        None => stoat.set_status(NO_PATH),
+    }
     UpdateEffect::Redraw
 }
 
@@ -350,6 +341,18 @@ fn focused_path(stoat: &Stoat) -> Option<String> {
         return None;
     }
     structured::cursor_path(ws, editor)
+}
+
+/// Copy `path` to the system clipboard and set the status that reads `copied`
+/// and the path.
+pub(super) fn copy_to_clipboard(stoat: &mut Stoat, path: &str) {
+    host::clipboard_copy(
+        stoat.clipboard_host().as_ref(),
+        stoat.env_host().as_ref(),
+        ClipboardKind::System,
+        path,
+    );
+    stoat.set_status(format!("copied {path}"));
 }
 
 /// Whether `buffer` shows as Structured Text in Data View, where the notes,

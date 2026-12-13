@@ -4909,6 +4909,84 @@ mod tests {
         );
     }
 
+    /// `space v` over a data file opens the Value Menu, and the space menu of
+    /// any other file leaves `v` unbound.
+    #[test]
+    fn space_v_opens_the_value_menu() {
+        let keymap = Keymap::compile(&parse_config(DEFAULT_KEYMAP));
+        let v = |tabular: bool| {
+            let state = TestState::new()
+                .set("mode", StateValue::String("space".into()))
+                .set("pane", StateValue::String("editor".into()))
+                .set("tabular", StateValue::Bool(tabular));
+            keymap
+                .lookup(&state, &key_event(KeyCode::Char('v'), KeyModifiers::NONE))
+                .map(|actions| {
+                    actions
+                        .iter()
+                        .map(|action| action.name.clone())
+                        .collect::<Vec<_>>()
+                })
+        };
+
+        assert_eq!(
+            [v(true), v(false)],
+            [
+                Some(vec!["ValueMenuOpen".to_string(), "SetMode".to_string()]),
+                None
+            ],
+        );
+    }
+
+    /// While the Value Menu over a structured file's text holds the keys, each
+    /// row's letter carries the row out, the arrows move the selection, Enter
+    /// carries the selected row out, and Escape and `q` close the menu.
+    #[test]
+    fn the_value_menu_takes_its_letters_and_the_arrows() {
+        let keymap = Keymap::compile(&parse_config(DEFAULT_KEYMAP));
+        let state = TestState::new()
+            .set("mode", StateValue::String("normal".into()))
+            .set("view", StateValue::String("file".into()))
+            .set("pane", StateValue::String("editor".into()))
+            .set("table_focus", StateValue::String("menu".into()));
+        let keys = [
+            KeyCode::Char('f'),
+            KeyCode::Char('F'),
+            KeyCode::Char('s'),
+            KeyCode::Char('k'),
+            KeyCode::Char('y'),
+            KeyCode::Down,
+            KeyCode::Up,
+            KeyCode::Enter,
+            KeyCode::Esc,
+            KeyCode::Char('q'),
+        ];
+        let names = keys.map(|code| {
+            keymap
+                .lookup(&state, &key_event(code, KeyModifiers::NONE))
+                .expect("the key is bound in the value menu")
+                .iter()
+                .map(|action| action.name.clone())
+                .collect::<Vec<_>>()
+        });
+
+        assert_eq!(
+            names,
+            [
+                ["ValueMenuFilter"],
+                ["ValueMenuFilterNot"],
+                ["ValueMenuSort"],
+                ["ValueMenuSelect"],
+                ["ValueMenuCopyPath"],
+                ["TableMenuNext"],
+                ["TableMenuPrev"],
+                ["TableMenuAccept"],
+                ["TableMenuClose"],
+                ["TableMenuClose"],
+            ],
+        );
+    }
+
     /// A bare `=` formats the selection, which a language server serves,
     /// while the data menu's `f` formats a whole data file without one.
     #[test]

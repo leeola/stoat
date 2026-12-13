@@ -1143,6 +1143,120 @@ pub struct ColumnMenu {
     pub distinct: usize,
 }
 
+/// One row of the Value Menu, a clause it writes into the hosted query by the
+/// value's path, or the copy of the path itself.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ValueEntry {
+    /// Keep the records whose path holds the value.
+    Filter,
+    /// Drop the records whose path holds the value.
+    FilterNot,
+    /// Sort the records by the path, least first.
+    Sort,
+    /// Keep each record's value at the path and nothing else.
+    Select,
+    /// Copy the value's path from the document's root to the system
+    /// clipboard.
+    CopyPath,
+}
+
+impl ValueEntry {
+    /// The key that carries the row out while the menu is open.
+    pub fn key(self) -> char {
+        match self {
+            ValueEntry::Filter => 'f',
+            ValueEntry::FilterNot => 'F',
+            ValueEntry::Sort => 's',
+            ValueEntry::Select => 'k',
+            ValueEntry::CopyPath => 'y',
+        }
+    }
+
+    /// The words of the row, which stand before the Kit it adds.
+    pub fn label(self) -> &'static str {
+        match self {
+            ValueEntry::Filter => "filter ==",
+            ValueEntry::FilterNot => "filter !=",
+            ValueEntry::Sort => "sort by",
+            ValueEntry::Select => "select key",
+            ValueEntry::CopyPath => "copy path",
+        }
+    }
+}
+
+/// The Value Menu, open on a value of Structured Text while it takes the
+/// keys, which writes a clause by the value's path into the query hosted
+/// behind the text.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ValueMenu {
+    /// The value the menu opened on, in the document of the text it read.
+    pub node: NodeId,
+    /// The bytes of the text the value takes.
+    pub span: Range<usize>,
+    /// The value's path from its record, each list index widened to `[*]`.
+    ///
+    /// Every clause reads it, so one pick works over every record of the file.
+    pub path: String,
+    /// The value's path from the document's root, such as
+    /// `$[0].customer.tier`, which [`ValueEntry::CopyPath`] copies.
+    pub full_path: String,
+    /// The Kit source of a scalar value, which the two filters compare with,
+    /// or `None` for a list, a record, or a tagged value.
+    pub literal: Option<String>,
+    pub entries: Vec<ValueEntry>,
+    /// The index into [`Self::entries`] of the row Enter carries out.
+    pub selected: usize,
+}
+
+impl ValueMenu {
+    /// The menu of `node`, or `None` for a node no record holds, such as a
+    /// record itself or the root above the records.
+    ///
+    /// A scalar lists every row. Any other value lists only
+    /// [`ValueEntry::Select`] and [`ValueEntry::CopyPath`]. A list and a record
+    /// make no useful filter or sort key, and a tagged value's text is no Kit
+    /// literal a query reads back.
+    pub fn of(node: &NodeRef) -> Option<Self> {
+        let path = node.record_path()?;
+        let literal = node
+            .scalar()
+            .map(|_| edit::literal(&Value::Node(node.clone())));
+        let entries = match literal {
+            Some(_) => vec![
+                ValueEntry::Filter,
+                ValueEntry::FilterNot,
+                ValueEntry::Sort,
+                ValueEntry::Select,
+                ValueEntry::CopyPath,
+            ],
+            None => vec![ValueEntry::Select, ValueEntry::CopyPath],
+        };
+
+        Some(Self {
+            node: node.id(),
+            span: node.span(),
+            path,
+            full_path: node.path(),
+            literal,
+            entries,
+            selected: 0,
+        })
+    }
+
+    /// The Kit step `entry` adds to the query, or `None` for
+    /// [`ValueEntry::CopyPath`] and for a filter of a value with no literal.
+    pub fn clause(&self, entry: ValueEntry) -> Option<String> {
+        let path = &self.path;
+        match entry {
+            ValueEntry::Filter => Some(format!("filter {path} == {}", self.literal.as_ref()?)),
+            ValueEntry::FilterNot => Some(format!("filter {path} != {}", self.literal.as_ref()?)),
+            ValueEntry::Sort => Some(format!("sort {{{path}}}")),
+            ValueEntry::Select => Some(format!("select {{{path}}}")),
+            ValueEntry::CopyPath => None,
+        }
+    }
+}
+
 /// Where the grid's cursor stands in its row, on a cell, on the row's number,
 /// where a row with a nested value opens, or on a detail row of the open row.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -1423,6 +1537,9 @@ pub struct TableState {
     pub tree_marks: bool,
     /// The Column Menu while it is open.
     pub menu: Option<ColumnMenu>,
+    /// The Value Menu while it is open over the Structured Text the table is
+    /// [`hosted`] behind.
+    pub value_menu: Option<ValueMenu>,
     /// Whether the view shows the Import Notice, which offers to import its
     /// raw csv or tsv into the workspace's DuckDB database.
     ///
@@ -1538,6 +1655,7 @@ impl TableState {
             tree_scroll: 0,
             tree_marks: false,
             menu: None,
+            value_menu: None,
             notice: false,
             cell_edit: None,
             hidden: Vec::new(),
@@ -2316,22 +2434,28 @@ impl TableState {
         self.focus = TableFocus::Menu;
     }
 
-    /// Closes the Column Menu and gives the grid the keys.
+    /// Closes the Column Menu or the Value Menu and gives the keys back to the
+    /// grid, or to the text a Value Menu opened over.
     pub fn close_menu(&mut self) {
         self.menu = None;
+        self.value_menu = None;
         self.focus = TableFocus::Grid;
     }
 
-    /// Selects the Column Menu's next entry, or its previous one when
-    /// `forward` is unset, wrapping past either end.
+    /// Selects the open menu's next entry, or its previous one when `forward`
+    /// is unset, wrapping past either end.
+    ///
+    /// The Value Menu takes the step while it is open, and the Column Menu
+    /// otherwise.
     pub fn step_menu(&mut self, forward: bool) {
-        let Some(menu) = self.menu.as_mut() else {
-            return;
+        let (selected, count) = match (self.value_menu.as_mut(), self.menu.as_mut()) {
+            (Some(menu), _) => (&mut menu.selected, menu.entries.len()),
+            (None, Some(menu)) => (&mut menu.selected, menu.entries.len()),
+            (None, None) => return,
         };
-        let count = menu.entries.len();
-        menu.selected = match forward {
-            true => (menu.selected + 1) % count,
-            false => (menu.selected + count - 1) % count,
+        *selected = match forward {
+            true => (*selected + 1) % count,
+            false => (*selected + count - 1) % count,
         };
     }
 

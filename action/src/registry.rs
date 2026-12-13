@@ -171,7 +171,8 @@ use crate::{
             TableMenuAccept, TableMenuClose, TableMenuNext, TableMenuPrev, TableNoticeClose,
             TablePageDown, TablePageUp, TableRedoQuery, TableRemoveChip, TableRight, TableRowClose,
             TableRowOpen, TableRun, TableSort, TableToggleLayout, TableUndoQuery, TableUp,
-            TableView,
+            TableView, ValueMenuCopyPath, ValueMenuFilter, ValueMenuFilterNot, ValueMenuOpen,
+            ValueMenuSelect, ValueMenuSort,
         },
         terminal::Terminal,
         walkthrough::{
@@ -1157,6 +1158,14 @@ fn init() -> HashMap<&'static str, RegistryEntry> {
     add(DiscardQueryWrites::DEF, |_| {
         Ok(Box::new(DiscardQueryWrites))
     });
+    add(ValueMenuOpen::DEF, |_| Ok(Box::new(ValueMenuOpen)));
+    add(ValueMenuFilter::DEF, |_| Ok(Box::new(ValueMenuFilter)));
+    add(ValueMenuFilterNot::DEF, |_| {
+        Ok(Box::new(ValueMenuFilterNot))
+    });
+    add(ValueMenuSort::DEF, |_| Ok(Box::new(ValueMenuSort)));
+    add(ValueMenuSelect::DEF, |_| Ok(Box::new(ValueMenuSelect)));
+    add(ValueMenuCopyPath::DEF, |_| Ok(Box::new(ValueMenuCopyPath)));
     add(TableImport::DEF, |_| Ok(Box::new(TableImport)));
     add(TableNoticeClose::DEF, |_| Ok(Box::new(TableNoticeClose)));
     add(ToggleDataView::DEF, |_| Ok(Box::new(ToggleDataView)));
@@ -1956,6 +1965,12 @@ mod tests {
         "TableApply",
         "ApplyQueryWrites",
         "DiscardQueryWrites",
+        "ValueMenuOpen",
+        "ValueMenuFilter",
+        "ValueMenuFilterNot",
+        "ValueMenuSort",
+        "ValueMenuSelect",
+        "ValueMenuCopyPath",
         "TableImport",
         "TableNoticeClose",
         "ToggleDataView",
@@ -2793,7 +2808,9 @@ mod tests {
         // + 1 ToggleViewFormat.
         // + 2 SortKeys/SortData.
         // + 2 ApplyQueryWrites/DiscardQueryWrites.
-        assert_eq!(all().count(), 613);
+        // + 6 ValueMenuOpen/ValueMenuFilter/ValueMenuFilterNot/ValueMenuSort/
+        //   ValueMenuSelect/ValueMenuCopyPath.
+        assert_eq!(all().count(), 619);
     }
 
     #[test]

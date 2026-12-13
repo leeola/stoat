@@ -4,11 +4,12 @@
 use crate::{
     TextBuffer,
     action_handlers::{
-        data::{self, READ_ONLY},
+        data::{self, PARSING, READ_ONLY},
         pane,
     },
     app::{Stoat, UpdateEffect},
     data_view::{DataKind, Presentation},
+    editor_state::EditorId,
     input_view::{InputView, SubmitTarget},
     kit::{
         check,
@@ -22,9 +23,10 @@ use crate::{
         value::Value,
     },
     pane::{FocusTarget, View},
+    structured,
     table::{
         self, CellEdit, CellRefusal, GridSpot, MenuEntry, SourceFormat, TableFocus, TableLayout,
-        TableSource, TableState,
+        TableSource, TableState, ValueEntry, ValueMenu,
         catalog::{self, JoinSide},
         relation, write,
     },
@@ -56,6 +58,10 @@ const NO_QUERY: &str = "no query for this file";
 /// The status of the apply key on a query whose last run previews no edits of
 /// its file.
 const NOTHING_TO_APPLY: &str = "nothing to apply";
+
+/// The status of the Value Menu key on a record or the root above the records,
+/// which have no path from a record for a clause to read.
+const NO_RECORD: &str = "no record holds this value";
 
 /// Switch the focused CSV or TSV file between its table and its text, or open
 /// a table view over the focused JSON, NDJSON, RON, or YAML file's editor and
@@ -262,7 +268,8 @@ pub(crate) fn focus_grid(stoat: &mut Stoat) -> UpdateEffect {
 ///
 /// A view switch reads the file the pane shows, which the query's scratch
 /// buffer is not, so each switch calls this first, as a press on the text
-/// does. A table view keeps its focus.
+/// does. A table view keeps its focus. An open Value Menu closes as its keys go
+/// back to the text.
 pub(crate) fn leave_query(stoat: &mut Stoat) -> bool {
     let ws = stoat.active_workspace_mut();
     let FocusTarget::SplitPane = ws.focus else {
@@ -279,6 +286,7 @@ pub(crate) fn leave_query(stoat: &mut Stoat) -> bool {
     }
 
     table.focus = TableFocus::Grid;
+    table.value_menu = None;
     let query = table.query_editor;
     if let Some(query) = ws.editors.get_mut(query) {
         query.mode = "normal".to_string();
@@ -814,15 +822,18 @@ pub(super) fn open_menu(stoat: &mut Stoat) -> UpdateEffect {
     UpdateEffect::Redraw
 }
 
-/// Select the focused table's next Column Menu entry, or its previous one
-/// when `forward` is unset.
+/// Select the next entry of the focused table's Column Menu, or of the Value
+/// Menu open over the focused Structured Text, or the previous entry when
+/// `forward` is unset.
 pub(super) fn step_menu(stoat: &mut Stoat, forward: bool) -> UpdateEffect {
-    on_focused_table(stoat, |table| table.step_menu(forward))
+    on_query_table(stoat, |table| table.step_menu(forward))
 }
 
-/// Close the focused table's Column Menu and give the grid the keys.
+/// Close the focused table's Column Menu and give the grid the keys, or close
+/// the Value Menu open over the focused Structured Text and give the text the
+/// keys.
 pub(super) fn close_menu(stoat: &mut Stoat) -> UpdateEffect {
-    on_focused_table(stoat, TableState::close_menu)
+    on_query_table(stoat, TableState::close_menu)
 }
 
 /// Carry out the focused table's selected Column Menu entry and close the
@@ -832,7 +843,14 @@ pub(super) fn close_menu(stoat: &mut Stoat) -> UpdateEffect {
 /// the column's key to their direction where it stands, or add it. A
 /// `contains` and an `in` then give the query the keys in insert mode inside
 /// the text or the list they leave empty.
+///
+/// A Value Menu open over the focused Structured Text carries out its selected
+/// row instead and gives the keys back to the text.
 pub(super) fn accept_menu(stoat: &mut Stoat) -> UpdateEffect {
+    if let Some(menu) = take_value_menu(stoat) {
+        return accept_value_menu(stoat, &menu);
+    }
+
     let Some(table) = stoat.active_workspace_mut().focused_table_mut() else {
         return UpdateEffect::None;
     };
@@ -877,6 +895,107 @@ pub(super) fn accept_menu(stoat: &mut Stoat) -> UpdateEffect {
         (_, Some(step)) => write_query(stoat, |text, query| Ok(edit::add_step(text, query, &step))),
         (_, None) => UpdateEffect::Redraw,
     }
+}
+
+/// Take the Value Menu open over the focused Structured Text off its table
+/// and give the keys back to the text.
+fn take_value_menu(stoat: &mut Stoat) -> Option<ValueMenu> {
+    let ws = stoat.active_workspace_mut();
+    let table = table::query_table_id(ws).and_then(|id| ws.tables.get_mut(id))?;
+    let menu = table.value_menu.take()?;
+    table.focus = TableFocus::Grid;
+    Some(menu)
+}
+
+/// Carry out `menu`'s selected row, a clause written into the hosted query as
+/// one edit, or the copy of the value's path.
+///
+/// The sort turns the path's key ascending where it stands, or adds it, as the
+/// Column Menu's sort does.
+fn accept_value_menu(stoat: &mut Stoat, menu: &ValueMenu) -> UpdateEffect {
+    let entry = menu.entries[menu.selected];
+    match (entry, menu.clause(entry)) {
+        (ValueEntry::CopyPath, _) => {
+            data::copy_to_clipboard(stoat, &menu.full_path);
+            UpdateEffect::Redraw
+        },
+        (ValueEntry::Sort, _) => write_query(stoat, |text, query| {
+            Ok(edit::sort_by(text, query, &menu.path, false))
+        }),
+        (_, Some(clause)) => write_query(stoat, |text, query| {
+            Ok(edit::add_step(text, query, &clause))
+        }),
+        (_, None) => UpdateEffect::Redraw,
+    }
+}
+
+/// Open the Value Menu on the value under the cursor of the focused
+/// Structured Text and give the menu the keys.
+///
+/// The menu opens on the table whose query is [`table::hosted`] behind the
+/// text, which parks there first when the file has none. A query that holds
+/// the keys gives them back to the text first, so the menu reads the value
+/// under the text's cursor.
+///
+/// Any other focus, a file whose last edit is still parsing, and a value no
+/// record holds open no menu and set a status that says so.
+pub(super) fn open_value_menu(stoat: &mut Stoat) -> UpdateEffect {
+    leave_query(stoat);
+    let (editor, menu) = match value_menu(stoat) {
+        Ok(opened) => opened,
+        Err(status) => {
+            stoat.set_status(status);
+            return UpdateEffect::Redraw;
+        },
+    };
+
+    let executor = stoat.executor.clone();
+    let ws = stoat.active_workspace_mut();
+    let hosted = table::host_query(ws, executor, editor).and_then(|id| ws.tables.get_mut(id));
+    if let Some(table) = hosted {
+        table.value_menu = Some(menu);
+        table.focus = TableFocus::Menu;
+    }
+    UpdateEffect::Redraw
+}
+
+/// The editor of the focused Structured Text and the Value Menu of the value
+/// under its cursor, or the status that says why [`open_value_menu`] opens
+/// none.
+fn value_menu(stoat: &mut Stoat) -> Result<(EditorId, ValueMenu), &'static str> {
+    let text_shown = stoat.focused_presentation().is_some_and(|(format, shown)| {
+        format.kind() == DataKind::StructuredText && shown == Presentation::DataView
+    });
+    let ws = stoat.active_workspace();
+    let editor = match (ws.focus, &ws.panes.pane(ws.panes.focus()).view) {
+        (FocusTarget::SplitPane, View::Editor(editor)) if text_shown => *editor,
+        _ => return Err(NO_DATA_VIEW),
+    };
+    let buffer = ws.editors.get(editor).ok_or(NO_DATA_VIEW)?.buffer_id;
+    let doc = structured::standing_doc(ws, buffer).ok_or(PARSING)?;
+
+    let offset = stoat.newest_cursor_offset(editor).ok_or(NO_DATA_VIEW)?;
+    let menu = ValueMenu::of(&doc.node_at(offset)).ok_or(NO_RECORD)?;
+    Ok((editor, menu))
+}
+
+/// Carry out the row of `entry` in the Value Menu open over the focused
+/// Structured Text, or nothing while the menu lists no such row, as a
+/// container's menu lists no filter.
+pub(super) fn pick_value_entry(stoat: &mut Stoat, entry: ValueEntry) -> UpdateEffect {
+    let ws = stoat.active_workspace_mut();
+    let Some(menu) = table::query_table_id(ws)
+        .and_then(|id| ws.tables.get_mut(id))
+        .and_then(|table| table.value_menu.as_mut())
+    else {
+        return UpdateEffect::None;
+    };
+    let Some(at) = menu.entries.iter().position(|&listed| listed == entry) else {
+        return UpdateEffect::None;
+    };
+
+    menu.selected = at;
+    accept_menu(stoat)
 }
 
 /// Write the edits that the `set` ending the focused query previews in its
@@ -1159,6 +1278,22 @@ fn close_focused_table(stoat: &mut Stoat) -> bool {
 /// focused.
 fn on_focused_table(stoat: &mut Stoat, act: impl FnOnce(&mut TableState)) -> UpdateEffect {
     match stoat.active_workspace_mut().focused_table_mut() {
+        Some(table) => {
+            act(table);
+            UpdateEffect::Redraw
+        },
+        None => UpdateEffect::None,
+    }
+}
+
+/// Run `act` on the table whose query the focused split pane edits and
+/// redraw, or do nothing with no such table.
+///
+/// The table is the one [`table::query_table_id`] answers, so the table
+/// hosted behind a focused Structured Text takes the keys of its Value Menu.
+fn on_query_table(stoat: &mut Stoat, act: impl FnOnce(&mut TableState)) -> UpdateEffect {
+    let ws = stoat.active_workspace_mut();
+    match table::query_table_id(ws).and_then(|id| ws.tables.get_mut(id)) {
         Some(table) => {
             act(table);
             UpdateEffect::Redraw

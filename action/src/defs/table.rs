@@ -617,6 +617,75 @@ define_action!(
 );
 
 define_action!(
+    ValueMenuOpenDef,
+    ValueMenuOpen,
+    "ValueMenuOpen",
+    ActionKind::ValueMenuOpen,
+    "open the value menu",
+    "Open the Value Menu on the value under the cursor of the focused \
+     Structured Text in Data View. Its rows write a filter, a sort, or a \
+     select by the value's path from its record into the query hosted behind \
+     the text, or copy the path. A value no record holds, and a file whose \
+     last edit is still parsing, open no menu.",
+    ActionPriority::Rare
+);
+
+define_action!(
+    ValueMenuFilterDef,
+    ValueMenuFilter,
+    "ValueMenuFilter",
+    ActionKind::ValueMenuFilter,
+    "filter on the value menu's value",
+    "Add to the hosted query, as one undo step, a filter that keeps the \
+     records whose path holds the Value Menu's value, and close the menu.",
+    ActionPriority::Rare
+);
+
+define_action!(
+    ValueMenuFilterNotDef,
+    ValueMenuFilterNot,
+    "ValueMenuFilterNot",
+    ActionKind::ValueMenuFilterNot,
+    "filter out the value menu's value",
+    "Add to the hosted query, as one undo step, a filter that drops the \
+     records whose path holds the Value Menu's value, and close the menu.",
+    ActionPriority::Rare
+);
+
+define_action!(
+    ValueMenuSortDef,
+    ValueMenuSort,
+    "ValueMenuSort",
+    ActionKind::ValueMenuSort,
+    "sort by the value menu's path",
+    "Sort the hosted query's records by the Value Menu's path, least first, \
+     as one undo step, and close the menu.",
+    ActionPriority::Rare
+);
+
+define_action!(
+    ValueMenuSelectDef,
+    ValueMenuSelect,
+    "ValueMenuSelect",
+    ActionKind::ValueMenuSelect,
+    "select the value menu's path",
+    "Add to the hosted query, as one undo step, a select that keeps each \
+     record's value at the Value Menu's path, and close the menu.",
+    ActionPriority::Rare
+);
+
+define_action!(
+    ValueMenuCopyPathDef,
+    ValueMenuCopyPath,
+    "ValueMenuCopyPath",
+    ActionKind::ValueMenuCopyPath,
+    "copy the value menu's path",
+    "Copy the path of the Value Menu's value from the document's root to the \
+     system clipboard, and close the menu.",
+    ActionPriority::Rare
+);
+
+define_action!(
     TableImportDef,
     TableImport,
     "TableImport",
