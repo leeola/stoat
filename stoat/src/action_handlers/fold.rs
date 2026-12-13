@@ -13,6 +13,7 @@ use crate::{
     editor_view,
     selection::land_block_cursor,
     structured::{self, TailPress},
+    table,
 };
 use std::{cmp::Reverse, ops::Range};
 use stoat_text::{Anchor, Point, SelectionGoal, cursor_offset};
@@ -34,6 +35,11 @@ const PARSING: &str = "parsing";
 /// the cursor down with that line. While the parse of an edit is out it sets
 /// the status `parsing` there instead.
 ///
+/// On the last row of a text that a hosted query reshaped, it shows a page
+/// more of the query's result while records follow the ones that show. A fold
+/// on that row opens instead. The next pump reshapes the text, and the cursor
+/// keeps its row on the screen.
+///
 /// Under `line:column` numbering a layout draws one line over many rows, so
 /// the fold goes by the cursor's byte rather than its line. The creases whose
 /// bytes, from the bracket before the start through the end, hold the cursor
@@ -43,6 +49,13 @@ pub(super) fn toggle(stoat: &mut Stoat) -> UpdateEffect {
     let doc = {
         let buffer = focused_editor_mut(stoat).map(|editor| editor.buffer_id);
         buffer.and_then(|buffer| structured::standing_doc(stoat.active_workspace(), buffer))
+    };
+    let unfinished = {
+        let ws = stoat.active_workspace();
+        stoat
+            .focused_editor_ids()
+            .and_then(|(editor, _)| table::hosted(ws, editor))
+            .filter(|&id| ws.tables[id].more > 0)
     };
     let Some(editor) = focused_editor_mut(stoat) else {
         return UpdateEffect::None;
@@ -56,6 +69,14 @@ pub(super) fn toggle(stoat: &mut Stoat) -> UpdateEffect {
         let head = buffer.resolve_anchor(&newest.head());
         cursor_offset(buffer.rope(), tail, head)
     };
+
+    if let Some(id) = unfinished
+        && on_last_row(&snapshot, cursor)
+        && !opens_fold(&snapshot, cursor)
+    {
+        stoat.active_workspace_mut().tables[id].pages += 1;
+        return UpdateEffect::Redraw;
+    }
 
     if snapshot.gutter_numbering() == GutterNumbering::LineColumn {
         let holding = creases_holding(&snapshot, cursor);
@@ -271,6 +292,33 @@ fn creases_holding(
         .filter(|(bytes, range, _)| cursor <= bytes.end && snapshot.shows_span(range))
         .map(|(bytes, _, placeholder)| (bytes, placeholder.clone()))
         .collect()
+}
+
+/// Whether real offset `cursor` stands on the last row of text that `snapshot`
+/// shows.
+///
+/// The row is the one before soft wrap, so a long last line counts on each row
+/// it wraps onto. Under `line:column` numbering it is the last row the layout
+/// draws, and the rows above it count for nothing though they draw the same
+/// line.
+fn on_last_row(snapshot: &DisplaySnapshot, cursor: usize) -> bool {
+    let point = snapshot.buffer_snapshot().rope().offset_to_point(cursor);
+    let last = snapshot.fold_snapshot().max_point();
+    snapshot.buffer_to_tab_point(point).row() == last.row()
+}
+
+/// Whether [`toggle`] with the cursor at real offset `cursor` opens a fold
+/// rather than makes one.
+fn opens_fold(snapshot: &DisplaySnapshot, cursor: usize) -> bool {
+    match snapshot.gutter_numbering() {
+        GutterNumbering::Line => {
+            let point = snapshot.buffer_snapshot().rope().offset_to_point(cursor);
+            snapshot.is_line_folded(point.row)
+        },
+        GutterNumbering::LineColumn => creases_holding(snapshot, cursor)
+            .iter()
+            .any(|(range, _)| snapshot.fold_shown_at(range.start)),
+    }
 }
 
 /// The range and placeholder of the crease that starts latest among those whose

@@ -1371,6 +1371,9 @@ pub struct TableState {
     ///
     /// A run of an edited query shows one page again.
     pub pages: u32,
+    /// How many records of the query's result follow the ones the text shows,
+    /// 0 once it shows them all and while it shows whole.
+    pub more: usize,
     /// What the last run said is wrong with the query, under
     /// [`QUERY_DIAGNOSTICS_PATH`], each pinned to its place in the query's text.
     pub diagnostics: DiagnosticSet,
@@ -1501,6 +1504,7 @@ impl TableState {
             query_facts: None,
             flat: false,
             pages: 1,
+            more: 0,
             diagnostics: DiagnosticSet::default(),
             resolved: Vec::new(),
             frame,

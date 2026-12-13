@@ -47,6 +47,7 @@ use stoat_action::{
     CycleDataView, GotoLastAccessed, NewTab, ShowDataView, ShowText, SplitRight, TableCatalogDrop,
     TableDown, TableDropAccept, TableEditQuery, TableFocusCatalog, TableFocusQuery,
     TableFormatQuery, TableRedoQuery, TableToggleLayout, TableUndoQuery, TableView, ToggleDataView,
+    ToggleFold,
 };
 use stoat_config::{DataOpen, LineNumbers};
 use stoat_text::Point;
@@ -1143,26 +1144,142 @@ fn a_reshape_lands_drawn_as_it_stays() {
     assert_eq!(moved, [[true, false, true, false]; 2]);
 }
 
-/// A result of more than a page of records shows the first page, and the
-/// lines of the records past it hide under the last record shown.
+/// A result of more than a page of records shows the first page. The lines of
+/// the records past it hide under the last record shown, on a row that counts
+/// those records too. The fold key on the closing line shows them above that
+/// line, which stays at the foot of the view.
 #[test]
-fn a_result_past_a_page_shows_its_first_page() {
+fn a_result_past_a_page_shows_its_rest_above_the_closing_line() {
     let (mut h, editor, _) = hosted_over("many.json", &numbered_records(201), "filter n >= 0");
     h.stoat.settings.editor_line_numbers = Some(LineNumbers::Absolute);
     h.advance_clock(table::TABLE_RUN_DEBOUNCE);
-    h.type_keys("Escape g e");
-    let rows = text_rows(&mut h, editor);
+    let above_closing = ["Escape g e", "z a"].map(|keys| {
+        h.type_keys(keys);
+        let rows = text_rows(&mut h, editor);
+        rows[rows.len() - 3..rows.len() - 1].to_vec()
+    });
+    let record = |n: usize, end: &str| {
+        let text = format!("\u{258f} {{\"n\": {n}}}{end}   $[{n}]");
+        ((n + 2).to_string(), text)
+    };
+    let (number, hidden) = hidden_row("1 hidden \u{b7} line 202");
 
     assert_eq!(
-        rows[rows.len() - 3..rows.len() - 1],
+        above_closing,
         [
-            (
-                "201".to_string(),
-                "\u{258f} {\"n\": 199},   $[199]".to_string(),
-            ),
-            hidden_row("1 hidden \u{b7} line 202"),
+            [
+                record(199, ","),
+                (number, format!("{hidden} \u{b7} and 1 more match below")),
+            ],
+            [record(199, ","), record(200, "")],
         ],
     );
+}
+
+/// The fold key on the closing line shows another page of a result until every
+/// record shows, and a run of an edited query shows one page again. On a row
+/// above that line the key shows no page.
+#[test]
+fn z_a_on_the_closing_line_shows_another_page() {
+    let (mut h, editor, _) = hosted_over("many.json", &numbered_records(450), "filter n >= 0");
+    h.advance_clock(table::TABLE_RUN_DEBOUNCE);
+    let mut shown: Vec<(u32, usize)> = ["Escape g g z a", "g e k z a", "j z a", "z a", "z a"]
+        .into_iter()
+        .map(|keys| {
+            h.type_keys(keys);
+            pages_shown(&mut h, editor)
+        })
+        .collect();
+    write_query(&h, editor, "filter n > 0");
+    h.settle();
+    h.advance_clock(table::TABLE_RUN_DEBOUNCE);
+    shown.push(pages_shown(&mut h, editor));
+
+    assert_eq!(
+        shown,
+        [(1, 202), (1, 202), (2, 402), (3, 452), (3, 452), (1, 202)],
+    );
+}
+
+/// Once the query clears, the fold key on the closing line opens a page of the
+/// list's tail, as it does in a file no query shapes, though the cleared result
+/// had records left to show.
+#[test]
+fn a_cleared_query_leaves_the_closing_line_to_the_list_tail() {
+    let text = numbered_records(450);
+    let (mut h, editor, _) = hosted_over("many.json", text.trim_end(), "filter n >= 0");
+    h.advance_clock(table::TABLE_RUN_DEBOUNCE);
+    write_query(&h, editor, "");
+    h.settle();
+    h.type_keys("Escape g e z a");
+    let tails: Vec<(usize, usize)> = h.stoat.active_workspace().editors[editor]
+        .list_tails
+        .iter()
+        .map(|tail| (tail.total, tail.shown))
+        .collect();
+
+    assert_eq!(tails, [(450, 203)]);
+}
+
+/// The fold key that shows a page asks for a frame. A page under View Format
+/// draws its records laid out in the frame it lands in, as
+/// [`a_reshape_lands_drawn_as_it_stays`] holds for a run.
+#[test]
+fn a_page_under_view_format_lands_laid_out() {
+    let (mut h, editor, _) = hosted_over("many.json", &numbered_records(201), "filter n >= 0");
+    h.advance_clock(table::TABLE_RUN_DEBOUNCE);
+    h.type_keys("Escape space T v g e");
+    let effect = action_handlers::dispatch(&mut h.stoat, &ToggleFold);
+    let [turn, rest] = turn_and_rest(&mut h);
+
+    assert_eq!(
+        (effect, pages_shown(&mut h, editor), turn == rest),
+        (UpdateEffect::Redraw, (2, 203), true)
+    );
+}
+
+/// An array that closes on its last record's line shows no brackets, so the
+/// text ends on a record. The fold key folds that record from the row above
+/// its last, opens it again from the fold, and shows another page from its
+/// last row, both as written and on the rows View Format lays it out in.
+#[test]
+fn the_last_record_folds_above_the_row_that_shows_a_page() {
+    let pad = "x".repeat(60);
+    let records: Vec<String> = (0..201)
+        .map(|n| format!("  {{\"n\": {n},\n   \"pad\": \"{pad}\"}}"))
+        .collect();
+    let text = format!("[\n{}]\n", records.join(",\n"));
+    let pressed = ["Escape g e", "Escape space T v g e"].map(|keys| {
+        let (mut h, editor, _) = hosted_over("many.json", &text, "filter n >= 0");
+        h.resize(160, 30);
+        h.advance_clock(table::TABLE_RUN_DEBOUNCE);
+        h.type_keys(keys);
+        ["k z a", "z a", "g e z a"].map(|keys| {
+            h.type_keys(keys);
+            let folds = {
+                let ws = h.stoat.active_workspace_mut();
+                let snapshot = ws.editors[editor].display_map.snapshot();
+                snapshot.fold_spans(|fold| !fold.text.is_empty()).len()
+            };
+            (folds, pages_shown(&mut h, editor))
+        })
+    });
+
+    assert_eq!(pressed, [[(1, (1, 200)), (0, (1, 200)), (0, (2, 201))]; 2]);
+}
+
+/// A last line that wraps shows another page from each row it wraps onto.
+#[test]
+fn a_wrapped_last_line_shows_a_page_from_its_first_row() {
+    let pad = "x".repeat(100);
+    let text: String = (0..201)
+        .map(|n| format!("{{\"n\": {n}, \"pad\": \"{pad}\"}}\n"))
+        .collect();
+    let (mut h, editor, _) = hosted_over("many.ndjson", &text, "filter n >= 0");
+    h.advance_clock(table::TABLE_RUN_DEBOUNCE);
+    h.type_keys("Escape g e k z a");
+
+    assert_eq!(pages_shown(&mut h, editor), (2, 201));
 }
 
 /// A file that shows as Text or as a diff shows its whole text, and takes its
@@ -1917,6 +2034,15 @@ fn folds_once_cleared(h: &mut TestHarness, editor: EditorId) -> (bool, Vec<Range
     let ws = h.stoat.active_workspace_mut();
     let snapshot = ws.editors[editor].display_map.snapshot();
     (ranges, snapshot.fold_spans(|fold| !fold.text.is_empty()))
+}
+
+/// How many pages of its query's result `editor`'s text shows, and how many
+/// ranges of the text they take.
+fn pages_shown(h: &mut TestHarness, editor: EditorId) -> (u32, usize) {
+    let pages = hosted_table(h, editor).pages;
+    let ws = h.stoat.active_workspace_mut();
+    let snapshot = ws.editors[editor].display_map.snapshot();
+    (pages, snapshot.shown_slot_count())
 }
 
 /// Whether `editor` shows chosen ranges of its text once the pumps settle.

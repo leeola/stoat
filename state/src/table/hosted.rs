@@ -10,6 +10,10 @@
 //! its bytes and its number. A file whose records share lines therefore keeps
 //! its text whole, since a shown line would carry a record the run left out.
 //!
+//! A long result shows 200 records first. The hatched row under the last of
+//! them counts the records that follow, and the fold key on the last row of
+//! the text shows 200 more.
+//!
 //! The reshaped text carries the query's own notes in place of the ones the
 //! whole file reads. The array's opening line counts the kept records and
 //! gives the sort, each record's opening line gives its path, and each value
@@ -51,6 +55,8 @@ struct Shape {
     tail: Option<Arc<str>>,
     /// The records that show, in the order they show.
     records: Vec<NodeRef>,
+    /// How many records of the result follow the ones that show.
+    more: usize,
     /// Whether the line of the root's opening bracket shows, over records
     /// that stand in the root.
     opened: bool,
@@ -193,6 +199,7 @@ fn clear(table: &mut TableState, editor: &mut EditorState) -> bool {
         return false;
     }
     table.flat = false;
+    table.more = 0;
     editor.query_marks = None;
     editor.clear_shown_ranges();
     true
@@ -235,6 +242,7 @@ fn reshape(
     };
     table.shaped = Some(shaped);
     table.flat = matches!(shape, Err(Whole::SharedLine));
+    table.more = shape.as_ref().map_or(0, |(shape, ..)| shape.more);
     match shape {
         Ok((shape, doc, facts)) if !shape.ranges.is_empty() => {
             let layer = {
@@ -265,8 +273,12 @@ fn reshape(
 /// the text, wherever a sort shows that part, and runs up to the next part in
 /// the text. Lines before the first part get no label. `filtered` labels the
 /// lines as not matching rather than not in the result.
+///
+/// Records past `cap` are counted in the label under the last record that
+/// shows, as [`continued`] words it.
 fn shape(rows: &[Row], doc: &Arc<Doc>, filtered: bool, cap: usize) -> Result<Shape, Whole> {
     let mut records = kept(rows, doc).ok_or(Whole::Unsourced)?;
+    let more = records.len().saturating_sub(cap);
     records.truncate(cap);
 
     // The records of a document are siblings, so two kept records that share
@@ -284,7 +296,9 @@ fn shape(rows: &[Row], doc: &Arc<Doc>, filtered: bool, cap: usize) -> Result<Sha
     let mut order: Vec<(u32, u32)> = parts.iter().map(|part| part.lines).collect();
     order.sort_unstable();
     let in_root = rooted(doc, &records);
-    if in_root && let Some([open, close]) = bracket_lines(doc) {
+    let frame = in_root.then(|| bracket_lines(doc)).flatten();
+    let framed = frame.is_some();
+    if let Some([open, close]) = frame {
         order.insert(0, open.lines);
         order.push(close.lines);
         parts.insert(0, open);
@@ -317,10 +331,20 @@ fn shape(rows: &[Row], doc: &Arc<Doc>, filtered: bool, cap: usize) -> Result<Sha
         let until = order.get(next).map_or(end, |&(first, _)| first - 1);
         above = run_label(lines.1 + 1, until, reason);
     }
+
+    let mut tail = above;
+    if more > 0 {
+        let under_last = match ranges.last_mut().filter(|_| framed) {
+            Some(close) => &mut close.label_above,
+            None => &mut tail,
+        };
+        *under_last = Some(continued(under_last.as_deref(), more));
+    }
     Ok(Shape {
         ranges,
-        tail: above,
+        tail,
         records: records.into_iter().cloned().collect(),
+        more,
         opened,
     })
 }
@@ -395,6 +419,24 @@ fn run_label(first: u32, last: u32, reason: &str) -> Option<Arc<str>> {
         _ => format!("lines {first}\u{2013}{last}"),
     };
     Some(format!("\u{22ef} {count} hidden \u{b7} {lines} \u{b7} {reason}").into())
+}
+
+/// The label under the last record that shows, which counts the `more` records
+/// of the result that follow it.
+///
+/// The count joins `run`, the label of the lines hidden under that record. A
+/// sort can show a record last that stands right above another shown part in
+/// the text, with no lines to hide between them, and the count then stands
+/// alone.
+fn continued(run: Option<&str>, more: usize) -> Arc<str> {
+    let below = match more {
+        1 => "1 more match below".to_string(),
+        _ => format!("{} more matches below", cell_text::grouped(more)),
+    };
+    match run {
+        Some(run) => format!("{run} \u{b7} and {below}").into(),
+        None => format!("\u{22ef} {below}").into(),
+    }
 }
 
 /// The first and the last line of `doc`'s text that hold `bytes`, each from 1.
@@ -714,10 +756,62 @@ mod tests {
                 vec![
                     None,
                     None,
-                    hidden("5 hidden \u{b7} lines 4\u{2013}8 \u{b7} not matching"),
+                    hidden(
+                        "5 hidden \u{b7} lines 4\u{2013}8 \u{b7} not matching \
+                         \u{b7} and 1 more match below",
+                    ),
                 ],
                 None,
             ),
+        );
+    }
+
+    /// The label under the last record that shows counts the records that
+    /// follow it, each once however many rows hold it, and a page that ends
+    /// the result counts none. A descending order shows `$[250]` last, right
+    /// above the line of `$[251]` in the text, so its count stands alone. A
+    /// file with no brackets carries the count in its tail label.
+    #[test]
+    fn a_capped_shape_says_how_many_more_follow() {
+        let lines: Vec<String> = (0..1450).map(|n| format!("{{\"n\": {n}}}")).collect();
+        let list = read(&format!("[\n{}\n]\n", lines.join(",\n")));
+        let ndjson = json::read("n.ndjson", lines.join("\n").into(), Dialect::Ndjson);
+        let ends = |doc: &Arc<Doc>, records: Vec<usize>| {
+            let (shown, mut labels, tail) = shaped(doc, &records, 200);
+            (shown.len(), labels.pop().flatten(), tail)
+        };
+        let rest = "1250 hidden \u{b7} lines 202\u{2013}1451 \u{b7} not matching";
+
+        assert_eq!(
+            [
+                ends(&list, (0..450).collect()),
+                ends(&list, (0..201).collect()),
+                ends(&list, (0..200).chain(0..200).collect()),
+                ends(&list, (0..450).rev().collect()),
+                ends(&ndjson, (0..1450).collect()),
+            ],
+            [
+                (
+                    202,
+                    hidden(&format!("{rest} \u{b7} and 250 more matches below")),
+                    None,
+                ),
+                (
+                    202,
+                    hidden(&format!("{rest} \u{b7} and 1 more match below")),
+                    None,
+                ),
+                (202, hidden(rest), None),
+                (202, hidden("250 more matches below"), None),
+                (
+                    200,
+                    None,
+                    hidden(
+                        "1250 hidden \u{b7} lines 201\u{2013}1450 \u{b7} not matching \
+                         \u{b7} and 1,250 more matches below",
+                    ),
+                ),
+            ],
         );
     }
 
