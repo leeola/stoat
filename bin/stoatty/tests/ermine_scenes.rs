@@ -86,6 +86,8 @@ const KEY_QUOTE: [u8; 3] = [0x4d, 0x6a, 0x94];
 const STRING_QUOTE: [u8; 3] = [0x5f, 0x8a, 0x5c];
 /// The ground under a problem's text, `ui.diagnostic.error.ground`.
 const ERROR_GROUND: [u8; 3] = [0x3a, 0x1e, 0x22];
+/// The ground under a value a hosted filter tests, `ui.data.ground.tested`.
+const GROUND_TESTED: [u8; 3] = [0x3a, 0x32, 0x20];
 /// An indent guide's bar, `ui.virtual.indent_guide`.
 const INDENT_GUIDE: [u8; 3] = [0x27, 0x2b, 0x33];
 /// A quiet line-end note, such as a container's size, `ui.text.disabled`.
@@ -5961,6 +5963,87 @@ fn format_notes_the_rewrite() {
     expect_checks(&shot, &mut home, &checks, "format_note");
 }
 
+/// A filter over Structured Text tints its query line, hides the record it
+/// drops behind one hatched row, and grounds the values it tests, as the board
+/// StructQueryFilter draws them.
+///
+/// The keys type `filter status == "paid"` on the Query Editor's one line and
+/// return to the text. The file holds three records on the lines 2 to 3, 4 to
+/// 5, and 6 to 8 between `[` and `]`, and the filter keeps the first and the
+/// third.
+///
+/// One query line makes the head 58 px tall under the content top at pixel
+/// row 36. The query box takes the pixel rows 36 to 61 on the query surface,
+/// which also fills the 4 px the island reaches into the tab bar's band. Its
+/// line takes the pixel rows 40 to 57 on the filter's tint, behind a 2 px bar
+/// of the filter's color at x 9 and 10. The box's rule takes pixel row 62, the
+/// strip the pixel rows 63 to 88, and the strip's rule pixel row 89, each rule
+/// across the pane's 1350 px from x 9. The 4 px pad under it, the pixel rows
+/// 90 to 93, holds only the base.
+///
+/// The text rows start at pixel row 94 with `[`, whose row the cursor line
+/// fills. The first record takes the pixel rows 112 to 147 and the third the
+/// pixel rows 166 to 219, and each grounds its `"paid"` on its first line, at
+/// pixel rows 121 and 175. The `[` row's pixel row 103 holds none of that
+/// ground. The dropped record takes one row, the pixel rows 148 to 165, under
+/// the boards' hatch on either side of its label. The label's run starts 64 px
+/// into the row and its ink ends left of x 400, so the gutter's 63 px from x 9
+/// and the pixels from x 400 to the pane's right edge read as the hatch.
+#[test]
+fn a_filter_over_structured_text_reshapes_it() {
+    let mut home = support::scratch_home();
+    let shot = filtered_frame(home.path(), "<Space>Tqifilter status == \"paid\"<Esc><Esc>");
+
+    expect_region(
+        &shot,
+        &mut home,
+        (9, 36, 1350, 4),
+        TABLE_QUERY,
+        "filter_query_box",
+    );
+    expect_region(
+        &shot,
+        &mut home,
+        (400, 40, 800, 18),
+        TINT_FILTER,
+        "filter_query_line",
+    );
+    for (rect, what) in [
+        ((9, 148, 63, 18), "filter_dropped_row_gutter"),
+        ((400, 148, 959, 18), "filter_dropped_row"),
+    ] {
+        expect_hatch(&shot, &mut home, rect, (BASE, HATCH), what);
+    }
+
+    let tested = |y| pixels_of(&shot, (9, y, 1350, 1), GROUND_TESTED);
+    let checks = [
+        (
+            "the filter's 2 px bar",
+            bar_columns(&shot, (40, 18), WARNING) == [9, 10],
+        ),
+        (
+            "the query box's rule across the pane",
+            longest_run(&shot, (9, 62, 1350), DIVIDER) == 1350,
+        ),
+        (
+            "the strip's rule across the pane",
+            longest_run(&shot, (9, 89, 1350), DIVIDER) == 1350,
+        ),
+        (
+            "the base alone in the pad",
+            pixels_of(&shot, (9, 90, 1350, 4), BASE) == 1350 * 4,
+        ),
+        (
+            "pixel row 94 reads the cursor line",
+            pixel(&shot, 700, 94) == DATA_CURSOR_LINE,
+        ),
+        ("no tested ground on the `[` row", tested(103) == 0),
+        ("the first record's tested ground", tested(121) > 0),
+        ("the third record's tested ground", tested(175) > 0),
+    ];
+    expect_checks(&shot, &mut home, &checks, "structured_filter");
+}
+
 /// The conflict view paints as the MergeGrid on the Ermine palette.
 ///
 /// The fixture pauses a merge with one conflict in `file.txt`. The tab bar's
@@ -6355,18 +6438,46 @@ fn table_frame(home: &Path, fixture: &str, file: &str, keys: &str) -> Snapshot {
 /// The frame the `data-view` scene settles on with `file` open as Structured
 /// Text, once its parse lands and `keys` play.
 ///
+/// [`structured_session`] waits for the parse. The session ends before this
+/// returns, as in [`settled_frame`].
+fn structured_frame(home: &Path, file: &str, keys: &str) -> Snapshot {
+    let mut session = structured_session(home, file);
+    play(&mut session, keys);
+    session.snapshot().expect("a snapshot")
+}
+
+/// The frame the `data-view` scene settles on with `orders.json` open as
+/// Structured Text, once `keys` type a filter that drops a record and the
+/// filter's run lands.
+///
+/// The run lands a debounce after the last edit, which can be after the frame
+/// settles. Every line of the file ends left of pixel column 1150, and the
+/// dropped record's row draws the boards' hatch across the pane, so the scene
+/// waits for a hatch pixel from that column on the text rows. The session
+/// ends before this returns, as in [`settled_frame`].
+fn filtered_frame(home: &Path, keys: &str) -> Snapshot {
+    let mut session = structured_session(home, "orders.json");
+    play(&mut session, keys);
+    wait_for(&mut session, "the dropped record's row", |shot| {
+        pixels_of(shot, (1150, 94, 200, 300), HATCH) > 0
+    });
+    session.snapshot().expect("a snapshot")
+}
+
+/// A session of the `data-view` scene with `file` open as Structured Text,
+/// once its parse lands.
+///
 /// The parse lands off the main thread, so the first frame can settle before
 /// the text takes its colors and notes. The root's size note lands with them,
 /// 24 px past the root line's one character, from pixel column 105 of the
-/// first text row, the pixel rows 63 to 80, so the scene waits for its ink
-/// there. The session ends before this returns, as in [`settled_frame`].
-fn structured_frame(home: &Path, file: &str, keys: &str) -> Snapshot {
+/// first text row, the pixel rows 63 to 80, so the session waits for its ink
+/// there.
+fn structured_session(home: &Path, file: &str) -> HeadlessSession {
     let mut session = spawn_settled(home, "data-view", file);
     wait_for(&mut session, "the root's size note", |shot| {
         pixels_where(shot, (105, 63, 400, 18), quiet_ink) > 0
     });
-    play(&mut session, keys);
-    session.snapshot().expect("a snapshot")
+    session
 }
 
 /// The frame the `data-view` scene settles on with the one-line `file` open in
