@@ -528,7 +528,7 @@ impl EventLoop for Stoat {
         let value_menu_closed = matches!(kind, MouseEventKind::Down(_))
             && action_handlers::table::dismiss_value_menu(self);
         self.active_workspace_mut().panes.set_focus(pane_id);
-        match mouse::apply_focused_pane_mouse(self, kind, col, row) {
+        match mouse::apply_focused_pane_mouse(self, kind, ipc_modifiers(mods), col, row) {
             UpdateEffect::None if value_menu_closed => UpdateEffect::Redraw,
             effect => effect,
         }

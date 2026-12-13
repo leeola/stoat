@@ -2196,28 +2196,13 @@ fn a_press_on_the_head_closes_the_menu() {
 #[test]
 fn a_press_in_an_aux_window_closes_the_menu() {
     let (mut h, _) = orders_text();
-    h.stoat.window_ipc_connected = true;
-    h.type_action("SplitRight()");
-    h.settle();
-    let size = h.stoat.size();
-    h.stoat.active_workspace_mut().layout(size);
-    h.type_action("DetachPane()");
-    h.settle();
-    let (_, window) = h.stoat.active_workspace().panes.windowed_panes()[0];
-    action_handlers::dispatch(&mut h.stoat, &FocusPane { index: 1 });
+    split_for_window(&mut h);
+    let window = detach_to_window(&mut h);
     let editor = focused_editor(&h);
     put_cursor(&mut h, orders_offset("\"gold\""));
     h.type_keys("space v");
     let opened = hosted_table(&h, editor).focus;
-    let effect = h
-        .stoat
-        .handle_window_ipc(WindowIpc::Event(WindowIpcEvent::Mouse {
-            window,
-            kind: MouseKind::Press(IpcMouseButton::Middle),
-            col: 3,
-            row: 2,
-            mods: 0,
-        }));
+    let effect = window_press(&mut h, window, IpcMouseButton::Middle, (3, 2), 0);
     let table = hosted_table(&h, editor);
 
     assert_eq!(
@@ -2229,6 +2214,86 @@ fn a_press_in_an_aux_window_closes_the_menu() {
             None
         ),
     );
+}
+
+/// An Alt press on the first order's tier in a detached text opens its Value
+/// Menu there, as one in the primary window does. A primary pane holds the
+/// focus before it, so the press reaches the text only through its window.
+///
+/// The detached pane keeps the size it had in the split, and its cells sit at
+/// the window's origin, so the press lands on the cell the split drew the
+/// tier in less the pane's corner. The window is 320 wide, so each half
+/// draws the tier.
+#[test]
+fn an_alt_press_in_an_aux_window_opens_its_menu() {
+    let mut h = TestHarness::with_size(320, 24);
+    open(&mut h, "orders.json", ORDERS_JSON);
+    split_for_window(&mut h);
+    let editor = focused_editor(&h);
+    let (column, row) = text_cell(&mut h, editor, "\"gold\"");
+    let corner = {
+        let panes = &h.stoat.active_workspace().panes;
+        panes.pane(panes.focus()).area
+    };
+    let window = detach_to_window(&mut h);
+    let cell = (column - corner.x, row - corner.y);
+    let effect = window_press(&mut h, window, IpcMouseButton::Left, cell, IPC_ALT);
+
+    assert_eq!(
+        (effect, pressed(&mut h, editor)),
+        (
+            UpdateEffect::Redraw,
+            (
+                Some(orders_offset("\"gold\"")),
+                Some("$[0].customer.tier".to_string()),
+                Some(TableFocus::Menu),
+                "normal".to_string(),
+            ),
+        ),
+    );
+}
+
+/// The bit of a window socket pointer event's modifiers that holds Alt.
+const IPC_ALT: u8 = 0x4;
+
+/// Splits `h`'s focused pane to the right with the stoatty window socket
+/// standing, and lays the split out, so the right pane, which holds the
+/// focus, can detach into a window.
+fn split_for_window(h: &mut TestHarness) {
+    h.stoat.window_ipc_connected = true;
+    h.type_action("SplitRight()");
+    h.settle();
+    let size = h.stoat.size();
+    h.stoat.active_workspace_mut().layout(size);
+}
+
+/// Detaches `h`'s focused pane into an aux window, gives the first primary
+/// pane the focus, and answers the window.
+fn detach_to_window(h: &mut TestHarness) -> u32 {
+    h.type_action("DetachPane()");
+    h.settle();
+    let (_, window) = h.stoat.active_workspace().panes.windowed_panes()[0];
+    action_handlers::dispatch(&mut h.stoat, &FocusPane { index: 1 });
+    window
+}
+
+/// A press of `button` at cell `(col, row)` of aux window `window`, with the
+/// socket's modifier bits `mods`, and the effect the press answers.
+fn window_press(
+    h: &mut TestHarness,
+    window: u32,
+    button: IpcMouseButton,
+    (col, row): (u16, u16),
+    mods: u8,
+) -> UpdateEffect {
+    h.stoat
+        .handle_window_ipc(WindowIpc::Event(WindowIpcEvent::Mouse {
+            window,
+            kind: MouseKind::Press(button),
+            col,
+            row,
+            mods,
+        }))
 }
 
 /// A reshaped array of more than 200 items draws none of its list tail's

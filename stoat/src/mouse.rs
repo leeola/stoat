@@ -989,13 +989,13 @@ pub(crate) fn handle_mouse(stoat: &mut Stoat, mouse: MouseEvent) -> UpdateEffect
     let Some((col, row)) = translate_mouse_to_focused(stoat, mouse.column, mouse.row) else {
         return closed_effect(owed(UpdateEffect::None));
     };
-    if mouse.kind == MouseEventKind::Down(MouseButton::Left)
-        && mouse.modifiers.contains(KeyModifiers::ALT)
-        && let Some(effect) = press_value_menu(stoat, col, row)
-    {
-        return closed_effect(owed(effect));
-    }
-    closed_effect(owed(apply_focused_pane_mouse(stoat, mouse.kind, col, row)))
+    closed_effect(owed(apply_focused_pane_mouse(
+        stoat,
+        mouse.kind,
+        mouse.modifiers,
+        col,
+        row,
+    )))
 }
 
 /// Open the Value Menu on the value under cell `col`, `row` of the focused
@@ -1273,12 +1273,24 @@ fn take(stoat: &mut Stoat, edit: impl FnOnce(&mut Stoat)) -> ConflictPress {
 /// pointer events. The caller resolves and focuses the target pane first --
 /// the primary via its grid hit-test, an aux window via its pane binding --
 /// so `col`/`row` are relative to the focused pane's content area.
+///
+/// A left press with Alt in `modifiers` opens the Value Menu on the value
+/// under it where the pane shows Structured Text in Data View, in either
+/// window, and answers what the opening owes. Elsewhere it takes the plain
+/// path.
 pub(crate) fn apply_focused_pane_mouse(
     stoat: &mut Stoat,
     kind: MouseEventKind,
+    modifiers: KeyModifiers,
     col: u16,
     row: u16,
 ) -> UpdateEffect {
+    if kind == MouseEventKind::Down(MouseButton::Left)
+        && modifiers.contains(KeyModifiers::ALT)
+        && let Some(effect) = press_value_menu(stoat, col, row)
+    {
+        return effect;
+    }
     if handle_table_pane_mouse(stoat, kind, col, row) {
         return UpdateEffect::Redraw;
     }
