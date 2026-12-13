@@ -305,19 +305,36 @@ fn an_arrow_below_a_fold_moves_up_with_its_line() {
     let mut h = open_data("pair.json", TWO_RECORDS);
     h.stoat.stoatty = false;
     h.type_keys("j z a");
-    h.snapshot();
-    let arrows: Vec<(usize, char)> = h
-        .rendered_text()
-        .lines()
-        .enumerate()
-        .flat_map(|(row, line)| {
-            line.chars()
-                .filter(|c| matches!(c, '\u{25be}' | '\u{25b8}'))
-                .map(move |arrow| (row, arrow))
-        })
-        .collect();
 
-    assert_eq!(arrows, [(1, '\u{25be}'), (2, '\u{25b8}'), (3, '\u{25be}')]);
+    assert_eq!(
+        arrows(&mut h),
+        [(1, '\u{25be}'), (2, '\u{25b8}'), (3, '\u{25be}')]
+    );
+}
+
+/// A value previewed on the line a crease opens on counts as no fold. The
+/// line's arrow points down, the fold key folds the crease, and a second
+/// press opens the crease and leaves the preview.
+#[test]
+fn the_fold_key_on_a_previewed_row_folds_its_crease() {
+    let mut h = open_data("pair.json", "[1,\n 2]");
+    h.stoat.stoatty = false;
+    app::focused_editor_mut(&mut h.stoat)
+        .expect("an editor")
+        .set_value_previews(vec![(1..2, "5".into())]);
+    let previewed = (arrows(&mut h), display_lines(&mut h));
+    h.type_keys("z a");
+    let folded = (arrows(&mut h), display_lines(&mut h));
+    h.type_keys("z a");
+
+    assert_eq!(
+        [previewed, folded, (arrows(&mut h), display_lines(&mut h))],
+        [
+            (vec![(1, '\u{25be}')], lines("[5,\n 2]")),
+            (vec![(1, '\u{25b8}')], lines("[ array \u{b7} 2 items ]")),
+            (vec![(1, '\u{25be}')], lines("[5,\n 2]")),
+        ]
+    );
 }
 
 /// The Blame Column moves the seven-cell gutter right, and the arrow lane with
@@ -656,6 +673,16 @@ fn display_rows(h: &mut TestHarness) -> u32 {
         .line_count()
 }
 
+/// The text of each row the focused editor lays out, its folds and previews
+/// drawn, without the notes and guides Data View paints beside it.
+fn display_lines(h: &mut TestHarness) -> Vec<String> {
+    let snapshot = app::focused_editor_mut(&mut h.stoat)
+        .expect("an editor")
+        .display_map
+        .snapshot();
+    snapshot.display_lines(0..snapshot.line_count()).collect()
+}
+
 /// The line number left of the rule and the text right of it on each row the
 /// focused editor draws.
 fn numbered(h: &mut TestHarness) -> Vec<(String, String)> {
@@ -666,6 +693,21 @@ fn numbered(h: &mut TestHarness) -> Vec<(String, String)> {
         .map(|(gutter, text)| {
             let number = gutter.chars().filter(char::is_ascii_digit).collect();
             (number, text.trim_end().to_owned())
+        })
+        .collect()
+}
+
+/// Each fold arrow a cell gutter writes on the screen, with the row it stands
+/// on.
+fn arrows(h: &mut TestHarness) -> Vec<(usize, char)> {
+    h.snapshot();
+    h.rendered_text()
+        .lines()
+        .enumerate()
+        .flat_map(|(row, line)| {
+            line.chars()
+                .filter(|c| matches!(c, '\u{25be}' | '\u{25b8}'))
+                .map(move |arrow| (row, arrow))
         })
         .collect()
 }

@@ -2706,6 +2706,54 @@ fn a_preview_at_a_crease_start_keeps_the_crease() {
     );
 }
 
+/// A value preview counts as no fold. No offset starts a fold that draws and
+/// no row reads folded, so a toggle over the array folds it, and a fold that
+/// starts past the preview folds the preview's row. Unfolds over the row leave
+/// the preview, as does the toggle that opens the array.
+#[test]
+fn a_preview_reads_as_no_fold() {
+    let reads = |map: &mut DisplayMap| {
+        let snapshot = map.snapshot();
+        let shown: Vec<bool> = (0..3).map(|at| snapshot.fold_shown_at(at)).collect();
+        let folded: Vec<bool> = (0..2).map(|row| snapshot.is_line_folded(row)).collect();
+        (shown, folded)
+    };
+    let mut display_map = create_display_map("[1,\n 2]");
+    display_map.set_value_previews(vec![(1..2, Arc::from("5"))]);
+    let previewed = reads(&mut display_map);
+
+    let row = Point::new(0, 0)..Point::new(1, 0);
+    display_map.unfold(vec![row.clone()]);
+    let unfolded = display_rows(&mut display_map);
+    display_map.unfold_drawn(vec![row]);
+    let unfolded_drawn = display_rows(&mut display_map);
+
+    let array = Point::new(0, 1)..Point::new(1, 2);
+    display_map.toggle_fold(vec![array.clone()]);
+    let toggled = display_rows(&mut display_map);
+    display_map.toggle_fold(vec![array]);
+    let reopened = display_rows(&mut display_map);
+    display_map.fold(vec![Point::new(0, 2)..Point::new(1, 2)]);
+
+    assert_eq!(
+        [previewed, reads(&mut display_map)],
+        [
+            (vec![false; 3], vec![false; 2]),
+            (vec![false, false, true], vec![true, true]),
+        ],
+        "fold reads",
+    );
+    assert_eq!(
+        [unfolded, unfolded_drawn, toggled, reopened],
+        [
+            vec!["[5,", " 2]"],
+            vec!["[5,", " 2]"],
+            vec!["[...]"],
+            vec!["[5,", " 2]"],
+        ],
+    );
+}
+
 /// Of folds an edit brings over the same text, the first installed draws, on
 /// the sync after the edit and on every sync after that.
 #[test]

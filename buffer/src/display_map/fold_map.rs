@@ -186,7 +186,7 @@ impl FoldPlaceholder {
     }
 
     /// Whether this is a value preview's placeholder.
-    fn is_preview(&self) -> bool {
+    pub(crate) fn is_preview(&self) -> bool {
         self.type_tag == Some(TypeId::of::<ValuePreview>())
     }
 
@@ -746,9 +746,14 @@ impl FoldMap {
     /// Drop each fold that touches one of `ranges` and whose anchored range
     /// `opens` accepts, and keep every other fold.
     ///
-    /// [`Self::unfold`] drops every fold a range touches. A caller that opens
-    /// only the folds a reader can see passes a test of where each fold stands,
-    /// so a fold out of sight outlives the unfold.
+    /// [`Self::unfold`] passes a test that accepts every fold. A caller that
+    /// opens only the folds a reader can see passes a test of where each fold
+    /// stands, so a fold out of sight outlives the unfold.
+    ///
+    /// A value preview stays whatever `opens` answers. It stands for an edit
+    /// that has not landed rather than for text a reader folded away. It leaves
+    /// only through [`Self::retain`], which a change of previews calls to take
+    /// the old ones back.
     pub(crate) fn unfold_where(
         &mut self,
         ranges: Vec<Range<usize>>,
@@ -766,7 +771,7 @@ impl FoldMap {
             let touched = ranges
                 .iter()
                 .any(|r| folded.start < r.end && r.start < folded.end);
-            if touched && opens(&fold.range) {
+            if touched && !fold.placeholder.is_preview() && opens(&fold.range) {
                 removed_any = true;
             } else {
                 new_folds.push(fold.clone(), ());
@@ -814,7 +819,9 @@ impl FoldMap {
     /// Whether a fold that renders covers `offset` of `buffer_snapshot`'s text.
     ///
     /// A fold that renders nothing because it reaches a hidden row covers no
-    /// offset, so toggling over one folds rather than dropping its record.
+    /// offset, so toggling over one folds rather than dropping its record. A
+    /// value preview covers none either. It draws a value where a fold hides
+    /// text, so toggling over one folds the text around it.
     pub fn is_folded_at_offset(
         &self,
         offset: usize,
@@ -832,7 +839,8 @@ impl FoldMap {
             if fold.resolved_start > offset {
                 return false;
             }
-            if fold.range.contains_offset(offset, &resolve)
+            if !fold.placeholder.is_preview()
+                && fold.range.contains_offset(offset, &resolve)
                 && buffer_snapshot.shows_span(&fold.range)
             {
                 return true;
@@ -1859,6 +1867,10 @@ impl FoldSnapshot {
         }))
     }
 
+    /// Whether a fold covers inlay row `inlay_row`.
+    ///
+    /// A value preview counts as no fold. It draws the text its row will hold
+    /// once an edit lands, where a fold hides text from the reader.
     pub fn is_line_folded(&self, inlay_row: u32) -> bool {
         let row_start = InlayPoint::new(inlay_row, 0);
         let row_end = InlayPoint::new(inlay_row, u32::MAX);
@@ -1870,6 +1882,7 @@ impl FoldSnapshot {
                 return false;
             }
             if fold.range.end.row() >= inlay_row
+                && !fold.placeholder.is_preview()
                 && (fold.range.start.row() != fold.range.end.row()
                     || fold.range.start.column() != fold.range.end.column())
             {

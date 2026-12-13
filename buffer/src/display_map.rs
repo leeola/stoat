@@ -567,6 +567,11 @@ impl DisplayMap {
         self.fold_map.fold(ranges, placeholder, &layer)
     }
 
+    /// Open every fold that touches `ranges`.
+    ///
+    /// A value preview stays until [`Self::set_value_previews`] takes the
+    /// previews back. It stands for an edit that has not landed rather than
+    /// for text a reader folded away.
     pub fn unfold(&mut self, ranges: Vec<Range<Point>>) {
         self.unfold_where(ranges, |_| true);
     }
@@ -577,6 +582,8 @@ impl DisplayMap {
     /// the ranges show and draws again once they clear. It stays, so a reader
     /// who opens the folds they see keeps the ones they cannot. With no ranges
     /// shown every fold draws, and this opens what [`Self::unfold`] opens.
+    ///
+    /// A value preview stays, as it does through [`Self::unfold`].
     ///
     /// See also:
     /// - [`DisplaySnapshot::shows_span`] for the test each fold must pass.
@@ -1862,7 +1869,9 @@ impl DisplaySnapshot {
 
     /// Whether a fold covers real row `buffer_row`.
     ///
-    /// A hidden row answers false, since no fold renders on it.
+    /// A hidden row answers false, since no fold renders on it. A value preview
+    /// counts as no fold. It draws the text its row will hold once an edit
+    /// lands, where a fold hides text from the reader.
     pub fn is_line_folded(&self, buffer_row: u32) -> bool {
         let Some(row) = self.layer_row(buffer_row) else {
             return false;
@@ -1897,12 +1906,16 @@ impl DisplaySnapshot {
     ///
     /// A fold that draws nothing in place of its bytes answers false at its
     /// start, so a caller tells a fold the reader sees from a hidden run that
-    /// begins at the same byte.
+    /// begins at the same byte. A value preview answers false too, as
+    /// [`Self::is_line_folded`] counts one as no fold. A crease whose start it
+    /// shares therefore reads as open.
     pub fn fold_shown_at(&self, offset: usize) -> bool {
         self.folds_holding(offset).is_some_and(|(at, folds)| {
-            folds
-                .iter()
-                .any(|fold| fold.range.start == at && !fold.placeholder.display_text().is_empty())
+            folds.iter().any(|fold| {
+                fold.range.start == at
+                    && !fold.placeholder.is_preview()
+                    && !fold.placeholder.display_text().is_empty()
+            })
         })
     }
 
