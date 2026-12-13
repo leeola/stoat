@@ -1436,6 +1436,82 @@ fn an_unfold_under_a_shape_keeps_the_fold_of_the_array() {
     assert_eq!(kept, [array_alone.clone(), array_alone]);
 }
 
+/// An edit to a shown record keeps the record of the list's folded tail,
+/// whose fold draws nothing while each record shows in a range of its own.
+/// Once the query clears, the closing line reads the tail's note.
+#[test]
+fn an_edit_under_a_shape_keeps_the_list_tail() {
+    let text = numbered_records(450);
+    let (mut h, editor, _) = hosted_over("many.json", text.trim_end(), "filter n >= 0");
+    h.advance_clock(table::TABLE_RUN_DEBOUNCE);
+    h.type_keys("Escape g g j i");
+    h.type_text(" ");
+    h.type_keys("Escape");
+    h.advance_clock(table::TABLE_RUN_DEBOUNCE);
+    h.settle();
+
+    assert_eq!(tails_once_cleared(&mut h, editor), tail_of(450));
+}
+
+/// Folding a shown record and opening it again keeps the record of the list's
+/// folded tail, as [`an_edit_under_a_shape_keeps_the_list_tail`] holds for an
+/// edit.
+#[test]
+fn an_unfold_under_a_shape_keeps_the_list_tail() {
+    let records: Vec<String> = (0..450)
+        .map(|n| format!("  {{\n    \"n\": {n}\n  }}"))
+        .collect();
+    let text = format!("[\n{}\n]", records.join(",\n"));
+    let (mut h, editor, _) = hosted_over("many.json", &text, "filter n == 10");
+    h.advance_clock(table::TABLE_RUN_DEBOUNCE);
+    h.type_keys("Escape g g j z a z a");
+
+    assert_eq!(tails_once_cleared(&mut h, editor), tail_of(450));
+}
+
+/// Opening the folded tail of a list inside a shown record drops its record.
+/// That fold draws within the record's range, so once it opens it is gone.
+#[test]
+fn an_unfold_inside_a_shown_record_drops_its_nested_tail() {
+    let items: Vec<String> = (0..250).map(|n| format!("    {n}")).collect();
+    let text = format!(
+        "[\n  {{\"n\": 0, \"items\": [\n{}\n  ]}},\n  {{\"n\": 1}}\n]",
+        items.join(",\n")
+    );
+    let (mut h, editor, _) = hosted_over("nested.json", &text, "filter n == 0");
+    h.advance_clock(table::TABLE_RUN_DEBOUNCE);
+    h.type_keys("Escape g g j j j j");
+    let folded = tail_records(&h, editor);
+    h.type_keys("z a");
+
+    assert_eq!((folded, tail_records(&h, editor)), (vec![(250, 3)], vec![]));
+}
+
+/// Deleting the items a list's tail folds away, under a shape that shows each
+/// record, drops the tail's record. The fold's ends meet inside a shown range,
+/// where a fold could draw, so once the query clears the closing line reads no
+/// note.
+#[test]
+fn a_tail_deleted_under_a_shape_drops_its_record() {
+    let text = numbered_records(450);
+    let (mut h, editor, buffer) = hosted_over("many.json", text.trim_end(), "filter n >= 0");
+    h.advance_clock(table::TABLE_RUN_DEBOUNCE);
+    h.settle();
+    let third = "{\"n\": 2}";
+    let tail = text.find(third).expect("the third record") + third.len()
+        ..text.rfind('}').expect("the last record") + 1;
+    {
+        let ws = h.stoat.active_workspace();
+        let file = ws.buffers.get(buffer).expect("the file");
+        file.write().expect("poisoned").edit(tail, "");
+    }
+    h.settle();
+    h.advance_clock(table::TABLE_RUN_DEBOUNCE);
+    h.settle();
+
+    assert_eq!(tails_once_cleared(&mut h, editor), (vec![], "]".to_owned()));
+}
+
 /// A press on the arrow lane beside an opening bracket whose array reaches
 /// past the bracket's shown range finds no arrow there, so it places the
 /// cursor and folds nothing.
@@ -2059,6 +2135,37 @@ fn folds_once_cleared(h: &mut TestHarness, editor: EditorId) -> (bool, Vec<Range
     let ws = h.stoat.active_workspace_mut();
     let snapshot = ws.editors[editor].display_map.snapshot();
     (ranges, snapshot.fold_spans(|fold| !fold.text.is_empty()))
+}
+
+/// Clears the query hosted behind `editor`'s text, and answers the list tails
+/// the editor records, as [`tail_records`] reads them, and the drawn text of
+/// the row that closes the file.
+fn tails_once_cleared(h: &mut TestHarness, editor: EditorId) -> (Vec<(usize, usize)>, String) {
+    write_query(h, editor, "");
+    let closing = text_rows(h, editor)
+        .into_iter()
+        .find_map(|(_, text)| text.starts_with(']').then_some(text))
+        .expect("the closing line in the pane");
+
+    (tail_records(h, editor), closing)
+}
+
+/// Each list tail `editor` records, as the list's items and the ones shown
+/// before its fold.
+fn tail_records(h: &TestHarness, editor: EditorId) -> Vec<(usize, usize)> {
+    h.stoat.active_workspace().editors[editor]
+        .list_tails
+        .iter()
+        .map(|tail| (tail.total, tail.shown))
+        .collect()
+}
+
+/// What [`tails_once_cleared`] reads of a file whose one list holds `total`
+/// items and shows its first three above its folded tail.
+fn tail_of(total: usize) -> (Vec<(usize, usize)>, String) {
+    let hidden = total - 3;
+    let note = format!("\u{2026} {hidden} folded \u{b7} z a opens \u{b7} a page at a time");
+    (vec![(total, 3)], format!("]   {note}"))
 }
 
 /// How many pages of its query's result `editor`'s text shows, and how many

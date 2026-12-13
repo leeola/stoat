@@ -232,6 +232,8 @@ pub struct ListTailFold {
     /// Where the fold starts, at the end of the line where the last shown item
     /// ends.
     pub start: Anchor,
+    /// Where the fold ends, at the end of the last item's line.
+    pub end: Anchor,
     /// The items the list held when the fold last moved.
     pub total: usize,
     /// The items before the fold.
@@ -1275,6 +1277,7 @@ pub fn page_list_tail(editor: &mut EditorState, doc: Option<&Arc<Doc>>, row: u32
                 .display_map
                 .fold_with(vec![(range, tail_placeholder())]);
             tail.start = buffer.anchor_at(span.start, Bias::Right);
+            tail.end = buffer.anchor_at(span.end, Bias::Left);
             tail.shown += LIST_PAGE;
             tail.total = total;
         },
@@ -1287,11 +1290,15 @@ pub fn page_list_tail(editor: &mut EditorState, doc: Option<&Arc<Doc>>, row: u32
 
 /// Drops each record of `editor`'s [`EditorState::list_tails`] whose fold is
 /// gone, as after the fold key opened it from its first row.
+///
+/// A record whose fold's ends do not stand in one shown range stays. Such a
+/// fold draws nothing while the ranges show, so the text cannot say whether it
+/// stands, and the fold key leaves it folded for when they clear.
 pub fn drop_unfolded_tails(editor: &mut EditorState) {
     let snapshot = editor.display_map.snapshot();
-    editor
-        .list_tails
-        .retain(|tail| tail_fold(&snapshot, tail).is_some());
+    editor.list_tails.retain(|tail| {
+        !snapshot.shows_span(&(tail.start..tail.end)) || tail_fold(&snapshot, tail).is_some()
+    });
 }
 
 /// Whether a file of `format` has a canonical layout for View Format to draw,
@@ -1646,6 +1653,7 @@ fn fold_tails(editor: &mut EditorState, tails: &[Tail]) {
             open: tail.open,
             close: tail.close,
             start: tail.fold.start,
+            end: tail.fold.end,
             total: tail.total,
             shown: LIST_SHOWN,
         });

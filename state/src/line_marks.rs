@@ -971,6 +971,7 @@ mod tests {
             open: at(open),
             close: at(close),
             start: at(open),
+            end: at(close),
             total,
             shown,
         }
