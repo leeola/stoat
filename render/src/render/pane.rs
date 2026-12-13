@@ -44,6 +44,7 @@ use stoat_state::{
     blame::{self, LineBlame},
     buffer::BufferId,
     buffer_registry::{BufferRegistry, ReadOnly},
+    cell_text,
     conflict_session::{ConflictLabels, ConflictLayout, ConflictPosition},
     data_view::{DataFormat, DataKind, Presentation},
     diff_changes::{DiffChangesId, DiffChangesState, ExcerptStats},
@@ -58,7 +59,7 @@ use stoat_state::{
     run::{Cmd, CmdId, RunId, RunState},
     search_state::StatusPrompt,
     structured::ParseFacts,
-    table::{self, FrameKind, TableFocus, TableId, TableState, TableStatus, catalog},
+    table::{self, FrameKind, QueryFacts, TableFocus, TableId, TableState, TableStatus, catalog},
     term_session::{TermId, TermSession},
     theme::{FULL_CELL_SCALE, PanelRole, TypeRole},
     theme_colors,
@@ -3612,7 +3613,7 @@ fn structured_format(status: &PaneStatusInfo) -> Option<DataFormat> {
 /// the shape alone where it names a struct, such as `struct Theme`. A parse
 /// with errors counts them in `ui.diagnostic.error`, then says that a save
 /// writes the text as typed whatever the parse found. Before the first
-/// document lands the word stands alone.
+/// document lands no facts follow.
 ///
 /// A modified buffer leads the facts with the `[+]`, which the row moves to
 /// the name where it cannot hold the mark here. A clean parse there reads what
@@ -3623,6 +3624,16 @@ fn structured_format(status: &PaneStatusInfo) -> Option<DataFormat> {
 /// While the marks of a sort stand, the words that say what it sorted, such
 /// as `sorted $.editor · 4 lines moved`, read after the `[+]` in place of the
 /// facts and the count.
+///
+/// While the head of a query hosted over the text shows the file's records as
+/// a filter or a sort shaped them, the query's words read after the format
+/// word and `view formatted` in the filter chip's color, `filtered · sorted`,
+/// `filtered`, or `sorted`. The records the query kept of the file's follow,
+/// muted, such as `388 of 1,200`. They take the place of the parse's facts,
+/// errors included, so a clean buffer reads nothing after them. A modified
+/// buffer's `[+]` follows them with the words of a sort, the count of the
+/// edits, or a parse's errors as above, since those say what a save would
+/// write. The mark stands alone where a clean parse's facts would follow it.
 fn structured_segments(
     status: &PaneStatusInfo,
     bar_style: Style,
@@ -3641,11 +3652,29 @@ fn structured_segments(
         );
         segments.push((" view formatted ".to_owned(), state));
     }
+    let muted = muted_tint(bar_style, theme);
+    if let Some(query) = &status.query {
+        let words = match (query.filtered, query.sorted) {
+            (true, true) => "filtered \u{b7} sorted",
+            (true, false) => "filtered",
+            (false, _) => "sorted",
+        };
+        let ink = tinted(
+            bar_style,
+            theme,
+            stoat_state::theme::scope::UI_TABLE_CHIP_FILTER,
+        );
+        let kept = format!(
+            " {} of {} ",
+            cell_text::grouped(query.shown),
+            cell_text::grouped(query.total)
+        );
+        segments.extend([(format!(" {words} "), ink), (kept, muted)]);
+    }
     let Some(facts) = status.parse.as_deref() else {
         return (segments, None);
     };
 
-    let muted = muted_tint(bar_style, theme);
     let mark = status.dirty.then_some(segments.len());
     if status.dirty {
         segments.push((" [+]".to_owned(), muted));
@@ -3657,6 +3686,7 @@ fn structured_segments(
     let edits = status
         .save_delta
         .filter(|&(edits, _)| status.dirty && edits > 0);
+    let queried = status.query.is_some();
     match (facts.errors, edits) {
         (0, Some((edits, bytes))) => segments.push((
             format!(
@@ -3666,6 +3696,8 @@ fn structured_segments(
             ),
             muted,
         )),
+        (0, None) if queried => {},
+        _ if queried && !status.dirty => {},
         (0, None) if facts.named => segments.push((format!(" {} ", facts.shape), muted)),
         (0, None) => segments.push((format!(" parsed \u{b7} {} ", facts.shape), muted)),
         (errors, _) => {
@@ -4792,6 +4824,7 @@ fn pane_status_info(
             frame.data_view_open,
             editors,
             buffers,
+            tables,
         ),
         View::Run(_) => owned("run"),
         View::Agent(id) => owned(
@@ -4822,6 +4855,7 @@ fn pane_status_info(
                 frame.data_view_open,
                 editors,
                 buffers,
+                tables,
             ),
             None => owned("[diff-changes]"),
         },
@@ -4833,7 +4867,8 @@ fn pane_status_info(
 /// shows and a changes view shows as its focused excerpt.
 ///
 /// `open` is the `data_view.open.<ext>` setting, which decides how a data
-/// file shows when its buffer holds no choice.
+/// file shows when its buffer holds no choice. `tables` holds the query that
+/// may stand hosted over the editor's text.
 fn editor_status_info(
     editor_id: EditorId,
     workspace_root: &Path,
@@ -4841,6 +4876,7 @@ fn editor_status_info(
     open: &std::collections::BTreeMap<String, DataOpen>,
     editors: &mut SlotMap<EditorId, EditorState>,
     buffers: &BufferRegistry,
+    tables: &SlotMap<TableId, TableState>,
 ) -> PaneStatusInfo {
     let Some(editor) = editors.get_mut(editor_id) else {
         return PaneStatusInfo::default();
@@ -4890,6 +4926,9 @@ fn editor_status_info(
         table: None,
         data,
         parse: editor.parse.clone(),
+        query: table::hosted_head(tables, buffers, editor_id)
+            .and_then(|id| tables[id].query_facts)
+            .filter(|facts| facts.sourced && (facts.filtered || facts.sorted)),
         view_format: editor.view_formatted(),
         save_delta: editor
             .save_delta
@@ -4987,6 +5026,11 @@ struct PaneStatusInfo {
     /// The facts of the last document parsed from the buffer, which the bar
     /// reads after the name of Structured Text in Data View.
     parse: Option<Arc<ParseFacts>>,
+    /// What a query hosted over the buffer's text kept of the file's records,
+    /// while the query's head shows a result of the file's own records that
+    /// a filter or a sort shaped. The bar reads it in place of
+    /// [`Self::parse`]'s facts.
+    query: Option<QueryFacts>,
     /// Whether the editor draws its text in View Format, which the bar says
     /// after the format word of Structured Text in Data View.
     view_format: bool,

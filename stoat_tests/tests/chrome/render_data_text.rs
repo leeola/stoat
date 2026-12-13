@@ -19,7 +19,7 @@ use stoat::{
     theme::{FULL_CELL_SCALE, PanelRole, TypeRole},
     theme_colors::dim_rgb,
 };
-use stoat_action::{SaveBuffer, SetTheme};
+use stoat_action::{DeleteSelection, SaveBuffer, SetTheme};
 use stoat_config::TabBarMode;
 use stoat_text::Bias;
 use stoat_widgets::text_run;
@@ -118,6 +118,11 @@ const WARNING_COUNT: [u8; 3] = [0xe8, 0xbd, 0x6a];
 /// StructText and StructTextRon boards' status rows draw `json` and `ron` in.
 const JSON_WORD: [u8; 3] = [0x8f, 0xd1, 0x8a];
 const RON_WORD: [u8; 3] = [0xe8, 0xbd, 0x6a];
+
+/// ermine_night's `ui.table.chip.filter` foreground, the StructQueryFilter
+/// board's `#e8bd6a`, which a reshaped file's status row draws its query's
+/// words in.
+const QUERY_WORDS: [u8; 3] = [0xe8, 0xbd, 0x6a];
 
 /// ermine_night's `ui.diagnostic.error`, the StructTextErrors board's
 /// `#f2777f`, which an error line's mark draws in.
@@ -1939,6 +1944,184 @@ fn an_edit_keeps_the_path_until_its_parse_lands() {
     );
 }
 
+/// A file that a hosted query filters and sorts reads `filtered · sorted` in
+/// the filter chip's color, then the records the query kept of the file's,
+/// in place of its parse's facts, as the StructQueryFilter board's status row
+/// draws them.
+///
+/// The path and the position read the cursor's real place. The sort shows the
+/// third order first, so a move down from the opening bracket lands on its
+/// line 6.
+#[test]
+fn a_reshaped_file_reads_filtered_sorted_and_its_count() {
+    let mut h = hosted_in_pixels(THREE_LINES);
+    h.type_keys("j 2 l");
+    h.snapshot();
+
+    assert_eq!(
+        status_tail(&h),
+        reshaped_tail("filtered \u{b7} sorted", "2 of 3", &[], ["$[2]", "6:3"]),
+    );
+}
+
+/// A query with a filter and no sort reads `filtered` alone, as the
+/// StructQueryMenu board draws it, and one with a sort and no filter reads
+/// `sorted` alone.
+#[test]
+fn a_filter_alone_reads_filtered() {
+    let tail = |query| status_tail(&hosted_in_pixels(query));
+
+    assert_eq!(
+        [tail(PAID), tail("sort {-total}")],
+        [
+            reshaped_tail("filtered", "2 of 3", &[], ["$", "1:1"]),
+            reshaped_tail("sorted", "3 of 3", &[], ["$", "1:1"]),
+        ],
+    );
+}
+
+/// A modified reshaped file reads the modified mark and what a save would
+/// write after its query's words and count. The row is 160 wide, so it holds
+/// every part.
+#[test]
+fn a_dirty_reshaped_file_reads_its_query_words_then_the_edit_count() {
+    let mut h = hosted_in_pixels_of(160, PAID);
+    h.type_keys("j 4 l i x Escape");
+    h.advance_clock(TABLE_RUN_DEBOUNCE);
+    h.settle();
+    h.snapshot();
+    let saves = [("[+]", MUTED), ("1 edit \u{b7} saves 1 byte", MUTED)];
+
+    assert_eq!(
+        status_tail(&h),
+        reshaped_tail("filtered", "2 of 3", &saves, ["$[0].xorder_id", "2:6"]),
+    );
+}
+
+/// A frame painted before the count of the edits catches up with the text
+/// reads the modified mark alone after a reshaped file's count. The parse's
+/// facts that an unqueried file reads there give way to the query's words,
+/// and the count of the edits follows the mark once the pumps run. The row is
+/// 160 wide, so it holds every part.
+#[test]
+fn a_reshaped_file_reads_the_mark_alone_while_the_count_trails() {
+    let mut h = hosted_in_pixels_of(160, PAID);
+    h.type_keys("j 4 l");
+    action_handlers::dispatch(&mut h.stoat, &DeleteSelection);
+    let _ = h.stoat.render();
+    let trailing = status_tail(&h);
+    h.snapshot();
+    let saves = [("[+]", MUTED), ("1 edit \u{b7} saves 1 byte", MUTED)];
+
+    assert_eq!(
+        [trailing, status_tail(&h)],
+        [
+            reshaped_tail("filtered", "2 of 3", &saves[..1], ["$[0].order_id", "2:5"]),
+            reshaped_tail("filtered", "2 of 3", &saves, ["$[0].order_id", "2:5"]),
+        ],
+    );
+}
+
+/// A reshaped file reads its parse's errors only after its modified mark,
+/// with what a save of the text would write. A clean file's query words take
+/// the place of all of its parse's facts, errors too, and its diagnostics
+/// still count them left of the path. The rows are 200 wide, so they hold
+/// every part.
+#[test]
+fn a_reshaped_file_reads_its_parse_errors_after_its_mark() {
+    let broken = ORDERS_JSON.replace("\"total\": 77.50}", "\"total\": 77.50,}");
+    let mut clean = in_pixels(200, "orders.json", broken.as_bytes());
+    host_query(&mut clean, PAID);
+    clean.type_keys("Escape");
+    clean.snapshot();
+
+    let mut dirty = hosted_in_pixels_of(200, PAID);
+    dirty.type_keys("j 2 l a");
+    dirty.type_text(",");
+    dirty.type_keys("Escape");
+    dirty.advance_clock(TABLE_RUN_DEBOUNCE);
+    dirty.settle();
+    dirty.snapshot();
+    let errors = [
+        ("[+]", MUTED),
+        ("1 error", ERROR_COUNT),
+        ("recovered \u{b7} saving writes the text as typed", MUTED),
+        ("\u{25cf} 1", ERROR_COUNT),
+    ];
+
+    assert_eq!(
+        [status_tail(&clean), status_tail(&dirty)],
+        [
+            reshaped_tail("filtered", "2 of 3", &errors[3..], ["$", "1:1"]),
+            reshaped_tail("filtered", "2 of 3", &errors, ["$[0]", "2:4"]),
+        ],
+    );
+}
+
+/// A query that neither filters nor sorts, such as a lone `take`, reads the
+/// parse's facts, and so does a filter whose rows a `group` makes, since they
+/// stand for no record of the file.
+#[test]
+fn a_query_with_no_filter_sort_or_records_reads_the_parse_facts() {
+    let tail = |query| status_tail(&hosted_in_pixels(query));
+    let facts = inked(&[
+        ("json", JSON_WORD),
+        ("parsed \u{b7} 3 records", MUTED),
+        ("$", MUTED),
+        ("1:1", MUTED),
+    ]);
+
+    assert_eq!(
+        [
+            tail("take 2"),
+            tail("filter status == \"paid\"\ngroup {status} (take 1)"),
+        ],
+        [facts.clone(), facts],
+    );
+}
+
+/// The count groups its thousands, as the StructQueryFilter board's `388 of
+/// 1,200` does.
+#[test]
+fn a_reshaped_file_groups_the_thousands_of_its_count() {
+    let mut h = in_pixels(120, "ids.json", objects(1200).as_bytes());
+    host_query(&mut h, "filter id < 388");
+    h.type_keys("Escape");
+    h.snapshot();
+
+    assert_eq!(
+        status_tail(&h),
+        reshaped_tail("filtered", "388 of 1,200", &[], ["$", "1:1"]),
+    );
+}
+
+/// A file shown in View Format reads `view formatted` between its format
+/// word and its query's words.
+///
+/// Its records share the file's one line, so the text shows whole, and the
+/// words say what the query's head counts.
+#[test]
+fn the_query_words_follow_view_formatted() {
+    let text =
+        r#"[{"id":1,"status":"paid"},{"id":2,"status":"refunded"},{"id":3,"status":"paid"}]"#;
+    let mut h = in_pixels(200, "orders.json", text.as_bytes());
+    host_query(&mut h, PAID);
+    h.type_keys("Escape");
+    h.snapshot();
+
+    assert_eq!(
+        status_tail(&h),
+        inked(&[
+            ("json", JSON_WORD),
+            ("view formatted", STATE),
+            ("filtered", QUERY_WORDS),
+            ("2 of 3", MUTED),
+            ("$", MUTED),
+            ("1:1", MUTED),
+        ]),
+    );
+}
+
 /// A hosted query's head is 18 px a line and 40 px more, as the
 /// StructQueryFilter board stacks it. The query box fills from the pane's top
 /// through its lines and their 4 px pads, a 1 px rule closes it off, the 26 px
@@ -3072,6 +3255,21 @@ fn inked(runs: &[(&str, [u8; 3])]) -> Vec<(String, [u8; 3])> {
     runs.iter()
         .map(|&(text, color)| (text.to_string(), color))
         .collect()
+}
+
+/// The status runs of a JSON file reshaped by a hosted query, as
+/// [`status_tail`] reads them.
+///
+/// The query's `words` and its `count` follow the format word, then `after`,
+/// and then the cursor's path and its position.
+fn reshaped_tail(
+    words: &str,
+    count: &str,
+    after: &[(&str, [u8; 3])],
+    [path, position]: [&str; 2],
+) -> Vec<(String, [u8; 3])> {
+    let lead = [("json", JSON_WORD), (words, QUERY_WORDS), (count, MUTED)];
+    inked(&[&lead[..], after, &[(path, MUTED), (position, MUTED)]].concat())
 }
 
 /// The text of the first row of `h`'s frame.
