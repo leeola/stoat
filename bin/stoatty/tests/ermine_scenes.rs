@@ -88,6 +88,10 @@ const STRING_QUOTE: [u8; 3] = [0x5f, 0x8a, 0x5c];
 const ERROR_GROUND: [u8; 3] = [0x3a, 0x1e, 0x22];
 /// The ground under a value a hosted filter tests, `ui.data.ground.tested`.
 const GROUND_TESTED: [u8; 3] = [0x3a, 0x32, 0x20];
+/// The ground under a value a hosted `set` previews, `ui.data.ground.written`.
+const GROUND_WRITTEN: [u8; 3] = [0x25, 0x40, 0x2a];
+/// The ground under the value a Value Menu acts on, `ui.data.ground.picked`.
+const GROUND_PICKED: [u8; 3] = [0x2a, 0x3a, 0x52];
 /// An indent guide's bar, `ui.virtual.indent_guide`.
 const INDENT_GUIDE: [u8; 3] = [0x27, 0x2b, 0x33];
 /// A quiet line-end note, such as a container's size, `ui.text.disabled`.
@@ -101,6 +105,9 @@ const TABLE_QUERY: [u8; 3] = [0x14, 0x16, 0x19];
 const TABLE_CURSOR_ROW: [u8; 3] = [0x1c, 0x1f, 0x25];
 const SELECT: [u8; 3] = [0x23, 0x32, 0x4a];
 const TINT_OURS: [u8; 3] = [0x18, 0x24, 0x1b];
+/// The tint of a `set` step's chip and query line, which `ui.table.chip.set`
+/// takes from the ours tint.
+const TINT_SET: [u8; 3] = TINT_OURS;
 const TINT_THEIRS: [u8; 3] = [0x23, 0x1d, 0x2e];
 const TINT_CONFLICT: [u8; 3] = [0x2a, 0x1b, 0x1d];
 const MERGED_HEAD: [u8; 3] = [0x1b, 0x1d, 0x22];
@@ -6044,6 +6051,146 @@ fn a_filter_over_structured_text_reshapes_it() {
     expect_checks(&shot, &mut home, &checks, "structured_filter");
 }
 
+/// A `set` preview tints its query line and marks each value it would write,
+/// as the board StructQueryMutate draws them.
+///
+/// The keys type `filter status == "paid"` and `set many:true {status =
+/// "shipped"}` on the Query Editor's two lines and leave its insert mode. The
+/// set writes the status of the first and the third record, so the preview
+/// shows `"shipped"` in place of each `"paid"` and notes the second record as
+/// not matched.
+///
+/// Two query lines make the head 76 px tall under the content top at pixel
+/// row 36. The filter's line takes the pixel rows 40 to 57, and the set's line
+/// the pixel rows 58 to 75 on the set's tint, behind a 2 px bar of the set's
+/// green at x 9 and 10. The box's rule takes pixel row 80 and the strip's rule
+/// pixel row 107, and past the 4 px pad under it the text rows start at pixel
+/// row 112 with `[`.
+///
+/// The first record's `status` line takes the pixel rows 130 to 147 and the
+/// third record's the pixel rows 202 to 219. Each stands its `"shipped"` on
+/// the written ground and draws a green plus in its mark lane, the gutter's
+/// first 8 px from x 9. The second record's lines, the pixel rows 166 to 201,
+/// hold neither.
+///
+/// Enter writes both values as one undo step and takes the `set` out of the
+/// query. The box closes on one line with its rule on pixel row 62, and no
+/// written ground remains in the pane.
+#[test]
+fn a_set_preview_marks_its_writes() {
+    let mut home = support::scratch_home();
+    let (preview, applied) = set_preview_frames(
+        home.path(),
+        "<Space>Tqifilter status == \"paid\"<Enter>set many:true {status = \"shipped\"}<Esc>",
+    );
+
+    expect_region(
+        &preview,
+        &mut home,
+        (500, 58, 700, 18),
+        TINT_SET,
+        "set_query_line",
+    );
+
+    let written = |y, rows| pixels_of(&preview, (9, y, 1350, rows), GROUND_WRITTEN);
+    let plus = |y, rows| {
+        pixels_where(&preview, (9, y, 8, rows), |[r, g, b]| {
+            g > r.saturating_add(20) && g > b.saturating_add(20)
+        })
+    };
+    let checks = [
+        (
+            "the set's 2 px bar",
+            bar_columns(&preview, (58, 18), SUCCESS) == [9, 10],
+        ),
+        ("the first record's written ground", written(130, 18) > 0),
+        ("the first record's plus", plus(130, 18) > 0),
+        (
+            "neither on the second record's lines",
+            written(166, 36) == 0 && plus(166, 36) == 0,
+        ),
+        (
+            "the third record's written ground and plus",
+            written(202, 18) > 0 && plus(202, 18) > 0,
+        ),
+    ];
+    expect_checks(&preview, &mut home, &checks, "set_preview");
+
+    let checks = [
+        (
+            "no written ground in the pane",
+            pixels_of(&applied, (9, 36, 1350, 828), GROUND_WRITTEN) == 0,
+        ),
+        (
+            "the one-line box's rule",
+            longest_run(&applied, (9, 62, 1350), DIVIDER) == 1350,
+        ),
+    ];
+    expect_checks(&applied, &mut home, &checks, "set_applied");
+}
+
+/// The Value Menu hangs its popout from the value under the cursor and stands
+/// the value on the picked ground, as the board StructQueryMenu draws them.
+///
+/// The keys `j` and `fg` put the cursor on the `g` of `"gold"` on line 2, and
+/// `space v` opens the menu on `"gold"`. The head shows the selected row's
+/// Ghost Line as the query's line 1, so it is 58 px tall and the text rows
+/// start at pixel row 94. Line 2, the cursor row, takes the pixel rows 112 to
+/// 129. Its pixel row 121 holds the picked ground under the value, and the
+/// `[` row's pixel row 103 holds none.
+///
+/// The popout hangs from the value's first cell, its `"` at text column 76 and
+/// pixel column 756, under the cursor row. It is 430 px wide, to x 1185, and
+/// 118 px tall, the pixel rows 130 to 247. That height is a 4 px pad, five
+/// 22 px rows, and a 4 px pad, and the popout's shadow fades its last 4 px
+/// toward the base. The selected first row's band fills the pixel rows 134 to
+/// 155 across the popout, and its top pixel row crosses no glyph. The other
+/// rows stand on the raised surface.
+///
+/// Each row's Kit starts 122 px in and ends left of x 1130, so from x 1130 to
+/// 420 px into the popout the pixel rows 160 to 243 read as the raised
+/// surface. On pixel row 189, through the third row's text, no run of pixels
+/// off the two fills is as wide as the label column's 80 px.
+#[test]
+fn the_value_menu_hangs_from_its_value() {
+    let mut home = support::scratch_home();
+    let shot = structured_frame(home.path(), "orders.json", "jfg<Space>v<Settle>");
+
+    expect_region(
+        &shot,
+        &mut home,
+        (906, 134, 270, 22),
+        SELECT,
+        "value_menu_selected_row",
+    );
+    expect_region(
+        &shot,
+        &mut home,
+        (1130, 160, 46, 84),
+        RAISED,
+        "value_menu_rows",
+    );
+
+    let picked = |y| pixels_of(&shot, (9, y, 1350, 1), GROUND_PICKED);
+    let off_fill = longest_run_where(&shot, (756, 189, 430), |got| {
+        !near(got, RAISED) && !near(got, SELECT)
+    });
+    let checks = [
+        (
+            "the band from the value's first cell, 430 px wide",
+            fill_runs(&shot, (740, 134, 460), SELECT) == [(756, 430)],
+        ),
+        (
+            "the popout's top under the cursor row",
+            pixel(&shot, 1150, 129) == DATA_CURSOR_LINE && pixel(&shot, 1150, 130) == RAISED,
+        ),
+        ("no off-fill run as wide as the label column", off_fill < 80),
+        ("no picked ground on the `[` row", picked(103) == 0),
+        ("the picked ground under the value", picked(121) > 0),
+    ];
+    expect_checks(&shot, &mut home, &checks, "value_menu");
+}
+
 /// The conflict view paints as the MergeGrid on the Ermine palette.
 ///
 /// The fixture pauses a merge with one conflict in `file.txt`. The tab bar's
@@ -6462,6 +6609,30 @@ fn filtered_frame(home: &Path, keys: &str) -> Snapshot {
         pixels_of(shot, (1150, 94, 200, 300), HATCH) > 0
     });
     session.snapshot().expect("a snapshot")
+}
+
+/// The frames the `data-view` scene settles on with `orders.json` open as
+/// Structured Text, once `keys` type a query that ends in a `set` and its
+/// preview lands, and then once `Enter` applies the preview.
+///
+/// Each run lands a debounce after the query's last edit, which can be after
+/// the frame settles. The preview stands each value it writes on the written
+/// ground, so the scene waits for a pixel of that ground on the text rows.
+/// The apply takes the `set` out of the query, and the next run draws no
+/// written ground, so the scene then waits for none to remain there. The
+/// session ends before this returns, as in [`settled_frame`].
+fn set_preview_frames(home: &Path, keys: &str) -> (Snapshot, Snapshot) {
+    let written = |shot: &Snapshot| pixels_of(shot, (9, 94, 1350, 300), GROUND_WRITTEN);
+    let mut session = structured_session(home, "orders.json");
+    play(&mut session, keys);
+    wait_for(&mut session, "the set's preview", |shot| written(shot) > 0);
+    let preview = session.snapshot().expect("a snapshot");
+
+    play(&mut session, "<Enter>");
+    wait_for(&mut session, "the applied writes", |shot| {
+        written(shot) == 0
+    });
+    (preview, session.snapshot().expect("a snapshot"))
 }
 
 /// A session of the `data-view` scene with `file` open as Structured Text,
@@ -7129,9 +7300,19 @@ fn strip_text_pixels(shot: &Snapshot, (x, y, width, height): PixelRect) -> usize
 /// The longest run of pixels within 6 of `color` on pixel row `y` of `shot`,
 /// in the `width` pixels from `x`.
 fn longest_run(shot: &Snapshot, (x, y, width): (u32, u32, u32), color: [u8; 3]) -> u32 {
+    longest_run_where(shot, (x, y, width), |got| near(got, color))
+}
+
+/// The longest run of pixels whose `[red, green, blue]` passes `pred` on pixel
+/// row `y` of `shot`, in the `width` pixels from `x`.
+fn longest_run_where(
+    shot: &Snapshot,
+    (x, y, width): (u32, u32, u32),
+    pred: impl Fn([u8; 3]) -> bool,
+) -> u32 {
     let (mut longest, mut run) = (0, 0);
     for col in x..x + width {
-        run = if near(pixel(shot, col, y), color) {
+        run = if pred(pixel(shot, col, y)) {
             run + 1
         } else {
             0
