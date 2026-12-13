@@ -167,10 +167,14 @@ fn sync_editor(
     let Some(editor) = editors.get_mut(editor_id) else {
         return false;
     };
+    let blank = tables[id].query_blank(buffers);
     let shows = table::hosted_head(tables, buffers, editor_id) == Some(id)
-        && !tables[id].query_blank(buffers)
+        && !blank
         && presents_data(editor, buffers, open);
     let table = &mut tables[id];
+    if blank && let Some(query) = buffers.get(table.query_buffer) {
+        table.blanked = Some(query.read().expect("buffer poisoned").version());
+    }
     if !shows {
         return clear(table, editor);
     }
@@ -211,6 +215,10 @@ fn clear(table: &mut TableState, editor: &mut EditorState) -> bool {
 ///
 /// The shape holds [`TableState::pages`] pages of records, and a query edit
 /// returns it to one.
+///
+/// A run that read the query before a clear, or the blank query itself,
+/// shapes nothing. So a query typed after a clear leaves the text whole until
+/// a run of its own ends.
 fn reshape(
     table: &mut TableState,
     editor: &mut EditorState,
@@ -222,7 +230,11 @@ fn reshape(
     let present = buffer.read().expect("buffer poisoned").version();
     let result = &table.result;
     let ended = !result.running && result.summary.is_some() && result.diagnostics.is_empty();
-    let Some((source, query)) = table.ran.filter(|&(source, _)| ended && source == present) else {
+    let typed = |query| table.blanked.is_none_or(|blank| query > blank);
+    let Some((source, query)) = table
+        .ran
+        .filter(|&(source, query)| ended && source == present && typed(query))
+    else {
         return false;
     };
     if table.shaped.map(|(_, read, _)| read) != Some(query) {

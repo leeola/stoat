@@ -1435,6 +1435,13 @@ pub struct TableState {
     /// The versions of the run whose shape the text the query is hosted over
     /// shows, with the pages it shows, or `None` while the text shows whole.
     shaped: Option<(u64, u64, u32)>,
+    /// The query buffer version at which the query last read blank over the
+    /// text it is hosted over, or `None` before it ever did.
+    ///
+    /// A run of that version or an earlier one read a query the reader cleared,
+    /// so it shapes none of the text, which shows whole until a run of a query
+    /// typed since ends.
+    blanked: Option<u64>,
     /// When the pump started the run that has not yet ended, which
     /// [`Self::took`] counts from.
     started: Option<Instant>,
@@ -1522,6 +1529,7 @@ impl TableState {
             catalog: None,
             ran: None,
             shaped: None,
+            blanked: None,
             started: None,
             wanted: None,
             debounce: Pending::default(),

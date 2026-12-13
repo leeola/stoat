@@ -2549,8 +2549,11 @@ fn a_cell_chip_gives_way_to_the_count_of_kept_records() {
 /// row of its own under the query's lines, four cells in, in
 /// `ui.diagnostic.error` over the query's surface. The query's line keeps its
 /// error sign. The chip row follows the refusal, still counting the records
-/// of the run before it, and the text follows the chip row, its opening line
-/// counting them too.
+/// of the run before it.
+///
+/// That run read the blank query of the fresh head, which shapes none of the
+/// text, so the text follows the chip row whole, its opening line counting
+/// the array's objects.
 #[test]
 fn a_cell_terminal_draws_the_refusal_on_its_own_row() {
     let h = hosted_in_cells(80, "filter (");
@@ -2582,7 +2585,7 @@ fn a_cell_terminal_draws_the_refusal_on_its_own_row() {
                 ends_row(area.width, "E 1  filter (", RAW_CORNER),
                 format!("    {REFUSAL}"),
                 ends_row(area.width, " filter  ( \u{d7}", kept),
-                "  1   [   array \u{b7} 3 shown of 3".to_string(),
+                "  1\u{25be}  [   array \u{b7} 3 objects".to_string(),
             ],
             (0, 3),
             inked,

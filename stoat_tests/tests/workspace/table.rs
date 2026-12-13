@@ -1365,6 +1365,49 @@ fn clearing_the_query_shows_the_whole_file() {
     );
 }
 
+/// A query typed into a blank head leaves the text whole until a run of the
+/// typed query lands, in a fresh head as after `% d` clears the last query.
+/// The blank query's own run, which lands at once in a fresh head and once a
+/// clear waits out the debounce, shapes nothing the typed query asks for, and
+/// neither does the run from before the clear.
+///
+/// Each case reads whether the text shows chosen ranges, the pages it shows,
+/// and the ranges they take, once the query is typed and once its run lands.
+#[test]
+fn a_query_typed_into_a_blank_head_leaves_the_text_whole_until_its_run_lands() {
+    let records = numbered_records(450);
+    let shapes = [None, Some(false), Some(true)].map(|clear| {
+        let (mut h, editor) = match clear {
+            None => {
+                let mut h = TestHarness::default();
+                let editor = open(&mut h, "many.json", &records);
+                h.type_keys("space T q");
+                h.settle();
+                (h, editor)
+            },
+            Some(blank_runs) => {
+                let (mut h, editor, _) = hosted_over("many.json", &records, "filter n >= 400");
+                h.advance_clock(table::TABLE_RUN_DEBOUNCE);
+                h.type_keys("% d");
+                if blank_runs {
+                    h.advance_clock(table::TABLE_RUN_DEBOUNCE);
+                }
+                (h, editor)
+            },
+        };
+        h.type_keys("i");
+        h.type_text("filter n < 3");
+        let typed = (shows_ranges(&mut h, editor), pages_shown(&mut h, editor));
+        h.advance_clock(table::TABLE_RUN_DEBOUNCE);
+        (
+            typed,
+            (shows_ranges(&mut h, editor), pages_shown(&mut h, editor)),
+        )
+    });
+
+    assert_eq!(shapes, [((false, (1, 1)), (true, (1, 5))); 3]);
+}
+
 /// The fold key folds nothing where the innermost crease is the array's and
 /// each record shows in a range of its own, as on a bracket's line or on a
 /// record of one line. A fold of the array would draw nothing until the query
