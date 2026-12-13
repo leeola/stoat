@@ -1,4 +1,4 @@
-use crossterm::event::{MouseButton, MouseEventKind};
+use crossterm::event::{Event, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use lsp_types::{Diagnostic, DiagnosticSeverity, NumberOrString};
 use ratatui::{
     buffer::Buffer,
@@ -15,7 +15,7 @@ use std::{
 use stoat::{
     EventLoop,
     action_handlers::{self, pane},
-    app::{self, Stoat, UpdateEffect},
+    app::{self, Stoat, UpdateEffect, WindowIpc},
     buffer::BufferId,
     buffer_lifecycle,
     buffer_registry::ReadOnly,
@@ -44,13 +44,14 @@ use stoat::{
     test_harness::{self, TestHarness, editor},
 };
 use stoat_action::{
-    CycleDataView, GotoLastAccessed, NewTab, ShowDataView, ShowText, SplitRight, TableCatalogDrop,
-    TableDown, TableDropAccept, TableEditQuery, TableFocusCatalog, TableFocusQuery,
-    TableFormatQuery, TableRedoQuery, TableToggleLayout, TableUndoQuery, TableView, ToggleDataView,
-    ToggleFold,
+    CycleDataView, FocusPane, GotoLastAccessed, NewTab, ShowDataView, ShowText, SplitRight,
+    TableCatalogDrop, TableDown, TableDropAccept, TableEditQuery, TableFocusCatalog,
+    TableFocusQuery, TableFormatQuery, TableRedoQuery, TableToggleLayout, TableUndoQuery,
+    TableView, ToggleDataView, ToggleFold,
 };
 use stoat_config::{DataOpen, LineNumbers};
 use stoat_text::Point;
+use stoatty_protocol::window_ipc::{MouseButton as IpcMouseButton, MouseKind, WindowIpcEvent};
 
 /// Opens `text` as the file `name` in the focused pane and returns the editor
 /// that shows it, the one under the table when the file shows as a table.
@@ -1986,6 +1987,250 @@ fn a_record_refuses_the_menu() {
     );
 }
 
+/// An Alt press on the first order's tier puts the text's cursor on the value
+/// and opens its Value Menu with the keys, as `space v` there does.
+#[test]
+fn an_alt_press_on_a_value_opens_its_menu() {
+    let (mut h, editor) = orders_text();
+    let gold = text_cell(&mut h, editor, "\"gold\"");
+    let effect = press(&mut h, MouseButton::Left, KeyModifiers::ALT, gold);
+
+    assert_eq!(
+        (effect, pressed(&mut h, editor)),
+        (
+            UpdateEffect::Redraw,
+            (
+                Some(orders_offset("\"gold\"")),
+                Some("$[0].customer.tier".to_string()),
+                Some(TableFocus::Menu),
+                "normal".to_string(),
+            ),
+        ),
+    );
+}
+
+/// A press with no Alt on the same value places the text's cursor there and
+/// hosts no query behind the text.
+#[test]
+fn a_plain_press_places_the_cursor_and_opens_nothing() {
+    let (mut h, editor) = orders_text();
+    let gold = text_cell(&mut h, editor, "\"gold\"");
+    press(&mut h, MouseButton::Left, KeyModifiers::NONE, gold);
+
+    assert_eq!(
+        pressed(&mut h, editor),
+        (
+            Some(orders_offset("\"gold\"")),
+            None,
+            None,
+            "normal".to_string()
+        ),
+    );
+}
+
+/// A press on the third order's name, left of the menu open on the first
+/// order's tier, closes the menu, takes the ground off its value, and places
+/// the cursor where it lands.
+#[test]
+fn a_press_beside_an_open_menu_closes_it() {
+    let (mut h, editor) = orders_text();
+    let gold = text_cell(&mut h, editor, "\"gold\"");
+    press(&mut h, MouseButton::Left, KeyModifiers::ALT, gold);
+    let kai = text_cell(&mut h, editor, "\"Kai\"");
+    press(&mut h, MouseButton::Left, KeyModifiers::NONE, kai);
+    let state = pressed(&mut h, editor);
+
+    assert_eq!(
+        (
+            state,
+            h.stoat.active_workspace().editors[editor]
+                .pick_marks
+                .is_some()
+        ),
+        (
+            (
+                Some(orders_offset("\"Kai\"")),
+                None,
+                Some(TableFocus::Grid),
+                "normal".to_string()
+            ),
+            false,
+        ),
+    );
+}
+
+/// An Alt press leaves insert mode once its menu opens, so Down moves the
+/// menu's selection, while one on a value no record holds keeps the text in
+/// insert mode and says why no menu opened.
+#[test]
+fn an_alt_press_leaves_insert_mode_only_for_an_open_menu() {
+    let (mut h, editor) = orders_text();
+    let record = text_cell(&mut h, editor, "{\"order_id\"");
+    let gold = text_cell(&mut h, editor, "\"gold\"");
+    h.type_keys("i");
+    press(&mut h, MouseButton::Left, KeyModifiers::ALT, record);
+    let refused = (
+        h.stoat.focused_mode().to_string(),
+        h.stoat.pending_message.clone(),
+    );
+    press(&mut h, MouseButton::Left, KeyModifiers::ALT, gold);
+    h.type_keys("Down");
+    let selected = hosted_table(&h, editor)
+        .value_menu
+        .as_ref()
+        .map(|menu| menu.selected);
+
+    assert_eq!(
+        (refused, h.stoat.focused_mode().to_string(), selected),
+        (
+            (
+                "insert".to_string(),
+                Some("no record holds this value".to_string())
+            ),
+            "normal".to_string(),
+            Some(1),
+        ),
+    );
+}
+
+/// An Alt press on a code file places the cursor as a plain press does, and
+/// opens no menu and sets no status.
+#[test]
+fn an_alt_press_on_a_code_file_places_the_cursor() {
+    let mut h = TestHarness::with_size(160, 24);
+    let editor = open(&mut h, "main.rs", "fn main() {}\n");
+    let main = text_cell(&mut h, editor, "main");
+    press(&mut h, MouseButton::Left, KeyModifiers::ALT, main);
+
+    assert_eq!(
+        (
+            text_cursor(&mut h),
+            h.stoat.pending_message.clone(),
+            h.stoat.active_workspace().tables.len()
+        ),
+        (Some(3), None, 0),
+    );
+}
+
+/// A middle press, which the text takes no action on, closes an open menu and
+/// still owes the frame a repaint.
+#[test]
+fn a_middle_press_closes_the_menu_and_redraws() {
+    let (mut h, editor) = orders_text();
+    let gold = text_cell(&mut h, editor, "\"gold\"");
+    press(&mut h, MouseButton::Left, KeyModifiers::ALT, gold);
+    let kai = text_cell(&mut h, editor, "\"Kai\"");
+    let effect = press(&mut h, MouseButton::Middle, KeyModifiers::NONE, kai);
+
+    assert_eq!(
+        (effect, pressed(&mut h, editor)),
+        (
+            UpdateEffect::Redraw,
+            (
+                Some(orders_offset("\"gold\"")),
+                None,
+                Some(TableFocus::Grid),
+                "normal".to_string()
+            ),
+        ),
+    );
+}
+
+/// A press on the other pane of a split closes the menu open in the first,
+/// whose keys the press moves away.
+#[test]
+fn a_press_on_another_pane_closes_the_menu() {
+    let (mut h, left) = orders_text();
+    let left_pane = h.stoat.active_workspace().panes.focus();
+    action_handlers::dispatch(&mut h.stoat, &SplitRight);
+    h.settle();
+    let right = focused_editor(&h);
+    put_cursor(&mut h, orders_offset("\"gold\""));
+    h.type_keys("space v");
+    let opened = hosted_table(&h, right).focus;
+    let bracket = text_cell(&mut h, left, "[");
+    press(&mut h, MouseButton::Left, KeyModifiers::NONE, bracket);
+    let table = hosted_table(&h, right);
+
+    assert_eq!(
+        (
+            h.stoat.active_workspace().panes.focus(),
+            opened,
+            table.focus,
+            table.value_menu.clone()
+        ),
+        (left_pane, TableFocus::Menu, TableFocus::Grid, None),
+    );
+}
+
+/// A press on the chip row of the head that the open menu's query shows, where
+/// no chip's close mark stands, closes the menu.
+#[test]
+fn a_press_on_the_head_closes_the_menu() {
+    let (mut h, editor, _) = value_menu_on("\"gold\"");
+    h.snapshot();
+    let chips = h.stoat.active_workspace().editors[editor]
+        .query_head
+        .as_ref()
+        .expect("the query's head")
+        .chips
+        .start;
+    let area = focused_area(&h);
+    press(
+        &mut h,
+        MouseButton::Left,
+        KeyModifiers::NONE,
+        (area.x + 1, chips),
+    );
+    let table = hosted_table(&h, editor);
+
+    assert_eq!(
+        (table.focus, table.value_menu.clone()),
+        (TableFocus::Grid, None)
+    );
+}
+
+/// A press in an aux window closes the menu open in a primary pane, whose keys
+/// the press moves to the window's pane, and owes a repaint where that pane
+/// takes no action on the press.
+#[test]
+fn a_press_in_an_aux_window_closes_the_menu() {
+    let (mut h, _) = orders_text();
+    h.stoat.window_ipc_connected = true;
+    h.type_action("SplitRight()");
+    h.settle();
+    let size = h.stoat.size();
+    h.stoat.active_workspace_mut().layout(size);
+    h.type_action("DetachPane()");
+    h.settle();
+    let (_, window) = h.stoat.active_workspace().panes.windowed_panes()[0];
+    action_handlers::dispatch(&mut h.stoat, &FocusPane { index: 1 });
+    let editor = focused_editor(&h);
+    put_cursor(&mut h, orders_offset("\"gold\""));
+    h.type_keys("space v");
+    let opened = hosted_table(&h, editor).focus;
+    let effect = h
+        .stoat
+        .handle_window_ipc(WindowIpc::Event(WindowIpcEvent::Mouse {
+            window,
+            kind: MouseKind::Press(IpcMouseButton::Middle),
+            col: 3,
+            row: 2,
+            mods: 0,
+        }));
+    let table = hosted_table(&h, editor);
+
+    assert_eq!(
+        (opened, effect, table.focus, table.value_menu.clone()),
+        (
+            TableFocus::Menu,
+            UpdateEffect::Redraw,
+            TableFocus::Grid,
+            None
+        ),
+    );
+}
+
 /// A reshaped array of more than 200 items draws none of its list tail's
 /// notes, since the tail's fold hides nothing while each kept record shows.
 /// The opening line reads the reshaped array's own note and the closing line
@@ -2569,6 +2814,75 @@ fn menu_rows(h: &TestHarness, editor: EditorId) -> Vec<MenuRow> {
 
 fn menu_row(key: char, label: &'static str, kit: &str) -> MenuRow {
     (key, label, kit.to_string())
+}
+
+/// `orders.json` open as Structured Text on a screen wide enough for its first
+/// order's line, and the editor that shows it.
+fn orders_text() -> (TestHarness, EditorId) {
+    let mut h = TestHarness::with_size(160, 24);
+    let editor = open(&mut h, "orders.json", ORDERS_JSON);
+    (h, editor)
+}
+
+/// The screen cell where `editor` draws the first char of the first `needle`
+/// in its text, read from a fresh frame.
+fn text_cell(h: &mut TestHarness, editor: EditorId, needle: &str) -> (u16, u16) {
+    h.snapshot();
+    let text = h.stoat.active_workspace().editors[editor]
+        .text_rect
+        .expect("the editor paints its text");
+    let buf = h.rendered_buffer();
+    (text.y..text.bottom())
+        .find_map(|y| {
+            let row: String = (text.x..text.right())
+                .map(|x| buf[(x, y)].symbol())
+                .collect();
+            let at = row.find(needle)?;
+            let col = u16::try_from(row[..at].chars().count()).expect("a column");
+            Some((text.x + col, y))
+        })
+        .expect("the needle in the text")
+}
+
+/// A press of `button` at screen cell `(column, row)` with `modifiers` held,
+/// then its release, and the effect the press answers.
+fn press(
+    h: &mut TestHarness,
+    button: MouseButton,
+    modifiers: KeyModifiers,
+    (column, row): (u16, u16),
+) -> UpdateEffect {
+    let mut event = |kind| {
+        h.stoat.update(Event::Mouse(MouseEvent {
+            kind,
+            column,
+            row,
+            modifiers,
+        }))
+    };
+    let effect = event(MouseEventKind::Down(button));
+    event(MouseEventKind::Up(button));
+    effect
+}
+
+/// The byte `editor`'s cursor stands on, the path the Value Menu open over its
+/// text copies, the focus of the table hosted behind the text, and the
+/// focused mode.
+fn pressed(
+    h: &mut TestHarness,
+    editor: EditorId,
+) -> (Option<usize>, Option<String>, Option<TableFocus>, String) {
+    let cursor = h.stoat.newest_cursor_offset(editor);
+    let ws = h.stoat.active_workspace();
+    let table = table::hosted(ws, editor).and_then(|id| ws.tables.get(id));
+    (
+        cursor,
+        table
+            .and_then(|table| table.value_menu.as_ref())
+            .map(|menu| menu.full_path.clone()),
+        table.map(|table| table.focus),
+        h.stoat.focused_mode().to_string(),
+    )
 }
 
 /// The table hosted behind `editor`'s text, and the status, after a key that
@@ -6972,6 +7286,11 @@ fn put_cursor(h: &mut TestHarness, offset: usize) {
 fn text_cursor(h: &mut TestHarness) -> Option<usize> {
     let editor = focused_editor(h);
     h.stoat.newest_cursor_offset(editor)
+}
+
+/// The offset of the first `needle` in `ORDERS_JSON`.
+fn orders_offset(needle: &str) -> usize {
+    ORDERS_JSON.find(needle).expect("a needle of ORDERS_JSON")
 }
 
 /// The offset of the first `needle` in `SALES_CSV`.

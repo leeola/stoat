@@ -18,6 +18,7 @@ use crate::{
     buffer::BufferId,
     commit_preview,
     conflict_session::ConflictHover,
+    data_view::{DataKind, Presentation},
     diff_changes,
     diff_changes::{DiffChangesId, DiffChangesState},
     display_map::DisplaySnapshot,
@@ -881,8 +882,15 @@ pub(crate) fn handle_mouse(stoat: &mut Stoat, mouse: MouseEvent) -> UpdateEffect
         }
         hover_closed = stoat.pending_hover.is_none();
     }
+
+    // Any press closes an open Value Menu before it goes where it lands. One on
+    // the menu's own box lands on the text under it, as one on a Column Menu
+    // lands on the grid. The exits through closed_effect carry the repaint the
+    // closing owes.
+    let value_menu_closed = matches!(mouse.kind, MouseEventKind::Down(_))
+        && action_handlers::table::dismiss_value_menu(stoat);
     let closed_effect = |effect| match effect {
-        UpdateEffect::None if hover_closed => UpdateEffect::Redraw,
+        UpdateEffect::None if hover_closed || value_menu_closed => UpdateEffect::Redraw,
         other => other,
     };
 
@@ -981,7 +989,43 @@ pub(crate) fn handle_mouse(stoat: &mut Stoat, mouse: MouseEvent) -> UpdateEffect
     let Some((col, row)) = translate_mouse_to_focused(stoat, mouse.column, mouse.row) else {
         return closed_effect(owed(UpdateEffect::None));
     };
+    if mouse.kind == MouseEventKind::Down(MouseButton::Left)
+        && mouse.modifiers.contains(KeyModifiers::ALT)
+        && let Some(effect) = press_value_menu(stoat, col, row)
+    {
+        return closed_effect(owed(effect));
+    }
     closed_effect(owed(apply_focused_pane_mouse(stoat, mouse.kind, col, row)))
+}
+
+/// Open the Value Menu on the value under cell `col`, `row` of the focused
+/// pane, as an Alt press does, or `None` where the pane shows no Structured
+/// Text in Data View or the cell maps to no byte of it.
+///
+/// A plain press places the cursor and a second one goes to the definition,
+/// which leaves Alt to the menu. The press puts the text's cursor on the
+/// pressed byte first, so the menu opens on the value under the pointer. The
+/// menu refuses with a status where no record holds that value. Its keys are
+/// normal mode's, so a text in insert mode leaves it once the menu opens.
+fn press_value_menu(stoat: &mut Stoat, col: u16, row: u16) -> Option<UpdateEffect> {
+    let structured = stoat.focused_presentation().is_some_and(|(format, shown)| {
+        format.kind() == DataKind::StructuredText && shown == Presentation::DataView
+    });
+    if !structured {
+        return None;
+    }
+    let (editor, area) = focused_editor_target(stoat)?;
+    place_cursor_at_click(stoat, editor, area, col, row)?;
+
+    let effect = action_handlers::table::open_value_menu(stoat);
+    let ws = stoat.active_workspace();
+    let opened = table::query_table_id(ws)
+        .and_then(|id| ws.tables.get(id))
+        .is_some_and(|table| table.value_menu.is_some());
+    if opened {
+        stoat.set_focused_mode("normal".to_string());
+    }
+    Some(effect)
 }
 
 /// Take an event inside a float's box, or report `None` for one the routing

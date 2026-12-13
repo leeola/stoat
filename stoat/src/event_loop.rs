@@ -522,8 +522,16 @@ impl EventLoop for Stoat {
         let Some(kind) = mouse_event_kind(kind) else {
             return UpdateEffect::None;
         };
+
+        // A press closes an open Value Menu in the pane it moves the focus off,
+        // as a press in the primary window does.
+        let value_menu_closed = matches!(kind, MouseEventKind::Down(_))
+            && action_handlers::table::dismiss_value_menu(self);
         self.active_workspace_mut().panes.set_focus(pane_id);
-        mouse::apply_focused_pane_mouse(self, kind, col, row)
+        match mouse::apply_focused_pane_mouse(self, kind, col, row) {
+            UpdateEffect::None if value_menu_closed => UpdateEffect::Redraw,
+            effect => effect,
+        }
     }
 
     fn open_file(&mut self, path: &Path) {

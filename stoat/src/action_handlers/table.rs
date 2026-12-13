@@ -905,6 +905,16 @@ pub(super) fn accept_menu(stoat: &mut Stoat) -> UpdateEffect {
     }
 }
 
+/// Close the Value Menu open over the focused Structured Text and give the
+/// keys back to the text, and answer whether a menu was open.
+///
+/// A press anywhere closes the menu before it goes where it lands, since the
+/// menu reads only its own keys. A press on another pane or window would
+/// otherwise leave the menu holding the keys of a pane the press moved off.
+pub(crate) fn dismiss_value_menu(stoat: &mut Stoat) -> bool {
+    take_value_menu(stoat).is_some()
+}
+
 /// Take the Value Menu open over the focused Structured Text off its table
 /// and give the keys back to the text.
 fn take_value_menu(stoat: &mut Stoat) -> Option<ValueMenu> {
@@ -951,7 +961,7 @@ fn accept_value_menu(stoat: &mut Stoat, menu: &ValueMenu) -> UpdateEffect {
 /// record holds open no menu and set a status that says so.
 ///
 /// The value stands on the picked ground until the menu closes.
-pub(super) fn open_value_menu(stoat: &mut Stoat) -> UpdateEffect {
+pub(crate) fn open_value_menu(stoat: &mut Stoat) -> UpdateEffect {
     leave_query(stoat);
     let (editor, menu) = match value_menu(stoat) {
         Ok(opened) => opened,
