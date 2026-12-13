@@ -23,6 +23,7 @@ use stoat_config::LineNumbers;
 use stoat_state::{
     buffer_registry::{BufferRegistry, ReadOnly},
     cell_text,
+    display_map::GutterNumbering,
     editor_state::{EditorId, EditorState},
     editor_view,
     kit::{
@@ -190,6 +191,11 @@ const LABEL_PAD_PX: u16 = 5;
 /// The board px width of the accent at the left edge of a pixel query's row
 /// that a chip's clause takes, by [`clause_rows`].
 const CLAUSE_ACCENT_PX: u16 = 2;
+
+/// The cells between the end of a cell gutter's line number and its line's
+/// text, the git glyph's cell and the gap's, which a cell head's Ghost Line
+/// keeps after its number.
+const GUTTER_GAP_CELLS: u16 = 2;
 
 /// The board px between two pieces of a pixel chip strip.
 const STRIP_GAP_PX: u16 = 6;
@@ -807,6 +813,19 @@ pub(crate) struct QueryText {
     caret: Option<((u16, u16), String)>,
 }
 
+/// The clause that the selected row of an open Value Menu writes, which the
+/// head of the query hosted over a file's text shows as one more line after
+/// the query's own, as the StructQueryMenu board draws its Ghost Line.
+///
+/// The line stands outside the query's buffer until Enter carries the row
+/// out, so the head draws it apart from the query's editor.
+pub(crate) struct GhostLine {
+    /// The line's number, one past the query's last line, or 1 over a blank
+    /// query, whose own empty line gives way to it.
+    pub(crate) number: u32,
+    pub(crate) text: String,
+}
+
 /// A pixel query's gutter, the board's line numbers right-aligned in its
 /// number column and the 1 px rule after them where the box draws one, with
 /// its colors resolved once for every line.
@@ -887,15 +906,29 @@ impl QueryGutter {
         let Some(&(_, number)) = query.numbered.iter().find(|&&(row, _)| row == placed.row) else {
             return;
         };
-        self.digits.clear();
-        write!(self.digits, "{number}").expect("writing to a String is infallible");
-        let advance = text_run::advance_sixteenths(self.digits.len(), self.scale);
         let color = match query.cursor_line == Some(number) {
             true => self.cursor,
             false => self.muted,
         };
 
         let anchor = placer.line(m, area, placed.line, scene);
+        self.number(number, color, anchor, buf, scene);
+    }
+
+    /// Draw `number` in `color`, ending where the number column ends, on the
+    /// line whose anchor cell is `anchor`.
+    fn number(
+        &mut self,
+        number: u32,
+        color: [u8; 3],
+        anchor: Rect,
+        buf: &mut Buffer,
+        scene: &mut ApcScene,
+    ) {
+        self.digits.clear();
+        write!(self.digits, "{number}").expect("writing to a String is infallible");
+        let advance = text_run::advance_sixteenths(self.digits.len(), self.scale);
+
         TextRun {
             col: i16::try_from(self.end.saturating_sub(advance)).unwrap_or(i16::MAX),
             row: 0,
@@ -2034,6 +2067,9 @@ fn paint_surface(
 /// The caller fills the head, draws its rules across the Island, and draws the
 /// chip row's right side.
 ///
+/// A `ghost` takes the last of the query lines that `look` lays out, by
+/// [`paint_ghost_px`], and the query's editor shows the lines before it.
+///
 /// Answers the close marks the chip row drew, in the units of
 /// [`TableState::strip_hits`] under the box.
 #[allow(clippy::too_many_arguments)]
@@ -2042,6 +2078,7 @@ pub(crate) fn paint_hosted_px(
     focused: bool,
     state: &TableState,
     edge: u32,
+    ghost: Option<&GhostLine>,
     ctx: TableCtx<'_>,
     frame: FrameCtx<'_>,
     buf: &mut Buffer,
@@ -2067,10 +2104,17 @@ pub(crate) fn paint_hosted_px(
     let mut cells_only = ApcScene::new();
     cells_only.set_live(false);
 
+    let lines = Rect {
+        height: regions
+            .query
+            .height
+            .saturating_sub(u16::from(ghost.is_some())),
+        ..regions.query
+    };
     let query = paint_query(
         state,
         focused,
-        regions.query,
+        lines,
         true,
         &mut ctx,
         frame,
@@ -2089,7 +2133,7 @@ pub(crate) fn paint_hosted_px(
     };
     let mut placer = Placer::default();
     let mut rows = look.placed_rows(regions);
-    let query_rows = rows.by_ref().take(usize::from(regions.query.height));
+    let query_rows = rows.by_ref().take(usize::from(lines.height));
     paint_query_px(
         &scratch,
         query.as_ref(),
@@ -2099,6 +2143,21 @@ pub(crate) fn paint_hosted_px(
         buf,
         scene,
     );
+    if let Some(ghost) = ghost
+        && let Some(placed) = rows.next()
+    {
+        let corner = (lines.height == 0).then(|| table::query_label(state.frame));
+        paint_ghost_px(
+            &scratch,
+            ghost,
+            placed,
+            corner,
+            theme,
+            &mut placer,
+            buf,
+            scene,
+        );
+    }
     let mut hits = Vec::new();
     if let Some(placed) = rows.find(|placed| placed.row == regions.chips.y) {
         paint_strip_px(
@@ -2172,14 +2231,8 @@ fn paint_query_px(
     let Some(query) = query else {
         return;
     };
-    let scale = match look.hosted {
-        true => FULL_CELL_SCALE,
-        false => theme.type_scale(TypeRole::Ui),
-    };
-    let text_left = m.px(look.text_left_px());
-    let col = m.px_cols(left + text_left);
-    let room = m.px_cols(width.saturating_sub(text_left));
-    let fit = u16::try_from(pixel_rows::chars_within(room, scale)).unwrap_or(u16::MAX);
+    let (col, fit, scale) = query_text_at(look, theme);
+    let fit = u16::try_from(fit).unwrap_or(u16::MAX);
 
     let text = query.rect;
     let cells = text.x..text.x.saturating_add(text.width.min(fit));
@@ -2249,6 +2302,97 @@ fn paint_query_px(
         buf,
         scene,
     );
+}
+
+/// Draw `ghost` on `scratch`'s query line `placed`, the line after the
+/// query's own, as the StructQueryMenu board draws its Ghost Line.
+///
+/// A 2 px bar in `ui.text.disabled`'s foreground marks the line's left edge,
+/// where a clause's tint draws its accent, and the line's number draws in the
+/// gutter's muted color. The text draws where the query's text does, italic
+/// in `ui.text.disabled`'s foreground, cut at the chars of the query's lines
+/// that fit the frame. Each color fades as the pane's colors do.
+///
+/// A `corner`, the query's corner label, ends the line past its text, which
+/// the ghost of a blank query carries as the head's first line.
+#[allow(clippy::too_many_arguments)]
+fn paint_ghost_px(
+    scratch: &Scratch<'_>,
+    ghost: &GhostLine,
+    placed: PlacedRow,
+    corner: Option<&str>,
+    theme: &Theme,
+    placer: &mut Placer,
+    buf: &mut Buffer,
+    scene: &mut ApcScene,
+) {
+    let look = scratch.look;
+    let (m, area) = (&look.metrics, look.area);
+    let ink = {
+        let disabled = paint::style_rgb(theme.get(scope::UI_TEXT_DISABLED).fg);
+        scratch.faded(disabled.unwrap_or(scratch.fallback))
+    };
+
+    let accent = PixelBar {
+        x: i16::try_from(m.px_cols(look.inner()[0])).unwrap_or(i16::MAX),
+        y: placed.top,
+        width: m.cols(CLAUSE_ACCENT_PX),
+        height: m.px_rows16(placed.height),
+        color: ink,
+        radius: 0,
+        corners: 0,
+    };
+    pixel_rows::bar(placer, m, area, &accent, buf, scene);
+
+    let anchor = placer.line(m, area, placed.line, scene);
+    let mut gutter = QueryGutter::new(scratch, theme);
+    let muted = gutter.muted;
+    gutter.number(ghost.number, muted, anchor, buf, scene);
+
+    let (col, fit, scale) = query_text_at(look, theme);
+    let text = text::clip_to_width(&ghost.text, fit);
+    TextRun {
+        col: i16::try_from(col).unwrap_or(i16::MAX),
+        row: 0,
+        scale,
+        color: ink,
+        bg: None,
+        text,
+        bold: false,
+        italic: true,
+        follow: 0,
+        anchor: None,
+    }
+    .render(anchor, buf, scene);
+
+    if let Some(words) = corner {
+        let chars = text.chars().count();
+        let after = col.saturating_add(text_run::advance_sixteenths(chars + 1, scale));
+        paint_query_corner(scratch, words, placed, after, theme, placer, buf, scene);
+    }
+}
+
+/// Where the text of `look`'s query lines starts, in sixteenths from the
+/// pane's left, the chars of it that fit the frame from there, and the scale
+/// it draws at.
+///
+/// The text draws at the Ui size from 43 px into a table view's frame, and at
+/// the cell's size from 30 px into a hosted head.
+fn query_text_at(look: &TableBox, theme: &Theme) -> (u16, usize, u16) {
+    let m = &look.metrics;
+    let [left, _, width, _] = look.inner();
+    let scale = match look.hosted {
+        true => FULL_CELL_SCALE,
+        false => theme.type_scale(TypeRole::Ui),
+    };
+    let text_left = m.px(look.text_left_px());
+    let room = m.px_cols(width.saturating_sub(text_left));
+
+    (
+        m.px_cols(left + text_left),
+        pixel_rows::chars_within(room, scale),
+        scale,
+    )
 }
 
 /// Tint `scratch`'s query line `placed`, whose row the clause of a chip in
@@ -4467,6 +4611,64 @@ fn clause_rows(
         }
     }
     rows
+}
+
+/// Write `ghost` into the cells of `row`, the row under the query's own rows
+/// in the head of a terminal that draws no pixel rows.
+///
+/// The row fills in `ui.table.query`'s background. The text stands where the
+/// query's text does, italic in `ui.text.disabled`'s foreground, and stops at
+/// the row's right end. The number ends two cells before the text in
+/// `ui.text.muted`'s foreground, where the editor's gutter ends a line's
+/// number, and goes down only where the row holds it.
+///
+/// `query` is where the query's editor painted its lines. Where it painted
+/// none, the text stands past the gutter the editor keeps for a line of the
+/// ghost's number. A `corner`, the query's corner label, ends the row past
+/// the text, which the ghost of a blank query carries as the head's first
+/// row.
+pub(crate) fn write_ghost(
+    ghost: &GhostLine,
+    query: Option<&QueryText>,
+    row: Rect,
+    corner: Option<&str>,
+    theme: &Theme,
+    buf: &mut Buffer,
+) {
+    let surface = theme.get(scope::UI_TABLE_QUERY).bg;
+    fill(buf, row.left()..row.right(), row.y, surface);
+    let start = match query {
+        Some(query) => query.rect.x,
+        None => {
+            let digits = editor::gutter_digits(ghost.number);
+            let gutter = editor::measure_gutter_width(digits, None, false, GutterNumbering::Line);
+            row.x.saturating_add(gutter)
+        },
+    };
+
+    let number = ghost.number.to_string();
+    let width = u16::try_from(number.len()).unwrap_or(u16::MAX);
+    if let Some(x) = start
+        .checked_sub(GUTTER_GAP_CELLS.saturating_add(width))
+        .filter(|&x| x >= row.x)
+    {
+        let muted = Style {
+            fg: theme.get(scope::UI_TEXT_MUTED).fg,
+            ..Style::default()
+        };
+        text::write_str(buf, x, row.y, &number, muted);
+    }
+    let ink = Style {
+        fg: theme.get(scope::UI_TEXT_DISABLED).fg,
+        add_modifier: Modifier::ITALIC,
+        ..Style::default()
+    };
+    text::write_str_clipped(buf, start, row.y, &ghost.text, ink, row.right());
+
+    if let Some(words) = corner {
+        let painted = painted_end(buf, row.y, row.left()..row.right());
+        write_query_corner(words, painted, row, theme, buf);
+    }
 }
 
 /// Write `words`, the Query Editor's corner label, at the right end of `row`, a

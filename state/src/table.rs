@@ -2292,6 +2292,18 @@ impl TableState {
             .then_some(facts)
     }
 
+    /// The clause that the selected row of the open Value Menu writes into the
+    /// query, which the head of the query hosted over the file's text previews
+    /// as its Ghost Line.
+    ///
+    /// Answers `None` while no Value Menu is open and on a row that writes no
+    /// clause, such as [`ValueEntry::CopyPath`]. The clause stays out of the
+    /// query's text until Enter carries the row out.
+    pub fn ghost(&self) -> Option<String> {
+        let menu = self.value_menu.as_ref()?;
+        menu.clause(*menu.entries.get(menu.selected)?)
+    }
+
     /// Whether a write of the table, an apply or an import, has yet to land.
     ///
     /// [`Self::pending_into`] still answers while the write runs, so a caller
@@ -2763,7 +2775,7 @@ impl TableState {
     }
 
     /// Whether the query's text is blank, as a query with no buffer is.
-    fn query_blank(&self, buffers: &BufferRegistry) -> bool {
+    pub fn query_blank(&self, buffers: &BufferRegistry) -> bool {
         buffers.get(self.query_buffer).is_none_or(|query| {
             let query = query.read().expect("buffer poisoned");
             query.rope().chars().all(char::is_whitespace)

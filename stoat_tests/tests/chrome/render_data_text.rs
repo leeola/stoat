@@ -20,7 +20,7 @@ use stoat::{
     theme_colors::dim_rgb,
 };
 use stoat_action::{DeleteSelection, SaveBuffer, SetTheme};
-use stoat_config::TabBarMode;
+use stoat_config::{LineNumbers, TabBarMode};
 use stoat_text::Bias;
 use stoat_widgets::text_run;
 use stoatty_protocol::{
@@ -161,6 +161,18 @@ const SELECTION: [u8; 3] = [0x23, 0x32, 0x4a];
 /// ermine_night's `syntax.keyword.kit`, the StructQueryMenu board's
 /// `#c59af0`, which the Value Menu's select row labels in.
 const KIT_KEYWORD: [u8; 3] = [0xc5, 0x9a, 0xf0];
+
+/// ermine_night's `ui.text.disabled`, the StructQueryMenu board's `#5b616d`,
+/// which the Ghost Line's clause and its accent draw in.
+const GHOST: [u8; 3] = [0x5b, 0x61, 0x6d];
+
+/// The clause that the Value Menu's first row writes for the first order's
+/// tier, which the Ghost Line shows while the row is selected.
+const GOLD_FILTER: &str = "filter customer.tier == \"gold\"";
+
+/// A query of two lines that keeps the first order, whose tier the Ghost Line
+/// tests open the Value Menu on.
+const TWO_LINES: &str = "filter status == \"paid\"\nsort {-total}";
 
 /// Every corner of a panel, which a box that meets no value rounds.
 const EVERY_CORNER: u8 =
@@ -3329,6 +3341,177 @@ fn a_menu_past_the_right_edge_shifts_left_and_rounds_every_corner() {
     assert_eq!(menu_boxes(&h), [(right - 430, 94, 430, 118, EVERY_CORNER)]);
 }
 
+/// The Value Menu's selected row shows as one more line of the hosted query,
+/// its Ghost Line, as the StructQueryMenu board draws it under a query of two
+/// lines. Line 3 stands 40 px down, its number at the Small size ending 20 px
+/// in, in `ui.text.muted`, and its clause italic from 30 px in
+/// `ui.text.disabled`, with a 2 px accent in that color at the line's left.
+/// The head grows to the 94 px of three lines.
+#[test]
+fn the_selected_row_shows_as_an_italic_ghost_line() {
+    let h = ghost_in_pixels(TWO_LINES);
+    let small = h.stoat.theme.type_scale(TypeRole::Small);
+    let editor = focused_editor(&h);
+
+    assert_eq!(
+        (
+            styled_runs_at(&h, 40),
+            bars_in(&h, 40..41),
+            (editor.head_px, editor.head_rows),
+        ),
+        (
+            vec![
+                (36 - advance(1, small), small, "3".to_string(), MUTED, false),
+                (53, FULL_CELL_SCALE, GOLD_FILTER.to_string(), GHOST, true),
+            ],
+            vec![(40, 18, 0, M1.cols(2), GHOST, 0, 0)],
+            (94, 6),
+        ),
+    );
+}
+
+/// Each row of the Value Menu shows its own clause as the Ghost Line while it
+/// is selected. `copy path` writes no clause and shows none, so the head of a
+/// query of two lines falls back to the 76 px of two lines.
+#[test]
+fn moving_to_copy_path_drops_the_ghost_line() {
+    let mut h = ghost_in_pixels(TWO_LINES);
+    let mut shown = vec![];
+    for _ in 0..5 {
+        let line: Vec<_> = styled_runs_at(&h, 40)
+            .into_iter()
+            .map(|(_, _, text, ..)| text)
+            .collect();
+        shown.push((focused_editor(&h).head_px, line));
+        h.type_keys("Down");
+        h.snapshot();
+    }
+
+    let ghost = |clause: &str| (94, vec!["3".to_string(), clause.to_string()]);
+    assert_eq!(
+        shown,
+        [
+            ghost(GOLD_FILTER),
+            ghost("filter customer.tier != \"gold\""),
+            ghost("sort {customer.tier}"),
+            ghost("select {customer.tier}"),
+            (76, vec![]),
+        ],
+    );
+}
+
+/// The Ghost Line stays out of the query's buffer while the menu is open, and
+/// Enter writes its clause into the query as the line it previewed, so the
+/// head keeps its three lines.
+#[test]
+fn the_ghost_line_is_absent_from_the_query_buffer() {
+    let mut h = ghost_in_pixels(TWO_LINES);
+    let open = (hosted_text(&h), focused_editor(&h).head_px);
+    h.type_keys("enter");
+    h.snapshot();
+
+    assert_eq!(
+        [open, (hosted_text(&h), focused_editor(&h).head_px)],
+        [
+            (TWO_LINES.to_string(), 94),
+            (format!("{TWO_LINES}\n{GOLD_FILTER}"), 94),
+        ],
+    );
+}
+
+/// Over a blank query the Ghost Line takes the place of the query's empty
+/// line as line 1, so the head keeps the 58 px of one line, and the query's
+/// corner label still ends the head's first line.
+#[test]
+fn a_blank_query_shows_its_ghost_line_as_line_1() {
+    let h = menu_in_pixels(120, "\"gold\"");
+    let small = h.stoat.theme.type_scale(TypeRole::Small);
+    let editor = focused_editor(&h);
+    let corner = (
+        1872 - advance(17, small),
+        small,
+        RAW_CORNER.to_string(),
+        CORNER_INK,
+        false,
+    );
+
+    assert_eq!(
+        (styled_runs_at(&h, 4), (editor.head_px, editor.head_rows)),
+        (
+            vec![
+                (36 - advance(1, small), small, "1".to_string(), MUTED, false),
+                (53, FULL_CELL_SCALE, GOLD_FILTER.to_string(), GHOST, true),
+                corner,
+            ],
+            (58, 4),
+        ),
+    );
+}
+
+/// A terminal that draws no pixel rows writes a blank query's Ghost Line as
+/// line 1, where the query's editor would write its empty line, with the
+/// query's corner label ending the row.
+#[test]
+fn a_cell_head_writes_a_blank_querys_ghost_line_as_line_1() {
+    let h = menu_in_cells(120, 24, "\"gold\"");
+    let width = focused_area(&h).width;
+
+    assert_eq!(
+        pane_rows(&h, 1),
+        [ends_row(width, &format!("  1  {GOLD_FILTER}"), RAW_CORNER)],
+    );
+}
+
+/// A terminal that draws no pixel rows writes the Ghost Line on the row under
+/// the query's lines, its number muted where the gutter ends the query's
+/// numbers, and its clause italic in `ui.text.disabled` where their text
+/// starts. The chip row follows it.
+#[test]
+fn a_cell_head_writes_the_ghost_line_under_the_query() {
+    let mut h = hosted_in_cells(120, TWO_LINES);
+    open_value_menu(&mut h, orders_offset("\"gold\""));
+    let width = focused_area(&h).width;
+    let rgb = |[r, g, b]: [u8; 3]| Color::Rgb(r, g, b);
+    let styles: Vec<_> = cells(&h, &format!("3  {GOLD_FILTER}"))
+        .iter()
+        .map(|cell| (cell.fg, cell.modifier.contains(Modifier::ITALIC)))
+        .collect();
+    let clause = GOLD_FILTER.chars().filter(|&glyph| glyph != ' ').count();
+
+    assert_eq!(
+        (pane_rows(&h, 4), styles),
+        (
+            vec![
+                ends_row(width, "  1  filter status == \"paid\"", RAW_CORNER),
+                "  2  sort {-total}".to_string(),
+                format!("  3  {GOLD_FILTER}"),
+                ends_row(width, CELL_CHIPS, CELL_END),
+            ],
+            [vec![(rgb(MUTED), false)], vec![(rgb(GHOST), true); clause]].concat(),
+        ),
+    );
+}
+
+/// With line numbers off the query's lines start at the head's left, and the
+/// Ghost Line's clause starts there too, with no number, since the gutter
+/// keeps no cell for one.
+#[test]
+fn a_cell_ghost_line_starts_where_the_query_text_does() {
+    let mut h = hosted_in_cells(120, TWO_LINES);
+    h.stoat.settings.editor_line_numbers = Some(LineNumbers::Off);
+    open_value_menu(&mut h, orders_offset("\"gold\""));
+    let width = focused_area(&h).width;
+
+    assert_eq!(
+        pane_rows(&h, 3),
+        [
+            ends_row(width, "filter status == \"paid\"", RAW_CORNER),
+            "sort {-total}".to_string(),
+            GOLD_FILTER.to_string(),
+        ],
+    );
+}
+
 /// A value a `set` previews draws as the value it will become, in its token
 /// colors on the written ground. A string's quotes take a color apart from its
 /// text, and a number and a literal take their own. The rest of each line
@@ -3572,6 +3755,14 @@ fn menu_in_pixels(width: u16, needle: &str) -> TestHarness {
     h
 }
 
+/// [`hosted_in_pixels`] of `query`, with the Value Menu open on the first
+/// order's tier.
+fn ghost_in_pixels(query: &str) -> TestHarness {
+    let mut h = hosted_in_pixels(query);
+    open_value_menu(&mut h, orders_offset("\"gold\""));
+    h
+}
+
 /// The offset of the first `needle` of [`ORDERS_JSON`].
 fn orders_offset(needle: &str) -> usize {
     ORDERS_JSON.find(needle).expect("a needle of ORDERS_JSON")
@@ -3795,6 +3986,25 @@ fn runs_in(h: &TestHarness, area: Rect, top: i32) -> Vec<(i16, u16, String, [u8;
             Command::TextRun(run) if pane_px(area, run.row, nudge) == top => {
                 Some((run.col - area.x as i16 * 16, run.scale, run.text, run.color))
             },
+            _ => None,
+        })
+        .collect()
+}
+
+/// The runs that [`runs_at`] reads `top` px down from the focused pane's top,
+/// each with whether it draws italic.
+fn styled_runs_at(h: &TestHarness, top: i32) -> Vec<(i16, u16, String, [u8; 3], bool)> {
+    let area = focused_area(h);
+    placed(h)
+        .into_iter()
+        .filter_map(|(nudge, command)| match command {
+            Command::TextRun(run) if pane_px(area, run.row, nudge) == top => Some((
+                run.col - area.x as i16 * 16,
+                run.scale,
+                run.text,
+                run.color,
+                run.italic,
+            )),
             _ => None,
         })
         .collect()

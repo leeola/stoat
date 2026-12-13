@@ -9,7 +9,7 @@ use crate::render::{
     self, FrameCtx, TypeScale, paint,
     pane::{self, head_reserve},
     pixel_rows::{self, PixelBar, Placer},
-    table_view::{self, StripEnd, TableCtx},
+    table_view::{self, GhostLine, StripEnd, TableCtx},
 };
 use ratatui::{
     buffer::Buffer,
@@ -24,6 +24,7 @@ use std::{
     iter,
 };
 use stoat_state::{
+    buffer_registry::BufferRegistry,
     cell_text,
     editor_state::{EditorId, EditorState},
     kit::diag::Code,
@@ -156,6 +157,11 @@ struct Piece {
 /// inside the query box, which grows to hold it, and in cells on a row of its
 /// own.
 ///
+/// While the table's Value Menu selects a row that writes a clause, the head
+/// shows the clause as its last query line, the [`ghost_line`], and is a line
+/// taller for it, under eight lines in all. The query's editor shows the lines
+/// above the ghost, and none of a blank query's.
+///
 /// Answers `None` and paints nothing where the head's rows would leave the
 /// pane no row of text.
 pub(crate) fn paint(
@@ -167,7 +173,11 @@ pub(crate) fn paint(
     buf: &mut Buffer,
     scene: &mut ApcScene,
 ) -> Option<((u16, u16), HeadRows)> {
-    let lines = table_view::query_lines(table, ctx.buffers);
+    let ghost = ghost_line(table, ctx.buffers);
+    let lines = match &ghost {
+        Some(ghost) => ghost.number,
+        None => table_view::query_lines(table, ctx.buffers),
+    };
     let pieces = end_pieces(table.query_facts().as_ref(), table.flat);
     let refusal = refusal_runs(table);
     let Some(m) = table_view::pixel_metrics(frame, scene) else {
@@ -181,12 +191,26 @@ pub(crate) fn paint(
             height: rows,
             ..content
         };
+        let own = Rect {
+            height: rows.saturating_sub(u16::from(ghost.is_some())),
+            ..content
+        };
         let chips = Rect {
             y: content.y + rows + refused,
             height: 1,
             ..content
         };
-        table_view::paint_query(table, focused, query, false, &mut ctx, frame, buf, scene);
+        let painted =
+            table_view::paint_query(table, focused, own, false, &mut ctx, frame, buf, scene);
+        if let Some(ghost) = &ghost {
+            let row = Rect {
+                y: own.bottom(),
+                height: 1,
+                ..content
+            };
+            let corner = (own.height == 0).then(|| table::query_label(table.frame));
+            table_view::write_ghost(ghost, painted.as_ref(), row, corner, frame.theme, buf);
+        }
         if let Some(runs) = refusal {
             let row = Rect {
                 y: content.y + rows,
@@ -226,10 +250,35 @@ pub(crate) fn paint(
         paint_refusal_px(runs, &look, focused, frame, buf, scene);
     }
     let edge = paint_head_end(&pieces, &look, focused, frame, buf, scene);
-    table.strip_hits =
-        table_view::paint_hosted_px(&look, focused, table, edge, ctx, frame, buf, scene);
+    table.strip_hits = table_view::paint_hosted_px(
+        &look,
+        focused,
+        table,
+        edge,
+        ghost.as_ref(),
+        ctx,
+        frame,
+        buf,
+        scene,
+    );
     table.pixel_box = Some(look);
     Some((reserve, look.head_rows()))
+}
+
+/// The Ghost Line that the head of `table`'s query shows while the selected
+/// row of its Value Menu writes a clause, by [`TableState::ghost`], or `None`
+/// while no such row is selected.
+///
+/// The line takes the number after the query's last line, as one more line of
+/// the query would. A blank query's empty line gives way to it, so over a
+/// blank query it is line 1.
+fn ghost_line(table: &TableState, buffers: &BufferRegistry) -> Option<GhostLine> {
+    let text = table.ghost()?;
+    let number = match table.query_blank(buffers) {
+        true => 1,
+        false => table_view::query_lines(table, buffers) + 1,
+    };
+    Some(GhostLine { number, text })
 }
 
 /// A hash of what the head of `table`'s query paints from, which an editor
