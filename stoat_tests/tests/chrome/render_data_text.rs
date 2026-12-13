@@ -2049,6 +2049,23 @@ fn a_reshaped_file_reads_filtered_sorted_and_its_count() {
     );
 }
 
+/// A file whose hosted query ends in `set` reads `preview` and the count of
+/// the writes in the set chip's color, in place of the query's words and
+/// count, as the StructQueryMutate board's status row draws it. The preview
+/// leaves the buffer clean, so no `[+]` follows.
+#[test]
+fn the_status_row_reads_preview_and_its_edit_count() {
+    assert_eq!(
+        status_tail(&hosted_in_pixels(SHIPPED)),
+        inked(&[
+            ("json", JSON_WORD),
+            ("preview \u{b7} 2 edits", SET_CHIP[1]),
+            ("$", MUTED),
+            ("1:1", MUTED),
+        ]),
+    );
+}
+
 /// A query with a filter and no sort reads `filtered` alone, as the
 /// StructQueryMenu board draws it, and one with a sort and no filter reads
 /// `sorted` alone.
@@ -2568,6 +2585,66 @@ fn the_hosted_chip_row_counts_kept_records() {
     assert_eq!(row_words(&h, 31), [chip, counted_runs(&h, "2", 3)].concat());
 }
 
+/// The right side of a chip row over a `set`'s preview reads the `preview`
+/// chip in the set chip's colors, the records the writes change in `ui.text`
+/// with the count of the writes muted, a rule, and the keys that apply and
+/// discard the preview, as the StructQueryMutate board sets them.
+///
+/// The chip's box is 16 px tall with a 4 px radius, and it reaches 6 px past
+/// its word at each end. The last piece ends 10 px inside the Island's right
+/// side, and each stands 6 px from the next. At the harness's full-cell type
+/// the set chip does not fit before them, so `+1` stands for it.
+#[test]
+fn the_preview_chip_row_names_enter_and_esc() {
+    let h = hosted_in_pixels(SHIPPED);
+    let caption = h.stoat.theme.type_scale(TypeRole::Caption);
+    let width = |text: &str| advance(text.chars().count(), caption);
+    let left = [
+        ("status == \"paid\"", FILTER_CHIP[1]),
+        ("\u{d7}", MUTED),
+        ("+1", MUTED),
+    ];
+    let right = [
+        ("preview", SET_CHIP[1]),
+        ("2", COUNT_INK),
+        (" records \u{b7} 2 edits", MUTED),
+        ("\u{2502}", GAP_RULE),
+        ("Enter", CHORD),
+        (" apply as one undo \u{b7} ", MUTED),
+        ("Esc", CHORD),
+        (" discard", MUTED),
+    ];
+    let gap = M1.cols(6) as i16;
+    let end = M1.px_cols(u32::from(focused_area(&h).width) * 9 + 1 - 10) as i16;
+    let after: i16 = right[1..].iter().map(|(text, _)| width(text)).sum();
+    let chip_width = width("preview") + 2 * gap;
+    let chip = end - after - 3 * gap - chip_width;
+    let filter = M1.px_cols(10)..M1.px_cols(181);
+    let words: Vec<(String, [u8; 3])> = row_words(&h, 31)
+        .into_iter()
+        .map(|(_, text, color)| (text, color))
+        .collect();
+
+    assert_eq!(
+        (words, bars_in(&h, 27..53)),
+        (
+            inked(&[&left[..], &right[..]].concat()),
+            vec![
+                (32, 16, chip, chip_width as u16, SET_CHIP[0], 4, 0),
+                (
+                    32,
+                    16,
+                    filter.start as i16,
+                    filter.end - filter.start,
+                    FILTER_CHIP[0],
+                    4,
+                    0
+                ),
+            ],
+        ),
+    );
+}
+
 /// A hosted chip that would cross into the chip row's right side gives way,
 /// with every chip after it, to a count of how many are left off.
 ///
@@ -2646,6 +2723,35 @@ fn a_cell_terminal_draws_the_query_rows_and_one_chip_row() {
             ],
             (0, 3),
             Some(focused_area(&h).y + 3),
+        ),
+    );
+}
+
+/// Without pixel rows the `preview` chip of a chip row over a `set`'s preview
+/// stands on the set chip's ground a cell past its word at each end, before
+/// the count of the writes and the keys that apply and discard them.
+/// The set chip does not fit before them, so `+1` stands for it.
+#[test]
+fn a_cell_chip_row_grounds_the_preview_chip() {
+    let h = hosted_in_cells(120, SHIPPED);
+    let width = focused_area(&h).width;
+    let row = focused_area(&h).y + 1;
+    let words =
+        " preview  2 records \u{b7} 2 edits \u{2502} Enter apply as one undo \u{b7} Esc discard";
+    let chip = focused_area(&h).right() - 1 - words.chars().count() as u16;
+    let buf = h.rendered_buffer();
+    let set = Color::Rgb(SET_CHIP[0][0], SET_CHIP[0][1], SET_CHIP[0][2]);
+
+    assert_eq!(
+        (
+            pane_rows(&h, 2)[1].clone(),
+            (chip - 1..chip + 10)
+                .map(|x| buf[(x, row)].bg == set)
+                .collect::<Vec<_>>(),
+        ),
+        (
+            ends_row(width, " filter  status == \"paid\" \u{d7}  +1", words),
+            [vec![false], vec![true; 9], vec![false]].concat(),
         ),
     );
 }

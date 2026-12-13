@@ -209,7 +209,7 @@ const STRIP_VIEW_MARGIN_PX: u16 = 8;
 const STRIP_CHIP_PX: u16 = 16;
 
 /// The board px between each end of a pixel strip chip's box and its text.
-const STRIP_CHIP_PAD_PX: u16 = 6;
+pub(crate) const STRIP_CHIP_PAD_PX: u16 = 6;
 
 /// The board px at each side of a pixel strip chip's close mark that a press
 /// still takes as the mark.
@@ -2424,16 +2424,8 @@ fn paint_strip_px(
         }
         let style = text_style.patch(theme.get(chip_scope(chip.kind, pending)));
         if let Some(rgb) = paint::style_rgb(style.bg) {
-            let x = m.px_cols(start);
-            let chip_box = PixelBar {
-                x: i16::try_from(x).unwrap_or(i16::MAX),
-                y: placed.top + chip_drop(look),
-                width: m.px_cols(end) - x,
-                height: m.rows16(STRIP_CHIP_PX),
-                color: scratch.faded(rgb),
-                radius: STRIP_CHIP_RADIUS,
-                corners: 0,
-            };
+            let cols = m.px_cols(start)..m.px_cols(end);
+            let chip_box = chip_box(look, &placed, cols, scratch.faded(rgb));
             pixel_rows::bar(placer, m, area, &chip_box, buf, scene);
         }
 
@@ -2571,6 +2563,29 @@ fn paint_view_px(
 fn chip_drop(look: &TableBox) -> u32 {
     let band = look.strip_px().saturating_sub(STRIP_CHIP_PX);
     look.metrics.px(band / 2)
+}
+
+/// The box of a pixel strip chip in `rgb` on `placed`, a chip strip row of
+/// `look`, over `cols`, the sixteenths from the area's left it spans.
+///
+/// The box stands [`STRIP_CHIP_PX`] tall in the middle of the strip's band, as
+/// [`chip_drop`] places it, with the strip chip's corner radius. A hosted
+/// head's chip row draws the chip of a `set`'s preview in one too.
+pub(crate) fn chip_box(
+    look: &TableBox,
+    placed: &PlacedRow,
+    cols: Range<u16>,
+    rgb: [u8; 3],
+) -> PixelBar {
+    PixelBar {
+        x: i16::try_from(cols.start).unwrap_or(i16::MAX),
+        y: placed.top + chip_drop(look),
+        width: cols.end.saturating_sub(cols.start),
+        height: look.metrics.rows16(STRIP_CHIP_PX),
+        color: rgb,
+        radius: STRIP_CHIP_RADIUS,
+        corners: 0,
+    }
 }
 
 /// Draw the hint, row count, and Capability Strip that close `scratch`'s chip

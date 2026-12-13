@@ -62,6 +62,20 @@ const SHARED: [(&str, &str); 3] = [
     (" formats the file", scope::UI_TEXT_MUTED),
 ];
 
+/// The word of the chip that opens a hosted head chip row's right side over a
+/// `set`'s preview, which says the text shows writes the file does not hold.
+const PREVIEW: &str = "preview";
+
+/// The runs that close a hosted head's chip row over a `set`'s preview, each
+/// in its scope's foreground, which name the keys that apply the preview's
+/// writes as one undo step and that discard them.
+const APPLY: [(&str, &str); 4] = [
+    ("Enter", scope::UI_DATA_STRIP_KEY),
+    (" apply as one undo \u{b7} ", scope::UI_TEXT_MUTED),
+    ("Esc", scope::UI_DATA_STRIP_KEY),
+    (" discard", scope::UI_TEXT_MUTED),
+];
+
 /// The board px between the pieces of a hosted head chip row's right side.
 const END_GAP_PX: u16 = 6;
 
@@ -78,7 +92,15 @@ const REFUSAL_CELLS: u16 = 4;
 
 /// One piece of a hosted head chip row's right side, its runs drawn edge to
 /// edge, each in its scope's foreground.
-type Piece = Vec<(Cow<'static, str>, &'static str)>;
+struct Piece {
+    runs: Vec<(Cow<'static, str>, &'static str)>,
+    /// The scope whose background boxes the piece as a strip chip's does, or
+    /// `None` for a piece on the row's own ground.
+    ///
+    /// The box reaches a strip chip's pad past the runs at each end, a cell in
+    /// cells.
+    chip: Option<&'static str>,
+}
 
 /// Paint the head of the query that `table` hosts over its file's text at the
 /// top of `content`, the pane's content, and answer the head's logical px, the
@@ -235,16 +257,44 @@ pub(crate) fn head_key(
 /// the file's records in `ui.text.muted`, then a rule in `ui.data.strip.gap`
 /// and the muted [`UNTOUCHED`], or [`SHARED`] for a run whose records are
 /// `flat` on shared lines. Any other run reads [`UNSOURCED`].
+///
+/// A run that ends in `set` reads the [`PREVIEW`] chip in the set chip's
+/// colors in place of all of those, then the records its writes change in
+/// `ui.text`, with the count of the writes muted, such as `412 records · 412
+/// edits`, a rule, and the keys of [`APPLY`].
 fn end_pieces(facts: Option<&QueryFacts>, flat: bool) -> Vec<Piece> {
     let Some(facts) = facts else {
         return Vec::new();
     };
-    let runs = |runs: [(&'static str, &'static str); 3]| {
-        runs.map(|(text, scope)| (Cow::Borrowed(text), scope))
-            .to_vec()
+    let runs = |runs: &[(&'static str, &'static str)]| Piece {
+        runs: runs
+            .iter()
+            .map(|&(text, scope)| (Cow::Borrowed(text), scope))
+            .collect(),
+        chip: None,
     };
+    let count = |after: String| Piece {
+        runs: vec![
+            (cell_text::grouped(facts.shown).into(), scope::UI_TEXT),
+            (after.into(), scope::UI_TEXT_MUTED),
+        ],
+        chip: None,
+    };
+    let rule = runs(&[(RULE, scope::UI_DATA_STRIP_GAP)]);
+    if let Some(edits) = facts.edits {
+        let noun = match facts.shown {
+            1 => "record",
+            _ => "records",
+        };
+        let chip = Piece {
+            runs: vec![(PREVIEW.into(), scope::UI_TABLE_CHIP_SET)],
+            chip: Some(scope::UI_TABLE_CHIP_SET),
+        };
+        let writes = format!(" {noun} \u{b7} {}", table::counted(edits, "edit"));
+        return vec![chip, count(writes), rule, runs(&APPLY)];
+    }
     if !facts.sourced {
-        return vec![runs(UNSOURCED)];
+        return vec![runs(&UNSOURCED)];
     }
 
     let noun = match facts.total {
@@ -253,17 +303,10 @@ fn end_pieces(facts: Option<&QueryFacts>, flat: bool) -> Vec<Piece> {
     };
     let total = format!(" of {} {noun}", cell_text::grouped(facts.total));
     let view = match flat {
-        true => runs(SHARED),
-        false => vec![(UNTOUCHED.into(), scope::UI_TEXT_MUTED)],
+        true => runs(&SHARED),
+        false => runs(&[(UNTOUCHED, scope::UI_TEXT_MUTED)]),
     };
-    vec![
-        vec![
-            (cell_text::grouped(facts.shown).into(), scope::UI_TEXT),
-            (total.into(), scope::UI_TEXT_MUTED),
-        ],
-        vec![(RULE.into(), scope::UI_DATA_STRIP_GAP)],
-        view,
-    ]
+    vec![count(total), rule, view]
 }
 
 /// The words that say why `table`'s last run was refused, U+25CF, the
@@ -301,19 +344,26 @@ fn write_refusal(text: &str, row: Rect, theme: &Theme, buf: &mut Buffer) {
 /// leftmost of them starts at, the row's right end when none is written.
 ///
 /// A piece that would start in the row's first cell leaves off, with every
-/// piece left of it.
+/// piece left of it. A chip piece fills its cells in its chip scope's
+/// background, a cell past its runs at each end.
 fn write_head_end(pieces: &[Piece], row: Rect, theme: &Theme, buf: &mut Buffer) -> u16 {
     let width = |text: &str| u16::try_from(text.chars().count()).unwrap_or(u16::MAX);
     let floor = row.x.saturating_add(1);
     let mut end = row.right().saturating_sub(1);
     let mut start = row.right();
     for piece in pieces.iter().rev() {
-        let cells = piece.iter().map(|(text, _)| width(text)).sum();
+        let inset = u16::from(piece.chip.is_some());
+        let text: u16 = piece.runs.iter().map(|(text, _)| width(text)).sum();
+        let cells = text.saturating_add(2 * inset);
         let Some(at) = end.checked_sub(cells).filter(|&at| at >= floor) else {
             break;
         };
-        let mut x = at;
-        for (text, scope) in piece {
+
+        if let Some(chip) = piece.chip {
+            table_view::fill(buf, at..at + cells, row.y, theme.get(chip).bg);
+        }
+        let mut x = at + inset;
+        for (text, scope) in &piece.runs {
             cell_text::write_str(buf, x, row.y, text, theme.get(scope));
             x = x.saturating_add(width(text));
         }
@@ -447,6 +497,9 @@ fn paint_refusal_px(
 /// the colors of a pane that is `focused` or not do, and a scope with no RGB
 /// foreground draws in the theme's text color. A piece that would start left
 /// of the row's 10 px pad leaves off, with every piece left of it.
+///
+/// A chip piece stands in a strip chip's box in its chip scope's background,
+/// which reaches a strip chip's pad past its runs at each end.
 fn paint_head_end(
     pieces: &[Piece],
     look: &TableBox,
@@ -473,17 +526,28 @@ fn paint_head_end(
     let faded = fader(frame, focused);
     let fallback = paint::style_rgb(Some(render::themed_fg(theme))).unwrap_or([0xff; 3]);
     let floor = m.px_cols(left + pad);
+    let chip_pad = m.cols(table_view::STRIP_CHIP_PAD_PX);
     let mut end = m.px_cols(right);
     let mut start = None;
     let mut placer = Placer::default();
     for piece in pieces.iter().rev() {
-        let sixteenths = piece.iter().map(|(text, _)| advance(text)).sum();
+        let inset = piece.chip.map_or(0, |_| chip_pad);
+        let text: u16 = piece.runs.iter().map(|(text, _)| advance(text)).sum();
+        let sixteenths = text.saturating_add(2 * inset);
         let Some(at) = end.checked_sub(sixteenths).filter(|&at| at >= floor) else {
             break;
         };
+
+        let ground = piece
+            .chip
+            .and_then(|chip| paint::style_rgb(theme.get(chip).bg));
+        if let Some(rgb) = ground {
+            let chip_box = table_view::chip_box(look, &placed, at..at + sixteenths, faded(rgb));
+            pixel_rows::bar(&mut placer, m, area, &chip_box, buf, scene);
+        }
         let anchor = placer.line(m, area, placed.line, scene);
-        let mut col = at;
-        for (text, scope) in piece {
+        let mut col = at + inset;
+        for (text, scope) in &piece.runs {
             let color = paint::style_rgb(theme.get(scope).fg).unwrap_or(fallback);
             TextRun {
                 col: i16::try_from(col).unwrap_or(i16::MAX),

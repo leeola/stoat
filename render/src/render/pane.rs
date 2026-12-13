@@ -3634,6 +3634,11 @@ fn structured_format(status: &PaneStatusInfo) -> Option<DataFormat> {
 /// buffer's `[+]` follows them with the words of a sort, the count of the
 /// edits, or a parse's errors as above, since those say what a save would
 /// write. The mark stands alone where a clean parse's facts would follow it.
+///
+/// While the head of a query that ends in `set` previews its writes in the
+/// text, `preview` and the count of the writes read in the set chip's color
+/// in place of the query's words and count, such as `preview · 412 edits`.
+/// The preview leaves the buffer clean, so no `[+]` follows for it alone.
 fn structured_segments(
     status: &PaneStatusInfo,
     bar_style: Style,
@@ -3653,23 +3658,37 @@ fn structured_segments(
         segments.push((" view formatted ".to_owned(), state));
     }
     let muted = muted_tint(bar_style, theme);
-    if let Some(query) = &status.query {
-        let words = match (query.filtered, query.sorted) {
-            (true, true) => "filtered \u{b7} sorted",
-            (true, false) => "filtered",
-            (false, _) => "sorted",
-        };
-        let ink = tinted(
-            bar_style,
-            theme,
-            stoat_state::theme::scope::UI_TABLE_CHIP_FILTER,
-        );
-        let kept = format!(
-            " {} of {} ",
-            cell_text::grouped(query.shown),
-            cell_text::grouped(query.total)
-        );
-        segments.extend([(format!(" {words} "), ink), (kept, muted)]);
+    match &status.query {
+        Some(QueryFacts {
+            edits: Some(edits), ..
+        }) => {
+            let ink = tinted(
+                bar_style,
+                theme,
+                stoat_state::theme::scope::UI_TABLE_CHIP_SET,
+            );
+            let preview = format!(" preview \u{b7} {} ", table::counted(*edits, "edit"));
+            segments.push((preview, ink));
+        },
+        Some(query) => {
+            let words = match (query.filtered, query.sorted) {
+                (true, true) => "filtered \u{b7} sorted",
+                (true, false) => "filtered",
+                (false, _) => "sorted",
+            };
+            let ink = tinted(
+                bar_style,
+                theme,
+                stoat_state::theme::scope::UI_TABLE_CHIP_FILTER,
+            );
+            let kept = format!(
+                " {} of {} ",
+                cell_text::grouped(query.shown),
+                cell_text::grouped(query.total)
+            );
+            segments.extend([(format!(" {words} "), ink), (kept, muted)]);
+        },
+        None => {},
     }
     let Some(facts) = status.parse.as_deref() else {
         return (segments, None);
@@ -4928,7 +4947,9 @@ fn editor_status_info(
         parse: editor.parse.clone(),
         query: table::hosted_head(tables, buffers, editor_id)
             .and_then(|id| tables[id].query_facts())
-            .filter(|facts| facts.sourced && (facts.filtered || facts.sorted)),
+            .filter(|facts| {
+                facts.sourced && (facts.filtered || facts.sorted || facts.edits.is_some())
+            }),
         view_format: editor.view_formatted(),
         save_delta: editor
             .save_delta
@@ -5028,8 +5049,8 @@ struct PaneStatusInfo {
     parse: Option<Arc<ParseFacts>>,
     /// What a query hosted over the buffer's text kept of the file's records,
     /// while the query's head shows a result of the file's own records that
-    /// a filter or a sort shaped. The bar reads it in place of
-    /// [`Self::parse`]'s facts.
+    /// a filter or a sort shaped, or the writes of a `set` it previews. The
+    /// bar reads it in place of [`Self::parse`]'s facts.
     query: Option<QueryFacts>,
     /// Whether the editor draws its text in View Format, which the bar says
     /// after the format word of Structured Text in Data View.
