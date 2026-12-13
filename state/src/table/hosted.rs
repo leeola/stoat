@@ -518,8 +518,8 @@ fn marks(
         stamp: hasher.finish(),
         notes,
         grounds: structured::anchored_grounds(grounds, snapshot),
-        signs: Vec::new(),
         replaces: true,
+        ..MarkLayer::default()
     }
 }
 

@@ -139,6 +139,8 @@ pub struct RichGutterColors {
     pub fold_fg: [u8; 3],
     /// The color the mark of a line that a sort wrote draws in.
     pub moved_fg: [u8; 3],
+    /// The color the mark of a line that a `set` would write draws in.
+    pub written_fg: [u8; 3],
     pub separator: [u8; 3],
     pub bg: [u8; 3],
     /// The scale the line numbers draw at, the theme's
@@ -159,6 +161,7 @@ impl RichGutterColors {
             selected_number_fg: dim_rgb(self.selected_number_fg, self.bg, amount),
             fold_fg: dim_rgb(self.fold_fg, self.bg, amount),
             moved_fg: dim_rgb(self.moved_fg, self.bg, amount),
+            written_fg: dim_rgb(self.written_fg, self.bg, amount),
             separator: dim_rgb(self.separator, self.bg, amount),
             bg: self.bg,
             number_scale: self.number_scale,

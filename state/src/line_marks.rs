@@ -56,6 +56,17 @@ pub enum NoteKind {
     Error,
 }
 
+/// What the gutter signs of a [`MarkLayer`] say of the lines they mark, which
+/// sets the glyph and the color they draw in.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum SignKind {
+    /// A line whose text a sort wrote.
+    #[default]
+    Moved,
+    /// A line whose text a `set` would write once its preview applies.
+    Written,
+}
+
 /// A note at the end of the line that holds `at`.
 #[derive(Clone, Debug)]
 pub struct LineNote {
@@ -128,6 +139,11 @@ pub struct MarkLayer {
     /// `line:column` numbering the rows are display rows, so a line that
     /// layout breaks over rows carries a sign on each row its span reaches.
     pub signs: Vec<Range<Anchor>>,
+    /// What [`Self::signs`] say of the lines they mark.
+    ///
+    /// Where the signs of two layers mark one row, the sign of the layer that
+    /// joins the row later draws.
+    pub sign: SignKind,
     /// Whether the layer's notes take the place of the document's notes on
     /// their rows rather than join them.
     ///

@@ -25,10 +25,10 @@ use crate::render::{
     editor::{
         ChipSpot, CursorLine, GutterInk, RowSeverity, chip_style, display_row_severity,
         draw_fallback_line_numbers, gutter_background, gutter_component_lines, gutter_diff_marks,
-        gutter_fold_arrows, gutter_geometry, gutter_width_digits, measure_gutter_width,
-        paint_chunk_rows, paint_diagnostic_spans, paint_fold_chips, paint_hidden_run_rows,
-        paint_line_diagnostics, paint_severity_column, rich_gutter, severity_rows,
-        value_preview_styles, visible_byte_ranges, wrap_mark_style,
+        gutter_fold_arrows, gutter_geometry, gutter_width_digits, inked_signs,
+        measure_gutter_width, paint_chunk_rows, paint_diagnostic_spans, paint_fold_chips,
+        paint_hidden_run_rows, paint_line_diagnostics, paint_severity_column, rich_gutter,
+        severity_rows, value_preview_styles, visible_byte_ranges, wrap_mark_style,
     },
     file_finder::paint_finder_rows,
     help::{paint_help_detail_rows, paint_help_list_rows},
@@ -1358,7 +1358,7 @@ fn paint_page_line_gutter(
                     .cursor_line
                     .map(|(cursor, fill)| (cursor, dim_rgb(fill, rich.bg, dim))),
                 fold_arrows.as_ref(),
-                (&signs, rich.moved_fg),
+                &inked_signs(&signs, [rich.moved_fg, rich.written_fg]),
             );
             // A terminal before the page icon protocol drops the icons a page
             // declares. A page for such a terminal marks each diagnostic with

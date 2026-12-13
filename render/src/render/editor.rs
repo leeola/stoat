@@ -45,6 +45,7 @@ use stoat_state::{
     editor_state::{EditorState, GutterGeometryCache, display_cell_to_offset},
     editor_view,
     kit::doc::token::TokenKind,
+    line_marks::SignKind,
     structured,
     theme::{Theme, TypeRole},
     theme_colors::{DiffMarkColors, RichGutterColors, SeverityColors},
@@ -1612,6 +1613,7 @@ pub fn resolve_rich_gutter(theme: &Theme, fallback_style: Style) -> Option<RichG
         selected_number_fg: own_fg(s::UI_GUTTER_FOLD_SELECTED),
         fold_fg: own_fg(s::UI_GUTTER_FOLD),
         moved_fg: own_fg(s::UI_GUTTER_MOVED),
+        written_fg: style_rgb(theme.get(s::UI_TABLE_CHIP_SET).fg).unwrap_or(number_fg),
         separator,
         bg,
         number_scale: theme.type_scale(TypeRole::Small),
@@ -2265,9 +2267,10 @@ pub(crate) fn gutter_diff_marks_from(
 /// lane. A lane gutter's filled cursor line draws its number
 /// [`GutterLine::selected`].
 ///
-/// `signs` holds the rows that carry a sign in `sign_fg`, sorted and keyed
-/// as the severity marks are, by display row where `row_marks` stands and by
-/// buffer line otherwise, as [`line_marks::sign_rows`] finds them.
+/// `signs` holds the rows that carry a sign, each with the glyph and the color
+/// it sets, sorted and keyed as the severity marks are, by display row where
+/// `row_marks` stands and by buffer line otherwise, as [`inked_signs`] gives
+/// them.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn gutter_component_lines(
     folded: &[GutterRow],
@@ -2279,7 +2282,7 @@ pub(crate) fn gutter_component_lines(
     current_line: Option<u32>,
     cursor_fill: Option<(CursorLine, [u8; 3])>,
     fold_arrows: Option<&BTreeMap<u32, bool>>,
-    (signs, sign_fg): (&[u32], [u8; 3]),
+    signs: &[(u32, char, [u8; 3])],
 ) -> Vec<GutterLine> {
     let mut next_row = top_row;
     folded
@@ -2327,7 +2330,10 @@ pub(crate) fn gutter_component_lines(
                     color: severity_color(sev, colors),
                     kind: gutter_icon(sev),
                 }),
-                sign: signs.binary_search(&sign_row).is_ok().then_some(sign_fg),
+                sign: signs
+                    .binary_search_by_key(&sign_row, |&(row, ..)| row)
+                    .ok()
+                    .map(|at| (signs[at].1, signs[at].2)),
                 bg: filled.map(|(_, fill)| fill),
                 detached: false,
                 fold: fold_arrows.and_then(|arrows| arrows.get(&entry_row).copied()),
@@ -2335,6 +2341,36 @@ pub(crate) fn gutter_component_lines(
             }
         })
         .collect()
+}
+
+/// Each of `signs`, rows as [`line_marks::sign_rows`] finds them, with the
+/// glyph its kind sets and its color, `moved` for a line a sort wrote and
+/// `written` for a line a `set` would write.
+pub(crate) fn inked_signs(
+    signs: &[(u32, SignKind)],
+    [moved, written]: [[u8; 3]; 2],
+) -> Vec<(u32, char, [u8; 3])> {
+    signs
+        .iter()
+        .map(|&(row, kind)| {
+            let color = match kind {
+                SignKind::Moved => moved,
+                SignKind::Written => written,
+            };
+            (row, sign_glyph(kind), color)
+        })
+        .collect()
+}
+
+/// The glyph the gutter sets on a row whose sign is of `kind`.
+///
+/// A line that a sort moved takes an up-down arrow, and a line that a `set`
+/// would write takes a plus.
+fn sign_glyph(kind: SignKind) -> char {
+    match kind {
+        SignKind::Moved => '\u{2195}',
+        SignKind::Written => '+',
+    }
 }
 
 /// The severity of each display row in `rows` of `snapshot` that shows the
@@ -2540,15 +2576,15 @@ fn gutter_geometry_key(
 ///
 /// `geometry_key` is folded in because the lines are built from the geometry it
 /// guards, so a geometry rebuild has to rebuild them too. The inputs of their
-/// own are the relative-numbering line, the filled cursor line, the rows that
-/// carry a sign, and the colors they bake in, which is what makes a theme
-/// change, a cursor move, and a sort's marks all show up here.
+/// own are the relative-numbering line, the filled cursor line, the signs with
+/// their glyphs, and the colors they bake in, which is what makes a theme
+/// change, a cursor move, and the marks of a sort or a `set` all show up here.
 fn gutter_lines_key(
     geometry_key: u64,
     current_line: Option<u32>,
     cursor_fill: Option<(CursorLine, [u8; 3])>,
     colors: (DiffMarkColors, &SeverityColors),
-    signs: (&[u32], [u8; 3]),
+    signs: &[(u32, char, [u8; 3])],
 ) -> u64 {
     let mut hasher = DefaultHasher::new();
     geometry_key.hash(&mut hasher);
@@ -2603,8 +2639,8 @@ fn gutter_scene_key(
 /// under `line:column` numbering, where each row's mark comes from the spans
 /// that start on it, as [`display_row_severity`] finds them.
 ///
-/// `signs` holds the rows that carry a sign, as [`line_marks::sign_rows`]
-/// finds them.
+/// `signs` holds the rows that carry a sign, each with its sign's kind, as
+/// [`line_marks::sign_rows`] finds them.
 #[allow(clippy::too_many_arguments)]
 fn draw_line_number_gutter(
     snapshot: &DisplaySnapshot,
@@ -2618,7 +2654,7 @@ fn draw_line_number_gutter(
     fill_line: Option<(CursorLine, Color)>,
     severity_version: u64,
     fold_lane: bool,
-    signs: &[u32],
+    signs: &[(u32, SignKind)],
     cache: &mut Option<GutterGeometryCache>,
     scene: Option<&mut ApcScene>,
     buf: &mut Buffer,
@@ -2650,7 +2686,7 @@ fn draw_line_number_gutter(
             &rich.colors,
             GutterInk::of(rich),
             rich.number_scale,
-            rich.moved_fg,
+            [rich.moved_fg, rich.written_fg],
         )
     });
     let rich = scene.zip(gutter_rgb);
@@ -2691,18 +2727,19 @@ fn draw_line_number_gutter(
 
     // Only the rich path paints from the lines, so the fallback never builds
     // them and its cache keeps the empty vec the geometry rebuild left.
-    if let Some((colors, ink, _, moved_fg)) = gutter_rgb {
+    if let Some((colors, ink, _, sign_colors)) = gutter_rgb {
         // The pane's fade dims the filled cells toward the gutter background
         // as `dimmed` dims the gutter's colors, so the runs' boxes fade alike.
         let cursor_fill = fill_line.and_then(|(cursor, fill)| {
             style_rgb(Some(fill)).map(|fill| (cursor, dim_rgb(fill, ink.bg, dim)))
         });
+        let signs = inked_signs(signs, sign_colors);
         let lines_key = gutter_lines_key(
             geometry_key,
             current_line,
             cursor_fill,
             (diff_colors, colors),
-            (signs, moved_fg),
+            &signs,
         );
         if geometry.lines_key != Some(lines_key) {
             geometry.lines = gutter_component_lines(
@@ -2715,7 +2752,7 @@ fn draw_line_number_gutter(
                 current_line,
                 cursor_fill,
                 fold_lane.then_some(&geometry.fold_arrows),
-                (signs, moved_fg),
+                &signs,
             );
             geometry.lines_key = Some(lines_key);
         }
@@ -2831,9 +2868,10 @@ fn draw_rich_gutter(
 /// [`gutter_component_lines`] reads them.
 ///
 /// A row with no severity mark that `signs` holds, keyed as
-/// [`gutter_component_lines`] keys it, writes [`gutter::SIGN`] in the mark's
-/// cell, in `ui.gutter.moved` or as the numbers where the theme leaves the
-/// scope unset.
+/// [`gutter_component_lines`] keys it, writes its sign's glyph in the mark's
+/// cell. A sort's sign takes `ui.gutter.moved` and a `set`'s the foreground
+/// of `ui.table.chip.set`, each as the numbers where the theme leaves it
+/// unset.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn draw_fallback_line_numbers(
     folded: &[GutterRow],
@@ -2843,7 +2881,7 @@ pub(crate) fn draw_fallback_line_numbers(
     row_marks: Option<&RowSeverity>,
     diff_marks: &BTreeMap<u32, GutterMark>,
     fold_arrows: Option<&BTreeMap<u32, bool>>,
-    signs: &[u32],
+    signs: &[(u32, SignKind)],
     current_line: Option<u32>,
     inner: Rect,
     theme: &Theme,
@@ -2917,11 +2955,22 @@ pub(crate) fn draw_fallback_line_numbers(
                 None => cell.set_char(severity_mark(sev)),
             }
             .set_style(style_for(severity_scope(sev)));
-        } else if severity.is_none() && inner.x < right && signs.binary_search(&mark_row).is_ok() {
-            let style = theme
-                .try_get_own(s::UI_GUTTER_MOVED)
-                .unwrap_or(number_style);
-            buf[(inner.x, y)].set_symbol(gutter::SIGN).set_style(style);
+        } else if severity.is_none()
+            && inner.x < right
+            && let Ok(at) = signs.binary_search_by_key(&mark_row, |&(row, _)| row)
+        {
+            let kind = signs[at].1;
+            let style = match kind {
+                SignKind::Moved => theme.try_get_own(s::UI_GUTTER_MOVED),
+                SignKind::Written => theme
+                    .get(s::UI_TABLE_CHIP_SET)
+                    .fg
+                    .map(|fg| Style::default().fg(fg)),
+            };
+            let mut glyph = [0; 4];
+            buf[(inner.x, y)]
+                .set_symbol(sign_glyph(kind).encode_utf8(&mut glyph))
+                .set_style(style.unwrap_or(number_style));
         }
 
         number.clear();
@@ -4450,7 +4499,7 @@ mod tests {
             None,
             None,
             None,
-            (&[], [0; 3]),
+            &[],
         );
         assert_eq!(
             lines
@@ -4679,7 +4728,7 @@ mod tests {
             None,
             Some((cursor, CURSOR_FILL)),
             None,
-            (&[], [0; 3]),
+            &[],
         );
         (
             cursor.rows(&snapshot),
@@ -5010,7 +5059,7 @@ mod tests {
             None,
             None,
             None,
-            (&[], [0; 3]),
+            &[],
         );
 
         let modified = Some(([Some([40, 50, 60]), Some([160, 170, 180])], false));

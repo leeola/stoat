@@ -2432,8 +2432,7 @@ fn edit_layer(
         stamp,
         notes,
         grounds: anchored_grounds(spans, snapshot),
-        signs: Vec::new(),
-        replaces: false,
+        ..MarkLayer::default()
     }
 }
 

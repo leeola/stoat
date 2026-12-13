@@ -35,7 +35,7 @@ use ratatui::{
 use std::{borrow::Cow, ops::Range};
 use stoat_state::{
     display_map::{BlockRowKind, DEFAULT_TAB_SIZE, DisplaySnapshot, GutterNumbering},
-    line_marks::{self, LineMarks, MarkLayer, NoteKind},
+    line_marks::{self, LineMarks, MarkLayer, NoteKind, SignKind},
     structured::ListTailFold,
     theme::{Theme, TypeRole, scope},
 };
@@ -218,10 +218,11 @@ pub(crate) fn noted_lines(
 }
 
 /// The rows in display rows `rows` of `snapshot` that show a byte of a sign
-/// of `layers`, sorted, each once.
+/// of `layers`, sorted, each once with the kind of its sign.
 ///
 /// Under `line:column` numbering a row is a display row, and otherwise a
-/// buffer line, as the gutter keys its severity marks.
+/// buffer line, as the gutter keys its severity marks. A row that signs of
+/// several layers mark takes the kind of the last of those layers.
 ///
 /// Costs a binary search over each layer's signs for each range of bytes
 /// `rows` show, with an anchor resolve a step, then two resolves for each
@@ -230,7 +231,7 @@ pub(crate) fn sign_rows(
     layers: &[&MarkLayer],
     snapshot: &DisplaySnapshot,
     rows: Range<u32>,
-) -> Vec<u32> {
+) -> Vec<(u32, SignKind)> {
     let buffer = snapshot.buffer_snapshot();
     let rope = buffer.rope();
     let by_display_row = snapshot.gutter_numbering() == GutterNumbering::LineColumn;
@@ -244,7 +245,7 @@ pub(crate) fn sign_rows(
 
     let mut signed = Vec::new();
     for bytes in visible_byte_ranges(snapshot, rows.start, rows.end) {
-        for layer in layers {
+        for (index, layer) in layers.iter().enumerate() {
             let first = layer
                 .signs
                 .partition_point(|span| buffer.resolve_anchor(&span.end) <= bytes.start);
@@ -254,13 +255,21 @@ pub(crate) fn sign_rows(
                 if start >= end {
                     break;
                 }
-                signed.extend(row_of(start)..=row_of(end - 1));
+                signed.extend((row_of(start)..=row_of(end - 1)).map(|row| (row, index)));
             }
         }
     }
     signed.sort_unstable();
-    signed.dedup();
-    signed
+
+    let mut kinds: Vec<(u32, SignKind)> = Vec::with_capacity(signed.len());
+    for (row, index) in signed {
+        let kind = layers[index].sign;
+        match kinds.last_mut() {
+            Some(last) if last.0 == row => last.1 = kind,
+            _ => kinds.push((row, kind)),
+        }
+    }
+    kinds
 }
 
 /// Paint each of `notes` after the end of its line, on the line's last row in
@@ -768,7 +777,7 @@ pub(crate) fn row_end_of(snapshot: &DisplaySnapshot, offset: usize) -> u32 {
 
 #[cfg(test)]
 mod tests {
-    use super::{noted_lines, notes_in_view, paint_grounds, paint_guides, paint_notes};
+    use super::{noted_lines, notes_in_view, paint_grounds, paint_guides, paint_notes, sign_rows};
     use ratatui::{
         buffer::{Buffer, Cell},
         layout::Rect,
@@ -780,7 +789,7 @@ mod tests {
         buffer::{BufferId, TextBuffer},
         display_map::{DisplaySnapshot, GutterNumbering, InlayKind},
         editor_state::EditorState,
-        line_marks::{LineMarks, LineNote, NoteKind},
+        line_marks::{LineMarks, LineNote, MarkLayer, NoteKind, SignKind},
         picker::RowMetrics,
         theme::Theme,
         theme_colors,
@@ -1211,6 +1220,45 @@ mod tests {
         assert_eq!(
             [true, false].map(|by_display_row| noted_lines(&notes, by_display_row, &snapshot)),
             [vec![0, 1], vec![0, 1, 2]],
+        );
+    }
+
+    /// A row that the signs of two layers mark takes the kind of the later
+    /// layer, whichever kind that is, and a row one layer marks keeps its
+    /// kind.
+    #[test]
+    fn a_row_two_layers_sign_takes_the_later_layer_s_kind() {
+        let mut editor = editor_of("a\nb\nc\n");
+        let snapshot = editor.display_map.snapshot();
+        let layer = |sign, lines: [usize; 2]| {
+            let buffer = snapshot.buffer_snapshot();
+            let span = |line: usize| {
+                buffer.anchor_at(line * 2, Bias::Right)..buffer.anchor_at(line * 2 + 1, Bias::Left)
+            };
+            MarkLayer {
+                signs: lines.map(span).to_vec(),
+                sign,
+                ..MarkLayer::default()
+            }
+        };
+        let moved = layer(SignKind::Moved, [0, 1]);
+        let written = layer(SignKind::Written, [1, 2]);
+        let rows = |layers: &[&MarkLayer]| sign_rows(layers, &snapshot, 0..3);
+
+        assert_eq!(
+            [rows(&[&moved, &written]), rows(&[&written, &moved])],
+            [
+                vec![
+                    (0, SignKind::Moved),
+                    (1, SignKind::Written),
+                    (2, SignKind::Written)
+                ],
+                vec![
+                    (0, SignKind::Moved),
+                    (1, SignKind::Moved),
+                    (2, SignKind::Written)
+                ],
+            ],
         );
     }
 
