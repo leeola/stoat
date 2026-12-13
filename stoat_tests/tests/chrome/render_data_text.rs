@@ -2125,6 +2125,46 @@ fn a_filter_alone_reads_filtered() {
     );
 }
 
+/// The Value Menu open on the first order's tier over a filtered file leaves
+/// the status row reading the query's words and count, then the picked
+/// value's path and the text cursor's place, as the StructQueryMenu board
+/// draws it. The mode chip reads normal, the mode the menu's keys are bound
+/// in. The row is 160 wide, so it holds every part.
+#[test]
+fn the_status_row_keeps_the_text_path_under_a_value_menu() {
+    let mut h = hosted_in_pixels_of(160, PAID);
+    open_value_menu(&mut h, orders_offset("\"gold\""));
+
+    assert_eq!(
+        (mode_word(&h), status_tail(&h)),
+        (
+            "NOR".to_string(),
+            reshaped_tail("filtered", "2 of 3", &[], ["$[0].customer.tier", "2:77"]),
+        ),
+    );
+}
+
+/// The query holding the keys leaves the status row reading the text's path
+/// and its cursor's place, while the mode chip reads the query editor's insert
+/// mode. The text's cursor moves onto the first order's tier under the query,
+/// so the row reads the path the pumps find for the text there.
+#[test]
+fn the_status_row_keeps_the_text_position_while_the_query_has_the_keys() {
+    let mut h = in_pixels(160, "orders.json", ORDERS_JSON.as_bytes());
+    host_query(&mut h, PAID);
+    put_cursor(&mut h, orders_offset("\"gold\""));
+    h.type_keys("i");
+    h.snapshot();
+
+    assert_eq!(
+        (mode_word(&h), status_tail(&h)),
+        (
+            "INS".to_string(),
+            reshaped_tail("filtered", "2 of 3", &[], ["$[0].customer.tier", "2:77"]),
+        ),
+    );
+}
+
 /// A modified reshaped file reads the modified mark and what a save would
 /// write after its query's words and count. The row is 160 wide, so it holds
 /// every part.
@@ -3771,13 +3811,23 @@ fn orders_offset(needle: &str) -> usize {
 /// Puts the cursor of `h`'s focused text on byte `offset`, opens the Value
 /// Menu there, and paints a frame.
 fn open_value_menu(h: &mut TestHarness, offset: usize) {
-    let editor = app::focused_editor_mut(&mut h.stoat).expect("a focused editor");
+    put_cursor(h, offset);
+    h.type_keys("space v");
+    h.snapshot();
+}
+
+/// Puts the cursor of the text that `h`'s focused pane shows on byte
+/// `offset`, whichever editor holds the keys.
+fn put_cursor(h: &mut TestHarness, offset: usize) {
+    let ws = h.stoat.active_workspace_mut();
+    let View::Editor(id) = ws.panes.pane(ws.panes.focus()).view else {
+        panic!("the focused pane shows no text");
+    };
+    let editor = &mut ws.editors[id];
     let snapshot = editor.display_map.snapshot();
     editor
         .selections
         .set_block_cursor(offset, snapshot.buffer_snapshot());
-    h.type_keys("space v");
-    h.snapshot();
 }
 
 /// The box of each panel of `h`'s scene filled in [`RAISED`], as its left and
@@ -4217,12 +4267,29 @@ fn strip_run_nudges(h: &TestHarness, area: Rect) -> Vec<[i16; 2]> {
 }
 
 /// The text runs that `h`'s scene sets on its status row after the file's
-/// name, left to right, each as its text without its pads and its color.
+/// name, as [`status_row_runs`] reads them.
 ///
 /// The row's first runs are the mode chip's, the workspace's, the Data View
-/// chip's, and the name's directory, stem, and extension. A run of a pad
-/// alone, such as the one that closes the diagnostic counts, is left out.
+/// chip's, and the name's directory, stem, and extension.
 fn status_tail(h: &TestHarness) -> Vec<(String, [u8; 3])> {
+    status_row_runs(h).into_iter().skip(6).collect()
+}
+
+/// The word of `h`'s mode chip, the first run of its status row.
+fn mode_word(h: &TestHarness) -> String {
+    let (word, _) = status_row_runs(h)
+        .into_iter()
+        .next()
+        .expect("a run on the status row");
+    word
+}
+
+/// The text runs that `h`'s scene sets on its status row, left to right, each
+/// as its text without its pads and its color.
+///
+/// A run of a pad alone, such as the one that closes the diagnostic counts, is
+/// left out.
+fn status_row_runs(h: &TestHarness) -> Vec<(String, [u8; 3])> {
     let row = (h.rendered_buffer().area.bottom() - 1) as i16 * 16;
     let mut runs: Vec<_> = unbatched(decode_stream(&h.stoat.apc_scene.all_bytes()))
         .into_iter()
@@ -4235,7 +4302,6 @@ fn status_tail(h: &TestHarness) -> Vec<(String, [u8; 3])> {
         .collect();
     runs.sort_by_key(|&(col, ..)| col);
     runs.into_iter()
-        .skip(6)
         .map(|(_, text, color)| (text, color))
         .collect()
 }
