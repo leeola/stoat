@@ -744,10 +744,54 @@ fn a_block_below_the_last_row_shows_once_through_an_insert_and_an_edit() {
     }
 }
 
+/// An inlay's newline can open a row in a line, and a block below the line
+/// stands under that row too.
+///
+/// The last two cases hide the break between the two lines. A layout draws one
+/// of its own in its place, which ends the line as the hidden one did. Without
+/// one, the next line shares the last row and the block stands under both.
+#[test]
+fn a_block_below_a_line_stands_under_the_rows_an_inlay_opens_in_it() {
+    let rows = |below: u32, (offset, text): (usize, &str), break_hidden: bool| {
+        let mut map = create_display_map("abc\nxyz");
+        let inlay = hint_at(&map, offset, text);
+        map.splice_inlays(Vec::new(), vec![inlay]);
+        if break_hidden {
+            let line_break = Point::new(0, 3)..Point::new(1, 0);
+            map.fold_with(vec![(line_break, empty_placeholder())]);
+        }
+        map.snapshot();
+
+        map.insert_blocks(vec![BlockProperties::from_text(
+            BlockPlacement::Below(below),
+            vec!["block".to_string()],
+            BlockStyle::Fixed,
+        )]);
+        display_rows(&mut map)
+    };
+
+    assert_eq!(
+        [
+            rows(0, (1, "\n  "), false),
+            rows(0, (3, ":\nhint"), false),
+            rows(1, (7, ":\nhint"), false),
+            rows(0, (3, "\n  "), true),
+            rows(0, (1, "\n  "), true),
+        ],
+        [
+            vec!["a", "  bc", "block", "xyz"],
+            vec!["abc:", "hint", "block", "xyz"],
+            vec!["abc", "xyz:", "hint", "block"],
+            vec!["abc", "block", "  xyz"],
+            vec!["a", "  bcxyz", "block"],
+        ],
+    );
+}
+
 /// A block shows once, in its place, when a change meets the rows beside it.
 ///
-/// A fold that joins lines, a hint that breaks one, and a typed newline each
-/// move the place of a block whose own row no edit covers.
+/// A fold that joins lines, a hint that breaks one, and an edit that moves a
+/// line break each move the place of a block whose own row no edit covers.
 #[test]
 fn a_block_beside_a_changed_row_shows_once() {
     enum Change {
@@ -755,7 +799,7 @@ fn a_block_beside_a_changed_row_shows_once() {
         /// Newline hints at these places, in place of any before them.
         Break(&'static [(u32, u32)]),
         Fold(Range<(u32, u32)>),
-        Type(usize, &'static str),
+        Edit(Range<usize>, &'static str),
     }
 
     let above = |row| Change::Block(BlockPlacement::Above(row));
@@ -769,7 +813,7 @@ fn a_block_beside_a_changed_row_shows_once() {
             vec!["ad", "block0", "block1", "ef", "gh"],
         ),
         (
-            vec![near(0), above(1), Change::Type(2, "\n")],
+            vec![near(0), above(1), Change::Edit(2..2, "\n")],
             vec!["ab", "block0", "", "block1", "cd", "ef", "gh"],
         ),
         (
@@ -803,6 +847,29 @@ fn a_block_beside_a_changed_row_shows_once() {
         (
             vec![above(1), hide(1, 2), Change::Break(&[(0, 1)])],
             vec!["a", "b", "block1", "gh"],
+        ),
+        (
+            vec![below(0), Change::Break(&[(1, 1)]), Change::Edit(2..3, "")],
+            vec!["abc", "d", "block0", "ef", "gh"],
+        ),
+        (
+            vec![
+                near(0),
+                below(0),
+                Change::Break(&[(0, 2)]),
+                Change::Edit(1..1, "\n"),
+            ],
+            vec!["a", "block0", "block1", "b", "", "cd", "ef", "gh"],
+        ),
+        (
+            vec![
+                below(0),
+                below(1),
+                Change::Fold((0, 1)..(1, 1)),
+                Change::Break(&[(1, 2)]),
+                Change::Edit(1..4, "q\nq"),
+            ],
+            vec!["aq", "block0", "block1", "qd", "", "ef", "gh"],
         ),
     ] {
         let shared = Arc::new(RwLock::new(TextBuffer::with_text(
@@ -839,8 +906,8 @@ fn a_block_beside_a_changed_row_shows_once() {
                     let range = Point::new(start.0, start.1)..Point::new(end.0, end.1);
                     map.fold_with(vec![(range, empty_placeholder())]);
                 },
-                Change::Type(offset, text) => {
-                    shared.write().expect("poisoned").edit(offset..offset, text);
+                Change::Edit(range, text) => {
+                    shared.write().expect("poisoned").edit(range, text);
                 },
             }
             rows = display_rows(&mut map);

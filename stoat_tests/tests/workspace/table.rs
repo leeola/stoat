@@ -1088,6 +1088,36 @@ fn view_format_lays_the_shown_records_out() {
     assert_eq!(texts, FORMATTED_PAID.map(laid));
 }
 
+/// An array that closes on its last record's line shows no brackets, so the
+/// row that counts the lines hidden past the last record shown ends the text.
+/// It stands under every row View Format lays that record out on, and `k`
+/// steps from the record's last row to the one above it.
+#[test]
+fn the_tail_row_stands_under_the_rows_a_record_is_laid_out_on() {
+    let pad = "x".repeat(60);
+    let record = |n| format!("  {{\"n\": {n},\n   \"pad\": \"{pad}\"}}");
+    let text = format!("[\n{},\n{}]\n", record(0), record(1));
+    let (mut h, editor, _) = hosted_over("padded.json", &text, "filter n == 0");
+    h.resize(160, 30);
+    h.advance_clock(table::TABLE_RUN_DEBOUNCE);
+    h.type_keys("Escape space T v");
+    let texts: Vec<String> = text_rows(&mut h, editor)
+        .into_iter()
+        .map(|(_, text)| text)
+        .collect();
+    let rows = ["g e", "k"].map(|keys| {
+        h.type_keys(keys);
+        editor::focused_cursor_point(&mut h.stoat)
+    });
+
+    let pad_row = format!("    \"pad\": \"{pad}\"");
+    let mut laid: Vec<String> = ["  {   $[0]", "    \"n\": 0,", &pad_row, "  },"]
+        .map(|line| format!(" {}", guided(line)))
+        .into();
+    laid.push(hidden_row("2 hidden \u{b7} lines 4\u{2013}5").1);
+    assert_eq!((texts, rows), (laid, [Point::new(2, 74), Point::new(2, 3)]));
+}
+
 /// The frame a reshape lands in draws its records as they stay, both as a run
 /// ends and as the query clears. The first query runs under View Format and
 /// the second as written, once the same keys have turned the layout off.

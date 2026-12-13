@@ -1253,17 +1253,27 @@ pub struct InlayPointCursor<'a> {
 impl InlayPointCursor<'_> {
     /// Inlay position of `buffer_point`, carrying the cursor between calls.
     ///
+    /// An inlay takes no room in the buffer, so a point that holds one has a
+    /// position on each side of it. `Bias::Left` answers the one ahead of
+    /// every inlay there, and `Bias::Right` the one past them.
+    ///
     /// Ascending points are what this exists for, and they cost one forward
     /// step. A point behind the cursor is answered by seeking from the root
     /// instead, which is the same work a fresh cursor would do. Callers that
     /// mostly ascend still have a reason to hand back an occasional earlier
     /// point, so refusing one would push the cost of a whole second pass onto
     /// them.
-    pub fn map(&mut self, buffer_point: Point) -> InlayPoint {
-        if self.cursor.did_seek() && buffer_point >= self.cursor.start().0 {
-            self.cursor.seek_forward(&buffer_point, Bias::Right);
+    pub fn map(&mut self, buffer_point: Point, bias: Bias) -> InlayPoint {
+        // A cursor that starts on the point can have passed the inlays there,
+        // and the position ahead of them is behind it.
+        let ahead = match bias {
+            Bias::Left => buffer_point > self.cursor.start().0,
+            Bias::Right => buffer_point >= self.cursor.start().0,
+        };
+        if self.cursor.did_seek() && ahead {
+            self.cursor.seek_forward(&buffer_point, bias);
         } else {
-            self.cursor.seek(&buffer_point, Bias::Right);
+            self.cursor.seek(&buffer_point, bias);
         }
         let start = self.cursor.start();
         match self.cursor.item() {
@@ -1427,6 +1437,25 @@ mod tests {
                 "hint at byte {at} of {content:?}"
             );
         }
+    }
+
+    /// The cursor answers either side of a hint, whether it steps forward to the
+    /// hint or has already read past it.
+    #[test]
+    fn the_point_cursor_answers_either_side_of_a_hint() {
+        let snapshot = make_snapshot_with_inlays("abcd", vec![(Point::new(0, 2), "XY".into())]);
+        let mut cursor = snapshot.inlay_point_cursor();
+
+        let columns = [
+            (1, Bias::Left),
+            (2, Bias::Left),
+            (2, Bias::Right),
+            (2, Bias::Left),
+            (3, Bias::Left),
+        ]
+        .map(|(column, bias)| cursor.map(Point::new(0, column), bias).column());
+
+        assert_eq!(columns, [1, 2, 4, 2, 5]);
     }
 
     #[test]

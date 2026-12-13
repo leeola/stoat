@@ -739,15 +739,26 @@ impl BlockMap {
                 BlockPlacement::Near(_) => BlockPlacement::Near(start),
                 BlockPlacement::Replace { .. } => BlockPlacement::Replace { start, end },
             };
-            if placement == block.placement {
-                continue;
-            }
-
             // A block that only shifted is carried by the transform trees'
             // own prefix and suffix relocation, so it needs no rebuild region.
             // Only a collapsed endpoint changed position relative to the text.
             if needs_touch[i * 2] || needs_touch[i * 2 + 1] {
                 self.touched_placements.push(placement);
+
+                // The last line of the replacement keeps the rows that follow
+                // the edit, which no wrap edit covers. A block below the last
+                // replaced line stands at their end in the old tree.
+                if let BlockPlacement::Below(row) = block.placement {
+                    let next_line = buffer_row_edits.old_to_new(row + 1);
+                    if next_line > start + 1 {
+                        self.touched_placements
+                            .push(BlockPlacement::Below(next_line - 1));
+                    }
+                }
+            }
+
+            if placement == block.placement {
+                continue;
             }
 
             *block = Arc::new(CustomBlock {
@@ -796,7 +807,7 @@ impl BlockMap {
         // placements name the post-edit buffer, so they compose onto the wrap
         // patch rather than into it.
         if !self.touched_placements.is_empty() {
-            let line_count = wrap_snapshot.line_count();
+            let last_row = wrap_snapshot.line_count().saturating_sub(1);
             let fold_snapshot = wrap_snapshot.fold_snapshot();
             let mut inlay_cursor = fold_snapshot.inlay_snapshot().inlay_point_cursor();
             let mut fold_cursor = fold_snapshot.fold_point_cursor();
@@ -807,7 +818,7 @@ impl BlockMap {
                 .map(|placement| {
                     let placement = resolve_block_placement(
                         placement,
-                        line_count,
+                        &wrap_snapshot,
                         &mut inlay_cursor,
                         &mut fold_cursor,
                         &mut wrap_cursor,
@@ -817,7 +828,7 @@ impl BlockMap {
                     // stays inside the wrap text, which the sync walks by
                     // seeking, and the region over the last row owns the
                     // blocks on the text's end.
-                    let start = placement.start_wrap_row().min(line_count.saturating_sub(1));
+                    let start = placement.start_wrap_row().min(last_row);
                     start..start + placement.input_rows().max(1)
                 })
                 .collect();
@@ -1536,17 +1547,17 @@ fn sort_and_dedup_blocks(blocks: &mut Vec<(ResolvedPlacement, &Block)>) {
 
 /// Where a block at `placement` sits in wrap space.
 ///
-/// A replacement is held to the rows `wrap_line_count` says exist. Its span is
-/// the only placement that consumes input, so a span running past the last row
-/// would build a transform tree claiming more rows than the document has, which
-/// the builders reject on their way out.
+/// A replacement is held to the rows `wrap_snapshot` has. Its span is the only
+/// placement that consumes input, so a span running past the last row would
+/// build a transform tree claiming more rows than the document has, which the
+/// builders reject on their way out.
 ///
 /// Kept as a bound rather than an assumption. Nothing known reaches past the
 /// last row today, and a resolution that did would otherwise surface as a
 /// tree-extent mismatch with no mention of the placement that caused it.
 fn resolve_block_placement(
     placement: BlockPlacement,
-    wrap_line_count: u32,
+    wrap_snapshot: &WrapSnapshot,
     inlay_cursor: &mut InlayPointCursor<'_>,
     fold_cursor: &mut FoldPointCursor<'_>,
     wrap_cursor: &mut WrapPointCursor<'_>,
@@ -1556,38 +1567,28 @@ fn resolve_block_placement(
                    fold_cursor: &mut FoldPointCursor<'_>,
                    wrap_cursor: &mut WrapPointCursor<'_>|
      -> u32 {
-        let inlay_point = inlay_cursor.map(Point::new(buffer_row, 0));
+        let inlay_point = inlay_cursor.map(Point::new(buffer_row, 0), Bias::Right);
         let fold_point = fold_cursor.map(inlay_point, Bias::Right);
         let tab_point = TabPoint::new(fold_point.row(), fold_point.column());
         wrap_cursor.map(tab_point).row()
-    };
-
-    // The next tab row's first wrap row is the row past every wrap row of this
-    // one. One past this row's own first wrap row splits a soft-wrapped line
-    // and puts the block between its first row and its continuations.
-    let map_row_after = |buffer_row: u32,
-                         inlay_cursor: &mut InlayPointCursor<'_>,
-                         fold_cursor: &mut FoldPointCursor<'_>,
-                         wrap_cursor: &mut WrapPointCursor<'_>|
-     -> u32 {
-        let inlay_point = inlay_cursor.map(Point::new(buffer_row, 0));
-        let fold_point = fold_cursor.map(inlay_point, Bias::Right);
-        let next_row = TabPoint::new(fold_point.row() + 1, 0);
-        wrap_cursor.map(next_row).row()
     };
 
     match placement {
         BlockPlacement::Above(row) => {
             ResolvedPlacement::Above(map_row(row, inlay_cursor, fold_cursor, wrap_cursor))
         },
-        BlockPlacement::Below(row) => {
-            ResolvedPlacement::Below(map_row_after(row, inlay_cursor, fold_cursor, wrap_cursor))
-        },
+        BlockPlacement::Below(row) => ResolvedPlacement::Below(wrap_row_after_buffer_row(
+            row,
+            wrap_snapshot,
+            inlay_cursor,
+            fold_cursor,
+            wrap_cursor,
+        )),
         BlockPlacement::Near(row) => {
             ResolvedPlacement::Near(map_row(row, inlay_cursor, fold_cursor, wrap_cursor) + 1)
         },
         BlockPlacement::Replace { start, end } => {
-            let last_row = wrap_line_count.saturating_sub(1);
+            let last_row = wrap_snapshot.line_count().saturating_sub(1);
             let start_wrap = map_row(start, inlay_cursor, fold_cursor, wrap_cursor).min(last_row);
             let end_wrap = map_row(end, inlay_cursor, fold_cursor, wrap_cursor).min(last_row);
             ResolvedPlacement::Replace {
@@ -1596,6 +1597,42 @@ fn resolve_block_placement(
             }
         },
     }
+}
+
+/// The wrap row just past every wrap row of buffer row `buffer_row`, where a
+/// block placed below it sits.
+///
+/// That is the row the next line opens, one past the end when the row is the
+/// last. A fold or a layout can draw the next line on this one's last row, and
+/// the block then stands under the row they share.
+fn wrap_row_after_buffer_row(
+    buffer_row: u32,
+    wrap_snapshot: &WrapSnapshot,
+    inlay_cursor: &mut InlayPointCursor<'_>,
+    fold_cursor: &mut FoldPointCursor<'_>,
+    wrap_cursor: &mut WrapPointCursor<'_>,
+) -> u32 {
+    let buffer = wrap_snapshot.buffer_snapshot();
+    if buffer_row + 1 >= buffer.line_count() {
+        return wrap_snapshot.line_count();
+    }
+
+    // An inlay's newline can open a row anywhere in the line, so only the
+    // line's end tells its last row. An inlay at that end is left out, because
+    // a layout's newline there opens the next line's row and not one of this
+    // line's. The next line's start accounts for a newline that does.
+    let mut fold_row = |point| {
+        let inlay_point = inlay_cursor.map(point, Bias::Left);
+        fold_cursor.map(inlay_point, Bias::Right).row()
+    };
+    let last_row = fold_row(Point::new(buffer_row, buffer.rope().line_len(buffer_row)));
+    let next_line = fold_row(Point::new(buffer_row + 1, 0));
+
+    // The next tab row's first wrap row is past every wrap row of this one.
+    // One past this row's own first wrap row splits a soft-wrapped line and
+    // puts the block between its first row and its continuations.
+    let row_after = TabPoint::new(next_line.max(last_row + 1), 0);
+    wrap_cursor.map(row_after).row()
 }
 
 /// Merge two lists already ordered by placement start row into one.
@@ -1639,7 +1676,8 @@ fn merge_by_start_row(existing: Vec<Block>, added: Vec<Block>) -> Vec<Block> {
 /// keeps its position relative to the text around it, which the transform trees
 /// below reproduce on their own by relocating whole prefixes and suffixes. A
 /// collapsed row does not. Where it used to sit no longer exists, so whatever
-/// caches its position has to be told.
+/// caches its position has to be told. An edit that puts one row in place of
+/// one row collapses none, since the row it covers is still that row.
 fn carry_rows(rows: &mut [u32], needs_touch: &mut [bool], edits: &Patch<u32>) {
     let mut delta: i64 = 0;
     let mut i = 0;
@@ -1651,7 +1689,7 @@ fn carry_rows(rows: &mut [u32], needs_touch: &mut [bool], edits: &Patch<u32>) {
         }
         while i < rows.len() && rows[i] < edit.old.end {
             rows[i] = edit.new.start;
-            needs_touch[i] = true;
+            needs_touch[i] = edit.old.len() > 1 || edit.new.len() > 1;
             i += 1;
         }
         // Assigned, not accumulated. A patch states new ranges in
@@ -1776,7 +1814,7 @@ fn sync_incremental(
                 .filter_map(|(offset, b)| {
                     let placement = resolve_block_placement(
                         b.placement(),
-                        wrap_line_count,
+                        wrap_snapshot,
                         &mut inlay_cursor,
                         &mut fold_cursor,
                         &mut wrap_cursor,
@@ -1893,7 +1931,7 @@ fn build_transforms(
         keyed_blocks.push((
             resolve_block_placement(
                 b.placement(),
-                wrap_line_count,
+                wrap_snapshot,
                 &mut inlay_cursor,
                 &mut fold_cursor,
                 &mut wrap_cursor,
@@ -2257,7 +2295,8 @@ mod tests {
 
     /// A touch is what turns a block into a rebuilt region, so an edit that only
     /// slides blocks must produce none. Only a block whose anchor row the edit
-    /// replaced has moved relative to the text, and that one still touches.
+    /// replaced has moved relative to the text, and that one still touches. A
+    /// row that one row takes the place of has not moved.
     #[test]
     fn only_a_collapsed_block_is_touched() {
         let shift = Patch::new(vec![stoat_text::patch::Edit {
@@ -2268,6 +2307,16 @@ mod tests {
             old: 8..12,
             new: 8..9,
         }]);
+        let retype = Patch::new(vec![
+            stoat_text::patch::Edit {
+                old: 10..11,
+                new: 10..11,
+            },
+            stoat_text::patch::Edit {
+                old: 12..14,
+                new: 12..13,
+            },
+        ]);
 
         let touched_by = |edits: &Patch<u32>| {
             let mut block_map = BlockMap::new();
@@ -2281,10 +2330,15 @@ mod tests {
         };
 
         assert_eq!(
-            (touched_by(&shift), touched_by(&collapse)),
-            (0, 1),
+            (
+                touched_by(&shift),
+                touched_by(&collapse),
+                touched_by(&retype)
+            ),
+            (0, 1, 0),
             "three rows inserted above both blocks touches neither; \
-             replacing rows 8..12 collapses the block anchored at 10",
+             replacing rows 8..12 collapses the block anchored at 10; \
+             retyping row 10 beside a join below it touches neither",
         );
     }
 
