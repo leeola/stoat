@@ -1635,6 +1635,121 @@ fn a_set_preview_leaves_the_buffer_untouched() {
     );
 }
 
+/// Enter over a `set`'s preview writes both paid orders' statuses into the
+/// file, takes the `set` out of the query, and gives the keys back to the
+/// text, where one `u` takes both writes back.
+#[test]
+fn enter_writes_the_preview_as_one_undo() {
+    let (mut h, editor, buffer) = reshaped(SHIPPED);
+    let written = after_keys(&mut h, editor, buffer, "Enter");
+    h.type_keys("u");
+    let shipped = ORDERS_JSON.replace("\"paid\"", "\"shipped\"");
+
+    assert_eq!(
+        (written, buffer_text(&h, buffer)),
+        (
+            left_as(&shipped, PAID, TableFocus::Grid, Some("wrote 2 edits")),
+            ORDERS_JSON.to_string(),
+        ),
+    );
+}
+
+/// Enter over the preview of a file that changed since the run writes nothing
+/// and refuses the run with `E-stale`, which the query's head reads, leaving
+/// the keys in the query.
+#[test]
+fn enter_refuses_a_stale_preview() {
+    let (mut h, editor, buffer) = reshaped(SHIPPED);
+    {
+        let ws = h.stoat.active_workspace();
+        let file = ws.buffers.get(buffer).expect("the file");
+        file.write().expect("poisoned").edit(0..0, " ");
+    }
+    let refused = after_keys(&mut h, editor, buffer, "Enter");
+    let refusal = hosted_table(&h, editor)
+        .refusal()
+        .map(|refusal| (refusal.code.as_str(), refusal.message.as_str()));
+
+    assert_eq!(
+        (refused, refusal),
+        (
+            left_as(&format!(" {ORDERS_JSON}"), SHIPPED, TableFocus::Query, None),
+            Some((
+                "E-stale",
+                "the file changed since the preview \u{b7} run the query again"
+            )),
+        ),
+    );
+}
+
+/// Enter over the preview of a file the editor cannot write back writes
+/// nothing and says why.
+#[test]
+fn enter_refuses_a_read_only_buffer() {
+    let (mut h, editor, buffer) = reshaped(SHIPPED);
+    h.stoat
+        .active_workspace_mut()
+        .buffers
+        .set_read_only(buffer, Some(ReadOnly::Permission));
+
+    assert_eq!(
+        after_keys(&mut h, editor, buffer, "Enter"),
+        left_as(ORDERS_JSON, SHIPPED, TableFocus::Query, Some("read only")),
+    );
+}
+
+/// Enter writes nothing and says so over a query with no `set`, and over a
+/// query typed since its run, whose preview is another query's writes.
+#[test]
+fn enter_without_a_current_preview_writes_nothing() {
+    let (mut h, editor, buffer) = reshaped(PAID);
+    let plain = after_keys(&mut h, editor, buffer, "Enter");
+    let (mut h, editor, buffer) = reshaped(SHIPPED);
+    write_query(&h, editor, VOIDED);
+    let retyped = after_keys(&mut h, editor, buffer, "Enter");
+
+    let nothing = |query| {
+        left_as(
+            ORDERS_JSON,
+            query,
+            TableFocus::Query,
+            Some("nothing to apply"),
+        )
+    };
+    assert_eq!([plain, retyped], [nothing(PAID), nothing(VOIDED)]);
+}
+
+/// Escape over a `set`'s preview takes the `set` out of the query and keeps
+/// the keys there. The file keeps its text, and the filter left in the query
+/// shapes the text once it runs.
+#[test]
+fn escape_discards_the_preview_and_keeps_the_query_focus() {
+    let (mut h, editor, buffer) = reshaped(SHIPPED);
+    let discarded = after_keys(&mut h, editor, buffer, "Escape");
+    h.advance_clock(table::TABLE_RUN_DEBOUNCE);
+    h.settle();
+
+    assert_eq!(
+        (discarded, text_rows(&mut h, editor)),
+        (
+            left_as(ORDERS_JSON, PAID, TableFocus::Query, None),
+            paid_rows()
+        ),
+    );
+}
+
+/// Tab over a `set`'s preview gives the keys to the text and leaves the
+/// query and its preview standing.
+#[test]
+fn tab_over_a_preview_gives_the_keys_to_the_text() {
+    let (mut h, editor, buffer) = reshaped(SHIPPED);
+
+    assert_eq!(
+        after_keys(&mut h, editor, buffer, "Tab"),
+        left_as(ORDERS_JSON, SHIPPED, TableFocus::Grid, None),
+    );
+}
+
 /// A reshaped array of more than 200 items draws none of its list tail's
 /// notes, since the tail's fold hides nothing while each kept record shows.
 /// The opening line reads the reshaped array's own note and the closing line
@@ -2141,6 +2256,33 @@ fn hosted_table(h: &TestHarness, editor: EditorId) -> &TableState {
     let ws = h.stoat.active_workspace();
     let id = table::hosted(ws, editor).expect("a hosted table");
     &ws.tables[id]
+}
+
+/// The text of a file and of the query hosted over it, the hosted table's
+/// focus, and the status, as a key leaves them.
+type Left = (String, String, TableFocus, Option<String>);
+
+/// Types `keys` over the query hosted behind `editor`, the text of the file
+/// `buffer`, and answers what [`Left`] reads.
+fn after_keys(h: &mut TestHarness, editor: EditorId, buffer: BufferId, keys: &str) -> Left {
+    h.type_keys(keys);
+    let table = hosted_table(h, editor);
+    (
+        buffer_text(h, buffer),
+        buffer_text(h, table.query_buffer),
+        table.focus,
+        h.stoat.pending_message.clone(),
+    )
+}
+
+/// The [`Left`] of a file holding `file` under a query holding `query`.
+fn left_as(file: &str, query: &str, focus: TableFocus, status: Option<&str>) -> Left {
+    (
+        file.to_string(),
+        query.to_string(),
+        focus,
+        status.map(str::to_string),
+    )
 }
 
 /// [`hosted_query`] in a window wide enough for [`ORDERS_JSON`]'s lines,

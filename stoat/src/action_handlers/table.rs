@@ -3,16 +3,21 @@
 
 use crate::{
     TextBuffer,
-    action_handlers::pane,
+    action_handlers::{
+        data::{self, READ_ONLY},
+        pane,
+    },
     app::{Stoat, UpdateEffect},
     data_view::{DataKind, Presentation},
     input_view::{InputView, SubmitTarget},
     kit::{
-        check, chip,
+        check,
+        chip::{self, ChipKind},
         diag::Severity,
         doc::csv,
         edit::{self, TextEdit},
         shape,
+        span::Span,
         syntax::{ast::Query, format, parser},
         value::Value,
     },
@@ -47,6 +52,10 @@ const ONE_VIEW: &str = "one view for this file";
 /// The status of the query key on a focus with no table and no Structured Text
 /// in Data View to host a query.
 const NO_QUERY: &str = "no query for this file";
+
+/// The status of the apply key on a query whose last run previews no edits of
+/// its file.
+const NOTHING_TO_APPLY: &str = "nothing to apply";
 
 /// Switch the focused CSV or TSV file between its table and its text, or open
 /// a table view over the focused JSON, NDJSON, RON, or YAML file's editor and
@@ -868,6 +877,101 @@ pub(super) fn accept_menu(stoat: &mut Stoat) -> UpdateEffect {
         (_, Some(step)) => write_query(stoat, |text, query| Ok(edit::add_step(text, query, &step))),
         (_, None) => UpdateEffect::Redraw,
     }
+}
+
+/// Write the edits that the `set` ending the focused query previews in its
+/// file's text into the file as one undo step, take the `set` out of the
+/// query, and give the keys back to the text.
+///
+/// The status then reads `wrote` and the count of the writes, as the query's
+/// head counts them. One `u` in the text takes every write back, and the rest
+/// of the query runs again over the written text.
+///
+/// A query whose last run previews no edits and a read-only file each set a
+/// status that says so. A file that changed since the run refuses the run with
+/// `E-stale`, which the query's head reads under its lines. None of them
+/// writes, and the keys stay in the query.
+///
+/// See also:
+/// - [`TableState::previewed_write`] for the preview an apply takes.
+pub(super) fn apply_writes(stoat: &mut Stoat) -> UpdateEffect {
+    let ws = stoat.active_workspace();
+    let Some(id) = table::query_table_id(ws) else {
+        return UpdateEffect::None;
+    };
+    let table = &ws.tables[id];
+    let write = table
+        .previewed_write(&ws.buffers)
+        .filter(|write| !write.writes.is_empty());
+    let file = table
+        .source
+        .buffer()
+        .and_then(|buffer| ws.buffers.get(buffer).map(|source| (buffer, source)));
+    let (Some(write), Some((buffer, source))) = (write, file) else {
+        stoat.set_status(NOTHING_TO_APPLY);
+        return UpdateEffect::Redraw;
+    };
+    if ws.buffers.read_only(buffer).is_some() {
+        stoat.set_status(READ_ONLY);
+        return UpdateEffect::Redraw;
+    }
+
+    let present = source.read().expect("buffer poisoned").version();
+    let step = table
+        .chips
+        .iter()
+        .rev()
+        .find(|chip| chip.kind == ChipKind::Mutation)
+        .map_or(Span::new(0, 0), |chip| chip.span);
+    if let Some(stale) = write.stale(present, step) {
+        let query = ws.buffers.get(table.query_buffer);
+        if let Some(table) = stoat.active_workspace_mut().tables.get_mut(id) {
+            table.refuse(query.as_ref(), stale);
+        }
+        return UpdateEffect::Redraw;
+    }
+
+    let edits: Vec<TextEdit> = write.text_edits().into_iter().rev().collect();
+    let written = table::counted(write.writes.len(), "edit");
+
+    // The undo step records the selections of the editor that holds the keys,
+    // so the text takes the keys before the write.
+    leave_query(stoat);
+    data::apply(stoat, buffer, &edits);
+    drop_set(stoat);
+    stoat.set_status(format!("wrote {written}"));
+    UpdateEffect::Redraw
+}
+
+/// Take the `set` out of the focused query while the query's head shows the
+/// set's preview, keeping the keys in the query, or else leave the query as
+/// [`focus_grid`] does.
+///
+/// The head shows a preview from the run that made it until another run ends,
+/// as its chip row's `Esc discard` reads.
+pub(super) fn discard_writes(stoat: &mut Stoat) -> UpdateEffect {
+    let ws = stoat.active_workspace();
+    let previewed = table::query_table_id(ws)
+        .and_then(|id| ws.tables.get(id))
+        .and_then(TableState::query_facts)
+        .is_some_and(|facts| facts.edits.is_some());
+    match previewed {
+        true => drop_set(stoat),
+        false => focus_grid(stoat),
+    }
+}
+
+/// Take the last mutation step out of the focused query's text as one edit,
+/// the `set` that a preview of its writes comes from.
+fn drop_set(stoat: &mut Stoat) -> UpdateEffect {
+    write_query(stoat, |text, query| {
+        let chips = chip::chips(text, query);
+        let set = chips
+            .iter()
+            .rev()
+            .find(|chip| chip.kind == ChipKind::Mutation);
+        Ok(set.map_or_else(TextEdit::default, |set| edit::remove_chip(text, query, set)))
+    })
 }
 
 /// Open a one-line editor in insert mode over the cell under the focused

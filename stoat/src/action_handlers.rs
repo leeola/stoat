@@ -780,6 +780,8 @@ pub fn dispatch(stoat: &mut Stoat, action: &dyn Action) -> UpdateEffect {
         ActionKind::TableJoinPick => table::join_pick(stoat),
         ActionKind::TableJoinDrop => table::join_drop(stoat),
         ActionKind::TableApply => table::apply(stoat),
+        ActionKind::ApplyQueryWrites => table::apply_writes(stoat),
+        ActionKind::DiscardQueryWrites => table::discard_writes(stoat),
         ActionKind::TableImport => table::import(stoat),
         ActionKind::TableNoticeClose => table::close_notice(stoat),
         ActionKind::TableCellEdit => table::edit_cell(stoat),

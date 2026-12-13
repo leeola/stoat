@@ -1930,10 +1930,12 @@ on key {
         Tab -> TableFocusCatalog() "catalog";
     }
     # A structured text pane's query, which space T q gives the keys, hands
-    # them back to the text.
+    # them back to the text. Over the preview of a set, Enter writes it into
+    # the file and Escape takes the set out of the query.
     view == file && table_focus == query && mode == normal {
-        Escape -> TableFocusGrid() "text";
+        Escape -> DiscardQueryWrites() "text";
         Tab -> TableFocusGrid() "text";
+        Enter -> ApplyQueryWrites() "apply";
     }
     # The catalog panel's foot lists the labeled bindings of this block in
     # their order here. The modal guard keeps the panel's keys from running

@@ -1424,7 +1424,7 @@ fn a_moved_line_inside_a_preview_keeps_the_plus() {
     h.type_keys("j l l l : s o r t space k e y s enter");
     h.advance_clock(TABLE_RUN_DEBOUNCE);
     host_query(&mut h, SHIPPED);
-    h.type_keys("Escape");
+    h.type_keys("Tab");
     h.snapshot();
     let lane = |glyph: &str, color| vec![(0..16, glyph.to_string(), color)];
 
@@ -3224,7 +3224,7 @@ fn hosted_in_pixels(query: &str) -> TestHarness {
 fn hosted_in_pixels_of(width: u16, query: &str) -> TestHarness {
     let mut h = in_pixels(width, "orders.json", ORDERS_JSON.as_bytes());
     host_query(&mut h, query);
-    h.type_keys("Escape");
+    h.type_keys("Tab");
     h.snapshot();
     h
 }
@@ -3241,7 +3241,7 @@ fn hosted_text_in_cells(width: u16, text: &str, query: &str) -> TestHarness {
     let mut h = shown("orders.json", text);
     h.resize(width, 12);
     host_query(&mut h, query);
-    h.type_keys("Escape");
+    h.type_keys("Tab");
     h.snapshot();
     h
 }

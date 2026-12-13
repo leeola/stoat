@@ -591,6 +591,32 @@ define_action!(
 );
 
 define_action!(
+    ApplyQueryWritesDef,
+    ApplyQueryWrites,
+    "ApplyQueryWrites",
+    ActionKind::ApplyQueryWrites,
+    "write the query's previewed edits into the file",
+    "Write the edits that the `set` ending the focused query previews in its \
+     file's text into the file as one undo step, take the `set` out of the \
+     query, and give the keys back to the text. A query whose last run \
+     previews no edits, a read-only file, and a file that changed since the \
+     run take no write.",
+    ActionPriority::Rare
+);
+
+define_action!(
+    DiscardQueryWritesDef,
+    DiscardQueryWrites,
+    "DiscardQueryWrites",
+    ActionKind::DiscardQueryWrites,
+    "discard the query's previewed edits",
+    "Take the `set` out of the focused query while its head shows the set's \
+     preview, keeping the keys in the query. Without a preview, give the keys \
+     back to the text, or to a table view's grid.",
+    ActionPriority::Rare
+);
+
+define_action!(
     TableImportDef,
     TableImport,
     "TableImport",

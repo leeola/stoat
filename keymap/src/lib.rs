@@ -4879,17 +4879,18 @@ mod tests {
         );
     }
 
-    /// Escape and Tab in the normal mode of a query hosted over a structured
-    /// file's text give the keys back to the text.
+    /// In the normal mode of a query hosted over a structured file's text,
+    /// Escape discards a `set`'s preview or else gives the keys back to the
+    /// text, Tab gives them back, and Enter writes the preview into the file.
     #[test]
-    fn escape_and_tab_in_a_hosted_query_give_the_text_the_keys() {
+    fn escape_tab_and_enter_in_a_hosted_query_reach_its_preview_and_the_text() {
         let keymap = Keymap::compile(&parse_config(DEFAULT_KEYMAP));
         let state = TestState::new()
             .set("mode", StateValue::String("normal".into()))
             .set("view", StateValue::String("file".into()))
             .set("pane", StateValue::String("editor".into()))
             .set("table_focus", StateValue::String("query".into()));
-        let names = [KeyCode::Esc, KeyCode::Tab].map(|code| {
+        let names = [KeyCode::Esc, KeyCode::Tab, KeyCode::Enter].map(|code| {
             keymap
                 .lookup(&state, &key_event(code, KeyModifiers::NONE))
                 .expect("the key is bound in the hosted query")
@@ -4898,7 +4899,14 @@ mod tests {
                 .collect::<Vec<_>>()
         });
 
-        assert_eq!(names, [["TableFocusGrid"], ["TableFocusGrid"]]);
+        assert_eq!(
+            names,
+            [
+                ["DiscardQueryWrites"],
+                ["TableFocusGrid"],
+                ["ApplyQueryWrites"]
+            ]
+        );
     }
 
     /// A bare `=` formats the selection, which a language server serves,

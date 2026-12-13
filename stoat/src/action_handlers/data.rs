@@ -48,7 +48,8 @@ use stoat_text::{Bias, BufferId, cursor_offset};
 /// hold that text's offsets.
 const PARSING: &str = "parsing";
 
-const READ_ONLY: &str = "read only";
+/// The status of a key that writes into a file the editor cannot write back.
+pub(super) const READ_ONLY: &str = "read only";
 
 const NO_LINE_FIX: &str = "no fix on this line";
 
@@ -231,7 +232,7 @@ fn disjoint(mut edits: Vec<TextEdit>) -> Vec<TextEdit> {
 ///
 /// See also:
 /// - [`edit_landing::keep_selections`] for where a selection lands.
-fn apply(stoat: &mut Stoat, buffer: BufferId, edits: &[TextEdit]) {
+pub(super) fn apply(stoat: &mut Stoat, buffer: BufferId, edits: &[TextEdit]) {
     let Some(source) = stoat.active_workspace().buffers.get(buffer) else {
         return;
     };

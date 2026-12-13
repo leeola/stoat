@@ -161,16 +161,17 @@ use crate::{
             TogglePaneFade, ToggleRelativeNumbers, ToggleTab, ToggleTabBar,
         },
         table::{
-            TableAddColumn, TableApply, TableCatalogDrop, TableCatalogImport, TableCatalogNew,
-            TableCatalogNext, TableCatalogOpen, TableCatalogPrev, TableCellCancel, TableCellCommit,
-            TableCellEdit, TableCollapse, TableColumnMenu, TableDown, TableDropAccept,
-            TableDropCancel, TableEditQuery, TableExpand, TableFilterOut, TableFilterValue,
-            TableFirstColumn, TableFirstRow, TableFocusCatalog, TableFocusGrid, TableFocusQuery,
-            TableFormatQuery, TableImport, TableJoinDrop, TableJoinPick, TableLastColumn,
-            TableLastRow, TableLeft, TableMenuAccept, TableMenuClose, TableMenuNext, TableMenuPrev,
-            TableNoticeClose, TablePageDown, TablePageUp, TableRedoQuery, TableRemoveChip,
-            TableRight, TableRowClose, TableRowOpen, TableRun, TableSort, TableToggleLayout,
-            TableUndoQuery, TableUp, TableView,
+            ApplyQueryWrites, DiscardQueryWrites, TableAddColumn, TableApply, TableCatalogDrop,
+            TableCatalogImport, TableCatalogNew, TableCatalogNext, TableCatalogOpen,
+            TableCatalogPrev, TableCellCancel, TableCellCommit, TableCellEdit, TableCollapse,
+            TableColumnMenu, TableDown, TableDropAccept, TableDropCancel, TableEditQuery,
+            TableExpand, TableFilterOut, TableFilterValue, TableFirstColumn, TableFirstRow,
+            TableFocusCatalog, TableFocusGrid, TableFocusQuery, TableFormatQuery, TableImport,
+            TableJoinDrop, TableJoinPick, TableLastColumn, TableLastRow, TableLeft,
+            TableMenuAccept, TableMenuClose, TableMenuNext, TableMenuPrev, TableNoticeClose,
+            TablePageDown, TablePageUp, TableRedoQuery, TableRemoveChip, TableRight, TableRowClose,
+            TableRowOpen, TableRun, TableSort, TableToggleLayout, TableUndoQuery, TableUp,
+            TableView,
         },
         terminal::Terminal,
         walkthrough::{
@@ -1152,6 +1153,10 @@ fn init() -> HashMap<&'static str, RegistryEntry> {
     add(TableJoinPick::DEF, |_| Ok(Box::new(TableJoinPick)));
     add(TableJoinDrop::DEF, |_| Ok(Box::new(TableJoinDrop)));
     add(TableApply::DEF, |_| Ok(Box::new(TableApply)));
+    add(ApplyQueryWrites::DEF, |_| Ok(Box::new(ApplyQueryWrites)));
+    add(DiscardQueryWrites::DEF, |_| {
+        Ok(Box::new(DiscardQueryWrites))
+    });
     add(TableImport::DEF, |_| Ok(Box::new(TableImport)));
     add(TableNoticeClose::DEF, |_| Ok(Box::new(TableNoticeClose)));
     add(ToggleDataView::DEF, |_| Ok(Box::new(ToggleDataView)));
@@ -1949,6 +1954,8 @@ mod tests {
         "TableJoinPick",
         "TableJoinDrop",
         "TableApply",
+        "ApplyQueryWrites",
+        "DiscardQueryWrites",
         "TableImport",
         "TableNoticeClose",
         "ToggleDataView",
@@ -2785,7 +2792,8 @@ mod tests {
         // + 1 CopyDataPath.
         // + 1 ToggleViewFormat.
         // + 2 SortKeys/SortData.
-        assert_eq!(all().count(), 611);
+        // + 2 ApplyQueryWrites/DiscardQueryWrites.
+        assert_eq!(all().count(), 613);
     }
 
     #[test]

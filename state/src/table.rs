@@ -70,6 +70,7 @@ use stoat_kit::{
         ron,
     },
     edit,
+    mutate::WriteSet,
     plan::{self, IntoMode},
     run::{self, Event, PendingInto, Summary},
     shape::{self, Column, TreeRow},
@@ -2082,6 +2083,33 @@ impl TableState {
         self.result.summary.as_ref()?.into.as_ref()
     }
 
+    /// The writes that the `set` ending the query previews in the text of the
+    /// table's own file, while the last run read the query's text as it
+    /// stands.
+    ///
+    /// It is `None` while a run reads and after a refused run, which both keep
+    /// the summary of the run before. It is `None` too once the query's text
+    /// changes, for a query with no `set`, and for a `set` that writes another
+    /// file. A change of the file keeps the writes, so an apply checks them
+    /// against the file's text with [`WriteSet::stale`].
+    pub fn previewed_write(&self, buffers: &BufferRegistry) -> Option<&WriteSet> {
+        if self.result.running || !self.result.diagnostics.is_empty() {
+            return None;
+        }
+        let query = buffers
+            .get(self.query_buffer)?
+            .read()
+            .expect("buffer poisoned")
+            .version();
+        if self.ran.map(|(_, read)| read) != Some(query) {
+            return None;
+        }
+
+        let write = self.result.summary.as_ref()?.write.as_ref()?;
+        let (_, doc) = self.doc.as_ref()?;
+        (*write.source == *doc.name()).then_some(write)
+    }
+
     /// Why the table's last run was refused, which the head of a query hosted
     /// over a file's text reads under the query's lines, or `None` for a run
     /// that was not.
@@ -2090,6 +2118,17 @@ impl TableState {
     /// so the answer is the first of the others.
     pub fn refusal(&self) -> Option<&Diagnostic> {
         run_marks(&self.result.diagnostics).next()
+    }
+
+    /// Refuse the table's last run with `diagnostic`, as a run that sends it
+    /// is refused, so [`Self::refusal`] answers it.
+    ///
+    /// The diagnostic marks the query in `query`, the query's buffer, while
+    /// that buffer holds the text the run read. The run's rows and facts stay.
+    pub fn refuse(&mut self, query: Option<&SharedBuffer>, diagnostic: Diagnostic) {
+        self.publish_current(query, slice::from_ref(&diagnostic));
+        self.result.diagnostics = vec![diagnostic];
+        self.result.running = false;
     }
 
     /// What the last run that ended kept of the file's records, which the head
@@ -2839,11 +2878,7 @@ impl TableState {
                     }
                 }
             },
-            TableMsg::Event(Event::Error(error)) => {
-                self.publish_current(query, slice::from_ref(&error));
-                self.result.diagnostics = vec![error];
-                self.result.running = false;
-            },
+            TableMsg::Event(Event::Error(error)) => self.refuse(query, error),
         }
     }
 

@@ -614,6 +614,8 @@ action_kinds! {
     TableJoinPick,
     TableJoinDrop,
     TableApply,
+    ApplyQueryWrites,
+    DiscardQueryWrites,
     TableImport,
     TableNoticeClose,
     ToggleDataView,
