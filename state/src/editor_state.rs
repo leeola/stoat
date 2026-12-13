@@ -505,6 +505,10 @@ pub struct EditorState {
     /// mark the values the query's filters test. Transient state, not
     /// persisted.
     pub query_marks: Option<Arc<MarkLayer>>,
+    /// The ground of the value that the Value Menu open over the editor's
+    /// text acts on, which stands while the menu is open. Transient state,
+    /// not persisted.
+    pub pick_marks: Option<Arc<MarkLayer>>,
     /// The opening bracket of the object that `s` of the open data menu would
     /// put in order, which the editor notes at the end of that line.
     ///
@@ -641,6 +645,7 @@ impl EditorState {
             view_marks: None,
             style_marks: None,
             query_marks: None,
+            pick_marks: None,
             sort_target: None,
             save_delta: None,
             list_tails: Vec::new(),
@@ -776,8 +781,9 @@ impl EditorState {
 
     /// The mark layers the editor draws over the marks of its document, such
     /// as the notes of its buffer's unsaved edits in View Format, the marks
-    /// of its last sort or format, and the marks of the query hosted over its
-    /// text, in the order they lay their notes and grounds.
+    /// of its last sort or format, the marks of the query hosted over its
+    /// text, and the ground of the value its Value Menu acts on, in the order
+    /// they lay their notes and grounds.
     pub fn mark_layers(&self) -> Vec<&MarkLayer> {
         self.layer_handles().map(Arc::as_ref).collect()
     }
@@ -795,6 +801,7 @@ impl EditorState {
             .iter()
             .chain(style)
             .chain(self.query_marks.iter())
+            .chain(self.pick_marks.iter())
     }
 
     pub(crate) fn snapshot(&self) -> EditorStateSnapshot {

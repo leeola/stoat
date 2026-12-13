@@ -146,6 +146,10 @@ const TESTED_GROUND: [u8; 3] = [0x3a, 0x32, 0x20];
 /// `#25402a`, which a value a hosted `set` previews stands on.
 const WRITTEN_GROUND: [u8; 3] = [0x25, 0x40, 0x2a];
 
+/// ermine_night's `ui.data.ground.picked`, the StructQueryMenu board's
+/// `#2a3a52`, which the value the Value Menu acts on stands on.
+const PICKED_GROUND: [u8; 3] = [0x2a, 0x3a, 0x52];
+
 /// ermine_night's `ui.data.fix`, the StructTextErrors board's `#6cc7d6` over
 /// `#1b2a2d`, which a fix chip's label and box take.
 const FIX_LABEL: [u8; 3] = [0x6c, 0xc7, 0xd6];
@@ -326,8 +330,8 @@ fn inks(h: &TestHarness, line: &str) -> Vec<(char, Color)> {
 /// cursor in `h`'s frame, across the focused pane.
 ///
 /// A cell reads `d` on the data fill, `f` on the plain fill, `b` on the editor
-/// surface, `c` on the cursor, and `?` on any other color. The lines above the
-/// cursor's must take a row each.
+/// surface, `p` on the picked ground, `c` on the cursor, and `?` on any other
+/// color. The lines above the cursor's must take a row each.
 fn cursor_row(h: &TestHarness) -> String {
     let focused = focused_editor(h);
     let (line, _) = editor::editor_cursor_position(focused).expect("the editor has a cursor");
@@ -339,6 +343,7 @@ fn cursor_row(h: &TestHarness) -> String {
         color if color == rgb(DATA_CURSOR_FILL) => 'd',
         color if color == rgb(CURSOR_FILL) => 'f',
         color if color == rgb(SURFACE) => 'b',
+        color if color == rgb(PICKED_GROUND) => 'p',
         color if Some(color) == cursor => 'c',
         _ => '?',
     };
@@ -3079,6 +3084,46 @@ fn a_tested_value_stands_on_the_amber_ground() {
     assert_eq!(grounds(&h, text.y + 1), row);
 }
 
+/// The value the Value Menu acts on stands on the picked ground in its cells,
+/// past the cursor's own cell, and the rest of the cursor's row keeps the data
+/// fill. The ground goes as the menu closes.
+#[test]
+fn the_picked_value_stands_on_the_blue_ground() {
+    let mut h = menu_in_cells(120, 24, "\"gold\"");
+    let open = cursor_row(&h);
+    h.type_keys("Escape");
+    h.snapshot();
+
+    let closed = filled(&h, 'd');
+    let cursor = closed.find('c').expect("the cursor's cell");
+    let picked: String = closed
+        .chars()
+        .enumerate()
+        .map(|(at, fill)| match (cursor + 1..cursor + 6).contains(&at) {
+            true => 'p',
+            false => fill,
+        })
+        .collect();
+    assert_eq!([open, cursor_row(&h)], [picked, closed]);
+}
+
+/// Each way out of the Value Menu takes the picked ground off its value:
+/// Escape, a row's letter, and the query key.
+#[test]
+fn each_way_out_of_the_menu_takes_the_ground_off_its_value() {
+    let picked_cells = |keys: &str| {
+        let mut h = menu_in_cells(120, 24, "\"gold\"");
+        h.type_keys(keys);
+        h.snapshot();
+        cursor_row(&h).matches('p').count()
+    };
+
+    assert_eq!(
+        ["", "Escape", "y", "space T q"].map(picked_cells),
+        [5, 0, 0, 0]
+    );
+}
+
 /// A value a `set` previews draws as the value it will become, in its token
 /// colors on the written ground. A string's quotes take a color apart from its
 /// text, and a number and a literal take their own. The rest of each line
@@ -3303,6 +3348,28 @@ fn hosted_text_in_cells(width: u16, text: &str, query: &str) -> TestHarness {
     h.type_keys("Tab");
     h.snapshot();
     h
+}
+
+/// [`ORDERS_JSON`] shown as [`shown`] shows a file in a window `width` by
+/// `rows` cells, with the Value Menu open on the value at its first `needle`.
+fn menu_in_cells(width: u16, rows: u16, needle: &str) -> TestHarness {
+    let mut h = shown("orders.json", ORDERS_JSON);
+    h.resize(width, rows);
+    open_value_menu(&mut h, needle);
+    h
+}
+
+/// Puts the cursor of `h`'s focused text on the first `needle` of
+/// [`ORDERS_JSON`], opens the Value Menu there, and paints a frame.
+fn open_value_menu(h: &mut TestHarness, needle: &str) {
+    let offset = ORDERS_JSON.find(needle).expect("a needle of ORDERS_JSON");
+    let editor = app::focused_editor_mut(&mut h.stoat).expect("a focused editor");
+    let snapshot = editor.display_map.snapshot();
+    editor
+        .selections
+        .set_block_cursor(offset, snapshot.buffer_snapshot());
+    h.type_keys("space v");
+    h.snapshot();
 }
 
 /// A row of a pane `width` cells wide that reads `opening` from its left and

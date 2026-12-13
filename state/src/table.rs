@@ -24,6 +24,7 @@ use crate::{
     },
     input_view::InputView,
     kit_syntax,
+    line_marks::{MarkLayer, NoteKind},
     lsp::{
         kit::{self, KIT_SOURCE},
         pending::Pending,
@@ -31,7 +32,7 @@ use crate::{
     pane::{FocusTarget, PaneId, View},
     paths,
     picker::RowMetrics,
-    structured::{SharedDoc, StructuredDocs},
+    structured::{self, SharedDoc, StructuredDocs},
     table::{
         catalog::{Catalog, CatalogKind, JoinSide},
         detail::DetailRow,
@@ -48,6 +49,7 @@ use std::{
     cell::RefCell,
     collections::{BTreeMap, HashMap, HashSet},
     fmt::Display,
+    hash::{DefaultHasher, Hash, Hasher},
     io, iter,
     ops::Range,
     path::{Path, PathBuf},
@@ -1253,6 +1255,28 @@ impl ValueMenu {
             ValueEntry::Sort => Some(format!("sort {{{path}}}")),
             ValueEntry::Select => Some(format!("select {{{path}}}")),
             ValueEntry::CopyPath => None,
+        }
+    }
+
+    /// The mark layer that stands the menu's value on the picked ground in
+    /// `snapshot`, the text the menu was read from.
+    ///
+    /// A value over several lines takes a ground on each. The layer's stamp
+    /// moves with the node and the bytes it spans, so a pane that shows the
+    /// layer repaints when the menu opens on another value.
+    pub fn marks(&self, snapshot: &TextBufferSnapshot) -> MarkLayer {
+        let grounds = structured::line_parts(&snapshot.visible_text, self.span.clone())
+            .map(|part| (part, NoteKind::Picked))
+            .collect();
+        let stamp = {
+            let mut hasher = DefaultHasher::new();
+            (self.node, &self.span).hash(&mut hasher);
+            hasher.finish()
+        };
+        MarkLayer {
+            stamp,
+            grounds: structured::anchored_grounds(grounds, snapshot),
+            ..MarkLayer::default()
         }
     }
 }

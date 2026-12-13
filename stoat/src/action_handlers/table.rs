@@ -25,12 +25,14 @@ use crate::{
     pane::{FocusTarget, View},
     structured,
     table::{
-        self, CellEdit, CellRefusal, GridSpot, MenuEntry, SourceFormat, TableFocus, TableLayout,
-        TableSource, TableState, ValueEntry, ValueMenu,
+        self, CellEdit, CellRefusal, GridSpot, MenuEntry, SourceFormat, TableFocus, TableId,
+        TableLayout, TableSource, TableState, ValueEntry, ValueMenu,
         catalog::{self, JoinSide},
         relation, write,
     },
+    workspace::Workspace,
 };
+use std::sync::Arc;
 
 /// The status a key that works on a grid cell sets under the tree layout,
 /// whose cursor stands on a tree row rather than a cell.
@@ -278,9 +280,10 @@ pub(crate) fn leave_query(stoat: &mut Stoat) -> bool {
     let View::Editor(editor) = ws.panes.pane(ws.panes.focus()).view else {
         return false;
     };
-    let Some(table) = table::hosted(ws, editor).and_then(|id| ws.tables.get_mut(id)) else {
+    let Some(id) = table::hosted(ws, editor) else {
         return false;
     };
+    let table = &mut ws.tables[id];
     if !matches!(table.focus, TableFocus::Query | TableFocus::Menu) {
         return false;
     }
@@ -291,6 +294,7 @@ pub(crate) fn leave_query(stoat: &mut Stoat) -> bool {
     if let Some(query) = ws.editors.get_mut(query) {
         query.mode = "normal".to_string();
     }
+    unpick(ws, id);
     true
 }
 
@@ -833,6 +837,10 @@ pub(super) fn step_menu(stoat: &mut Stoat, forward: bool) -> UpdateEffect {
 /// the Value Menu open over the focused Structured Text and give the text the
 /// keys.
 pub(super) fn close_menu(stoat: &mut Stoat) -> UpdateEffect {
+    let ws = stoat.active_workspace_mut();
+    if let Some(id) = table::query_table_id(ws) {
+        unpick(ws, id);
+    }
     on_query_table(stoat, TableState::close_menu)
 }
 
@@ -901,9 +909,11 @@ pub(super) fn accept_menu(stoat: &mut Stoat) -> UpdateEffect {
 /// and give the keys back to the text.
 fn take_value_menu(stoat: &mut Stoat) -> Option<ValueMenu> {
     let ws = stoat.active_workspace_mut();
-    let table = table::query_table_id(ws).and_then(|id| ws.tables.get_mut(id))?;
+    let id = table::query_table_id(ws)?;
+    let table = ws.tables.get_mut(id)?;
     let menu = table.value_menu.take()?;
     table.focus = TableFocus::Grid;
+    unpick(ws, id);
     Some(menu)
 }
 
@@ -939,6 +949,8 @@ fn accept_value_menu(stoat: &mut Stoat, menu: &ValueMenu) -> UpdateEffect {
 ///
 /// Any other focus, a file whose last edit is still parsing, and a value no
 /// record holds open no menu and set a status that says so.
+///
+/// The value stands on the picked ground until the menu closes.
 pub(super) fn open_value_menu(stoat: &mut Stoat) -> UpdateEffect {
     leave_query(stoat);
     let (editor, menu) = match value_menu(stoat) {
@@ -951,11 +963,20 @@ pub(super) fn open_value_menu(stoat: &mut Stoat) -> UpdateEffect {
 
     let executor = stoat.executor.clone();
     let ws = stoat.active_workspace_mut();
-    let hosted = table::host_query(ws, executor, editor).and_then(|id| ws.tables.get_mut(id));
-    if let Some(table) = hosted {
-        table.value_menu = Some(menu);
-        table.focus = TableFocus::Menu;
+    let Some(id) = table::host_query(ws, executor, editor) else {
+        return UpdateEffect::Redraw;
+    };
+    let marks = ws
+        .editors
+        .get(editor)
+        .and_then(|text| ws.buffers.get(text.buffer_id))
+        .map(|buffer| menu.marks(&buffer.read().expect("buffer poisoned").snapshot));
+    if let Some(text) = ws.editors.get_mut(editor) {
+        text.pick_marks = marks.map(Arc::new);
     }
+    let table = &mut ws.tables[id];
+    table.value_menu = Some(menu);
+    table.focus = TableFocus::Menu;
     UpdateEffect::Redraw
 }
 
@@ -996,6 +1017,18 @@ pub(super) fn pick_value_entry(stoat: &mut Stoat, entry: ValueEntry) -> UpdateEf
 
     menu.selected = at;
     accept_menu(stoat)
+}
+
+/// Take the ground of the value a Value Menu acts on off the text that table
+/// `id` is hosted behind, as the menu closes.
+fn unpick(ws: &mut Workspace, id: TableId) {
+    let host = match ws.tables.get(id).and_then(|table| table.covered.as_ref()) {
+        Some(View::Editor(editor)) => *editor,
+        _ => return,
+    };
+    if let Some(text) = ws.editors.get_mut(host) {
+        text.pick_marks = None;
+    }
 }
 
 /// Write the edits that the `set` ending the focused query previews in its

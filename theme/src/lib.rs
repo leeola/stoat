@@ -962,6 +962,12 @@ pub mod scope {
     /// The ground is cell backgrounds, so a theme that leaves the background
     /// unset grounds nothing.
     pub const UI_DATA_GROUND_TESTED: &str = "ui.data.ground.tested";
+    /// The ground a value stands on while the Value Menu acts on it, as its
+    /// background.
+    ///
+    /// The ground is cell backgrounds, so a theme that leaves the background
+    /// unset grounds nothing.
+    pub const UI_DATA_GROUND_PICKED: &str = "ui.data.ground.picked";
     /// The ground a value stands on where a `set` of the query hosted over its
     /// file previews the value it will write there, as its background.
     ///
@@ -2601,6 +2607,18 @@ mod tests {
                 .each_ref()
                 .map(|theme| theme.get(scope::UI_DATA_GROUND_TESTED).bg),
             [0x3a3220, 0x333842].map(|hex| Some(rgb(hex))),
+        );
+    }
+
+    /// Both shipped themes ground the value the Value Menu acts on in a dark
+    /// color, the StructQueryMenu board's `#2a3a52` under ermine.
+    #[test]
+    fn the_shipped_themes_ground_a_picked_value() {
+        assert_eq!(
+            shipped_themes()
+                .each_ref()
+                .map(|theme| theme.get(scope::UI_DATA_GROUND_PICKED).bg),
+            [0x2a3a52, 0x333842].map(|hex| Some(rgb(hex))),
         );
     }
 

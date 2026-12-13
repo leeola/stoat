@@ -52,6 +52,12 @@ pub enum NoteKind {
     /// The kind marks a ground rather than a note, so a note of it draws as a
     /// quiet one.
     Tested,
+    /// The value the open Value Menu acts on, such as the `"gold"` of a
+    /// record's `customer.tier`.
+    ///
+    /// The kind marks a ground rather than a note, so a note of it draws as a
+    /// quiet one.
+    Picked,
     Warning,
     Error,
 }
