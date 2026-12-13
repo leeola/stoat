@@ -556,6 +556,24 @@ impl DisplayMap {
     }
 
     pub fn unfold(&mut self, ranges: Vec<Range<Point>>) {
+        self.unfold_where(ranges, |_| true);
+    }
+
+    /// Open the folds that touch `ranges` and draw.
+    ///
+    /// A fold whose ends do not stand in one shown range draws nothing while
+    /// the ranges show and draws again once they clear. It stays, so a reader
+    /// who opens the folds they see keeps the ones they cannot. With no ranges
+    /// shown every fold draws, and this opens what [`Self::unfold`] opens.
+    ///
+    /// See also:
+    /// - [`DisplaySnapshot::shows_span`] for the test each fold must pass.
+    pub fn unfold_drawn(&mut self, ranges: Vec<Range<Point>>) {
+        let layer = self.layer_buffer_snapshot();
+        self.unfold_where(ranges, |range| layer.shows_span(range));
+    }
+
+    fn unfold_where(&mut self, ranges: Vec<Range<Point>>, opens: impl Fn(&Range<Anchor>) -> bool) {
         let buffer_snapshot = self.multi_buffer.snapshot();
         let offset_ranges = ranges
             .into_iter()
@@ -565,7 +583,8 @@ impl DisplayMap {
                 start_off..end_off
             })
             .collect();
-        self.fold_map.unfold(offset_ranges, &buffer_snapshot);
+        self.fold_map
+            .unfold_where(offset_ranges, &buffer_snapshot, opens);
     }
 
     /// Keep the folds that `keep` accepts, given each fold's id and

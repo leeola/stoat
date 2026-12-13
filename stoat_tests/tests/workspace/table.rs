@@ -1411,6 +1411,31 @@ fn z_a_folds_a_shown_record_of_several_lines() {
     assert_eq!(folded, [record_alone.clone(), record_alone]);
 }
 
+/// The fold key opens only the folds that draw. A fold of the whole array,
+/// made before the query, draws nothing while each record shows in a range of
+/// its own. Folding a shown record and opening it again leaves the array's
+/// fold standing once the query clears, both as written and under View
+/// Format.
+#[test]
+fn an_unfold_under_a_shape_keeps_the_fold_of_the_array() {
+    let kept = ["z a", "space T v z a"].map(|fold| {
+        let mut h = TestHarness::default();
+        let editor = open(&mut h, "orders.json", ORDERS_JSON);
+        h.type_keys(fold);
+        h.type_keys("space T q i");
+        h.type_text(PAID);
+        h.type_keys("Escape Escape");
+        h.advance_clock(table::TABLE_RUN_DEBOUNCE);
+        h.settle();
+        h.type_keys("j j z a z a");
+        folds_once_cleared(&mut h, editor)
+    });
+    let array = 1..ORDERS_JSON.rfind(']').expect("the closing bracket");
+    let array_alone = (false, vec![array]);
+
+    assert_eq!(kept, [array_alone.clone(), array_alone]);
+}
+
 /// A press on the arrow lane beside an opening bracket whose array reaches
 /// past the bracket's shown range finds no arrow there, so it places the
 /// cursor and folds nothing.

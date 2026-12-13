@@ -25,10 +25,11 @@ const PARSING: &str = "parsing";
 /// fold on the cursor's row.
 ///
 /// Unfolding opens the folds on the cursor's row and leaves a fold inside them
-/// folded. Folding takes the crease that starts latest among those whose rows
-/// hold the cursor's row. With no such crease it sets a status that says so.
-/// A crease that reaches past its shown range does not count, since a fold of
-/// it would draw nothing until the ranges clear.
+/// folded. A fold that reaches past its shown range stays, since it draws
+/// nothing until the ranges clear. Folding takes the crease that starts latest
+/// among those whose rows hold the cursor's row. With no such crease it sets a
+/// status that says so. A crease that reaches past its shown range does not
+/// count, since a fold of it would draw nothing until the ranges clear.
 ///
 /// On the closing line of a list whose tail stands folded, it shows a page more
 /// of the tail, as [`structured::page_list_tail`] does, and the view follows
@@ -162,8 +163,11 @@ pub(crate) fn toggle_row(stoat: &mut Stoat, editor: EditorId, offset: usize) -> 
     true
 }
 
-/// Open the folds on buffer row `row` of `editor`, leaving a fold inside them
-/// folded, and drop the record of a list tail whose fold opened.
+/// Open the folds that draw on buffer row `row` of `editor`, leaving a fold
+/// inside them folded, and drop the record of a list tail whose fold opened.
+///
+/// A fold that reaches past its shown range stays, since it draws nothing
+/// until the ranges clear.
 fn unfold_row(editor: &mut EditorState, snapshot: &DisplaySnapshot, row: u32) {
     let rope = snapshot.buffer_snapshot().rope();
 
@@ -179,7 +183,7 @@ fn unfold_row(editor: &mut EditorState, snapshot: &DisplaySnapshot, row: u32) {
     };
     editor
         .display_map
-        .unfold(vec![above..Point::new(row + 1, 0)]);
+        .unfold_drawn(vec![above..Point::new(row + 1, 0)]);
     structured::drop_unfolded_tails(editor);
 }
 
@@ -217,6 +221,9 @@ fn toggle_among(
 
 /// Open the fold of `editor` that starts at real `start`, leaving a fold
 /// inside it folded, and drop the record of a list tail whose fold opened.
+///
+/// A fold around it that reaches past its shown range stays, as
+/// [`unfold_row`] leaves one.
 fn unfold_at(editor: &mut EditorState, snapshot: &DisplaySnapshot, start: usize) {
     let rope = snapshot.buffer_snapshot().rope();
 
@@ -226,7 +233,7 @@ fn unfold_at(editor: &mut EditorState, snapshot: &DisplaySnapshot, start: usize)
     // version the unfold moves.
     let first =
         rope.offset_to_point(start)..rope.offset_to_point(rope.next_grapheme_boundary(start));
-    editor.display_map.unfold(vec![first]);
+    editor.display_map.unfold_drawn(vec![first]);
     structured::drop_unfolded_tails(editor);
 }
 

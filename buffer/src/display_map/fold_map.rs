@@ -689,6 +689,21 @@ impl FoldMap {
     }
 
     pub fn unfold(&mut self, ranges: Vec<Range<usize>>, buffer_snapshot: &MultiBufferSnapshot) {
+        self.unfold_where(ranges, buffer_snapshot, |_| true);
+    }
+
+    /// Drop each fold that touches one of `ranges` and whose anchored range
+    /// `opens` accepts, and keep every other fold.
+    ///
+    /// [`Self::unfold`] drops every fold a range touches. A caller that opens
+    /// only the folds a reader can see passes a test of where each fold stands,
+    /// so a fold out of sight outlives the unfold.
+    pub(crate) fn unfold_where(
+        &mut self,
+        ranges: Vec<Range<usize>>,
+        buffer_snapshot: &MultiBufferSnapshot,
+        opens: impl Fn(&Range<Anchor>) -> bool,
+    ) {
         let resolve = |a: &Anchor| buffer_snapshot.resolve_anchor(a);
         let mut new_folds = SumTree::default();
         let mut removed_any = false;
@@ -697,10 +712,10 @@ impl FoldMap {
             // unfolds a range per fold otherwise pays two root descents for
             // every fold and range.
             let folded = fold.range.to_offset_range(&resolve);
-            if ranges
+            let touched = ranges
                 .iter()
-                .any(|r| folded.start < r.end && r.start < folded.end)
-            {
+                .any(|r| folded.start < r.end && r.start < folded.end);
+            if touched && opens(&fold.range) {
                 removed_any = true;
             } else {
                 new_folds.push(fold.clone(), ());
