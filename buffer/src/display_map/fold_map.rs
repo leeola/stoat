@@ -8,7 +8,7 @@ use crate::multi_buffer::MultiBufferSnapshot;
 use std::{
     any::TypeId,
     borrow::Cow,
-    cmp::Ordering,
+    cmp::{Ordering, Reverse},
     collections::HashMap,
     ops::{Add, AddAssign, Deref, Range, Sub},
     sync::{Arc, LazyLock},
@@ -371,7 +371,7 @@ struct AnchoredFold {
 
 #[derive(Clone, Debug, Default)]
 struct AnchoredFoldSummary {
-    key: Option<usize>,
+    key: Option<(usize, FoldId)>,
     max_end: usize,
 }
 
@@ -384,8 +384,14 @@ impl ContextLessSummary for AnchoredFoldSummary {
     }
 }
 
+/// The key of an [`AnchoredFold`], its resolved start and then its id.
+///
+/// Two folds can start at one offset, as a value preview at the start of a
+/// folded crease does. [`SumTree::edit`] drops a stored item whose key an
+/// insert shares, so a key of the start alone would let a fold installed
+/// there replace the fold standing.
 #[derive(Clone, Default, Debug, PartialEq, Eq, PartialOrd, Ord)]
-struct FoldKeyRef(Option<usize>);
+struct FoldKeyRef(Option<(usize, FoldId)>);
 
 impl<'a> Dimension<'a, AnchoredFoldSummary> for FoldKeyRef {
     fn zero(_cx: ()) -> Self {
@@ -402,7 +408,7 @@ impl Item for AnchoredFold {
     type Summary = AnchoredFoldSummary;
     fn summary(&self, _cx: ()) -> AnchoredFoldSummary {
         AnchoredFoldSummary {
-            key: Some(self.resolved_start),
+            key: Some((self.resolved_start, self.id)),
             max_end: self.resolved_end,
         }
     }
@@ -411,7 +417,7 @@ impl Item for AnchoredFold {
 impl KeyedItem for AnchoredFold {
     type Key = FoldKeyRef;
     fn key(&self) -> FoldKeyRef {
-        FoldKeyRef(Some(self.resolved_start))
+        FoldKeyRef(Some((self.resolved_start, self.id)))
     }
 }
 
@@ -584,10 +590,15 @@ impl FoldMap {
                         });
                     }
                 }
-                stored.sort_by_key(|f| f.resolved_start);
+                stored.sort_by_key(|f| (f.resolved_start, f.id));
                 self.folds = SumTree::from_iter(stored, ());
 
-                resolved.sort_by_key(|f| f.range.start);
+                // The widest of the folds at a start comes first, which is the
+                // fold whose placeholder a region draws. Folds over the same
+                // text go by id. They arrive in the stored order of the sync
+                // before, and once an edit brings two together, that order
+                // changes between one sync and the next.
+                resolved.sort_by_key(|f| (f.range.start, Reverse(f.range.end), f.id));
                 SumTree::from_iter(resolved, ())
             },
         };
@@ -680,6 +691,14 @@ impl FoldMap {
         (snapshot, edits)
     }
 
+    /// Fold each of `ranges` under `placeholder` and answer the new folds' ids
+    /// in the order of `ranges`.
+    ///
+    /// Each fold stands beside the folds already standing, a fold that starts
+    /// at the same offset included. Overlapping folds draw one placeholder,
+    /// that of the first fold of the text they cover. Of the folds that start
+    /// there, the widest draws, and of folds over the same text, the first
+    /// installed.
     pub fn fold(
         &mut self,
         ranges: Vec<Range<Anchor>>,
@@ -848,8 +867,11 @@ impl FoldMap {
 /// The first fold of a region carries its placeholder and id, which is what
 /// the chunk stream and [`FoldSnapshot::fold_id_at_point`] answer with.
 ///
-/// `folds` must be ordered by `range.start`, which is how the resolved tree is
-/// built.
+/// `folds` must be ordered by `range.start`, folds that share a start by end
+/// with the furthest first, and folds over the same text by id, which is how
+/// the resolved tree is built. Of the folds at a region's start, the widest
+/// therefore draws, whichever was installed first, and of folds over the same
+/// text, the first installed.
 fn merged_fold_regions<'a>(
     folds: impl IntoIterator<Item = &'a Fold>,
 ) -> Vec<(&'a Fold, Range<InlayPoint>)> {

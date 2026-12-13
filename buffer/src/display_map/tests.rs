@@ -2657,6 +2657,85 @@ fn an_enclosing_fold_survives_clearing_the_previews() {
     );
 }
 
+/// A value previewed at the start of a folded crease leaves the crease
+/// folded, whichever of the two comes first. The array reads as the crease
+/// while the preview is set and once it clears, and the preview stands under
+/// the crease, so opening the crease alone shows it.
+///
+/// Each map draws once before its folds go in, so they reach the incremental
+/// sync.
+#[test]
+fn a_preview_at_a_crease_start_keeps_the_crease() {
+    let crease = Point::new(0, 1)..Point::new(1, 2);
+    let crease_alone = Point::new(1, 0)..Point::new(1, 1);
+    let previews = || vec![(1..2, Arc::from("5"))];
+
+    let mut preview_last = create_display_map("[1,\n 2]");
+    let plain = display_rows(&mut preview_last);
+    preview_last.fold(vec![crease.clone()]);
+    preview_last.set_value_previews(previews());
+    let previewed = display_rows(&mut preview_last);
+    preview_last.set_value_previews(Vec::new());
+    let cleared = display_rows(&mut preview_last);
+    preview_last.unfold(vec![crease.clone()]);
+
+    let mut crease_last = create_display_map("[1,\n 2]");
+    display_rows(&mut crease_last);
+    crease_last.set_value_previews(previews());
+    crease_last.fold(vec![crease]);
+    let folded = display_rows(&mut crease_last);
+    crease_last.unfold(vec![crease_alone]);
+
+    assert_eq!(
+        [
+            plain,
+            previewed,
+            cleared,
+            display_rows(&mut preview_last),
+            folded,
+            display_rows(&mut crease_last),
+        ],
+        [
+            vec!["[1,", " 2]"],
+            vec!["[...]"],
+            vec!["[...]"],
+            vec!["[1,", " 2]"],
+            vec!["[...]"],
+            vec!["[5,", " 2]"],
+        ],
+    );
+}
+
+/// Of folds an edit brings over the same text, the first installed draws, on
+/// the sync after the edit and on every sync after that.
+#[test]
+fn the_first_installed_of_folds_over_the_same_text_draws() {
+    let shared = Arc::new(RwLock::new(TextBuffer::with_text(
+        BufferId::new(0),
+        "abcdefghij",
+    )));
+    let mut map = DisplayMap::new(
+        MultiBuffer::singleton(shared.clone()),
+        test_executor(),
+        crate::test_notify(),
+    );
+    let placeholder = |text: &str| FoldPlaceholder {
+        text: Arc::from(text),
+        ..FoldPlaceholder::default()
+    };
+    map.fold_with(vec![(Point::new(0, 5)..Point::new(0, 8), placeholder("A"))]);
+    map.fold_with(vec![(Point::new(0, 2)..Point::new(0, 8), placeholder("B"))]);
+    let apart = display_rows(&mut map);
+    shared.write().expect("poisoned").edit(2..5, "");
+    let together = display_rows(&mut map);
+    shared.write().expect("poisoned").edit(0..0, "X");
+
+    assert_eq!(
+        [apart, together, display_rows(&mut map)],
+        [["abBij"], ["abAij"], ["XabAij"]],
+    );
+}
+
 /// Under shown ranges the folds sit in the joined text of the shown rows, and
 /// the span still answers in the whole buffer's offsets. An offset on a hidden
 /// row answers `None`, though the joined text would place it at the shown
