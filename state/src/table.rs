@@ -4488,7 +4488,7 @@ fn span_in(text: &Rope, span: Span) -> (usize, usize) {
 /// The span stops short of space past the last of `count`, so a result that
 /// shrank or a view that grew shows as much of the result as it holds. A view
 /// that shows none puts the cursor's row or column first.
-fn fit_axis(cursor: usize, first: usize, count: usize, shown: u16) -> usize {
+pub(crate) fn fit_axis(cursor: usize, first: usize, count: usize, shown: u16) -> usize {
     let first = first.min(count.saturating_sub(usize::from(shown)));
     if cursor < first {
         return cursor;

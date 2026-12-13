@@ -1993,6 +1993,22 @@ on key {
     }
     view == data_diff && mode == normal {
         q -> DiffFiles() "close";
+        j -> TableDown() "row";
+        Down -> TableDown() "row";
+        k -> TableUp() "row";
+        Up -> TableUp() "row";
+        h -> TableLeft() "column";
+        Left -> TableLeft() "column";
+        l -> TableRight() "column";
+        Right -> TableRight() "column";
+        g -> TableFirstRow();
+        G -> TableLastRow();
+        Ctrl-f -> TablePageDown();
+        PageDown -> TablePageDown();
+        Ctrl-b -> TablePageUp();
+        PageUp -> TablePageUp();
+        Home -> TableFirstColumn();
+        End -> TableLastColumn();
     }
     view == rebase && mode == normal {
         Escape -> AbortRebase();

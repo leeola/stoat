@@ -172,24 +172,38 @@ pub(super) fn set_presentation(stoat: &mut Stoat, to: Option<Presentation>) -> U
     UpdateEffect::Redraw
 }
 
-/// Move the focused table's cursor `rows` rows and `columns` columns, each
-/// times the count typed before the key.
+/// Move the focused table's or data diff's cursor `rows` rows and `columns`
+/// columns, each times the count typed before the key.
 pub(super) fn step(stoat: &mut Stoat, rows: isize, columns: isize) -> UpdateEffect {
     let count = isize::try_from(super::arming_count(stoat)).unwrap_or(isize::MAX);
-    on_focused_table(stoat, |table| {
-        table.move_cursor(rows.saturating_mul(count), columns.saturating_mul(count));
-    })
+    let (rows, columns) = (rows.saturating_mul(count), columns.saturating_mul(count));
+
+    if let Some(diff) = stoat.active_workspace_mut().focused_data_diff_mut() {
+        diff.move_cursor(rows, columns);
+        return UpdateEffect::Redraw;
+    }
+    on_focused_table(stoat, |table| table.move_cursor(rows, columns))
 }
 
-/// Put the focused table's cursor on `row` and `column`, keeping its own row
-/// or column where one is [`None`], and stopping on the last of either.
+/// Put the focused table's or data diff's cursor on `row` and `column`,
+/// keeping its own row or column where one is [`None`], and stopping on the
+/// last of either.
 pub(super) fn jump(stoat: &mut Stoat, row: Option<usize>, column: Option<usize>) -> UpdateEffect {
+    if let Some(diff) = stoat.active_workspace_mut().focused_data_diff_mut() {
+        diff.cursor_to(row, column);
+        return UpdateEffect::Redraw;
+    }
     on_focused_table(stoat, |table| table.cursor_to(row, column))
 }
 
-/// Move the focused table's cursor `pages` pages of the rows its grid shows,
-/// down for a positive count and up for a negative one.
+/// Move the focused table's or data diff's cursor `pages` pages of the rows
+/// its grid shows, down for a positive count and up for a negative one.
 pub(super) fn page(stoat: &mut Stoat, pages: isize) -> UpdateEffect {
+    if let Some(diff) = stoat.active_workspace_mut().focused_data_diff_mut() {
+        let rows = isize::try_from(diff.viewport.max(1)).unwrap_or(isize::MAX);
+        diff.move_cursor(pages.saturating_mul(rows), 0);
+        return UpdateEffect::Redraw;
+    }
     on_focused_table(stoat, |table| {
         let rows = isize::try_from(table.viewport.0.max(1)).unwrap_or(isize::MAX);
         table.move_cursor(pages.saturating_mul(rows), 0);

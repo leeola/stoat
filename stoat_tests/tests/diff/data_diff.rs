@@ -41,6 +41,15 @@ fn sales_diff() -> TestHarness {
     h
 }
 
+/// [`sales_grid`] `width` by `height` with the diff open, drawn once so the
+/// diff knows how many pairs its body shows.
+fn drawn_diff(width: u16, height: u16) -> TestHarness {
+    let mut h = sales_grid(width, height);
+    toggle(&mut h);
+    h.snapshot();
+    h
+}
+
 /// Press the diff toggle and let what it starts land.
 fn toggle(h: &mut TestHarness) {
     h.type_keys("space d f");
@@ -83,6 +92,17 @@ fn counts(h: &TestHarness) -> Option<(usize, usize, usize, usize)> {
         },
         DataDiffBody::Pending | DataDiffBody::Failed(_) => None,
     }
+}
+
+/// The focused diff's cursor, the first pair its body shows, and the count of
+/// pairs the body has room for.
+fn place(h: &TestHarness) -> ((usize, usize), usize, u16) {
+    let diff = h
+        .stoat
+        .active_workspace()
+        .focused_data_diff()
+        .expect("a focused data diff");
+    (diff.cursor, diff.scroll, diff.viewport)
 }
 
 /// The sha of the revision the workspace diffs against, `None` on the
@@ -474,6 +494,82 @@ fn a_read_wakes_the_run_loop_when_it_lands() {
     let rested = data_diff::pump_data_diffs(&mut h.stoat);
 
     assert_eq!([reading, woke, landed, rested], [true, true, true, false]);
+}
+
+#[test]
+fn the_cursor_walks_pairs_and_columns() {
+    let mut h = drawn_diff(160, 40);
+    h.type_keys("j j j l l l l");
+
+    assert_eq!(place(&h), ((3, 4), 0, 37));
+}
+
+#[test]
+fn a_count_moves_that_many_pairs() {
+    let mut h = drawn_diff(160, 40);
+    h.type_keys("5 j");
+
+    assert_eq!(place(&h), ((5, 0), 0, 37));
+}
+
+/// `G` scrolls the body until the last pair is its last row.
+#[test]
+fn the_last_row_key_scrolls_the_body() {
+    let mut h = drawn_diff(160, 12);
+    h.type_keys("G");
+    h.snapshot();
+
+    assert_eq!(
+        (place(&h), row_of(&h, "10254"), row_of(&h, "10302")),
+        (((21, 0), 13, 9), 2, 10)
+    );
+}
+
+#[test]
+fn the_cursor_stops_on_the_last_column() {
+    let mut h = drawn_diff(160, 40);
+    h.type_keys("End l");
+
+    assert_eq!(place(&h), ((0, 6), 0, 37));
+}
+
+/// The arrows, `k`, `h`, `g`, `Home`, and the page keys move the diff's
+/// cursor as they move the grid's, each press here undoing or redoing the
+/// one before it.
+#[test]
+fn the_other_grid_keys_move_the_cursor() {
+    let mut h = drawn_diff(160, 12);
+    let keys = [
+        "Down", "Down", "Right", "Right", "Up", "k", "Left", "h", "PageDown", "PageUp", "Ctrl-f",
+        "Ctrl-b", "End", "Home", "G", "g",
+    ];
+    let places = keys.map(|key| {
+        h.type_keys(key);
+        let (cursor, scroll, _) = place(&h);
+        (cursor, scroll)
+    });
+
+    assert_eq!(
+        places,
+        [
+            ((1, 0), 0),
+            ((2, 0), 0),
+            ((2, 1), 0),
+            ((2, 2), 0),
+            ((1, 2), 0),
+            ((0, 2), 0),
+            ((0, 1), 0),
+            ((0, 0), 0),
+            ((9, 0), 1),
+            ((0, 0), 0),
+            ((9, 0), 1),
+            ((0, 0), 0),
+            ((0, 6), 0),
+            ((0, 0), 0),
+            ((21, 0), 13),
+            ((0, 0), 0),
+        ]
+    );
 }
 
 #[test]

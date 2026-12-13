@@ -233,13 +233,44 @@ impl DataDiffState {
         }
     }
 
+    /// Move the cursor `rows` row pairs and `columns` columns, a negative step
+    /// up or left, and scroll its pair into view.
+    ///
+    /// A step past the first or last pair or column stops there.
+    pub fn move_cursor(&mut self, rows: isize, columns: isize) {
+        let (row, column) = self.cursor;
+        self.cursor_to(
+            Some(row.saturating_add_signed(rows)),
+            Some(column.saturating_add_signed(columns)),
+        );
+    }
+
+    /// Put the cursor on row pair `row` and column `column`, keeping its own
+    /// pair or column where one is [`None`], and scroll its pair into view.
+    ///
+    /// A pair or column past the last stops on the last.
+    pub fn cursor_to(&mut self, row: Option<usize>, column: Option<usize>) {
+        self.cursor = (
+            row.unwrap_or(self.cursor.0),
+            column.unwrap_or(self.cursor.1),
+        );
+        self.clamp();
+        self.follow();
+    }
+
     /// Keep the cursor on a row pair and a column the body holds, and the
-    /// scroll on a row pair, after a read changes the counts.
+    /// scroll on a row pair.
     fn clamp(&mut self) {
         let last_row = self.row_count().saturating_sub(1);
         let last_column = self.column_count().saturating_sub(1);
         self.cursor = (self.cursor.0.min(last_row), self.cursor.1.min(last_column));
         self.scroll = self.scroll.min(last_row);
+    }
+
+    /// Scroll the body as little as keeps the cursor's pair among the
+    /// [`Self::viewport`] pairs it shows, as the table grid scrolls.
+    fn follow(&mut self) {
+        self.scroll = table::fit_axis(self.cursor.0, self.scroll, self.row_count(), self.viewport);
     }
 }
 
