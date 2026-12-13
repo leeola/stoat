@@ -128,6 +128,12 @@ const QUERY_WORDS: [u8; 3] = [0xe8, 0xbd, 0x6a];
 /// `#f2777f`, which an error line's mark draws in.
 const DIAGNOSTIC_ERROR: [u8; 3] = [0xf2, 0x77, 0x7f];
 
+/// ermine_night's `syntax.property.kit`, `syntax.operator.kit`, and
+/// `syntax.keyword.kit` foregrounds, the StructQueryMutate board's `#7fb0ff`,
+/// `#7c8390`, and `#c59af0`, which an `E-multi` row draws `many`, `:`, and
+/// `true` in.
+const MANY_INKS: [[u8; 3]; 3] = [[0x7f, 0xb0, 0xff], [0x7c, 0x83, 0x90], [0xc5, 0x9a, 0xf0]];
+
 /// ermine_night's `ui.diagnostic.error.ground`, the StructTextErrors board's
 /// `#3a1e22`, which an error's text stands on.
 const ERROR_GROUND: [u8; 3] = [0x3a, 0x1e, 0x22];
@@ -211,6 +217,10 @@ const THREE_LINES: &str = "filter status == \"paid\"\nsort {-total}\ntake 2";
 /// [`PAID`] with each paid order's status set to shipped, which previews the
 /// writes in the text.
 const SHIPPED: &str = "filter status == \"paid\" | set many:true {status = \"shipped\"}";
+
+/// [`SHIPPED`] without its `many:true`, which a run refuses with `E-multi`,
+/// since two orders are paid.
+const MULTI: &str = "filter status == \"paid\" | set {status = \"shipped\"}";
 
 /// The corner label of a query over a file.
 const RAW_CORNER: &str = "query \u{b7} Kit \u{b7} raw";
@@ -2907,6 +2917,55 @@ fn a_long_refusal_ends_short_of_its_row() {
                 "    \u{25cf} E-syntax \u{b7} expected an\u{2026}".to_string()
             ),
         ),
+    );
+}
+
+/// An `E-multi` refusal draws the `many:true` that ends its message in the
+/// query's colors of a field, an operator, and a keyword, then the chord that
+/// adds it, as the StructQueryMutate board does. The rest of the row keeps
+/// `ui.diagnostic.error`.
+///
+/// In pixels the runs stand edge to edge from 40 px in, and a cell terminal
+/// writes each glyph in its run's color.
+#[test]
+fn an_e_multi_row_colors_many_true_and_names_the_chord() {
+    let [field, operator, keyword] = MANY_INKS;
+    let runs = [
+        (
+            "\u{25cf} E-multi \u{b7} 2 records match \u{b7} narrow the filter or add ",
+            DIAGNOSTIC_ERROR,
+        ),
+        ("many", field),
+        (":", operator),
+        ("true", keyword),
+        (" \u{b7} ", DIAGNOSTIC_ERROR),
+        ("Space T a", CHORD),
+        (" add it", DIAGNOSTIC_ERROR),
+    ];
+    let h = hosted_in_pixels(MULTI);
+    let ui = h.stoat.theme.type_scale(TypeRole::Ui);
+    let mut before = 0;
+    let placed: Vec<_> = runs
+        .iter()
+        .map(|&(text, color)| {
+            let col = M1.px_cols(40) as i16 + advance(before, ui);
+            before += text.chars().count();
+            (col, text.to_string(), color)
+        })
+        .collect();
+    let inked: Vec<_> = runs
+        .iter()
+        .flat_map(|&(text, [r, g, b])| {
+            text.chars()
+                .filter(|&glyph| glyph != ' ')
+                .map(move |glyph| (glyph, Color::Rgb(r, g, b)))
+        })
+        .collect();
+    let row: String = runs.iter().map(|(text, _)| *text).collect();
+
+    assert_eq!(
+        (row_words(&h, 26), inks(&hosted_in_cells(120, MULTI), &row)),
+        (placed, inked),
     );
 }
 

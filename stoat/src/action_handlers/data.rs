@@ -31,13 +31,17 @@ use crate::{
     editor_state::EditorId,
     host::{self, ClipboardKind},
     kit::{
+        diag::Code,
         doc::{Doc, problem},
-        edit::TextEdit,
+        edit::{self, TextEdit},
+        span::Span,
         style::{self, CommaChange, Reorder},
         value::Kind,
     },
     line_marks::{LineNote, MarkLayer, NoteKind},
-    structured, table,
+    pane::{FocusTarget, View},
+    structured,
+    table::{self, TableFocus},
     workspace::Workspace,
 };
 use std::{cmp::Reverse, iter, ops::Range, sync::Arc};
@@ -138,17 +142,57 @@ impl SortWhat {
 /// A query hosted behind the focused text gives the keys back to the text
 /// first, so the fixes read the file and the text's cursor rather than the
 /// query.
+///
+/// The line's key fixes the hosted query instead when the query's last run
+/// was refused with `E-multi`, while the query holds the keys, which stay
+/// there, or when the cursor's line has no fix. It adds `many:true` to the
+/// step the refusal marks as one edit of the query, whose next run previews
+/// the step's writes, and sets no status.
 pub(super) fn fix(stoat: &mut Stoat, all: bool) -> UpdateEffect {
+    let multi = multi_step(stoat).filter(|_| !all);
+    if let Some((step, true)) = multi {
+        return add_many_to_query(stoat, step);
+    }
+
     super::table::leave_query(stoat);
-    let status = match fixes(stoat, all) {
-        Ok((buffer, edits)) => {
+    let status = match (fixes(stoat, all), multi) {
+        (Ok((buffer, edits)), _) => {
             apply(stoat, buffer, &edits);
             format!("fixed {}", edits.len())
         },
-        Err(refusal) => refusal.to_string(),
+        (Err(NO_LINE_FIX), Some((step, _))) => return add_many_to_query(stoat, step),
+        (Err(refusal), _) => refusal.to_string(),
     };
     stoat.set_status(status);
     UpdateEffect::Redraw
+}
+
+/// The span of the step that an `E-multi` refusal of the query hosted behind
+/// the focused Structured Text marks, with whether the query holds the keys.
+///
+/// Answers `None` for a focus that hosts no query, and for a query whose last
+/// run was refused for any other reason or not at all.
+fn multi_step(stoat: &Stoat) -> Option<(Span, bool)> {
+    let ws = stoat.active_workspace();
+    let FocusTarget::SplitPane = ws.focus else {
+        return None;
+    };
+    let View::Editor(editor) = ws.panes.pane(ws.panes.focus()).view else {
+        return None;
+    };
+    let table = table::hosted(ws, editor).and_then(|id| ws.tables.get(id))?;
+    let refusal = table
+        .refusal()
+        .filter(|refusal| refusal.code == Code::Multi)?;
+    Some((refusal.span, table.focus == TableFocus::Query))
+}
+
+/// Add `many:true` to the step at `step` of the focused pane's hosted query,
+/// the fix of the `E-multi` that refused the query's last run.
+///
+/// A query typed since that run, which holds no step at `step`, takes no edit.
+fn add_many_to_query(stoat: &mut Stoat, step: Span) -> UpdateEffect {
+    super::table::write_query(stoat, |_, query| Ok(edit::add_many(query, step)))
 }
 
 /// The focused buffer and the edits [`fix`] writes into it, disjoint and

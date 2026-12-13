@@ -11,15 +11,22 @@ use crate::render::{
     pixel_rows::{self, PixelBar, Placer},
     table_view::{self, StripEnd, TableCtx},
 };
-use ratatui::{buffer::Buffer, layout::Rect, style::Style, widgets::StatefulWidget};
+use ratatui::{
+    buffer::Buffer,
+    layout::Rect,
+    style::{Color, Style},
+    widgets::StatefulWidget,
+};
 use slotmap::SlotMap;
 use std::{
     borrow::Cow,
     hash::{DefaultHasher, Hash, Hasher},
+    iter,
 };
 use stoat_state::{
     cell_text,
     editor_state::{EditorId, EditorState},
+    kit::diag::Code,
     table::{self, HeadRows, QueryFacts, TableBox, TableState},
     theme::{PanelRole, Theme, TypeRole, scope},
 };
@@ -90,6 +97,30 @@ const REFUSAL_RIGHT_PX: u16 = 10;
 /// The cells between the start of a cell terminal's refusal row and its text.
 const REFUSAL_CELLS: u16 = 4;
 
+/// The option that ends an `E-multi` refusal's message, in the scopes Kit's
+/// highlighter gives a field, an operator, and a keyword, as the
+/// StructQueryMutate board colors the fix.
+const MANY_TRUE: [(&str, &str); 3] = [
+    ("many", "syntax.property.kit"),
+    (":", "syntax.operator.kit"),
+    ("true", "syntax.keyword.kit"),
+];
+
+/// The runs that close an `E-multi` refusal's row after [`MANY_TRUE`], each in
+/// its scope's foreground, which name the chord that adds the option to the
+/// query.
+///
+/// The chord spells out `ApplyDataFix`'s binding in the data chord, so a
+/// rebinding of it has to change it here too.
+const ADD_IT: [(&str, &str); 3] = [
+    (" \u{b7} ", scope::UI_DIAGNOSTIC_ERROR),
+    ("Space T a", scope::UI_DATA_STRIP_KEY),
+    (" add it", scope::UI_DIAGNOSTIC_ERROR),
+];
+
+/// A run of a hosted head's text, with the scope whose foreground it draws in.
+type Run = (Cow<'static, str>, &'static str);
+
 /// One piece of a hosted head chip row's right side, its runs drawn edge to
 /// edge, each in its scope's foreground.
 struct Piece {
@@ -121,7 +152,7 @@ struct Piece {
 /// [`end_pieces`], and the chips stop short of it.
 ///
 /// A query whose last run was refused reads why under its lines, as
-/// [`refusal_text`] gives it. In pixels the reason stands on a 28 px row
+/// [`refusal_runs`] gives it. In pixels the reason stands on a 28 px row
 /// inside the query box, which grows to hold it, and in cells on a row of its
 /// own.
 ///
@@ -138,7 +169,7 @@ pub(crate) fn paint(
 ) -> Option<((u16, u16), HeadRows)> {
     let lines = table_view::query_lines(table, ctx.buffers);
     let pieces = end_pieces(table.query_facts().as_ref(), table.flat);
-    let refusal = refusal_text(table);
+    let refusal = refusal_runs(table);
     let Some(m) = table_view::pixel_metrics(frame, scene) else {
         let rows = u16::try_from(lines.clamp(1, table::QUERY_ROWS_MAX)).unwrap_or(1);
         let refused = u16::from(refusal.is_some());
@@ -156,13 +187,13 @@ pub(crate) fn paint(
             ..content
         };
         table_view::paint_query(table, focused, query, false, &mut ctx, frame, buf, scene);
-        if let Some(text) = &refusal {
+        if let Some(runs) = refusal {
             let row = Rect {
                 y: content.y + rows,
                 height: 1,
                 ..content
             };
-            write_refusal(text, row, frame.theme, buf);
+            write_refusal(runs, row, frame.theme, buf);
         }
         let start = write_head_end(&pieces, chips, frame.theme, buf);
         let mut hits = Vec::new();
@@ -191,8 +222,8 @@ pub(crate) fn paint(
     let reach = pane::island_reach(content, frame, m);
     let look = TableBox::hosted(m, content, reach, lines, refusal.is_some());
     paint_ground(&look, reach, focused, frame, buf, scene);
-    if let Some(text) = &refusal {
-        paint_refusal_px(text, &look, focused, frame, buf, scene);
+    if let Some(runs) = refusal {
+        paint_refusal_px(runs, &look, focused, frame, buf, scene);
     }
     let edge = paint_head_end(&pieces, &look, focused, frame, buf, scene);
     table.strip_hits =
@@ -309,34 +340,83 @@ fn end_pieces(facts: Option<&QueryFacts>, flat: bool) -> Vec<Piece> {
     vec![count(total), rule, view]
 }
 
-/// The words that say why `table`'s last run was refused, U+25CF, the
-/// refusal's code, and its message, or `None` for a run that was not.
-fn refusal_text(table: &TableState) -> Option<String> {
+/// The runs of the row that says why `table`'s last run was refused, or `None`
+/// for a run that was not.
+///
+/// The row reads U+25CF, the refusal's code, and its message in
+/// `ui.diagnostic.error`. An `E-multi` refusal draws the [`MANY_TRUE`] that
+/// ends its message in Kit's colors, then [`ADD_IT`].
+fn refusal_runs(table: &TableState) -> Option<Vec<Run>> {
     let refusal = table.refusal()?;
-    Some(format!(
-        "\u{25cf} {} \u{b7} {}",
-        refusal.code.as_str(),
-        refusal.message
-    ))
+    let opening = |message: &str| -> Run {
+        let code = refusal.code.as_str();
+        (
+            Cow::Owned(format!("\u{25cf} {code} \u{b7} {message}")),
+            scope::UI_DIAGNOSTIC_ERROR,
+        )
+    };
+    let lead = match refusal.code {
+        Code::Multi => MANY_TRUE
+            .iter()
+            .rev()
+            .try_fold(refusal.message.as_str(), |rest, &(text, _)| {
+                rest.strip_suffix(text)
+            }),
+        _ => None,
+    };
+    let Some(lead) = lead else {
+        return Some(vec![opening(&refusal.message)]);
+    };
+
+    let fix = MANY_TRUE
+        .iter()
+        .chain(&ADD_IT)
+        .map(|&(text, scope)| (Cow::Borrowed(text), scope));
+    Some(iter::once(opening(lead)).chain(fix).collect())
 }
 
-/// Write `text`, a refusal as [`refusal_text`] gives it, into the cells of
-/// `row` from four cells in, over the query's surface.
+/// Write `runs`, a refusal's row as [`refusal_runs`] gives it, into the cells
+/// of `row` from four cells in, over the query's surface.
 ///
-/// The text takes `ui.diagnostic.error`'s foreground and ends a cell inside
-/// the row's right end, cut with U+2026 where it is longer.
-fn write_refusal(text: &str, row: Rect, theme: &Theme, buf: &mut Buffer) {
+/// Each run takes its scope's foreground. The row ends a cell inside its right
+/// end, cut with U+2026 where it is longer.
+fn write_refusal(runs: Vec<Run>, row: Rect, theme: &Theme, buf: &mut Buffer) {
     let surface = theme.get(scope::UI_TABLE_QUERY).bg;
     table_view::fill(buf, row.left()..row.right(), row.y, surface);
 
-    let x = row.x.saturating_add(REFUSAL_CELLS);
+    let mut x = row.x.saturating_add(REFUSAL_CELLS);
     let room = row.right().saturating_sub(1).saturating_sub(x);
-    let ink = Style {
-        fg: theme.get(scope::UI_DIAGNOSTIC_ERROR).fg,
-        ..Style::default()
-    };
-    let fitted = table_view::fitted(text, usize::from(room));
-    cell_text::write_str(buf, x, row.y, &fitted, ink);
+    for (text, scope) in fitted_runs(runs, usize::from(room)) {
+        let ink = Style {
+            fg: theme.get(scope).fg,
+            ..Style::default()
+        };
+        cell_text::write_str(buf, x, row.y, &text, ink);
+        x = x.saturating_add(u16::try_from(text.chars().count()).unwrap_or(u16::MAX));
+    }
+}
+
+/// `runs` as they fit `room` cells or chars in all, cut as
+/// [`table_view::fitted`] cuts one text.
+///
+/// The cut text hands its chars back to the runs in order, so the U+2026 that
+/// ends it takes the scope of the run it lands in, and the runs past it drop.
+fn fitted_runs(runs: Vec<Run>, room: usize) -> Vec<Run> {
+    let chars: usize = runs.iter().map(|(text, _)| text.chars().count()).sum();
+    if chars <= room {
+        return runs;
+    }
+
+    let whole: String = runs.iter().map(|(text, _)| text.as_ref()).collect();
+    let fitted = table_view::fitted(&whole, room);
+    let mut cut = fitted.chars();
+    runs.into_iter()
+        .map(|(text, scope)| -> Run {
+            let kept: String = cut.by_ref().take(text.chars().count()).collect();
+            (Cow::Owned(kept), scope)
+        })
+        .filter(|(text, _)| !text.is_empty())
+        .collect()
 }
 
 /// Write `pieces` into the cells of chip row `row`, right to left from one
@@ -438,16 +518,16 @@ fn paint_ground(
     placer.end(scene);
 }
 
-/// Draw `text`, a refusal as [`refusal_text`] gives it, on the line that
+/// Draw `runs`, a refusal's row as [`refusal_runs`] gives it, on the line that
 /// `look` keeps under the query's lines, from 40 px into the head at the Ui
 /// size, as the StructQueryMutate board sets it.
 ///
-/// The text ends 10 px short of the head's right side, cut with U+2026 where
-/// it is longer. It draws in `ui.diagnostic.error`'s foreground, or in the
-/// theme's text color where that has no RGB value, and fades toward the
-/// editor surface as the colors of a pane that is `focused` or not do.
+/// The row ends 10 px short of the head's right side, cut with U+2026 where it
+/// is longer. Each run draws in its scope's foreground, or in the theme's text
+/// color where that has no RGB value, and fades toward the editor surface as
+/// the colors of a pane that is `focused` or not do.
 fn paint_refusal_px(
-    text: &str,
+    runs: Vec<Run>,
     look: &TableBox,
     focused: bool,
     frame: FrameCtx<'_>,
@@ -463,28 +543,21 @@ fn paint_refusal_px(
     let scale = theme.type_scale(TypeRole::Ui);
     let start = m.px_cols(left + m.px(REFUSAL_LEFT_PX));
     let end = m.px_cols((left + width).saturating_sub(m.px(REFUSAL_RIGHT_PX)));
-    let fitted = table_view::fitted(
-        text,
-        pixel_rows::chars_within(end.saturating_sub(start), scale),
-    );
+    let room = pixel_rows::chars_within(end.saturating_sub(start), scale);
 
+    let faded = fader(frame, focused);
     let fallback = paint::style_rgb(Some(render::themed_fg(theme))).unwrap_or([0xff; 3]);
-    let color = paint::style_rgb(theme.get(scope::UI_DIAGNOSTIC_ERROR).fg).unwrap_or(fallback);
+    let spans: Vec<_> = fitted_runs(runs, room)
+        .into_iter()
+        .map(|(text, scope)| {
+            let [r, g, b] = faded(paint::style_rgb(theme.get(scope).fg).unwrap_or(fallback));
+            (text, Style::default().fg(Color::Rgb(r, g, b)))
+        })
+        .collect();
+
     let mut placer = Placer::default();
     let anchor = placer.line(m, area, line, scene);
-    TextRun {
-        col: i16::try_from(start).unwrap_or(i16::MAX),
-        row: 0,
-        scale,
-        color: fader(frame, focused)(color),
-        bg: None,
-        text: &fitted,
-        bold: false,
-        italic: false,
-        follow: 0,
-        anchor: None,
-    }
-    .render(anchor, buf, scene);
+    pixel_rows::emit_spans(&spans, start, scale, anchor, fallback, buf, scene);
     placer.end(scene);
 }
 
@@ -578,4 +651,34 @@ fn fader(frame: FrameCtx<'_>, focused: bool) -> impl Fn([u8; 3]) -> [u8; 3] {
     let surface = paint::style_rgb(frame.theme.get(scope::UI_BACKGROUND).bg);
     let fade = frame.pane_dim(focused);
     move |rgb| surface.map_or(rgb, |surface| paint::dim_rgb(rgb, surface, fade))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Run, fitted_runs};
+    use std::borrow::Cow;
+
+    fn runs(parts: &[(&'static str, &'static str)]) -> Vec<Run> {
+        parts
+            .iter()
+            .map(|&(text, scope)| (Cow::Borrowed(text), scope))
+            .collect()
+    }
+
+    /// A row of runs that fits stays whole. A cut one ends in U+2026 in the
+    /// run the cut lands in, and drops the runs past it.
+    #[test]
+    fn a_cut_row_ends_in_the_run_it_lands_in() {
+        let row = runs(&[("ab", "x"), ("cd", "y"), ("ef", "z")]);
+
+        assert_eq!(
+            [6, 4, 3, 0].map(|room| fitted_runs(row.clone(), room)),
+            [
+                row.clone(),
+                runs(&[("ab", "x"), ("c\u{2026}", "y")]),
+                runs(&[("ab", "x"), ("\u{2026}", "y")]),
+                Vec::new(),
+            ],
+        );
+    }
 }

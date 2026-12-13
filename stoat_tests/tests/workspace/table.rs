@@ -886,6 +886,10 @@ const SHIPPED: &str = "filter status == \"paid\" | set many:true {status = \"shi
 /// [`REFUNDED`] with the refunded order's status and total written over.
 const VOIDED: &str = "filter status == \"refunded\" | set {status = \"void\", total = 0}";
 
+/// [`SHIPPED`] without its `many:true`, which a run refuses with `E-multi`,
+/// since two orders are paid.
+const MULTI: &str = "filter status == \"paid\" | set {status = \"shipped\"}";
+
 /// The lines View Format lays the paid orders of [`ORDERS_JSON`] out in, a key
 /// a line, with their notes, around the row that counts the refunded order's
 /// lines. The query's notes stand on the opening lines of the array and of
@@ -1747,6 +1751,65 @@ fn tab_over_a_preview_gives_the_keys_to_the_text() {
     assert_eq!(
         after_keys(&mut h, editor, buffer, "Tab"),
         left_as(ORDERS_JSON, SHIPPED, TableFocus::Grid, None),
+    );
+}
+
+/// The fix chord in a query refused with `E-multi` adds `many:true` to its
+/// `set` and keeps the keys in the query, whose next run previews the two
+/// paid orders' writes.
+#[test]
+fn the_fix_chord_adds_many_true_from_the_query() {
+    let (mut h, editor, buffer) = reshaped(MULTI);
+    let fixed = after_keys(&mut h, editor, buffer, "space T a");
+    h.advance_clock(table::TABLE_RUN_DEBOUNCE);
+    h.settle();
+    let edits = hosted_table(&h, editor)
+        .query_facts()
+        .and_then(|facts| facts.edits);
+
+    assert_eq!(
+        (fixed, edits),
+        (
+            left_as(ORDERS_JSON, SHIPPED, TableFocus::Query, None),
+            Some(2)
+        ),
+    );
+}
+
+/// The fix chord on a line of the text with no fix adds `many:true` to the
+/// hosted query refused with `E-multi`, and the keys stay in the text.
+#[test]
+fn the_fix_chord_from_the_text_falls_back_to_the_query_fix() {
+    let (mut h, editor, buffer) = reshaped(MULTI);
+    h.type_keys("Tab");
+
+    assert_eq!(
+        after_keys(&mut h, editor, buffer, "space T a"),
+        left_as(ORDERS_JSON, SHIPPED, TableFocus::Grid, None),
+    );
+}
+
+/// The fix chord on a line whose trailing comma has a fix writes that fix and
+/// leaves the hosted query refused with `E-multi` as it stands.
+#[test]
+fn a_line_fix_wins_over_the_query_fix() {
+    let paid = "[{\"status\": \"paid\"}, {\"status\": \"paid\"}]";
+    let comma = paid.replace("}]", "},]");
+    let (mut h, editor, buffer) = hosted_over("orders.json", &comma, MULTI);
+    h.advance_clock(table::TABLE_RUN_DEBOUNCE);
+    h.settle();
+    h.type_keys("Tab");
+    let fixed = after_keys(&mut h, editor, buffer, "space T a");
+    let refusal = hosted_table(&h, editor)
+        .refusal()
+        .map(|refusal| refusal.code.as_str());
+
+    assert_eq!(
+        (fixed, refusal),
+        (
+            left_as(paid, MULTI, TableFocus::Grid, Some("fixed 1")),
+            Some("E-multi")
+        ),
     );
 }
 

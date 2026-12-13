@@ -1207,7 +1207,7 @@ fn write_at_cursor(
 /// group is open on the query while the grid or the Column Menu takes the
 /// keys, so the edit is one undo step of its own. An edit that changes
 /// nothing writes nothing, so it leaves no undo step and starts no run.
-fn write_query(
+pub(super) fn write_query(
     stoat: &mut Stoat,
     edit: impl FnOnce(&str, &Query) -> Result<TextEdit, &'static str>,
 ) -> UpdateEffect {
