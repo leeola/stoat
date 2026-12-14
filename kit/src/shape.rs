@@ -194,6 +194,17 @@ pub struct TreeRow {
     /// key carry spans, since their formats spell those parts apart. Every
     /// other value carries none.
     pub spans: Vec<ValueSpan>,
+    /// The comments that end the node's line in the source, such as
+    /// `# all crates` or `// quiet`, or `None` for a node with none.
+    ///
+    /// Only a row that never opens carries one, since a container's last
+    /// line would lend its comment to every row that ends there. A value no
+    /// document read carries none, and neither does one a YAML alias or
+    /// merge key copied in, whose node stands at the alias.
+    ///
+    /// A comment over several lines reads on one, each run of line breaks
+    /// with the blank space around it read as one space.
+    pub comment: Option<String>,
     /// The node's place in the result, such as `[0].customer.tier`, or
     /// `.customer.tier` in a lone record, which identifies the node from one
     /// run to the next.
@@ -425,6 +436,10 @@ impl Walk<'_> {
             true => (String::new(), Vec::new()),
             false => row_value(value),
         };
+        let comment = match expandable {
+            true => None,
+            false => line_comment(value),
+        };
         self.rows.push(TreeRow {
             depth,
             label,
@@ -432,6 +447,7 @@ impl Walk<'_> {
             kind: kind_text(value),
             value: text,
             spans,
+            comment,
             path: path.clone(),
             expandable,
             expanded,
@@ -818,6 +834,7 @@ pub fn root_row(rows: &[Row]) -> Option<TreeRow> {
         kind,
         value: String::new(),
         spans: Vec::new(),
+        comment: None,
         path: String::new(),
         expandable: true,
         expanded: true,
@@ -1347,6 +1364,26 @@ fn push_part(text: &mut String, spans: &mut Vec<ValueSpan>, part: &str, ink: Ink
     });
 }
 
+/// The comments that end the line of `value`'s node, as [`TreeRow::comment`]
+/// reads them for a row that never opens.
+fn line_comment(value: &Value) -> Option<String> {
+    let node = value.origin().filter(|node| !node.aliased())?;
+    let trivia = node.doc().text().get(node.trailing_trivia())?;
+
+    let mut comment = String::new();
+    for line in trivia
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+    {
+        if !comment.is_empty() {
+            comment.push(' ');
+        }
+        comment.push_str(line);
+    }
+    (!comment.is_empty()).then_some(comment)
+}
+
 /// Whether the tree row of `value` opens, as [`TreeRow::expandable`]
 /// describes.
 fn opens(value: &Value) -> bool {
@@ -1761,6 +1798,7 @@ mod tests {
             kind: kind.to_string(),
             value: String::new(),
             spans: Vec::new(),
+            comment: None,
             path: String::new(),
             expandable: true,
             expanded: true,
@@ -1798,6 +1836,18 @@ mod tests {
     /// A row of [`inked`] that reads `value` in `spans`.
     fn inked_row(value: &str, spans: &[(usize, Ink)]) -> (String, Vec<(usize, Ink)>) {
         (value.to_string(), spans.to_vec())
+    }
+
+    /// Tree rows in brief as each label and comment.
+    fn commented(rows: Vec<TreeRow>) -> Vec<(String, Option<String>)> {
+        rows.into_iter()
+            .map(|row| (row.label, row.comment))
+            .collect()
+    }
+
+    /// A row of [`commented`] that reads `label` and `comment`.
+    fn commented_row(label: &str, comment: Option<&str>) -> (String, Option<String>) {
+        (label.to_string(), comment.map(String::from))
     }
 
     fn string(text: &str) -> Value {
@@ -2454,6 +2504,51 @@ mod tests {
                 ),
                 inked_row("[None, 1]", &[]),
                 inked_row("{\u{2026}}", &[]),
+            ],
+        );
+    }
+
+    /// A leaf row reads the comments that end its line, and a block comment
+    /// over several lines reads on one line with a space for each run of line
+    /// breaks. A closed struct reads none though its line ends in one, and a
+    /// leaf whose line ends in none reads none.
+    #[test]
+    fn a_ron_line_comment_reads_on_its_leaf_row() {
+        let text = "Theme(dim: 0.36, // quiet\n    name: \"a\",\n    \
+                    pad: (1, 2), /* two\n\n       lines */\n    \
+                    panel: Panel(radius: 1), // struct\n)";
+
+        assert_eq!(
+            commented(ron_tree(text, &[".panel"])),
+            [
+                commented_row("dim", Some("// quiet")),
+                commented_row("name", None),
+                commented_row("pad", Some("/* two lines */")),
+                commented_row("panel", None),
+            ],
+        );
+    }
+
+    /// A JSONC field and a list's element read the `//` comment that ends
+    /// their line. An open list and its last element, whose line ends in its
+    /// closer, read none.
+    #[test]
+    fn a_jsonc_line_comment_reads_on_its_leaf_row() {
+        let text = "{\"a\": 1, // one\n \"b\": [2, // two\n 3]}";
+        let rows = scan(json::read(
+            "settings.jsonc",
+            Arc::from(text),
+            Dialect::Jsonc,
+        ));
+        let none = HashSet::new();
+
+        assert_eq!(
+            commented(tree_rows(&rows, &[], &none, &none, 1)),
+            [
+                commented_row("a", Some("// one")),
+                commented_row("b", None),
+                commented_row("[0]", Some("// two")),
+                commented_row("[1]", None),
             ],
         );
     }

@@ -1619,6 +1619,68 @@ x: 1
         );
     }
 
+    /// A leaf row reads the comment that ends its line. The open `test` row,
+    /// whose last line ends in that comment, reads none, as does every row
+    /// whose line ends in none.
+    #[test]
+    fn a_leaf_row_carries_its_line_comment() {
+        let rows: Vec<Row> = Arc::new(DocRelation(doc(FORMATS_YAML))).scan().collect();
+        let collapsed = HashSet::from(["[1]".to_string()]);
+        let expanded =
+            HashSet::from(["[0].defaults", "[0].jobs", "[0].jobs.test"].map(String::from));
+        let read: Vec<(String, Option<String>)> =
+            shape::tree_rows(&rows, &shape::columns(&rows), &collapsed, &expanded, 2)
+                .into_iter()
+                .map(|row| (row.label, row.comment))
+                .collect();
+        let row = |label: &str| (label.to_string(), None);
+
+        assert_eq!(
+            read,
+            [
+                row("\u{2014}"),
+                row("defaults"),
+                row("runs-on"),
+                row("timeout"),
+                row("jobs"),
+                row("test"),
+                row("<<"),
+                row("runs-on"),
+                row("timeout"),
+                ("run".to_string(), Some("# all crates".to_string())),
+                row("lint"),
+                row("\u{2014}"),
+            ],
+        );
+    }
+
+    /// A merge key reads the comment that ends its line, and the entry it
+    /// copies in reads none, though the copy stands on that line. The entry
+    /// it copies reads its own.
+    #[test]
+    fn a_merged_entry_reads_no_comment() {
+        let text = "base: &base\n  a: 1  # one\ncopy:\n  <<: *base  # shared\n";
+        let rows: Vec<Row> = Arc::new(DocRelation(doc(text))).scan().collect();
+        let none = HashSet::new();
+        let read: Vec<(String, Option<String>)> = shape::tree_rows(&rows, &[], &none, &none, 1)
+            .into_iter()
+            .map(|row| (row.label, row.comment))
+            .collect();
+        let row =
+            |label: &str, comment: Option<&str>| (label.to_string(), comment.map(String::from));
+
+        assert_eq!(
+            read,
+            [
+                row("base", None),
+                row("a", Some("# one")),
+                row("copy", None),
+                row("<<", Some("# shared")),
+                row("a", None),
+            ],
+        );
+    }
+
     /// A sequence reads its count, and a float, a bool, and a null read the
     /// core schema's words. The core schema has no timestamp, so a date reads
     /// `string`.

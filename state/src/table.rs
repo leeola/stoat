@@ -2775,6 +2775,7 @@ impl TableState {
                     counted(more, "more record")
                 ),
                 spans: Vec::new(),
+                comment: None,
                 path: String::new(),
                 expandable: false,
                 expanded: false,

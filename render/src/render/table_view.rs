@@ -143,6 +143,10 @@ const TREE_TAG_PAD_PX: u16 = 4;
 /// The radius in px that a pixel tag chip's corners round at.
 const TREE_TAG_RADIUS: u8 = 4;
 
+/// The px between a pixel tree row's value and the comment that ends its
+/// line, the StructFormats board's left margin.
+const TREE_COMMENT_GAP_PX: u16 = 8;
+
 /// The narrowest the Column Menu's rows run, in cells, the width of the
 /// TableDuck board's 230 px popout.
 const MENU_WIDTH: u16 = 26;
@@ -543,6 +547,7 @@ struct TreeStyles {
     note: Style,
     recovered: Style,
     variant: Style,
+    comment: Style,
 }
 
 impl TreeStyles {
@@ -560,6 +565,7 @@ impl TreeStyles {
             note: over(scope::UI_TABLE_TREE_NOTE),
             recovered: over(scope::UI_DIAGNOSTIC_ERROR),
             variant: over(scope::UI_TABLE_TREE_VARIANT),
+            comment: over(scope::UI_TEXT_DISABLED),
         }
     }
 
@@ -3825,11 +3831,12 @@ fn paint_menu_px(
 /// [`TREE_INDENT_PX`] further in per level of depth and past the root's, its
 /// type and schema note at the Small size, and its value at the Ui size, each
 /// in its [`TreeStyles`] color. A value draws a run per piece [`value_pieces`]
-/// cuts it into, each at the advance of the chars before it. The row of a
-/// record in a tree of records leads with its number from 1, as a grid row
-/// does, and no other row has one. A text longer than its column ends in
-/// U+2026 at the column's right, and each color fades as the pane's colors
-/// do.
+/// cuts it into, each at the advance of the chars before it, and a row's
+/// [`TreeRow::comment`] follows it [`TREE_COMMENT_GAP_PX`] after its end, as
+/// [`draw_tree_value_px`] draws them. The row of a record in a tree of
+/// records leads with its number from 1, as a grid row does, and no other row
+/// has one. A text longer than its column ends in U+2026 at the column's
+/// right, and each color fades as the pane's colors do.
 ///
 /// A row that carries a [`TreeRow::tag`], the root's too, draws the tag's
 /// chip after its label by [`paint_tag_px`], when the chip ends inside the
@@ -3984,16 +3991,8 @@ fn paint_tree_px(
         ];
         draw_tree_texts(scratch, anchor, &texts, buf, scene);
 
-        let col = m.px_cols(spans[2].start);
-        let room = pixel_rows::chars_within(m.px_cols(spans[2].end).saturating_sub(col), ui);
-        let pieces: Vec<_> = value_pieces(row, room, &styles)
-            .into_iter()
-            .map(|(piece, style)| {
-                let [r, g, b] = fg(style);
-                (piece, style.fg(Color::Rgb(r, g, b)))
-            })
-            .collect();
-        pixel_rows::emit_spans(&pieces, col, ui, anchor, scratch.fallback, buf, scene);
+        let cols = m.px_cols(spans[2].start)..m.px_cols(spans[2].end);
+        draw_tree_value_px(scratch, row, &styles, cols, ui, anchor, buf, scene);
 
         let notes = [(spans[3].clone(), note.as_str(), styles.note, small)];
         draw_tree_texts(scratch, anchor, &notes, buf, scene);
@@ -4002,6 +4001,59 @@ fn paint_tree_px(
             paint_tag_px(scratch, placed, chip, theme, placer, buf, scene);
         }
     }
+}
+
+/// Draw `row`'s value and its comment in `cols` on the line `anchor`, and
+/// answer the sixteenth that what was drawn ends at.
+///
+/// The value starts at the start of `cols` and draws at `scale` a run per
+/// piece [`value_pieces`] cuts it into. The comment draws one run
+/// [`TREE_COMMENT_GAP_PX`] after the value's end in `ui.text.disabled`, cut
+/// to the rest of `cols` as [`fitted_comment`] cuts it. Each color fades as
+/// the pane's colors do.
+#[allow(clippy::too_many_arguments)]
+fn draw_tree_value_px(
+    scratch: &Scratch<'_>,
+    row: &TreeRow,
+    styles: &TreeStyles,
+    cols: Range<u16>,
+    scale: u16,
+    anchor: Rect,
+    buf: &mut Buffer,
+    scene: &mut ApcScene,
+) -> u16 {
+    let m = &scratch.look.metrics;
+    let faded = |style: Style| {
+        let rgb = paint::style_rgb(style.fg).unwrap_or(scratch.fallback);
+        let [r, g, b] = scratch.faded(rgb);
+        style.fg(Color::Rgb(r, g, b))
+    };
+
+    let room = pixel_rows::chars_within(cols.end.saturating_sub(cols.start), scale);
+    let pieces: Vec<_> = value_pieces(row, room, styles)
+        .into_iter()
+        .map(|(piece, style)| (piece, faded(style)))
+        .collect();
+    let end = pixel_rows::emit_spans(
+        &pieces,
+        cols.start,
+        scale,
+        anchor,
+        scratch.fallback,
+        buf,
+        scene,
+    );
+
+    let Some(comment) = &row.comment else {
+        return end;
+    };
+    let start = end.saturating_add(m.px_cols(m.px(TREE_COMMENT_GAP_PX)));
+    let room = pixel_rows::chars_within(cols.end.saturating_sub(start), scale);
+    let Some(comment) = fitted_comment(comment, room) else {
+        return end;
+    };
+    let run = [(comment, faded(styles.comment))];
+    pixel_rows::emit_spans(&run, start, scale, anchor, scratch.fallback, buf, scene)
 }
 
 /// Draw the chip of `tag` after the `label` of the pixel tree row `placed`.
@@ -4348,8 +4400,11 @@ fn no_rows_message(result: &TableResult) -> &str {
 /// in the style [`TreeStyles::label`] gives it. Its type reads in small type
 /// in `ui.table.header.type`, and its value in the style of its kind, or each
 /// of its [`TreeRow::spans`] in the style of the span's ink, as
-/// [`value_pieces`] cuts it. A row that a Path Column reads ends in its schema
-/// note, in `ui.table.tree.note` behind a small up triangle.
+/// [`value_pieces`] cuts it. A row's [`TreeRow::comment`] follows its value
+/// one blank cell after it in `ui.text.disabled`, cut to the room left in the
+/// value column as [`fitted_comment`] cuts it. A row that a Path Column reads
+/// ends in its schema note, in `ui.table.tree.note` behind a small up
+/// triangle.
 ///
 /// A row that carries a [`TreeRow::tag`], the root's too, reads the tag's
 /// word one cell after its label in [`tag_style`], when the label, the blank
@@ -4481,6 +4536,13 @@ fn paint_tree(
             text::write_str_clipped(buf, x, y, &piece, style, ends[2]);
             x = x.saturating_add(u16::try_from(piece.chars().count()).unwrap_or(u16::MAX));
         }
+        if let Some(comment) = &row.comment {
+            let x = x.saturating_add(1);
+            let room = usize::from(ends[2].saturating_sub(x));
+            if let Some(comment) = fitted_comment(comment, room) {
+                text::write_str_clipped(buf, x, y, &comment, styles.comment, ends[2]);
+            }
+        }
 
         if let Some(note) = tree_note(result, row) {
             let note = fitted(&note, room(3));
@@ -4550,6 +4612,13 @@ fn value_pieces<'a>(
             (!kept.is_empty()).then_some((Cow::Owned(kept), style))
         })
         .collect()
+}
+
+/// `comment` cut to `room` chars as [`fitted`] cuts a text, or `None` when
+/// fewer than two chars fit, since a lone U+2026 would tell nothing of the
+/// comment.
+fn fitted_comment(comment: &str, room: usize) -> Option<Cow<'_, str>> {
+    (room >= 2).then(|| fitted(comment, room))
 }
 
 /// Where each of the four columns of a tree whose root holds `root` starts,
@@ -6413,6 +6482,7 @@ mod tests {
                 .iter()
                 .map(|&(end, ink)| ValueSpan { end, ink })
                 .collect(),
+            comment: None,
             path: String::new(),
             expandable: false,
             expanded: false,

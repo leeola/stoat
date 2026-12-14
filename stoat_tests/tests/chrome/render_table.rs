@@ -36,7 +36,9 @@ use stoat::{
     test_fixture::{
         self, mouse_event,
         render_job_list::M1,
-        table::{FORMATS_RON, ORDERS_JSON, ORDERS_SQL, SALES_CSV, SALES_SQL, catalog_sql},
+        table::{
+            FORMATS_RON, FORMATS_YAML, ORDERS_JSON, ORDERS_SQL, SALES_CSV, SALES_SQL, catalog_sql,
+        },
     },
     test_harness::{self, TestHarness, keys},
     theme::{Theme, TypeRole, scope},
@@ -173,6 +175,10 @@ const TAG_ALIAS: [u8; 3] = [0x6c, 0xc7, 0xd6];
 
 /// ermine_night's color of a variant's name inside a tree row's value.
 const TREE_VARIANT: [u8; 3] = [0xe8, 0xbd, 0x6a];
+
+/// ermine_night's color of the comment that ends a tree row's line, the
+/// disabled gray.
+const TREE_COMMENT: [u8; 3] = [0x5b, 0x61, 0x6d];
 
 /// Two records, each with a list of tags, the first list ending in a trailing
 /// comma. The comma is the file's one problem, and the table reads the file
@@ -1320,6 +1326,49 @@ fn a_tuple_variant_colors_its_name_its_numbers_and_its_brackets() {
             ],
         ),
     );
+}
+
+/// A leaf row reads the comment that ends its line one blank cell after its
+/// value, in `ui.text.disabled`, and its value keeps its own color.
+#[test]
+fn a_comment_follows_its_value_in_the_disabled_color() {
+    let mut h = shown_in_cells("ci.yaml", FORMATS_YAML);
+    h.type_keys("j j l j l");
+    h.snapshot();
+    let [string, comment] = ["syntax.string", scope::UI_TEXT_DISABLED].map(|id| scope_fg(&h, id));
+
+    assert_eq!(
+        (
+            field(&h, 11, 54..118).trim_end().to_string(),
+            [77].into_iter()
+                .chain(79..91)
+                .map(|x| ink(&h, x, 11))
+                .collect::<Vec<_>>(),
+        ),
+        (
+            "\"cargo test --workspace\" # all crates".to_string(),
+            [vec![string], vec![comment; 12]].concat(),
+        ),
+    );
+}
+
+/// A comment cut short by its value column keeps its first char and U+2026,
+/// and one with room for fewer than two chars is left out.
+#[test]
+fn a_comment_short_of_room_ends_in_an_ellipsis_or_is_left_out() {
+    let [fits, full] = [17, 18].map(|chars| format!("\"{}\"", "a".repeat(chars)));
+    let h = shown_in_cells("list.jsonc", &commented_pair(&fits, &full));
+
+    assert_eq!(
+        [6, 9].map(|y| tree_cells(&h, y)[2].clone()),
+        [format!("{fits} /\u{2026}"), full],
+    );
+}
+
+/// A JSONC array of two records whose `a` reads `first` and then `second`,
+/// each ending its line in the comment `// c`.
+fn commented_pair(first: &str, second: &str) -> String {
+    format!("[{{\"a\": {first}, // c\n  \"b\": 1}},\n {{\"a\": {second}, // c\n  \"b\": 1}}]\n")
 }
 
 /// A lone record's or a YAML stream's tree in cells reads `path`, `type`,
@@ -7809,6 +7858,68 @@ fn a_pixel_tree_s_value_ends_at_its_column_s_end() {
     );
 }
 
+/// A pixel tree draws a leaf row's comment as one run at the Ui size in
+/// `ui.text.disabled`, starting 8 px after the end of its value's run.
+#[test]
+fn a_comment_run_starts_eight_px_after_its_value() {
+    let mut h = shown_in_pixels("ci.yaml", FORMATS_YAML);
+    h.type_keys("j j l j l");
+    h.snapshot();
+    let [.., left] = frame_inner(&h);
+    let (start, ui) = (px_col(left + 452), h.stoat.theme.type_scale(TypeRole::Ui));
+    let value = "\"cargo test --workspace\"";
+    let comment = start + after_value(value.len(), ui);
+    let runs: Vec<_> = line_runs(&h, grid_line(&h, 1, Some(7)))
+        .into_iter()
+        .filter(|run| run.0 >= start)
+        .collect();
+
+    assert_eq!(
+        runs,
+        [
+            (start, TREE_STRING, ui, false, value.to_string()),
+            (comment, TREE_COMMENT, ui, false, "# all crates".to_string()),
+        ],
+    );
+}
+
+/// A pixel tree's comment cut short by its value column keeps its first char
+/// and U+2026, and one with room for fewer than two chars is left out.
+#[test]
+fn a_pixel_comment_short_of_room_ends_in_an_ellipsis_or_is_left_out() {
+    let [fits, full] = [17, 18].map(|chars| format!("\"{}\"", "a".repeat(chars)));
+    let h = shown_in_pixels("list.jsonc", &commented_pair(&fits, &full));
+    let [.., left] = frame_inner(&h);
+    let (start, ui) = (px_col(left + 478), h.stoat.theme.type_scale(TypeRole::Ui));
+    let runs = |row| -> Vec<TreeRun> {
+        line_runs(&h, grid_line(&h, 1, Some(row)))
+            .into_iter()
+            .filter(|run| run.0 >= start)
+            .collect()
+    };
+    let value = |text: &str| (start, TREE_STRING, ui, false, text.to_string());
+    let comment = start + after_value(fits.len(), ui);
+
+    assert_eq!(
+        [2, 5].map(runs),
+        [
+            vec![
+                value(&fits),
+                (comment, TREE_COMMENT, ui, false, "/\u{2026}".to_string()),
+            ],
+            vec![value(&full)],
+        ],
+    );
+}
+
+/// The sixteenths from the start of a pixel tree row's value of `chars` chars
+/// at `scale` to the start of the comment after it, the value's advance and
+/// 8 px.
+fn after_value(chars: usize, scale: u16) -> i16 {
+    let advance = text_run::advance_sixteenths(chars, scale) + M1.px_cols(8);
+    i16::try_from(advance).expect("an advance on screen")
+}
+
 /// A scrolled pixel tree draws its rows from its scroll under its root row,
 /// which stays on the first body row. With the cursor on the tree's last row
 /// the last body row reads the last record's last key. The viewport counts the
@@ -8115,20 +8226,20 @@ fn a_variant_value_draws_one_run_per_ink() {
     );
 }
 
-/// An unfocused pane's pixel tree fades each part of a variant's value toward
-/// the surface as the pane's colors do.
+/// An unfocused pane's pixel tree fades each part of a variant's value, and
+/// the comment after it, toward the surface as the pane's colors do.
 ///
 /// The focused split opens the file in its structured text view, so only the
-/// unfocused pane draws the value in faded colors. The single-pane value test
-/// pins the colors a focused tree draws.
+/// unfocused pane draws the value in faded colors. The single-pane value and
+/// comment tests pin the colors a focused tree draws.
 #[test]
-fn an_unfocused_pixel_tree_fades_a_variant_s_parts_with_its_pane() {
-    let mut h = shown_in_pixels("theme.ron", "Theme(drop: Drop(14, 32))\n");
+fn an_unfocused_pixel_tree_fades_a_variant_s_parts_and_comment_with_its_pane() {
+    let mut h = shown_in_pixels("theme.ron", "Theme(\n    drop: Drop(14, 32), // d\n)\n");
     h.stoat.settings.ui_inactive_dim = Some(0.5);
     h.type_action("SplitDown()");
     h.snapshot();
-    let [name, punct, number] =
-        [TREE_VARIANT, TREE_NULL, CELL_INT].map(|rgb| dim_rgb(rgb, SURFACE, 0.5));
+    let [name, punct, number, comment] =
+        [TREE_VARIANT, TREE_NULL, CELL_INT, TREE_COMMENT].map(|rgb| dim_rgb(rgb, SURFACE, 0.5));
     let parts = [
         ("Drop", name),
         ("(", punct),
@@ -8136,6 +8247,7 @@ fn an_unfocused_pixel_tree_fades_a_variant_s_parts_with_its_pane() {
         (", ", punct),
         ("32", number),
         (")", punct),
+        ("// d", comment),
     ];
     let drawn: Vec<(String, [u8; 3])> = placed(&h)
         .into_iter()
