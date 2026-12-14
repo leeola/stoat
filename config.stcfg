@@ -2118,8 +2118,9 @@ on key {
     # the per-file diff it runs DiffChanges onto the hunk under the cursor, and
     # on the changes view it runs DiffFiles onto the cursor's hunk. DiffChanges
     # on the changes view closes it to the plain file, so space d c opens and
-    # closes the view.
-    view == diff {
+    # closes the view. A Table Diff opens the changes view over itself, and the
+    # view's close returns to it.
+    view == diff || view == data_diff {
         Ctrl-t -> DiffChanges() "files / changes";
     }
     # The changes view paints each excerpt with the per-file diff's painter, so
@@ -2437,7 +2438,7 @@ on key {
             Alt-c -> [ToggleLineComments(), SetMode(normal)] "line comment";
         }
 
-        tabular || view == table {
+        tabular || view == table || view == data_diff {
             T -> SetMode(space_data);
         }
 

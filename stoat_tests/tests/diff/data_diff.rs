@@ -10,7 +10,8 @@ use stoat::{
     app::{UpdateEffect, WindowIpc},
     buffer::BufferId,
     data_diff::{self, DataDiffBody},
-    pane::{Axis, View},
+    data_view::Presentation,
+    pane::{Axis, DockPanel, DockSide, DockVisibility, FocusTarget, View},
     render::review,
     table::TABLE_RUN_DEBOUNCE,
     test_fixture::table::{SALES_HEAD, SALES_WORK},
@@ -19,7 +20,7 @@ use stoat::{
     theme_colors::style_rgb,
     workspace::{self, diff::DiffBase},
 };
-use stoat_action::{DataDiffOpen, DiffFiles, SplitRight};
+use stoat_action::{DataDiffOpen, DiffFiles, ShowDataView, ShowText, SplitRight};
 use stoatty_protocol::{
     command::{Command, decode_stream},
     window_ipc::{MouseButton, MouseKind, WindowIpcEvent},
@@ -246,6 +247,19 @@ fn rebase(h: &mut TestHarness) {
         },
     );
     h.settle();
+}
+
+/// How the file of the focused view presents.
+fn shown(h: &TestHarness) -> Option<Presentation> {
+    h.stoat.focused_presentation().map(|(_, shown)| shown)
+}
+
+/// The text the diff map of [`SALES`] measures against.
+fn text_base(h: &TestHarness) -> Option<String> {
+    let ws = h.stoat.active_workspace();
+    let shared = ws.buffers.get(ws.buffers.id_for_path(Path::new(SALES))?)?;
+    let guard = shared.read().expect("buffer poisoned");
+    Some(guard.diff_map.as_ref()?.base_text()?.to_string())
 }
 
 /// The focused diff's cursor and the status message after `keys`.
@@ -893,5 +907,189 @@ fn enter_drops_a_revision_base() {
             Some("table"),
             None
         ),
+    );
+}
+
+/// The data chord turns the file to Text, and its text diff takes the pane,
+/// widened over the tab, with the Table Diff gone.
+#[test]
+fn the_data_chord_swaps_the_table_diff_for_the_text_diff() {
+    let mut h = sales_diff();
+    h.type_keys("space T t");
+    h.settle_diff_jobs();
+
+    let ws = h.stoat.active_workspace();
+    assert_eq!(
+        (
+            h.stoat.current_view(),
+            shown(&h),
+            ws.panes.widened().is_some(),
+            ws.data_diffs.len(),
+        ),
+        (Some("diff"), Some(Presentation::Text), true, 0),
+    );
+}
+
+/// A second chord turns the file back to Data View, and the Table Diff opens
+/// again over the grid it covered before.
+#[test]
+fn the_data_chord_returns_from_the_text_diff() {
+    let mut h = sales_diff();
+    let grid = covered(&h);
+    h.type_keys("space T t");
+    h.settle_diff_jobs();
+    h.type_keys("space T t");
+    h.settle();
+
+    assert_eq!(
+        (
+            h.stoat.current_view(),
+            shown(&h),
+            covered(&h),
+            h.stoat.active_workspace().panes.widened().is_some(),
+        ),
+        (Some("data_diff"), Some(Presentation::DataView), grid, true),
+    );
+}
+
+/// A revision named over the Table Diff stays through both swaps, so each
+/// view diffs against it.
+#[test]
+fn the_data_chord_keeps_a_revision_base() {
+    let mut h = sales_diff();
+    rebase(&mut h);
+    h.type_keys("space T t");
+    h.settle_diff_jobs();
+    let text = (h.stoat.current_view(), revision(&h), text_base(&h));
+    h.type_keys("space T t");
+    h.settle();
+
+    assert_eq!(
+        (text, h.stoat.current_view(), revision(&h), counts(&h)),
+        (
+            (
+                Some("diff"),
+                Some("base0".to_string()),
+                Some(SALES_WORK.to_string())
+            ),
+            Some("data_diff"),
+            Some("base0".to_string()),
+            Some((0, 0, 0, 0)),
+        ),
+    );
+}
+
+/// The text command swaps the Table Diff for the text diff, and the data
+/// command swaps back, each repainting the frame.
+#[test]
+fn the_presentation_commands_swap_the_diffs() {
+    let mut h = sales_diff();
+    let to_text = action_handlers::dispatch(&mut h.stoat, &ShowText);
+    h.settle_diff_jobs();
+    let text = h.stoat.current_view();
+    let to_data = action_handlers::dispatch(&mut h.stoat, &ShowDataView);
+    h.settle();
+
+    assert_eq!(
+        (to_text, text, to_data, h.stoat.current_view()),
+        (
+            UpdateEffect::Redraw,
+            Some("diff"),
+            UpdateEffect::Redraw,
+            Some("data_diff")
+        ),
+    );
+}
+
+/// The data chord on the text diff of a JSON file turns the file and keeps
+/// the diff, since only a CSV or TSV file has a Table Diff.
+#[test]
+fn the_data_chord_keeps_the_text_diff_of_a_structured_file() {
+    let mut h = TestHarness::with_size(160, 40);
+    h.stage_review_scenario("/repo", &[("data/a.json", "{\"a\": 1}\n", "{\"a\": 2}\n")]);
+    h.stoat.active_workspace_mut().repo_root = Some(PathBuf::from("/repo"));
+    h.open_file(Path::new("/repo/data/a.json"));
+    h.settle();
+    toggle(&mut h);
+    let before = (h.stoat.current_view(), shown(&h));
+    h.type_keys("space T t");
+    h.settle();
+
+    assert_eq!(
+        (before, h.stoat.current_view(), shown(&h)),
+        (
+            (Some("diff"), Some(Presentation::DataView)),
+            Some("diff"),
+            Some(Presentation::Text)
+        ),
+    );
+}
+
+/// A dock in focus keeps the split pane's text diff from the data command,
+/// which reads the dock's view and finds no data file there.
+#[test]
+fn the_data_command_from_a_dock_keeps_the_text_diff() {
+    let mut h = sales_diff();
+    h.type_keys("space T t");
+    h.settle_diff_jobs();
+    let ws = h.stoat.active_workspace_mut();
+    let dock = ws.docks.insert(DockPanel {
+        view: View::Label("dock".into()),
+        side: DockSide::Left,
+        visibility: DockVisibility::Open { width: 20 },
+        default_width: 20,
+        area: Default::default(),
+    });
+    ws.focus = FocusTarget::Dock(dock);
+    action_handlers::dispatch(&mut h.stoat, &ShowDataView);
+
+    assert_eq!(
+        (pane_kinds(&h), h.stoat.pending_message.as_deref()),
+        (vec!["editor"], Some("no data view for this file")),
+    );
+}
+
+/// A presentation command keeps a diff that already shows it and sets no
+/// status.
+#[test]
+fn a_presentation_command_keeps_the_diff_that_shows_it() {
+    let mut h = sales_diff();
+    action_handlers::dispatch(&mut h.stoat, &ShowDataView);
+    let table = (h.stoat.current_view(), h.stoat.pending_message.clone());
+    h.type_keys("space T t");
+    h.settle_diff_jobs();
+    action_handlers::dispatch(&mut h.stoat, &ShowText);
+
+    assert_eq!(
+        (
+            table,
+            h.stoat.current_view(),
+            h.stoat.pending_message.clone()
+        ),
+        ((Some("data_diff"), None), Some("diff"), None),
+    );
+}
+
+/// The changes key covers the Table Diff with the changes view, and the
+/// view's close puts the Table Diff back, widened over the tab.
+#[test]
+fn the_changes_key_covers_a_table_diff_and_returns() {
+    let mut h = sales_diff();
+    let diff = grid_place(&h);
+    h.type_keys("ctrl-t");
+    h.settle();
+    let covering = h.stoat.current_view();
+    h.type_keys("q");
+    h.settle();
+
+    let ws = h.stoat.active_workspace();
+    assert_eq!(
+        (
+            covering,
+            grid_place(&h),
+            ws.panes.widened().is_some(),
+            ws.diff_changes_views.len(),
+        ),
+        (Some("diff_changes"), diff, true, 0),
     );
 }

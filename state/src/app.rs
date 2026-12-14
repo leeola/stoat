@@ -5511,7 +5511,8 @@ impl Stoat {
     ///
     /// The file is the one [`Workspace::focused_buffer`] resolves, so a table
     /// view answers for the file it reads whichever of its parts holds the
-    /// focus, and a modal over the pane leaves the answer as it was.
+    /// focus, a data diff answers for the file it diffs, and a modal over the
+    /// pane leaves the answer as it was.
     pub fn focused_presentation(&self) -> Option<(DataFormat, Presentation)> {
         let ws = self.active_workspace();
         data_view::presented(

@@ -1294,8 +1294,12 @@ impl Workspace {
     ///
     /// A table view answers its source's buffer whichever of its parts holds
     /// the focus, and a database's table, which no buffer backs, answers
-    /// `None`. Any other view answers the buffer of [`Self::focused_editor`].
+    /// `None`. A data diff answers the buffer of the file it diffs. Any other
+    /// view answers the buffer of [`Self::focused_editor`].
     pub fn focused_buffer(&self) -> Option<BufferId> {
+        if let Some(diff) = self.focused_data_diff() {
+            return Some(diff.buffer);
+        }
         match self.focused_table() {
             Some(table) => table.source.buffer(),
             None => self.focused_editor().map(|(_, buffer)| buffer),

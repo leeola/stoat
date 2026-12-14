@@ -5,7 +5,7 @@ use crate::{
     TextBuffer,
     action_handlers::{
         data::{self, PARSING, READ_ONLY},
-        pane,
+        data_diff, pane,
     },
     app::{Stoat, UpdateEffect},
     data_view::{DataKind, Presentation},
@@ -141,9 +141,19 @@ pub(super) fn toggle_table(stoat: &mut Stoat) -> UpdateEffect {
 /// A file that already shows `to` stays as it is, and a focus that shows no
 /// data file sets a status that says so.
 ///
+/// A focused Table Diff turns to the file's text diff for Text, and a focused
+/// text diff of a CSV or TSV file turns to its Table Diff for Data View, so
+/// the diff follows the file's presentation.
+///
 /// A query hosted behind the focused text gives the keys back to the text
 /// first, so the switch reads the file rather than the query.
 pub(super) fn set_presentation(stoat: &mut Stoat, to: Option<Presentation>) -> UpdateEffect {
+    if to != Some(Presentation::DataView) && data_diff::show_text_diff(stoat) {
+        return UpdateEffect::Redraw;
+    }
+    if to != Some(Presentation::Text) && data_diff::show_data_diff(stoat) {
+        return UpdateEffect::Redraw;
+    }
     leave_query(stoat);
     let focused = stoat
         .focused_presentation()

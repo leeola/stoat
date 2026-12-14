@@ -1,12 +1,15 @@
 //! The diff toggle's way into and out of a data file's diff, the change walk
-//! through it, and Enter's way from it to the working file's grid.
+//! through it, Enter's way from it to the working file's grid, and the data
+//! chord's swap between it and the file's text diff.
 
 use crate::{
+    action_handlers::review,
     app::{Stoat, UpdateEffect},
     data_diff::{self, DataDiffState},
-    data_view::{self, DataKind, Presentation},
-    pane::View,
-    table::TableSource,
+    data_view::{self, DataFormat, DataKind, Presentation},
+    pane::{FocusTarget, View},
+    table::{self, TableSource},
+    workspace::diff,
 };
 
 /// Close the data diff in the focused pane and put back the table it covered,
@@ -15,6 +18,16 @@ use crate::{
 /// A revision base named over the diff goes with it, as closing the text diff
 /// drops one.
 pub(super) fn close_focused(stoat: &mut Stoat) -> bool {
+    if !take_down_focused(stoat) {
+        return false;
+    }
+    stoat.active_workspace_mut().drop_diff_base();
+    true
+}
+
+/// Close the data diff in the focused pane as [`close_focused`] does, but keep
+/// a revision base named over it.
+fn take_down_focused(stoat: &mut Stoat) -> bool {
     let executor = stoat.executor.clone();
     let ws = stoat.active_workspace_mut();
     if ws.focused_data_diff_id().is_none() {
@@ -22,8 +35,74 @@ pub(super) fn close_focused(stoat: &mut Stoat) -> bool {
     }
     let focus = ws.panes.focus();
     data_diff::close_data_diff(ws, &executor, focus);
-    ws.drop_diff_base();
     stoat.set_focused_mode("normal".into());
+    true
+}
+
+/// Show the focused data diff's file as its text diff, answering whether the
+/// focused pane showed a data diff.
+///
+/// The file turns to Text, so the grid under the diff parks and gives its pane
+/// back the editor it covered, which then shows the diff view. A revision base
+/// named over the data diff stays, so the text diff shows the same change.
+pub(super) fn show_text_diff(stoat: &mut Stoat) -> bool {
+    let Some(buffer) = stoat
+        .active_workspace()
+        .focused_data_diff()
+        .map(|diff| diff.buffer)
+    else {
+        return false;
+    };
+    take_down_focused(stoat);
+
+    stoat
+        .active_workspace_mut()
+        .buffers
+        .set_presentation(buffer, Some(Presentation::Text));
+    table::sync_data_views(stoat);
+    diff::enter_diff_view(stoat);
+    true
+}
+
+/// Show the focused text diff of a csv or tsv file as its data diff, answering
+/// whether the focused pane showed one.
+///
+/// The diff view turns off and the file turns to Data View, so the editor's
+/// pane shows the file's grid again, with its query kept, and the data diff
+/// opens over that grid. A revision base and a pair stay, so the data diff
+/// shows the same change.
+pub(super) fn show_data_diff(stoat: &mut Stoat) -> bool {
+    let ws = stoat.active_workspace();
+    let FocusTarget::SplitPane = ws.focus else {
+        return false;
+    };
+    let View::Editor(editor) = ws.panes.pane(ws.panes.focus()).view else {
+        return false;
+    };
+    let Some(buffer) = ws
+        .editors
+        .get(editor)
+        .filter(|editor| editor.diff_view)
+        .map(|editor| editor.buffer_id)
+    else {
+        return false;
+    };
+    let tabular = ws
+        .buffers
+        .path_for(buffer)
+        .and_then(DataFormat::of)
+        .is_some_and(|format| format.kind() == DataKind::Table);
+    if !tabular {
+        return false;
+    }
+
+    review::exit_diff_view(stoat);
+    stoat
+        .active_workspace_mut()
+        .buffers
+        .set_presentation(buffer, Some(Presentation::DataView));
+    table::sync_data_views(stoat);
+    open_over_focused(stoat);
     true
 }
 
