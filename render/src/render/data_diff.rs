@@ -1,15 +1,23 @@
-//! The cells of a data diff, the form every terminal below pixel rows draws.
+//! The paint of a data diff, at the board's pixel sizes on a terminal that
+//! draws pixel rows and in cells on every other.
 //!
 //! A Table Diff lays a table file's two versions side by side on the diff
 //! view's divider, the base on the left and the working text on the right,
 //! one row per row pair. Over the pairs stand a strip that counts the changes
 //! and shows the file's path, and the header of the columns.
 
-use crate::render::{FrameCtx, review, table_view, text};
+use crate::render::{
+    FrameCtx, TypeScale,
+    paint::{dim_rgb, style_rgb},
+    pane,
+    pixel_rows::{self, Placer, RowMetrics},
+    review, table_view, text,
+};
 use ratatui::{
     buffer::Buffer,
     layout::Rect,
-    style::{Modifier, Style},
+    style::{Color, Modifier, Style},
+    widgets::StatefulWidget,
 };
 use std::{ops::Range, path::Path};
 use stoat_state::{
@@ -18,9 +26,10 @@ use stoat_state::{
     file_tag,
     kit::diff::table::{RowPair, TableDiff},
     paths,
-    theme::{Theme, scope},
+    theme::{PanelRole, Theme, TypeRole, scope},
 };
-use stoat_widgets::ApcScene;
+use stoat_widgets::{ApcScene, bar::Bar, text_run};
+use stoatty_protocol::command::panel::{CORNER_TOP_LEFT, CORNER_TOP_RIGHT};
 
 /// The mark a pair's lead draws on a half that differs from the other.
 const LANE_MARK: char = '\u{258c}';
@@ -33,16 +42,81 @@ const ORDINAL_MIN: u16 = 3;
 /// The rows over the pairs, the strip and the header.
 const HEAD_ROWS: u16 = 2;
 
-/// Where a Table Diff draws its halves across its area.
-enum Halves {
+/// The board px of a pixel Table Diff's strip, over the 1 px rule that parts
+/// it from the header.
+const STRIP_PX: u32 = 24;
+
+/// The board px from the strip's top to its text line's, which centers the line
+/// in the strip.
+const STRIP_TEXT_PX: u32 = (STRIP_PX - ROW_PX) / 2;
+
+/// The board px from the Island's top to the header's, past the strip and its
+/// rule.
+const HEADER_TOP_PX: u32 = STRIP_PX + 1;
+
+/// The board px of the header, over the 1 px rule that parts it from the row
+/// pairs.
+const HEADER_PX: u32 = 20;
+
+/// The board px from the Island's top to the first row pair's, past the
+/// header's rule and the 2 px the body pads its top with.
+const BODY_TOP_PX: u32 = HEADER_TOP_PX + HEADER_PX + 1 + 2;
+
+/// The board px of a row pair, which is also the line every text of the
+/// surface sets in.
+const ROW_PX: u32 = 18;
+
+/// The board px from a half's left to its first column, past the lane bar,
+/// the record's ordinal, and the pad after it.
+const LEAD_PX: u32 = 45;
+
+/// The board px from a half's left to its lane bar.
+const LANE_LEFT_PX: u32 = 4;
+
+const LANE_WIDTH_PX: u32 = 3;
+
+/// The board px from a half's left to the end of a record's ordinal, which
+/// stands flush right in the 30 px after the lane bar.
+const ORDINAL_END_PX: u32 = 37;
+
+/// The board px a column pads its text with on each side, which a changed
+/// cell's fill covers too.
+const CELL_PAD_PX: u32 = 4;
+
+/// The board px between the strip's runs and the divider or the Island's
+/// side.
+const STRIP_PAD_PX: u32 = 10;
+
+/// The board px between two of the strip's runs.
+const STRIP_GAP_PX: u32 = 8;
+
+/// The board px the key chip's box pads its name with on each side.
+const CHIP_PAD_PX: u32 = 6;
+
+/// The board px of the key chip's box, which centers in the strip.
+const CHIP_PX: u32 = 16;
+
+/// The corner radius of the key chip's box, in logical px.
+const CHIP_RADIUS: u8 = 4;
+
+/// The board px between a header name and the key tag or the touched mark
+/// after it.
+const MARK_GAP_PX: u32 = 3;
+
+/// The corner radius of a changed cell's fill, in logical px.
+const CHANGED_RADIUS: u8 = 2;
+
+/// Where a Table Diff draws its halves across its area, in cells or in the
+/// pixel form's board px.
+enum Halves<T> {
     /// The base half left of the divider and the working half right of it.
     Wide {
-        base: Range<u16>,
-        divider: u16,
-        working: Range<u16>,
+        base: Range<T>,
+        divider: T,
+        working: Range<T>,
     },
     /// One column, for an area too narrow for two halves.
-    Narrow(Range<u16>),
+    Narrow(Range<T>),
 }
 
 /// What each half of a Table Diff paints from.
@@ -56,6 +130,245 @@ struct Grid<'a> {
     theme: &'a Theme,
 }
 
+/// What each half of a pixel Table Diff paints from.
+struct PxGrid<'a> {
+    sides: &'a TableSides,
+    /// The columns the halves show, the diff's first this many.
+    columns: &'a [PxColumn],
+    /// The row pair and the column of the cursor's cell, in a focused pane.
+    cursor: Option<(usize, usize)>,
+}
+
+/// A column a pixel Table Diff shows, in board px from the left of either
+/// half, so a pair's two halves keep their columns aligned.
+struct PxColumn {
+    /// The px from the half's left to the column's box, whose pads hold its
+    /// text in.
+    left: u32,
+    width: u32,
+    /// Whether the column's text stands flush right, as a numeric column's
+    /// does.
+    right_aligned: bool,
+}
+
+/// The Island over a Table Diff's pane, which the pixel form draws on.
+///
+/// Each method places a box or a text in logical board px from the Island's
+/// top-left corner, so the board's sizes read as written at any cell. The
+/// Island can reach past the pane's cells, so a box can start left of the
+/// area or above it.
+///
+/// No cell stands under the surface for [`pane::dim_pane`] to fade, so each
+/// color fades toward the theme background by the pane's fade as it goes out.
+struct Surface<'a> {
+    metrics: RowMetrics,
+    area: Rect,
+    /// The physical px from the area's top-left corner to the Island's,
+    /// across then down.
+    origin: [i64; 2],
+    /// The Island's width and height in logical px.
+    size: [u32; 2],
+    theme: &'a Theme,
+    placer: Placer,
+    /// The fraction each color blends toward `bg`.
+    fade: f32,
+    /// The theme background the colors fade toward, where it has an RGB value.
+    bg: Option<[u8; 3]>,
+    buf: &'a mut Buffer,
+    scene: &'a mut ApcScene,
+}
+
+impl<'a> Surface<'a> {
+    /// The surface of the Island over `area`, faded as a pane that is
+    /// `focused` or not fades this frame.
+    fn new(
+        metrics: RowMetrics,
+        area: Rect,
+        focused: bool,
+        frame: FrameCtx<'a>,
+        buf: &'a mut Buffer,
+        scene: &'a mut ApcScene,
+    ) -> Self {
+        let theme = frame.theme;
+        let [top, right, bottom, left] = pane::island_reach(area, frame, metrics).map(i64::from);
+        let [cell_width, cell_height] = metrics.cell.map(i64::from);
+        let logical = |physical: i64| (physical.max(0) as f32 / metrics.scale).round() as u32;
+        Surface {
+            metrics,
+            area,
+            origin: [-left, -top],
+            size: [
+                logical(i64::from(area.width) * cell_width + left + right),
+                logical(i64::from(area.height) * cell_height + top + bottom),
+            ],
+            theme,
+            placer: Placer::default(),
+            fade: frame.pane_dim(focused),
+            bg: style_rgb(theme.get(scope::UI_BACKGROUND).bg),
+            buf,
+            scene,
+        }
+    }
+
+    /// The count of row pairs whose rows fit whole in the Island under the
+    /// header.
+    fn body_rows(&self) -> u16 {
+        let rows = self.size[1].saturating_sub(BODY_TOP_PX) / ROW_PX;
+        u16::try_from(rows).unwrap_or(u16::MAX)
+    }
+
+    /// Fill the box `size` px wide and tall from `at` in `color`, with the
+    /// `corners` of [`Bar::corners`] rounded at `radius` logical px.
+    fn fill(&mut self, at: [u32; 2], size: [u32; 2], color: [u8; 3], radius: u8, corners: u8) {
+        if let Some((line, bar)) = self.bar(at, size, color, radius, corners) {
+            bar.render(line, self.buf, self.scene);
+        }
+    }
+
+    /// Stripe the box `size` px wide and tall from `at` as an absent half in
+    /// `style`, lines of its foreground over its background.
+    ///
+    /// A style short of either color fills the box solid in the one it has, as
+    /// a plain terminal fills an absent half's cells.
+    fn hatch(&mut self, at: [u32; 2], size: [u32; 2], style: Style) {
+        let (fill, lines) = (style_rgb(style.bg), style_rgb(style.fg));
+        let Some((fill, lines)) = fill.zip(lines) else {
+            if let Some(color) = lines.or(fill) {
+                self.fill(at, size, color, 0, 0);
+            }
+            return;
+        };
+
+        let lines = self.faded(lines);
+        if let Some((line, bar)) = self.bar(at, size, fill, 0, 0) {
+            bar.render_hatched(lines, line, self.scene);
+        }
+    }
+
+    /// Draw `spans` from `at` at the size of `role`, on a line whose top stands
+    /// at `at`'s, and answer the px they advance.
+    fn text<S: AsRef<str>>(&mut self, at: [u32; 2], spans: &[(S, Style)], role: TypeRole) -> u32 {
+        let col = self.cols(self.x(at[0]));
+        self.emit(col, at[1], spans, role);
+        self.advance(span_chars(spans), role)
+    }
+
+    /// Draw `spans` as [`Self::text`] does, ending at `end` rather than
+    /// starting there.
+    fn text_right<S: AsRef<str>>(&mut self, end: [u32; 2], spans: &[(S, Style)], role: TypeRole) {
+        let scale = self.theme.type_scale(role);
+        let advance = text_run::advance_sixteenths(span_chars(spans), scale);
+        let col = self.cols(self.x(end[0])) - i64::from(advance);
+        self.emit(col, end[1], spans, role);
+    }
+
+    /// The px that `chars` chars advance at the size of `role`.
+    fn advance(&self, chars: usize, role: TypeRole) -> u32 {
+        let per_char = u64::from(self.theme.type_scale(role)) * u64::from(self.metrics.cell[0]);
+        let physical = (chars as u64 * per_char + 128) / 256;
+        (physical as f32 / self.metrics.scale).round() as u32
+    }
+
+    /// The most chars whose advance at the size of `role` fits in `room` px.
+    fn chars_in(&self, room: u32, role: TypeRole) -> usize {
+        let per_char = u64::from(self.theme.type_scale(role)) * u64::from(self.metrics.cell[0]);
+        let room = u64::try_from(self.px(room)).unwrap_or(0);
+        usize::try_from(room * 256 / per_char.max(1)).unwrap_or(usize::MAX)
+    }
+
+    /// Return the scene to the nudge the surface started under, for the
+    /// decorations drawn after it.
+    fn end(mut self) {
+        self.placer.end(self.scene);
+    }
+
+    /// The bar that fills the box `size` px wide and tall from `at`, with the
+    /// line it anchors on, or `None` for a box with no sixteenth to fill.
+    fn bar(
+        &mut self,
+        at: [u32; 2],
+        size: [u32; 2],
+        color: [u8; 3],
+        radius: u8,
+        corners: u8,
+    ) -> Option<(Rect, Bar)> {
+        let left = self.cols(self.x(at[0]));
+        let width = u16::try_from(self.cols(self.x(at[0] + size[0])) - left).unwrap_or(0);
+        let height = u32::try_from(self.px(size[1])).unwrap_or(0);
+        let height = self.metrics.px_rows16(height);
+        if width == 0 || height == 0 {
+            return None;
+        }
+
+        let bar = Bar {
+            x: i16::try_from(left).unwrap_or(i16::MAX),
+            y: 0,
+            width,
+            height,
+            color: self.faded(color),
+            radius,
+            corners,
+        };
+        Some((self.line(at[1]), bar))
+    }
+
+    /// Draw `spans` from `col` sixteenths of a cell past the area's left, on
+    /// the line whose top stands at `y`.
+    ///
+    /// Each span goes out at the advance of the chars before it, in its color
+    /// faded, so the whole line keeps one advance.
+    fn emit<S: AsRef<str>>(&mut self, col: i64, y: u32, spans: &[(S, Style)], role: TypeRole) {
+        let scale = self.theme.type_scale(role);
+        let anchor = self.line(y);
+        let text_fg = style_rgb(self.theme.get(scope::UI_TEXT).fg).unwrap_or([0xff; 3]);
+        let fallback = self.faded(text_fg);
+        let col = u16::try_from(col.max(0)).unwrap_or(u16::MAX);
+
+        let mut chars = 0;
+        for (text, style) in spans {
+            let text = text.as_ref();
+            let fg = style_rgb(style.fg).map(|rgb| {
+                let [r, g, b] = self.faded(rgb);
+                Color::Rgb(r, g, b)
+            });
+            let start = col.saturating_add(text_run::advance_sixteenths(chars, scale));
+            let span = [(text, Style { fg, ..*style })];
+            pixel_rows::emit_spans(&span, start, scale, anchor, fallback, self.buf, self.scene);
+            chars += text.chars().count();
+        }
+    }
+
+    /// The one-row rect that a line whose top stands `y` px into the Island
+    /// anchors on, under the nudge that sets its top there.
+    fn line(&mut self, y: u32) -> Rect {
+        let y = self.origin[1] + self.px(y);
+        self.placer
+            .line_signed(&self.metrics, self.area, y, self.scene)
+    }
+
+    /// The physical px from the area's left to the px `x` into the Island.
+    fn x(&self, x: u32) -> i64 {
+        self.origin[0] + self.px(x)
+    }
+
+    /// The physical px of `logical` board px.
+    fn px(&self, logical: u32) -> i64 {
+        i64::from(self.metrics.px(u16::try_from(logical).unwrap_or(u16::MAX)))
+    }
+
+    /// The sixteenths of a cell's width nearest `physical` px, a half rounded
+    /// up on either side of the area's left.
+    fn cols(&self, physical: i64) -> i64 {
+        let width = i64::from(self.metrics.cell[0].max(1));
+        (physical * 16 + width / 2).div_euclid(width)
+    }
+
+    /// `rgb` faded toward the theme background by the pane's fade.
+    fn faded(&self, rgb: [u8; 3]) -> [u8; 3] {
+        self.bg.map_or(rgb, |bg| dim_rgb(rgb, bg, self.fade))
+    }
+}
+
 /// How the two records of a row pair relate.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum PairKind {
@@ -65,19 +378,57 @@ enum PairKind {
     Added,
 }
 
-/// Paint data diff `state` over `area` in cells.
+/// Paint data diff `state` over `area`.
 ///
-/// The first row is the strip, the second the header, and each row below them
-/// one row pair from the state's scroll on. An area at least
-/// [`review::DIFF_TWO_COLUMN_MIN`] wide draws each pair's base half left of
-/// the divider and its working half right of it. A narrower one draws one
-/// column of working halves, with a removed row's base half in its place, so a
-/// resize keeps the same view under the cursor. The cursor's cell shows while
-/// the pane is `focused`.
+/// An area at least [`review::DIFF_TWO_COLUMN_MIN`] wide draws each pair's
+/// base half left of the divider and its working half right of it. A narrower
+/// one draws one column of working halves, with a removed row's base half in
+/// its place, so a resize keeps the same view under the cursor. The cursor's
+/// cell shows while the pane is `focused`.
 ///
-/// Records the count of row pairs the area has room for in
+/// A terminal that draws a table's pixel surface, as
+/// [`table_view::pixel_metrics`] reads it, takes the diff at the TableDiff
+/// board's pixel sizes on the pane's Island and no cell. Every other terminal
+/// takes it in cells.
+///
+/// Records the count of row pairs the body has room for in
 /// [`DataDiffState::viewport`].
 pub(crate) fn render(
+    area: Rect,
+    focused: bool,
+    buffers: &BufferRegistry,
+    state: &mut DataDiffState,
+    frame: FrameCtx<'_>,
+    buf: &mut Buffer,
+    scene: &mut ApcScene,
+) {
+    let Some(metrics) = table_view::pixel_metrics(frame, scene) else {
+        paint_table_cells(area, focused, buffers, state, frame, buf, scene);
+        return;
+    };
+
+    let mut surface = Surface::new(metrics, area, focused, frame, buf, scene);
+    state.viewport = surface.body_rows();
+    if area.width > 0 && area.height > 0 {
+        match &state.body {
+            DataDiffBody::Table(sides) => {
+                let path = path_runs(buffers.path_for(state.buffer), &state.name, frame);
+                let wide = review::diff_divider_x(area).is_some();
+                let cursor = focused.then_some(state.cursor);
+                paint_table_px(&mut surface, sides, &path, wide, cursor, state.scroll);
+            },
+            DataDiffBody::Pending => paint_message_px(&mut surface, "reading the diff"),
+            DataDiffBody::Failed(reason) => paint_message_px(&mut surface, reason),
+        }
+    }
+    surface.end();
+}
+
+/// Paint data diff `state` over `area` in cells, as [`render`] lays it out.
+///
+/// The first row is the strip, the second the header, and each row below them
+/// one row pair from the state's scroll on.
+fn paint_table_cells(
     area: Rect,
     focused: bool,
     buffers: &BufferRegistry,
@@ -175,7 +526,7 @@ pub(crate) fn render(
 
 /// The halves of `area`, two on the diff view's divider when the area is wide
 /// enough for them.
-fn halves(area: Rect) -> Halves {
+fn halves(area: Rect) -> Halves<u16> {
     match review::diff_divider_x(area) {
         Some(divider) => Halves::Wide {
             base: area.left()..divider,
@@ -266,7 +617,7 @@ fn path_runs(path: Option<&Path>, name: &str, frame: FrameCtx<'_>) -> Vec<(Strin
 /// the rows pair, which drop when the counts do not fit.
 fn paint_strip(
     strip: Rect,
-    halves: &Halves,
+    halves: &Halves<u16>,
     counts: &[(String, Style)],
     keyed: bool,
     path: &[(String, Style)],
@@ -413,38 +764,18 @@ fn paint_half(
     scene: &mut ApcScene,
 ) {
     let theme = grid.theme;
-    let record = match side {
-        Side::Base => pair.base,
-        Side::Working => pair.working,
-    };
-    let Some(record) = record.filter(|_| cells.width > 0) else {
+    let Some(record) = side_record(pair, side).filter(|_| cells.width > 0) else {
         review::paint_hatch(cells, theme.get(scope::DIFF_ABSENT), buf, scene);
         return;
     };
 
     let kind = pair_kind(pair);
     let (y, end) = (cells.y, cells.right());
-    let text_style = match kind {
-        PairKind::Same => fg_only(theme.get(scope::UI_TEXT_MUTED)),
-        PairKind::Changed => fg_only(theme.get(scope::UI_TEXT)),
-        PairKind::Removed | PairKind::Added => {
-            let row = match kind {
-                PairKind::Removed => theme.get(scope::DIFF_DATA_ROW_REMOVED),
-                _ => theme.get(scope::DIFF_DATA_ROW_ADDED),
-            };
-            table_view::fill(buf, cells.left()..end, y, row.bg);
-            Style {
-                fg: row.fg.or(theme.get(scope::UI_TEXT).fg),
-                ..Style::default()
-            }
-        },
-    };
+    let (text_style, row_fill) = half_style(kind, theme);
+    table_view::fill(buf, cells.left()..end, y, row_fill);
     paint_lead(grid, side, kind, record, cells, buf);
 
-    let changed_scope = match side {
-        Side::Base => scope::DIFF_DATA_CELL_REMOVED,
-        Side::Working => scope::DIFF_DATA_CELL_ADDED,
-    };
+    let changed_scope = changed_scope(side);
     let cursor_bg = theme.get(scope::UI_TABLE_COLUMN_CURSOR).bg;
     let columns = grid.sides.diff.columns.iter().zip(&grid.sides.widths);
     let mut x = cells.x.saturating_add(grid.lead);
@@ -487,12 +818,7 @@ fn paint_lead(
     buf: &mut Buffer,
 ) {
     let theme = grid.theme;
-    let lane = match (side, kind) {
-        (Side::Base, PairKind::Changed | PairKind::Removed) => Some(scope::DIFF_DELETED),
-        (Side::Working, PairKind::Changed | PairKind::Added) => Some(scope::DIFF_ADDED),
-        _ => None,
-    };
-    if let Some(lane) = lane {
+    if let Some(lane) = lane_scope(side, kind) {
         text::write_cell(buf, cells.x, cells.y, LANE_MARK, fg_only(theme.get(lane)));
     }
 
@@ -512,6 +838,363 @@ fn paint_text(text: &str, slot: Range<u16>, right: bool, style: Style, y: u16, b
     text::write_str_clipped(buf, at, y, &shown, style, slot.end);
 }
 
+/// Paint `sides` on `surface` at the TableDiff board's pixel sizes, the strip,
+/// the header, and each row pair from `scroll` on that fits.
+///
+/// A `wide` pane splits the Island at half its width around a 1 px divider, as
+/// [`paint_table_cells`] splits its area, and a narrow one draws one column
+/// across the Island by that form's narrow rule. The cursor's cell fills where
+/// `cursor` holds it.
+fn paint_table_px(
+    surface: &mut Surface<'_>,
+    sides: &TableSides,
+    path: &[(String, Style)],
+    wide: bool,
+    cursor: Option<(usize, usize)>,
+    scroll: usize,
+) {
+    let theme = surface.theme;
+    let [width, height] = surface.size;
+    let halves = match wide {
+        true => {
+            let divider = width.saturating_sub(1) / 2;
+            Halves::Wide {
+                base: 0..divider,
+                divider,
+                working: divider + 1..width,
+            }
+        },
+        false => Halves::Narrow(0..width),
+    };
+
+    paint_strip_ground_px(surface);
+    if let Some(hairline) = style_rgb(theme.get(scope::UI_BORDER_INACTIVE).fg) {
+        surface.fill([0, HEADER_TOP_PX + HEADER_PX], [width, 1], hairline, 0, 0);
+        if let Halves::Wide { divider, .. } = halves {
+            surface.fill([divider, 0], [1, height], hairline, 0, 0);
+        }
+    }
+    let counts = count_runs(&sides.diff, theme);
+    paint_strip_px(surface, &halves, &counts, path);
+
+    let room = match &halves {
+        Halves::Wide { base, .. } => base.end - base.start,
+        Halves::Narrow(xs) => xs.end - xs.start,
+    };
+    let columns = px_columns(surface, sides, room);
+    let grid = PxGrid {
+        sides,
+        columns: &columns,
+        cursor,
+    };
+    match &halves {
+        Halves::Wide { base, working, .. } => {
+            paint_header_px(surface, &grid, base.start);
+            paint_header_px(surface, &grid, working.start);
+        },
+        Halves::Narrow(xs) => paint_header_px(surface, &grid, xs.start),
+    }
+
+    let rows = usize::from(surface.body_rows());
+    let pairs = sides.diff.rows.iter().enumerate().skip(scroll).take(rows);
+    for (top, (index, pair)) in (BODY_TOP_PX..).step_by(ROW_PX as usize).zip(pairs) {
+        match &halves {
+            Halves::Wide { base, working, .. } => {
+                paint_half_px(surface, &grid, Side::Base, base, top, index, pair);
+                paint_half_px(surface, &grid, Side::Working, working, top, index, pair);
+            },
+            Halves::Narrow(xs) => {
+                let side = match pair.working {
+                    Some(_) => Side::Working,
+                    None => Side::Base,
+                };
+                paint_half_px(surface, &grid, side, xs, top, index, pair);
+            },
+        }
+    }
+}
+
+/// Paint the strip with `message` muted on it, for a body with no diff to
+/// draw.
+fn paint_message_px(surface: &mut Surface<'_>, message: &str) {
+    paint_strip_ground_px(surface);
+    let muted = fg_only(surface.theme.get(scope::UI_TEXT_MUTED));
+    let room = surface.size[0].saturating_sub(2 * STRIP_PAD_PX);
+    let spans = [(message, muted)];
+    let shown = clipped(surface, &spans, room);
+    surface.text([STRIP_PAD_PX, STRIP_TEXT_PX], &shown, TypeRole::Ui);
+}
+
+/// Fill the strip across the Island's top in `ui.table.header`'s background,
+/// over its 1 px rule in `ui.divider`.
+///
+/// The strip rounds its top corners as the Island rounds its own, so it fills
+/// the Island's top edge to its corners.
+fn paint_strip_ground_px(surface: &mut Surface<'_>) {
+    let theme = surface.theme;
+    let width = surface.size[0];
+    if let Some(fill) = style_rgb(theme.get(scope::UI_TABLE_HEADER).bg) {
+        let radius = theme.panel(PanelRole::Island).corner_radius;
+        let corners = CORNER_TOP_LEFT | CORNER_TOP_RIGHT;
+        surface.fill([0, 0], [width, STRIP_PX], fill, radius, corners);
+    }
+    if let Some(rule) = style_rgb(theme.get(scope::UI_DIVIDER).fg) {
+        surface.fill([0, STRIP_PX], [width, 1], rule, 0, 0);
+    }
+}
+
+/// Draw the strip's `counts` and `path` runs at the board's px, where
+/// [`paint_strip`] puts them in cells.
+///
+/// Two halves lay the counts right to left from 10 px short of the divider,
+/// and the path from 10 px past it. One column draws the path 10 px in and the
+/// counts flush right after it, 10 px short of the Island's side.
+fn paint_strip_px(
+    surface: &mut Surface<'_>,
+    halves: &Halves<u32>,
+    counts: &[(String, Style)],
+    path: &[(String, Style)],
+) {
+    let (start, end) = match halves {
+        Halves::Wide {
+            divider, working, ..
+        } => {
+            let counts_end = divider.saturating_sub(STRIP_PAD_PX);
+            paint_counts_px(surface, counts, STRIP_PAD_PX..counts_end);
+            let path = working.start + STRIP_PAD_PX;
+            (path, working.end.saturating_sub(STRIP_PAD_PX))
+        },
+        Halves::Narrow(xs) => {
+            let start = xs.start + STRIP_PAD_PX;
+            let end = xs.end.saturating_sub(STRIP_PAD_PX);
+            let after_path = start + surface.advance(span_chars(path), TypeRole::Ui) + STRIP_GAP_PX;
+            paint_counts_px(surface, counts, after_path.min(end)..end);
+            (start, end)
+        },
+    };
+    let shown = clipped(surface, path, end.saturating_sub(start));
+    surface.text([start, STRIP_TEXT_PX], &shown, TypeRole::Ui);
+}
+
+/// Draw the strip's count `runs` right to left from `room.end`, 8 px apart.
+///
+/// A run that would start before `room.start` drops with every run before it,
+/// so the words of how the rows pair drop first and the counts stay longest.
+/// A run with a background draws as a chip, its trimmed text on a box 6 px
+/// wider each side and 16 px tall, in that background with 4 px corners.
+fn paint_counts_px(surface: &mut Surface<'_>, runs: &[(String, Style)], room: Range<u32>) {
+    let mut end = room.end;
+    for (run, style) in runs.iter().rev() {
+        let chip = style_rgb(style.bg);
+        let (text, pad) = match chip {
+            Some(_) => (run.trim(), CHIP_PAD_PX),
+            None => (run.as_str(), 0),
+        };
+        let width = surface.advance(text.chars().count(), TypeRole::Ui) + 2 * pad;
+        let Some(left) = end.checked_sub(width).filter(|&left| left >= room.start) else {
+            break;
+        };
+
+        if let Some(fill) = chip {
+            let top = (STRIP_PX - CHIP_PX) / 2;
+            surface.fill([left, top], [width, CHIP_PX], fill, CHIP_RADIUS, 0);
+        }
+        let span = [(text, fg_only(*style))];
+        surface.text([left + pad, STRIP_TEXT_PX], &span, TypeRole::Ui);
+        end = left.saturating_sub(STRIP_GAP_PX);
+    }
+}
+
+/// The columns of `sides` that fit a half `room` px wide, laid from
+/// [`LEAD_PX`].
+///
+/// Each takes the chars of [`TableSides::widths`] at the Ui advance and a pad
+/// each side. A column that would cross the half's end drops with every
+/// column after it.
+fn px_columns(surface: &Surface<'_>, sides: &TableSides, room: u32) -> Vec<PxColumn> {
+    let mut left = LEAD_PX;
+    let mut columns = Vec::new();
+    for (column, &chars) in sides.diff.columns.iter().zip(&sides.widths) {
+        let width = surface.advance(usize::from(chars), TypeRole::Ui) + 2 * CELL_PAD_PX;
+        if left + width > room {
+            break;
+        }
+        columns.push(PxColumn {
+            left,
+            width,
+            right_aligned: sides.numeric(column),
+        });
+        left += width;
+    }
+    columns
+}
+
+/// Draw the header over the half that starts `left` px into the Island, each
+/// shown column's name in bold.
+///
+/// [`KEY_TAG`] follows the key column's name and [`TOUCHED_MARK`] a touched
+/// column's, small and 3 px after it, while they fit the column. A numeric
+/// column's label ends at its text's end, as its cells do.
+fn paint_header_px(surface: &mut Surface<'_>, grid: &PxGrid<'_>, left: u32) {
+    let theme = surface.theme;
+    let name_style = fg_only(theme.get(scope::UI_TEXT)).add_modifier(Modifier::BOLD);
+    let key_style = Style {
+        fg: theme.get(scope::DIFF_DATA_KEY).fg,
+        ..Style::default()
+    };
+    let touched_style = fg_only(theme.get(scope::DIFF_DATA_TOUCHED));
+    let top = HEADER_TOP_PX + (HEADER_PX - ROW_PX) / 2;
+
+    let diff = &grid.sides.diff;
+    let shown = diff
+        .columns
+        .iter()
+        .zip(&grid.sides.widths)
+        .zip(grid.columns);
+    for (index, ((column, &chars), px)) in shown.enumerate() {
+        let span = left + px.left + CELL_PAD_PX..left + px.left + px.width - CELL_PAD_PX;
+        let marks = [
+            (diff.key == Some(index), KEY_TAG, key_style),
+            (column.touched, TOUCHED_MARK, touched_style),
+        ];
+        let marks = marks.iter().filter(|(shown, ..)| *shown);
+        let name_px = surface.advance(column.name.chars().count(), TypeRole::Ui);
+        let marks_px: u32 = marks
+            .clone()
+            .map(|(_, mark, _)| {
+                MARK_GAP_PX + surface.advance(mark.chars().count(), TypeRole::Small)
+            })
+            .sum();
+        if name_px + marks_px > span.end - span.start {
+            let name = table_view::fitted(&column.name, usize::from(chars));
+            paint_text_px(surface, &name, span, px.right_aligned, name_style, top);
+            continue;
+        }
+
+        let mut x = match px.right_aligned {
+            true => span.end - name_px - marks_px,
+            false => span.start,
+        };
+        x += surface.text([x, top], &[(&*column.name, name_style)], TypeRole::Ui);
+        for (_, mark, style) in marks {
+            x += MARK_GAP_PX;
+            x += surface.text([x, top], &[(*mark, *style)], TypeRole::Small);
+        }
+    }
+}
+
+/// Paint the half of row pair `pair`, at `index` among the pairs, that shows
+/// `side` over the px `xs` of the row whose top stands `top` px into the
+/// Island.
+///
+/// A half whose side lacks the pair's record hatches in the `diff.absent`
+/// surface. Any other fills its row where the other side lacks the record,
+/// then draws the lane bar where it differs from the other half, each changed
+/// cell's fill, the cursor's fill, the record's ordinal ending at
+/// [`ORDINAL_END_PX`], and each column's text.
+fn paint_half_px(
+    surface: &mut Surface<'_>,
+    grid: &PxGrid<'_>,
+    side: Side,
+    xs: &Range<u32>,
+    top: u32,
+    index: usize,
+    pair: &RowPair,
+) {
+    let theme = surface.theme;
+    let width = xs.end - xs.start;
+    let Some(record) = side_record(pair, side) else {
+        surface.hatch(
+            [xs.start, top],
+            [width, ROW_PX],
+            theme.get(scope::DIFF_ABSENT),
+        );
+        return;
+    };
+
+    let kind = pair_kind(pair);
+    let (text_style, row_fill) = half_style(kind, theme);
+    if let Some(fill) = style_rgb(row_fill) {
+        surface.fill([xs.start, top], [width, ROW_PX], fill, 0, 0);
+    }
+    let lane = lane_scope(side, kind).and_then(|lane| style_rgb(theme.get(lane).fg));
+    if let Some(lane) = lane {
+        let at = [xs.start + LANE_LEFT_PX, top];
+        surface.fill(at, [LANE_WIDTH_PX, ROW_PX], lane, 0, 0);
+    }
+
+    let changed = theme.get(changed_scope(side));
+    let cursor_fill = style_rgb(theme.get(scope::UI_TABLE_COLUMN_CURSOR).bg);
+    for (column_index, column) in grid.columns.iter().enumerate() {
+        let (at, size) = ([xs.start + column.left, top], [column.width, ROW_PX]);
+        if let Some(fill) = style_rgb(changed.bg).filter(|_| pair.changed.contains(&column_index)) {
+            surface.fill(at, size, fill, CHANGED_RADIUS, 0);
+        }
+        if let Some(fill) = cursor_fill.filter(|_| grid.cursor == Some((index, column_index))) {
+            surface.fill(at, size, fill, 0, 0);
+        }
+    }
+
+    let muted = fg_only(theme.get(scope::UI_TEXT_MUTED));
+    let ordinal = (record + 1).to_string();
+    let end = [xs.start + ORDINAL_END_PX, top];
+    surface.text_right(end, &[(ordinal.as_str(), muted)], TypeRole::Small);
+
+    let columns = grid.sides.diff.columns.iter().zip(&grid.sides.widths);
+    for (column_index, ((column, &chars), px)) in columns.zip(grid.columns).enumerate() {
+        let style = match pair.changed.contains(&column_index) {
+            true => text_style.patch(changed),
+            false => text_style,
+        };
+        let text = table_view::fitted(grid.sides.cell(side, pair, column), usize::from(chars));
+        let span = xs.start + px.left + CELL_PAD_PX..xs.start + px.left + px.width - CELL_PAD_PX;
+        paint_text_px(surface, &text, span, px.right_aligned, fg_only(style), top);
+    }
+}
+
+/// Draw `text` in `span` px of the line whose top stands `top` px into the
+/// Island, from the span's start or ending at its end when `right` holds.
+fn paint_text_px(
+    surface: &mut Surface<'_>,
+    text: &str,
+    span: Range<u32>,
+    right: bool,
+    style: Style,
+    top: u32,
+) {
+    let spans = [(text, style)];
+    match right {
+        true => surface.text_right([span.end, top], &spans, TypeRole::Ui),
+        false => {
+            surface.text([span.start, top], &spans, TypeRole::Ui);
+        },
+    }
+}
+
+/// `spans` cut to the chars whose advance at the Ui size fits in `room` px.
+fn clipped<'s, S: AsRef<str>>(
+    surface: &Surface<'_>,
+    spans: &'s [(S, Style)],
+    room: u32,
+) -> Vec<(&'s str, Style)> {
+    let mut left = surface.chars_in(room, TypeRole::Ui);
+    spans
+        .iter()
+        .map_while(|(text, style)| {
+            if left == 0 {
+                return None;
+            }
+            let text = text.as_ref();
+            let end = text
+                .char_indices()
+                .nth(left)
+                .map_or(text.len(), |(at, _)| at);
+            left = left.saturating_sub(text.chars().count());
+            Some((&text[..end], *style))
+        })
+        .collect()
+}
+
 /// How the two records of `pair` relate.
 fn pair_kind(pair: &RowPair) -> PairKind {
     match (pair.base, pair.working) {
@@ -519,6 +1202,55 @@ fn pair_kind(pair: &RowPair) -> PairKind {
         (None, Some(_)) => PairKind::Added,
         _ if pair.changed.is_empty() => PairKind::Same,
         _ => PairKind::Changed,
+    }
+}
+
+/// The record that `pair` holds on `side`, `None` where that version lacks
+/// the pair's row.
+fn side_record(pair: &RowPair, side: Side) -> Option<usize> {
+    match side {
+        Side::Base => pair.base,
+        Side::Working => pair.working,
+    }
+}
+
+/// The style of a half's text on a pair of `kind`, and the background its row
+/// fills with where one version lacks the pair's record.
+///
+/// A pair that matches reads muted, so the changed pairs stand out.
+fn half_style(kind: PairKind, theme: &Theme) -> (Style, Option<Color>) {
+    match kind {
+        PairKind::Same => (fg_only(theme.get(scope::UI_TEXT_MUTED)), None),
+        PairKind::Changed => (fg_only(theme.get(scope::UI_TEXT)), None),
+        PairKind::Removed | PairKind::Added => {
+            let row = match kind {
+                PairKind::Removed => theme.get(scope::DIFF_DATA_ROW_REMOVED),
+                _ => theme.get(scope::DIFF_DATA_ROW_ADDED),
+            };
+            let text = Style {
+                fg: row.fg.or(theme.get(scope::UI_TEXT).fg),
+                ..Style::default()
+            };
+            (text, row.bg)
+        },
+    }
+}
+
+/// The scope of the lane mark on the half that shows `side` of a pair of
+/// `kind`, or `None` where the half matches the other.
+fn lane_scope(side: Side, kind: PairKind) -> Option<&'static str> {
+    match (side, kind) {
+        (Side::Base, PairKind::Changed | PairKind::Removed) => Some(scope::DIFF_DELETED),
+        (Side::Working, PairKind::Changed | PairKind::Added) => Some(scope::DIFF_ADDED),
+        _ => None,
+    }
+}
+
+/// The scope a changed cell takes on the half that shows `side`.
+fn changed_scope(side: Side) -> &'static str {
+    match side {
+        Side::Base => scope::DIFF_DATA_CELL_REMOVED,
+        Side::Working => scope::DIFF_DATA_CELL_ADDED,
     }
 }
 
@@ -531,4 +1263,12 @@ fn fg_only(style: Style) -> Style {
 /// The cells `text` takes, one per character, as the cell writers place it.
 fn chars(text: &str) -> u16 {
     u16::try_from(text.chars().count()).unwrap_or(u16::MAX)
+}
+
+/// The chars of `spans` end to end, which set how far they advance.
+fn span_chars<S: AsRef<str>>(spans: &[(S, Style)]) -> usize {
+    spans
+        .iter()
+        .map(|(text, _)| text.as_ref().chars().count())
+        .sum()
 }

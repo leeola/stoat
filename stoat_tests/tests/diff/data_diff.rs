@@ -7,37 +7,142 @@ use std::{
 use stoat::{
     EventLoop,
     action_handlers::{self, pane},
-    app::{UpdateEffect, WindowIpc},
+    app::{DEFAULT_KEYMAP, UpdateEffect, WindowIpc},
     buffer::BufferId,
     data_diff::{self, DataDiffBody},
     data_view::Presentation,
     pane::{Axis, DockPanel, DockSide, DockVisibility, FocusTarget, View},
-    render::review,
+    render::{TypeScale, review},
     table::TABLE_RUN_DEBOUNCE,
     test_fixture::table::{SALES_HEAD, SALES_WORK},
     test_harness::TestHarness,
-    theme::scope,
-    theme_colors::style_rgb,
+    theme::{Theme, TypeRole, scope},
+    theme_colors::{dim_rgb, style_rgb},
     workspace::{self, diff::DiffBase},
 };
 use stoat_action::{DataDiffOpen, DiffFiles, ShowDataView, ShowText, SplitRight};
+use stoat_config::TabBarMode;
+use stoat_widgets::text_run;
 use stoatty_protocol::{
-    command::{Command, decode_stream},
+    INK_PROTOCOL,
+    command::{Command, Edge, PanelCommand, decode_stream},
     window_ipc::{MouseButton, MouseKind, WindowIpcEvent},
 };
 
 /// The TableDiff board's sales file, whose working text differs from HEAD.
 const SALES: &str = "/repo/data/sales.csv";
 
+/// [`SALES`] as [`grid_in`] stages it, its path in the repository, its HEAD
+/// text, and its working text.
+const SALES_FILE: (&str, &str, &str) = ("data/sales.csv", SALES_HEAD, SALES_WORK);
+
+/// The Island's surface under ermine_night, which an absent half fills with
+/// and an unfocused pane's colors fade toward.
+const ISLAND: [u8; 3] = [0x17, 0x19, 0x1e];
+
+/// The TableDiff board's strip fill, which an absent half's hatch also draws
+/// in.
+const STRIP: [u8; 3] = [0x1b, 0x1d, 0x22];
+
+/// The TableDiff board's rule under the strip.
+const STRIP_RULE: [u8; 3] = [0x22, 0x25, 0x2b];
+
+/// The TableDiff board's rule under the header and its divider.
+const HAIRLINE: [u8; 3] = [0x2e, 0x32, 0x3b];
+
+/// The TableDiff board's fill of a changed cell on the base half.
+const CELL_REMOVED: [u8; 3] = [0x4a, 0x23, 0x28];
+
+/// The TableDiff board's fill of a changed cell on the working half.
+const CELL_ADDED: [u8; 3] = [0x25, 0x40, 0x2a];
+
+/// The TableDiff board's fill of a removed pair's base half.
+const ROW_REMOVED: [u8; 3] = [0x24, 0x19, 0x1c];
+
+/// The TableDiff board's fill of an added pair's working half.
+const ROW_ADDED: [u8; 3] = [0x17, 0x21, 0x19];
+
+/// The TableDiff board's key chip fill.
+const KEY_CHIP: [u8; 3] = [0x1b, 0x2a, 0x2d];
+
+/// A bar of a harness's scene in px at the harness's cell, under the nudge in
+/// force where it stands.
+#[derive(Debug)]
+struct ScreenBar {
+    x: i32,
+    y: i32,
+    width: i32,
+    height: i32,
+    color: [u8; 3],
+    radius: u8,
+    corners: u8,
+    hatch: Option<[u8; 3]>,
+}
+
+/// A text run of a harness's scene in px at the harness's cell, from its start
+/// to the end of its advance, under the nudge in force where it stands.
+#[derive(Debug)]
+struct ScreenRun {
+    text: String,
+    x: i32,
+    end: i32,
+    y: i32,
+    scale: u16,
+    color: [u8; 3],
+    bold: bool,
+}
+
+/// What a harness's scene draws on the Island over a pane, in px from the
+/// Island's top-left corner.
+struct Marks {
+    /// The Island's width and height.
+    size: [i32; 2],
+    /// The bars that start on the Island.
+    bars: Vec<ScreenBar>,
+    /// The text runs that start on the Island.
+    runs: Vec<ScreenRun>,
+}
+
+impl Marks {
+    /// Each run on the line `line` px into the Island, in screen order, as its
+    /// text, its px from the Island's left, its color, and whether it is bold.
+    fn runs_on(&self, line: i32) -> Vec<(String, i32, [u8; 3], bool)> {
+        self.on_line(line)
+            .into_iter()
+            .map(|run| (run.text.clone(), run.x, run.color, run.bold))
+            .collect()
+    }
+
+    /// The text of each run on the line `line` px into the Island, in screen
+    /// order.
+    fn texts_on(&self, line: i32) -> Vec<&str> {
+        self.on_line(line)
+            .into_iter()
+            .map(|run| run.text.as_str())
+            .collect()
+    }
+
+    fn on_line(&self, line: i32) -> Vec<&ScreenRun> {
+        let mut runs: Vec<&ScreenRun> = self.runs.iter().filter(|run| run.y == line).collect();
+        runs.sort_by_key(|run| run.x);
+        runs
+    }
+}
+
 /// A harness `width` by `height` whose focused pane shows the grid of
 /// [`SALES`].
 fn sales_grid(width: u16, height: u16) -> TestHarness {
-    let mut h = TestHarness::with_size(width, height);
-    h.stage_review_scenario("/repo", &[("data/sales.csv", SALES_HEAD, SALES_WORK)]);
+    grid_in(TestHarness::with_size(width, height), SALES_FILE)
+}
+
+/// `h` with its focused pane showing the grid of `file` in the repository at
+/// `/repo`, its path there, its HEAD text, and its working text.
+fn grid_in(mut h: TestHarness, (path, head, work): (&str, &str, &str)) -> TestHarness {
+    h.stage_review_scenario("/repo", &[(path, head, work)]);
     // The root resolved as no repository before the seed, and the diff chord
     // binds only in a repository.
     h.stoat.active_workspace_mut().repo_root = Some(PathBuf::from("/repo"));
-    h.open_file(Path::new(SALES));
+    h.open_file(&Path::new("/repo").join(path));
     h.settle();
     h
 }
@@ -318,6 +423,212 @@ fn status_fgs(h: &TestHarness, text: &str) -> Vec<Color> {
         .collect();
     fgs.dedup();
     fgs
+}
+
+/// A stoatty harness `width` by `height` that reads pixel rows and inks at a
+/// 9 by 18 px cell and the scale 1, under ermine_night with the scope lines
+/// of `overrides`.
+fn pixel_harness(width: u16, height: u16, overrides: &str) -> TestHarness {
+    let mut h = TestHarness::with_size(width, height);
+    h.stoat.theme = {
+        let src = format!("{DEFAULT_KEYMAP}\ntheme board inherits ermine_night {{ {overrides} }}");
+        let (config, _) = stoat_config::parse(&src);
+        Theme::from_config(&config.expect("the config parses"), "board")
+            .expect("the theme loads")
+            .into()
+    };
+    h.stoat.stoatty = true;
+    h.stoat.stoatty_protocol = INK_PROTOCOL;
+    h.stoat.cell_pixels = Some((9, 18));
+    h.stoat.display_scale = Some(1.0);
+    h
+}
+
+/// `h` with the diff toggle pressed on the grid of `file`, as [`grid_in`]
+/// stages it, and drawn once.
+fn diff_in(h: TestHarness, file: (&str, &str, &str)) -> TestHarness {
+    let mut h = grid_in(h, file);
+    toggle(&mut h);
+    h.snapshot();
+    h
+}
+
+/// [`sales_diff`] in a [`pixel_harness`] under ermine_night, where the diff
+/// draws at the TableDiff board's pixel sizes.
+fn sales_diff_in_pixels() -> TestHarness {
+    sales_diff_in_pixels_at(pixel_harness(160, 40, ""))
+}
+
+/// [`sales_diff_in_pixels`] in the pixel harness `h`.
+fn sales_diff_in_pixels_at(h: TestHarness) -> TestHarness {
+    diff_in(h, SALES_FILE)
+}
+
+/// The area of `h`'s focused pane.
+fn focused_area(h: &TestHarness) -> Rect {
+    let panes = &h.stoat.active_workspace().panes;
+    panes.pane(panes.focus()).area
+}
+
+/// The px of a cell of `h`'s terminal, across then down.
+fn cell(h: &TestHarness) -> [i32; 2] {
+    let (width, height) = h
+        .stoat
+        .cell_pixels
+        .expect("a terminal that reports its cell");
+    [i32::from(width), i32::from(height)]
+}
+
+/// The px of `sixteenths` of a cell `cell` px across, rounded.
+fn screen_px(sixteenths: i32, cell: i32) -> i32 {
+    (sixteenths * cell + 8).div_euclid(16)
+}
+
+/// The screen px box of the Island over `area` in `h`'s scene, its left, top,
+/// width, then height.
+///
+/// A margin side crosses the cell beside the area and stops its px short of
+/// the far side. A gap side crosses half of that, rounded down at the top and
+/// the left and up at the bottom and the right, as the terminal resolves it.
+fn island(h: &TestHarness, area: Rect) -> [i32; 4] {
+    let panels: Vec<PanelCommand> = placed(h)
+        .into_iter()
+        .filter_map(|(_, command)| match command {
+            Command::Panel(panel)
+                if panel.backdrop
+                    && [panel.left, panel.top, panel.width, panel.height]
+                        == [area.x, area.y, area.width, area.height] =>
+            {
+                Some(panel)
+            },
+            _ => None,
+        })
+        .collect();
+    let [panel] = panels[..] else {
+        panic!("one Island over {area:?}, not {panels:?}");
+    };
+
+    let [width, height] = cell(h);
+    let reach = |side: usize| {
+        let across = match side % 2 {
+            0 => height,
+            _ => width,
+        };
+        match panel.edges[side] {
+            Edge::Inset(px) => -i32::from(px),
+            Edge::Margin(px) => across - i32::from(px),
+            Edge::Gap(px) if side == 0 || side == 3 => (across - i32::from(px)).div_euclid(2),
+            Edge::Gap(px) => (across - i32::from(px) + 1).div_euclid(2),
+            edge => panic!("an Island edge {edge:?}"),
+        }
+    };
+    let [top, left] = [reach(0), reach(3)];
+    [
+        i32::from(area.x) * width - left,
+        i32::from(area.y) * height - top,
+        i32::from(area.width) * width + left + reach(1),
+        i32::from(area.height) * height + top + reach(2),
+    ]
+}
+
+/// Each command of `h`'s scene but the nudges, with the nudge in force where it
+/// stands.
+fn placed(h: &TestHarness) -> Vec<([i16; 2], Command)> {
+    let mut nudge = [0, 0];
+    decode_stream(&h.stoat.apc_scene.all_bytes())
+        .into_iter()
+        .filter_map(|command| match command {
+            Command::Nudge(offset) => {
+                nudge = offset;
+                None
+            },
+            command => Some((nudge, command)),
+        })
+        .collect()
+}
+
+/// Each bar of `h`'s scene in screen px.
+fn screen_bars(h: &TestHarness) -> Vec<ScreenBar> {
+    let [width, height] = cell(h);
+    placed(h)
+        .into_iter()
+        .filter_map(|([_, nudge], command)| {
+            let Command::Bar(bar) = command else {
+                return None;
+            };
+            let x = i32::from(bar.x);
+            Some(ScreenBar {
+                x: screen_px(x, width),
+                y: screen_px(i32::from(bar.y), height) + i32::from(nudge),
+                width: screen_px(x + i32::from(bar.width), width) - screen_px(x, width),
+                height: screen_px(i32::from(bar.height), height),
+                color: bar.color,
+                radius: bar.radius,
+                corners: bar.corners,
+                hatch: bar.hatch,
+            })
+        })
+        .collect()
+}
+
+/// Each text run of `h`'s scene in screen px.
+fn screen_runs(h: &TestHarness) -> Vec<ScreenRun> {
+    let [width, height] = cell(h);
+    placed(h)
+        .into_iter()
+        .filter_map(|([_, nudge], command)| {
+            let Command::TextRun(run) = command else {
+                return None;
+            };
+            let col = i32::from(run.col);
+            let chars = run.text.chars().count();
+            let advance = i32::from(text_run::advance_sixteenths(chars, run.scale));
+            Some(ScreenRun {
+                x: screen_px(col, width),
+                end: screen_px(col + advance, width),
+                y: screen_px(i32::from(run.row), height) + i32::from(nudge),
+                scale: run.scale,
+                color: run.color,
+                bold: run.bold,
+                text: run.text,
+            })
+        })
+        .collect()
+}
+
+/// What `h`'s scene draws on the Island over `area`.
+fn marks(h: &TestHarness, area: Rect) -> Marks {
+    let [left, top, width, height] = island(h, area);
+    let on_island = |x: i32, y: i32| (0..width).contains(&x) && (0..height).contains(&y);
+    let bars = screen_bars(h)
+        .into_iter()
+        .map(|bar| ScreenBar {
+            x: bar.x - left,
+            y: bar.y - top,
+            ..bar
+        })
+        .filter(|bar| on_island(bar.x, bar.y))
+        .collect();
+    let runs = screen_runs(h)
+        .into_iter()
+        .map(|run| ScreenRun {
+            x: run.x - left,
+            end: run.end - left,
+            y: run.y - top,
+            ..run
+        })
+        .filter(|run| on_island(run.x, run.y))
+        .collect();
+    Marks {
+        size: [width, height],
+        bars,
+        runs,
+    }
+}
+
+/// The RGB foreground of `scope` in `h`'s theme.
+fn fg(h: &TestHarness, scope: &str) -> [u8; 3] {
+    style_rgb(h.stoat.theme.get(scope).fg).expect("an RGB foreground")
 }
 
 #[test]
@@ -1154,4 +1465,579 @@ fn the_changes_key_twice_lands_on_the_text_diff() {
         (h.stoat.current_view(), ws.data_diffs.len(), ws.tables.len()),
         (Some("diff"), 0, 1),
     );
+}
+
+/// From the Island's top, the strip fills 24 px across the Island with its
+/// top corners rounded as the Island's are, and its 1 px rule follows. The
+/// header rule stands under the 20 px header, the divider parts the halves
+/// down the whole Island, and the first changed pair's lane bar stands on its
+/// row, 18 px a row under 48.
+#[test]
+fn the_strip_header_and_rows_stand_at_the_board_heights() {
+    let h = sales_diff_in_pixels();
+    let m = marks(&h, focused_area(&h));
+    let [width, height] = m.size;
+    let boxes = |color: [u8; 3]| -> Vec<_> {
+        m.bars
+            .iter()
+            .filter(|bar| bar.color == color && bar.hatch.is_none())
+            .map(|bar| (bar.x, bar.y, bar.width, bar.height, bar.radius, bar.corners))
+            .collect()
+    };
+    let lane = boxes(fg(&h, scope::DIFF_DELETED)).into_iter().next();
+
+    assert_eq!(
+        ([STRIP, STRIP_RULE, HAIRLINE].map(boxes), lane, place(&h).2),
+        (
+            [
+                vec![(0, 0, width, 24, 6, 3)],
+                vec![(0, 24, width, 1, 0, 0)],
+                vec![
+                    (0, 45, width, 1, 0, 0),
+                    ((width - 1) / 2, 0, 1, height, 0, 0)
+                ],
+            ],
+            Some((4, 48 + 18 * 3, 3, 18, 0, 0)),
+            36,
+        ),
+    );
+}
+
+/// Each changed cell fills its column's padded box on both halves, 18 px
+/// tall with 2 px corners, so the fills of a pair stand at the same place in
+/// their halves.
+#[test]
+fn a_changed_cell_fills_its_padded_box_on_each_side() {
+    let h = sales_diff_in_pixels();
+    let m = marks(&h, focused_area(&h));
+    let working = (m.size[0] - 1) / 2 + 1;
+    let boxes = |color: [u8; 3], half: i32| -> Vec<_> {
+        m.bars
+            .iter()
+            .filter(|bar| bar.color == color)
+            .map(|bar| (bar.y, bar.x - half, bar.width, bar.height, bar.radius))
+            .collect()
+    };
+    let changed = vec![
+        (48 + 18 * 3, 446, 53, 18, 2),
+        (48 + 18 * 3, 499, 89, 18, 2),
+        (48 + 18 * 7, 259, 80, 18, 2),
+        (48 + 18 * 11, 588, 53, 18, 2),
+    ];
+
+    assert_eq!(
+        (boxes(CELL_REMOVED, 0), boxes(CELL_ADDED, working)),
+        (changed.clone(), changed),
+    );
+}
+
+/// A changed cell's fill stands at its column's px at a cell whose sixteenths
+/// fall between px, each edge on the sixteenth nearest its px.
+#[test]
+fn a_changed_cell_fills_its_box_at_any_cell_width() {
+    let mut h = pixel_harness(160, 40, "");
+    h.stoat.cell_pixels = Some((11, 18));
+    let h = sales_diff_in_pixels_at(h);
+    let m = marks(&h, focused_area(&h));
+    let fills: Vec<_> = m
+        .bars
+        .iter()
+        .filter(|bar| bar.color == CELL_REMOVED)
+        .map(|bar| (bar.y, bar.x, bar.width))
+        .collect();
+
+    assert_eq!(
+        fills,
+        [
+            (48 + 18 * 3, 528, 63),
+            (48 + 18 * 3, 591, 107),
+            (48 + 18 * 7, 303, 96),
+            (48 + 18 * 11, 698, 63),
+        ],
+    );
+}
+
+/// A pair that one version lacks hatches that version's whole half, and the
+/// other half fills its row in the removed or the added surface.
+#[test]
+fn a_one_sided_pair_faces_a_hatched_half() {
+    let h = sales_diff_in_pixels();
+    let m = marks(&h, focused_area(&h));
+    let [width, _] = m.size;
+    let half = (width - 1) / 2;
+    let row = |pair: i32| 48 + 18 * pair;
+    let hatched: Vec<_> = m
+        .bars
+        .iter()
+        .filter_map(|bar| Some((bar.y, bar.x, bar.width, bar.color, bar.hatch?)))
+        .collect();
+    let filled = |color: [u8; 3]| -> Vec<_> {
+        m.bars
+            .iter()
+            .filter(|bar| bar.color == color && bar.hatch.is_none())
+            .map(|bar| (bar.y, bar.x, bar.width))
+            .collect()
+    };
+    let working = (half + 1, width - half - 1);
+
+    assert_eq!(
+        (hatched, filled(ROW_REMOVED), filled(ROW_ADDED)),
+        (
+            vec![
+                (row(5), working.0, working.1, ISLAND, STRIP),
+                (row(15), working.0, working.1, ISLAND, STRIP),
+                (row(20), 0, half, ISLAND, STRIP),
+                (row(21), 0, half, ISLAND, STRIP),
+            ],
+            vec![(row(5), 0, half), (row(15), 0, half)],
+            vec![
+                (row(20), working.0, working.1),
+                (row(21), working.0, working.1)
+            ],
+        ),
+    );
+}
+
+/// Each half numbers its records in small muted type, flush right 37 px from
+/// the half's left.
+#[test]
+fn the_ordinals_draw_at_the_small_size_and_end_at_37_px() {
+    let h = sales_diff_in_pixels();
+    let m = marks(&h, focused_area(&h));
+    let small = h.stoat.theme.type_scale(TypeRole::Small);
+    let muted = fg(&h, scope::UI_TEXT_MUTED);
+    let ordinals = |half: i32| -> Vec<_> {
+        m.runs
+            .iter()
+            .filter(|run| (48..48 + 18 * 22).contains(&run.y))
+            .filter(|run| (0..45).contains(&(run.x - half)))
+            .map(|run| (run.text.clone(), run.end - half, run.scale, run.color))
+            .collect()
+    };
+    let numbered: Vec<_> = (1..=20)
+        .map(|record| (record.to_string(), 37, small, muted))
+        .collect();
+
+    assert_eq!(
+        [ordinals(0), ordinals((m.size[0] - 1) / 2 + 1)],
+        [numbered.clone(), numbered],
+    );
+}
+
+/// The surface draws every mark as a bar or a run, so the frame's cells
+/// under the pane stay blank.
+#[test]
+fn no_cell_is_written_under_the_surface() {
+    let mut h = sales_diff_in_pixels();
+    let area = focused_area(&h);
+    let buf = h.stoat.render();
+    let written: Vec<String> = (area.top()..area.bottom())
+        .map(|y| {
+            (area.left()..area.right())
+                .map(|x| buf[(x, y)].symbol())
+                .collect::<String>()
+        })
+        .filter(|row| !row.trim().is_empty())
+        .collect();
+
+    assert_eq!(written, Vec::<String>::new());
+}
+
+/// With another pane focused, the diff's colors fade toward the Island's
+/// surface as an unfocused pane's cells do, and its cursor's cell shows no
+/// fill.
+#[test]
+fn an_unfocused_table_diff_fades_its_colors() {
+    let mut h = sales_diff_in_pixels_at(pixel_harness(300, 40, ""));
+    pane::split_pane(&mut h.stoat, Axis::Vertical);
+    h.settle();
+    h.snapshot();
+    let area = {
+        let panes = &h.stoat.active_workspace().panes;
+        let diff = panes
+            .split_pane_ids()
+            .into_iter()
+            .find(|id| matches!(panes.pane(*id).view, View::DataDiff(_)));
+        panes.pane(diff.expect("the diff's pane")).area
+    };
+    let m = marks(&h, area);
+    let fade = h.stoat.painted_inactive_dim();
+    let dim = |rgb: [u8; 3]| dim_rgb(rgb, ISLAND, fade);
+    let cursor =
+        style_rgb(h.stoat.theme.get(scope::UI_TABLE_COLUMN_CURSOR).bg).expect("an RGB fill");
+    let fills: Vec<[u8; 3]> = m
+        .bars
+        .iter()
+        .filter(|bar| bar.radius == 2)
+        .map(|bar| bar.color)
+        .collect();
+    let hatches: Vec<_> = m
+        .bars
+        .iter()
+        .filter_map(|bar| Some((bar.color, bar.hatch?)))
+        .collect();
+    let cursors = m
+        .bars
+        .iter()
+        .filter(|bar| [cursor, dim(cursor)].contains(&bar.color))
+        .count();
+    let ordinal = m
+        .runs
+        .iter()
+        .find(|run| run.y == 48 && run.x < 45)
+        .map(|run| run.color);
+    let [removed, added] = [CELL_REMOVED, CELL_ADDED].map(dim);
+
+    assert_eq!(
+        (pane_kinds(&h), fade > 0.0, fills, hatches, cursors, ordinal),
+        (
+            vec!["data_diff", "table"],
+            true,
+            vec![
+                removed, removed, added, added, removed, added, removed, added
+            ],
+            vec![(dim(ISLAND), dim(STRIP)); 4],
+            0,
+            Some(dim(fg(&h, scope::UI_TEXT_MUTED))),
+        ),
+    );
+}
+
+/// A pane too narrow for two halves draws one column across its Island, each
+/// pair's working half or a removed pair's base half, with the strip's path
+/// first and its counts after.
+#[test]
+fn a_narrow_pixel_diff_draws_one_column_across_the_island() {
+    let h = sales_diff_in_pixels_at(pixel_harness(80, 40, ""));
+    let m = marks(&h, focused_area(&h));
+    let [width, _] = m.size;
+    let filled = |color: [u8; 3]| -> Vec<_> {
+        m.bars
+            .iter()
+            .filter(|bar| bar.color == color && bar.hatch.is_none())
+            .map(|bar| (bar.y, bar.x, bar.width))
+            .collect()
+    };
+    let row = |pair: i32| 48 + 18 * pair;
+
+    assert_eq!(
+        (
+            m.bars.iter().filter(|bar| bar.hatch.is_some()).count(),
+            filled(HAIRLINE),
+            filled(ROW_REMOVED),
+            filled(ROW_ADDED),
+            filled(CELL_REMOVED).len(),
+            filled(CELL_ADDED).len(),
+            m.texts_on(3),
+        ),
+        (
+            0,
+            vec![(45, 0, width)],
+            vec![(row(5), 0, width), (row(15), 0, width)],
+            vec![(row(20), 0, width), (row(21), 0, width)],
+            0,
+            4,
+            vec![
+                "data/",
+                "sales",
+                ".csv",
+                "rows matched on",
+                "order_id",
+                "+2",
+                "\u{2212}2",
+                "~3 rows \u{b7} 4 cells",
+            ],
+        ),
+    );
+}
+
+/// A narrow strip drops the words of how the rows pair where the counts fill
+/// the room after the path, and the header drops a column that would cross
+/// the Island's side with every column after it.
+#[test]
+fn a_narrow_strip_and_header_drop_what_does_not_fit() {
+    let h = sales_diff_in_pixels_at(pixel_harness(60, 40, ""));
+    let m = marks(&h, focused_area(&h));
+    let changed = m.bars.iter().filter(|bar| bar.color == CELL_ADDED).count();
+
+    assert_eq!(
+        (m.size[0], m.texts_on(3), m.texts_on(26), changed),
+        (
+            524,
+            vec![
+                "data/",
+                "sales",
+                ".csv",
+                "order_id",
+                "+2",
+                "\u{2212}2",
+                "~3 rows \u{b7} 4 cells"
+            ],
+            vec![
+                "order_id", "key", "date", "region", "\u{25cf}", "product", "qty", "\u{25cf}"
+            ],
+            2,
+        ),
+    );
+}
+
+/// A strip too narrow for the whole path cuts it to the chars that fit.
+#[test]
+fn a_strip_too_narrow_for_the_path_cuts_it() {
+    let h = sales_diff_in_pixels_at(pixel_harness(15, 40, ""));
+    let m = marks(&h, focused_area(&h));
+
+    assert_eq!(
+        (m.size[0], m.texts_on(3)),
+        (119, vec!["data/", "sales", "."])
+    );
+}
+
+/// The counts lay right to left from 10 px short of the divider, 8 px apart,
+/// the key's name on a chip 6 px wider each side, and the path starts 10 px
+/// past the divider, each run in its scope's color.
+#[test]
+fn the_strip_counts_end_short_of_the_divider_and_the_path_starts_past_it() {
+    let h = sales_diff_in_pixels();
+    let m = marks(&h, focused_area(&h));
+    let half = (m.size[0] - 1) / 2;
+    let chip: Vec<_> = m
+        .bars
+        .iter()
+        .filter(|bar| bar.color == KEY_CHIP)
+        .map(|bar| (bar.x, bar.y, bar.width, bar.height, bar.radius))
+        .collect();
+    let advance = |text: &str| 9 * i32::try_from(text.chars().count()).expect("a short run");
+    let changed = "~3 rows \u{b7} 4 cells";
+    let touched = half - 10 - advance(changed);
+    let deleted = touched - 8 - advance("\u{2212}2");
+    let added = deleted - 8 - advance("+2");
+    let key = added - 8 - (advance("order_id") + 12);
+    let words = key - 8 - advance("rows matched on");
+    let path = half + 1 + 10;
+    let run =
+        |text: &str, x: i32, scope: &str, bold: bool| (text.to_string(), x, fg(&h, scope), bold);
+
+    assert_eq!(
+        (m.runs_on(3), chip),
+        (
+            vec![
+                run("rows matched on", words, scope::UI_TEXT_MUTED, false),
+                run("order_id", key + 6, scope::DIFF_DATA_KEY, false),
+                run("+2", added, scope::DIFF_ADDED, false),
+                run("\u{2212}2", deleted, scope::DIFF_DELETED, false),
+                run(changed, touched, scope::DIFF_DATA_TOUCHED, false),
+                run("data/", path, scope::UI_TEXT_MUTED, false),
+                run("sales", path + advance("data/"), scope::UI_TEXT, true),
+                run(
+                    ".csv",
+                    path + advance("data/sales"),
+                    scope::UI_TAG_DATA,
+                    false
+                ),
+            ],
+            vec![(key, 4, advance("order_id") + 12, 16, 4)],
+        ),
+    );
+}
+
+/// Each name stands 4 px into its column's box in bold, a numeric column's
+/// label flush right 4 px short of the box's end, and the key tag and the
+/// touched mark 3 px after the name in their scopes' colors.
+#[test]
+fn the_header_names_stand_in_their_column_boxes() {
+    let h = sales_diff_in_pixels();
+    let m = marks(&h, focused_area(&h));
+    let half = (m.size[0] - 1) / 2;
+    let base: Vec<_> = m
+        .runs_on(26)
+        .into_iter()
+        .filter(|run| run.1 < half)
+        .collect();
+    let text = fg(&h, scope::UI_TEXT);
+    let named = |name: &str, x: i32| (name.to_string(), x, text, true);
+    let marked = |mark: &str, x: i32, scope: &str| (mark.to_string(), x, fg(&h, scope), false);
+    let touched = |x: i32| marked("\u{25cf}", x, scope::DIFF_DATA_TOUCHED);
+
+    assert_eq!(
+        base,
+        [
+            named("order_id", 55),
+            marked("key", 130, scope::DIFF_DATA_KEY),
+            named("date", 165),
+            named("region", 263),
+            touched(320),
+            named("product", 343),
+            named("qty", 456),
+            touched(486),
+            named("revenue", 509),
+            touched(575),
+            named("rep", 592),
+            touched(622),
+        ],
+    );
+}
+
+/// A header whose name and marks overflow its column draws its name alone,
+/// cut to the column's chars. The numeric key column's label stands flush
+/// right as its cells do.
+#[test]
+fn a_header_too_wide_for_its_marks_draws_its_name_alone() {
+    let name = "a column name longer than the widest column bound";
+    let [head, work] = ["b", "c"].map(|last| format!("id,{name}\n1,a\n2,{last}\n"));
+    let h = diff_in(pixel_harness(160, 40, ""), ("data/wide.csv", &head, &work));
+    let m = marks(&h, focused_area(&h));
+    let half = (m.size[0] - 1) / 2;
+    let base: Vec<_> = m
+        .runs_on(26)
+        .into_iter()
+        .filter(|run| run.1 < half)
+        .map(|run| (run.0, run.1))
+        .collect();
+
+    assert_eq!(
+        base,
+        [
+            ("id".to_string(), 55),
+            ("key".to_string(), 76),
+            (
+                "a column name longer than the widest co\u{2026}".to_string(),
+                111
+            ),
+        ],
+    );
+}
+
+/// A pair's cells stand in their columns' boxes, a numeric column's flush
+/// right 4 px short of the box's end and any other's 4 px in, and a changed
+/// cell takes the changed cell's style over its row's.
+#[test]
+fn a_pairs_cells_stand_in_their_column_boxes() {
+    let overrides =
+        r##"diff.data.cell.removed = { fg: "#ff0000", bg: "#4a2328", modifiers: [bold] };"##;
+    let h = sales_diff_in_pixels_at(pixel_harness(160, 40, overrides));
+    let m = marks(&h, focused_area(&h));
+    let half = (m.size[0] - 1) / 2;
+    let base: Vec<_> = m
+        .runs_on(48 + 18 * 3)
+        .into_iter()
+        .filter(|run| run.1 < half)
+        .collect();
+    let [muted, text] = [scope::UI_TEXT_MUTED, scope::UI_TEXT].map(|scope| fg(&h, scope));
+    let cell = |value: &str, x: i32| (value.to_string(), x, text, false);
+    let changed = |value: &str, x: i32| (value.to_string(), x, [0xff, 0, 0], true);
+
+    assert_eq!(
+        base,
+        [
+            ("4".to_string(), 28, muted, false),
+            cell("10244", 112),
+            cell("2026-10-03", 165),
+            cell("south", 263),
+            cell("stoat tee", 343),
+            changed("2", 486),
+            changed("48.00", 539),
+            cell("ada", 592),
+        ],
+    );
+}
+
+/// The cursor's cell fills its column's box on both halves of its pair in the
+/// column cursor's background, and follows the grid keys.
+#[test]
+fn the_cursor_cell_fills_on_both_halves_of_its_pair() {
+    let mut h = sales_diff_in_pixels();
+    let cursor =
+        style_rgb(h.stoat.theme.get(scope::UI_TABLE_COLUMN_CURSOR).bg).expect("an RGB fill");
+    let fills = |h: &TestHarness| -> Vec<_> {
+        marks(h, focused_area(h))
+            .bars
+            .into_iter()
+            .filter(|bar| bar.color == cursor)
+            .map(|bar| (bar.x, bar.y, bar.width, bar.height))
+            .collect()
+    };
+    let working = (marks(&h, focused_area(&h)).size[0] - 1) / 2 + 1;
+    let first = fills(&h);
+    h.type_keys("j l");
+    h.snapshot();
+
+    assert_eq!(
+        (first, fills(&h)),
+        (
+            vec![(45, 48, 116, 18), (working + 45, 48, 116, 18)],
+            vec![(161, 66, 98, 18), (working + 161, 66, 98, 18)],
+        ),
+    );
+}
+
+/// The body takes the row pairs whose 18 px rows fit whole in the Island
+/// under the header at any cell height, and records their count as the
+/// diff's viewport.
+#[test]
+fn the_body_takes_the_rows_that_fit_the_island() {
+    let mut h = pixel_harness(160, 20, "");
+    h.stoat.cell_pixels = Some((9, 16));
+    let h = sales_diff_in_pixels_at(h);
+    let [left, top, _, height] = island(&h, focused_area(&h));
+    let ordinals: Vec<(String, i32)> = screen_runs(&h)
+        .into_iter()
+        .filter(|run| (0..45).contains(&(run.x - left)) && run.y - top >= 48)
+        .filter(|run| run.text.parse::<usize>().is_ok())
+        .map(|run| (run.text, run.y - top))
+        .collect();
+    let rows: Vec<_> = (0..13)
+        .map(|row| ((row + 1).to_string(), 48 + 18 * row))
+        .collect();
+
+    assert_eq!((height, place(&h).2, ordinals), (298, 13, rows));
+}
+
+/// A body with no diff to draw puts its message muted on the strip, cut to
+/// the strip's room, with no header and no rows.
+#[test]
+fn a_body_with_no_diff_draws_its_message_on_the_strip() {
+    let mut h = sales_diff_in_pixels();
+    let shown = |h: &mut TestHarness, body: DataDiffBody| {
+        h.stoat
+            .active_workspace_mut()
+            .focused_data_diff_mut()
+            .expect("the diff")
+            .body = body;
+        h.stoat.paint_generation += 1;
+        h.snapshot();
+        let m = marks(h, focused_area(h));
+        let colors: Vec<[u8; 3]> = m.bars.iter().map(|bar| bar.color).collect();
+        (m.runs_on(3), colors)
+    };
+    let muted = fg(&h, scope::UI_TEXT_MUTED);
+    let message = |text: String| (vec![(text, 10, muted, false)], vec![STRIP, STRIP_RULE]);
+
+    assert_eq!(
+        [
+            shown(&mut h, DataDiffBody::Pending),
+            shown(&mut h, DataDiffBody::Failed("x".repeat(200))),
+        ],
+        [message("reading the diff".into()), message("x".repeat(156))],
+    );
+}
+
+/// Under the tab bar the Island's top reaches 4 px above the pane, and the
+/// strip still fills from the Island's top.
+#[test]
+fn a_strip_under_the_tab_bar_rises_into_the_islands_reach() {
+    let mut h = pixel_harness(160, 40, "");
+    h.stoat.settings.ui_tab_bar = Some(TabBarMode::Always);
+    let h = sales_diff_in_pixels_at(h);
+    let area = focused_area(&h);
+    let [_, top, ..] = island(&h, area);
+    let m = marks(&h, area);
+    let strip: Vec<_> = m
+        .bars
+        .iter()
+        .filter(|bar| bar.color == STRIP && bar.width == m.size[0])
+        .map(|bar| (bar.x, bar.y, bar.height))
+        .collect();
+
+    assert_eq!((i32::from(area.y) * 18 - top, strip), (4, vec![(0, 0, 24)]));
 }

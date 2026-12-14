@@ -100,6 +100,32 @@ impl Placer {
         Rect::new(area.x, area.y + row, area.width, 1)
     }
 
+    /// The one-row rect of `area` that holds physical px row `y`, as
+    /// [`Self::line`] answers it, for a row that may stand above the area.
+    ///
+    /// A surface measured from an Island's top can start in the reach of the
+    /// Island over the area. A negative `y` anchors on the area's first row
+    /// under a nudge that rises that far.
+    pub(crate) fn line_signed(
+        &mut self,
+        metrics: &RowMetrics,
+        area: Rect,
+        y: i64,
+        scene: &mut ApcScene,
+    ) -> Rect {
+        if y >= 0 {
+            let y = u32::try_from(y).unwrap_or(u32::MAX);
+            return self.line(metrics, area, y, scene);
+        }
+
+        let nudge = (y as f32 / metrics.scale).round() as i16 + self.base;
+        if nudge != self.nudge {
+            scene.nudge([0, nudge]);
+            self.nudge = nudge;
+        }
+        Rect::new(area.x, area.y, area.width, 1)
+    }
+
     /// Return the decorations after the list to the nudge the list started
     /// under.
     pub(crate) fn end(&mut self, scene: &mut ApcScene) {
@@ -496,6 +522,37 @@ mod tests {
                     Command::Nudge([0, -7]),
                     Command::Nudge([0, 0]),
                     Command::Nudge([0, -14]),
+                ]
+            )
+        );
+    }
+
+    /// Rows 9 and 4 px above the area anchor on its first row, their nudges
+    /// rising that far from the placer's base, and a row inside the area places
+    /// as a line does. A repeated row sends no second nudge, and at the scale 2
+    /// the 9 physical px rise 5 logical px.
+    #[test]
+    fn a_signed_line_over_the_area_rises_from_its_first_row() {
+        let mut scene = ApcScene::new();
+        let mut placer = Placer::with_base(-3);
+        let area = Rect::new(3, 5, 8, 4);
+        let rows = [-9, -9, -4, 43].map(|y| placer.line_signed(&M1, area, y, &mut scene).y);
+        let doubled = RowMetrics {
+            cell: [18, 36],
+            scale: 2.0,
+        };
+        let risen = placer.line_signed(&doubled, area, -9, &mut scene).y;
+
+        assert_eq!(
+            (rows, risen, commands(&scene)),
+            (
+                [5, 5, 5, 7],
+                5,
+                vec![
+                    Command::Nudge([0, -12]),
+                    Command::Nudge([0, -7]),
+                    Command::Nudge([0, 4]),
+                    Command::Nudge([0, -8]),
                 ]
             )
         );
