@@ -1497,7 +1497,7 @@ on key {
             G -> [GotoLastChange(), SetMode(normal)];
         }
 
-        git || changes {
+        git || changes || view == data_diff {
             g -> [GotoNextChange(), SetMode(normal)];
             h -> [GotoNextGitChange(), SetMode(normal)];
         }
@@ -1530,7 +1530,7 @@ on key {
             G -> [GotoFirstChange(), SetMode(normal)];
         }
 
-        git || changes {
+        git || changes || view == data_diff {
             g -> [GotoPrevChange(), SetMode(normal)];
             h -> [GotoPrevGitChange(), SetMode(normal)];
         }
@@ -1991,8 +1991,14 @@ on key {
         Escape -> TableCellCancel() "cancel";
         Enter -> TableCellCommit() "write";
     }
+    # The bracket chords open here as on an editor, where their g and h arms
+    # walk the diff's changes. The side buttons walk them as on a text diff.
     view == data_diff && mode == normal {
         q -> DiffFiles() "close";
+        ] -> SetMode(bracket_next);
+        [ -> SetMode(bracket_prev);
+        MouseBack -> DiffBack() "next change";
+        MouseForward -> DiffForward() "prev change";
         j -> TableDown() "row";
         Down -> TableDown() "row";
         k -> TableUp() "row";
@@ -2539,7 +2545,7 @@ on key {
             a -> [GotoLastAccessed(), SetMode(normal)];
         }
 
-        git || changes {
+        git || changes || view == data_diff {
             n -> [GotoNextChange(), SetMode(normal)];
             p -> [GotoPrevChange(), SetMode(normal)];
             MouseForward -> [GotoPrevChange(), SetMode(normal)];

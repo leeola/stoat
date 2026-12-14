@@ -697,18 +697,18 @@ pub fn dispatch(stoat: &mut Stoat, action: &dyn Action) -> UpdateEffect {
         ActionKind::GotoLineNumber => movement::goto_line_number(stoat, false),
         ActionKind::GotoColumn => movement::goto_column(stoat, false),
         ActionKind::ExtendGotoColumn => movement::goto_column(stoat, true),
-        ActionKind::GotoNextChange => {
+        ActionKind::GotoNextChange => data_diff::walk(stoat, true).unwrap_or_else(|| {
             movement::goto_change(stoat, movement::ChangeDir::Next, movement::ChangeUnit::Tree)
-        },
-        ActionKind::GotoPrevChange => {
+        }),
+        ActionKind::GotoPrevChange => data_diff::walk(stoat, false).unwrap_or_else(|| {
             movement::goto_change(stoat, movement::ChangeDir::Prev, movement::ChangeUnit::Tree)
-        },
-        ActionKind::GotoNextGitChange => {
+        }),
+        ActionKind::GotoNextGitChange => data_diff::walk(stoat, true).unwrap_or_else(|| {
             movement::goto_change(stoat, movement::ChangeDir::Next, movement::ChangeUnit::Git)
-        },
-        ActionKind::GotoPrevGitChange => {
+        }),
+        ActionKind::GotoPrevGitChange => data_diff::walk(stoat, false).unwrap_or_else(|| {
             movement::goto_change(stoat, movement::ChangeDir::Prev, movement::ChangeUnit::Git)
-        },
+        }),
         ActionKind::ChangeWalkWrap => movement::toggle_change_wrap(stoat),
         ActionKind::ToggleBlame => blame::toggle_blame(stoat),
         ActionKind::TableView => table::toggle_table(stoat),
@@ -811,8 +811,12 @@ pub fn dispatch(stoat: &mut Stoat, action: &dyn Action) -> UpdateEffect {
         ActionKind::DiffUnderline => stoat.handle_diff_underline_toggle(),
         ActionKind::DiffBold => stoat.handle_diff_bold_toggle(),
         ActionKind::DiffSyntax => stoat.handle_diff_syntax_toggle(),
-        ActionKind::DiffBack => diff_nav::back(stoat),
-        ActionKind::DiffForward => diff_nav::forward(stoat),
+        ActionKind::DiffBack => {
+            data_diff::walk(stoat, true).unwrap_or_else(|| diff_nav::back(stoat))
+        },
+        ActionKind::DiffForward => {
+            data_diff::walk(stoat, false).unwrap_or_else(|| diff_nav::forward(stoat))
+        },
         ActionKind::DiffAgainstIndex => review::diff_against(stoat, WorktreeBase::Index),
         ActionKind::DiffAgainstHead => review::diff_against(stoat, WorktreeBase::Head),
         ActionKind::GitDiff => review::diff_against(stoat, WorktreeBase::Index),

@@ -47,7 +47,7 @@ use stoat_state::{
     buffer_registry::{BufferRegistry, ReadOnly},
     cell_text,
     conflict_session::{ConflictLabels, ConflictLayout, ConflictPosition},
-    data_diff::{DataDiffId, DataDiffState},
+    data_diff::{DataDiffBody, DataDiffId, DataDiffState},
     data_view::{DataFormat, DataKind, Presentation},
     diff_changes::{DiffChangesId, DiffChangesState, ExcerptStats},
     diff_map::{MarkKind, MarkState},
@@ -1375,7 +1375,8 @@ fn diff_sides_for<'a>(path: Option<&Path>, frame: FrameCtx<'a>) -> (&'a str, &'a
         .map_or(frame.diff_sides, |(from, to)| (from.as_str(), to.as_str()))
 }
 
-/// Where a diff view's status row reads the diff's git metrics.
+/// Where a diff view's status row reads the diff's metrics, a text diff's
+/// git metrics or a data diff's change walk and counts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum SidesLayout {
     /// The row splits at this column, the diff's divider, into a base half and
@@ -1390,8 +1391,9 @@ enum SidesLayout {
 /// How the status row of a pane showing `view` over `content` lays out the
 /// diff's metrics, or `None` for a pane that shows no diff.
 ///
-/// The divider is the column the diff body splits at. The body leaves out the
-/// pane's minimap strip, so the divider does too.
+/// The divider is the column the diff body splits at. A text diff's body
+/// leaves out the pane's minimap strip, so its divider does too. A data
+/// diff's body takes the whole pane.
 fn sides_layout(
     view: &View,
     content: Rect,
@@ -1401,6 +1403,10 @@ fn sides_layout(
     let diff = match view {
         View::Editor(id) => editors.get(*id).is_some_and(|editor| editor.diff_view),
         View::DiffChanges(_) => true,
+        View::DataDiff(_) => {
+            let divider = review::diff_divider_x(content);
+            return Some(divider.map_or(SidesLayout::Inline, SidesLayout::Split));
+        },
         _ => false,
     };
     if !diff {
@@ -3086,13 +3092,16 @@ fn status_segments(
     let place = status
         .table
         .as_ref()
-        .and_then(|table| table.place.as_deref());
+        .and_then(|table| table.place.as_deref())
+        .or_else(|| status.data_diff.as_ref()?.place.as_deref());
     let position = match place {
         Some(place) => Some(format!(" {place} ")),
         None => cursor_pos.map(|(line, col)| format!(" {line}:{col} ")),
     };
-    let metrics =
-        sides.map(|_| diff_metrics(view, status.buffer_id, is_focused, frame, buffers, changes));
+    // A data diff's row reads its own walk and counts in place of git metrics.
+    let metrics = sides
+        .filter(|_| !matches!(view, View::DataDiff(_)))
+        .map(|_| diff_metrics(view, status.buffer_id, is_focused, frame, buffers, changes));
     let name = match &conflict {
         Some((_, merge)) => Some(merge.rel_path.as_str()),
         None => status.filename.as_deref(),
@@ -3249,6 +3258,16 @@ fn status_segments(
     {
         inline_tag = tag_box(metrics, left.len() + 1);
         let (text, counts) = metric_segments(metrics, bar_style, theme);
+        for (text, style) in text.into_iter().chain(counts) {
+            push_left(&mut left, &mut cursor, pane_end, text, style);
+        }
+    }
+    if let Some(diff) = status
+        .data_diff
+        .as_ref()
+        .filter(|_| split.is_none() && prompt.is_none() && modal.is_none())
+    {
+        let (text, counts) = data_diff_segments(diff, bar_style, theme);
         for (text, style) in text.into_iter().chain(counts) {
             push_left(&mut left, &mut cursor, pane_end, text, style);
         }
@@ -3497,10 +3516,11 @@ fn status_segments(
 
     match (split, thirds) {
         (Some([(base, base_segments), (target, target_segments)]), _) => {
-            let (base_left, base_right) = metrics
-                .as_ref()
-                .map(|metrics| metrics_half(metrics, base_segments, bar_style, theme))
-                .unwrap_or_default();
+            let (base_left, base_right) = match (&metrics, &status.data_diff) {
+                (Some(metrics), _) => metrics_half(metrics, base_segments, bar_style, theme),
+                (None, Some(diff)) => data_diff_half(diff, base_segments, bar_style, theme),
+                (None, None) => Default::default(),
+            };
             let base_boxes = metrics
                 .as_ref()
                 .and_then(|metrics| tag_box(metrics, 1))
@@ -4052,6 +4072,60 @@ fn metrics_half(
     theme: &stoat_state::theme::Theme,
 ) -> (Vec<StatusSeg>, Vec<StatusSeg>) {
     let (text, counts) = metric_segments(metrics, style, theme);
+    pack_half(text, counts, segments)
+}
+
+/// The base half's segments of a split data diff row, whose segment rect is
+/// `segments`, packed as [`metrics_half`] packs a text diff's.
+fn data_diff_half(
+    status: &DataDiffStatus,
+    segments: Rect,
+    style: Style,
+    theme: &stoat_state::theme::Theme,
+) -> (Vec<StatusSeg>, Vec<StatusSeg>) {
+    let (text, counts) = data_diff_segments(status, style, theme);
+    pack_half(text, counts, segments)
+}
+
+/// The segments of a data diff's status over `style`, as the text's segments
+/// and then the counts' segments.
+///
+/// The text reads the muted lead and then the muted walk, which a body with no
+/// table leaves out. The counts read in their status colors, and the last ends
+/// in a pad cell, as a text diff's counts do.
+fn data_diff_segments(
+    status: &DataDiffStatus,
+    style: Style,
+    theme: &stoat_state::theme::Theme,
+) -> (Vec<StatusSeg>, Vec<StatusSeg>) {
+    let muted = muted_tint(style, theme);
+    let text = [Some(&status.lead), status.walk.as_ref()]
+        .into_iter()
+        .flatten()
+        .map(|text| (format!(" {text} "), muted))
+        .collect();
+
+    let mut counts: Vec<StatusSeg> = status
+        .counts
+        .iter()
+        .map(|(text, scope)| (format!(" {text}"), tinted(style, theme, scope)))
+        .collect();
+    if let Some((last, _)) = counts.last_mut() {
+        last.push(' ');
+    }
+    (text, counts)
+}
+
+/// The base half's segments of a split row, with `text` from the left edge of
+/// `segments` and `counts` packed against the divide in screen order.
+///
+/// The counts read as a set, so the first count that does not clear the text
+/// ends the packing.
+fn pack_half(
+    text: Vec<StatusSeg>,
+    counts: Vec<StatusSeg>,
+    segments: Rect,
+) -> (Vec<StatusSeg>, Vec<StatusSeg>) {
     let mut left = Vec::new();
     let mut cursor = segments.x;
     for (text, text_style) in text {
@@ -4893,17 +4967,22 @@ fn pane_status_info(
             None => owned("[table]"),
         },
         View::DataDiff(id) => {
-            let state = data_diffs.get(*id);
-            let filename = match state.and_then(|state| buffers.path_for(state.buffer)) {
+            let Some(state) = data_diffs.get(*id) else {
+                return owned("[diff]");
+            };
+            let path = buffers.path_for(state.buffer);
+            let filename = match path {
                 Some(path) => stoat_state::paths::display_relative_with_home(
                     path,
                     frame.workspace_root,
                     frame.home,
                 ),
-                None => state.map_or_else(|| "[diff]".to_string(), |state| state.name.clone()),
+                None => state.name.clone(),
             };
             PaneStatusInfo {
                 filename: Some(filename),
+                buffer_id: Some(state.buffer),
+                data_diff: Some(data_diff_status_info(state, diff_sides_for(path, frame).0)),
                 ..Default::default()
             }
         },
@@ -4984,6 +5063,7 @@ fn editor_status_info(
         staged_counts,
         mark_kind,
         table: None,
+        data_diff: None,
         data,
         parse: editor.parse.clone(),
         query: table::hosted_head(tables, buffers, editor_id)
@@ -5047,6 +5127,68 @@ fn table_status_info(table: &TableState, buffers: &BufferRegistry) -> PaneStatus
     }
 }
 
+/// What the status row reads off data diff `state`, whose base the row calls
+/// `base`.
+///
+/// The place's row is the ordinal of the cursor pair's working record, as the
+/// working half's gutter numbers it, or of its base record on a pair the
+/// working copy removes.
+fn data_diff_status_info(state: &DataDiffState, base: &str) -> DataDiffStatus {
+    let lead = format!("vs {base} \u{b7} table diff");
+    let DataDiffBody::Table(sides) = &state.body else {
+        return DataDiffStatus {
+            lead,
+            walk: None,
+            counts: Vec::new(),
+            place: None,
+        };
+    };
+
+    let diff = &sides.diff;
+    let at = state
+        .change_at()
+        .map_or_else(|| "-".to_string(), |at| cell_text::grouped(at + 1));
+    let total = cell_text::grouped(state.changes().len());
+    let counts = [
+        (
+            diff.added,
+            format!("+{}", diff.added),
+            stoat_state::theme::scope::DIFF_ADDED,
+        ),
+        (
+            diff.removed,
+            format!("\u{2212}{}", diff.removed),
+            stoat_state::theme::scope::DIFF_DELETED,
+        ),
+        (
+            diff.changed_cells,
+            format!("~{}", data_diff::counted(diff.changed_cells, "cell")),
+            stoat_state::theme::scope::DIFF_DATA_TOUCHED,
+        ),
+    ]
+    .into_iter()
+    .filter(|&(count, ..)| count > 0)
+    .map(|(_, text, scope)| (text, scope))
+    .collect();
+    let (row, column) = state.cursor;
+    let place = diff
+        .rows
+        .get(row)
+        .and_then(|pair| pair.working.or(pair.base))
+        .zip(diff.columns.get(column))
+        .map(|(record, column)| {
+            let row = cell_text::grouped(record + 1);
+            format!("row {row} \u{b7} {}", column.name)
+        });
+
+    DataDiffStatus {
+        lead,
+        walk: Some(format!("change {at} / {total}")),
+        counts,
+        place,
+    }
+}
+
 /// What one pane's status bar reads off its view.
 #[derive(Default)]
 struct PaneStatusInfo {
@@ -5080,6 +5222,9 @@ struct PaneStatusInfo {
     /// The source and the cursor's place a table view reads, which the bar says
     /// after the name and at the right end.
     table: Option<TableStatus>,
+    /// What a data diff reads of its changes and of the cursor's place, which
+    /// the bar says in its base half and at the right end.
+    data_diff: Option<DataDiffStatus>,
     /// The data format of the file the view shows and its presentation, which
     /// the bar names in a chip before the name in Data View and in muted words
     /// after it in Text. `None` for a file that is not data, and for a diff or
@@ -5113,6 +5258,26 @@ struct PaneStatusInfo {
     /// A final newline ends the last line rather than opening an empty one, so
     /// a file of 60 newline-ended rows counts 60.
     lines: u32,
+}
+
+/// What a data diff's status row reads of the diff and of the cursor's place.
+///
+/// A text diff's [`DiffMetrics`] count lines, and a data diff counts rows and
+/// cells, so it carries its own texts.
+struct DataDiffStatus {
+    /// The base the diff measures against and the diff's kind, such as
+    /// `vs HEAD · table diff`.
+    lead: String,
+    /// The cursor pair's place among the diff's changes, such as
+    /// `change 1 / 7`, which reads `-` for the place off a change. [`None`]
+    /// while the body holds no table.
+    walk: Option<String>,
+    /// The texts of the counts of added rows, removed rows, and changed cells,
+    /// each with the scope that colors it. A count of zero takes no entry.
+    counts: Vec<(String, &'static str)>,
+    /// The cursor pair's record ordinal and its column's name, such as
+    /// `row 4 · qty`, or [`None`] with no pairs.
+    place: Option<String>,
 }
 
 /// The rendered filename for `editor`, reusing the last one when nothing it was

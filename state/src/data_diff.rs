@@ -58,6 +58,12 @@ pub struct TableSides {
     /// columns in. The header is the name, then a space and [`KEY_TAG`] on
     /// the key column, then a space and [`TOUCHED_MARK`] on a touched one.
     pub widths: Vec<u16>,
+    /// The row pairs that change, as indexes into the diff's
+    /// [`TableDiff::rows`] in row order.
+    ///
+    /// A pair changes where a cell differs or where one version lacks its
+    /// row.
+    pub changes: Vec<usize>,
 }
 
 /// One of the two versions a Table Diff shows side by side.
@@ -121,14 +127,24 @@ struct DiffJob {
 
 impl TableSides {
     /// The diff of `base` and `working`, two versions of one table file, with
-    /// its columns measured.
+    /// its columns measured and its changes found.
     pub fn new(base: Arc<Doc>, working: Arc<Doc>) -> Self {
         let diff = table_diff::diff(&base, &working);
+        let changes = diff
+            .rows
+            .iter()
+            .enumerate()
+            .filter(|(_, pair)| {
+                !pair.changed.is_empty() || pair.base.is_none() || pair.working.is_none()
+            })
+            .map(|(index, _)| index)
+            .collect();
         let mut sides = Self {
             base,
             working,
             diff,
             widths: Vec::new(),
+            changes,
         };
         sides.widths = sides.measure();
         sides
@@ -231,6 +247,58 @@ impl DataDiffState {
             DataDiffBody::Table(sides) => sides.diff.columns.len(),
             DataDiffBody::Pending | DataDiffBody::Failed(_) => 0,
         }
+    }
+
+    /// The row pairs that change, as [`TableSides::changes`] holds them, and
+    /// none until a read lands.
+    pub fn changes(&self) -> &[usize] {
+        match &self.body {
+            DataDiffBody::Table(sides) => &sides.changes,
+            DataDiffBody::Pending | DataDiffBody::Failed(_) => &[],
+        }
+    }
+
+    /// The cursor pair's place among [`Self::changes`], counted from 0, or
+    /// [`None`] for a cursor on a pair that does not change.
+    pub fn change_at(&self) -> Option<usize> {
+        self.changes().binary_search(&self.cursor.0).ok()
+    }
+
+    /// Put the cursor on the nearest change past its pair, or before it when
+    /// `forward` is false, and scroll that pair into view.
+    ///
+    /// The cursor lands on the change's first changed column, and keeps its
+    /// column on a pair one version lacks. Past the last change or before the
+    /// first, the walk goes round to the change at the other end when `wrap`
+    /// is set, and stays put when it is not.
+    ///
+    /// Answers whether the cursor landed on a change.
+    pub fn walk(&mut self, forward: bool, wrap: bool) -> bool {
+        let DataDiffBody::Table(sides) = &self.body else {
+            return false;
+        };
+        let (changes, at) = (&sides.changes, self.cursor.0);
+        let next = if forward {
+            let past = changes.partition_point(|&pair| pair <= at);
+            changes.get(past).or(changes.first().filter(|_| wrap))
+        } else {
+            let before = changes.partition_point(|&pair| pair < at);
+            before
+                .checked_sub(1)
+                .and_then(|last| changes.get(last))
+                .or(changes.last().filter(|_| wrap))
+        };
+        let Some(&pair) = next else {
+            return false;
+        };
+
+        let column = sides
+            .diff
+            .rows
+            .get(pair)
+            .and_then(|pair| pair.changed.first().copied());
+        self.cursor_to(Some(pair), column);
+        true
     }
 
     /// Move the cursor `rows` row pairs and `columns` columns, a negative step

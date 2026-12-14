@@ -5,7 +5,9 @@ use std::{
     sync::Arc,
 };
 use stoat::{
+    EventLoop,
     action_handlers::{self, pane},
+    app::WindowIpc,
     data_diff::{self, DataDiffBody},
     pane::{Axis, View},
     render::review,
@@ -16,7 +18,10 @@ use stoat::{
     workspace::{self, diff::DiffBase},
 };
 use stoat_action::{DiffFiles, SplitRight};
-use stoatty_protocol::command::{Command, decode_stream};
+use stoatty_protocol::{
+    command::{Command, decode_stream},
+    window_ipc::{MouseButton, MouseKind, WindowIpcEvent},
+};
 
 /// The TableDiff board's sales file, whose working text differs from HEAD.
 const SALES: &str = "/repo/data/sales.csv";
@@ -184,6 +189,64 @@ fn set_text(h: &TestHarness, text: &str) {
     let mut buffer = buffer.write().expect("buffer poisoned");
     let len = buffer.rope().len();
     buffer.edit(0..len, text);
+}
+
+/// The focused diff's cursor and the status message after `keys`.
+fn walk_to(h: &mut TestHarness, keys: &str) -> ((usize, usize), Option<String>) {
+    h.type_keys(keys);
+    (place(h).0, h.stoat.pending_message.clone())
+}
+
+/// The text of the status row, the one row that reads `table diff`, with the
+/// bar's rule read as the blanks it fills.
+fn status_row(h: &TestHarness) -> String {
+    let y = row_of(h, "table diff");
+    let rendered = h.rendered_text();
+    let row = rendered
+        .lines()
+        .nth(usize::from(y))
+        .expect("the status row");
+    row.replace('\u{2500}', " ")
+}
+
+/// The text of the status row on each side of the divider, the working half
+/// with no trailing blanks.
+fn status_halves(h: &mut TestHarness) -> (String, String) {
+    h.snapshot();
+    let divider = {
+        let ws = h.stoat.active_workspace();
+        review::diff_divider_x(ws.panes.pane(ws.panes.focus()).area).expect("two halves")
+    };
+    let row: Vec<char> = status_row(h).chars().collect();
+    let (base, working) = row.split_at(usize::from(divider));
+    (
+        base.iter().collect(),
+        working[1..]
+            .iter()
+            .collect::<String>()
+            .trim_end()
+            .to_string(),
+    )
+}
+
+/// The foregrounds of the status row's cells that show `text`, one per run
+/// of equal cells.
+fn status_fgs(h: &TestHarness, text: &str) -> Vec<Color> {
+    let y = row_of(h, "table diff");
+    let row: Vec<char> = status_row(h).chars().collect();
+    let text: Vec<char> = text.chars().collect();
+    let start = row
+        .windows(text.len())
+        .position(|cells| cells == text.as_slice())
+        .expect("the status row shows the text");
+    let column = |at: usize| u16::try_from(at).expect("a column");
+
+    let buf = h.rendered_buffer();
+    let mut fgs: Vec<Color> = (column(start)..column(start + text.len()))
+        .map(|x| buf[(x, y)].fg)
+        .collect();
+    fgs.dedup();
+    fgs
 }
 
 #[test]
@@ -576,4 +639,133 @@ fn the_other_grid_keys_move_the_cursor() {
 fn the_table_diff_paints_in_cells() {
     let mut h = sales_diff();
     h.assert_snapshot("data_diff_table_cells");
+}
+
+#[test]
+fn the_walk_visits_seven_changes_in_row_order() {
+    let mut h = drawn_diff(160, 40);
+    let (pairs, columns): (Vec<usize>, Vec<usize>) =
+        (0..7).map(|_| walk_to(&mut h, "] g").0).unzip();
+    assert_eq!(
+        (pairs, columns),
+        (vec![3, 5, 7, 11, 15, 20, 21], vec![4, 4, 2, 6, 6, 6, 6])
+    );
+}
+
+#[test]
+fn the_walk_wraps_when_wrap_is_set() {
+    let mut h = drawn_diff(160, 40);
+    let wrapped = [walk_to(&mut h, "[ g"), walk_to(&mut h, "] g")];
+    h.stoat.change_walk_wrap = false;
+    let stopped = [walk_to(&mut h, "[ g"), walk_to(&mut h, "G ] g")];
+
+    let said = |text: &str| Some(text.to_string());
+    assert_eq!(
+        (wrapped, stopped),
+        (
+            [((21, 0), said("wrapped")), ((3, 4), said("wrapped"))],
+            [
+                ((3, 4), said("no more changes")),
+                ((21, 4), said("no more changes"))
+            ],
+        )
+    );
+}
+
+#[test]
+fn a_count_walks_that_many_changes() {
+    let mut h = drawn_diff(160, 40);
+    assert_eq!(walk_to(&mut h, "3 ] g"), ((7, 2), None));
+}
+
+#[test]
+fn the_walk_keys_bind_outside_a_repository() {
+    let mut h = drawn_diff(160, 40);
+    h.stoat.active_workspace_mut().repo_root = None;
+    let cursors =
+        ["] g", "] h", "space g n", "[ g", "[ h", "space g p"].map(|keys| walk_to(&mut h, keys).0);
+    assert_eq!(cursors, [(3, 4), (5, 4), (7, 2), (5, 2), (3, 4), (21, 4)]);
+}
+
+#[test]
+fn the_side_buttons_walk_the_changes() {
+    let mut h = drawn_diff(160, 40);
+    let cursors = [MouseButton::Back, MouseButton::Back, MouseButton::Forward].map(|button| {
+        h.stoat
+            .handle_window_ipc(WindowIpc::Event(WindowIpcEvent::Mouse {
+                window: 0,
+                kind: MouseKind::Press(button),
+                col: 0,
+                row: 0,
+                mods: 0,
+            }));
+        place(&h).0
+    });
+    assert_eq!(cursors, [(3, 4), (5, 4), (3, 4)]);
+}
+
+#[test]
+fn the_status_row_reads_the_change_and_the_counts() {
+    let mut h = drawn_diff(160, 40);
+    let off = status_halves(&mut h);
+    h.type_keys("] g");
+    let first = status_halves(&mut h);
+    h.type_keys("] g ] g");
+    let third = status_halves(&mut h);
+
+    let halves = |walk: &str, place: &str| {
+        let lead = format!(" vs HEAD \u{b7} table diff  {walk} ");
+        let name = " NOR  repo data/sales.csv ";
+        (
+            format!("{lead:<63} +2 \u{2212}2 ~4 cells "),
+            format!("{name:<width$}{place}", width = 79 - place.chars().count()),
+        )
+    };
+    assert_eq!(
+        [off, first, third],
+        [
+            halves("change - / 7", " row 1 \u{b7} order_id"),
+            halves("change 1 / 7", " row 4 \u{b7} qty"),
+            halves("change 3 / 7", " row 7 \u{b7} region"),
+        ]
+    );
+}
+
+#[test]
+fn a_diff_with_no_changes_reads_no_counts() {
+    let mut h = drawn_diff(160, 40);
+    set_text(&h, SALES_HEAD);
+    h.settle();
+    let (base, _) = status_halves(&mut h);
+
+    assert_eq!(
+        (base, walk_to(&mut h, "] g")),
+        (
+            format!("{:<79}", " vs HEAD \u{b7} table diff  change - / 0 "),
+            ((0, 0), Some("no more changes".to_string())),
+        )
+    );
+}
+
+#[test]
+fn the_counts_take_their_status_colors() {
+    let h = drawn_diff(160, 40);
+    assert_eq!(
+        ["+2", "\u{2212}2", "~4 cells"].map(|text| status_fgs(&h, text)),
+        [
+            vec![Color::Rgb(0x8f, 0xd1, 0x8a)],
+            vec![Color::Rgb(0xf2, 0x77, 0x7f)],
+            vec![Color::Rgb(0x7f, 0xb0, 0xff)],
+        ]
+    );
+}
+
+#[test]
+fn a_narrow_status_row_reads_the_status_after_the_name() {
+    let mut h = sales_grid(99, 30);
+    toggle(&mut h);
+    h.snapshot();
+    let left = " NOR  repo data/sales.csv  vs HEAD \u{b7} table diff  change - / 7  +2 \u{2212}2 \
+                ~4 cells ";
+    assert_eq!(status_row(&h), format!("{left:<81} row 1 \u{b7} order_id"));
 }

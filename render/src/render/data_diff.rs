@@ -222,7 +222,7 @@ fn count_runs(diff: &TableDiff, theme: &Theme) -> Vec<(String, Style)> {
 }
 
 /// `count` and `noun`, the noun plural unless the count is one.
-fn counted(count: usize, noun: &str) -> String {
+pub(crate) fn counted(count: usize, noun: &str) -> String {
     match count {
         1 => format!("1 {noun}"),
         _ => format!("{count} {noun}s"),

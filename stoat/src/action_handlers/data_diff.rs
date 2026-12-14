@@ -1,7 +1,8 @@
-//! The diff toggle's way into and out of a data file's diff.
+//! The diff toggle's way into and out of a data file's diff, and the change
+//! walk through it.
 
 use crate::{
-    app::Stoat,
+    app::{Stoat, UpdateEffect},
     data_diff::{self, DataDiffState},
     data_view::{self, DataKind, Presentation},
     pane::View,
@@ -63,4 +64,40 @@ pub(super) fn open_over_focused(stoat: &mut Stoat) -> bool {
     ws.panes.widen(focus);
     data_diff::pump_data_diffs(stoat);
     true
+}
+
+/// Walk the focused data diff's cursor to the next change, or to the previous
+/// one when `forward` is false, as many changes as the pending count asks for.
+///
+/// Answers [`None`] when the focused pane shows no data diff, leaving the
+/// pending count for the text walk. The walk goes round past the last change
+/// or the first while the change walk's wrap is on, and says that it wrapped.
+/// With the wrap off it stops at the end, and a walk that moves nowhere says
+/// that no more changes lie that way.
+pub(super) fn walk(stoat: &mut Stoat, forward: bool) -> Option<UpdateEffect> {
+    stoat.active_workspace().focused_data_diff_id()?;
+    let count = stoat.take_pending_count().unwrap_or(1).max(1);
+    let wrap = stoat.change_walk_wrap;
+
+    let diff = stoat.active_workspace_mut().focused_data_diff_mut()?;
+    let (mut moved, mut wrapped) = (false, false);
+    for _ in 0..count {
+        let from = diff.cursor.0;
+        if !diff.walk(forward, wrap) {
+            break;
+        }
+        moved = true;
+        wrapped |= if forward {
+            diff.cursor.0 <= from
+        } else {
+            diff.cursor.0 >= from
+        };
+    }
+
+    if !moved {
+        stoat.set_status("no more changes");
+    } else if wrapped {
+        stoat.set_status("wrapped");
+    }
+    Some(UpdateEffect::Redraw)
 }
