@@ -75,7 +75,7 @@ use stoat_kit::{
     mutate::WriteSet,
     plan::{self, IntoMode},
     run::{self, Event, PendingInto, Summary},
-    shape::{self, Column, TreeRow},
+    shape::{self, Column, TreeRoot, TreeRow},
     source::{
         Catalog as SourceCatalog, DocRelation, Relation, Row, SourceError, SourceName, SourceOption,
     },
@@ -1462,7 +1462,7 @@ pub struct TableState {
     /// view follows the cursor by and a page key steps.
     ///
     /// Under the tree layout the rows count only the tree's rows that scroll,
-    /// and leave out its root row.
+    /// and leave out its root row, when it has one.
     pub viewport: (u16, u16),
     /// The box the last paint laid the table out in at the boards' pixel
     /// sizes, or `None` while it lays out in cells.
@@ -1540,10 +1540,16 @@ pub struct TableState {
     pub layout: TableLayout,
     /// The rows of the tree of [`Self::result`], which the tree layout draws.
     pub tree: Vec<TreeRow>,
-    /// The paths of the records the tree shows closed, each a result row's
-    /// `[n]`, which open by default.
+    /// The shape of what the tree's root holds, which decides its root row
+    /// and its rows at depth 0.
+    pub tree_root: TreeRoot,
+    /// The row the tree draws above its rows, which stays as they scroll, or
+    /// `None` for a tree with no root row, as a YAML stream's.
+    pub tree_head: Option<TreeRow>,
+    /// The paths of the rows at depth 0 that the tree shows closed, such as a
+    /// result row's `[n]` or a lone record's `.a`, which open by default.
     pub tree_collapsed: HashSet<String>,
-    /// The paths of the values inside records that the tree shows open, which
+    /// The paths of the rows under depth 0 that the tree shows open, which
     /// stay closed by default.
     ///
     /// Both sets outlive a run, so a node keeps its state while a query
@@ -1673,6 +1679,8 @@ impl TableState {
             frame,
             layout,
             tree: Vec::new(),
+            tree_root: TreeRoot::List,
+            tree_head: None,
             tree_collapsed: HashSet::new(),
             tree_expanded: HashSet::new(),
             tree_cursor: 0,
@@ -1777,7 +1785,7 @@ impl TableState {
     /// lines shown. A cursor the view leaves behind moves to the first or the
     /// last line shown, and one still shown stays. The detail rows of the open
     /// row are lines of their own. Under the tree layout the tree's rows scroll
-    /// under its root row.
+    /// under its root row, when it has one.
     pub fn scroll_rows(&mut self, lines: isize) {
         let shown = usize::from(self.viewport.0);
         let last = |first: usize| first + shown.saturating_sub(1);
@@ -1814,10 +1822,10 @@ impl TableState {
     /// it, and one in the pads of a pixel grid's detail block lands on nothing.
     /// A point on the header lands on the header of the column it stands in.
     /// Under the tree every row is a [`TableHit::Row`] of the tree, and the
-    /// body's first row is the root row, which takes no press. A point on the
-    /// chip strip lands on the close mark or the view switch's half it stands
-    /// in. A point past the last row, on the frame, or off every piece lands on
-    /// nothing.
+    /// body's first row of a tree with a root row is that row, which takes no
+    /// press. A point on the chip strip lands on the close mark or the view
+    /// switch's half it stands in. A point past the last row, on the frame, or
+    /// off every piece lands on nothing.
     pub fn hit(&self, at: TablePoint) -> Option<TableHit> {
         let (x, band) = match at {
             TablePoint::Px(x, y) => {
@@ -1845,7 +1853,8 @@ impl TableState {
                     })
                 },
                 TableLayout::Tree => {
-                    let row = self.tree_scroll + shown.checked_sub(1)?;
+                    let head = usize::from(self.tree_head.is_some());
+                    let row = self.tree_scroll + shown.checked_sub(head)?;
                     (row < self.tree.len()).then_some(TableHit::Row(row))
                 },
             },
@@ -1890,11 +1899,12 @@ impl TableState {
     /// scroll stays, since the rows so far are not the result's.
     ///
     /// Under the tree layout the tree's rows scroll under its root row, which
-    /// takes the body's first row and stays, so they fit one row fewer.
+    /// takes the body's first row and stays, so they fit one row fewer. A
+    /// tree with no root row fits as many as the body has.
     pub fn fit_rows(&mut self, rows: u16) {
         let rows = match self.layout {
             TableLayout::Grid => rows,
-            TableLayout::Tree => rows.saturating_sub(1),
+            TableLayout::Tree => rows.saturating_sub(u16::from(self.tree_head.is_some())),
         };
         self.viewport.0 = rows;
         let (cursor, count) = match self.layout {
@@ -2006,9 +2016,9 @@ impl TableState {
     /// Open the tree row under the cursor, or move to its first child when it
     /// is open already.
     ///
-    /// A record opens by leaving [`Self::tree_collapsed`], and a value inside
-    /// one by joining [`Self::tree_expanded`]. A row that does not open stays,
-    /// and the grid layout does nothing.
+    /// A row at depth 0 opens by leaving [`Self::tree_collapsed`], and a row
+    /// under one by joining [`Self::tree_expanded`]. A row that does not open
+    /// stays, and the grid layout does nothing.
     pub fn expand(&mut self) {
         let Some(row) = self.tree_row() else {
             return;
@@ -2031,9 +2041,9 @@ impl TableState {
     /// Close the tree row under the cursor, or move to its parent when it is
     /// closed already.
     ///
-    /// A record closes by joining [`Self::tree_collapsed`], and a value inside
-    /// one by leaving [`Self::tree_expanded`]. A closed record has no parent to
-    /// move to, and the grid layout does nothing.
+    /// A row at depth 0 closes by joining [`Self::tree_collapsed`], and a row
+    /// under one by leaving [`Self::tree_expanded`]. A closed row at depth 0
+    /// has no parent to move to, and the grid layout does nothing.
     pub fn collapse(&mut self) {
         let Some(row) = self.tree_row() else {
             return;
@@ -2672,9 +2682,16 @@ impl TableState {
     /// the cursor, as [`Self::steps_column`] gives it, or `None` for a record's
     /// own row.
     fn tree_column(&self) -> Option<usize> {
+        // A lone record's root row is the record, the parent of the rows at
+        // depth 0, so their labels are steps too.
+        let record = self
+            .tree_head
+            .as_ref()
+            .filter(|_| self.tree_root == TreeRoot::Record);
         let chain: Vec<&TreeRow> =
             iter::successors(Some(self.tree_cursor), |&at| self.tree_parent(at))
                 .filter_map(|at| self.tree.get(at))
+                .chain(record)
                 .collect();
         // A row's label is its key, unless its parent is a list.
         let steps: Vec<Option<&str>> = chain
@@ -2725,9 +2742,9 @@ impl TableState {
         self.tree_scroll = fit_axis(self.tree_cursor, self.tree_scroll, rows, self.viewport.0);
     }
 
-    /// Walk [`Self::result`] into [`Self::tree`] again, with the paths the tree
-    /// shows closed and open, and keep the cursor on a row once no run is
-    /// sending rows.
+    /// Walk [`Self::result`] into [`Self::tree`] and its [`Self::tree_head`]
+    /// again, with the paths the tree shows closed and open, and keep the
+    /// cursor on a row once no run is sending rows.
     ///
     /// A result of more than [`TREE_RECORD_LIMIT`] rows walks that many, and a
     /// last row counts the rest. The cursor waits for a run's end, as the
@@ -2737,6 +2754,8 @@ impl TableState {
     /// arrives, so the mark column shows or hides with the rows it marks.
     fn refresh_tree(&mut self) {
         let result = &self.result;
+        self.tree_root = shape::tree_root(&result.rows);
+        self.tree_head = shape::root_row(&result.rows);
         let mut tree = shape::tree_rows(
             &result.rows,
             &result.columns,
@@ -3250,7 +3269,9 @@ impl TableState {
     ///
     /// A byte between two values reveals the record or list that holds them.
     /// A byte between two records reveals the record before it, and one before
-    /// every record reveals the first.
+    /// every record reveals the first. A lone record's own row is the tree's
+    /// root row, which takes no cursor, so a byte between two of its values
+    /// reveals nothing.
     fn reveal_byte(&mut self, doc: &Arc<Doc>, offset: usize) -> bool {
         let Some((record, _)) = doc.cell_at(offset) else {
             return false;
@@ -3261,34 +3282,40 @@ impl TableState {
 
         // A document path writes its steps as a tree path does, so what the
         // value's path has past its record's is its tree path under the
-        // record's row. A byte outside the record reads a container above it,
-        // whose path does not start with the record's, and then the record's
-        // own row takes the cursor.
+        // record's row, or its whole tree path in a lone record. A byte
+        // outside the record reads a container above it, whose path does not
+        // start with the record's, and then the record's own row takes the
+        // cursor.
         let record_path = node.path();
         let value_path = doc.node_at(offset).path();
         let inner = value_path
             .strip_prefix(record_path.as_str())
             .unwrap_or_default();
-        self.reveal(&format!("[{row}]{inner}"))
+        match self.tree_root {
+            TreeRoot::Record => self.reveal(inner),
+            TreeRoot::List | TreeRoot::Stream => self.reveal(&format!("[{row}]{inner}")),
+        }
     }
 
     /// Open the tree's rows down to the value at tree path `path`, such as
-    /// `[1].customer.tier`, and put the cursor on its row, answering whether a
-    /// row of its record took the cursor.
+    /// `[1].customer.tier`, or `.customer.tier` in a lone record, and put the
+    /// cursor on its row, answering whether a row along the path took the
+    /// cursor.
     ///
-    /// The value's record opens, and so does every value between the record
-    /// and it. A path the tree has no row for puts the cursor on the row of the
-    /// deepest value along it that the tree has, as for a key a query left out
-    /// of its record. A record the tree shows no row for, as one past
-    /// [`TREE_RECORD_LIMIT`], changes nothing.
+    /// The path's row at depth 0 opens, a record's row or a value of a lone
+    /// record, and so does every value between that row and the value. A path
+    /// the tree has no row for puts the cursor on the row of the deepest value
+    /// along it that the tree has, as for a key a query left out of its
+    /// record. A path whose row at depth 0 the tree does not show, as a record
+    /// past [`TREE_RECORD_LIMIT`], changes nothing.
     fn reveal(&mut self, path: &str) -> bool {
         let ends: Vec<usize> = step_ends(path).collect();
-        let record = &path[..ends[0]];
-        if !self.tree.iter().any(|row| row.path == record) {
+        let top = &path[..ends[0]];
+        if !self.tree.iter().any(|row| row.path == top) {
             return false;
         }
 
-        self.tree_collapsed.remove(record);
+        self.tree_collapsed.remove(top);
         if let [_, between @ .., _] = ends.as_slice() {
             self.tree_expanded
                 .extend(between.iter().map(|&end| path[..end].to_string()));
@@ -3390,22 +3417,28 @@ impl TableState {
             .filter(|row| !row.path.is_empty())?;
         let row = self.result.rows.get(top.record)?;
 
+        // Under a lone record the top row is a value of the record, so the
+        // walk steps into it from the record. Under the other roots the top
+        // row is the record.
+        let skip = match self.tree_root {
+            TreeRoot::Record => 0,
+            TreeRoot::List | TreeRoot::Stream => 1,
+        };
+        let parents = iter::once(None).chain(chain.iter().copied().map(Some));
         let mut value = row.value.clone();
         let mut node = value.origin().or(row.origin.as_ref()).cloned();
-        for pair in chain.windows(2) {
-            let (parent, at) = (pair[0], pair[1]);
+        for (parent, &at) in parents.zip(&chain).skip(skip) {
             // A container's rows follow it in the order of its values, each
             // value's own rows after it, so the rows of the value's depth
-            // since its container count the values before it.
+            // since its container, or since the first row for a value of the
+            // record, count the values before it.
             let depth = self.tree[at].depth;
-            let place = self.tree[parent + 1..at]
+            let start = parent.map_or(0, |parent| parent + 1);
+            let place = self.tree[start..at]
                 .iter()
                 .filter(|row| row.depth == depth)
                 .count();
-            value = match value.kind() {
-                Kind::List => value.children().into_iter().nth(place)?,
-                _ => value.entries().into_iter().nth(place)?.1,
-            };
+            value = shape::tree_child(&value, place)?;
             node = value.origin().cloned().or(node);
         }
         node.filter(|node| Arc::ptr_eq(node.doc(), doc))
@@ -5530,7 +5563,7 @@ mod tests {
         doc::Doc,
         plan::{IntoMode, TableName},
         run::{Event, Note, PendingInto, Pushed, Summary},
-        shape,
+        shape::{self, TreeRoot},
         source::{Catalog as _, DocRelation, Relation, Row, SourceError, SourceName, SourceOption},
         span::Span,
         syntax::parser,
@@ -7307,9 +7340,19 @@ mod tests {
     /// A JSON table over `text` that read it and ran no query, its rows and
     /// columns the records', with its tree walked.
     fn json_table(text: &str) -> TableState {
-        let mut table = unloaded("orders.json", SourceFormat::Json);
-        let doc = read_doc("orders.json", Arc::from(text), SourceFormat::Json, None)
-            .expect("the JSON reads");
+        doc_table("orders.json", SourceFormat::Json, text)
+    }
+
+    /// A table over `text`, the file `name` in `format`, that read it and ran
+    /// no query, its rows and columns the records', with its tree walked.
+    fn doc_table(name: &str, format: SourceFormat, text: &str) -> TableState {
+        let grammar = match format {
+            SourceFormat::Yaml => data_yaml::grammar(&LanguageRegistry::deferred()),
+            _ => None,
+        };
+        let mut table = unloaded(name, format);
+        let doc =
+            read_doc(name, Arc::from(text), format, grammar.as_deref()).expect("the text reads");
         table.result.rows = Arc::new(DocRelation(Arc::clone(&doc))).scan().collect();
         table.result.columns = shape::columns(&table.result.rows);
         table.doc = Some((0, doc));
@@ -7570,6 +7613,98 @@ mod tests {
         assert_eq!(seen, [(true, 11, None), (true, 7, None), (false, 7, None)]);
     }
 
+    /// A lone record's tree draws the record as its root row, and the place of
+    /// a value of the record reads its path from the root, as the document's
+    /// own path does.
+    #[test]
+    fn the_place_of_a_lone_record_reads_from_the_root() {
+        let table = json_table(r#"{"a": {"b": 1}}"#);
+        let head = table
+            .tree_head
+            .as_ref()
+            .map(|row| (row.label.as_str(), row.kind.as_str()));
+
+        assert_eq!(
+            (table.tree_root, head, status(&table, false).place),
+            (
+                TreeRoot::Record,
+                Some(("$", "object \u{b7} 1 key")),
+                Some("$.a".to_string()),
+            ),
+        );
+    }
+
+    /// A reveal in a lone record starts at the record's value at depth 0, so
+    /// a closed field opens on the way down to the value.
+    #[test]
+    fn reveal_lands_on_a_field_of_a_lone_record() {
+        let mut table = json_table(r#"{"a": {"b": 1}}"#);
+        table.tree_collapsed.insert(".a".to_string());
+        table.refresh_tree();
+        let revealed = table.reveal(".a.b");
+
+        assert_eq!(
+            (revealed, table.tree[table.tree_cursor].path.as_str()),
+            (true, ".a.b"),
+        );
+    }
+
+    /// A byte of a lone record's value reveals the value's row. A byte of the
+    /// record's own braces has no row to reveal, so it leaves the cursor.
+    #[test]
+    fn a_byte_of_a_lone_record_reveals_its_value() {
+        let text = r#"{"a": {"b": 1}, "c": 2}"#;
+        let mut table = json_table(text);
+        table.ran = Some((0, 0));
+        table.tree_collapsed.insert(".a".to_string());
+        table.refresh_tree();
+        let mut seek = |offset: usize| {
+            table.seek = Some(offset);
+            let landed = table.land_seek(0);
+            (landed, table.tree[table.tree_cursor].path.clone())
+        };
+        let seen = [seek(text.find('1').expect("the value of b")), seek(0)];
+
+        assert_eq!(
+            seen,
+            [(true, ".a.b"), (false, ".a.b")].map(|(landed, path)| (landed, path.to_string())),
+        );
+    }
+
+    /// Under a lone record the grid takes the column of the value under the
+    /// tree's cursor, a value of the record or a field inside one.
+    #[test]
+    fn tree_to_grid_in_a_lone_record_takes_the_value_s_column() {
+        let cells = [".b", ".a.c"].map(|path| {
+            let mut table = json_table(r#"{"x": 0, "b": 2, "a": {"c": 1}}"#);
+            table.reveal(path);
+            table.tree_to_grid();
+            table.cursor
+        });
+
+        assert_eq!(cells, [(0, 1), (0, 2)]);
+    }
+
+    /// Each tree row of a lone record has the node of the value it shows, from
+    /// a value of the record down through a tuple variant's elements.
+    #[test]
+    fn a_lone_record_s_rows_have_the_nodes_they_show() {
+        let mut table = doc_table("theme.ron", SourceFormat::Ron, "(a: 1, d: Drop(4, (c: 5)))");
+        table.tree_expanded.insert(".d[1]".to_string());
+        table.refresh_tree();
+
+        let nodes: Vec<Option<String>> = (0..table.tree.len())
+            .map(|row| {
+                table.tree_cursor = row;
+                table.cursor_node().map(|node| node.path())
+            })
+            .collect();
+        assert_eq!(
+            nodes,
+            ["$.a", "$.d", "$.d[0]", "$.d[1]", "$.d[1].c"].map(|path| Some(path.to_string())),
+        );
+    }
+
     /// The grid takes the cell of the value under the tree's cursor: a field's
     /// own column, a list element's list column, and the column of a nested
     /// record's first field. A record keeps the column, and under the grid
@@ -7764,14 +7899,11 @@ mod tests {
     /// the row of each value the reader recovered. That takes in a container
     /// that holds a broken separator or a recovered value, a value under a
     /// quoted or bare key, a respelled number, and a string with no closing
-    /// quote. The record's own row is the document's root, which never reads
-    /// recovered.
+    /// quote. The record is the document's root, which never reads recovered,
+    /// so the tree's root row, the record's own, reads none.
     #[test]
     fn rows_of_recovered_values_are_flagged() {
-        let mut table = json_table(BOARD_JSON);
-        let open = ["[0].features", "[0].editor", "[0].limits"];
-        table.tree_expanded.extend(open.map(String::from));
-        table.refresh_tree();
+        let table = json_table(BOARD_JSON);
         let flags: Vec<(&str, bool)> = table
             .tree
             .iter()
@@ -7779,27 +7911,31 @@ mod tests {
             .collect();
 
         assert_eq!(
-            (table.tree_marks, flags),
+            (
+                table.tree_marks,
+                table.tree_head.as_ref().map(|row| row.recovered),
+                flags
+            ),
             (
                 true,
+                Some(false),
                 vec![
-                    ("[0]", false),
-                    ("[0].name", false),
-                    ("[0].version", false),
-                    ("[0].features", true),
-                    ("[0].features[0]", false),
-                    ("[0].features[1]", false),
-                    ("[0].features[2]", false),
-                    ("[0].editor", true),
-                    ("[0].editor.tab_width", false),
-                    ("[0].editor.line_numbers", false),
-                    ("[0].editor.theme", true),
-                    ("[0].editor.wrap", true),
-                    ("[0].limits", true),
-                    ("[0].limits.max_files", true),
-                    ("[0].limits.timeout", true),
-                    ("[0].motd", true),
-                    ("[0].owner", false),
+                    (".name", false),
+                    (".version", false),
+                    (".features", true),
+                    (".features[0]", false),
+                    (".features[1]", false),
+                    (".features[2]", false),
+                    (".editor", true),
+                    (".editor.tab_width", false),
+                    (".editor.line_numbers", false),
+                    (".editor.theme", true),
+                    (".editor.wrap", true),
+                    (".limits", true),
+                    (".limits.max_files", true),
+                    (".limits.timeout", true),
+                    (".motd", true),
+                    (".owner", false),
                 ],
             ),
         );
@@ -7952,6 +8088,25 @@ mod tests {
                 None,
                 Some(TableHit::Row(4)),
             ],
+        );
+    }
+
+    /// A YAML stream's tree has no root row, so its rows fit the whole body
+    /// and the body's first row lands on the tree's first row.
+    #[test]
+    fn a_stream_tree_fits_and_hits_from_the_body_s_first_row() {
+        let mut table = doc_table("ci.yaml", SourceFormat::Yaml, "a: 1\n---\nb: 2\n");
+        let cells = regions(Rect::new(0, 0, 80, 12), 2, 1, false);
+        table.fit_rows(4);
+        let rows = table.viewport.0;
+
+        assert_eq!(
+            (
+                table.tree_head.clone(),
+                rows,
+                [0, 1].map(|y| table.hit(TablePoint::Cell(10, cells.body.y + y, cells))),
+            ),
+            (None, 4, [Some(TableHit::Row(0)), Some(TableHit::Row(1))]),
         );
     }
 

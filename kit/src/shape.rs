@@ -29,6 +29,10 @@ const PREVIEW: usize = 3;
 /// The fields a record's [`preview`] shows before it ends in an ellipsis.
 const PREVIEW_FIELDS: usize = 2;
 
+/// The label of a YAML stream's document in its tree, where the document has
+/// no key and its place reads in its path.
+const DOCUMENT_LABEL: &str = "\u{2014}";
+
 /// Every kind in the order [`Kind`] declares them, which is the order of
 /// [`KindCounts`]'s counts and the order that breaks a tie for the dominant
 /// kind.
@@ -127,13 +131,15 @@ impl KindCounts {
 /// One row of a result drawn as a tree, a result row or a value somewhere
 /// inside one.
 ///
-/// A result row sits at depth 0, and the fields of a record and the elements
-/// of a list sit one deeper than it, after it while it is open.
+/// The rows at depth 0 are the result rows, or the values of a lone record,
+/// as [`TreeRoot`] tells. The fields of a record and the elements of a list
+/// sit one deeper than it, after it while it is open.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TreeRow {
     pub depth: u16,
-    /// The result row's place in the result as `[n]`, a field's key, or an
-    /// element's place in its list as `[i]`.
+    /// The result row's place in the result as `[n]`, U+2014 for a document
+    /// of a YAML stream, a field's key, or an element's place in its list as
+    /// `[i]`.
     pub label: String,
     /// The value's type as the tree shows it.
     ///
@@ -153,8 +159,9 @@ pub struct TreeRow {
     /// one in braces. Any other tagged value reads its display text, such as
     /// `Drop(14, 32)`.
     pub value: String,
-    /// The node's place under its result row, such as `[0].customer.tier`,
-    /// which identifies the node from one run to the next.
+    /// The node's place in the result, such as `[0].customer.tier`, or
+    /// `.customer.tier` in a lone record, which identifies the node from one
+    /// run to the next.
     pub path: String,
     /// Whether the node opens.
     ///
@@ -176,6 +183,23 @@ pub struct TreeRow {
     ///
     /// A value no document read, as one a query computed, never is.
     pub recovered: bool,
+}
+
+/// The shape of what a tree's root holds, which decides the tree's root row
+/// and its rows at depth 0.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TreeRoot {
+    /// A result of records. The root row reads `$` as an array of them, and
+    /// each record is a row at depth 0 labeled `[n]`.
+    List,
+    /// The one record that holds its document's whole value, as a RON file
+    /// or a JSON file whose root is an object does. The root row is the
+    /// record, and its values are the rows at depth 0.
+    Record,
+    /// The documents of a YAML stream. The tree has no root row, and each
+    /// document is a row at depth 0 labeled U+2014, read by no Path Column so
+    /// documents of unlike keys raise no schema note.
+    Stream,
 }
 
 /// How many keys a result's records hold, and how many of those keys are
@@ -315,8 +339,12 @@ impl Walk<'_> {
         if !expanded {
             return;
         }
+        self.inside(value, &path, depth.saturating_add(1), record);
+    }
 
-        let depth = depth.saturating_add(1);
+    /// Adds the rows of the values `value` holds at `depth`, each at its path
+    /// under `path`, and the rows inside each that is open.
+    fn inside(&mut self, value: &Value, path: &str, depth: u16, record: usize) {
         if held(value).kind() == Kind::List {
             let keys = self.keys.take();
             for (index, element) in value.children().iter().enumerate() {
@@ -328,7 +356,7 @@ impl Walk<'_> {
             return;
         }
         for (key, field) in value.entries() {
-            let mut field_path = path.clone();
+            let mut field_path = path.to_string();
             push_key(&mut field_path, &key);
             if let Some(keys) = &mut self.keys {
                 keys.push(Arc::clone(&key));
@@ -572,14 +600,21 @@ pub fn preview(value: &Value, width: usize) -> Vec<PreviewRun> {
     cut.runs
 }
 
-/// The rows of a tree over the first `limit` of `rows`, each result row
+/// The rows of a tree over the first `limit` of `rows`, each row at depth 0
 /// followed by the rows inside it while it is open, depth first.
 ///
-/// A result row is open unless `collapsed` holds its path, and a value inside
-/// one is open only while `expanded` holds its path. Neither is ever open
-/// unless it opens, as [`TreeRow::expandable`] describes, and a closed one
-/// has no rows under it. `columns` are the Path Columns of `rows`, which give
-/// each row its [`TreeRow::column`].
+/// The rows at depth 0 follow the shape [`tree_root`] gives `rows`. They are
+/// the result rows of a [`TreeRoot::List`] or a [`TreeRoot::Stream`], and the
+/// values of the one record of a [`TreeRoot::Record`], at paths such as `.a`.
+///
+/// A row at depth 0 is open unless `collapsed` holds its path, and a row
+/// under one is open only while `expanded` holds its path. Neither is ever
+/// open unless it opens, as [`TreeRow::expandable`] describes, and a closed
+/// one has no rows under it. `columns` are the Path Columns of `rows`, which
+/// give each row its [`TreeRow::column`].
+///
+/// See also:
+/// - [`root_row`] for the row a tree draws above these.
 pub fn tree_rows(
     rows: &[Row],
     columns: &[Column],
@@ -598,11 +633,96 @@ pub fn tree_rows(
         keys: Some(Vec::new()),
         rows: Vec::new(),
     };
-    for (record, row) in rows.iter().take(limit).enumerate() {
-        let label = format!("[{record}]");
-        walk.node(&row.value, label.clone(), label, 0, record);
+    match tree_root(rows) {
+        TreeRoot::List => {
+            for (record, row) in rows.iter().take(limit).enumerate() {
+                let label = format!("[{record}]");
+                walk.node(&row.value, label.clone(), label, 0, record);
+            }
+        },
+        TreeRoot::Stream => {
+            walk.keys = None;
+            for (record, row) in rows.iter().take(limit).enumerate() {
+                let path = format!("[{record}]");
+                walk.node(&row.value, DOCUMENT_LABEL.to_string(), path, 0, record);
+            }
+        },
+        TreeRoot::Record => {
+            if let Some(row) = rows.first().filter(|_| limit > 0) {
+                walk.inside(&row.value, "", 0, 0);
+            }
+        },
     }
     walk.rows
+}
+
+/// The shape of what the root of a tree over `rows` holds.
+///
+/// A result whose first row is a document of a YAML stream is a
+/// [`TreeRoot::Stream`]. A result of one row, read from a document whose one
+/// record is the document's whole value, is a [`TreeRoot::Record`] when that
+/// record opens. Any other result is a [`TreeRoot::List`], one record a query
+/// kept out of many among them, since it keeps its `[n]` row.
+pub fn tree_root(rows: &[Row]) -> TreeRoot {
+    let Some(origin) = rows.first().and_then(|row| row.origin.as_ref()) else {
+        return TreeRoot::List;
+    };
+    match origin.parent() {
+        Some(parent) if parent.form() == Form::Documents => TreeRoot::Stream,
+        None if rows.len() == 1 && origin.doc().record_count() == 1 && opens(&rows[0].value) => {
+            TreeRoot::Record
+        },
+        _ => TreeRoot::List,
+    }
+}
+
+/// The row a tree over `rows` draws above its rows at depth 0, or `None` for
+/// a [`TreeRoot::Stream`], which draws none.
+///
+/// The row reads `$`, the path of the whole result, and is always open. Over
+/// a [`TreeRoot::List`] it is typed as an array of the rows, with the
+/// thousands of their count grouped. Over a [`TreeRoot::Record`] it is the
+/// record's row, typed as a row of the record would be, and never recovered,
+/// since a document's root never is.
+pub fn root_row(rows: &[Row]) -> Option<TreeRow> {
+    let (kind, value_kind) = match tree_root(rows) {
+        TreeRoot::Stream => return None,
+        TreeRoot::List => {
+            let count = u64::try_from(rows.len()).unwrap_or(u64::MAX);
+            (format!("array \u{b7} {}", thousands(count)), Kind::List)
+        },
+        TreeRoot::Record => (kind_text(&rows[0].value), rows[0].value.kind()),
+    };
+    Some(TreeRow {
+        depth: 0,
+        label: "$".to_string(),
+        kind,
+        value: String::new(),
+        path: String::new(),
+        expandable: true,
+        expanded: true,
+        record: 0,
+        column: None,
+        value_kind,
+        recovered: false,
+    })
+}
+
+/// The `place`th of the values a tree opens `value` on, from 0, as
+/// [`tree_rows`] walks them.
+///
+/// The values of a list are its elements, and those of any other value are
+/// its fields, as for a tagged value over either. Answers `None` past the
+/// last.
+pub fn tree_child(value: &Value, place: usize) -> Option<Value> {
+    if held(value).kind() == Kind::List {
+        return value.children().into_iter().nth(place);
+    }
+    value
+        .entries()
+        .into_iter()
+        .nth(place)
+        .map(|(_, field)| field)
 }
 
 /// The keys of a result of `rows` rows, which `columns` reads, and how many
@@ -1178,9 +1298,9 @@ mod tests {
     use super::{
         Column, KINDS, KindCounts,
         PreviewRole::{self, Bool, Date, Key, Mark, Null, Number, Stored, Str},
-        PreviewRun, Profile, TreeRow, cell, cell_text, columns, columns_under, doc_notes,
-        header_columns, number_note, preview, profile, schema_note, size_note, tree_rows,
-        type_note,
+        PreviewRun, Profile, TreeRoot, TreeRow, cell, cell_text, columns, columns_under, doc_notes,
+        header_columns, number_note, preview, profile, root_row, schema_note, size_note,
+        tree_child, tree_root, tree_rows, type_note,
     };
     use crate::{
         doc::{
@@ -1298,10 +1418,27 @@ mod tests {
         .collect()
     }
 
-    /// The tree rows of the RON `text` with the paths `expanded` open.
-    fn ron_tree(text: &str, expanded: &[&str]) -> Vec<TreeRow> {
-        let expanded = expanded.iter().map(|path| path.to_string()).collect();
-        tree_rows(&ron_rows(text), &[], &HashSet::new(), &expanded, 1)
+    /// The tree rows of the RON `text` with the paths `collapsed` closed.
+    fn ron_tree(text: &str, collapsed: &[&str]) -> Vec<TreeRow> {
+        let collapsed = collapsed.iter().map(|path| path.to_string()).collect();
+        tree_rows(&ron_rows(text), &[], &collapsed, &HashSet::new(), 1)
+    }
+
+    /// The root row of a tree, typed `kind` over a value of `value_kind`.
+    fn root(kind: &str, value_kind: Kind) -> TreeRow {
+        TreeRow {
+            depth: 0,
+            label: "$".to_string(),
+            kind: kind.to_string(),
+            value: String::new(),
+            path: String::new(),
+            expandable: true,
+            expanded: true,
+            record: 0,
+            column: None,
+            value_kind,
+            recovered: false,
+        }
     }
 
     /// A tree row in brief as its mark and label, its value, and its path.
@@ -1737,27 +1874,26 @@ mod tests {
     /// opens.
     #[test]
     fn a_struct_opens_and_a_flat_tuple_is_a_leaf() {
-        let read: Vec<String> = ron_tree(THEME, &["[0].panel"]).iter().map(marked).collect();
+        let read: Vec<String> = ron_tree(THEME, &[".sides"]).iter().map(marked).collect();
 
         assert_eq!(
             read,
             [
-                "- [0] |  | [0]",
-                "- panel |  | [0].panel",
-                "radius | 2 | [0].panel.radius",
-                "shadow | Drop(14, 32) | [0].panel.shadow",
-                "gutter | (3, 3) | [0].gutter",
-                "+ sides | ((\u{2026}), 2) | [0].sides",
-                "none | Tucked | [0].none",
+                "- panel |  | .panel",
+                "radius | 2 | .panel.radius",
+                "shadow | Drop(14, 32) | .panel.shadow",
+                "gutter | (3, 3) | .gutter",
+                "+ sides | ((\u{2026}), 2) | .sides",
+                "none | Tucked | .none",
             ],
         );
     }
 
     #[test]
     fn a_closed_struct_reads_an_ellipsis_in_parentheses() {
-        let panel = ron_tree(THEME, &[])
+        let panel = ron_tree(THEME, &[".panel"])
             .into_iter()
-            .find(|row| row.path == "[0].panel")
+            .find(|row| row.path == ".panel")
             .map(|row| (row.expandable, row.expanded, row.value));
 
         assert_eq!(panel, Some((true, false, "(\u{2026})".to_string())));
@@ -1772,7 +1908,7 @@ mod tests {
         let read: Vec<String> = ron_tree(
             "T(plain: (radius: 1), pair: (Tucked, 1), wrapped: Some(Panel(radius: 1)), \
              shade: Drop(14, Panel(radius: 1)))",
-            &["[0].shade"],
+            &[".plain", ".wrapped"],
         )
         .iter()
         .map(marked)
@@ -1781,14 +1917,183 @@ mod tests {
         assert_eq!(
             read,
             [
-                "- [0] |  | [0]",
-                "+ plain | (\u{2026}) | [0].plain",
-                "pair | (Tucked, 1) | [0].pair",
-                "+ wrapped | (\u{2026}) | [0].wrapped",
-                "- shade |  | [0].shade",
-                "[0] | 14 | [0].shade[0]",
-                "+ [1] | (\u{2026}) | [0].shade[1]",
+                "+ plain | (\u{2026}) | .plain",
+                "pair | (Tucked, 1) | .pair",
+                "+ wrapped | (\u{2026}) | .wrapped",
+                "- shade |  | .shade",
+                "[0] | 14 | .shade[0]",
+                "+ [1] | (\u{2026}) | .shade[1]",
             ],
+        );
+    }
+
+    /// A document whose one record is its root object is the tree's root row,
+    /// typed as the object, and the object's fields are the rows at depth 0,
+    /// at paths from the root and each read by its Path Column. A limit of no
+    /// records walks none of them.
+    #[test]
+    fn a_lone_root_record_is_the_tree_root() {
+        let rows = json_rows(r#"{"a": 1, "b": {"c": 2}}"#);
+        let none = HashSet::new();
+        let read: Vec<String> = tree_rows(&rows, &columns(&rows), &none, &none, 1)
+            .iter()
+            .map(brief)
+            .collect();
+
+        assert_eq!(
+            (
+                tree_root(&rows),
+                root_row(&rows),
+                read,
+                tree_rows(&rows, &[], &none, &none, 0)
+            ),
+            (
+                TreeRoot::Record,
+                Some(root("object \u{b7} 2 keys", Kind::Record)),
+                [
+                    "0 0   a | number | 1 | .a Some(0)",
+                    "0 0 - b | object \u{b7} 1 key |  | .b None",
+                    "0 1   c | number | 2 | .b.c Some(1)",
+                ]
+                .map(String::from)
+                .to_vec(),
+                Vec::new(),
+            ),
+        );
+    }
+
+    /// A lone record that opens on nothing, an empty object or a scalar, keeps
+    /// its `[0]` row under an array root, where its value still reads.
+    #[test]
+    fn a_lone_record_that_opens_on_nothing_keeps_its_row() {
+        let read = |text: &str| {
+            let rows = json_rows(text);
+            let none = HashSet::new();
+            let tree: Vec<String> = tree_rows(&rows, &[], &none, &none, 1)
+                .iter()
+                .map(brief)
+                .collect();
+            (tree_root(&rows), tree)
+        };
+
+        assert_eq!(
+            [read("{}"), read("5")],
+            [
+                "0 0   [0] | object \u{b7} 0 keys | {} | [0] None",
+                "0 0   [0] | number | 5 | [0] None",
+            ]
+            .map(|row| (TreeRoot::List, vec![row.to_string()])),
+        );
+    }
+
+    /// Only a result of the one row a lone record gives roots the tree at the
+    /// record. A result of more rows, as a query that repeats the record, and
+    /// a row holding the root of a document of many records keep their array
+    /// root, so the tree loses no row of the result.
+    #[test]
+    fn only_a_lone_record_of_its_document_roots_the_tree() {
+        let lone = json_rows(r#"{"a": 1}"#);
+        let twice = [lone[0].clone(), lone[0].clone()];
+        let doc = json::read("orders.json", Arc::from(ORDERS), Dialect::Json);
+        let whole = [Row {
+            value: Value::Node(doc.root()),
+            origin: Some(doc.root()),
+            depth: None,
+        }];
+
+        assert_eq!(
+            [tree_root(&lone), tree_root(&twice), tree_root(&whole)],
+            [TreeRoot::Record, TreeRoot::List, TreeRoot::List],
+        );
+    }
+
+    /// A root array's records keep their `[n]` rows under a root row typed as
+    /// an array of them, its count's thousands grouped.
+    #[test]
+    fn a_root_array_keeps_its_record_rows() {
+        let rows = json_rows(ORDERS);
+        let many = json_rows(&format!("[{}]", vec!["1"; 1200].join(",")));
+
+        assert_eq!(
+            (
+                tree_root(&rows),
+                root_row(&rows),
+                orders_tree(&[], &[], 3)[0].as_str(),
+                root_row(&many).map(|row| row.kind),
+            ),
+            (
+                TreeRoot::List,
+                Some(root("array \u{b7} 3", Kind::List)),
+                "0 0 - [0] | object \u{b7} 6 keys |  | [0] None",
+                Some("array \u{b7} 1,200".to_string()),
+            ),
+        );
+    }
+
+    /// A RON struct at a document's root is the root row, typed by its name,
+    /// and its fields are the rows at depth 0.
+    #[test]
+    fn a_ron_struct_is_the_root_row() {
+        let text = "Theme(name: \"a\", dim: 0.5)";
+        let read: Vec<(String, String)> = ron_tree(text, &[])
+            .into_iter()
+            .map(|row| (row.label, row.path))
+            .collect();
+
+        assert_eq!(
+            (root_row(&ron_rows(text)), read),
+            (
+                Some(root("Theme", Kind::Tagged)),
+                [("name", ".name"), ("dim", ".dim")]
+                    .map(|(label, path)| (label.to_string(), path.to_string()))
+                    .to_vec(),
+            ),
+        );
+    }
+
+    /// A RON list at a document's root is its one record, so the root row is
+    /// the list and its elements are the rows at depth 0, read by no Path
+    /// Column.
+    #[test]
+    fn a_lone_root_list_opens_on_its_elements() {
+        let rows = ron_rows("[1, (a: 2)]");
+        let none = HashSet::new();
+        let read: Vec<String> = tree_rows(&rows, &columns(&rows), &none, &none, 1)
+            .iter()
+            .map(brief)
+            .collect();
+
+        assert_eq!(
+            (root_row(&rows), read),
+            (
+                Some(root("array \u{b7} 2", Kind::List)),
+                [
+                    "0 0   [0] | number | 1 | [0] None",
+                    "0 0 - [1] | object \u{b7} 1 key |  | [1] None",
+                    "0 1   a | number | 2 | [1].a None",
+                ]
+                .map(String::from)
+                .to_vec(),
+            ),
+        );
+    }
+
+    /// [`tree_child`] steps into a tuple variant's elements through its tag
+    /// and into a record's fields, and a place past the last steps to none.
+    #[test]
+    fn tree_child_steps_to_the_values_a_row_opens_on() {
+        let shade = ron_rows("Drop(14, Panel(radius: 1))").remove(0).value;
+        let record = json_rows(r#"{"a": 1, "b": 2}"#).remove(0).value;
+        let text = |value: Option<Value>| value.map(|value| cell_text(&value, false));
+
+        assert_eq!(
+            [
+                text(tree_child(&shade, 0)),
+                text(tree_child(&shade, 2)),
+                text(tree_child(&record, 1)),
+                text(tree_child(&record, 2)),
+            ],
+            [Some("14".to_string()), None, Some("2".to_string()), None],
         );
     }
 

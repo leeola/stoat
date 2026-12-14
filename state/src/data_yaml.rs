@@ -1024,9 +1024,11 @@ fn trimmed(text: &str, range: Range<usize>) -> Range<usize> {
 #[cfg(test)]
 mod tests {
     use super::{grammar, read};
-    use std::{iter, sync::Arc};
+    use std::{collections::HashSet, iter, sync::Arc};
     use stoat_kit::{
         doc::{Doc, Form, NodeRef, problem::ProblemKind, token::TokenKind},
+        shape::{self, TreeRoot},
+        source::{DocRelation, Relation, Row},
         value::Scalar,
     };
     use stoat_language::LanguageRegistry;
@@ -1437,6 +1439,37 @@ x: 1
                     (TokenKind::Error, "]"),
                 ],
             ],
+        );
+    }
+
+    /// A stream's documents are the tree's rows at depth 0, each labeled
+    /// U+2014 at its `[n]` path, under no root row. No Path Column reads a
+    /// stream, so documents of unlike keys raise no schema note.
+    #[test]
+    fn a_stream_has_no_root_row_and_labels_its_documents() {
+        let rows: Vec<Row> = Arc::new(DocRelation(doc("a: 1\n---\nb: 2\n")))
+            .scan()
+            .collect();
+        let none = HashSet::new();
+        let tree: Vec<(String, String, Option<usize>)> =
+            shape::tree_rows(&rows, &shape::columns(&rows), &none, &none, 2)
+                .into_iter()
+                .map(|row| (row.label, row.path, row.column))
+                .collect();
+        let row = |label: &str, path: &str| (label.to_string(), path.to_string(), None);
+
+        assert_eq!(
+            (shape::tree_root(&rows), shape::root_row(&rows), tree),
+            (
+                TreeRoot::Stream,
+                None,
+                vec![
+                    row("\u{2014}", "[0]"),
+                    row("a", "[0].a"),
+                    row("\u{2014}", "[1]"),
+                    row("b", "[1].b"),
+                ],
+            ),
         );
     }
 }

@@ -22,13 +22,12 @@ use std::{array, borrow::Cow, fmt::Write, iter, ops::Range, path::Path};
 use stoat_config::LineNumbers;
 use stoat_state::{
     buffer_registry::{BufferRegistry, ReadOnly},
-    cell_text,
     display_map::GutterNumbering,
     editor_state::{EditorId, EditorState},
     editor_view,
     kit::{
         chip::{Chip, ChipKind},
-        shape::{self, Column, PreviewRole, TreeRow},
+        shape::{self, Column, PreviewRole, TreeRoot, TreeRow},
         value::{Kind, Value},
     },
     pane::Pane,
@@ -98,9 +97,6 @@ const TREE_CLOSED: &str = "\u{25b8} ";
 
 /// The mark before a tree row's schema note, an up triangle.
 const TREE_NOTE_MARK: char = '\u{25b2}';
-
-/// The label of a tree's root row, the path of the whole result.
-const TREE_ROOT: &str = "$";
 
 /// The mark in the mark column of a tree row whose value the parse
 /// recovered, a dot.
@@ -554,6 +550,18 @@ impl TreeStyles {
             Kind::Null | Kind::List | Kind::Record => self.null,
             Kind::Date => self.date,
             Kind::Bool | Kind::Tagged => self.text,
+        }
+    }
+
+    /// The style of the label of `row` in a tree of the shape `root`.
+    ///
+    /// A key or an element's place reads in `ui.table.tree.key`. The own row
+    /// of a record or a document at depth 0 reads in the text style, as the
+    /// root row does. A lone record's values at depth 0 are keys.
+    fn label(&self, root: TreeRoot, row: &TreeRow) -> Style {
+        match root == TreeRoot::Record || row.depth > 0 {
+            true => self.key,
+            false => self.text,
         }
     }
 }
@@ -3736,17 +3744,19 @@ fn paint_menu_px(
 /// by [`paint_header_band_px`], under the names of [`TREE_HEADERS`] at the Ui
 /// size, bold in the header's foreground.
 ///
-/// The body's first row holds the tree's root row, as [`paint_tree`] draws it.
-/// Its open mark and [`TREE_ROOT`] stand at the path column's left at the Ui
-/// size, and its type reads at the Small size, with no number in the lead.
+/// The body's first row holds the tree's root row while it has one, as
+/// [`paint_tree`] draws it. Its open mark and label stand at the path column's
+/// left at the Ui size, and its type reads at the Small size, with no number
+/// in the lead. A tree with no root row draws its rows from the body's first.
 ///
-/// Each body row under the root, from the tree's scroll, draws the parts
+/// Each body row after the root's, from the tree's scroll, draws the parts
 /// [`paint_tree`] writes in cells. Its mark and label read at the Ui size,
-/// [`TREE_INDENT_PX`] further in per level of depth past the root's, its type
-/// and schema note at the Small size, and its value at the Ui size, each in
-/// its [`TreeStyles`] color. A record's row leads with its number from 1, as a
-/// grid row does. A text longer than its column ends in U+2026 at the column's
-/// right, and each color fades as the pane's colors do.
+/// [`TREE_INDENT_PX`] further in per level of depth and past the root's, its
+/// type and schema note at the Small size, and its value at the Ui size, each
+/// in its [`TreeStyles`] color. The row of a record or a document leads with
+/// its number from 1, as a grid row does, and a lone record's values have
+/// none. A text longer than its column ends in U+2026 at the column's right,
+/// and each color fades as the pane's colors do.
 ///
 /// Under [`TableState::tree_marks`] each row's path, the root's too, stands
 /// [`TREE_MARK_PX`] and a [`TREE_GAP_PX`] gap further in, past a mark column
@@ -3816,16 +3826,15 @@ fn paint_tree_px(
         true => spans[0].start + m.px(TREE_MARK_PX) + gap,
         false => spans[0].start,
     };
-    let anchor = placer.line(m, area, first.line, scene);
-    let (root, root_kind) = (
-        format!("{TREE_OPEN}{TREE_ROOT}"),
-        tree_root_kind(&state.result),
-    );
-    let texts = [
-        (path_left..spans[0].end, root.as_str(), styles.text, ui),
-        (spans[1].clone(), root_kind.as_str(), styles.kind, small),
-    ];
-    draw_tree_texts(scratch, anchor, &texts, buf, scene);
+    if let Some(root) = &state.tree_head {
+        let anchor = placer.line(m, area, first.line, scene);
+        let label = format!("{TREE_OPEN}{}", root.label);
+        let texts = [
+            (path_left..spans[0].end, label.as_str(), styles.text, ui),
+            (spans[1].clone(), root.kind.as_str(), styles.kind, small),
+        ];
+        draw_tree_texts(scratch, anchor, &texts, buf, scene);
+    }
 
     let focused_rgb = |name| {
         paint::style_rgb(theme.get(name).bg)
@@ -3840,8 +3849,17 @@ fn paint_tree_px(
     let number_end = m.px_cols(lead_end - m.px(ROW_NUMBER_PAD_PX));
     let mut digits = String::new();
 
+    // The body's first row holds the root row, or the tree's first row when
+    // the tree has no root row.
+    let head = u16::from(state.tree_head.is_some());
+    let placed_rows = state
+        .tree_head
+        .is_none()
+        .then_some(first)
+        .into_iter()
+        .chain(body);
     let shown = state.tree.iter().enumerate().skip(state.tree_scroll);
-    for (placed, (index, row)) in body.zip(shown) {
+    for (placed, (index, row)) in placed_rows.zip(shown) {
         if let Some(color) = tree_fill(state, index, row, cursor_rgb, column_rgb) {
             let fill = PixelBar {
                 x: i16::try_from(m.px_cols(left)).unwrap_or(i16::MAX),
@@ -3856,7 +3874,7 @@ fn paint_tree_px(
         }
 
         let anchor = placer.line(m, area, placed.line, scene);
-        if row.depth == 0 {
+        if row.depth == 0 && state.tree_root != TreeRoot::Record {
             digits.clear();
             write!(digits, "{}", row.record + 1).expect("writing to a String is infallible");
             let advance = text_run::advance_sixteenths(digits.len(), small);
@@ -3870,12 +3888,9 @@ fn paint_tree_px(
             false => "",
         };
         let path = format!("{}{}", tree_mark(row), row.label);
-        let indent = (u32::from(row.depth) + 1) * m.px(TREE_INDENT_PX);
+        let indent = u32::from(row.depth.saturating_add(head)) * m.px(TREE_INDENT_PX);
         let path_span = path_left + indent..spans[0].end;
-        let key = match row.depth {
-            0 => styles.text,
-            _ => styles.key,
-        };
+        let key = styles.label(state.tree_root, row);
         let value = styles.value(row.value_kind);
         let note = tree_note(&state.result, row).unwrap_or_default();
 
@@ -4148,20 +4163,22 @@ fn no_rows_message(result: &TableResult) -> &str {
 }
 
 /// Paint `state`'s tree over its header and body, a header of [`TREE_HEADERS`],
-/// a root row, and then a row per tree row from the tree's scroll.
+/// the tree's root row when it has one, and then a row per tree row from the
+/// tree's scroll.
 ///
-/// The root row takes the body's first row and stays there as the rows under
-/// it scroll. It reads [`TREE_ROOT`] behind the open mark in `ui.text`, typed
-/// by [`tree_root_kind`] in small type in `ui.table.header.type`. A tree with
-/// no rows draws the [`no_rows_message`] there instead.
+/// The root row, [`TableState::tree_head`], takes the body's first row and
+/// stays there as the rows under it scroll. It reads its label behind the
+/// open mark in `ui.text`, typed in small type in `ui.table.header.type`. A
+/// tree with no root row, as a YAML stream's, draws its rows from the body's
+/// first row. A tree with no rows draws the [`no_rows_message`] there instead.
 ///
 /// The columns start after the gutter's width, which stays blank, and take
 /// [`TREE_WIDTHS`], each text one cell in. A row's label is indented two
-/// cells per depth past the root's behind a mark of whether it opens, in
-/// `ui.table.tree.key`, or in `ui.text` for a record's own row. Its type reads
-/// in small type in `ui.table.header.type`, and its value in the style of its
-/// kind. A row that a Path Column reads ends in its schema note, in
-/// `ui.table.tree.note` behind a small up triangle.
+/// cells per depth and past the root's, behind a mark of whether it opens,
+/// in the style [`TreeStyles::label`] gives it. Its type reads in small type
+/// in `ui.table.header.type`, and its value in the style of its kind. A row
+/// that a Path Column reads ends in its schema note, in `ui.table.tree.note`
+/// behind a small up triangle.
 ///
 /// Under [`TableState::tree_marks`] the path column of each row, the root's
 /// too, opens with a mark column of [`TREE_MARK_CELLS`] cells, and the label
@@ -4219,27 +4236,30 @@ fn paint_tree(
     let path_at = at(0).saturating_add(marks);
     let path_room = room(0).saturating_sub(usize::from(marks));
 
-    let root = format!("{TREE_OPEN}{TREE_ROOT}");
-    let root = fitted(&root, path_room);
-    text::write_str_clipped(buf, path_at, body.y, &root, styles.text, ends[0]);
-    chrome::text(
-        buf,
-        at(1),
-        body.y,
-        ends[1],
-        &fitted(&tree_root_kind(result), room(1)),
-        styles.kind,
-        paint::style_rgb(surface),
-        scale,
-        scene,
-    );
+    if let Some(root) = &state.tree_head {
+        let label = format!("{TREE_OPEN}{}", root.label);
+        let label = fitted(&label, path_room);
+        text::write_str_clipped(buf, path_at, body.y, &label, styles.text, ends[0]);
+        chrome::text(
+            buf,
+            at(1),
+            body.y,
+            ends[1],
+            &fitted(&root.kind, room(1)),
+            styles.kind,
+            paint::style_rgb(surface),
+            scale,
+            scene,
+        );
+    }
 
+    let head = u16::from(state.tree_head.is_some());
     for ((index, row), y) in state
         .tree
         .iter()
         .enumerate()
         .skip(state.tree_scroll)
-        .zip(body.top() + 1..body.bottom())
+        .zip(body.top() + head..body.bottom())
     {
         // The type's small run draws on a box of the bg it is given, so the
         // row's fill lands first and the run takes it.
@@ -4254,12 +4274,9 @@ fn paint_tree(
         if state.tree_marks && row.recovered {
             text::write_str_clipped(buf, at(0), y, TREE_RECOVERED, styles.recovered, ends[0]);
         }
-        let indent = "  ".repeat(usize::from(row.depth) + 1);
+        let indent = "  ".repeat(usize::from(row.depth.saturating_add(head)));
         let label = format!("{indent}{}{}", tree_mark(row), row.label);
-        let key = match row.depth {
-            0 => styles.text,
-            _ => styles.key,
-        };
+        let key = styles.label(state.tree_root, row);
         let label = fitted(&label, path_room);
         text::write_str_clipped(buf, path_at, y, &label, key, ends[0]);
         let kind = fitted(&row.kind, room(1));
@@ -4315,12 +4332,6 @@ fn tree_note(result: &TableResult, row: &TreeRow) -> Option<String> {
     let value = shape::cell(result.rows.get(row.record)?, column)?;
     let note = shape::schema_note(column, &value, result.rows.len())?;
     Some(format!("{TREE_NOTE_MARK} {note}"))
-}
-
-/// The type a tree's root row reads, an array of `result`'s rows, with the
-/// thousands of their count grouped.
-fn tree_root_kind(result: &TableResult) -> String {
-    format!("array \u{b7} {}", cell_text::grouped(result.rows.len()))
 }
 
 /// The fill of `row`, the tree row at `index` of `state`'s tree, out of a

@@ -1122,6 +1122,44 @@ fn the_tree_opens_under_a_root_row() {
     );
 }
 
+/// A lone record's tree draws the record as its root row, `$` typed by the
+/// struct's name, and its fields one level in, each label in the key color.
+#[test]
+fn a_lone_record_draws_under_its_own_root_row() {
+    let h = shown_in_cells("theme.ron", "Theme(name: \"a\", dim: 0.5)\n");
+
+    assert_eq!(
+        ([4, 5].map(|y| tree_cells(&h, y)), ink(&h, 10, 5)),
+        (
+            [
+                ["\u{25be} $", "Theme", "", ""],
+                ["    name", "string", "\"a\"", ""],
+            ]
+            .map(|row| row.map(String::from)),
+            scope_fg(&h, scope::UI_TABLE_TREE_KEY),
+        ),
+    );
+}
+
+/// A YAML stream's tree has no root row, so its first document draws on the
+/// body's first row at the path column's first cell, each labeled U+2014.
+/// No Path Column reads a stream, so a key one document lacks draws no note.
+#[test]
+fn a_yaml_stream_draws_its_documents_on_the_first_body_row() {
+    let h = shown_in_cells("ci.yaml", "a: 1\n---\nb: 2\n");
+
+    assert_eq!(
+        [4, 5, 6, 7].map(|y| tree_cells(&h, y)),
+        [
+            ["\u{25be} \u{2014}", "object \u{b7} 1 key", "", ""],
+            ["    a", "number", "1", ""],
+            ["\u{25be} \u{2014}", "object \u{b7} 1 key", "", ""],
+            ["    b", "number", "2", ""],
+        ]
+        .map(|row| row.map(String::from)),
+    );
+}
+
 /// A tree over a file with a problem leads each row with a mark column, the
 /// root's too, so every label stands two cells right of a clean file's. The
 /// rows of the values the parse recovered, the list that ended in a trailing
@@ -7582,6 +7620,45 @@ fn a_recovered_pixel_tree_row_opens_with_a_red_dot() {
                 tree_run(&h, 478, ui, false, TREE_NULL, "[\"a\"]"),
             ],
         ],
+    );
+}
+
+/// A pixel tree of a lone record draws the record as its root row, typed by
+/// the struct's name, and its fields 16 px in as keys with no number in the
+/// lead. A YAML stream draws no root row, so its first document stands at
+/// the path column's left on the first body row, numbered as a record is.
+#[test]
+fn a_pixel_tree_draws_a_lone_record_and_a_stream_s_documents() {
+    let ron = shown_in_pixels("theme.ron", "Theme(name: \"a\", dim: 0.5)\n");
+    let yaml = shown_in_pixels("ci.yaml", "a: 1\n---\nb: 2\n");
+    let (ui, small) = (TypeRole::Ui, TypeRole::Small);
+
+    assert_eq!(
+        (
+            [0, 1].map(|row| tree_runs(&ron, Some(row))),
+            lead_runs(&ron, 1),
+            tree_runs(&yaml, Some(0)),
+            lead_runs(&yaml, 0),
+        ),
+        (
+            [
+                vec![
+                    tree_run(&ron, 42, ui, false, CARET, "\u{25be} $"),
+                    tree_run(&ron, 310, small, false, TREE_TYPE, "Theme"),
+                ],
+                vec![
+                    tree_run(&ron, 58, ui, false, TREE_KEY, "  name"),
+                    tree_run(&ron, 310, small, false, TREE_TYPE, "string"),
+                    tree_run(&ron, 478, ui, false, TREE_STRING, "\"a\""),
+                ],
+            ],
+            Vec::new(),
+            vec![
+                tree_run(&yaml, 42, ui, false, CARET, "\u{25be} \u{2014}"),
+                tree_run(&yaml, 310, small, false, TREE_TYPE, "object \u{b7} 1 key"),
+            ],
+            row_number(&yaml, "1"),
+        ),
     );
 }
 

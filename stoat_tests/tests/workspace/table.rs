@@ -50,6 +50,7 @@ use stoat_action::{
     TableView, ToggleDataView, ToggleFold,
 };
 use stoat_config::{DataOpen, LineNumbers};
+use stoat_kit::shape::TreeRoot;
 use stoat_text::Point;
 use stoatty_protocol::window_ipc::{MouseButton as IpcMouseButton, MouseKind, WindowIpcEvent};
 
@@ -502,9 +503,9 @@ fn the_table_command_opens_a_jsonc_file() {
     );
 }
 
-/// The table command opens a ron file's table as a tree. A root struct opens
-/// over a row for each field, with a name or without one, and its type reads
-/// the name or the count of its keys.
+/// The table command opens a ron file's table as a tree. A root struct, with
+/// a name or without one, is the tree's root row, typed by the name or the
+/// count of its keys, and its fields are the rows at depth 0.
 #[test]
 fn the_table_command_opens_a_ron_tree() {
     let tree = |text: &str| {
@@ -528,12 +529,21 @@ fn the_table_command_opens_a_ron_tree() {
         (
             matches!(focused_view(&h), View::Table(_)),
             table.layout,
+            table.tree_root,
+            tree_head(table),
             rows,
+            tree_paths(&h),
         )
     };
     let row = |depth: u16, label: &str, kind: &str, open: bool| {
         (depth, label.to_string(), kind.to_string(), [open; 2])
     };
+    let rows = vec![
+        row(0, "name", "string", false),
+        row(0, "dim", "number", false),
+    ];
+    let paths = [".name", ".dim"].map(String::from).to_vec();
+    let head = |kind: &str| Some(("$".to_string(), kind.to_string()));
 
     assert_eq!(
         [
@@ -544,28 +554,26 @@ fn the_table_command_opens_a_ron_tree() {
             (
                 true,
                 TableLayout::Tree,
-                vec![
-                    row(0, "[0]", "object \u{b7} 2 keys", true),
-                    row(1, "name", "string", false),
-                    row(1, "dim", "number", false),
-                ],
+                TreeRoot::Record,
+                head("object \u{b7} 2 keys"),
+                rows.clone(),
+                paths.clone(),
             ),
             (
                 true,
                 TableLayout::Tree,
-                vec![
-                    row(0, "[0]", "Theme", true),
-                    row(1, "name", "string", false),
-                    row(1, "dim", "number", false),
-                ],
+                TreeRoot::Record,
+                head("Theme"),
+                rows,
+                paths,
             ),
         ],
     );
 }
 
 /// The table command opens a yaml file's table as a tree, its root mapping
-/// open over a row for each key and an alias read as its anchor's value,
-/// under the status words of a yaml file of one document.
+/// the tree's root row over a row for each key, and an alias read as its
+/// anchor's value, under the status words of a yaml file of one document.
 #[test]
 fn the_table_command_opens_a_yaml_tree() {
     let mut h = TestHarness::default();
@@ -591,22 +599,33 @@ fn the_table_command_opens_a_yaml_tree() {
         (
             matches!(focused_view(&h), View::Table(_)),
             table.layout,
+            table.tree_root,
+            tree_head(table),
             rows,
+            tree_paths(&h),
             status.kind,
             status.facts,
         ),
         (
             true,
             TableLayout::Tree,
-            vec![
-                (0, "[0]", "object \u{b7} 2 keys", ""),
-                (1, "a", "number", "1"),
-                (1, "b", "number", "1"),
-            ],
+            TreeRoot::Record,
+            Some(("$".to_string(), "object \u{b7} 2 keys".to_string())),
+            vec![(0, "a", "number", "1"), (0, "b", "number", "1")],
+            [".a", ".b"].map(String::from).to_vec(),
             "raw yaml".to_string(),
             "1 document \u{b7} 2 keys seen \u{b7} 0 schema warnings".to_string(),
         ),
     );
+}
+
+/// The label and the type of the root row of `table`'s tree, or `None` for a
+/// tree with no root row.
+fn tree_head(table: &TableState) -> Option<(String, String)> {
+    table
+        .tree_head
+        .as_ref()
+        .map(|row| (row.label.clone(), row.kind.clone()))
 }
 
 #[test]

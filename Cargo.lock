@@ -5008,6 +5008,7 @@ dependencies = [
  "stoat_action",
  "stoat_config",
  "stoat_host",
+ "stoat_kit",
  "stoat_language",
  "stoat_scheduler",
  "stoat_text",
