@@ -1028,7 +1028,7 @@ mod tests {
     use std::{collections::HashSet, iter, sync::Arc};
     use stoat_kit::{
         doc::{Doc, Form, NodeRef, problem::ProblemKind, token::TokenKind},
-        shape::{self, RowTag, TreeRoot},
+        shape::{self, Ink, RowTag, TreeRoot, ValueSpan},
         source::{DocRelation, Relation, Row},
         value::Scalar,
     };
@@ -1572,6 +1572,49 @@ x: 1
                 row("run", None),
                 row("lint", None),
                 row("\u{2014}", Some(RowTag::Doc)),
+            ],
+        );
+    }
+
+    /// A merge key reads the alias it merges, in one span of punctuation. The
+    /// entries it copies in, the one that overrides it, and every other value
+    /// read their own text with no span.
+    #[test]
+    fn a_merge_key_reads_the_alias_it_merges() {
+        let rows: Vec<Row> = Arc::new(DocRelation(doc(FORMATS_YAML))).scan().collect();
+        let collapsed = HashSet::from(["[1]".to_string()]);
+        let expanded =
+            HashSet::from(["[0].defaults", "[0].jobs", "[0].jobs.test"].map(String::from));
+        let read: Vec<(String, String, Vec<ValueSpan>)> =
+            shape::tree_rows(&rows, &shape::columns(&rows), &collapsed, &expanded, 2)
+                .into_iter()
+                .map(|row| (row.label, row.value, row.spans))
+                .collect();
+        let row = |label: &str, value: &str| (label.to_string(), value.to_string(), Vec::new());
+        let merge = (
+            "<<".to_string(),
+            "*defaults".to_string(),
+            vec![ValueSpan {
+                end: 9,
+                ink: Ink::Punct,
+            }],
+        );
+
+        assert_eq!(
+            read,
+            [
+                row("\u{2014}", ""),
+                row("defaults", ""),
+                row("runs-on", "\"nixos\""),
+                row("timeout", "30"),
+                row("jobs", ""),
+                row("test", ""),
+                merge,
+                row("runs-on", "\"nixos\""),
+                row("timeout", "45"),
+                row("run", "\"cargo test --workspace\""),
+                row("lint", "{\u{2026}}"),
+                row("\u{2014}", "{\u{2026}}"),
             ],
         );
     }

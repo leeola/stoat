@@ -176,9 +176,24 @@ pub struct TreeRow {
     /// brackets.
     ///
     /// A closed struct reads an ellipsis in parentheses and a closed record
-    /// one in braces. Any other tagged value reads its display text, such as
-    /// `Drop(14, 32)`.
+    /// one in braces. Any other tagged value reads its tag, then its payload
+    /// in parentheses, such as `Drop(14, 32)` or `Some("#7fb0ff")`. A list
+    /// payload reads every element as a closed list reads its elements, and a
+    /// record payload reads an ellipsis.
+    ///
+    /// A RON `None` reads `None`, and a YAML merge key reads the alias it
+    /// merges, such as `*defaults`.
     pub value: String,
+    /// The inks of the parts of [`Self::value`] in order, or none for a value
+    /// that reads in the one style of its kind.
+    ///
+    /// The spans cover the value from its first byte. Each ends where the next
+    /// starts, and the last ends at the value's end.
+    ///
+    /// A RON variant, tuple, or `None`, a closed RON struct, and a YAML merge
+    /// key carry spans, since their formats spell those parts apart. Every
+    /// other value carries none.
+    pub spans: Vec<ValueSpan>,
     /// The node's place in the result, such as `[0].customer.tier`, or
     /// `.customer.tier` in a lone record, which identifies the node from one
     /// run to the next.
@@ -239,6 +254,37 @@ impl RowTag {
             RowTag::Alias => "*alias",
         }
     }
+}
+
+/// What a part of a tree row's value spells, which picks the color it draws
+/// in.
+///
+/// A RON variant spells its name apart from its payload, and a tuple its
+/// brackets apart from its elements, so each part reads in a color of its
+/// own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Ink {
+    /// The name of a variant, such as `Drop` or `Some`, and the word `None`.
+    Name,
+    /// A bracket, a parenthesis, the `, ` between elements, the count of the
+    /// elements a long tuple leaves out, the ellipsis that stands for a value
+    /// held inside, or the alias a merge key merges.
+    Punct,
+    /// A number.
+    Number,
+    /// A string in its double quotes.
+    String,
+    /// Any other value, such as a bool.
+    Plain,
+}
+
+/// One part of a tree row's value, from where the part before it ends to
+/// `end`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ValueSpan {
+    /// The byte of [`TreeRow::value`] the part ends before.
+    pub end: usize,
+    pub ink: Ink,
 }
 
 /// The shape of what a tree's root holds, which decides the tree's root row
@@ -375,16 +421,17 @@ impl Walk<'_> {
             .keys
             .as_deref()
             .and_then(|keys| self.columns.get(keys).copied());
+        let (text, spans) = match expanded {
+            true => (String::new(), Vec::new()),
+            false => row_value(value),
+        };
         self.rows.push(TreeRow {
             depth,
             label,
             tag: row_tag(value),
             kind: kind_text(value),
-            value: if expanded {
-                String::new()
-            } else {
-                value_text(value)
-            },
+            value: text,
+            spans,
             path: path.clone(),
             expandable,
             expanded,
@@ -770,6 +817,7 @@ pub fn root_row(rows: &[Row]) -> Option<TreeRow> {
         tag,
         kind,
         value: String::new(),
+        spans: Vec::new(),
         path: String::new(),
         expandable: true,
         expanded: true,
@@ -1145,46 +1193,158 @@ fn row_tag(value: &Value) -> Option<RowTag> {
     }
 }
 
+/// The value a closed tree row reads for `value` and the inks of its parts,
+/// as [`TreeRow::value`] and [`TreeRow::spans`] describe.
+fn row_value(value: &Value) -> (String, Vec<ValueSpan>) {
+    let Some(node) = value.origin() else {
+        return (value_text(value), Vec::new());
+    };
+    let whole = |text: String, ink: Ink| {
+        let spans = vec![ValueSpan {
+            end: text.len(),
+            ink,
+        }];
+        (text, spans)
+    };
+    if node.form() == Form::Merge {
+        return whole(format!("*{}", node.alias().unwrap_or_default()), Ink::Punct);
+    }
+    if is_struct(value) {
+        return whole(value_text(value), Ink::Punct);
+    }
+
+    let spelled = node.doc().format() == Format::Ron
+        && (value.kind() == Kind::Tagged || is_tuple(value) || node.form() == Form::OptionNone);
+    if !spelled {
+        return (value_text(value), Vec::new());
+    }
+    let (mut text, mut spans) = (String::new(), Vec::new());
+    spell(value, &mut text, &mut spans);
+    (text, spans)
+}
+
 /// The value a closed tree row reads for `value`, as [`TreeRow::value`]
 /// describes.
 fn value_text(value: &Value) -> String {
     match value.kind() {
         _ if is_struct(value) => "(\u{2026})".to_string(),
-        Kind::List if is_tuple(value) => list_preview(value, ('(', ')')),
+        Kind::List if is_tuple(value) => list_preview(value, ("(", ")")),
         Kind::Record if value.len() == Some(0) => "{}".to_string(),
         Kind::Record => "{\u{2026}}".to_string(),
-        Kind::List => list_preview(value, ('[', ']')),
+        Kind::List => list_preview(value, ("[", "]")),
         _ => cell_text(value, true),
     }
 }
 
-/// A closed list's first [`PREVIEW`] elements between `open` and `close`,
-/// then a count of the rest.
+/// A closed list's first [`PREVIEW`] elements in `brackets`, then a count of
+/// the rest, as [`spell_list`] reads them.
+fn list_preview(list: &Value, brackets: (&str, &str)) -> String {
+    let mut text = String::new();
+    spell_list(list, brackets, &mut text, &mut Vec::new());
+    text
+}
+
+/// Pushes onto `text` how a closed tree row of a RON document reads `value`,
+/// and onto `spans` the ink of each part it pushes.
+fn spell(value: &Value, text: &mut String, spans: &mut Vec<ValueSpan>) {
+    if value
+        .origin()
+        .is_some_and(|node| node.form() == Form::OptionNone)
+    {
+        return push_part(text, spans, "None", Ink::Name);
+    }
+
+    match value.kind() {
+        Kind::Tagged => spell_tagged(value, text, spans),
+        Kind::List => {
+            let brackets = match is_tuple(value) {
+                true => ("(", ")"),
+                false => ("[", "]"),
+            };
+            spell_list(value, brackets, text, spans);
+        },
+        Kind::String => push_part(text, spans, &cell_text(value, true), Ink::String),
+        kind if kind.is_number() => push_part(text, spans, &value.to_string(), Ink::Number),
+        _ => push_part(text, spans, &value.to_string(), Ink::Plain),
+    }
+}
+
+/// Pushes the tag of `tagged`, then any payload it holds in parentheses, as
+/// [`spell`] does.
+///
+/// A list payload reads every element, a record payload an ellipsis, and any
+/// other payload reads as it does alone.
+fn spell_tagged(tagged: &Value, text: &mut String, spans: &mut Vec<ValueSpan>) {
+    push_part(text, spans, tagged.tag().unwrap_or_default(), Ink::Name);
+    let Some(payload) = tagged.payload() else {
+        return;
+    };
+
+    push_part(text, spans, "(", Ink::Punct);
+    match payload.kind() {
+        Kind::List => {
+            for (index, element) in payload.children().iter().enumerate() {
+                if index > 0 {
+                    push_part(text, spans, ", ", Ink::Punct);
+                }
+                spell_element(element, text, spans);
+            }
+        },
+        Kind::Record => push_part(text, spans, "\u{2026}", Ink::Punct),
+        _ => spell(&payload, text, spans),
+    }
+    push_part(text, spans, ")", Ink::Punct);
+}
+
+/// Pushes the first [`PREVIEW`] elements of `list` between `open` and
+/// `close`, then a count of the rest, as [`spell`] does.
 ///
 /// The elements are read by index, so a long list is not copied to show a
 /// few.
-fn list_preview(list: &Value, (open, close): (char, char)) -> String {
+fn spell_list(
+    list: &Value,
+    (open, close): (&str, &str),
+    text: &mut String,
+    spans: &mut Vec<ValueSpan>,
+) {
+    push_part(text, spans, open, Ink::Punct);
     let len = list.len().unwrap_or_default();
-    let mut text = String::from(open);
     for index in 0..len.min(PREVIEW) {
         let Some(element) = i64::try_from(index).ok().and_then(|at| list.index(at)) else {
             break;
         };
         if index > 0 {
-            text.push_str(", ");
+            push_part(text, spans, ", ", Ink::Punct);
         }
-        match element.kind() {
-            _ if is_struct(&element) => text.push_str("(\u{2026})"),
-            Kind::Record => text.push_str("{\u{2026}}"),
-            Kind::List => text.push_str("[\u{2026}]"),
-            _ => text.push_str(&cell_text(&element, true)),
-        }
+        spell_element(&element, text, spans);
     }
+
     if len > PREVIEW {
-        text.push_str(&format!(", +{}", len - PREVIEW));
+        push_part(text, spans, &format!(", +{}", len - PREVIEW), Ink::Punct);
     }
-    text.push(close);
-    text
+    push_part(text, spans, close, Ink::Punct);
+}
+
+/// Pushes `element` of a list as [`spell`] does, but a struct, a record, or a
+/// list as an ellipsis in its brackets.
+fn spell_element(element: &Value, text: &mut String, spans: &mut Vec<ValueSpan>) {
+    let held = match element.kind() {
+        _ if is_struct(element) => "(\u{2026})",
+        Kind::Record => "{\u{2026}}",
+        Kind::List => "[\u{2026}]",
+        _ => return spell(element, text, spans),
+    };
+    push_part(text, spans, held, Ink::Punct);
+}
+
+/// Pushes `part` onto `text`, and onto `spans` the span in `ink` that ends
+/// with it.
+fn push_part(text: &mut String, spans: &mut Vec<ValueSpan>, part: &str, ink: Ink) {
+    text.push_str(part);
+    spans.push(ValueSpan {
+        end: text.len(),
+        ink,
+    });
 }
 
 /// Whether the tree row of `value` opens, as [`TreeRow::expandable`]
@@ -1464,7 +1624,7 @@ pub(crate) fn thousands(count: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        Column, KINDS, KindCounts,
+        Column, Ink, KINDS, KindCounts,
         PreviewRole::{self, Bool, Date, Key, Mark, Null, Number, Stored, Str},
         PreviewRun, Profile, RowTag, TreeRoot, TreeRow, cell, cell_text, columns, columns_under,
         doc_notes, header_columns, number_note, preview, profile, root_row, schema_note, size_note,
@@ -1600,6 +1760,7 @@ mod tests {
             tag: None,
             kind: kind.to_string(),
             value: String::new(),
+            spans: Vec::new(),
             path: String::new(),
             expandable: true,
             expanded: true,
@@ -1621,6 +1782,22 @@ mod tests {
             (false, false) => "",
         };
         format!("{mark}{} | {} | {}", row.label, row.value, row.path)
+    }
+
+    /// Tree rows in brief as each value and the end and the ink of each of its
+    /// spans.
+    fn inked(rows: Vec<TreeRow>) -> Vec<(String, Vec<(usize, Ink)>)> {
+        rows.into_iter()
+            .map(|row| {
+                let spans = row.spans.iter().map(|span| (span.end, span.ink)).collect();
+                (row.value, spans)
+            })
+            .collect()
+    }
+
+    /// A row of [`inked`] that reads `value` in `spans`.
+    fn inked_row(value: &str, spans: &[(usize, Ink)]) -> (String, Vec<(usize, Ink)>) {
+        (value.to_string(), spans.to_vec())
     }
 
     fn string(text: &str) -> Value {
@@ -2169,6 +2346,115 @@ mod tests {
                     row("map", None),
                 ],
             ),
+        );
+    }
+
+    /// A RON variant spells its name apart from its payload's parentheses, and
+    /// a tuple its parentheses and commas apart from its elements, each part
+    /// in its ink. A string, a number, and an open row carry no span.
+    #[test]
+    fn a_variant_and_a_tuple_spell_their_parts_in_inks() {
+        let expanded = HashSet::from([".panels.Island", ".panels.Overlay"].map(String::from));
+        let rows = tree_rows(&ron_rows(FORMATS_RON), &[], &HashSet::new(), &expanded, 1);
+
+        assert_eq!(
+            inked(rows),
+            [
+                inked_row("\"ermine_night\"", &[]),
+                inked_row("", &[]),
+                inked_row("", &[]),
+                inked_row("2", &[]),
+                inked_row("Tucked", &[(6, Ink::Name)]),
+                inked_row("", &[]),
+                inked_row("2", &[]),
+                inked_row(
+                    "Drop(14, 32)",
+                    &[
+                        (4, Ink::Name),
+                        (5, Ink::Punct),
+                        (7, Ink::Number),
+                        (9, Ink::Punct),
+                        (11, Ink::Number),
+                        (12, Ink::Punct),
+                    ],
+                ),
+                inked_row(
+                    "Some(\"#7fb0ff\")",
+                    &[
+                        (4, Ink::Name),
+                        (5, Ink::Punct),
+                        (14, Ink::String),
+                        (15, Ink::Punct),
+                    ],
+                ),
+                inked_row(
+                    "(3, 3)",
+                    &[
+                        (1, Ink::Punct),
+                        (2, Ink::Number),
+                        (4, Ink::Punct),
+                        (5, Ink::Number),
+                        (6, Ink::Punct),
+                    ],
+                ),
+                inked_row("0.36", &[]),
+            ],
+        );
+    }
+
+    /// A closed struct reads its ellipsis in punctuation, `None` its name, and
+    /// a tuple of four its count of the rest in punctuation. A variant reads a
+    /// list it holds as an ellipsis in brackets, and a bool reads plain. A
+    /// plain list and a map carry no span, though `None` in a list reads its
+    /// name.
+    #[test]
+    fn structs_options_and_held_values_spell_in_inks() {
+        let text = "(none: None, panel: Panel(radius: 1), quad: (1, 2, 3, 4), \
+                    shade: Drop(14, [1]), pair: (true, 1), list: [None, 1], map: {\"k\": 1})";
+        let rows = ron_tree(text, &[".panel", ".shade", ".list", ".map"]);
+
+        assert_eq!(
+            inked(rows),
+            [
+                inked_row("None", &[(4, Ink::Name)]),
+                inked_row("(\u{2026})", &[(5, Ink::Punct)]),
+                inked_row(
+                    "(1, 2, 3, +1)",
+                    &[
+                        (1, Ink::Punct),
+                        (2, Ink::Number),
+                        (4, Ink::Punct),
+                        (5, Ink::Number),
+                        (7, Ink::Punct),
+                        (8, Ink::Number),
+                        (12, Ink::Punct),
+                        (13, Ink::Punct),
+                    ],
+                ),
+                inked_row(
+                    "Drop(14, [\u{2026}])",
+                    &[
+                        (4, Ink::Name),
+                        (5, Ink::Punct),
+                        (7, Ink::Number),
+                        (9, Ink::Punct),
+                        (14, Ink::Punct),
+                        (15, Ink::Punct),
+                    ],
+                ),
+                inked_row(
+                    "(true, 1)",
+                    &[
+                        (1, Ink::Punct),
+                        (5, Ink::Plain),
+                        (7, Ink::Punct),
+                        (8, Ink::Number),
+                        (9, Ink::Punct),
+                    ],
+                ),
+                inked_row("[None, 1]", &[]),
+                inked_row("{\u{2026}}", &[]),
+            ],
         );
     }
 

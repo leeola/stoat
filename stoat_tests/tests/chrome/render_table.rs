@@ -171,6 +171,9 @@ const TAG_ENUM: [u8; 3] = [0xe8, 0xbd, 0x6a];
 const TAG_DOC: [u8; 3] = [0xa3, 0xa9, 0xb5];
 const TAG_ALIAS: [u8; 3] = [0x6c, 0xc7, 0xd6];
 
+/// ermine_night's color of a variant's name inside a tree row's value.
+const TREE_VARIANT: [u8; 3] = [0xe8, 0xbd, 0x6a];
+
 /// Two records, each with a list of tags, the first list ending in a trailing
 /// comma. The comma is the file's one problem, and the table reads the file
 /// as its safe fix would repair it.
@@ -1287,6 +1290,35 @@ fn a_tag_with_no_room_after_its_label_is_left_out() {
             "  \u{25be} abcdefghijklmnopq struct",
             "  \u{25be} abcdefghijklmnopqr",
         ],
+    );
+}
+
+/// A tuple variant's value reads its name in `ui.table.tree.variant`, its
+/// parentheses and its comma in `ui.table.cell.null`, and its numbers in
+/// `ui.table.cell.int`.
+#[test]
+fn a_tuple_variant_colors_its_name_its_numbers_and_its_brackets() {
+    let mut h = shown_in_cells("theme.ron", FORMATS_RON);
+    h.type_keys("j j j l");
+    h.snapshot();
+    let [name, punct, number] = [
+        scope::UI_TABLE_TREE_VARIANT,
+        scope::UI_TABLE_CELL_NULL,
+        scope::UI_TABLE_CELL_INT,
+    ]
+    .map(|id| scope_fg(&h, id));
+
+    assert_eq!(
+        (
+            tree_cells(&h, 10),
+            (54..66).map(|x| ink(&h, x, 10)).collect::<Vec<_>>(),
+        ),
+        (
+            ["        shadow enum", "", "Drop(14, 32)", ""].map(String::from),
+            vec![
+                name, name, name, name, punct, number, number, punct, punct, number, number, punct,
+            ],
+        ),
     );
 }
 
@@ -7751,6 +7783,32 @@ fn a_narrow_pixel_tree_cuts_its_columns_at_the_frame() {
     );
 }
 
+/// A tree of records ends each value at its 200 px value column, room for 22
+/// chars at the Ui size, so a longer value keeps 21 chars and U+2026 though
+/// the frame runs on past the column.
+#[test]
+fn a_pixel_tree_s_value_ends_at_its_column_s_end() {
+    let text = r#"[{"a": "abcdefghijklmnopqrstuvwxyz"}, {"a": "b"}]"#;
+    let h = shown_in_pixels("letters.json", text);
+    let (ui, small) = (TypeRole::Ui, TypeRole::Small);
+
+    assert_eq!(
+        tree_runs(&h, Some(2)),
+        [
+            tree_run(&h, 74, ui, false, TREE_KEY, "  a"),
+            tree_run(&h, 310, small, false, TREE_TYPE, "string"),
+            tree_run(
+                &h,
+                478,
+                ui,
+                false,
+                TREE_STRING,
+                "\"abcdefghijklmnopqrst\u{2026}"
+            ),
+        ],
+    );
+}
+
 /// A scrolled pixel tree draws its rows from its scroll under its root row,
 /// which stays on the first body row. With the cursor on the tree's last row
 /// the last body row reads the last record's last key. The viewport counts the
@@ -8022,6 +8080,74 @@ fn a_pixel_tag_with_no_room_after_its_label_is_left_out() {
             ],
         ),
     );
+}
+
+/// A pixel tree draws a tuple variant's value as a run per part, its name in
+/// the variant color, its parentheses and its comma in the null color, and
+/// its numbers in the int color, each at the advance of the chars before it.
+#[test]
+fn a_variant_value_draws_one_run_per_ink() {
+    let mut h = shown_in_pixels("theme.ron", FORMATS_RON);
+    h.type_keys("j j j l");
+    h.snapshot();
+    let [.., left] = frame_inner(&h);
+    let (start, ui) = (px_col(left + 452), h.stoat.theme.type_scale(TypeRole::Ui));
+    let runs: Vec<_> = line_runs(&h, grid_line(&h, 1, Some(6)))
+        .into_iter()
+        .filter(|run| run.0 >= start)
+        .collect();
+    let parts = [
+        (0, TREE_VARIANT, "Drop"),
+        (4, TREE_NULL, "("),
+        (5, CELL_INT, "14"),
+        (7, TREE_NULL, ", "),
+        (9, CELL_INT, "32"),
+        (11, TREE_NULL, ")"),
+    ];
+
+    assert_eq!(
+        runs,
+        parts.map(|(chars, color, text)| {
+            let advance = i16::try_from(text_run::advance_sixteenths(chars, ui))
+                .expect("an advance on screen");
+            (start + advance, color, ui, false, text.to_string())
+        }),
+    );
+}
+
+/// An unfocused pane's pixel tree fades each part of a variant's value toward
+/// the surface as the pane's colors do.
+///
+/// The focused split opens the file in its structured text view, so only the
+/// unfocused pane draws the value in faded colors. The single-pane value test
+/// pins the colors a focused tree draws.
+#[test]
+fn an_unfocused_pixel_tree_fades_a_variant_s_parts_with_its_pane() {
+    let mut h = shown_in_pixels("theme.ron", "Theme(drop: Drop(14, 32))\n");
+    h.stoat.settings.ui_inactive_dim = Some(0.5);
+    h.type_action("SplitDown()");
+    h.snapshot();
+    let [name, punct, number] =
+        [TREE_VARIANT, TREE_NULL, CELL_INT].map(|rgb| dim_rgb(rgb, SURFACE, 0.5));
+    let parts = [
+        ("Drop", name),
+        ("(", punct),
+        ("14", number),
+        (", ", punct),
+        ("32", number),
+        (")", punct),
+    ];
+    let drawn: Vec<(String, [u8; 3])> = placed(&h)
+        .into_iter()
+        .filter_map(|(_, command)| match command {
+            Command::TextRun(run) if parts.contains(&(run.text.as_str(), run.color)) => {
+                Some((run.text, run.color))
+            },
+            _ => None,
+        })
+        .collect();
+
+    assert_eq!(drawn, parts.map(|(text, rgb)| (text.to_string(), rgb)));
 }
 
 /// A lone record's pixel tree leads 8 px and sets its path and type columns

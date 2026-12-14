@@ -2774,6 +2774,7 @@ impl TableState {
                     "\u{2026} {} \u{b7} filter to narrow",
                     counted(more, "more record")
                 ),
+                spans: Vec::new(),
                 path: String::new(),
                 expandable: false,
                 expanded: false,

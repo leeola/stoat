@@ -405,6 +405,13 @@ The typed UI scopes, by group (syntax scopes are open-ended):
   that leaves them unset draws the word in `ui.text` with no box.
   default_dark sets only `ui.table.tree.tag`, its dim text on its subtle
   surface.
+- `ui.table.tree.variant` -- the foreground of a variant's name, such as
+  `Drop` or `Some`, and of the word `None` inside the value of a table
+  view's tree row. A RON variant's or tuple's value draws each other part
+  in the color of its kind, a number in `ui.table.cell.int` and a string in
+  `syntax.string`. Its brackets and commas draw in `ui.table.cell.null`, as
+  does the alias a YAML merge key reads. A theme that leaves it unset draws
+  names in `ui.text`. default_dark draws them in its warning yellow.
 - `ui.table.detail` -- the block under an open row of a table view's grid,
   which lists the fields, elements, and keys of the row's nested values. Its
   background fills the block and its foreground draws the accent along the

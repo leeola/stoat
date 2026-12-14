@@ -1212,6 +1212,13 @@ pub mod scope {
     /// alias or a merge key, with the foreground for its word and the
     /// background for its box.
     pub const UI_TABLE_TREE_TAG_ALIAS: &str = "ui.table.tree.tag.alias";
+    /// The name of a variant, such as `Drop` or `Some`, and the word `None`
+    /// inside the value of a table view's tree row, as its foreground.
+    ///
+    /// The value's other parts read in the styles of their kinds, and its
+    /// punctuation reads in [`UI_TABLE_CELL_NULL`]. A theme that leaves it
+    /// unset draws names in the [`UI_TEXT`] foreground.
+    pub const UI_TABLE_TREE_VARIANT: &str = "ui.table.tree.variant";
     /// The block of an open table row's detail rows, the fields, elements,
     /// and keys of its nested values, with the background that fills the block
     /// and the foreground of the accent along its left.
@@ -3064,6 +3071,16 @@ mod tests {
                 ],
                 [colors(0xabb2bf, 0x333842); 5],
             ],
+        );
+    }
+
+    /// The ermine theme draws a variant's name inside a tree row's value in its
+    /// yellow, and default_dark in its warning yellow.
+    #[test]
+    fn the_shipped_themes_color_a_variant_name() {
+        assert_eq!(
+            shipped_themes().map(|theme| theme.try_get(scope::UI_TABLE_TREE_VARIANT)),
+            [0xe8bd6a, 0xe5c07b].map(|fg| Some(Style::default().fg(rgb(fg)))),
         );
     }
 

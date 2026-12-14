@@ -27,7 +27,7 @@ use stoat_state::{
     editor_view,
     kit::{
         chip::{Chip, ChipKind},
-        shape::{self, Column, PreviewRole, RowTag, TreeRoot, TreeRow},
+        shape::{self, Column, Ink, PreviewRole, RowTag, TreeRoot, TreeRow},
         value::{Kind, Value},
     },
     pane::Pane,
@@ -542,6 +542,7 @@ struct TreeStyles {
     date: Style,
     note: Style,
     recovered: Style,
+    variant: Style,
 }
 
 impl TreeStyles {
@@ -558,6 +559,21 @@ impl TreeStyles {
             date: over(scope::UI_TABLE_CELL_DATE),
             note: over(scope::UI_TABLE_TREE_NOTE),
             recovered: over(scope::UI_DIAGNOSTIC_ERROR),
+            variant: over(scope::UI_TABLE_TREE_VARIANT),
+        }
+    }
+
+    /// The style of a part of a tree row's value by its `ink`.
+    ///
+    /// A variant's name reads in `ui.table.tree.variant`, and punctuation in
+    /// the null style, as a closed record's ellipsis does.
+    fn ink(&self, ink: Ink) -> Style {
+        match ink {
+            Ink::Name => self.variant,
+            Ink::Punct => self.null,
+            Ink::Number => self.number,
+            Ink::String => self.string,
+            Ink::Plain => self.text,
         }
     }
 
@@ -3808,10 +3824,12 @@ fn paint_menu_px(
 /// [`paint_tree`] writes in cells. Its mark and label read at the Ui size,
 /// [`TREE_INDENT_PX`] further in per level of depth and past the root's, its
 /// type and schema note at the Small size, and its value at the Ui size, each
-/// in its [`TreeStyles`] color. The row of a record in a tree of records
-/// leads with its number from 1, as a grid row does, and no other row has
-/// one. A text longer than its column ends in U+2026 at the column's right,
-/// and each color fades as the pane's colors do.
+/// in its [`TreeStyles`] color. A value draws a run per piece [`value_pieces`]
+/// cuts it into, each at the advance of the chars before it. The row of a
+/// record in a tree of records leads with its number from 1, as a grid row
+/// does, and no other row has one. A text longer than its column ends in
+/// U+2026 at the column's right, and each color fades as the pane's colors
+/// do.
 ///
 /// A row that carries a [`TreeRow::tag`], the root's too, draws the tag's
 /// chip after its label by [`paint_tag_px`], when the chip ends inside the
@@ -3957,17 +3975,28 @@ fn paint_tree_px(
         let indent = u32::from(row.depth.saturating_add(head)) * m.px(TREE_INDENT_PX);
         let path_span = path_left + indent..spans[0].end;
         let key = styles.label(state.tree_root, row);
-        let value = styles.value(row.value_kind);
         let note = tree_note(&state.result, row).unwrap_or_default();
 
         let texts = [
             (spans[0].clone(), mark, styles.recovered, small),
             (path_span.clone(), path.as_str(), key, ui),
             (spans[1].clone(), row.kind.as_str(), styles.kind, small),
-            (spans[2].clone(), row.value.as_str(), value, ui),
-            (spans[3].clone(), note.as_str(), styles.note, small),
         ];
         draw_tree_texts(scratch, anchor, &texts, buf, scene);
+
+        let col = m.px_cols(spans[2].start);
+        let room = pixel_rows::chars_within(m.px_cols(spans[2].end).saturating_sub(col), ui);
+        let pieces: Vec<_> = value_pieces(row, room, &styles)
+            .into_iter()
+            .map(|(piece, style)| {
+                let [r, g, b] = fg(style);
+                (piece, style.fg(Color::Rgb(r, g, b)))
+            })
+            .collect();
+        pixel_rows::emit_spans(&pieces, col, ui, anchor, scratch.fallback, buf, scene);
+
+        let notes = [(spans[3].clone(), note.as_str(), styles.note, small)];
+        draw_tree_texts(scratch, anchor, &notes, buf, scene);
         if let Some(tag) = row.tag {
             let chip = (path_span, path.as_str(), tag);
             paint_tag_px(scratch, placed, chip, theme, placer, buf, scene);
@@ -4317,9 +4346,10 @@ fn no_rows_message(result: &TableResult) -> &str {
 /// [`TREE_WIDTHS`], each text one cell in. A row's label is indented two
 /// cells per depth and past the root's, behind a mark of whether it opens,
 /// in the style [`TreeStyles::label`] gives it. Its type reads in small type
-/// in `ui.table.header.type`, and its value in the style of its kind. A row
-/// that a Path Column reads ends in its schema note, in `ui.table.tree.note`
-/// behind a small up triangle.
+/// in `ui.table.header.type`, and its value in the style of its kind, or each
+/// of its [`TreeRow::spans`] in the style of the span's ink, as
+/// [`value_pieces`] cuts it. A row that a Path Column reads ends in its schema
+/// note, in `ui.table.tree.note` behind a small up triangle.
 ///
 /// A row that carries a [`TreeRow::tag`], the root's too, reads the tag's
 /// word one cell after its label in [`tag_style`], when the label, the blank
@@ -4446,9 +4476,11 @@ fn paint_tree(
             scale,
             scene,
         );
-        let value = fitted(&row.value, room(2));
-        let value_style = styles.value(row.value_kind);
-        text::write_str_clipped(buf, at(2), y, &value, value_style, ends[2]);
+        let mut x = at(2);
+        for (piece, style) in value_pieces(row, room(2), &styles) {
+            text::write_str_clipped(buf, x, y, &piece, style, ends[2]);
+            x = x.saturating_add(u16::try_from(piece.chars().count()).unwrap_or(u16::MAX));
+        }
 
         if let Some(note) = tree_note(result, row) {
             let note = fitted(&note, room(3));
@@ -4479,6 +4511,45 @@ fn write_tag(
     let column = |cells: usize| x.saturating_add(u16::try_from(cells).unwrap_or(u16::MAX));
     let style = tag_style(theme, tag);
     text::write_str_clipped(buf, column(start), y, word, style, column(end));
+}
+
+/// The pieces of `row`'s value that fit `room` chars, each in the style it
+/// reads in.
+///
+/// A value with no [`TreeRow::spans`] is one piece in the style of its kind,
+/// and any other a piece per span in the style of the span's ink. A value
+/// longer than `room` keeps its first `room - 1` chars, as [`fitted`] cuts
+/// it, so the U+2026 that ends it takes the style of the piece it lands in,
+/// and the pieces past that one drop.
+fn value_pieces<'a>(
+    row: &'a TreeRow,
+    room: usize,
+    styles: &TreeStyles,
+) -> Vec<(Cow<'a, str>, Style)> {
+    if row.spans.is_empty() {
+        return vec![(fitted(&row.value, room), styles.value(row.value_kind))];
+    }
+
+    let mut start = 0;
+    let pieces = row.spans.iter().filter_map(|span| {
+        let piece = row.value.get(start..span.end)?;
+        start = span.end;
+        Some((piece, styles.ink(span.ink)))
+    });
+    if row.value.chars().count() <= room {
+        return pieces
+            .map(|(piece, style)| (Cow::Borrowed(piece), style))
+            .collect();
+    }
+
+    let fitted = fitted(&row.value, room);
+    let mut cut = fitted.chars();
+    pieces
+        .filter_map(|(piece, style)| {
+            let kept: String = cut.by_ref().take(piece.chars().count()).collect();
+            (!kept.is_empty()).then_some((Cow::Owned(kept), style))
+        })
+        .collect()
 }
 
 /// Where each of the four columns of a tree whose root holds `root` starts,
@@ -6117,15 +6188,21 @@ fn split_at_char(text: &str, chars: usize) -> (&str, &str) {
 #[cfg(test)]
 mod tests {
     use super::{
-        ROW_NUMBER_PAD_PX, TREE_CLOSED, foot_lines, frame_edges, placed_px, write_lead_number,
+        ROW_NUMBER_PAD_PX, TREE_CLOSED, TreeStyles, foot_lines, frame_edges, placed_px,
+        value_pieces, write_lead_number,
     };
-    use ratatui::layout::Rect;
+    use ratatui::{layout::Rect, style::Style};
     use std::borrow::Cow;
     use stoat_state::{
+        app::DEFAULT_KEYMAP,
+        kit::{
+            shape::{Ink, TreeRow, ValueSpan},
+            value::Kind,
+        },
         picker::RowMetrics,
         table::TableBox,
         test_fixture::render_job_list::{M1, M2},
-        theme::FULL_CELL_SCALE,
+        theme::{FULL_CELL_SCALE, Theme},
     };
     use stoat_widgets::text_run;
     use stoatty_protocol::command::Edge;
@@ -6252,5 +6329,97 @@ mod tests {
             ]
             .map(|(text, advance)| (text.to_string(), advance)),
         );
+    }
+
+    /// A value that fits reads a piece per span in the style of its ink, and
+    /// one with no span reads whole in the style of its kind. A value cut
+    /// short keeps its first chars in the styles of their pieces, and the
+    /// U+2026 that ends it takes the style of the piece it lands in, so the
+    /// pieces past that one drop.
+    #[test]
+    fn a_value_reads_a_piece_per_ink_and_a_cut_ends_in_its_piece_s_style() {
+        let (config, _) = stoat_config::parse(DEFAULT_KEYMAP);
+        let theme = Theme::from_config(&config.expect("the shipped config parses"), "ermine_night")
+            .expect("ermine_night loads");
+        let styles = TreeStyles::new(&theme);
+        let pieces = |row: TreeRow, room| -> Vec<(String, Style)> {
+            value_pieces(&row, room, &styles)
+                .into_iter()
+                .map(|(piece, style)| (piece.into_owned(), style))
+                .collect()
+        };
+        let every = tree_row(
+            "Some(\"a\", 1, true)",
+            Kind::Tagged,
+            &[
+                (4, Ink::Name),
+                (5, Ink::Punct),
+                (8, Ink::String),
+                (10, Ink::Punct),
+                (11, Ink::Number),
+                (13, Ink::Punct),
+                (17, Ink::Plain),
+                (18, Ink::Punct),
+            ],
+        );
+        let drop = tree_row(
+            "Drop(14, 32)",
+            Kind::Tagged,
+            &[
+                (4, Ink::Name),
+                (5, Ink::Punct),
+                (7, Ink::Number),
+                (9, Ink::Punct),
+                (11, Ink::Number),
+                (12, Ink::Punct),
+            ],
+        );
+        let string = tree_row("\"abcdef\"", Kind::String, &[]);
+        let piece = |text: &str, style| (text.to_string(), style);
+        let (name, punct, number) = (styles.variant, styles.null, styles.number);
+
+        assert_eq!(
+            [pieces(every, 18), pieces(drop, 7), pieces(string, 4)],
+            [
+                vec![
+                    piece("Some", name),
+                    piece("(", punct),
+                    piece("\"a\"", styles.string),
+                    piece(", ", punct),
+                    piece("1", number),
+                    piece(", ", punct),
+                    piece("true", styles.text),
+                    piece(")", punct),
+                ],
+                vec![
+                    piece("Drop", name),
+                    piece("(", punct),
+                    piece("1\u{2026}", number)
+                ],
+                vec![piece("\"ab\u{2026}", styles.string)],
+            ],
+        );
+    }
+
+    /// A tree row of a value of `kind` that reads `value` in `spans`.
+    fn tree_row(value: &str, kind: Kind, spans: &[(usize, Ink)]) -> TreeRow {
+        TreeRow {
+            depth: 0,
+            label: String::new(),
+            tag: None,
+            kind: String::new(),
+            value: value.to_string(),
+            spans: spans
+                .iter()
+                .map(|&(end, ink)| ValueSpan { end, ink })
+                .collect(),
+            path: String::new(),
+            expandable: false,
+            expanded: false,
+            record: 0,
+            column: None,
+            value_kind: kind,
+            recovered: false,
+        }
     }
 }
