@@ -448,6 +448,33 @@ impl Doc {
         (line, offset(self.text[start..at].chars().count() + 1))
     }
 
+    /// The count of the text's lines.
+    ///
+    /// A line break at the very end of the text ends its last line and opens
+    /// none, so a file saved with a final line break counts the lines an
+    /// editor shows. An empty text has one empty line.
+    pub fn line_count(&self) -> u32 {
+        offset(self.lines.len() - usize::from(self.text.ends_with('\n')))
+    }
+
+    /// The bytes of line `line` of the text, from 1, without its line break.
+    ///
+    /// A `\r\n` break leaves out its `\r` too. Line 0 and a line past
+    /// [`Doc::line_count`] answer `None`.
+    pub fn line_span(&self, line: u32) -> Option<Range<usize>> {
+        if line == 0 || line > self.line_count() {
+            return None;
+        }
+        let index = line as usize - 1;
+        let start = self.lines[index] as usize;
+        let end = self
+            .lines
+            .get(index + 1)
+            .map_or(self.text.len(), |&next| next as usize - 1);
+        let end = end - usize::from(self.text.as_bytes()[start..end].last() == Some(&b'\r'));
+        Some(start..end)
+    }
+
     /// The node at `id` in this document, or `None` for an id past its nodes.
     ///
     /// An id holds only a place in its document, so an id from another
@@ -1790,6 +1817,33 @@ mod tests {
                 Some("52.00"),
                 "52.00".to_string()
             ),
+        );
+    }
+
+    #[test]
+    fn line_spans_leave_out_their_breaks() {
+        let text = "[1,\r\n 2,\n\n 3]\n";
+        let doc = json::read("t.json", Arc::from(text), Dialect::Json);
+        let lines: Vec<Option<&str>> = (0..6)
+            .map(|line| doc.line_span(line).map(|span| &text[span]))
+            .collect();
+
+        assert_eq!(
+            (doc.line_count(), lines),
+            (
+                4,
+                vec![None, Some("[1,"), Some(" 2,"), Some(""), Some(" 3]"), None]
+            ),
+        );
+    }
+
+    #[test]
+    fn a_text_with_no_final_break_counts_its_last_line() {
+        let text = "[1,\n 2]";
+        let doc = json::read("t.json", Arc::from(text), Dialect::Json);
+        assert_eq!(
+            (doc.line_count(), doc.line_span(2).map(|span| &text[span])),
+            (2, Some(" 2]"))
         );
     }
 

@@ -22,10 +22,18 @@ use crate::{
 };
 use ratatui::layout::Rect;
 use slotmap::new_key_type;
-use std::{path::PathBuf, sync::Arc};
+use std::{
+    mem,
+    ops::{Range, RangeInclusive},
+    path::PathBuf,
+    sync::Arc,
+};
 use stoat_kit::{
-    diff::table::{self as table_diff, DiffColumn, RowPair, TableDiff},
-    doc::Doc,
+    diff::{
+        table::{self as table_diff, DiffColumn, RowPair, TableDiff},
+        tree::{self as tree_diff, Change, NodePair, Side as TreeSide, TreeDiff},
+    },
+    doc::{Doc, NodeId},
 };
 use stoat_language::Language;
 use stoat_scheduler::Executor;
@@ -67,7 +75,55 @@ pub struct TableSides {
     pub changes: Vec<usize>,
 }
 
-/// One of the two versions a Table Diff shows side by side.
+/// The two versions of a structured file a Structured Diff draws, each as its
+/// own text, and how their lines align.
+pub struct TreeSides {
+    pub base: Arc<Doc>,
+    pub working: Arc<Doc>,
+    pub diff: TreeDiff,
+    /// The rows the diff draws top to bottom, as [`tree_rows`] aligns them.
+    pub rows: Vec<TreeRow>,
+    /// The diff's changes in row order, as [`tree_rows`] finds them.
+    pub changes: Vec<TreeChange>,
+}
+
+/// A row of a Structured Diff, a line of the base, a line of the working
+/// text, or one of each.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TreeRow {
+    /// The base's line and the working text's line the row shows, each from
+    /// 1, or `None` for a half the row leaves blank.
+    pub lines: [Option<u32>; 2],
+    pub kind: RowKind,
+    /// The bytes of the base's text and of the working text that the row
+    /// tints, each within the row's own line of that side.
+    pub tints: [Vec<Range<usize>>; 2],
+}
+
+/// How the two halves of a Structured Diff's row relate.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RowKind {
+    /// Two lines with nothing tinted, or the line of a side whose text takes
+    /// more lines than the other's for the same nodes.
+    Same,
+    /// Two lines with a changed value or a moved separator tinted on either.
+    Tinted,
+    /// A working line that an entry only the working text holds owns.
+    Added,
+    /// A base line that an entry only the base holds owns.
+    Removed,
+}
+
+/// A change of a Structured Diff, which the change walk lands on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TreeChange {
+    /// The row the change's entry starts on.
+    pub row: usize,
+    /// The changed pair, as an index into [`TreeDiff::pairs`].
+    pub pair: usize,
+}
+
+/// One of the two versions a data diff shows side by side.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Side {
     /// The version the diff measures against, drawn on the left.
@@ -144,6 +200,16 @@ struct DiffJob {
     working: Rope,
     format: SourceFormat,
     yaml: Option<Arc<Language>>,
+}
+
+/// What [`tree_rows`] marks on each line of one side's text, by the line's
+/// number from 1.
+struct LineMarks {
+    /// Whether an added or removed entry owns the line, so that the line
+    /// stands alone in its row.
+    lone: Vec<bool>,
+    /// The bytes the line tints.
+    tints: Vec<Vec<Range<usize>>>,
 }
 
 impl TableSides {
@@ -227,6 +293,33 @@ impl TableSides {
                     .clamp(table::MIN_WIDTH, table::MAX_WIDTH)
             })
             .collect()
+    }
+}
+
+impl TreeSides {
+    /// The diff of `base` and `working`, two versions of one structured file,
+    /// with its lines aligned into rows and its changes found.
+    pub fn new(base: Arc<Doc>, working: Arc<Doc>) -> Self {
+        let diff = tree_diff::diff(&base, &working);
+        let (rows, changes) = tree_rows(&base, &working, &diff);
+        Self {
+            base,
+            working,
+            diff,
+            rows,
+            changes,
+        }
+    }
+}
+
+impl Side {
+    /// The side's place in a pair of halves, such as [`TreeRow::lines`], the
+    /// base's first.
+    pub fn index(self) -> usize {
+        match self {
+            Side::Base => 0,
+            Side::Working => 1,
+        }
     }
 }
 
@@ -446,6 +539,57 @@ impl DiffJob {
     }
 }
 
+impl LineMarks {
+    /// Marks for the lines of `doc`, with no line lone and none tinted.
+    fn new(doc: &Arc<Doc>) -> Self {
+        let lines = doc.line_count() as usize + 1;
+        Self {
+            lone: vec![false; lines],
+            tints: vec![Vec::new(); lines],
+        }
+    }
+
+    /// Mark the lines of `entry`, bytes of `doc`, lone when the entry owns
+    /// them, and else tint the entry.
+    ///
+    /// An entry owns its lines when only blank space precedes its first byte
+    /// on its line and only blank space follows its last.
+    fn own_or_tint(&mut self, doc: &Doc, entry: Range<usize>) {
+        let lines = lines_of(doc, &entry);
+        let text = doc.text();
+        let blank =
+            |bytes: Range<usize>| text.get(bytes).is_some_and(|text| text.trim().is_empty());
+        let owned = match (doc.line_span(*lines.start()), doc.line_span(*lines.end())) {
+            (Some(first), Some(last)) => {
+                blank(first.start..entry.start) && blank(entry.end.min(last.end)..last.end)
+            },
+            _ => false,
+        };
+
+        if !owned {
+            self.tint(doc, entry);
+            return;
+        }
+        for line in lines {
+            self.lone[line as usize] = true;
+        }
+    }
+
+    /// Tint `bytes` of `doc`, split at each line's end so that each line holds
+    /// the part on it, its line break left out.
+    fn tint(&mut self, doc: &Doc, bytes: Range<usize>) {
+        for line in lines_of(doc, &bytes) {
+            let Some(span) = doc.line_span(line) else {
+                continue;
+            };
+            let part = bytes.start.max(span.start)..bytes.end.min(span.end);
+            if part.start < part.end {
+                self.tints[line as usize].push(part);
+            }
+        }
+    }
+}
+
 /// Close the data diff that pane `pane_id` shows and put back the view it
 /// covered, answering whether the pane showed one.
 ///
@@ -565,6 +709,40 @@ pub fn pump_data_diffs(stoat: &mut Stoat) -> bool {
     moved
 }
 
+/// The rows of a Structured Diff of `base` and `working`, whose nodes `diff`
+/// pairs, and the diff's changes in row order.
+///
+/// Each side prints its own lines in order. A line that an added or removed
+/// entry owns, with only blank space beside the entry, stands alone in its row
+/// across from a blank half, a removed line before an added one at one place.
+/// Every other line pairs with a line of the other side. The two sides align
+/// on the head lines of the pairs that hold a node on each, a head line being
+/// the line an entry starts on. A pair whose head lines do not both stand
+/// below the last aligned ones aligns nothing, so keys that moved inside an
+/// object leave the later rows aligned.
+///
+/// A row tints a changed value on both sides, a separator that only one side
+/// has after a pair's node, and an added or removed entry that shares its
+/// lines. A tint over several lines splits at each line's end.
+///
+/// A change is an added, removed, or changed pair, at the first row that holds
+/// a head line of the pair. Two changes on one row keep the diff's order.
+pub fn tree_rows(
+    base: &Arc<Doc>,
+    working: &Arc<Doc>,
+    diff: &TreeDiff,
+) -> (Vec<TreeRow>, Vec<TreeChange>) {
+    let docs = [base, working];
+    let mut marks = docs.map(LineMarks::new);
+    for pair in &diff.pairs {
+        mark_pair(pair, docs, &mut marks);
+    }
+
+    let rows = align(&anchors(docs, diff), marks);
+    let changes = tree_changes(docs, diff, &rows);
+    (rows, changes)
+}
+
 /// The text of the cell at `column` of record `record` of `doc`, empty for a
 /// record too short to hold one.
 ///
@@ -579,16 +757,371 @@ fn cell_text(doc: &Arc<Doc>, record: usize, column: usize) -> &str {
         .unwrap_or_default()
 }
 
+/// Mark on `marks` the lines that `pair`'s lone node owns and the bytes the
+/// pair tints, in the text of each side's document of `docs`.
+fn mark_pair(pair: &NodePair, docs: [&Arc<Doc>; 2], marks: &mut [LineMarks; 2]) {
+    let node_on = |side: Side| {
+        let id = [pair.base, pair.working][side.index()]?;
+        docs[side.index()].get(id)
+    };
+    let lone = match pair.change {
+        Change::Added => Some(Side::Working),
+        Change::Removed => Some(Side::Base),
+        Change::Same | Change::Value | Change::Inside => None,
+    };
+    if let Some(side) = lone
+        && let Some(node) = node_on(side)
+    {
+        marks[side.index()].own_or_tint(docs[side.index()], node.entry_span());
+    }
+
+    if pair.change == Change::Value {
+        for side in [Side::Base, Side::Working] {
+            if let Some(node) = node_on(side) {
+                marks[side.index()].tint(docs[side.index()], node.span());
+            }
+        }
+    }
+
+    let comma = pair.comma.map(|side| match side {
+        TreeSide::Base => Side::Base,
+        TreeSide::Working => Side::Working,
+    });
+    if let Some(side) = comma
+        && let Some(separator) = node_on(side).and_then(|node| node.separator())
+    {
+        marks[side.index()].tint(docs[side.index()], separator);
+    }
+}
+
+/// The line pairs, base then working, that align the two sides of `diff`,
+/// each below the one before on both sides, then the line past each side's
+/// last.
+///
+/// Each but the last is the pair of head lines of a pair that holds a node on
+/// both sides.
+fn anchors(docs: [&Arc<Doc>; 2], diff: &TreeDiff) -> Vec<[u32; 2]> {
+    let mut anchors: Vec<[u32; 2]> = Vec::new();
+    for pair in &diff.pairs {
+        let (Some(base), Some(working)) = (
+            head_line(docs[0], pair.base),
+            head_line(docs[1], pair.working),
+        ) else {
+            continue;
+        };
+        if anchors
+            .last()
+            .is_none_or(|last| base > last[0] && working > last[1])
+        {
+            anchors.push([base, working]);
+        }
+    }
+    anchors.push(docs.map(|doc| doc.line_count() + 1));
+    anchors
+}
+
+/// The line, from 1, that node `id` of `doc` starts its entry on, its key's
+/// line where it has a key.
+fn head_line(doc: &Arc<Doc>, id: Option<NodeId>) -> Option<u32> {
+    let node = doc.get(id?)?;
+    Some(doc.position(node.entry_span().start).0)
+}
+
+/// The rows that print each side's lines in order, aligned on `anchors`, with
+/// the lone lines and the tints of `marks`.
+///
+/// Up to each anchor a lone base line takes a row of its own, then a lone
+/// working line, then a line of each side pairs while both sides fall short
+/// of the anchor, and the side still short finishes alone.
+fn align(anchors: &[[u32; 2]], mut marks: [LineMarks; 2]) -> Vec<TreeRow> {
+    let mut rows = Vec::new();
+    let (mut base, mut working) = (1, 1);
+    for &[to_base, to_working] in anchors {
+        while base < to_base || working < to_working {
+            let short = [base < to_base, working < to_working];
+            let (lines, kind) = if short[0] && marks[0].lone[base as usize] {
+                ([Some(base), None], RowKind::Removed)
+            } else if short[1] && marks[1].lone[working as usize] {
+                ([None, Some(working)], RowKind::Added)
+            } else {
+                let lines = [short[0].then_some(base), short[1].then_some(working)];
+                (lines, RowKind::Same)
+            };
+
+            let tints = [0, 1].map(|side| {
+                lines[side].map_or_else(Vec::new, |line| {
+                    mem::take(&mut marks[side].tints[line as usize])
+                })
+            });
+            let paired = lines.iter().all(Option::is_some);
+            let kind = match kind {
+                RowKind::Same if paired && tints.iter().any(|tints| !tints.is_empty()) => {
+                    RowKind::Tinted
+                },
+                kind => kind,
+            };
+
+            base += u32::from(lines[0].is_some());
+            working += u32::from(lines[1].is_some());
+            rows.push(TreeRow { lines, kind, tints });
+        }
+    }
+    rows
+}
+
+/// The added, removed, and changed pairs of `diff`, each at the first of
+/// `rows` that holds a head line of the pair, in row order.
+fn tree_changes(docs: [&Arc<Doc>; 2], diff: &TreeDiff, rows: &[TreeRow]) -> Vec<TreeChange> {
+    let mut row_of = docs.map(|doc| vec![None; doc.line_count() as usize + 1]);
+    for (index, row) in rows.iter().enumerate() {
+        for (side, line) in row.lines.iter().enumerate() {
+            if let Some(line) = line {
+                row_of[side][*line as usize] = Some(index);
+            }
+        }
+    }
+
+    let mut changes: Vec<TreeChange> = diff
+        .pairs
+        .iter()
+        .enumerate()
+        .filter(|(_, pair)| matches!(pair.change, Change::Added | Change::Removed | Change::Value))
+        .filter_map(|(index, pair)| {
+            let heads = [pair.base, pair.working]
+                .into_iter()
+                .zip(docs)
+                .map(|(id, doc)| head_line(doc, id));
+            let row = heads
+                .zip(&row_of)
+                .filter_map(|(line, rows)| *rows.get(line? as usize)?)
+                .min()?;
+            Some(TreeChange { row, pair: index })
+        })
+        .collect();
+    changes.sort_by_key(|change| change.row);
+    changes
+}
+
+/// The lines of `doc` that `bytes` stand on, from its first byte's to its
+/// last's.
+fn lines_of(doc: &Doc, bytes: &Range<usize>) -> RangeInclusive<u32> {
+    let last = bytes.end.saturating_sub(1).max(bytes.start);
+    doc.position(bytes.start).0..=doc.position(last).0
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{DataDiffBody, DiffJob};
+    use super::{DataDiffBody, DiffJob, RowKind, TreeChange, TreeRow, TreeSides};
     use crate::{
         host::FakeGit,
-        table::SourceFormat,
-        test_fixture::table::{SALES_HEAD, SALES_WORK},
+        table::{self, SourceFormat},
+        test_fixture::table::{SALES_HEAD, SALES_WORK, SETTINGS_HEAD, SETTINGS_WORK},
     };
-    use std::{path::PathBuf, sync::Arc};
+    use std::{ops::Range, path::PathBuf, sync::Arc};
     use stoat_text::Rope;
+
+    /// The Structured Diff of `head` and `work`, two JSON texts of one file.
+    fn json_sides(head: &str, work: &str) -> TreeSides {
+        let read = |text: &str| {
+            table::read_doc("settings.json", Arc::from(text), SourceFormat::Json, None)
+                .expect("a JSON text always reads")
+        };
+        TreeSides::new(read(head), read(work))
+    }
+
+    /// The indexes of the rows of `sides` of `kind`.
+    fn rows_of(sides: &TreeSides, kind: RowKind) -> Vec<usize> {
+        let rows = sides.rows.iter().enumerate();
+        rows.filter(|(_, row)| row.kind == kind)
+            .map(|(index, _)| index)
+            .collect()
+    }
+
+    /// The bytes of the last comma on line `line`, from 1, of `text`.
+    fn last_comma(text: &str, line: usize) -> Range<usize> {
+        let start: usize = text
+            .split_inclusive('\n')
+            .take(line - 1)
+            .map(str::len)
+            .sum();
+        let shown = text[start..].lines().next().expect("the line");
+        let at = start + shown.rfind(',').expect("a comma on the line");
+        at..at + 1
+    }
+
+    /// A row of `kind` that shows `lines` and tints the bytes of each side's
+    /// `(start, end)` spans in `tints`.
+    fn row(lines: [Option<u32>; 2], kind: RowKind, tints: [&[(usize, usize)]; 2]) -> TreeRow {
+        let tints = tints.map(|spans| spans.iter().map(|&(start, end)| start..end).collect());
+        TreeRow { lines, kind, tints }
+    }
+
+    /// A row of [`RowKind::Same`] that shows `lines` and tints nothing.
+    fn same(lines: [Option<u32>; 2]) -> TreeRow {
+        row(lines, RowKind::Same, [&[], &[]])
+    }
+
+    #[test]
+    fn rows_align_the_board_s_settings() {
+        let sides = json_sides(SETTINGS_HEAD, SETTINGS_WORK);
+        let lines: Vec<[Option<u32>; 2]> = sides.rows.iter().map(|row| row.lines).collect();
+        let kinds = [RowKind::Tinted, RowKind::Added, RowKind::Removed];
+
+        let mut aligned: Vec<[Option<u32>; 2]> =
+            (1..=14).map(|line| [Some(line), Some(line)]).collect();
+        aligned.extend([
+            [Some(15), None],
+            [None, Some(15)],
+            [Some(16), Some(16)],
+            [Some(17), Some(17)],
+            [Some(18), Some(18)],
+            [None, Some(19)],
+            [Some(19), Some(20)],
+            [Some(20), None],
+            [Some(21), Some(21)],
+        ]);
+        assert_eq!(
+            (lines, kinds.map(|kind| rows_of(&sides, kind))),
+            (aligned, [vec![3, 13, 18, 20], vec![15, 19], vec![14, 21]]),
+        );
+    }
+
+    #[test]
+    fn a_moved_comma_is_a_tint_and_no_change() {
+        let sides = json_sides(SETTINGS_HEAD, SETTINGS_WORK);
+        let change = |row, pair| TreeChange { row, pair };
+        assert_eq!(
+            (
+                sides.rows[18].tints.clone(),
+                sides.rows[20].tints.clone(),
+                sides.changes
+            ),
+            (
+                [Vec::new(), vec![last_comma(SETTINGS_WORK, 18)]],
+                [vec![last_comma(SETTINGS_HEAD, 19)], Vec::new()],
+                vec![
+                    change(3, 3),
+                    change(13, 14),
+                    change(14, 16),
+                    change(15, 17),
+                    change(19, 20),
+                    change(21, 21),
+                ],
+            ),
+        );
+    }
+
+    #[test]
+    fn an_inline_added_entry_tints_its_span() {
+        let diffed = |work: &str| {
+            let sides = json_sides("{\n  \"a\": 1\n}\n", work);
+            (sides.rows, sides.changes)
+        };
+        let shared = |tints: &[(usize, usize)], pair| {
+            let rows = vec![
+                same([Some(1), Some(1)]),
+                row([Some(2), Some(2)], RowKind::Tinted, [&[], tints]),
+                same([Some(3), Some(3)]),
+            ];
+            (rows, vec![TreeChange { row: 1, pair }])
+        };
+        assert_eq!(
+            [
+                diffed("{\n  \"a\": 1, \"b\": 2\n}\n"),
+                diffed("{\n  \"b\": 2, \"a\": 1\n}\n"),
+            ],
+            [shared(&[(10, 11), (12, 18)], 2), shared(&[(4, 11)], 1)],
+        );
+    }
+
+    #[test]
+    fn a_reflowed_value_keeps_later_rows_aligned() {
+        let head = "{\n  \"a\": [1, 2, 3],\n  \"b\": true\n}\n";
+        let work = "{\n  \"a\": [1,\n    2,\n    3],\n  \"b\": true\n}\n";
+        let sides = json_sides(head, work);
+        assert_eq!(
+            (sides.rows, sides.changes),
+            (
+                vec![
+                    same([Some(1), Some(1)]),
+                    same([Some(2), Some(2)]),
+                    same([None, Some(3)]),
+                    same([None, Some(4)]),
+                    same([Some(3), Some(5)]),
+                    same([Some(4), Some(6)]),
+                ],
+                Vec::new(),
+            ),
+        );
+    }
+
+    #[test]
+    fn reordered_keys_tint_on_their_own_lines() {
+        let head = "{\n  \"a\": 1,\n  \"b\": 2,\n  \"c\": 3\n}\n";
+        let work = "{\n  \"b\": 20,\n  \"a\": 10,\n  \"c\": 3\n}\n";
+        let sides = json_sides(head, work);
+        assert_eq!(
+            (sides.rows, sides.changes),
+            (
+                vec![
+                    same([Some(1), Some(1)]),
+                    row([Some(2), None], RowKind::Same, [&[(9, 10)], &[]]),
+                    row(
+                        [Some(3), Some(2)],
+                        RowKind::Tinted,
+                        [&[(19, 20)], &[(9, 11)]]
+                    ),
+                    row([None, Some(3)], RowKind::Same, [&[], &[(20, 22)]]),
+                    same([Some(4), Some(4)]),
+                    same([Some(5), Some(5)]),
+                ],
+                vec![
+                    TreeChange { row: 1, pair: 2 },
+                    TreeChange { row: 2, pair: 1 }
+                ],
+            ),
+        );
+    }
+
+    #[test]
+    fn a_value_over_several_lines_tints_each_line() {
+        let sides = json_sides("{\n  \"x\": 1\n}\n", "{\n  \"x\": [\n\n    1\n  ]\n}\n");
+        assert_eq!(
+            (sides.rows, sides.changes),
+            (
+                vec![
+                    same([Some(1), Some(1)]),
+                    row(
+                        [Some(2), Some(2)],
+                        RowKind::Tinted,
+                        [&[(9, 10)], &[(9, 10)]]
+                    ),
+                    same([Some(3), Some(3)]),
+                    row([None, Some(4)], RowKind::Same, [&[], &[(12, 17)]]),
+                    row([None, Some(5)], RowKind::Same, [&[], &[(18, 21)]]),
+                    same([None, Some(6)]),
+                ],
+                vec![TreeChange { row: 1, pair: 1 }],
+            ),
+        );
+    }
+
+    #[test]
+    fn a_value_below_its_key_aligns_on_the_key() {
+        let head = "{\n  \"a\": 1,\n  \"b\": 2\n}\n";
+        let work = "{\n  \"a\":\n    1,\n  \"b\": 2\n}\n";
+        let sides = json_sides(head, work);
+        assert_eq!(
+            sides.rows,
+            [
+                same([Some(1), Some(1)]),
+                same([Some(2), Some(2)]),
+                same([None, Some(3)]),
+                same([Some(3), Some(4)]),
+                same([Some(4), Some(5)]),
+            ],
+        );
+    }
 
     #[test]
     fn compute_matches_rows_on_the_key() {
