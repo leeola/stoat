@@ -1,3 +1,4 @@
+use crossterm::event::{MouseButton, MouseEventKind};
 use ratatui::{buffer::Buffer, layout::Rect, style::Color};
 use std::{
     ops::Range,
@@ -13,12 +14,12 @@ use stoat::{
     buffer::BufferId,
     data_diff::{self, DataDiffBody},
     data_view::Presentation,
-    minimap::{EdgeClass, SINGLE_MINIMAP_STRIP_ID, emit},
+    minimap::{EdgeClass, MinimapDrag, SINGLE_MINIMAP_STRIP_ID, emit},
     pane::{Axis, DockPanel, DockSide, DockVisibility, FocusTarget, View},
     render::{TypeScale, review},
     table::TABLE_RUN_DEBOUNCE,
     test_fixture::{
-        apply_minimap, drain_apc, minimap_declarations,
+        apply_minimap, drain_apc, minimap_declarations, mouse_event,
         table::{SALES_HEAD, SALES_WORK},
     },
     test_harness::TestHarness,
@@ -32,7 +33,7 @@ use stoat_widgets::text_run;
 use stoatty_protocol::{
     INK_PROTOCOL,
     command::{Command, Edge, MinimapRun, PanelCommand, decode_stream},
-    window_ipc::{MouseButton, MouseKind, WindowIpcEvent},
+    window_ipc::{MouseButton as IpcMouseButton, MouseKind, WindowIpcEvent},
 };
 use tokio::sync::mpsc::{self, UnboundedReceiver};
 
@@ -758,6 +759,25 @@ fn drops(commands: &[Command]) -> Vec<u32> {
         .collect()
 }
 
+/// [`SALES_HEAD`] with 580 rows added after its 20, so its diff against HEAD
+/// holds 600 pairs.
+fn long_sales() -> String {
+    let added: String = (10261..10841)
+        .map(|order| format!("{order},2026-10-01,west,stoat tee,1,24.00,ada\n"))
+        .collect();
+    format!("{SALES_HEAD}{added}")
+}
+
+/// The focused diff's cursor pair after a left press at column `x` of row
+/// `y` and its release.
+fn press_at(h: &mut TestHarness, x: u16, y: u16) -> usize {
+    h.stoat
+        .update(mouse_event(MouseEventKind::Down(MouseButton::Left), x, y));
+    h.stoat
+        .update(mouse_event(MouseEventKind::Up(MouseButton::Left), x, y));
+    place(h).0.0
+}
+
 /// The columns of the divider in the one rendered row that holds `text`.
 fn divider_columns(h: &mut TestHarness, text: &str) -> Vec<usize> {
     let rows = rows_with(h, text);
@@ -1203,7 +1223,12 @@ fn the_walk_keys_bind_outside_a_repository() {
 #[test]
 fn the_side_buttons_walk_the_changes() {
     let mut h = drawn_diff(160, 40);
-    let cursors = [MouseButton::Back, MouseButton::Back, MouseButton::Forward].map(|button| {
+    let cursors = [
+        IpcMouseButton::Back,
+        IpcMouseButton::Back,
+        IpcMouseButton::Forward,
+    ]
+    .map(|button| {
         h.stoat
             .handle_window_ipc(WindowIpc::Event(WindowIpcEvent::Mouse {
                 window: 0,
@@ -2222,10 +2247,7 @@ fn a_landed_read_replaces_the_strip_s_lines() {
 fn a_long_diff_keeps_frames_coming_until_its_strip_fills() {
     let (mut h, mut rx) = diff_on_stoatty(160, 40, MinimapMode::PerPane);
     let _ = frame(&mut h, &mut rx);
-    let added: String = (10261..10841)
-        .map(|order| format!("{order},2026-10-01,west,stoat tee,1,24.00,ada\n"))
-        .collect();
-    set_text(&h, &format!("{SALES_HEAD}{added}"));
+    set_text(&h, &long_sales());
     h.settle();
     {
         let id = h.stoat.active_workspace().focused_data_diff_id();
@@ -2401,5 +2423,88 @@ fn a_pixel_diff_ends_where_its_strip_starts() {
                 vec![(0, 45, width, 1), ((width - 1) / 2, 0, 1, m.size[1])],
             ],
         ),
+    );
+}
+
+/// A press on the strip puts the cursor on the pair that the pressed cell
+/// points at, keeps its column, and scrolls the pair into view. Each cell
+/// spans six of the strip's lines and points at its middle one, so the first
+/// three cells land on pairs 3, 9, and 15, and the last cell on the last pair.
+#[test]
+fn a_press_on_the_strip_lands_the_cursor_on_that_pair() {
+    let mut h = drawn_diff_with(160, 12, MinimapMode::PerPane);
+    h.type_keys("l l");
+    let strip = strip_rect(&h).expect("a strip");
+    let cells = [strip.y, strip.y + 1, strip.y + 2, strip.bottom() - 1];
+    let pairs = cells.map(|y| press_at(&mut h, strip.x, y));
+
+    assert_eq!((pairs, place(&h)), ([3, 9, 15, 21], ((21, 2), 13, 9)));
+}
+
+/// A diff longer than the strip slides the strip's window with the scroll, as
+/// the strip the terminal draws does, so a press resolves against the window
+/// the scroll puts on the strip. At the last page of 600 pairs the strip's 11
+/// cells show the last 66 pairs from 534, and its first cell points at 537.
+#[test]
+fn a_long_diff_scrubs_against_its_sliding_strip() {
+    let mut h = drawn_diff_with(160, 12, MinimapMode::PerPane);
+    set_text(&h, &long_sales());
+    h.settle();
+    h.type_keys("G");
+    h.snapshot();
+    let strip = strip_rect(&h).expect("a strip");
+    let pressed = press_at(&mut h, strip.x, strip.y);
+
+    assert_eq!(
+        (strip.height, pressed, place(&h)),
+        (11, 537, ((537, 0), 537, 9))
+    );
+}
+
+/// A drag after a press on the strip moves the cursor with the pointer, and
+/// the release ends the scrub.
+#[test]
+fn a_drag_follows_the_pointer() {
+    let mut h = drawn_diff_with(160, 12, MinimapMode::PerPane);
+    let strip = strip_rect(&h).expect("a strip");
+    let id = h
+        .stoat
+        .active_workspace()
+        .focused_data_diff_id()
+        .expect("a focused data diff");
+    let gesture = [
+        (MouseEventKind::Down(MouseButton::Left), strip.y),
+        (MouseEventKind::Drag(MouseButton::Left), strip.bottom() - 1),
+        (MouseEventKind::Up(MouseButton::Left), strip.bottom() - 1),
+    ]
+    .map(|(kind, y)| {
+        h.stoat.update(mouse_event(kind, strip.x, y));
+        (place(&h).0.0, h.stoat.minimap_drag)
+    });
+
+    let drag = Some(MinimapDrag::DataDiff(id));
+    assert_eq!(gesture, [(3, drag), (21, drag), (21, None)]);
+}
+
+/// The single band scrubs a focused table diff, as it scrubs a focused
+/// editor.
+#[test]
+fn the_band_scrubs_a_focused_table_diff() {
+    let mut h = drawn_diff_with(160, 12, MinimapMode::Single);
+    let band = h.stoat.single_minimap_rect.expect("the band");
+    let id = h
+        .stoat
+        .active_workspace()
+        .focused_data_diff_id()
+        .expect("a focused data diff");
+    h.stoat.update(mouse_event(
+        MouseEventKind::Down(MouseButton::Left),
+        band.x,
+        band.y + 1,
+    ));
+
+    assert_eq!(
+        (place(&h).0, h.stoat.minimap_drag),
+        ((9, 0), Some(MinimapDrag::DataDiff(id))),
     );
 }

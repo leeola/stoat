@@ -18,6 +18,7 @@ use crate::{
     buffer::BufferId,
     commit_preview,
     conflict_session::ConflictHover,
+    data_diff::DataDiffId,
     data_view::{DataKind, Presentation},
     diff_changes,
     diff_changes::{DiffChangesId, DiffChangesState},
@@ -1317,9 +1318,10 @@ pub(crate) fn apply_focused_pane_mouse(
 /// `Some` when the event is consumed, and `None` when it falls through to
 /// focus and the text-area handlers.
 ///
-/// Once a press arms [`Stoat::minimap_drag`], every drag re-scrubs the named
-/// editor or changes view and the release clears the field, so the strip owns
-/// the pointer for the whole gesture and the text area never sees it.
+/// Once a press arms [`Stoat::minimap_drag`], every drag re-scrubs the drag's
+/// editor, changes view, or data diff and the release clears the field, so the
+/// strip owns the pointer for the whole gesture and the text area never sees
+/// it.
 fn handle_minimap_mouse(stoat: &mut Stoat, mouse: MouseEvent) -> Option<UpdateEffect> {
     if let Some(drag) = stoat.minimap_drag {
         match mouse.kind {
@@ -1336,20 +1338,19 @@ fn handle_minimap_mouse(stoat: &mut Stoat, mouse: MouseEvent) -> Option<UpdateEf
 
     if let MouseEventKind::Down(MouseButton::Left) = mouse.kind {
         let pos = Position::new(mouse.column, mouse.row);
-        // Single mode has one shared band that scrubs the changes view or the
-        // editor of the pane it tracks. Per-pane mode walks the panes to find
-        // the strip under the click.
+        // Single mode has one shared band that scrubs the changes view, the
+        // data diff, or the editor of the pane it tracks. Per-pane mode walks
+        // the panes to find the strip under the click.
         let hit = if stoat.minimap_mode() == MinimapMode::Single {
             stoat
                 .single_minimap_rect
                 .filter(|band| band.contains(pos))
                 .and_then(|_| {
                     let ws = stoat.active_workspace();
-                    match (ws.band_diff_changes_id(), ws.band_editor_id()) {
-                        (Some(id), _) => Some(MinimapDrag::DiffChanges(id)),
-                        (None, Some(editor_id)) => Some(MinimapDrag::Editor(editor_id)),
-                        (None, None) => None,
-                    }
+                    ws.band_diff_changes_id()
+                        .map(MinimapDrag::DiffChanges)
+                        .or_else(|| ws.band_data_diff_id().map(MinimapDrag::DataDiff))
+                        .or_else(|| ws.band_editor_id().map(MinimapDrag::Editor))
                 })
         } else {
             // A float over a strip covers it, so a strip is pressed only where
@@ -1368,6 +1369,10 @@ fn handle_minimap_mouse(stoat: &mut Stoat, mouse: MouseEvent) -> Option<UpdateEf
                     View::DiffChanges(id) => (
                         MinimapDrag::DiffChanges(id),
                         ws.diff_changes_views.get(id)?.minimap_rect?,
+                    ),
+                    View::DataDiff(id) => (
+                        MinimapDrag::DataDiff(id),
+                        ws.data_diffs.get(id)?.minimap_rect?,
                     ),
                     _ => return None,
                 };
@@ -1388,8 +1393,8 @@ fn handle_minimap_mouse(stoat: &mut Stoat, mouse: MouseEvent) -> Option<UpdateEf
 }
 
 /// Resolve the minimap band `drag` scrubs against. In single mode this is the
-/// shared window-right band, otherwise the editor's or the changes view's own
-/// per-pane strip rect.
+/// shared window-right band, otherwise the editor's, the changes view's, or the
+/// data diff's own per-pane strip rect.
 fn minimap_strip_for(stoat: &Stoat, drag: MinimapDrag) -> Option<Rect> {
     if stoat.minimap_mode() == MinimapMode::Single {
         return stoat.single_minimap_rect;
@@ -1402,6 +1407,7 @@ fn minimap_strip_for(stoat: &Stoat, drag: MinimapDrag) -> Option<Rect> {
         MinimapDrag::DiffChanges(id) | MinimapDrag::DiffChangesRail(id) => {
             ws.diff_changes_views.get(id)?.minimap_rect
         },
+        MinimapDrag::DataDiff(id) => ws.data_diffs.get(id)?.minimap_rect,
     }
 }
 
@@ -1415,6 +1421,7 @@ fn scrub_minimap(stoat: &mut Stoat, drag: MinimapDrag, strip: Rect, screen_row: 
         MinimapDrag::DiffChangesRail(id) => {
             scrub_minimap_diff_changes_rail(stoat, id, strip, screen_row)
         },
+        MinimapDrag::DataDiff(id) => scrub_minimap_data_diff(stoat, id, strip, screen_row),
     }
 }
 
@@ -1511,7 +1518,7 @@ fn rail_drag(stoat: &Stoat, drag: MinimapDrag, strip: Rect, column: u16) -> Mini
             .get(&stoat.active_workspace)
             .map(|strip| strip.density)
             .filter(|density| density.tier != Tier::Line),
-        MinimapDrag::Rail(_) | MinimapDrag::DiffChangesRail(_) => None,
+        MinimapDrag::Rail(_) | MinimapDrag::DiffChangesRail(_) | MinimapDrag::DataDiff(_) => None,
     };
     let railed = density.is_some_and(|density| !density.fits);
     if !railed || strip.width < 2 || column != strip.x + strip.width - 1 {
@@ -1520,7 +1527,7 @@ fn rail_drag(stoat: &Stoat, drag: MinimapDrag, strip: Rect, column: u16) -> Mini
     match drag {
         MinimapDrag::Editor(editor_id) => MinimapDrag::Rail(editor_id),
         MinimapDrag::DiffChanges(id) => MinimapDrag::DiffChangesRail(id),
-        MinimapDrag::Rail(_) | MinimapDrag::DiffChangesRail(_) => drag,
+        MinimapDrag::Rail(_) | MinimapDrag::DiffChangesRail(_) | MinimapDrag::DataDiff(_) => drag,
     }
 }
 
@@ -1706,6 +1713,30 @@ fn land_on_stack_row(
     state.scroll = row
         .saturating_sub(state.viewport_rows / 2)
         .min(total.saturating_sub(state.viewport_rows));
+}
+
+/// Put data diff `id`'s cursor on the row pair that the `strip` cell under
+/// `screen_row` points at, and scroll that pair into view.
+///
+/// The strip holds one line per pair under the thumb of the pairs the body
+/// shows, so the cell resolves in pairs against the window the terminal drew.
+/// The cursor keeps its column.
+fn scrub_minimap_data_diff(stoat: &mut Stoat, id: DataDiffId, strip: Rect, screen_row: u16) {
+    let ws = &mut stoat.workspaces[stoat.active_workspace];
+    let Some(state) = ws.data_diffs.get_mut(id) else {
+        return;
+    };
+
+    let (top, visible) = state.strip_window();
+    let target = minimap::click_target_line(
+        strip.height,
+        LINES_PER_CELL,
+        screen_row.saturating_sub(strip.y),
+        state.row_count() as f32,
+        top,
+        visible as f32,
+    );
+    state.cursor_to(Some(target as usize), None);
 }
 
 /// Claims a button press on the tab bar's rows, switching to the tab under a

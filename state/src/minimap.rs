@@ -11,6 +11,7 @@
 //! lines.
 
 use crate::{
+    data_diff::DataDiffId,
     diff_changes::DiffChangesId,
     display_map::{highlights::HighlightStyleId, syntax_theme::SyntaxStyles},
     editor_state::EditorId,
@@ -1937,6 +1938,8 @@ pub enum MinimapDrag {
     Editor(EditorId),
     /// A changes view, whose cursor lands on the row under the pointer.
     DiffChanges(DiffChangesId),
+    /// A data diff, whose cursor lands on the row pair under the pointer.
+    DataDiff(DataDiffId),
     /// An editor's Coverage Rail, whose press eases the viewport to the line
     /// the rail shows under the pointer, at the rail's fold.
     Rail(EditorId),
