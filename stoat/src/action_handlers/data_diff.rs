@@ -123,7 +123,11 @@ pub(super) fn show_data_diff(stoat: &mut Stoat) -> bool {
     true
 }
 
-/// Close the focused data diff and put the cursor of the grid it covered on
+/// Open what the focused data diff's cursor stands on, a closed fold's rows or
+/// the working cell of the view the diff covered.
+///
+/// On a Structured Diff's closed fold the fold opens and the diff stays.
+/// Elsewhere the diff closes and puts the cursor of the grid it covered on
 /// the working cell under the diff's cursor, as
 /// [`DataDiffState::working_cell`] finds it.
 ///
@@ -133,6 +137,14 @@ pub(super) fn show_data_diff(stoat: &mut Stoat) -> bool {
 /// record's cell. A Structured Diff closes onto the editor it covered, whose
 /// cursor stays where it was. A focus that is no data diff does nothing.
 pub(super) fn open(stoat: &mut Stoat) -> UpdateEffect {
+    let ws = stoat.active_workspace_mut();
+    if ws
+        .focused_data_diff_mut()
+        .is_some_and(DataDiffState::open_fold_at_cursor)
+    {
+        return UpdateEffect::Redraw;
+    }
+
     let Some(cell) = stoat
         .active_workspace()
         .focused_data_diff()

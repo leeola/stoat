@@ -8,7 +8,8 @@
 //!
 //! A Structured Diff lays a JSON, RON, or YAML file's two texts side by side
 //! the same way, one row per row of their aligned lines, under the same strip
-//! and no header. It paints in cells on every terminal.
+//! and no header. Each run of unchanged rows folds into one hatched row that
+//! counts what it hides. It paints in cells on every terminal.
 
 use crate::render::{
     FrameCtx, TypeScale, editor,
@@ -27,8 +28,8 @@ use std::{ops::Range, path::Path};
 use stoat_state::{
     buffer_registry::BufferRegistry,
     data_diff::{
-        DataDiffBody, DataDiffState, KEY_TAG, RowKind, Side, TOUCHED_MARK, TableSides, TreeRow,
-        TreeSides,
+        DataDiffBody, DataDiffState, Fold, KEY_TAG, RowKind, Shown, Side, TOUCHED_MARK, TableSides,
+        TreeRow, TreeSides,
     },
     display_map::DEFAULT_TAB_SIZE,
     file_tag,
@@ -39,7 +40,11 @@ use stoat_state::{
     paths,
     theme::{PanelRole, Theme, TypeRole, scope},
 };
-use stoat_widgets::{ApcScene, bar::Bar, text_run};
+use stoat_widgets::{
+    ApcScene,
+    bar::Bar,
+    text_run::{self, TextRun},
+};
 use stoatty_protocol::command::panel::{CORNER_TOP_LEFT, CORNER_TOP_RIGHT};
 
 /// The mark a pair's lead draws on a half that differs from the other.
@@ -147,10 +152,12 @@ struct Grid<'a> {
 /// What each half of a Structured Diff paints from.
 struct TreeGrid<'a> {
     sides: &'a TreeSides,
+    /// The entries the body shows, as [`DataDiffState::shown`] answers them.
+    shown: &'a [Shown],
     /// The cells a line number takes, flush right between the lane mark and
     /// the rule.
     number: u16,
-    /// The row of the cursor, in a focused pane.
+    /// The shown entry of the cursor, in a focused pane.
     cursor: Option<usize>,
     theme: &'a Theme,
 }
@@ -527,6 +534,7 @@ fn paint_cells(
             paint_strip(strip, &halves, &counts, keyed, &path, buf);
             let grid = TreeGrid {
                 sides,
+                shown: state.shown(),
                 number: line_number_width(sides),
                 cursor: focused.then_some(state.cursor.0),
                 theme,
@@ -598,11 +606,11 @@ fn paint_table_rows(
     }
 }
 
-/// Paint one row of a Structured Diff's lines in each row of `rows`, from row
-/// `scroll` on, across `halves`.
+/// Paint one of a Structured Diff's shown entries in each row of `rows`, from
+/// entry `scroll` on, across `halves`.
 ///
 /// One column draws a row's working line, or its base line where the row has
-/// no working line.
+/// no working line, and a closed fold's working half.
 fn paint_tree_rows(
     grid: &TreeGrid<'_>,
     halves: &Halves<u16>,
@@ -611,27 +619,43 @@ fn paint_tree_rows(
     buf: &mut Buffer,
     scene: &mut ApcScene,
 ) {
-    let shown = grid.sides.rows.iter().enumerate().skip(scroll);
-    for (y, (index, row)) in (rows.top()..rows.bottom()).zip(shown) {
+    let entries = grid.shown.iter().enumerate().skip(scroll);
+    for (y, (index, &entry)) in (rows.top()..rows.bottom()).zip(entries) {
+        let mut paint = |side: Side, xs: &Range<u16>| {
+            let cells = half_row(xs, y);
+            match entry {
+                Shown::Row(row) => {
+                    if let Some(row) = grid.sides.rows.get(row) {
+                        paint_tree_half(grid, side, cells, index, row, buf, scene);
+                    }
+                },
+                Shown::Fold(fold) => {
+                    if let Some(fold) = grid.sides.folds.get(fold) {
+                        paint_fold_half(grid, side, cells, index, fold, buf, scene);
+                    }
+                },
+            }
+        };
+
         match halves {
             Halves::Wide { base, working, .. } => {
-                paint_tree_half(grid, Side::Base, half_row(base, y), index, row, buf, scene);
-                paint_tree_half(
-                    grid,
-                    Side::Working,
-                    half_row(working, y),
-                    index,
-                    row,
-                    buf,
-                    scene,
-                );
+                paint(Side::Base, base);
+                paint(Side::Working, working);
             },
             Halves::Narrow(xs) => {
-                let side = match row.lines[Side::Working.index()] {
-                    Some(_) => Side::Working,
-                    None => Side::Base,
+                let base_only = match entry {
+                    Shown::Row(row) => grid
+                        .sides
+                        .rows
+                        .get(row)
+                        .is_some_and(|row| row.lines[Side::Working.index()].is_none()),
+                    Shown::Fold(_) => false,
                 };
-                paint_tree_half(grid, side, half_row(xs, y), index, row, buf, scene);
+                let side = match base_only {
+                    true => Side::Base,
+                    false => Side::Working,
+                };
+                paint(side, xs);
             },
         }
     }
@@ -997,8 +1021,8 @@ fn paint_text(text: &str, slot: Range<u16>, right: bool, style: Style, y: u16, b
     text::write_str_clipped(buf, at, y, &shown, style, slot.end);
 }
 
-/// Paint the half of `row`, at `index` among a Structured Diff's rows, that
-/// shows `side`, over `cells`.
+/// Paint the half of `row`, at `index` among a Structured Diff's shown
+/// entries, that shows `side`, over `cells`.
 ///
 /// The half draws the lane mark where it differs from the other, the line's
 /// number, a rule, and the line's text with its tints. A half with no line
@@ -1056,6 +1080,88 @@ fn paint_tree_half(
     let xs = rule.saturating_add(2)..end;
     let tints = &row.tints[side.index()];
     paint_line(doc.text(), bytes, tints, (style, tint), xs, y, buf);
+}
+
+/// Paint the half of a closed `fold`, at `index` among a Structured Diff's
+/// shown entries, that shows `side`, over `cells`.
+///
+/// The half hatches in the `diff.absent` surface, and from the column where a
+/// row's text starts it reads the fold's count and its first and last line of
+/// `side`. The words draw muted, and in the text color under the cursor, as a
+/// row's number does.
+///
+/// Under a live scene the words draw as a run at the caption size, since the
+/// hatch is a bar there and a bar draws over cell glyphs. They clip at the
+/// half's end.
+fn paint_fold_half(
+    grid: &TreeGrid<'_>,
+    side: Side,
+    cells: Rect,
+    index: usize,
+    fold: &Fold,
+    buf: &mut Buffer,
+    scene: &mut ApcScene,
+) {
+    let theme = grid.theme;
+    review::paint_hatch(cells, theme.get(scope::DIFF_ABSENT), buf, scene);
+    let x = cells.x.saturating_add(grid.number).saturating_add(3);
+    let end = cells.right();
+    if x >= end {
+        return;
+    }
+
+    let label = fold_label(grid.sides, fold, side);
+    let label_scope = match grid.cursor == Some(index) {
+        true => scope::UI_TEXT,
+        false => scope::UI_TEXT_MUTED,
+    };
+    let style = fg_only(theme.get(label_scope));
+    let Some(color) = style_rgb(style.fg).filter(|_| scene.live()) else {
+        text::write_str_clipped(buf, x, cells.y, &label, style, end);
+        return;
+    };
+
+    let scale = theme.type_scale(TypeRole::Caption);
+    let room = (end - x).saturating_mul(16);
+    let fits = (1..=label.chars().count())
+        .take_while(|&chars| text_run::advance_sixteenths(chars, scale) <= room)
+        .count();
+    let cut = label
+        .char_indices()
+        .nth(fits)
+        .map_or(label.len(), |(at, _)| at);
+    TextRun {
+        col: 0,
+        row: 0,
+        scale,
+        color,
+        bg: None,
+        text: &label[..cut],
+        bold: false,
+        italic: false,
+        follow: 0,
+        anchor: None,
+    }
+    .render(Rect::new(x, cells.y, 1, 1), buf, scene);
+}
+
+/// The words a closed `fold`'s half reads on `side`, the count of what it
+/// hides and the first and last of its lines there.
+///
+/// A fold where no node starts counts its lines.
+fn fold_label(sides: &TreeSides, fold: &Fold, side: Side) -> String {
+    let hidden = match (fold.count, fold.keyed) {
+        (0, _) => counted(fold.rows.len(), "unchanged line"),
+        (count, true) => counted(count, "unchanged key"),
+        (count, false) => counted(count, "unchanged item"),
+    };
+    let line = |row: usize| {
+        let row = sides.rows.get(row);
+        row.and_then(|row| row.lines[side.index()])
+            .unwrap_or_default()
+    };
+    let (first, last) = (line(fold.rows.start), line(fold.rows.end.saturating_sub(1)));
+    format!("\u{22ef} {hidden} \u{b7} {first}\u{2013}{last}")
 }
 
 /// Write `bytes` of `text`, one line of it, into the cells `xs` of row `y` in

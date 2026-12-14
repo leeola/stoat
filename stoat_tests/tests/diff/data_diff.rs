@@ -77,6 +77,10 @@ const ROW_ADDED: [u8; 3] = [0x17, 0x21, 0x19];
 /// The TableDiff board's key chip fill.
 const KEY_CHIP: [u8; 3] = [0x1b, 0x2a, 0x2d];
 
+/// A text run of a harness's scene as the cell it starts in, its scale, its
+/// color, and its text.
+type CellRun = ((i32, i32), u16, [u8; 3], String);
+
 /// A bar of a harness's scene in px at the harness's cell, under the nudge in
 /// force where it stands.
 #[derive(Debug)]
@@ -814,18 +818,52 @@ fn settings_diff() -> TestHarness {
 /// Each half draws a rule after its line numbers, so the divider is the one
 /// U+2502 of the strip's row.
 fn tree_halves(h: &mut TestHarness, text: &str) -> (String, String) {
-    let columns = divider_columns(h, "matched on");
-    let [divider] = columns[..] else {
-        panic!("one divider on the strip: {columns:?}");
-    };
     let rows = rows_with(h, text);
     let [(_, row)] = rows.as_slice() else {
         panic!("one row holds {text}: {rows:?}");
+    };
+    let rendered = h.rendered_text();
+    let strip = rendered
+        .lines()
+        .nth(usize::from(focused_area(h).y))
+        .expect("the strip's row");
+    let columns: Vec<usize> = strip
+        .chars()
+        .enumerate()
+        .filter(|&(_, c)| c == '\u{2502}')
+        .map(|(x, _)| x)
+        .collect();
+    let [divider] = columns[..] else {
+        panic!("one divider on the strip: {columns:?}");
     };
 
     let row: Vec<char> = row.chars().collect();
     let half = |cells: &[char]| words(&cells.iter().collect::<String>());
     (half(&row[..divider]), half(&row[divider + 1..]))
+}
+
+/// Each text run of `h`'s scene that holds `text`.
+fn runs_with(h: &TestHarness, text: &str) -> Vec<CellRun> {
+    placed(h)
+        .into_iter()
+        .filter_map(|(_, command)| match command {
+            Command::TextRun(run) if run.text.contains(text) => {
+                let at = (i32::from(run.col) / 16, i32::from(run.row) / 16);
+                Some((at, run.scale, run.color, run.text))
+            },
+            _ => None,
+        })
+        .collect()
+}
+
+/// A JSON record with a key per value, from `a`, on a line each.
+fn record(values: &[u32]) -> String {
+    let fields: Vec<String> = values
+        .iter()
+        .zip('a'..)
+        .map(|(value, key)| format!("  \"{key}\": {value}"))
+        .collect();
+    format!("{{\n{}\n}}\n", fields.join(",\n"))
 }
 
 /// The change walk's place the status row reads in the frame the last capture
@@ -1586,11 +1624,11 @@ fn the_walk_visits_six_changes() {
         walked,
         [
             step(3, None, 1),
-            step(13, None, 2),
-            step(14, None, 3),
-            step(15, None, 4),
-            step(19, None, 5),
-            step(21, None, 6),
+            step(8, None, 2),
+            step(9, None, 3),
+            step(10, None, 4),
+            step(14, None, 5),
+            step(16, None, 6),
             step(3, Some("wrapped"), 1),
         ],
     );
@@ -1623,9 +1661,238 @@ fn the_walk_scrolls_the_structured_diff() {
     assert_eq!(
         (place(&h), rows.first(), rows.last()),
         (
-            ((21, 0), 12, 10),
+            ((16, 0), 7, 10),
             Some(&"13\u{2502} \"panels\": [ \u{2502} 13\u{2502} \"panels\": [".to_string()),
             Some(&"\u{258c} 20\u{2502} \"telemetry\": false \u{2502}".to_string()),
+        ),
+    );
+}
+
+/// Six unchanged keys between the editor's changes fold into one hatched row
+/// on each side. Its caption run counts them and gives the side's lines, from
+/// the column where a row's text starts.
+#[test]
+fn a_fold_row_names_its_keys_and_lines() {
+    let mut h = settings_diff();
+    let label = "\u{22ef} 6 unchanged keys \u{b7} 6\u{2013}11";
+    let [divider] = divider_columns(&mut h, "matched on")[..] else {
+        panic!("one divider on the strip");
+    };
+    let divider = u16::try_from(divider).expect("a column");
+    let area = focused_area(&h);
+    let y = area.y + 6;
+
+    let caption = h.stoat.theme.type_scale(TypeRole::Caption);
+    let muted = fg(&h, scope::UI_TEXT_MUTED);
+    let run = |x: u16| {
+        let at = (i32::from(x) + 7, i32::from(y));
+        (at, caption, muted, label.to_string())
+    };
+    let hatches: Vec<Rect> = hatched_rects(&h)
+        .into_iter()
+        .map(|(rect, ..)| rect)
+        .filter(|rect| rect.y == y)
+        .collect();
+
+    assert_eq!(
+        (
+            hatches,
+            runs_with(&h, "unchanged"),
+            tree_halves(&mut h, "unchanged")
+        ),
+        (
+            vec![
+                Rect::new(area.x, y, divider - area.x, 1),
+                Rect::new(divider + 1, y, area.right() - divider - 1, 1),
+            ],
+            vec![run(area.x), run(divider + 1)],
+            (label.to_string(), label.to_string()),
+        ),
+    );
+}
+
+/// A fold reads each side's own lines, and a narrow diff draws its working
+/// half.
+#[test]
+fn a_fold_reads_each_side_s_lines() {
+    let head = record(&(1..=12).collect::<Vec<u32>>());
+    let work = head
+        .replacen("  \"b\"", "  \"x\": 0,\n  \"b\"", 1)
+        .replacen("12\n", "99\n", 1);
+    let open = |width: u16| {
+        let file = ("config/keys.json", head.as_str(), work.as_str());
+        let mut h = grid_in(TestHarness::with_size(width, 30), file);
+        toggle(&mut h);
+        h
+    };
+    let narrow: Vec<String> = rows_with(&mut open(70), "unchanged")
+        .iter()
+        .map(|(_, row)| words(row))
+        .collect();
+
+    let label = |lines: &str| format!("\u{22ef} 8 unchanged keys \u{b7} {lines}");
+    assert_eq!(
+        (tree_halves(&mut open(160), "unchanged"), narrow),
+        (
+            (label("4\u{2013}11"), label("5\u{2013}12")),
+            vec![label("5\u{2013}12")]
+        ),
+    );
+}
+
+/// A fold over a list's elements counts items, and one over lines where no
+/// node starts counts its lines.
+#[test]
+fn a_fold_with_no_keys_counts_items_or_lines() {
+    let list = |last: u32| {
+        format!("{{\n  \"a\": [\n    1,\n    2,\n    3,\n    4,\n    5,\n    {last}\n  ]\n}}\n")
+    };
+    let notes = |value: u32| {
+        let notes = "  // note\n".repeat(5);
+        format!("{{\n  \"a\": {value},\n{notes}  \"b\": {value}\n}}\n")
+    };
+    let label = |path: &str, head: String, work: String| {
+        let mut h = grid_in(TestHarness::with_size(160, 40), (path, &head, &work));
+        toggle(&mut h);
+        tree_halves(&mut h, "unchanged").1
+    };
+
+    assert_eq!(
+        [
+            label("config/list.json", list(6), list(7)),
+            label("config/notes.jsonc", notes(1), notes(2)),
+        ],
+        [
+            "\u{22ef} 4 unchanged items \u{b7} 3\u{2013}6",
+            "\u{22ef} 3 unchanged lines \u{b7} 4\u{2013}6",
+        ],
+    );
+}
+
+/// Enter on a fold shows its rows in its place, with the cursor on the first,
+/// and the frame repaints.
+#[test]
+fn enter_on_a_fold_opens_it() {
+    let mut h = settings_diff();
+    h.type_keys("5 j");
+    let effect = action_handlers::dispatch(&mut h.stoat, &DataDiffOpen);
+    let entries = h
+        .stoat
+        .active_workspace()
+        .focused_data_diff()
+        .expect("the diff")
+        .shown()
+        .len();
+
+    let scrolloff = "6\u{2502} \"scrolloff\": 3,".to_string();
+    assert_eq!(
+        (
+            effect,
+            place(&h),
+            entries,
+            tree_halves(&mut h, "scrolloff"),
+            rows_with(&mut h, "unchanged")
+        ),
+        (
+            UpdateEffect::Redraw,
+            ((5, 0), 0, 38),
+            23,
+            (scrolloff.clone(), scrolloff),
+            Vec::new()
+        ),
+    );
+}
+
+/// The cursor goes no further down than the last shown entry, since a closed
+/// fold shows its rows as one.
+#[test]
+fn the_cursor_stops_on_the_last_shown_entry() {
+    let mut h = settings_diff();
+    h.type_keys("G");
+    assert_eq!(place(&h), ((17, 0), 0, 38));
+}
+
+/// The cursor's row below a fold lights its line numbers, as the shown entry
+/// the cursor stands on.
+#[test]
+fn the_cursor_row_below_a_fold_lights_its_numbers() {
+    let mut h = settings_diff();
+    h.type_keys("8 j");
+    let area = focused_area(&h);
+    let buf = h.stoat.render();
+    let [text, muted] = [scope::UI_TEXT, scope::UI_TEXT_MUTED].map(|scope| {
+        let [r, g, b] = fg(&h, scope);
+        Color::Rgb(r, g, b)
+    });
+    let number = |y: u16| buf[(area.x + 4, y)].fg;
+    assert_eq!([number(area.y + 8), number(area.y + 9)], [muted, text]);
+}
+
+/// A narrow half clips a fold's words at its end, and a half with no room past
+/// its numbers draws none.
+#[test]
+fn a_narrow_half_clips_a_fold_s_words() {
+    let fold_runs = |width: u16| {
+        let mut h = grid_in(TestHarness::with_size(width, 30), SETTINGS_FILE);
+        toggle(&mut h);
+        h.snapshot();
+        let row = i32::from(focused_area(&h).y) + 6;
+        let runs = placed(&h)
+            .into_iter()
+            .filter_map(|(_, command)| match command {
+                Command::TextRun(run) if i32::from(run.row) / 16 == row => Some(run.text),
+                _ => None,
+            });
+        runs.collect::<Vec<String>>()
+    };
+    assert_eq!(
+        [fold_runs(18), fold_runs(7)],
+        [vec!["\u{22ef} 6 unchang".to_string()], Vec::new()],
+    );
+}
+
+/// The cursor on a fold draws its words in the text color, as the cursor's
+/// row draws its line numbers.
+#[test]
+fn the_cursor_on_a_fold_lights_its_words() {
+    let mut h = settings_diff();
+    h.type_keys("5 j");
+    h.snapshot();
+    let colors: Vec<[u8; 3]> = runs_with(&h, "unchanged")
+        .into_iter()
+        .map(|(_, _, color, _)| color)
+        .collect();
+    assert_eq!(colors, [fg(&h, scope::UI_TEXT); 2]);
+}
+
+/// With no scene a fold's words go muted in the cells over its hatch, and no
+/// run draws them.
+#[test]
+fn a_fold_row_writes_its_words_in_cells_without_a_scene() {
+    let mut h = TestHarness::with_size(160, 40);
+    h.stoat.stoatty = false;
+    let mut h = grid_in(h, SETTINGS_FILE);
+    toggle(&mut h);
+    h.snapshot();
+    let area = focused_area(&h);
+    let first = {
+        let buf = h.stoat.render();
+        let cell = &buf[(area.x + 7, area.y + 6)];
+        (cell.symbol().to_string(), cell.fg)
+    };
+
+    let [r, g, b] = fg(&h, scope::UI_TEXT_MUTED);
+    let label = "\u{22ef} 6 unchanged keys \u{b7} 6\u{2013}11".to_string();
+    assert_eq!(
+        (
+            first,
+            tree_halves(&mut h, "unchanged"),
+            runs_with(&h, "unchanged")
+        ),
+        (
+            ("\u{22ef}".to_string(), Color::Rgb(r, g, b)),
+            (label.clone(), label),
+            Vec::new()
         ),
     );
 }

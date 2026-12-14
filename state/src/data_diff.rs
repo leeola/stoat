@@ -25,6 +25,7 @@ use crate::{
 use ratatui::layout::Rect;
 use slotmap::new_key_type;
 use std::{
+    collections::BTreeSet,
     mem,
     ops::{Range, RangeInclusive},
     path::PathBuf,
@@ -48,6 +49,10 @@ pub const KEY_TAG: &str = "key";
 /// The mark a Table Diff's header puts after the name of a column with a
 /// changed cell or that one version lacks.
 pub const TOUCHED_MARK: &str = "\u{25cf}";
+
+/// The fewest unchanged rows that fold, below which a fold row would hide
+/// hardly more than it takes.
+const FOLD_MIN_ROWS: usize = 3;
 
 new_key_type! {
     /// Identifies a data diff's [`DataDiffState`] in
@@ -87,6 +92,8 @@ pub struct TreeSides {
     pub rows: Vec<TreeRow>,
     /// The diff's changes in row order, as [`tree_rows`] finds them.
     pub changes: Vec<TreeChange>,
+    /// The runs of unchanged rows that fold, in row order.
+    pub folds: Vec<Fold>,
 }
 
 /// A row of a Structured Diff, a line of the base, a line of the working
@@ -123,6 +130,39 @@ pub struct TreeChange {
     pub row: usize,
     /// The changed pair, as an index into [`TreeDiff::pairs`].
     pub pair: usize,
+}
+
+/// A run of a Structured Diff's unchanged rows that shows as one row until
+/// it opens.
+///
+/// A row folds when it shows a line of each side with nothing tinted, holds
+/// no change and no line that opens or closes a container with a change
+/// inside, and stands beside no row that changes. So the lines around a
+/// change and the brackets of the containers that hold it stay in view. At
+/// least three such rows in a row fold.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Fold {
+    /// The rows the fold covers, as indexes into [`TreeSides::rows`].
+    pub rows: Range<usize>,
+    /// The count of the nodes that start on the fold's lines outside every
+    /// other node that starts there, so a fold over a container's fields
+    /// counts the fields and not what they hold.
+    ///
+    /// 0 for a fold over lines where no node starts, such as comments.
+    pub count: usize,
+    /// Whether the counted nodes are a record's keys rather than a list's
+    /// items.
+    pub keyed: bool,
+}
+
+/// An entry of a Structured Diff's body as it shows, a row or a closed fold in
+/// place of its rows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Shown {
+    /// A row, as an index into [`TreeSides::rows`].
+    Row(usize),
+    /// A closed fold, as an index into [`TreeSides::folds`].
+    Fold(usize),
 }
 
 /// One of the two versions a data diff shows side by side.
@@ -176,10 +216,11 @@ pub struct DataDiffState {
     pub mode: String,
     pub body: DataDiffBody,
     /// The row pair and the column under the cursor, as indexes into the
-    /// body's [`TableDiff::rows`] and [`TableDiff::columns`], or a row of
-    /// [`TreeSides::rows`] and the column 0 of a Structured Diff.
+    /// body's [`TableDiff::rows`] and [`TableDiff::columns`], or an entry of
+    /// [`Self::shown`] and the column 0 of a Structured Diff.
     pub cursor: (usize, usize),
-    /// The first row the body shows, a row pair of a Table Diff.
+    /// The first row the body shows, a row pair of a Table Diff or an entry
+    /// of [`Self::shown`] of a Structured Diff.
     pub scroll: usize,
     /// The count of rows the body showed at its last paint.
     pub viewport: u16,
@@ -193,6 +234,12 @@ pub struct DataDiffState {
     /// file's pair base that the last read started at.
     ran: Option<(u64, u64, Option<u64>)>,
     pending: Pending<DataDiffBody>,
+    /// The first row of each fold opened since the last read landed.
+    opened: BTreeSet<usize>,
+    /// A Structured Diff's entries as [`Self::shown`] answers them, kept in
+    /// step with the body and the opened folds so a step of the cursor reads
+    /// them without building them again.
+    shown: Vec<Shown>,
 }
 
 /// What one read of a data diff takes onto the pool.
@@ -303,16 +350,19 @@ impl TableSides {
 
 impl TreeSides {
     /// The diff of `base` and `working`, two versions of one structured file,
-    /// with its lines aligned into rows and its changes found.
+    /// with its lines aligned into rows, its changes found, and its runs of
+    /// unchanged rows folded.
     pub fn new(base: Arc<Doc>, working: Arc<Doc>) -> Self {
         let diff = tree_diff::diff(&base, &working);
         let (rows, changes) = tree_rows(&base, &working, &diff);
+        let folds = fold_runs([&base, &working], &diff, &rows, &changes);
         Self {
             base,
             working,
             diff,
             rows,
             changes,
+            folds,
         }
     }
 }
@@ -351,15 +401,26 @@ impl DataDiffState {
             rows_version: 0,
             ran: None,
             pending: Pending::default(),
+            opened: BTreeSet::new(),
+            shown: Vec::new(),
         }
     }
 
-    /// The count of rows the body holds, its row pairs or its lines, 0 until
-    /// a read lands.
+    /// The entries a Structured Diff's body shows top to bottom, each closed
+    /// fold as one entry in place of its rows.
+    ///
+    /// Empty until a read lands and for a Table Diff, whose body shows each
+    /// row pair.
+    pub fn shown(&self) -> &[Shown] {
+        &self.shown
+    }
+
+    /// The count of rows the body shows, a Table Diff's row pairs or a
+    /// Structured Diff's [`Self::shown`] entries, 0 until a read lands.
     pub fn row_count(&self) -> usize {
         match &self.body {
             DataDiffBody::Table(sides) => sides.diff.rows.len(),
-            DataDiffBody::Tree(sides) => sides.rows.len(),
+            DataDiffBody::Tree(_) => self.shown.len(),
             DataDiffBody::Pending | DataDiffBody::Failed(_) => 0,
         }
     }
@@ -392,8 +453,11 @@ impl DataDiffState {
         match &self.body {
             DataDiffBody::Table(sides) => sides.changes.binary_search(&at).ok(),
             DataDiffBody::Tree(sides) => {
-                let first = sides.changes.partition_point(|change| change.row < at);
-                let on = sides.changes.get(first).filter(|change| change.row == at);
+                let Some(&Shown::Row(row)) = self.shown.get(at) else {
+                    return None;
+                };
+                let first = sides.changes.partition_point(|change| change.row < row);
+                let on = sides.changes.get(first).filter(|change| change.row == row);
                 on.map(|_| first)
             },
             DataDiffBody::Pending | DataDiffBody::Failed(_) => None,
@@ -479,15 +543,33 @@ impl DataDiffState {
                 (pair, changed.and_then(|changed| changed.first().copied()))
             },
             DataDiffBody::Tree(sides) => {
-                let row = |change: &TreeChange| change.row;
-                let Some(row) = next_change(&sides.changes, row, at, forward, wrap) else {
+                let entry =
+                    |change: &TreeChange| shown_index(&self.shown, &sides.folds, change.row);
+                let Some(entry) = next_change(&sides.changes, entry, at, forward, wrap) else {
                     return false;
                 };
-                (row, None)
+                (entry, None)
             },
             DataDiffBody::Pending | DataDiffBody::Failed(_) => return false,
         };
         self.cursor_to(Some(row), column);
+        true
+    }
+
+    /// Open the closed fold under the cursor, so its rows show in its place,
+    /// answering whether the cursor stood on one.
+    ///
+    /// The cursor stays where it stood, on the fold's first row. The fold
+    /// stays open until the next read lands.
+    pub fn open_fold_at_cursor(&mut self) -> bool {
+        let (DataDiffBody::Tree(sides), Some(&Shown::Fold(fold))) =
+            (&self.body, self.shown.get(self.cursor.0))
+        else {
+            return false;
+        };
+        let first = sides.folds[fold].rows.start;
+        self.opened.insert(first);
+        self.reshow();
         true
     }
 
@@ -529,6 +611,24 @@ impl DataDiffState {
     /// [`Self::viewport`] rows it shows, as the table grid scrolls.
     fn follow(&mut self) {
         self.scroll = table::fit_axis(self.cursor.0, self.scroll, self.row_count(), self.viewport);
+    }
+
+    /// Take in a read's `body` with every fold closed again, since the rows a
+    /// fold covered may have moved.
+    fn land(&mut self, body: DataDiffBody) {
+        self.body = body;
+        self.opened.clear();
+        self.reshow();
+        self.rows_version += 1;
+        self.clamp();
+    }
+
+    /// Build [`Self::shown`] again from the body and the opened folds.
+    fn reshow(&mut self) {
+        self.shown = match &self.body {
+            DataDiffBody::Tree(sides) => shown_entries(sides, &self.opened),
+            DataDiffBody::Table(_) | DataDiffBody::Pending | DataDiffBody::Failed(_) => Vec::new(),
+        };
     }
 }
 
@@ -688,9 +788,7 @@ pub fn pump_data_diffs(stoat: &mut Stoat) -> bool {
             continue;
         };
         if let Some(body) = state.pending.poll(redraw_notify) {
-            state.body = body;
-            state.rows_version += 1;
-            state.clamp();
+            state.land(body);
             moved = true;
         }
 
@@ -801,6 +899,35 @@ fn next_change<T>(
             .or(changes.last().filter(|_| wrap))
     };
     next.map(row)
+}
+
+/// The entries of `sides` top to bottom, each fold whose first row `opened`
+/// lacks as one entry in place of its rows.
+fn shown_entries(sides: &TreeSides, opened: &BTreeSet<usize>) -> Vec<Shown> {
+    let mut shown = Vec::with_capacity(sides.rows.len());
+    let mut next = 0;
+    for (index, fold) in sides.folds.iter().enumerate() {
+        if opened.contains(&fold.rows.start) {
+            continue;
+        }
+        shown.extend((next..fold.rows.start).map(Shown::Row));
+        shown.push(Shown::Fold(index));
+        next = fold.rows.end;
+    }
+    shown.extend((next..sides.rows.len()).map(Shown::Row));
+    shown
+}
+
+/// The place in `shown` of the entry that shows row `row`, the closed fold of
+/// `folds` that covers it where one does.
+fn shown_index(shown: &[Shown], folds: &[Fold], row: usize) -> usize {
+    let first_row = |entry: &Shown| match *entry {
+        Shown::Row(row) => row,
+        Shown::Fold(fold) => folds[fold].rows.start,
+    };
+    shown
+        .partition_point(|entry| first_row(entry) <= row)
+        .saturating_sub(1)
 }
 
 /// Mark on `marks` the lines that `pair`'s lone node owns and the bytes the
@@ -918,15 +1045,8 @@ fn align(anchors: &[[u32; 2]], mut marks: [LineMarks; 2]) -> Vec<TreeRow> {
 /// The added, removed, and changed pairs of `diff`, each at the first of
 /// `rows` that holds a head line of the pair, in row order.
 fn tree_changes(docs: [&Arc<Doc>; 2], diff: &TreeDiff, rows: &[TreeRow]) -> Vec<TreeChange> {
-    let mut row_of = docs.map(|doc| vec![None; doc.line_count() as usize + 1]);
-    for (index, row) in rows.iter().enumerate() {
-        for (side, line) in row.lines.iter().enumerate() {
-            if let Some(line) = line {
-                row_of[side][*line as usize] = Some(index);
-            }
-        }
-    }
-
+    let row_of =
+        [Side::Base, Side::Working].map(|side| rows_by_line(docs[side.index()], rows, side));
     let mut changes: Vec<TreeChange> = diff
         .pairs
         .iter()
@@ -948,6 +1068,131 @@ fn tree_changes(docs: [&Arc<Doc>; 2], diff: &TreeDiff, rows: &[TreeRow]) -> Vec<
     changes
 }
 
+/// The runs of `rows` that fold, in row order, as [`Fold`] sets the rule out,
+/// with the count of the nodes of `diff` that start in each.
+///
+/// A row that holds one of `changes` counts as a changed row, so a change
+/// whose head line stands apart from its tint, as a value below its key
+/// behind comments, stays out of a fold.
+fn fold_runs(
+    docs: [&Arc<Doc>; 2],
+    diff: &TreeDiff,
+    rows: &[TreeRow],
+    changes: &[TreeChange],
+) -> Vec<Fold> {
+    let edges = inside_edges(docs, diff);
+    let mut changed: Vec<bool> = rows.iter().map(|row| row.kind != RowKind::Same).collect();
+    for change in changes {
+        changed[change.row] = true;
+    }
+    let foldable = |index: usize| {
+        let [Some(base), Some(working)] = rows[index].lines else {
+            return false;
+        };
+        let beside = index.saturating_sub(1)..(index + 2).min(rows.len());
+        !edges[0][base as usize] && !edges[1][working as usize] && !changed[beside].contains(&true)
+    };
+
+    let mut runs: Vec<Range<usize>> = Vec::new();
+    for index in (0..rows.len()).filter(|&index| foldable(index)) {
+        match runs.last_mut() {
+            Some(run) if run.end == index => run.end += 1,
+            _ => runs.push(index..index + 1),
+        }
+    }
+    runs.retain(|run| run.len() >= FOLD_MIN_ROWS);
+
+    let heads = fold_heads(docs[0], diff, rows, &runs);
+    runs.into_iter()
+        .zip(heads)
+        .map(|(rows, (count, keyed))| Fold { rows, count, keyed })
+        .collect()
+}
+
+/// Whether each line of each side of `docs`, by its number from 1, opens or
+/// closes a node of a [`Change::Inside`] pair of `diff`, as the line its
+/// entry starts on or the line its value ends on.
+fn inside_edges(docs: [&Arc<Doc>; 2], diff: &TreeDiff) -> [Vec<bool>; 2] {
+    let mut edges = docs.map(|doc| vec![false; doc.line_count() as usize + 1]);
+    let inside = diff
+        .pairs
+        .iter()
+        .filter(|pair| pair.change == Change::Inside);
+    for pair in inside {
+        for (side, id) in [pair.base, pair.working].into_iter().enumerate() {
+            let doc = docs[side];
+            let Some(node) = id.and_then(|id| doc.get(id)) else {
+                continue;
+            };
+            let opens = doc.position(node.entry_span().start).0;
+            let closes = *lines_of(doc, &node.span()).end();
+            for line in [opens, closes] {
+                if let Some(edge) = edges[side].get_mut(line as usize) {
+                    *edge = true;
+                }
+            }
+        }
+    }
+    edges
+}
+
+/// For each of `runs` of `rows`, the count of the nodes of `diff` that start
+/// on its lines of `base` outside every other node counted there, and whether
+/// each counted node has a key.
+///
+/// A fold's rows each show a line of both sides, so the base's head lines
+/// place every node that starts in one.
+fn fold_heads(
+    base: &Arc<Doc>,
+    diff: &TreeDiff,
+    rows: &[TreeRow],
+    runs: &[Range<usize>],
+) -> Vec<(usize, bool)> {
+    let row_of = rows_by_line(base, rows, Side::Base);
+    let mut heads = vec![(0, true); runs.len()];
+    // The pairs stand in display order, each container before what it holds,
+    // so a node inside a counted one comes before any node past its end.
+    let mut outer: Option<(usize, Range<usize>)> = None;
+    for node in diff.pairs.iter().filter_map(|pair| base.get(pair.base?)) {
+        let start = node.entry_span().start;
+        let Some(row) = row_of
+            .get(base.position(start).0 as usize)
+            .copied()
+            .flatten()
+        else {
+            continue;
+        };
+        let at = runs.partition_point(|run| run.end <= row);
+        let held = outer
+            .as_ref()
+            .is_some_and(|(fold, span)| *fold == at && span.contains(&start));
+        if held || !runs.get(at).is_some_and(|run| run.contains(&row)) {
+            continue;
+        }
+
+        let (count, keyed) = &mut heads[at];
+        *count += 1;
+        *keyed &= node.key_span().is_some();
+        outer = Some((at, node.span()));
+    }
+    heads
+        .into_iter()
+        .map(|(count, keyed)| (count, count > 0 && keyed))
+        .collect()
+}
+
+/// The row that shows each line of `doc`, the text of `side`, by the line's
+/// number from 1.
+fn rows_by_line(doc: &Doc, rows: &[TreeRow], side: Side) -> Vec<Option<usize>> {
+    let mut row_of = vec![None; doc.line_count() as usize + 1];
+    for (index, row) in rows.iter().enumerate() {
+        if let Some(line) = row.lines[side.index()] {
+            row_of[line as usize] = Some(index);
+        }
+    }
+    row_of
+}
+
 /// The lines of `doc` that `bytes` stand on, from its first byte's to its
 /// last's.
 fn lines_of(doc: &Doc, bytes: &Range<usize>) -> RangeInclusive<u32> {
@@ -957,8 +1202,11 @@ fn lines_of(doc: &Doc, bytes: &Range<usize>) -> RangeInclusive<u32> {
 
 #[cfg(test)]
 mod tests {
-    use super::{DataDiffBody, DiffJob, RowKind, TreeChange, TreeRow, TreeSides};
+    use super::{
+        DataDiffBody, DataDiffState, DiffJob, Fold, RowKind, Shown, TreeChange, TreeRow, TreeSides,
+    };
     use crate::{
+        buffer::BufferId,
         host::FakeGit,
         table::{self, SourceFormat},
         test_fixture::table::{SALES_HEAD, SALES_WORK, SETTINGS_HEAD, SETTINGS_WORK},
@@ -968,11 +1216,26 @@ mod tests {
 
     /// The Structured Diff of `head` and `work`, two JSON texts of one file.
     fn json_sides(head: &str, work: &str) -> TreeSides {
+        sides_in(SourceFormat::Json, head, work)
+    }
+
+    /// The Structured Diff of `head` and `work`, two texts of one file in
+    /// `format`.
+    fn sides_in(format: SourceFormat, head: &str, work: &str) -> TreeSides {
         let read = |text: &str| {
-            table::read_doc("settings.json", Arc::from(text), SourceFormat::Json, None)
-                .expect("a JSON text always reads")
+            table::read_doc("settings", Arc::from(text), format, None).expect("the text reads")
         };
         TreeSides::new(read(head), read(work))
+    }
+
+    /// A JSON record with a key per value, from `a`, on a line each.
+    fn record(values: &[u32]) -> String {
+        let fields: Vec<String> = values
+            .iter()
+            .zip('a'..)
+            .map(|(value, key)| format!("  \"{key}\": {value}"))
+            .collect();
+        format!("{{\n{}\n}}\n", fields.join(",\n"))
     }
 
     /// The indexes of the rows of `sides` of `kind`.
@@ -1231,6 +1494,138 @@ mod tests {
                 sides.changes.len()
             ),
             (2, 2, 2, 23, 6)
+        );
+    }
+
+    #[test]
+    fn six_unchanged_keys_fold_between_their_neighbors() {
+        let sides = json_sides(SETTINGS_HEAD, SETTINGS_WORK);
+        let fold = Fold {
+            rows: 5..11,
+            count: 6,
+            keyed: true,
+        };
+        assert_eq!(sides.folds, [fold]);
+    }
+
+    #[test]
+    fn a_run_of_two_rows_stays_open() {
+        let head: Vec<u32> = (1..=12).collect();
+        let mut work = head.clone();
+        for at in [0, 5, 11] {
+            work[at] += 100;
+        }
+        let sides = json_sides(&record(&head), &record(&work));
+        let fold = Fold {
+            rows: 8..11,
+            count: 3,
+            keyed: true,
+        };
+        assert_eq!(sides.folds, [fold]);
+    }
+
+    #[test]
+    fn array_items_count_as_items() {
+        let list = |last: u32| {
+            format!("{{\n  \"a\": [\n    1,\n    2,\n    3,\n    4,\n    5,\n    {last}\n  ]\n}}\n")
+        };
+        let sides = json_sides(&list(6), &list(7));
+        let fold = Fold {
+            rows: 2..6,
+            count: 4,
+            keyed: false,
+        };
+        assert_eq!(sides.folds, [fold]);
+    }
+
+    #[test]
+    fn each_fold_counts_the_outermost_nodes_that_start_in_it() {
+        let text = |value: u32, list: &str| {
+            let fields = format!(
+                "    \"k1\": 1,\n    \"k2\": 2,\n    \"list\": {list},\n    \"k4\": 4,\n    \"k5\": 5,\n    \"k6\": 6\n"
+            );
+            format!(
+                "{{\n  \"a\": {value},\n  \"z\": 0,\n  \"outer\": {{\n{fields}  }},\n  \"y\": 0,\n  \"b\": {value}\n}}\n"
+            )
+        };
+        let reflowed = "[1,\n      2,\n      3]";
+        let sides = json_sides(&text(1, "[1, 2, 3]"), &text(9, reflowed));
+        let fold = |rows: Range<usize>, count: usize| Fold {
+            rows,
+            count,
+            keyed: true,
+        };
+        assert_eq!(sides.folds, [fold(3..7, 1), fold(9..13, 3)]);
+    }
+
+    #[test]
+    fn a_change_s_key_line_splits_the_run_around_it() {
+        let text = |value: u32| {
+            let comments = "    // note\n".repeat(5);
+            format!(
+                "{{\n  \"x\": 0,\n  \"y\": 0,\n  \"z\": 0,\n  \"w\": 0,\n  \"a\":\n{comments}    {value}\n}}\n"
+            )
+        };
+        let sides = sides_in(SourceFormat::Jsonc, &text(1), &text(2));
+        let keys = Fold {
+            rows: 1..4,
+            count: 3,
+            keyed: true,
+        };
+        let comments = Fold {
+            rows: 7..10,
+            count: 0,
+            keyed: false,
+        };
+        assert_eq!(sides.folds, [keys, comments]);
+    }
+
+    #[test]
+    fn a_closing_line_on_either_side_stays_out_of_a_fold() {
+        let text = |value: u32, notes: usize| {
+            let notes = "    // note\n".repeat(notes);
+            let fields = format!("    \"c\": {value},\n    \"d\": 2,\n    \"e\": 3\n{notes}");
+            format!(
+                "{{\n  \"x\": {value},\n  \"a\": {{\n{fields}  }},\n  \"b\": 1,\n  \"f\": 2,\n  \"g\": 3,\n  \"y\": {value}\n}}\n"
+            )
+        };
+        let folds = |base_notes: usize, working_notes: usize| {
+            let (head, work) = (text(1, base_notes), text(2, working_notes));
+            sides_in(SourceFormat::Jsonc, &head, &work).folds
+        };
+        let fold = Fold {
+            rows: 5..9,
+            count: 1,
+            keyed: true,
+        };
+        assert_eq!([folds(3, 4), folds(4, 3)], [[fold.clone()], [fold]]);
+    }
+
+    #[test]
+    fn a_fold_opens_until_the_next_read_lands() {
+        let body = || DataDiffBody::Tree(json_sides(SETTINGS_HEAD, SETTINGS_WORK));
+        let mut state =
+            DataDiffState::new(BufferId::new(0), String::new(), SourceFormat::Json, None);
+        state.land(body());
+        let closed: Vec<Shown> = (0..5)
+            .map(Shown::Row)
+            .chain([Shown::Fold(0)])
+            .chain((11..23).map(Shown::Row))
+            .collect();
+        let on_a_row = state.open_fold_at_cursor();
+
+        state.cursor_to(Some(5), None);
+        let on_the_fold = state.open_fold_at_cursor();
+        let open = (state.shown().to_vec(), state.cursor);
+        state.land(body());
+        assert_eq!(
+            (on_a_row, on_the_fold, open, state.shown()),
+            (
+                false,
+                true,
+                ((0..23).map(Shown::Row).collect(), (5, 0)),
+                closed.as_slice()
+            ),
         );
     }
 }
