@@ -2,9 +2,11 @@
 //! than as lines of text.
 //!
 //! A csv or tsv file diffs as two grids, its base on the left and its working
-//! text on the right, with rows paired on a key column. The state holds both
-//! versions as documents and the diff of the two, read on the pool, so a pane
-//! that shows the diff paints from it without reading the file again.
+//! text on the right, with rows paired on a key column. A JSON, RON, or YAML
+//! file diffs as its own two texts, line by line, aligned on the nodes the tree
+//! diff pairs. The state holds both versions as documents and the diff of the
+//! two, read on the pool, so a pane that shows the diff paints from it without
+//! reading the file again.
 
 use crate::{
     app::Stoat,
@@ -155,13 +157,15 @@ pub enum DataDiffBody {
     /// table.
     Failed(String),
     Table(TableSides),
+    Tree(TreeSides),
 }
 
 /// A data diff a pane shows, over the view it covers.
 ///
-/// It keeps the view it covered, a file's table, so closing the diff shows
-/// that table again with its query and its cursor. The body re-reads when the
-/// buffer's text, the workspace's diff base, or the file's pair moves.
+/// It keeps the view it covered, a table file's grid or a structured file's
+/// editor, so closing the diff shows that view again with its query and its
+/// cursor. The body re-reads when the buffer's text, the workspace's diff
+/// base, or the file's pair moves.
 pub struct DataDiffState {
     pub buffer: BufferId,
     /// The file's name, which the diff's tab and title read.
@@ -172,11 +176,12 @@ pub struct DataDiffState {
     pub mode: String,
     pub body: DataDiffBody,
     /// The row pair and the column under the cursor, as indexes into the
-    /// body's [`TableDiff::rows`] and [`TableDiff::columns`].
+    /// body's [`TableDiff::rows`] and [`TableDiff::columns`], or a row of
+    /// [`TreeSides::rows`] and the column 0 of a Structured Diff.
     pub cursor: (usize, usize),
-    /// The first row pair the body shows.
+    /// The first row the body shows, a row pair of a Table Diff.
     pub scroll: usize,
-    /// The count of row pairs the body showed at its last paint.
+    /// The count of rows the body showed at its last paint.
     pub viewport: u16,
     /// The minimap strip the most recent paint reserved at the pane's right
     /// edge, or `None` where no per-pane strip shows.
@@ -190,7 +195,7 @@ pub struct DataDiffState {
     pending: Pending<DataDiffBody>,
 }
 
-/// What one read of a Table Diff takes onto the pool.
+/// What one read of a data diff takes onto the pool.
 struct DiffJob {
     git: Arc<dyn GitHost>,
     git_root: PathBuf,
@@ -349,35 +354,50 @@ impl DataDiffState {
         }
     }
 
-    /// The count of row pairs the body holds, 0 until a read lands.
+    /// The count of rows the body holds, its row pairs or its lines, 0 until
+    /// a read lands.
     pub fn row_count(&self) -> usize {
         match &self.body {
             DataDiffBody::Table(sides) => sides.diff.rows.len(),
+            DataDiffBody::Tree(sides) => sides.rows.len(),
             DataDiffBody::Pending | DataDiffBody::Failed(_) => 0,
         }
     }
 
     /// The count of columns the body holds, 0 until a read lands.
+    ///
+    /// A Structured Diff has one, so a step across its columns stays put.
     pub fn column_count(&self) -> usize {
         match &self.body {
             DataDiffBody::Table(sides) => sides.diff.columns.len(),
+            DataDiffBody::Tree(_) => 1,
             DataDiffBody::Pending | DataDiffBody::Failed(_) => 0,
         }
     }
 
-    /// The row pairs that change, as [`TableSides::changes`] holds them, and
-    /// none until a read lands.
-    pub fn changes(&self) -> &[usize] {
+    /// The count of the body's changes, as [`TableSides::changes`] or
+    /// [`TreeSides::changes`] holds them, and 0 until a read lands.
+    pub fn change_count(&self) -> usize {
         match &self.body {
-            DataDiffBody::Table(sides) => &sides.changes,
-            DataDiffBody::Pending | DataDiffBody::Failed(_) => &[],
+            DataDiffBody::Table(sides) => sides.changes.len(),
+            DataDiffBody::Tree(sides) => sides.changes.len(),
+            DataDiffBody::Pending | DataDiffBody::Failed(_) => 0,
         }
     }
 
-    /// The cursor pair's place among [`Self::changes`], counted from 0, or
-    /// [`None`] for a cursor on a pair that does not change.
+    /// The place among the body's changes of the first change on the cursor's
+    /// row, counted from 0, or [`None`] for a cursor on a row with no change.
     pub fn change_at(&self) -> Option<usize> {
-        self.changes().binary_search(&self.cursor.0).ok()
+        let at = self.cursor.0;
+        match &self.body {
+            DataDiffBody::Table(sides) => sides.changes.binary_search(&at).ok(),
+            DataDiffBody::Tree(sides) => {
+                let first = sides.changes.partition_point(|change| change.row < at);
+                let on = sides.changes.get(first).filter(|change| change.row == at);
+                on.map(|_| first)
+            },
+            DataDiffBody::Pending | DataDiffBody::Failed(_) => None,
+        }
     }
 
     /// The working record and field under the cursor, as indexes into the
@@ -386,8 +406,8 @@ impl DataDiffState {
     /// A pair the working text drops has no record there, so it answers the
     /// record of the nearest pair below it that has one, else the working
     /// text's last record. A column the working text drops answers the first
-    /// field. Answers [`None`] until a read lands, and for a working text with
-    /// no records.
+    /// field. Answers [`None`] until a read lands, for a working text with no
+    /// records, and for a Structured Diff, which has no records.
     pub fn working_cell(&self) -> Option<(usize, usize)> {
         let DataDiffBody::Table(sides) = &self.body else {
             return None;
@@ -413,7 +433,8 @@ impl DataDiffState {
     /// How each row pair changes, in row order, as the diff's minimap strip
     /// draws the pairs.
     ///
-    /// Empty until a read lands, and for a read that could not diff the file.
+    /// Empty until a read lands, for a read that could not diff the file, and
+    /// for a Structured Diff.
     pub fn strip_marks(&self) -> Vec<StripMark> {
         let DataDiffBody::Table(sides) = &self.body else {
             return Vec::new();
@@ -437,47 +458,43 @@ impl DataDiffState {
         (self.scroll as f32, u32::from(self.viewport))
     }
 
-    /// Put the cursor on the nearest change past its pair, or before it when
-    /// `forward` is false, and scroll that pair into view.
+    /// Put the cursor on the nearest change past its row, or before it when
+    /// `forward` is false, and scroll that row into view.
     ///
-    /// The cursor lands on the change's first changed column, and keeps its
-    /// column on a pair one version lacks. Past the last change or before the
-    /// first, the walk goes round to the change at the other end when `wrap`
-    /// is set, and stays put when it is not.
+    /// On a Table Diff the cursor lands on the change's first changed column,
+    /// and keeps its column on a pair one version lacks. Past the last change
+    /// or before the first, the walk goes round to the change at the other end
+    /// when `wrap` is set, and stays put when it is not.
     ///
     /// Answers whether the cursor landed on a change.
     pub fn walk(&mut self, forward: bool, wrap: bool) -> bool {
-        let DataDiffBody::Table(sides) = &self.body else {
-            return false;
+        let at = self.cursor.0;
+        let (row, column) = match &self.body {
+            DataDiffBody::Table(sides) => {
+                let Some(pair) = next_change(&sides.changes, |&pair| pair, at, forward, wrap)
+                else {
+                    return false;
+                };
+                let changed = sides.diff.rows.get(pair).map(|pair| &pair.changed);
+                (pair, changed.and_then(|changed| changed.first().copied()))
+            },
+            DataDiffBody::Tree(sides) => {
+                let row = |change: &TreeChange| change.row;
+                let Some(row) = next_change(&sides.changes, row, at, forward, wrap) else {
+                    return false;
+                };
+                (row, None)
+            },
+            DataDiffBody::Pending | DataDiffBody::Failed(_) => return false,
         };
-        let (changes, at) = (&sides.changes, self.cursor.0);
-        let next = if forward {
-            let past = changes.partition_point(|&pair| pair <= at);
-            changes.get(past).or(changes.first().filter(|_| wrap))
-        } else {
-            let before = changes.partition_point(|&pair| pair < at);
-            before
-                .checked_sub(1)
-                .and_then(|last| changes.get(last))
-                .or(changes.last().filter(|_| wrap))
-        };
-        let Some(&pair) = next else {
-            return false;
-        };
-
-        let column = sides
-            .diff
-            .rows
-            .get(pair)
-            .and_then(|pair| pair.changed.first().copied());
-        self.cursor_to(Some(pair), column);
+        self.cursor_to(Some(row), column);
         true
     }
 
-    /// Move the cursor `rows` row pairs and `columns` columns, a negative step
-    /// up or left, and scroll its pair into view.
+    /// Move the cursor `rows` rows and `columns` columns, a negative step up or
+    /// left, and scroll its row into view.
     ///
-    /// A step past the first or last pair or column stops there.
+    /// A step past the first or last row or column stops there.
     pub fn move_cursor(&mut self, rows: isize, columns: isize) {
         let (row, column) = self.cursor;
         self.cursor_to(
@@ -486,10 +503,10 @@ impl DataDiffState {
         );
     }
 
-    /// Put the cursor on row pair `row` and column `column`, keeping its own
-    /// pair or column where one is [`None`], and scroll its pair into view.
+    /// Put the cursor on row `row` and column `column`, keeping its own row or
+    /// column where one is [`None`], and scroll its row into view.
     ///
-    /// A pair or column past the last stops on the last.
+    /// A row or column past the last stops on the last.
     pub fn cursor_to(&mut self, row: Option<usize>, column: Option<usize>) {
         self.cursor = (
             row.unwrap_or(self.cursor.0),
@@ -499,8 +516,8 @@ impl DataDiffState {
         self.follow();
     }
 
-    /// Keep the cursor on a row pair and a column the body holds, and the
-    /// scroll on a row pair.
+    /// Keep the cursor on a row and a column the body holds, and the scroll on
+    /// a row.
     fn clamp(&mut self) {
         let last_row = self.row_count().saturating_sub(1);
         let last_column = self.column_count().saturating_sub(1);
@@ -508,8 +525,8 @@ impl DataDiffState {
         self.scroll = self.scroll.min(last_row);
     }
 
-    /// Scroll the body as little as keeps the cursor's pair among the
-    /// [`Self::viewport`] pairs it shows, as the table grid scrolls.
+    /// Scroll the body as little as keeps the cursor's row among the
+    /// [`Self::viewport`] rows it shows, as the table grid scrolls.
     fn follow(&mut self) {
         self.scroll = table::fit_axis(self.cursor.0, self.scroll, self.row_count(), self.viewport);
     }
@@ -517,7 +534,8 @@ impl DataDiffState {
 
 impl DiffJob {
     /// Read the base and the working text as documents of the file's format
-    /// and diff them.
+    /// and diff them, as two trees for a JSON, RON, or YAML file and as two
+    /// tables for a csv or tsv file.
     ///
     /// The base is the text the workspace's base gives the file, as the text
     /// diff reads it, so a pair or a revision base diffs the same way here.
@@ -533,6 +551,9 @@ impl DiffJob {
         let base = read(Arc::from(text.base.as_str()));
         let working = read(Arc::from(self.working.to_string()));
         match (base, working) {
+            (Ok(base), Ok(working)) if self.format.structured() => {
+                DataDiffBody::Tree(TreeSides::new(base, working))
+            },
             (Ok(base), Ok(working)) => DataDiffBody::Table(TableSides::new(base, working)),
             (Err(error), _) | (_, Err(error)) => DataDiffBody::Failed(error.to_string()),
         }
@@ -757,6 +778,31 @@ fn cell_text(doc: &Arc<Doc>, record: usize, column: usize) -> &str {
         .unwrap_or_default()
 }
 
+/// The row of the nearest of `changes` past row `at`, or before it when
+/// `forward` is false, as `row` reads a change's row.
+///
+/// The changes stand in row order. Past the last change or before the first, a
+/// walk that may `wrap` lands on the change at the other end.
+fn next_change<T>(
+    changes: &[T],
+    row: impl Fn(&T) -> usize,
+    at: usize,
+    forward: bool,
+    wrap: bool,
+) -> Option<usize> {
+    let next = if forward {
+        let past = changes.partition_point(|change| row(change) <= at);
+        changes.get(past).or(changes.first().filter(|_| wrap))
+    } else {
+        let before = changes.partition_point(|change| row(change) < at);
+        before
+            .checked_sub(1)
+            .and_then(|last| changes.get(last))
+            .or(changes.last().filter(|_| wrap))
+    };
+    next.map(row)
+}
+
 /// Mark on `marks` the lines that `pair`'s lone node owns and the bytes the
 /// pair tints, in the text of each side's document of `docs`.
 fn mark_pair(pair: &NodePair, docs: [&Arc<Doc>; 2], marks: &mut [LineMarks; 2]) {
@@ -961,6 +1007,28 @@ mod tests {
         row(lines, RowKind::Same, [&[], &[]])
     }
 
+    /// A read of the file at `path` in the repository at `/repo`, as `format`,
+    /// whose HEAD holds `head` and whose buffer holds `work`.
+    fn job(path: &str, head: &str, work: &str, format: SourceFormat) -> DiffJob {
+        let git = FakeGit::new();
+        git.add_repo("/repo").modified(path, head, work);
+        let path = PathBuf::from("/repo").join(path);
+        DiffJob {
+            git: Arc::new(git),
+            git_root: PathBuf::from("/repo"),
+            name: path
+                .file_name()
+                .expect("a file name")
+                .to_string_lossy()
+                .into_owned(),
+            path,
+            base: None,
+            working: Rope::from(work),
+            format,
+            yaml: None,
+        }
+    }
+
     #[test]
     fn rows_align_the_board_s_settings() {
         let sides = json_sides(SETTINGS_HEAD, SETTINGS_WORK);
@@ -1125,20 +1193,7 @@ mod tests {
 
     #[test]
     fn compute_matches_rows_on_the_key() {
-        let git = FakeGit::new();
-        git.add_repo("/repo")
-            .modified("data/sales.csv", SALES_HEAD, SALES_WORK);
-        let job = DiffJob {
-            git: Arc::new(git),
-            git_root: PathBuf::from("/repo"),
-            path: PathBuf::from("/repo/data/sales.csv"),
-            base: None,
-            name: "sales.csv".to_string(),
-            working: Rope::from(SALES_WORK),
-            format: SourceFormat::Csv,
-            yaml: None,
-        };
-
+        let job = job("data/sales.csv", SALES_HEAD, SALES_WORK, SourceFormat::Csv);
         let DataDiffBody::Table(sides) = job.run() else {
             panic!("the two versions read as tables");
         };
@@ -1152,6 +1207,30 @@ mod tests {
                 diff.changed_cells
             ),
             (Some(0), 2, 2, 3, 4)
+        );
+    }
+
+    #[test]
+    fn compute_aligns_a_structured_file_s_lines() {
+        let job = job(
+            "config/settings.json",
+            SETTINGS_HEAD,
+            SETTINGS_WORK,
+            SourceFormat::Json,
+        );
+        let DataDiffBody::Tree(sides) = job.run() else {
+            panic!("the two versions read as trees");
+        };
+        let diff = &sides.diff;
+        assert_eq!(
+            (
+                diff.added,
+                diff.removed,
+                diff.changed,
+                sides.rows.len(),
+                sides.changes.len()
+            ),
+            (2, 2, 2, 23, 6)
         );
     }
 }

@@ -141,9 +141,9 @@ pub(super) fn toggle_table(stoat: &mut Stoat) -> UpdateEffect {
 /// A file that already shows `to` stays as it is, and a focus that shows no
 /// data file sets a status that says so.
 ///
-/// A focused Table Diff turns to the file's text diff for Text, and a focused
-/// text diff of a CSV or TSV file turns to its Table Diff for Data View, so
-/// the diff follows the file's presentation.
+/// A focused data diff turns to the file's text diff for Text, and a focused
+/// text diff of a data file turns to its data diff for Data View, so the diff
+/// follows the file's presentation.
 ///
 /// A query hosted behind the focused text gives the keys back to the text
 /// first, so the switch reads the file rather than the query.

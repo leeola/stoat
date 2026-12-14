@@ -17,10 +17,10 @@ use stoat::{
     minimap::{EdgeClass, MinimapDrag, SINGLE_MINIMAP_STRIP_ID, emit},
     pane::{Axis, DockPanel, DockSide, DockVisibility, FocusTarget, View},
     render::{TypeScale, review},
-    table::TABLE_RUN_DEBOUNCE,
+    table::{self, TABLE_RUN_DEBOUNCE},
     test_fixture::{
         apply_minimap, drain_apc, minimap_declarations, mouse_event,
-        table::{SALES_HEAD, SALES_WORK},
+        table::{SALES_HEAD, SALES_WORK, SETTINGS_HEAD, SETTINGS_WORK},
     },
     test_harness::TestHarness,
     theme::{Theme, TypeRole, scope},
@@ -43,6 +43,10 @@ const SALES: &str = "/repo/data/sales.csv";
 /// [`SALES`] as [`grid_in`] stages it, its path in the repository, its HEAD
 /// text, and its working text.
 const SALES_FILE: (&str, &str, &str) = ("data/sales.csv", SALES_HEAD, SALES_WORK);
+
+/// The StructDiff board's settings file as [`grid_in`] stages it, its path in
+/// the repository, its HEAD text, and its working text.
+const SETTINGS_FILE: (&str, &str, &str) = ("config/settings.json", SETTINGS_HEAD, SETTINGS_WORK);
 
 /// The Island's surface under ermine_night, which an absent half fills with
 /// and an unfocused pane's colors fade toward.
@@ -143,8 +147,11 @@ fn sales_grid(width: u16, height: u16) -> TestHarness {
     grid_in(TestHarness::with_size(width, height), SALES_FILE)
 }
 
-/// `h` with its focused pane showing the grid of `file` in the repository at
-/// `/repo`, its path there, its HEAD text, and its working text.
+/// `h` with its focused pane showing `file` in the repository at `/repo`, its
+/// path there, its HEAD text, and its working text.
+///
+/// A csv or tsv file shows as its grid, and a JSON, RON, or YAML file as its
+/// text in Data View.
 fn grid_in(mut h: TestHarness, (path, head, work): (&str, &str, &str)) -> TestHarness {
     h.stage_review_scenario("/repo", &[(path, head, work)]);
     // The root resolved as no repository before the seed, and the diff chord
@@ -211,7 +218,7 @@ fn counts(h: &TestHarness) -> Option<(usize, usize, usize, usize)> {
                 diff.changed_cells,
             ))
         },
-        DataDiffBody::Pending | DataDiffBody::Failed(_) => None,
+        DataDiffBody::Tree(_) | DataDiffBody::Pending | DataDiffBody::Failed(_) => None,
     }
 }
 
@@ -789,6 +796,45 @@ fn divider_columns(h: &mut TestHarness, text: &str) -> Vec<usize> {
         .filter(|&(_, c)| c == '\u{2502}')
         .map(|(x, _)| x)
         .collect()
+}
+
+/// A 160 by 40 harness whose focused pane shows the Structured Diff of
+/// [`SETTINGS_FILE`], drawn once so the diff knows how many rows its body
+/// shows.
+fn settings_diff() -> TestHarness {
+    let mut h = grid_in(TestHarness::with_size(160, 40), SETTINGS_FILE);
+    toggle(&mut h);
+    h.snapshot();
+    h
+}
+
+/// The words of each half of the one rendered row that holds `text`, split at
+/// the divider.
+///
+/// Each half draws a rule after its line numbers, so the divider is the one
+/// U+2502 of the strip's row.
+fn tree_halves(h: &mut TestHarness, text: &str) -> (String, String) {
+    let columns = divider_columns(h, "matched on");
+    let [divider] = columns[..] else {
+        panic!("one divider on the strip: {columns:?}");
+    };
+    let rows = rows_with(h, text);
+    let [(_, row)] = rows.as_slice() else {
+        panic!("one row holds {text}: {rows:?}");
+    };
+
+    let row: Vec<char> = row.chars().collect();
+    let half = |cells: &[char]| words(&cells.iter().collect::<String>());
+    (half(&row[..divider]), half(&row[divider + 1..]))
+}
+
+/// The change walk's place the status row reads in the frame the last capture
+/// took, from `change` through the count of changes.
+fn status_walk(h: &TestHarness) -> String {
+    let row = status_row(h);
+    let walk = row.split_once("change ").map_or("", |(_, walk)| walk);
+    let place: Vec<&str> = walk.split_whitespace().take(3).collect();
+    format!("change {}", place.join(" "))
 }
 
 #[test]
@@ -1477,27 +1523,354 @@ fn the_presentation_commands_swap_the_diffs() {
     );
 }
 
-/// The data chord on the text diff of a JSON file turns the file and keeps
-/// the diff, since only a CSV or TSV file has a Table Diff.
+/// The data chord swaps a JSON file's Structured Diff for its text diff and
+/// back, as it swaps a table file's Table Diff.
 #[test]
-fn the_data_chord_keeps_the_text_diff_of_a_structured_file() {
-    let mut h = TestHarness::with_size(160, 40);
-    h.stage_review_scenario("/repo", &[("data/a.json", "{\"a\": 1}\n", "{\"a\": 2}\n")]);
-    h.stoat.active_workspace_mut().repo_root = Some(PathBuf::from("/repo"));
-    h.open_file(Path::new("/repo/data/a.json"));
-    h.settle();
+fn the_data_chord_swaps_a_structured_file_s_diffs() {
+    let file = ("data/a.json", "{\"a\": 1}\n", "{\"a\": 2}\n");
+    let mut h = grid_in(TestHarness::with_size(160, 40), file);
     toggle(&mut h);
-    let before = (h.stoat.current_view(), shown(&h));
+    let opened = (h.stoat.current_view(), shown(&h));
+    h.type_keys("space T t");
+    h.settle_diff_jobs();
+    let text = (h.stoat.current_view(), shown(&h));
     h.type_keys("space T t");
     h.settle();
 
     assert_eq!(
-        (before, h.stoat.current_view(), shown(&h)),
+        [opened, text, (h.stoat.current_view(), shown(&h))],
+        [
+            (Some("data_diff"), Some(Presentation::DataView)),
+            (Some("diff"), Some(Presentation::Text)),
+            (Some("data_diff"), Some(Presentation::DataView)),
+        ],
+    );
+}
+
+#[test]
+fn the_diff_toggle_on_structured_text_opens_the_structured_diff() {
+    let mut h = settings_diff();
+    let halves = tree_halves(&mut h, "line_numbers");
+
+    assert_eq!(
+        (h.stoat.current_view(), halves, status_walk(&h), place(&h)),
+        (
+            Some("data_diff"),
+            (
+                "\u{258c} 4\u{2502} \"line_numbers\": \"absolute\",".to_string(),
+                "\u{258c} 4\u{2502} \"line_numbers\": \"relative\",".to_string(),
+            ),
+            "change - / 6".to_string(),
+            ((0, 0), 0, 38),
+        ),
+    );
+}
+
+/// The walk lands on the rows of the two changed values, the removed and the
+/// added panel, the added key, and the removed key, then goes round.
+#[test]
+fn the_walk_visits_six_changes() {
+    let mut h = settings_diff();
+    let walked: Vec<(usize, Option<String>, String)> = (0..7)
+        .map(|_| {
+            let ((row, _), said) = walk_to(&mut h, "] g");
+            h.snapshot();
+            (row, said, status_walk(&h))
+        })
+        .collect();
+
+    let step = |row: usize, said: Option<&str>, at: usize| {
+        (row, said.map(str::to_string), format!("change {at} / 6"))
+    };
+    assert_eq!(
+        walked,
+        [
+            step(3, None, 1),
+            step(13, None, 2),
+            step(14, None, 3),
+            step(15, None, 4),
+            step(19, None, 5),
+            step(21, None, 6),
+            step(3, Some("wrapped"), 1),
+        ],
+    );
+}
+
+#[test]
+fn the_structured_diff_paints_in_cells() {
+    let mut h = settings_diff();
+    h.assert_snapshot("data_diff_tree_cells");
+}
+
+/// The walk scrolls the body as little as shows the change it lands on, and
+/// the body draws its rows from the scroll on.
+#[test]
+fn the_walk_scrolls_the_structured_diff() {
+    let mut h = grid_in(TestHarness::with_size(160, 12), SETTINGS_FILE);
+    toggle(&mut h);
+    h.snapshot();
+    h.type_keys("6 ] g");
+    h.snapshot();
+    let area = focused_area(&h);
+    let rendered = h.rendered_text();
+    let rows: Vec<String> = rendered
+        .lines()
+        .skip(usize::from(area.y) + 1)
+        .take(usize::from(area.height) - 1)
+        .map(words)
+        .collect();
+
+    assert_eq!(
+        (place(&h), rows.first(), rows.last()),
+        (
+            ((21, 0), 12, 10),
+            Some(&"13\u{2502} \"panels\": [ \u{2502} 13\u{2502} \"panels\": [".to_string()),
+            Some(&"\u{258c} 20\u{2502} \"telemetry\": false \u{2502}".to_string()),
+        ),
+    );
+}
+
+/// The editor under a Structured Diff waits in normal mode and comes back in
+/// it when q closes the diff, with no chord left open from the toggle.
+#[test]
+fn the_covered_editor_waits_and_comes_back_in_normal_mode() {
+    let mut h = settings_diff();
+    let View::Editor(editor) = covered(&h) else {
+        panic!("a covered editor");
+    };
+    let waiting = h.stoat.active_workspace().editors[editor].mode.clone();
+    h.type_keys("q");
+    h.settle();
+
+    assert_eq!(
+        (
+            waiting.as_str(),
+            h.stoat.current_view(),
+            h.stoat.focused_mode()
+        ),
+        ("normal", Some("file"), "normal"),
+    );
+}
+
+/// The diff toggle on a structured file shown as Text opens its text diff.
+#[test]
+fn the_toggle_on_structured_text_shown_as_text_opens_the_text_diff() {
+    let mut h = grid_in(TestHarness::with_size(160, 40), SETTINGS_FILE);
+    h.type_keys("space T t");
+    h.settle();
+    let before = shown(&h);
+    toggle(&mut h);
+
+    assert_eq!(
+        (before, h.stoat.current_view()),
+        (Some(Presentation::Text), Some("diff")),
+    );
+}
+
+/// A Structured Diff has one column, so the column keys rest while the row
+/// keys move.
+#[test]
+fn the_column_keys_rest_on_a_structured_diff() {
+    let mut h = settings_diff();
+    let moved = ["l l", "j", "h"].map(|keys| {
+        h.type_keys(keys);
+        place(&h).0
+    });
+    assert_eq!(moved, [(0, 0), (1, 0), (1, 0)]);
+}
+
+/// The diff toggle on a structured file's text diff closes the text diff,
+/// though the file presents as Data View, since that editor already shows a
+/// change.
+#[test]
+fn the_toggle_on_a_structured_text_diff_closes_it() {
+    let mut h = settings_diff();
+    h.type_keys("ctrl-t");
+    h.settle_diff_jobs();
+    h.type_keys("ctrl-t");
+    h.settle();
+    let text = (h.stoat.current_view(), shown(&h));
+    toggle(&mut h);
+
+    assert_eq!(
+        (
+            text,
+            h.stoat.current_view(),
+            h.stoat.active_workspace().data_diffs.len()
+        ),
         (
             (Some("diff"), Some(Presentation::DataView)),
-            Some("diff"),
-            Some(Presentation::Text)
+            Some("file"),
+            0
         ),
+    );
+}
+
+/// A line that an entry only one text holds faces a hatched half, and a line
+/// of a value that the other text holds on fewer lines faces a blank one.
+#[test]
+fn only_a_lone_entry_s_line_faces_a_hatched_half() {
+    let head = "{\n  \"a\": [1, 2],\n  \"b\": 1,\n  \"c\": 3\n}\n";
+    let work = "{\n  \"a\": [\n    1,\n    2\n  ],\n  \"c\": 3\n}\n";
+    let mut h = grid_in(TestHarness::with_size(160, 40), ("data/a.json", head, work));
+    toggle(&mut h);
+    h.snapshot();
+    let area = {
+        let ws = h.stoat.active_workspace();
+        ws.panes.pane(ws.panes.focus()).area
+    };
+    let divider = review::diff_divider_x(area).expect("two halves");
+    let absent = h.stoat.theme.get(scope::DIFF_ABSENT);
+    let removed = row_of(&h, "\"b\"");
+
+    let working = Rect::new(divider + 1, removed, area.right() - divider - 1, 1);
+    assert_eq!(
+        hatched_rects(&h),
+        vec![(
+            working,
+            style_rgb(absent.bg).expect("an rgb fill"),
+            style_rgb(absent.fg).expect("an rgb hatch"),
+        )],
+    );
+}
+
+/// One column draws each row's working line, or its base line on a row that
+/// the working text lacks. A strip too narrow for its counts drops the words
+/// before the key chip.
+#[test]
+fn a_narrow_structured_diff_draws_the_working_side() {
+    let mut h = grid_in(TestHarness::with_size(70, 30), SETTINGS_FILE);
+    toggle(&mut h);
+    let shown = ["line_numbers", "modal", "popout"].map(|text| {
+        let rows = rows_with(&mut h, text);
+        rows.iter().map(|(_, row)| words(row)).collect::<Vec<_>>()
+    });
+    let strip = {
+        let rendered = h.rendered_text();
+        let y = usize::from(focused_area(&h).y);
+        rendered.lines().nth(y).map(words)
+    };
+
+    let line = |text: &str| vec![text.to_string()];
+    assert_eq!(
+        (shown, divider_columns(&mut h, "\"theme\""), strip),
+        (
+            [
+                line("\u{258c} 4\u{2502} \"line_numbers\": \"relative\","),
+                line(
+                    "\u{258c} 15\u{2502} { \"role\": \"modal\", \"radius\": 6, \"shadow\": \"drop\" }"
+                ),
+                line(
+                    "\u{258c} 15\u{2502} { \"role\": \"popout\", \"radius\": 1, \"shadow\": \"overhang\" }"
+                ),
+            ],
+            vec![5],
+            Some("config/settings.json role +2 keys \u{2212}2 keys ~2 values".to_string()),
+        ),
+    );
+}
+
+/// A structured file's diff paints in cells on a terminal that draws a Table
+/// Diff in pixels.
+#[test]
+fn a_structured_diff_paints_in_cells_on_a_pixel_terminal() {
+    let mut h = diff_in(pixel_harness(160, 40, ""), SETTINGS_FILE);
+    let area = focused_area(&h);
+    let buf = h.stoat.render();
+    let row = |y: u16| {
+        let cells: String = (area.left()..area.right())
+            .map(|x| buf[(x, y)].symbol())
+            .collect();
+        words(&cells)
+    };
+
+    assert_eq!(
+        [row(area.y), row(area.y + 4)],
+        [
+            "arrays matched on role +2 keys \u{2212}2 keys ~2 values \u{2502} config/settings.json"
+                .to_string(),
+            "\u{258c} 4\u{2502} \"line_numbers\": \"absolute\", \u{2502}\u{258c} 4\u{2502} \
+             \"line_numbers\": \"relative\","
+                .to_string(),
+        ],
+    );
+}
+
+/// A tab runs to its next stop, four columns past the line's start, in blanks.
+#[test]
+fn a_tab_runs_to_its_next_stop() {
+    let file = ("data/t.json", "{\n\t\"a\": 1\n}\n", "{\n\t\"a\": 2\n}\n");
+    let mut h = grid_in(TestHarness::with_size(160, 40), file);
+    toggle(&mut h);
+    let rows = rows_with(&mut h, "\"a\"");
+    let [(_, row)] = rows.as_slice() else {
+        panic!("one row holds the key: {rows:?}");
+    };
+    let divider = review::diff_divider_x(focused_area(&h)).expect("two halves");
+
+    let blanks: String = row.chars().skip(7).take(4).collect();
+    let keys: Vec<usize> = row
+        .match_indices("\"a\"")
+        .map(|(at, _)| row[..at].chars().count())
+        .collect();
+    assert_eq!(
+        (blanks, keys),
+        ("    ".to_string(), vec![11, usize::from(divider) + 12]),
+    );
+}
+
+/// A line too long for its half clips at the half's end, so the working half
+/// stops short of the minimap strip's columns.
+#[test]
+fn a_long_line_clips_at_its_half_s_end() {
+    let long = "x".repeat(200);
+    let head = format!("{{\"a\": \"{long}\"}}\n");
+    let work = format!("{{\"a\": \"{long}y\"}}\n");
+    let mut h = TestHarness::with_size(160, 40);
+    h.stoat.settings.editor_minimap = Some(MinimapMode::PerPane);
+    let mut h = grid_in(h, ("data/a.json", &head, &work));
+    toggle(&mut h);
+    let rows = rows_with(&mut h, "xxx");
+    let [(_, row)] = rows.as_slice() else {
+        panic!("one row holds the value: {rows:?}");
+    };
+    let strip = h
+        .stoat
+        .active_workspace()
+        .focused_data_diff()
+        .and_then(|diff| diff.minimap_rect)
+        .expect("a minimap strip");
+
+    let row: Vec<char> = row.chars().collect();
+    assert_eq!((row.len(), row.last()), (usize::from(strip.x), Some(&'x')));
+}
+
+/// A query hosted behind a structured file's text waits under the Structured
+/// Diff, so the text comes back with it when the diff closes.
+#[test]
+fn a_hosted_query_waits_under_the_structured_diff() {
+    let query = "filter role == \"island\"";
+    let mut h = grid_in(TestHarness::with_size(160, 40), SETTINGS_FILE);
+    h.type_keys("space T q i");
+    h.type_text(query);
+    h.type_keys("Escape Escape");
+    toggle(&mut h);
+    let opened = h.stoat.current_view();
+    toggle(&mut h);
+
+    let ws = h.stoat.active_workspace();
+    let hosted = match ws.panes.pane(ws.panes.focus()).view {
+        View::Editor(editor) => table::hosted(ws, editor),
+        _ => None,
+    };
+    let text = hosted.and_then(|id| {
+        let buffer = ws.buffers.get(ws.tables.get(id)?.query_buffer)?;
+        let text = buffer.read().expect("buffer poisoned").rope().to_string();
+        Some(text)
+    });
+    assert_eq!(
+        (opened, h.stoat.current_view(), text),
+        (Some("data_diff"), Some("file"), Some(query.to_string())),
     );
 }
 

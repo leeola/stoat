@@ -5133,23 +5133,34 @@ fn table_status_info(table: &TableState, buffers: &BufferRegistry) -> PaneStatus
 ///
 /// The place's row is the ordinal of the cursor pair's working record, as the
 /// working half's gutter numbers it, or of its base record on a pair the
-/// working copy removes.
+/// working copy removes. A Structured Diff reads the walk alone.
 fn data_diff_status_info(state: &DataDiffState, base: &str) -> DataDiffStatus {
     let lead = format!("vs {base} \u{b7} table diff");
-    let DataDiffBody::Table(sides) = &state.body else {
-        return DataDiffStatus {
-            lead,
-            walk: None,
-            counts: Vec::new(),
-            place: None,
-        };
-    };
-
-    let diff = &sides.diff;
     let at = state
         .change_at()
         .map_or_else(|| "-".to_string(), |at| cell_text::grouped(at + 1));
-    let total = cell_text::grouped(state.changes().len());
+    let walk = format!("change {at} / {}", cell_text::grouped(state.change_count()));
+    let sides = match &state.body {
+        DataDiffBody::Table(sides) => sides,
+        DataDiffBody::Tree(_) => {
+            return DataDiffStatus {
+                lead,
+                walk: Some(walk),
+                counts: Vec::new(),
+                place: None,
+            };
+        },
+        DataDiffBody::Pending | DataDiffBody::Failed(_) => {
+            return DataDiffStatus {
+                lead,
+                walk: None,
+                counts: Vec::new(),
+                place: None,
+            };
+        },
+    };
+
+    let diff = &sides.diff;
     let counts = [
         (
             diff.added,
@@ -5184,7 +5195,7 @@ fn data_diff_status_info(state: &DataDiffState, base: &str) -> DataDiffStatus {
 
     DataDiffStatus {
         lead,
-        walk: Some(format!("change {at} / {total}")),
+        walk: Some(walk),
         counts,
         place,
     }

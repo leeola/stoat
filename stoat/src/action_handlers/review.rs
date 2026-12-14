@@ -510,9 +510,10 @@ pub fn exit_diff_view(stoat: &mut Stoat) -> bool {
 /// it closes the changes view and turns the diff on for the file the view
 /// covered, so the key always leaves the changes view.
 ///
-/// On a focused grid of a csv or tsv file it opens the file's data diff over
-/// the grid. On a focused data diff it closes the diff and puts the grid back,
-/// and drops a revision base as closing the text diff does.
+/// On a focused grid of a csv or tsv file, or a focused editor of a JSON, RON,
+/// or YAML file in Data View, it opens the file's data diff over that view.
+/// On a focused data diff it closes the diff and puts the view back, and drops
+/// a revision base as closing the text diff does.
 ///
 /// Opening the view lands the cursor once the file's hunks are in, which takes
 /// a frame or more when they are not current, so the loop paints the view

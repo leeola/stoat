@@ -149,9 +149,9 @@ pub fn dispose_view(ws: &mut Workspace, executor: &Executor, view: View, editors
                 dispose_view(ws, executor, covered, EditorDisposal::GcIfUnreferenced);
             }
         },
-        // The table the diff covered is reachable through the diff alone, so
-        // it goes too, as a table's covered editor does. A read in flight drops
-        // with the state.
+        // The grid or the editor the diff covered is reachable through the diff
+        // alone, so it goes too, as a table's covered editor does. A read in
+        // flight drops with the state.
         View::DataDiff(id) => {
             if let Some(covered) = ws.data_diffs.remove(id).and_then(|state| state.covered) {
                 dispose_view(ws, executor, covered, EditorDisposal::GcIfUnreferenced);

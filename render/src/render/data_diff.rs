@@ -5,6 +5,10 @@
 //! view's divider, the base on the left and the working text on the right,
 //! one row per row pair. Over the pairs stand a strip that counts the changes
 //! and shows the file's path, and the header of the columns.
+//!
+//! A Structured Diff lays a JSON, RON, or YAML file's two texts side by side
+//! the same way, one row per row of their aligned lines, under the same strip
+//! and no header. It paints in cells on every terminal.
 
 use crate::render::{
     FrameCtx, TypeScale, editor,
@@ -22,9 +26,16 @@ use ratatui::{
 use std::{ops::Range, path::Path};
 use stoat_state::{
     buffer_registry::BufferRegistry,
-    data_diff::{DataDiffBody, DataDiffState, KEY_TAG, Side, TOUCHED_MARK, TableSides},
+    data_diff::{
+        DataDiffBody, DataDiffState, KEY_TAG, RowKind, Side, TOUCHED_MARK, TableSides, TreeRow,
+        TreeSides,
+    },
+    display_map::DEFAULT_TAB_SIZE,
     file_tag,
-    kit::diff::table::{RowPair, TableDiff},
+    kit::diff::{
+        table::{RowPair, TableDiff},
+        tree::TreeDiff,
+    },
     paths,
     theme::{PanelRole, Theme, TypeRole, scope},
 };
@@ -38,6 +49,9 @@ const DIVIDER: char = '\u{2502}';
 
 /// The fewest cells a record's ordinal takes in a pair's lead.
 const ORDINAL_MIN: u16 = 3;
+
+/// The fewest cells a line number takes in a Structured Diff's half.
+const LINE_NUMBER_MIN: u16 = 4;
 
 /// The rows over the pairs, the strip and the header.
 const HEAD_ROWS: u16 = 2;
@@ -127,6 +141,17 @@ struct Grid<'a> {
     lead: u16,
     /// The row pair and the column of the cursor's cell, in a focused pane.
     cursor: Option<(usize, usize)>,
+    theme: &'a Theme,
+}
+
+/// What each half of a Structured Diff paints from.
+struct TreeGrid<'a> {
+    sides: &'a TreeSides,
+    /// The cells a line number takes, flush right between the lane mark and
+    /// the rule.
+    number: u16,
+    /// The row of the cursor, in a focused pane.
+    cursor: Option<usize>,
     theme: &'a Theme,
 }
 
@@ -383,11 +408,12 @@ enum PairKind {
 
 /// Paint data diff `state` over `area`.
 ///
-/// An area at least [`review::DIFF_TWO_COLUMN_MIN`] wide draws each pair's
+/// An area at least [`review::DIFF_TWO_COLUMN_MIN`] wide draws each row's
 /// base half left of the divider and its working half right of it. A narrower
 /// one draws one column of working halves, with a removed row's base half in
 /// its place, so a resize keeps the same view under the cursor. The cursor's
-/// cell shows while the pane is `focused`.
+/// cell, or a Structured Diff's cursor row's line numbers, show while the
+/// pane is `focused`.
 ///
 /// With the per-pane minimap on, an area wide enough for a strip keeps the
 /// strip's columns at its right edge blank for the terminal to draw, and the
@@ -395,11 +421,12 @@ enum PairKind {
 /// [`DataDiffState::minimap_rect`].
 ///
 /// A terminal that draws a table's pixel surface, as
-/// [`table_view::pixel_metrics`] reads it, takes the diff at the TableDiff
+/// [`table_view::pixel_metrics`] reads it, takes a Table Diff at the TableDiff
 /// board's pixel sizes on the pane's Island and no cell. Every other terminal
-/// takes it in cells.
+/// takes it in cells, and every terminal takes a structured file's diff in
+/// cells.
 ///
-/// Records the count of row pairs the body has room for in
+/// Records the count of rows the body has room for in
 /// [`DataDiffState::viewport`].
 pub(crate) fn render(
     area: Rect,
@@ -412,8 +439,9 @@ pub(crate) fn render(
 ) {
     let (inner, strip) = editor::split_minimap_strip(area, frame.minimap_enabled);
     state.minimap_rect = strip;
-    let Some(metrics) = table_view::pixel_metrics(frame, scene) else {
-        paint_table_cells(inner, focused, buffers, state, frame, buf, scene);
+    let metrics = table_view::pixel_metrics(frame, scene).filter(|_| !state.format.structured());
+    let Some(metrics) = metrics else {
+        paint_cells(inner, focused, buffers, state, frame, buf, scene);
         return;
     };
 
@@ -434,6 +462,9 @@ pub(crate) fn render(
             },
             DataDiffBody::Pending => paint_message_px(&mut surface, "reading the diff"),
             DataDiffBody::Failed(reason) => paint_message_px(&mut surface, reason),
+            // Only a structured file's read gives a Tree body, and its diff
+            // paints in cells before the surface.
+            DataDiffBody::Tree(_) => {},
         }
     }
     surface.end();
@@ -441,9 +472,10 @@ pub(crate) fn render(
 
 /// Paint data diff `state` over `area` in cells, as [`render`] lays it out.
 ///
-/// The first row is the strip, the second the header, and each row below them
-/// one row pair from the state's scroll on.
-fn paint_table_cells(
+/// The first row is the strip. A Table Diff's second row is its header, and
+/// each row below it one row pair from the state's scroll on. Each row under a
+/// Structured Diff's strip shows one row of its lines from the scroll on.
+fn paint_cells(
     area: Rect,
     focused: bool,
     buffers: &BufferRegistry,
@@ -452,7 +484,11 @@ fn paint_table_cells(
     buf: &mut Buffer,
     scene: &mut ApcScene,
 ) {
-    state.viewport = area.height.saturating_sub(HEAD_ROWS);
+    let head_rows = match state.body {
+        DataDiffBody::Tree(_) => 1,
+        _ => HEAD_ROWS,
+    };
+    state.viewport = area.height.saturating_sub(head_rows);
     if area.width == 0 || area.height == 0 {
         return;
     }
@@ -465,8 +501,38 @@ fn paint_table_cells(
         theme.get(scope::UI_TABLE_HEADER).bg,
     );
 
-    let sides = match &state.body {
-        DataDiffBody::Table(sides) => sides,
+    let halves = halves(area);
+    let path = path_runs(buffers.path_for(state.buffer), &state.name, frame);
+    let rows = Rect {
+        y: area.y + 1,
+        height: area.height - 1,
+        ..area
+    };
+    match &state.body {
+        DataDiffBody::Table(sides) => {
+            let counts = count_runs(&sides.diff, theme);
+            let keyed = sides.diff.key.is_some();
+            paint_strip(strip, &halves, &counts, keyed, &path, buf);
+            let grid = Grid {
+                sides,
+                lead: ordinal_width(sides) + 2,
+                cursor: focused.then_some(state.cursor),
+                theme,
+            };
+            paint_table_rows(&grid, &halves, rows, state.scroll, buf, scene);
+        },
+        DataDiffBody::Tree(sides) => {
+            let counts = tree_count_runs(&sides.diff, theme);
+            let keyed = !sides.diff.array_keys.is_empty();
+            paint_strip(strip, &halves, &counts, keyed, &path, buf);
+            let grid = TreeGrid {
+                sides,
+                number: line_number_width(sides),
+                cursor: focused.then_some(state.cursor.0),
+                theme,
+            };
+            paint_tree_rows(&grid, &halves, rows, state.scroll, buf, scene);
+        },
         DataDiffBody::Pending => {
             paint_message(strip, "reading the diff", theme, buf);
             return;
@@ -475,46 +541,46 @@ fn paint_table_cells(
             paint_message(strip, reason, theme, buf);
             return;
         },
-    };
-    let halves = halves(area);
-    let counts = count_runs(&sides.diff, theme);
-    let path = path_runs(buffers.path_for(state.buffer), &state.name, frame);
-    paint_strip(
-        strip,
-        &halves,
-        &counts,
-        sides.diff.key.is_some(),
-        &path,
-        buf,
-    );
+    }
 
-    let grid = Grid {
-        sides,
-        lead: ordinal_width(sides) + 2,
-        cursor: focused.then_some(state.cursor),
-        theme,
-    };
-    let half = |xs: &Range<u16>, y: u16| Rect::new(xs.start, y, xs.end - xs.start, 1);
-    if area.height > 1 {
-        let y = area.y + 1;
-        match &halves {
+    if let Halves::Wide { divider, .. } = halves {
+        let style = fg_only(theme.get(scope::UI_BORDER_INACTIVE));
+        for y in area.top()..area.bottom() {
+            text::write_cell(buf, divider, y, DIVIDER, style);
+        }
+    }
+}
+
+/// Paint a Table Diff's header on the first row of `rows`, and in each row
+/// below it one row pair from `scroll` on, each across `halves`.
+fn paint_table_rows(
+    grid: &Grid<'_>,
+    halves: &Halves<u16>,
+    rows: Rect,
+    scroll: usize,
+    buf: &mut Buffer,
+    scene: &mut ApcScene,
+) {
+    if rows.height > 0 {
+        let y = rows.y;
+        match halves {
             Halves::Wide { base, working, .. } => {
-                paint_header(&grid, half(base, y), buf);
-                paint_header(&grid, half(working, y), buf);
+                paint_header(grid, half_row(base, y), buf);
+                paint_header(grid, half_row(working, y), buf);
             },
-            Halves::Narrow(xs) => paint_header(&grid, half(xs, y), buf),
+            Halves::Narrow(xs) => paint_header(grid, half_row(xs, y), buf),
         }
     }
 
-    let pairs = sides.diff.rows.iter().enumerate().skip(state.scroll);
-    for (y, (index, pair)) in (area.y + HEAD_ROWS..area.bottom()).zip(pairs) {
-        match &halves {
+    let pairs = grid.sides.diff.rows.iter().enumerate().skip(scroll);
+    for (y, (index, pair)) in (rows.y + 1..rows.bottom()).zip(pairs) {
+        match halves {
             Halves::Wide { base, working, .. } => {
-                paint_half(&grid, Side::Base, half(base, y), index, pair, buf, scene);
+                paint_half(grid, Side::Base, half_row(base, y), index, pair, buf, scene);
                 paint_half(
-                    &grid,
+                    grid,
                     Side::Working,
-                    half(working, y),
+                    half_row(working, y),
                     index,
                     pair,
                     buf,
@@ -526,17 +592,54 @@ fn paint_table_cells(
                     Some(_) => Side::Working,
                     None => Side::Base,
                 };
-                paint_half(&grid, side, half(xs, y), index, pair, buf, scene);
+                paint_half(grid, side, half_row(xs, y), index, pair, buf, scene);
             },
         }
     }
+}
 
-    if let Halves::Wide { divider, .. } = halves {
-        let style = fg_only(theme.get(scope::UI_BORDER_INACTIVE));
-        for y in area.top()..area.bottom() {
-            text::write_cell(buf, divider, y, DIVIDER, style);
+/// Paint one row of a Structured Diff's lines in each row of `rows`, from row
+/// `scroll` on, across `halves`.
+///
+/// One column draws a row's working line, or its base line where the row has
+/// no working line.
+fn paint_tree_rows(
+    grid: &TreeGrid<'_>,
+    halves: &Halves<u16>,
+    rows: Rect,
+    scroll: usize,
+    buf: &mut Buffer,
+    scene: &mut ApcScene,
+) {
+    let shown = grid.sides.rows.iter().enumerate().skip(scroll);
+    for (y, (index, row)) in (rows.top()..rows.bottom()).zip(shown) {
+        match halves {
+            Halves::Wide { base, working, .. } => {
+                paint_tree_half(grid, Side::Base, half_row(base, y), index, row, buf, scene);
+                paint_tree_half(
+                    grid,
+                    Side::Working,
+                    half_row(working, y),
+                    index,
+                    row,
+                    buf,
+                    scene,
+                );
+            },
+            Halves::Narrow(xs) => {
+                let side = match row.lines[Side::Working.index()] {
+                    Some(_) => Side::Working,
+                    None => Side::Base,
+                };
+                paint_tree_half(grid, side, half_row(xs, y), index, row, buf, scene);
+            },
         }
     }
+}
+
+/// The one-row rect of the cells `xs` on row `y`.
+fn half_row(xs: &Range<u16>, y: u16) -> Rect {
+    Rect::new(xs.start, y, xs.end - xs.start, 1)
 }
 
 /// The halves of `area`, two on the diff view's divider when the area is wide
@@ -582,6 +685,35 @@ fn count_runs(diff: &TableDiff, theme: &Theme) -> Vec<(String, Style)> {
             counted(diff.changed_rows, "row"),
             counted(diff.changed_cells, "cell")
         );
+        runs.push((changed, fg(scope::DIFF_DATA_TOUCHED)));
+    }
+    runs
+}
+
+/// The strip's count runs for a Structured Diff's `diff`, which say what the
+/// arrays' items pair on, then count the added and removed entries and the
+/// changed values, each count left out at zero.
+///
+/// A diff that pairs no array's items on a key has no chip, so its runs start
+/// at the counts.
+fn tree_count_runs(diff: &TreeDiff, theme: &Theme) -> Vec<(String, Style)> {
+    let fg = |scope| fg_only(theme.get(scope));
+    let mut runs = Vec::new();
+    if !diff.array_keys.is_empty() {
+        runs.push(("arrays matched on".to_string(), fg(scope::UI_TEXT_MUTED)));
+        let keys = diff.array_keys.join(", ");
+        runs.push((format!(" {keys} "), theme.get(scope::DIFF_DATA_KEY)));
+    }
+    if diff.added > 0 {
+        let added = format!("+{}", counted(diff.added, "key"));
+        runs.push((added, fg(scope::DIFF_ADDED)));
+    }
+    if diff.removed > 0 {
+        let removed = format!("\u{2212}{}", counted(diff.removed, "key"));
+        runs.push((removed, fg(scope::DIFF_DELETED)));
+    }
+    if diff.changed > 0 {
+        let changed = format!("~{}", counted(diff.changed, "value"));
         runs.push((changed, fg(scope::DIFF_DATA_TOUCHED)));
     }
     runs
@@ -704,8 +836,20 @@ fn runs_width(runs: &[(String, Style)], gap: u16) -> u16 {
 /// record of the longer version and never fewer than [`ORDINAL_MIN`].
 fn ordinal_width(sides: &TableSides) -> u16 {
     let last = sides.base.record_count().max(sides.working.record_count());
-    let digits = last.checked_ilog10().map_or(1, |log| log + 1);
-    u16::try_from(digits).unwrap_or(u16::MAX).max(ORDINAL_MIN)
+    digits(last).max(ORDINAL_MIN)
+}
+
+/// The cells a line number takes in a Structured Diff's half, enough for the
+/// last line of the longer text and never fewer than [`LINE_NUMBER_MIN`].
+fn line_number_width(sides: &TreeSides) -> u16 {
+    let last = sides.base.line_count().max(sides.working.line_count());
+    digits(last as usize).max(LINE_NUMBER_MIN)
+}
+
+/// The cells `number` takes written in decimal.
+fn digits(number: usize) -> u16 {
+    let digits = number.checked_ilog10().map_or(1, |log| log + 1);
+    u16::try_from(digits).unwrap_or(u16::MAX)
 }
 
 /// Paint the header over the half `cells`, each column's name in bold after
@@ -853,11 +997,115 @@ fn paint_text(text: &str, slot: Range<u16>, right: bool, style: Style, y: u16, b
     text::write_str_clipped(buf, at, y, &shown, style, slot.end);
 }
 
+/// Paint the half of `row`, at `index` among a Structured Diff's rows, that
+/// shows `side`, over `cells`.
+///
+/// The half draws the lane mark where it differs from the other, the line's
+/// number, a rule, and the line's text with its tints. A half with no line
+/// hatches in the `diff.absent` surface across from an added or removed line,
+/// and stays blank across from a line that the other text spreads over more
+/// lines.
+fn paint_tree_half(
+    grid: &TreeGrid<'_>,
+    side: Side,
+    cells: Rect,
+    index: usize,
+    row: &TreeRow,
+    buf: &mut Buffer,
+    scene: &mut ApcScene,
+) {
+    let theme = grid.theme;
+    if cells.width == 0 {
+        return;
+    }
+    let Some(line) = row.lines[side.index()] else {
+        if matches!(row.kind, RowKind::Added | RowKind::Removed) {
+            review::paint_hatch(cells, theme.get(scope::DIFF_ABSENT), buf, scene);
+        }
+        return;
+    };
+
+    let kind = row_pair_kind(row.kind);
+    let (y, end) = (cells.y, cells.right());
+    let style = fg_only(theme.get(scope::UI_TEXT));
+    let (_, row_fill) = half_style(kind, theme);
+    table_view::fill(buf, cells.left()..end, y, row_fill);
+    if let Some(lane) = lane_scope(side, kind) {
+        text::write_cell(buf, cells.x, y, LANE_MARK, fg_only(theme.get(lane)));
+    }
+
+    let number_scope = match grid.cursor == Some(index) {
+        true => scope::UI_TEXT,
+        false => scope::UI_TEXT_MUTED,
+    };
+    let number = format!("{line:>width$}", width = usize::from(grid.number));
+    let number_style = fg_only(theme.get(number_scope));
+    text::write_str_clipped(buf, cells.x + 1, y, &number, number_style, end);
+    let rule = cells.x.saturating_add(1).saturating_add(grid.number);
+    let rule_style = fg_only(theme.get(scope::UI_DIVIDER));
+    text::write_str_clipped(buf, rule, y, "\u{2502}", rule_style, end);
+
+    let doc = match side {
+        Side::Base => &grid.sides.base,
+        Side::Working => &grid.sides.working,
+    };
+    let Some(bytes) = doc.line_span(line) else {
+        return;
+    };
+    let tint = style.patch(theme.get(changed_scope(side)));
+    let xs = rule.saturating_add(2)..end;
+    let tints = &row.tints[side.index()];
+    paint_line(doc.text(), bytes, tints, (style, tint), xs, y, buf);
+}
+
+/// Write `bytes` of `text`, one line of it, into the cells `xs` of row `y` in
+/// the first of `styles`, each char inside one of `tints` in the second.
+///
+/// A tab runs to its next stop every [`DEFAULT_TAB_SIZE`] columns, and its
+/// blanks take the tab's style. The line clips at the end of the cells.
+fn paint_line(
+    text: &str,
+    bytes: Range<usize>,
+    tints: &[Range<usize>],
+    (style, tint): (Style, Style),
+    xs: Range<u16>,
+    y: u16,
+    buf: &mut Buffer,
+) {
+    let Some(line) = text.get(bytes.clone()) else {
+        return;
+    };
+    let mut column: u32 = 0;
+    for (at, ch) in line.char_indices() {
+        let byte = bytes.start + at;
+        let style = match tints.iter().any(|tint| tint.contains(&byte)) {
+            true => tint,
+            false => style,
+        };
+        let (shown, width) = match ch {
+            '\t' => (' ', DEFAULT_TAB_SIZE - column % DEFAULT_TAB_SIZE),
+            _ => (ch, 1),
+        };
+
+        for _ in 0..width {
+            let x = u16::try_from(column)
+                .ok()
+                .and_then(|column| xs.start.checked_add(column))
+                .filter(|&x| x < xs.end);
+            let Some(x) = x else {
+                return;
+            };
+            text::write_cell(buf, x, y, shown, style);
+            column += 1;
+        }
+    }
+}
+
 /// Paint `sides` on `surface` at the TableDiff board's pixel sizes, the strip,
 /// the header, and each row pair from `scroll` on that fits.
 ///
 /// A `wide` pane splits the Island at half its width around a 1 px divider, as
-/// [`paint_table_cells`] splits its area, and a narrow one draws one column
+/// [`paint_cells`] splits its area, and a narrow one draws one column
 /// across the Island by that form's narrow rule. The cursor's cell fills where
 /// `cursor` holds it.
 fn paint_table_px(
@@ -1217,6 +1465,17 @@ fn pair_kind(pair: &RowPair) -> PairKind {
         (None, Some(_)) => PairKind::Added,
         _ if pair.changed.is_empty() => PairKind::Same,
         _ => PairKind::Changed,
+    }
+}
+
+/// The kind of row pair whose lane marks and fills a Structured Diff's row of
+/// `kind` takes.
+fn row_pair_kind(kind: RowKind) -> PairKind {
+    match kind {
+        RowKind::Same => PairKind::Same,
+        RowKind::Tinted => PairKind::Changed,
+        RowKind::Removed => PairKind::Removed,
+        RowKind::Added => PairKind::Added,
     }
 }
 

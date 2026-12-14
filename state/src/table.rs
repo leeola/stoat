@@ -4103,8 +4103,9 @@ struct Attached {
 /// the current text ends. A table that parks puts the editor cursor on its
 /// grid cell's first byte, as [`park_table`] says.
 ///
-/// A parked table leaves the workspace once its buffer is closed or no pane in
-/// any tab shows the editor it covers, since nothing can bring it back then.
+/// A parked table leaves the workspace once its buffer is closed, or once no
+/// pane in any tab shows the editor it covers and no data diff covers that
+/// editor, since nothing can bring it back then.
 pub fn sync_data_views(stoat: &mut Stoat) -> bool {
     let restored = restore_relations(stoat);
     let Stoat {
@@ -4267,10 +4268,11 @@ fn table_presentation(
 /// whether one left.
 ///
 /// A parked table returns only to the editor it covers, in a pane that shows
-/// that editor. It is stranded once its buffer is closed, its editor is gone,
-/// or no pane in any tab shows the editor, as after the pane opens another
-/// file, since a later open of the file seeds an editor of its own. The editor
-/// goes with the table unless something else still holds it.
+/// that editor, as a pane does again once a data diff over the editor closes.
+/// It is stranded once its buffer is closed, its editor is gone, or no pane in
+/// any tab shows the editor and no data diff covers it, as after the pane opens
+/// another file, since a later open of the file seeds an editor of its own.
+/// The editor goes with the table unless something else still holds it.
 fn drop_stranded_tables(ws: &mut Workspace) -> bool {
     let stranded: Vec<(TableId, EditorId)> = ws
         .tables
@@ -4282,11 +4284,17 @@ fn drop_stranded_tables(ws: &mut Workspace) -> bool {
             _ => None,
         })
         .filter(|&(_, editor_id, buffer)| {
-            let shown = ws.pane_trees().any(|tree| {
-                tree.all_panes()
-                    .any(|(_, pane)| pane.view == View::Editor(editor_id))
-            });
-            !shown || !ws.editors.contains_key(editor_id) || ws.buffers.get(buffer).is_none()
+            let editor = View::Editor(editor_id);
+            let shown = ws
+                .pane_trees()
+                .any(|tree| tree.all_panes().any(|(_, pane)| pane.view == editor));
+            let covered = ws
+                .data_diffs
+                .values()
+                .any(|diff| diff.covered.as_ref() == Some(&editor));
+            !(shown || covered)
+                || !ws.editors.contains_key(editor_id)
+                || ws.buffers.get(buffer).is_none()
         })
         .map(|(id, editor_id, _)| (id, editor_id))
         .collect();
