@@ -27,7 +27,7 @@ use stoat_state::{
     editor_view,
     kit::{
         chip::{Chip, ChipKind},
-        shape::{self, Column, PreviewRole, TreeRoot, TreeRow},
+        shape::{self, Column, PreviewRole, RowTag, TreeRoot, TreeRow},
         value::{Kind, Value},
     },
     pane::Pane,
@@ -128,6 +128,20 @@ const TREE_INDENT_PX: u16 = 16;
 /// The px of a pixel tree's mark column, the board's dot or spacer, which the
 /// flex gap of [`TREE_GAP_PX`] parts from the path.
 const TREE_MARK_PX: u16 = 8;
+
+/// The px of a pixel tree row's tag chip, the StructFormats board's 14 px
+/// line, which stands centered in the row.
+const TREE_TAG_PX: u16 = 14;
+
+/// The px between a pixel tree row's label and its tag chip, the board's left
+/// margin.
+const TREE_TAG_GAP_PX: u16 = 4;
+
+/// The px between a pixel tag chip's sides and its word, the board's padding.
+const TREE_TAG_PAD_PX: u16 = 4;
+
+/// The radius in px that a pixel tag chip's corners round at.
+const TREE_TAG_RADIUS: u8 = 4;
 
 /// The narrowest the Column Menu's rows run, in cells, the width of the
 /// TableDuck board's 230 px popout.
@@ -3799,6 +3813,10 @@ fn paint_menu_px(
 /// one. A text longer than its column ends in U+2026 at the column's right,
 /// and each color fades as the pane's colors do.
 ///
+/// A row that carries a [`TreeRow::tag`], the root's too, draws the tag's
+/// chip after its label by [`paint_tag_px`], when the chip ends inside the
+/// path column.
+///
 /// Under [`TableState::tree_marks`] each row's path, the root's too, stands
 /// [`TREE_MARK_PX`] and a [`TREE_GAP_PX`] gap further in, past a mark column
 /// at the path column's left. The row of a recovered value draws
@@ -3872,11 +3890,16 @@ fn paint_tree_px(
     if let Some(root) = &state.tree_head {
         let anchor = placer.line(m, area, first.line, scene);
         let label = format!("{TREE_OPEN}{}", root.label);
+        let path_span = path_left..spans[0].end;
         let texts = [
-            (path_left..spans[0].end, label.as_str(), styles.text, ui),
+            (path_span.clone(), label.as_str(), styles.text, ui),
             (spans[1].clone(), root.kind.as_str(), styles.kind, small),
         ];
         draw_tree_texts(scratch, anchor, &texts, buf, scene);
+        if let Some(tag) = root.tag {
+            let chip = (path_span, label.as_str(), tag);
+            paint_tag_px(scratch, first, chip, theme, placer, buf, scene);
+        }
     }
 
     let focused_rgb = |name| {
@@ -3939,13 +3962,88 @@ fn paint_tree_px(
 
         let texts = [
             (spans[0].clone(), mark, styles.recovered, small),
-            (path_span, path.as_str(), key, ui),
+            (path_span.clone(), path.as_str(), key, ui),
             (spans[1].clone(), row.kind.as_str(), styles.kind, small),
             (spans[2].clone(), row.value.as_str(), value, ui),
             (spans[3].clone(), note.as_str(), styles.note, small),
         ];
         draw_tree_texts(scratch, anchor, &texts, buf, scene);
+        if let Some(tag) = row.tag {
+            let chip = (path_span, path.as_str(), tag);
+            paint_tag_px(scratch, placed, chip, theme, placer, buf, scene);
+        }
     }
+}
+
+/// Draw the chip of `tag` after the `label` of the pixel tree row `placed`.
+///
+/// `span` runs from the px the label starts at to the path column's end, both
+/// from the area's left, and a chip that would end past it is left out.
+///
+/// The chip is a box [`TREE_TAG_PX`] tall, centered in the row's box, with
+/// [`TREE_TAG_RADIUS`] corners, in [`tag_style`]'s background. It starts
+/// [`TREE_TAG_GAP_PX`] after the label's advance at the Ui size and holds the
+/// tag's word at the Small size [`TREE_TAG_PAD_PX`] inside each side, in the
+/// style's foreground. Both colors fade as the pane's colors do, and a
+/// background with no RGB value draws no box.
+fn paint_tag_px(
+    scratch: &Scratch<'_>,
+    placed: PlacedRow,
+    (span, label, tag): (Range<u32>, &str, RowTag),
+    theme: &Theme,
+    placer: &mut Placer,
+    buf: &mut Buffer,
+    scene: &mut ApcScene,
+) {
+    let look = scratch.look;
+    let (m, area) = (&look.metrics, look.area);
+    let text_px = |text: &str, role: TypeRole| {
+        let advance = text_run::advance_sixteenths(text.chars().count(), theme.type_scale(role));
+        (u32::from(advance) * u32::from(m.cell[0])).div_ceil(16)
+    };
+    let word = tag.label();
+    let pad = m.px(TREE_TAG_PAD_PX);
+    let left = span.start + text_px(label, TypeRole::Ui) + m.px(TREE_TAG_GAP_PX);
+    let right = left + pad + text_px(word, TypeRole::Small) + pad;
+    if right > span.end {
+        return;
+    }
+
+    let style = tag_style(theme, tag);
+    if let Some(rgb) = paint::style_rgb(style.bg) {
+        let x = m.px_cols(left);
+        let chip = PixelBar {
+            x: i16::try_from(x).unwrap_or(i16::MAX),
+            y: placed.top + placed.height.saturating_sub(m.px(TREE_TAG_PX)) / 2,
+            width: m.px_cols(right) - x,
+            height: m.rows16(TREE_TAG_PX),
+            color: scratch.faded(rgb),
+            radius: TREE_TAG_RADIUS,
+            corners: 0,
+        };
+        pixel_rows::bar(placer, m, area, &chip, buf, scene);
+    }
+
+    let color = scratch.faded(paint::style_rgb(style.fg).unwrap_or(scratch.fallback));
+    let anchor = placer.line(m, area, placed.line, scene);
+    let small = theme.type_scale(TypeRole::Small);
+    grid_run(m.px_cols(left + pad), word, color, style, small).render(anchor, buf, scene);
+}
+
+/// The style of a tree row's chip of `tag` over `ui.text`, with the foreground
+/// for its word and the background for its box.
+///
+/// An anchor and an alias share `ui.table.tree.tag.alias`, and a document
+/// reads `ui.table.tree.tag` itself, which the narrower scopes fall back to.
+fn tag_style(theme: &Theme, tag: RowTag) -> Style {
+    let name = match tag {
+        RowTag::Struct => scope::UI_TABLE_TREE_TAG_STRUCT,
+        RowTag::Enum => scope::UI_TABLE_TREE_TAG_ENUM,
+        RowTag::Tuple => scope::UI_TABLE_TREE_TAG_TUPLE,
+        RowTag::Anchor | RowTag::Alias => scope::UI_TABLE_TREE_TAG_ALIAS,
+        RowTag::Doc => scope::UI_TABLE_TREE_TAG,
+    };
+    theme.get(scope::UI_TEXT).patch(theme.get(name))
 }
 
 /// Draw each of a pixel tree's `texts` on the line of `anchor`, at its scale
@@ -4223,6 +4321,10 @@ fn no_rows_message(result: &TableResult) -> &str {
 /// that a Path Column reads ends in its schema note, in `ui.table.tree.note`
 /// behind a small up triangle.
 ///
+/// A row that carries a [`TreeRow::tag`], the root's too, reads the tag's
+/// word one cell after its label in [`tag_style`], when the label, the blank
+/// cell, and the word fit the path column.
+///
 /// A lone record's or a YAML stream's tree has no `schema` column, as its
 /// pixel twin [`paint_tree_px`] has none. Its value runs to the body's right,
 /// and its header reads the first three of [`TREE_HEADERS`].
@@ -4287,6 +4389,9 @@ fn paint_tree(
         let label = format!("{TREE_OPEN}{}", root.label);
         let label = fitted(&label, path_room);
         text::write_str_clipped(buf, path_at, body.y, &label, styles.text, ends[0]);
+        if let Some(tag) = root.tag {
+            write_tag(buf, (path_at, body.y), &label, path_room, tag, theme);
+        }
         chrome::text(
             buf,
             at(1),
@@ -4326,6 +4431,9 @@ fn paint_tree(
         let key = styles.label(state.tree_root, row);
         let label = fitted(&label, path_room);
         text::write_str_clipped(buf, path_at, y, &label, key, ends[0]);
+        if let Some(tag) = row.tag {
+            write_tag(buf, (path_at, y), &label, path_room, tag, theme);
+        }
         let kind = fitted(&row.kind, room(1));
         chrome::text(
             buf,
@@ -4347,6 +4455,30 @@ fn paint_tree(
             text::write_str_clipped(buf, at(3), y, &note, styles.note, ends[3]);
         }
     }
+}
+
+/// Write the word of `tag` one cell after a tree row's `label`, which starts at
+/// the cell `at`, in [`tag_style`]'s foreground and background, when the
+/// label, a blank cell, and the word fit `room` cells.
+fn write_tag(
+    buf: &mut Buffer,
+    at: (u16, u16),
+    label: &str,
+    room: usize,
+    tag: RowTag,
+    theme: &Theme,
+) {
+    let word = tag.label();
+    let start = label.chars().count() + 1;
+    let end = start + word.chars().count();
+    if end > room {
+        return;
+    }
+
+    let (x, y) = at;
+    let column = |cells: usize| x.saturating_add(u16::try_from(cells).unwrap_or(u16::MAX));
+    let style = tag_style(theme, tag);
+    text::write_str_clipped(buf, column(start), y, word, style, column(end));
 }
 
 /// Where each of the four columns of a tree whose root holds `root` starts,

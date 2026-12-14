@@ -2768,6 +2768,7 @@ impl TableState {
             tree.push(TreeRow {
                 depth: 0,
                 label: String::new(),
+                tag: None,
                 kind: String::new(),
                 value: format!(
                     "\u{2026} {} \u{b7} filter to narrow",

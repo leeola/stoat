@@ -1188,6 +1188,30 @@ pub mod scope {
     ///
     /// A theme that leaves it unset draws notes in the [`UI_TEXT`] foreground.
     pub const UI_TABLE_TREE_NOTE: &str = "ui.table.tree.note";
+    /// The `doc` chip after the label of a table view's tree row of a
+    /// document of a YAML stream, with the foreground for its word and the
+    /// background for its box.
+    ///
+    /// The four narrower tag scopes fall back to it. A theme that leaves it
+    /// unset draws the word in the [`UI_TEXT`] foreground with no box.
+    pub const UI_TABLE_TREE_TAG: &str = "ui.table.tree.tag";
+    /// The `struct` chip after the label of a table view's tree row whose
+    /// value is a RON struct, with the foreground for its word and the
+    /// background for its box.
+    pub const UI_TABLE_TREE_TAG_STRUCT: &str = "ui.table.tree.tag.struct";
+    /// The `enum` chip after the label of a table view's tree row whose value
+    /// is a RON enum variant, with the foreground for its word and the
+    /// background for its box.
+    pub const UI_TABLE_TREE_TAG_ENUM: &str = "ui.table.tree.tag.enum";
+    /// The `tuple` chip after the label of a table view's tree row whose
+    /// value is a RON tuple, with the foreground for its word and the
+    /// background for its box.
+    pub const UI_TABLE_TREE_TAG_TUPLE: &str = "ui.table.tree.tag.tuple";
+    /// The `&anchor` and `*alias` chips after the label of a table view's
+    /// tree row whose value stands under a YAML anchor or comes through an
+    /// alias or a merge key, with the foreground for its word and the
+    /// background for its box.
+    pub const UI_TABLE_TREE_TAG_ALIAS: &str = "ui.table.tree.tag.alias";
     /// The block of an open table row's detail rows, the fields, elements,
     /// and keys of its nested values, with the background that fills the block
     /// and the foreground of the accent along its left.
@@ -3006,6 +3030,39 @@ mod tests {
                     colors(0xfafafa, Some(0x333842)),
                     colors(0xabb2bf, Some(0x333842)),
                 ],
+            ],
+        );
+    }
+
+    /// The ermine theme draws a tree's `doc` chip gray on its overlay, `struct`
+    /// magenta, `enum` yellow, and `tuple` and the YAML marks cyan, each on
+    /// its tint. default_dark draws every chip in its dim text on its subtle
+    /// surface, the four narrower scopes falling back to the tag scope.
+    #[test]
+    fn the_shipped_themes_color_the_tree_tags() {
+        let read = |theme: &Theme| {
+            [
+                scope::UI_TABLE_TREE_TAG,
+                scope::UI_TABLE_TREE_TAG_STRUCT,
+                scope::UI_TABLE_TREE_TAG_ENUM,
+                scope::UI_TABLE_TREE_TAG_TUPLE,
+                scope::UI_TABLE_TREE_TAG_ALIAS,
+            ]
+            .map(|name| theme.try_get(name).map(|style| (style.fg, style.bg)))
+        };
+        let colors = |fg: u32, bg: u32| Some((Some(rgb(fg)), Some(rgb(bg))));
+
+        assert_eq!(
+            shipped_themes().map(|theme| read(&theme)),
+            [
+                [
+                    colors(0xa3a9b5, 0x252830),
+                    colors(0xc59af0, 0x2a2236),
+                    colors(0xe8bd6a, 0x29251b),
+                    colors(0x6cc7d6, 0x1b2a2d),
+                    colors(0x6cc7d6, 0x1b2a2d),
+                ],
+                [colors(0xabb2bf, 0x333842); 5],
             ],
         );
     }

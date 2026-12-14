@@ -36,7 +36,7 @@ use stoat::{
     test_fixture::{
         self, mouse_event,
         render_job_list::M1,
-        table::{ORDERS_JSON, ORDERS_SQL, SALES_CSV, SALES_SQL, catalog_sql},
+        table::{FORMATS_RON, ORDERS_JSON, ORDERS_SQL, SALES_CSV, SALES_SQL, catalog_sql},
     },
     test_harness::{self, TestHarness, keys},
     theme::{Theme, TypeRole, scope},
@@ -161,6 +161,15 @@ const TREE_NOTE: [u8; 3] = [0xe8, 0xbd, 0x6a];
 /// recovered, and of a closed list's preview, the null color.
 const TREE_ERROR: [u8; 3] = [0xf2, 0x77, 0x7f];
 const TREE_NULL: [u8; 3] = [0x83, 0x8a, 0x98];
+
+/// ermine_night's colors of a tree row's `struct` chip, its word and its
+/// box, and of the words of an `enum` chip, a `doc` chip, and an `&anchor`
+/// chip.
+const TAG_STRUCT: [u8; 3] = [0xc5, 0x9a, 0xf0];
+const TAG_STRUCT_BOX: [u8; 3] = [0x2a, 0x22, 0x36];
+const TAG_ENUM: [u8; 3] = [0xe8, 0xbd, 0x6a];
+const TAG_DOC: [u8; 3] = [0xa3, 0xa9, 0xb5];
+const TAG_ALIAS: [u8; 3] = [0x6c, 0xc7, 0xd6];
 
 /// Two records, each with a list of tags, the first list ending in a trailing
 /// comma. The comma is the file's one problem, and the table reads the file
@@ -518,6 +527,16 @@ fn frame_rows(buf: &Buffer, count: u16) -> Vec<String> {
             line.replace('\u{2500}', " ").trim_end().to_string()
         })
         .collect()
+}
+
+/// A theme over ermine_night that colors the tuple and the alias tag scopes
+/// apart, which ermine_night colors alike.
+fn tag_theme() -> String {
+    format!(
+        "{DEFAULT_KEYMAP}\ntheme tags inherits ermine_night {{ \
+         ui.table.tree.tag.tuple = {{ fg: \"#010203\", bg: \"#040506\" }}; \
+         ui.table.tree.tag.alias = {{ fg: \"#070809\", bg: \"#0a0b0c\" }}; }}",
+    )
 }
 
 /// A theme over ermine_night that fills the cursor's row in [`ROW_CURSOR`] and
@@ -1122,8 +1141,9 @@ fn the_tree_opens_under_a_root_row() {
     );
 }
 
-/// A lone record's tree draws the record as its root row, `$` typed by the
-/// struct's name, and its fields one level in, each label in the key color.
+/// A lone record's tree draws the record as its root row, `$` tagged `struct`
+/// and typed by the struct's name, and its fields one level in, each label in
+/// the key color.
 #[test]
 fn a_lone_record_draws_under_its_own_root_row() {
     let h = shown_in_cells("theme.ron", "Theme(name: \"a\", dim: 0.5)\n");
@@ -1132,7 +1152,7 @@ fn a_lone_record_draws_under_its_own_root_row() {
         ([4, 5].map(|y| tree_cells(&h, y)), ink(&h, 10, 5)),
         (
             [
-                ["\u{25be} $", "Theme", "", ""],
+                ["\u{25be} $ struct", "Theme", "", ""],
                 ["    name", "string", "\"a\"", ""],
             ]
             .map(|row| row.map(String::from)),
@@ -1142,9 +1162,9 @@ fn a_lone_record_draws_under_its_own_root_row() {
 }
 
 /// A YAML stream's tree has no root row, so its first document draws on the
-/// body's first row at the path column's first cell, each labeled U+2014 and
-/// typed by its place in the stream. No Path Column reads a stream, so a key
-/// one document lacks draws no note.
+/// body's first row at the path column's first cell, each labeled U+2014,
+/// tagged `doc`, and typed by its place in the stream. No Path Column reads a
+/// stream, so a key one document lacks draws no note.
 #[test]
 fn a_yaml_stream_draws_its_documents_on_the_first_body_row() {
     let h = shown_in_cells("ci.yaml", "a: 1\n---\nb: 2\n");
@@ -1152,12 +1172,121 @@ fn a_yaml_stream_draws_its_documents_on_the_first_body_row() {
     assert_eq!(
         [4, 5, 6, 7].map(|y| tree_cells(&h, y)),
         [
-            ["\u{25be} \u{2014}", "document 1 of 2", "", ""],
+            ["\u{25be} \u{2014} doc", "document 1 of 2", "", ""],
             ["    a", "int", "1", ""],
-            ["\u{25be} \u{2014}", "document 2 of 2", "", ""],
+            ["\u{25be} \u{2014} doc", "document 2 of 2", "", ""],
             ["    b", "int", "2", ""],
         ]
         .map(|row| row.map(String::from)),
+    );
+}
+
+/// A RON struct's row reads its `struct` tag one cell after its label, the
+/// root's too, each cell of the word in the foreground and the background of
+/// the struct tag's scope.
+#[test]
+fn a_struct_row_reads_its_tag_after_its_key() {
+    let h = shown_in_cells("theme.ron", FORMATS_RON);
+    let style = h.stoat.theme.get(scope::UI_TABLE_TREE_TAG_STRUCT);
+    let buf = h.rendered_buffer();
+    let colors: Vec<_> = (10..16).map(|x| (buf[(x, 4)].fg, buf[(x, 4)].bg)).collect();
+
+    assert_eq!(
+        (tree_cells(&h, 4)[0].clone(), colors),
+        (
+            "\u{25be} $ struct".to_string(),
+            vec![
+                (
+                    style.fg.expect("a word color"),
+                    style.bg.expect("a box color")
+                );
+                6
+            ],
+        ),
+    );
+}
+
+/// Each tag reads its word in its own scope's colors, a variant's `enum`, a
+/// tuple's `tuple`, and a YAML anchor's `&anchor` and alias's `*alias`, the
+/// last two in the one alias scope.
+#[test]
+fn each_tag_reads_in_its_scope_colors() {
+    let shown = |name: &str, text: &str| {
+        let mut h = themed(TestHarness::with_size(120, 24), &tag_theme(), "tags");
+        h.stoat.stoatty = false;
+        shown_as_table(h, name, text)
+    };
+    let (ron, yaml) = (
+        shown("theme.ron", FORMATS_RON),
+        shown("ci.yaml", "a: &x 1\nb: *x\n"),
+    );
+    let chip = |h: &TestHarness, x: u16, y: u16| {
+        let cell = &h.rendered_buffer()[(x, y)];
+        (tree_cells(h, y)[0].clone(), (cell.fg, cell.bg))
+    };
+    let colors = |name: &str| {
+        let style = ron.stoat.theme.get(name);
+        (
+            style.fg.expect("a word color"),
+            style.bg.expect("a box color"),
+        )
+    };
+    let (alias, tuple) = (
+        colors(scope::UI_TABLE_TREE_TAG_ALIAS),
+        colors(scope::UI_TABLE_TREE_TAG_TUPLE),
+    );
+
+    assert_eq!(
+        [
+            chip(&ron, 17, 9),
+            chip(&ron, 17, 10),
+            chip(&yaml, 12, 5),
+            chip(&yaml, 12, 6),
+        ],
+        [
+            ("    accent enum", colors(scope::UI_TABLE_TREE_TAG_ENUM)),
+            ("    gutter tuple", tuple),
+            ("    a &anchor", alias),
+            ("    b *alias", alias),
+        ]
+        .map(|(path, colors)| (path.to_string(), colors)),
+    );
+}
+
+/// A theme that sets no tag scope reads a tag's word in the `ui.text`
+/// foreground on the row's own background, with no box.
+#[test]
+fn a_theme_with_no_tag_scope_reads_tags_in_the_text_color() {
+    let src = format!("{DEFAULT_KEYMAP}\ntheme bare {{ ui.text.fg = \"#010203\"; }}");
+    let mut h = themed(TestHarness::with_size(120, 24), &src, "bare");
+    h.stoat.stoatty = false;
+    let h = shown_as_table(h, "theme.ron", "Theme(name: \"a\")\n");
+    let buf = h.rendered_buffer();
+    let colors: Vec<_> = (10..16).map(|x| (buf[(x, 4)].fg, buf[(x, 4)].bg)).collect();
+
+    assert_eq!(
+        (tree_cells(&h, 4)[0].clone(), colors),
+        (
+            "\u{25be} $ struct".to_string(),
+            vec![(Color::Rgb(1, 2, 3), buf[(9, 4)].bg); 6],
+        ),
+    );
+}
+
+/// A tag needs a blank cell and its word inside the path column after its
+/// row's label. A label one cell longer than that leaves the tag out and
+/// keeps the whole column.
+#[test]
+fn a_tag_with_no_room_after_its_label_is_left_out() {
+    let text = "Theme(abcdefghijklmnopq: Panel(r: 1), abcdefghijklmnopqr: Panel(r: 1))\n";
+    let h = shown_in_cells("theme.ron", text);
+
+    assert_eq!(
+        [5, 7].map(|y| tree_cells(&h, y)[0].clone()),
+        [
+            "  \u{25be} abcdefghijklmnopq struct",
+            "  \u{25be} abcdefghijklmnopqr",
+        ],
     );
 }
 
@@ -7676,9 +7805,9 @@ fn a_recovered_pixel_tree_row_opens_with_a_red_dot() {
 }
 
 /// A pixel tree of a lone record draws the record as its root row, typed by
-/// the struct's name. A YAML stream draws no root row, so its first document
-/// stands at the path column's left on the first body row. Neither tree
-/// numbers a row in its lead.
+/// the struct's name and tagged `struct`. A YAML stream draws no root row, so
+/// its first document stands at the path column's left on the first body row,
+/// tagged `doc`. Neither tree numbers a row in its lead.
 #[test]
 fn a_pixel_tree_draws_a_lone_record_and_a_stream_s_documents() {
     let ron = shown_in_pixels("theme.ron", "Theme(name: \"a\", dim: 0.5)\n");
@@ -7691,12 +7820,207 @@ fn a_pixel_tree_draws_a_lone_record_and_a_stream_s_documents() {
             vec![
                 tree_run(&ron, 16, ui, false, CARET, "\u{25be} $"),
                 tree_run(&ron, 274, small, false, TREE_TYPE, "Theme"),
+                tag_run(&ron, 16, 3, TAG_STRUCT, "struct"),
             ],
             vec![
                 tree_run(&yaml, 16, ui, false, CARET, "\u{25be} \u{2014}"),
                 tree_run(&yaml, 274, small, false, TREE_TYPE, "document 1 of 2"),
+                tag_run(&yaml, 16, 3, TAG_DOC, "doc"),
             ],
         ],
+    );
+}
+
+/// A pixel tree's tag chip is a box 14 px tall with all four corners rounded
+/// at 4 px, 2 px under its row's top and 4 px after its label's end, in its
+/// tag scope's background, with its word 4 px inside it at the Small size in
+/// the scope's foreground.
+#[test]
+fn a_tag_chip_stands_four_px_after_its_label_fourteen_px_tall() {
+    let h = shown_in_pixels("theme.ron", FORMATS_RON);
+    let [.., left] = frame_inner(&h);
+    let top = grid_line(&h, 1, Some(0));
+    let px = |chars, role| {
+        let advance = text_run::advance_sixteenths(chars, h.stoat.theme.type_scale(role));
+        (i32::from(advance) * 9 + 15) / 16
+    };
+    let chip = left + 16 + px(3, TypeRole::Ui) + 4;
+    let end = chip + 4 + px(6, TypeRole::Small) + 4;
+    let bars: Vec<_> = placed(&h)
+        .into_iter()
+        .filter_map(|(nudge, command)| match command {
+            Command::Bar(bar) if (top..top + 18).contains(&px_top(bar.y, nudge)) => {
+                let top = px_top(bar.y, nudge);
+                Some((
+                    bar.color,
+                    bar.x,
+                    top,
+                    bar.width,
+                    bar.height,
+                    bar.radius,
+                    bar.corners,
+                ))
+            },
+            _ => None,
+        })
+        .collect();
+    let small = h.stoat.theme.type_scale(TypeRole::Small);
+
+    assert_eq!(
+        (bars, line_runs(&h, top).pop()),
+        (
+            vec![(
+                TAG_STRUCT_BOX,
+                px_col(chip),
+                top + 2,
+                u16::try_from(px_col(end) - px_col(chip)).expect("a chip on screen"),
+                M1.rows16(14),
+                4,
+                0,
+            )],
+            Some((
+                px_col(chip + 4),
+                TAG_STRUCT,
+                small,
+                false,
+                "struct".to_string()
+            )),
+        ),
+    );
+}
+
+/// A body row's chip follows its label, which steps in 16 px per level of
+/// depth and past the root's, so the `enum` word on a field's row stands 8 px
+/// past the advance of its label from 32 px in.
+#[test]
+fn a_body_row_s_chip_follows_its_indented_label() {
+    let h = shown_in_pixels("theme.ron", FORMATS_RON);
+
+    assert_eq!(
+        line_runs(&h, grid_line(&h, 1, Some(5))).pop(),
+        Some(tag_run(&h, 32, 8, TAG_ENUM, "enum")),
+    );
+}
+
+/// An unfocused pane's pixel tree fades its tag chips' boxes and words toward
+/// the surface as the pane's colors do.
+///
+/// The focused split opens the file in its structured text view, so the
+/// unfocused pane draws the one chip. The single-pane chip test pins the
+/// colors a focused tree draws.
+#[test]
+fn an_unfocused_pixel_tree_fades_its_tag_chips_with_its_pane() {
+    let mut h = shown_in_pixels("theme.ron", "Theme(name: \"a\")\n");
+    h.stoat.settings.ui_inactive_dim = Some(0.5);
+    h.type_action("SplitDown()");
+    h.snapshot();
+    let faded = [TAG_STRUCT_BOX, TAG_STRUCT].map(|rgb| dim_rgb(rgb, SURFACE, 0.5));
+    let boxes = [TAG_STRUCT_BOX, faded[0]];
+    let drawn: Vec<[u8; 3]> = placed(&h)
+        .into_iter()
+        .filter_map(|(_, command)| match command {
+            Command::Bar(bar) if boxes.contains(&bar.color) => Some(bar.color),
+            Command::TextRun(run) if run.text == "struct" => Some(run.color),
+            _ => None,
+        })
+        .collect();
+
+    assert_eq!(drawn, faded);
+}
+
+/// A pixel chip that ends on the path column's end still draws, and one 9 px
+/// past it does not.
+///
+/// A lone record's tree ends its path column 266 px in, and a key's row at
+/// depth 6 starts its label 128 px in. A 5-char key's `&anchor` chip ends at
+/// 266 px, and a 6-char key's at 275 px.
+#[test]
+fn a_pixel_chip_that_ends_on_the_path_column_s_end_draws() {
+    let text = "a:\n  b:\n    c:\n      d:\n        e:\n          f:\n            \
+                ghijk: &x 1\n            ghijkl: &y 2\n";
+    let mut h = shown_in_pixels("nest.yaml", text);
+    for _ in 0..10 {
+        h.type_action("TableExpand()");
+    }
+    h.snapshot();
+    let [.., left] = frame_inner(&h);
+    let path = |row| {
+        let runs = line_runs(&h, grid_line(&h, 1, Some(row)));
+        let end = px_col(left + 266);
+        runs.into_iter()
+            .filter(|run| run.0 < end)
+            .collect::<Vec<_>>()
+    };
+    let key = |text| tree_run(&h, 128, TypeRole::Ui, false, TREE_KEY, text);
+
+    assert_eq!(
+        [7, 8].map(path),
+        [
+            vec![key("  ghijk"), tag_run(&h, 128, 7, TAG_ALIAS, "&anchor")],
+            vec![key("  ghijkl")],
+        ],
+    );
+}
+
+/// A pixel chip whose background has no RGB value, such as `reset`, draws its
+/// word with no box.
+#[test]
+fn a_pixel_chip_with_no_rgb_background_draws_no_box() {
+    let src = format!(
+        "{DEFAULT_KEYMAP}\ntheme plain inherits ermine_night {{ \
+         ui.table.tree.tag.struct = {{ fg: \"#010203\", bg: reset }}; }}",
+    );
+    let h = shown_in_pixels_under(&src, "plain", "theme.ron", "Theme(name: \"a\")\n");
+    let top = grid_line(&h, 1, Some(0));
+    let boxes = placed(&h)
+        .into_iter()
+        .filter(|(nudge, command)| match command {
+            Command::Bar(bar) => {
+                bar.radius == 4 && (top..top + 18).contains(&px_top(bar.y, *nudge))
+            },
+            _ => false,
+        })
+        .count();
+
+    assert_eq!(
+        (boxes, line_runs(&h, top).pop()),
+        (0, Some(tag_run(&h, 16, 3, [1, 2, 3], "struct"))),
+    );
+}
+
+/// A pixel tree draws no chip after a label that leaves it no room inside the
+/// path column, and the label keeps the whole column.
+#[test]
+fn a_pixel_tag_with_no_room_after_its_label_is_left_out() {
+    let h = shown_in_pixels("theme.ron", "Theme(abcdefghijklmnopqrstuv: Panel(r: 1))\n");
+    let top = grid_line(&h, 1, Some(1));
+    let chips = placed(&h)
+        .into_iter()
+        .filter(|(nudge, command)| match command {
+            Command::Bar(bar) => {
+                bar.color == TAG_STRUCT_BOX && (top..top + 18).contains(&px_top(bar.y, *nudge))
+            },
+            _ => false,
+        })
+        .count();
+    let (ui, small) = (TypeRole::Ui, TypeRole::Small);
+
+    assert_eq!(
+        (chips, line_runs(&h, top)),
+        (
+            0,
+            vec![
+                tree_run(
+                    &h,
+                    32,
+                    ui,
+                    false,
+                    TREE_KEY,
+                    "\u{25be} abcdefghijklmnopqrstuv"
+                ),
+                tree_run(&h, 274, small, false, TREE_TYPE, "Panel"),
+            ],
+        ),
     );
 }
 
@@ -8750,6 +9074,17 @@ fn tree_run(
     let [.., left] = frame_inner(h);
     let scale = h.stoat.theme.type_scale(role);
     (px_col(left + x), color, scale, bold, text.to_string())
+}
+
+/// The run of the word `tag` in the chip after a pixel tree row's label of
+/// `chars` chars that starts `x` px into `h`'s frame, in `color`.
+///
+/// The chip starts 4 px after the label's advance at the Ui size, and its
+/// word stands 4 px inside it at the Small size.
+fn tag_run(h: &TestHarness, x: i32, chars: usize, color: [u8; 3], tag: &str) -> TreeRun {
+    let ui = h.stoat.theme.type_scale(TypeRole::Ui);
+    let label = (i32::from(text_run::advance_sixteenths(chars, ui)) * 9 + 15) / 16;
+    tree_run(h, x + label + 8, TypeRole::Small, false, color, tag)
 }
 
 /// The runs of the root row of `h`'s pixel tree over [`ORDERS_JSON`], its open

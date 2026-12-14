@@ -217,6 +217,7 @@ theme default_dark {
     ui.table.capability.on  = { fg: dim, bg: subtle };
     ui.table.capability.off = { fg: dim, modifiers: [crossed_out] };
     ui.table.tree.key.fg    = accent;
+    ui.table.tree.tag       = { fg: dim, bg: subtle };
     ui.table.detail         = { fg: accent, bg: subtle };
     ui.table.view.on        = { fg: text, bg: subtle };
     ui.table.view.off       = { fg: dim, bg: subtle };
@@ -570,6 +571,11 @@ theme ermine_night inherits default_dark {
     ui.table.capability.off = { fg: disabled, modifiers: [crossed_out] };
     ui.table.tree.key.fg    = blue;
     ui.table.tree.note.fg   = yellow;
+    ui.table.tree.tag       = { fg: gray, bg: overlay };
+    ui.table.tree.tag.struct = { fg: magenta, bg: tint_special };
+    ui.table.tree.tag.enum  = { fg: yellow, bg: tint_filter };
+    ui.table.tree.tag.tuple = { fg: cyan, bg: tint_internal };
+    ui.table.tree.tag.alias = { fg: cyan, bg: tint_internal };
     ui.table.detail         = { fg: cyan, bg: hatch };
     ui.table.view.on        = { fg: white, bg: strong };
     ui.table.view.off       = { fg: dark_gray, bg: hover };

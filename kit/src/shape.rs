@@ -141,6 +141,14 @@ pub struct TreeRow {
     /// of a YAML stream, a field's key, or an element's place in its list as
     /// `[i]`.
     pub label: String,
+    /// The chip after the label, which tells what the format writes the value
+    /// as where its kind does not, or `None` for a row with no chip.
+    ///
+    /// A RON struct, enum variant, or tuple carries one, as do a document of
+    /// a YAML stream, a YAML node under an anchor, and a YAML alias or merge
+    /// key. An entry a merge key copied in carries none, nor does an entry
+    /// that overrides one.
+    pub tag: Option<RowTag>,
     /// The value's type as the tree shows it, in its format's own words.
     ///
     /// A RON value reads the Rust type its text spells. A struct reads its
@@ -195,6 +203,42 @@ pub struct TreeRow {
     ///
     /// A value no document read, as one a query computed, never is.
     pub recovered: bool,
+}
+
+/// What a tree row's chip tells of its value, where the value's format
+/// writes one kind of value in ways the kind alone does not tell apart.
+///
+/// A RON struct and a RON map both hold a record, and a tuple and a list
+/// both hold a list. A YAML anchor or alias holds whatever it marks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RowTag {
+    /// A RON struct, with a name or without one.
+    Struct,
+    /// A RON enum variant that is no struct, `Some(..)` and `None` among
+    /// them.
+    Enum,
+    /// A RON tuple.
+    Tuple,
+    /// A document of a YAML stream.
+    Doc,
+    /// A YAML node under an anchor, such as `&defaults`.
+    Anchor,
+    /// A YAML alias, such as `*defaults`, or a merge key that copies one in.
+    Alias,
+}
+
+impl RowTag {
+    /// The word the chip reads, which is the same for every row of the tag.
+    pub fn label(self) -> &'static str {
+        match self {
+            RowTag::Struct => "struct",
+            RowTag::Enum => "enum",
+            RowTag::Tuple => "tuple",
+            RowTag::Doc => "doc",
+            RowTag::Anchor => "&anchor",
+            RowTag::Alias => "*alias",
+        }
+    }
 }
 
 /// The shape of what a tree's root holds, which decides the tree's root row
@@ -334,6 +378,7 @@ impl Walk<'_> {
         self.rows.push(TreeRow {
             depth,
             label,
+            tag: row_tag(value),
             kind: kind_text(value),
             value: if expanded {
                 String::new()
@@ -661,6 +706,7 @@ pub fn tree_rows(
                 let at = walk.rows.len();
                 walk.node(&row.value, DOCUMENT_LABEL.to_string(), path, 0, record);
                 if let (Some(document), Some(origin)) = (walk.rows.get_mut(at), &row.origin) {
+                    document.tag = Some(RowTag::Doc);
                     document.kind = document_kind(origin);
                 }
             }
@@ -699,21 +745,29 @@ pub fn tree_root(rows: &[Row]) -> TreeRoot {
 ///
 /// The row reads `$`, the path of the whole result, and is always open. Over
 /// a [`TreeRoot::List`] it is typed as an array of the rows, with the
-/// thousands of their count grouped. Over a [`TreeRoot::Record`] it is the
-/// record's row, typed as a row of the record would be, and never recovered,
-/// since a document's root never is.
+/// thousands of their count grouped, with no chip. Over a [`TreeRoot::Record`]
+/// it is the record's row, typed and tagged as a row of the record would be,
+/// and never recovered, since a document's root never is.
 pub fn root_row(rows: &[Row]) -> Option<TreeRow> {
-    let (kind, value_kind) = match tree_root(rows) {
+    let (tag, kind, value_kind) = match tree_root(rows) {
         TreeRoot::Stream => return None,
         TreeRoot::List => {
             let count = u64::try_from(rows.len()).unwrap_or(u64::MAX);
-            (format!("array \u{b7} {}", thousands(count)), Kind::List)
+            (
+                None,
+                format!("array \u{b7} {}", thousands(count)),
+                Kind::List,
+            )
         },
-        TreeRoot::Record => (kind_text(&rows[0].value), rows[0].value.kind()),
+        TreeRoot::Record => {
+            let value = &rows[0].value;
+            (row_tag(value), kind_text(value), value.kind())
+        },
     };
     Some(TreeRow {
         depth: 0,
         label: "$".to_string(),
+        tag,
         kind,
         value: String::new(),
         path: String::new(),
@@ -1074,6 +1128,23 @@ fn document_kind(document: &NodeRef) -> String {
     )
 }
 
+/// The chip a tree row of `value` carries, as [`TreeRow::tag`] describes.
+///
+/// A document of a YAML stream holds no mark of its own, so the walk of the
+/// stream tags its row instead.
+fn row_tag(value: &Value) -> Option<RowTag> {
+    let node = value.origin()?;
+    let (kind, form) = (node.kind(), node.form());
+    match node.doc().format() {
+        Format::Ron if is_struct(value) => Some(RowTag::Struct),
+        Format::Ron if kind == Kind::Tagged || form == Form::OptionNone => Some(RowTag::Enum),
+        Format::Ron if kind == Kind::List && form == Form::Tuple => Some(RowTag::Tuple),
+        Format::Yaml if matches!(form, Form::Merge | Form::Alias) => Some(RowTag::Alias),
+        Format::Yaml if node.anchor().is_some() => Some(RowTag::Anchor),
+        _ => None,
+    }
+}
+
 /// The value a closed tree row reads for `value`, as [`TreeRow::value`]
 /// describes.
 fn value_text(value: &Value) -> String {
@@ -1395,8 +1466,8 @@ mod tests {
     use super::{
         Column, KINDS, KindCounts,
         PreviewRole::{self, Bool, Date, Key, Mark, Null, Number, Stored, Str},
-        PreviewRun, Profile, TreeRoot, TreeRow, cell, cell_text, columns, columns_under, doc_notes,
-        header_columns, number_note, preview, profile, root_row, schema_note, size_note,
+        PreviewRun, Profile, RowTag, TreeRoot, TreeRow, cell, cell_text, columns, columns_under,
+        doc_notes, header_columns, number_note, preview, profile, root_row, schema_note, size_note,
         tree_child, tree_root, tree_rows, type_note,
     };
     use crate::{
@@ -1526,6 +1597,7 @@ mod tests {
         TreeRow {
             depth: 0,
             label: "$".to_string(),
+            tag: None,
             kind: kind.to_string(),
             value: String::new(),
             path: String::new(),
@@ -2037,6 +2109,69 @@ mod tests {
         );
     }
 
+    /// A RON tree tags a struct's row `struct`, the root's too, a variant's
+    /// `enum`, `Some(..)` among them, and a tuple's `tuple`. A map, a string,
+    /// and a number carry no tag.
+    #[test]
+    fn ron_rows_carry_their_tags() {
+        let rows = ron_rows(FORMATS_RON);
+        let expanded = HashSet::from([".panels.Island", ".panels.Overlay"].map(String::from));
+        let read: Vec<(String, Option<RowTag>)> =
+            tree_rows(&rows, &[], &HashSet::new(), &expanded, 1)
+                .into_iter()
+                .map(|row| (row.label, row.tag))
+                .collect();
+        let row = |label: &str, tag: Option<RowTag>| (label.to_string(), tag);
+
+        assert_eq!(
+            (root_row(&rows).and_then(|root| root.tag), read),
+            (
+                Some(RowTag::Struct),
+                vec![
+                    row("name", None),
+                    row("panels", None),
+                    row("Island", Some(RowTag::Struct)),
+                    row("radius", None),
+                    row("shadow", Some(RowTag::Enum)),
+                    row("Overlay", Some(RowTag::Struct)),
+                    row("radius", None),
+                    row("shadow", Some(RowTag::Enum)),
+                    row("accent", Some(RowTag::Enum)),
+                    row("gutter", Some(RowTag::Tuple)),
+                    row("dim", None),
+                ],
+            ),
+        );
+    }
+
+    /// A struct with no name carries `struct`, the root's too, and `None` and
+    /// a tuple variant `enum`. A unit, a list, and a map carry no tag.
+    #[test]
+    fn ron_rows_tag_options_plain_structs_and_variants() {
+        let text = "(none: None, drop: Drop(1, 2), plain: (a: 1), unit: (), list: [1], \
+                    map: {\"k\": 1})";
+        let read: Vec<(String, Option<RowTag>)> = ron_tree(text, &[".plain", ".list", ".map"])
+            .into_iter()
+            .map(|row| (row.label, row.tag))
+            .collect();
+        let row = |label: &str, tag: Option<RowTag>| (label.to_string(), tag);
+
+        assert_eq!(
+            (root_row(&ron_rows(text)).and_then(|root| root.tag), read),
+            (
+                Some(RowTag::Struct),
+                vec![
+                    row("none", Some(RowTag::Enum)),
+                    row("drop", Some(RowTag::Enum)),
+                    row("plain", Some(RowTag::Struct)),
+                    row("unit", None),
+                    row("list", None),
+                    row("map", None),
+                ],
+            ),
+        );
+    }
+
     /// `None` reads `Option` and `()` itself, a list its count with its
     /// thousands grouped, an int the first type that holds it, a float `f64`
     /// where an `f32` would print other digits, and a unit variant and a
@@ -2211,8 +2346,8 @@ mod tests {
         );
     }
 
-    /// A RON struct at a document's root is the root row, typed by its name,
-    /// and its fields are the rows at depth 0.
+    /// A RON struct at a document's root is the root row, typed by its name
+    /// and tagged a struct, and its fields are the rows at depth 0.
     #[test]
     fn a_ron_struct_is_the_root_row() {
         let text = "Theme(name: \"a\", dim: 0.5)";
@@ -2224,7 +2359,10 @@ mod tests {
         assert_eq!(
             (root_row(&ron_rows(text)), read),
             (
-                Some(root("Theme", Kind::Tagged)),
+                Some(TreeRow {
+                    tag: Some(RowTag::Struct),
+                    ..root("Theme", Kind::Tagged)
+                }),
                 [("name", ".name"), ("dim", ".dim")]
                     .map(|(label, path)| (label.to_string(), path.to_string()))
                     .to_vec(),

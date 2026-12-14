@@ -1028,7 +1028,7 @@ mod tests {
     use std::{collections::HashSet, iter, sync::Arc};
     use stoat_kit::{
         doc::{Doc, Form, NodeRef, problem::ProblemKind, token::TokenKind},
-        shape::{self, TreeRoot},
+        shape::{self, RowTag, TreeRoot},
         source::{DocRelation, Relation, Row},
         value::Scalar,
     };
@@ -1537,6 +1537,41 @@ x: 1
                 row("run", "string"),
                 row("lint", "mapping \u{b7} 1"),
                 row("\u{2014}", "document 2 of 2"),
+            ],
+        );
+    }
+
+    /// A YAML tree tags each document of a stream `doc`, a node under an
+    /// anchor `&anchor`, and a merge key `*alias`. An entry the merge key
+    /// copied in and one that overrides it carry no tag.
+    #[test]
+    fn yaml_rows_carry_doc_anchor_and_alias_tags() {
+        let rows: Vec<Row> = Arc::new(DocRelation(doc(FORMATS_YAML))).scan().collect();
+        let collapsed = HashSet::from(["[1]".to_string()]);
+        let expanded =
+            HashSet::from(["[0].defaults", "[0].jobs", "[0].jobs.test"].map(String::from));
+        let read: Vec<(String, Option<RowTag>)> =
+            shape::tree_rows(&rows, &shape::columns(&rows), &collapsed, &expanded, 2)
+                .into_iter()
+                .map(|row| (row.label, row.tag))
+                .collect();
+        let row = |label: &str, tag: Option<RowTag>| (label.to_string(), tag);
+
+        assert_eq!(
+            read,
+            [
+                row("\u{2014}", Some(RowTag::Doc)),
+                row("defaults", Some(RowTag::Anchor)),
+                row("runs-on", None),
+                row("timeout", None),
+                row("jobs", None),
+                row("test", None),
+                row("<<", Some(RowTag::Alias)),
+                row("runs-on", None),
+                row("timeout", None),
+                row("run", None),
+                row("lint", None),
+                row("\u{2014}", Some(RowTag::Doc)),
             ],
         );
     }

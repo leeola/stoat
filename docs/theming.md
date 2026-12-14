@@ -394,6 +394,17 @@ The typed UI scopes, by group (syntax scopes are open-ended):
   key's usual one. A theme that leaves either unset draws it in `ui.text`, as
   a record's own row reads its place either way. default_dark draws keys in
   its accent and leaves the notes unset.
+- `ui.table.tree.tag`, `ui.table.tree.tag.struct`, `ui.table.tree.tag.enum`,
+  `ui.table.tree.tag.tuple`, `ui.table.tree.tag.alias` -- the chips after
+  the key of a table view's tree row, with the foreground for the word and
+  the background for its box. A RON struct reads `struct`, an enum variant
+  `enum`, and a tuple `tuple`, each in its own scope. A YAML node under an
+  anchor reads `&anchor` and an alias or a merge key `*alias`, both in the
+  alias scope, and a document of a YAML stream reads `doc` in
+  `ui.table.tree.tag`, which the four narrower scopes fall back to. A theme
+  that leaves them unset draws the word in `ui.text` with no box.
+  default_dark sets only `ui.table.tree.tag`, its dim text on its subtle
+  surface.
 - `ui.table.detail` -- the block under an open row of a table view's grid,
   which lists the fields, elements, and keys of the row's nested values. Its
   background fills the block and its foreground draws the accent along the
