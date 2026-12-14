@@ -15,11 +15,13 @@ use crate::{
     app::Stoat,
     buffer::BufferId,
     buffer_registry::BufferRegistry,
+    data_diff::DataDiffId,
     diff_changes::DiffChangesId,
     display_map::{DisplayPoint, DisplaySnapshot},
     editor_state::{EditorId, EditorState},
     minimap::{
         BuildWindow, EdgeSource, LINES_PER_CELL, RowMark, SINGLE_MINIMAP_STRIP_ID,
+        data_diff::{self, DataDiffStrip},
         density::{self, Density, Tier},
         diff_changes::{self, DiffChangesStrip},
         diff_view::{self, DiffViewStrip},
@@ -47,8 +49,9 @@ use stoat_text::{Bias, Rope};
 /// Assign a `content_id` to each visible split-editor buffer that a minimap
 /// strip renders, to the strip of each visible diff view or conflict view
 /// editor, to the active workspace's changes view strip while an changes
-/// view shows, and to the git status panel's stack strip while the panel is
-/// open, so the declare widget reads the id while the frame paints.
+/// view shows, to the strip of each visible data diff, and to the git status
+/// panel's stack strip while the panel is open, so the declare widget reads
+/// the id while the frame paints.
 ///
 /// The summaries themselves sync afterward at the frame seam in
 /// [`emit_minimap`]. A no-op with the minimap off.
@@ -66,6 +69,7 @@ pub fn ensure_minimap_content_ids(stoat: &mut Stoat) {
         minimap_content,
         diff_changes_strips,
         diff_view_strips,
+        data_diff_strips,
         minimap_next_content_id,
         executor,
         git_status,
@@ -80,7 +84,8 @@ pub fn ensure_minimap_content_ids(stoat: &mut Stoat) {
     }
 
     // Each strip takes a second id for the Coverage Rail it shows when its rows
-    // do not fit, since a sync has no way to the counter.
+    // do not fit, since a sync has no way to the counter. A data diff's strip
+    // shows no rail, so it takes one.
     for (_, pane) in ws.panes.split_panes() {
         let editor_id = match pane.view {
             View::Editor(editor_id) => editor_id,
@@ -89,6 +94,13 @@ pub fn ensure_minimap_content_ids(stoat: &mut Stoat) {
                     let id = *minimap_next_content_id;
                     slot.insert(DiffChangesStrip::new(id, id + 1));
                     *minimap_next_content_id += 2;
+                }
+                continue;
+            },
+            View::DataDiff(id) => {
+                if let Entry::Vacant(slot) = data_diff_strips.entry((ws_id, id)) {
+                    slot.insert(DataDiffStrip::new(*minimap_next_content_id));
+                    *minimap_next_content_id += 1;
                 }
                 continue;
             },
@@ -175,8 +187,9 @@ impl MinimapPalettes {
 }
 
 /// Sync each visible minimap strip's buffer and drain its summary changes to
-/// the terminal, retiring content for buffers that closed and the strips of
-/// editors that left the diff view or closed.
+/// the terminal, retiring content for buffers that closed, the strips of
+/// editors that left the diff view or closed, and the strips of data diffs
+/// that closed.
 ///
 /// Runs at the frame seam after [`Stoat::emit_smooth_scroll`], so each editor's
 /// reserved strip rect from the paint is current. The strip declaration rides
@@ -211,9 +224,9 @@ pub fn emit_minimap(stoat: &mut Stoat) {
             .collect()
     };
 
-    // Per-pane mode places a changes view's thumb on its own strip where the
-    // paint reserved one. Single mode places the tracked changes view's thumb
-    // on the band.
+    // Per-pane mode places a changes view's or a data diff's thumb on its own
+    // strip where the paint reserved one. Single mode places the tracked
+    // one's thumb on the band.
     let diff_changes_views: Vec<(DiffChangesId, Option<u32>)> = {
         let ws = &stoat.workspaces[ws_id];
         let tracked = ws.band_diff_changes_id();
@@ -224,6 +237,25 @@ pub fn emit_minimap(stoat: &mut Stoat) {
                     return None;
                 };
                 let state = ws.diff_changes_views.get(id)?;
+                let strip_id = match single {
+                    true => (tracked == Some(id)).then_some(SINGLE_MINIMAP_STRIP_ID),
+                    false => state.minimap_rect.is_some().then_some(pane.index),
+                };
+                Some((id, strip_id))
+            })
+            .collect()
+    };
+
+    let data_diff_views: Vec<(DataDiffId, Option<u32>)> = {
+        let ws = &stoat.workspaces[ws_id];
+        let tracked = ws.band_data_diff_id();
+        ws.panes
+            .split_panes()
+            .filter_map(|(_, pane)| {
+                let View::DataDiff(id) = pane.view else {
+                    return None;
+                };
+                let state = ws.data_diffs.get(id)?;
                 let strip_id = match single {
                     true => (tracked == Some(id)).then_some(SINGLE_MINIMAP_STRIP_ID),
                     false => state.minimap_rect.is_some().then_some(pane.index),
@@ -261,9 +293,19 @@ pub fn emit_minimap(stoat: &mut Stoat) {
         .git_status_strip
         .as_ref()
         .is_some_and(GitStatusStrip::build_pending);
+    data_diff::sync_data_diff_strips(stoat, ws_id, &mut out);
+    stoat.minimap_build_pending |= stoat
+        .data_diff_strips
+        .iter()
+        .any(|((ws, _), strip)| *ws == ws_id && strip.build_pending());
     for (id, strip_id) in diff_changes_views {
         if let Some(strip_id) = strip_id {
             diff_changes::emit_diff_changes_thumb(stoat, ws_id, id, strip_id, &mut out);
+        }
+    }
+    for (id, strip_id) in data_diff_views {
+        if let Some(strip_id) = strip_id {
+            data_diff::emit_data_diff_thumb(stoat, ws_id, id, strip_id, &mut out);
         }
     }
 

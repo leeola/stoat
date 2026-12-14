@@ -299,8 +299,9 @@ pub struct Workspace {
     /// The split pane whose strip the single minimap band shows.
     ///
     /// Each paint stamps it through [`Self::refresh_band_pane`], and every
-    /// reader of the band takes it from here. The band then stays on an editor
-    /// or a changes view while focus moves to a pane or a dock with no strip.
+    /// reader of the band takes it from here. The band then stays on an
+    /// editor, a changes view, or a data diff while focus moves to a pane or a
+    /// dock with no strip.
     pub band_pane: Option<PaneId>,
     /// The app's redraw handle, so editors created after construction reach it.
     ///
@@ -951,17 +952,20 @@ impl Workspace {
 
     /// Stamp [`Self::band_pane`] for this paint.
     ///
-    /// The focused split pane wins when it shows an editor or a changes view.
-    /// Otherwise the band keeps the pane it tracked while that pane still shows
-    /// one on screen, and else takes the first such pane in pane order. A dock
-    /// that takes focus leaves the pane tree's focus in place, so it does not
-    /// move the band.
+    /// The focused split pane wins when it shows an editor, a changes view, or
+    /// a data diff. Otherwise the band keeps the pane it tracked while that
+    /// pane still shows one on screen, and else takes the first such pane in
+    /// pane order. A dock that takes focus leaves the pane tree's focus in
+    /// place, so it does not move the band.
     pub fn refresh_band_pane(&mut self) {
         let strip_pane = |id: PaneId| {
             self.panes.contains(id) && {
                 let pane = self.panes.pane(id);
                 pane.placement == Placement::Split
-                    && matches!(pane.view, View::Editor(_) | View::DiffChanges(_))
+                    && matches!(
+                        pane.view,
+                        View::Editor(_) | View::DiffChanges(_) | View::DataDiff(_)
+                    )
             }
         };
         let shown = |id: PaneId| strip_pane(id) && !self.panes.pane(id).area.is_empty();
@@ -988,7 +992,7 @@ impl Workspace {
     }
 
     /// The editor the single minimap band shows, `None` while it tracks a
-    /// changes view or no pane.
+    /// changes view, a data diff, or no pane.
     pub fn band_editor_id(&self) -> Option<EditorId> {
         match self.band_view()? {
             View::Editor(id) => Some(*id),
@@ -997,10 +1001,19 @@ impl Workspace {
     }
 
     /// The changes view the single minimap band shows, `None` while it tracks
-    /// an editor or no pane.
+    /// an editor, a data diff, or no pane.
     pub fn band_diff_changes_id(&self) -> Option<DiffChangesId> {
         match self.band_view()? {
             View::DiffChanges(id) => Some(*id),
+            _ => None,
+        }
+    }
+
+    /// The data diff the single minimap band shows, `None` while it tracks an
+    /// editor, a changes view, or no pane.
+    pub fn band_data_diff_id(&self) -> Option<DataDiffId> {
+        match self.band_view()? {
+            View::DataDiff(id) => Some(*id),
             _ => None,
         }
     }

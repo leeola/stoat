@@ -116,7 +116,10 @@ use stoat_state::{
         only_enters_primary_mode, pane_predicate,
     },
     lsp::status_servers::StatusServer,
-    minimap::{EdgeClass, MinimapContent, SINGLE_MINIMAP_STRIP_ID, diff_view::DiffViewStrip, emit},
+    minimap::{
+        EdgeClass, MinimapContent, SINGLE_MINIMAP_STRIP_ID, data_diff::DataDiffStrip,
+        diff_view::DiffViewStrip, emit,
+    },
     pane::{Divider, DockVisibility, FocusTarget, Pane, PaneId, View, float_rects},
     pane_cache::PaintMark,
     pending_chord::{
@@ -287,6 +290,9 @@ pub struct MinimapChrome<'a> {
     /// The strip of each diff view and conflict view editor, which the editor's
     /// strip shows in place of its buffer's content store.
     pub(crate) diff_view_strips: &'a HashMap<(WorkspaceId, EditorId), DiffViewStrip>,
+    /// The strip of each data diff, which a data diff pane's strip and the
+    /// single band over a tracked data diff show.
+    pub(crate) data_diff_strips: &'a HashMap<(WorkspaceId, DataDiffId), DataDiffStrip>,
     /// Syntax-scope palette a plain editor's strip declares and its run
     /// summaries index.
     pub(crate) palette: &'a [[u8; 3]],
@@ -347,6 +353,14 @@ impl MinimapChrome<'_> {
                 .get(&(self.workspace, editor.buffer_id))
                 .map(|content| (content.content_id(), content.held_rail_id())),
         }
+    }
+
+    /// The content store that data diff `id`'s strip shows, or `None` before
+    /// the store exists.
+    pub(crate) fn data_diff_strip(&self, id: DataDiffId) -> Option<u32> {
+        self.data_diff_strips
+            .get(&(self.workspace, id))
+            .map(DataDiffStrip::content_id)
     }
 }
 
@@ -1368,6 +1382,7 @@ pub fn frame(
             workspace: stoat.active_workspace,
             content: &stoat.minimap_content,
             diff_view_strips: &stoat.diff_view_strips,
+            data_diff_strips: &stoat.data_diff_strips,
             palette,
             dimmed_palette: palettes.dimmed.as_deref().unwrap_or(palette),
             diff_changes_content: stoat
@@ -3065,8 +3080,8 @@ fn hints_footer_keys(
 /// split pane of `ws`, or `None` with no tracked pane.
 ///
 /// An editor's strip shows what [`MinimapChrome::editor_strip`] answers. A
-/// changes view's strip shows the workspace's changes view document. Both take
-/// the syntax palette.
+/// changes view's strip shows the workspace's changes view document, and a
+/// data diff's strip its row pairs. All three take the syntax palette.
 ///
 /// See also:
 /// - [`Workspace::refresh_band_pane`] for which pane the band tracks.
@@ -3081,13 +3096,16 @@ fn single_band_content<'a>(
             Some((content_id, chrome.palette))
         },
         View::DiffChanges(_) => Some((chrome.diff_changes_content?, chrome.palette)),
+        View::DataDiff(id) => Some((chrome.data_diff_strip(id)?, chrome.palette)),
         _ => None,
     }
 }
 
 /// The content id of the Coverage Rail the single band over `ws` shows in its
-/// last cell, `None` while the tracked editor's or changes view's strip fits,
+/// last cell, `None` while the tracked editor's or changes view's strip fits
 /// and with no tracked pane.
+///
+/// A tracked data diff answers `None` too, since its strip holds no rail.
 fn single_band_rail(ws: &Workspace, chrome: MinimapChrome<'_>) -> Option<u32> {
     match *ws.band_view()? {
         View::Editor(editor_id) => {

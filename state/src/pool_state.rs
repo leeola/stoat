@@ -160,6 +160,11 @@ pub mod non_pane_pool {
     pub const JOB_LIST: u32 = BASE + 16;
     /// The git status modal's stack of every listed file.
     pub const GIT_STATUS_PREVIEW: u32 = BASE + 17;
+    /// A data diff's minimap thumb, which no pool carries.
+    ///
+    /// It keys the thumb's change gate, so a strip that a data diff places a
+    /// thumb on and an editor feeds after it gets the editor's thumb back.
+    pub(crate) const DATA_DIFF_THUMB: u32 = BASE + 18;
     /// First id of the per-window status-bar partition. A detached pane's status
     /// row pools at `WINDOW_STATUS + pane.index`, so the partition is offset far
     /// enough above the fixed non-pane ids that pane indices never collide.

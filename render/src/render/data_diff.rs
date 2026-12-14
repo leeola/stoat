@@ -7,7 +7,7 @@
 //! and shows the file's path, and the header of the columns.
 
 use crate::render::{
-    FrameCtx, TypeScale,
+    FrameCtx, TypeScale, editor,
     paint::{dim_rgb, style_rgb},
     pane,
     pixel_rows::{self, Placer, RowMetrics},
@@ -156,7 +156,8 @@ struct PxColumn {
 /// Each method places a box or a text in logical board px from the Island's
 /// top-left corner, so the board's sizes read as written at any cell. The
 /// Island can reach past the pane's cells, so a box can start left of the
-/// area or above it.
+/// area or above it. A pane that keeps a minimap strip ends the surface at
+/// the strip's left edge, short of the Island's right side.
 ///
 /// No cell stands under the surface for [`pane::dim_pane`] to fade, so each
 /// color fades toward the theme background by the pane's fade as it goes out.
@@ -179,18 +180,20 @@ struct Surface<'a> {
 }
 
 impl<'a> Surface<'a> {
-    /// The surface of the Island over `area`, faded as a pane that is
-    /// `focused` or not fades this frame.
+    /// The surface over `area` whose sides stand `reach` physical px outside
+    /// it, top, right, bottom, then left, faded as a pane that is `focused` or
+    /// not fades this frame.
     fn new(
         metrics: RowMetrics,
         area: Rect,
+        reach: [i32; 4],
         focused: bool,
         frame: FrameCtx<'a>,
         buf: &'a mut Buffer,
         scene: &'a mut ApcScene,
     ) -> Self {
         let theme = frame.theme;
-        let [top, right, bottom, left] = pane::island_reach(area, frame, metrics).map(i64::from);
+        let [top, right, bottom, left] = reach.map(i64::from);
         let [cell_width, cell_height] = metrics.cell.map(i64::from);
         let logical = |physical: i64| (physical.max(0) as f32 / metrics.scale).round() as u32;
         Surface {
@@ -386,6 +389,11 @@ enum PairKind {
 /// its place, so a resize keeps the same view under the cursor. The cursor's
 /// cell shows while the pane is `focused`.
 ///
+/// With the per-pane minimap on, an area wide enough for a strip keeps the
+/// strip's columns at its right edge blank for the terminal to draw, and the
+/// diff takes the rest. The strip's rect goes in
+/// [`DataDiffState::minimap_rect`].
+///
 /// A terminal that draws a table's pixel surface, as
 /// [`table_view::pixel_metrics`] reads it, takes the diff at the TableDiff
 /// board's pixel sizes on the pane's Island and no cell. Every other terminal
@@ -402,18 +410,25 @@ pub(crate) fn render(
     buf: &mut Buffer,
     scene: &mut ApcScene,
 ) {
+    let (inner, strip) = editor::split_minimap_strip(area, frame.minimap_enabled);
+    state.minimap_rect = strip;
     let Some(metrics) = table_view::pixel_metrics(frame, scene) else {
-        paint_table_cells(area, focused, buffers, state, frame, buf, scene);
+        paint_table_cells(inner, focused, buffers, state, frame, buf, scene);
         return;
     };
 
-    let mut surface = Surface::new(metrics, area, focused, frame, buf, scene);
+    // The strip stands inside the Island, so the surface ends where it starts.
+    let mut reach = pane::island_reach(area, frame, metrics);
+    if strip.is_some() {
+        reach[1] = 0;
+    }
+    let mut surface = Surface::new(metrics, inner, reach, focused, frame, buf, scene);
     state.viewport = surface.body_rows();
-    if area.width > 0 && area.height > 0 {
+    if inner.width > 0 && inner.height > 0 {
         match &state.body {
             DataDiffBody::Table(sides) => {
                 let path = path_runs(buffers.path_for(state.buffer), &state.name, frame);
-                let wide = review::diff_divider_x(area).is_some();
+                let wide = review::diff_divider_x(inner).is_some();
                 let cursor = focused.then_some(state.cursor);
                 paint_table_px(&mut surface, sides, &path, wide, cursor, state.scroll);
             },

@@ -3,31 +3,38 @@ use std::{
     ops::Range,
     path::{Path, PathBuf},
     sync::Arc,
+    time::Duration,
 };
 use stoat::{
     EventLoop,
     action_handlers::{self, pane},
+    apc_emit,
     app::{DEFAULT_KEYMAP, UpdateEffect, WindowIpc},
     buffer::BufferId,
     data_diff::{self, DataDiffBody},
     data_view::Presentation,
+    minimap::{EdgeClass, SINGLE_MINIMAP_STRIP_ID, emit},
     pane::{Axis, DockPanel, DockSide, DockVisibility, FocusTarget, View},
     render::{TypeScale, review},
     table::TABLE_RUN_DEBOUNCE,
-    test_fixture::table::{SALES_HEAD, SALES_WORK},
+    test_fixture::{
+        apply_minimap, drain_apc, minimap_declarations,
+        table::{SALES_HEAD, SALES_WORK},
+    },
     test_harness::TestHarness,
     theme::{Theme, TypeRole, scope},
     theme_colors::{dim_rgb, style_rgb},
     workspace::{self, diff::DiffBase},
 };
 use stoat_action::{DataDiffOpen, DiffFiles, ShowDataView, ShowText, SplitRight};
-use stoat_config::TabBarMode;
+use stoat_config::{MinimapMode, TabBarMode};
 use stoat_widgets::text_run;
 use stoatty_protocol::{
     INK_PROTOCOL,
-    command::{Command, Edge, PanelCommand, decode_stream},
+    command::{Command, Edge, MinimapRun, PanelCommand, decode_stream},
     window_ipc::{MouseButton, MouseKind, WindowIpcEvent},
 };
+use tokio::sync::mpsc::{self, UnboundedReceiver};
 
 /// The TableDiff board's sales file, whose working text differs from HEAD.
 const SALES: &str = "/repo/data/sales.csv";
@@ -393,6 +400,12 @@ fn status_halves(h: &mut TestHarness) -> (String, String) {
         let ws = h.stoat.active_workspace();
         review::diff_divider_x(ws.panes.pane(ws.panes.focus()).area).expect("two halves")
     };
+    split_status(h, divider)
+}
+
+/// The text of the status row on each side of column `divider` in the frame
+/// the last capture took, the working half with no trailing blanks.
+fn split_status(h: &TestHarness, divider: u16) -> (String, String) {
     let row: Vec<char> = status_row(h).chars().collect();
     let (base, working) = row.split_at(usize::from(divider));
     (
@@ -629,6 +642,133 @@ fn marks(h: &TestHarness, area: Rect) -> Marks {
 /// The RGB foreground of `scope` in `h`'s theme.
 fn fg(h: &TestHarness, scope: &str) -> [u8; 3] {
     style_rgb(h.stoat.theme.get(scope).fg).expect("an RGB foreground")
+}
+
+/// [`drawn_diff`] with the minimap in `mode`.
+fn drawn_diff_with(width: u16, height: u16, mode: MinimapMode) -> TestHarness {
+    let mut h = sales_grid(width, height);
+    h.stoat.settings.editor_minimap = Some(mode);
+    toggle(&mut h);
+    h.snapshot();
+    h
+}
+
+/// The diff of [`SALES`] `width` by `height` on a stoatty of protocol 13 with
+/// the minimap in `mode`, beside the receiver of the frames the app sends
+/// the terminal.
+fn diff_on_stoatty(
+    width: u16,
+    height: u16,
+    mode: MinimapMode,
+) -> (TestHarness, UnboundedReceiver<Vec<u8>>) {
+    let mut h = TestHarness::with_size(width, height);
+    let (tx, rx) = mpsc::unbounded_channel();
+    h.stoat.set_apc_tx(tx);
+    h.stoat.stoatty_protocol = 13;
+    h.stoat.settings.editor_minimap = Some(mode);
+    let mut h = grid_in(h, SALES_FILE);
+    toggle(&mut h);
+    (h, rx)
+}
+
+/// Paint a frame, send its scene and its minimap frames, and decode what went
+/// out.
+fn frame(h: &mut TestHarness, rx: &mut UnboundedReceiver<Vec<u8>>) -> Vec<Command> {
+    let _ = h.stoat.render();
+    apc_emit::emit_apc_scene(&mut h.stoat);
+    emit::emit_minimap(&mut h.stoat);
+    drain_apc(rx)
+}
+
+/// The minimap strip that the focused diff's last paint reserved.
+fn strip_rect(h: &TestHarness) -> Option<Rect> {
+    h.stoat
+        .active_workspace()
+        .focused_data_diff()
+        .expect("a focused data diff")
+        .minimap_rect
+}
+
+/// The content store of the focused diff's strip.
+fn strip_store(h: &TestHarness) -> u32 {
+    let ws = h.stoat.active_workspace();
+    let id = ws.focused_data_diff_id().expect("a focused data diff");
+    h.stoat.data_diff_strips[&(h.stoat.active_workspace, id)].content_id()
+}
+
+/// The lines that `commands` leave in the store of the focused diff's strip.
+fn strip_lines(h: &TestHarness, commands: &[Command]) -> Vec<Vec<MinimapRun>> {
+    let mut store = Vec::new();
+    apply_minimap(&mut store, strip_store(h), commands);
+    store.iter().map(|line| line.to_vec()).collect()
+}
+
+/// A strip line of one full-weight bar from the strip's left edge, `len`
+/// columns of the strip's 120 in the color of `class`.
+fn bar(h: &TestHarness, len: u8, class: EdgeClass) -> Vec<MinimapRun> {
+    vec![MinimapRun {
+        start_col: 0,
+        len,
+        class: h.stoat.minimap_class_table.edge_class(class),
+        weight: u8::MAX,
+    }]
+}
+
+/// The strip lines of the board's 22 pairs. The three changed pairs run 70
+/// percent of the strip in the modified color, the two removed and the two
+/// added pairs 90 percent in their side's color, and the rest 80 percent in
+/// the diff gray.
+fn board_bars(h: &TestHarness) -> Vec<Vec<MinimapRun>> {
+    (0..22)
+        .map(|pair| match pair {
+            3 | 7 | 11 => bar(h, 84, EdgeClass::Modified),
+            5 | 15 => bar(h, 108, EdgeClass::Removed),
+            20 | 21 => bar(h, 108, EdgeClass::Added),
+            _ => bar(h, 96, EdgeClass::DiffText),
+        })
+        .collect()
+}
+
+/// The index of `h`'s focused pane, which its strip goes by.
+fn focused_index(h: &TestHarness) -> u32 {
+    let panes = &h.stoat.active_workspace().panes;
+    panes.pane(panes.focus()).index
+}
+
+/// The strip, the top, and the height of each thumb `commands` place, the
+/// top and the height in 1/256ths of a pair.
+fn thumbs(commands: &[Command]) -> Vec<(u32, u32, u32)> {
+    commands
+        .iter()
+        .filter_map(|command| match command {
+            Command::MinimapView(view) => Some((view.strip_id, view.top_256, view.visible_256)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The content store of each strip `commands` drop.
+fn drops(commands: &[Command]) -> Vec<u32> {
+    commands
+        .iter()
+        .filter_map(|command| match command {
+            Command::MinimapDrop(drop) => Some(drop.content_id),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The columns of the divider in the one rendered row that holds `text`.
+fn divider_columns(h: &mut TestHarness, text: &str) -> Vec<usize> {
+    let rows = rows_with(h, text);
+    let [(_, row)] = rows.as_slice() else {
+        panic!("one row holds {text}: {rows:?}");
+    };
+    row.chars()
+        .enumerate()
+        .filter(|&(_, c)| c == '\u{2502}')
+        .map(|(x, _)| x)
+        .collect()
 }
 
 #[test]
@@ -1090,8 +1230,8 @@ fn the_status_row_reads_the_change_and_the_counts() {
         let lead = format!(" vs HEAD \u{b7} table diff  {walk} ");
         let name = " NOR  repo data/sales.csv ";
         (
-            format!("{lead:<63} +2 \u{2212}2 ~4 cells "),
-            format!("{name:<width$}{place}", width = 79 - place.chars().count()),
+            format!("{lead:<60} +2 \u{2212}2 ~4 cells "),
+            format!("{name:<width$}{place}", width = 82 - place.chars().count()),
         )
     };
     assert_eq!(
@@ -1114,7 +1254,7 @@ fn a_diff_with_no_changes_reads_no_counts() {
     assert_eq!(
         (base, walk_to(&mut h, "] g")),
         (
-            format!("{:<79}", " vs HEAD \u{b7} table diff  change - / 0 "),
+            format!("{:<76}", " vs HEAD \u{b7} table diff  change - / 0 "),
             ((0, 0), Some("no more changes".to_string())),
         )
     );
@@ -2018,7 +2158,7 @@ fn a_body_with_no_diff_draws_its_message_on_the_strip() {
             shown(&mut h, DataDiffBody::Pending),
             shown(&mut h, DataDiffBody::Failed("x".repeat(200))),
         ],
-        [message("reading the diff".into()), message("x".repeat(156))],
+        [message("reading the diff".into()), message("x".repeat(148))],
     );
 }
 
@@ -2040,4 +2180,226 @@ fn a_strip_under_the_tab_bar_rises_into_the_islands_reach() {
         .collect();
 
     assert_eq!((i32::from(area.y) * 18 - top, strip), (4, vec![(0, 0, 24)]));
+}
+
+/// The pane declares its strip over the columns the paint reserved, and the
+/// strip holds the bars of the board's 22 pairs in row order.
+#[test]
+fn the_strip_holds_twenty_two_lines_for_the_board_s_file() {
+    let (mut h, mut rx) = diff_on_stoatty(160, 40, MinimapMode::PerPane);
+    let commands = frame(&mut h, &mut rx);
+    let strip = strip_rect(&h).expect("a strip");
+
+    assert_eq!(
+        (minimap_declarations(&commands), strip_lines(&h, &commands)),
+        (
+            vec![(focused_index(&h), strip.x, strip.width, strip_store(&h))],
+            board_bars(&h),
+        ),
+    );
+}
+
+/// A read that lands puts the bars of its pairs on the strip and cuts the
+/// lines past the last of them.
+#[test]
+fn a_landed_read_replaces_the_strip_s_lines() {
+    let (mut h, mut rx) = diff_on_stoatty(160, 40, MinimapMode::PerPane);
+    let mut commands = frame(&mut h, &mut rx);
+    set_text(&h, SALES_HEAD);
+    h.settle();
+    commands.extend(frame(&mut h, &mut rx));
+
+    assert_eq!(
+        strip_lines(&h, &commands),
+        vec![bar(&h, 96, EdgeClass::DiffText); 20]
+    );
+}
+
+/// A pass that its budget stops before the diff's last pair keeps the frames
+/// coming until a later one sends the rest. The 600 pairs of a file that adds
+/// 580 rows to HEAD's 20 take two slices.
+#[test]
+fn a_long_diff_keeps_frames_coming_until_its_strip_fills() {
+    let (mut h, mut rx) = diff_on_stoatty(160, 40, MinimapMode::PerPane);
+    let _ = frame(&mut h, &mut rx);
+    let added: String = (10261..10841)
+        .map(|order| format!("{order},2026-10-01,west,stoat tee,1,24.00,ada\n"))
+        .collect();
+    set_text(&h, &format!("{SALES_HEAD}{added}"));
+    h.settle();
+    {
+        let id = h.stoat.active_workspace().focused_data_diff_id();
+        let key = (h.stoat.active_workspace, id.expect("a focused data diff"));
+        let strip = h.stoat.data_diff_strips.get_mut(&key).expect("a strip");
+        strip.budget = Duration::ZERO;
+    }
+    let pending = [(); 2].map(|()| {
+        let _ = frame(&mut h, &mut rx);
+        h.stoat.minimap_build_pending
+    });
+    let pairs = h
+        .stoat
+        .active_workspace()
+        .focused_data_diff()
+        .map(|diff| diff.strip_marks().len());
+
+    assert_eq!((pairs, pending), (Some(600), [true, false]));
+}
+
+/// The git status panel opened over a table diff keeps its lines in a store
+/// of its own, so the diff's strip still holds the bars of its pairs.
+#[test]
+fn a_panel_over_a_table_diff_leaves_its_strip_s_lines() {
+    let (mut h, mut rx) = diff_on_stoatty(160, 40, MinimapMode::PerPane);
+    let mut commands = frame(&mut h, &mut rx);
+    h.type_text(":git status");
+    h.type_keys("enter");
+    h.settle();
+    commands.extend(frame(&mut h, &mut rx));
+
+    assert_eq!(
+        (
+            h.stoat.git_status_strip.is_some(),
+            strip_lines(&h, &commands)
+        ),
+        (true, board_bars(&h)),
+    );
+}
+
+/// A pane narrower than 108 columns keeps no strip, so the divider stands at
+/// the pane's own middle.
+#[test]
+fn a_pane_under_108_columns_reserves_no_strip() {
+    let mut h = drawn_diff_with(104, 30, MinimapMode::PerPane);
+    assert_eq!(
+        (strip_rect(&h), divider_columns(&mut h, "10244")),
+        (None, vec![51])
+    );
+}
+
+/// A strip at the pane's right edge leaves the body the columns left of it,
+/// so the body splits at their middle and the status row splits where the
+/// body does.
+#[test]
+fn the_status_row_splits_at_the_body_s_divider() {
+    let mut h = drawn_diff_with(160, 40, MinimapMode::PerPane);
+    let area = focused_area(&h);
+    let strip = strip_rect(&h).expect("a strip");
+    let divider = review::diff_divider_x(Rect {
+        width: strip.x - area.x,
+        ..area
+    })
+    .expect("two halves");
+    let body = divider_columns(&mut h, "10244");
+    let lead = " vs HEAD \u{b7} table diff  change - / 7 ";
+    let (name, place) = (" NOR  repo data/sales.csv ", " row 1 \u{b7} order_id");
+
+    assert_eq!(
+        (divider, body, split_status(&h, divider)),
+        (
+            76,
+            vec![76],
+            (
+                format!("{lead:<60} +2 \u{2212}2 ~4 cells "),
+                format!("{name:<width$}{place}", width = 82 - place.chars().count()),
+            ),
+        ),
+    );
+}
+
+/// The thumb covers the pairs the body shows from its first, stays put while
+/// nothing moves, and follows the scroll once the cursor moves past the last.
+#[test]
+fn the_thumb_follows_the_scroll() {
+    let (mut h, mut rx) = diff_on_stoatty(160, 12, MinimapMode::PerPane);
+    let first = thumbs(&frame(&mut h, &mut rx));
+    let steady = thumbs(&frame(&mut h, &mut rx));
+    h.type_keys("G");
+    let moved = thumbs(&frame(&mut h, &mut rx));
+    let index = focused_index(&h);
+
+    assert_eq!(
+        (place(&h), [first, steady, moved]),
+        (
+            ((21, 0), 13, 9),
+            [
+                vec![(index, 0, 9 * 256)],
+                Vec::new(),
+                vec![(index, 13 * 256, 9 * 256)]
+            ],
+        ),
+    );
+}
+
+/// The single band over a focused table diff declares the diff's strip and
+/// places the thumb over the pairs the body shows.
+#[test]
+fn the_band_shows_a_focused_table_diff_s_strip() {
+    let (mut h, mut rx) = diff_on_stoatty(160, 40, MinimapMode::Single);
+    let commands = frame(&mut h, &mut rx);
+    let band = h.stoat.single_minimap_rect.expect("the band");
+    let rows = u32::from(place(&h).2) * 256;
+
+    assert_eq!(
+        (minimap_declarations(&commands), thumbs(&commands)),
+        (
+            vec![(SINGLE_MINIMAP_STRIP_ID, band.x, band.width, strip_store(&h))],
+            vec![(SINGLE_MINIMAP_STRIP_ID, 0, rows)],
+        ),
+    );
+}
+
+/// A diff that closes drops its strip's store, and a diff that opens again in
+/// its place puts the thumb back over the same pairs.
+#[test]
+fn a_diff_that_opens_again_places_its_thumb_again() {
+    let (mut h, mut rx) = diff_on_stoatty(160, 40, MinimapMode::PerPane);
+    let opened = frame(&mut h, &mut rx);
+    let store = strip_store(&h);
+    toggle(&mut h);
+    let closed = frame(&mut h, &mut rx);
+    toggle(&mut h);
+    let again = frame(&mut h, &mut rx);
+    let thumb = vec![(focused_index(&h), 0, u32::from(place(&h).2) * 256)];
+
+    assert_eq!(
+        (
+            [&opened, &closed, &again].map(|commands| thumbs(commands)),
+            drops(&closed),
+        ),
+        ([thumb.clone(), Vec::new(), thumb], vec![store]),
+    );
+}
+
+/// With a per-pane strip the surface stops where the strip starts, so the
+/// strip's ground, the header rule, and the divider span the diff's part of
+/// the Island alone.
+#[test]
+fn a_pixel_diff_ends_where_its_strip_starts() {
+    let mut h = pixel_harness(160, 40, "");
+    h.stoat.settings.editor_minimap = Some(MinimapMode::PerPane);
+    let h = sales_diff_in_pixels_at(h);
+    let area = focused_area(&h);
+    let strip = strip_rect(&h).expect("a strip");
+    let [left, ..] = island(&h, area);
+    let m = marks(&h, area);
+    let width = i32::from(strip.x) * cell(&h)[0] - left;
+    let boxes = |color: [u8; 3]| -> Vec<_> {
+        m.bars
+            .iter()
+            .filter(|bar| bar.color == color && bar.hatch.is_none())
+            .map(|bar| (bar.x, bar.y, bar.width, bar.height))
+            .collect()
+    };
+
+    assert_eq!(
+        (width, [STRIP, HAIRLINE].map(boxes)),
+        (
+            1360,
+            [
+                vec![(0, 0, width, 24)],
+                vec![(0, 45, width, 1), ((width - 1) / 2, 0, 1, m.size[1])],
+            ],
+        ),
+    );
 }

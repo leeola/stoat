@@ -34,6 +34,7 @@ use stoat_text::{
 };
 
 mod band;
+pub mod data_diff;
 pub mod density;
 pub mod diff_changes;
 pub mod diff_view;

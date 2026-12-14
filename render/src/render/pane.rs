@@ -478,6 +478,12 @@ pub(crate) fn render_pane(
         View::DataDiff(id) => {
             if let Some(state) = data_diffs.get_mut(*id) {
                 data_diff::render(content_area, is_focused, buffers, state, frame, buf, scene);
+                if let (Some(strip), Some(chrome)) = (state.minimap_rect, frame.minimap_chrome)
+                    && let Some(content_id) = chrome.data_diff_strip(*id)
+                {
+                    pane_minimap(pane, chrome, content_id, is_focused, frame)
+                        .render(strip, buf, scene);
+                }
             }
             dim_pane(pane.area, is_focused, frame, buf);
             return;
@@ -1391,9 +1397,8 @@ enum SidesLayout {
 /// How the status row of a pane showing `view` over `content` lays out the
 /// diff's metrics, or `None` for a pane that shows no diff.
 ///
-/// The divider is the column the diff body splits at. A text diff's body
-/// leaves out the pane's minimap strip, so its divider does too. A data
-/// diff's body takes the whole pane.
+/// The divider is the column the diff body splits at. A diff's body leaves out
+/// the pane's minimap strip, so its divider does too.
 fn sides_layout(
     view: &View,
     content: Rect,
@@ -1402,11 +1407,7 @@ fn sides_layout(
 ) -> Option<SidesLayout> {
     let diff = match view {
         View::Editor(id) => editors.get(*id).is_some_and(|editor| editor.diff_view),
-        View::DiffChanges(_) => true,
-        View::DataDiff(_) => {
-            let divider = review::diff_divider_x(content);
-            return Some(divider.map_or(SidesLayout::Inline, SidesLayout::Split));
-        },
+        View::DiffChanges(_) | View::DataDiff(_) => true,
         _ => false,
     };
     if !diff {

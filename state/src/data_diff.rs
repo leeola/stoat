@@ -20,6 +20,7 @@ use crate::{
         diff::{self, DiffBase},
     },
 };
+use ratatui::layout::Rect;
 use slotmap::new_key_type;
 use std::{path::PathBuf, sync::Arc};
 use stoat_kit::{
@@ -75,6 +76,20 @@ pub enum Side {
     Working,
 }
 
+/// How a Table Diff's row pair changes, which sets the color and the length of
+/// the pair's line on the diff's minimap strip.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StripMark {
+    /// A pair whose two records hold the same cells.
+    Same,
+    /// A pair with a cell that differs between its records.
+    Changed,
+    /// A pair whose row only the working text holds.
+    Added,
+    /// A pair whose row only the base holds.
+    Removed,
+}
+
 /// What a data diff shows in its body.
 pub enum DataDiffBody {
     /// No read has landed yet.
@@ -107,6 +122,12 @@ pub struct DataDiffState {
     pub scroll: usize,
     /// The count of row pairs the body showed at its last paint.
     pub viewport: u16,
+    /// The minimap strip the most recent paint reserved at the pane's right
+    /// edge, or `None` where no per-pane strip shows.
+    pub minimap_rect: Option<Rect>,
+    /// A count raised each time a read lands, which tells the minimap strip
+    /// that the pairs it shows may have moved.
+    pub rows_version: u64,
     /// The buffer version, the workspace's diff epoch, and the version of the
     /// file's pair base that the last read started at.
     ran: Option<(u64, u64, Option<u64>)>,
@@ -228,6 +249,8 @@ impl DataDiffState {
             cursor: (0, 0),
             scroll: 0,
             viewport: 0,
+            minimap_rect: None,
+            rows_version: 0,
             ran: None,
             pending: Pending::default(),
         }
@@ -292,6 +315,33 @@ impl DataDiffState {
             .and_then(|column| column.working)
             .unwrap_or(0);
         Some((record, field))
+    }
+
+    /// How each row pair changes, in row order, as the diff's minimap strip
+    /// draws the pairs.
+    ///
+    /// Empty until a read lands, and for a read that could not diff the file.
+    pub fn strip_marks(&self) -> Vec<StripMark> {
+        let DataDiffBody::Table(sides) = &self.body else {
+            return Vec::new();
+        };
+        sides
+            .diff
+            .rows
+            .iter()
+            .map(|pair| match (pair.base, pair.working) {
+                (_, None) => StripMark::Removed,
+                (None, _) => StripMark::Added,
+                _ if !pair.changed.is_empty() => StripMark::Changed,
+                _ => StripMark::Same,
+            })
+            .collect()
+    }
+
+    /// The window of row pairs the minimap strip's thumb covers, the first
+    /// pair the body shows and the count of pairs it has room for.
+    pub fn strip_window(&self) -> (f32, u32) {
+        (self.scroll as f32, u32::from(self.viewport))
     }
 
     /// Put the cursor on the nearest change past its pair, or before it when
@@ -474,6 +524,7 @@ pub fn pump_data_diffs(stoat: &mut Stoat) -> bool {
         };
         if let Some(body) = state.pending.poll(redraw_notify) {
             state.body = body;
+            state.rows_version += 1;
             state.clamp();
             moved = true;
         }

@@ -2716,6 +2716,14 @@ pub struct Stoat {
         (WorkspaceId, EditorId),
         crate::minimap::diff_view::DiffViewStrip,
     >,
+    /// The minimap strip of each data diff, which shows one line per row pair.
+    ///
+    /// It exists while its diff does, from the first frame that shows the
+    /// diff in a pane.
+    pub data_diff_strips: std::collections::HashMap<
+        (WorkspaceId, crate::data_diff::DataDiffId),
+        crate::minimap::data_diff::DataDiffStrip,
+    >,
     /// Whether a visible run or terminal fed output since the last frame tick, so
     /// the tick repaints once rather than the output arm repainting per PTY chunk.
     /// A terminal that changed its title sets it too, visible or not.
@@ -3232,6 +3240,7 @@ impl Stoat {
             minimap_build_pending: false,
             diff_changes_strips: std::collections::HashMap::new(),
             diff_view_strips: std::collections::HashMap::new(),
+            data_diff_strips: std::collections::HashMap::new(),
             pty_dirty: false,
             spinner_clock: 0.0,
             minimap_class_table,
