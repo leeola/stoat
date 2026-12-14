@@ -498,7 +498,7 @@ fn the_table_command_opens_a_jsonc_file() {
             Some(SourceFormat::Jsonc),
             1,
             "raw jsonc".to_string(),
-            "1 object \u{b7} 1 key seen \u{b7} 0 schema warnings".to_string(),
+            "1 object".to_string(),
         ),
     );
 }
@@ -573,7 +573,8 @@ fn the_table_command_opens_a_ron_tree() {
 
 /// The table command opens a yaml file's table as a tree, its root mapping
 /// the tree's root row over a row for each key, and an alias read as its
-/// anchor's value, under the status words of a yaml file of one document.
+/// anchor's value, under the status words of a yaml file of one document,
+/// which count no keys.
 #[test]
 fn the_table_command_opens_a_yaml_tree() {
     let mut h = TestHarness::default();
@@ -614,7 +615,7 @@ fn the_table_command_opens_a_yaml_tree() {
             vec![(0, "a", "number", "1"), (0, "b", "number", "1")],
             [".a", ".b"].map(String::from).to_vec(),
             "raw yaml".to_string(),
-            "1 document \u{b7} 2 keys seen \u{b7} 0 schema warnings".to_string(),
+            "1 document".to_string(),
         ),
     );
 }

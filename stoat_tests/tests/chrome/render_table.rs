@@ -1832,6 +1832,27 @@ fn the_status_row_counts_keys_and_warnings() {
     );
 }
 
+/// A RON struct's status row reads its kind and its struct with no count of
+/// keys, and the place at its right reads the path of the cursor's row, the
+/// struct's first field.
+#[test]
+fn the_status_row_of_a_ron_tree_reads_its_struct() {
+    let h = shown_as_table(
+        TestHarness::with_size(140, 24),
+        "theme.ron",
+        "Theme(a: 1, b: 2)\n",
+    );
+
+    assert_eq!(
+        status_runs(&h),
+        [
+            " NOR  (unnamed)  data view \u{b7} table  theme.ron  raw ron  struct Theme \u{b7} 2 \
+             fields ",
+            " $.a",
+        ],
+    );
+}
+
 /// A compressed source's kind says gzip, and its facts end with the file's
 /// size on disk and its text's size.
 #[test]

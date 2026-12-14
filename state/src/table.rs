@@ -4836,9 +4836,13 @@ pub fn query_label(frame: FrameKind) -> &'static str {
 /// `duckdb table` or `duckdb view` by the relation its last run read, and
 /// `duckdb` before a run reads one. Counts group their thousands with commas,
 /// and the place counts rows from 1. Under the tree layout the place is the
-/// cursor row's path behind a `$`, such as `$[1].status`. A JSON, NDJSON, or
-/// RON source's facts go on to count the keys its result's records hold and the
-/// uneven ones, from [`shape::profile`].
+/// cursor row's path behind a `$`, such as `$[1].status`.
+///
+/// A structured source's facts go on to count the keys its result's records
+/// hold and the uneven ones, from [`shape::profile`], while the result is a
+/// [`TreeRoot::List`]. A lone record and a YAML stream count none, since the
+/// keys of one record, or of documents that need not share them, warn of no
+/// schema.
 ///
 /// A relation's facts read its columns, its nested columns, a table's rows,
 /// and its comment, and `no tables` once a run ends without one. They are
@@ -4909,7 +4913,11 @@ pub fn status(table: &TableState, compressed: bool) -> TableStatus {
         },
         _ => String::new(),
     };
-    if !facts.is_empty() && table.source.structured() && !result.columns.is_empty() {
+    if !facts.is_empty()
+        && table.source.structured()
+        && !result.columns.is_empty()
+        && shape::tree_root(&result.rows) == TreeRoot::List
+    {
         let profile = shape::profile(&result.columns, result.rows.len());
         facts.push_str(&format!(
             " \u{b7} {} seen \u{b7} {}",
@@ -7958,6 +7966,23 @@ mod tests {
                 "array of 2 objects",
                 "array of 2 objects \u{b7} 1 key seen \u{b7} 1 schema warning",
             ],
+        );
+    }
+
+    /// The facts of a lone record, a RON struct or a JSON object, and of a
+    /// YAML stream of unlike documents read their document's shape and count
+    /// no keys.
+    #[test]
+    fn a_lone_record_and_a_stream_count_no_keys() {
+        let facts = |name, format, text| status(&doc_table(name, format, text), false).facts;
+
+        assert_eq!(
+            [
+                facts("theme.ron", SourceFormat::Ron, "Theme(a: 1, b: 2)"),
+                facts("orders.json", SourceFormat::Json, "{\"a\": 1}"),
+                facts("ci.yaml", SourceFormat::Yaml, "a: 1\n---\nb: 2\n"),
+            ],
+            ["struct Theme \u{b7} 2 fields", "1 object", "2 documents"],
         );
     }
 
