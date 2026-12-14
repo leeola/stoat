@@ -32,7 +32,7 @@ use stoat_state::{
         DataDiffBody, DataDiffState, Fold, KEY_TAG, RowKind, Shown, Side, TOUCHED_MARK, TableSides,
         TreeRow, TreeSides,
     },
-    display_map::DEFAULT_TAB_SIZE,
+    display_map::{self, DEFAULT_TAB_SIZE},
     file_tag,
     kit::{
         diff::{
@@ -242,7 +242,8 @@ impl TokenStyles {
 struct LineRun<'a> {
     /// The run's text, with each tab run out to its stop in blanks.
     text: Cow<'a, str>,
-    /// The columns the run takes, counted from the line's start.
+    /// The columns the run takes, counted from the line's start in cells for
+    /// a cell row and in advances for a pixel row.
     columns: Range<usize>,
     /// The bytes of the side's text that the run shows.
     bytes: Range<usize>,
@@ -1117,12 +1118,68 @@ fn paint_lead(
 /// Write `text` into the cells `slot` of row `y`, fitted to them and flush
 /// right when `right` holds.
 fn paint_text(text: &str, slot: Range<u16>, right: bool, style: Style, y: u16, buf: &mut Buffer) {
-    let shown = table_view::fitted(text, usize::from(slot.end - slot.start));
+    let shown = fitted_cells(text, usize::from(slot.end - slot.start));
     let at = match right {
-        true => slot.end.saturating_sub(chars(&shown)).max(slot.start),
+        true => slot.end.saturating_sub(text_cells(&shown)).max(slot.start),
         false => slot.start,
     };
-    text::write_str_clipped(buf, at, y, &shown, style, slot.end);
+    write_cells(&shown, at..slot.end, y, style, buf);
+}
+
+/// `text` as it fits `room` cells, ending in U+2026 when it takes more.
+///
+/// A wide char takes two of the cells, where [`table_view::fitted`] counts it
+/// as one.
+fn fitted_cells(text: &str, room: usize) -> Cow<'_, str> {
+    if text::text_width(text) <= room {
+        return Cow::Borrowed(text);
+    }
+    match room {
+        0 => Cow::Borrowed(""),
+        _ => {
+            let mut cut = text::truncate_to_cols(text, room - 1);
+            cut.push('\u{2026}');
+            Cow::Owned(cut)
+        },
+    }
+}
+
+/// Write `text` into the cells `xs` of row `y` in `style`, each char in the
+/// cells it takes.
+///
+/// A wide char's second cell holds a blank in `style`, so nothing drawn there
+/// before shows beside the char. A char whose cells would cross the end of
+/// `xs` ends the text. A mark takes no cell and joins the cell of the char
+/// before it, so it draws nowhere when the text starts with it.
+fn write_cells(text: &str, xs: Range<u16>, y: u16, style: Style, buf: &mut Buffer) {
+    let mut x = xs.start;
+    let mut last = None;
+    for ch in text.chars() {
+        let width = u16::try_from(char_cells(ch)).unwrap_or(u16::MAX);
+        if width == 0 {
+            if let Some(cell) = last.and_then(|at| buf.cell_mut((at, y))) {
+                let joined = format!("{}{ch}", cell.symbol());
+                cell.set_symbol(&joined);
+            }
+            continue;
+        }
+
+        let Some(next) = x.checked_add(width).filter(|&next| next <= xs.end) else {
+            return;
+        };
+        text::write_cell(buf, x, y, ch, style);
+        for blank in x + 1..next {
+            text::write_cell(buf, blank, y, ' ', style);
+        }
+        last = Some(x);
+        x = next;
+    }
+}
+
+/// The cells `ch` takes in a cell row, two for a wide char and none for a
+/// mark, which draws in the cell of the char before it.
+fn char_cells(ch: char) -> usize {
+    display_map::display_width(ch) as usize
 }
 
 /// Paint the half of `row`, at `index` among a Structured Diff's shown
@@ -1173,7 +1230,7 @@ fn paint_tree_half(
         return;
     };
     let tints = &row.tints[side.index()];
-    let runs = line_runs(doc, bytes, tints, &grid.styles);
+    let runs = line_runs(doc, bytes, tints, &grid.styles, char_cells);
     let tint = theme.get(changed_scope(side));
     paint_runs(&runs, tints, tint, rule.saturating_add(2)..end, y, buf);
 }
@@ -1259,13 +1316,16 @@ fn fold_label(sides: &TreeSides, fold: &Fold, side: Side) -> String {
 /// The runs of `bytes` of `doc`'s text, one line of it, in order, each in the
 /// style `styles` gives its token.
 ///
-/// The line splits wherever a token or one of `tints` starts or ends. A tab
-/// runs out to its next stop every [`DEFAULT_TAB_SIZE`] columns in blanks.
+/// The line splits wherever a token or one of `tints` starts or ends. Each
+/// char takes the columns `columns_of` gives it, its cells in a cell row and
+/// one advance in a pixel row. A tab runs out to its next stop every
+/// [`DEFAULT_TAB_SIZE`] columns in blanks.
 fn line_runs<'a>(
     doc: &'a Doc,
     bytes: Range<usize>,
     tints: &[Range<usize>],
     styles: &TokenStyles,
+    columns_of: fn(char) -> usize,
 ) -> Vec<LineRun<'a>> {
     let tokens = doc.tokens_in(bytes.clone());
     let token_bounds = tokens
@@ -1296,7 +1356,7 @@ fn line_runs<'a>(
             .filter(|token| token.span().start <= start)
             .map(|token| token.kind);
 
-        let (text, width) = tabs_run_out(text, column);
+        let (text, width) = tabs_run_out(text, column, columns_of);
         runs.push(LineRun {
             text,
             columns: column..column + width,
@@ -1310,10 +1370,10 @@ fn line_runs<'a>(
 
 /// `text`, which starts at `column` of its line, with each tab run out in
 /// blanks to its next stop every [`DEFAULT_TAB_SIZE`] columns, and the columns
-/// it takes.
-fn tabs_run_out(text: &str, column: usize) -> (Cow<'_, str>, usize) {
+/// it takes, each other char taking those `columns_of` gives it.
+fn tabs_run_out(text: &str, column: usize, columns_of: fn(char) -> usize) -> (Cow<'_, str>, usize) {
     if !text.contains('\t') {
-        return (Cow::Borrowed(text), text.chars().count());
+        return (Cow::Borrowed(text), text.chars().map(columns_of).sum());
     }
 
     let stop = DEFAULT_TAB_SIZE as usize;
@@ -1328,15 +1388,16 @@ fn tabs_run_out(text: &str, column: usize) -> (Cow<'_, str>, usize) {
             },
             _ => {
                 shown.push(ch);
-                at += 1;
+                at += columns_of(ch);
             },
         }
     }
     (Cow::Owned(shown), at - column)
 }
 
-/// Write `runs` of one line into the cells `xs` of row `y`, each run inside
-/// one of `tints` tinted by `tint`, clipped at the end of the cells.
+/// Write `runs` of one line, their columns counted in cells, into the cells
+/// `xs` of row `y`, each run inside one of `tints` tinted by `tint`, clipped
+/// at the end of the cells.
 fn paint_runs(
     runs: &[LineRun<'_>],
     tints: &[Range<usize>],
@@ -1346,17 +1407,14 @@ fn paint_runs(
     buf: &mut Buffer,
 ) {
     for run in runs {
-        let style = run_style(run, tints, tint);
-        for (column, ch) in run.columns.clone().zip(run.text.chars()) {
-            let x = u16::try_from(column)
-                .ok()
-                .and_then(|column| xs.start.checked_add(column))
-                .filter(|&x| x < xs.end);
-            let Some(x) = x else {
-                return;
-            };
-            text::write_cell(buf, x, y, ch, style);
-        }
+        let x = u16::try_from(run.columns.start)
+            .ok()
+            .and_then(|column| xs.start.checked_add(column))
+            .filter(|&x| x < xs.end);
+        let Some(x) = x else {
+            return;
+        };
+        write_cells(&run.text, x..xs.end, y, run_style(run, tints, tint), buf);
     }
 }
 
@@ -1576,7 +1634,7 @@ fn paint_tree_half_px(
         return;
     };
     let tints = &row.tints[side.index()];
-    let runs = line_runs(doc, bytes, tints, &grid.styles);
+    let runs = line_runs(doc, bytes, tints, &grid.styles, |_| 1);
     let tint = theme.get(changed_scope(side));
     let left = xs.start + TEXT_LEFT_PX;
     let room = xs.end.saturating_sub(left);
@@ -2047,6 +2105,12 @@ fn chars(text: &str) -> u16 {
     u16::try_from(text.chars().count()).unwrap_or(u16::MAX)
 }
 
+/// The cells `text` takes, a wide char counting two, as [`write_cells`]
+/// places it.
+fn text_cells(text: &str) -> u16 {
+    u16::try_from(text::text_width(text)).unwrap_or(u16::MAX)
+}
+
 /// The chars of `spans` end to end, which set how far they advance.
 fn span_chars<S: AsRef<str>>(spans: &[(S, Style)]) -> usize {
     spans
@@ -2054,3 +2118,6 @@ fn span_chars<S: AsRef<str>>(spans: &[(S, Style)]) -> usize {
         .map(|(text, _)| text.as_ref().chars().count())
         .sum()
 }
+
+#[cfg(test)]
+mod tests;

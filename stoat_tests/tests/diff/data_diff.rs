@@ -291,6 +291,19 @@ fn row_of(h: &TestHarness, text: &str) -> u16 {
     u16::try_from(*y).expect("a row index")
 }
 
+/// The symbols of the `count` cells from each U+6771 on the one row of a
+/// fresh frame that holds the char, left to right.
+fn cells_from_u6771(h: &mut TestHarness, count: u16) -> Vec<Vec<String>> {
+    h.snapshot();
+    let y = row_of(h, "\u{6771}");
+    let buf = h.rendered_buffer();
+    let symbol = |x: u16| buf[(x, y)].symbol().to_string();
+    (buf.area.left()..buf.area.right())
+        .filter(|&x| symbol(x) == "\u{6771}")
+        .map(|x| (x..x + count).map(symbol).collect())
+        .collect()
+}
+
 /// The backgrounds across cells `xs` of row `y`, one per run of equal cells.
 fn bg_runs(buf: &Buffer, y: u16, xs: Range<u16>) -> Vec<Color> {
     let mut bgs: Vec<Color> = xs.map(|x| buf[(x, y)].bg).collect();
@@ -2423,6 +2436,23 @@ fn a_moved_comma_is_tinted_on_its_side() {
     );
 }
 
+/// A pixel row draws each char one advance past the last, a wide char too, so
+/// a value's tint stands one advance in for each char before it.
+#[test]
+fn a_tint_past_a_wide_char_stands_one_advance_a_char_in() {
+    let file = ("data/t.json", "{\"\u{6771}\": 1}\n", "{\"\u{6771}\": 2}\n");
+    let h = diff_in(pixel_harness(160, 40, ""), file);
+    let m = marks(&h, focused_area(&h));
+
+    assert_eq!(
+        tints_on(&m, &[29]),
+        [
+            (29, 54 + 9 * 6, 9, 18, 2, CELL_REMOVED),
+            (29, 54 + 9 * 6, 9, 18, 2, CELL_ADDED),
+        ],
+    );
+}
+
 /// Each token draws in the board's color for its kind, on a removed row as on
 /// any other, and the blanks between tokens draw nothing.
 #[test]
@@ -2775,6 +2805,42 @@ fn a_long_line_clips_at_its_half_s_end() {
 
     let row: Vec<char> = row.chars().collect();
     assert_eq!((row.len(), row.last()), (usize::from(strip.x), Some(&'x')));
+}
+
+/// A wide char takes two cells of a Table Diff's cell, so the char after it
+/// stands at its own column on each half.
+#[test]
+fn a_wide_char_takes_two_cells_of_a_table_diff_cell() {
+    let file = (
+        "data/t.csv",
+        "place,n\n\u{6771}\u{4eac}x,1\n",
+        "place,n\n\u{6771}\u{4eac}x,2\n",
+    );
+    let mut h = grid_in(TestHarness::with_size(160, 40), file);
+    toggle(&mut h);
+
+    assert_eq!(
+        cells_from_u6771(&mut h, 5),
+        vec![["\u{6771}", " ", "\u{4eac}", " ", "x"]; 2],
+    );
+}
+
+/// A wide char takes two cells of a Structured Diff's line, so the char after
+/// it and the token after that stand at their own columns on each half.
+#[test]
+fn a_wide_char_takes_two_cells_of_a_structured_diff_line() {
+    let file = (
+        "data/t.json",
+        "{\"k\": \"\u{6771}\u{4eac}\", \"n\": 1}\n",
+        "{\"k\": \"\u{6771}\u{4eac}\", \"n\": 2}\n",
+    );
+    let mut h = grid_in(TestHarness::with_size(160, 40), file);
+    toggle(&mut h);
+
+    assert_eq!(
+        cells_from_u6771(&mut h, 6),
+        vec![["\u{6771}", " ", "\u{4eac}", " ", "\"", ","]; 2],
+    );
 }
 
 /// A query hosted behind a structured file's text waits under the Structured
