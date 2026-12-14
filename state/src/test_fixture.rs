@@ -841,7 +841,8 @@ pub mod render_job_glance {
     };
 }
 
-/// The files a table view's tests open, as the Tables boards draw them.
+/// The files a table view's or a data diff's tests open, as the boards of the
+/// Data View page draw them.
 pub mod table {
     /// Ten sales rows, a CSV header and its data as the TableDiff board
     /// draws them.
@@ -907,6 +908,64 @@ pub mod table {
                                   10260,2026-10-20,south,burrow mat,12,462.00,rue\n\
                                   10301,2026-11-01,west,den lamp,2,118.00,sol\n\
                                   10302,2026-11-02,north,ermine mug,6,84.00,ada\n";
+
+    /// The 21 lines of JSON settings the StructDiff board draws on its HEAD
+    /// side.
+    ///
+    /// The board folds lines 6 to 11 into one row of six unchanged keys, so
+    /// those six editor keys are fixture values.
+    pub const SETTINGS_HEAD: &str = r#"{
+  "theme": "ermine_night",
+  "editor": {
+    "line_numbers": "absolute",
+    "tab_width": 4,
+    "scrolloff": 3,
+    "wrap": false,
+    "ruler": 100,
+    "cursor_line": true,
+    "indent_guides": true,
+    "minimap": true
+  },
+  "panels": [
+    { "role": "island", "radius": 6, "shadow": "tucked" },
+    { "role": "modal", "radius": 6, "shadow": "drop" }
+  ],
+  "keys": {
+    "space.g": "goto_submode"
+  },
+  "telemetry": false
+}
+"#;
+
+    /// The 21 lines of JSON settings the StructDiff board draws on its working
+    /// side.
+    ///
+    /// Against [`SETTINGS_HEAD`] it changes two values, puts a `popout` panel
+    /// in place of the `modal` one, adds the `space.J` key, and drops
+    /// `telemetry`. The board prints a comma after the `popout` item, the last
+    /// of its array, which no JSON reader accepts, so the text has none.
+    pub const SETTINGS_WORK: &str = r#"{
+  "theme": "ermine_night",
+  "editor": {
+    "line_numbers": "relative",
+    "tab_width": 4,
+    "scrolloff": 3,
+    "wrap": false,
+    "ruler": 100,
+    "cursor_line": true,
+    "indent_guides": true,
+    "minimap": true
+  },
+  "panels": [
+    { "role": "island", "radius": 2, "shadow": "tucked" },
+    { "role": "popout", "radius": 1, "shadow": "overhang" }
+  ],
+  "keys": {
+    "space.g": "goto_submode",
+    "space.J": "job_submode"
+  }
+}
+"#;
 
     /// The rows of [`SALES_CSV`] as the DuckDB table `main.sales`, one batch
     /// that makes the table with native column types, fills it, and comments

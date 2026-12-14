@@ -65,6 +65,10 @@ pub const FIXTURES: &[(&str, &str)] = &[
         "a gzipped markdown changelog, which opens read-only",
     ),
     (
+        "data-diff",
+        "a csv and a json file, each with unstaged changes, for the data diffs",
+    ),
+    (
         "data-view",
         "eleven data files, a csv also under gzip, for the Data View",
     ),

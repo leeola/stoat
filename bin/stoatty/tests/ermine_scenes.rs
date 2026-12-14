@@ -92,6 +92,16 @@ const GROUND_TESTED: [u8; 3] = [0x3a, 0x32, 0x20];
 const GROUND_WRITTEN: [u8; 3] = [0x25, 0x40, 0x2a];
 /// The ground under the value a Value Menu acts on, `ui.data.ground.picked`.
 const GROUND_PICKED: [u8; 3] = [0x2a, 0x3a, 0x52];
+/// A changed cell's box in a table diff's HEAD grid, `diff.data.cell.removed`.
+const CELL_REMOVED: [u8; 3] = [0x4a, 0x23, 0x28];
+/// A changed cell's box in a table diff's working grid, `diff.data.cell.added`.
+const CELL_ADDED: [u8; 3] = [0x25, 0x40, 0x2a];
+/// The ground of a dropped row in a table diff's HEAD grid,
+/// `diff.data.row.removed`.
+const ROW_REMOVED: [u8; 3] = [0x24, 0x19, 0x1c];
+/// The ground of an added row in a table diff's working grid,
+/// `diff.data.row.added`.
+const ROW_ADDED: [u8; 3] = [0x17, 0x21, 0x19];
 /// An indent guide's bar, `ui.virtual.indent_guide`.
 const INDENT_GUIDE: [u8; 3] = [0x27, 0x2b, 0x33];
 /// A quiet line-end note, such as a container's size, `ui.text.disabled`.
@@ -5331,6 +5341,138 @@ fn the_json_tree_draws_its_columns_and_switch() {
         ),
     ];
     expect_checks(&shot, &mut home, &checks, "json_tree");
+}
+
+/// The data-diff fixture's csv diffs as two grids, its HEAD rows in the left
+/// half and its working rows in the right, as board TableDiff draws them.
+///
+/// The diff stands in the pane's island, x 8 to 1359, a pixel past the pane on
+/// each side. A hairline at x 683 divides it into a left half of 675 px from
+/// x 8 and a right half of 676 px from x 684. From the island's top the diff
+/// draws a 24 px strip, the strip's rule, a 20 px header, the header's
+/// hairline, a 2 px gap, and its rows, 18 px each. The scene finds the strip's
+/// rule as R, the first pixel row under the content top, y 36, where the
+/// divider's color runs over a third of the pane. The hairline at x 683 cuts
+/// the rule, so its longest run spans one half. The header's hairline is then
+/// R + 21, and the diff's row k starts at R + 24 + 18k.
+///
+/// The csv pairs 22 rows. Orders 10241 to 10260 pair by key as k 0 to 19, and
+/// the two orders the working side adds follow as k 20 and 21. The changed
+/// cells fill boxes in both halves, two at k 3 for the qty and revenue of
+/// 10244, and one each at k 7 and 11 for the region of 10248 and the rep of
+/// 10252. Orders 10246 and 10256, k 5 and 15, are gone from the working side,
+/// so their left halves take the removed tint and their right halves the hatch
+/// of an absent row. The added orders take the reverse. The tints start right
+/// of the lanes, which each half draws 3 px wide and 4 px in from its left edge
+/// on a row it changes, red on the left and green on the right.
+///
+/// A box's top and bottom pixel rows round its corners, so two boxes that meet
+/// at k 3 read there as two runs.
+#[test]
+fn a_csv_diffs_as_two_grids() {
+    let mut home = support::scratch_home();
+    let shot = {
+        let mut session = spawn_settled(home.path(), "data-diff", "data/sales.csv");
+        play(&mut session, "<Space>df");
+        wait_for(&mut session, "the diff's changed cells", |shot| {
+            pixels_of(shot, (8, 36, 1352, 828), CELL_REMOVED) > 0
+        });
+        session.snapshot().expect("a snapshot")
+    };
+
+    let Some(rule) =
+        (36..shot.height).find(|&y| longest_run(&shot, (8, y, 1352), DIVIDER) > 1350 / 3)
+    else {
+        let frame = keep_frame(&shot, &mut home, "data_diff");
+        panic!(
+            "no pixel row under the content top runs the divider's color over a third of the \
+             pane; the frame is {}",
+            frame.display(),
+        );
+    };
+    let row_top = |k: u32| rule + 24 + 18 * k;
+    let (left, right) = ((8, 675), (684, 676));
+    let only_in = |(x, width): (u32, u32), color: [u8; 3], rows: &[u32]| {
+        let inside: usize = rows
+            .iter()
+            .map(|&k| pixels_of(&shot, (x, row_top(k), width, 18), color))
+            .sum();
+        inside > 0 && inside == pixels_of(&shot, (0, 0, shot.width, shot.height), color)
+    };
+    let edge_runs = |(x, width): (u32, u32), color: [u8; 3], rows: &[u32]| {
+        rows.iter()
+            .flat_map(|&k| [row_top(k), row_top(k) + 17])
+            .map(|y| {
+                fill_runs(&shot, (x, y, width), color)
+                    .into_iter()
+                    .map(|(start, run)| (start - x, run))
+                    .collect::<Vec<_>>()
+            })
+            .collect::<Vec<_>>()
+    };
+
+    let changed = [3, 7, 11];
+    let boxes = edge_runs(left, CELL_REMOVED, &changed);
+    let checks = [
+        (
+            "the strip's rule across both halves, cut at x 683",
+            fill_runs(&shot, (8, rule, 1352), DIVIDER) == [(8, 675), (684, 676)],
+        ),
+        (
+            "the header's hairline across the island at R + 21",
+            longest_run(&shot, (8, rule + 21, 1352), HAIRLINE) == 1352,
+        ),
+        (
+            "the removed cells' fill only in the left half's rows k 3, 7, and 11",
+            only_in(left, CELL_REMOVED, &changed),
+        ),
+        (
+            "the added cells' fill only in the right half's rows k 3, 7, and 11",
+            only_in(right, CELL_ADDED, &changed),
+        ),
+        (
+            "two removed boxes at k 3 and one each at k 7 and 11, each 18 px tall",
+            boxes.iter().map(Vec::len).collect::<Vec<_>>() == [2, 2, 1, 1, 1, 1],
+        ),
+        (
+            "an added box at each removed box's place in the right grid",
+            edge_runs(right, CELL_ADDED, &changed) == boxes,
+        ),
+        (
+            "the removed tint only in the left half's rows k 5 and 15",
+            only_in(left, ROW_REMOVED, &[5, 15]),
+        ),
+        (
+            "the removed tint from the lane to the divider",
+            edge_runs(left, ROW_REMOVED, &[5, 15]) == vec![vec![(7, 668)]; 4],
+        ),
+        (
+            "the added tint only in the right half's rows k 20 and 21",
+            only_in(right, ROW_ADDED, &[20, 21]),
+        ),
+        (
+            "the added tint from the lane to the island's edge",
+            edge_runs(right, ROW_ADDED, &[20, 21]) == vec![vec![(7, 669)]; 4],
+        ),
+        (
+            "a 3 px red lane at x 4 to 6 of the island on row k 3",
+            bar_columns(&shot, (row_top(3), 18), DANGER) == [12, 13, 14],
+        ),
+        (
+            "a 3 px green lane at x 4 to 6 of the right half on row k 3",
+            bar_columns(&shot, (row_top(3), 18), SUCCESS) == [688, 689, 690],
+        ),
+    ];
+    expect_checks(&shot, &mut home, &checks, "data_diff");
+
+    for (rect, what) in [
+        ((684, row_top(5), 676, 18), "data_diff_dropped_10246"),
+        ((684, row_top(15), 676, 18), "data_diff_dropped_10256"),
+        ((8, row_top(20), 675, 18), "data_diff_added_10301"),
+        ((8, row_top(21), 675, 18), "data_diff_added_10302"),
+    ] {
+        expect_hatch(&shot, &mut home, rect, (BASE, HATCH), what);
+    }
 }
 
 /// The table's status row reads its file's name, then its kind in the frame

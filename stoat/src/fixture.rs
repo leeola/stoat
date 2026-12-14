@@ -25,6 +25,7 @@ use std::{
     io::{self, Write},
     path::{Path, PathBuf},
 };
+use stoat_state::test_fixture::table::{SALES_HEAD, SALES_WORK, SETTINGS_HEAD, SETTINGS_WORK};
 
 mod walkthrough;
 
@@ -934,6 +935,10 @@ pub enum FixtureError {
 ///   tree.
 /// - `read-only`: one commit of `CHANGELOG.md.gz`, a 60-line markdown changelog compressed with
 ///   gzip, so the file opens read-only and its pane draws the read-only ring and label.
+/// - `data-diff`: one commit of `data/sales.csv` and `config/settings.json` as the TableDiff and
+///   StructDiff boards draw their HEAD sides, then each file's working side left unstaged. The csv
+///   drops two orders, changes four cells of three others, and adds two, so its Table Diff pairs 22
+///   rows. The json changes two values, swaps one panel for another, adds a key, and drops one.
 /// - `data-view`: one commit of the Data View boards' files. `data/sales.csv` is a header and 59
 ///   orders, so its Text runs 60 lines, and `data/sales.csv.gz` holds the same text under gzip.
 ///   `orders.json`, `theme.ron`, and `ci.yaml` are Structured Text, and so are the six board files
@@ -1025,6 +1030,7 @@ pub fn materialize(name: &str, dest: &Path) -> Result<(), FixtureError> {
         "rust-lsp" => materialize_rust_lsp(dest),
         "rust-diff" => materialize_rust_diff(dest),
         "read-only" => materialize_read_only(dest),
+        "data-diff" => materialize_data_diff(dest),
         "data-view" => materialize_data_view(dest),
         "data-tour" => materialize_data_tour(dest),
         "duck-table" => materialize_duck_table(dest),
@@ -1080,6 +1086,20 @@ fn materialize_basic_diff(dest: &Path) -> Result<(), FixtureError> {
     )?;
     repo.staged_file("staged.txt", STAGED_WORK)?;
     repo.unstaged_file("unstaged.txt", UNSTAGED_WORK)?;
+    Ok(())
+}
+
+fn materialize_data_diff(dest: &Path) -> Result<(), FixtureError> {
+    let mut repo = FixtureRepo::init(dest)?;
+    repo.commit(
+        "initial commit",
+        &[
+            ("data/sales.csv", SALES_HEAD),
+            ("config/settings.json", SETTINGS_HEAD),
+        ],
+    )?;
+    repo.unstaged_file("data/sales.csv", SALES_WORK)?;
+    repo.unstaged_file("config/settings.json", SETTINGS_WORK)?;
     Ok(())
 }
 
@@ -1745,6 +1765,47 @@ mod tests {
         assert!(files[0].path.ends_with("staged.txt"));
         assert!(!files[1].staged);
         assert!(files[1].path.ends_with("unstaged.txt"));
+    }
+
+    /// The commit holds the HEAD sides of the TableDiff and StructDiff boards'
+    /// files and nothing else, and each file's working side stands as an
+    /// unstaged change against it.
+    #[test]
+    fn data_diff_leaves_two_unstaged_data_files() {
+        let dir = tempfile::tempdir().unwrap();
+        materialize("data-diff", dir.path()).unwrap();
+
+        let repo = LocalGit::new().discover(dir.path()).unwrap();
+        let workdir = repo.workdir().unwrap();
+        let mut status: Vec<(String, bool)> = repo
+            .changed_files()
+            .iter()
+            .map(|f| {
+                let path = f.path.strip_prefix(&workdir).unwrap();
+                (path.to_str().unwrap().to_string(), f.staged)
+            })
+            .collect();
+        status.sort();
+
+        let paths = ["config/settings.json", "data/sales.csv"].map(|name| workdir.join(name));
+        let head = repo.head_contents(&paths.each_ref().map(PathBuf::as_path));
+        let working = paths.map(|path| std::fs::read_to_string(path).unwrap());
+
+        assert_eq!(
+            (head_files(dir.path()), status, head, working),
+            (
+                ["config/settings.json", "data/sales.csv"]
+                    .map(String::from)
+                    .to_vec(),
+                [("config/settings.json", false), ("data/sales.csv", false)]
+                    .map(|(path, staged)| (path.to_string(), staged))
+                    .to_vec(),
+                [SETTINGS_HEAD, SALES_HEAD]
+                    .map(|text| Some(text.to_string()))
+                    .to_vec(),
+                [SETTINGS_WORK, SALES_WORK].map(String::from),
+            ),
+        );
     }
 
     #[test]
