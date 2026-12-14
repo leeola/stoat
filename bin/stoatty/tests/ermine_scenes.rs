@@ -5475,6 +5475,137 @@ fn a_csv_diffs_as_two_grids() {
     }
 }
 
+/// The data-diff fixture's settings file diffs as its own text on two sides,
+/// its rows aligned by path, as board StructDiff draws it.
+///
+/// The diff stands in the pane's island as the csv's does, a left half of
+/// 675 px from x 8 and a right half of 676 px from x 684, parted by the
+/// hairline at x 683. The scene finds the strip's rule as R, as
+/// [`a_csv_diffs_as_two_grids`] finds it. Under the 1 px rule the body pads
+/// its top 4 px, so the diff's row k starts at R + 5 + 18k.
+///
+/// The body shows 18 rows. Lines 1 to 5 are k 0 to 4, the fold over lines 6
+/// to 11 is k 5, and lines 12 to 14 are k 6 to 8. The removed `modal` panel is
+/// k 9 and the added `popout` panel k 10. Lines 16 to 18 are k 11 to 13 and
+/// the added `space.J` key k 14. The keys' closing bracket, base line 19 and
+/// working line 20, is k 15, the removed `telemetry` key k 16, and line 21
+/// k 17.
+///
+/// A changed value fills a box under its bytes in each half, red on the left
+/// and green on the right, for `line_numbers` on k 3 and the island's `radius`
+/// on k 8. The comma the working `space.g` line gains takes a green box on
+/// k 13, and the comma the base's closing bracket loses a red box on k 15. A
+/// row that one side lacks hatches that side's half and takes the removed or
+/// the added tint in the other. The fold hatches both halves past its caption,
+/// which takes 60 to about 250 px into each. The tab width's `4` on k 4 inks
+/// in the number color, which no text of k 0 takes. Each half draws a 1 px
+/// rule 45 px in, past its line numbers.
+///
+/// Text ink blends with its row at its edges, so the number color reads by its
+/// hue, and a box counts by the columns where any of its pixels shows.
+#[test]
+fn a_json_file_diffs_as_text_aligned_by_path() {
+    let mut home = support::scratch_home();
+    let shot = {
+        let mut session = spawn_settled(home.path(), "data-diff", "config/settings.json");
+        play(&mut session, "<Space>df");
+        wait_for(&mut session, "the diff's changed values", |shot| {
+            pixels_of(shot, (8, 36, 1352, 828), CELL_REMOVED) > 0
+        });
+        session.snapshot().expect("a snapshot")
+    };
+
+    let Some(rule) =
+        (36..shot.height).find(|&y| longest_run(&shot, (8, y, 1352), DIVIDER) > 1350 / 3)
+    else {
+        let frame = keep_frame(&shot, &mut home, "structured_diff");
+        panic!(
+            "no pixel row under the content top runs the divider's color over a third of the \
+             pane; the frame is {}",
+            frame.display(),
+        );
+    };
+    let row_top = |k: u32| rule + 5 + 18 * k;
+    let (left, right) = ((8, 675), (684, 676));
+    let only_in = |(x, width): (u32, u32), color: [u8; 3], rows: &[u32]| {
+        let inside: usize = rows
+            .iter()
+            .map(|&k| pixels_of(&shot, (x, row_top(k), width, 18), color))
+            .sum();
+        inside > 0 && inside == pixels_of(&shot, (0, 0, shot.width, shot.height), color)
+    };
+    let boxes = |(x, width): (u32, u32), color: [u8; 3], rows: [u32; 3]| {
+        rows.map(|k| {
+            let filled = |column: u32| pixels_of(&shot, (column, row_top(k), 1, 18), color) > 0;
+            (x..x + width)
+                .filter(|&column| filled(column) && (column == x || !filled(column - 1)))
+                .count()
+        })
+    };
+    let orange = |[r, g, b]: [u8; 3]| r > g.saturating_add(50) && g > b.saturating_add(40);
+    let number_ink = |k: u32| pixels_where(&shot, (8, row_top(k), 1352, 18), orange);
+    let rule_at = |x: u32| {
+        let column = |x| pixels_of(&shot, (x, row_top(1), 1, 18), DIVIDER);
+        [column(x - 1), column(x), column(x + 1)] == [0, 18, 0]
+    };
+
+    let checks = [
+        (
+            "the removed fill only in the left half's rows k 3, 8, and 15",
+            only_in(left, CELL_REMOVED, &[3, 8, 15]),
+        ),
+        (
+            "the added fill only in the right half's rows k 3, 8, and 13",
+            only_in(right, CELL_ADDED, &[3, 8, 13]),
+        ),
+        (
+            "one removed box on each of the rows k 3, 8, and 15",
+            boxes(left, CELL_REMOVED, [3, 8, 15]) == [1; 3],
+        ),
+        (
+            "one added box on each of the rows k 3, 8, and 13",
+            boxes(right, CELL_ADDED, [3, 8, 13]) == [1; 3],
+        ),
+        (
+            "the removed tint only in the left half's rows k 9 and 16",
+            only_in(left, ROW_REMOVED, &[9, 16]),
+        ),
+        (
+            "the added tint only in the right half's rows k 10 and 14",
+            only_in(right, ROW_ADDED, &[10, 14]),
+        ),
+        (
+            "the number color's ink on row k 4 and none on row k 0",
+            number_ink(4) > 0 && number_ink(0) == 0,
+        ),
+        (
+            "a 1 px rule 45 px into each half on row k 1",
+            rule_at(8 + 45) && rule_at(684 + 45),
+        ),
+    ];
+    expect_checks(&shot, &mut home, &checks, "structured_diff");
+
+    for (rect, what) in [
+        (
+            (8 + 300, row_top(5), 675 - 300, 18),
+            "structured_diff_fold_base",
+        ),
+        (
+            (684 + 300, row_top(5), 676 - 300, 18),
+            "structured_diff_fold_working",
+        ),
+        ((684, row_top(9), 676, 18), "structured_diff_dropped_modal"),
+        ((8, row_top(10), 675, 18), "structured_diff_added_popout"),
+        ((8, row_top(14), 675, 18), "structured_diff_added_space_j"),
+        (
+            (684, row_top(16), 676, 18),
+            "structured_diff_dropped_telemetry",
+        ),
+    ] {
+        expect_hatch(&shot, &mut home, rect, (BASE, HATCH), what);
+    }
+}
+
 /// The table's status row reads its file's name, then its kind in the frame
 /// label's warm color, then its facts, muted.
 ///
