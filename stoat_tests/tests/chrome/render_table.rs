@@ -2239,6 +2239,17 @@ fn the_strip_reads_chips_then_count_then_capabilities() {
     assert_eq!(rows(&h, 4).pop(), Some(strip.to_string()));
 }
 
+/// The strip of a RON file whose root is a struct counts it as one struct,
+/// after the view switch and the hint.
+#[test]
+fn the_strip_of_a_ron_tree_counts_one_struct() {
+    let h = shown_in_cells("theme.ron", "Theme(name: \"a\", dim: 0.5)\n");
+    let strip = "  view  tree   table  chips and the column menu write into the query\u{2026} 1 \
+                 struct \u{2502}  sort   filter   group   join   edit";
+
+    assert_eq!(rows(&h, 3).pop(), Some(strip.to_string()));
+}
+
 /// A kind's word stands before its first chip and not again.
 #[test]
 fn each_kind_of_chip_has_one_word() {

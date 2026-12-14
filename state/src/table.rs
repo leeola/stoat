@@ -4981,10 +4981,7 @@ pub(crate) fn facts(format: SourceFormat, doc: &Arc<Doc>) -> String {
         SourceFormat::Ndjson => counted(doc.record_count(), "line"),
         SourceFormat::Ron => {
             let root = doc.root();
-            let fields = root
-                .payload()
-                .filter(|payload| payload.kind() == Kind::Record);
-            match root.tag().zip(fields) {
+            match named_struct(&root) {
                 Some((tag, fields)) => format!(
                     "struct {tag} \u{b7} {}",
                     counted(fields.len().unwrap_or_default(), "field")
@@ -4998,6 +4995,18 @@ pub(crate) fn facts(format: SourceFormat, doc: &Arc<Doc>) -> String {
         0 => shape,
         errors => format!("{shape} \u{b7} {}", counted(errors, "error")),
     }
+}
+
+/// The name and the fields of `root`, a RON document's root, when it is a
+/// struct with a name, such as `Theme(a: 1)`.
+///
+/// The status row's [`facts`] read the struct by its name and fields, and the
+/// chip strip's [`count_text`] counts structs where the root is one.
+fn named_struct(root: &NodeRef) -> Option<(&str, NodeRef)> {
+    let fields = root
+        .payload()
+        .filter(|payload| payload.kind() == Kind::Record)?;
+    Some((root.tag()?, fields))
 }
 
 /// The word a table's status row says for `delimiter`, the byte between the
@@ -5056,11 +5065,12 @@ pub fn counted(n: usize, noun: &str) -> String {
 /// 10 rows`, and the notes after it, each a step's count of the rows it
 /// skipped and why, such as `1 skipped: qty is a string`.
 ///
-/// The count reads `records` for a JSON, JSONC, JSON5, NDJSON, RON, or YAML
-/// source and `rows` for a delimited one or a database's relation, and gives
-/// the source's total when the source knows it and the run kept another
-/// number. Both are empty until a run ends. The strip colors the notes apart
-/// from the count.
+/// The count reads `documents` for a YAML file, `structs` for a RON file
+/// whose root is a struct with a name, `records` for any other RON root and
+/// every JSON dialect, and `rows` for a delimited file or a database's
+/// relation. It gives the source's total when the source knows it and the
+/// run kept another number. Both are empty until a run ends. The strip colors
+/// the notes apart from the count.
 pub fn count_text(table: &TableState) -> (String, String) {
     let Some(summary) = &table.result.summary else {
         return (String::new(), String::new());
@@ -5073,18 +5083,43 @@ pub fn count_text(table: &TableState) -> (String, String) {
         ),
         None => (grouped(summary.rows), summary.rows),
     };
-    let noun = match (table.source.structured(), last) {
-        (true, 1) => "record",
-        (true, _) => "records",
-        (false, 1) => "row",
-        (false, _) => "rows",
+    let plural = match last {
+        1 => "",
+        _ => "s",
     };
     let notes = summary
         .notes
         .iter()
         .map(|note| format!(" \u{b7} {} {}", grouped(note.count), note.text))
         .collect();
-    (format!("{count} {noun}"), notes)
+    (format!("{count} {}{plural}", count_noun(table)), notes)
+}
+
+/// The noun the chip strip's count reads for one of the rows `table` holds,
+/// by what its source holds.
+///
+/// A YAML file holds documents, and a RON file whose root is a struct with a
+/// name, as [`named_struct`] tells, holds one struct. Any other RON root and
+/// every JSON dialect hold records. A delimited file and a database's
+/// relation hold rows.
+fn count_noun(table: &TableState) -> &'static str {
+    match table.source.format() {
+        Some(SourceFormat::Yaml) => "document",
+        Some(SourceFormat::Ron) => {
+            let named = table
+                .doc
+                .as_ref()
+                .is_some_and(|(_, doc)| named_struct(&doc.root()).is_some());
+            match named {
+                true => "struct",
+                false => "record",
+            }
+        },
+        Some(
+            SourceFormat::Json | SourceFormat::Jsonc | SourceFormat::Json5 | SourceFormat::Ndjson,
+        ) => "record",
+        Some(SourceFormat::Csv | SourceFormat::Tsv) | None => "row",
+    }
 }
 
 /// The Capability Strip of a raw file's table, each entry with whether the
@@ -6916,6 +6951,47 @@ mod tests {
                     "12,000 of 60,000 records".to_string(),
                     " \u{b7} 1 skipped: qty is a string".to_string()
                 ),
+            ],
+        );
+    }
+
+    /// A count reads documents for a YAML file, a struct for a RON struct with
+    /// a name, records for any other RON root, a tuple variant's among them,
+    /// and for a JSON dialect, and rows for a csv.
+    #[test]
+    fn the_count_names_documents_structs_and_records() {
+        let count = |name, format, text, rows, total| {
+            let mut table = doc_table(name, format, text);
+            table.result.summary = Some(Summary {
+                rows,
+                scanned: rows,
+                total,
+                notes: Vec::new(),
+                into: None,
+                write: None,
+            });
+            count_text(&table).0
+        };
+        let stream = "a: 1\n---\nb: 2\n";
+
+        assert_eq!(
+            [
+                count("ci.yaml", SourceFormat::Yaml, stream, 2, None),
+                count("ci.yaml", SourceFormat::Yaml, stream, 1, Some(2)),
+                count("theme.ron", SourceFormat::Ron, "Theme(a: 1)", 1, None),
+                count("list.ron", SourceFormat::Ron, "[1, 2]", 1, None),
+                count("shadow.ron", SourceFormat::Ron, "Drop(14, 32)", 1, None),
+                count("settings.jsonc", SourceFormat::Jsonc, "{\"a\": 1}", 1, None),
+                count("sales.csv", SourceFormat::Csv, "a\n1\n", 3, Some(10)),
+            ],
+            [
+                "2 documents",
+                "1 of 2 documents",
+                "1 struct",
+                "1 record",
+                "1 record",
+                "1 record",
+                "3 of 10 rows",
             ],
         );
     }
