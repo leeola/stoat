@@ -5131,24 +5131,53 @@ fn table_status_info(table: &TableState, buffers: &BufferRegistry) -> PaneStatus
 /// What the status row reads off data diff `state`, whose base the row calls
 /// `base`.
 ///
-/// The place's row is the ordinal of the cursor pair's working record, as the
-/// working half's gutter numbers it, or of its base record on a pair the
-/// working copy removes. A Structured Diff reads the walk alone.
+/// A Table Diff's place is the cursor pair's record and column. Its row is the
+/// ordinal of the pair's working record, as the working half's gutter numbers
+/// it, or of its base record on a pair the working copy removes. A Structured
+/// Diff's place is the path of the node the cursor's row stands for, as
+/// [`DataDiffState::cursor_node`] finds it, and its count of changed values
+/// takes no unit word.
+///
+/// The lead takes the diff's kind from the file's format, so a diff whose
+/// read has not landed shows its kind too.
 fn data_diff_status_info(state: &DataDiffState, base: &str) -> DataDiffStatus {
-    let lead = format!("vs {base} \u{b7} table diff");
+    let kind = match state.format.structured() {
+        true => "structured",
+        false => "table",
+    };
+    let lead = format!("vs {base} \u{b7} {kind} diff");
     let at = state
         .change_at()
         .map_or_else(|| "-".to_string(), |at| cell_text::grouped(at + 1));
     let walk = format!("change {at} / {}", cell_text::grouped(state.change_count()));
-    let sides = match &state.body {
-        DataDiffBody::Table(sides) => sides,
-        DataDiffBody::Tree(_) => {
-            return DataDiffStatus {
-                lead,
-                walk: Some(walk),
-                counts: Vec::new(),
-                place: None,
-            };
+    let (counts, place) = match &state.body {
+        DataDiffBody::Table(sides) => {
+            let diff = &sides.diff;
+            let changed = format!("~{}", data_diff::counted(diff.changed_cells, "cell"));
+            let counts = data_diff_counts(diff.added, diff.removed, (diff.changed_cells, changed));
+
+            let (row, column) = state.cursor;
+            let place = diff
+                .rows
+                .get(row)
+                .and_then(|pair| pair.working.or(pair.base))
+                .zip(diff.columns.get(column))
+                .map(|(record, column)| {
+                    let row = cell_text::grouped(record + 1);
+                    format!("row {row} \u{b7} {}", column.name)
+                });
+            (counts, place)
+        },
+        DataDiffBody::Tree(sides) => {
+            let diff = &sides.diff;
+            let changed = format!("~{}", diff.changed);
+            let counts = data_diff_counts(diff.added, diff.removed, (diff.changed, changed));
+
+            let place = state
+                .cursor_node()
+                .and_then(|(side, id)| [&sides.base, &sides.working][side.index()].get(id))
+                .map(|node| node.path());
+            (counts, place)
         },
         DataDiffBody::Pending | DataDiffBody::Failed(_) => {
             return DataDiffStatus {
@@ -5160,45 +5189,46 @@ fn data_diff_status_info(state: &DataDiffState, base: &str) -> DataDiffStatus {
         },
     };
 
-    let diff = &sides.diff;
-    let counts = [
-        (
-            diff.added,
-            format!("+{}", diff.added),
-            stoat_state::theme::scope::DIFF_ADDED,
-        ),
-        (
-            diff.removed,
-            format!("\u{2212}{}", diff.removed),
-            stoat_state::theme::scope::DIFF_DELETED,
-        ),
-        (
-            diff.changed_cells,
-            format!("~{}", data_diff::counted(diff.changed_cells, "cell")),
-            stoat_state::theme::scope::DIFF_DATA_TOUCHED,
-        ),
-    ]
-    .into_iter()
-    .filter(|&(count, ..)| count > 0)
-    .map(|(_, text, scope)| (text, scope))
-    .collect();
-    let (row, column) = state.cursor;
-    let place = diff
-        .rows
-        .get(row)
-        .and_then(|pair| pair.working.or(pair.base))
-        .zip(diff.columns.get(column))
-        .map(|(record, column)| {
-            let row = cell_text::grouped(record + 1);
-            format!("row {row} \u{b7} {}", column.name)
-        });
-
     DataDiffStatus {
         lead,
         walk: Some(walk),
         counts,
         place,
     }
+}
+
+/// The texts of a data diff's counts of `added`, `removed`, and `changed`, each
+/// with the scope that colors it.
+///
+/// The changed count brings its own text, since a Table Diff counts changed
+/// cells with a unit word and a Structured Diff counts changed values bare. A
+/// count of zero takes no entry.
+fn data_diff_counts(
+    added: usize,
+    removed: usize,
+    (changed, changed_text): (usize, String),
+) -> Vec<(String, &'static str)> {
+    [
+        (
+            added,
+            format!("+{added}"),
+            stoat_state::theme::scope::DIFF_ADDED,
+        ),
+        (
+            removed,
+            format!("\u{2212}{removed}"),
+            stoat_state::theme::scope::DIFF_DELETED,
+        ),
+        (
+            changed,
+            changed_text,
+            stoat_state::theme::scope::DIFF_DATA_TOUCHED,
+        ),
+    ]
+    .into_iter()
+    .filter(|&(count, ..)| count > 0)
+    .map(|(_, text, scope)| (text, scope))
+    .collect()
 }
 
 /// What one pane's status bar reads off its view.
@@ -5280,15 +5310,17 @@ struct DataDiffStatus {
     /// The base the diff measures against and the diff's kind, such as
     /// `vs HEAD · table diff`.
     lead: String,
-    /// The cursor pair's place among the diff's changes, such as
-    /// `change 1 / 7`, which reads `-` for the place off a change. [`None`]
-    /// while the body holds no table.
+    /// The cursor's place among the diff's changes, such as `change 1 / 7`,
+    /// which reads `-` for the place off a change. [`None`] while the body
+    /// holds no diff.
     walk: Option<String>,
-    /// The texts of the counts of added rows, removed rows, and changed cells,
-    /// each with the scope that colors it. A count of zero takes no entry.
+    /// The texts of the counts of added rows or entries, removed ones, and
+    /// changed cells or values, each with the scope that colors it. A count of
+    /// zero takes no entry.
     counts: Vec<(String, &'static str)>,
     /// The cursor pair's record ordinal and its column's name, such as
-    /// `row 4 · qty`, or [`None`] with no pairs.
+    /// `row 4 · qty`, or the path of a Structured Diff's cursor node, such as
+    /// `$.editor.line_numbers`. [`None`] with nothing under the cursor.
     place: Option<String>,
 }
 

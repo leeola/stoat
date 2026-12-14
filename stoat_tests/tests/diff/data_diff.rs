@@ -10,7 +10,7 @@ use stoat::{
     EventLoop,
     action_handlers::{self, pane},
     apc_emit,
-    app::{DEFAULT_KEYMAP, UpdateEffect, WindowIpc},
+    app::{self, DEFAULT_KEYMAP, UpdateEffect, WindowIpc},
     buffer::BufferId,
     data_diff::{self, DataDiffBody},
     data_view::Presentation,
@@ -22,13 +22,14 @@ use stoat::{
         apply_minimap, drain_apc, minimap_declarations, mouse_event,
         table::{SALES_HEAD, SALES_WORK, SETTINGS_HEAD, SETTINGS_WORK},
     },
-    test_harness::TestHarness,
+    test_harness::{TestHarness, editor},
     theme::{Theme, TypeRole, scope},
     theme_colors::{dim_rgb, style_rgb},
     workspace::{self, diff::DiffBase},
 };
 use stoat_action::{DataDiffOpen, DiffFiles, ShowDataView, ShowText, SplitRight};
 use stoat_config::{MinimapMode, TabBarMode};
+use stoat_text::Point;
 use stoat_widgets::text_run;
 use stoatty_protocol::{
     INK_PROTOCOL,
@@ -392,10 +393,20 @@ fn walk_to(h: &mut TestHarness, keys: &str) -> ((usize, usize), Option<String>) 
     (place(h).0, h.stoat.pending_message.clone())
 }
 
-/// The text of the status row, the one row that reads `table diff`, with the
-/// bar's rule read as the blanks it fills.
+/// The index of the status row, the one row that reads `table diff` or
+/// `structured diff`, in the frame the last capture took.
+fn status_y(h: &TestHarness) -> u16 {
+    let kind = match h.rendered_text().contains("structured diff") {
+        true => "structured diff",
+        false => "table diff",
+    };
+    row_of(h, kind)
+}
+
+/// The text of the status row, as [`status_y`] finds it, with the bar's rule
+/// read as the blanks it fills.
 fn status_row(h: &TestHarness) -> String {
-    let y = row_of(h, "table diff");
+    let y = status_y(h);
     let rendered = h.rendered_text();
     let row = rendered
         .lines()
@@ -433,7 +444,7 @@ fn split_status(h: &TestHarness, divider: u16) -> (String, String) {
 /// The foregrounds of the status row's cells that show `text`, one per run
 /// of equal cells.
 fn status_fgs(h: &TestHarness, text: &str) -> Vec<Color> {
-    let y = row_of(h, "table diff");
+    let y = status_y(h);
     let row: Vec<char> = status_row(h).chars().collect();
     let text: Vec<char> = text.chars().collect();
     let start = row
@@ -1353,6 +1364,24 @@ fn the_status_row_reads_the_change_and_the_counts() {
     );
 }
 
+/// A diff whose one change is a cell reads that count alone.
+#[test]
+fn a_diff_of_one_changed_cell_reads_its_count_alone() {
+    let mut h = drawn_diff(160, 40);
+    set_text(
+        &h,
+        &SALES_HEAD.replace(
+            "10241,2026-10-13,west,stoat tee,6,",
+            "10241,2026-10-13,west,stoat tee,7,",
+        ),
+    );
+    h.settle();
+    let (base, _) = status_halves(&mut h);
+
+    let lead = " vs HEAD \u{b7} table diff  change 1 / 1 ";
+    assert_eq!(base, format!("{lead:<67} ~1 cell "));
+}
+
 #[test]
 fn a_diff_with_no_changes_reads_no_counts() {
     let mut h = drawn_diff(160, 40);
@@ -1790,7 +1819,7 @@ fn enter_on_a_fold_opens_it() {
             effect,
             place(&h),
             entries,
-            tree_halves(&mut h, "scrolloff"),
+            tree_halves(&mut h, "\"scrolloff\""),
             rows_with(&mut h, "unchanged")
         ),
         (
@@ -1916,6 +1945,108 @@ fn the_covered_editor_waits_and_comes_back_in_normal_mode() {
             h.stoat.focused_mode()
         ),
         ("normal", Some("file"), "normal"),
+    );
+}
+
+/// The base half of the status row reads the walk and the counts of added
+/// and removed entries and changed values, and the working half ends in the
+/// path of the cursor's node.
+#[test]
+fn the_status_row_shows_the_cursor_s_path() {
+    let mut h = settings_diff();
+    h.type_keys("] g");
+    let lead = " vs HEAD \u{b7} structured diff  change 1 / 6 ";
+    let name = " NOR  repo config/settings.json ";
+    let place = " $.editor.line_numbers";
+    assert_eq!(
+        status_halves(&mut h),
+        (
+            format!("{lead:<66} +2 \u{2212}2 ~2 "),
+            format!("{name:<width$}{place}", width = 82 - place.chars().count()),
+        ),
+    );
+}
+
+/// On a key the working text drops the path is the base node's, and a diff
+/// that adds nothing reads only its removed and changed counts.
+#[test]
+fn the_status_row_shows_a_removed_key_s_path() {
+    let mut h = settings_diff();
+    let work = SETTINGS_HEAD
+        .replace("absolute", "relative")
+        .replace("  },\n  \"telemetry\": false\n", "  }\n");
+    let buffer = h
+        .stoat
+        .active_workspace()
+        .focused_data_diff()
+        .expect("the diff")
+        .buffer;
+    replace(&h, buffer, &work);
+    h.settle();
+    h.type_keys("2 ] g");
+
+    let lead = " vs HEAD \u{b7} structured diff  change 2 / 2 ";
+    let name = " NOR  repo config/settings.json ";
+    let place = " $.telemetry";
+    assert_eq!(
+        status_halves(&mut h),
+        (
+            format!("{lead:<69} \u{2212}1 ~1 "),
+            format!("{name:<width$}{place}", width = 82 - place.chars().count()),
+        ),
+    );
+}
+
+/// The lead gives a Structured Diff's kind before its read lands, with no
+/// walk, counts, or path.
+#[test]
+fn a_pending_structured_diff_shows_its_kind() {
+    let mut h = settings_diff();
+    h.stoat
+        .active_workspace_mut()
+        .focused_data_diff_mut()
+        .expect("the diff")
+        .body = DataDiffBody::Pending;
+    h.stoat.paint_generation += 1;
+    assert_eq!(
+        status_halves(&mut h),
+        (
+            format!("{:<76}", " vs HEAD \u{b7} structured diff "),
+            " NOR  repo config/settings.json".to_string(),
+        ),
+    );
+}
+
+/// Enter closes the diff onto the editor it covered, with the editor's cursor
+/// on the opening quote of the changed value under the diff's cursor.
+#[test]
+fn enter_lands_the_editor_on_the_value() {
+    let mut h = settings_diff();
+    h.type_keys("] g enter");
+    h.settle();
+    assert_eq!(
+        (
+            h.stoat.current_view(),
+            editor::focused_cursor_point(&mut h.stoat)
+        ),
+        (Some("file"), Point::new(3, 20)),
+    );
+}
+
+/// A value below the rows the editor showed lands centered, as a jump lands.
+#[test]
+fn enter_centers_a_value_below_the_editor_s_rows() {
+    let mut h = grid_in(TestHarness::with_size(160, 12), SETTINGS_FILE);
+    toggle(&mut h);
+    h.type_keys("4 ] g enter");
+    h.snapshot();
+    let point = editor::focused_cursor_point(&mut h.stoat);
+    let editor = app::focused_editor_mut(&mut h.stoat).expect("the editor");
+    let viewport = editor.viewport_rows.expect("a painted editor");
+
+    assert_eq!(
+        (point, editor.scroll_row),
+        (Point::new(14, 4), 14 - (viewport - 1) / 2),
     );
 }
 

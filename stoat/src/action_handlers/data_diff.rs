@@ -1,13 +1,15 @@
 //! The diff toggle's way into and out of a data file's diff, the change walk
-//! through it, Enter's way from it to the working file's grid, and the data
-//! chord's swap between it and the file's text diff.
+//! through it, Enter's way from it to the working file's grid or editor, and
+//! the data chord's swap between it and the file's text diff.
 
 use crate::{
     action_handlers::review,
     app::{Stoat, UpdateEffect},
     buffer::BufferId,
+    cursor_motion,
     data_diff::{self, DataDiffState},
     data_view::{self, DataFormat, DataKind, Presentation},
+    editor_view,
     pane::{FocusTarget, View},
     table::{self, SourceFormat, TableSource},
     workspace::diff,
@@ -124,18 +126,20 @@ pub(super) fn show_data_diff(stoat: &mut Stoat) -> bool {
 }
 
 /// Open what the focused data diff's cursor stands on, a closed fold's rows or
-/// the working cell of the view the diff covered.
+/// the working text's place in the view the diff covered.
 ///
 /// On a Structured Diff's closed fold the fold opens and the diff stays.
-/// Elsewhere the diff closes and puts the cursor of the grid it covered on
-/// the working cell under the diff's cursor, as
-/// [`DataDiffState::working_cell`] finds it.
+/// Elsewhere the diff closes onto the view it covered. A grid's cursor lands
+/// on the working cell under the diff's cursor, as
+/// [`DataDiffState::working_cell`] finds it, and an editor's cursor on the
+/// byte [`DataDiffState::working_offset`] finds.
 ///
 /// The grid lands as
 /// [`TableState::land_record`](crate::table::TableState::land_record) lands
 /// it, so under the grid's query the cursor still stands on the working
-/// record's cell. A Structured Diff closes onto the editor it covered, whose
-/// cursor stays where it was. A focus that is no data diff does nothing.
+/// record's cell. The editor lands as a jump does, centered when it lands
+/// outside the rows the editor showed. A focus that is no data diff does
+/// nothing.
 pub(super) fn open(stoat: &mut Stoat) -> UpdateEffect {
     let ws = stoat.active_workspace_mut();
     if ws
@@ -145,10 +149,10 @@ pub(super) fn open(stoat: &mut Stoat) -> UpdateEffect {
         return UpdateEffect::Redraw;
     }
 
-    let Some(cell) = stoat
+    let Some((cell, offset)) = stoat
         .active_workspace()
         .focused_data_diff()
-        .map(DataDiffState::working_cell)
+        .map(|diff| (diff.working_cell(), diff.working_offset()))
     else {
         return UpdateEffect::None;
     };
@@ -157,6 +161,16 @@ pub(super) fn open(stoat: &mut Stoat) -> UpdateEffect {
     let table = stoat.active_workspace_mut().focused_table_mut();
     if let (Some((record, field)), Some(table)) = (cell, table) {
         table.land_record(record, field);
+    }
+    if let Some(offset) = offset {
+        cursor_motion::jump_to_offset(stoat, offset);
+        // The editor kept the rows its last paint measured under the diff, so
+        // it centers now. A landing left for the paint would lose to the
+        // key's follow, which pulls the view only to the cursor's edge.
+        let scrolloff = stoat.settings.scrolloff.unwrap_or(3);
+        if let Some(editor) = super::focused_editor_mut(stoat) {
+            editor_view::land_jump(editor, scrolloff);
+        }
     }
     UpdateEffect::Redraw
 }

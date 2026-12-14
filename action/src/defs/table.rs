@@ -722,6 +722,9 @@ define_action!(
      on the cell under the diff's cursor. A row the working text drops lands \
      on the nearest row below it that the text keeps, else on the last row. A \
      row or a column the grid's query leaves out keeps the grid's cursor where \
-     it was.",
+     it was. A Structured Diff closes onto the working file's editor, its \
+     cursor on the start of the value under the diff's cursor. An entry the \
+     working text drops lands on the start of the working line below it. On a \
+     folded run of unchanged rows the run opens and the diff stays.",
     ActionPriority::Rare
 );

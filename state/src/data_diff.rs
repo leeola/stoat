@@ -94,6 +94,14 @@ pub struct TreeSides {
     pub changes: Vec<TreeChange>,
     /// The runs of unchanged rows that fold, in row order.
     pub folds: Vec<Fold>,
+    /// The pair each line of each side stands for, by the line's number from
+    /// 1, as an index into [`TreeDiff::pairs`].
+    ///
+    /// It is the last pair in display order whose node on that side starts
+    /// its entry on the line, or `None` where no paired node starts. The
+    /// status row reads the cursor's line on every paint, so the lookup takes
+    /// no scan of the pairs.
+    heads: [Vec<Option<usize>>; 2],
 }
 
 /// A row of a Structured Diff, a line of the base, a line of the working
@@ -356,6 +364,7 @@ impl TreeSides {
         let diff = tree_diff::diff(&base, &working);
         let (rows, changes) = tree_rows(&base, &working, &diff);
         let folds = fold_runs([&base, &working], &diff, &rows, &changes);
+        let heads = line_heads([&base, &working], &diff);
         Self {
             base,
             working,
@@ -363,6 +372,7 @@ impl TreeSides {
             rows,
             changes,
             folds,
+            heads,
         }
     }
 }
@@ -462,6 +472,55 @@ impl DataDiffState {
             },
             DataDiffBody::Pending | DataDiffBody::Failed(_) => None,
         }
+    }
+
+    /// The node of a Structured Diff that the cursor's row stands for, and the
+    /// side it is on.
+    ///
+    /// The node is on the working side where the row shows a working line,
+    /// and on the base side otherwise. On a line where a node the diff pairs
+    /// starts its entry, it is the last such node in the diff's display
+    /// order, so a line that holds a whole record stands for its last field.
+    /// On any other line it is the deepest node whose entry holds the line's
+    /// first non-blank byte. So a closing bracket stands for the container it
+    /// closes, and a line inside an added or removed entry for the first node
+    /// that starts on it. A closed fold stands for its first row.
+    ///
+    /// Answers [`None`] until a read lands and for a Table Diff.
+    pub fn cursor_node(&self) -> Option<(Side, NodeId)> {
+        let (sides, row) = self.cursor_row()?;
+        row_node(sides, row)
+    }
+
+    /// The byte of the working text where the value under a Structured Diff's
+    /// cursor starts, which Enter puts the covered editor's cursor on.
+    ///
+    /// A node of the base gives the start of the value its pair holds in the
+    /// working text. An entry the working text drops, which has no such
+    /// value, gives the start of the working line the next row down shows,
+    /// else the end of the working text. Answers [`None`] where
+    /// [`Self::cursor_node`] does.
+    pub fn working_offset(&self) -> Option<usize> {
+        let (sides, row) = self.cursor_row()?;
+        let (side, id) = row_node(sides, row)?;
+        let working = match side {
+            Side::Working => Some(id),
+            Side::Base => sides
+                .diff
+                .pairs
+                .iter()
+                .find(|pair| pair.base == Some(id))
+                .and_then(|pair| pair.working),
+        };
+        if let Some(node) = working.and_then(|id| sides.working.get(id)) {
+            return Some(node.span().start);
+        }
+
+        let below = sides.rows[row + 1..]
+            .iter()
+            .find_map(|row| row.lines[Side::Working.index()]);
+        let line = below.and_then(|line| sides.working.line_span(line));
+        Some(line.map_or(sides.working.text().len(), |line| line.start))
     }
 
     /// The working record and field under the cursor, as indexes into the
@@ -629,6 +688,19 @@ impl DataDiffState {
             DataDiffBody::Tree(sides) => shown_entries(sides, &self.opened),
             DataDiffBody::Table(_) | DataDiffBody::Pending | DataDiffBody::Failed(_) => Vec::new(),
         };
+    }
+
+    /// A Structured Diff's sides and the row the cursor stands on, the first
+    /// row of a closed fold under the cursor.
+    fn cursor_row(&self) -> Option<(&TreeSides, usize)> {
+        let DataDiffBody::Tree(sides) = &self.body else {
+            return None;
+        };
+        let row = match *self.shown.get(self.cursor.0)? {
+            Shown::Row(row) => row,
+            Shown::Fold(fold) => sides.folds.get(fold)?.rows.start,
+        };
+        Some((sides, row))
     }
 }
 
@@ -930,6 +1002,27 @@ fn shown_index(shown: &[Shown], folds: &[Fold], row: usize) -> usize {
         .saturating_sub(1)
 }
 
+/// The node that row `row` of `sides` stands for, as
+/// [`DataDiffState::cursor_node`] finds it, and its side.
+fn row_node(sides: &TreeSides, row: usize) -> Option<(Side, NodeId)> {
+    let lines = sides.rows.get(row)?.lines;
+    let side = match lines[Side::Working.index()] {
+        Some(_) => Side::Working,
+        None => Side::Base,
+    };
+    let line = lines[side.index()]?;
+
+    if let Some(&Some(pair)) = sides.heads[side.index()].get(line as usize) {
+        let pair = &sides.diff.pairs[pair];
+        return [pair.base, pair.working][side.index()].map(|id| (side, id));
+    }
+    let doc = [&sides.base, &sides.working][side.index()];
+    let bytes = doc.line_span(line)?;
+    let text = &doc.text()[bytes.clone()];
+    let indent = text.len() - text.trim_start().len();
+    Some((side, doc.node_at(bytes.start + indent).id()))
+}
+
 /// Mark on `marks` the lines that `pair`'s lone node owns and the bytes the
 /// pair tints, in the text of each side's document of `docs`.
 fn mark_pair(pair: &NodePair, docs: [&Arc<Doc>; 2], marks: &mut [LineMarks; 2]) {
@@ -1181,6 +1274,22 @@ fn fold_heads(
         .collect()
 }
 
+/// For each side of `docs`, the last pair of `diff` whose node on that side
+/// starts its entry on each line, by the line's number from 1, as
+/// [`TreeSides`] keeps them.
+fn line_heads(docs: [&Arc<Doc>; 2], diff: &TreeDiff) -> [Vec<Option<usize>>; 2] {
+    let mut heads = docs.map(|doc| vec![None; doc.line_count() as usize + 1]);
+    for (index, pair) in diff.pairs.iter().enumerate() {
+        for (side, id) in [pair.base, pair.working].into_iter().enumerate() {
+            let line = head_line(docs[side], id);
+            if let Some(head) = line.and_then(|line| heads[side].get_mut(line as usize)) {
+                *head = Some(index);
+            }
+        }
+    }
+    heads
+}
+
 /// The row that shows each line of `doc`, the text of `side`, by the line's
 /// number from 1.
 fn rows_by_line(doc: &Doc, rows: &[TreeRow], side: Side) -> Vec<Option<usize>> {
@@ -1203,7 +1312,8 @@ fn lines_of(doc: &Doc, bytes: &Range<usize>) -> RangeInclusive<u32> {
 #[cfg(test)]
 mod tests {
     use super::{
-        DataDiffBody, DataDiffState, DiffJob, Fold, RowKind, Shown, TreeChange, TreeRow, TreeSides,
+        DataDiffBody, DataDiffState, DiffJob, Fold, RowKind, Shown, Side, TreeChange, TreeRow,
+        TreeSides,
     };
     use crate::{
         buffer::BufferId,
@@ -1290,6 +1400,40 @@ mod tests {
             format,
             yaml: None,
         }
+    }
+
+    /// A data diff whose first read landed `sides` as its body.
+    fn landed(sides: TreeSides) -> DataDiffState {
+        let mut state =
+            DataDiffState::new(BufferId::new(0), String::new(), SourceFormat::Json, None);
+        state.land(DataDiffBody::Tree(sides));
+        state
+    }
+
+    /// The side and the path of the node the cursor stands for on each of the
+    /// shown entries `at` of `state`.
+    fn paths<const N: usize>(
+        state: &mut DataDiffState,
+        at: [usize; N],
+    ) -> [Option<(Side, String)>; N] {
+        at.map(|at| {
+            state.cursor_to(Some(at), None);
+            let DataDiffBody::Tree(sides) = &state.body else {
+                return None;
+            };
+            let (side, id) = state.cursor_node()?;
+            let doc = [&sides.base, &sides.working][side.index()];
+            Some((side, doc.get(id)?.path()))
+        })
+    }
+
+    /// The working byte Enter lands on from each of the shown entries `at` of
+    /// `state`.
+    fn offsets<const N: usize>(state: &mut DataDiffState, at: [usize; N]) -> [Option<usize>; N] {
+        at.map(|at| {
+            state.cursor_to(Some(at), None);
+            state.working_offset()
+        })
     }
 
     #[test]
@@ -1627,5 +1771,90 @@ mod tests {
                 closed.as_slice()
             ),
         );
+    }
+
+    /// The root's opening line, a changed key, the closed fold, the editor's
+    /// closing bracket, a whole panel on a line, the removed panel, an added
+    /// key, and the closing bracket of the keys, a line lower on the working
+    /// side.
+    #[test]
+    fn the_cursor_stands_for_the_node_of_its_line() {
+        let mut state = landed(json_sides(SETTINGS_HEAD, SETTINGS_WORK));
+        let at = |side: Side, path: &str| Some((side, path.to_string()));
+        assert_eq!(
+            paths(&mut state, [0, 3, 5, 6, 8, 9, 14, 15]),
+            [
+                at(Side::Working, "$"),
+                at(Side::Working, "$.editor.line_numbers"),
+                at(Side::Working, "$.editor.scrolloff"),
+                at(Side::Working, "$.editor"),
+                at(Side::Working, "$.panels[0].shadow"),
+                at(Side::Base, "$.panels[1]"),
+                at(Side::Working, "$.keys.`space.J`"),
+                at(Side::Working, "$.keys"),
+            ],
+        );
+    }
+
+    /// The fields of a removed record pair with nothing, so a line of one
+    /// stands for the field that starts on it.
+    #[test]
+    fn a_line_inside_a_removed_entry_stands_for_its_field() {
+        let head = "{\n  \"a\": 1,\n  \"b\": {\n    \"c\": 2,\n    \"d\": 3\n  }\n}\n";
+        let mut state = landed(json_sides(head, "{\n  \"a\": 1\n}\n"));
+        assert_eq!(
+            paths(&mut state, [3]),
+            [Some((Side::Base, "$.b.c".to_string()))]
+        );
+    }
+
+    /// The last line of a text without a closing bracket stands for the last
+    /// node that starts on it, as any line does.
+    #[test]
+    fn the_last_line_stands_for_its_last_entry() {
+        let text = |b: u32| format!("{{\"a\": 1}}\n{{\"a\": 2, \"b\": {b}}}\n");
+        let mut state = landed(sides_in(SourceFormat::Ndjson, &text(3), &text(4)));
+        assert_eq!(
+            paths(&mut state, [1]),
+            [Some((Side::Working, "$[1].b".to_string()))]
+        );
+    }
+
+    /// A changed value, the editor's closing bracket, the removed panel, and
+    /// the removed key above the root's closing bracket.
+    #[test]
+    fn enter_lands_on_the_value_or_on_the_line_below_a_dropped_entry() {
+        let mut state = landed(json_sides(SETTINGS_HEAD, SETTINGS_WORK));
+        let at = |text: &str| SETTINGS_WORK.find(text);
+        assert_eq!(
+            offsets(&mut state, [3, 6, 9, 16]),
+            [
+                at("\"relative\""),
+                at("{\n    \"line_numbers\""),
+                at("    { \"role\": \"popout\""),
+                SETTINGS_WORK.rfind('}'),
+            ],
+        );
+    }
+
+    /// An item and the closing bracket of a list the working text writes on
+    /// one line, which take base lines of their own.
+    #[test]
+    fn a_base_line_lands_on_its_pair_s_working_value() {
+        let head = "{\n  \"a\": [\n    1,\n    2\n  ],\n  \"b\": 0\n}\n";
+        let work = "{\n  \"a\": [1, 2],\n  \"b\": 0\n}\n";
+        let mut state = landed(json_sides(head, work));
+        assert_eq!(
+            offsets(&mut state, [3, 4]),
+            [work.find("2]"), work.find('[')]
+        );
+    }
+
+    #[test]
+    fn a_dropped_last_entry_lands_on_the_working_text_s_end() {
+        let work = "{\"a\": 1}\n";
+        let head = format!("{work}{{\"a\": 2}}\n");
+        let mut state = landed(sides_in(SourceFormat::Ndjson, &head, work));
+        assert_eq!(offsets(&mut state, [1]), [Some(work.len())]);
     }
 }
