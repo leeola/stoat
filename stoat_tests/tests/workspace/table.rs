@@ -50,7 +50,7 @@ use stoat_action::{
     TableView, ToggleDataView, ToggleFold,
 };
 use stoat_config::{DataOpen, LineNumbers};
-use stoat_kit::shape::TreeRoot;
+use stoat_kit::shape::{self, TreeRoot};
 use stoat_text::Point;
 use stoatty_protocol::window_ipc::{MouseButton as IpcMouseButton, MouseKind, WindowIpcEvent};
 
@@ -568,6 +568,36 @@ fn the_table_command_opens_a_ron_tree() {
                 paths,
             ),
         ],
+    );
+}
+
+/// A RON struct's grid, which `t` flips its tree to, has a column per field
+/// and its one row holds each field's value.
+#[test]
+fn the_grid_of_a_ron_struct_has_a_column_per_field() {
+    let mut h = shown_table("theme.ron", "Theme(name: \"a\", dim: 0.5)\n", 24);
+    h.type_keys("t");
+    let table = focused_table(&h);
+    let result = &table.result;
+    let cells: Vec<Vec<Option<String>>> = result
+        .rows
+        .iter()
+        .map(|row| {
+            result
+                .columns
+                .iter()
+                .map(|column| shape::cell(row, column).map(|value| shape::cell_text(&value, false)))
+                .collect()
+        })
+        .collect();
+
+    assert_eq!(
+        (table.layout, names(result), cells),
+        (
+            TableLayout::Grid,
+            vec!["name", "dim"],
+            vec![vec![Some("a".to_string()), Some("0.5".to_string())]],
+        ),
     );
 }
 

@@ -262,13 +262,13 @@ struct Found {
 }
 
 impl Found {
-    /// Adds the column of each field of `record` under `prefix`, a nested
-    /// record's fields in its place unless its path is one of
-    /// [`Self::whole`].
+    /// Adds the column of each field of `record` under `prefix`, the fields
+    /// of a nested record, tagged or not, in its place unless its path is one
+    /// of [`Self::whole`].
     fn record(&mut self, record: &Value, prefix: &mut Vec<Arc<str>>) {
         for (key, value) in record.entries() {
             prefix.push(key);
-            if value.kind() == Kind::Record
+            if held(&value).kind() == Kind::Record
                 && prefix.len() < MAX_DEPTH
                 && !self.whole.contains(prefix.as_slice())
             {
@@ -485,9 +485,11 @@ impl Runs {
 ///
 /// A record's fields are columns in their order, and a nested record's
 /// fields are columns under its path, such as `customer.tier`, down to four
-/// levels. A list, a tagged value, a scalar, and a record nested deeper are
-/// each one column. A row whose value is no record has the one column
-/// `this`.
+/// levels. A tagged value over a record, such as the RON struct
+/// `Panel(radius: 2)`, spreads as that record does, at the top and nested. A
+/// list, a tuple, a variant with no record under it, a scalar, and a record
+/// nested deeper are each one column. A row whose value is no record, tagged
+/// or not, has the one column `this`.
 ///
 /// See also:
 /// - [`columns_under`] to keep the values at chosen paths one column each.
@@ -508,7 +510,7 @@ pub fn columns_under(rows: &[Row], whole: &[Vec<Arc<str>>]) -> Vec<Column> {
         ..Found::default()
     };
     for row in rows {
-        if row.value.kind() == Kind::Record {
+        if held(&row.value).kind() == Kind::Record {
             found.record(&row.value, &mut Vec::new());
         } else {
             found.add(&[]);
@@ -1676,6 +1678,22 @@ mod tests {
             KINDS.map(|kind| kind as usize),
             [0, 1, 2, 3, 4, 5, 6, 7, 8, 9],
         );
+    }
+
+    /// A RON struct spreads into its fields as a record does, a struct nested
+    /// in it too, while a tuple variant and a tuple are one column each.
+    #[test]
+    fn a_tagged_record_flattens_to_its_field_columns() {
+        let rows = ron_rows(
+            r#"Theme(name: "a", panel: Panel(radius: 2, shadow: Drop(14, 32)), gutter: (3, 3))"#,
+        );
+        let columns = columns(&rows);
+
+        assert_eq!(
+            names(&columns),
+            ["name", "panel.radius", "panel.shadow", "gutter"],
+        );
+        assert_eq!(texts(&rows, &columns), [["a", "2", "Drop(14, 32)", "[2]"]],);
     }
 
     #[test]

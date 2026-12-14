@@ -1472,4 +1472,36 @@ x: 1
             ),
         );
     }
+
+    /// A stream's documents are its table's rows, one per document, with a
+    /// column per key path any document holds and no cell where a document
+    /// lacks the key.
+    #[test]
+    fn a_stream_is_a_row_per_document() {
+        let rows: Vec<Row> = Arc::new(DocRelation(doc("a: 1\nb:\n  c: 2\n---\na: 3\n")))
+            .scan()
+            .collect();
+        let columns = shape::columns(&rows);
+        let names: Vec<&str> = columns.iter().map(|column| column.name.as_str()).collect();
+        let cells: Vec<Vec<Option<String>>> = rows
+            .iter()
+            .map(|row| {
+                columns
+                    .iter()
+                    .map(|column| {
+                        shape::cell(row, column).map(|value| shape::cell_text(&value, false))
+                    })
+                    .collect()
+            })
+            .collect();
+        let text = |text: &str| Some(text.to_string());
+
+        assert_eq!(
+            (names, cells),
+            (
+                vec!["a", "b.c"],
+                vec![vec![text("1"), text("2")], vec![text("3"), None]],
+            ),
+        );
+    }
 }
