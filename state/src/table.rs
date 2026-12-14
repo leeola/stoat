@@ -2007,7 +2007,7 @@ impl TableState {
     /// is open already.
     ///
     /// A record opens by leaving [`Self::tree_collapsed`], and a value inside
-    /// one by joining [`Self::tree_expanded`]. A row with nothing in it stays,
+    /// one by joining [`Self::tree_expanded`]. A row that does not open stays,
     /// and the grid layout does nothing.
     pub fn expand(&mut self) {
         let Some(row) = self.tree_row() else {

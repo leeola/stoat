@@ -502,9 +502,9 @@ fn the_table_command_opens_a_jsonc_file() {
     );
 }
 
-/// The table command opens a ron file's table as a tree. A root struct with
-/// no name opens over a row for each field, and a root struct with a name is
-/// one closed row of its name, since the tree opens only a record or a list.
+/// The table command opens a ron file's table as a tree. A root struct opens
+/// over a row for each field, with a name or without one, and its type reads
+/// the name or the count of its keys.
 #[test]
 fn the_table_command_opens_a_ron_tree() {
     let tree = |text: &str| {
@@ -513,7 +513,7 @@ fn the_table_command_opens_a_ron_tree() {
         action_handlers::dispatch(&mut h.stoat, &TableView);
         h.settle();
         let table = focused_table(&h);
-        let rows: Vec<(u16, String, String, bool)> = table
+        let rows: Vec<(u16, String, String, [bool; 2])> = table
             .tree
             .iter()
             .map(|row| {
@@ -521,7 +521,7 @@ fn the_table_command_opens_a_ron_tree() {
                     row.depth,
                     row.label.clone(),
                     row.kind.clone(),
-                    row.expandable,
+                    [row.expandable, row.expanded],
                 )
             })
             .collect();
@@ -531,8 +531,8 @@ fn the_table_command_opens_a_ron_tree() {
             rows,
         )
     };
-    let row = |depth: u16, label: &str, kind: &str, expandable: bool| {
-        (depth, label.to_string(), kind.to_string(), expandable)
+    let row = |depth: u16, label: &str, kind: &str, open: bool| {
+        (depth, label.to_string(), kind.to_string(), [open; 2])
     };
 
     assert_eq!(
@@ -550,7 +550,15 @@ fn the_table_command_opens_a_ron_tree() {
                     row(1, "dim", "number", false),
                 ],
             ),
-            (true, TableLayout::Tree, vec![row(0, "[0]", "Theme", false)]),
+            (
+                true,
+                TableLayout::Tree,
+                vec![
+                    row(0, "[0]", "Theme", true),
+                    row(1, "name", "string", false),
+                    row(1, "dim", "number", false),
+                ],
+            ),
         ],
     );
 }

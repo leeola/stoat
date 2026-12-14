@@ -141,17 +141,26 @@ pub struct TreeRow {
     /// count of elements, each of the three number kinds `number`, and a
     /// tagged value its tag.
     pub kind: String,
-    /// The value as the tree shows it, empty for an open record or list.
+    /// The value as the tree shows it, empty for an open row.
     ///
     /// A scalar reads its cell text, a string in double quotes. A closed list
-    /// reads its first three elements, a record or a list among them as an
-    /// ellipsis in braces or brackets, then a count of the rest. A closed
-    /// record reads an ellipsis in braces.
+    /// reads its first three elements, then a count of the rest, in brackets
+    /// or in a tuple's parentheses. Among the elements, a struct reads an
+    /// ellipsis in parentheses, a record one in braces, and a list one in
+    /// brackets.
+    ///
+    /// A closed struct reads an ellipsis in parentheses and a closed record
+    /// one in braces. Any other tagged value reads its display text, such as
+    /// `Drop(14, 32)`.
     pub value: String,
     /// The node's place under its result row, such as `[0].customer.tier`,
     /// which identifies the node from one run to the next.
     pub path: String,
-    /// Whether the node is a record or a list with something in it.
+    /// Whether the node opens.
+    ///
+    /// A record with a field and a list with an element open, and so does a
+    /// tagged value over one. A tuple whose elements are all scalars or unit
+    /// variants never opens, since its row reads it on one line.
     pub expandable: bool,
     /// Whether the node is open, with the rows inside it after it.
     pub expanded: bool,
@@ -276,7 +285,7 @@ impl Walk<'_> {
     /// open.
     fn node(&mut self, value: &Value, label: String, path: String, depth: u16, record: usize) {
         let kind = value.kind();
-        let expandable = matches!(kind, Kind::Record | Kind::List) && value.len() > Some(0);
+        let expandable = opens(value);
         let expanded = expandable
             && match depth {
                 0 => !self.collapsed.contains(&path),
@@ -308,7 +317,7 @@ impl Walk<'_> {
         }
 
         let depth = depth.saturating_add(1);
-        if kind == Kind::List {
+        if held(value).kind() == Kind::List {
             let keys = self.keys.take();
             for (index, element) in value.children().iter().enumerate() {
                 let label = format!("[{index}]");
@@ -566,10 +575,11 @@ pub fn preview(value: &Value, width: usize) -> Vec<PreviewRun> {
 /// The rows of a tree over the first `limit` of `rows`, each result row
 /// followed by the rows inside it while it is open, depth first.
 ///
-/// A result row is open unless `collapsed` holds its path, and a record or a
-/// list inside one is open only while `expanded` holds its path. A closed or
-/// empty record or list has no rows under it. `columns` are the Path Columns
-/// of `rows`, which give each row its [`TreeRow::column`].
+/// A result row is open unless `collapsed` holds its path, and a value inside
+/// one is open only while `expanded` holds its path. Neither is ever open
+/// unless it opens, as [`TreeRow::expandable`] describes, and a closed one
+/// has no rows under it. `columns` are the Path Columns of `rows`, which give
+/// each row its [`TreeRow::column`].
 pub fn tree_rows(
     rows: &[Row],
     columns: &[Column],
@@ -857,20 +867,23 @@ pub fn kind_text(value: &Value) -> String {
 /// describes.
 fn value_text(value: &Value) -> String {
     match value.kind() {
+        _ if is_struct(value) => "(\u{2026})".to_string(),
+        Kind::List if is_tuple(value) => list_preview(value, ('(', ')')),
         Kind::Record if value.len() == Some(0) => "{}".to_string(),
         Kind::Record => "{\u{2026}}".to_string(),
-        Kind::List => list_preview(value),
+        Kind::List => list_preview(value, ('[', ']')),
         _ => cell_text(value, true),
     }
 }
 
-/// A closed list's first [`PREVIEW`] elements, then a count of the rest.
+/// A closed list's first [`PREVIEW`] elements between `open` and `close`,
+/// then a count of the rest.
 ///
 /// The elements are read by index, so a long list is not copied to show a
 /// few.
-fn list_preview(list: &Value) -> String {
+fn list_preview(list: &Value, (open, close): (char, char)) -> String {
     let len = list.len().unwrap_or_default();
-    let mut text = String::from("[");
+    let mut text = String::from(open);
     for index in 0..len.min(PREVIEW) {
         let Some(element) = i64::try_from(index).ok().and_then(|at| list.index(at)) else {
             break;
@@ -879,6 +892,7 @@ fn list_preview(list: &Value) -> String {
             text.push_str(", ");
         }
         match element.kind() {
+            _ if is_struct(&element) => text.push_str("(\u{2026})"),
             Kind::Record => text.push_str("{\u{2026}}"),
             Kind::List => text.push_str("[\u{2026}]"),
             _ => text.push_str(&cell_text(&element, true)),
@@ -887,8 +901,65 @@ fn list_preview(list: &Value) -> String {
     if len > PREVIEW {
         text.push_str(&format!(", +{}", len - PREVIEW));
     }
-    text.push(']');
+    text.push(close);
     text
+}
+
+/// Whether the tree row of `value` opens, as [`TreeRow::expandable`]
+/// describes.
+fn opens(value: &Value) -> bool {
+    let inner = held(value);
+    match inner.kind() {
+        Kind::Record => inner.len() > Some(0),
+        Kind::List => inner.len() > Some(0) && !(is_tuple(value) && flat(&inner)),
+        _ => false,
+    }
+}
+
+/// Whether `value` is a struct.
+///
+/// A struct is a tagged value over a record, such as `Panel(radius: 2)`, or a
+/// record its document writes as fields in parentheses, such as
+/// `(radius: 2)`.
+fn is_struct(value: &Value) -> bool {
+    (value.kind() == Kind::Tagged && held(value).kind() == Kind::Record)
+        || value
+            .origin()
+            .is_some_and(|node| node.form() == Form::Fields)
+}
+
+/// Whether `value` is a tuple.
+///
+/// A tuple is a tagged value over a list, such as `Drop(14, 32)`, or a list its
+/// document writes in parentheses, such as `(3, 3)`.
+fn is_tuple(value: &Value) -> bool {
+    let inner = held(value);
+    (value.kind() == Kind::Tagged && inner.kind() == Kind::List)
+        || inner
+            .origin()
+            .is_some_and(|node| node.form() == Form::Tuple)
+}
+
+/// Whether every element of `list` is a scalar or a unit variant, so none of
+/// them needs a row of its own.
+fn flat(list: &Value) -> bool {
+    list.children().iter().all(|element| {
+        element.scalar().is_some()
+            || (element.kind() == Kind::Tagged && element.payload().is_none())
+    })
+}
+
+/// The innermost payload under `value`'s tags, or `value` itself when it has
+/// none.
+///
+/// `Some(Panel(radius: 1))` holds the record `(radius: 1)`, so the tree reads
+/// the option as the struct it wraps.
+fn held(value: &Value) -> Value {
+    let mut held = value.clone();
+    while let Some(payload) = held.payload() {
+        held = payload;
+    }
+    held
 }
 
 /// Appends `text` in `role` to `runs`, into the last run when it has the same
@@ -1130,6 +1201,11 @@ mod tests {
     use rust_decimal::Decimal;
     use std::{collections::HashSet, iter, str::FromStr, sync::Arc};
 
+    /// A RON theme that holds a struct, a tuple variant, a tuple of numbers, a
+    /// tuple that holds a struct, and a unit variant.
+    const THEME: &str = "Theme(panel: Panel(radius: 2, shadow: Drop(14, 32)), gutter: (3, 3), \
+                         sides: (Panel(radius: 1), 2), none: Tucked)";
+
     fn scan(doc: Arc<Doc>) -> Vec<Row> {
         Arc::new(DocRelation(doc)).scan().collect()
     }
@@ -1143,6 +1219,10 @@ mod tests {
 
     fn json_rows(text: &str) -> Vec<Row> {
         scan(json::read("orders.json", Arc::from(text), Dialect::Json))
+    }
+
+    fn ron_rows(text: &str) -> Vec<Row> {
+        scan(ron::read("theme.ron", Arc::from(text)))
     }
 
     fn names(columns: &[Column]) -> Vec<&str> {
@@ -1216,6 +1296,25 @@ mod tests {
         .iter()
         .map(brief)
         .collect()
+    }
+
+    /// The tree rows of the RON `text` with the paths `expanded` open.
+    fn ron_tree(text: &str, expanded: &[&str]) -> Vec<TreeRow> {
+        let expanded = expanded.iter().map(|path| path.to_string()).collect();
+        tree_rows(&ron_rows(text), &[], &HashSet::new(), &expanded, 1)
+    }
+
+    /// A tree row in brief as its mark and label, its value, and its path.
+    ///
+    /// The mark is `-` on an open row and `+` on a closed row that opens, and a
+    /// row that never opens has none.
+    fn marked(row: &TreeRow) -> String {
+        let mark = match (row.expandable, row.expanded) {
+            (_, true) => "- ",
+            (true, false) => "+ ",
+            (false, false) => "",
+        };
+        format!("{mark}{} | {} | {}", row.label, row.value, row.path)
     }
 
     fn string(text: &str) -> Value {
@@ -1629,6 +1728,66 @@ mod tests {
                 "[0].r | object \u{b7} 0 keys | {} | false | record",
                 "[0].o | object \u{b7} 1 key | {\u{2026}} | true | record",
                 "[0].l | array \u{b7} 5 | [\"two\", {\u{2026}}, [\u{2026}], +2] | true | list",
+            ],
+        );
+    }
+
+    /// A struct opens over its fields, and a tuple of plain values is a closed
+    /// row that reads its elements in parentheses. A tuple that holds a struct
+    /// opens.
+    #[test]
+    fn a_struct_opens_and_a_flat_tuple_is_a_leaf() {
+        let read: Vec<String> = ron_tree(THEME, &["[0].panel"]).iter().map(marked).collect();
+
+        assert_eq!(
+            read,
+            [
+                "- [0] |  | [0]",
+                "- panel |  | [0].panel",
+                "radius | 2 | [0].panel.radius",
+                "shadow | Drop(14, 32) | [0].panel.shadow",
+                "gutter | (3, 3) | [0].gutter",
+                "+ sides | ((\u{2026}), 2) | [0].sides",
+                "none | Tucked | [0].none",
+            ],
+        );
+    }
+
+    #[test]
+    fn a_closed_struct_reads_an_ellipsis_in_parentheses() {
+        let panel = ron_tree(THEME, &[])
+            .into_iter()
+            .find(|row| row.path == "[0].panel")
+            .map(|row| (row.expandable, row.expanded, row.value));
+
+        assert_eq!(panel, Some((true, false, "(\u{2026})".to_string())));
+    }
+
+    /// A struct with no name reads as a named one does, and a struct under two
+    /// tags opens and reads as the struct does. A tuple variant that holds a
+    /// struct opens over its elements, and a unit variant in a tuple is a
+    /// plain value.
+    #[test]
+    fn structs_and_tuples_read_alike_under_any_tags() {
+        let read: Vec<String> = ron_tree(
+            "T(plain: (radius: 1), pair: (Tucked, 1), wrapped: Some(Panel(radius: 1)), \
+             shade: Drop(14, Panel(radius: 1)))",
+            &["[0].shade"],
+        )
+        .iter()
+        .map(marked)
+        .collect();
+
+        assert_eq!(
+            read,
+            [
+                "- [0] |  | [0]",
+                "+ plain | (\u{2026}) | [0].plain",
+                "pair | (Tucked, 1) | [0].pair",
+                "+ wrapped | (\u{2026}) | [0].wrapped",
+                "- shade |  | [0].shade",
+                "[0] | 14 | [0].shade[0]",
+                "+ [1] | (\u{2026}) | [0].shade[1]",
             ],
         );
     }
