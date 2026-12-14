@@ -109,6 +109,15 @@ const TREE_MARK_CELLS: u16 = 2;
 /// StructRaw board sets them. The `schema` column takes the rest of the frame.
 const TREE_PX: [u16; 3] = [260, 160, 200];
 
+/// The px of the lead of a pixel tree with no numbered record rows, as the
+/// StructFormats board sets it.
+const FLAT_TREE_LEAD_PX: u16 = 8;
+
+/// The px of the `path` and `type` columns of a pixel tree with no numbered
+/// record rows, as the StructFormats board sets them. The `value` column
+/// takes the rest of the frame.
+const FLAT_TREE_PX: [u16; 2] = [250, 170];
+
 /// The px between a pixel tree's lead and its first column, and between each
 /// column and the next, the board's flex gap.
 const TREE_GAP_PX: u16 = 8;
@@ -562,6 +571,35 @@ impl TreeStyles {
         match root == TreeRoot::Record || row.depth > 0 {
             true => self.key,
             false => self.text,
+        }
+    }
+}
+
+/// The px a pixel tree's lead and columns take, by the shape of its root.
+///
+/// A tree of records numbers each record in its lead and reads a schema note
+/// in a last column. A lone record or a YAML stream has neither, so its value
+/// runs to the frame's right.
+struct TreeGeometry {
+    lead: u16,
+    /// The px of the columns from the path's on. The column after the last
+    /// of them runs to the frame's right, and no column after that one draws.
+    widths: &'static [u16],
+}
+
+impl TreeGeometry {
+    /// The geometry of a tree whose root holds `root`, the StructRaw board's
+    /// for a [`TreeRoot::List`] and the StructFormats board's for the others.
+    fn of(root: TreeRoot) -> Self {
+        match root {
+            TreeRoot::List => Self {
+                lead: TableBox::LEAD_PX,
+                widths: &TREE_PX,
+            },
+            TreeRoot::Record | TreeRoot::Stream => Self {
+                lead: FLAT_TREE_LEAD_PX,
+                widths: &FLAT_TREE_PX,
+            },
         }
     }
 }
@@ -3734,15 +3772,18 @@ fn paint_menu_px(
     }
 }
 
-/// Draw the header and body rows of `state`'s tree in the StructRaw board's px
-/// columns, where `scratch`'s [`TableBox`] places the rows of `regions`.
+/// Draw the header and body rows of `state`'s tree in the boards' px columns,
+/// where `scratch`'s [`TableBox`] places the rows of `regions`.
 ///
-/// The columns stand [`TREE_GAP_PX`] past the 34 px lead and past each other,
-/// [`TREE_PX`] wide, and the `schema` column runs to the frame's inner right.
-/// No column runs past that right, so a narrow frame cuts the column that
-/// reaches it and draws none of the columns after it. The header's band draws
-/// by [`paint_header_band_px`], under the names of [`TREE_HEADERS`] at the Ui
-/// size, bold in the header's foreground.
+/// The columns stand [`TREE_GAP_PX`] past the lead and past each other, as
+/// [`TreeGeometry`] sizes them for the tree's root. A tree of records leads
+/// 34 px with [`TREE_PX`] columns, and its `schema` column runs to the frame's
+/// inner right. A lone record's or a YAML stream's tree leads 8 px with
+/// [`FLAT_TREE_PX`] columns, and its value column runs to that right, so it
+/// draws no `schema` column. No column runs past that right, so a narrow
+/// frame cuts the column that reaches it and draws none of the columns after
+/// it. The header's band draws by [`paint_header_band_px`], under the names
+/// of [`TREE_HEADERS`] at the Ui size, bold in the header's foreground.
 ///
 /// The body's first row holds the tree's root row while it has one, as
 /// [`paint_tree`] draws it. Its open mark and label stand at the path column's
@@ -3753,9 +3794,9 @@ fn paint_menu_px(
 /// [`paint_tree`] writes in cells. Its mark and label read at the Ui size,
 /// [`TREE_INDENT_PX`] further in per level of depth and past the root's, its
 /// type and schema note at the Small size, and its value at the Ui size, each
-/// in its [`TreeStyles`] color. The row of a record or a document leads with
-/// its number from 1, as a grid row does, and a lone record's values have
-/// none. A text longer than its column ends in U+2026 at the column's right,
+/// in its [`TreeStyles`] color. The row of a record in a tree of records
+/// leads with its number from 1, as a grid row does, and no other row has
+/// one. A text longer than its column ends in U+2026 at the column's right,
 /// and each color fades as the pane's colors do.
 ///
 /// Under [`TableState::tree_marks`] each row's path, the root's too, stands
@@ -3788,12 +3829,14 @@ fn paint_tree_px(
     );
     let fg = |style: Style| scratch.faded(paint::style_rgb(style.fg).unwrap_or(scratch.fallback));
 
-    let lead_end = left + m.px(TableBox::LEAD_PX);
+    let geometry = TreeGeometry::of(state.tree_root);
+    let lead_end = left + m.px(geometry.lead);
     let (gap, right) = (m.px(TREE_GAP_PX), left + width);
     let mut end = lead_end;
     let spans: [Range<u32>; 4] = array::from_fn(|column| {
         let start = end + gap;
-        end = TREE_PX
+        end = geometry
+            .widths
             .get(column)
             .map_or(right, |&px| (start + m.px(px)).min(right));
         start..end
@@ -3874,7 +3917,7 @@ fn paint_tree_px(
         }
 
         let anchor = placer.line(m, area, placed.line, scene);
-        if row.depth == 0 && state.tree_root != TreeRoot::Record {
+        if row.depth == 0 && state.tree_root == TreeRoot::List {
             digits.clear();
             write!(digits, "{}", row.record + 1).expect("writing to a String is infallible");
             let advance = text_run::advance_sixteenths(digits.len(), small);
@@ -4180,6 +4223,10 @@ fn no_rows_message(result: &TableResult) -> &str {
 /// that a Path Column reads ends in its schema note, in `ui.table.tree.note`
 /// behind a small up triangle.
 ///
+/// A lone record's or a YAML stream's tree has no `schema` column, as its
+/// pixel twin [`paint_tree_px`] has none. Its value runs to the body's right,
+/// and its header reads the first three of [`TREE_HEADERS`].
+///
 /// Under [`TableState::tree_marks`] the path column of each row, the root's
 /// too, opens with a mark column of [`TREE_MARK_CELLS`] cells, and the label
 /// stands after it with as much less room. The row of a recovered value
@@ -4197,7 +4244,7 @@ fn paint_tree(
     scene: &mut ApcScene,
 ) {
     let body = regions.body;
-    let starts = tree_starts(regions);
+    let starts = tree_starts(regions, state.tree_root);
     let ends = [starts[1], starts[2], starts[3], body.right()].map(|end| end.saturating_sub(1));
     let at = |column: usize| starts[column] + 1;
     let room = |column: usize| usize::from(ends[column].saturating_sub(at(column)));
@@ -4302,14 +4349,21 @@ fn paint_tree(
     }
 }
 
-/// Where each of a tree's four columns starts, after the gutter's width and
-/// then each of [`TREE_WIDTHS`].
-fn tree_starts(regions: TableRegions) -> [u16; 4] {
+/// Where each of the four columns of a tree whose root holds `root` starts,
+/// after the gutter's width and then each of [`TREE_WIDTHS`].
+///
+/// A tree of anything but a [`TreeRoot::List`] has no `schema` column, so
+/// that column starts at the body's right with no room, and the value takes
+/// the rest of the row.
+fn tree_starts(regions: TableRegions, root: TreeRoot) -> [u16; 4] {
     let mut x = regions.body.x.saturating_add(regions.gutter);
     let mut starts = [x; 4];
     for (start, width) in starts[1..].iter_mut().zip(TREE_WIDTHS) {
         x = x.saturating_add(width);
         *start = x;
+    }
+    if root != TreeRoot::List {
+        starts[3] = regions.body.right();
     }
     starts
 }

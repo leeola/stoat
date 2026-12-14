@@ -1160,6 +1160,24 @@ fn a_yaml_stream_draws_its_documents_on_the_first_body_row() {
     );
 }
 
+/// A lone record's or a YAML stream's tree in cells reads `path`, `type`,
+/// and `value` over its columns and no `schema`. Its value takes the 64
+/// cells from the value column to the body's right, so a value one longer
+/// ends in U+2026 there.
+#[test]
+fn a_lone_record_or_stream_tree_has_no_schema_column() {
+    let value = format!("\"{}\"", "a".repeat(63));
+    let ron = shown_in_cells("theme.ron", &format!("Theme(name: {value})\n"));
+    let yaml = shown_in_cells("ci.yaml", &format!("name: {value}\n---\nb: 2\n"));
+    let header = ["path", "type", "value", ""].map(String::from);
+    let cut = format!("\"{}\u{2026} ", "a".repeat(62));
+
+    assert_eq!(
+        [&ron, &yaml].map(|h| (tree_cells(h, 3), field(h, 5, 54..119))),
+        [(header.clone(), cut.clone()), (header, cut)],
+    );
+}
+
 /// A tree over a file with a problem leads each row with a mark column, the
 /// root's too, so every label stands two cells right of a clean file's. The
 /// rows of the values the parse recovered, the list that ended in a trailing
@@ -7462,8 +7480,9 @@ fn a_cell_grid_rules_its_header_off_in_the_strip_rules_color() {
     assert_eq!(hairlines, [HAIRLINE]);
 }
 
-/// A pixel tree's columns stand 8 px past the 34 px lead and then 8 px past
-/// each of its 260, 160, and 200 px columns, as the StructRaw board sets them.
+/// A pixel tree of records stands its columns 8 px past its 34 px numbered
+/// lead and then 8 px past each of its 260, 160, and 200 px columns, before
+/// its `schema` column, as the StructRaw board sets them.
 ///
 /// The header names the columns bold. The root row reads [`root_runs`] with no
 /// number. A record's row leads with the record's number, steps its label 16 px
@@ -7656,9 +7675,9 @@ fn a_recovered_pixel_tree_row_opens_with_a_red_dot() {
 }
 
 /// A pixel tree of a lone record draws the record as its root row, typed by
-/// the struct's name, and its fields 16 px in as keys with no number in the
-/// lead. A YAML stream draws no root row, so its first document stands at
-/// the path column's left on the first body row, numbered as a record is.
+/// the struct's name. A YAML stream draws no root row, so its first document
+/// stands at the path column's left on the first body row. Neither tree
+/// numbers a row in its lead.
 #[test]
 fn a_pixel_tree_draws_a_lone_record_and_a_stream_s_documents() {
     let ron = shown_in_pixels("theme.ron", "Theme(name: \"a\", dim: 0.5)\n");
@@ -7666,31 +7685,41 @@ fn a_pixel_tree_draws_a_lone_record_and_a_stream_s_documents() {
     let (ui, small) = (TypeRole::Ui, TypeRole::Small);
 
     assert_eq!(
-        (
-            [0, 1].map(|row| tree_runs(&ron, Some(row))),
-            lead_runs(&ron, 1),
-            tree_runs(&yaml, Some(0)),
-            lead_runs(&yaml, 0),
-        ),
-        (
-            [
-                vec![
-                    tree_run(&ron, 42, ui, false, CARET, "\u{25be} $"),
-                    tree_run(&ron, 310, small, false, TREE_TYPE, "Theme"),
-                ],
-                vec![
-                    tree_run(&ron, 58, ui, false, TREE_KEY, "  name"),
-                    tree_run(&ron, 310, small, false, TREE_TYPE, "string"),
-                    tree_run(&ron, 478, ui, false, TREE_STRING, "\"a\""),
-                ],
-            ],
-            Vec::new(),
+        [&ron, &yaml].map(|h| line_runs(h, grid_line(h, 1, Some(0)))),
+        [
             vec![
-                tree_run(&yaml, 42, ui, false, CARET, "\u{25be} \u{2014}"),
-                tree_run(&yaml, 310, small, false, TREE_TYPE, "object \u{b7} 1 key"),
+                tree_run(&ron, 16, ui, false, CARET, "\u{25be} $"),
+                tree_run(&ron, 274, small, false, TREE_TYPE, "Theme"),
             ],
-            row_number(&yaml, "1"),
-        ),
+            vec![
+                tree_run(&yaml, 16, ui, false, CARET, "\u{25be} \u{2014}"),
+                tree_run(&yaml, 274, small, false, TREE_TYPE, "object \u{b7} 1 key"),
+            ],
+        ],
+    );
+}
+
+/// A lone record's pixel tree leads 8 px and sets its path and type columns
+/// 250 and 170 px wide, as the StructFormats board does, so its header reads
+/// `path`, `type`, and `value` 16, 274, and 452 px in, with no `schema`. The
+/// field `name` under the root row steps 16 px in and has no number.
+#[test]
+fn a_lone_record_tree_leads_eight_px_with_the_board_columns() {
+    let h = shown_in_pixels("theme.ron", "Theme(name: \"a\", dim: 0.5)\n");
+    let (ui, small) = (TypeRole::Ui, TypeRole::Small);
+    let header = [(16, "path"), (274, "type"), (452, "value")]
+        .map(|(x, name)| tree_run(&h, x, ui, true, CARET, name));
+
+    assert_eq!(
+        [None, Some(1)].map(|row| line_runs(&h, grid_line(&h, 1, row))),
+        [
+            header.to_vec(),
+            vec![
+                tree_run(&h, 32, ui, false, TREE_KEY, "  name"),
+                tree_run(&h, 274, small, false, TREE_TYPE, "string"),
+                tree_run(&h, 452, ui, false, TREE_STRING, "\"a\""),
+            ],
+        ],
     );
 }
 
