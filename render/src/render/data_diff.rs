@@ -1011,11 +1011,11 @@ fn paint_header(grid: &Grid<'_>, cells: Rect, buf: &mut Buffer) {
             (diff.key == Some(index), KEY_TAG, key_style),
             (column.touched, TOUCHED_MARK, touched_style),
         ];
-        let label = chars(&column.name).saturating_add(
+        let label = text_cells(&column.name).saturating_add(
             marks
                 .iter()
                 .filter(|(shown, ..)| *shown)
-                .map(|(_, mark, _)| chars(mark) + 1)
+                .map(|(_, mark, _)| text_cells(mark) + 1)
                 .sum(),
         );
         if label > slot.end - slot.start {
@@ -1027,11 +1027,11 @@ fn paint_header(grid: &Grid<'_>, cells: Rect, buf: &mut Buffer) {
             true => slot.end - label,
             false => slot.start,
         };
-        text::write_str_clipped(buf, at, y, &column.name, name_style, slot.end);
-        at += chars(&column.name);
+        write_cells(&column.name, at..slot.end, y, name_style, buf);
+        at += text_cells(&column.name);
         for (_, mark, style) in marks.iter().filter(|(shown, ..)| *shown) {
-            text::write_str_clipped(buf, at + 1, y, mark, *style, slot.end);
-            at += chars(mark) + 1;
+            write_cells(mark, at + 1..slot.end, y, *style, buf);
+            at += text_cells(mark) + 1;
         }
     }
 }
@@ -1817,7 +1817,7 @@ fn paint_counts_px(surface: &mut Surface<'_>, runs: &[(String, Style)], room: Ra
 /// The columns of `sides` that fit a half `room` px wide, laid from
 /// [`LEAD_PX`].
 ///
-/// Each takes the chars of [`TableSides::widths`] at the Ui advance and a pad
+/// Each takes a Ui advance for each cell of [`TableSides::widths`] and a pad
 /// each side. A column that would cross the half's end drops with every
 /// column after it.
 fn px_columns(surface: &Surface<'_>, sides: &TableSides, room: u32) -> Vec<PxColumn> {

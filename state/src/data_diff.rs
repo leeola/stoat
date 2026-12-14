@@ -11,7 +11,7 @@
 use crate::{
     app::Stoat,
     buffer::BufferId,
-    data_yaml,
+    cell_text, data_yaml,
     host::GitHost,
     lsp::pending::Pending,
     pane::{PaneId, View},
@@ -72,7 +72,8 @@ pub struct TableSides {
     /// Each is the wider of the column's header and its widest cell on either
     /// side among the first pairs, in the bounds the table grid keeps its own
     /// columns in. The header is the name, then a space and [`KEY_TAG`] on
-    /// the key column, then a space and [`TOUCHED_MARK`] on a touched one.
+    /// the key column, then a space and [`TOUCHED_MARK`] on a touched one. A
+    /// wide char counts as the two cells it draws in.
     pub widths: Vec<u16>,
     /// The row pairs that change, as indexes into the diff's
     /// [`TableDiff::rows`] in row order.
@@ -327,7 +328,7 @@ impl TableSides {
     /// The width of each column, as [`Self::widths`] holds them.
     fn measure(&self) -> Vec<u16> {
         let mark = |shown: bool, mark: &str| match shown {
-            true => 1 + mark.chars().count(),
+            true => 1 + cell_text::text_width(mark),
             false => 0,
         };
         self.diff
@@ -335,7 +336,7 @@ impl TableSides {
             .iter()
             .enumerate()
             .map(|(index, column)| {
-                let header = column.name.chars().count()
+                let header = cell_text::text_width(&column.name)
                     + mark(self.diff.key == Some(index), KEY_TAG)
                     + mark(column.touched, TOUCHED_MARK);
                 let widest = self
@@ -345,7 +346,7 @@ impl TableSides {
                     .take(table::WIDTH_SAMPLE)
                     .flat_map(|pair| {
                         [Side::Base, Side::Working]
-                            .map(|side| self.cell(side, pair, column).chars().count())
+                            .map(|side| cell_text::text_width(self.cell(side, pair, column)))
                     })
                     .max()
                     .unwrap_or(0);

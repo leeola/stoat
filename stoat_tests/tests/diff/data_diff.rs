@@ -2843,6 +2843,56 @@ fn a_wide_char_takes_two_cells_of_a_structured_diff_line() {
     );
 }
 
+/// A numeric column's wide name stands flush right, its touched mark in the
+/// column's last cell, where the column's values end.
+#[test]
+fn a_wide_numeric_column_name_stands_flush_right_with_its_mark() {
+    let file = (
+        "data/t.csv",
+        "id,\u{91d1}\u{984d}\n1,4321\n",
+        "id,\u{91d1}\u{984d}\n1,4329\n",
+    );
+    let mut h = grid_in(TestHarness::with_size(160, 40), file);
+    toggle(&mut h);
+
+    let [header, values] = ["\u{25cf}", "432"].map(|text| {
+        let rows = rows_with(&mut h, text);
+        let [(_, row)] = rows.as_slice() else {
+            panic!("one row holds {text}: {rows:?}");
+        };
+        row.clone()
+    });
+
+    let ends = |row: &str, text: &str| -> Vec<usize> {
+        row.match_indices(text)
+            .map(|(at, _)| row[..at].chars().count() + text.chars().count())
+            .collect()
+    };
+
+    assert_eq!(
+        ends(&header, "\u{91d1} \u{984d}  \u{25cf}"),
+        [ends(&values, "4321"), ends(&values, "4329")].concat(),
+    );
+}
+
+/// A column of wide values takes the cells they draw in, so each value shows
+/// whole on its half.
+#[test]
+fn a_column_of_wide_values_shows_each_one_whole() {
+    let file = (
+        "data/t.csv",
+        "id,c,n\n1,\u{6771}\u{4eac},1\n",
+        "id,c,n\n1,\u{6771}\u{4eac},2\n",
+    );
+    let mut h = grid_in(TestHarness::with_size(160, 40), file);
+    toggle(&mut h);
+
+    assert_eq!(
+        cells_from_u6771(&mut h, 4),
+        vec![["\u{6771}", " ", "\u{4eac}", " "]; 2],
+    );
+}
+
 /// A query hosted behind a structured file's text waits under the Structured
 /// Diff, so the text comes back with it when the diff closes.
 #[test]
