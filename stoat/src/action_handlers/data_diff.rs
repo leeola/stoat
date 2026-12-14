@@ -1,5 +1,5 @@
-//! The diff toggle's way into and out of a data file's diff, and the change
-//! walk through it.
+//! The diff toggle's way into and out of a data file's diff, the change walk
+//! through it, and Enter's way from it to the working file's grid.
 
 use crate::{
     app::{Stoat, UpdateEffect},
@@ -11,6 +11,9 @@ use crate::{
 
 /// Close the data diff in the focused pane and put back the table it covered,
 /// in normal mode, answering whether the focused pane showed a data diff.
+///
+/// A revision base named over the diff goes with it, as closing the text diff
+/// drops one.
 pub(super) fn close_focused(stoat: &mut Stoat) -> bool {
     let executor = stoat.executor.clone();
     let ws = stoat.active_workspace_mut();
@@ -19,8 +22,34 @@ pub(super) fn close_focused(stoat: &mut Stoat) -> bool {
     }
     let focus = ws.panes.focus();
     data_diff::close_data_diff(ws, &executor, focus);
+    ws.drop_diff_base();
     stoat.set_focused_mode("normal".into());
     true
+}
+
+/// Close the focused data diff and put the cursor of the grid it covered on
+/// the working cell under the diff's cursor, as
+/// [`DataDiffState::working_cell`] finds it.
+///
+/// The grid lands as
+/// [`TableState::land_record`](crate::table::TableState::land_record) lands
+/// it, so under the grid's query the cursor still stands on the working
+/// record's cell. A focus that is no data diff does nothing.
+pub(super) fn open(stoat: &mut Stoat) -> UpdateEffect {
+    let Some(cell) = stoat
+        .active_workspace()
+        .focused_data_diff()
+        .map(DataDiffState::working_cell)
+    else {
+        return UpdateEffect::None;
+    };
+    close_focused(stoat);
+
+    let table = stoat.active_workspace_mut().focused_table_mut();
+    if let (Some((record, field)), Some(table)) = (cell, table) {
+        table.land_record(record, field);
+    }
+    UpdateEffect::Redraw
 }
 
 /// Show the diff of the focused table's file over the table, answering

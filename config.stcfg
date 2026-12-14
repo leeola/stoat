@@ -1995,6 +1995,7 @@ on key {
     # walk the diff's changes. The side buttons walk them as on a text diff.
     view == data_diff && mode == normal {
         q -> DiffFiles() "close";
+        Enter -> DataDiffOpen() "open";
         ] -> SetMode(bracket_next);
         [ -> SetMode(bracket_prev);
         MouseBack -> DiffBack() "next change";

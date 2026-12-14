@@ -1756,6 +1756,20 @@ impl TableState {
         self.clamp_cursor();
     }
 
+    /// Put the grid's cursor on the cell of field `field` of record `record`
+    /// of the source's document, answering whether the result shows both.
+    ///
+    /// The row and the column are found in the result, so under a query that
+    /// sorts, filters, or picks the columns the cursor still lands on the
+    /// record's cell. A record or a field the result leaves out keeps the
+    /// cursor where it is, as does a table that has read no document.
+    pub fn land_record(&mut self, record: usize, field: usize) -> bool {
+        let Some(doc) = self.doc.as_ref().map(|(_, doc)| Arc::clone(doc)) else {
+            return false;
+        };
+        self.land_field(&doc, record, field)
+    }
+
     /// Scroll the rows `lines` lines down, a negative count up, and keep the
     /// cursor among the lines shown.
     ///
@@ -3196,10 +3210,17 @@ impl TableState {
         let Some((record, field)) = doc.cell_at(offset) else {
             return false;
         };
+        self.land_field(&doc, record, field)
+    }
 
-        let row = self.record_row(&doc, record);
-        // A header byte over a column the first record lacks has no field of
-        // that record, so the document's column gives the key.
+    /// Put the grid's cursor on the cell of field `field` of record `record`
+    /// of `doc`, the source's document, answering whether the result shows
+    /// both.
+    fn land_field(&mut self, doc: &Arc<Doc>, record: usize, field: usize) -> bool {
+        let row = self.record_row(doc, record);
+        // A field past the record's entries takes its name from the
+        // document's column, as for a header byte over a column the first
+        // record lacks.
         let key = doc
             .record(record)
             .and_then(|node| node.entries().into_iter().nth(field))

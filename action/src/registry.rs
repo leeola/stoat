@@ -161,13 +161,13 @@ use crate::{
             TogglePaneFade, ToggleRelativeNumbers, ToggleTab, ToggleTabBar,
         },
         table::{
-            ApplyQueryWrites, DiscardQueryWrites, TableAddColumn, TableApply, TableCatalogDrop,
-            TableCatalogImport, TableCatalogNew, TableCatalogNext, TableCatalogOpen,
-            TableCatalogPrev, TableCellCancel, TableCellCommit, TableCellEdit, TableCollapse,
-            TableColumnMenu, TableDown, TableDropAccept, TableDropCancel, TableEditQuery,
-            TableExpand, TableFilterOut, TableFilterValue, TableFirstColumn, TableFirstRow,
-            TableFocusCatalog, TableFocusGrid, TableFocusQuery, TableFormatQuery, TableImport,
-            TableJoinDrop, TableJoinPick, TableLastColumn, TableLastRow, TableLeft,
+            ApplyQueryWrites, DataDiffOpen, DiscardQueryWrites, TableAddColumn, TableApply,
+            TableCatalogDrop, TableCatalogImport, TableCatalogNew, TableCatalogNext,
+            TableCatalogOpen, TableCatalogPrev, TableCellCancel, TableCellCommit, TableCellEdit,
+            TableCollapse, TableColumnMenu, TableDown, TableDropAccept, TableDropCancel,
+            TableEditQuery, TableExpand, TableFilterOut, TableFilterValue, TableFirstColumn,
+            TableFirstRow, TableFocusCatalog, TableFocusGrid, TableFocusQuery, TableFormatQuery,
+            TableImport, TableJoinDrop, TableJoinPick, TableLastColumn, TableLastRow, TableLeft,
             TableMenuAccept, TableMenuClose, TableMenuNext, TableMenuPrev, TableNoticeClose,
             TablePageDown, TablePageUp, TableRedoQuery, TableRemoveChip, TableRight, TableRowClose,
             TableRowOpen, TableRun, TableSort, TableToggleLayout, TableUndoQuery, TableUp,
@@ -1168,6 +1168,7 @@ fn init() -> HashMap<&'static str, RegistryEntry> {
     add(ValueMenuCopyPath::DEF, |_| Ok(Box::new(ValueMenuCopyPath)));
     add(TableImport::DEF, |_| Ok(Box::new(TableImport)));
     add(TableNoticeClose::DEF, |_| Ok(Box::new(TableNoticeClose)));
+    add(DataDiffOpen::DEF, |_| Ok(Box::new(DataDiffOpen)));
     add(ToggleDataView::DEF, |_| Ok(Box::new(ToggleDataView)));
     add(ShowDataView::DEF, |_| Ok(Box::new(ShowDataView)));
     add(ShowText::DEF, |_| Ok(Box::new(ShowText)));
@@ -1973,6 +1974,7 @@ mod tests {
         "ValueMenuCopyPath",
         "TableImport",
         "TableNoticeClose",
+        "DataDiffOpen",
         "ToggleDataView",
         "ShowDataView",
         "ShowText",
@@ -2810,7 +2812,8 @@ mod tests {
         // + 2 ApplyQueryWrites/DiscardQueryWrites.
         // + 6 ValueMenuOpen/ValueMenuFilter/ValueMenuFilterNot/ValueMenuSort/
         //   ValueMenuSelect/ValueMenuCopyPath.
-        assert_eq!(all().count(), 619);
+        // + 1 DataDiffOpen.
+        assert_eq!(all().count(), 620);
     }
 
     #[test]

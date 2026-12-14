@@ -624,6 +624,7 @@ action_kinds! {
     ValueMenuCopyPath,
     TableImport,
     TableNoticeClose,
+    DataDiffOpen,
     ToggleDataView,
     ShowDataView,
     ShowText,

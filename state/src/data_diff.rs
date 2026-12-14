@@ -264,6 +264,36 @@ impl DataDiffState {
         self.changes().binary_search(&self.cursor.0).ok()
     }
 
+    /// The working record and field under the cursor, as indexes into the
+    /// working version's records and their fields.
+    ///
+    /// A pair the working text drops has no record there, so it answers the
+    /// record of the nearest pair below it that has one, else the working
+    /// text's last record. A column the working text drops answers the first
+    /// field. Answers [`None`] until a read lands, and for a working text with
+    /// no records.
+    pub fn working_cell(&self) -> Option<(usize, usize)> {
+        let DataDiffBody::Table(sides) = &self.body else {
+            return None;
+        };
+        let (pair, column) = self.cursor;
+
+        let record = sides
+            .diff
+            .rows
+            .get(pair..)?
+            .iter()
+            .find_map(|pair| pair.working)
+            .or_else(|| sides.working.record_count().checked_sub(1))?;
+        let field = sides
+            .diff
+            .columns
+            .get(column)
+            .and_then(|column| column.working)
+            .unwrap_or(0);
+        Some((record, field))
+    }
+
     /// Put the cursor on the nearest change past its pair, or before it when
     /// `forward` is false, and scroll that pair into view.
     ///

@@ -711,3 +711,17 @@ define_action!(
      does not come back for it.",
     ActionPriority::Rare
 );
+
+define_action!(
+    DataDiffOpenDef,
+    DataDiffOpen,
+    "DataDiffOpen",
+    ActionKind::DataDiffOpen,
+    "open the file at the diff cursor",
+    "Close the focused Table Diff and show the working file's grid, its cursor \
+     on the cell under the diff's cursor. A row the working text drops lands \
+     on the nearest row below it that the text keeps, else on the last row. A \
+     row or a column the grid's query leaves out keeps the grid's cursor where \
+     it was.",
+    ActionPriority::Rare
+);

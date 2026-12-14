@@ -794,6 +794,7 @@ pub fn dispatch(stoat: &mut Stoat, action: &dyn Action) -> UpdateEffect {
         ActionKind::TableCellEdit => table::edit_cell(stoat),
         ActionKind::TableCellCancel => table::cancel_cell(stoat),
         ActionKind::TableCellCommit => table::commit_cell(stoat),
+        ActionKind::DataDiffOpen => data_diff::open(stoat),
         ActionKind::BlameCard => blame::open_card(stoat, true),
         ActionKind::BlameCardClose => blame::close_card(stoat),
         ActionKind::BlameCopySha => blame::copy_sha(stoat),

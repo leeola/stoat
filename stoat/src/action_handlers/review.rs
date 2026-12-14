@@ -524,7 +524,6 @@ pub fn exit_diff_view(stoat: &mut Stoat) -> bool {
 /// - [`exit_diff_view`], the exit half, which other screens reuse.
 pub(super) fn toggle_diff_view(stoat: &mut Stoat) {
     if super::data_diff::close_focused(stoat) {
-        stoat.active_workspace_mut().drop_diff_base();
         return;
     }
     if super::data_diff::open_over_focused(stoat) {

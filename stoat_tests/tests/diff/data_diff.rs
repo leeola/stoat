@@ -7,17 +7,19 @@ use std::{
 use stoat::{
     EventLoop,
     action_handlers::{self, pane},
-    app::WindowIpc,
+    app::{UpdateEffect, WindowIpc},
+    buffer::BufferId,
     data_diff::{self, DataDiffBody},
     pane::{Axis, View},
     render::review,
+    table::TABLE_RUN_DEBOUNCE,
     test_fixture::table::{SALES_HEAD, SALES_WORK},
     test_harness::TestHarness,
     theme::scope,
     theme_colors::style_rgb,
     workspace::{self, diff::DiffBase},
 };
-use stoat_action::{DiffFiles, SplitRight};
+use stoat_action::{DataDiffOpen, DiffFiles, SplitRight};
 use stoatty_protocol::{
     command::{Command, decode_stream},
     window_ipc::{MouseButton, MouseKind, WindowIpcEvent},
@@ -180,15 +182,70 @@ fn words(text: &str) -> String {
 
 /// Replaces the whole text of [`SALES`]'s buffer with `text`.
 fn set_text(h: &TestHarness, text: &str) {
-    let ws = h.stoat.active_workspace();
-    let id = ws
+    let id = h
+        .stoat
+        .active_workspace()
         .buffers
         .id_for_path(Path::new(SALES))
         .expect("the file's buffer");
-    let buffer = ws.buffers.get(id).expect("the file's buffer");
+    replace(h, id, text);
+}
+
+/// Replaces the whole text of buffer `id` with `text`.
+fn replace(h: &TestHarness, id: BufferId, text: &str) {
+    let buffer = h
+        .stoat
+        .active_workspace()
+        .buffers
+        .get(id)
+        .expect("the buffer");
     let mut buffer = buffer.write().expect("buffer poisoned");
     let len = buffer.rope().len();
     buffer.edit(0..len, text);
+}
+
+/// Runs `text` as the focused grid's query, past the run's debounce.
+fn run_query(h: &mut TestHarness, text: &str) {
+    let query = h
+        .stoat
+        .active_workspace()
+        .focused_table()
+        .expect("a focused table")
+        .query_buffer;
+    replace(h, query, text);
+    h.settle();
+    h.advance_clock(TABLE_RUN_DEBOUNCE);
+    h.settle();
+}
+
+/// The view the focused data diff covers.
+fn covered(h: &TestHarness) -> View {
+    let diff = h.stoat.active_workspace().focused_data_diff();
+    diff.and_then(|diff| diff.covered.clone())
+        .expect("a covered view")
+}
+
+/// The focused view and its table's cursor after `keys` and then Enter.
+fn entered(h: &mut TestHarness, keys: &str) -> (View, Option<(usize, usize)>) {
+    h.type_keys(keys);
+    h.type_keys("enter");
+    h.settle();
+    grid_place(h)
+}
+
+/// Names revision `base0`, whose sales file is the working text, as the base
+/// of the focused diff.
+fn rebase(h: &mut TestHarness) {
+    h.fake_git()
+        .add_repo("/repo")
+        .commit("base0", &[("data/sales.csv", SALES_WORK)]);
+    action_handlers::dispatch(
+        &mut h.stoat,
+        &DiffFiles {
+            rev: Some("base0".to_string()),
+        },
+    );
+    h.settle();
 }
 
 /// The focused diff's cursor and the status message after `keys`.
@@ -340,16 +397,7 @@ fn a_saved_session_holds_the_grid_under_the_diff() {
 #[test]
 fn a_revision_re_bases_the_diff_until_the_toggle_closes_it() {
     let mut h = sales_diff();
-    h.fake_git()
-        .add_repo("/repo")
-        .commit("base0", &[("data/sales.csv", SALES_WORK)]);
-    action_handlers::dispatch(
-        &mut h.stoat,
-        &DiffFiles {
-            rev: Some("base0".to_string()),
-        },
-    );
-    h.settle();
+    rebase(&mut h);
     let rebased = (h.stoat.current_view(), counts(&h), revision(&h));
     toggle(&mut h);
 
@@ -768,4 +816,82 @@ fn a_narrow_status_row_reads_the_status_after_the_name() {
     let left = " NOR  repo data/sales.csv  vs HEAD \u{b7} table diff  change - / 7  +2 \u{2212}2 \
                 ~4 cells ";
     assert_eq!(status_row(&h), format!("{left:<81} row 1 \u{b7} order_id"));
+}
+
+/// Enter closes the diff onto the grid it covered, with the grid's cursor on
+/// the working record of the cursor's pair and on the cursor's column.
+#[test]
+fn enter_lands_the_grid_on_the_working_cell() {
+    let mut h = sales_diff();
+    let grid = covered(&h);
+    assert_eq!(
+        (
+            entered(&mut h, "] g"),
+            h.stoat.active_workspace().data_diffs.len()
+        ),
+        ((grid, Some((3, 4))), 0),
+    );
+}
+
+/// A pair the working text drops lands on the working record of the pair
+/// below it, the row of 10247.
+#[test]
+fn enter_on_a_removed_row_lands_below_it() {
+    let mut h = sales_diff();
+    assert_eq!(entered(&mut h, "] g ] g").1, Some((5, 4)));
+}
+
+/// A dropped pair with no working row below it lands on the working text's
+/// last record.
+#[test]
+fn enter_on_a_removed_last_row_lands_on_the_last_record() {
+    let mut h = sales_diff();
+    set_text(
+        &h,
+        &SALES_HEAD.replace("10260,2026-10-20,south,burrow mat,12,462.00,rue\n", ""),
+    );
+    h.settle();
+    assert_eq!(entered(&mut h, "G").1, Some((18, 0)));
+}
+
+/// Under a query that sorts the rows and picks the columns, the grid's cursor
+/// still lands on the working record's cell.
+#[test]
+fn enter_on_a_queried_grid_lands_on_the_record_cell() {
+    let mut h = sales_grid(160, 40);
+    run_query(&mut h, "sort {-order_id}\nselect {order_id, qty, revenue}");
+    toggle(&mut h);
+    assert_eq!(entered(&mut h, "] g").1, Some((16, 1)));
+}
+
+/// A column the working text drops lands on the grid's first column.
+#[test]
+fn enter_on_a_removed_column_lands_on_the_first_column() {
+    let mut h = sales_diff();
+    let text: String = SALES_WORK
+        .lines()
+        .map(|line| format!("{}\n", line.rsplit_once(',').expect("a comma").0))
+        .collect();
+    set_text(&h, &text);
+    h.settle();
+    assert_eq!(entered(&mut h, "j j end").1, Some((2, 0)));
+}
+
+/// Enter closes the diff as its toggle does, so a revision named over the
+/// diff goes with it, and the frame repaints.
+#[test]
+fn enter_drops_a_revision_base() {
+    let mut h = sales_diff();
+    rebase(&mut h);
+    let named = revision(&h);
+    let effect = action_handlers::dispatch(&mut h.stoat, &DataDiffOpen);
+    assert_eq!(
+        (named, effect, h.stoat.current_view(), revision(&h)),
+        (
+            Some("base0".to_string()),
+            UpdateEffect::Redraw,
+            Some("table"),
+            None
+        ),
+    );
 }
