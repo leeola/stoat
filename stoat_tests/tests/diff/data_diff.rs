@@ -1093,3 +1093,65 @@ fn the_changes_key_covers_a_table_diff_and_returns() {
         (Some("diff_changes"), diff, true, 0),
     );
 }
+
+/// An open of another file over the diff closes the diff and the grid under
+/// it, and that file's editor takes the pane at its own width.
+#[test]
+fn an_open_over_the_table_diff_closes_it() {
+    let mut h = sales_diff();
+    h.fake_fs().insert_file("/repo/notes.txt", "notes\n");
+    h.open_file(Path::new("/repo/notes.txt"));
+    h.settle();
+
+    let ws = h.stoat.active_workspace();
+    let shown = ws.focused_buffer().and_then(|id| ws.buffers.path_for(id));
+    assert_eq!(
+        (
+            pane_kinds(&h),
+            shown,
+            ws.data_diffs.len(),
+            ws.tables.len(),
+            ws.panes.widened()
+        ),
+        (
+            vec!["editor"],
+            Some(Path::new("/repo/notes.txt")),
+            0,
+            0,
+            None
+        ),
+    );
+}
+
+/// An open of the diff's own file closes the diff to the grid it covered,
+/// which stays the file's one table.
+#[test]
+fn an_open_of_the_diffed_file_lands_on_its_grid() {
+    let mut h = sales_diff();
+    let grid = covered(&h);
+    h.open_file(Path::new(SALES));
+    h.settle();
+
+    let ws = h.stoat.active_workspace();
+    assert_eq!(
+        (grid_place(&h).0, ws.data_diffs.len(), ws.tables.len()),
+        (grid, 0, 1),
+    );
+}
+
+/// The changes key pressed twice flips a Table Diff through the changes view
+/// to the file's text diff, and the Table Diff closes with it.
+#[test]
+fn the_changes_key_twice_lands_on_the_text_diff() {
+    let mut h = sales_diff();
+    h.type_keys("ctrl-t");
+    h.settle_diff_jobs();
+    h.type_keys("ctrl-t");
+    h.settle();
+
+    let ws = h.stoat.active_workspace();
+    assert_eq!(
+        (h.stoat.current_view(), ws.data_diffs.len(), ws.tables.len()),
+        (Some("diff"), 0, 1),
+    );
+}

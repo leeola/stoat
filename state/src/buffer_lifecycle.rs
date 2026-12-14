@@ -14,6 +14,7 @@ use crate::{
     badge::{Anchor, Badge, BadgeSource, BadgeState},
     buffer::{BufferId, SharedBuffer},
     buffer_registry::{OpenOrigin, ReadOnly, RevisionSource},
+    data_diff,
     diff_changes::{self, DiffChangesId},
     editor_state::{EditorId, EditorState},
     file_content::{OpenContent, read_open_content},
@@ -860,6 +861,9 @@ pub fn show_scratch_with_text(stoat: &mut Stoat, text: &str) -> BufferId {
 /// The buffer opens over the view the changes view covered, so that view is
 /// the one displaced.
 ///
+/// A data diff in the pane closes and puts back the table it covered, so the
+/// open treats the pane as that table's and no data diff outlives its pane.
+///
 /// A CSV or TSV table over the buffer parks, so the open lands on the editor
 /// it covers and the next pump shows the table again, its query kept. A table
 /// over any other buffer closes back to the view it covered, which the open
@@ -889,6 +893,9 @@ pub fn show_buffer_in_pane(
     // view covered, which the editor swap below then records as the pane's
     // last accessed buffer.
     diff_changes::close_diff_changes_for_open(ws, &executor, target);
+    // After the changes view, which may have covered a data diff, and before
+    // the table check, which then sees the table the diff covered.
+    data_diff::close_data_diff(ws, &executor, target);
     // A csv or tsv table over the opening buffer parks rather than closes, so
     // the early return below answers the editor it covers, and the next pump
     // shows the table again with its query. A database's table closes.
