@@ -182,17 +182,18 @@ pub enum Side {
     Working,
 }
 
-/// How a Table Diff's row pair changes, which sets the color and the length of
-/// the pair's line on the diff's minimap strip.
+/// How a Table Diff's row pair or a Structured Diff's shown row changes, which
+/// sets the color and the length of its line on the diff's minimap strip.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StripMark {
-    /// A pair whose two records hold the same cells.
+    /// A pair whose two records hold the same cells, or an untinted row or a
+    /// closed fold of a Structured Diff.
     Same,
-    /// A pair with a cell that differs between its records.
+    /// A pair with a cell that differs between its records, or a tinted row.
     Changed,
-    /// A pair whose row only the working text holds.
+    /// A pair or a row that only the working text holds.
     Added,
-    /// A pair whose row only the base holds.
+    /// A pair or a row that only the base holds.
     Removed,
 }
 
@@ -235,8 +236,8 @@ pub struct DataDiffState {
     /// The minimap strip the most recent paint reserved at the pane's right
     /// edge, or `None` where no per-pane strip shows.
     pub minimap_rect: Option<Rect>,
-    /// A count raised each time a read lands, which tells the minimap strip
-    /// that the pairs it shows may have moved.
+    /// A count raised each time a read lands or a fold opens, which tells the
+    /// minimap strip that the rows it shows may have moved.
     pub rows_version: u64,
     /// The buffer version, the workspace's diff epoch, and the version of the
     /// file's pair base that the last read started at.
@@ -553,30 +554,44 @@ impl DataDiffState {
         Some((record, field))
     }
 
-    /// How each row pair changes, in row order, as the diff's minimap strip
-    /// draws the pairs.
+    /// How each row the body shows changes, in row order, as the diff's
+    /// minimap strip draws the rows.
     ///
-    /// Empty until a read lands, for a read that could not diff the file, and
-    /// for a Structured Diff.
+    /// A Table Diff marks each row pair. A Structured Diff marks each entry of
+    /// [`Self::shown`], so a closed fold takes one line. Empty until a read
+    /// lands and for a read that could not diff the file.
     pub fn strip_marks(&self) -> Vec<StripMark> {
-        let DataDiffBody::Table(sides) = &self.body else {
-            return Vec::new();
-        };
-        sides
-            .diff
-            .rows
-            .iter()
-            .map(|pair| match (pair.base, pair.working) {
-                (_, None) => StripMark::Removed,
-                (None, _) => StripMark::Added,
-                _ if !pair.changed.is_empty() => StripMark::Changed,
-                _ => StripMark::Same,
-            })
-            .collect()
+        match &self.body {
+            DataDiffBody::Table(sides) => sides
+                .diff
+                .rows
+                .iter()
+                .map(|pair| match (pair.base, pair.working) {
+                    (_, None) => StripMark::Removed,
+                    (None, _) => StripMark::Added,
+                    _ if !pair.changed.is_empty() => StripMark::Changed,
+                    _ => StripMark::Same,
+                })
+                .collect(),
+            DataDiffBody::Tree(sides) => self
+                .shown
+                .iter()
+                .map(|entry| match *entry {
+                    Shown::Row(row) => match sides.rows[row].kind {
+                        RowKind::Same => StripMark::Same,
+                        RowKind::Tinted => StripMark::Changed,
+                        RowKind::Added => StripMark::Added,
+                        RowKind::Removed => StripMark::Removed,
+                    },
+                    Shown::Fold(_) => StripMark::Same,
+                })
+                .collect(),
+            DataDiffBody::Pending | DataDiffBody::Failed(_) => Vec::new(),
+        }
     }
 
-    /// The window of row pairs the minimap strip's thumb covers, the first
-    /// pair the body shows and the count of pairs it has room for.
+    /// The window of rows the minimap strip's thumb covers, the first row the
+    /// body shows and the count of rows it has room for.
     pub fn strip_window(&self) -> (f32, u32) {
         (self.scroll as f32, u32::from(self.viewport))
     }
@@ -629,6 +644,7 @@ impl DataDiffState {
         let first = sides.folds[fold].rows.start;
         self.opened.insert(first);
         self.reshow();
+        self.rows_version += 1;
         true
     }
 
@@ -1312,8 +1328,8 @@ fn lines_of(doc: &Doc, bytes: &Range<usize>) -> RangeInclusive<u32> {
 #[cfg(test)]
 mod tests {
     use super::{
-        DataDiffBody, DataDiffState, DiffJob, Fold, RowKind, Shown, Side, TreeChange, TreeRow,
-        TreeSides,
+        DataDiffBody, DataDiffState, DiffJob, Fold, RowKind, Shown, Side, StripMark, TreeChange,
+        TreeRow, TreeSides,
     };
     use crate::{
         buffer::BufferId,
@@ -1771,6 +1787,23 @@ mod tests {
                 closed.as_slice()
             ),
         );
+    }
+
+    /// The strip marks each entry the body shows, so the closed fold takes one
+    /// unchanged line, and a row with a tinted value or a tinted comma marks a
+    /// change.
+    #[test]
+    fn the_settings_strip_marks_match_the_board() {
+        let state = landed(json_sides(SETTINGS_HEAD, SETTINGS_WORK));
+        let marks: Vec<StripMark> = (0..18)
+            .map(|entry| match entry {
+                3 | 8 | 13 | 15 => StripMark::Changed,
+                9 | 16 => StripMark::Removed,
+                10 | 14 => StripMark::Added,
+                _ => StripMark::Same,
+            })
+            .collect();
+        assert_eq!(state.strip_marks(), marks);
     }
 
     /// The root's opening line, a changed key, the closed fold, the editor's

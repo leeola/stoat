@@ -743,10 +743,11 @@ fn drawn_diff_with(width: u16, height: u16, mode: MinimapMode) -> TestHarness {
     h
 }
 
-/// The diff of [`SALES`] `width` by `height` on a stoatty of protocol 13 with
-/// the minimap in `mode`, beside the receiver of the frames the app sends
-/// the terminal.
+/// The diff of `file`, as [`grid_in`] stages it, `width` by `height` on a
+/// stoatty of protocol 13 with the minimap in `mode`, beside the receiver of
+/// the frames the app sends the terminal.
 fn diff_on_stoatty(
+    file: (&str, &str, &str),
     width: u16,
     height: u16,
     mode: MinimapMode,
@@ -756,7 +757,7 @@ fn diff_on_stoatty(
     h.stoat.set_apc_tx(tx);
     h.stoat.stoatty_protocol = 13;
     h.stoat.settings.editor_minimap = Some(mode);
-    let mut h = grid_in(h, SALES_FILE);
+    let mut h = grid_in(h, file);
     toggle(&mut h);
     (h, rx)
 }
@@ -815,6 +816,27 @@ fn board_bars(h: &TestHarness) -> Vec<Vec<MinimapRun>> {
             5 | 15 => bar(h, 108, EdgeClass::Removed),
             20 | 21 => bar(h, 108, EdgeClass::Added),
             _ => bar(h, 96, EdgeClass::DiffText),
+        })
+        .collect()
+}
+
+/// The strip lines of a Structured Diff that shows `count` rows, every bar 85
+/// percent of the strip. The rows in `changed`, `removed`, and `added` take
+/// their colors and the rest the diff gray.
+fn tree_bars(
+    h: &TestHarness,
+    count: usize,
+    [changed, removed, added]: [&[usize]; 3],
+) -> Vec<Vec<MinimapRun>> {
+    (0..count)
+        .map(|row| {
+            let class = match row {
+                _ if changed.contains(&row) => EdgeClass::Modified,
+                _ if removed.contains(&row) => EdgeClass::Removed,
+                _ if added.contains(&row) => EdgeClass::Added,
+                _ => EdgeClass::DiffText,
+            };
+            bar(h, 102, class)
         })
         .collect()
 }
@@ -3483,7 +3505,7 @@ fn a_strip_under_the_tab_bar_rises_into_the_islands_reach() {
 /// strip holds the bars of the board's 22 pairs in row order.
 #[test]
 fn the_strip_holds_twenty_two_lines_for_the_board_s_file() {
-    let (mut h, mut rx) = diff_on_stoatty(160, 40, MinimapMode::PerPane);
+    let (mut h, mut rx) = diff_on_stoatty(SALES_FILE, 160, 40, MinimapMode::PerPane);
     let commands = frame(&mut h, &mut rx);
     let strip = strip_rect(&h).expect("a strip");
 
@@ -3500,7 +3522,7 @@ fn the_strip_holds_twenty_two_lines_for_the_board_s_file() {
 /// lines past the last of them.
 #[test]
 fn a_landed_read_replaces_the_strip_s_lines() {
-    let (mut h, mut rx) = diff_on_stoatty(160, 40, MinimapMode::PerPane);
+    let (mut h, mut rx) = diff_on_stoatty(SALES_FILE, 160, 40, MinimapMode::PerPane);
     let mut commands = frame(&mut h, &mut rx);
     set_text(&h, SALES_HEAD);
     h.settle();
@@ -3517,7 +3539,7 @@ fn a_landed_read_replaces_the_strip_s_lines() {
 /// 580 rows to HEAD's 20 take two slices.
 #[test]
 fn a_long_diff_keeps_frames_coming_until_its_strip_fills() {
-    let (mut h, mut rx) = diff_on_stoatty(160, 40, MinimapMode::PerPane);
+    let (mut h, mut rx) = diff_on_stoatty(SALES_FILE, 160, 40, MinimapMode::PerPane);
     let _ = frame(&mut h, &mut rx);
     set_text(&h, &long_sales());
     h.settle();
@@ -3544,7 +3566,7 @@ fn a_long_diff_keeps_frames_coming_until_its_strip_fills() {
 /// of its own, so the diff's strip still holds the bars of its pairs.
 #[test]
 fn a_panel_over_a_table_diff_leaves_its_strip_s_lines() {
-    let (mut h, mut rx) = diff_on_stoatty(160, 40, MinimapMode::PerPane);
+    let (mut h, mut rx) = diff_on_stoatty(SALES_FILE, 160, 40, MinimapMode::PerPane);
     let mut commands = frame(&mut h, &mut rx);
     h.type_text(":git status");
     h.type_keys("enter");
@@ -3557,6 +3579,26 @@ fn a_panel_over_a_table_diff_leaves_its_strip_s_lines() {
             strip_lines(&h, &commands)
         ),
         (true, board_bars(&h)),
+    );
+}
+
+/// A Structured Diff's strip holds a line per row its body shows, the closed
+/// fold as one, and Enter on the fold sends a line for each of its six rows.
+#[test]
+fn an_opened_fold_adds_its_rows_to_the_strip() {
+    let (mut h, mut rx) = diff_on_stoatty(SETTINGS_FILE, 160, 40, MinimapMode::PerPane);
+    let mut commands = frame(&mut h, &mut rx);
+    let closed = strip_lines(&h, &commands);
+    h.type_keys("5 j Enter");
+    h.settle();
+    commands.extend(frame(&mut h, &mut rx));
+
+    assert_eq!(
+        (closed, strip_lines(&h, &commands)),
+        (
+            tree_bars(&h, 18, [&[3, 8, 13, 15], &[9, 16], &[10, 14]]),
+            tree_bars(&h, 23, [&[3, 13, 18, 20], &[14, 21], &[15, 19]]),
+        ),
     );
 }
 
@@ -3605,7 +3647,7 @@ fn the_status_row_splits_at_the_body_s_divider() {
 /// nothing moves, and follows the scroll once the cursor moves past the last.
 #[test]
 fn the_thumb_follows_the_scroll() {
-    let (mut h, mut rx) = diff_on_stoatty(160, 12, MinimapMode::PerPane);
+    let (mut h, mut rx) = diff_on_stoatty(SALES_FILE, 160, 12, MinimapMode::PerPane);
     let first = thumbs(&frame(&mut h, &mut rx));
     let steady = thumbs(&frame(&mut h, &mut rx));
     h.type_keys("G");
@@ -3629,7 +3671,7 @@ fn the_thumb_follows_the_scroll() {
 /// places the thumb over the pairs the body shows.
 #[test]
 fn the_band_shows_a_focused_table_diff_s_strip() {
-    let (mut h, mut rx) = diff_on_stoatty(160, 40, MinimapMode::Single);
+    let (mut h, mut rx) = diff_on_stoatty(SALES_FILE, 160, 40, MinimapMode::Single);
     let commands = frame(&mut h, &mut rx);
     let band = h.stoat.single_minimap_rect.expect("the band");
     let rows = u32::from(place(&h).2) * 256;
@@ -3647,7 +3689,7 @@ fn the_band_shows_a_focused_table_diff_s_strip() {
 /// its place puts the thumb back over the same pairs.
 #[test]
 fn a_diff_that_opens_again_places_its_thumb_again() {
-    let (mut h, mut rx) = diff_on_stoatty(160, 40, MinimapMode::PerPane);
+    let (mut h, mut rx) = diff_on_stoatty(SALES_FILE, 160, 40, MinimapMode::PerPane);
     let opened = frame(&mut h, &mut rx);
     let store = strip_store(&h);
     toggle(&mut h);

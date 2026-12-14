@@ -1,11 +1,12 @@
-//! The minimap strip of a Table Diff, one line per row pair.
+//! The minimap strip of a data diff, one line per row the body shows.
 //!
-//! Each pair draws as one bar from the strip's left edge, in the color and at
-//! the length the TableDiff board gives the bar of a pair that changes that
-//! way. The strip keeps one line per pair at any length. The terminal slides
-//! it over a diff longer than the strip, as it slides the git status modal's
-//! strip, so no band of pairs folds into one strip row and no Coverage Rail
-//! stands beside it.
+//! A Table Diff's row is a row pair, and a Structured Diff's is a shown row
+//! with each closed fold as one. Each row draws as one bar from the strip's
+//! left edge, in the color and at the length the TableDiff or the StructDiff
+//! board gives the bar of a row that changes that way. The strip keeps one
+//! line per row at any length. The terminal slides it over a diff longer than
+//! the strip, as it slides the git status modal's strip, so no band of rows
+//! folds into one strip row and no Coverage Rail stands beside it.
 
 use super::{
     ClassTable, EdgeClass, LineRuns, MAX_COLUMNS, SYNC_BUDGET, SYNC_SLICE,
@@ -14,7 +15,7 @@ use super::{
 };
 use crate::{
     app::Stoat,
-    data_diff::{DataDiffId, DataDiffState, StripMark},
+    data_diff::{DataDiffBody, DataDiffId, DataDiffState, StripMark},
     pool_state::non_pane_pool,
     workspace::WorkspaceId,
 };
@@ -33,11 +34,15 @@ const TABLE_BAR_COLUMNS: [u32; 3] = [
     MAX_COLUMNS * 9 / 10,
 ];
 
-/// The minimap strip of one data diff, kept in step with the diff's pairs.
+/// The columns of a Structured Diff's bars, 85 percent of the strip for every
+/// row as the StructDiff board draws them.
+const TREE_BAR_COLUMNS: [u32; 3] = [MAX_COLUMNS * 17 / 20; 3];
+
+/// The minimap strip of one data diff, kept in step with the diff's rows.
 ///
-/// The terminal holds `held` lines. A landed read or a new class table starts
-/// a pass that sends every pair a slice at a time under the sync budget. The
-/// pass ends by cutting the held lines past the last pair.
+/// The terminal holds `held` lines. A landed read, an opened fold, or a new
+/// class table starts a pass that sends every row a slice at a time under the
+/// sync budget. The pass ends by cutting the held lines past the last row.
 pub struct DataDiffStrip {
     content_id: u32,
     /// Time one sync spends building lines before it leaves the rest of a pass
@@ -48,8 +53,8 @@ pub struct DataDiffStrip {
     key: Option<(u64, u64)>,
     /// The lines the terminal holds.
     held: u32,
-    /// The first pair the pass in flight has not sent yet, or `None` once the
-    /// held lines show the pairs.
+    /// The first row the pass in flight has not sent yet, or `None` once the
+    /// held lines show the rows.
     next: Option<u32>,
     /// The strip that the diff's last thumb went on, or `None` before its
     /// first.
@@ -74,17 +79,17 @@ impl DataDiffStrip {
         self.content_id
     }
 
-    /// Whether the last sync left pairs of a pass unsent.
+    /// Whether the last sync left rows of a pass unsent.
     pub fn build_pending(&self) -> bool {
         self.next.is_some()
     }
 }
 
-/// The minimap lines of the pairs `marks` holds, one per pair.
+/// The minimap lines of the rows `marks` holds, one per row.
 ///
-/// Each line is one bar from column 0 at full weight. An unchanged pair's bar
-/// runs `widths[0]` columns in the diff text's gray and a changed pair's
-/// `widths[1]` in the modified color. A pair that one version lacks runs
+/// Each line is one bar from column 0 at full weight. An unchanged row's bar
+/// runs `widths[0]` columns in the diff text's gray and a changed row's
+/// `widths[1]` in the modified color. A row that one version lacks runs
 /// `widths[2]` in the added or the removed color.
 pub fn mark_lines(marks: &[StripMark], widths: [u32; 3], table: &ClassTable) -> Vec<LineRuns> {
     marks
@@ -106,10 +111,10 @@ pub fn mark_lines(marks: &[StripMark], widths: [u32; 3], table: &ClassTable) -> 
 }
 
 /// Bring the strip of each data diff of workspace `ws_id` in step with the
-/// diff's pairs, and append the splices to `out`.
+/// diff's rows, and append the splices to `out`.
 ///
 /// The strip of a diff that closed drops its store. Every other strip runs a
-/// pass once its diff's read lands or the class table moves.
+/// pass once its diff's read lands, a fold opens, or the class table moves.
 pub(crate) fn sync_data_diff_strips(stoat: &mut Stoat, ws_id: WorkspaceId, out: &mut Vec<u8>) {
     let weighted = stoat.stoatty_protocol >= WEIGHTED_RUN_PROTOCOL;
     let Stoat {
@@ -146,11 +151,11 @@ pub(crate) fn sync_data_diff_strips(stoat: &mut Stoat, ws_id: WorkspaceId, out: 
 }
 
 /// Place the thumb of data diff `id` in workspace `ws_id` on strip
-/// `strip_id`, over the pairs that the diff's last paint showed.
+/// `strip_id`, over the rows that the diff's last paint showed.
 ///
 /// The thumb passes the change gate the editor thumbs pass, under a pool id of
 /// its own. The first thumb a diff places on a strip skips the gate. A strip
-/// that showed another diff's thumb over the same pairs would hold it back
+/// that showed another diff's thumb over the same rows would hold it back
 /// otherwise, though the terminal retired that thumb once the scene stopped
 /// declaring the strip.
 pub(crate) fn emit_data_diff_thumb(
@@ -187,15 +192,15 @@ pub(crate) fn emit_data_diff_thumb(
     );
 }
 
-/// Run `strip`'s pass over the pairs of `state`, and append its splices to
+/// Run `strip`'s pass over the rows of `state`, and append its splices to
 /// `out`.
 ///
-/// A pass starts at pair 0 when the diff's rows version or the class table's
+/// A pass starts at row 0 when the diff's rows version or the class table's
 /// version differs from the strip's last pass. Each slice of at most
-/// [`SYNC_SLICE`] pairs replaces the held lines it lands on and extends them
+/// [`SYNC_SLICE`] rows replaces the held lines it lands on and extends them
 /// past their end. A pass leaves the rest for the next sync once `spent`
 /// answers true after a slice, and ends by cutting the held lines past the
-/// last pair.
+/// last row.
 fn sync_strip(
     strip: &mut DataDiffStrip,
     state: &DataDiffState,
@@ -214,6 +219,12 @@ fn sync_strip(
     };
 
     let marks = state.strip_marks();
+    let widths = match &state.body {
+        DataDiffBody::Tree(_) => TREE_BAR_COLUMNS,
+        DataDiffBody::Table(_) | DataDiffBody::Pending | DataDiffBody::Failed(_) => {
+            TABLE_BAR_COLUMNS
+        },
+    };
     let target = u32::try_from(marks.len()).unwrap_or(u32::MAX);
     let content_id = strip.content_id;
     let mut send = |start: u32, removed: u32, lines: Vec<LineRuns>| {
@@ -233,7 +244,7 @@ fn sync_strip(
         let end = row.saturating_add(SYNC_SLICE).min(target);
         if end > row {
             let removed = (end - row).min(strip.held.saturating_sub(row));
-            let lines = mark_lines(&marks[row as usize..end as usize], TABLE_BAR_COLUMNS, table);
+            let lines = mark_lines(&marks[row as usize..end as usize], widths, table);
             send(row, removed, lines);
             strip.held = strip.held - removed + (end - row);
         }
