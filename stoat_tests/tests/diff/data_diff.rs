@@ -1,5 +1,9 @@
 use crossterm::event::{MouseButton, MouseEventKind};
-use ratatui::{buffer::Buffer, layout::Rect, style::Color};
+use ratatui::{
+    buffer::Buffer,
+    layout::Rect,
+    style::{Color, Modifier},
+};
 use std::{
     ops::Range,
     path::{Path, PathBuf},
@@ -77,6 +81,19 @@ const ROW_ADDED: [u8; 3] = [0x17, 0x21, 0x19];
 
 /// The TableDiff board's key chip fill.
 const KEY_CHIP: [u8; 3] = [0x1b, 0x2a, 0x2d];
+
+/// The StructDiff board's token colors, which ermine_night gives a data
+/// file's key quotes, keys, punctuation, string quotes, strings, numbers, and
+/// literals, in that order.
+const TOKENS: [[u8; 3]; 7] = [
+    [0x4d, 0x6a, 0x94],
+    [0x7f, 0xb0, 0xff],
+    [0x7c, 0x83, 0x90],
+    [0x5f, 0x8a, 0x5c],
+    [0x8f, 0xd1, 0x8a],
+    [0xf2, 0xa8, 0x69],
+    [0xc5, 0x9a, 0xf0],
+];
 
 /// A text run of a harness's scene as the cell it starts in, its scale, its
 /// color, and its text.
@@ -500,10 +517,31 @@ fn sales_diff_in_pixels_at(h: TestHarness) -> TestHarness {
     diff_in(h, SALES_FILE)
 }
 
+/// [`settings_diff`] in a [`pixel_harness`] under ermine_night, where the
+/// diff draws at the StructDiff board's pixel sizes.
+fn settings_diff_in_pixels() -> TestHarness {
+    diff_in(pixel_harness(160, 40, ""), SETTINGS_FILE)
+}
+
 /// The area of `h`'s focused pane.
 fn focused_area(h: &TestHarness) -> Rect {
     let panes = &h.stoat.active_workspace().panes;
     panes.pane(panes.focus()).area
+}
+
+/// The rows of the focused pane's cells that a fresh frame of `h` writes
+/// anything but blanks in.
+fn written_rows(h: &mut TestHarness) -> Vec<String> {
+    let area = focused_area(h);
+    let buf = h.stoat.render();
+    (area.top()..area.bottom())
+        .map(|y| {
+            (area.left()..area.right())
+                .map(|x| buf[(x, y)].symbol())
+                .collect::<String>()
+        })
+        .filter(|row| !row.trim().is_empty())
+        .collect()
 }
 
 /// The px of a cell of `h`'s terminal, across then down.
@@ -665,6 +703,35 @@ fn marks(h: &TestHarness, area: Rect) -> Marks {
 /// The RGB foreground of `scope` in `h`'s theme.
 fn fg(h: &TestHarness, scope: &str) -> [u8; 3] {
     style_rgb(h.stoat.theme.get(scope).fg).expect("an RGB foreground")
+}
+
+/// Each tint of a Structured Diff in `m` on the rows whose tops stand at
+/// `rows` px, in the order the diff draws them.
+///
+/// A tint reads as its row's top, its px from its half's left, its width, its
+/// height, its corner radius, and its color, which a removed tint takes on
+/// the base half and an added one on the working half.
+fn tints_on(m: &Marks, rows: &[i32]) -> Vec<(i32, i32, i32, i32, u8, [u8; 3])> {
+    let working = (m.size[0] - 1) / 2 + 1;
+    m.bars
+        .iter()
+        .filter(|bar| rows.contains(&bar.y))
+        .filter_map(|bar| {
+            let half = match bar.color {
+                CELL_REMOVED => 0,
+                CELL_ADDED => working,
+                _ => return None,
+            };
+            Some((
+                bar.y,
+                bar.x - half,
+                bar.width,
+                bar.height,
+                bar.radius,
+                bar.color,
+            ))
+        })
+        .collect()
 }
 
 /// [`drawn_diff`] with the minimap in `mode`.
@@ -2168,30 +2235,455 @@ fn a_narrow_structured_diff_draws_the_working_side() {
     );
 }
 
-/// A structured file's diff paints in cells on a terminal that draws a Table
-/// Diff in pixels.
+/// In cells each token draws in its kind's color, and a changed value keeps
+/// its tokens' colors over the tint's fill.
 #[test]
-fn a_structured_diff_paints_in_cells_on_a_pixel_terminal() {
-    let mut h = diff_in(pixel_harness(160, 40, ""), SETTINGS_FILE);
-    let area = focused_area(&h);
-    let buf = h.stoat.render();
-    let row = |y: u16| {
-        let cells: String = (area.left()..area.right())
-            .map(|x| buf[(x, y)].symbol())
-            .collect();
-        words(&cells)
+fn a_cell_row_draws_its_tokens_over_their_tints() {
+    let mut h = pixel_harness(160, 40, "");
+    h.stoat.stoatty = false;
+    let mut h = diff_in(h, SETTINGS_FILE);
+    let rows = rows_with(&mut h, "line_numbers");
+    let [(y, row)] = rows.as_slice() else {
+        panic!("one row holds the key: {rows:?}");
+    };
+    let start = row.chars().position(|c| c == '"').expect("the key's quote");
+    let rgb = |[r, g, b]: [u8; 3]| Color::Rgb(r, g, b);
+    let [key_quote, key, punct, string_quote, string, ..] = TOKENS.map(rgb);
+    let [text, tint] = [fg(&h, scope::UI_TEXT), CELL_REMOVED].map(rgb);
+
+    let buf = h.rendered_buffer();
+    let column = |at: usize| u16::try_from(at).expect("a column");
+    let mut cells: Vec<(Color, bool)> = (start..start + "\"line_numbers\": \"absolute\",".len())
+        .map(|x| {
+            let cell = &buf[(column(x), column(*y))];
+            (cell.fg, cell.bg == tint)
+        })
+        .collect();
+    cells.dedup();
+
+    assert_eq!(
+        cells,
+        [
+            (key_quote, false),
+            (key, false),
+            (key_quote, false),
+            (punct, false),
+            (text, false),
+            (string_quote, true),
+            (string, true),
+            (string_quote, true),
+            (punct, false),
+        ],
+    );
+}
+
+/// A Structured Diff on a terminal that draws pixel rows draws every mark as
+/// a bar or a run, so the frame's cells under the pane stay blank.
+#[test]
+fn a_structured_diff_on_a_pixel_terminal_writes_no_cell() {
+    let written = written_rows(&mut settings_diff_in_pixels());
+    assert_eq!(written, Vec::<String>::new());
+}
+
+/// From the Island's top, the strip fills 24 px with the Structured Diff's
+/// words on it and its 1 px rule after it, and the divider parts the halves
+/// down the whole Island. The first row stands at 29 px with each half's 1 px
+/// rule 45 px in, and the body takes the 18 px rows that fit whole under it.
+#[test]
+fn the_first_row_stands_29_px_below_the_island_top() {
+    let h = settings_diff_in_pixels();
+    let m = marks(&h, focused_area(&h));
+    let [width, height] = m.size;
+    let working = (width - 1) / 2 + 1;
+    let boxes = |color: [u8; 3]| -> Vec<_> {
+        m.bars
+            .iter()
+            .filter(|bar| bar.color == color && bar.hatch.is_none() && bar.y < 29 + 18)
+            .map(|bar| (bar.x, bar.y, bar.width, bar.height, bar.radius, bar.corners))
+            .collect()
     };
 
     assert_eq!(
-        [row(area.y), row(area.y + 4)],
+        (
+            [STRIP, STRIP_RULE, HAIRLINE].map(boxes),
+            m.texts_on(3),
+            m.texts_on(29),
+            i32::from(place(&h).2),
+        ),
+        (
+            [
+                vec![(0, 0, width, 24, 6, 3)],
+                vec![
+                    (0, 24, width, 1, 0, 0),
+                    (45, 29, 1, 18, 0, 0),
+                    (working + 45, 29, 1, 18, 0, 0),
+                ],
+                vec![(working - 1, 0, 1, height, 0, 0)],
+            ],
+            vec![
+                "arrays matched on",
+                "role",
+                "+2 keys",
+                "\u{2212}2 keys",
+                "~2 values",
+                "config/",
+                "settings",
+                ".json",
+            ],
+            vec!["1", "{", "1", "{"],
+            (height - 29) / 18,
+        ),
+    );
+}
+
+/// Each half numbers its lines in small type flush right 37 px from the
+/// half's left, muted but on the cursor's row.
+#[test]
+fn the_line_numbers_end_at_37_px_and_light_on_the_cursor_row() {
+    let h = settings_diff_in_pixels();
+    let m = marks(&h, focused_area(&h));
+    let working = (m.size[0] - 1) / 2 + 1;
+    let small = h.stoat.theme.type_scale(TypeRole::Small);
+    let [text, muted] = [scope::UI_TEXT, scope::UI_TEXT_MUTED].map(|scope| fg(&h, scope));
+    let numbers: Vec<_> = m
+        .runs
+        .iter()
+        .filter(|run| (29..29 + 18 * 2).contains(&run.y))
+        .filter(|run| run.x < 45 || (working..working + 45).contains(&run.x))
+        .map(|run| (run.text.as_str(), run.end, run.scale, run.color))
+        .collect();
+
+    assert_eq!(
+        numbers,
         [
-            "arrays matched on role +2 keys \u{2212}2 keys ~2 values \u{2502} config/settings.json"
-                .to_string(),
-            "\u{258c} 4\u{2502} \"line_numbers\": \"absolute\", \u{2502}\u{258c} 4\u{2502} \
-             \"line_numbers\": \"relative\","
-                .to_string(),
+            ("1", 37, small, text),
+            ("1", working + 37, small, text),
+            ("2", 37, small, muted),
+            ("2", working + 37, small, muted),
         ],
     );
+}
+
+/// A changed value tints its own bytes on each half, 18 px tall with 2 px
+/// corners, from 54 px plus the advance of the chars before it and as wide as
+/// its chars, each 9 px at the body size.
+#[test]
+fn a_changed_value_is_tinted_under_its_bytes_alone() {
+    let h = settings_diff_in_pixels();
+    let m = marks(&h, focused_area(&h));
+    let [line_4, line_14] = [3, 8].map(|shown| 29 + 18 * shown);
+
+    assert_eq!(
+        tints_on(&m, &[line_4, line_14]),
+        [
+            (line_4, 54 + 9 * 20, 9 * 10, 18, 2, CELL_REMOVED),
+            (line_4, 54 + 9 * 20, 9 * 10, 18, 2, CELL_ADDED),
+            (line_14, 54 + 9 * 34, 9, 18, 2, CELL_REMOVED),
+            (line_14, 54 + 9 * 34, 9, 18, 2, CELL_ADDED),
+        ],
+    );
+}
+
+/// A comma that moves to another line tints one char on the side that holds
+/// it, the working line that gains it and the base line that loses it.
+#[test]
+fn a_moved_comma_is_tinted_on_its_side() {
+    let h = settings_diff_in_pixels();
+    let m = marks(&h, focused_area(&h));
+    let [working_18, base_19] = [13, 15].map(|shown| 29 + 18 * shown);
+
+    assert_eq!(
+        tints_on(&m, &[working_18, base_19]),
+        [
+            (working_18, 54 + 9 * 29, 9, 18, 2, CELL_ADDED),
+            (base_19, 54 + 9 * 3, 9, 18, 2, CELL_REMOVED),
+        ],
+    );
+}
+
+/// Each token draws in the board's color for its kind, on a removed row as on
+/// any other, and the blanks between tokens draw nothing.
+#[test]
+fn tokens_draw_in_the_board_colors() {
+    let h = settings_diff_in_pixels();
+    let m = marks(&h, focused_area(&h));
+    let base_text = |shown: i32| {
+        m.on_line(29 + 18 * shown)
+            .into_iter()
+            .filter(|run| (54..(m.size[0] - 1) / 2).contains(&run.x))
+            .map(|run| (run.text.as_str(), run.color))
+            .collect::<Vec<_>>()
+    };
+    let [key_quote, key, punct, string_quote, string, number, literal] = TOKENS;
+    let keyed = |name| {
+        [
+            ("\"", key_quote),
+            (name, key),
+            ("\"", key_quote),
+            (":", punct),
+        ]
+    };
+
+    assert_eq!(
+        [base_text(1), base_text(4), base_text(16)],
+        [
+            vec![
+                ("\"", key_quote),
+                ("theme", key),
+                ("\"", key_quote),
+                (":", punct),
+                ("\"", string_quote),
+                ("ermine_night", string),
+                ("\"", string_quote),
+                (",", punct),
+            ],
+            [&keyed("tab_width")[..], &[("4", number), (",", punct)]].concat(),
+            [&keyed("telemetry")[..], &[("false", literal)]].concat(),
+        ],
+    );
+}
+
+/// A closed fold hatches both halves of its row and writes its words in muted
+/// caption type 60 px into each half.
+#[test]
+fn the_fold_row_writes_its_caption_60_px_in() {
+    let h = settings_diff_in_pixels();
+    let m = marks(&h, focused_area(&h));
+    let [width, _] = m.size;
+    let working = (width - 1) / 2 + 1;
+    let row = 29 + 18 * 5;
+    let hatched: Vec<_> = m
+        .bars
+        .iter()
+        .filter_map(|bar| Some((bar.y, bar.x, bar.width, bar.color, bar.hatch?)))
+        .filter(|&(y, ..)| y == row)
+        .collect();
+    let words: Vec<_> = m
+        .on_line(row)
+        .into_iter()
+        .map(|run| (run.text.as_str(), run.x, run.scale, run.color))
+        .collect();
+    let caption = h.stoat.theme.type_scale(TypeRole::Caption);
+    let muted = fg(&h, scope::UI_TEXT_MUTED);
+    let label = "\u{22ef} 6 unchanged keys \u{b7} 6\u{2013}11";
+
+    assert_eq!(
+        (hatched, words),
+        (
+            vec![
+                (row, 0, working - 1, ISLAND, STRIP),
+                (row, working, width - working, ISLAND, STRIP),
+            ],
+            vec![
+                (label, 60, caption, muted),
+                (label, working + 60, caption, muted)
+            ],
+        ),
+    );
+}
+
+/// A pane too narrow for two halves draws one column across its Island, each
+/// row's working line or a removed line's base line, and a fold's working
+/// words.
+#[test]
+fn a_narrow_pixel_structured_diff_draws_one_column() {
+    let h = diff_in(pixel_harness(80, 40, ""), SETTINGS_FILE);
+    let m = marks(&h, focused_area(&h));
+    let [width, _] = m.size;
+    let row = |shown: i32| 29 + 18 * shown;
+    let filled = |color: [u8; 3]| -> Vec<_> {
+        m.bars
+            .iter()
+            .filter(|bar| bar.color == color)
+            .map(|bar| (bar.y, bar.x, bar.width, bar.hatch.is_some()))
+            .collect()
+    };
+    let numbers: Vec<String> = m
+        .runs
+        .iter()
+        .filter(|run| run.y >= 29 && run.x < 45)
+        .map(|run| run.text.clone())
+        .collect();
+    let lines = [
+        1, 2, 3, 4, 5, 12, 13, 14, 15, 15, 16, 17, 18, 19, 20, 20, 21,
+    ];
+
+    assert_eq!(
+        (
+            [ISLAND, ROW_REMOVED, ROW_ADDED, HAIRLINE].map(filled),
+            numbers,
+            m.texts_on(row(5)),
+        ),
+        (
+            [
+                vec![(row(5), 0, width, true)],
+                vec![(row(9), 0, width, false), (row(16), 0, width, false)],
+                vec![(row(10), 0, width, false), (row(14), 0, width, false)],
+                vec![],
+            ],
+            lines.map(|line: u32| line.to_string()).to_vec(),
+            vec!["\u{22ef} 6 unchanged keys \u{b7} 6\u{2013}11"],
+        ),
+    );
+}
+
+/// A row that one side lacks hatches that side's half, and the other half
+/// fills its row in the removed or the added surface.
+#[test]
+fn a_one_sided_row_faces_a_hatched_half_in_pixels() {
+    let h = settings_diff_in_pixels();
+    let m = marks(&h, focused_area(&h));
+    let [width, _] = m.size;
+    let (half, working) = ((width - 1) / 2, (width - 1) / 2 + 1);
+    let row = |shown: i32| 29 + 18 * shown;
+    let filled = |color: [u8; 3]| -> Vec<_> {
+        m.bars
+            .iter()
+            .filter(|bar| bar.color == color && bar.y != row(5))
+            .map(|bar| (bar.y, bar.x, bar.width, bar.hatch.is_some()))
+            .collect()
+    };
+    let base = |shown: i32, hatched: bool| (row(shown), 0, half, hatched);
+    let work = |shown: i32, hatched: bool| (row(shown), working, width - working, hatched);
+
+    assert_eq!(
+        [ISLAND, ROW_REMOVED, ROW_ADDED].map(filled),
+        [
+            vec![
+                work(9, true),
+                base(10, true),
+                base(14, true),
+                work(16, true)
+            ],
+            vec![base(9, false), base(16, false)],
+            vec![work(10, false), work(14, false)],
+        ],
+    );
+}
+
+/// Each changed half leads with its 3 px lane bar 4 px in, red on the base
+/// half and green on the working one, and a half that matches the other
+/// draws none.
+#[test]
+fn each_changed_half_leads_with_its_lane_bar() {
+    let h = settings_diff_in_pixels();
+    let m = marks(&h, focused_area(&h));
+    let working = (m.size[0] - 1) / 2 + 1;
+    let lanes = |scope: &str, left: i32, rows: &[i32]| {
+        let color = fg(&h, scope);
+        let found: Vec<_> = m
+            .bars
+            .iter()
+            .filter(|bar| bar.color == color)
+            .map(|bar| (bar.x, bar.y, bar.width, bar.height))
+            .collect();
+        let expected: Vec<_> = rows
+            .iter()
+            .map(|shown| (left + 4, 29 + 18 * shown, 3, 18))
+            .collect();
+        (found, expected)
+    };
+
+    let (deleted, base) = lanes(scope::DIFF_DELETED, 0, &[3, 8, 9, 13, 15, 16]);
+    let (added, work) = lanes(scope::DIFF_ADDED, working, &[3, 8, 10, 13, 14, 15]);
+    assert_eq!((deleted, added), (base, work));
+}
+
+/// The cursor on a fold lights its words on both halves.
+#[test]
+fn the_cursor_on_a_pixel_fold_lights_its_words() {
+    let mut h = settings_diff_in_pixels();
+    h.type_keys("5 j");
+    h.snapshot();
+    let m = marks(&h, focused_area(&h));
+    let colors: Vec<[u8; 3]> = m
+        .on_line(29 + 18 * 5)
+        .into_iter()
+        .map(|run| run.color)
+        .collect();
+
+    assert_eq!(colors, [fg(&h, scope::UI_TEXT); 2]);
+}
+
+/// The body takes the rows whose 18 px fit whole in the Island under its
+/// 29 px top at any cell height, and records their count as the diff's
+/// viewport.
+#[test]
+fn the_tree_body_takes_the_rows_that_fit_the_island() {
+    let mut h = pixel_harness(160, 20, "");
+    h.stoat.cell_pixels = Some((9, 16));
+    let h = diff_in(h, SETTINGS_FILE);
+    let [left, top, width, height] = island(&h, focused_area(&h));
+    let mut tops: Vec<i32> = screen_runs(&h)
+        .into_iter()
+        .map(|run| (run.x - left, run.y - top))
+        .filter(|&(x, y)| (0..width).contains(&x) && (29..height).contains(&y))
+        .map(|(_, y)| y)
+        .collect();
+    tops.dedup();
+    let rows: Vec<i32> = (0..14).map(|row| 29 + 18 * row).collect();
+
+    assert_eq!((height, place(&h).2, tops), (298, 14, rows));
+}
+
+/// A tint wider than its half's room ends with the last char the half draws,
+/// as the line's text does, short of the divider.
+#[test]
+fn a_long_tint_ends_with_the_chars_its_half_draws() {
+    let long = "x".repeat(200);
+    let head = format!("{{\"a\": \"{long}\"}}\n");
+    let work = format!("{{\"a\": \"{long}y\"}}\n");
+    let h = diff_in(pixel_harness(160, 40, ""), ("data/a.json", &head, &work));
+    let m = marks(&h, focused_area(&h));
+    let [width, _] = m.size;
+    let half = (width - 1) / 2;
+    let text_end = 54 + 9 * ((half - 54) / 9);
+    let base_end = m
+        .on_line(29)
+        .into_iter()
+        .filter(|run| run.x < half)
+        .map(|run| run.end)
+        .max();
+
+    assert_eq!(
+        (tints_on(&m, &[29]).first().copied(), base_end),
+        (
+            Some((29, 54 + 9 * 6, text_end - 54 - 9 * 6, 18, 2, CELL_REMOVED)),
+            Some(text_end),
+        ),
+    );
+}
+
+/// A theme whose tint has no fill colors a changed value's text in the
+/// tint's color and weight instead, so the change still shows in cells.
+#[test]
+fn a_tint_with_no_fill_colors_its_text() {
+    let mut h = TestHarness::with_size(160, 40);
+    h.stoat.stoatty = false;
+    h.stoat.theme = {
+        let (config, _) = stoat_config::parse(DEFAULT_KEYMAP);
+        Theme::from_config(&config.expect("the config parses"), "default_dark")
+            .expect("the theme loads")
+            .into()
+    };
+    let mut h = diff_in(h, SETTINGS_FILE);
+    let rows = rows_with(&mut h, "line_numbers");
+    let [(y, row)] = rows.as_slice() else {
+        panic!("one row holds the key: {rows:?}");
+    };
+    let start = row.chars().position(|c| c == 'a').expect("the value");
+    let column = |at: usize| u16::try_from(at).expect("a column");
+    let tint = h.stoat.theme.get(scope::DIFF_DATA_CELL_REMOVED);
+
+    let buf = h.rendered_buffer();
+    let mut cells: Vec<(Color, bool)> = (start - 1..start + "absolute\"".len())
+        .map(|x| {
+            let cell = &buf[(column(x), column(*y))];
+            (cell.fg, cell.modifier.contains(Modifier::BOLD))
+        })
+        .collect();
+    cells.dedup();
+    assert_eq!(cells, [(tint.fg.expect("a tint color"), true)]);
 }
 
 /// A tab runs to its next stop, four columns past the line's start, in blanks.
@@ -2214,6 +2706,26 @@ fn a_tab_runs_to_its_next_stop() {
     assert_eq!(
         (blanks, keys),
         ("    ".to_string(), vec![11, usize::from(divider) + 12]),
+    );
+}
+
+/// A tab after a token runs to the next stop past the token, so the value
+/// after the tab stands on that stop.
+#[test]
+fn a_tab_after_a_token_runs_to_its_next_stop() {
+    let file = ("data/t.json", "{\"ab\":\t7}\n", "{\"ab\":\t8}\n");
+    let mut h = grid_in(TestHarness::with_size(160, 40), file);
+    toggle(&mut h);
+    let rows = rows_with(&mut h, "\"ab\"");
+    let [(_, row)] = rows.as_slice() else {
+        panic!("one row holds the key: {rows:?}");
+    };
+    let divider = review::diff_divider_x(focused_area(&h)).expect("two halves");
+    let column = |value: char| row.chars().position(|c| c == value);
+
+    assert_eq!(
+        (column('7'), column('8')),
+        (Some(15), Some(usize::from(divider) + 16)),
     );
 }
 
@@ -2564,18 +3076,7 @@ fn the_ordinals_draw_at_the_small_size_and_end_at_37_px() {
 /// under the pane stay blank.
 #[test]
 fn no_cell_is_written_under_the_surface() {
-    let mut h = sales_diff_in_pixels();
-    let area = focused_area(&h);
-    let buf = h.stoat.render();
-    let written: Vec<String> = (area.top()..area.bottom())
-        .map(|y| {
-            (area.left()..area.right())
-                .map(|x| buf[(x, y)].symbol())
-                .collect::<String>()
-        })
-        .filter(|row| !row.trim().is_empty())
-        .collect();
-
+    let written = written_rows(&mut sales_diff_in_pixels());
     assert_eq!(written, Vec::<String>::new());
 }
 
