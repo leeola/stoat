@@ -1142,8 +1142,9 @@ fn a_lone_record_draws_under_its_own_root_row() {
 }
 
 /// A YAML stream's tree has no root row, so its first document draws on the
-/// body's first row at the path column's first cell, each labeled U+2014.
-/// No Path Column reads a stream, so a key one document lacks draws no note.
+/// body's first row at the path column's first cell, each labeled U+2014 and
+/// typed by its place in the stream. No Path Column reads a stream, so a key
+/// one document lacks draws no note.
 #[test]
 fn a_yaml_stream_draws_its_documents_on_the_first_body_row() {
     let h = shown_in_cells("ci.yaml", "a: 1\n---\nb: 2\n");
@@ -1151,10 +1152,10 @@ fn a_yaml_stream_draws_its_documents_on_the_first_body_row() {
     assert_eq!(
         [4, 5, 6, 7].map(|y| tree_cells(&h, y)),
         [
-            ["\u{25be} \u{2014}", "object \u{b7} 1 key", "", ""],
-            ["    a", "number", "1", ""],
-            ["\u{25be} \u{2014}", "object \u{b7} 1 key", "", ""],
-            ["    b", "number", "2", ""],
+            ["\u{25be} \u{2014}", "document 1 of 2", "", ""],
+            ["    a", "int", "1", ""],
+            ["\u{25be} \u{2014}", "document 2 of 2", "", ""],
+            ["    b", "int", "2", ""],
         ]
         .map(|row| row.map(String::from)),
     );
@@ -7693,7 +7694,7 @@ fn a_pixel_tree_draws_a_lone_record_and_a_stream_s_documents() {
             ],
             vec![
                 tree_run(&yaml, 16, ui, false, CARET, "\u{25be} \u{2014}"),
-                tree_run(&yaml, 274, small, false, TREE_TYPE, "object \u{b7} 1 key"),
+                tree_run(&yaml, 274, small, false, TREE_TYPE, "document 1 of 2"),
             ],
         ],
     );

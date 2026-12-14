@@ -1024,6 +1024,7 @@ fn trimmed(text: &str, range: Range<usize>) -> Range<usize> {
 #[cfg(test)]
 mod tests {
     use super::{grammar, read};
+    use crate::test_fixture::table::FORMATS_YAML;
     use std::{collections::HashSet, iter, sync::Arc};
     use stoat_kit::{
         doc::{Doc, Form, NodeRef, problem::ProblemKind, token::TokenKind},
@@ -1501,6 +1502,91 @@ x: 1
             (
                 vec!["a", "b.c"],
                 vec![vec![text("1"), text("2")], vec![text("3"), None]],
+            ),
+        );
+    }
+
+    /// A YAML tree types each row in YAML's words, a mapping by its count of
+    /// keys and a scalar by what the core schema reads it as. A merge key
+    /// reads `merge`, and each document of a stream reads its place.
+    #[test]
+    fn yaml_rows_read_mapping_and_scalar_words() {
+        let rows: Vec<Row> = Arc::new(DocRelation(doc(FORMATS_YAML))).scan().collect();
+        let collapsed = HashSet::from(["[1]".to_string()]);
+        let expanded =
+            HashSet::from(["[0].defaults", "[0].jobs", "[0].jobs.test"].map(String::from));
+        let read: Vec<(String, String)> =
+            shape::tree_rows(&rows, &shape::columns(&rows), &collapsed, &expanded, 2)
+                .into_iter()
+                .map(|row| (row.label, row.kind))
+                .collect();
+        let row = |label: &str, kind: &str| (label.to_string(), kind.to_string());
+
+        assert_eq!(
+            read,
+            [
+                row("\u{2014}", "document 1 of 2"),
+                row("defaults", "mapping \u{b7} 2"),
+                row("runs-on", "string"),
+                row("timeout", "int"),
+                row("jobs", "mapping \u{b7} 2"),
+                row("test", "mapping \u{b7} 4"),
+                row("<<", "merge"),
+                row("runs-on", "string"),
+                row("timeout", "int"),
+                row("run", "string"),
+                row("lint", "mapping \u{b7} 1"),
+                row("\u{2014}", "document 2 of 2"),
+            ],
+        );
+    }
+
+    /// A sequence reads its count, and a float, a bool, and a null read the
+    /// core schema's words. The core schema has no timestamp, so a date reads
+    /// `string`.
+    #[test]
+    fn yaml_rows_read_sequence_and_core_schema_words() {
+        let text = "a: [1, 2]\nb: 1.5\nc: true\nd: null\ne: 2026-12-14\n";
+        let rows: Vec<Row> = Arc::new(DocRelation(doc(text))).scan().collect();
+        let collapsed = HashSet::from([".a".to_string()]);
+        let read: Vec<(String, String)> =
+            shape::tree_rows(&rows, &[], &collapsed, &HashSet::new(), 1)
+                .into_iter()
+                .map(|row| (row.label, row.kind))
+                .collect();
+        let row = |label: &str, kind: &str| (label.to_string(), kind.to_string());
+
+        assert_eq!(
+            read,
+            [
+                row("a", "sequence \u{b7} 2"),
+                row("b", "float"),
+                row("c", "bool"),
+                row("d", "null"),
+                row("e", "string"),
+            ],
+        );
+    }
+
+    /// A document row's place and its stream's count of documents group their
+    /// thousands.
+    #[test]
+    fn a_document_row_groups_its_place_and_count() {
+        let text = ["a: 1"; 1000].join("\n---\n");
+        let rows: Vec<Row> = Arc::new(DocRelation(doc(&text))).scan().collect();
+        let none = HashSet::new();
+        let kinds: Vec<String> = shape::tree_rows(&rows, &[], &none, &none, rows.len())
+            .into_iter()
+            .filter(|row| row.depth == 0)
+            .map(|row| row.kind)
+            .collect();
+
+        assert_eq!(
+            (kinds.len(), kinds.first(), kinds.last()),
+            (
+                1000,
+                Some(&"document 1 of 1,000".to_string()),
+                Some(&"document 1,000 of 1,000".to_string()),
             ),
         );
     }

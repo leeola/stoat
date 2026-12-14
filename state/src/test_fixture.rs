@@ -1033,6 +1033,40 @@ INSERT INTO orders VALUES
    "coupon": null, "total": 77.50}
 ]"#;
 
+    /// The StructFormats board's `theme.ron`, a struct whose map holds two
+    /// structs, with a unit variant, a tuple variant, an option, a tuple, and
+    /// a float among its values.
+    pub const FORMATS_RON: &str = r##"Theme(
+    name: "ermine_night",
+    panels: {
+        Island: Panel(radius: 2, shadow: Tucked),
+        Overlay: Panel(radius: 2, shadow: Drop(14, 32))
+    },
+    accent: Some("#7fb0ff"),
+    gutter: (3, 3),
+    dim: 0.36
+)
+"##;
+
+    /// The StructFormats board's `ci.yaml`, a stream of two documents. The
+    /// first merges its defaults into a job that overrides one of them, and
+    /// a comment ends the line of a value.
+    pub const FORMATS_YAML: &str = "\
+defaults: &defaults
+  runs-on: nixos
+  timeout: 30
+jobs:
+  test:
+    <<: *defaults
+    timeout: 45
+    run: cargo test --workspace  # all crates
+  lint:
+    run: cargo clippy --workspace
+---
+notify:
+  channel: ci
+";
+
     /// A database whose catalog lists two schemas, as the TableDb board's
     /// does.
     ///

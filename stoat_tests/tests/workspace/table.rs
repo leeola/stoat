@@ -504,8 +504,9 @@ fn the_table_command_opens_a_jsonc_file() {
 }
 
 /// The table command opens a ron file's table as a tree. A root struct, with
-/// a name or without one, is the tree's root row, typed by the name or the
-/// count of its keys, and its fields are the rows at depth 0.
+/// a name or without one, is the tree's root row, typed by its name or by
+/// nothing, and its fields are the rows at depth 0, typed by the Rust types
+/// their values spell.
 #[test]
 fn the_table_command_opens_a_ron_tree() {
     let tree = |text: &str| {
@@ -538,10 +539,7 @@ fn the_table_command_opens_a_ron_tree() {
     let row = |depth: u16, label: &str, kind: &str, open: bool| {
         (depth, label.to_string(), kind.to_string(), [open; 2])
     };
-    let rows = vec![
-        row(0, "name", "string", false),
-        row(0, "dim", "number", false),
-    ];
+    let rows = vec![row(0, "name", "string", false), row(0, "dim", "f32", false)];
     let paths = [".name", ".dim"].map(String::from).to_vec();
     let head = |kind: &str| Some(("$".to_string(), kind.to_string()));
 
@@ -555,7 +553,7 @@ fn the_table_command_opens_a_ron_tree() {
                 true,
                 TableLayout::Tree,
                 TreeRoot::Record,
-                head("object \u{b7} 2 keys"),
+                head(""),
                 rows.clone(),
                 paths.clone(),
             ),
@@ -602,9 +600,9 @@ fn the_grid_of_a_ron_struct_has_a_column_per_field() {
 }
 
 /// The table command opens a yaml file's table as a tree, its root mapping
-/// the tree's root row over a row for each key, and an alias read as its
-/// anchor's value, under the status words of a yaml file of one document,
-/// which count no keys.
+/// the tree's root row over a row for each key, each typed in YAML's words,
+/// and an alias read as its anchor's value, under the status words of a
+/// yaml file of one document, which count no keys.
 #[test]
 fn the_table_command_opens_a_yaml_tree() {
     let mut h = TestHarness::default();
@@ -641,8 +639,8 @@ fn the_table_command_opens_a_yaml_tree() {
             true,
             TableLayout::Tree,
             TreeRoot::Record,
-            Some(("$".to_string(), "object \u{b7} 2 keys".to_string())),
-            vec![(0, "a", "number", "1"), (0, "b", "number", "1")],
+            Some(("$".to_string(), "mapping \u{b7} 2".to_string())),
+            vec![(0, "a", "int", "1"), (0, "b", "int", "1")],
             [".a", ".b"].map(String::from).to_vec(),
             "raw yaml".to_string(),
             "1 document".to_string(),

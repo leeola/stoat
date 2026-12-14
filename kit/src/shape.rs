@@ -141,11 +141,23 @@ pub struct TreeRow {
     /// of a YAML stream, a field's key, or an element's place in its list as
     /// `[i]`.
     pub label: String,
-    /// The value's type as the tree shows it.
+    /// The value's type as the tree shows it, in its format's own words.
     ///
-    /// A record reads `object` and its count of keys, a list `array` and its
-    /// count of elements, each of the three number kinds `number`, and a
-    /// tagged value its tag.
+    /// A RON value reads the Rust type its text spells. A struct reads its
+    /// name, `Some(..)` and `None` read `Option`, a map `map · N`, a list
+    /// `list · N`, a tuple its element types such as `(u8, u8)`, `()` itself,
+    /// and a string `string`. A number or a bool reads the type [`type_note`]
+    /// gives a tuple element, such as `u8` or `f32`. Any other variant and a
+    /// struct with no name read nothing, since no RON text declares the types
+    /// that hold them.
+    ///
+    /// A YAML value reads `mapping · N`, `sequence · N`, `string`, `int`,
+    /// `float`, `bool`, `null`, or `timestamp`, and a merge key `merge`. A
+    /// document of a YAML stream reads its place, as `document 1 of 2`.
+    ///
+    /// Any other value reads JSON's words. A record reads `object` and its
+    /// count of keys, a list `array` and its count of elements, each of the
+    /// three number kinds `number`, and a tagged value its tag.
     pub kind: String,
     /// The value as the tree shows it, empty for an open row.
     ///
@@ -646,7 +658,11 @@ pub fn tree_rows(
             walk.keys = None;
             for (record, row) in rows.iter().take(limit).enumerate() {
                 let path = format!("[{record}]");
+                let at = walk.rows.len();
                 walk.node(&row.value, DOCUMENT_LABEL.to_string(), path, 0, record);
+                if let (Some(document), Some(origin)) = (walk.rows.get_mut(at), &row.origin) {
+                    document.kind = document_kind(origin);
+                }
             }
         },
         TreeRoot::Record => {
@@ -974,6 +990,58 @@ pub(crate) fn is_plain(segment: &str) -> bool {
 
 /// The type a tree row reads for `value`, as [`TreeRow::kind`] describes.
 pub fn kind_text(value: &Value) -> String {
+    match value.origin().map(|node| (node.doc().format(), node)) {
+        Some((Format::Ron, node)) => ron_kind(value, node),
+        Some((Format::Yaml, node)) => yaml_kind(node),
+        _ => json_kind(value),
+    }
+}
+
+/// The Rust type a tree row reads for `value`, read from `node`, the RON
+/// node that holds it.
+///
+/// A RON text declares no types, so the word comes from the parse alone. A
+/// variant other than `Some` and `None` reads nothing, since the enum that
+/// declares it stands in no RON text, and a struct with no name reads nothing
+/// too.
+fn ron_kind(value: &Value, node: &NodeRef) -> String {
+    match (node.kind(), node.form()) {
+        (Kind::Tagged, _) if node.tag() == Some("Some") => "Option".to_string(),
+        (Kind::Tagged, _) if is_struct(value) => node.tag().unwrap_or_default().to_string(),
+        (Kind::Null, Form::OptionNone) => "Option".to_string(),
+        (Kind::Null, _) => "()".to_string(),
+        (Kind::Record, Form::Map) => format!("map \u{b7} {}", grouped_len(node)),
+        (Kind::List, Form::Tuple) => format!("({})", element_types(node)),
+        (Kind::List, _) => format!("list \u{b7} {}", grouped_len(node)),
+        (Kind::String | Kind::Date, _) => "string".to_string(),
+        (Kind::Bool | Kind::Int | Kind::Float | Kind::Decimal, _) => scalar_type(node).to_string(),
+        (Kind::Tagged | Kind::Record, _) => String::new(),
+    }
+}
+
+/// The YAML word a tree row reads for the type of `node`, a YAML node.
+///
+/// A merge key reads `merge`, whatever its entry holds. The core schema
+/// reads no timestamp, decimal, or tag, so the words of those kinds stand
+/// for a reader of another schema.
+fn yaml_kind(node: &NodeRef) -> String {
+    match node.kind() {
+        _ if node.form() == Form::Merge => "merge".to_string(),
+        Kind::Record => format!("mapping \u{b7} {}", grouped_len(node)),
+        Kind::List => format!("sequence \u{b7} {}", grouped_len(node)),
+        Kind::Tagged => node.tag().unwrap_or_default().to_string(),
+        Kind::String => "string".to_string(),
+        Kind::Int => "int".to_string(),
+        Kind::Float | Kind::Decimal => "float".to_string(),
+        Kind::Bool => "bool".to_string(),
+        Kind::Null => "null".to_string(),
+        Kind::Date => "timestamp".to_string(),
+    }
+}
+
+/// The JSON word a tree row reads for the type of `value`, which a value of
+/// any format but RON and YAML reads, and a value no document holds.
+fn json_kind(value: &Value) -> String {
     match value.kind() {
         Kind::Record => match value.len().unwrap_or_default() {
             1 => "object \u{b7} 1 key".to_string(),
@@ -983,6 +1051,27 @@ pub fn kind_text(value: &Value) -> String {
         Kind::Tagged => value.tag().unwrap_or_default().to_string(),
         kind => type_name(kind).to_string(),
     }
+}
+
+/// The count of the elements or fields of `node`, with its thousands
+/// grouped.
+fn grouped_len(node: &NodeRef) -> String {
+    thousands(u64::try_from(node.len().unwrap_or_default()).unwrap_or(u64::MAX))
+}
+
+/// The place of `document` among its YAML stream's documents, as its tree
+/// row's type reads it, such as `document 1 of 2`.
+fn document_kind(document: &NodeRef) -> String {
+    let count = document
+        .parent()
+        .and_then(|stream| stream.len())
+        .unwrap_or_default();
+    let place = u64::from(document.position()) + 1;
+    format!(
+        "document {} of {}",
+        thousands(place),
+        thousands(u64::try_from(count).unwrap_or(u64::MAX))
+    )
 }
 
 /// The value a closed tree row reads for `value`, as [`TreeRow::value`]
@@ -1231,15 +1320,21 @@ fn tagged_note(node: &NodeRef) -> Option<String> {
 /// [`type_note`] writes them.
 fn element_types(tuple: &NodeRef) -> String {
     iter::successors(tuple.first_child(), NodeRef::next_sibling)
-        .map(|element| match element.scalar() {
-            Some(Scalar::Int(value)) => int_type(value),
-            Some(Scalar::Float(value)) => float_type(value),
-            Some(Scalar::Bool(_)) => "bool",
-            Some(Scalar::Str(_)) => "String",
-            _ => "_",
-        })
+        .map(|element| scalar_type(&element))
         .collect::<Vec<_>>()
         .join(", ")
+}
+
+/// The Rust type of `node` as a tuple element, the type of its number, its
+/// bool, or its string, and `_` for any other value.
+fn scalar_type(node: &NodeRef) -> &'static str {
+    match node.scalar() {
+        Some(Scalar::Int(value)) => int_type(value),
+        Some(Scalar::Float(value)) => float_type(value),
+        Some(Scalar::Bool(_)) => "bool",
+        Some(Scalar::Str(_)) => "String",
+        _ => "_",
+    }
 }
 
 /// The first of `u8`, `u16`, `u32`, and `u64` that holds `value`, or of
@@ -1311,7 +1406,7 @@ mod tests {
             json::{self, Dialect},
             ron,
         },
-        fixtures::{CI, ORDERS, SALES, STOAT_JSON, THEME_RON},
+        fixtures::{CI, FORMATS_RON, ORDERS, SALES, STOAT_JSON, THEME_RON},
         source::{DocRelation, Relation, Row},
         syntax::{
             ast::{ExprKind, SegmentKind},
@@ -1907,6 +2002,74 @@ mod tests {
         );
     }
 
+    /// A RON tree types each row by the Rust type its text spells, a struct by
+    /// its name, a map and an option by what they are, a tuple by its
+    /// elements, and a number by the first type that holds it. A variant
+    /// other than `Some` and `None` reads nothing.
+    #[test]
+    fn ron_rows_read_the_types_the_parse_knows() {
+        let rows = ron_rows(FORMATS_RON);
+        let expanded = HashSet::from([".panels.Island", ".panels.Overlay"].map(String::from));
+        let read: Vec<(String, String)> = tree_rows(&rows, &[], &HashSet::new(), &expanded, 1)
+            .into_iter()
+            .map(|row| (row.label, row.kind))
+            .collect();
+        let row = |label: &str, kind: &str| (label.to_string(), kind.to_string());
+
+        assert_eq!(
+            (root_row(&rows).map(|root| root.kind), read),
+            (
+                Some("Theme".to_string()),
+                vec![
+                    row("name", "string"),
+                    row("panels", "map \u{b7} 2"),
+                    row("Island", "Panel"),
+                    row("radius", "u8"),
+                    row("shadow", ""),
+                    row("Overlay", "Panel"),
+                    row("radius", "u8"),
+                    row("shadow", ""),
+                    row("accent", "Option"),
+                    row("gutter", "(u8, u8)"),
+                    row("dim", "f32"),
+                ],
+            ),
+        );
+    }
+
+    /// `None` reads `Option` and `()` itself, a list its count with its
+    /// thousands grouped, an int the first type that holds it, a float `f64`
+    /// where an `f32` would print other digits, and a unit variant and a
+    /// struct with no name nothing.
+    #[test]
+    fn ron_rows_read_options_units_lists_and_widths() {
+        let text = format!(
+            "(none: None, unit: (), list: [{}], neg: -1, wide: 300, \
+             real: 0.1234567891, flag: true, tucked: Tucked, plain: (a: 1))",
+            ["0"; 1000].join(", "),
+        );
+        let read: Vec<(String, String)> = ron_tree(&text, &[".list", ".plain"])
+            .into_iter()
+            .map(|row| (row.label, row.kind))
+            .collect();
+        let row = |label: &str, kind: &str| (label.to_string(), kind.to_string());
+
+        assert_eq!(
+            read,
+            [
+                row("none", "Option"),
+                row("unit", "()"),
+                row("list", "list \u{b7} 1,000"),
+                row("neg", "i8"),
+                row("wide", "u16"),
+                row("real", "f64"),
+                row("flag", "bool"),
+                row("tucked", ""),
+                row("plain", ""),
+            ],
+        );
+    }
+
     #[test]
     fn a_closed_struct_reads_an_ellipsis_in_parentheses() {
         let panel = ron_tree(THEME, &[".panel"])
@@ -2084,11 +2247,11 @@ mod tests {
         assert_eq!(
             (root_row(&rows), read),
             (
-                Some(root("array \u{b7} 2", Kind::List)),
+                Some(root("list \u{b7} 2", Kind::List)),
                 [
-                    "0 0   [0] | number | 1 | [0] None",
-                    "0 0 - [1] | object \u{b7} 1 key |  | [1] None",
-                    "0 1   a | number | 2 | [1].a None",
+                    "0 0   [0] | u8 | 1 | [0] None",
+                    "0 0 - [1] |  |  | [1] None",
+                    "0 1   a | u8 | 2 | [1].a None",
                 ]
                 .map(String::from)
                 .to_vec(),

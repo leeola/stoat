@@ -94,6 +94,21 @@ pub(crate) mod fixtures {
    "coupon": null, "total": 77.50}
 ]"#;
 
+    /// The StructFormats board's `theme.ron`, a struct whose map holds two
+    /// structs, with a unit variant, a tuple variant, an option, a tuple, and
+    /// a float among its values.
+    pub(crate) const FORMATS_RON: &str = r##"Theme(
+    name: "ermine_night",
+    panels: {
+        Island: Panel(radius: 2, shadow: Tucked),
+        Overlay: Panel(radius: 2, shadow: Drop(14, 32))
+    },
+    accent: Some("#7fb0ff"),
+    gutter: (3, 3),
+    dim: 0.36
+)
+"##;
+
     /// A CI configuration as one JSON object, its `timeout` keys at three
     /// depths, the deepest inside a list.
     pub(crate) const CI: &str = r#"{
