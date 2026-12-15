@@ -18971,7 +18971,7 @@ fn connect_retires_the_terminal_state_and_arms_the_slot() {
     let mut declared = Vec::new();
     stoat_widgets::pool::emit_into(
         &mut declared,
-        &mut h.stoat.smooth_scroll,
+        &mut h.stoat.surface.ledger.smooth_scroll,
         pool_region(7),
         0.0,
         0,
@@ -19264,7 +19264,7 @@ fn an_attach_retires_the_terminal_and_asks_who_it_is() {
     let mut declared = Vec::new();
     stoat_widgets::pool::emit_into(
         &mut declared,
-        &mut h.stoat.smooth_scroll,
+        &mut h.stoat.surface.ledger.smooth_scroll,
         pool_region(4),
         0.0,
         0,

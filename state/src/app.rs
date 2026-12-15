@@ -49,7 +49,7 @@ use crate::{
     pane::{DockId, DockVisibility, FocusTarget, NodeId, PaneId, Placement, View},
     pending_chord::{FindKind, LastMotion, MarkRequest, SurroundReplaceStage, TextobjectMode},
     picker::{DisplayCache, RowMetrics},
-    pool_state::{HeldStackPage, PoolOwner, TerminalPage, WindowPage},
+    pool_state::WindowPage,
     quit_all_confirm::QuitAllConfirm,
     rebase::RebasePause,
     register,
@@ -95,7 +95,6 @@ use stoat_text::{
     Anchor, Bias, IndentStyle, Rope, Selection, SelectionGoal,
     auto_pairs::{self, AutoPairs, PairAction},
 };
-use stoat_widgets::pool::SmoothScrollState;
 use stoatty_protocol::{
     BACKDROP_PANEL_PROTOCOL, NUDGE_PROTOCOL, PAGE_NUDGE_PROTOCOL, POOL_INSET_PROTOCOL,
     POOL_SCALE_PROTOCOL, SCRIM_PROTOCOL,
@@ -1348,40 +1347,10 @@ pub struct Stoat {
     /// col)`, so [`Self::emit_smooth_scroll`] re-emits only when it moves and an
     /// idle frame ships nothing. `None` when no detached pane holds focus.
     pub aux_cursor: Option<(u32, u64, u16)>,
-    /// The main-window pool that last took a cursor anchor from
-    /// `apc_emit::emit_smooth_scroll`.
-    ///
-    /// The terminal keeps an anchor until it is released, and draws the cursor
-    /// on any anchored pool that glides. So the emit releases this pool once its
-    /// pane is no longer the focused editor. `None` when no pool holds one.
-    pub pool_cursor_holder: Option<u32>,
-    /// The cursor anchor last shipped for the focused changes view's resident
-    /// pool, as `(pool, row, col)`.
-    ///
-    /// The terminal draws the cursor at the anchor of every pool it
-    /// composites, and a resident pool composites at rest too. So
-    /// `apc_emit::emit_smooth_scroll` ships every move of the anchor, and an
-    /// idle frame ships nothing. `None` when no changes view holds one.
-    pub stack_cursor: Option<(u32, u64, u16)>,
-    /// The surface each pane pool held on the last pass of
-    /// `apc_emit::emit_smooth_scroll`, by pool id.
-    ///
-    /// A pool id is a pane index, and the root pane of every tab and every
-    /// workspace has index 0. The emit compares each pass against this record
-    /// and retires a pool whose surface changed under the same id.
-    pub pool_owners: std::collections::BTreeMap<u32, PoolOwner>,
-    /// The page each terminal pool last sent, by pool id, which
-    /// `apc_emit::emit_smooth_scroll` compares a new render against so that a
-    /// page stoatty already holds is not sent again.
-    pub terminal_pages: std::collections::HashMap<u32, TerminalPage>,
     /// The content page each detached non-editor pane last sent to its aux
     /// window, by pane index. `apc_emit::emit_smooth_scroll` compares a new
     /// render against it so that only the changed rows go out.
     pub window_pages: std::collections::HashMap<u32, WindowPage>,
-    /// Each page that a changes view's pool filled, by pool id and page index,
-    /// which `apc_emit::emit_smooth_scroll` compares a page painted after a
-    /// selection change against, so that only the changed rows go out.
-    pub diff_changes_pages: std::collections::HashMap<(u32, u64), HeldStackPage>,
     /// Cold-build worker, held only to keep the spawned scan alive while it
     /// runs. Progress arrives through [`Self::index_update_rx`].
     _index_build_task: Option<stoat_scheduler::Task<()>>,
@@ -2629,10 +2598,6 @@ pub struct Stoat {
     /// covers the class table too, since a config install replaces
     /// [`Self::theme`] and [`Self::minimap_class_table`] together.
     pub minimap_palettes: Option<emit::MinimapPalettes>,
-    /// Smooth-scroll pool emit state for the focused editor. Tracks the
-    /// last-declared pool region, filled page window, and emitted scroll row
-    /// so each frame emits only the deltas.
-    pub smooth_scroll: SmoothScrollState,
     /// Per-line minimap summaries for the strips declared this session, keyed by
     /// `(workspace, buffer)` so a buffer id reused across workspaces never
     /// aliases another workspace's content.
@@ -2937,12 +2902,7 @@ impl Stoat {
             zoom_claimed: false,
             aux_windows: std::collections::BTreeMap::new(),
             aux_cursor: None,
-            pool_cursor_holder: None,
-            stack_cursor: None,
-            pool_owners: std::collections::BTreeMap::new(),
-            terminal_pages: std::collections::HashMap::new(),
             window_pages: std::collections::HashMap::new(),
-            diff_changes_pages: std::collections::HashMap::new(),
             _index_build_task: None,
             redraw_notify,
             drain_notify,
@@ -3175,7 +3135,6 @@ impl Stoat {
             completion_layouts: std::cell::Cell::new(0),
             chrome: None,
             minimap_palettes: None,
-            smooth_scroll: SmoothScrollState::default(),
             minimap_content: std::collections::HashMap::new(),
             minimap_next_content_id: 0,
             minimap_build_pending: false,

@@ -4373,6 +4373,8 @@ fn an_echo_compares_only_the_damaged_rows() {
     {
         let held = &mut h
             .stoat
+            .surface
+            .ledger
             .terminal_pages
             .get_mut(&index)
             .expect("a held page")
@@ -4387,7 +4389,7 @@ fn an_echo_compares_only_the_damaged_rows() {
     let bytes = emit_raw(&mut h, &mut rx);
 
     let fresh = fresh_terminal_page(&h, term_id, (6, 30));
-    let held = &h.stoat.terminal_pages[&index].page;
+    let held = &h.stoat.surface.ledger.terminal_pages[&index].page;
     let differing: Vec<(u16, u16)> = (0..6)
         .flat_map(|y| (0..30).map(move |x| (x, y)))
         .filter(|&cell| held[cell] != fresh[cell])
@@ -6127,6 +6129,8 @@ fn decoration_texts(commands: &[command::Command], pool: u32, index: u64) -> Vec
 fn held_stack_cells(h: &stoat::test_harness::TestHarness, pool: u32) -> Vec<(u64, Buffer)> {
     let mut pages: Vec<(u64, Buffer)> = h
         .stoat
+        .surface
+        .ledger
         .diff_changes_pages
         .iter()
         .filter(|((page_pool, _), _)| *page_pool == pool)
@@ -7152,7 +7156,7 @@ fn a_pixel_finder_list_scrolls_by_pixels() {
     let fit = (u32::from(list.height) * 18 + 1) / 21;
     let pool = stoat::pool_state::non_pane_pool::FINDER;
     assert_eq!(
-        h.stoat.smooth_scroll.last_target(pool),
+        h.stoat.surface.ledger.smooth_scroll.last_target(pool),
         Some(((31 - fit) * 21) as f32 / 18.0)
     );
 }
@@ -9944,7 +9948,7 @@ fn a_focused_pane_keeps_its_anchor_when_its_glide_ends() {
         "the end of a focused glide releases nothing",
     );
     assert_eq!(
-        h.stoat.pool_cursor_holder,
+        h.stoat.surface.ledger.pool_cursor_holder,
         Some(held),
         "the focused pool still holds the cursor",
     );

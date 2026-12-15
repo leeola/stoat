@@ -168,9 +168,10 @@ pub(crate) fn emit_data_diff_thumb(
     let Stoat {
         workspaces,
         data_diff_strips,
-        smooth_scroll,
+        surface,
         ..
     } = stoat;
+    let smooth_scroll = &mut surface.ledger.smooth_scroll;
     let Some(strip) = data_diff_strips.get_mut(&(ws_id, id)) else {
         return;
     };

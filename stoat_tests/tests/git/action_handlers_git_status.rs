@@ -1928,7 +1928,12 @@ fn moving_the_selection_keeps_the_stack_pool() {
     h.hold_blocking();
     h.type_keys("j");
     let dropped = status_dropped(&emitted(&mut h));
-    let target = h.stoat.smooth_scroll.last_target(GIT_STATUS_PREVIEW);
+    let target = h
+        .stoat
+        .surface
+        .ledger
+        .smooth_scroll
+        .last_target(GIT_STATUS_PREVIEW);
     h.run_held_blocking();
     let header = stack(&h).expect("the stack built").headers[1];
 

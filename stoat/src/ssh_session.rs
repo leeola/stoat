@@ -33,18 +33,18 @@ pub fn retire_terminal_state(stoat: &mut Stoat) {
     stoat.images.forget();
 
     let mut out = Vec::new();
-    stoat.smooth_scroll.drop_all(&mut out);
+    stoat.surface.ledger.smooth_scroll.drop_all(&mut out);
     // The terminal that drew these pools reported their grids. The next one
     // reports its own, or none, so every term goes back to its pane's cells.
     for (_, ws) in &mut stoat.workspaces {
         ws.term_pool_grids.clear();
     }
     // The next terminal holds none of the pages these pools sent.
-    stoat.terminal_pages.clear();
+    stoat.surface.ledger.terminal_pages.clear();
     stoat.window_pages.clear();
-    stoat.diff_changes_pages.clear();
+    stoat.surface.ledger.diff_changes_pages.clear();
     // Nor the cursor anchor that the changes view's pool took.
-    stoat.stack_cursor = None;
+    stoat.surface.ledger.stack_cursor = None;
     for (_, content) in std::mem::take(&mut stoat.minimap_content) {
         encode_minimap_drop_into(
             &mut out,

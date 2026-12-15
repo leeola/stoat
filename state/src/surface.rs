@@ -2,12 +2,19 @@
 //! paints.
 
 use crate::{
-    jobs::TraySpan, pane::PaneId, pane_cache::PaneCacheEntry, undercurl::UndercurlBatch,
+    jobs::TraySpan,
+    pane::PaneId,
+    pane_cache::PaneCacheEntry,
+    pool_state::{HeldStackPage, PoolOwner, TerminalPage},
+    undercurl::UndercurlBatch,
     workspace::WorkspaceId,
 };
 use ratatui::layout::Rect;
-use std::{collections::HashMap, ops::Range};
-use stoat_widgets::ApcScene;
+use std::{
+    collections::{BTreeMap, HashMap},
+    ops::Range,
+};
+use stoat_widgets::{ApcScene, pool::SmoothScrollState};
 
 /// What a frame records about the window it draws.
 ///
@@ -70,4 +77,49 @@ pub struct Surface {
     /// A nudge is in logical px and the winsize gives a cell in physical px, so
     /// a list laid out by pixels reads both through [`crate::Stoat::pixel_rows`].
     pub display_scale: Option<f32>,
+    /// The record of this window's terminal that each emit diffs against.
+    pub ledger: EmitLedger,
+}
+
+/// What one window's terminal was last told.
+///
+/// The protocol gives no way to ask a terminal what it holds, so each emit
+/// diffs against this record and sends only what changed. Pool ids repeat
+/// across windows, so each window's terminal needs a ledger of its own.
+#[derive(Default)]
+pub struct EmitLedger {
+    /// Smooth-scroll pool emit state for the focused editor. Tracks the
+    /// last-declared pool region, filled page window, and emitted scroll row
+    /// so each frame emits only the deltas.
+    pub smooth_scroll: SmoothScrollState,
+    /// The surface each pane pool held on the last pass of
+    /// `apc_emit::emit_smooth_scroll`, by pool id.
+    ///
+    /// A pool id is a pane index, and the root pane of every tab and every
+    /// workspace has index 0. The emit compares each pass against this record
+    /// and retires a pool whose surface changed under the same id.
+    pub pool_owners: BTreeMap<u32, PoolOwner>,
+    /// The page each terminal pool last sent, by pool id, which
+    /// `apc_emit::emit_smooth_scroll` compares a new render against so that a
+    /// page stoatty already holds is not sent again.
+    pub terminal_pages: HashMap<u32, TerminalPage>,
+    /// Each page that a changes view's pool filled, by pool id and page index,
+    /// which `apc_emit::emit_smooth_scroll` compares a page painted after a
+    /// selection change against, so that only the changed rows go out.
+    pub diff_changes_pages: HashMap<(u32, u64), HeldStackPage>,
+    /// The cursor anchor last shipped for the focused changes view's resident
+    /// pool, as `(pool, row, col)`.
+    ///
+    /// The terminal draws the cursor at the anchor of every pool it
+    /// composites, and a resident pool composites at rest too. So
+    /// `apc_emit::emit_smooth_scroll` ships every move of the anchor, and an
+    /// idle frame ships nothing. `None` when no changes view holds one.
+    pub stack_cursor: Option<(u32, u64, u16)>,
+    /// The main-window pool that last took a cursor anchor from
+    /// `apc_emit::emit_smooth_scroll`.
+    ///
+    /// The terminal keeps an anchor until it is released, and draws the cursor
+    /// on any anchored pool that glides. So the emit releases this pool once its
+    /// pane is no longer the focused editor. `None` when no pool holds one.
+    pub pool_cursor_holder: Option<u32>,
 }

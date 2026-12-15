@@ -568,8 +568,13 @@ fn emit_window_content(stoat: &mut Stoat, out: &mut Vec<u8>) -> Vec<Vec<u8>> {
         // work that otherwise runs only to produce the hash deciding it.
         let input_version =
             window_content_version(&view, region, is_focused, stoat.theme_epoch, ws);
-        let unchanged = input_version
-            .is_some_and(|version| stoat.smooth_scroll.already_emitted(index, version));
+        let unchanged = input_version.is_some_and(|version| {
+            stoat
+                .surface
+                .ledger
+                .smooth_scroll
+                .already_emitted(index, version)
+        });
 
         if !matches!(view, View::Editor(_)) && content.width > 0 && content.height > 0 && !unchanged
         {
@@ -632,10 +637,16 @@ fn emit_window_content(stoat: &mut Stoat, out: &mut Vec<u8>) -> Vec<Vec<u8>> {
             let held_by_stoatty = held.view == view
                 && held.region == region
                 && held.page.area == held.spare.area
-                && stoat.smooth_scroll.holds_region(index, &region);
+                && stoat
+                    .surface
+                    .ledger
+                    .smooth_scroll
+                    .holds_region(index, &region);
             if paints_patches && held_by_stoatty {
                 patch_batches.extend(row_patches(index, 0, &held.page, &held.spare));
                 stoat
+                    .surface
+                    .ledger
                     .smooth_scroll
                     .record_content_version(index, content_version);
             } else {
@@ -644,7 +655,7 @@ fn emit_window_content(stoat: &mut Stoat, out: &mut Vec<u8>) -> Vec<Vec<u8>> {
                 // and the rest of the buffered window stays empty.
                 pool::emit_into(
                     out,
-                    &mut stoat.smooth_scroll,
+                    &mut stoat.surface.ledger.smooth_scroll,
                     region,
                     0.0,
                     content_version,
@@ -716,6 +727,8 @@ fn emit_window_content(stoat: &mut Stoat, out: &mut Vec<u8>) -> Vec<Vec<u8>> {
             hasher.finish()
         };
         if stoat
+            .surface
+            .ledger
             .smooth_scroll
             .already_emitted(region.pool, content_version)
         {
@@ -727,7 +740,7 @@ fn emit_window_content(stoat: &mut Stoat, out: &mut Vec<u8>) -> Vec<Vec<u8>> {
         let bytes = crate::render::serialize_buffer(&buf);
         pool::emit_into(
             out,
-            &mut stoat.smooth_scroll,
+            &mut stoat.surface.ledger.smooth_scroll,
             region,
             0.0,
             content_version,
@@ -781,7 +794,11 @@ pub fn emit_smooth_scroll(stoat: &mut Stoat) {
         .pool_settle
         .as_ref()
         .is_some_and(|(at, _)| stoat.executor.now() < *at);
-    stoat.smooth_scroll.set_geometry_unsettled(unsettled);
+    stoat
+        .surface
+        .ledger
+        .smooth_scroll
+        .set_geometry_unsettled(unsettled);
 
     // The commits list and the rebase, reword, and conflict screens retire
     // every editor and modal pool, and the editors beside them paint on the
@@ -1191,10 +1208,16 @@ pub fn emit_smooth_scroll(stoat: &mut Stoat) {
     if hover_layout.is_some() {
         active.push(crate::smooth_scroll::non_pane_pool::HOVER);
     }
-    stoat.smooth_scroll.drop_absent(&mut out, &active);
+    stoat
+        .surface
+        .ledger
+        .smooth_scroll
+        .drop_absent(&mut out, &active);
     // A held page describes a pool that stoatty keeps only while its pane pools
     // a terminal.
     stoat
+        .surface
+        .ledger
         .terminal_pages
         .retain(|pool, _| terminal_panes.iter().any(|pane| pane.region.pool == *pool));
     let pointers = pane_pointers
@@ -1202,7 +1225,11 @@ pub fn emit_smooth_scroll(stoat: &mut Stoat) {
         .chain(tray_pointer)
         .chain(job_list_pointer);
     for region in pointers {
-        stoat.smooth_scroll.declare_pointer_region(&mut out, region);
+        stoat
+            .surface
+            .ledger
+            .smooth_scroll
+            .declare_pointer_region(&mut out, region);
     }
 
     // Editor and review pages render off the run loop. The loop collects a
@@ -1348,13 +1375,18 @@ pub fn emit_smooth_scroll(stoat: &mut Stoat) {
         // starts on it, so the pool is dropped before the pages emit below.
         if std::mem::take(&mut editor.pool_swap)
             && stoat
+                .surface
+                .ledger
                 .smooth_scroll
                 .last_target(region.pool)
                 .is_some_and(|from| from != scroll_offset)
         {
             drop_pane_pool(
-                &mut stoat.smooth_scroll,
-                [&mut stoat.aux_cursor, &mut stoat.stack_cursor],
+                &mut stoat.surface.ledger.smooth_scroll,
+                [
+                    &mut stoat.aux_cursor,
+                    &mut stoat.surface.ledger.stack_cursor,
+                ],
                 &mut out,
                 region.pool,
             );
@@ -1513,6 +1545,8 @@ pub fn emit_smooth_scroll(stoat: &mut Stoat) {
         // pool's first emit holds nothing to release, and a conflict page has a
         // renderer of its own, so both leave every page to the pool.
         let composited = stoat
+            .surface
+            .ledger
             .smooth_scroll
             .last_target(region.pool)
             .filter(|_| editor.conflict_view.is_none())
@@ -1573,7 +1607,7 @@ pub fn emit_smooth_scroll(stoat: &mut Stoat) {
             redecorated,
         } = pool::emit_pages_into(
             &mut out,
-            &mut stoat.smooth_scroll,
+            &mut stoat.surface.ledger.smooth_scroll,
             region,
             scroll_offset,
             u64::from(snapshot.line_count()),
@@ -1646,9 +1680,12 @@ pub fn emit_smooth_scroll(stoat: &mut Stoat) {
                 hasher.finish()
             };
             let inputs = MinimapWindowInputs::new(scroll_offset, stamp, rows);
-            stoat
-                .smooth_scroll
-                .emit_minimap_view(&mut out, strip_id, region.pool, inputs, || {
+            stoat.surface.ledger.smooth_scroll.emit_minimap_view(
+                &mut out,
+                strip_id,
+                region.pool,
+                inputs,
+                || {
                     let (top, visible) = match display_rows {
                         true => diff_view_window(&snapshot, scroll_offset, rows),
                         false => minimap_view_window(&snapshot, scroll_offset, rows),
@@ -1665,7 +1702,8 @@ pub fn emit_smooth_scroll(stoat: &mut Stoat) {
                         },
                         None => (top, u32::from(visible) * 256),
                     }
-                });
+                },
+            );
 
             // A strip that does not fit scrolls, and its Coverage Rail shows
             // the whole file, so the rail's thumb covers the rows the strip
@@ -1679,7 +1717,7 @@ pub fn emit_smooth_scroll(stoat: &mut Stoat) {
                 && let Some(strip) = strip
             {
                 let strip_rows = u32::from(strip.height) * u32::from(LINES_PER_CELL);
-                stoat.smooth_scroll.emit_minimap_view(
+                stoat.surface.ledger.smooth_scroll.emit_minimap_view(
                     &mut out,
                     rail_strip_id(strip_id),
                     region.pool,
@@ -1893,13 +1931,18 @@ pub fn emit_smooth_scroll(stoat: &mut Stoat) {
             // pool takes the moved target as a swap, as an editor's does.
             if std::mem::take(&mut state.pool_swap)
                 && stoat
+                    .surface
+                    .ledger
                     .smooth_scroll
                     .last_target(region.pool)
                     .is_some_and(|from| from != state.scroll as f32)
             {
                 drop_pane_pool(
-                    &mut stoat.smooth_scroll,
-                    [&mut stoat.aux_cursor, &mut stoat.stack_cursor],
+                    &mut stoat.surface.ledger.smooth_scroll,
+                    [
+                        &mut stoat.aux_cursor,
+                        &mut stoat.surface.ledger.stack_cursor,
+                    ],
                     &mut out,
                     region.pool,
                 );
@@ -1907,10 +1950,10 @@ pub fn emit_smooth_scroll(stoat: &mut Stoat) {
 
             let state = &*state;
             let editors = &mut ws.editors;
-            let pages = &mut stoat.diff_changes_pages;
+            let pages = &mut stoat.surface.ledger.diff_changes_pages;
             pool::emit_pages_into(
                 &mut out,
-                &mut stoat.smooth_scroll,
+                &mut stoat.surface.ledger.smooth_scroll,
                 region,
                 state.scroll as f32,
                 content_rows,
@@ -1949,10 +1992,20 @@ pub fn emit_smooth_scroll(stoat: &mut Stoat) {
                 .last_cursor_row
                 .map(|row| row as u64 / u64::from(region.height.max(1)));
             for index in composited_pages(state.scroll as f32, region.height).chain(left) {
-                if !stoat.smooth_scroll.holds_page(region.pool, index) {
+                if !stoat
+                    .surface
+                    .ledger
+                    .smooth_scroll
+                    .holds_page(region.pool, index)
+                {
                     continue;
                 }
-                let Some(held) = stoat.diff_changes_pages.get_mut(&(region.pool, index)) else {
+                let Some(held) = stoat
+                    .surface
+                    .ledger
+                    .diff_changes_pages
+                    .get_mut(&(region.pool, index))
+                else {
                     continue;
                 };
                 let paint = match (
@@ -2022,23 +2075,27 @@ pub fn emit_smooth_scroll(stoat: &mut Stoat) {
     }
     // A held page describes a slot that stoatty keeps only while the pool
     // buffers it at the content it was painted from.
-    stoat.diff_changes_pages.retain(|&(pool, index), _| {
-        stack_panes.iter().any(|(stacked, _, _)| *stacked == pool)
-            && stoat.smooth_scroll.holds_page(pool, index)
-    });
+    stoat
+        .surface
+        .ledger
+        .diff_changes_pages
+        .retain(|&(pool, index), _| {
+            stack_panes.iter().any(|(stacked, _, _)| *stacked == pool)
+                && stoat.surface.ledger.smooth_scroll.holds_page(pool, index)
+        });
 
     // A resident pool composites at rest, and the terminal draws the cursor at
     // the anchor of every pool it composites. So the focused changes view
     // ships each move of its anchor, not only a glide's, and an idle frame
     // ships nothing. An anchor that goes away falls to the release below.
-    if stack_anchor != stoat.stack_cursor {
+    if stack_anchor != stoat.surface.ledger.stack_cursor {
         if let Some((pool, row, col)) = stack_anchor {
             stoatty_protocol::command::encode_pool_cursor_into(
                 &mut out,
                 &stoatty_protocol::command::PoolCursorCommand { pool, row, col },
             );
         }
-        stoat.stack_cursor = stack_anchor;
+        stoat.surface.ledger.stack_cursor = stack_anchor;
     }
     let focused_pool = focused_pool.or(stack_anchor.map(|(pool, _, _)| pool));
     if let Some((pool, _, _)) = stack_anchor {
@@ -2063,14 +2120,14 @@ pub fn emit_smooth_scroll(stoat: &mut Stoat) {
     // ease continues for some frames after the editor's ends. A pass with an
     // overlay screen has no panes, so it releases a held pool that the same pass
     // drops, which the terminal ignores.
-    if let Some(pool) = stoat.pool_cursor_holder
+    if let Some(pool) = stoat.surface.ledger.pool_cursor_holder
         && focused_pool != Some(pool)
     {
         stoatty_protocol::command::encode_pool_cursor_release_into(&mut out, pool);
-        stoat.pool_cursor_holder = None;
+        stoat.surface.ledger.pool_cursor_holder = None;
     }
     if anchored_pool.is_some() {
-        stoat.pool_cursor_holder = anchored_pool;
+        stoat.surface.ledger.pool_cursor_holder = anchored_pool;
     }
 
     // A terminal page is the emulator's screen, which is already at hand, so it
@@ -2082,8 +2139,8 @@ pub fn emit_smooth_scroll(stoat: &mut Stoat) {
         for pane in &terminal_panes {
             page_batches.extend(emit_terminal_pool(
                 &mut out,
-                &mut stoat.smooth_scroll,
-                &mut stoat.terminal_pages,
+                &mut stoat.surface.ledger.smooth_scroll,
+                &mut stoat.surface.ledger.terminal_pages,
                 ws,
                 pane,
                 theme,
@@ -2168,10 +2225,14 @@ pub fn emit_smooth_scroll(stoat: &mut Stoat) {
         };
         let selected = core.picklist.selected;
         let scroll = PathListScroll::of(tops, window.first, selected, pixels, region.height);
-        let held = stoat.smooth_scroll.holds_region(region.pool, &region);
+        let held = stoat
+            .surface
+            .ledger
+            .smooth_scroll
+            .holds_region(region.pool, &region);
         pool::emit_pages_into(
             &mut out,
-            &mut stoat.smooth_scroll,
+            &mut stoat.surface.ledger.smooth_scroll,
             region,
             scroll.offset,
             u64::MAX,
@@ -2313,7 +2374,7 @@ pub fn emit_smooth_scroll(stoat: &mut Stoat) {
             let mut rendered = Vec::new();
             let mut entered = pool::emit_into(
                 &mut out,
-                &mut stoat.smooth_scroll,
+                &mut stoat.surface.ledger.smooth_scroll,
                 region,
                 scroll_offset,
                 content_version,
@@ -2396,7 +2457,7 @@ pub fn emit_smooth_scroll(stoat: &mut Stoat) {
         let git_root = stoat.active_workspace().git_root.clone();
         pool::emit_pages_into(
             &mut out,
-            &mut stoat.smooth_scroll,
+            &mut stoat.surface.ledger.smooth_scroll,
             region,
             scroll_row as f32,
             u64::MAX,
@@ -2447,7 +2508,7 @@ pub fn emit_smooth_scroll(stoat: &mut Stoat) {
         let git_root = stoat.active_workspace().git_root.clone();
         pool::emit_pages_into(
             &mut out,
-            &mut stoat.smooth_scroll,
+            &mut stoat.surface.ledger.smooth_scroll,
             region,
             scroll_row as f32,
             u64::MAX,
@@ -2518,10 +2579,14 @@ pub fn emit_smooth_scroll(stoat: &mut Stoat) {
             hash_row_metrics(pixels, &mut hasher);
             hasher.finish()
         };
-        let held = stoat.smooth_scroll.holds_region(region.pool, &region);
+        let held = stoat
+            .surface
+            .ledger
+            .smooth_scroll
+            .holds_region(region.pool, &region);
         pool::emit_pages_into(
             &mut out,
-            &mut stoat.smooth_scroll,
+            &mut stoat.surface.ledger.smooth_scroll,
             region,
             pixel_scroll
                 .as_ref()
@@ -2572,7 +2637,11 @@ pub fn emit_smooth_scroll(stoat: &mut Stoat) {
             resident: false,
             inset: [0, 0],
         };
-        stoat.smooth_scroll.declare_pointer_region(&mut out, region);
+        stoat
+            .surface
+            .ledger
+            .smooth_scroll
+            .declare_pointer_region(&mut out, region);
     }
 
     // A pixel list pools resident, as the finder's does.
@@ -2658,10 +2727,14 @@ pub fn emit_smooth_scroll(stoat: &mut Stoat) {
         };
         let selected = core.picklist.selected;
         let scroll = PathListScroll::of(tops, window.first, selected, pixels, region.height);
-        let held = stoat.smooth_scroll.holds_region(region.pool, &region);
+        let held = stoat
+            .surface
+            .ledger
+            .smooth_scroll
+            .holds_region(region.pool, &region);
         pool::emit_pages_into(
             &mut out,
-            &mut stoat.smooth_scroll,
+            &mut stoat.surface.ledger.smooth_scroll,
             region,
             scroll.offset,
             u64::MAX,
@@ -2726,7 +2799,7 @@ pub fn emit_smooth_scroll(stoat: &mut Stoat) {
         };
         pool::emit_pages_into(
             &mut out,
-            &mut stoat.smooth_scroll,
+            &mut stoat.surface.ledger.smooth_scroll,
             region,
             scroll_row as f32,
             u64::MAX,
@@ -2777,7 +2850,7 @@ pub fn emit_smooth_scroll(stoat: &mut Stoat) {
         };
         pool::emit_pages_into(
             &mut out,
-            &mut stoat.smooth_scroll,
+            &mut stoat.surface.ledger.smooth_scroll,
             region,
             scroll_row as f32,
             u64::MAX,
@@ -2824,7 +2897,7 @@ pub fn emit_smooth_scroll(stoat: &mut Stoat) {
         let dials = crate::render::commits::PreviewDials::from_stoat(stoat);
         emit_patch_pool(
             &mut out,
-            &mut stoat.smooth_scroll,
+            &mut stoat.surface.ledger.smooth_scroll,
             patch,
             &session,
             scaled_cell,
@@ -2868,7 +2941,7 @@ pub fn emit_smooth_scroll(stoat: &mut Stoat) {
         };
         pool::emit_into(
             &mut out,
-            &mut stoat.smooth_scroll,
+            &mut stoat.surface.ledger.smooth_scroll,
             region,
             window.scroll as f32,
             version,
@@ -2884,7 +2957,7 @@ pub fn emit_smooth_scroll(stoat: &mut Stoat) {
         );
         if thumb {
             stoat_state::minimap::git_status::emit_git_status_thumb(
-                &mut stoat.smooth_scroll,
+                &mut stoat.surface.ledger.smooth_scroll,
                 version,
                 window,
                 &mut out,
@@ -2926,7 +2999,7 @@ pub fn emit_smooth_scroll(stoat: &mut Stoat) {
         };
         pool::emit_pages_into(
             &mut out,
-            &mut stoat.smooth_scroll,
+            &mut stoat.surface.ledger.smooth_scroll,
             region,
             scroll_row as f32,
             u64::MAX,
@@ -2981,7 +3054,7 @@ pub fn emit_smooth_scroll(stoat: &mut Stoat) {
         };
         pool::emit_pages_into(
             &mut out,
-            &mut stoat.smooth_scroll,
+            &mut stoat.surface.ledger.smooth_scroll,
             list_region,
             list_scroll as f32,
             u64::MAX,
@@ -3033,7 +3106,7 @@ pub fn emit_smooth_scroll(stoat: &mut Stoat) {
         };
         pool::emit_into(
             &mut out,
-            &mut stoat.smooth_scroll,
+            &mut stoat.surface.ledger.smooth_scroll,
             detail_region,
             detail_scroll as f32,
             detail_version,
@@ -3084,7 +3157,7 @@ pub fn emit_smooth_scroll(stoat: &mut Stoat) {
         };
         pool::emit_into(
             &mut out,
-            &mut stoat.smooth_scroll,
+            &mut stoat.surface.ledger.smooth_scroll,
             region,
             scroll as f32,
             content_version,
@@ -3536,7 +3609,7 @@ fn drop_reowned_pools(
         )
         .collect();
 
-    let held = std::mem::take(&mut stoat.pool_owners);
+    let held = std::mem::take(&mut stoat.surface.ledger.pool_owners);
     let lost_or_swapped = held
         .iter()
         .filter(|(pool, owner)| owners.get(pool) != Some(owner))
@@ -3547,14 +3620,17 @@ fn drop_reowned_pools(
         .copied();
     for pool in lost_or_swapped.chain(gained) {
         drop_pane_pool(
-            &mut stoat.smooth_scroll,
-            [&mut stoat.aux_cursor, &mut stoat.stack_cursor],
+            &mut stoat.surface.ledger.smooth_scroll,
+            [
+                &mut stoat.aux_cursor,
+                &mut stoat.surface.ledger.stack_cursor,
+            ],
             out,
             pool,
         );
     }
 
-    stoat.pool_owners = owners;
+    stoat.surface.ledger.pool_owners = owners;
 }
 
 /// Drop pane pool `pool` into `out`, and forget each of `cursors`, the cursor
@@ -3803,6 +3879,8 @@ pub fn composited_stacks(stoat: &Stoat) -> Vec<(u32, Rect)> {
         return Vec::new();
     }
     stoat
+        .surface
+        .ledger
         .smooth_scroll
         .filled_regions()
         .filter(|region| region.resident && region.kind == PoolKind::Grid && region.window == 0)

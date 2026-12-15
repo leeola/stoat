@@ -788,7 +788,7 @@ pub(crate) fn emit_diff_changes_thumb(
         thumb_min_rows.hash(&mut hasher);
         hasher.finish()
     };
-    stoat.smooth_scroll.emit_minimap_view(
+    stoat.surface.ledger.smooth_scroll.emit_minimap_view(
         out,
         strip_id,
         non_pane_pool::DIFF_CHANGES_THUMB,
@@ -821,7 +821,7 @@ pub(crate) fn emit_diff_changes_thumb(
         (stamp, total, density.whole_lines_per_row, strip_rows).hash(&mut hasher);
         hasher.finish()
     };
-    stoat.smooth_scroll.emit_minimap_view(
+    stoat.surface.ledger.smooth_scroll.emit_minimap_view(
         out,
         rail_strip_id(strip_id),
         non_pane_pool::DIFF_CHANGES_THUMB,

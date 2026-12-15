@@ -118,9 +118,10 @@ pub(crate) fn sync_git_status_strip(stoat: &mut Stoat, out: &mut Vec<u8>) {
         git_status_strip,
         minimap_class_table,
         executor,
-        smooth_scroll,
+        surface,
         ..
     } = stoat;
+    let smooth_scroll = &mut surface.ledger.smooth_scroll;
     let Some(panel) = git_status.as_ref() else {
         if let Some(strip) = git_status_strip.take() {
             let drop = MinimapDropCommand {
