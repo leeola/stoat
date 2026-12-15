@@ -33,6 +33,7 @@ use std::{
     cmp::Reverse,
     path::{Path, PathBuf},
 };
+use stoat_language::structural_diff;
 use stoat_text::LineEnding;
 
 #[derive(Debug, Snafu)]
@@ -233,6 +234,10 @@ fn uri_to_path(uri: &Uri) -> Result<PathBuf, WorkspaceEditError> {
 /// restores the focused editor's selections where they landed. A set whose
 /// ranges overlap leaves each selection where its anchors take it.
 ///
+/// A set of one edit over the whole text, which is how many formatters reply,
+/// lands as the regions where its text differs from the buffer's. So a
+/// selection on text the reply keeps stays on that text.
+///
 /// The whole set lands as one undo step. A server operation is one thing the
 /// reader asked for, and undoing part of it would leave a state neither they nor
 /// the server produced.
@@ -277,6 +282,11 @@ pub fn apply_text_edits_to_buffer(
                 (index, byte_range, edit.new_text)
             })
             .collect();
+        if let [(_, range, reply)] = converted.as_slice()
+            && *range == (0..guard.rope().len())
+        {
+            converted = changed_regions(&guard.rope().to_string(), reply);
+        }
         converted.sort_by_key(|(index, range, _)| Reverse((range.start, *index)));
 
         if fits_one_batch(&converted) {
@@ -317,6 +327,25 @@ pub fn apply_text_edits_to_buffer(
         guard.begin_group(selections);
     }
     Ok(buffer_id)
+}
+
+/// The edits that turn `text` into `reply`, a server's text for all of it,
+/// each over a region where the two differ, in the shape
+/// [`apply_text_edits_to_buffer`] converts edits into.
+///
+/// A reply over the whole text does not say which parts of it the server
+/// kept. Applied as one edit, it carries every selection to an end of the
+/// text. Narrowed to the regions that differ, it leaves each selection on the
+/// text it kept.
+fn changed_regions(text: &str, reply: &str) -> Vec<(usize, std::ops::Range<usize>, String)> {
+    // The buffer holds LF and keeps a lone `\r` as content, so a CRLF reply
+    // diffed as it came would write a `\r` into every line.
+    let reply = LineEnding::normalize(reply);
+    structural_diff::char_hunks(text, &reply)
+        .into_iter()
+        .enumerate()
+        .map(|(index, (old, new))| (index, old, reply[new].to_string()))
+        .collect()
 }
 
 /// Whether `edits`, sorted descending by start, fit the contract of

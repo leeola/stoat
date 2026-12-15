@@ -91,6 +91,77 @@ fn line_bytes(records: &[LineRecord], len: usize, lines: Range<u32>) -> Range<us
     start_of(lines.start)..start_of(lines.end)
 }
 
+/// The changed regions of a diff between `lhs` and `rhs`, narrowed to the
+/// chars that differ, as the lhs and rhs byte ranges of each region in
+/// ascending order.
+///
+/// The regions start from [`line_hunks`]. A region of a few lines on each side
+/// splits into the runs of chars that differ, so the text a rewrite keeps
+/// inside a changed line stays out of every region. Replacing every lhs range
+/// with its rhs text, from the last region to the first, turns `lhs` into
+/// `rhs`.
+///
+/// A region stays whole when it only inserts or only deletes, when its sides
+/// hold over 200 lines between them, when its rhs has over five times the
+/// lines of its lhs, or when its lhs has over ten lines and over five times
+/// the lines of its rhs. Those regions are rewrites, whose char diff costs
+/// much and keeps little.
+pub fn char_hunks(lhs: &str, rhs: &str) -> Vec<(Range<usize>, Range<usize>)> {
+    let mut hunks = Vec::new();
+    let mut chars = InternedInput::default();
+    let mut diff = Diff::default();
+    let (mut lhs_offsets, mut rhs_offsets) = (Vec::new(), Vec::new());
+
+    for (before, after) in line_hunks(lhs, rhs) {
+        let (old, new) = (&lhs[before.clone()], &rhs[after.clone()]);
+        let lines = |text: &str| text.split_inclusive('\n').count();
+        if !char_diffed(lines(old), lines(new)) {
+            hunks.push((before, after));
+            continue;
+        }
+
+        // Chars recur far more than lines do, which leaves the histogram pass
+        // few rare tokens to anchor on, so the chars take Myers.
+        chars.clear();
+        chars.update_before(old.chars());
+        chars.update_after(new.chars());
+        diff.compute_with(
+            Algorithm::Myers,
+            &chars.before,
+            &chars.after,
+            chars.interner.num_tokens(),
+        );
+
+        fill_char_offsets(&mut lhs_offsets, old, before.start);
+        fill_char_offsets(&mut rhs_offsets, new, after.start);
+        hunks.extend(diff.hunks().map(|hunk| {
+            (
+                lhs_offsets[hunk.before.start as usize]..lhs_offsets[hunk.before.end as usize],
+                rhs_offsets[hunk.after.start as usize]..rhs_offsets[hunk.after.end as usize],
+            )
+        }));
+    }
+    hunks
+}
+
+/// Whether a line region of `before` lhs lines and `after` rhs lines takes a
+/// char diff, by the limits [`char_hunks`] gives.
+fn char_diffed(before: usize, after: usize) -> bool {
+    before > 0
+        && after > 0
+        && after <= 5 * before
+        && !(before > 10 && 5 * after < before)
+        && before + after <= 200
+}
+
+/// Refill `offsets` with the byte offset of each char of `text`, which starts
+/// at `base`, and of its end, so a char index of `text` reads off its offset.
+fn fill_char_offsets(offsets: &mut Vec<usize>, text: &str, base: usize) {
+    offsets.clear();
+    offsets.extend(text.char_indices().map(|(at, _)| base + at));
+    offsets.push(base + text.len());
+}
+
 /// For each line of `new`, the line of `base` that it keeps, or `None` for a
 /// line in a region that the line diff from `base` changed.
 ///
@@ -484,6 +555,83 @@ mod tests {
         assert_eq!(
             cases.map(|(lhs, rhs)| apply(lhs, rhs)),
             cases.map(|(_, rhs)| rhs.to_string()),
+        );
+    }
+
+    /// Replacing each region's lhs bytes with its rhs bytes, from the last
+    /// region to the first, rebuilds the rhs, through narrowed regions over
+    /// multibyte chars and whole regions alike.
+    #[test]
+    fn char_hunks_applied_in_reverse_rebuild_the_rhs() {
+        let apply = |lhs: &str, rhs: &str| {
+            let mut out = lhs.to_string();
+            for (old, new) in char_hunks(lhs, rhs).into_iter().rev() {
+                out.replace_range(old, &rhs[new]);
+            }
+            out
+        };
+        let rewrite = |tag: &str| (0..120).map(|n| format!("{tag} {n}\n")).collect::<String>();
+        let (old, new) = (rewrite("old"), rewrite("new"));
+        let cases = [
+            (
+                "fn a() {\nlet x=1;\n    y(x);\n}\n",
+                "fn a() {\n    let x = 1;\n    y(x);\n}\n",
+            ),
+            ("caf\u{e9} \u{1f600}\n", "cafe\u{301} \u{1f600}!\n"),
+            ("a\nb", "a\nB\nc"),
+            ("a\nb\nc\n", "a\nc"),
+            ("a\n", "a\nb\nc\n"),
+            (old.as_str(), new.as_str()),
+        ];
+        assert_eq!(
+            cases.map(|(lhs, rhs)| apply(lhs, rhs)),
+            cases.map(|(_, rhs)| rhs.to_string()),
+        );
+    }
+
+    /// A line a rewrite respaces keeps every char it had, and only the spaces
+    /// written into it make regions.
+    #[test]
+    fn char_hunks_narrow_a_respaced_line_to_its_new_spaces() {
+        assert_eq!(
+            char_hunks("a\nlet x=1;\nb\n", "a\nlet x = 1;\nb\n"),
+            [(7..7, 7..8), (8..8, 9..10)],
+        );
+    }
+
+    /// A char that moves past a run of chars that recur leaves the run in
+    /// place, with the region over the moved char alone. A diff that anchors on
+    /// the rare char instead rewrites the run.
+    #[test]
+    fn char_hunks_keep_a_recurring_run_past_a_moved_char() {
+        assert_eq!(char_hunks("11x\n", "x11\n"), [(0..0, 0..1), (2..3, 3..3)]);
+    }
+
+    /// A region narrows within each limit on its line counts, and stays whole
+    /// one line past it.
+    #[test]
+    fn char_hunks_keep_a_region_whole_past_each_limit() {
+        let lines = |tag: char, count: usize| {
+            (0..count)
+                .map(|n| format!("{tag}{n}\n"))
+                .collect::<String>()
+        };
+        let whole = |before: usize, after: usize| {
+            let (lhs, rhs) = (lines('a', before), lines('b', after));
+            char_hunks(&lhs, &rhs) == line_hunks(&lhs, &rhs)
+        };
+
+        assert_eq!(
+            [
+                whole(1, 5),
+                whole(1, 6),
+                whole(10, 1),
+                whole(11, 2),
+                whole(15, 3),
+                whole(100, 100),
+                whole(100, 101),
+            ],
+            [false, true, false, true, false, false, true],
         );
     }
 

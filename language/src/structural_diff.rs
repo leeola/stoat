@@ -47,7 +47,7 @@ mod unchanged;
 use crate::{parse, test_util::rust_lang};
 pub use arena::{Atom, List, Syntax, SyntaxArena, SyntaxId};
 pub use content_id::ContentId;
-pub use line_diff::{align_lines, diff_lines, line_hunks, line_origins};
+pub use line_diff::{align_lines, char_hunks, diff_lines, line_hunks, line_origins};
 pub use lower::lower_tree;
 pub use moves::{ChangesetMoveRecord, FileMoveInput, MoveRecord, find_moves};
 pub use residue::{MoveResidue, finalize_single_with_residue, pair_residues};

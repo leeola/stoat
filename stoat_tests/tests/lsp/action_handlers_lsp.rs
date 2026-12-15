@@ -3678,6 +3678,42 @@ fn a_format_that_rewrites_the_whole_file_keeps_the_cursor_at_its_start() {
     assert_eq!(h.selection_spans(), vec![(0, 1, false)]);
 }
 
+/// A reply that rewrites the whole file moves each cursor with the text it
+/// sat on. A cursor on a line the reply keeps stays on its char, and so does
+/// one on a line the reply reindents.
+#[test]
+fn a_format_that_rewrites_the_whole_file_keeps_each_cursor_on_its_text() {
+    let text = "fn main() {\nlet x = 1;\n    foo(x);\n}\n";
+    let formatted = "fn main() {\n    let x = 1;\n    foo(x);\n}\n";
+    let landed = |token: &str| {
+        let at = text.find(token).expect("in the text");
+        let (mut h, _) = formatted_by(text, at, vec![format_text_edit(0, 0, 4, 0, formatted)]);
+        h.selection_spans()
+    };
+    let on = |token: &str| {
+        let at = formatted.find(token).expect("in the reply");
+        vec![(at, at + 1, false)]
+    };
+
+    assert_eq!([landed("x ="), landed("foo")], [on("x ="), on("foo")]);
+}
+
+/// A reply that rewrites the whole file in CRLF writes the LF text the buffer
+/// holds, and a cursor on a line the reply keeps stays on its char.
+#[test]
+fn a_format_that_rewrites_the_whole_file_in_crlf_writes_lf() {
+    let (mut h, path) = formatted_by(
+        "a\nb\nc\n",
+        4,
+        vec![format_text_edit(0, 0, 3, 0, "a\r\nB\r\nc\r\n")],
+    );
+
+    assert_eq!(
+        (h.buffer_text_at(&path), h.selection_spans()),
+        ("a\nB\nc\n".to_string(), vec![(4, 5, false)]),
+    );
+}
+
 /// Edits whose ranges overlap break the spec and still write, one after
 /// another from the end. The cursor on `f` past them stays on its byte.
 #[test]
