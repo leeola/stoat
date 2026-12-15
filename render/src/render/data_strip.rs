@@ -3,9 +3,10 @@
 //!
 //! A data file opens in Data View, and the reader can flip its buffer to plain
 //! Text. Text shows every byte as written, so a strip at the head of the pane
-//! says what the text leaves out of Data View and which chord returns to it. A
-//! gzip file's text is a decompressed copy held in memory, which the strip
-//! says too, in place of the ring a read-only pane draws around its text.
+//! says what the text leaves out of Data View and which chord returns to it.
+//! The strip also says when the buffer refuses edits, in place of the ring a
+//! read-only pane draws around its text, and a gzip file's text says that it
+//! is a decompressed copy held in memory.
 //!
 //! A JSON, RON, or YAML file in Data View shows as Structured Text, its own
 //! editable text. Its strip reads the file's format, the view the pane shows,
@@ -89,8 +90,9 @@ const PARSING: &str = "parsing";
 /// The status of a Structured strip whose parse found no problem.
 const CLEAN: &str = "parsed \u{b7} 0 errors";
 
-/// The word after the view switch of a Structured strip whose buffer refuses
-/// edits.
+/// The words that say a buffer refuses edits, after a Structured strip's view
+/// switch and before the chord of a Text strip over any text but a gzip
+/// file's.
 const READ_ONLY: &str = "read only";
 
 /// What a narrow Structured strip says after its buffer's errors, since a save
@@ -161,9 +163,12 @@ pub(crate) enum StripModel {
 pub(crate) struct TextStrip {
     /// What the text leaves out of Data View, by the file's kind.
     note: &'static str,
-    /// Whether the buffer is a gzip file's decompressed text, which the strip
-    /// calls read only.
-    gzip: bool,
+    /// The words that say the buffer refuses edits, or `None` for a buffer that
+    /// takes them.
+    ///
+    /// A gzip file's decompressed text says why in its gzip words, and every
+    /// other read-only buffer reads `read only`.
+    read_only: Option<&'static str>,
 }
 
 /// What the strip over a structured file's Structured Text, its editor in
@@ -192,7 +197,8 @@ struct Measure {
     gap: u32,
     chip: u32,
     note: u32,
-    gzip: u32,
+    /// The read-only words.
+    read_only: u32,
     rule: u32,
     /// The chord with the words after it.
     key: u32,
@@ -203,8 +209,8 @@ struct Measure {
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Kept {
     note: bool,
-    /// The gzip words and the rule after them.
-    gzip: bool,
+    /// The read-only words and the rule after them.
+    read_only: bool,
     key: bool,
 }
 
@@ -266,32 +272,33 @@ struct ViewKept {
 }
 
 impl Measure {
-    /// The parts that fit a row `width` wide, for a strip that holds the gzip
-    /// words under `gzip`, or `None` for a row too narrow for the chip alone.
+    /// The parts that fit a row `width` wide, for a strip that holds the
+    /// read-only words under `read_only`, or `None` for a row too narrow
+    /// for the chip alone.
     ///
-    /// A row too narrow for every part drops the gzip words with their rule
-    /// first, then the note, then the chord. A row too narrow for the chip
-    /// draws no part, so the strip never draws past its pane.
-    fn kept(&self, width: u32, gzip: bool) -> Option<Kept> {
+    /// A row too narrow for every part drops the read-only words with their
+    /// rule first, then the note, then the chord. A row too narrow for the
+    /// chip draws no part, so the strip never draws past its pane.
+    fn kept(&self, width: u32, read_only: bool) -> Option<Kept> {
         [
             Kept {
                 note: true,
-                gzip,
+                read_only,
                 key: true,
             },
             Kept {
                 note: true,
-                gzip: false,
+                read_only: false,
                 key: true,
             },
             Kept {
                 note: false,
-                gzip: false,
+                read_only: false,
                 key: true,
             },
             Kept {
                 note: false,
-                gzip: false,
+                read_only: false,
                 key: false,
             },
         ]
@@ -305,19 +312,19 @@ impl Measure {
         2 * self.pad
             + self.chip
             + part(kept.note, self.note)
-            + part(kept.gzip, self.gzip)
-            + part(kept.gzip, self.rule)
+            + part(kept.read_only, self.read_only)
+            + part(kept.read_only, self.rule)
             + part(kept.key, self.key)
     }
 
     /// The width of the parts `kept` at the strip's right end, the gaps
     /// between them included.
     fn tail(&self, kept: Kept) -> u32 {
-        let gzip = match kept.gzip {
-            true => self.gzip + self.gap + self.rule + self.gap,
+        let read_only = match kept.read_only {
+            true => self.read_only + self.gap + self.rule + self.gap,
             false => 0,
         };
-        gzip + if kept.key { self.key } else { 0 }
+        read_only + if kept.key { self.key } else { 0 }
     }
 }
 
@@ -407,7 +414,10 @@ pub(crate) fn model(
                 DataKind::Table => TABLE_NOTE,
                 DataKind::StructuredText => STRUCTURED_NOTE,
             },
-            gzip: buffers.read_only(editor.buffer_id) == Some(ReadOnly::Compressed),
+            read_only: buffers.read_only(editor.buffer_id).map(|kind| match kind {
+                ReadOnly::Compressed => GZIP,
+                ReadOnly::Permission | ReadOnly::Revision => READ_ONLY,
+            }),
         })),
         (Presentation::DataView, DataKind::StructuredText) => {
             Some(StripModel::Structured(StructuredStrip {
@@ -533,7 +543,7 @@ fn text_pixels(
         gap: u32::from(m.cols(8)),
         chip: 2 * chip_pad + advance(count(CHIP)),
         note: advance(count(strip.note)),
-        gzip: advance(count(GZIP)),
+        read_only: advance(strip.read_only.map_or(0, count)),
         rule: advance(count(GAP)),
         // The chord and its words draw as one stretch of runs, whose end
         // rounds the advance of all their chars at once.
@@ -543,7 +553,7 @@ fn text_pixels(
     let col = |x: u32| u16::try_from(x).unwrap_or(u16::MAX);
 
     let mut placer = Placer::default();
-    if let Some(kept) = measure.kept(width, strip.gzip) {
+    if let Some(kept) = measure.kept(width, strip.read_only.is_some()) {
         pixel_rows::bar(
             &mut placer,
             &m,
@@ -574,9 +584,9 @@ fn text_pixels(
             );
         }
         let mut x = width.saturating_sub(measure.pad + measure.tail(kept));
-        if kept.gzip {
-            words(&[(GZIP, ink(inks.muted))], x);
-            x += measure.gzip + measure.gap;
+        if let Some(read_only) = strip.read_only.filter(|_| kept.read_only) {
+            words(&[(read_only, ink(inks.muted))], x);
+            x += measure.read_only + measure.gap;
             words(&[(GAP, ink(inks.gap))], x);
             x += measure.rule + measure.gap;
         }
@@ -791,11 +801,11 @@ fn text_cells(strip: &TextStrip, area: Rect, theme: &Theme, buf: &mut Buffer) {
         gap: 1,
         chip: chars(CHIP) + 2,
         note: chars(strip.note),
-        gzip: chars(GZIP),
+        read_only: strip.read_only.map_or(0, chars),
         rule: chars(GAP),
         key: chars(CHORD) + chars(CHORD_LABEL),
     };
-    let Some(kept) = measure.kept(u32::from(area.width), strip.gzip) else {
+    let Some(kept) = measure.kept(u32::from(area.width), strip.read_only.is_some()) else {
         return;
     };
     let muted = theme.get(scope::UI_TEXT_MUTED);
@@ -816,9 +826,9 @@ fn text_cells(strip: &TextStrip, area: Rect, theme: &Theme, buf: &mut Buffer) {
     }
 
     let mut x = u32::from(area.width).saturating_sub(measure.pad + measure.tail(kept));
-    if kept.gzip {
-        buf.set_string(at(x), y, GZIP, muted);
-        x += measure.gzip + measure.gap;
+    if let Some(read_only) = strip.read_only.filter(|_| kept.read_only) {
+        buf.set_string(at(x), y, read_only, muted);
+        x += measure.read_only + measure.gap;
         buf.set_string(at(x), y, GAP, theme.get(scope::UI_DATA_STRIP_GAP));
         x += measure.rule + measure.gap;
     }
@@ -1142,20 +1152,26 @@ mod tests {
     };
 
     /// The strip keeps every part on a row 48 wide, and each narrower row
-    /// drops the gzip words with their rule, then the note, then the chord.
-    /// A row narrower than the chip with its pads keeps nothing.
+    /// drops the read-only words with their rule, then the note, then the
+    /// chord. A row narrower than the chip with its pads keeps nothing.
     #[test]
-    fn a_narrowing_row_drops_the_gzip_words_then_the_note_then_the_chord() {
+    fn a_narrowing_row_drops_the_read_only_words_then_the_note_then_the_chord() {
         let measure = Measure {
             pad: 1,
             gap: 1,
             chip: 6,
             note: 10,
-            gzip: 20,
+            read_only: 20,
             rule: 1,
             key: 5,
         };
-        let kept = |note, gzip, key| Some(Kept { note, gzip, key });
+        let kept = |note, read_only, key| {
+            Some(Kept {
+                note,
+                read_only,
+                key,
+            })
+        };
 
         assert_eq!(
             [48, 47, 25, 24, 14, 13, 8, 7].map(|width| measure.kept(width, true)),

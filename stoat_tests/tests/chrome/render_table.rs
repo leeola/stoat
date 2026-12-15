@@ -4968,6 +4968,17 @@ fn text_in_cells() -> TestHarness {
     shows_text(h)
 }
 
+/// `h` showing [`SALES_CSV`] as `sales.csv`, a file the process cannot write.
+fn unwritable_csv(mut h: TestHarness) -> TestHarness {
+    let path = Path::new("/test").join("sales.csv");
+    h.fake_fs().insert_file(&path, SALES_CSV.as_bytes());
+    h.fake_fs().set_read_only(&path, true);
+    h.open_file(&path);
+    h.settle();
+    h.snapshot();
+    h
+}
+
 /// `h` showing `text` as the file `name`, in the presentation the file opens
 /// in.
 fn opened(mut h: TestHarness, name: &str, text: &str) -> TestHarness {
@@ -5112,6 +5123,56 @@ fn the_strip_of_a_gzip_csv_says_read_only() {
             "  text  raw bytes, no grid",
             "gzip \u{b7} decompressed in memory \u{b7} read only \u{2502} Space T t data view",
         )],
+    );
+}
+
+/// The strip of a csv the process cannot write says read only, with a rule
+/// between those words and the chord, since no ring draws under a strip.
+#[test]
+fn the_strip_of_a_csv_with_no_write_access_says_read_only() {
+    let h = unwritable_csv(text_in_cells());
+
+    assert_eq!(
+        pane_rows(&h, 1),
+        [strip_row(
+            &h,
+            "  text  raw bytes, no grid",
+            "read only \u{2502} Space T t data view",
+        )],
+    );
+}
+
+/// Under pixel rows the strip of a csv the process cannot write draws
+/// `read only` between its note and the rule before the chord.
+///
+/// The harness draws type at a full cell, 16 sixteenths a char. The tail
+/// stands 18 sixteenths in from the strip's right end, its parts 14 apart,
+/// so `read only` starts 492 before that, and the chip's word 29 in from
+/// the left past the pad and the chip's own pad.
+#[test]
+fn the_pixel_strip_of_a_csv_with_no_write_access_says_read_only() {
+    let h = unwritable_csv(shows_text(stoatty_at(PROTOCOL_VERSION)));
+    let area = focused_area(&h);
+    let rows = area.y as i16 * 16..(area.y as i16 + 2) * 16;
+    let (left, right) = (area.x as i16 * 16, area.right() as i16 * 16 - 18);
+
+    assert_eq!(
+        decode_stream(&h.stoat.apc_scene.all_bytes())
+            .into_iter()
+            .filter_map(|command| match command {
+                Command::TextRun(run) if rows.contains(&run.row) => Some((run.col, run.text)),
+                _ => None,
+            })
+            .collect::<Vec<_>>(),
+        [
+            (left + 29, "text"),
+            (left + 118, "raw bytes, no grid"),
+            (right - 492, "read only"),
+            (right - 334, "\u{2502}"),
+            (right - 304, "Space T t"),
+            (right - 160, " data view"),
+        ]
+        .map(|(col, text)| (col, text.to_string())),
     );
 }
 

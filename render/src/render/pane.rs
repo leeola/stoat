@@ -364,9 +364,8 @@ pub(crate) fn render_pane(
                     None => Vec::new(),
                 };
                 // The boards draw no ring under the strip or a hosted query's
-                // head. The Text strip marks a gzip file's text read only with
-                // its gzip words, and the Structured strip marks any read-only
-                // buffer `read only`.
+                // head. Each strip says `read only` of a read-only buffer, the
+                // Text strip within its gzip words for a gzip file's text.
                 if !editor.diff_view
                     && editor.conflict_view.is_none()
                     && strip.is_none()
