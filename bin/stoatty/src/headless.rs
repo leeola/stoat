@@ -23,10 +23,10 @@ use crate::{
         DEFAULT_TITLE, ExtendedWindow, Host, MAX_EXTENDED_WINDOWS, PoolCompose, PtyEvent, State,
         admit_window_open, apply_font_step, earliest, earliest_screen_wake, extended_button,
         extended_close_requested, extended_focused, extended_pointer_moved, extended_redraw,
-        extended_resized, extended_wheel, flush_due_sync_update, focus_window, grid_pixels,
-        install_window_screen, net_font_step, pty_sink, redraw, request_dirty_redraws,
-        request_due_screen_frames, set_window_title, sync_row_anchor, type_press,
-        update_cell_pixels,
+        extended_resized, extended_scale_changed, extended_wheel, flush_due_sync_update,
+        focus_window, grid_pixels, install_window_screen, net_font_step, pty_sink, redraw,
+        request_dirty_redraws, request_due_screen_frames, set_window_title, sync_row_anchor,
+        type_press, update_cell_pixels,
     },
     cli::VERSION_INFO,
     config::CursorAnimation,
@@ -181,6 +181,9 @@ pub enum WindowInput {
     /// The wheel turned `lines` lines, positive up into history, as a
     /// [`MouseScrollDelta::LineDelta`] counts them.
     Wheel { lines: f32 },
+    /// The window moved to a display of this many physical pixels per logical
+    /// one. Its surface keeps its pixel size.
+    ScaleChanged(f64),
 }
 
 /// Failure starting or driving a [`HeadlessSession`].
@@ -577,8 +580,9 @@ impl HeadlessSession {
     ///
     /// The event runs the handling a window launch gives it, so the window
     /// reports over the socket what a window launch reports. An event for a
-    /// window that is not open does nothing. A resize takes effect on the
-    /// window's next frame, as [`Self::resize`] does for the primary.
+    /// window that is not open does nothing. A resize or a scale change takes
+    /// effect on the window's next frame, as [`Self::resize`] does for the
+    /// primary.
     pub fn deliver_window_event(&mut self, window: u32, event: WindowInput) {
         match event {
             WindowInput::Focused(gained) => extended_focused(&mut self.state, window, gained),
@@ -605,6 +609,9 @@ impl HeadlessSession {
                 window,
                 MouseScrollDelta::LineDelta(0.0, lines),
             ),
+            WindowInput::ScaleChanged(scale_factor) => {
+                extended_scale_changed(&mut self.state, window, scale_factor)
+            },
         }
     }
 
@@ -818,7 +825,7 @@ impl HeadlessSession {
             id: window,
             window: host.clone(),
             screen: None,
-            pools: PoolCompose::new(self.state.font_size),
+            pools: PoolCompose::new(),
         };
         install_window_screen(
             &mut aux,
@@ -912,7 +919,7 @@ mod tests {
         shows_content,
     };
     use crate::{
-        app::{Host, focus_window, grid_pixels, request_dirty_redraws},
+        app::{Host, apply_font_step, focus_window, grid_pixels, request_dirty_redraws},
         config::CursorAnimation,
     };
     use libc::{c_int, pid_t};
@@ -941,7 +948,10 @@ mod tests {
             io::{BufRead, BufReader},
             os::unix::net::UnixStream,
         },
-        stoatty_protocol::window_ipc::{MouseButton as IpcMouseButton, MouseKind, WindowIpcEvent},
+        stoatty_protocol::{
+            command::encode_font_step,
+            window_ipc::{MouseButton as IpcMouseButton, MouseKind, WindowIpcEvent},
+        },
         winit::event::MouseButton,
     };
 
@@ -1577,7 +1587,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("a scratch working directory");
         let scratch = tempfile::tempdir().expect("a scratch directory to hold the socket's");
         let sockets = scratch.path().join("sockets");
-        let _session = socket_report_session(dir.path(), Some(&sockets));
+        let _session = socket_report_session(dir.path(), Some(&sockets), &[]);
 
         let sock = child_file(dir.path(), "sock");
         let path = Path::new(sock.trim_end());
@@ -1596,7 +1606,7 @@ mod tests {
     #[test]
     fn a_scene_without_a_socket_dir_exports_no_socket() {
         let dir = tempfile::tempdir().expect("a scratch working directory");
-        let _session = socket_report_session(dir.path(), None);
+        let _session = socket_report_session(dir.path(), None, &[]);
 
         assert_eq!(
             child_file(dir.path(), "sock"),
@@ -1613,7 +1623,7 @@ mod tests {
     fn a_window_s_events_reach_the_socket_with_its_id() {
         let dir = tempfile::tempdir().expect("a scratch working directory");
         let sockets = tempfile::tempdir().expect("a scratch socket directory");
-        let (mut session, mut reader) = window_session(dir.path(), sockets.path());
+        let (mut session, mut reader) = window_session(dir.path(), sockets.path(), &[]);
 
         let [cell_width, cell_height] = render::cell_size(14, 1.0).map(f64::from);
         let to_middle_of = |col: f64| WindowInput::PointerMoved {
@@ -1667,7 +1677,7 @@ mod tests {
     fn a_resized_window_reports_its_grid_and_reads_back_at_the_new_size() {
         let dir = tempfile::tempdir().expect("a scratch working directory");
         let sockets = tempfile::tempdir().expect("a scratch socket directory");
-        let (mut session, mut reader) = window_session(dir.path(), sockets.path());
+        let (mut session, mut reader) = window_session(dir.path(), sockets.path(), &[]);
 
         session.deliver_window_event(2, WindowInput::Resized { cols: 6, rows: 2 });
         session
@@ -1701,7 +1711,7 @@ mod tests {
     fn a_window_s_first_span_fits_its_terminal_to_the_surface_and_reports_it_once() {
         let dir = tempfile::tempdir().expect("a scratch working directory");
         let sockets = tempfile::tempdir().expect("a scratch socket directory");
-        let (mut session, mut reader) = window_session(dir.path(), sockets.path());
+        let (mut session, mut reader) = window_session(dir.path(), sockets.path(), &[]);
         session.deliver_window_event(2, WindowInput::Resized { cols: 6, rows: 2 });
         session
             .pump(Instant::now() + Duration::from_millis(200))
@@ -1738,6 +1748,69 @@ mod tests {
         );
     }
 
+    /// A font step refits each Extended Window's cells, and the window reports
+    /// the grid its unchanged surface then holds at the stepped size.
+    #[cfg(unix)]
+    #[test]
+    fn a_font_step_refits_each_window_and_reports_its_grid() {
+        let dir = tempfile::tempdir().expect("a scratch working directory");
+        let sockets = tempfile::tempdir().expect("a scratch socket directory");
+        let (session, mut reader) =
+            window_session(dir.path(), sockets.path(), &encode_font_step(1));
+        let stepped = line(&mut reader);
+
+        let size = session.state.font_size;
+        let (cols, rows) = open_surface_grid(size, 1.0);
+        assert_eq!(
+            (size != 14, stepped),
+            (true, resized_event(2, cols, rows, size, 1.0).encode_line()),
+            "whether the step moved the font, and window 2's report after it",
+        );
+    }
+
+    /// A font step asks each Extended Window for a frame, so a window with
+    /// nothing else to draw repaints at the stepped size.
+    #[test]
+    fn a_font_step_asks_each_window_for_a_frame() {
+        let dir = tempfile::tempdir().expect("a scratch working directory");
+        let mut session = spawn(shell_scene("printf x; sleep 60", dir.path()));
+        session
+            .wait_settled(Duration::from_millis(100), Duration::from_secs(10))
+            .expect("the screen comes to rest");
+        session.handle_events(vec![TermEvent::WindowOpen(open_command(2, "second"))]);
+        session.snapshot_window(2).expect("window 2 reads back");
+
+        let host = session.windows[0].1.clone();
+        let idle = host.redraw_wanted.load(Ordering::Relaxed);
+        apply_font_step(&mut session.state, 1);
+        assert_eq!(
+            (idle, host.redraw_wanted.load(Ordering::Relaxed)),
+            (false, true),
+            "whether window 2 wants a frame before the step and after it",
+        );
+    }
+
+    /// A window moved to a display of another density reports the grid its
+    /// unchanged surface holds there, with that display's cell and scale.
+    #[cfg(unix)]
+    #[test]
+    fn a_scale_change_reports_the_cell_and_the_scale_of_the_display() {
+        let dir = tempfile::tempdir().expect("a scratch working directory");
+        let sockets = tempfile::tempdir().expect("a scratch socket directory");
+        let (mut session, mut reader) = window_session(dir.path(), sockets.path(), &[]);
+
+        session.deliver_window_event(2, WindowInput::ScaleChanged(2.0));
+        session
+            .pump(Instant::now() + Duration::from_millis(200))
+            .expect("the child runs on");
+
+        let (cols, rows) = open_surface_grid(14, 2.0);
+        assert_eq!(
+            line(&mut reader),
+            resized_event(2, cols, rows, 14, 2.0).encode_line(),
+        );
+    }
+
     /// A window whose close control is used reports its close, and its host,
     /// its texture and its terminal go with it.
     #[cfg(unix)]
@@ -1745,7 +1818,7 @@ mod tests {
     fn a_closed_window_reports_its_close_and_is_gone() {
         let dir = tempfile::tempdir().expect("a scratch working directory");
         let sockets = tempfile::tempdir().expect("a scratch socket directory");
-        let (mut session, mut reader) = window_session(dir.path(), sockets.path());
+        let (mut session, mut reader) = window_session(dir.path(), sockets.path(), &[]);
 
         session.deliver_window_event(2, WindowInput::CloseRequested);
 
@@ -1772,14 +1845,21 @@ mod tests {
     }
 
     /// A settled [`shell_scene`] in `dir` with the window socket in
-    /// `window_socket_dir`, whose child writes the socket path it got to `sock`
-    /// and then opens window 2.
+    /// `window_socket_dir`, whose child writes the socket path it got to `sock`,
+    /// opens window 2 and then prints `after`.
     ///
     /// The child writes the path before it draws, so the file holds it once the
     /// screen settles.
     #[cfg(unix)]
-    fn socket_report_session(dir: &Path, window_socket_dir: Option<&Path>) -> HeadlessSession {
-        let open = printed(&[encode_window_open(&open_command(2, "second"))]);
+    fn socket_report_session(
+        dir: &Path,
+        window_socket_dir: Option<&Path>,
+        after: &[u8],
+    ) -> HeadlessSession {
+        let open = printed(&[
+            encode_window_open(&open_command(2, "second")),
+            after.to_vec(),
+        ]);
         let mut session = spawn(Scene {
             window_socket_dir: window_socket_dir.map(Path::to_owned),
             ..shell_scene(
@@ -1793,15 +1873,28 @@ mod tests {
         session
     }
 
-    /// A [`socket_report_session`] in `dir` with the window socket in `socket`,
-    /// and that socket connected and read past the fit report of window 2's
-    /// first frame.
+    /// A [`socket_report_session`] in `dir` with the window socket in `socket`
+    /// and the child printing `after`, and that socket connected and read past
+    /// its first line, which reports the grid of window 2.
     #[cfg(unix)]
-    fn window_session(dir: &Path, socket: &Path) -> (HeadlessSession, BufReader<UnixStream>) {
-        let session = socket_report_session(dir, Some(socket));
+    fn window_session(
+        dir: &Path,
+        socket: &Path,
+        after: &[u8],
+    ) -> (HeadlessSession, BufReader<UnixStream>) {
+        let session = socket_report_session(dir, Some(socket), after);
         let mut reader = connect(Path::new(child_file(dir, "sock").trim_end()));
         line(&mut reader);
         (session, reader)
+    }
+
+    /// The `(cols, rows)` that window 2's open surface, 10 by 3 cells at 14
+    /// points, holds at `font_size` and `scale`.
+    #[cfg(unix)]
+    fn open_surface_grid(font_size: u32, scale: f32) -> (u16, u16) {
+        let (width, height) = grid_pixels(14, 1.0, 3, 10);
+        let (rows, cols) = render::grid_size(u32::from(width), u32::from(height), font_size, scale);
+        (cols as u16, rows as u16)
     }
 
     /// The window socket at `path`, connected, with reads that give up after

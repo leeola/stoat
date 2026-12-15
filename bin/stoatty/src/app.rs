@@ -555,13 +555,6 @@ pub(crate) struct ExtendedWindow {
 ///
 /// That is how an Extended Window draws until a span reaches its own screen.
 pub(crate) struct PoolCompose {
-    /// The font size this window's GPU draws at, fixed when the window opens.
-    ///
-    /// A zoom or a config reload moves the primary's font size, and a display
-    /// move changes the primary's scale, but this window's GPU keeps the metrics
-    /// it was built with. Its pointer cells and pool scissors use these, so they
-    /// match what it draws.
-    font_size: u32,
     /// Scratch that [`Terminal::project_pool`] composes one pool into before its
     /// rows are blitted into the screen's grid at the pool's window-relative
     /// region.
@@ -595,9 +588,8 @@ pub(crate) struct PoolCompose {
 }
 
 impl PoolCompose {
-    pub(crate) fn new(font_size: u32) -> PoolCompose {
+    pub(crate) fn new() -> PoolCompose {
         PoolCompose {
-            font_size,
             scratch: Grid::new(0, 0),
             pool_anims: BTreeMap::new(),
             last_geometry: None,
@@ -1318,6 +1310,9 @@ impl ApplicationHandler<PtyEvent> for App {
                     *element_state == ElementState::Pressed,
                 ),
                 WindowEvent::MouseWheel { delta, .. } => extended_wheel(state, window, *delta),
+                WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
+                    extended_scale_changed(state, window, *scale_factor)
+                },
                 _ => {},
             }
             return;
@@ -1912,7 +1907,7 @@ pub(crate) fn extended_redraw(state: &mut State, window: u32) {
         // Same ordering as the primary window's frame: the redraw a resize
         // asked for arrives before the batch ends, so it fits itself first.
         report = fit_aux(screen)
-            .map(|(cols, rows)| (cols, rows, aux.pools.font_size, screen.scale_factor as f32));
+            .map(|(cols, rows)| (cols, rows, state.font_size, screen.scale_factor as f32));
 
         let now = Instant::now();
         let dt = screen
@@ -1921,7 +1916,14 @@ pub(crate) fn extended_redraw(state: &mut State, window: u32) {
             .unwrap_or(EASE_BASELINE_FRAME);
         screen.last_redraw = Some(now);
 
-        if redraw_aux(aux.id, screen, &mut aux.pools, &state.streams, dt) {
+        if redraw_aux(
+            aux.id,
+            screen,
+            &mut aux.pools,
+            &state.streams,
+            state.font_size,
+            dt,
+        ) {
             aux.window.request_redraw();
         }
     }
@@ -1941,6 +1943,29 @@ pub(crate) fn extended_resized(state: &mut State, window: u32, width: u32, heigh
     {
         screen.pending_resize.record(width, height);
         aux.window.request_redraw();
+    }
+}
+
+/// The Extended Window that carries `window` moved to a display of
+/// `scale_factor` physical pixels per logical one.
+///
+/// Its cells take the process font sizes at that scale, and its next frame fits
+/// the grid its unchanged surface then holds and reports it with the new cell
+/// and scale.
+pub(crate) fn extended_scale_changed(state: &mut State, window: u32, scale_factor: f64) {
+    if let Some(screen) = state
+        .extended
+        .iter_mut()
+        .find(|aux| aux.id == window)
+        .and_then(|aux| aux.screen.as_mut())
+    {
+        apply_scale_change(
+            screen,
+            &state.streams,
+            scale_factor,
+            state.font_size,
+            state.terminal_font_size,
+        );
     }
 }
 
@@ -2016,7 +2041,7 @@ pub(crate) fn extended_pointer_moved(state: &mut State, window: u32, x: f64, y: 
         .and_then(|aux| {
             let screen = aux.screen.as_mut()?;
             let layout = screen.gpu.grid_layout();
-            let cell_size = render::cell_size(aux.pools.font_size, screen.scale_factor as f32);
+            let cell_size = render::cell_size(state.font_size, screen.scale_factor as f32);
             let (col, row) = cell_at(x, y, cell_size, layout);
             let (last_col, last_row) = screen.pointer_cell;
 
@@ -2098,7 +2123,7 @@ pub(crate) fn extended_wheel(state: &mut State, window: u32, delta: MouseScrollD
         .find(|aux| aux.id == window)
         .and_then(|aux| {
             let screen = aux.screen.as_ref()?;
-            let cell_size = render::cell_size(aux.pools.font_size, screen.scale_factor as f32);
+            let cell_size = render::cell_size(state.font_size, screen.scale_factor as f32);
             Some((screen.pointer_cell, cell_size[1] as f64))
         });
 
@@ -2364,6 +2389,8 @@ fn wheel_upstream(claimed: bool, client_connected: bool, reporting: bool) -> boo
 /// size, so the grid is re-read and the terminal and pty resized without a
 /// `gpu.resize`.
 ///
+/// Every Extended Window refits too, and reports the grid it then holds.
+///
 /// The terminal pane size steps with the editor size and holds when the editor
 /// size holds at its clamp, so the two stay in step.
 ///
@@ -2390,6 +2417,7 @@ pub(crate) fn apply_font_step(state: &mut State, delta: i32) {
     let _ = state
         .pty
         .resize(rows as u16, cols as u16, pixel_width, pixel_height);
+    refit_extended_screens(state);
 
     state.primary.window.request_redraw();
 }
@@ -2417,6 +2445,38 @@ fn refit_screen_cells(
         terminal.resize(rows, cols);
     }
     (rows, cols)
+}
+
+/// Re-derive every Extended Window's cells at the process font sizes, and
+/// report the grid each window then holds.
+///
+/// Each window keeps its own scale. Its next frame repaints whole, since a
+/// grid composed at the other size has nothing worth keeping. A window whose
+/// screen has not arrived takes the sizes when it is installed.
+fn refit_extended_screens(state: &mut State) {
+    for aux in &mut state.extended {
+        let Some(screen) = aux.screen.as_mut() else {
+            continue;
+        };
+        let (rows, cols) = refit_screen_cells(
+            screen,
+            &state.streams,
+            state.font_size,
+            state.terminal_font_size,
+        );
+        queue_window_event(
+            state.window_event_tx.as_ref(),
+            resized_event(
+                aux.id,
+                cols as u16,
+                rows as u16,
+                state.font_size,
+                screen.scale_factor as f32,
+            ),
+        );
+        screen.force_full.force();
+        aux.window.request_redraw();
+    }
 }
 
 /// Re-derive one screen's cells for the display density its window moved to.
@@ -2889,14 +2949,28 @@ fn apply_config_reload(
         let _ = state
             .pty
             .resize(rows as u16, cols as u16, pixel_width, pixel_height);
+        refit_extended_screens(state);
     } else if terminal_font_moved {
         // A GPU font reset would clear both shape caches for an editor size that did not move.
+        let mut streams = state.streams.lock();
         update_cell_pixels(
-            &mut state.streams.lock().primary,
+            &mut streams.primary,
             state.font_size,
             state.terminal_font_size,
             state.primary.scale_factor as f32,
         );
+        for aux in &state.extended {
+            if let Some(screen) = aux.screen.as_ref()
+                && let Some(terminal) = streams.terminal_mut(aux.id)
+            {
+                update_cell_pixels(
+                    terminal,
+                    state.font_size,
+                    state.terminal_font_size,
+                    screen.scale_factor as f32,
+                );
+            }
+        }
     }
 
     state.cursor_animation = config.cursor_animation;
@@ -3181,7 +3255,7 @@ fn open_aux_window(
         id: window_id,
         window: window.clone(),
         screen: None,
-        pools: PoolCompose::new(font_size),
+        pools: PoolCompose::new(),
     });
 
     let size = window.inner_size();
@@ -3256,15 +3330,22 @@ fn open_aux_window(
 ///
 /// The window's terminal in `streams` learns the cell pixels of `font_size`
 /// and `terminal_font_size` at `scale_factor`, so a terminal pool its own
-/// stream declares sizes its pages by them.
+/// stream declares sizes its pages by them. `gpu` draws at those sizes from
+/// here on, whatever size it was built at, so a font step taken while it
+/// built does not leave it behind.
+///
+/// The screen starts at the primary's scale, since [`Host`] reports no scale.
+/// A window that sits on a display of another density is corrected by the
+/// `ScaleFactorChanged` winit delivers for it.
 pub(crate) fn install_window_screen(
     aux: &mut ExtendedWindow,
-    gpu: GpuContext,
+    mut gpu: GpuContext,
     streams: &FairMutex<WindowStreams>,
     font_size: u32,
     terminal_font_size: u32,
     scale_factor: f64,
 ) {
+    gpu.set_font_size(font_size, scale_factor as f32);
     if let Some(terminal) = streams.lock().terminal_mut(aux.id) {
         update_cell_pixels(terminal, font_size, terminal_font_size, scale_factor as f32);
         sync_row_anchor(terminal, gpu.grid_layout());
@@ -3953,12 +4034,13 @@ fn redraw_aux(
     screen: &mut Screen,
     compose: &mut PoolCompose,
     streams: &FairMutex<WindowStreams>,
+    font_size: u32,
     dt: Duration,
 ) -> bool {
     let gpu = &mut screen.gpu;
     let (rows, cols) = gpu.grid_size();
     let layout = gpu.grid_layout();
-    let [cw, ch] = render::cell_size(compose.font_size, screen.scale_factor as f32);
+    let [cw, ch] = render::cell_size(font_size, screen.scale_factor as f32);
 
     // Taken before the lock, since the latch names no terminal state.
     let force_full = screen.force_full.take();
@@ -4509,24 +4591,21 @@ fn apply_pending_resizes(state: &mut State) {
 /// the `resized` report of the grid it then holds.
 ///
 /// A window that draws its own screen fits its terminal in `streams` with the
-/// surface, as its own frame does, and reports at `font_size`. One drawn from
-/// pools fits the surface alone. `None` while the window has no screen or no
-/// size waits.
+/// surface, as its own frame does. One drawn from pools fits the surface alone.
+/// The report states the cell at `font_size`. `None` while the window has no
+/// screen or no size waits.
 fn fit_extended(
     aux: &mut ExtendedWindow,
     streams: &FairMutex<WindowStreams>,
     font_size: u32,
 ) -> Option<WindowIpcEvent> {
     let screen = aux.screen.as_mut()?;
-    let (cols, rows, font_size) = match aux.pools.streamed {
+    let (cols, rows) = match aux.pools.streamed {
         true => {
             let (rows, cols) = fit_screen(screen, streams)?;
-            (cols as u16, rows as u16, font_size)
+            (cols as u16, rows as u16)
         },
-        false => {
-            let (cols, rows) = fit_aux(screen)?;
-            (cols, rows, aux.pools.font_size)
-        },
+        false => fit_aux(screen)?,
     };
     Some(resized_event(
         aux.id,
@@ -6590,7 +6669,7 @@ mod tests {
                 id: 3,
                 window: host,
                 screen: Some(screen),
-                pools: PoolCompose::new(14),
+                pools: PoolCompose::new(),
             };
             aux.pools.streamed = streamed;
             (
@@ -6785,7 +6864,7 @@ mod tests {
             id,
             window: host.clone(),
             screen: None,
-            pools: PoolCompose::new(14),
+            pools: PoolCompose::new(),
         });
         extended[0].screen = Some(second);
 
@@ -6798,11 +6877,12 @@ mod tests {
         );
     }
 
-    /// A window's screen install gives the window's terminal its cell pixels,
-    /// and the primary keeps its unset cells.
+    /// A window's screen install gives the window's terminal its cell pixels
+    /// and its GPU the font size, and the primary keeps its unset cells.
     ///
     /// A CSI 14 t query is answered once a terminal has a cell size, so the
-    /// reply shows which terminal the install reached.
+    /// reply shows which terminal the install reached. The GPU was built at 14
+    /// points, as one is when a font step lands while it builds.
     #[test]
     fn a_window_s_install_gives_its_terminal_the_cell_pixels() {
         let streams = streams_with_window(3);
@@ -6811,16 +6891,23 @@ mod tests {
             id: 3,
             window: host,
             screen: None,
-            pools: PoolCompose::new(14),
+            pools: PoolCompose::new(),
         };
-        install_window_screen(&mut aux, screen.gpu, &streams, 14, 14, 1.0);
+        install_window_screen(&mut aux, screen.gpu, &streams, 18, 18, 1.0);
 
-        let [width, height] = render::cell_size(14, 1.0).map(|side| side.round() as u16);
+        let [width, height] = render::cell_size(18, 1.0).map(|side| side.round() as u16);
+        let surface = grid_pixels(14, 1.0, 4, 20);
+        let installed = aux.screen.as_ref().expect("an installed screen");
         assert_eq!(
-            (text_area(&streams, 3), text_area(&streams, PRIMARY_WINDOW)),
+            (
+                text_area(&streams, 3),
+                text_area(&streams, PRIMARY_WINDOW),
+                installed.gpu.grid_size(),
+            ),
             (
                 format!("\x1b[4;{};{}t", 4 * height, 20 * width).into_bytes(),
                 Vec::new(),
+                render::grid_size(u32::from(surface.0), u32::from(surface.1), 18, 1.0),
             ),
         );
     }
