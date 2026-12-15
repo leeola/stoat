@@ -180,6 +180,21 @@ const TREE_VARIANT: [u8; 3] = [0xe8, 0xbd, 0x6a];
 /// disabled gray.
 const TREE_COMMENT: [u8; 3] = [0x5b, 0x61, 0x6d];
 
+/// ermine_night's color of the note of a tree row's format, the muted gray.
+const TREE_FORMAT_NOTE: [u8; 3] = [0x83, 0x8a, 0x98];
+
+/// A YAML stream whose first document merges `base` into `copy` by a merge
+/// key whose line ends in a comment.
+const COMMENTED_MERGE: &str = "base: &base\n  a: 1\ncopy:\n  <<: *base  # shared\n---\nb: 2\n";
+
+/// A YAML file of four `t` keys, two of their own, then one that overrides
+/// the `t` a merge key copies in, then one a merge key copies in. Only the
+/// one that overrides holds a string.
+const MERGED_TS: &str = "a: &a\n  t: 1\nb:\n  t: 2\nc:\n  <<: *a\n  t: x\nd:\n  <<: *a\n";
+
+/// The schema note on the string among [`MERGED_TS`]'s `t` values.
+const MERGED_T_NOTE: &str = "type: string here, number in 3 others";
+
 /// Two records, each with a list of tags, the first list ending in a trailing
 /// comma. The comma is the file's one problem, and the table reads the file
 /// as its safe fix would repair it.
@@ -1301,7 +1316,8 @@ fn a_tag_with_no_room_after_its_label_is_left_out() {
 
 /// A tuple variant's value reads its name in `ui.table.tree.variant`, its
 /// parentheses and its comma in `ui.table.cell.null`, and its numbers in
-/// `ui.table.cell.int`.
+/// `ui.table.cell.int`. Its row ends in the note `tuple variant`, past the
+/// cells that split a tree of records into its value and schema columns.
 #[test]
 fn a_tuple_variant_colors_its_name_its_numbers_and_its_brackets() {
     let mut h = shown_in_cells("theme.ron", FORMATS_RON);
@@ -1320,7 +1336,7 @@ fn a_tuple_variant_colors_its_name_its_numbers_and_its_brackets() {
             (54..66).map(|x| ink(&h, x, 10)).collect::<Vec<_>>(),
         ),
         (
-            ["        shadow enum", "", "Drop(14, 32)", ""].map(String::from),
+            ["        shadow enum", "", "Drop(14, 32)  tuple var", "ant"].map(String::from),
             vec![
                 name, name, name, name, punct, number, number, punct, punct, number, number, punct,
             ],
@@ -1369,6 +1385,86 @@ fn a_comment_short_of_room_ends_in_an_ellipsis_or_is_left_out() {
 /// each ending its line in the comment `// c`.
 fn commented_pair(first: &str, second: &str) -> String {
     format!("[{{\"a\": {first}, // c\n  \"b\": 1}},\n {{\"a\": {second}, // c\n  \"b\": 1}}]\n")
+}
+
+/// A row ends in its format's note two blank cells after its value, in
+/// `ui.text.muted`, and an open row, which reads no value, starts the note
+/// two blank cells into its value column.
+#[test]
+fn a_note_reads_muted_after_its_value_in_cells() {
+    let mut h = shown_in_cells("theme.ron", FORMATS_RON);
+    h.type_keys("j j l");
+    h.snapshot();
+    let muted = scope_fg(&h, scope::UI_TEXT_MUTED);
+    let read = |y: u16, note: Range<u16>| {
+        (
+            field(&h, y, 54..119).trim_end().to_string(),
+            note.map(|x| ink(&h, x, y)).collect::<Vec<_>>(),
+        )
+    };
+
+    assert_eq!(
+        [read(7, 56..78), read(9, 62..74)],
+        [
+            ("  key is an enum variant".to_string(), vec![muted; 22]),
+            ("Tucked  unit variant".to_string(), vec![muted; 12]),
+        ],
+    );
+}
+
+/// A note follows the comment after a row's value two blank cells after the
+/// comment, in a YAML stream's tree as in a lone record's.
+#[test]
+fn a_note_follows_a_comment_in_cells() {
+    let mut h = shown_in_cells("ci.yaml", COMMENTED_MERGE);
+    h.type_keys("j j l");
+    h.snapshot();
+
+    assert_eq!(
+        [7, 8].map(|y| field(&h, y, 54..119).trim_end().to_string()),
+        [
+            "*base # shared  keys merged in below".to_string(),
+            "1  from *base".to_string(),
+        ],
+    );
+}
+
+/// A note cut short by the body's right keeps what fits and ends in U+2026,
+/// and a value that fills its column leaves no room for one.
+#[test]
+fn a_note_short_of_room_ends_in_an_ellipsis_or_is_left_out() {
+    let [short, full] = [18, 20].map(ones_variant);
+    let value = |variant: &str| {
+        let h = shown_in_cells("theme.ron", &format!("(v: {variant})\n"));
+        field(&h, 5, 54..119).trim_end().to_string()
+    };
+    let read = [short.as_str(), full.as_str()].map(value);
+
+    assert_eq!(read, [format!("{short}  tupl\u{2026}"), full]);
+}
+
+/// A tree of a query's rows reads a row's format note in its `schema`
+/// column, in `ui.text.muted`, and a row with a schema note reads that note
+/// there instead.
+#[test]
+fn a_list_tree_reads_a_note_in_its_schema_column() {
+    let mut h = shown_in_cells("ci.yaml", MERGED_TS);
+    ran_query(&mut h, "at ..t");
+    let [muted, note] =
+        [scope::UI_TEXT_MUTED, scope::UI_TABLE_TREE_NOTE].map(|id| scope_fg(&h, id));
+
+    assert_eq!(
+        [7, 8].map(|y| (tree_cells(&h, y)[3].clone(), ink(&h, 78, y))),
+        [
+            (format!("\u{25b2} {MERGED_T_NOTE}"), note),
+            ("from *a".to_string(), muted),
+        ],
+    );
+}
+
+/// The tuple variant `Drop` over `ones` elements that each read `1`.
+fn ones_variant(ones: usize) -> String {
+    format!("Drop({})", vec!["1"; ones].join(", "))
 }
 
 /// A lone record's or a YAML stream's tree in cells reads `path`, `type`,
@@ -7920,6 +8016,122 @@ fn after_value(chars: usize, scale: u16) -> i16 {
     i16::try_from(advance).expect("an advance on screen")
 }
 
+/// A pixel tree draws a row's format note as one run at the Small size in
+/// `ui.text.muted`, 16 px after the end of its value, and an open row, which
+/// reads no value, starts the note 16 px into its value column.
+#[test]
+fn a_note_run_follows_its_value_by_sixteen_px() {
+    let mut h = shown_in_pixels("theme.ron", FORMATS_RON);
+    h.type_keys("j j l");
+    h.snapshot();
+    let [.., left] = frame_inner(&h);
+    let start = px_col(left + 452);
+    let [ui, small] = [TypeRole::Ui, TypeRole::Small].map(|role| h.stoat.theme.type_scale(role));
+    let note = |col: i16, text: &str| (col, TREE_FORMAT_NOTE, small, false, text.to_string());
+
+    assert_eq!(
+        [3, 5].map(|row| runs_from(&h, start, row)),
+        [
+            vec![note(start + before_note(0, ui), "key is an enum variant")],
+            vec![
+                (start, TREE_VARIANT, ui, false, "Tucked".to_string()),
+                note(start + before_note(6, ui), "unit variant"),
+            ],
+        ],
+    );
+}
+
+/// A pixel tree draws a row's format note 16 px after the end of the comment
+/// that follows its value, in a YAML stream's tree as in a lone record's.
+#[test]
+fn a_note_run_follows_a_comment_by_sixteen_px() {
+    let mut h = shown_in_pixels("ci.yaml", COMMENTED_MERGE);
+    h.type_keys("j j l");
+    h.snapshot();
+    let [.., left] = frame_inner(&h);
+    let start = px_col(left + 452);
+    let [ui, small] = [TypeRole::Ui, TypeRole::Small].map(|role| h.stoat.theme.type_scale(role));
+    let comment = start + after_value(5, ui);
+
+    assert_eq!(
+        runs_from(&h, start, 3),
+        [
+            (start, TREE_NULL, ui, false, "*base".to_string()),
+            (comment, TREE_COMMENT, ui, false, "# shared".to_string()),
+            (
+                comment + before_note(8, ui),
+                TREE_FORMAT_NOTE,
+                small,
+                false,
+                "keys merged in below".to_string(),
+            ),
+        ],
+    );
+}
+
+/// A pixel note cut short by the frame's inner right keeps what fits and ends
+/// in U+2026, and a value that fills its column leaves no room for one.
+#[test]
+fn a_pixel_note_short_of_room_ends_in_an_ellipsis_or_is_left_out() {
+    let notes = |ones: usize| -> Vec<(i16, [u8; 3], String)> {
+        let variant = ones_variant(ones);
+        let h = shown_in_pixels("theme.ron", &format!("(v: {variant})\n"));
+        let [.., left] = frame_inner(&h);
+        let ui = h.stoat.theme.type_scale(TypeRole::Ui);
+        let col = px_col(left + 452) + before_note(variant.len(), ui);
+        runs_from(&h, col, 1)
+            .into_iter()
+            .map(|run| (run.0 - col, run.1, run.4))
+            .collect()
+    };
+
+    assert_eq!(
+        [18, 20].map(notes),
+        [
+            vec![(0, TREE_FORMAT_NOTE, "tuple\u{2026}".to_string())],
+            Vec::new()
+        ],
+    );
+}
+
+/// A pixel tree of a query's rows draws a row's format note in its schema
+/// column at the Small size in `ui.text.muted`, and a row with a schema note
+/// draws that note there instead.
+#[test]
+fn a_pixel_list_tree_draws_a_note_in_its_schema_column() {
+    let mut h = shown_in_pixels("ci.yaml", MERGED_TS);
+    ran_query(&mut h, "at ..t");
+    let [.., left] = frame_inner(&h);
+    let small = TypeRole::Small;
+    let schema = format!("\u{25b2} {MERGED_T_NOTE}");
+
+    assert_eq!(
+        [3, 4].map(|row| runs_from(&h, px_col(left + 686), row)),
+        [
+            vec![tree_run(&h, 686, small, false, TREE_NOTE, &schema)],
+            vec![tree_run(&h, 686, small, false, TREE_FORMAT_NOTE, "from *a")],
+        ],
+    );
+}
+
+/// The sixteenths from the start of a pixel tree row's text of `chars` chars
+/// at `scale` to the start of the format note after it, the text's advance
+/// and 16 px.
+fn before_note(chars: usize, scale: u16) -> i16 {
+    let advance = text_run::advance_sixteenths(chars, scale) + M1.px_cols(16);
+    i16::try_from(advance).expect("an advance on screen")
+}
+
+/// The runs on body row `row` of `h`'s pixel tree that start at the sixteenth
+/// `start` or right of it, under a one-line query, in the order the scene
+/// draws them.
+fn runs_from(h: &TestHarness, start: i16, row: u16) -> Vec<TreeRun> {
+    line_runs(h, grid_line(h, 1, Some(row)))
+        .into_iter()
+        .filter(|run| run.0 >= start)
+        .collect()
+}
+
 /// A scrolled pixel tree draws its rows from its scroll under its root row,
 /// which stays on the first body row. With the cursor on the tree's last row
 /// the last body row reads the last record's last key. The viewport counts the
@@ -8196,6 +8408,7 @@ fn a_pixel_tag_with_no_room_after_its_label_is_left_out() {
 /// A pixel tree draws a tuple variant's value as a run per part, its name in
 /// the variant color, its parentheses and its comma in the null color, and
 /// its numbers in the int color, each at the advance of the chars before it.
+/// The note `tuple variant` follows the last part.
 #[test]
 fn a_variant_value_draws_one_run_per_ink() {
     let mut h = shown_in_pixels("theme.ron", FORMATS_RON);
@@ -8203,6 +8416,7 @@ fn a_variant_value_draws_one_run_per_ink() {
     h.snapshot();
     let [.., left] = frame_inner(&h);
     let (start, ui) = (px_col(left + 452), h.stoat.theme.type_scale(TypeRole::Ui));
+    let small = h.stoat.theme.type_scale(TypeRole::Small);
     let runs: Vec<_> = line_runs(&h, grid_line(&h, 1, Some(6)))
         .into_iter()
         .filter(|run| run.0 >= start)
@@ -8215,31 +8429,48 @@ fn a_variant_value_draws_one_run_per_ink() {
         (9, CELL_INT, "32"),
         (11, TREE_NULL, ")"),
     ];
+    let note = (
+        start + before_note(12, ui),
+        TREE_FORMAT_NOTE,
+        small,
+        false,
+        "tuple variant".to_string(),
+    );
 
     assert_eq!(
         runs,
-        parts.map(|(chars, color, text)| {
-            let advance = i16::try_from(text_run::advance_sixteenths(chars, ui))
-                .expect("an advance on screen");
-            (start + advance, color, ui, false, text.to_string())
-        }),
+        parts
+            .map(|(chars, color, text)| {
+                let advance = i16::try_from(text_run::advance_sixteenths(chars, ui))
+                    .expect("an advance on screen");
+                (start + advance, color, ui, false, text.to_string())
+            })
+            .into_iter()
+            .chain([note])
+            .collect::<Vec<_>>(),
     );
 }
 
 /// An unfocused pane's pixel tree fades each part of a variant's value, and
-/// the comment after it, toward the surface as the pane's colors do.
+/// the comment and note after it, toward the surface as the pane's colors do.
 ///
 /// The focused split opens the file in its structured text view, so only the
-/// unfocused pane draws the value in faded colors. The single-pane value and
-/// comment tests pin the colors a focused tree draws.
+/// unfocused pane draws the value in faded colors. The single-pane value,
+/// comment, and note tests pin the colors a focused tree draws.
 #[test]
-fn an_unfocused_pixel_tree_fades_a_variant_s_parts_and_comment_with_its_pane() {
+fn an_unfocused_pixel_tree_fades_a_variant_s_parts_comment_and_note_with_its_pane() {
     let mut h = shown_in_pixels("theme.ron", "Theme(\n    drop: Drop(14, 32), // d\n)\n");
     h.stoat.settings.ui_inactive_dim = Some(0.5);
     h.type_action("SplitDown()");
     h.snapshot();
-    let [name, punct, number, comment] =
-        [TREE_VARIANT, TREE_NULL, CELL_INT, TREE_COMMENT].map(|rgb| dim_rgb(rgb, SURFACE, 0.5));
+    let [name, punct, number, comment, note] = [
+        TREE_VARIANT,
+        TREE_NULL,
+        CELL_INT,
+        TREE_COMMENT,
+        TREE_FORMAT_NOTE,
+    ]
+    .map(|rgb| dim_rgb(rgb, SURFACE, 0.5));
     let parts = [
         ("Drop", name),
         ("(", punct),
@@ -8248,6 +8479,7 @@ fn an_unfocused_pixel_tree_fades_a_variant_s_parts_and_comment_with_its_pane() {
         ("32", number),
         (")", punct),
         ("// d", comment),
+        ("tuple variant", note),
     ];
     let drawn: Vec<(String, [u8; 3])> = placed(&h)
         .into_iter()

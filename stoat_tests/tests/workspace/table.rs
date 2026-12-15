@@ -39,7 +39,9 @@ use stoat::{
     },
     test_fixture::{
         mouse_event,
-        table::{ORDERS_JSON, ORDERS_SQL, SALES_CSV, SALES_SQL, catalog_sql},
+        table::{
+            FORMATS_RON, FORMATS_YAML, ORDERS_JSON, ORDERS_SQL, SALES_CSV, SALES_SQL, catalog_sql,
+        },
     },
     test_harness::{self, TestHarness, editor},
 };
@@ -50,7 +52,7 @@ use stoat_action::{
     TableView, ToggleDataView, ToggleFold,
 };
 use stoat_config::{DataOpen, LineNumbers};
-use stoat_kit::shape::{self, TreeRoot};
+use stoat_kit::shape::{self, RowTag, TreeRoot};
 use stoat_text::Point;
 use stoatty_protocol::window_ipc::{MouseButton as IpcMouseButton, MouseKind, WindowIpcEvent};
 
@@ -655,6 +657,114 @@ fn tree_head(table: &TableState) -> Option<(String, String)> {
         .tree_head
         .as_ref()
         .map(|row| (row.label.clone(), row.kind.clone()))
+}
+
+/// The tree of the StructFormats board's `theme.ron`, with `Island` and
+/// `Overlay` open, reads the board's eleven rows under its root struct, each
+/// with its tag, its type in Rust's words, its value, and its format's note.
+#[test]
+fn the_ron_board_file_reads_its_rows_in_the_tree() {
+    let mut h = shown_table("theme.ron", FORMATS_RON, 24);
+    h.type_keys("j j l j j j l");
+    let table = focused_table(&h);
+    let head = table
+        .tree_head
+        .as_ref()
+        .map(|row| (row.label.as_str(), row.tag, row.kind.as_str()));
+    let rows: Vec<_> = table
+        .tree
+        .iter()
+        .map(|row| {
+            (
+                row.depth,
+                row.label.as_str(),
+                row.tag,
+                row.kind.as_str(),
+                row.value.as_str(),
+                row.note.as_deref(),
+            )
+        })
+        .collect();
+    let (strukt, variant) = (Some(RowTag::Struct), Some(RowTag::Enum));
+    let [key, unit, tuple] = ["key is an enum variant", "unit variant", "tuple variant"].map(Some);
+
+    assert_eq!(
+        (table.tree_root, head, rows),
+        (
+            TreeRoot::Record,
+            Some(("$", strukt, "Theme")),
+            vec![
+                (0, "name", None, "string", "\"ermine_night\"", None),
+                (0, "panels", None, "map \u{b7} 2", "", None),
+                (1, "Island", strukt, "Panel", "", key),
+                (2, "radius", None, "u8", "2", None),
+                (2, "shadow", variant, "", "Tucked", unit),
+                (1, "Overlay", strukt, "Panel", "", None),
+                (2, "radius", None, "u8", "2", None),
+                (2, "shadow", variant, "", "Drop(14, 32)", tuple),
+                (0, "accent", variant, "Option", "Some(\"#7fb0ff\")", None),
+                (0, "gutter", Some(RowTag::Tuple), "(u8, u8)", "(3, 3)", None),
+                (0, "dim", None, "f32", "0.36", None),
+            ],
+        ),
+    );
+}
+
+/// The tree of the StructFormats board's `ci.yaml`, with `defaults`, `jobs`,
+/// and `test` open and the second document closed, reads the board's twelve
+/// rows with no root row, each with its tag, its type in YAML's words, its
+/// value, the comment that ends its line, and its format's note.
+#[test]
+fn the_yaml_board_file_reads_its_rows_in_the_tree() {
+    let mut h = shown_table("ci.yaml", FORMATS_YAML, 24);
+    h.type_keys("j l j j j l j l j j j j j j h");
+    let table = focused_table(&h);
+    let rows: Vec<_> = table
+        .tree
+        .iter()
+        .map(|row| {
+            (
+                row.depth,
+                row.label.as_str(),
+                row.tag,
+                row.kind.as_str(),
+                row.value.as_str(),
+                row.comment.as_deref(),
+                row.note.as_deref(),
+            )
+        })
+        .collect();
+    let [doc, anchor, alias] = [RowTag::Doc, RowTag::Anchor, RowTag::Alias].map(Some);
+    let (dash, closed, nixos) = ("\u{2014}", "{\u{2026}}", "\"nixos\"");
+    let (run, crates) = ("\"cargo test --workspace\"", Some("# all crates"));
+    let [merge, from, over] = [
+        "keys merged in below",
+        "from *defaults",
+        "overrides *defaults",
+    ]
+    .map(Some);
+
+    assert_eq!(
+        (table.tree_root, tree_head(table), rows),
+        (
+            TreeRoot::Stream,
+            None,
+            vec![
+                (0, dash, doc, "document 1 of 2", "", None, None),
+                (1, "defaults", anchor, "mapping \u{b7} 2", "", None, None),
+                (2, "runs-on", None, "string", nixos, None, None),
+                (2, "timeout", None, "int", "30", None, None),
+                (1, "jobs", None, "mapping \u{b7} 2", "", None, None),
+                (2, "test", None, "mapping \u{b7} 4", "", None, None),
+                (3, "<<", alias, "merge", "*defaults", None, merge),
+                (3, "runs-on", None, "string", nixos, None, from),
+                (3, "timeout", None, "int", "45", None, over),
+                (3, "run", None, "string", run, crates, None),
+                (2, "lint", None, "mapping \u{b7} 1", closed, None, None),
+                (0, dash, doc, "document 2 of 2", closed, None, None),
+            ],
+        ),
+    );
 }
 
 #[test]

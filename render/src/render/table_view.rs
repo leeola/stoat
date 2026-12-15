@@ -147,6 +147,11 @@ const TREE_TAG_RADIUS: u8 = 4;
 /// line, the StructFormats board's left margin.
 const TREE_COMMENT_GAP_PX: u16 = 8;
 
+/// The px between the end of a pixel tree row's value and comment and the
+/// note of its format after them, the StructFormats board's row gap and the
+/// note's left margin.
+const TREE_NOTE_GAP_PX: u16 = 16;
+
 /// The narrowest the Column Menu's rows run, in cells, the width of the
 /// TableDuck board's 230 px popout.
 const MENU_WIDTH: u16 = 26;
@@ -548,6 +553,7 @@ struct TreeStyles {
     recovered: Style,
     variant: Style,
     comment: Style,
+    format_note: Style,
 }
 
 impl TreeStyles {
@@ -566,6 +572,7 @@ impl TreeStyles {
             recovered: over(scope::UI_DIAGNOSTIC_ERROR),
             variant: over(scope::UI_TABLE_TREE_VARIANT),
             comment: over(scope::UI_TEXT_DISABLED),
+            format_note: over(scope::UI_TEXT_MUTED),
         }
     }
 
@@ -3838,6 +3845,12 @@ fn paint_menu_px(
 /// has one. A text longer than its column ends in U+2026 at the column's
 /// right, and each color fades as the pane's colors do.
 ///
+/// A row's [`TreeRow::note`] draws one run at the Small size in
+/// `ui.text.muted`, [`TREE_NOTE_GAP_PX`] after the end of its value and
+/// comment, or that far into the value column for a row with neither. A tree
+/// of a [`TreeRoot::List`] draws it in the schema column instead, when the
+/// row has no schema note there.
+///
 /// A row that carries a [`TreeRow::tag`], the root's too, draws the tag's
 /// chip after its label by [`paint_tag_px`], when the chip ends inside the
 /// path column.
@@ -3982,7 +3995,6 @@ fn paint_tree_px(
         let indent = u32::from(row.depth.saturating_add(head)) * m.px(TREE_INDENT_PX);
         let path_span = path_left + indent..spans[0].end;
         let key = styles.label(state.tree_root, row);
-        let note = tree_note(&state.result, row).unwrap_or_default();
 
         let texts = [
             (spans[0].clone(), mark, styles.recovered, small),
@@ -3992,10 +4004,27 @@ fn paint_tree_px(
         draw_tree_texts(scratch, anchor, &texts, buf, scene);
 
         let cols = m.px_cols(spans[2].start)..m.px_cols(spans[2].end);
-        draw_tree_value_px(scratch, row, &styles, cols, ui, anchor, buf, scene);
+        let end = draw_tree_value_px(scratch, row, &styles, cols.clone(), ui, anchor, buf, scene);
 
-        let notes = [(spans[3].clone(), note.as_str(), styles.note, small)];
-        draw_tree_texts(scratch, anchor, &notes, buf, scene);
+        let schema_note = tree_note(&state.result, row);
+        let in_schema = match (&schema_note, &row.note, state.tree_root) {
+            (Some(note), _, _) => Some((note.as_str(), styles.note)),
+            (None, Some(note), TreeRoot::List) => Some((note.as_str(), styles.format_note)),
+            _ => None,
+        };
+        if let Some((note, style)) = in_schema {
+            let notes = [(spans[3].clone(), note, style, small)];
+            draw_tree_texts(scratch, anchor, &notes, buf, scene);
+        }
+        if let (Some(note), TreeRoot::Record | TreeRoot::Stream) = (&row.note, state.tree_root) {
+            let start = end.saturating_add(m.px_cols(m.px(TREE_NOTE_GAP_PX)));
+            let room = pixel_rows::chars_within(cols.end.saturating_sub(start), small);
+            let note = fitted(note, room);
+            if !note.is_empty() {
+                let style = styles.format_note;
+                grid_run(start, &note, fg(style), style, small).render(anchor, buf, scene);
+            }
+        }
         if let Some(tag) = row.tag {
             let chip = (path_span, path.as_str(), tag);
             paint_tag_px(scratch, placed, chip, theme, placer, buf, scene);
@@ -4406,6 +4435,11 @@ fn no_rows_message(result: &TableResult) -> &str {
 /// ends in its schema note, in `ui.table.tree.note` behind a small up
 /// triangle.
 ///
+/// A row's [`TreeRow::note`] follows its value and comment two blank cells
+/// after them, in small type in `ui.text.muted` and cut at the body's right.
+/// Under a [`TreeRoot::List`] it stands in the `schema` column instead, when
+/// the row has no schema note.
+///
 /// A row that carries a [`TreeRow::tag`], the root's too, reads the tag's
 /// word one cell after its label in [`tag_style`], when the label, the blank
 /// cell, and the word fit the path column.
@@ -4537,16 +4571,40 @@ fn paint_tree(
             x = x.saturating_add(u16::try_from(piece.chars().count()).unwrap_or(u16::MAX));
         }
         if let Some(comment) = &row.comment {
-            let x = x.saturating_add(1);
-            let room = usize::from(ends[2].saturating_sub(x));
+            let start = x.saturating_add(1);
+            let room = usize::from(ends[2].saturating_sub(start));
             if let Some(comment) = fitted_comment(comment, room) {
-                text::write_str_clipped(buf, x, y, &comment, styles.comment, ends[2]);
+                text::write_str_clipped(buf, start, y, &comment, styles.comment, ends[2]);
+                let cells = u16::try_from(comment.chars().count()).unwrap_or(u16::MAX);
+                x = start.saturating_add(cells);
             }
         }
 
-        if let Some(note) = tree_note(result, row) {
-            let note = fitted(&note, room(3));
+        let schema_note = tree_note(result, row);
+        if let Some(note) = &schema_note {
+            let note = fitted(note, room(3));
             text::write_str_clipped(buf, at(3), y, &note, styles.note, ends[3]);
+        }
+        let place = match state.tree_root {
+            TreeRoot::List => schema_note.is_none().then_some((at(3), ends[3])),
+            TreeRoot::Record | TreeRoot::Stream => Some((x.saturating_add(2), body.right())),
+        };
+        if let (Some(note), Some((start, end))) = (&row.note, place) {
+            let note = fitted(note, usize::from(end.saturating_sub(start)));
+            if !note.is_empty() {
+                let bg = paint::style_rgb(bg);
+                chrome::text(
+                    buf,
+                    start,
+                    y,
+                    end,
+                    &note,
+                    styles.format_note,
+                    bg,
+                    scale,
+                    scene,
+                );
+            }
         }
     }
 }
@@ -6483,6 +6541,7 @@ mod tests {
                 .map(|&(end, ink)| ValueSpan { end, ink })
                 .collect(),
             comment: None,
+            note: None,
             path: String::new(),
             expandable: false,
             expanded: false,

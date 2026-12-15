@@ -65,6 +65,13 @@ const LARGE_INTEGER: &str = "above 2^53: shown as typed, never rounded";
 /// read as typed.
 const RAW_STRING: &str = "raw string: quotes inside, no escapes";
 
+/// The [`TreeRow::note`] of a RON map's first key when the key is an enum
+/// variant.
+const VARIANT_KEY: &str = "key is an enum variant";
+
+/// The [`TreeRow::note`] of a YAML merge key, whose entries follow it.
+const MERGED_BELOW: &str = "keys merged in below";
+
 /// One column of a result, a path read from each row's value.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Column {
@@ -205,6 +212,21 @@ pub struct TreeRow {
     /// A comment over several lines reads on one, each run of line breaks
     /// with the blank space around it read as one space.
     pub comment: Option<String>,
+    /// What the value's format says of the node, such as `unit variant` or
+    /// `from *defaults`, or `None` for a node its format says nothing of.
+    ///
+    /// A RON map's first key reads `key is an enum variant` when the key is a
+    /// bare name other than `true` or `false`. The keys after it read none,
+    /// since a map's keys share one type. A RON variant that is no struct
+    /// and no `Some(..)` reads its [`type_note`], as does a raw string.
+    ///
+    /// A YAML merge key reads `keys merged in below`. An alias's copy and an
+    /// entry a merge key copied in read `from *` and the anchor, and an
+    /// entry that overrides a merged one reads `overrides *` and the anchor.
+    ///
+    /// The notes of one node join with ` · `. Unlike a schema note, a note
+    /// tells nothing of the other records.
+    pub note: Option<String>,
     /// The node's place in the result, such as `[0].customer.tier`, or
     /// `.customer.tier` in a lone record, which identifies the node from one
     /// run to the next.
@@ -448,6 +470,7 @@ impl Walk<'_> {
             value: text,
             spans,
             comment,
+            note: format_note(value),
             path: path.clone(),
             expandable,
             expanded,
@@ -835,6 +858,7 @@ pub fn root_row(rows: &[Row]) -> Option<TreeRow> {
         value: String::new(),
         spans: Vec::new(),
         comment: None,
+        note: None,
         path: String::new(),
         expandable: true,
         expanded: true,
@@ -1384,6 +1408,65 @@ fn line_comment(value: &Value) -> Option<String> {
     (!comment.is_empty()).then_some(comment)
 }
 
+/// What the format of `value`'s node says of it, as [`TreeRow::note`]
+/// reads it.
+fn format_note(value: &Value) -> Option<String> {
+    let node = value.origin()?;
+    let parts = match node.doc().format() {
+        Format::Ron => vec![
+            is_variant_key(node).then(|| VARIANT_KEY.to_string()),
+            variant_note(value, node),
+        ],
+        Format::Yaml => vec![alias_note(node)],
+        _ => Vec::new(),
+    };
+
+    let parts: Vec<String> = parts.into_iter().flatten().collect();
+    (!parts.is_empty()).then(|| parts.join(" \u{b7} "))
+}
+
+/// Whether `node` is the first entry of a RON map under a key that is an
+/// enum variant.
+///
+/// A bare name is how RON spells a variant in a key, but `true` and `false`
+/// are bare too and spell bools.
+fn is_variant_key(node: &NodeRef) -> bool {
+    let first_of_map =
+        node.position() == 0 && node.parent().is_some_and(|map| map.form() == Form::Map);
+    let key = node
+        .key_span()
+        .and_then(|span| node.doc().text().get(span))
+        .unwrap_or_default();
+    let bare = key.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_');
+    first_of_map && bare && !matches!(key, "true" | "false")
+}
+
+/// The [`type_note`] of a RON node whose row's type column leaves it unsaid,
+/// a variant that is no struct and no `Some(..)` or a raw string, and `None`
+/// for any other node.
+///
+/// Such a variant's type column reads nothing, and a raw string's reads
+/// `string`. Any other node's type note would repeat its type column, as a
+/// struct's `Panel` or an option's `Option`.
+fn variant_note(value: &Value, node: &NodeRef) -> Option<String> {
+    let variant = node.kind() == Kind::Tagged && !is_struct(value) && node.tag() != Some("Some");
+    if !variant && node.form() != Form::RawString {
+        return None;
+    }
+    type_note(node)
+}
+
+/// What a YAML node owes to an alias, as [`TreeRow::note`] words it, or
+/// `None` for a node no alias reaches.
+fn alias_note(node: &NodeRef) -> Option<String> {
+    match (node.form(), node.alias()) {
+        (Form::Merge, _) => Some(MERGED_BELOW.to_string()),
+        (Form::Merged | Form::Alias, Some(name)) => Some(format!("from *{name}")),
+        (Form::Overrides, Some(name)) => Some(format!("overrides *{name}")),
+        _ => None,
+    }
+}
+
 /// Whether the tree row of `value` opens, as [`TreeRow::expandable`]
 /// describes.
 fn opens(value: &Value) -> bool {
@@ -1799,6 +1882,7 @@ mod tests {
             value: String::new(),
             spans: Vec::new(),
             comment: None,
+            note: None,
             path: String::new(),
             expandable: true,
             expanded: true,
@@ -1848,6 +1932,16 @@ mod tests {
     /// A row of [`commented`] that reads `label` and `comment`.
     fn commented_row(label: &str, comment: Option<&str>) -> (String, Option<String>) {
         (label.to_string(), comment.map(String::from))
+    }
+
+    /// Tree rows in brief as each label and format note.
+    fn noted(rows: Vec<TreeRow>) -> Vec<(String, Option<String>)> {
+        rows.into_iter().map(|row| (row.label, row.note)).collect()
+    }
+
+    /// A row of [`noted`] that reads `label` and `note`.
+    fn noted_row(label: &str, note: Option<&str>) -> (String, Option<String>) {
+        (label.to_string(), note.map(String::from))
     }
 
     fn string(text: &str) -> Value {
@@ -2368,6 +2462,58 @@ mod tests {
                     row("dim", None),
                 ],
             ),
+        );
+    }
+
+    /// A RON tree notes a map's first key that is an enum variant, a unit
+    /// variant, and a tuple variant. A struct, `Some(..)`, the map's second
+    /// key, and every other value read no note.
+    #[test]
+    fn ron_rows_carry_their_format_notes() {
+        let rows = ron_rows(FORMATS_RON);
+        let expanded = HashSet::from([".panels.Island", ".panels.Overlay"].map(String::from));
+
+        assert_eq!(
+            noted(tree_rows(&rows, &[], &HashSet::new(), &expanded, 1)),
+            [
+                noted_row("name", None),
+                noted_row("panels", None),
+                noted_row("Island", Some("key is an enum variant")),
+                noted_row("radius", None),
+                noted_row("shadow", Some("unit variant")),
+                noted_row("Overlay", None),
+                noted_row("radius", None),
+                noted_row("shadow", Some("tuple variant")),
+                noted_row("accent", None),
+                noted_row("gutter", None),
+                noted_row("dim", None),
+            ],
+        );
+    }
+
+    /// A map's first key that is a bare name reads as a variant, one that
+    /// opens with `_` too, and a variant under it joins both notes with
+    /// ` · `. A quoted key, a bool key, and a struct's first field read no
+    /// key note, and a raw string reads its type note.
+    #[test]
+    fn ron_format_notes_join_and_pass_over_other_keys() {
+        let text = "(units: {Tucked: Tucked, Drop: Tucked}, under: {_Hidden: 1}, \
+                    named: {\"a\": Tucked}, flags: {true: r\"a\"})";
+        let none = HashSet::new();
+
+        assert_eq!(
+            noted(tree_rows(&ron_rows(text), &[], &none, &none, 1)),
+            [
+                noted_row("units", None),
+                noted_row("Tucked", Some("key is an enum variant \u{b7} unit variant")),
+                noted_row("Drop", Some("unit variant")),
+                noted_row("under", None),
+                noted_row("_Hidden", Some("key is an enum variant")),
+                noted_row("named", None),
+                noted_row("a", Some("unit variant")),
+                noted_row("flags", None),
+                noted_row("true", Some("raw string: quotes inside, no escapes")),
+            ],
         );
     }
 

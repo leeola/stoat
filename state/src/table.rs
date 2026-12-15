@@ -2776,6 +2776,7 @@ impl TableState {
                 ),
                 spans: Vec::new(),
                 comment: None,
+                note: None,
                 path: String::new(),
                 expandable: false,
                 expanded: false,

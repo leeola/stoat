@@ -1681,6 +1681,66 @@ x: 1
         );
     }
 
+    /// A merge key notes that its keys follow it, an entry it copies in
+    /// notes the anchor it comes from, and an entry that overrides one notes
+    /// the anchor it overrides. Every other row reads no note.
+    #[test]
+    fn merge_rows_say_where_their_keys_come_from() {
+        let rows: Vec<Row> = Arc::new(DocRelation(doc(FORMATS_YAML))).scan().collect();
+        let collapsed = HashSet::from(["[1]".to_string()]);
+        let expanded =
+            HashSet::from(["[0].defaults", "[0].jobs", "[0].jobs.test"].map(String::from));
+        let read: Vec<(String, Option<String>)> =
+            shape::tree_rows(&rows, &shape::columns(&rows), &collapsed, &expanded, 2)
+                .into_iter()
+                .map(|row| (row.label, row.note))
+                .collect();
+        let row = |label: &str, note: Option<&str>| (label.to_string(), note.map(String::from));
+
+        assert_eq!(
+            read,
+            [
+                row("\u{2014}", None),
+                row("defaults", None),
+                row("runs-on", None),
+                row("timeout", None),
+                row("jobs", None),
+                row("test", None),
+                row("<<", Some("keys merged in below")),
+                row("runs-on", Some("from *defaults")),
+                row("timeout", Some("overrides *defaults")),
+                row("run", None),
+                row("lint", None),
+                row("\u{2014}", None),
+            ],
+        );
+    }
+
+    /// An alias's copy notes the anchor it comes from, and the values inside
+    /// the copy and the anchored value itself read no note.
+    #[test]
+    fn an_alias_says_where_its_value_comes_from() {
+        let text = "base: &base\n  a: 1\ncopy: *base\n";
+        let rows: Vec<Row> = Arc::new(DocRelation(doc(text))).scan().collect();
+        let expanded = HashSet::from([".copy".to_string()]);
+        let read: Vec<(String, Option<String>)> =
+            shape::tree_rows(&rows, &[], &HashSet::new(), &expanded, 1)
+                .into_iter()
+                .map(|row| (row.label, row.note))
+                .collect();
+        let row = |label: &str, note: Option<&str>| (label.to_string(), note.map(String::from));
+
+        assert_eq!(
+            read,
+            [
+                row("base", None),
+                row("a", None),
+                row("copy", Some("from *base")),
+                row("a", None),
+            ],
+        );
+    }
+
     /// A sequence reads its count, and a float, a bool, and a null read the
     /// core schema's words. The core schema has no timestamp, so a date reads
     /// `string`.
