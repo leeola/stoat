@@ -1,6 +1,9 @@
-use crate::app::{ForceFull, Host, PendingResize, Visibility};
+use crate::{
+    anim::{PopoverScroll, SketchClocks},
+    app::{ForceFull, Host, PendingResize, Visibility},
+};
 use std::{sync::Arc, time::Instant};
-use stoatty_render::gpu::GpuContext;
+use stoatty_render::gpu::{GpuContext, SketchReveal};
 use stoatty_term::grid::{Grid, Rgb};
 
 /// The wire id of the primary window, which no `window_open` frame opens.
@@ -75,6 +78,75 @@ pub(crate) struct Screen {
     /// is in effect. The lock ends when the anchor names another cell, so a jump
     /// or a wheel re-home travels on screen before the ride starts again.
     pub(crate) cursor_locked: Option<(u64, u16)>,
+    /// Each overlay's ping-pong scroll, indexed by overlay order, so several
+    /// popovers scroll independently.
+    pub(crate) popover_scrolls: Vec<PopoverScroll>,
+    /// The offsets [`Self::popover_scrolls`] currently sit at, in the same
+    /// order, because a frame takes them as one slice. A view of the state above
+    /// rather than state of its own, refilled by the step that produces it.
+    pub(crate) popover_offsets: Vec<f32>,
+    /// When the loop has to wake to turn a dwelling popover around, or `None`
+    /// when none is resting.
+    ///
+    /// The redraw keep-alive asks for the next frame while something is easing,
+    /// and a popover that is resting is by definition not easing, so nothing
+    /// else would bring the loop back.
+    pub(crate) popover_wake: Option<Instant>,
+    /// Each declared mark's animation clock, keyed by the id the emitter chose.
+    ///
+    /// The terminal owns these rather than the renderer, so a frame is
+    /// reproducible from its grid and the fractions handed to it.
+    pub(crate) sketch_clocks: SketchClocks,
+    /// How much of each mark is revealed, in [`Grid::sketches`] order, because a
+    /// frame takes them as one slice. A view of the clocks above rather than
+    /// state of its own, refilled by the step that produces it.
+    pub(crate) sketch_reveals: Vec<SketchReveal>,
+    /// When the loop has to wake to start a delayed stroke, or `None` when none
+    /// is waiting.
+    ///
+    /// A mark counting down its delay is not animating, so the redraw
+    /// keep-alive does not bring the loop back for it.
+    pub(crate) sketch_wake: Option<Instant>,
+    /// The grid's eased vertical scroll offset, in rows. Seeded by the term's
+    /// per-frame scroll delta and eased toward zero so content glides into place.
+    pub(crate) grid_scroll: f32,
+    /// The live smooth-scroll position through the terminal's own scrollback, in
+    /// rows back from the live bottom, eased toward [`Self::scrollback_target`].
+    /// Like the document offset it tracks an absolute position rather than
+    /// decaying to zero, so the history window scrolls through every row at
+    /// fractional-pixel granularity and rests on a cell boundary.
+    pub(crate) scrollback_visual: f32,
+    /// The whole-cell scrollback position the wheel last moved to, in rows back
+    /// from the live bottom, that [`Self::scrollback_visual`] eases toward. Kept
+    /// in step with the terminal's `display_offset`: the wheel advances both, and
+    /// a per-frame check folds in any auto-pin the terminal applied as live
+    /// output grew, so output never drags the eased view.
+    pub(crate) scrollback_target: f32,
+    /// The straddled history window composed at [`Self::scrollback_visual`],
+    /// reused across frames. Sized to the viewport plus one top straddle row;
+    /// rendered instead of [`Self::grid`] whenever the view is scrolled back.
+    pub(crate) scrollback_grid: Grid,
+    /// The integer offset [`Self::scrollback_grid`] was last composed at, so a
+    /// frame that only changes the sub-cell fraction reuses the cached rows and
+    /// re-shifts them. The compose re-runs only when the integer offset changes
+    /// or live output redamaged the grid. `None` when the previous frame
+    /// rendered the live grid.
+    pub(crate) last_scrollback_offset: Option<i32>,
+    /// The scroll region's eased vertical offset, in rows. Seeded by the change
+    /// in the region's declared offset and eased toward zero, so the region's
+    /// content glides when the program scrolls it.
+    pub(crate) region_scroll: f32,
+    /// The scroll region's declared offset at the previous frame, so the next
+    /// one can seed the ease with the change since.
+    pub(crate) last_region_offset: f32,
+    /// Scratch buffer reused across redraws so frame assembly allocates no
+    /// per-frame temporary. It holds the per-overlay overflow amounts, cleared
+    /// and refilled per frame.
+    pub(crate) overflows_scratch: Vec<Option<f32>>,
+    /// The grid popovers epoch [`Self::overflows_scratch`] was filled against, so a
+    /// frame whose overlays were not re-applied keeps the answers already in it.
+    /// `None` until the first redraw fills it.
+    pub(crate) last_popovers_epoch: Option<u64>,
 }
 
 impl Screen {
@@ -102,6 +174,21 @@ impl Screen {
             cursor_target: None,
             cursor_was_anchored: false,
             cursor_locked: None,
+            popover_scrolls: Vec::new(),
+            popover_offsets: Vec::new(),
+            popover_wake: None,
+            sketch_clocks: SketchClocks::default(),
+            sketch_reveals: Vec::new(),
+            sketch_wake: None,
+            grid_scroll: 0.0,
+            scrollback_visual: 0.0,
+            scrollback_target: 0.0,
+            scrollback_grid: Grid::new(0, 0),
+            last_scrollback_offset: None,
+            region_scroll: 0.0,
+            last_region_offset: 0.0,
+            overflows_scratch: Vec::new(),
+            last_popovers_epoch: None,
         }
     }
 }

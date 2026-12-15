@@ -720,75 +720,9 @@ pub(crate) struct State {
     /// Cursor motion style, copied from [`App`] at construction. Selects which
     /// animation [`Self::step_cursor`] advances each frame.
     cursor_animation: CursorAnimation,
-    /// Each overlay's ping-pong scroll, indexed by overlay order, so several
-    /// popovers scroll independently.
-    popover_scrolls: Vec<PopoverScroll>,
-    /// The offsets [`Self::popover_scrolls`] currently sit at, in the same
-    /// order, because a frame takes them as one slice. A view of the state above
-    /// rather than state of its own, refilled by the step that produces it.
-    popover_offsets: Vec<f32>,
-    /// When the loop has to wake to turn a dwelling popover around, or `None`
-    /// when none is resting.
-    ///
-    /// The redraw keep-alive asks for the next frame while something is easing,
-    /// and a popover that is resting is by definition not easing, so nothing
-    /// else would bring the loop back.
-    pub(crate) popover_wake: Option<Instant>,
-    /// Each declared mark's animation clock, keyed by the id the emitter chose.
-    ///
-    /// The terminal owns these rather than the renderer, so a frame is
-    /// reproducible from its grid and the fractions handed to it.
-    sketch_clocks: SketchClocks,
-    /// How much of each mark is revealed, in [`Grid::sketches`] order, because a
-    /// frame takes them as one slice. A view of the clocks above rather than
-    /// state of its own, refilled by the step that produces it.
-    sketch_reveals: Vec<SketchReveal>,
-    /// When the loop has to wake to start a delayed stroke, or `None` when none
-    /// is waiting.
-    ///
-    /// A mark counting down its delay is not animating, so the redraw
-    /// keep-alive does not bring the loop back for it.
-    pub(crate) sketch_wake: Option<Instant>,
-    /// The grid's eased vertical scroll offset, in rows. Seeded by the term's
-    /// per-frame scroll delta and eased toward zero so content glides into place.
-    grid_scroll: f32,
-    /// The live smooth-scroll position through the terminal's own scrollback, in
-    /// rows back from the live bottom, eased toward [`Self::scrollback_target`].
-    /// Like the document offset it tracks an absolute position rather than
-    /// decaying to zero, so the history window scrolls through every row at
-    /// fractional-pixel granularity and rests on a cell boundary.
-    scrollback_visual: f32,
-    /// The whole-cell scrollback position the wheel last moved to, in rows back
-    /// from the live bottom, that [`Self::scrollback_visual`] eases toward. Kept
-    /// in step with the terminal's `display_offset`: the wheel advances both, and
-    /// a per-frame check folds in any auto-pin the terminal applied as live
-    /// output grew, so output never drags the eased view.
-    scrollback_target: f32,
-    /// The straddled history window composed at [`Self::scrollback_visual`],
-    /// reused across frames. Sized to the viewport plus one top straddle row;
-    /// rendered instead of the primary's [`Screen::grid`] whenever the view is
-    /// scrolled back.
-    scrollback_grid: Grid,
-    /// The integer offset [`Self::scrollback_grid`] was last composed at, so a
-    /// frame that only changes the sub-cell fraction reuses the cached rows and
-    /// re-shifts them. The compose re-runs only when the integer offset changes
-    /// or live output redamaged the grid. `None` when the previous frame
-    /// rendered the live grid.
-    last_scrollback_offset: Option<i32>,
-    /// The scroll region's eased vertical offset, in rows. Seeded by the change
-    /// in the region's declared offset and eased toward zero, so the region's
-    /// content glides when the program scrolls it.
-    region_scroll: f32,
-    /// The scroll region's declared offset at the previous frame, so the next
-    /// one can seed the ease with the change since.
-    last_region_offset: f32,
     /// The pools' animation state and the buffers each frame's
     /// [`project_frame`] reuses.
     pool_frame: PoolFrame,
-    /// Scratch buffer reused across redraws so frame assembly allocates no
-    /// per-frame temporary. It holds the per-overlay overflow amounts, cleared
-    /// and refilled per frame.
-    overflows_scratch: Vec<Option<f32>>,
     /// Row-flag buffers from the frame before, handed back to the terminal at
     /// the start of the next one so its damage flags land in the same
     /// allocation rather than a fresh one.
@@ -796,10 +730,6 @@ pub(crate) struct State {
     /// Held here rather than in the terminal because the frame owns them once
     /// it is handed them, and reads them after the lock is released.
     damage_spares: Vec<Damage>,
-    /// The grid popovers epoch [`Self::overflows_scratch`] was filled against, so a
-    /// frame whose overlays were not re-applied keeps the answers already in it.
-    /// `None` until the first redraw fills it.
-    last_popovers_epoch: Option<u64>,
     /// Live aux OS windows, each hosting a detached pane's window-bound pools.
     /// Empty until a [`TermEvent::WindowOpen`] opens the first one.
     aux: Vec<AuxWindow>,
@@ -925,23 +855,8 @@ impl State {
             last_bell: None,
             last_notification: None,
             cursor_animation,
-            popover_scrolls: Vec::new(),
-            popover_offsets: Vec::new(),
-            popover_wake: None,
-            sketch_clocks: SketchClocks::default(),
-            sketch_reveals: Vec::new(),
-            sketch_wake: None,
-            grid_scroll: 0.0,
-            scrollback_visual: 0.0,
-            scrollback_target: 0.0,
-            scrollback_grid: Grid::new(0, 0),
-            last_scrollback_offset: None,
-            region_scroll: 0.0,
-            last_region_offset: 0.0,
             pool_frame: PoolFrame::default(),
             damage_spares: Vec::new(),
-            overflows_scratch: Vec::new(),
-            last_popovers_epoch: None,
             aux: Vec::new(),
             warned_window_open_refused: false,
             _window_socket: window_socket,
@@ -1361,15 +1276,19 @@ impl ApplicationHandler<PtyEvent> for App {
         // The loop woke for this and nothing else will ask: the keep-alive
         // requests a frame while something is easing, and a popover resting at
         // an end is not.
-        if state.popover_wake.is_some_and(|at| at <= Instant::now()) {
-            state.popover_wake = None;
+        if state
+            .primary
+            .popover_wake
+            .is_some_and(|at| at <= Instant::now())
+        {
+            state.primary.popover_wake = None;
             state.primary.window.request_redraw();
         }
         // Same story for a stroke waiting out its delay. It is not animating
         // yet, so nothing else brings the loop back to start it.
         let now = Instant::now();
-        if state.sketch_wake.is_some_and(|at| at <= now) {
-            state.sketch_wake = None;
+        if state.primary.sketch_wake.is_some_and(|at| at <= now) {
+            state.primary.sketch_wake = None;
             state.primary.window.request_redraw();
         }
         for aux in &mut state.aux {
@@ -1386,7 +1305,10 @@ impl ApplicationHandler<PtyEvent> for App {
                 .fold(None, |wake, aux| earliest(wake, aux.sketch_wake));
             wait_until(
                 event_loop,
-                earliest(state.popover_wake, earliest(state.sketch_wake, aux_wake)),
+                earliest(
+                    state.primary.popover_wake,
+                    earliest(state.primary.sketch_wake, aux_wake),
+                ),
             );
             return;
         }
@@ -1419,7 +1341,10 @@ impl ApplicationHandler<PtyEvent> for App {
             event_loop,
             earliest(
                 deadline,
-                earliest(state.popover_wake, earliest(state.sketch_wake, aux_wake)),
+                earliest(
+                    state.primary.popover_wake,
+                    earliest(state.primary.sketch_wake, aux_wake),
+                ),
             ),
         );
     }
@@ -1657,8 +1582,8 @@ impl ApplicationHandler<PtyEvent> for App {
                     // reason: half a stroke drawn behind another window is not
                     // half a stroke anyone saw.
                     state.primary.last_redraw = None;
-                    state.sketch_clocks = SketchClocks::default();
-                    state.sketch_wake = None;
+                    state.primary.sketch_clocks = SketchClocks::default();
+                    state.primary.sketch_wake = None;
                     state.primary.window.request_redraw();
                 }
             },
@@ -1872,7 +1797,7 @@ impl ApplicationHandler<PtyEvent> for App {
                     // A notch the scrollback took is one this window has to
                     // repaint for. One the shell took redraws on its answer.
                     if let Some(moved) = moved {
-                        state.scrollback_target += moved as f32;
+                        state.primary.scrollback_target += moved as f32;
                         state.primary.window.request_redraw();
                     }
                 }
@@ -3249,65 +3174,69 @@ pub(crate) fn redraw(state: &mut State) {
         state.primary.gpu.set_theme_colors(clear_bg, clear_cursor);
     }
 
-    let mut overflows = mem::take(&mut state.overflows_scratch);
+    let mut overflows = mem::take(&mut state.primary.overflows_scratch);
     refresh_popover_overflows(
         state.primary.grid.overlays(),
         state.primary.grid.popovers_epoch(),
-        &mut state.last_popovers_epoch,
+        &mut state.primary.last_popovers_epoch,
         &mut overflows,
     );
     let (popover_scrolling, popover_wake) = step_popovers(
-        &mut state.popover_scrolls,
-        &mut state.popover_offsets,
+        &mut state.primary.popover_scrolls,
+        &mut state.primary.popover_offsets,
         &overflows,
         dt,
         Instant::now(),
     );
-    state.popover_wake = popover_wake;
-    state.overflows_scratch = overflows;
+    state.primary.popover_wake = popover_wake;
+    state.primary.overflows_scratch = overflows;
 
     let sketch_step = advance_sketches(
-        &mut state.sketch_clocks,
+        &mut state.primary.sketch_clocks,
         state.primary.grid.sketches(),
         Instant::now(),
-        &mut state.sketch_reveals,
+        &mut state.primary.sketch_reveals,
     );
-    state.sketch_wake = sketch_step.wake;
+    state.primary.sketch_wake = sketch_step.wake;
 
-    let (grid_scroll, grid_scrolling) = step_grid_scroll(state.grid_scroll, scroll_delta, dt);
-    state.grid_scroll = grid_scroll;
+    let (grid_scroll, grid_scrolling) =
+        step_grid_scroll(state.primary.grid_scroll, scroll_delta, dt);
+    state.primary.grid_scroll = grid_scroll;
 
     // Fold any auto-pin the terminal applied as live output grew into
     // both the target and the eased position, so growing history drags
     // neither -- only a wheel move, which advances the target alone,
     // starts an ease. Comparing against the target's integer part
     // folds whole-row pins while leaving any sub-cell offset intact.
-    let pin = display_offset as f32 - state.scrollback_target.floor();
-    state.scrollback_target += pin;
-    state.scrollback_visual += pin;
+    let pin = display_offset as f32 - state.primary.scrollback_target.floor();
+    state.primary.scrollback_target += pin;
+    state.primary.scrollback_visual += pin;
 
-    let (scrollback_visual, scrollback_scrolling) =
-        step_scrollback_scroll(state.scrollback_visual, state.scrollback_target, dt);
-    state.scrollback_visual = scrollback_visual;
+    let (scrollback_visual, scrollback_scrolling) = step_scrollback_scroll(
+        state.primary.scrollback_visual,
+        state.primary.scrollback_target,
+        dt,
+    );
+    state.primary.scrollback_visual = scrollback_visual;
 
     let (region_scroll, region_scrolling) = match state.primary.grid.scroll_region() {
         Some(region) => {
             let offset = region.offset as f32;
-            let delta = offset - state.last_region_offset;
-            state.last_region_offset = offset;
-            step_region_scroll(state.region_scroll, delta, dt)
+            let delta = offset - state.primary.last_region_offset;
+            state.primary.last_region_offset = offset;
+            step_region_scroll(state.primary.region_scroll, delta, dt)
         },
         None => {
-            state.last_region_offset = 0.0;
+            state.primary.last_region_offset = 0.0;
             (0.0, false)
         },
     };
-    state.region_scroll = region_scroll;
+    state.primary.region_scroll = region_scroll;
 
     let cursor_easing = if active.is_empty() {
         // With no pool mid-glide, fall to the scrollback window when
         // the view is scrolled back, else the live grid.
-        let in_scrollback = state.scrollback_visual > 0.0 && state.primary.grid.rows() > 0;
+        let in_scrollback = state.primary.scrollback_visual > 0.0 && state.primary.grid.rows() > 0;
 
         if in_scrollback {
             // The view is scrolled back, so render the composed history
@@ -3315,10 +3244,10 @@ pub(crate) fn redraw(state: &mut State) {
             // offset selects which rows fill the window. Re-compose on an
             // offset change or when live output redamaged the grid.
             // Otherwise reuse the cached rows and only re-shift them.
-            let offset = state.scrollback_visual.floor() as i32;
+            let offset = state.primary.scrollback_visual.floor() as i32;
             let vt_changed = matches!(&damage, Damage::Full)
                 || matches!(&damage, Damage::Partial(rows) if rows.iter().any(|d| d.is_some()));
-            let rebuild = state.last_scrollback_offset != Some(offset) || vt_changed;
+            let rebuild = state.primary.last_scrollback_offset != Some(offset) || vt_changed;
             // A larger offset reaches further back, which pushes the
             // window's content down the screen, so the rows the content
             // moved is the previous offset less this one.
@@ -3328,18 +3257,18 @@ pub(crate) fn redraw(state: &mut State) {
             // already showed. Adding the pin back leaves the movement a
             // wheel actually made, which is zero while the window holds
             // still under output.
-            let moved_rows = match state.last_scrollback_offset {
+            let moved_rows = match state.primary.last_scrollback_offset {
                 Some(last) => (last - offset) as isize + pin as isize,
                 None => 0,
             };
-            state.last_scrollback_offset = Some(offset);
+            state.primary.last_scrollback_offset = Some(offset);
 
             let mut sb_damage = Damage::Partial(Vec::new());
             if rebuild {
                 let mut terminal = state.terminal.lock();
                 terminal.project_scrollback(
-                    &mut state.scrollback_grid,
-                    state.scrollback_visual,
+                    &mut state.primary.scrollback_grid,
+                    state.primary.scrollback_visual,
                     moved_rows,
                     vt_changed,
                     &mut sb_damage,
@@ -3348,11 +3277,12 @@ pub(crate) fn redraw(state: &mut State) {
 
             // The sub-cell shift project_scrollback returns, recomputed
             // locally so a fraction-only frame needs no lock or compose.
-            let scroll_offset = (state.scrollback_visual - state.scrollback_visual.floor()) - 1.0;
+            let scroll_offset =
+                (state.primary.scrollback_visual - state.primary.scrollback_visual.floor()) - 1.0;
 
             let sb_damage = forced_damage(force_full, sb_damage);
             let outcome = state.primary.gpu.render(
-                &state.scrollback_grid,
+                &state.primary.scrollback_grid,
                 Frame {
                     cursor: None,
                     cursor_corners: None,
@@ -3383,7 +3313,7 @@ pub(crate) fn redraw(state: &mut State) {
             // At the live bottom, render the projected live grid (cursor
             // and decorations), cursor easing as usual. No lock or compose
             // here, so the cached scrollback rows are left untouched.
-            state.last_scrollback_offset = None;
+            state.primary.last_scrollback_offset = None;
             seed_settle_flight(
                 &mut state.primary.cursor_was_anchored,
                 &mut state.primary.cursor_locked,
@@ -3409,11 +3339,11 @@ pub(crate) fn redraw(state: &mut State) {
                     cursor,
                     cursor_corners,
                     scroll: Scroll {
-                        grid: state.grid_scroll,
+                        grid: state.primary.grid_scroll,
                         document: 0.0,
                         scrollback: 0.0,
-                        region: state.region_scroll,
-                        popovers: &state.popover_offsets,
+                        region: state.primary.region_scroll,
+                        popovers: &state.primary.popover_offsets,
                     },
                     damage: &damage,
                     decoration_damage: &decoration_damage,
@@ -3423,7 +3353,7 @@ pub(crate) fn redraw(state: &mut State) {
                     // rotate to match or the clean ones redraw from
                     // their pre-slide instances.
                     scrolled_rows: slid_rows,
-                    sketch_reveals: &state.sketch_reveals,
+                    sketch_reveals: &state.primary.sketch_reveals,
                 },
             );
             latch_skipped(
@@ -3533,16 +3463,16 @@ pub(crate) fn redraw(state: &mut State) {
                 cursor: base_cursor,
                 cursor_corners: base_corners,
                 scroll: Scroll {
-                    grid: state.grid_scroll,
+                    grid: state.primary.grid_scroll,
                     document: 0.0,
                     scrollback: 0.0,
-                    region: state.region_scroll,
-                    popovers: &state.popover_offsets,
+                    region: state.primary.region_scroll,
+                    popovers: &state.primary.popover_offsets,
                 },
                 damage: &damage,
                 decoration_damage: &decoration_damage,
                 scrolled_rows: slid_rows,
-                sketch_reveals: &state.sketch_reveals,
+                sketch_reveals: &state.primary.sketch_reveals,
             },
             &composites,
             &riding_hosts,

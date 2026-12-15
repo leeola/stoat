@@ -483,7 +483,10 @@ impl HeadlessSession {
         };
         let wake = earliest(
             earliest(frame, sync),
-            earliest(self.state.popover_wake, self.state.sketch_wake),
+            earliest(
+                self.state.primary.popover_wake,
+                self.state.primary.sketch_wake,
+            ),
         );
         wake.map_or(until, |at| at.min(until))
     }
@@ -532,12 +535,12 @@ impl HeadlessSession {
         }
 
         let now = Instant::now();
-        if self.state.popover_wake.is_some_and(|at| at <= now) {
-            self.state.popover_wake = None;
+        if self.state.primary.popover_wake.is_some_and(|at| at <= now) {
+            self.state.primary.popover_wake = None;
             self.host.request_redraw();
         }
-        if self.state.sketch_wake.is_some_and(|at| at <= now) {
-            self.state.sketch_wake = None;
+        if self.state.primary.sketch_wake.is_some_and(|at| at <= now) {
+            self.state.primary.sketch_wake = None;
             self.host.request_redraw();
         }
 
