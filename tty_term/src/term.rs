@@ -22,7 +22,7 @@ use alacritty_terminal::{
     grid::{Dimensions, Scroll},
     index::{Column, Line, Point, Side},
     selection::{Selection, SelectionRange, SelectionType},
-    term::{Config, TermDamage, TermMode, viewport_to_point},
+    term::{Config, MIN_COLUMNS, MIN_SCREEN_LINES, TermDamage, TermMode, viewport_to_point},
     vte::ansi::{Handler, NamedColor, Processor, Rgb as VteRgb},
 };
 use decorate::{
@@ -3272,6 +3272,23 @@ impl Terminal {
             kind,
             ..region
         }
+    }
+
+    /// The `(rows, cols)` grid a window terminal starts at for the frame `open`.
+    ///
+    /// The frame's grid is held to [`MAX_REGION_VIEWPORTS`] times this
+    /// terminal's viewport, the bound a pool region takes, and for the same
+    /// reason. The size is a wire value its writer chooses and a terminal builds
+    /// every row up front, so the `u16` maximum would ask for hundreds of
+    /// gigabytes.
+    ///
+    /// It is held at alacritty's smallest grid too. A terminal with no rows
+    /// panics on its first write, and one with a single column panics on a wide
+    /// character.
+    pub(crate) fn window_grid(&self, open: &WindowOpenCommand) -> (usize, usize) {
+        let rows = usize::from(open.rows).min(self.term.screen_lines() * MAX_REGION_VIEWPORTS);
+        let cols = usize::from(open.cols).min(self.term.columns() * MAX_REGION_VIEWPORTS);
+        (rows.max(MIN_SCREEN_LINES), cols.max(MIN_COLUMNS))
     }
 
     /// Open a page-fill redirect onto pool `pool`'s slot for document page

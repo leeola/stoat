@@ -6,6 +6,7 @@
 //! crate feeds it bytes.
 
 pub mod grid;
+pub mod streams;
 pub mod term;
 pub mod theme;
 
