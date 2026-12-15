@@ -10,14 +10,19 @@
 //! [`State::new`], fed by the same [`pty_sink`], and drawn by the same
 //! [`redraw`]. Only the host differs: it records what a frame asks of the
 //! window instead of asking one.
+//!
+//! An Extended Window the child opens with a `window_open` frame draws the
+//! same way into a texture of its own, and reads back through
+//! [`HeadlessSession::snapshot_window`].
 
 pub mod script;
 
 use crate::{
     app::{
-        DEFAULT_TITLE, Host, MAX_EXTENDED_WINDOWS, PtyEvent, State, apply_font_step, earliest,
-        flush_due_sync_update, focus_window, grid_pixels, net_font_step, next_screen_wake,
-        pty_sink, redraw, request_dirty_redraws, request_due_frames, set_window_title,
+        DEFAULT_TITLE, ExtendedWindow, Host, MAX_EXTENDED_WINDOWS, PoolCompose, PtyEvent, State,
+        admit_window_open, apply_font_step, earliest, earliest_screen_wake, extended_redraw,
+        flush_due_sync_update, focus_window, grid_pixels, install_window_screen, net_font_step,
+        pty_sink, redraw, request_dirty_redraws, request_due_screen_frames, set_window_title,
         sync_row_anchor, type_press, update_cell_pixels,
     },
     cli::VERSION_INFO,
@@ -40,7 +45,10 @@ use std::{
     time::{Duration, Instant},
 };
 use stoat_log::ident;
-use stoatty_protocol::{PROTOCOL_VERSION, command::IdentReply};
+use stoatty_protocol::{
+    PROTOCOL_VERSION,
+    command::{IdentReply, WindowOpenCommand},
+};
 use stoatty_render::gpu::{FontConfig, GpuContext, headless_gpu};
 use stoatty_term::{
     grid::{Grid, Rgb},
@@ -109,7 +117,14 @@ pub struct HeadlessSession {
     state: State,
     events: Receiver<PtyEvent>,
     host: Arc<HeadlessHost>,
-    /// When the last frame drew, which paces the next at [`FRAME_TICK`].
+    /// The host of each open Extended Window by its wire id, which the tick
+    /// reads for a wanted frame.
+    windows: Vec<(u32, Arc<HeadlessHost>)>,
+    /// What a window's context draws with, kept from the [`Scene`] because a
+    /// window opens after [`Self::spawn`].
+    window_font: WindowFont,
+    /// When the last frame of any window drew, which paces the next at
+    /// [`FRAME_TICK`].
     last_tick: Option<Instant>,
     /// How many redraw wakeups the reader has sent, which tells
     /// [`Self::wait_settled`] whether the screen moved in a slice.
@@ -166,6 +181,13 @@ pub enum HeadlessError {
         #[snafu(implicit)]
         location: Location,
     },
+
+    #[snafu(display("no extended window {window} is open"))]
+    NoWindow {
+        window: u32,
+        #[snafu(implicit)]
+        location: Location,
+    },
 }
 
 /// The [`Host`] a headless session's state draws for, which records what a
@@ -179,6 +201,14 @@ pub(crate) struct HeadlessHost {
     /// The texture's size in physical pixels, which [`HeadlessSession::resize`]
     /// moves.
     size: Mutex<(u32, u32)>,
+}
+
+/// The [`Scene`]'s colors and font, which an Extended Window's context is
+/// built with.
+struct WindowFont {
+    theme: Theme,
+    family: Vec<String>,
+    ligatures: bool,
 }
 
 impl HeadlessSession {
@@ -312,6 +342,12 @@ impl HeadlessSession {
             state,
             events,
             host,
+            windows: Vec::new(),
+            window_font: WindowFont {
+                theme: scene.theme,
+                family: scene.font_family,
+                ligatures: scene.ligatures,
+            },
             last_tick: None,
             redraws_seen: 0,
             exit: None,
@@ -370,10 +406,10 @@ impl HeadlessSession {
     ///
     /// At rest means the last frame drawn shows content. It also means the
     /// slice saw no redraw wakeup, left no synchronized update pending, and
-    /// ended with no frame wanted. Without content, a blank frame reads as at
-    /// rest when a child starts slower than `hold`. The same happens when a
-    /// child's terminal setup only clears the screen, as stoat's does before
-    /// its first frame.
+    /// ended with no window wanting a frame. Without content, a blank frame
+    /// reads as at rest when a child starts slower than `hold`. The same
+    /// happens when a child's terminal setup only clears the screen, as stoat's
+    /// does before its first frame.
     ///
     /// The child must also be idle as the slice begins and as it ends, with
     /// every typed key written to it and no thread of it running, waiting for
@@ -396,7 +432,7 @@ impl HeadlessSession {
                 && shows_content(&self.state.primary.grid, background)
                 && self.redraws_seen == seen
                 && !self.state.sync_pending.load(Ordering::Relaxed)
-                && !self.host.redraw_wanted.load(Ordering::Relaxed)
+                && !self.frame_wanted()
                 && self.state.pty.child_idle();
             if at_rest {
                 return Ok(());
@@ -417,6 +453,40 @@ impl HeadlessSession {
         let rgba = self
             .state
             .primary
+            .gpu
+            .read_back()
+            .expect("a headless session draws into an offscreen texture");
+        Ok(Snapshot {
+            width,
+            height,
+            rgba,
+        })
+    }
+
+    /// Draw the wanted frame of the Extended Window that carries `window`, if
+    /// one is wanted, and read its texture back.
+    ///
+    /// Fails with [`HeadlessError::NoWindow`] when no open window carries
+    /// `window`.
+    pub fn snapshot_window(&mut self, window: u32) -> Result<Snapshot, HeadlessError> {
+        let host = self
+            .windows
+            .iter()
+            .find_map(|(id, host)| (*id == window).then_some(host))
+            .context(NoWindowSnafu { window })?;
+        if host.take_redraw() {
+            extended_redraw(&mut self.state, window);
+            self.last_tick = Some(Instant::now());
+        }
+
+        let (width, height) = host.inner_size();
+        let rgba = self
+            .state
+            .extended
+            .iter()
+            .find(|aux| aux.id == window)
+            .and_then(|aux| aux.screen.as_ref())
+            .context(NoWindowSnafu { window })?
             .gpu
             .read_back()
             .expect("a headless session draws into an offscreen texture");
@@ -488,7 +558,7 @@ impl HeadlessSession {
     /// The earliest instant at which the session has work, no later than
     /// `until`.
     fn next_wake(&self, until: Instant) -> Instant {
-        let frame = self.host.redraw_wanted.load(Ordering::Relaxed).then(|| {
+        let frame = self.frame_wanted().then(|| {
             self.last_tick
                 .map_or_else(Instant::now, |tick| tick + FRAME_TICK)
         });
@@ -496,8 +566,18 @@ impl HeadlessSession {
             true => self.state.streams.lock().sync_deadline(),
             false => None,
         };
-        let wake = earliest(earliest(frame, sync), next_screen_wake(&self.state.primary));
+        let wake = earliest(earliest(frame, sync), earliest_screen_wake(&self.state));
         wake.map_or(until, |at| at.min(until))
+    }
+
+    /// Whether the primary or an open Extended Window asked for a frame that
+    /// has not drawn.
+    fn frame_wanted(&self) -> bool {
+        self.host.redraw_wanted.load(Ordering::Relaxed)
+            || self
+                .windows
+                .iter()
+                .any(|(_, host)| host.redraw_wanted.load(Ordering::Relaxed))
     }
 
     /// Act on one event that the reader or the exit waiter sent.
@@ -522,15 +602,18 @@ impl HeadlessSession {
                 .fail();
             },
             PtyEvent::TerminationSignal(signal) => return InterruptedSnafu { signal }.fail(),
-            // A session opens no aux window and starts no font scan, so neither
-            // of these arrives.
+            // A session builds its windows' contexts itself and starts no font
+            // scan, so neither of these arrives.
             PtyEvent::FontsScanned(_) | PtyEvent::AuxGpuReady { .. } => {},
         }
         Ok(())
     }
 
     /// Flush a due synchronized update, wake a due popover or sketch, and draw
-    /// the wanted frame once its tick has passed.
+    /// each wanted frame once its tick has passed.
+    ///
+    /// Every window shares the one tick, so a frame of any window paces the
+    /// next of all.
     fn service(&mut self) {
         if self.state.sync_pending.load(Ordering::Relaxed) {
             let (deadline, events) = flush_due_sync_update(&mut self.state);
@@ -543,12 +626,21 @@ impl HeadlessSession {
         }
 
         let now = Instant::now();
-        request_due_frames(&mut self.state.primary, now);
+        request_due_screen_frames(&mut self.state, now);
 
         let tick_due = self.last_tick.is_none_or(|tick| now >= tick + FRAME_TICK);
-        if tick_due && self.host.take_redraw() {
+        if !tick_due {
+            return;
+        }
+        if self.host.take_redraw() {
             redraw(&mut self.state, PRIMARY_WINDOW);
             self.last_tick = Some(now);
+        }
+        for (window, host) in &self.windows {
+            if host.take_redraw() {
+                extended_redraw(&mut self.state, *window);
+                self.last_tick = Some(now);
+            }
         }
     }
 
@@ -577,14 +669,21 @@ impl HeadlessSession {
                     self.state.zoom_capture = false;
                     self.state.zoom_inband = false;
                 },
-                TermEvent::WindowOpen(_) => {
-                    tracing::warn!("a headless session opens no aux window")
+                TermEvent::WindowOpen(cmd) => self.open_window(cmd),
+                TermEvent::WindowClose(window) => {
+                    self.state.extended.retain(|aux| aux.id != window);
+                    self.windows.retain(|(id, _)| *id != window);
                 },
                 TermEvent::WindowFocus(window) => focus_window(
                     self.state.primary.window.as_ref(),
                     &self.state.extended,
                     window,
                 ),
+                TermEvent::WindowDirty(window) => {
+                    if let Some(aux) = self.state.extended.iter().find(|aux| aux.id == window) {
+                        aux.window.request_redraw();
+                    }
+                },
                 other => tracing::debug!(?other, "a headless session ignores this event"),
             }
         }
@@ -592,6 +691,59 @@ impl HeadlessSession {
         if font_step != 0 {
             apply_font_step(&mut self.state, font_step);
         }
+    }
+
+    /// Open the Extended Window `cmd` asks for, over an offscreen texture sized
+    /// to hold its grid at the session's font size.
+    ///
+    /// The window's context builds here on the session's adapter, where the
+    /// window path builds one on a thread, so the window draws from the next
+    /// tick. A frame [`admit_window_open`] refuses opens nothing.
+    fn open_window(&mut self, cmd: WindowOpenCommand) {
+        let WindowOpenCommand {
+            window,
+            cols,
+            rows,
+            title,
+        } = cmd;
+        if !admit_window_open(&mut self.state, window) {
+            return;
+        }
+
+        let font_size = self.state.font_size;
+        let scale = self.state.primary.scale_factor as f32;
+        // A texture with a zero side is invalid, and a frame may ask for no
+        // cells.
+        let (width, height) = {
+            let (width, height) =
+                grid_pixels(font_size, scale, usize::from(rows), usize::from(cols));
+            (u32::from(width).max(1), u32::from(height).max(1))
+        };
+        let gpu = GpuContext::offscreen(
+            &self.state.primary.gpu.shared(),
+            [width, height],
+            FontConfig {
+                size: font_size,
+                scale_factor: scale,
+                family: &self.window_font.family,
+                ligatures: self.window_font.ligatures,
+            },
+            self.window_font.theme.background,
+            self.window_font.theme.cursor,
+        );
+
+        let host = Arc::new(HeadlessHost::new((width, height)));
+        host.set_title(&title);
+        let mut aux = ExtendedWindow {
+            id: window,
+            window: host.clone(),
+            screen: None,
+            pools: PoolCompose::new(font_size),
+        };
+        install_window_screen(&mut aux, gpu, self.state.primary.scale_factor);
+
+        self.state.extended.push(aux);
+        self.windows.push((window, host));
     }
 }
 
@@ -653,7 +805,7 @@ fn shows_content(grid: &Grid, background: Rgb) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{HeadlessError, HeadlessHost, HeadlessSession, Scene, shows_content};
+    use super::{FRAME_TICK, HeadlessError, HeadlessHost, HeadlessSession, Scene, shows_content};
     use crate::{
         app::{Host, focus_window, grid_pixels},
         config::CursorAnimation,
@@ -666,10 +818,12 @@ mod tests {
         time::{Duration, Instant},
     };
     use stoatty_protocol::command::{
-        GridInsetCommand, WindowFocusCommand, encode_grid_inset, encode_window_focus,
+        GridInsetCommand, WindowCloseCommand, WindowFocusCommand, WindowOpenCommand,
+        encode_grid_inset, encode_window_close, encode_window_focus, encode_window_open,
     };
     use stoatty_term::{
         grid::{Cell, Flags, Grid, Rgb},
+        term::TermEvent,
         theme::Theme,
     };
 
@@ -908,22 +1062,16 @@ mod tests {
     /// raises rows 2 and 3 by 8. The block of a cursor on row 2 covers pixel
     /// rows 26 to 42 rather than 34 to 50. The `x` far from the cursor is the
     /// content a settle waits for.
-    ///
-    /// The child prints the frame as octal escapes, which carry its ESC bytes
-    /// and the backslash of its terminator through `printf`.
     #[test]
     fn a_cursor_on_a_risen_row_draws_its_block_as_high() {
         let dir = tempfile::tempdir().expect("a scratch working directory");
-        let frame: String = encode_grid_inset(&GridInsetCommand {
+        let frame = printed(&[encode_grid_inset(&GridInsetCommand {
             top: 1,
             left: 0,
             width: 20,
             height: 3,
             inset: 9,
-        })
-        .iter()
-        .map(|byte| format!("\\{byte:03o}"))
-        .collect();
+        })]);
         let mut session = spawn(shell_scene(
             &format!("printf '{frame}\\033[1;11Hx\\033[3;1H'; sleep 60"),
             dir.path(),
@@ -948,16 +1096,10 @@ mod tests {
 
     /// A `window_focus` frame for window 0 asks the session's host to raise the
     /// primary window. The `x` after it is the content a settle waits for.
-    ///
-    /// The child prints the frame as octal escapes, which carry its ESC bytes
-    /// and the backslash of its terminator through `printf`.
     #[test]
     fn a_window_focus_frame_for_the_primary_asks_its_host_for_focus() {
         let dir = tempfile::tempdir().expect("a scratch working directory");
-        let frame: String = encode_window_focus(&WindowFocusCommand { window: 0 })
-            .iter()
-            .map(|byte| format!("\\{byte:03o}"))
-            .collect();
+        let frame = printed(&[encode_window_focus(&WindowFocusCommand { window: 0 })]);
         let mut session = spawn(shell_scene(
             &format!("printf '{frame}x'; sleep 60"),
             dir.path(),
@@ -970,6 +1112,212 @@ mod tests {
             session.host.focus_requests.load(Ordering::Relaxed),
             1,
             "focus requests after one frame",
+        );
+    }
+
+    /// A `window_open` frame opens an Extended Window with the frame's title,
+    /// whose texture reads back at the size of the grid the frame asked for.
+    /// An id no window carries reads back nothing.
+    ///
+    /// The window binds no pool, so the pixel one in from its corner shows the
+    /// background, drawn opaque over a texture that starts transparent.
+    #[test]
+    fn an_opened_window_reads_back_at_the_size_its_open_frame_gave() {
+        let dir = tempfile::tempdir().expect("a scratch working directory");
+        let open = printed(&[encode_window_open(&open_command(2, "second"))]);
+        let mut session = spawn(shell_scene(
+            &format!("printf '{open}x'; sleep 60"),
+            dir.path(),
+        ));
+
+        session
+            .wait_settled(Duration::from_millis(100), Duration::from_secs(10))
+            .expect("the screen comes to rest");
+        let shot = session.snapshot_window(2).expect("window 2 reads back");
+        let at = 4 * (shot.width as usize + 1);
+        let (width, height) = grid_pixels(14, 1.0, 3, 10);
+        let background = Theme::default().background;
+        assert_eq!(
+            (
+                (shot.width, shot.height, shot.rgba.len()),
+                &shot.rgba[at..at + 4],
+                window_titles(&session),
+                matches!(
+                    session.snapshot_window(9),
+                    Err(HeadlessError::NoWindow { window: 9, .. })
+                ),
+            ),
+            (
+                (
+                    u32::from(width),
+                    u32::from(height),
+                    usize::from(width) * usize::from(height) * 4,
+                ),
+                &[background.r, background.g, background.b, 0xff][..],
+                vec![(2, "second".to_owned())],
+                true,
+            ),
+            "the window's size and length, its pixel one in from the corner, the open windows' \
+             titles, and window 9 not open",
+        );
+    }
+
+    /// A second `window_open` frame for an open id focuses the window that
+    /// carries it and opens nothing, and a `window_close` frame closes only the
+    /// window it is for.
+    #[test]
+    fn a_repeated_open_focuses_its_window_and_a_close_removes_only_its_own() {
+        let dir = tempfile::tempdir().expect("a scratch working directory");
+        let frames = printed(&[
+            encode_window_open(&open_command(2, "second")),
+            encode_window_open(&open_command(3, "third")),
+            encode_window_open(&open_command(2, "again")),
+            encode_window_close(&WindowCloseCommand { window: 3 }),
+        ]);
+        let mut session = spawn(shell_scene(
+            &format!("printf '{frames}x'; sleep 60"),
+            dir.path(),
+        ));
+
+        session
+            .wait_settled(Duration::from_millis(100), Duration::from_secs(10))
+            .expect("the screen comes to rest");
+        let ids: Vec<u32> = session.state.extended.iter().map(|aux| aux.id).collect();
+        assert_eq!(
+            (
+                window_titles(&session),
+                ids,
+                session.windows[0].1.focus_requests.load(Ordering::Relaxed),
+                session.host.focus_requests.load(Ordering::Relaxed),
+                matches!(
+                    session.snapshot_window(3),
+                    Err(HeadlessError::NoWindow { window: 3, .. })
+                ),
+            ),
+            (vec![(2, "second".to_owned())], vec![2], 1, 0, true),
+            "the open windows' titles and ids, the focus requests on window 2 and on the \
+             primary, and window 3 closed",
+        );
+    }
+
+    /// A snapshot of a window draws the frame its host wants, which paces the
+    /// session's next frame, and a dirty window asks its host for one.
+    ///
+    /// The window opens with no pump after it, so only the snapshot can draw
+    /// its first frame over a texture that starts transparent.
+    #[test]
+    fn a_window_snapshot_draws_its_wanted_frame_and_a_dirty_window_wants_one() {
+        let dir = tempfile::tempdir().expect("a scratch working directory");
+        let mut session = spawn(shell_scene("printf x; sleep 60", dir.path()));
+        session
+            .wait_settled(Duration::from_millis(100), Duration::from_secs(10))
+            .expect("the screen comes to rest");
+
+        session.handle_events(vec![TermEvent::WindowOpen(open_command(2, "second"))]);
+        let before = Instant::now();
+        let shot = session.snapshot_window(2).expect("window 2 reads back");
+        let at = 4 * (shot.width as usize + 1);
+        let paced = session.last_tick.is_some_and(|tick| tick >= before);
+        let host = session.windows[0].1.clone();
+        let drawn = host.redraw_wanted.load(Ordering::Relaxed);
+
+        session.handle_events(vec![TermEvent::WindowDirty(9), TermEvent::WindowDirty(2)]);
+        let background = Theme::default().background;
+        assert_eq!(
+            (
+                &shot.rgba[at..at + 4],
+                paced,
+                drawn,
+                host.redraw_wanted.load(Ordering::Relaxed),
+            ),
+            (
+                &[background.r, background.g, background.b, 0xff][..],
+                true,
+                false,
+                true,
+            ),
+            "the pixel one in from the window's corner, the snapshot's frame pacing the next, \
+             then whether the window wants a frame after the snapshot and after the dirty mark",
+        );
+    }
+
+    /// A `window_open` for no cells opens a window one pixel square, since a
+    /// texture needs a pixel on each side.
+    #[test]
+    fn a_window_of_no_cells_reads_back_one_pixel() {
+        let dir = tempfile::tempdir().expect("a scratch working directory");
+        let mut session = spawn(shell_scene("printf x; sleep 60", dir.path()));
+        session
+            .wait_settled(Duration::from_millis(100), Duration::from_secs(10))
+            .expect("the screen comes to rest");
+
+        session.handle_events(vec![TermEvent::WindowOpen(WindowOpenCommand {
+            cols: 0,
+            rows: 0,
+            ..open_command(2, "empty")
+        })]);
+        let shot = session.snapshot_window(2).expect("window 2 reads back");
+        assert_eq!(
+            (shot.width, shot.height, shot.rgba.len()),
+            (1, 1, 4),
+            "the size and length of a window of no cells",
+        );
+    }
+
+    /// An open window's wanted frame and its screen's wakes decide when the
+    /// session wakes, as the primary's do. Servicing a window's wake that has
+    /// arrived clears it, and the window's frame paces the session's next.
+    ///
+    /// Every wanted frame is taken first, so each check sees only what it set.
+    #[test]
+    fn a_session_wakes_for_an_open_window() {
+        let dir = tempfile::tempdir().expect("a scratch working directory");
+        let open = printed(&[encode_window_open(&open_command(2, "second"))]);
+        let mut session = spawn(shell_scene(
+            &format!("printf '{open}x'; sleep 60"),
+            dir.path(),
+        ));
+        session
+            .wait_settled(Duration::from_millis(100), Duration::from_secs(10))
+            .expect("the screen comes to rest");
+        session.host.take_redraw();
+        let host = session.windows[0].1.clone();
+        host.take_redraw();
+
+        let now = Instant::now();
+        let (soon, until) = (now + Duration::from_secs(5), now + Duration::from_secs(60));
+        session.state.extended[0]
+            .screen
+            .as_mut()
+            .expect("window 2's screen")
+            .sketch_wake = Some(soon);
+        let wake = session.next_wake(until);
+
+        host.request_redraw();
+        let drawn = session.last_tick;
+        let frame = session.next_wake(until);
+
+        session.state.extended[0]
+            .screen
+            .as_mut()
+            .expect("window 2's screen")
+            .popover_wake = Some(now);
+        session.service();
+
+        assert_eq!(
+            (
+                wake,
+                frame,
+                session.state.extended[0]
+                    .screen
+                    .as_ref()
+                    .expect("window 2's screen")
+                    .popover_wake,
+                session.last_tick > drawn,
+            ),
+            (soon, drawn.expect("a drawn frame") + FRAME_TICK, None, true),
+            "the stroke's start, then the wanted frame's tick, a popover turn that has arrived \
+             cleared, and the window's frame pacing the next",
         );
     }
 
@@ -994,6 +1342,36 @@ mod tests {
             software: false,
             extra_env: Vec::new(),
         }
+    }
+
+    /// `frames` as `printf` octal escapes, which carry their ESC bytes and the
+    /// backslash of each terminator through `printf`.
+    fn printed(frames: &[Vec<u8>]) -> String {
+        frames
+            .iter()
+            .flatten()
+            .map(|byte| format!("\\{byte:03o}"))
+            .collect()
+    }
+
+    /// The `window_open` of a 10 by 3 window `window` titled `title`.
+    fn open_command(window: u32, title: &str) -> WindowOpenCommand {
+        WindowOpenCommand {
+            window,
+            cols: 10,
+            rows: 3,
+            title: title.to_owned(),
+        }
+    }
+
+    /// Each open Extended Window's id and the title on its host, in the order
+    /// the windows opened.
+    fn window_titles(session: &HeadlessSession) -> Vec<(u32, String)> {
+        session
+            .windows
+            .iter()
+            .map(|(id, host)| (*id, host.title.lock().expect("the title").clone()))
+            .collect()
     }
 
     /// The process id that a [`shell_scene`] script wrote to `pid` in `dir`.

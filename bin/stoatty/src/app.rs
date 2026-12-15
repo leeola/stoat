@@ -545,16 +545,16 @@ impl PendingResize {
 /// reads the window's size and focus from its host, so a resize or a focus
 /// change that came first is not lost.
 pub(crate) struct ExtendedWindow {
-    id: u32,
-    window: Arc<dyn Host>,
-    screen: Option<Screen>,
-    pools: PoolCompose,
+    pub(crate) id: u32,
+    pub(crate) window: Arc<dyn Host>,
+    pub(crate) screen: Option<Screen>,
+    pub(crate) pools: PoolCompose,
 }
 
 /// The state for composing a window from the pools the primary binds to it.
 ///
 /// That is how an Extended Window draws until a span reaches its own screen.
-struct PoolCompose {
+pub(crate) struct PoolCompose {
     /// The font size this window's GPU draws at, fixed when the window opens.
     ///
     /// A zoom or a config reload moves the primary's font size, and a display
@@ -588,7 +588,7 @@ struct PoolCompose {
 }
 
 impl PoolCompose {
-    fn new(font_size: u32) -> PoolCompose {
+    pub(crate) fn new(font_size: u32) -> PoolCompose {
         PoolCompose {
             font_size,
             scratch: Grid::new(0, 0),
@@ -1163,20 +1163,7 @@ impl ApplicationHandler<PtyEvent> for App {
                     if let Some(scanned) = self.scanned_fonts.as_deref() {
                         gpu.merge_fonts(scanned.clone());
                     }
-
-                    let mut screen = Screen::new(
-                        aux.id,
-                        aux.window.clone(),
-                        gpu,
-                        Grid::new(0, 0),
-                        state.primary.scale_factor,
-                    );
-                    screen.focused = aux.window.has_focus();
-                    let (width, height) = aux.window.inner_size();
-                    screen.pending_resize.record(width, height);
-
-                    aux.screen = Some(screen);
-                    aux.window.request_redraw();
+                    install_window_screen(aux, gpu, state.primary.scale_factor);
                 }
             },
             PtyEvent::FontsScanned(scanned) => {
@@ -1240,24 +1227,10 @@ impl ApplicationHandler<PtyEvent> for App {
         reconcile_app_focus(state);
         apply_pending_resizes(state);
 
-        let now = Instant::now();
-        request_due_frames(&mut state.primary, now);
-        for screen in state
-            .extended
-            .iter_mut()
-            .filter_map(|aux| aux.screen.as_mut())
-        {
-            request_due_frames(screen, now);
-        }
+        request_due_screen_frames(state, Instant::now());
 
         if !state.sync_pending.load(Ordering::Relaxed) {
-            let wake = state
-                .extended
-                .iter()
-                .filter_map(|aux| aux.screen.as_ref())
-                .map(next_screen_wake)
-                .fold(next_screen_wake(&state.primary), earliest);
-            wait_until(event_loop, wake);
+            wait_until(event_loop, earliest_screen_wake(state));
             return;
         }
 
@@ -1280,13 +1253,7 @@ impl ApplicationHandler<PtyEvent> for App {
         if deadline.is_none() {
             state.sync_pending.store(false, Ordering::Relaxed);
         }
-        let wake = state
-            .extended
-            .iter()
-            .filter_map(|aux| aux.screen.as_ref())
-            .map(next_screen_wake)
-            .fold(next_screen_wake(&state.primary), earliest);
-        wait_until(event_loop, earliest(deadline, wake));
+        wait_until(event_loop, earliest(deadline, earliest_screen_wake(state)));
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
@@ -1835,12 +1802,39 @@ impl ApplicationHandler<PtyEvent> for App {
     }
 }
 
+/// Ask for one frame of each screen in `state` whose popover dwell or stroke
+/// delay has run out by `at`.
+///
+/// See also:
+/// - [`earliest_screen_wake`] for the instant the loop sleeps until.
+pub(crate) fn request_due_screen_frames(state: &mut State, at: Instant) {
+    request_due_frames(&mut state.primary, at);
+    for screen in state
+        .extended
+        .iter_mut()
+        .filter_map(|aux| aux.screen.as_mut())
+    {
+        request_due_frames(screen, at);
+    }
+}
+
+/// The earliest instant a screen in `state` needs a frame that no ease asks
+/// for, or `None` when every screen waits on nothing.
+pub(crate) fn earliest_screen_wake(state: &State) -> Option<Instant> {
+    state
+        .extended
+        .iter()
+        .filter_map(|aux| aux.screen.as_ref())
+        .map(next_screen_wake)
+        .fold(next_screen_wake(&state.primary), earliest)
+}
+
 /// Ask for one frame of `screen` when a popover's dwell or a stroke's delay has
 /// run out by `at`, and clear each wake that ran out.
 ///
 /// The loop sleeps until [`next_screen_wake`] for these, and nothing else asks
 /// for the frame they need.
-pub(crate) fn request_due_frames(screen: &mut Screen, at: Instant) {
+fn request_due_frames(screen: &mut Screen, at: Instant) {
     // The loop woke for this and nothing else will ask: the keep-alive
     // requests a frame while something is easing, and a popover resting at
     // an end is not.
@@ -1866,7 +1860,7 @@ pub(crate) fn request_due_frames(screen: &mut Screen, at: Instant) {
 ///
 /// See also:
 /// - [`request_due_frames`] to ask for that frame once the instant passes.
-pub(crate) fn next_screen_wake(screen: &Screen) -> Option<Instant> {
+fn next_screen_wake(screen: &Screen) -> Option<Instant> {
     earliest(screen.popover_wake, screen.sketch_wake)
 }
 
@@ -3060,6 +3054,26 @@ fn classify_window_open(
     WindowOpenVerdict::Open
 }
 
+/// Whether a `window_open` for `window_id` may open a window.
+///
+/// A frame [`classify_window_open`] rules out opens nothing, and the first one
+/// a session refuses is reported. A duplicate id focuses the window already
+/// carrying it, which is what the frame asks for.
+pub(crate) fn admit_window_open(state: &mut State, window_id: u32) -> bool {
+    match classify_window_open(state.extended.iter().map(|aux| aux.id), window_id) {
+        WindowOpenVerdict::Open => true,
+        WindowOpenVerdict::Duplicate => {
+            warn_window_open_refused(state, window_id, "id is already open");
+            focus_window(state.primary.window.as_ref(), &state.extended, window_id);
+            false
+        },
+        WindowOpenVerdict::AtCapacity => {
+            warn_window_open_refused(state, window_id, "extended window limit reached");
+            false
+        },
+    }
+}
+
 /// Report the first `window_open` this session to be refused, naming `reason`.
 fn warn_window_open_refused(state: &mut State, window_id: u32, reason: &str) {
     if state.warned_window_open_refused {
@@ -3079,8 +3093,7 @@ fn warn_window_open_refused(state: &mut State, window_id: u32, reason: &str) {
 /// [`PtyEvent::AuxGpuReady`], so opening a window never stalls the primary. Until
 /// it arrives the window has no screen and draws nothing.
 ///
-/// A frame [`classify_window_open`] rules out opens nothing. A duplicate id
-/// focuses the window already carrying it, which is what the frame names.
+/// A frame [`admit_window_open`] refuses opens nothing.
 fn open_aux_window(
     state: &mut State,
     event_loop: &ActiveEventLoop,
@@ -3094,17 +3107,8 @@ fn open_aux_window(
         title,
     } = cmd;
 
-    match classify_window_open(state.extended.iter().map(|aux| aux.id), window_id) {
-        WindowOpenVerdict::Open => {},
-        WindowOpenVerdict::Duplicate => {
-            warn_window_open_refused(state, window_id, "id is already open");
-            focus_window(state.primary.window.as_ref(), &state.extended, window_id);
-            return;
-        },
-        WindowOpenVerdict::AtCapacity => {
-            warn_window_open_refused(state, window_id, "extended window limit reached");
-            return;
-        },
+    if !admit_window_open(state, window_id) {
+        return;
     }
 
     let attributes = with_app_name(
@@ -3195,6 +3199,28 @@ fn open_aux_window(
         tracing::warn!(window = window_id, %error, "failed to spawn aux gpu thread");
         state.extended.retain(|aux| aux.id != window_id);
     }
+}
+
+/// Give `aux` the [`Screen`] it draws with, built on `gpu`, and ask for its
+/// first frame.
+///
+/// The screen takes the window's size and focus from its host, so a resize or
+/// a focus change that came before the context is not lost. The first frame
+/// fits the screen's grid to that size.
+pub(crate) fn install_window_screen(aux: &mut ExtendedWindow, gpu: GpuContext, scale_factor: f64) {
+    let mut screen = Screen::new(
+        aux.id,
+        aux.window.clone(),
+        gpu,
+        Grid::new(0, 0),
+        scale_factor,
+    );
+    screen.focused = aux.window.has_focus();
+    let (width, height) = aux.window.inner_size();
+    screen.pending_resize.record(width, height);
+
+    aux.screen = Some(screen);
+    aux.window.request_redraw();
 }
 
 /// The logical inner size that holds a `cols` by `rows` grid at `font_size` on
