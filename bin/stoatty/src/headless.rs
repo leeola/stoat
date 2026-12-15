@@ -1811,6 +1811,96 @@ mod tests {
         );
     }
 
+    /// A terminal pool that a window's own stream declares reports its grid
+    /// with the window's id, and a gesture on it reports the pool's cells as
+    /// `pool_mouse` with that id. A side button over it keeps to the grid
+    /// cell, as the primary's does.
+    ///
+    /// The terminal font is the grid's, so each pool cell is the grid cell
+    /// under it.
+    #[cfg(unix)]
+    #[test]
+    fn a_terminal_pool_in_a_window_s_stream_reports_its_grid_and_gestures_with_the_window_id() {
+        let dir = tempfile::tempdir().expect("a scratch working directory");
+        let sockets = tempfile::tempdir().expect("a scratch socket directory");
+        let region = encode_pool_region(&PoolRegionCommand {
+            pool: 4,
+            top: 0,
+            left: 0,
+            width: 6,
+            height: 2,
+            window: 0,
+            kind: PoolKind::Terminal,
+            dim: 0,
+            resident: false,
+            inset: [0, 0],
+        });
+        let mut span = encode_window_stream(&WindowStreamCommand {
+            window: 2,
+            len: region.len() as u32,
+        });
+        span.extend_from_slice(&region);
+        let (mut session, mut reader) = window_session(dir.path(), sockets.path(), &span);
+        let sized = loop {
+            let next = line(&mut reader);
+            if next.starts_with("pool_sized") {
+                break next;
+            }
+        };
+
+        let [cell_width, cell_height] = render::cell_size(14, 1.0).map(f64::from);
+        let to_middle_of = |col: f64| WindowInput::PointerMoved {
+            x: (col + 0.5) * cell_width,
+            y: 1.5 * cell_height,
+        };
+        let press = |button, pressed| WindowInput::Button { button, pressed };
+        for event in [
+            to_middle_of(2.0),
+            press(MouseButton::Left, true),
+            to_middle_of(3.0),
+            press(MouseButton::Left, false),
+            press(MouseButton::Back, true),
+            press(MouseButton::Back, false),
+        ] {
+            session.deliver_window_event(2, event);
+        }
+
+        let pool_mouse = |kind, col| WindowIpcEvent::PoolMouse {
+            window: 2,
+            pool: 4,
+            kind,
+            col,
+            row: 1,
+            cell_col: col,
+            cell_row: 1,
+            mods: 0,
+        };
+        let mouse = |kind| WindowIpcEvent::Mouse {
+            window: 2,
+            kind,
+            col: 3,
+            row: 1,
+            mods: 0,
+        };
+        let expected = [
+            WindowIpcEvent::PoolSized {
+                window: 2,
+                pool: 4,
+                cols: 6,
+                rows: 2,
+            },
+            pool_mouse(MouseKind::Press(IpcMouseButton::Left), 2),
+            pool_mouse(MouseKind::Drag(IpcMouseButton::Left), 3),
+            pool_mouse(MouseKind::Release(IpcMouseButton::Left), 3),
+            mouse(MouseKind::Press(IpcMouseButton::Back)),
+            mouse(MouseKind::Release(IpcMouseButton::Back)),
+        ]
+        .map(|event| event.encode_line());
+        let mut lines = vec![sized];
+        lines.extend(expected[1..].iter().map(|_| line(&mut reader)));
+        assert_eq!(lines, expected);
+    }
+
     /// A window whose close control is used reports its close, and its host,
     /// its texture and its terminal go with it.
     #[cfg(unix)]

@@ -1610,41 +1610,17 @@ impl ApplicationHandler<PtyEvent> for App {
                 // which moves inside one grid cell, so it goes ahead of the
                 // crossing gate below. A pool that reports pixels keeps to the
                 // crossings, as pool_drag_reports rules.
-                if let Some((pool, held)) = state.primary.pool_gesture {
+                if state.primary.pool_gesture.is_some() {
                     let crossed = state.primary.pointer_cell != previous;
-                    let cell = state
-                        .primary
-                        .pool_frame
-                        .pools
-                        .iter()
-                        .find(|view| view.id == pool)
-                        .map(|view| {
-                            let cell = pointer_pool_cell(
-                                &state.primary,
-                                state.font_size,
-                                state.terminal_font_size,
-                                view,
-                            );
-                            (view, cell)
-                        })
-                        .filter(|&(view, cell)| pool_drag_reports(view, held, cell, crossed))
-                        .map(|(_, cell)| cell);
-                    let button = state.primary.pressed_button.and_then(ipc_button_for_code);
-                    if let (Some(cell), Some(button)) = (cell, button) {
-                        state.primary.pool_gesture = Some((pool, cell));
-                        let mods = modifier_bits(state.modifiers);
-                        let kind = MouseKind::Drag(button);
-                        send_window_event(
-                            state,
-                            pool_mouse_event(
-                                state.primary.id,
-                                pool,
-                                kind,
-                                state.primary.pointer_cell,
-                                cell,
-                                mods,
-                            ),
-                        );
+                    if let Some(event) = pool_drag(
+                        &mut state.primary,
+                        PRIMARY_WINDOW,
+                        state.font_size,
+                        state.terminal_font_size,
+                        crossed,
+                        modifier_bits(state.modifiers),
+                    ) {
+                        send_window_event(state, event);
                     }
                     return;
                 }
@@ -1703,36 +1679,17 @@ impl ApplicationHandler<PtyEvent> for App {
                 // pixel pool on the window socket, whatever the modifiers. It
                 // goes ahead of the native selection, which takes a release with
                 // shift held.
-                if !pressed && let Some((pool, held)) = state.primary.pool_gesture.take() {
-                    let cell = state
-                        .primary
-                        .pool_frame
-                        .pools
-                        .iter()
-                        .find(|view| view.id == pool)
-                        .map_or(held, |view| {
-                            pointer_pool_cell(
-                                &state.primary,
-                                state.font_size,
-                                state.terminal_font_size,
-                                view,
-                            )
-                        });
-                    if let Some(button) = ipc_button(button) {
-                        let mods = modifier_bits(state.modifiers);
-                        let kind = MouseKind::Release(button);
-                        send_window_event(
-                            state,
-                            pool_mouse_event(
-                                state.primary.id,
-                                pool,
-                                kind,
-                                state.primary.pointer_cell,
-                                cell,
-                                mods,
-                            ),
-                        );
-                    }
+                if !pressed
+                    && let Some(event) = pool_release(
+                        &mut state.primary,
+                        PRIMARY_WINDOW,
+                        state.font_size,
+                        state.terminal_font_size,
+                        button,
+                        modifier_bits(state.modifiers),
+                    )
+                {
+                    send_window_event(state, event);
                     return;
                 }
 
@@ -1766,37 +1723,19 @@ impl ApplicationHandler<PtyEvent> for App {
                 // in a pool that asked for pixels names the pointer's pixel,
                 // which only this side knows, so the gesture rides the window
                 // socket in place of an SGR report until its release.
-                if sgr && pressed {
-                    let press = pointer_pool_at(
-                        &state.primary.pool_frame.pools,
-                        state.primary.pointer_cell,
+                if sgr
+                    && pressed
+                    && let Some(event) = pool_press(
+                        &mut state.primary,
+                        PRIMARY_WINDOW,
+                        state.font_size,
+                        state.terminal_font_size,
+                        button,
+                        modifier_bits(state.modifiers),
                     )
-                    .map(|view| {
-                        let cell = pointer_pool_cell(
-                            &state.primary,
-                            state.font_size,
-                            state.terminal_font_size,
-                            view,
-                        );
-                        (view.id, cell)
-                    });
-                    if let (Some((pool, cell)), Some(button)) = (press, ipc_button(button)) {
-                        state.primary.pool_gesture = Some((pool, cell));
-                        let mods = modifier_bits(state.modifiers);
-                        let kind = MouseKind::Press(button);
-                        send_window_event(
-                            state,
-                            pool_mouse_event(
-                                state.primary.id,
-                                pool,
-                                kind,
-                                state.primary.pointer_cell,
-                                cell,
-                                mods,
-                            ),
-                        );
-                        return;
-                    }
+                {
+                    send_window_event(state, event);
+                    return;
                 }
 
                 if sgr {
@@ -2032,6 +1971,9 @@ pub(crate) fn extended_close_requested(state: &mut State, window: u32) {
 
 /// The pointer moved to (`x`, `y`) physical pixels over the Extended Window that
 /// carries `window`.
+///
+/// A gesture pressed in a pool reports its drag as `pool_mouse`, as the
+/// primary's does. Any other drag reports as `Mouse` at the grid cell.
 pub(crate) fn extended_pointer_moved(state: &mut State, window: u32, x: f64, y: f64) {
     let mods = modifier_bits(state.modifiers);
     let event = state
@@ -2045,23 +1987,35 @@ pub(crate) fn extended_pointer_moved(state: &mut State, window: u32, x: f64, y: 
             let (col, row) = cell_at(x, y, cell_size, layout);
             let (last_col, last_row) = screen.pointer_cell;
 
+            // Recorded wherever the pointer is, not only where a drag was
+            // reported, since the wheel and button handlers read it for the
+            // cell under the pointer.
+            screen.pointer_cell = (col, row);
+            screen.pointer_pixels = (x, y);
+
+            if screen.pool_gesture.is_some() {
+                let crossed = (col, row) != (last_col, last_row);
+                return pool_drag(
+                    screen,
+                    aux.id,
+                    state.font_size,
+                    state.terminal_font_size,
+                    crossed,
+                    mods,
+                );
+            }
+
             let held = screen
                 .pressed_button
                 .and_then(ipc_button_for_code)
                 .or(screen.held_side_button.and_then(ipc_button));
-            let event = aux_drag_event(
+            aux_drag_event(
                 aux.id,
                 (last_col as u16, last_row as u16),
                 (col as u16, row as u16),
                 held,
                 mods,
-            );
-
-            // Recorded wherever the pointer is, not only where a drag was
-            // reported, since the wheel and button handlers read it for the
-            // cell under the pointer.
-            screen.pointer_cell = (col, row);
-            event
+            )
         });
 
     if let Some(event) = event {
@@ -2071,6 +2025,11 @@ pub(crate) fn extended_pointer_moved(state: &mut State, window: u32, x: f64, y: 
 
 /// A pointer button was pressed or released over the Extended Window that
 /// carries `window`.
+///
+/// A press in a pool whose gestures ride the window socket starts a gesture
+/// that reports as `pool_mouse` until its release, as the primary's does. Any
+/// other press or release reports as `Mouse` at the grid cell. Nothing goes to
+/// the PTY, whose mouse modes belong to the primary screen.
 pub(crate) fn extended_button(state: &mut State, window: u32, button: MouseButton, pressed: bool) {
     let mods = modifier_bits(state.modifiers);
     let event = state
@@ -2088,6 +2047,21 @@ pub(crate) fn extended_button(state: &mut State, window: u32, button: MouseButto
                     screen.held_side_button = pressed.then_some(button)
                 },
                 MouseButton::Other(_) => {},
+            }
+
+            // A side button keeps to the grid cell, as the primary's does, so
+            // it neither starts nor ends a pool gesture.
+            if !matches!(button, MouseButton::Back | MouseButton::Forward) {
+                let (font_size, terminal_font_size) = (state.font_size, state.terminal_font_size);
+                let pool_event = match pressed {
+                    true => pool_press(screen, aux.id, font_size, terminal_font_size, button, mods),
+                    false => {
+                        pool_release(screen, aux.id, font_size, terminal_font_size, button, mods)
+                    },
+                };
+                if pool_event.is_some() {
+                    return pool_event;
+                }
             }
 
             let (col, row) = screen.pointer_cell;
@@ -2724,18 +2698,18 @@ fn aux_drag_event(
     })
 }
 
-/// The pool on the primary grid whose region holds grid cell `cell` and whose
+/// The pool on a screen's grid whose region holds grid cell `cell` and whose
 /// gestures ride the window socket, or `None` when the cell is in none.
 ///
-/// A gesture pressed there rides the window socket as `pool_mouse`. A terminal
-/// pool draws at the terminal font size, and a pool that asked for pixels draws
-/// rows at no multiple of the cell, so only this side knows which of their
-/// cells is under the pointer. Pools compose in ascending id, so the topmost
-/// such pool under the pointer answers.
+/// `pools` is one screen's pool list, which holds only the pools on that
+/// screen's grid. A gesture pressed there rides the window socket as
+/// `pool_mouse`. A terminal pool draws at the terminal font size, and a pool
+/// that asked for pixels draws rows at no multiple of the cell, so only this
+/// side knows which of their cells is under the pointer. Pools compose in
+/// ascending id, so the topmost such pool under the pointer answers.
 fn pointer_pool_at(pools: &[PoolView], cell: (usize, usize)) -> Option<&PoolView> {
     pools.iter().rev().find(|pool| {
         (pool.region.kind == PoolKind::Terminal || pool.pointer_pixels)
-            && pool.region.window == 0
             && cell_in_region(cell.0, cell.1, pool.region)
     })
 }
@@ -2857,6 +2831,106 @@ fn pool_mouse_event(
         cell_row: cell.1 as u16,
         mods,
     }
+}
+
+/// The drag report of the pool gesture `screen` holds, for window `window`
+/// after its pointer moved, or `None` when the move reports nothing.
+///
+/// `crossed` says the pointer entered another grid cell, which
+/// [`pool_drag_reports`] weighs. A reported cell becomes the gesture's last
+/// cell. A `None` while a gesture is held still ends the move, since a
+/// gesture's drag reports only as `pool_mouse`.
+fn pool_drag(
+    screen: &mut Screen,
+    window: u32,
+    font_size: u32,
+    terminal_font_size: u32,
+    crossed: bool,
+    mods: u8,
+) -> Option<WindowIpcEvent> {
+    let (pool, held) = screen.pool_gesture?;
+    let button = screen.pressed_button.and_then(ipc_button_for_code)?;
+    let view = screen
+        .pool_frame
+        .pools
+        .iter()
+        .find(|view| view.id == pool)?;
+    let cell = pointer_pool_cell(screen, font_size, terminal_font_size, view);
+    if !pool_drag_reports(view, held, cell, crossed) {
+        return None;
+    }
+
+    screen.pool_gesture = Some((pool, cell));
+    Some(pool_mouse_event(
+        window,
+        pool,
+        MouseKind::Drag(button),
+        screen.pointer_cell,
+        cell,
+        mods,
+    ))
+}
+
+/// The release report that ends the pool gesture `screen` holds, for window
+/// `window`, or `None` when no gesture is held.
+///
+/// The release names the pool cell under the pointer, or the gesture's last
+/// cell when the pool is gone from the screen.
+fn pool_release(
+    screen: &mut Screen,
+    window: u32,
+    font_size: u32,
+    terminal_font_size: u32,
+    button: MouseButton,
+    mods: u8,
+) -> Option<WindowIpcEvent> {
+    let button = ipc_button(button)?;
+    let (pool, held) = screen.pool_gesture.take()?;
+    let cell = screen
+        .pool_frame
+        .pools
+        .iter()
+        .find(|view| view.id == pool)
+        .map_or(held, |view| {
+            pointer_pool_cell(screen, font_size, terminal_font_size, view)
+        });
+    Some(pool_mouse_event(
+        window,
+        pool,
+        MouseKind::Release(button),
+        screen.pointer_cell,
+        cell,
+        mods,
+    ))
+}
+
+/// The press report of a gesture that starts in the pool under `screen`'s
+/// pointer, for window `window`, or `None` when the pointer is in no pool
+/// whose gestures ride the window socket.
+///
+/// A press that reports holds the gesture on `screen` until its release.
+fn pool_press(
+    screen: &mut Screen,
+    window: u32,
+    font_size: u32,
+    terminal_font_size: u32,
+    button: MouseButton,
+    mods: u8,
+) -> Option<WindowIpcEvent> {
+    let button = ipc_button(button)?;
+    let view = pointer_pool_at(&screen.pool_frame.pools, screen.pointer_cell)?;
+    let pool = view.id;
+    let cell = pointer_pool_cell(screen, font_size, terminal_font_size, view);
+
+    screen.pool_gesture = Some((pool, cell));
+    Some(pool_mouse_event(
+        window,
+        pool,
+        MouseKind::Press(button),
+        screen.pointer_cell,
+        cell,
+        mods,
+    ))
 }
 
 /// The report a window sends for a side button going down or up at `cell`, or
@@ -5021,17 +5095,17 @@ fn selection_copy_text(streams: &FairMutex<WindowStreams>) -> Option<String> {
 mod tests {
     use super::{
         ActivePool, AnchoredCursor, ExtendedWindow, ForceFull, FrameOutcome, Host, Input,
-        MAX_EXTENDED_WINDOWS, PendingResize, PoolCompose, PoolView, PtyWrite, TermEvent,
-        Visibility, WindowIpcEvent, WindowOpenVerdict, ZoomRoute, app_has_focus,
-        apply_scale_change, aux_content_hash, aux_drag_event, aux_geometry_hash,
+        IpcMouseButton, MAX_EXTENDED_WINDOWS, MouseButton, MouseKind, PendingResize, PoolCompose,
+        PoolView, PtyWrite, TermEvent, Visibility, WindowIpcEvent, WindowOpenVerdict, ZoomRoute,
+        app_has_focus, apply_scale_change, aux_content_hash, aux_drag_event, aux_geometry_hash,
         aux_pool_composite, bell_should_ring, classify_window_open, compose_aux_grid, earliest,
         fit_aux, fit_extended, fit_screen, forced_damage, gesture_cell, grid_pixels,
         grid_window_size, inset_anchor, install_window_screen, net_font_step, next_screen_wake,
         notification_should_show, pointer_pool_at, pointer_pool_cell, pool_cell, pool_composite,
-        pool_drag_reports, pool_grid_reports, refit_screen_cells, report_pool_grids,
-        request_due_frames, resized_event, screen_mut, selection_copy_text, side_button_event,
-        snap_shift_to_pixels, step_popovers, swallow_super_combo, sync_row_anchor,
-        update_cell_pixels, wheel_upstream, zoom_route,
+        pool_drag, pool_drag_reports, pool_grid_reports, pool_mouse_event, pool_press,
+        pool_release, refit_screen_cells, report_pool_grids, request_due_frames, resized_event,
+        screen_mut, selection_copy_text, side_button_event, snap_shift_to_pixels, step_popovers,
+        swallow_super_combo, sync_row_anchor, update_cell_pixels, wheel_upstream, zoom_route,
     };
     #[cfg(unix)]
     use super::{
@@ -6855,6 +6929,67 @@ mod tests {
         );
     }
 
+    /// A pool gesture reports its press, its drag and its release as
+    /// `pool_mouse` with the window it is given, at the pool cell of the
+    /// terminal font under the pointer. The gesture holds the cell last
+    /// reported until the release ends it. A press outside every pool reports
+    /// nothing.
+    ///
+    /// The release comes a cell past the drag's, so it reports the pointer's
+    /// cell rather than the held one.
+    #[test]
+    fn a_pool_gesture_reports_its_press_drag_and_release_with_the_window_id() {
+        let (mut screen, _host) = offscreen_screen(40, 10, 1.0);
+        screen.pool_frame.pools = vec![primary_pool(4, PoolKind::Terminal, false, (2, 1, 10, 3))];
+        screen.pressed_button = Some(0);
+        let [width, height] = render::cell_size(14, 1.0).map(f64::from);
+        let point = |screen: &mut Screen, col: usize| {
+            screen.pointer_cell = (col, 2);
+            screen.pointer_pixels = ((col as f64 + 0.5) * width, 2.5 * height);
+            let pool_cell = pointer_pool_cell(screen, 14, 10, &screen.pool_frame.pools[0]);
+            (screen.pointer_cell, pool_cell)
+        };
+
+        let pressed_at = point(&mut screen, 3);
+        let press = (
+            pool_press(&mut screen, 3, 14, 10, MouseButton::Left, 0),
+            screen.pool_gesture,
+        );
+        let dragged_at = point(&mut screen, 5);
+        let drag = (
+            pool_drag(&mut screen, 3, 14, 10, true, 0),
+            screen.pool_gesture,
+        );
+        let released_at = point(&mut screen, 7);
+        let release = (
+            pool_release(&mut screen, 3, 14, 10, MouseButton::Left, 0),
+            screen.pool_gesture,
+        );
+        point(&mut screen, 30);
+        let outside = (
+            pool_press(&mut screen, 3, 14, 10, MouseButton::Left, 0),
+            screen.pool_gesture,
+        );
+
+        let report = |kind, (grid, cell)| Some(pool_mouse_event(3, 4, kind, grid, cell, 0));
+        let left = IpcMouseButton::Left;
+        assert_eq!(
+            [press, drag, release, outside],
+            [
+                (
+                    report(MouseKind::Press(left), pressed_at),
+                    Some((4, pressed_at.1)),
+                ),
+                (
+                    report(MouseKind::Drag(left), dragged_at),
+                    Some((4, dragged_at.1)),
+                ),
+                (report(MouseKind::Release(left), released_at), None),
+                (None, None),
+            ],
+        );
+    }
+
     #[test]
     fn a_window_id_selects_the_primary_or_the_extended_screen_that_carries_it() {
         let (mut primary, _host) = offscreen_screen(20, 4, 1.0);
@@ -7357,15 +7492,15 @@ mod tests {
     }
 
     /// The pool's region starts on grid cell (10, 2) of 8 by 16 pixels, and its
-    /// cells are 7 by 14. A grid pool and an aux window's terminal pool over the
-    /// same cells come first in the list and take no gesture.
+    /// cells are 7 by 14. A grid pool over the same cells comes first in the
+    /// list and takes no gesture.
     #[test]
     fn a_pool_gesture_names_the_terminal_cell_under_the_pointer() {
-        let view = |id, window, kind| PoolView {
+        let view = |id, kind| PoolView {
             id,
             region: PoolRegion {
                 pool: id,
-                window,
+                window: 0,
                 top: 2,
                 left: 10,
                 width: 40,
@@ -7383,11 +7518,7 @@ mod tests {
             grid: (26, 46),
             serial: 0,
         };
-        let pools = [
-            view(1, 0, PoolKind::Grid),
-            view(2, 3, PoolKind::Terminal),
-            view(4, 0, PoolKind::Terminal),
-        ];
+        let pools = [view(1, PoolKind::Grid), view(4, PoolKind::Terminal)];
         let (ui_cell, term_cell) = ([8.0, 16.0], [7.0, 14.0]);
         let pool = pointer_pool_at(&pools, (12, 3)).expect("a cell inside the region");
 
