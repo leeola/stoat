@@ -439,11 +439,11 @@ impl Workspace {
                 .snapshot_retaining(|id, buffer| held.contains(&id) || buffer.dirty)
         };
 
-        let trees: Vec<(usize, &PaneTree)> = self
-            .tabs
-            .iter()
-            .enumerate()
-            .map(|(i, tab)| (i, tab.parked.as_ref().unwrap_or(&self.panes)))
+        let main = self
+            .tab_tree(self.active_tab)
+            .expect("the active tab holds a tree");
+        let trees: Vec<(usize, &PaneTree)> = (0..self.tabs.len())
+            .filter_map(|i| self.tab_tree(i).map(|tree| (i, tree)))
             .collect();
         let pending_reanchors = pending_reanchors(&self.buffers, &buffers, &editors, &trees);
 
@@ -455,10 +455,10 @@ impl Workspace {
         WorkspaceStateV1 {
             uid: self.uid,
             git_root: self.git_root.clone(),
-            panes: self.persisted_tree(&self.panes),
+            panes: self.persisted_tree(main),
             docks: pane::persisted_docks(&self.docks),
             focus: match self.focus {
-                FocusTarget::SplitPane => FocusTargetSnap::SplitPane(self.panes.focus()),
+                FocusTarget::SplitPane => FocusTargetSnap::SplitPane(main.focus()),
                 FocusTarget::Dock(id) => FocusTargetSnap::Dock(id),
             },
             editors,
@@ -479,7 +479,13 @@ impl Workspace {
             tabs: self
                 .tabs
                 .iter()
-                .map(|tab| tab.parked.as_ref().map(|tree| self.persisted_tree(tree)))
+                .enumerate()
+                .map(|(i, tab)| {
+                    tab.parked
+                        .as_ref()
+                        .filter(|_| i != self.active_tab)
+                        .map(|tree| self.persisted_tree(tree))
+                })
                 .collect(),
             active_tab: self.active_tab,
             last_tab: self.last_tab,
@@ -1180,7 +1186,7 @@ mod tests {
         review_walk::{ReturnRef, ReviewWalk, WalkOrigin, WalkStash},
         selection::SelectionsCollection,
         table::relation::RelationRef,
-        workspace::diff::RevOrigin,
+        workspace::{LayoutSlot, diff::RevOrigin},
     };
     use std::{
         collections::{BTreeSet, HashSet, VecDeque},
@@ -2268,6 +2274,34 @@ mod tests {
             ),
             (vec![3], vec![OPS_COMPACT_THRESHOLD]),
             "each jump resolves where it stood live",
+        );
+    }
+
+    /// A save taken while a window's layout is seated writes the main window's
+    /// layout and its focus, as a save taken with the main layout seated does.
+    ///
+    /// The split moves the main focus off the first pane, whose id the window's
+    /// fresh tree repeats.
+    #[test]
+    fn a_save_under_a_window_seat_writes_the_main_layout() {
+        let exec = executor();
+        let mut ws = new_laid_out_workspace(PathBuf::from("/seat"), &exec);
+        ws.panes.split(Axis::Vertical);
+        let save = |ws: &Workspace| {
+            let state = ws.to_state();
+            let layout = ron::ser::to_string(&(&state.panes, &state.focus))
+                .expect("the main layout serializes");
+            let tabs: Vec<bool> = state.tabs.iter().map(Option::is_none).collect();
+            (layout, tabs)
+        };
+
+        let (main_layout, main_tabs) = save(&ws);
+        ws.seat_layout(LayoutSlot::Window("w2".to_owned()), &exec);
+        let (seated_layout, seated_tabs) = save(&ws);
+
+        assert_eq!(
+            (seated_layout, main_tabs, seated_tabs),
+            (main_layout, vec![true], vec![true])
         );
     }
 

@@ -122,14 +122,8 @@ pub enum PaneTarget {
 /// once, at the first, so a covered copy of a terminal never hides the pane
 /// that shows it.
 pub fn rows(ws: &Workspace) -> Vec<PaneRow> {
-    let trees: Vec<(usize, &PaneTree)> = ws
-        .tabs
-        .iter()
-        .enumerate()
-        .filter_map(|(index, tab)| match index == ws.active_tab {
-            true => Some((index, &ws.panes)),
-            false => tab.parked.as_ref().map(|tree| (index, tree)),
-        })
+    let trees: Vec<(usize, &PaneTree)> = (0..ws.tabs.len())
+        .filter_map(|index| ws.tab_tree(index).map(|tree| (index, tree)))
         .collect();
 
     let mut rows: Vec<PaneRow> = ws

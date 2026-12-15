@@ -19,7 +19,7 @@ use stoat::{
     test_fixture::{fake_term_session, table::SALES_CSV},
     test_harness::TestHarness,
     theme::scope,
-    workspace::{BridgeWaiter, ParseJob, TabConflictMark, Workspace},
+    workspace::{BridgeWaiter, LayoutSlot, ParseJob, TabConflictMark, Workspace},
 };
 use stoat_action::{Conflict, NewTab, OpenRun};
 use tokio::sync::mpsc;
@@ -363,6 +363,219 @@ fn an_editor_shown_only_in_a_parked_tab_survives_gc() {
             .editors
             .contains_key(parked_editor),
         "the parked tab still references it"
+    );
+}
+
+/// The layout slot of an Extended Window named `w2`.
+fn w2() -> LayoutSlot {
+    LayoutSlot::Window("w2".to_owned())
+}
+
+/// The editor the focused pane of the seated layout shows.
+fn focused_editor(ws: &Workspace) -> Option<EditorId> {
+    ws.focused_editor().map(|(id, _)| id)
+}
+
+/// Seating a window's layout for the first time parks the main window's tree
+/// in the active tab and shows one scratch pane of the window's own.
+#[test]
+fn seating_a_window_parks_the_main_layout_and_opens_one_scratch_pane() {
+    let mut h = TestHarness::with_size(80, 24);
+    let executor = h.stoat.executor.clone();
+    let ws = h.stoat.active_workspace_mut();
+    let main_editor = focused_editor(ws);
+
+    ws.seat_layout(w2(), &executor);
+
+    assert_eq!(
+        (
+            ws.seat.clone(),
+            ws.tabs[0].parked.is_some(),
+            ws.panes.shown_pane_ids().len(),
+            focused_editor(ws) != main_editor,
+        ),
+        (w2(), true, 1, true)
+    );
+}
+
+/// Seating the main window's layout again restores the tree it parked and
+/// keeps the window's layout under the window's name.
+#[test]
+fn seating_main_again_restores_its_tree_and_keeps_the_window_layout() {
+    let mut h = TestHarness::with_size(80, 24);
+    let executor = h.stoat.executor.clone();
+    let ws = h.stoat.active_workspace_mut();
+    let main_editor = focused_editor(ws);
+
+    ws.seat_layout(w2(), &executor);
+    ws.seat_layout(LayoutSlot::Main, &executor);
+
+    assert_eq!(
+        (
+            ws.seat.clone(),
+            ws.tabs[0].parked.is_none(),
+            focused_editor(ws) == main_editor,
+            ws.window_layouts.keys().cloned().collect::<Vec<_>>(),
+        ),
+        (LayoutSlot::Main, true, true, vec!["w2".to_owned()])
+    );
+}
+
+/// A tab switch while a window's layout is seated moves the active index
+/// alone, and seating the main layout again shows the tab switched to.
+#[test]
+fn a_tab_switch_under_a_window_seat_moves_the_index_alone() {
+    let mut h = TestHarness::with_size(80, 24);
+    let executor = h.stoat.executor.clone();
+    let ws = h.stoat.active_workspace_mut();
+    let first_editor = focused_editor(ws);
+    ws.new_tab(&executor);
+
+    ws.seat_layout(w2(), &executor);
+    let switched = ws.switch_tab(0);
+    ws.seat_layout(LayoutSlot::Main, &executor);
+
+    assert_eq!(
+        (
+            switched,
+            ws.active_tab,
+            ws.last_tab,
+            ws.tabs
+                .iter()
+                .map(|tab| tab.parked.is_none())
+                .collect::<Vec<_>>(),
+            focused_editor(ws) == first_editor,
+        ),
+        (true, 0, Some(1), vec![true, false], true)
+    );
+}
+
+/// A tab's title and label read the main window's parked tree while a
+/// window's layout is seated.
+#[test]
+fn a_tab_title_reads_the_parked_main_tree_under_a_window_seat() {
+    let mut h = TestHarness::with_size(80, 24);
+    let path = h.write_file("lib.rs", "fn main() {}\n");
+    h.open_file(&path);
+    let executor = h.stoat.executor.clone();
+    let ws = h.stoat.active_workspace_mut();
+    let tab = |ws: &Workspace| (ws.tab_title(0), ws.tab_label(0));
+    let main_seated = tab(ws);
+
+    ws.seat_layout(w2(), &executor);
+
+    assert_eq!(
+        (main_seated.0.clone(), tab(ws)),
+        ("lib.rs".to_owned(), main_seated)
+    );
+}
+
+/// A window's parked layout is one of the workspace's trees, so what its
+/// panes show stays referenced.
+#[test]
+fn pane_trees_walk_every_window_layout() {
+    let mut h = TestHarness::with_size(80, 24);
+    let executor = h.stoat.executor.clone();
+    let ws = h.stoat.active_workspace_mut();
+
+    ws.seat_layout(w2(), &executor);
+    ws.seat_layout(LayoutSlot::Main, &executor);
+    ws.new_tab(&executor);
+
+    assert_eq!(
+        (ws.pane_trees().count(), ws.pane_trees_mut().count()),
+        (3, 3)
+    );
+}
+
+/// Seating the layout already seated changes nothing.
+#[test]
+fn seating_the_seated_layout_changes_nothing() {
+    let mut h = TestHarness::with_size(80, 24);
+    let executor = h.stoat.executor.clone();
+    let ws = h.stoat.active_workspace_mut();
+    let main_editor = focused_editor(ws);
+    ws.seat_layout(LayoutSlot::Main, &executor);
+    let main_kept = focused_editor(ws) == main_editor;
+
+    ws.seat_layout(w2(), &executor);
+    let window_editor = focused_editor(ws);
+    ws.seat_layout(w2(), &executor);
+
+    assert_eq!(
+        (
+            main_kept,
+            focused_editor(ws) == window_editor,
+            ws.window_layouts.len()
+        ),
+        (true, true, 0)
+    );
+}
+
+/// Seating a window's layout again brings back the tree it left, and the
+/// window's name has no entry while its layout is seated.
+#[test]
+fn seating_a_window_again_restores_its_layout() {
+    let mut h = TestHarness::with_size(80, 24);
+    let executor = h.stoat.executor.clone();
+    let ws = h.stoat.active_workspace_mut();
+    ws.seat_layout(w2(), &executor);
+    let window_editor = focused_editor(ws);
+
+    ws.seat_layout(LayoutSlot::Main, &executor);
+    ws.seat_layout(w2(), &executor);
+
+    assert_eq!(
+        (focused_editor(ws) == window_editor, ws.window_layouts.len()),
+        (true, 0)
+    );
+}
+
+/// The main window's layout parks in the active tab's slot and comes back
+/// from there, whichever tab is active.
+#[test]
+fn a_seat_round_trip_on_a_later_tab_restores_that_tab() {
+    let mut h = TestHarness::with_size(80, 24);
+    let executor = h.stoat.executor.clone();
+    let ws = h.stoat.active_workspace_mut();
+    ws.new_tab(&executor);
+    let tab_editor = focused_editor(ws);
+
+    ws.seat_layout(w2(), &executor);
+    ws.seat_layout(LayoutSlot::Main, &executor);
+
+    assert_eq!(
+        (
+            focused_editor(ws) == tab_editor,
+            ws.tabs
+                .iter()
+                .map(|tab| tab.parked.is_none())
+                .collect::<Vec<_>>(),
+        ),
+        (true, vec![false, true])
+    );
+}
+
+/// A view in the parked main layout keeps its tab's place while a window's
+/// layout is seated, and a view of the window's layout has no tab's place.
+#[test]
+fn view_location_reads_the_tabs_under_a_window_seat() {
+    let mut h = TestHarness::with_size(80, 24);
+    let executor = h.stoat.executor.clone();
+    let ws = h.stoat.active_workspace_mut();
+    let pane = ws.panes.focus();
+    ws.panes.pane_mut(pane).view = View::Label("main".into());
+
+    ws.seat_layout(w2(), &executor);
+    let focus = ws.panes.focus();
+    ws.panes.pane_mut(focus).view = View::Label("window".into());
+
+    assert_eq!(
+        (
+            ws.view_location(&View::Label("main".into())),
+            ws.view_location(&View::Label("window".into())),
+        ),
+        (Some(ViewLocation::Pane { tab: 0, pane }), None),
     );
 }
 

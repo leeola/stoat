@@ -711,11 +711,9 @@ pub(crate) fn retire_handoff(stoat: &mut Stoat, term: TermId) -> bool {
     let Some(ViewLocation::Pane { tab, pane }) = ws.term_location(term) else {
         return false;
     };
-    let tree = match tab == ws.active_tab {
-        true => Some(&ws.panes),
-        false => ws.tabs.get(tab).and_then(|slot| slot.parked.as_ref()),
-    };
-    let alone = tree.is_some_and(|tree| tree.shown_pane_ids() == [pane]);
+    let alone = ws
+        .tab_tree(tab)
+        .is_some_and(|tree| tree.shown_pane_ids() == [pane]);
     if !(handed_off && alone && ws.tabs.len() > 1) {
         return false;
     }

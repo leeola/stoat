@@ -336,14 +336,7 @@ fn shown_in(ws: &Workspace, buffer_id: BufferId) -> Vec<Value> {
 
     let mut shown = Vec::new();
     for tab in 0..ws.tabs.len() {
-        // The active tab's tree lives in `ws.panes`, and its own slot parks
-        // nothing.
-        let tree = if tab == ws.active_tab {
-            Some(&ws.panes)
-        } else {
-            ws.tabs[tab].parked.as_ref()
-        };
-        let Some(tree) = tree else {
+        let Some(tree) = ws.tab_tree(tab) else {
             continue;
         };
         for (_, pane) in tree.shown_panes() {
@@ -377,17 +370,16 @@ pub fn layout(stoat: &Stoat, uid: WorkspaceUid) -> Value {
         .tabs
         .iter()
         .enumerate()
-        .map(|(idx, tab)| {
+        .filter_map(|(idx, tab)| {
             let active = idx == ws.active_tab;
-            // Only the active tab parks nothing, since its tree is `ws.panes`.
-            let tree = tab.parked.as_ref().unwrap_or(&ws.panes);
-            json!({
+            let tree = ws.tab_tree(idx)?;
+            Some(json!({
                 "index": idx,
                 "title": ws.tab_title(idx),
                 "active": active,
                 "renamed": tab.name.is_some(),
                 "panes": pane_reports(ws, tree, active),
-            })
+            }))
         })
         .collect();
 

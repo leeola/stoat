@@ -47,6 +47,7 @@ use crate::{
     table::{self, TableFocus, TableId, TableState, relation::RelationRef},
     term_session::{TermId, TermSession, ViewLocation},
     walkthrough::run::SlideParts,
+    window::MAIN_WINDOW_NAME,
     workspace::diff::{
         BaseHighlightCache, ChangedRangesMemo, ChangedRangesScan, DiffBase, DiffLanding, DiffState,
         PairBase, RepoStatus, RevOrigin, WorktreeBase,
@@ -59,7 +60,7 @@ use ratatui::layout::Rect;
 use serde::{Deserialize, Serialize};
 use slotmap::{SlotMap, new_key_type};
 use std::{
-    collections::{BTreeSet, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap},
     future::Future,
     ops::Range,
     path::{Path, PathBuf},
@@ -116,12 +117,36 @@ impl std::fmt::Display for WorkspaceUid {
     }
 }
 
+/// Which of a workspace's layouts [`Workspace::panes`] holds.
+///
+/// The main window's layout is the active tab's tree. Each Extended Window has
+/// one layout of its own in each workspace, kept by the window's name, because
+/// only the main window has tabs.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum LayoutSlot {
+    #[default]
+    Main,
+    Window(String),
+}
+
+impl LayoutSlot {
+    /// The name of the window whose layout this is.
+    pub fn window_name(&self) -> &str {
+        match self {
+            Self::Main => MAIN_WINDOW_NAME,
+            Self::Window(name) => name,
+        }
+    }
+}
+
 /// One tab in a workspace, owning a pane layout.
 ///
-/// The active tab's tree is not stored here. It lives in [`Workspace::panes`],
-/// where every rendering, focus, and layout site already reads it, so exactly
-/// the entry at [`Workspace::active_tab`] holds `None`. Switching parks the
-/// outgoing tree in its slot and takes the incoming one out.
+/// While the main window's layout is seated, the active tab's tree is not
+/// stored here. It lives in [`Workspace::panes`], where every rendering, focus,
+/// and layout site reads it, so exactly the entry at [`Workspace::active_tab`]
+/// holds `None`. While an Extended Window's layout is seated, every entry holds
+/// its tree. Switching parks the outgoing tree in its slot and takes the
+/// incoming one out.
 ///
 /// A parked tree's [`EditorId`]s and [`TermId`]s stay valid while parked,
 /// because editors, terms, runs, and buffers belong to the workspace rather
@@ -254,11 +279,18 @@ pub struct Workspace {
     /// typed in another session. The state file carries it, so a repeat after a
     /// restart searches for the same pattern.
     pub last_search: Option<LastSearch>,
-    /// The active tab's pane layout. Every render, focus, and navigation site
-    /// reads this and never sees the parked tabs.
+    /// The seated pane layout. Every render, focus, and navigation site reads
+    /// this and never sees the parked layouts.
+    ///
+    /// It is the active tab's tree while [`Self::seat`] is
+    /// [`LayoutSlot::Main`], and the seated window's layout otherwise.
     pub panes: PaneTree,
-    /// Ordered tabs, at least one. The entry at [`Self::active_tab`] parks
-    /// nothing because its tree is in [`Self::panes`].
+    /// Ordered tabs, at least one, all of them the main window's.
+    ///
+    /// While the main window's layout is seated, the entry at
+    /// [`Self::active_tab`] parks nothing because its tree is in
+    /// [`Self::panes`]. While an Extended Window's layout is seated, every entry
+    /// parks its tree.
     pub tabs: Vec<Tab>,
     pub active_tab: usize,
     /// The tab to return to on a toggle, a most-recently-used depth of one.
@@ -266,6 +298,13 @@ pub struct Workspace {
     /// closed. It persists with the workspace, so a toggle in a restored
     /// session returns to the tab the saved session last left.
     pub last_tab: Option<usize>,
+    /// Which layout [`Self::panes`] holds, changed by [`Self::seat_layout`].
+    pub seat: LayoutSlot,
+    /// The parked layouts of Extended Windows, by window name.
+    ///
+    /// A name with no entry is a window the session never used. The seated
+    /// window's name has no entry while it is seated.
+    pub window_layouts: BTreeMap<String, PaneTree>,
     pub docks: SlotMap<DockId, DockPanel>,
     pub focus: FocusTarget,
     pub buffers: BufferRegistry,
@@ -642,6 +681,8 @@ impl Workspace {
             }],
             active_tab: 0,
             last_tab: None,
+            seat: LayoutSlot::Main,
+            window_layouts: BTreeMap::new(),
             docks: SlotMap::with_key(),
             focus: FocusTarget::SplitPane,
             buffers,
@@ -733,9 +774,22 @@ impl Workspace {
     /// A no-op for an out-of-range index or the already-active tab. Pane focus
     /// rides along inside each tree, and docks are workspace-level, so nothing
     /// outside the tree needs restoring.
+    ///
+    /// While an Extended Window's layout is seated, the switch moves the index
+    /// alone, and the tab shows once the main window's layout is seated again.
     pub fn switch_tab(&mut self, idx: usize) -> bool {
         if idx == self.active_tab || idx >= self.tabs.len() {
             return false;
+        }
+        if self.seat != LayoutSlot::Main {
+            // Every tab is parked while a window's layout is seated, so the
+            // switch moves the index alone.
+            if self.tabs[idx].parked.is_none() {
+                return false;
+            }
+            self.last_tab = Some(self.active_tab);
+            self.active_tab = idx;
+            return true;
         }
         let Some(incoming) = self.tabs[idx].parked.take() else {
             return false;
@@ -844,6 +898,53 @@ impl Workspace {
             "moved tab"
         );
         true
+    }
+
+    /// Seat the layout `slot` in [`Self::panes`], parking the one it replaces.
+    ///
+    /// The main window's layout parks in the active tab's slot and comes back
+    /// from there. A window's layout parks under the window's name, and a window
+    /// whose layout was never seated starts on a fresh scratch pane, as a new tab
+    /// does. A no-op when `slot` is already seated.
+    pub fn seat_layout(&mut self, slot: LayoutSlot, executor: &Executor) {
+        if slot == self.seat {
+            return;
+        }
+
+        let incoming = match &slot {
+            LayoutSlot::Main => self.tabs[self.active_tab]
+                .parked
+                .take()
+                .expect("a seated window layout leaves every tab parked"),
+            LayoutSlot::Window(name) => self.window_layouts.remove(name).unwrap_or_else(|| {
+                scratch_tree(
+                    &mut self.buffers,
+                    &mut self.editors,
+                    executor,
+                    &self.redraw_notify.clone(),
+                )
+            }),
+        };
+
+        let outgoing = std::mem::replace(&mut self.panes, incoming);
+        match std::mem::replace(&mut self.seat, slot) {
+            LayoutSlot::Main => self.tabs[self.active_tab].parked = Some(outgoing),
+            LayoutSlot::Window(name) => {
+                self.window_layouts.insert(name, outgoing);
+            },
+        }
+    }
+
+    /// The pane tree of tab `idx`, or `None` past the last tab.
+    ///
+    /// The answer is the same whichever window's layout is seated, so a reader
+    /// of a tab's tree takes it here rather than from [`Self::panes`].
+    pub fn tab_tree(&self, idx: usize) -> Option<&PaneTree> {
+        let tab = self.tabs.get(idx)?;
+        match idx == self.active_tab && self.seat == LayoutSlot::Main {
+            true => Some(&self.panes),
+            false => tab.parked.as_ref(),
+        }
     }
 
     /// The list the focused split pane shows, or `None` when focus sits on a
@@ -1043,12 +1144,7 @@ impl Workspace {
             return format!("conflicts \u{b7} {files} {noun}");
         }
 
-        let tree = if idx == self.active_tab {
-            Some(&self.panes)
-        } else {
-            self.tabs.get(idx).and_then(|tab| tab.parked.as_ref())
-        };
-        let Some(tree) = tree else {
+        let Some(tree) = self.tab_tree(idx) else {
             return String::new();
         };
 
@@ -1164,10 +1260,7 @@ impl Workspace {
     /// The view the focused pane of tab `idx` shows, or `None` for an index
     /// past the last tab.
     fn tab_focused_view(&self, idx: usize) -> Option<&View> {
-        let tree = match idx == self.active_tab {
-            true => &self.panes,
-            false => self.tabs.get(idx)?.parked.as_ref()?,
-        };
+        let tree = self.tab_tree(idx)?;
         Some(&tree.pane(tree.focus()).view)
     }
 
@@ -1177,10 +1270,7 @@ impl Workspace {
     /// The view shows the session's current file in that file's own editor,
     /// so a focused pane on that editor shows the view, in a parked tab too.
     fn conflict_tab(&self, idx: usize) -> Option<&ConflictSession> {
-        let tree = match idx == self.active_tab {
-            true => &self.panes,
-            false => self.tabs.get(idx)?.parked.as_ref()?,
-        };
+        let tree = self.tab_tree(idx)?;
         let View::Editor(id) = tree.pane(tree.focus()).view else {
             return None;
         };
@@ -1319,21 +1409,25 @@ impl Workspace {
         }
     }
 
-    /// Every pane tree in the workspace, the active one first.
+    /// Every pane tree of every tab and every window, the seated one first.
     ///
     /// Use this for questions about whether anything still references an
-    /// editor, term, or buffer, since a pane in a parked tab references it just
-    /// as much as a visible one. Rendering, focus, and layout want
-    /// [`Self::panes`] instead.
+    /// editor, term, or buffer, since a pane in a parked tab or window layout
+    /// references it just as much as a visible one. Rendering, focus, and
+    /// layout want [`Self::panes`] instead.
     pub fn pane_trees(&self) -> impl Iterator<Item = &PaneTree> {
-        std::iter::once(&self.panes).chain(self.tabs.iter().filter_map(|t| t.parked.as_ref()))
+        std::iter::once(&self.panes)
+            .chain(self.tabs.iter().filter_map(|t| t.parked.as_ref()))
+            .chain(self.window_layouts.values())
     }
 
-    /// Every pane tree in the workspace mutably, the active one first. The
-    /// read-only [`Self::pane_trees`] explains when to reach for this.
+    /// Every pane tree of every tab and every window mutably, the seated one
+    /// first. The read-only [`Self::pane_trees`] explains when to reach for
+    /// this.
     pub fn pane_trees_mut(&mut self) -> impl Iterator<Item = &mut PaneTree> {
         std::iter::once(&mut self.panes)
             .chain(self.tabs.iter_mut().filter_map(|t| t.parked.as_mut()))
+            .chain(self.window_layouts.values_mut())
     }
 
     /// The buffers an editor holds, in any tab or dock.
@@ -1411,9 +1505,10 @@ impl Workspace {
 
     /// The first place whose view `shows` accepts.
     ///
-    /// The search reads the active tab's panes first, then each parked tab's,
+    /// The search reads the active tab's panes first, then each other tab's,
     /// then the docks. A tab's split panes come first, then its floats, then
-    /// its detached panes.
+    /// its detached panes. The panes of an Extended Window's layout are not
+    /// searched, whichever layout is seated.
     fn locate(&self, shows: impl Fn(&View) -> bool) -> Option<ViewLocation> {
         let in_tree = |tree: &PaneTree| {
             tree.shown_panes()
@@ -1426,15 +1521,11 @@ impl Workspace {
                         .find(|id| shows(&tree.pane(*id).view))
                 })
         };
-        if let Some(pane) = in_tree(&self.panes) {
-            return Some(ViewLocation::Pane {
-                tab: self.active_tab,
-                pane,
-            });
-        }
-        for (index, tab) in self.tabs.iter().enumerate() {
-            if let Some(pane) = tab.parked.as_ref().and_then(in_tree) {
-                return Some(ViewLocation::Pane { tab: index, pane });
+        let tabs = std::iter::once(self.active_tab)
+            .chain((0..self.tabs.len()).filter(|&tab| tab != self.active_tab));
+        for tab in tabs {
+            if let Some(pane) = self.tab_tree(tab).and_then(in_tree) {
+                return Some(ViewLocation::Pane { tab, pane });
             }
         }
         self.docks
