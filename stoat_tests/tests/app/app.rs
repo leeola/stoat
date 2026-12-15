@@ -7715,7 +7715,7 @@ fn the_status_lane_holds_the_status_rows_alone() {
             .collect()
     };
     let (band, size, status_rows) = (
-        h.stoat.single_minimap_rect,
+        h.stoat.surface.single_minimap_rect,
         h.stoat.size(),
         h.stoat.status_rows(),
     );
@@ -11425,7 +11425,7 @@ fn status_row_text(h: &stoat::test_harness::TestHarness, buf: &Buffer, pane: Pan
     let area = h.stoat.active_workspace().panes.pane(pane).area;
     let row = stoat::render::pane_status_row(
         area,
-        h.stoat.single_minimap_rect,
+        h.stoat.surface.single_minimap_rect,
         h.stoat.size(),
         h.stoat.status_rows(),
     )
@@ -12837,6 +12837,7 @@ fn single_band_click_scrubs_the_focused_editor_not_the_pane_under_it() {
     let focused = h.stoat.focused_editor_ids().expect("focused editor").0;
     let band = h
         .stoat
+        .surface
         .single_minimap_rect
         .expect("single mode reserves a band");
     let col = band.x + band.width / 2;
@@ -12984,6 +12985,7 @@ fn the_single_band_starts_under_the_checkout_banner() {
 
     let band = h
         .stoat
+        .surface
         .single_minimap_rect
         .map(|band| (band.y, band.height));
     assert_eq!((band, h.stoat.layout_size().y), (Some((1, 22)), 1));

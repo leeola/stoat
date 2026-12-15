@@ -420,6 +420,7 @@ fn the_band_shows_the_changes_view_rail() {
     let declared = minimap_declarations(&frame(&mut h, &mut rx));
     let band = h
         .stoat
+        .surface
         .single_minimap_rect
         .expect("single mode reserves a band");
     let content_id = strip_id(&h);

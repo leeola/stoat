@@ -1692,6 +1692,7 @@ fn the_single_band_scrubs_a_focused_changes_view() {
     let mut h = diff_changes_harness(MinimapMode::Single, 20);
     let band = h
         .stoat
+        .surface
         .single_minimap_rect
         .expect("single mode reserves a band");
     let id = h
@@ -2288,7 +2289,7 @@ fn a_press_on_either_row_of_a_tab_bar_band_switches_tabs() {
         h.stoat.stoatty_protocol = protocol;
         action_handlers::dispatch(&mut h.stoat, &NewTab);
         h.stoat.render();
-        let first = h.stoat.tab_bar_spans[0].clone();
+        let first = h.stoat.surface.tab_bar_spans[0].clone();
         let column = (first.start + first.end) / 32;
         h.stoat.update(mouse_event(
             MouseEventKind::Down(MouseButton::Left),
@@ -2424,6 +2425,7 @@ fn a_press_on_a_tray_chip_opens_its_glance() {
     h.snapshot();
     let chips: Vec<u16> = h
         .stoat
+        .surface
         .tray_spans
         .iter()
         .map(|span| span.cells.start)

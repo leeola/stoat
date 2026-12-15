@@ -550,6 +550,7 @@ fn a_file_past_the_cap_declares_a_rail_with_its_hunks() {
 
     let band = h
         .stoat
+        .surface
         .single_minimap_rect
         .expect("single mode reserves a band");
     let buffer_id = h.stoat.focused_editor_ids().expect("editor").1;
@@ -613,6 +614,7 @@ fn a_fitting_file_declares_no_rail() {
 
     let band = h
         .stoat
+        .surface
         .single_minimap_rect
         .expect("single mode reserves a band");
     let buffer_id = h.stoat.focused_editor_ids().expect("editor").1;
@@ -751,7 +753,7 @@ fn expected_window(
     editor_id: EditorId,
     total: u32,
 ) -> Range<u32> {
-    let single = h.stoat.single_minimap_rect;
+    let single = h.stoat.surface.single_minimap_rect;
     let single_mode = h.stoat.minimap_mode() == MinimapMode::Single;
     let thumb_min_rows = h.stoat.minimap_thumb_min_rows();
     let editor = h
@@ -924,6 +926,7 @@ fn single_minimap_mode_reserves_a_right_edge_band() {
     let full = h.stoat.size();
     let band = h
         .stoat
+        .surface
         .single_minimap_rect
         .expect("single mode reserves a band");
     assert_eq!(
@@ -970,7 +973,7 @@ fn single_minimap_mode_reserves_no_band_without_a_strip_pane() {
     let band = |h: &mut stoat::test_harness::TestHarness| {
         let _ = h.stoat.render();
         (
-            h.stoat.single_minimap_rect.is_some(),
+            h.stoat.surface.single_minimap_rect.is_some(),
             h.stoat.layout_size().width,
         )
     };
@@ -1017,6 +1020,7 @@ fn under_islands_a_gap_column_parts_the_panes_from_the_band() {
 
     let band = h
         .stoat
+        .surface
         .single_minimap_rect
         .expect("single mode reserves a band");
     let panes = h.stoat.layout_size();
@@ -1053,6 +1057,7 @@ fn single_minimap_band_leaves_the_bottom_status_row_full_width() {
 
     let band = h
         .stoat
+        .surface
         .single_minimap_rect
         .expect("single mode reserves a band");
     assert_eq!(
@@ -1575,6 +1580,7 @@ fn single_band_tracks_the_editor_focus_leaves_for_a_label() {
 
         let band = h
             .stoat
+            .surface
             .single_minimap_rect
             .expect("single mode reserves a band");
         h.stoat.update(mouse_event(

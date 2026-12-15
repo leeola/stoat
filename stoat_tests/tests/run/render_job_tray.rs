@@ -283,12 +283,15 @@ fn the_tabs_end_at_the_start_of_the_tray() {
         h.type_action("NewTab()");
     }
     h.snapshot();
-    let free = h.stoat.tab_bar_spans.clone();
+    let free = h.stoat.surface.tab_bar_spans.clone();
     h.push_job("sleep 30");
     h.snapshot();
 
     let past = |spans: &[Range<u16>]| spans.iter().any(|span| span.end > 992);
-    assert_eq!((past(&free), past(&h.stoat.tab_bar_spans)), (true, false));
+    assert_eq!(
+        (past(&free), past(&h.stoat.surface.tab_bar_spans)),
+        (true, false)
+    );
 }
 
 /// A top-right badge on the bar's row keeps the tray one blank cell left of
@@ -423,6 +426,7 @@ fn pill(right: u8, left: u8) -> [Edge; 4] {
 /// The pixel columns of each chip that `h` last drew.
 fn chip_px(h: &TestHarness) -> Vec<Option<Range<u32>>> {
     h.stoat
+        .surface
         .tray_spans
         .iter()
         .map(|span| span.px.clone())

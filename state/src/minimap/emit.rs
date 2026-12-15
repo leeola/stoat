@@ -398,7 +398,7 @@ fn sync_minimap_strip(
     let buffer_syntax_version = stoat.workspaces[ws_id].buffers.syntax_version(buffer_id);
     let lsp_token_version = stoat.workspaces[ws_id].buffers.lsp_token_version(buffer_id);
     let single_strip = match stoat.minimap_mode() {
-        MinimapMode::Single => Some(stoat.single_minimap_rect),
+        MinimapMode::Single => Some(stoat.surface.single_minimap_rect),
         _ => None,
     };
     let thumb_min_rows = stoat.minimap_thumb_min_rows();

@@ -356,7 +356,12 @@ fn a_glance_with_no_chip_ends_eight_pixels_inside_the_window() {
     h.type_keys("escape space J k h h");
     let (panels, _) = glance(&mut h, &[]);
 
-    let shown = h.stoat.tray_spans.iter().any(|span| span.cmd == oldest.cmd);
+    let shown = h
+        .stoat
+        .surface
+        .tray_spans
+        .iter()
+        .any(|span| span.cmd == oldest.cmd);
     let glanced = h.stoat.job_glance.as_ref().map(|glance| glance.cmd);
     assert_eq!(
         (shown, glanced, panels),

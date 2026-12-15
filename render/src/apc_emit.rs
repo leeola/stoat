@@ -1261,7 +1261,7 @@ pub fn emit_smooth_scroll(stoat: &mut Stoat) {
         .find(|(_, id, region)| region.window == 0 && focused_editor == Some(*id))
         .map(|(_, _, region)| region.pool);
     let focused_insert = stoat.focused_mode() == "insert";
-    let single_band = stoat.single_minimap_rect;
+    let single_band = stoat.surface.single_minimap_rect;
     let single_minimap = single_band.is_some();
     let thumb_min_rows = stoat.minimap_thumb_min_rows();
     // The focused detached pane's pool cursor, collected during the pane loop
@@ -3447,7 +3447,7 @@ fn table_pointer_regions(stoat: &Stoat) -> Vec<PoolRegionCommand> {
 /// The tray fills no page, so its pool gives a press the pixel from the left
 /// edge of the first chip's first cell.
 fn tray_pointer_region(stoat: &Stoat) -> Option<PoolRegionCommand> {
-    let spans = &stoat.tray_spans;
+    let spans = &stoat.surface.tray_spans;
     let first = spans.first().filter(|span| span.px.is_some())?;
     let last = spans.last()?;
     Some(PoolRegionCommand {

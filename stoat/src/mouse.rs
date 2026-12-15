@@ -1343,6 +1343,7 @@ fn handle_minimap_mouse(stoat: &mut Stoat, mouse: MouseEvent) -> Option<UpdateEf
         // the panes to find the strip under the click.
         let hit = if stoat.minimap_mode() == MinimapMode::Single {
             stoat
+                .surface
                 .single_minimap_rect
                 .filter(|band| band.contains(pos))
                 .and_then(|_| {
@@ -1397,7 +1398,7 @@ fn handle_minimap_mouse(stoat: &mut Stoat, mouse: MouseEvent) -> Option<UpdateEf
 /// data diff's own per-pane strip rect.
 fn minimap_strip_for(stoat: &Stoat, drag: MinimapDrag) -> Option<Rect> {
     if stoat.minimap_mode() == MinimapMode::Single {
-        return stoat.single_minimap_rect;
+        return stoat.surface.single_minimap_rect;
     }
     let ws = stoat.active_workspace();
     match drag {
@@ -1762,7 +1763,10 @@ fn handle_tab_bar_mouse(stoat: &mut Stoat, mouse: MouseEvent) -> Option<UpdateEf
         jobs::show_glance(stoat, cmd);
         return Some(UpdateEffect::Redraw);
     }
-    let hit = tab_at(&stoat.tab_bar_spans, mouse.column.saturating_sub(bar.x));
+    let hit = tab_at(
+        &stoat.surface.tab_bar_spans,
+        mouse.column.saturating_sub(bar.x),
+    );
     match (button, hit) {
         (MouseButton::Left, Some(idx)) => Some(action_handlers::tab::goto_tab(stoat, idx + 1)),
         _ => Some(UpdateEffect::None),
@@ -1786,7 +1790,7 @@ fn tab_at(spans: &[Range<u16>], column: u16) -> Option<usize> {
 /// edge of its region, or the middle pixel of `column` with no report. A press
 /// in the 3 px between two chips names none. A chip in cells holds `column`.
 fn chip_at(stoat: &Stoat, column: u16) -> Option<CmdId> {
-    let spans = &stoat.tray_spans;
+    let spans = &stoat.surface.tray_spans;
     let pixel = spans
         .first()
         .filter(|first| first.px.is_some())

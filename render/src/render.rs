@@ -1335,7 +1335,7 @@ pub fn frame(
     // `layout_size` gives its columns to the panes.
     stoat.active_workspace_mut().refresh_band_pane();
     let tracked = stoat.active_workspace().band_pane.is_some();
-    stoat.single_minimap_rect = (minimap_mode == MinimapMode::Single
+    stoat.surface.single_minimap_rect = (minimap_mode == MinimapMode::Single
         && full.width >= editor::MINIMAP_MIN_PANE_COLS
         && tracked)
         .then(|| Rect {
@@ -1346,7 +1346,7 @@ pub fn frame(
                 .height
                 .saturating_sub(status_rows + tab_bar_rows + banner_rows),
         });
-    let single_minimap_rect = stoat.single_minimap_rect;
+    let single_minimap_rect = stoat.surface.single_minimap_rect;
     let modal_overlay = modal_overlay_open(stoat);
     let size = stoat.layout_size();
     let inactive_dim = stoat.painted_inactive_dim();
@@ -1657,21 +1657,21 @@ pub fn frame(
         if chrome_bands {
             scene.nudge([0, i16::from(TAB_BAR_PAD)]);
         }
-        stoat.tray_spans = pane::render_tab_bar(
+        stoat.surface.tray_spans = pane::render_tab_bar(
             ws,
             bar,
             frame,
             tray_cover,
             buf,
             scene,
-            &mut stoat.tab_bar_spans,
+            &mut stoat.surface.tab_bar_spans,
         );
         if chrome_bands {
             scene.nudge([0, 0]);
         }
     } else {
-        stoat.tab_bar_spans.clear();
-        stoat.tray_spans.clear();
+        stoat.surface.tab_bar_spans.clear();
+        stoat.surface.tray_spans.clear();
     }
 
     // The boards lay the overlay from the bottom of the tab bar down, which
@@ -2327,7 +2327,11 @@ pub fn frame(
                 && let Some(cmd) = ws.cmds.get(glance.cmd)
             {
                 let cell_width = scene.pixel_rows().map(|(cell, _)| cell[0]);
-                let chip = stoat.tray_spans.iter().find(|span| span.cmd == glance.cmd);
+                let chip = stoat
+                    .surface
+                    .tray_spans
+                    .iter()
+                    .find(|span| span.cmd == glance.cmd);
                 let right = chip.map_or(full.right() - 1, |span| span.right_edge(cell_width));
                 if let Some(rect) = job_glance::glance_rect(full, tab_bar_rows, right) {
                     job_glance::render_job_glance(

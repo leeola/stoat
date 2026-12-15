@@ -164,7 +164,7 @@ pub(crate) fn sync_diff_view_strip(
     let weighted = stoat.stoatty_protocol >= WEIGHTED_RUN_PROTOCOL;
     let thumb_min_rows = stoat.minimap_thumb_min_rows();
     let single_strip = match stoat.minimap_mode() {
-        MinimapMode::Single => Some(stoat.single_minimap_rect),
+        MinimapMode::Single => Some(stoat.surface.single_minimap_rect),
         _ => None,
     };
     let Stoat {

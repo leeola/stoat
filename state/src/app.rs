@@ -1480,22 +1480,6 @@ pub struct Stoat {
     /// turn on, and the first report corrects it. [`Self::painted_inactive_dim`]
     /// reads it.
     pub window_focused: bool,
-    /// The extent of each tab that the last paint drew in the tab bar.
-    ///
-    /// The extents run in tab order, in sixteenths of a cell from the window's
-    /// left edge, and the list is empty while the bar is hidden. The tab bar's
-    /// press hit test reads it.
-    pub tab_bar_spans: Vec<Range<u16>>,
-    /// Where the last paint drew each Tray Chip of the tab bar, empty while
-    /// the bar is hidden.
-    ///
-    /// A press on a chip and the Glance under a chip read it.
-    pub tray_spans: Vec<crate::jobs::TraySpan>,
-    /// The window-right strip band single-minimap mode reserves, stamped every
-    /// paint. `Some` only under stoatty in [`stoat_config::MinimapMode::Single`]
-    /// on a wide-enough window while a split pane shows an editor or a changes
-    /// view, and `None` in per-pane and off modes.
-    pub single_minimap_rect: Option<Rect>,
     /// Whether the detailed LSP status popout is pinned open, toggled by
     /// `ToggleLspStatus`. Off by default. A runtime session flag, not persisted.
     pub lsp_status_pinned: bool,
@@ -3019,9 +3003,6 @@ impl Stoat {
             pane_fade_override: None,
             line_numbers_override: None,
             window_focused: true,
-            tab_bar_spans: Vec::new(),
-            tray_spans: Vec::new(),
-            single_minimap_rect: None,
             lsp_status_pinned: false,
             key_hints_visible: false,
             screen_hints_hidden: false,
@@ -3860,8 +3841,8 @@ impl Stoat {
     /// when one is reserved, so the panes never overlap the strip. Pane paint,
     /// smooth-scroll pool emit, and pane mouse hit-tests all derive from it so a
     /// pooled region lines up with the painted grid instead of tearing a few
-    /// columns off. The stamped `single_minimap_rect` records what that paint
-    /// reserved.
+    /// columns off. The stamped [`Surface::single_minimap_rect`] records what
+    /// that paint reserved.
     ///
     /// While islands are on, the area also stops [`Self::island_margin`]
     /// columns short of each side of the window, so the window ground shows
@@ -3878,7 +3859,7 @@ impl Stoat {
     /// derive from `size` instead.
     pub fn layout_size(&self) -> Rect {
         let margin = self.island_margin();
-        let size = match self.single_minimap_rect {
+        let size = match self.surface.single_minimap_rect {
             Some(band) => Rect {
                 width: self.size().width.saturating_sub(band.width + margin),
                 ..self.size()

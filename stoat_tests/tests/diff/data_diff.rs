@@ -3789,7 +3789,7 @@ fn the_thumb_follows_the_scroll() {
 fn the_band_shows_a_focused_table_diff_s_strip() {
     let (mut h, mut rx) = diff_on_stoatty(SALES_FILE, 160, 40, MinimapMode::Single);
     let commands = frame(&mut h, &mut rx);
-    let band = h.stoat.single_minimap_rect.expect("the band");
+    let band = h.stoat.surface.single_minimap_rect.expect("the band");
     let rows = u32::from(place(&h).2) * 256;
 
     assert_eq!(
@@ -3921,7 +3921,7 @@ fn a_drag_follows_the_pointer() {
 #[test]
 fn the_band_scrubs_a_focused_table_diff() {
     let mut h = drawn_diff_with(160, 12, MinimapMode::Single);
-    let band = h.stoat.single_minimap_rect.expect("the band");
+    let band = h.stoat.surface.single_minimap_rect.expect("the band");
     let id = h
         .stoat
         .active_workspace()

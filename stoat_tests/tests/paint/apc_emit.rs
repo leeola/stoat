@@ -2682,6 +2682,7 @@ fn the_minimap_band_is_an_island_beside_the_panes() {
             .collect();
         let band = h
             .stoat
+            .surface
             .single_minimap_rect
             .expect("single mode reserves a band");
         (spans, band.x, band.x + band.width)

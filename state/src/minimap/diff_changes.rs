@@ -570,7 +570,7 @@ pub(crate) fn sync_diff_changes_strip(stoat: &mut Stoat, ws_id: WorkspaceId, out
     let weighted = stoat.stoatty_protocol >= WEIGHTED_RUN_PROTOCOL;
     let thumb_min_rows = stoat.minimap_thumb_min_rows();
     let single_band = match stoat.minimap_mode() {
-        MinimapMode::Single => Some(stoat.single_minimap_rect),
+        MinimapMode::Single => Some(stoat.surface.single_minimap_rect),
         _ => None,
     };
     let Stoat {
@@ -764,7 +764,7 @@ pub(crate) fn emit_diff_changes_thumb(
 ) {
     let thumb_min_rows = stoat.minimap_thumb_min_rows();
     let single = stoat.minimap_mode() == MinimapMode::Single;
-    let single_band = stoat.single_minimap_rect;
+    let single_band = stoat.surface.single_minimap_rect;
     let density = stoat
         .diff_changes_strips
         .get(&ws_id)

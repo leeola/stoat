@@ -884,7 +884,7 @@ fn an_unfocused_list_dims_and_names_itself() {
         let area = h.stoat.active_workspace().panes.pane(pane).area;
         let row = stoat::render::pane_status_row(
             area,
-            h.stoat.single_minimap_rect,
+            h.stoat.surface.single_minimap_rect,
             h.stoat.size(),
             h.stoat.status_rows(),
         )

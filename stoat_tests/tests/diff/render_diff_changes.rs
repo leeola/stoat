@@ -2541,7 +2541,7 @@ fn focused_pane_index(h: &TestHarness) -> u32 {
 /// The width of the single band the last paint reserved, `None` with no
 /// band.
 fn band_width(h: &TestHarness) -> Option<u16> {
-    h.stoat.single_minimap_rect.map(|band| band.width)
+    h.stoat.surface.single_minimap_rect.map(|band| band.width)
 }
 
 /// A per-pane changes view gives the seven cells at its right edge to its

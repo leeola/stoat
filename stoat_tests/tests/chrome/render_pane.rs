@@ -1119,7 +1119,7 @@ fn a_status_row_is_a_band_from_the_nudge_protocol_on() {
             .filter_map(|&area| {
                 stoat::render::pane_status_row(
                     area,
-                    h.stoat.single_minimap_rect,
+                    h.stoat.surface.single_minimap_rect,
                     h.stoat.size(),
                     h.stoat.status_rows(),
                 )
@@ -1697,6 +1697,7 @@ fn the_changes_view_bar_spans_the_minimap_band() {
 
     let band = h
         .stoat
+        .surface
         .single_minimap_rect
         .expect("single mode reserves a band");
     let target = h
@@ -1738,6 +1739,7 @@ fn the_band_island_spans_the_pane_rows_and_no_status_row_reaches_it() {
 
     let band = h
         .stoat
+        .surface
         .single_minimap_rect
         .expect("single mode reserves a band");
     let left = h
@@ -2487,7 +2489,7 @@ fn pane_status_rects(h: &stoat::test_harness::TestHarness) -> Vec<Rect> {
         .map(|area| {
             stoat::render::pane_status_row(
                 area,
-                h.stoat.single_minimap_rect,
+                h.stoat.surface.single_minimap_rect,
                 h.stoat.size(),
                 h.stoat.status_rows(),
             )
@@ -2876,7 +2878,12 @@ fn the_layout_chips_end_left_of_the_tray() {
     };
 
     let roomy = boxes(&mut h);
-    let tabs_end = h.stoat.tab_bar_spans.last().map_or(0, |span| span.end / 16);
+    let tabs_end = h
+        .stoat
+        .surface
+        .tab_bar_spans
+        .last()
+        .map_or(0, |span| span.end / 16);
     h.stoat.active_workspace_mut().name = format!("ws{}", "x".repeat(usize::from(95 - tabs_end)));
     let crowded = boxes(&mut h);
 
@@ -2940,7 +2947,7 @@ fn the_tab_bar_leads_with_the_workspace_and_tags_each_file() {
          in the markdown color",
     );
     assert_eq!(
-        h.stoat.tab_bar_spans,
+        h.stoat.surface.tab_bar_spans,
         [(5, 16), (16, 26), (26, 43)].map(|(start, end): (u16, u16)| start * 16..end * 16),
         "each tab's span in sixteenths, from its label's lead space to its suffix",
     );
@@ -3173,7 +3180,12 @@ fn the_conflict_chip_ends_left_of_the_tray() {
     };
 
     let roomy = boxes(&mut h);
-    let tabs_end = h.stoat.tab_bar_spans.last().map_or(0, |span| span.end / 16);
+    let tabs_end = h
+        .stoat
+        .surface
+        .tab_bar_spans
+        .last()
+        .map_or(0, |span| span.end / 16);
     h.stoat.active_workspace_mut().name = format!("ws{}", "x".repeat(usize::from(41 - tabs_end)));
     let crowded = boxes(&mut h);
 
