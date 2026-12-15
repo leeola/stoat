@@ -168,7 +168,7 @@ pub enum HeadlessError {
 
 /// The [`Host`] a headless session's state draws for, which records what a
 /// frame asks of the window instead of asking one.
-struct HeadlessHost {
+pub(crate) struct HeadlessHost {
     redraw_wanted: AtomicBool,
     title: Mutex<String>,
     /// The texture's size in physical pixels, which [`HeadlessSession::resize`]
@@ -590,7 +590,7 @@ impl HeadlessSession {
 }
 
 impl HeadlessHost {
-    fn new(size: (u32, u32)) -> HeadlessHost {
+    pub(crate) fn new(size: (u32, u32)) -> HeadlessHost {
         HeadlessHost {
             redraw_wanted: AtomicBool::new(false),
             title: Mutex::new(DEFAULT_TITLE.to_owned()),
@@ -599,7 +599,7 @@ impl HeadlessHost {
     }
 
     /// Whether a frame was asked for since the last take, clearing the request.
-    fn take_redraw(&self) -> bool {
+    pub(crate) fn take_redraw(&self) -> bool {
         self.redraw_wanted.swap(false, Ordering::Relaxed)
     }
 }

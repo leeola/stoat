@@ -3057,7 +3057,12 @@ pub(crate) fn redraw(state: &mut State) {
     // A Resized event asks for this frame, and winit delivers the request
     // before the batch ends, so fitting here is what keeps the frame from
     // going out against the surface the resize was meant to replace.
-    apply_primary_resize(state);
+    apply_primary_resize(
+        &mut state.primary,
+        &state.terminal,
+        &state.pty,
+        state.font_size,
+    );
 
     // The first redraw drives the first present, so report the total
     // cold-start time once, then never again.
@@ -4139,7 +4144,12 @@ fn pool_grid_reports(
 /// batch that scheduled no frame at all. An occluded window is that case. It
 /// draws nothing, and its pty still has to learn the new size.
 fn apply_pending_resizes(state: &mut State) {
-    apply_primary_resize(state);
+    apply_primary_resize(
+        &mut state.primary,
+        &state.terminal,
+        &state.pty,
+        state.font_size,
+    );
 
     let mut reports: Vec<(u32, u16, u16)> = Vec::new();
     for aux in &mut state.aux {
@@ -4158,29 +4168,40 @@ fn apply_pending_resizes(state: &mut State) {
 /// Does nothing when no size waits, so a frame that follows no resize pays one
 /// `Option` check for the guarantee that it draws against the surface the
 /// window actually has.
-fn apply_primary_resize(state: &mut State) {
-    let Some((width, height)) = state.primary.pending_resize.take() else {
+fn apply_primary_resize(
+    screen: &mut Screen,
+    terminal: &FairMutex<Terminal>,
+    pty: &Pty,
+    font_size: u32,
+) {
+    let Some((rows, cols)) = fit_screen(screen, terminal) else {
         return;
     };
-    let grid_before = state.primary.gpu.grid_size();
-    state.primary.gpu.resize(width, height);
-    sync_row_anchor(&state.terminal, state.primary.gpu.grid_layout());
-    let (rows, cols) = state.primary.gpu.grid_size();
-    let (pixel_width, pixel_height) = grid_pixels(
-        state.font_size,
-        state.primary.scale_factor as f32,
-        rows,
-        cols,
-    );
-    state.terminal.lock().resize(rows, cols);
-    let _ = state
-        .pty
-        .resize(rows as u16, cols as u16, pixel_width, pixel_height);
+    let (pixel_width, pixel_height) =
+        grid_pixels(font_size, screen.scale_factor as f32, rows, cols);
+    let _ = pty.resize(rows as u16, cols as u16, pixel_width, pixel_height);
+}
+
+/// Fit one screen's surface and `terminal` to the size its last batch settled
+/// on.
+///
+/// Answers the grid both then hold as `(rows, cols)`, or `None` when no size
+/// waits. The PTY is the caller's to tell, since only the primary's grid goes
+/// to it.
+fn fit_screen(screen: &mut Screen, terminal: &FairMutex<Terminal>) -> Option<(usize, usize)> {
+    let (width, height) = screen.pending_resize.take()?;
+    let grid_before = screen.gpu.grid_size();
+    screen.gpu.resize(width, height);
+    sync_row_anchor(terminal, screen.gpu.grid_layout());
+
+    let (rows, cols) = screen.gpu.grid_size();
+    terminal.lock().resize(rows, cols);
     // A dragged edge resizes once per frame, and the grid moves only when a
     // whole cell fits or goes.
     if (rows, cols) != grid_before {
         tracing::debug!(cols, rows, width, height, "window resized");
     }
+    Some((rows, cols))
 }
 
 /// Fit one aux window's surface to the size its last batch settled on,
@@ -4526,8 +4547,8 @@ mod tests {
         ActivePool, AnchoredCursor, ForceFull, FrameOutcome, Input, MAX_AUX_WINDOWS, PendingResize,
         PoolView, PtyWrite, TermEvent, Visibility, WindowIpcEvent, WindowOpenVerdict, ZoomRoute,
         app_has_focus, aux_content_hash, aux_drag_event, aux_geometry_hash, aux_pool_composite,
-        bell_should_ring, classify_window_open, compose_aux_grid, earliest, forced_damage,
-        gesture_cell, grid_pixels, grid_window_size, inset_anchor, net_font_step,
+        bell_should_ring, classify_window_open, compose_aux_grid, earliest, fit_screen,
+        forced_damage, gesture_cell, grid_pixels, grid_window_size, inset_anchor, net_font_step,
         notification_should_show, pointer_pool_at, pool_cell, pool_composite, pool_drag_reports,
         pool_grid_reports, selection_copy_text, side_button_event, snap_shift_to_pixels,
         step_popovers, swallow_super_combo, sync_row_anchor, update_cell_pixels, wheel_upstream,
@@ -4543,13 +4564,16 @@ mod tests {
             EASE_BASELINE_FRAME, FrameProjection, POPOVER_DWELL, PoolAnim, PoolFrame,
             PopoverScroll, project_frame,
         },
+        headless::HeadlessHost,
         input::{alternate_scroll_bytes, sgr_motion_bytes, sgr_wheel_bytes},
+        screen::{PRIMARY_WINDOW, Screen},
     };
     use alacritty_terminal::sync::FairMutex;
     #[cfg(unix)]
-    use std::sync::{Arc, mpsc};
+    use std::sync::mpsc;
     use std::{
         collections::BTreeMap,
+        sync::Arc,
         time::{Duration, Instant},
     };
     use stoatty_protocol::command::{
@@ -4558,7 +4582,10 @@ mod tests {
         encode_ident_reply, encode_pool_anchor, encode_pool_drop, encode_pool_region,
         encode_scroll,
     };
-    use stoatty_render::{gpu::PoolCell, render::GridLayout};
+    use stoatty_render::{
+        gpu::{FontConfig, GpuContext, PoolCell, headless_gpu},
+        render::{self, GridLayout},
+    };
     use stoatty_term::{
         grid::{Damage, DocumentOffset, Grid, PoolRegion},
         term::Terminal,
@@ -6017,6 +6044,75 @@ mod tests {
         );
     }
 
+    /// A size waiting on a screen fits its surface and the terminal it shows
+    /// together, and the fit spends it.
+    ///
+    /// A second fit with no size recorded since finds nothing to do, which is
+    /// what lets every frame call it for the price of one check.
+    #[test]
+    fn a_pending_size_fits_the_surface_and_the_terminal_once() {
+        let (mut screen, _host) = offscreen_screen(20, 4, 1.0);
+        let terminal = FairMutex::new(Terminal::new(4, 20, Theme::default()));
+        let (width, height) = {
+            let (width, height) = grid_pixels(14, 1.0, 2, 10);
+            (u32::from(width), u32::from(height))
+        };
+        screen.pending_resize.record(width, height);
+
+        let fitted = render::grid_size(width, height, 14, 1.0);
+        assert_eq!(
+            (
+                fit_screen(&mut screen, &terminal),
+                screen.gpu.grid_size(),
+                terminal_size(&terminal),
+                fit_screen(&mut screen, &terminal),
+            ),
+            (Some(fitted), fitted, fitted, None),
+        );
+    }
+
+    /// A primary screen drawing at 14 points into a texture the extent of
+    /// `cols` by `rows` cells, and the host that records what it asks of its
+    /// window.
+    fn offscreen_screen(cols: usize, rows: usize, scale: f32) -> (Screen, Arc<HeadlessHost>) {
+        let (width, height) = {
+            let (width, height) = grid_pixels(14, scale, rows, cols);
+            (u32::from(width), u32::from(height))
+        };
+        let shared =
+            headless_gpu(false).expect("a wgpu adapter, which the devshell's lavapipe provides");
+        let gpu = GpuContext::offscreen(
+            &shared,
+            [width, height],
+            FontConfig {
+                size: 14,
+                scale_factor: scale,
+                family: &["JetBrains Mono".to_owned()],
+                ligatures: true,
+            },
+            Theme::default().background,
+            Theme::default().cursor,
+        );
+        let host = Arc::new(HeadlessHost::new((width, height)));
+
+        let (rows, cols) = gpu.grid_size();
+        let screen = Screen::new(
+            PRIMARY_WINDOW,
+            host.clone(),
+            gpu,
+            Grid::new(rows, cols),
+            f64::from(scale),
+        );
+        (screen, host)
+    }
+
+    /// The grid `terminal` holds, as `(rows, cols)`.
+    fn terminal_size(terminal: &FairMutex<Terminal>) -> (usize, usize) {
+        let mut grid = Grid::new(0, 0);
+        terminal.lock().project(&mut grid);
+        (grid.rows(), grid.cols())
+    }
+
     #[test]
     fn a_visible_window_draws_every_frame_it_is_asked_for() {
         // The default has to be draw-everything, since a platform that never
@@ -6077,12 +6173,8 @@ mod tests {
                 let x11 = size.to_physical::<u32>(scale);
                 let wayland = size.cast::<u32>().to_physical::<u32>(scale);
                 [x11, wayland].into_iter().any(|physical| {
-                    stoatty_render::render::grid_size(
-                        physical.width,
-                        physical.height,
-                        14,
-                        scale as f32,
-                    ) != (usize::from(rows), usize::from(cols))
+                    render::grid_size(physical.width, physical.height, 14, scale as f32)
+                        != (usize::from(rows), usize::from(cols))
                 })
             })
             .collect();
@@ -6850,7 +6942,7 @@ mod tests {
     /// to be the text area rather than anything else on screen.
     #[test]
     fn the_reported_extent_is_the_cell_size_times_the_grid() {
-        let [cell_w, cell_h] = stoatty_render::render::cell_size(14, 1.0);
+        let [cell_w, cell_h] = render::cell_size(14, 1.0);
 
         assert_eq!(
             grid_pixels(14, 1.0, 24, 80),
