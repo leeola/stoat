@@ -9,10 +9,9 @@ use std::{
     mem,
     ops::ControlFlow,
     path::{Path, PathBuf},
-    sync::{
-        Arc, Mutex, PoisonError,
-        atomic::{AtomicBool, Ordering},
-    },
+    sync::{Arc, Mutex, MutexGuard, PoisonError},
+    thread,
+    time::Duration,
 };
 
 /// The columns of every relation the database itself holds, in each
@@ -36,6 +35,11 @@ const RELATIONS_SQL: &str = "SELECT schema_name, table_name AS name, false AS is
     FROM duckdb_views() \
     WHERE database_name = current_database() AND NOT internal AND NOT temporary \
     ORDER BY schema_name, oid";
+
+/// How long a kept interrupt goes before it is raised again, and so about the
+/// longest a statement that starts after an interrupt runs before DuckDB sees
+/// it.
+const RAISE_INTERVAL: Duration = Duration::from_millis(1);
 
 /// Each schema's relations by name, each with its columns in declared order.
 type ColumnsBySchema = HashMap<String, HashMap<String, Vec<ColumnInfo>>>;
@@ -77,26 +81,51 @@ struct Lease {
 /// the lock opens the file only after the instance has closed.
 pub(crate) struct Session {
     conn: Mutex<Connection>,
-    /// The engine's way to stop the statement `conn` is running.
+    interrupts: Arc<Interrupts>,
+    _lease: Lease,
+}
+
+/// What stops the statements of a session's read or execute.
+///
+/// DuckDB clears its interrupt as it prepares or starts each statement, so an
+/// interrupt that reaches it before a statement starts would be lost. An
+/// interrupt of a run is therefore kept. A thread raises it again every
+/// [`RAISE_INTERVAL`] until the run ends, so a statement that starts after the
+/// interrupt stops about that soon.
+///
+/// DuckDB's pending API separates the clear from the run, so a check of the
+/// session's own flag between the two would serve with no thread. The binding
+/// gives no way to run a prepared statement through it.
+struct Interrupts {
+    /// The engine's way to stop the statement the session's connection is
+    /// running.
     ///
-    /// It takes no lock on `conn`, so another thread, or a read's own sink,
-    /// can use it while a statement holds the connection.
-    interrupt: Arc<InterruptHandle>,
-    /// Whether an interrupt arrived since `read` or `execute` last took the
-    /// connection.
-    ///
-    /// DuckDB fails an interrupted statement with a plain failure whose code
-    /// says nothing of the cause, so this flag is what tells an interrupt
-    /// apart from a statement that failed on its own.
-    interrupted: AtomicBool,
+    /// It takes no lock on the connection, so another thread, or a read's own
+    /// sink, can use it while a statement holds the connection.
+    engine: Arc<InterruptHandle>,
+    state: Mutex<InterruptState>,
+}
+
+/// Where a session's run stands, under the one lock that orders an interrupt
+/// against arming and disarming.
+#[derive(Default)]
+struct InterruptState {
     /// Whether [`Database::interrupt`] reaches the engine, which holds only
     /// while a read or the statements of an execute run.
     ///
     /// An interrupt that landed on the rollback after a failed execute would
     /// leave the connection in an aborted transaction that fails every later
     /// statement, so the rollback runs disarmed.
-    armed: Mutex<bool>,
-    _lease: Lease,
+    armed: bool,
+    /// Whether an interrupt arrived since `read` or `execute` last took the
+    /// connection.
+    ///
+    /// DuckDB fails an interrupted statement with a plain failure whose code
+    /// says nothing of the cause, so this flag is what tells an interrupt
+    /// apart from a statement that failed on its own.
+    interrupted: bool,
+    /// Whether a thread keeps the interrupt raised.
+    kept: bool,
 }
 
 /// A read or the statements of an execute in flight, during which
@@ -105,7 +134,7 @@ pub(crate) struct Session {
 /// Dropping it disarms the session, also when the statement fails or a sink
 /// panics.
 struct Armed<'a> {
-    armed: &'a Mutex<bool>,
+    interrupts: &'a Interrupts,
 }
 
 impl Pool {
@@ -148,15 +177,16 @@ impl Pool {
                 },
             }
         };
-        let interrupt = conn.interrupt_handle();
+        let interrupts = Arc::new(Interrupts {
+            engine: conn.interrupt_handle(),
+            state: Mutex::default(),
+        });
 
         // A lease drops by taking the table lock, so it is built only once the
         // guard above is released.
         Ok(Session {
             conn: Mutex::new(conn),
-            interrupt,
-            interrupted: AtomicBool::new(false),
-            armed: Mutex::new(false),
+            interrupts,
             _lease: Lease {
                 pool: Arc::clone(self),
                 key: key.to_path_buf(),
@@ -185,15 +215,9 @@ impl Drop for Lease {
 }
 
 impl Session {
-    /// Let [`Database::interrupt`] reach the engine until the guard drops.
-    fn arm(&self) -> Armed<'_> {
-        *self.armed.lock().unwrap_or_else(PoisonError::into_inner) = true;
-        Armed { armed: &self.armed }
-    }
-
     /// The error a failed statement of `read` or `execute` answers.
     fn failure(&self, error: Error) -> DuckError {
-        if self.interrupted.load(Ordering::SeqCst) {
+        if self.interrupts.state().interrupted {
             DuckError::Interrupted
         } else {
             sql_error(error)
@@ -211,7 +235,7 @@ impl Session {
         sink: &mut dyn FnMut(ReadEvent) -> ControlFlow<()>,
         rows: ReadEvent,
     ) -> Result<ControlFlow<()>, DuckError> {
-        if self.interrupted.load(Ordering::SeqCst) {
+        if self.interrupts.state().interrupted {
             return Err(DuckError::Interrupted);
         }
         Ok(sink(rows))
@@ -221,7 +245,7 @@ impl Session {
 impl Database for Session {
     fn execute(&self, statements: &[&str]) -> Result<(), DuckError> {
         let conn = self.conn.lock().expect("duckdb session lock");
-        self.interrupted.store(false, Ordering::SeqCst);
+        self.interrupts.begin();
         let failed = |error: Error| self.failure(error);
 
         // Only the caller's statements run armed. The guard drops before the
@@ -229,7 +253,7 @@ impl Database for Session {
         // cannot be interrupted, and neither can the commit.
         let tx = conn.unchecked_transaction().map_err(failed)?;
         {
-            let _armed = self.arm();
+            let _armed = self.interrupts.arm()?;
             for statement in statements {
                 tx.execute_batch(statement).map_err(failed)?;
             }
@@ -266,8 +290,8 @@ impl Database for Session {
         sink: &mut dyn FnMut(ReadEvent) -> ControlFlow<()>,
     ) -> Result<(), DuckError> {
         let conn = self.conn.lock().expect("duckdb session lock");
-        self.interrupted.store(false, Ordering::SeqCst);
-        let _armed = self.arm();
+        self.interrupts.begin();
+        let _armed = self.interrupts.arm()?;
         let failed = |error: Error| self.failure(error);
 
         let columns = describe(&conn, sql).map_err(failed)?;
@@ -309,20 +333,84 @@ impl Database for Session {
     }
 
     fn interrupt(&self) {
-        // The flag is set first, so the failure the engine raises always
-        // finds it set. The engine is reached under the `armed` lock, so a
-        // disarm waits out an interrupt in flight.
-        self.interrupted.store(true, Ordering::SeqCst);
-        let armed = self.armed.lock().unwrap_or_else(PoisonError::into_inner);
-        if *armed {
-            self.interrupt.interrupt();
+        self.interrupts.interrupt();
+    }
+}
+
+impl Interrupts {
+    /// Begin a read or execute, which forgets an interrupt that arrived
+    /// before it took the connection.
+    fn begin(&self) {
+        self.state().interrupted = false;
+    }
+
+    /// Let an interrupt reach the engine until the guard drops, or answer
+    /// [`DuckError::Interrupted`] when one arrived since the run began.
+    ///
+    /// An interrupted run thus starts no statement that nothing would stop.
+    fn arm(&self) -> Result<Armed<'_>, DuckError> {
+        let mut state = self.state();
+        if state.interrupted {
+            return Err(DuckError::Interrupted);
         }
+        state.armed = true;
+        Ok(Armed { interrupts: self })
+    }
+
+    /// Mark the run interrupted and, while it is armed, stop its statement
+    /// and keep the interrupt raised until the run ends.
+    fn interrupt(self: &Arc<Self>) {
+        // The flag and the engine change under one lock, so the failure the
+        // engine raises always finds the flag set, and a disarm waits out an
+        // interrupt in flight.
+        let mut state = self.state();
+        state.interrupted = true;
+        if !state.armed {
+            return;
+        }
+
+        // Raising the engine here as well stops the running statement without
+        // waiting for the thread to start, and also when no thread starts.
+        self.engine.interrupt();
+        if !state.kept {
+            let interrupts = Arc::clone(self);
+            state.kept = thread::Builder::new()
+                .name("duckdb interrupt".into())
+                .spawn(move || interrupts.keep())
+                .is_ok();
+        }
+    }
+
+    /// Raise the interrupt every [`RAISE_INTERVAL`] while the session is armed
+    /// and interrupted.
+    ///
+    /// A run clears the flag as it begins, so a thread that outlives the run
+    /// it was started for raises nothing on the next run unless that run is
+    /// interrupted too.
+    fn keep(&self) {
+        loop {
+            {
+                let mut state = self.state();
+                if !(state.armed && state.interrupted) {
+                    state.kept = false;
+                    return;
+                }
+                self.engine.interrupt();
+            }
+            thread::sleep(RAISE_INTERVAL);
+        }
+    }
+
+    /// The run's state, taken as it stands when a thread panicked holding it,
+    /// since a disarm runs while a panicking sink unwinds.
+    fn state(&self) -> MutexGuard<'_, InterruptState> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
 impl Drop for Armed<'_> {
     fn drop(&mut self) {
-        *self.armed.lock().unwrap_or_else(PoisonError::into_inner) = false;
+        self.interrupts.state().armed = false;
     }
 }
 
@@ -501,5 +589,19 @@ mod tests {
             })
         );
         assert_eq!(session.execute(&[made]), Ok(()));
+    }
+
+    /// An interrupt that lands after a run takes the connection and before it
+    /// arms refuses the run's statements, which would otherwise start with
+    /// nothing to stop them.
+    #[test]
+    fn an_interrupt_before_arming_refuses_the_statements() {
+        let session = join(&Pool::new(), &Cell::new(0));
+        session.interrupts.begin();
+        session.interrupt();
+        assert_eq!(
+            session.interrupts.arm().map(drop),
+            Err(DuckError::Interrupted)
+        );
     }
 }

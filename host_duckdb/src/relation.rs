@@ -169,9 +169,6 @@ impl SqlRelation for DuckRelation {
 
         let mut types = Vec::new();
         let mut rows = Vec::new();
-        // FIXME: A cancel that lands after the flag check and before DuckDB
-        // starts the statement interrupts nothing, so that statement runs to its
-        // first batch.
         let read = self.database.read(statement, &mut |event| {
             if self.cancel.is_cancelled() {
                 return ControlFlow::Break(());

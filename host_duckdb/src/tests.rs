@@ -19,6 +19,9 @@ use time::{Date, Month};
 
 const PATH: &str = "/w/stoat.duckdb";
 
+/// A count DuckDB runs for hours, which only an interrupt ends.
+const ENDLESS_COUNT: &str = "SELECT count(*) FROM range(100000000000) a, range(1000) b";
+
 fn seeded(sql: &str) -> Arc<dyn Database> {
     let host = MemoryDuckHost::new();
     host.seed(PATH, sql).expect("seed");
@@ -144,8 +147,8 @@ fn assert_reads_42(db: &dyn Database) {
 /// Interrupt `db` every millisecond until `worker` finishes, and fail the
 /// test after 60 s.
 ///
-/// One call is not enough, because an interrupt that lands before the
-/// worker's statement clears the flag is lost.
+/// One call is not enough, because the worker may not have begun its read or
+/// execute yet, and an interrupt with nothing running does nothing.
 fn interrupt_until_finished<T>(db: &dyn Database, worker: &JoinHandle<T>) {
     let deadline = Instant::now() + Duration::from_secs(60);
     while !worker.is_finished() {
@@ -156,6 +159,30 @@ fn interrupt_until_finished<T>(db: &dyn Database, worker: &JoinHandle<T>) {
         db.interrupt();
         thread::sleep(Duration::from_millis(1));
     }
+}
+
+/// Whether `worker` finishes within 60 s with no interrupt sent, after which
+/// [`interrupt_until_finished`] ends it.
+fn finishes_alone<T>(db: &dyn Database, worker: &JoinHandle<T>) -> bool {
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while !worker.is_finished() && Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(1));
+    }
+
+    let alone = worker.is_finished();
+    interrupt_until_finished(db, worker);
+    alone
+}
+
+/// Read [`ENDLESS_COUNT`] from `db`, interrupting it once as it hands out the
+/// columns.
+fn read_interrupted_at_columns(db: &dyn Database) -> Result<(), DuckError> {
+    db.read(ENDLESS_COUNT, &mut |event| {
+        if matches!(event, ReadEvent::Columns(_)) {
+            db.interrupt();
+        }
+        ControlFlow::Continue(())
+    })
 }
 
 #[test]
@@ -724,18 +751,39 @@ fn interrupt_from_another_thread_ends_a_running_read() {
     let db = empty();
     let worker = thread::spawn({
         let db = Arc::clone(&db);
-        move || {
-            db.read(
-                "SELECT count(*) FROM range(100000000000) a, range(1000) b",
-                &mut |_| ControlFlow::Continue(()),
-            )
-        }
+        move || db.read(ENDLESS_COUNT, &mut |_| ControlFlow::Continue(()))
     });
 
     interrupt_until_finished(&*db, &worker);
     assert_eq!(
         worker.join().expect("reader thread"),
         Err(DuckError::Interrupted)
+    );
+}
+
+/// One interrupt as a read hands out its columns ends the query DuckDB starts
+/// after them, though DuckDB clears its interrupt as a statement starts. A
+/// second read of the handle, interrupted the same way well after the first
+/// ended, ends as well.
+#[test]
+fn one_interrupt_before_the_query_starts_ends_each_read() {
+    let db = empty();
+    let worker = thread::spawn({
+        let db = Arc::clone(&db);
+        move || {
+            let first = read_interrupted_at_columns(&*db);
+            thread::sleep(Duration::from_millis(50));
+            (first, read_interrupted_at_columns(&*db))
+        }
+    });
+
+    let alone = finishes_alone(&*db, &worker);
+    assert_eq!(
+        (worker.join().expect("reader thread"), alone),
+        (
+            (Err(DuckError::Interrupted), Err(DuckError::Interrupted)),
+            true
+        )
     );
 }
 
@@ -758,6 +806,29 @@ fn interrupt_from_another_thread_ends_a_running_execute() {
             db.execute(&["SELEC 1"])
         ),
         (Err(DuckError::Interrupted), selec_rejected())
+    );
+}
+
+/// A read that follows an interrupted one on the same handle runs whole,
+/// though it starts while the first read's interrupt may still be kept.
+#[test]
+fn a_read_after_an_interrupted_one_runs_whole() {
+    let db = empty();
+    let (interrupted, _) = read_until(&*db, "SELECT * FROM range(2000)", |event| {
+        if matches!(event, ReadEvent::Rows(_)) {
+            db.interrupt();
+        }
+        false
+    });
+    assert_eq!(interrupted, Err(DuckError::Interrupted));
+
+    let sevens = "SELECT count(*) AS n FROM range(100000000) WHERE range % 7 = 3";
+    assert_same(
+        &events(&*db, sevens).expect("the count reads"),
+        &[
+            columns(&[("n", "BIGINT")]),
+            ReadEvent::Rows(vec![vec![Value::Int(14285714)]]),
+        ],
     );
 }
 

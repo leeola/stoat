@@ -103,11 +103,15 @@ pub trait Database: Send + Sync {
     /// [`DuckError::Interrupted`].
     ///
     /// The interrupt touches only this handle, so another handle of the same
-    /// database keeps running. A read notices it at its next batch at the
-    /// latest, and any failure of a statement that was interrupted reads as
-    /// [`DuckError::Interrupted`]. An execute whose statements have all run
-    /// still commits. With nothing running it does nothing, and the handle
-    /// runs its next statement as usual.
+    /// database keeps running. It holds until the read or execute ends, so it
+    /// also stops a statement that starts after the call, such as the query a
+    /// read runs once it has handed out the columns.
+    ///
+    /// A read notices it at its next batch at the latest, and any failure of a
+    /// statement that was interrupted reads as [`DuckError::Interrupted`]. An
+    /// execute whose statements have all run still commits. With nothing
+    /// running it does nothing, and the handle runs its next statement as
+    /// usual.
     ///
     /// It never waits for the running statement, so another thread, or a
     /// read's own sink, may call it while a statement holds the handle.

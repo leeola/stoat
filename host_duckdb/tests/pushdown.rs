@@ -172,6 +172,9 @@ enum Moment {
     /// The read hands out its columns, before the reader sees them and before
     /// DuckDB runs the statement.
     Columns,
+    /// The reader has seen the columns and let the read go on, and DuckDB has
+    /// yet to start the statement.
+    ColumnsSeen,
     /// The read hands out a batch of rows, before the reader sees it.
     Rows,
 }
@@ -241,11 +244,17 @@ impl Database for Hooked {
     ) -> Result<(), DuckError> {
         (self.hook)(Moment::Start);
         self.database.read(sql, &mut |event| {
+            let columns = matches!(event, ReadEvent::Columns(_));
             (self.hook)(match &event {
                 ReadEvent::Columns(_) => Moment::Columns,
                 ReadEvent::Rows(_) => Moment::Rows,
             });
-            sink(event)
+
+            let flow = sink(event);
+            if columns && flow.is_continue() {
+                (self.hook)(Moment::ColumnsSeen);
+            }
+            flow
         })
     }
 
@@ -440,42 +449,42 @@ fn agree_typed(sql: &str, table: &str, query: &str) -> Pushed {
     report.expect("the run hands DuckDB a statement")
 }
 
-/// The read of a view that only an interrupt ends, while a second thread runs
-/// `stop` every millisecond once the read's statement is about to run, and
-/// whether the read ended within 60 s.
+/// The read of a view that only an interrupt ends, with `stop` run once on a
+/// second thread as the relation lets the read past its columns, and whether
+/// the read ended within 60 s.
 ///
-/// Waiting for the statement keeps a stop from landing before the read starts,
-/// which would refuse the read without interrupting anything. Past 60 s the
-/// second thread interrupts the database itself, so a `stop` that never ends
-/// the read fails the test instead of hanging it.
+/// That is the last moment before DuckDB starts the statement, and DuckDB
+/// clears its interrupt as a statement starts. Past 60 s a watchdog interrupts
+/// the database every millisecond, so a `stop` that never ends the read fails
+/// the test instead of hanging it.
 fn stopped_read(stop: fn(&Cancel, &dyn Database)) -> (Result<SqlResult, SqlError>, bool) {
     let db = database(
         "CREATE VIEW slow AS SELECT count(*) AS n FROM range(100000000000) a, range(100000) b",
     );
     let cancel = Cancel::new();
-    let started = Arc::new(AtomicBool::new(false));
     let slow = hooked(&db, "slow", &cancel, {
-        let started = Arc::clone(&started);
+        let (cancel, db) = (cancel.clone(), Arc::clone(&db));
         move |moment| {
-            if moment == Moment::Columns {
-                started.store(true, Ordering::SeqCst);
+            if moment == Moment::ColumnsSeen {
+                thread::scope(|scope| {
+                    scope.spawn(|| stop(&cancel, &*db));
+                });
             }
         }
     });
 
     let done = Arc::new(AtomicBool::new(false));
-    let stopper = thread::spawn({
-        let done = Arc::clone(&done);
+    let watchdog = thread::spawn({
+        let (done, db) = (Arc::clone(&done), Arc::clone(&db));
         move || {
             let deadline = Instant::now() + Duration::from_secs(60);
-            let mut in_time = true;
+            while !done.load(Ordering::SeqCst) && Instant::now() < deadline {
+                thread::sleep(Duration::from_millis(1));
+            }
+
+            let in_time = done.load(Ordering::SeqCst);
             while !done.load(Ordering::SeqCst) {
-                in_time = in_time && Instant::now() < deadline;
-                if !in_time {
-                    db.interrupt();
-                } else if started.load(Ordering::SeqCst) {
-                    stop(&cancel, &*db);
-                }
+                db.interrupt();
                 thread::sleep(Duration::from_millis(1));
             }
             in_time
@@ -484,7 +493,7 @@ fn stopped_read(stop: fn(&Cancel, &dyn Database)) -> (Result<SqlResult, SqlError
 
     let read = slow.select(&sql::compile(slow.table(), &[]).sql);
     done.store(true, Ordering::SeqCst);
-    (read, stopper.join().expect("the stopping thread"))
+    (read, watchdog.join().expect("the watchdog thread"))
 }
 
 #[test]
@@ -1385,6 +1394,8 @@ fn a_read_cancelled_as_it_starts_runs_no_statement() {
     );
 }
 
+/// One cancel that lands after the relation checked its flag at the columns
+/// and before DuckDB starts the statement ends the read.
 #[test]
 fn a_cancel_from_another_thread_ends_a_long_read() {
     assert_eq!(
