@@ -717,39 +717,9 @@ pub(crate) struct State {
     /// program writing one per tick forks a helper process at a human rate
     /// rather than at its own. `None` until the first notification.
     last_notification: Option<(Instant, u64)>,
-    /// The cursor's animated position in fractional cell coordinates, eased
-    /// toward the terminal's actual cursor cell each frame. Drives the
-    /// [`CursorAnimation::Block`] motion.
-    cursor_anim: [f32; 2],
     /// Cursor motion style, copied from [`App`] at construction. Selects which
     /// animation [`Self::step_cursor`] advances each frame.
     cursor_animation: CursorAnimation,
-    /// The warp cursor's four animated corners [TL, TR, BL, BR] in fractional
-    /// cell coordinates, eased independently toward the target cell's block so
-    /// the cursor stretches along its path. Drives the
-    /// [`CursorAnimation::Warp`] motion.
-    cursor_corner_anim: [[f32; 2]; 4],
-    /// The cell the cursor last eased toward.
-    ///
-    /// [`step_vt_cursor`] measures the next move against it to tell a typed
-    /// character's hop from a motion. `None` before the first shown cursor and
-    /// after a frame that drew the cursor at a glide anchor, where the cursor
-    /// is off its cell and the move that follows is the settle flight.
-    cursor_target: Option<[f32; 2]>,
-    /// Whether last frame drew the cursor against a glide anchor, flying to it or
-    /// riding it, rather than easing it toward its terminal cell.
-    ///
-    /// Set while a pool glides and the cursor rides its content. On the first
-    /// frame after the glide releases it seeds the settle flight, so the cursor
-    /// eases from its last anchored position to the landing cell instead of
-    /// teleporting there.
-    cursor_was_anchored: bool,
-    /// The anchored document cell the drawn cursor rides frame-locked.
-    ///
-    /// `None` while the cursor flies toward a glide anchor and while no anchor
-    /// is in effect. The lock ends when the anchor names another cell, so a jump
-    /// or a wheel re-home travels on screen before the ride starts again.
-    cursor_locked: Option<(u64, u16)>,
     /// Each overlay's ping-pong scroll, indexed by overlay order, so several
     /// popovers scroll independently.
     popover_scrolls: Vec<PopoverScroll>,
@@ -954,12 +924,7 @@ impl State {
             app_focused: true,
             last_bell: None,
             last_notification: None,
-            cursor_anim: [0.0, 0.0],
             cursor_animation,
-            cursor_corner_anim: [[0.0, 0.0]; 4],
-            cursor_target: None,
-            cursor_was_anchored: false,
-            cursor_locked: None,
             popover_scrolls: Vec::new(),
             popover_offsets: Vec::new(),
             popover_wake: None,
@@ -3420,18 +3385,18 @@ pub(crate) fn redraw(state: &mut State) {
             // here, so the cached scrollback rows are left untouched.
             state.last_scrollback_offset = None;
             seed_settle_flight(
-                &mut state.cursor_was_anchored,
-                &mut state.cursor_locked,
-                &mut state.cursor_anim,
-                &mut state.cursor_corner_anim,
+                &mut state.primary.cursor_was_anchored,
+                &mut state.primary.cursor_locked,
+                &mut state.primary.cursor_anim,
+                &mut state.primary.cursor_corner_anim,
                 state.primary.grid.rows(),
             );
             let [_, ch] = render::cell_size(state.font_size, state.primary.scale_factor as f32);
             let (cursor, cursor_corners, easing) = step_vt_cursor(
                 state.cursor_animation,
-                &mut state.cursor_anim,
-                &mut state.cursor_corner_anim,
-                &mut state.cursor_target,
+                &mut state.primary.cursor_anim,
+                &mut state.primary.cursor_corner_anim,
+                &mut state.primary.cursor_target,
                 &state.primary.grid,
                 cursor,
                 ch,
@@ -3515,30 +3480,30 @@ pub(crate) fn redraw(state: &mut State) {
                 // hides. The cursor draws off its terminal cell here, so the
                 // recorded target goes and the settle flight is not measured
                 // as a hop.
-                state.cursor_was_anchored = true;
-                state.cursor_target = None;
+                state.primary.cursor_was_anchored = true;
+                state.primary.cursor_target = None;
                 step_anchored_cursor(
                     state.cursor_animation,
-                    &mut state.cursor_anim,
-                    &mut state.cursor_corner_anim,
-                    &mut state.cursor_locked,
+                    &mut state.primary.cursor_anim,
+                    &mut state.primary.cursor_corner_anim,
+                    &mut state.primary.cursor_locked,
                     inset_anchor(anchor, [cw, ch], state.primary.scale_factor as f32),
                     dt,
                 )
             },
             None => {
                 seed_settle_flight(
-                    &mut state.cursor_was_anchored,
-                    &mut state.cursor_locked,
-                    &mut state.cursor_anim,
-                    &mut state.cursor_corner_anim,
+                    &mut state.primary.cursor_was_anchored,
+                    &mut state.primary.cursor_locked,
+                    &mut state.primary.cursor_anim,
+                    &mut state.primary.cursor_corner_anim,
                     state.primary.grid.rows(),
                 );
                 step_vt_cursor(
                     state.cursor_animation,
-                    &mut state.cursor_anim,
-                    &mut state.cursor_corner_anim,
-                    &mut state.cursor_target,
+                    &mut state.primary.cursor_anim,
+                    &mut state.primary.cursor_corner_anim,
+                    &mut state.primary.cursor_target,
                     &state.primary.grid,
                     cursor,
                     ch,
