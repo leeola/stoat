@@ -1545,7 +1545,7 @@ impl ApplicationHandler<PtyEvent> for App {
                     state.terminal_font_size,
                 );
             },
-            WindowEvent::RedrawRequested => redraw(state),
+            WindowEvent::RedrawRequested => redraw(state, PRIMARY_WINDOW),
             WindowEvent::ModifiersChanged(modifiers) => {
                 state.modifiers = modifiers.state();
             },
@@ -3078,23 +3078,31 @@ fn grid_window_size(cols: u16, rows: u16, font_size: u32, scale: f64) -> Logical
     LogicalSize::new(logical.width.ceil(), logical.height.ceil())
 }
 
-/// Assemble and present one primary-window frame.
+/// Assemble and present one frame of the screen that carries `window`.
 ///
 /// Steps the frame's easing by the wall time since the last one, projects the
 /// terminal under the lock, and draws the pools, the cursor, and the
 /// decorations.
 ///
-/// Returns without drawing when the window is not visible. That one gate
-/// covers the terminal lock, the projection, the render, and the ease
-/// self-request together, so a hidden window stops asking for frames.
+/// Returns without drawing when no screen carries `window` or its window is
+/// not visible. The visibility gate covers the terminal lock, the projection,
+/// the render, and the ease self-request together, so a hidden window stops
+/// asking for frames.
 ///
 /// See also:
 /// - [`redraw_aux`] for the aux windows' counterpart.
-pub(crate) fn redraw(state: &mut State) {
+pub(crate) fn redraw(state: &mut State, window: u32) {
+    // The lookup borrows the screen field alone, which leaves the terminal, the
+    // PTY, the font sizes and the socket sender free to read while the screen
+    // is held.
+    let Some(screen) = screen_mut(&mut state.primary, window) else {
+        return;
+    };
+
     // Every frame goes through here, so one gate covers the lock, the
     // projection, the render, and the ease self-request below that
     // would otherwise keep asking for frames nobody sees.
-    if !state.primary.visibility.admit() {
+    if !screen.visibility.admit() {
         return;
     }
 
@@ -3102,11 +3110,10 @@ pub(crate) fn redraw(state: &mut State) {
     // cost covers where it actually waits under a flood. Taking the ingest
     // stamp here too means a frame nobody's output asked for reports no
     // latency rather than the previous wakeup's.
-    state.primary.gpu.mark_redraw_start();
+    screen.gpu.mark_redraw_start();
     let ingest = state.ingest_at.swap(0, Ordering::Relaxed);
     if ingest != 0 {
-        state
-            .primary
+        screen
             .gpu
             .mark_ingest(state.ingest_epoch + Duration::from_nanos(ingest));
     }
@@ -3114,12 +3121,7 @@ pub(crate) fn redraw(state: &mut State) {
     // A Resized event asks for this frame, and winit delivers the request
     // before the batch ends, so fitting here is what keeps the frame from
     // going out against the surface the resize was meant to replace.
-    apply_primary_resize(
-        &mut state.primary,
-        &state.terminal,
-        &state.pty,
-        state.font_size,
-    );
+    apply_primary_resize(screen, &state.terminal, &state.pty, state.font_size);
 
     // The first redraw drives the first present, so report the total
     // cold-start time once, then never again.
@@ -3133,17 +3135,16 @@ pub(crate) fn redraw(state: &mut State) {
     // the elapsed time spans the whole idle period.
     let dt = {
         let now = Instant::now();
-        let dt = state
-            .primary
+        let dt = screen
             .last_redraw
             .map(|prev| now.duration_since(prev).min(MAX_EASE_DT))
             .unwrap_or(EASE_BASELINE_FRAME);
-        state.primary.last_redraw = Some(now);
+        screen.last_redraw = Some(now);
         dt
     };
 
     // Taken before the lock, since the latch names no terminal state.
-    let force_full = state.primary.force_full.take();
+    let force_full = screen.force_full.take();
 
     let FrameProjection {
         cursor,
@@ -3162,13 +3163,13 @@ pub(crate) fn redraw(state: &mut State) {
         let mut terminal = state.terminal.lock();
         // Last frame's row flags, back before anything asks for
         // this frame's.
-        for spare in state.primary.damage_spares.drain(..) {
+        for spare in screen.damage_spares.drain(..) {
             terminal.recycle_damage(spare);
         }
         project_frame(
             &mut terminal,
-            &mut state.primary.grid,
-            &mut state.primary.pool_frame,
+            &mut screen.grid,
+            &mut screen.pool_frame,
             force_full,
             dt,
         )
@@ -3177,80 +3178,76 @@ pub(crate) fn redraw(state: &mut State) {
     // Read off the pool snapshot the projection just took, so the report costs
     // no lock of its own. Every change to a pool's grid marks the window dirty
     // or asks for a frame, so the frame after it carries the report.
-    report_pool_grids(&mut state.primary, state.window_event_tx.as_ref());
+    report_pool_grids(screen, state.window_event_tx.as_ref());
 
     // A program that set OSC 11 recolors the cells, but the gutter
     // past the grid keeps whatever the clear was last set to, so
     // follow the override here rather than only at config reload.
     let (clear_bg, clear_cursor) = clear_colors;
-    if state.primary.last_clear_bg != Some(clear_bg) {
-        state.primary.last_clear_bg = Some(clear_bg);
-        state.primary.gpu.set_theme_colors(clear_bg, clear_cursor);
+    if screen.last_clear_bg != Some(clear_bg) {
+        screen.last_clear_bg = Some(clear_bg);
+        screen.gpu.set_theme_colors(clear_bg, clear_cursor);
     }
 
-    let mut overflows = mem::take(&mut state.primary.overflows_scratch);
+    let mut overflows = mem::take(&mut screen.overflows_scratch);
     refresh_popover_overflows(
-        state.primary.grid.overlays(),
-        state.primary.grid.popovers_epoch(),
-        &mut state.primary.last_popovers_epoch,
+        screen.grid.overlays(),
+        screen.grid.popovers_epoch(),
+        &mut screen.last_popovers_epoch,
         &mut overflows,
     );
     let (popover_scrolling, popover_wake) = step_popovers(
-        &mut state.primary.popover_scrolls,
-        &mut state.primary.popover_offsets,
+        &mut screen.popover_scrolls,
+        &mut screen.popover_offsets,
         &overflows,
         dt,
         Instant::now(),
     );
-    state.primary.popover_wake = popover_wake;
-    state.primary.overflows_scratch = overflows;
+    screen.popover_wake = popover_wake;
+    screen.overflows_scratch = overflows;
 
     let sketch_step = advance_sketches(
-        &mut state.primary.sketch_clocks,
-        state.primary.grid.sketches(),
+        &mut screen.sketch_clocks,
+        screen.grid.sketches(),
         Instant::now(),
-        &mut state.primary.sketch_reveals,
+        &mut screen.sketch_reveals,
     );
-    state.primary.sketch_wake = sketch_step.wake;
+    screen.sketch_wake = sketch_step.wake;
 
-    let (grid_scroll, grid_scrolling) =
-        step_grid_scroll(state.primary.grid_scroll, scroll_delta, dt);
-    state.primary.grid_scroll = grid_scroll;
+    let (grid_scroll, grid_scrolling) = step_grid_scroll(screen.grid_scroll, scroll_delta, dt);
+    screen.grid_scroll = grid_scroll;
 
     // Fold any auto-pin the terminal applied as live output grew into
     // both the target and the eased position, so growing history drags
     // neither -- only a wheel move, which advances the target alone,
     // starts an ease. Comparing against the target's integer part
     // folds whole-row pins while leaving any sub-cell offset intact.
-    let pin = display_offset as f32 - state.primary.scrollback_target.floor();
-    state.primary.scrollback_target += pin;
-    state.primary.scrollback_visual += pin;
+    let pin = display_offset as f32 - screen.scrollback_target.floor();
+    screen.scrollback_target += pin;
+    screen.scrollback_visual += pin;
 
-    let (scrollback_visual, scrollback_scrolling) = step_scrollback_scroll(
-        state.primary.scrollback_visual,
-        state.primary.scrollback_target,
-        dt,
-    );
-    state.primary.scrollback_visual = scrollback_visual;
+    let (scrollback_visual, scrollback_scrolling) =
+        step_scrollback_scroll(screen.scrollback_visual, screen.scrollback_target, dt);
+    screen.scrollback_visual = scrollback_visual;
 
-    let (region_scroll, region_scrolling) = match state.primary.grid.scroll_region() {
+    let (region_scroll, region_scrolling) = match screen.grid.scroll_region() {
         Some(region) => {
             let offset = region.offset as f32;
-            let delta = offset - state.primary.last_region_offset;
-            state.primary.last_region_offset = offset;
-            step_region_scroll(state.primary.region_scroll, delta, dt)
+            let delta = offset - screen.last_region_offset;
+            screen.last_region_offset = offset;
+            step_region_scroll(screen.region_scroll, delta, dt)
         },
         None => {
-            state.primary.last_region_offset = 0.0;
+            screen.last_region_offset = 0.0;
             (0.0, false)
         },
     };
-    state.primary.region_scroll = region_scroll;
+    screen.region_scroll = region_scroll;
 
     let cursor_easing = if active.is_empty() {
         // With no pool mid-glide, fall to the scrollback window when
         // the view is scrolled back, else the live grid.
-        let in_scrollback = state.primary.scrollback_visual > 0.0 && state.primary.grid.rows() > 0;
+        let in_scrollback = screen.scrollback_visual > 0.0 && screen.grid.rows() > 0;
 
         if in_scrollback {
             // The view is scrolled back, so render the composed history
@@ -3258,10 +3255,10 @@ pub(crate) fn redraw(state: &mut State) {
             // offset selects which rows fill the window. Re-compose on an
             // offset change or when live output redamaged the grid.
             // Otherwise reuse the cached rows and only re-shift them.
-            let offset = state.primary.scrollback_visual.floor() as i32;
+            let offset = screen.scrollback_visual.floor() as i32;
             let vt_changed = matches!(&damage, Damage::Full)
                 || matches!(&damage, Damage::Partial(rows) if rows.iter().any(|d| d.is_some()));
-            let rebuild = state.primary.last_scrollback_offset != Some(offset) || vt_changed;
+            let rebuild = screen.last_scrollback_offset != Some(offset) || vt_changed;
             // A larger offset reaches further back, which pushes the
             // window's content down the screen, so the rows the content
             // moved is the previous offset less this one.
@@ -3271,18 +3268,18 @@ pub(crate) fn redraw(state: &mut State) {
             // already showed. Adding the pin back leaves the movement a
             // wheel actually made, which is zero while the window holds
             // still under output.
-            let moved_rows = match state.primary.last_scrollback_offset {
+            let moved_rows = match screen.last_scrollback_offset {
                 Some(last) => (last - offset) as isize + pin as isize,
                 None => 0,
             };
-            state.primary.last_scrollback_offset = Some(offset);
+            screen.last_scrollback_offset = Some(offset);
 
             let mut sb_damage = Damage::Partial(Vec::new());
             if rebuild {
                 let mut terminal = state.terminal.lock();
                 terminal.project_scrollback(
-                    &mut state.primary.scrollback_grid,
-                    state.primary.scrollback_visual,
+                    &mut screen.scrollback_grid,
+                    screen.scrollback_visual,
                     moved_rows,
                     vt_changed,
                     &mut sb_damage,
@@ -3291,12 +3288,11 @@ pub(crate) fn redraw(state: &mut State) {
 
             // The sub-cell shift project_scrollback returns, recomputed
             // locally so a fraction-only frame needs no lock or compose.
-            let scroll_offset =
-                (state.primary.scrollback_visual - state.primary.scrollback_visual.floor()) - 1.0;
+            let scroll_offset = (screen.scrollback_visual - screen.scrollback_visual.floor()) - 1.0;
 
             let sb_damage = forced_damage(force_full, sb_damage);
-            let outcome = state.primary.gpu.render(
-                &state.primary.scrollback_grid,
+            let outcome = screen.gpu.render(
+                &screen.scrollback_grid,
                 Frame {
                     cursor: None,
                     cursor_corners: None,
@@ -3313,51 +3309,47 @@ pub(crate) fn redraw(state: &mut State) {
                     sketch_reveals: &[],
                 },
             );
-            latch_skipped(
-                &mut state.primary.force_full,
-                state.primary.window.as_ref(),
-                outcome,
-            );
+            latch_skipped(&mut screen.force_full, screen.window.as_ref(), outcome);
             // Read now, so the row flags go back for the next
             // projection to fill rather than being dropped and
             // allocated again a frame later.
-            state.primary.damage_spares.push(sb_damage);
+            screen.damage_spares.push(sb_damage);
             false
         } else {
             // At the live bottom, render the projected live grid (cursor
             // and decorations), cursor easing as usual. No lock or compose
             // here, so the cached scrollback rows are left untouched.
-            state.primary.last_scrollback_offset = None;
+            screen.last_scrollback_offset = None;
             seed_settle_flight(
-                &mut state.primary.cursor_was_anchored,
-                &mut state.primary.cursor_locked,
-                &mut state.primary.cursor_anim,
-                &mut state.primary.cursor_corner_anim,
-                state.primary.grid.rows(),
+                &mut screen.cursor_was_anchored,
+                &mut screen.cursor_locked,
+                &mut screen.cursor_anim,
+                &mut screen.cursor_corner_anim,
+                screen.grid.rows(),
             );
-            let [_, ch] = render::cell_size(state.font_size, state.primary.scale_factor as f32);
+            let [_, ch] = render::cell_size(state.font_size, screen.scale_factor as f32);
             let (cursor, cursor_corners, easing) = step_vt_cursor(
                 state.cursor_animation,
-                &mut state.primary.cursor_anim,
-                &mut state.primary.cursor_corner_anim,
-                &mut state.primary.cursor_target,
-                &state.primary.grid,
+                &mut screen.cursor_anim,
+                &mut screen.cursor_corner_anim,
+                &mut screen.cursor_target,
+                &screen.grid,
                 cursor,
                 ch,
-                state.primary.scale_factor as f32,
+                screen.scale_factor as f32,
                 dt,
             );
-            let outcome = state.primary.gpu.render(
-                &state.primary.grid,
+            let outcome = screen.gpu.render(
+                &screen.grid,
                 Frame {
                     cursor,
                     cursor_corners,
                     scroll: Scroll {
-                        grid: state.primary.grid_scroll,
+                        grid: screen.grid_scroll,
                         document: 0.0,
                         scrollback: 0.0,
-                        region: state.primary.region_scroll,
-                        popovers: &state.primary.popover_offsets,
+                        region: screen.region_scroll,
+                        popovers: &screen.popover_offsets,
                     },
                     damage: &damage,
                     decoration_damage: &decoration_damage,
@@ -3367,14 +3359,10 @@ pub(crate) fn redraw(state: &mut State) {
                     // rotate to match or the clean ones redraw from
                     // their pre-slide instances.
                     scrolled_rows: slid_rows,
-                    sketch_reveals: &state.primary.sketch_reveals,
+                    sketch_reveals: &screen.sketch_reveals,
                 },
             );
-            latch_skipped(
-                &mut state.primary.force_full,
-                state.primary.window.as_ref(),
-                outcome,
-            );
+            latch_skipped(&mut screen.force_full, screen.window.as_ref(), outcome);
             easing
         }
     } else {
@@ -3387,8 +3375,8 @@ pub(crate) fn redraw(state: &mut State) {
         // instant every pool settles, so an edit, a modal, or the shell
         // after the app exits appears at once instead of under a frozen
         // pool.
-        let [cw, ch] = render::cell_size(state.font_size, state.primary.scale_factor as f32);
-        let layout = state.primary.gpu.grid_layout();
+        let [cw, ch] = render::cell_size(state.font_size, screen.scale_factor as f32);
+        let layout = screen.gpu.grid_layout();
 
         // Unlike the pool, active, and overflow buffers, this one holds
         // borrows into the pool animations. A reused state field needs a
@@ -3396,7 +3384,7 @@ pub(crate) fn redraw(state: &mut State) {
         let composites = active
             .iter()
             .map(|pool| {
-                let anim = &state.primary.pool_frame.anims[&pool.id];
+                let anim = &screen.pool_frame.anims[&pool.id];
                 pool_composite(
                     pool,
                     &anim.document_grid,
@@ -3405,7 +3393,7 @@ pub(crate) fn redraw(state: &mut State) {
                     rides.iter().find(|ride| ride.pool == pool.id),
                     [cw, ch],
                     layout,
-                    state.primary.scale_factor as f32,
+                    screen.scale_factor as f32,
                     state.terminal_font_size,
                 )
             })
@@ -3414,7 +3402,7 @@ pub(crate) fn redraw(state: &mut State) {
         // The component half of a ride. The renderer matches these against each
         // panel's, mark's, and text run's own anchor, so a component rides its
         // host whether or not a popup pool rides the same host.
-        let riding_hosts = state.primary.pool_frame.host_rides(&glided, layout, cw, ch);
+        let riding_hosts = screen.pool_frame.host_rides(&glided, layout, cw, ch);
 
         let (base_cursor, base_corners, cursor_easing) = match cursor_anchor {
             Some(anchor) => {
@@ -3424,34 +3412,34 @@ pub(crate) fn redraw(state: &mut State) {
                 // hides. The cursor draws off its terminal cell here, so the
                 // recorded target goes and the settle flight is not measured
                 // as a hop.
-                state.primary.cursor_was_anchored = true;
-                state.primary.cursor_target = None;
+                screen.cursor_was_anchored = true;
+                screen.cursor_target = None;
                 step_anchored_cursor(
                     state.cursor_animation,
-                    &mut state.primary.cursor_anim,
-                    &mut state.primary.cursor_corner_anim,
-                    &mut state.primary.cursor_locked,
-                    inset_anchor(anchor, [cw, ch], state.primary.scale_factor as f32),
+                    &mut screen.cursor_anim,
+                    &mut screen.cursor_corner_anim,
+                    &mut screen.cursor_locked,
+                    inset_anchor(anchor, [cw, ch], screen.scale_factor as f32),
                     dt,
                 )
             },
             None => {
                 seed_settle_flight(
-                    &mut state.primary.cursor_was_anchored,
-                    &mut state.primary.cursor_locked,
-                    &mut state.primary.cursor_anim,
-                    &mut state.primary.cursor_corner_anim,
-                    state.primary.grid.rows(),
+                    &mut screen.cursor_was_anchored,
+                    &mut screen.cursor_locked,
+                    &mut screen.cursor_anim,
+                    &mut screen.cursor_corner_anim,
+                    screen.grid.rows(),
                 );
                 step_vt_cursor(
                     state.cursor_animation,
-                    &mut state.primary.cursor_anim,
-                    &mut state.primary.cursor_corner_anim,
-                    &mut state.primary.cursor_target,
-                    &state.primary.grid,
+                    &mut screen.cursor_anim,
+                    &mut screen.cursor_corner_anim,
+                    &mut screen.cursor_target,
+                    &screen.grid,
                     cursor,
                     ch,
-                    state.primary.scale_factor as f32,
+                    screen.scale_factor as f32,
                     dt,
                 )
             },
@@ -3471,47 +3459,43 @@ pub(crate) fn redraw(state: &mut State) {
                 .map(|pool| region_scissor(pool.region, layout, cw, ch)),
         };
 
-        let outcome = state.primary.gpu.render_with_pools(
-            &state.primary.grid,
+        let outcome = screen.gpu.render_with_pools(
+            &screen.grid,
             Frame {
                 cursor: base_cursor,
                 cursor_corners: base_corners,
                 scroll: Scroll {
-                    grid: state.primary.grid_scroll,
+                    grid: screen.grid_scroll,
                     document: 0.0,
                     scrollback: 0.0,
-                    region: state.primary.region_scroll,
-                    popovers: &state.primary.popover_offsets,
+                    region: screen.region_scroll,
+                    popovers: &screen.popover_offsets,
                 },
                 damage: &damage,
                 decoration_damage: &decoration_damage,
                 scrolled_rows: slid_rows,
-                sketch_reveals: &state.primary.sketch_reveals,
+                sketch_reveals: &screen.sketch_reveals,
             },
             &composites,
             &riding_hosts,
             cursor_scissor,
         );
-        latch_skipped(
-            &mut state.primary.force_full,
-            state.primary.window.as_ref(),
-            outcome,
-        );
+        latch_skipped(&mut screen.force_full, screen.window.as_ref(), outcome);
         if outcome.atlas_stale {
             // A pool composite grew or evicted from the atlas after
             // the live grid was drawn, so the live buffers now hold
             // stale UVs. Schedule the heal frame an idle screen would
             // otherwise skip. The next prepare rebuilds them.
-            state.primary.window.request_redraw();
+            screen.window.request_redraw();
         }
         cursor_easing
     };
 
-    state.primary.pool_frame.recycle(active, rides);
+    screen.pool_frame.recycle(active, rides);
     // Held for the next frame, which hands them back before it asks
     // the terminal for its damage.
-    state.primary.damage_spares.push(damage);
-    state.primary.damage_spares.push(decoration_damage);
+    screen.damage_spares.push(damage);
+    screen.damage_spares.push(decoration_damage);
 
     // Keep the vsync-paced loop running while the cursor eases, a
     // popover scrolls, or the grid, scrollback, a region, or a pool
@@ -3532,8 +3516,13 @@ pub(crate) fn redraw(state: &mut State) {
         || pool_easing
         || hud_streaming
     {
-        state.primary.window.request_redraw();
+        screen.window.request_redraw();
     }
+}
+
+/// The screen that carries wire id `window`, or `None` when no screen does.
+fn screen_mut(primary: &mut Screen, window: u32) -> Option<&mut Screen> {
+    (primary.id == window).then_some(primary)
 }
 
 /// `anchor` moved by its pool's inset over `cell`-sized cells, so a cursor
@@ -4614,7 +4603,7 @@ mod tests {
         classify_window_open, compose_aux_grid, earliest, fit_screen, forced_damage, gesture_cell,
         grid_pixels, grid_window_size, inset_anchor, net_font_step, notification_should_show,
         pointer_pool_at, pointer_pool_cell, pool_cell, pool_composite, pool_drag_reports,
-        pool_grid_reports, refit_screen_cells, report_pool_grids, selection_copy_text,
+        pool_grid_reports, refit_screen_cells, report_pool_grids, screen_mut, selection_copy_text,
         side_button_event, snap_shift_to_pixels, step_popovers, swallow_super_combo,
         sync_row_anchor, update_cell_pixels, wheel_upstream, zoom_route,
     };
@@ -6251,6 +6240,20 @@ mod tests {
                 render::cell_size(14, 2.0),
                 render::cell_size(10, 2.0),
             ),
+        );
+    }
+
+    #[test]
+    fn a_window_id_selects_only_the_screen_that_carries_it() {
+        let (mut screen, _host) = offscreen_screen(20, 4, 1.0);
+
+        assert_eq!(
+            (
+                screen_mut(&mut screen, PRIMARY_WINDOW).map(|screen| screen.id),
+                screen_mut(&mut screen, 7).map(|screen| screen.id),
+            ),
+            (Some(0), None),
+            "the primary's id finds the primary, and an id no screen carries finds none",
         );
     }
 

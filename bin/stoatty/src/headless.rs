@@ -395,7 +395,7 @@ impl HeadlessSession {
     /// Draw the wanted frame, if one is wanted, and read the texture back.
     pub fn snapshot(&mut self) -> Result<Snapshot, HeadlessError> {
         if self.host.take_redraw() {
-            redraw(&mut self.state);
+            redraw(&mut self.state, PRIMARY_WINDOW);
             self.last_tick = Some(Instant::now());
         }
         let (width, height) = self.host.inner_size();
@@ -546,7 +546,7 @@ impl HeadlessSession {
 
         let tick_due = self.last_tick.is_none_or(|tick| now >= tick + FRAME_TICK);
         if tick_due && self.host.take_redraw() {
-            redraw(&mut self.state);
+            redraw(&mut self.state, PRIMARY_WINDOW);
             self.last_tick = Some(now);
         }
     }
