@@ -270,10 +270,15 @@ impl HeadlessSession {
 
         let host = Arc::new(HeadlessHost::new((width, height)));
         let state = State::new(
-            Screen::new(PRIMARY_WINDOW, host.clone(), gpu),
+            Screen::new(
+                PRIMARY_WINDOW,
+                host.clone(),
+                gpu,
+                Grid::new(rows, cols),
+                scene.scale_factor,
+            ),
             terminal,
             pty,
-            Grid::new(rows, cols),
             dirty,
             sync_pending,
             ingest_at,
@@ -283,7 +288,6 @@ impl HeadlessSession {
             Arc::new(AtomicBool::new(false)),
             scene.font_size,
             scene.terminal_font_size,
-            scene.scale_factor,
             scene.cursor_animation,
             Instant::now(),
         );
@@ -374,7 +378,7 @@ impl HeadlessSession {
             self.pump(Instant::now() + hold)?;
             let background = self.state.terminal.lock().default_background();
             let at_rest = idle_before
-                && shows_content(&self.state.grid, background)
+                && shows_content(&self.state.primary.grid, background)
                 && self.redraws_seen == seen
                 && !self.state.sync_pending.load(Ordering::Relaxed)
                 && !self.host.redraw_wanted.load(Ordering::Relaxed)
@@ -416,7 +420,7 @@ impl HeadlessSession {
         let (width, height) = {
             let (width, height) = grid_pixels(
                 self.state.font_size,
-                self.state.scale_factor as f32,
+                self.state.primary.scale_factor as f32,
                 usize::from(rows),
                 usize::from(cols),
             );
@@ -427,7 +431,7 @@ impl HeadlessSession {
             .size
             .lock()
             .unwrap_or_else(PoisonError::into_inner) = (width, height);
-        self.state.pending_resize.record(width, height);
+        self.state.primary.pending_resize.record(width, height);
         self.host.request_redraw();
     }
 

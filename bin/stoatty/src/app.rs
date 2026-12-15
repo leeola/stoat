@@ -671,22 +671,15 @@ pub(crate) struct State {
     /// parser, so [`App::about_to_wait`] arms a wait until the update's timeout
     /// and flushes it if no ESU arrives. Cleared once the update flushes.
     pub(crate) sync_pending: Arc<AtomicBool>,
-    pub(crate) grid: Grid,
     pub(crate) pty: Pty,
     /// The live font size in logical points, seeded from the config and stepped
     /// by the platform zoom combo. Drives the renderer's cell metrics on each
-    /// change, scaled by [`Self::scale_factor`].
+    /// change, scaled by the primary's [`Screen::scale_factor`].
     pub(crate) font_size: u32,
     /// The live font size in logical points for the terminal and agent panes a
     /// stoat child draws, seeded from the config and stepped with
     /// [`Self::font_size`], so the two sizes keep their spacing.
     terminal_font_size: u32,
-    /// Size the primary surface has yet to be fitted to. See [`PendingResize`].
-    pub(crate) pending_resize: PendingResize,
-    /// The window's display scale factor (physical pixels per logical point),
-    /// tracked from `ScaleFactorChanged` so the cell metrics re-derive when the
-    /// window moves to a display of a different density.
-    pub(crate) scale_factor: f64,
     /// The most recent modifier state, tracked from `ModifiersChanged` so a key
     /// press can tell whether the platform zoom modifier is held.
     modifiers: ModifiersState,
@@ -810,7 +803,8 @@ pub(crate) struct State {
     scrollback_target: f32,
     /// The straddled history window composed at [`Self::scrollback_visual`],
     /// reused across frames. Sized to the viewport plus one top straddle row;
-    /// rendered instead of [`Self::grid`] whenever the view is scrolled back.
+    /// rendered instead of the primary's [`Screen::grid`] whenever the view is
+    /// scrolled back.
     scrollback_grid: Grid,
     /// The integer offset [`Self::scrollback_grid`] was last composed at, so a
     /// frame that only changes the sub-cell fraction reuses the cached rows and
@@ -946,7 +940,6 @@ impl State {
         primary: Screen,
         terminal: Arc<FairMutex<Terminal>>,
         pty: Pty,
-        grid: Grid,
         dirty: Arc<AtomicBool>,
         sync_pending: Arc<AtomicBool>,
         ingest_at: Arc<AtomicU64>,
@@ -956,14 +949,12 @@ impl State {
         window_client_connected: Arc<AtomicBool>,
         font_size: u32,
         terminal_font_size: u32,
-        scale_factor: f64,
         cursor_animation: CursorAnimation,
         start: Instant,
     ) -> State {
         State {
             shared_gpu: Some((primary.gpu.shared(), primary.gpu.fonts())),
             primary,
-            pending_resize: PendingResize::default(),
             last_title: None,
             first_frame_start: Some(start),
             terminal,
@@ -972,11 +963,9 @@ impl State {
             ingest_epoch,
             force_full: ForceFull::default(),
             sync_pending,
-            grid,
             pty,
             font_size,
             terminal_font_size,
-            scale_factor,
             modifiers: ModifiersState::empty(),
             forwarded_presses: Vec::new(),
             zoom_capture: false,
@@ -1283,10 +1272,9 @@ impl ApplicationHandler<PtyEvent> for App {
 
         window.request_redraw();
         let state = State::new(
-            Screen::new(PRIMARY_WINDOW, window, gpu),
+            Screen::new(PRIMARY_WINDOW, window, gpu, grid, scale_factor),
             terminal,
             pty,
-            grid,
             dirty,
             sync_pending,
             ingest_at,
@@ -1296,7 +1284,6 @@ impl ApplicationHandler<PtyEvent> for App {
             window_client_connected,
             self.font_size,
             self.terminal_font_size,
-            scale_factor,
             self.cursor_animation,
             self.start,
         );
@@ -1734,11 +1721,11 @@ impl ApplicationHandler<PtyEvent> for App {
                 }
             },
             WindowEvent::Resized(size) => {
-                state.pending_resize.record(size.width, size.height);
+                state.primary.pending_resize.record(size.width, size.height);
                 state.primary.window.request_redraw();
             },
             WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
-                state.scale_factor = scale_factor;
+                state.primary.scale_factor = scale_factor;
                 tracing::info!(scale_factor, "scale factor changed");
                 state
                     .primary
@@ -1756,7 +1743,7 @@ impl ApplicationHandler<PtyEvent> for App {
                 // size. Recording the size it already has does that, and costs
                 // nothing at the surface, which refuses a size it is at.
                 let (width, height) = state.primary.window.inner_size();
-                state.pending_resize.record(width, height);
+                state.primary.pending_resize.record(width, height);
                 state.primary.window.request_redraw();
             },
             WindowEvent::RedrawRequested => redraw(state),
@@ -1899,7 +1886,7 @@ impl ApplicationHandler<PtyEvent> for App {
             },
             WindowEvent::MouseWheel { delta, .. } => {
                 let cell_height =
-                    render::cell_size(state.font_size, state.scale_factor as f32)[1] as f64;
+                    render::cell_size(state.font_size, state.primary.scale_factor as f32)[1] as f64;
 
                 // A program that holds the zoom claim and reads the socket
                 // takes travel rather than notches, so a trackpad's fraction
@@ -1949,7 +1936,8 @@ impl ApplicationHandler<PtyEvent> for App {
                 }
             },
             WindowEvent::CursorMoved { position, .. } => {
-                let cell_size = render::cell_size(state.font_size, state.scale_factor as f32);
+                let cell_size =
+                    render::cell_size(state.font_size, state.primary.scale_factor as f32);
                 let layout = state.primary.gpu.grid_layout();
                 let previous = state.pointer_cell;
                 let previous_side = state.pointer_side_right;
@@ -1958,8 +1946,8 @@ impl ApplicationHandler<PtyEvent> for App {
                     position.y,
                     cell_size,
                     layout,
-                    &state.grid,
-                    state.scale_factor as f32,
+                    &state.primary.grid,
+                    state.primary.scale_factor as f32,
                 );
                 state.pointer_pixels = (position.x, position.y);
                 state.pointer_side_right = position.x
@@ -2390,17 +2378,18 @@ pub(crate) fn apply_font_step(state: &mut State, delta: i32) {
     state
         .primary
         .gpu
-        .set_font_size(font_size, state.scale_factor as f32);
+        .set_font_size(font_size, state.primary.scale_factor as f32);
     update_cell_pixels(
         &state.terminal,
         font_size,
         state.terminal_font_size,
-        state.scale_factor as f32,
+        state.primary.scale_factor as f32,
     );
     sync_row_anchor(&state.terminal, state.primary.gpu.grid_layout());
 
     let (rows, cols) = state.primary.gpu.grid_size();
-    let (pixel_width, pixel_height) = grid_pixels(font_size, state.scale_factor as f32, rows, cols);
+    let (pixel_width, pixel_height) =
+        grid_pixels(font_size, state.primary.scale_factor as f32, rows, cols);
     state.terminal.lock().resize(rows, cols);
     let _ = state
         .pty
@@ -2687,7 +2676,7 @@ fn pool_pixels(pool: &PoolView, x: f64, y: f64, ui_cell: [f32; 2]) -> (usize, us
 /// The cell of pool `view` under the pointer, at the window's grid and
 /// terminal font sizes, as [`gesture_cell`] names it.
 fn pointer_pool_cell(state: &State, view: &PoolView) -> (usize, usize) {
-    let scale = state.scale_factor as f32;
+    let scale = state.primary.scale_factor as f32;
     let (x, y) = state.pointer_pixels;
     gesture_cell(
         view,
@@ -2828,7 +2817,7 @@ fn apply_config_reload(
             &state.terminal,
             state.font_size,
             state.terminal_font_size,
-            state.scale_factor as f32,
+            state.primary.scale_factor as f32,
         );
     }
 
@@ -2836,14 +2825,18 @@ fn apply_config_reload(
         state
             .primary
             .gpu
-            .set_font_size(state.font_size, state.scale_factor as f32);
+            .set_font_size(state.font_size, state.primary.scale_factor as f32);
         sync_row_anchor(&state.terminal, state.primary.gpu.grid_layout());
 
         // The surface is unchanged, so only the cell metrics moved. Re-read the
         // grid size and resize the rest to match, as the font-zoom path does.
         let (rows, cols) = state.primary.gpu.grid_size();
-        let (pixel_width, pixel_height) =
-            grid_pixels(state.font_size, state.scale_factor as f32, rows, cols);
+        let (pixel_width, pixel_height) = grid_pixels(
+            state.font_size,
+            state.primary.scale_factor as f32,
+            rows,
+            cols,
+        );
         state.terminal.lock().resize(rows, cols);
         let _ = state
             .pty
@@ -3091,7 +3084,7 @@ fn open_aux_window(
                 cols,
                 rows,
                 state.font_size,
-                state.scale_factor,
+                state.primary.scale_factor,
             )),
     );
     let window = match event_loop.create_window(attributes) {
@@ -3103,7 +3096,7 @@ fn open_aux_window(
     };
 
     let font_size = state.font_size;
-    let scale_factor = state.scale_factor as f32;
+    let scale_factor = state.primary.scale_factor as f32;
     state.aux.push(AuxWindow {
         id: window_id,
         window: window.clone(),
@@ -3292,7 +3285,7 @@ pub(crate) fn redraw(state: &mut State) {
         }
         project_frame(
             &mut terminal,
-            &mut state.grid,
+            &mut state.primary.grid,
             &mut state.pool_frame,
             force_full,
             dt,
@@ -3315,8 +3308,8 @@ pub(crate) fn redraw(state: &mut State) {
 
     let mut overflows = mem::take(&mut state.overflows_scratch);
     refresh_popover_overflows(
-        state.grid.overlays(),
-        state.grid.popovers_epoch(),
+        state.primary.grid.overlays(),
+        state.primary.grid.popovers_epoch(),
         &mut state.last_popovers_epoch,
         &mut overflows,
     );
@@ -3332,7 +3325,7 @@ pub(crate) fn redraw(state: &mut State) {
 
     let sketch_step = advance_sketches(
         &mut state.sketch_clocks,
-        state.grid.sketches(),
+        state.primary.grid.sketches(),
         Instant::now(),
         &mut state.sketch_reveals,
     );
@@ -3354,7 +3347,7 @@ pub(crate) fn redraw(state: &mut State) {
         step_scrollback_scroll(state.scrollback_visual, state.scrollback_target, dt);
     state.scrollback_visual = scrollback_visual;
 
-    let (region_scroll, region_scrolling) = match state.grid.scroll_region() {
+    let (region_scroll, region_scrolling) = match state.primary.grid.scroll_region() {
         Some(region) => {
             let offset = region.offset as f32;
             let delta = offset - state.last_region_offset;
@@ -3371,7 +3364,7 @@ pub(crate) fn redraw(state: &mut State) {
     let cursor_easing = if active.is_empty() {
         // With no pool mid-glide, fall to the scrollback window when
         // the view is scrolled back, else the live grid.
-        let in_scrollback = state.scrollback_visual > 0.0 && state.grid.rows() > 0;
+        let in_scrollback = state.scrollback_visual > 0.0 && state.primary.grid.rows() > 0;
 
         if in_scrollback {
             // The view is scrolled back, so render the composed history
@@ -3453,22 +3446,22 @@ pub(crate) fn redraw(state: &mut State) {
                 &mut state.cursor_locked,
                 &mut state.cursor_anim,
                 &mut state.cursor_corner_anim,
-                state.grid.rows(),
+                state.primary.grid.rows(),
             );
-            let [_, ch] = render::cell_size(state.font_size, state.scale_factor as f32);
+            let [_, ch] = render::cell_size(state.font_size, state.primary.scale_factor as f32);
             let (cursor, cursor_corners, easing) = step_vt_cursor(
                 state.cursor_animation,
                 &mut state.cursor_anim,
                 &mut state.cursor_corner_anim,
                 &mut state.cursor_target,
-                &state.grid,
+                &state.primary.grid,
                 cursor,
                 ch,
-                state.scale_factor as f32,
+                state.primary.scale_factor as f32,
                 dt,
             );
             let outcome = state.primary.gpu.render(
-                &state.grid,
+                &state.primary.grid,
                 Frame {
                     cursor,
                     cursor_corners,
@@ -3507,7 +3500,7 @@ pub(crate) fn redraw(state: &mut State) {
         // instant every pool settles, so an edit, a modal, or the shell
         // after the app exits appears at once instead of under a frozen
         // pool.
-        let [cw, ch] = render::cell_size(state.font_size, state.scale_factor as f32);
+        let [cw, ch] = render::cell_size(state.font_size, state.primary.scale_factor as f32);
         let layout = state.primary.gpu.grid_layout();
 
         // Unlike the pool, active, and overflow buffers, this one holds
@@ -3525,7 +3518,7 @@ pub(crate) fn redraw(state: &mut State) {
                     rides.iter().find(|ride| ride.pool == pool.id),
                     [cw, ch],
                     layout,
-                    state.scale_factor as f32,
+                    state.primary.scale_factor as f32,
                     state.terminal_font_size,
                 )
             })
@@ -3551,7 +3544,7 @@ pub(crate) fn redraw(state: &mut State) {
                     &mut state.cursor_anim,
                     &mut state.cursor_corner_anim,
                     &mut state.cursor_locked,
-                    inset_anchor(anchor, [cw, ch], state.scale_factor as f32),
+                    inset_anchor(anchor, [cw, ch], state.primary.scale_factor as f32),
                     dt,
                 )
             },
@@ -3561,17 +3554,17 @@ pub(crate) fn redraw(state: &mut State) {
                     &mut state.cursor_locked,
                     &mut state.cursor_anim,
                     &mut state.cursor_corner_anim,
-                    state.grid.rows(),
+                    state.primary.grid.rows(),
                 );
                 step_vt_cursor(
                     state.cursor_animation,
                     &mut state.cursor_anim,
                     &mut state.cursor_corner_anim,
                     &mut state.cursor_target,
-                    &state.grid,
+                    &state.primary.grid,
                     cursor,
                     ch,
-                    state.scale_factor as f32,
+                    state.primary.scale_factor as f32,
                     dt,
                 )
             },
@@ -3592,7 +3585,7 @@ pub(crate) fn redraw(state: &mut State) {
         };
 
         let outcome = state.primary.gpu.render_with_pools(
-            &state.grid,
+            &state.primary.grid,
             Frame {
                 cursor: base_cursor,
                 cursor_corners: base_corners,
@@ -4338,15 +4331,19 @@ fn apply_pending_resizes(state: &mut State) {
 /// `Option` check for the guarantee that it draws against the surface the
 /// window actually has.
 fn apply_primary_resize(state: &mut State) {
-    let Some((width, height)) = state.pending_resize.take() else {
+    let Some((width, height)) = state.primary.pending_resize.take() else {
         return;
     };
     let grid_before = state.primary.gpu.grid_size();
     state.primary.gpu.resize(width, height);
     sync_row_anchor(&state.terminal, state.primary.gpu.grid_layout());
     let (rows, cols) = state.primary.gpu.grid_size();
-    let (pixel_width, pixel_height) =
-        grid_pixels(state.font_size, state.scale_factor as f32, rows, cols);
+    let (pixel_width, pixel_height) = grid_pixels(
+        state.font_size,
+        state.primary.scale_factor as f32,
+        rows,
+        cols,
+    );
     state.terminal.lock().resize(rows, cols);
     let _ = state
         .pty
