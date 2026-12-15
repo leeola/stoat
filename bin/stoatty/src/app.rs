@@ -119,7 +119,7 @@ fn with_app_name(attributes: WindowAttributes) -> WindowAttributes {
 /// holding the whole session's scrollback.
 const CHILD_OUTPUT_TAIL_CAP: usize = 2048;
 
-/// Aux OS windows one session may hold open at once.
+/// The most Extended Windows one program may hold open at once.
 ///
 /// Each one costs a real window and a GPU-context build thread, and the count
 /// is driven entirely by wire frames a writer chooses to send. One 64KB APC
@@ -127,7 +127,7 @@ const CHILD_OUTPUT_TAIL_CAP: usize = 2048;
 /// ceiling a single crafted file catted to the terminal buries the desktop.
 /// Detached panes are a handful in practice, so the limit costs a real session
 /// nothing.
-pub(crate) const MAX_AUX_WINDOWS: usize = 8;
+pub(crate) const MAX_EXTENDED_WINDOWS: usize = 8;
 
 /// Open the stoatty window running the launch command, or the resolved stoat
 /// editor when none is given, at the winit default window size.
@@ -340,7 +340,7 @@ pub(crate) enum PtyEvent {
     /// background job still holds the pty open.
     Exited { last_output: String },
     /// An aux window's [`GpuContext`] finished building on a background thread.
-    /// The main thread installs it into the matching [`AuxWindow`], which then
+    /// The main thread installs it into the matching [`ExtendedWindow`], which then
     /// requests its first redraw. Boxed so the enum stays small.
     AuxGpuReady { window: u32, gpu: Box<GpuContext> },
     /// The system-font scan a launch drew its first frames without has finished.
@@ -530,15 +530,17 @@ impl PendingResize {
     }
 }
 
-/// A detached pane's aux OS window, a second render target for the window-bound
-/// pools the primary composite omits.
+/// One Extended Window, a second OS window of the same program.
+///
+/// It is a second render target for the window-bound pools the primary
+/// composite omits.
 ///
 /// The winit window is created on the main thread when a
 /// [`TermEvent::WindowOpen`] arrives, while its [`GpuContext`] builds on a
 /// background thread and installs via [`PtyEvent::AuxGpuReady`], so the primary
 /// never stalls on aux GPU setup. Until it arrives `gpu` is `None` and redraw
 /// requests find nothing to draw.
-struct AuxWindow {
+struct ExtendedWindow {
     id: u32,
     window: Arc<Window>,
     gpu: Option<GpuContext>,
@@ -728,9 +730,9 @@ pub(crate) struct State {
     /// Cursor motion style, copied from [`App`] at construction. Selects which
     /// animation [`Self::step_cursor`] advances each frame.
     cursor_animation: CursorAnimation,
-    /// Live aux OS windows, each hosting a detached pane's window-bound pools.
+    /// Live Extended Windows, each hosting a detached pane's window-bound pools.
     /// Empty until a [`TermEvent::WindowOpen`] opens the first one.
-    aux: Vec<AuxWindow>,
+    extended: Vec<ExtendedWindow>,
     /// Whether a refused `window_open` has already been reported.
     ///
     /// One line per session rather than per frame, since the writer that sends
@@ -818,7 +820,7 @@ impl State {
             last_bell: None,
             last_notification: None,
             cursor_animation,
-            aux: Vec::new(),
+            extended: Vec::new(),
             warned_window_open_refused: false,
             _window_socket: window_socket,
             window_event_tx,
@@ -973,7 +975,7 @@ impl ApplicationHandler<PtyEvent> for App {
         let streams = Arc::new(FairMutex::new(WindowStreams::new(
             terminal,
             self.theme,
-            MAX_AUX_WINDOWS,
+            MAX_EXTENDED_WINDOWS,
         )));
         let dirty = Arc::new(AtomicBool::new(false));
         let sync_pending = Arc::new(AtomicBool::new(false));
@@ -1157,7 +1159,7 @@ impl ApplicationHandler<PtyEvent> for App {
                 );
             },
             PtyEvent::AuxGpuReady { window, gpu } => {
-                if let Some(aux) = state.aux.iter_mut().find(|aux| aux.id == window) {
+                if let Some(aux) = state.extended.iter_mut().find(|aux| aux.id == window) {
                     let gpu = aux.gpu.insert(*gpu);
                     if let Some(scanned) = self.scanned_fonts.as_deref() {
                         gpu.merge_fonts(scanned.clone());
@@ -1173,7 +1175,7 @@ impl ApplicationHandler<PtyEvent> for App {
                 state.primary.force_full.force();
                 state.primary.window.request_redraw();
 
-                for aux in state.aux.iter_mut() {
+                for aux in state.extended.iter_mut() {
                     if let Some(gpu) = aux.gpu.as_mut() {
                         gpu.merge_fonts((*scanned).clone());
                     }
@@ -1244,7 +1246,7 @@ impl ApplicationHandler<PtyEvent> for App {
             state.primary.sketch_wake = None;
             state.primary.window.request_redraw();
         }
-        for aux in &mut state.aux {
+        for aux in &mut state.extended {
             if aux.sketch_wake.is_some_and(|at| at <= now) {
                 aux.sketch_wake = None;
                 aux.window.request_redraw();
@@ -1253,7 +1255,7 @@ impl ApplicationHandler<PtyEvent> for App {
 
         if !state.sync_pending.load(Ordering::Relaxed) {
             let aux_wake = state
-                .aux
+                .extended
                 .iter()
                 .fold(None, |wake, aux| earliest(wake, aux.sketch_wake));
             wait_until(
@@ -1286,7 +1288,7 @@ impl ApplicationHandler<PtyEvent> for App {
             state.sync_pending.store(false, Ordering::Relaxed);
         }
         let aux_wake = state
-            .aux
+            .extended
             .iter()
             .fold(None, |wake, aux| earliest(wake, aux.sketch_wake));
         wait_until(
@@ -1318,7 +1320,7 @@ impl ApplicationHandler<PtyEvent> for App {
                 WindowEvent::KeyboardInput { .. } | WindowEvent::ModifiersChanged(_) => {},
                 WindowEvent::RedrawRequested => {
                     let mut report = None;
-                    if let Some(aux) = state.aux.iter_mut().find(|aux| aux.window.id() == id) {
+                    if let Some(aux) = state.extended.iter_mut().find(|aux| aux.window.id() == id) {
                         if !aux.visibility.admit() {
                             return;
                         }
@@ -1351,7 +1353,7 @@ impl ApplicationHandler<PtyEvent> for App {
                 },
                 WindowEvent::Resized(size) => {
                     let size = *size;
-                    if let Some(aux) = state.aux.iter_mut().find(|aux| aux.window.id() == id) {
+                    if let Some(aux) = state.extended.iter_mut().find(|aux| aux.window.id() == id) {
                         aux.pending_resize.record(size.width, size.height);
                         aux.window.request_redraw();
                     }
@@ -1359,15 +1361,14 @@ impl ApplicationHandler<PtyEvent> for App {
                 },
                 WindowEvent::Focused(gained) => {
                     let gained = *gained;
-                    let window =
-                        state
-                            .aux
-                            .iter_mut()
-                            .find(|aux| aux.window.id() == id)
-                            .map(|aux| {
-                                aux.focused = gained;
-                                aux.id
-                            });
+                    let window = state
+                        .extended
+                        .iter_mut()
+                        .find(|aux| aux.window.id() == id)
+                        .map(|aux| {
+                            aux.focused = gained;
+                            aux.id
+                        });
                     if gained && let Some(window) = window {
                         send_window_event(state, WindowIpcEvent::Focused { window });
                     }
@@ -1375,7 +1376,7 @@ impl ApplicationHandler<PtyEvent> for App {
                 },
                 WindowEvent::Occluded(hidden) => {
                     let hidden = *hidden;
-                    if let Some(aux) = state.aux.iter_mut().find(|aux| aux.window.id() == id)
+                    if let Some(aux) = state.extended.iter_mut().find(|aux| aux.window.id() == id)
                         && aux.visibility.set_occluded(hidden)
                     {
                         // The ease step is the gap since the last frame, and the
@@ -1392,21 +1393,21 @@ impl ApplicationHandler<PtyEvent> for App {
                 },
                 WindowEvent::CloseRequested => {
                     if let Some(window) = state
-                        .aux
+                        .extended
                         .iter()
                         .find(|aux| aux.window.id() == id)
                         .map(|aux| aux.id)
                     {
                         send_window_event(state, WindowIpcEvent::Closed { window });
                     }
-                    state.aux.retain(|aux| aux.window.id() != id);
+                    state.extended.retain(|aux| aux.window.id() != id);
                     return;
                 },
                 WindowEvent::CursorMoved { position, .. } => {
                     let position = *position;
                     let mods = modifier_bits(state.modifiers);
                     let event = state
-                        .aux
+                        .extended
                         .iter_mut()
                         .find(|aux| aux.window.id() == id)
                         .and_then(|aux| {
@@ -1436,7 +1437,7 @@ impl ApplicationHandler<PtyEvent> for App {
                     let button = *button;
                     let mods = modifier_bits(state.modifiers);
                     let event = state
-                        .aux
+                        .extended
                         .iter_mut()
                         .find(|aux| aux.window.id() == id)
                         .and_then(|aux| {
@@ -1468,7 +1469,7 @@ impl ApplicationHandler<PtyEvent> for App {
                     // travel goes as one fractional event rather than a burst of
                     // whole-notch reports.
                     let at = state
-                        .aux
+                        .extended
                         .iter()
                         .find(|aux| aux.window.id() == id)
                         .map(|aux| {
@@ -2112,7 +2113,7 @@ pub(crate) fn request_dirty_redraws(state: &mut State) {
     for &window in &state.dirty_scratch {
         if window == PRIMARY_WINDOW {
             state.primary.window.request_redraw();
-        } else if let Some(aux) = state.aux.iter().find(|aux| aux.id == window) {
+        } else if let Some(aux) = state.extended.iter().find(|aux| aux.id == window) {
             aux.window.request_redraw();
         }
     }
@@ -2780,7 +2781,7 @@ fn apply_config_reload(
         .primary
         .gpu
         .set_display_transfer(config.display_transfer.into());
-    for aux in &mut state.aux {
+    for aux in &mut state.extended {
         if let Some(gpu) = aux.gpu.as_mut() {
             gpu.set_display_transfer(config.display_transfer.into());
         }
@@ -2847,14 +2848,14 @@ fn handle_term_events(
                 "program hello"
             ),
             TermEvent::WindowOpen(cmd) => open_aux_window(state, event_loop, config, cmd),
-            TermEvent::WindowClose(window) => state.aux.retain(|aux| aux.id != window),
+            TermEvent::WindowClose(window) => state.extended.retain(|aux| aux.id != window),
             TermEvent::WindowFocus(window) => {
-                if let Some(aux) = state.aux.iter().find(|aux| aux.id == window) {
+                if let Some(aux) = state.extended.iter().find(|aux| aux.id == window) {
                     aux.window.focus_window();
                 }
             },
             TermEvent::WindowDirty(window) => {
-                if let Some(aux) = state.aux.iter().find(|aux| aux.id == window) {
+                if let Some(aux) = state.extended.iter().find(|aux| aux.id == window) {
                     aux.window.request_redraw();
                 }
             },
@@ -2929,7 +2930,7 @@ enum WindowOpenVerdict {
     Open,
     /// A window already carries the id, so the frame names one that exists.
     Duplicate,
-    /// [`MAX_AUX_WINDOWS`] are already open.
+    /// [`MAX_EXTENDED_WINDOWS`] are already open.
     AtCapacity,
 }
 
@@ -2951,7 +2952,7 @@ fn classify_window_open(
         open += 1;
     }
 
-    if open >= MAX_AUX_WINDOWS {
+    if open >= MAX_EXTENDED_WINDOWS {
         return WindowOpenVerdict::AtCapacity;
     }
     WindowOpenVerdict::Open
@@ -2991,17 +2992,17 @@ fn open_aux_window(
         title,
     } = cmd;
 
-    match classify_window_open(state.aux.iter().map(|aux| aux.id), window_id) {
+    match classify_window_open(state.extended.iter().map(|aux| aux.id), window_id) {
         WindowOpenVerdict::Open => {},
         WindowOpenVerdict::Duplicate => {
             warn_window_open_refused(state, window_id, "id is already open");
-            if let Some(aux) = state.aux.iter().find(|aux| aux.id == window_id) {
+            if let Some(aux) = state.extended.iter().find(|aux| aux.id == window_id) {
                 aux.window.focus_window();
             }
             return;
         },
         WindowOpenVerdict::AtCapacity => {
-            warn_window_open_refused(state, window_id, "aux window limit reached");
+            warn_window_open_refused(state, window_id, "extended window limit reached");
             return;
         },
     }
@@ -3026,7 +3027,7 @@ fn open_aux_window(
 
     let font_size = state.font_size;
     let scale_factor = state.primary.scale_factor as f32;
-    state.aux.push(AuxWindow {
+    state.extended.push(ExtendedWindow {
         id: window_id,
         window: window.clone(),
         gpu: None,
@@ -3110,7 +3111,7 @@ fn open_aux_window(
         });
     if let Err(error) = spawn {
         tracing::warn!(window = window_id, %error, "failed to spawn aux gpu thread");
-        state.aux.retain(|aux| aux.id != window_id);
+        state.extended.retain(|aux| aux.id != window_id);
     }
 }
 
@@ -3736,7 +3737,7 @@ fn pool_cell_height(kind: PoolKind, ch: f32) -> f32 {
 /// never held off by an aux frame. Returns `false` without drawing when the GPU
 /// is still building.
 fn redraw_aux(
-    aux: &mut AuxWindow,
+    aux: &mut ExtendedWindow,
     streams: &FairMutex<WindowStreams>,
     font_size: u32,
     scale: f32,
@@ -4280,7 +4281,7 @@ fn apply_pending_resizes(state: &mut State) {
     );
 
     let mut reports: Vec<(u32, u16, u16, u32, f32)> = Vec::new();
-    for aux in &mut state.aux {
+    for aux in &mut state.extended {
         if let Some((cols, rows)) = fit_aux(aux) {
             reports.push((aux.id, cols, rows, aux.font_size, aux.scale_factor));
         }
@@ -4343,7 +4344,7 @@ fn fit_screen(screen: &mut Screen, streams: &FairMutex<WindowStreams>) -> Option
 /// install fits the window and reports its grid. The caller sends the report,
 /// since the socket lives on the whole [`State`] while this borrows one window
 /// out of it.
-fn fit_aux(aux: &mut AuxWindow) -> Option<(u16, u16)> {
+fn fit_aux(aux: &mut ExtendedWindow) -> Option<(u16, u16)> {
     let gpu = aux.gpu.as_mut()?;
     let (width, height) = aux.pending_resize.take()?;
     gpu.resize(width, height);
@@ -4360,7 +4361,7 @@ fn fit_aux(aux: &mut AuxWindow) -> Option<(u16, u16)> {
 pub(crate) fn reconcile_app_focus(state: &mut State) {
     let focused = app_has_focus(
         state.primary.focused,
-        state.aux.iter().map(|aux| aux.focused),
+        state.extended.iter().map(|aux| aux.focused),
     );
     if focused == state.app_focused {
         return;
@@ -4679,7 +4680,7 @@ fn selection_copy_text(streams: &FairMutex<WindowStreams>) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::{
-        ActivePool, AnchoredCursor, ForceFull, FrameOutcome, Host, Input, MAX_AUX_WINDOWS,
+        ActivePool, AnchoredCursor, ForceFull, FrameOutcome, Host, Input, MAX_EXTENDED_WINDOWS,
         PendingResize, PoolView, PtyWrite, TermEvent, Visibility, WindowIpcEvent,
         WindowOpenVerdict, ZoomRoute, app_has_focus, apply_scale_change, aux_content_hash,
         aux_drag_event, aux_geometry_hash, aux_pool_composite, bell_should_ring,
@@ -6491,7 +6492,7 @@ mod tests {
         FairMutex::new(WindowStreams::new(
             terminal,
             Theme::default(),
-            MAX_AUX_WINDOWS,
+            MAX_EXTENDED_WINDOWS,
         ))
     }
 
@@ -6595,7 +6596,7 @@ mod tests {
 
     #[test]
     fn window_open_is_refused_when_the_id_is_open_or_the_list_is_full() {
-        let full: Vec<u32> = (0..MAX_AUX_WINDOWS as u32).collect();
+        let full: Vec<u32> = (0..MAX_EXTENDED_WINDOWS as u32).collect();
 
         assert!(matches!(
             classify_window_open([7, 9], 4),

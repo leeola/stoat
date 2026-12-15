@@ -15,7 +15,7 @@ pub mod script;
 
 use crate::{
     app::{
-        DEFAULT_TITLE, Host, MAX_AUX_WINDOWS, PtyEvent, State, apply_font_step, earliest,
+        DEFAULT_TITLE, Host, MAX_EXTENDED_WINDOWS, PtyEvent, State, apply_font_step, earliest,
         flush_due_sync_update, grid_pixels, net_font_step, pty_sink, redraw, request_dirty_redraws,
         set_window_title, sync_row_anchor, type_press, update_cell_pixels,
     },
@@ -232,7 +232,7 @@ impl HeadlessSession {
         let streams = Arc::new(FairMutex::new(WindowStreams::new(
             terminal,
             scene.theme,
-            MAX_AUX_WINDOWS,
+            MAX_EXTENDED_WINDOWS,
         )));
 
         let dirty = Arc::new(AtomicBool::new(false));
