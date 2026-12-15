@@ -2056,7 +2056,8 @@ pub fn frame(
     scene.set_lane(OVERLAY_LANE);
 
     for (dock_id, dock) in &ws.docks {
-        if matches!(dock.visibility, DockVisibility::Hidden) {
+        if matches!(dock.visibility, DockVisibility::Hidden) || dock.window != ws.seat.window_name()
+        {
             continue;
         }
         let is_focused = matches!(ws.focus, FocusTarget::Dock(id) if id == dock_id);

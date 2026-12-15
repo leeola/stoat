@@ -15,6 +15,7 @@ use stoat::{
     review_walk::{ReturnRef, ReviewWalk, WalkOrigin, WalkSpan},
     run::RunId,
     test_fixture::{field, open_kit_with_server, resolved},
+    window::MAIN_WINDOW_NAME,
 };
 use stoat_action::Action;
 use stoat_config::Value;
@@ -382,6 +383,7 @@ fn commit_draft_and_the_tray_s_modal_read_the_focused_pane() {
             side: DockSide::Right,
             visibility: DockVisibility::Open { width: 10 },
             default_width: 10,
+            window: MAIN_WINDOW_NAME.to_owned(),
             area: Default::default(),
         });
         ws.focus = FocusTarget::Dock(dock);

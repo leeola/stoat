@@ -38,6 +38,7 @@ use stoat::{
     theme::{TypeRole, scope},
     theme_colors,
     undercurl::UndercurlBatch,
+    window::MAIN_WINDOW_NAME,
     workspace::{Workspace, diff::WorktreeBase},
 };
 use stoat_config::{LineNumbers, MinimapMode, WrapMode};
@@ -2201,6 +2202,7 @@ fn focus_hidden_dock(h: &mut TestHarness) {
         side: DockSide::Right,
         visibility: DockVisibility::Hidden,
         default_width: 30,
+        window: MAIN_WINDOW_NAME.to_owned(),
         area: Default::default(),
     });
     ws.focus = FocusTarget::Dock(dock);

@@ -29,6 +29,7 @@ use stoat::{
     test_harness::{TestHarness, editor},
     theme::{Theme, TypeRole, scope},
     theme_colors::{dim_rgb, style_rgb},
+    window::MAIN_WINDOW_NAME,
     workspace::{self, diff::DiffBase},
 };
 use stoat_action::{DataDiffOpen, DiffFiles, ShowDataView, ShowText, SplitRight};
@@ -2936,6 +2937,7 @@ fn the_data_command_from_a_dock_keeps_the_text_diff() {
         side: DockSide::Left,
         visibility: DockVisibility::Open { width: 20 },
         default_width: 20,
+        window: MAIN_WINDOW_NAME.to_owned(),
         area: Default::default(),
     });
     ws.focus = FocusTarget::Dock(dock);

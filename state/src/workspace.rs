@@ -2944,7 +2944,11 @@ impl Workspace {
             .height
             .saturating_sub(vertical_margin.saturating_mul(2));
 
-        for dock in self.docks.values_mut() {
+        let Self { seat, docks, .. } = self;
+        for dock in docks
+            .values_mut()
+            .filter(|dock| dock.window == seat.window_name())
+        {
             let width = dock.effective_width().min(total_area.width);
             if width == 0 || dock_height == 0 {
                 dock.area = Rect::default();

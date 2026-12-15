@@ -7,6 +7,7 @@ use crate::{
     run::RunId,
     table::{TableId, relation::RelationRef},
     term_session::TermId,
+    window::MAIN_WINDOW_NAME,
 };
 use ratatui::layout::Rect;
 use serde::{Deserialize, Serialize};
@@ -223,6 +224,13 @@ pub struct DockPanel {
     pub side: DockSide,
     pub visibility: DockVisibility,
     pub default_width: u16,
+    /// The name of the window the dock stands in.
+    ///
+    /// Docks belong to the workspace rather than to a layout, so a dock keeps its
+    /// window and the area that window gave it while another window's layout is
+    /// seated. A dock saved without one belongs to the main window.
+    #[serde(default = "main_window_name")]
+    pub window: String,
     #[serde(skip)]
     pub area: Rect,
 }
@@ -235,6 +243,10 @@ impl DockPanel {
             DockVisibility::Hidden => 0,
         }
     }
+}
+
+fn main_window_name() -> String {
+    MAIN_WINDOW_NAME.to_owned()
 }
 
 /// Which of a workspace's focusable panels holds focus.
@@ -1758,6 +1770,7 @@ pub(crate) fn persisted_docks(docks: &SlotMap<DockId, DockPanel>) -> SlotMap<Doc
             side: _,
             visibility: _,
             default_width: _,
+            window: _,
             area,
         } = dock;
         *area = Rect::default();
@@ -1967,6 +1980,7 @@ mod tests {
             side: DockSide::Right,
             visibility: DockVisibility::Open { width: 30 },
             default_width: 30,
+            window: MAIN_WINDOW_NAME.to_owned(),
             area: Rect::new(90, 0, 30, 40),
         });
 
@@ -2006,6 +2020,16 @@ mod tests {
             (0, 0),
             "both navigation histories read empty",
         );
+    }
+
+    /// A dock saved without a window stands in the main window.
+    #[test]
+    fn a_dock_saved_without_a_window_belongs_to_main() {
+        let dock: DockPanel = ron::from_str(
+            "(view: Label(\"d\"), side: Right, visibility: Open(width: 30), default_width: 30)",
+        )
+        .expect("a dock without a window parses");
+        assert_eq!(dock.window, "main");
     }
 
     #[test]

@@ -24,6 +24,7 @@ use stoat::{
         pane::{focused_staged_label, muted_tint, name_segments, repo_segments},
     },
     term_session::TermId,
+    window::MAIN_WINDOW_NAME,
     workspace::diff::{DIFF_SETTLE, RepoStatus, WorktreeBase},
 };
 use stoat_action::{
@@ -2613,6 +2614,7 @@ fn the_overlay_bar_names_an_open_picker() {
         side: DockSide::Right,
         visibility: DockVisibility::Hidden,
         default_width: 30,
+        window: MAIN_WINDOW_NAME.to_owned(),
         area: Rect::default(),
     });
     ws.focus = FocusTarget::Dock(dock);
@@ -2753,6 +2755,7 @@ fn the_tab_bar_names_the_diff_layouts_over_a_diff() {
         side: DockSide::Right,
         visibility: DockVisibility::Hidden,
         default_width: 30,
+        window: MAIN_WINDOW_NAME.to_owned(),
         area: Rect::default(),
     });
     ws.focus = FocusTarget::Dock(dock);

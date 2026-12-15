@@ -29,6 +29,7 @@ use stoat::{
     review_walk::{ReturnRef, ReviewWalk},
     run::CmdId,
     test_fixture::{mouse_event, open_scratch_file},
+    window::MAIN_WINDOW_NAME,
     workspace::Workspace,
 };
 use stoat_action::{
@@ -371,6 +372,7 @@ fn mouse_routes_to_focused_dock_when_focus_is_dock() {
         side: DockSide::Right,
         visibility: DockVisibility::Open { width: 30 },
         default_width: 30,
+        window: MAIN_WINDOW_NAME.to_owned(),
         area: Rect::new(50, 0, 30, 24),
     });
     h.stoat.active_workspace_mut().focus = FocusTarget::Dock(dock_id);

@@ -31,6 +31,7 @@ use stoat::{
     test_fixture::mouse_event,
     test_harness::{TestHarness, editor, keys},
     view_lifecycle,
+    window::MAIN_WINDOW_NAME,
     workspace::Workspace,
 };
 use stoat_action::Action;
@@ -1805,6 +1806,7 @@ fn a_focused_dock_takes_no_mode_from_the_changes_view() {
         side: DockSide::Right,
         visibility: DockVisibility::Hidden,
         default_width: 30,
+        window: MAIN_WINDOW_NAME.to_owned(),
         area: Default::default(),
     });
     ws.focus = FocusTarget::Dock(dock);

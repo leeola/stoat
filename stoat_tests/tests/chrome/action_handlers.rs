@@ -13,6 +13,7 @@ use stoat::{
     selection::SelectionsCollection,
     test_harness::{draw_type_at_full_cell, editor, keys, stoat},
     view_lifecycle::scratch_editor_view,
+    window::MAIN_WINDOW_NAME,
 };
 use stoat_action::{
     Action, CloseOtherPanes, ClosePane, DetachPane, FloatToggle, FocusLeft, FocusPane, FocusRight,
@@ -713,6 +714,7 @@ fn move_with_a_dock_focused_reports() {
         side: DockSide::Left,
         visibility: DockVisibility::Open { width: 20 },
         default_width: 20,
+        window: MAIN_WINDOW_NAME.to_owned(),
         area: Default::default(),
     });
     ws.focus = FocusTarget::Dock(dock);
@@ -964,6 +966,7 @@ fn a_directional_focus_from_a_float_stays_on_the_float() {
             side,
             visibility: DockVisibility::Open { width: 20 },
             default_width: 20,
+            window: MAIN_WINDOW_NAME.to_owned(),
             area: Default::default(),
         });
     }
@@ -1048,6 +1051,7 @@ fn float_toggle_reports_on_a_detached_pane_and_a_dock() {
         side: DockSide::Left,
         visibility: DockVisibility::Open { width: 20 },
         default_width: 20,
+        window: MAIN_WINDOW_NAME.to_owned(),
         area: Default::default(),
     });
     ws.focus = FocusTarget::Dock(dock);

@@ -1186,6 +1186,7 @@ mod tests {
         review_walk::{ReturnRef, ReviewWalk, WalkOrigin, WalkStash},
         selection::SelectionsCollection,
         table::relation::RelationRef,
+        window::MAIN_WINDOW_NAME,
         workspace::{LayoutSlot, diff::RevOrigin},
     };
     use std::{
@@ -2638,6 +2639,7 @@ mod tests {
             side: DockSide::Right,
             visibility: DockVisibility::Open { width: 40 },
             default_width: 40,
+            window: MAIN_WINDOW_NAME.to_owned(),
             area: Default::default(),
         });
         let _ = dock_id;
@@ -2734,6 +2736,7 @@ mod tests {
             side: DockSide::Right,
             visibility: DockVisibility::Open { width: 40 },
             default_width: 40,
+            window: MAIN_WINDOW_NAME.to_owned(),
             area: Default::default(),
         });
 

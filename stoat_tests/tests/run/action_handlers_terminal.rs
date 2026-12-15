@@ -6,6 +6,7 @@ use stoat::{
     pane::{DockVisibility, View},
     term_session::TermId,
     test_fixture::action_handlers_terminal::args,
+    window::MAIN_WINDOW_NAME,
 };
 use stoat_action::SplitNewRight;
 
@@ -327,6 +328,7 @@ fn show_in_a_dock(stoat: &mut Stoat, term: TermId) {
         side: DockSide::Right,
         visibility: DockVisibility::Hidden,
         default_width: 30,
+        window: MAIN_WINDOW_NAME.to_owned(),
         area: Default::default(),
     });
 }

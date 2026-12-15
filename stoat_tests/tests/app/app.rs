@@ -83,7 +83,7 @@ use stoat::{
     },
     ui::StoattyPeer,
     undercurl::UnderlineKind,
-    window::WindowId,
+    window::{MAIN_WINDOW_NAME, WindowId},
     workspace::{Workspace, WorkspaceId, WorkspaceUid, diff::DiffBase},
 };
 use stoat_action::OpenFile;
@@ -4598,6 +4598,7 @@ fn a_dock_held_agent_survives_shell_exit() {
         side: DockSide::Right,
         visibility: DockVisibility::Hidden,
         default_width: 30,
+        window: MAIN_WINDOW_NAME.to_owned(),
         area: Default::default(),
     });
 
@@ -4765,6 +4766,7 @@ fn hidden_term_output_advances_state_without_a_repaint() {
         side: DockSide::Right,
         visibility: DockVisibility::Hidden,
         default_width: 30,
+        window: MAIN_WINDOW_NAME.to_owned(),
         area: Rect::new(0, 0, 0, 0),
     });
 
@@ -5849,6 +5851,7 @@ fn a_click_away_rests_a_run_commits_diff_changes_or_docked_view() {
             side: DockSide::Right,
             visibility: DockVisibility::Hidden,
             default_width: 30,
+            window: MAIN_WINDOW_NAME.to_owned(),
             area: Default::default(),
         });
         ws.focus = FocusTarget::Dock(id);

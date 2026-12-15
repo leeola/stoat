@@ -13,12 +13,13 @@ use stoat::{
     commit_list::CommitListId,
     diff_changes::DiffChangesId,
     editor_state::EditorId,
-    pane::{Axis, DockPanel, DockSide, DockVisibility, FocusTarget, View},
+    pane::{Axis, DockId, DockPanel, DockSide, DockVisibility, FocusTarget, View},
     run::RunId,
     term_session::{TermId, ViewLocation},
     test_fixture::{fake_term_session, table::SALES_CSV},
     test_harness::TestHarness,
     theme::scope,
+    window::MAIN_WINDOW_NAME,
     workspace::{BridgeWaiter, LayoutSlot, ParseJob, TabConflictMark, Workspace},
 };
 use stoat_action::{Conflict, NewTab, OpenRun};
@@ -144,6 +145,7 @@ fn focused_editor_follows_a_dock() {
         side: DockSide::Left,
         visibility: DockVisibility::Open { width: 20 },
         default_width: 20,
+        window: MAIN_WINDOW_NAME.to_owned(),
         area: Default::default(),
     });
     assert_eq!(ws.focused_editor(), None, "the focused pane shows a label");
@@ -577,6 +579,75 @@ fn view_location_reads_the_tabs_under_a_window_seat() {
         ),
         (Some(ViewLocation::Pane { tab: 0, pane }), None),
     );
+}
+
+/// Insert a right dock of window `w2`, lay the workspace out at 120 by 40
+/// with the main window's layout seated and again with `w2`'s, and return
+/// the dock with the area each layout left it.
+fn lay_out_a_w2_dock(h: &mut TestHarness) -> (DockId, [Rect; 2]) {
+    let executor = h.stoat.executor.clone();
+    let ws = h.stoat.active_workspace_mut();
+    let dock = ws.docks.insert(DockPanel {
+        view: View::Label("dock".into()),
+        side: DockSide::Right,
+        visibility: DockVisibility::Open { width: 30 },
+        default_width: 30,
+        window: "w2".to_owned(),
+        area: Rect::default(),
+    });
+    let area = Rect::new(0, 0, 120, 40);
+
+    ws.layout(area);
+    let main_seated = ws.docks[dock].area;
+    ws.seat_layout(w2(), &executor);
+    ws.layout(area);
+
+    (dock, [main_seated, ws.docks[dock].area])
+}
+
+/// A dock lays out only while its own window's layout is seated.
+#[test]
+fn a_dock_lays_out_only_in_its_own_window() {
+    let mut h = TestHarness::with_size(120, 40);
+
+    let (_, areas) = lay_out_a_w2_dock(&mut h);
+
+    assert_eq!(areas, [Rect::default(), Rect::new(90, 1, 30, 38)]);
+}
+
+/// A layout of another window leaves a dock the area its own window gave it.
+#[test]
+fn a_dock_of_another_window_keeps_its_area() {
+    let mut h = TestHarness::with_size(120, 40);
+    let (dock, _) = lay_out_a_w2_dock(&mut h);
+    let executor = h.stoat.executor.clone();
+    let ws = h.stoat.active_workspace_mut();
+
+    ws.seat_layout(LayoutSlot::Main, &executor);
+    ws.layout(Rect::new(0, 0, 60, 20));
+
+    assert_eq!(ws.docks[dock].area, Rect::new(90, 1, 30, 38));
+}
+
+/// A dock paints its border in its own window and nothing in another, though
+/// it keeps the area its own window gave it.
+#[test]
+fn a_dock_paints_only_in_its_own_window() {
+    let mut h = TestHarness::with_size(120, 40);
+    let (dock, _) = lay_out_a_w2_dock(&mut h);
+    let corner = |h: &mut TestHarness| {
+        h.snapshot();
+        let area = h.stoat.active_workspace().docks[dock].area;
+        h.rendered_buffer()[(area.x, area.y)].symbol().to_owned()
+    };
+    let in_w2 = corner(&mut h);
+    let executor = h.stoat.executor.clone();
+
+    h.stoat
+        .active_workspace_mut()
+        .seat_layout(LayoutSlot::Main, &executor);
+
+    assert_eq!([in_w2, corner(&mut h)], ["\u{250c}", " "]);
 }
 
 #[test]

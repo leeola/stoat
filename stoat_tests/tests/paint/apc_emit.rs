@@ -19,6 +19,7 @@ use stoat::{
     render::TypeScale,
     term_session::TermId,
     test_fixture::fake_term_session,
+    window::MAIN_WINDOW_NAME,
     workspace::{Workspace, diff},
 };
 use stoat_config::{DataOpen, LineNumbers, WrapMode};
@@ -2520,6 +2521,7 @@ fn an_open_dock_clears_to_the_surface_over_a_chrome_ground() {
         side: DockSide::Right,
         visibility: DockVisibility::Open { width: 30 },
         default_width: 30,
+        window: MAIN_WINDOW_NAME.to_owned(),
         area: Rect::default(),
     });
     let size = h.stoat.size();

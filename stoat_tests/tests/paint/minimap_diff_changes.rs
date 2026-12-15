@@ -29,6 +29,7 @@ use stoat::{
     },
     test_harness::TestHarness,
     theme::Theme,
+    window::MAIN_WINDOW_NAME,
     workspace::{Workspace, diff::WorktreeBase},
 };
 use stoat_config::MinimapMode;
@@ -1429,6 +1430,7 @@ fn a_changes_view_keeps_its_thumb_while_a_dock_holds_focus() {
                 side: DockSide::Right,
                 visibility: DockVisibility::Hidden,
                 default_width: 30,
+                window: MAIN_WINDOW_NAME.to_owned(),
                 area: Default::default(),
             });
             ws.focus = FocusTarget::Dock(dock);

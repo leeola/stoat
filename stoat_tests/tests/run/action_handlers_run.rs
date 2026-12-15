@@ -24,6 +24,7 @@ use stoat::{
     test_harness::{CmdHandle, TestHarness, editor},
     theme::scope,
     theme_colors::style_rgb,
+    window::MAIN_WINDOW_NAME,
     workspace::Workspace,
 };
 use stoatty_protocol::{command, command::Command};
@@ -1634,6 +1635,7 @@ fn dock(view: View) -> DockPanel {
         side: DockSide::Right,
         visibility: DockVisibility::Open { width: 10 },
         default_width: 10,
+        window: MAIN_WINDOW_NAME.to_owned(),
         area: Default::default(),
     }
 }

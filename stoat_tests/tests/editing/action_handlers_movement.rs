@@ -25,6 +25,7 @@ use stoat::{
         editor::{focused_buffer_path, focused_cursor_point, focused_head_row, place_cursor},
         stoat,
     },
+    window::MAIN_WINDOW_NAME,
     workspace::diff::{ChangeDir, ChangeUnit, DiffBase, WorktreeBase},
 };
 use stoat_action::{
@@ -363,6 +364,7 @@ fn a_file_hop_that_lands_after_a_dock_takes_the_focus_opens_nothing() {
         side: DockSide::Right,
         visibility: DockVisibility::Open { width: 10 },
         default_width: 10,
+        window: MAIN_WINDOW_NAME.to_owned(),
         area: Default::default(),
     });
     ws.focus = FocusTarget::Dock(dock);

@@ -20,6 +20,7 @@ use stoat::{
     test_harness::TestHarness,
     theme::scope,
     user_command::run::{CommandEvent, LoadedCli, load_cli},
+    window::MAIN_WINDOW_NAME,
 };
 use stoat_host::{FakeShell, FakeShellInvocation};
 
@@ -398,6 +399,7 @@ fn a_run_pane_command_leaves_the_focus_in_a_dock() {
         side: DockSide::Right,
         visibility: DockVisibility::Open { width: 10 },
         default_width: 10,
+        window: MAIN_WINDOW_NAME.to_owned(),
         area: Default::default(),
     });
     ws.focus = FocusTarget::Dock(dock);
@@ -1094,6 +1096,7 @@ fn a_locations_run_with_a_dock_in_focus_goes_on_a_worker() {
         side: DockSide::Right,
         visibility: DockVisibility::Open { width: 10 },
         default_width: 10,
+        window: MAIN_WINDOW_NAME.to_owned(),
         area: Default::default(),
     });
     ws.focus = FocusTarget::Dock(dock);
