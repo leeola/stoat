@@ -8,6 +8,7 @@ use stoatty_term::{
     grid::{Grid, Rgb},
     term::Damage,
 };
+use winit::event::MouseButton;
 
 /// The wire id of the primary window, which no `window_open` frame opens.
 pub(crate) const PRIMARY_WINDOW: u32 = 0;
@@ -163,6 +164,39 @@ pub(crate) struct Screen {
     /// The grid each terminal pool was last reported at over the window socket,
     /// by pool id, so a frame reports only a grid that moved.
     pub(crate) reported_pool_grids: BTreeMap<u32, (usize, usize)>,
+    /// Unspent vertical wheel travel in physical pixels, accumulated from
+    /// high-resolution `PixelDelta` events until it reaches a whole cell so a
+    /// trackpad scrolls scrollback smoothly without losing sub-line motion.
+    pub(crate) wheel_pixels: f64,
+    /// The grid cell `(col, row)` under the pointer, tracked from `CursorMoved`,
+    /// so a mouse-reporting app receives wheel reports at the pointer position.
+    pub(crate) pointer_cell: (usize, usize),
+    /// The SGR code (0 left, 1 middle, 2 right) of the button currently held,
+    /// or `None` when none is, tracked from `MouseInput` so a drag-motion report
+    /// can encode which button is being dragged.
+    pub(crate) pressed_button: Option<u8>,
+    /// The pool a held button's press landed in, a terminal pool or one that
+    /// asked for pixels, and the pool cell last reported for it, or `None`
+    /// outside such a gesture.
+    ///
+    /// The drag and the release ride the window socket too, so no SGR report
+    /// of the gesture reaches the child.
+    pub(crate) pool_gesture: Option<(u32, (usize, usize))>,
+    /// The physical pixel position of the pointer, tracked from `CursorMoved`,
+    /// so a press in a terminal pool names the pool's cell under it.
+    pub(crate) pointer_pixels: (f64, f64),
+    /// The side button held down in this window, or `None` when none is.
+    ///
+    /// A focus loss sends its release, because a release after the focus moves
+    /// reaches the window that took the focus, and the program reads a press
+    /// with no release as a button still held.
+    pub(crate) held_side_button: Option<MouseButton>,
+    /// Whether the pointer sits in the right half of its cell, tracked from
+    /// `CursorMoved` so a native grid selection anchors on the correct edge.
+    pub(crate) pointer_side_right: bool,
+    /// True while a stoatty-native grid selection is being dragged, so
+    /// `CursorMoved` extends it and the left release copies and clears it.
+    pub(crate) native_drag: bool,
 }
 
 impl Screen {
@@ -208,6 +242,14 @@ impl Screen {
             pool_frame: PoolFrame::default(),
             damage_spares: Vec::new(),
             reported_pool_grids: BTreeMap::new(),
+            wheel_pixels: 0.0,
+            pointer_cell: (0, 0),
+            pressed_button: None,
+            pool_gesture: None,
+            pointer_pixels: (0.0, 0.0),
+            held_side_button: None,
+            pointer_side_right: false,
+            native_drag: false,
         }
     }
 }

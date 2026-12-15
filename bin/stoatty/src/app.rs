@@ -745,39 +745,6 @@ pub(crate) struct State {
     /// would queue for a reader that is not there, so the combo goes back to
     /// stepping the font.
     window_client_connected: Arc<AtomicBool>,
-    /// Unspent vertical wheel travel in physical pixels, accumulated from
-    /// high-resolution `PixelDelta` events until it reaches a whole cell so a
-    /// trackpad scrolls scrollback smoothly without losing sub-line motion.
-    wheel_pixels: f64,
-    /// The grid cell `(col, row)` under the pointer, tracked from `CursorMoved`,
-    /// so a mouse-reporting app receives wheel reports at the pointer position.
-    pointer_cell: (usize, usize),
-    /// The SGR code (0 left, 1 middle, 2 right) of the button currently held,
-    /// or `None` when none is, tracked from `MouseInput` so a drag-motion report
-    /// can encode which button is being dragged.
-    pressed_button: Option<u8>,
-    /// The pool a held button's press landed in, a terminal pool or one that
-    /// asked for pixels, and the pool cell last reported for it, or `None`
-    /// outside such a gesture.
-    ///
-    /// The drag and the release ride the window socket too, so no SGR report
-    /// of the gesture reaches the child.
-    pool_gesture: Option<(u32, (usize, usize))>,
-    /// The physical pixel position of the pointer, tracked from `CursorMoved`,
-    /// so a press in a terminal pool names the pool's cell under it.
-    pointer_pixels: (f64, f64),
-    /// The side button held down in this window, or `None` when none is.
-    ///
-    /// A focus loss sends its release, because a release after the focus moves
-    /// reaches the window that took the focus, and the program reads a press
-    /// with no release as a button still held.
-    held_side_button: Option<MouseButton>,
-    /// Whether the pointer sits in the right half of its cell, tracked from
-    /// `CursorMoved` so a native grid selection anchors on the correct edge.
-    pointer_side_right: bool,
-    /// True while a stoatty-native grid selection is being dragged, so
-    /// `CursorMoved` extends it and the left release copies and clears it.
-    native_drag: bool,
     /// The OS clipboard handle, opened lazily on the first copy and kept alive
     /// so selection ownership persists between copies. `None` until the first
     /// copy, and reset to `None` after a failed copy so the next one reopens
@@ -847,14 +814,6 @@ impl State {
             _window_socket: window_socket,
             window_event_tx,
             window_client_connected,
-            wheel_pixels: 0.0,
-            pointer_cell: (0, 0),
-            pressed_button: None,
-            pool_gesture: None,
-            pointer_pixels: (0.0, 0.0),
-            held_side_button: None,
-            pointer_side_right: false,
-            native_drag: false,
             clipboard: None,
             #[cfg(feature = "perf")]
             show_perf_hud: false,
@@ -1547,11 +1506,11 @@ impl ApplicationHandler<PtyEvent> for App {
                     // Regaining focus clears any pending attention request, e.g.
                     // a dock bounce a bell raised while the window was in back.
                     state.primary.window.request_user_attention(None);
-                } else if let Some(button) = state.held_side_button.take()
+                } else if let Some(button) = state.primary.held_side_button.take()
                     && let Some(event) = side_button_event(
                         button,
                         false,
-                        state.pointer_cell,
+                        state.primary.pointer_cell,
                         modifier_bits(state.modifiers),
                     )
                 {
@@ -1749,7 +1708,7 @@ impl ApplicationHandler<PtyEvent> for App {
                     state.window_client_connected.load(Ordering::Relaxed),
                     mouse_reporting(state),
                 ) {
-                    let (col, row) = state.pointer_cell;
+                    let (col, row) = state.primary.pointer_cell;
                     send_window_event(
                         state,
                         WindowIpcEvent::Wheel {
@@ -1765,7 +1724,7 @@ impl ApplicationHandler<PtyEvent> for App {
                     return;
                 }
 
-                let lines = wheel_lines(delta, &mut state.wheel_pixels, cell_height);
+                let lines = wheel_lines(delta, &mut state.primary.wheel_pixels, cell_height);
                 if lines != 0 {
                     let moved = Input {
                         terminal: &state.terminal,
@@ -1773,7 +1732,7 @@ impl ApplicationHandler<PtyEvent> for App {
                     }
                     .wheel(
                         lines,
-                        state.pointer_cell,
+                        state.primary.pointer_cell,
                         state.modifiers.shift_key(),
                         sgr_modifier_bits(state.modifiers),
                     );
@@ -1790,9 +1749,9 @@ impl ApplicationHandler<PtyEvent> for App {
                 let cell_size =
                     render::cell_size(state.font_size, state.primary.scale_factor as f32);
                 let layout = state.primary.gpu.grid_layout();
-                let previous = state.pointer_cell;
-                let previous_side = state.pointer_side_right;
-                state.pointer_cell = risen_cell_at(
+                let previous = state.primary.pointer_cell;
+                let previous_side = state.primary.pointer_side_right;
+                state.primary.pointer_cell = risen_cell_at(
                     position.x,
                     position.y,
                     cell_size,
@@ -1800,20 +1759,23 @@ impl ApplicationHandler<PtyEvent> for App {
                     &state.primary.grid,
                     state.primary.scale_factor as f32,
                 );
-                state.pointer_pixels = (position.x, position.y);
-                state.pointer_side_right = position.x
-                    - state.pointer_cell.0 as f64 * cell_size[0] as f64
+                state.primary.pointer_pixels = (position.x, position.y);
+                state.primary.pointer_side_right = position.x
+                    - state.primary.pointer_cell.0 as f64 * cell_size[0] as f64
                     > cell_size[0] as f64 / 2.0;
 
                 // A native grid selection extends as the pointer crosses a cell
                 // or cell-half boundary, and owns the pointer until release.
-                if state.native_drag {
-                    if state.pointer_cell != previous || state.pointer_side_right != previous_side {
-                        let (col, row) = state.pointer_cell;
-                        state
-                            .terminal
-                            .lock()
-                            .update_selection(row, col, state.pointer_side_right);
+                if state.primary.native_drag {
+                    if state.primary.pointer_cell != previous
+                        || state.primary.pointer_side_right != previous_side
+                    {
+                        let (col, row) = state.primary.pointer_cell;
+                        state.terminal.lock().update_selection(
+                            row,
+                            col,
+                            state.primary.pointer_side_right,
+                        );
                         state.primary.window.request_redraw();
                     }
                     return;
@@ -1823,8 +1785,8 @@ impl ApplicationHandler<PtyEvent> for App {
                 // which moves inside one grid cell, so it goes ahead of the
                 // crossing gate below. A pool that reports pixels keeps to the
                 // crossings, as pool_drag_reports rules.
-                if let Some((pool, held)) = state.pool_gesture {
-                    let crossed = state.pointer_cell != previous;
+                if let Some((pool, held)) = state.primary.pool_gesture {
+                    let crossed = state.primary.pointer_cell != previous;
                     let cell = state
                         .primary
                         .pool_frame
@@ -1834,20 +1796,20 @@ impl ApplicationHandler<PtyEvent> for App {
                         .map(|view| (view, pointer_pool_cell(state, view)))
                         .filter(|&(view, cell)| pool_drag_reports(view, held, cell, crossed))
                         .map(|(_, cell)| cell);
-                    let button = state.pressed_button.and_then(ipc_button_for_code);
+                    let button = state.primary.pressed_button.and_then(ipc_button_for_code);
                     if let (Some(cell), Some(button)) = (cell, button) {
-                        state.pool_gesture = Some((pool, cell));
+                        state.primary.pool_gesture = Some((pool, cell));
                         let mods = modifier_bits(state.modifiers);
                         let kind = MouseKind::Drag(button);
                         send_window_event(
                             state,
-                            pool_mouse_event(pool, kind, state.pointer_cell, cell, mods),
+                            pool_mouse_event(pool, kind, state.primary.pointer_cell, cell, mods),
                         );
                     }
                     return;
                 }
 
-                if state.pointer_cell == previous {
+                if state.primary.pointer_cell == previous {
                     return;
                 }
 
@@ -1856,8 +1818,8 @@ impl ApplicationHandler<PtyEvent> for App {
                     pty: &mut state.pty,
                 }
                 .motion(
-                    state.pointer_cell,
-                    state.pressed_button,
+                    state.primary.pointer_cell,
+                    state.primary.pressed_button,
                     sgr_modifier_bits(state.modifiers),
                 );
             },
@@ -1874,12 +1836,12 @@ impl ApplicationHandler<PtyEvent> for App {
                     if let Some(event) = side_button_event(
                         button,
                         pressed,
-                        state.pointer_cell,
+                        state.primary.pointer_cell,
                         modifier_bits(state.modifiers),
                     ) {
                         send_window_event(state, event);
                     }
-                    state.held_side_button = pressed.then_some(button);
+                    state.primary.held_side_button = pressed.then_some(button);
                     return;
                 }
 
@@ -1890,7 +1852,7 @@ impl ApplicationHandler<PtyEvent> for App {
                     _ => return,
                 };
                 let pressed = element_state == ElementState::Pressed;
-                state.pressed_button = pressed.then_some(code);
+                state.primary.pressed_button = pressed.then_some(code);
                 let sgr = {
                     let terminal = state.terminal.lock();
                     terminal.mouse_mode() && terminal.sgr_mouse()
@@ -1900,7 +1862,7 @@ impl ApplicationHandler<PtyEvent> for App {
                 // pixel pool on the window socket, whatever the modifiers. It
                 // goes ahead of the native selection, which takes a release with
                 // shift held.
-                if !pressed && let Some((pool, held)) = state.pool_gesture.take() {
+                if !pressed && let Some((pool, held)) = state.primary.pool_gesture.take() {
                     let cell = state
                         .primary
                         .pool_frame
@@ -1913,7 +1875,7 @@ impl ApplicationHandler<PtyEvent> for App {
                         let kind = MouseKind::Release(button);
                         send_window_event(
                             state,
-                            pool_mouse_event(pool, kind, state.pointer_cell, cell, mods),
+                            pool_mouse_event(pool, kind, state.primary.pointer_cell, cell, mods),
                         );
                     }
                     return;
@@ -1923,15 +1885,16 @@ impl ApplicationHandler<PtyEvent> for App {
                 // is not SGR-reporting, or always on shift (the escape from a
                 // mouse-capturing app). Otherwise the press is reported below.
                 if code == 0 && (!sgr || state.modifiers.shift_key()) {
-                    let (col, row) = state.pointer_cell;
+                    let (col, row) = state.primary.pointer_cell;
                     if pressed {
-                        state
-                            .terminal
-                            .lock()
-                            .start_selection(row, col, state.pointer_side_right);
-                        state.native_drag = true;
-                    } else if state.native_drag {
-                        state.native_drag = false;
+                        state.terminal.lock().start_selection(
+                            row,
+                            col,
+                            state.primary.pointer_side_right,
+                        );
+                        state.primary.native_drag = true;
+                    } else if state.primary.native_drag {
+                        state.primary.native_drag = false;
                         // Copy on release but keep the selection highlighted, so
                         // Cmd-C can re-copy and the highlight does not flash away.
                         // It is cleared on supersession by a new drag, typing, or
@@ -1949,23 +1912,25 @@ impl ApplicationHandler<PtyEvent> for App {
                 // which only this side knows, so the gesture rides the window
                 // socket in place of an SGR report until its release.
                 if sgr && pressed {
-                    let press =
-                        pointer_pool_at(&state.primary.pool_frame.pools, state.pointer_cell)
-                            .map(|view| (view.id, pointer_pool_cell(state, view)));
+                    let press = pointer_pool_at(
+                        &state.primary.pool_frame.pools,
+                        state.primary.pointer_cell,
+                    )
+                    .map(|view| (view.id, pointer_pool_cell(state, view)));
                     if let (Some((pool, cell)), Some(button)) = (press, ipc_button(button)) {
-                        state.pool_gesture = Some((pool, cell));
+                        state.primary.pool_gesture = Some((pool, cell));
                         let mods = modifier_bits(state.modifiers);
                         let kind = MouseKind::Press(button);
                         send_window_event(
                             state,
-                            pool_mouse_event(pool, kind, state.pointer_cell, cell, mods),
+                            pool_mouse_event(pool, kind, state.primary.pointer_cell, cell, mods),
                         );
                         return;
                     }
                 }
 
                 if sgr {
-                    let (col, row) = state.pointer_cell;
+                    let (col, row) = state.primary.pointer_cell;
                     let mods = sgr_modifier_bits(state.modifiers);
                     let _ = state
                         .pty
@@ -2531,7 +2496,7 @@ fn pool_pixels(pool: &PoolView, x: f64, y: f64, ui_cell: [f32; 2]) -> (usize, us
 /// terminal font sizes, as [`gesture_cell`] names it.
 fn pointer_pool_cell(state: &State, view: &PoolView) -> (usize, usize) {
     let scale = state.primary.scale_factor as f32;
-    let (x, y) = state.pointer_pixels;
+    let (x, y) = state.primary.pointer_pixels;
     gesture_cell(
         view,
         x,
