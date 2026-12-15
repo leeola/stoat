@@ -985,6 +985,41 @@ fn a_directional_focus_from_a_float_stays_on_the_float() {
     );
 }
 
+/// A directional focus off the layout's edge reaches the seated window's dock
+/// on that side and passes over the docks of another window, which come first
+/// in the workspace's dock order.
+#[test]
+fn a_directional_focus_skips_the_docks_of_another_window() {
+    let mut stoat = stoat();
+    let insert_docks = |stoat: &mut Stoat, window: &str| {
+        [DockSide::Left, DockSide::Right].map(|side| {
+            stoat.active_workspace_mut().docks.insert(DockPanel {
+                view: View::Label("dock".into()),
+                side,
+                visibility: DockVisibility::Open { width: 20 },
+                default_width: 20,
+                window: window.to_owned(),
+                area: Default::default(),
+            })
+        })
+    };
+    insert_docks(&mut stoat, "w2");
+    let seated = insert_docks(&mut stoat, MAIN_WINDOW_NAME);
+    let focus_after = |stoat: &mut Stoat, action: &dyn Action| {
+        stoat.active_workspace_mut().focus = FocusTarget::SplitPane;
+        dispatch(stoat, action);
+        stoat.active_workspace().focus
+    };
+
+    assert_eq!(
+        [
+            focus_after(&mut stoat, &FocusLeft),
+            focus_after(&mut stoat, &FocusRight)
+        ],
+        seated.map(FocusTarget::Dock),
+    );
+}
+
 /// `FloatToggle` lifts the focused split pane onto a Medium plate over the
 /// layout, keeping the focus on it, and a second press docks it back to the
 /// right of the split pane that stayed.

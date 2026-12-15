@@ -681,14 +681,18 @@ pub(super) fn focus_direction(stoat: &mut Stoat, direction: Direction) {
             if !ws.panes.focus_direction(Direction::Right) =>
         {
             if let Some((dock_id, _)) = ws.docks.iter().find(|(_, d)| {
-                d.side == DockSide::Right && !matches!(d.visibility, DockVisibility::Hidden)
+                d.side == DockSide::Right
+                    && !matches!(d.visibility, DockVisibility::Hidden)
+                    && d.window == ws.seat.window_name()
             }) {
                 ws.focus = FocusTarget::Dock(dock_id);
             }
         },
         (FocusTarget::SplitPane, Direction::Left) if !ws.panes.focus_direction(Direction::Left) => {
             if let Some((dock_id, _)) = ws.docks.iter().find(|(_, d)| {
-                d.side == DockSide::Left && !matches!(d.visibility, DockVisibility::Hidden)
+                d.side == DockSide::Left
+                    && !matches!(d.visibility, DockVisibility::Hidden)
+                    && d.window == ws.seat.window_name()
             }) {
                 ws.focus = FocusTarget::Dock(dock_id);
             }

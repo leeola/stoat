@@ -23,14 +23,14 @@ use stoat::{
         editor_screen_to_offset, focus_at, handle_hover, handle_mouse_scroll,
         translate_mouse_to_focused,
     },
-    pane::{FocusTarget, View},
+    pane::{DockPanel, DockSide, DockVisibility, FocusTarget, View},
     rebase::RebasePause,
     render::modal_surfaces::boxed_modal_surfaces,
     review_walk::{ReturnRef, ReviewWalk},
     run::CmdId,
     test_fixture::{mouse_event, open_scratch_file},
     window::MAIN_WINDOW_NAME,
-    workspace::Workspace,
+    workspace::{LayoutSlot, Workspace},
 };
 use stoat_action::{
     Action, ActionKind, Conflict, ConflictNextFile, ConflictPickOurs, ConflictPickTheirs, MoveDown,
@@ -378,6 +378,33 @@ fn mouse_routes_to_focused_dock_when_focus_is_dock() {
     h.stoat.active_workspace_mut().focus = FocusTarget::Dock(dock_id);
     let translated = translate_mouse_to_focused(&h.stoat, 60, 7);
     assert_eq!(translated, Some((10, 7)));
+}
+
+/// A press where the seated layout has no pane passes over a dock of another
+/// window, which keeps the area its own window gave it but paints only there.
+#[test]
+fn a_press_skips_a_dock_of_another_window() {
+    let mut h = stoat::test_harness::TestHarness::with_size(120, 40);
+    let executor = h.stoat.executor.clone();
+    let ws = h.stoat.active_workspace_mut();
+    let dock = ws.docks.insert(DockPanel {
+        view: View::Label("dock".into()),
+        side: DockSide::Right,
+        visibility: DockVisibility::Open { width: 30 },
+        default_width: 30,
+        window: "w2".to_owned(),
+        area: Rect::default(),
+    });
+
+    ws.seat_layout(LayoutSlot::Window("w2".to_owned()), &executor);
+    ws.layout(Rect::new(0, 0, 120, 40));
+    ws.seat_layout(LayoutSlot::Main, &executor);
+    ws.layout(Rect::new(0, 0, 60, 20));
+    let area = ws.docks[dock].area;
+
+    left_press(&mut h, area.x + 1, area.y + 1);
+
+    assert_eq!(h.stoat.active_workspace().focus, FocusTarget::SplitPane);
 }
 
 #[test]

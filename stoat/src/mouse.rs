@@ -3091,8 +3091,10 @@ pub fn translate_mouse_to_focused(stoat: &Stoat, column: u16, row: u16) -> Optio
 ///
 /// Floats are tested first, the topmost first, over their whole box, since a
 /// float covers the split panes under it. Split panes are tested next, then
-/// docks. Returns `None` for a point in a divider gap or over no panel. A
-/// hidden dock has a zero-width `area`, so it never matches. Unlike
+/// the docks of the window whose layout is seated. A dock of another window
+/// keeps the area its own window gave it but paints only there, so it never
+/// matches. Returns `None` for a point in a divider gap or over no panel. A
+/// hidden dock has a zero-width `area`, so it never matches either. Unlike
 /// [`FocusTarget`], the pane hit carries the id of the pane actually under the
 /// cursor, which is not necessarily the focused one.
 fn target_at(stoat: &Stoat, column: u16, row: u16) -> Option<PanelHit> {
@@ -3108,7 +3110,7 @@ fn target_at(stoat: &Stoat, column: u16, row: u16) -> Option<PanelHit> {
     }
     ws.docks
         .iter()
-        .find(|(_, dock)| dock.area.contains(pos))
+        .find(|(_, dock)| dock.window == ws.seat.window_name() && dock.area.contains(pos))
         .map(|(id, _)| PanelHit::Dock(id))
 }
 
