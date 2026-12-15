@@ -82,19 +82,25 @@ fn a_file_that_fails_to_read_is_read_once_while_its_pane_shows_it() {
         "the file is read once, however many frames draw",
     );
     assert_eq!(
-        h.stoat.images.pending.keys().collect::<Vec<_>>(),
+        h.stoat
+            .surface
+            .ledger
+            .images
+            .pending
+            .keys()
+            .collect::<Vec<_>>(),
         Vec::<&PathBuf>::new(),
         "no read is in flight once the first has landed",
     );
     assert_eq!(
-        h.stoat.images.failed,
+        h.stoat.surface.ledger.images.failed,
         HashSet::from([PathBuf::from("/repo/cut.png")]),
     );
 
     open(&mut h, "a.txt");
     emit_images(&mut h.stoat);
     assert_eq!(
-        h.stoat.images.failed,
+        h.stoat.surface.ledger.images.failed,
         HashSet::new(),
         "the failure goes with the pane"
     );

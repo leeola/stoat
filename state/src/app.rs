@@ -1320,13 +1320,6 @@ pub struct Stoat {
     /// workspace active, cleared by the ssh session's `reconnect_when_ready` once
     /// the terminal report lets the handoff run.
     pub remote_pending: bool,
-    /// Images this session has transmitted to the terminal, and where each one
-    /// currently sits.
-    ///
-    /// Held for the session because the protocol has no way to ask the terminal
-    /// what it already holds. An editor that forgot would re-transmit a file on
-    /// every frame that shows it.
-    pub images: crate::image_emit::ImageRuntime,
     /// Carries [`Surface::cell_pixels`] from the ui thread, which owns the tty this
     /// is read from.
     pub cell_pixels_rx: UnboundedReceiver<Option<(u16, u16)>>,
@@ -2896,7 +2889,6 @@ impl Stoat {
             attached_rx,
             terminal_reported: false,
             remote_pending: false,
-            images: crate::image_emit::ImageRuntime::default(),
             cell_pixels_rx,
             window_ipc_connected: false,
             zoom_claimed: false,

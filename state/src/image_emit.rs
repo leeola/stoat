@@ -144,6 +144,8 @@ pub fn emit_images(stoat: &mut Stoat) {
 
     let wanted = wanted_images(stoat);
     stoat
+        .surface
+        .ledger
         .images
         .failed
         .retain(|path| wanted.iter().any(|(wanted, ..)| wanted == path));
@@ -151,14 +153,17 @@ pub fn emit_images(stoat: &mut Stoat) {
 
     let mut batch = drain_transmits(stoat);
     let desired = placements(stoat, &wanted, cell_px);
-    batch.extend(placement_batch(&desired, &stoat.images.placed));
-    stoat.images.forget_freed(&desired);
+    batch.extend(placement_batch(
+        &desired,
+        &stoat.surface.ledger.images.placed,
+    ));
+    stoat.surface.ledger.images.forget_freed(&desired);
 
     if !batch.is_empty() {
         let _ = apc_tx.send(batch);
     }
 
-    stoat.images.placed = desired
+    stoat.surface.ledger.images.placed = desired
         .into_iter()
         .map(|placement| ((placement.image, placement.placement), placement))
         .collect();
@@ -173,12 +178,12 @@ pub fn emit_drop_all_images(stoat: &Stoat) {
     let Some(apc_tx) = stoat.apc_tx.clone().filter(|_| stoat.stoatty) else {
         return;
     };
-    if stoat.images.sent.is_empty() {
+    if stoat.surface.ledger.images.sent.is_empty() {
         return;
     }
 
     let mut batch = Vec::new();
-    for sent in stoat.images.sent.values() {
+    for sent in stoat.surface.ledger.images.sent.values() {
         delete_image_into(&mut batch, sent.id);
     }
     let _ = apc_tx.send(batch);
@@ -218,12 +223,14 @@ fn start_transmits(
     for (path, px, rect, _) in wanted {
         let target = fit_pixels(*px, (rect.width, rect.height), cell_px);
         if target == (0, 0)
-            || stoat.images.pending.contains_key(path)
-            || stoat.images.failed.contains(path)
+            || stoat.surface.ledger.images.pending.contains_key(path)
+            || stoat.surface.ledger.images.failed.contains(path)
         {
             continue;
         }
         let sent_fits = stoat
+            .surface
+            .ledger
             .images
             .sent
             .get(path)
@@ -244,7 +251,7 @@ fn start_transmits(
                 redraw.notify_one();
             })
         };
-        stoat.images.pending.insert(
+        stoat.surface.ledger.images.pending.insert(
             path.clone(),
             PendingTransmit {
                 result,
@@ -264,6 +271,8 @@ fn start_transmits(
 /// once no pane wants the path.
 fn drain_transmits(stoat: &mut Stoat) -> Vec<u8> {
     let ready: Vec<(PathBuf, Vec<u8>, (u32, u32))> = stoat
+        .surface
+        .ledger
         .images
         .pending
         .iter()
@@ -279,9 +288,9 @@ fn drain_transmits(stoat: &mut Stoat) -> Vec<u8> {
 
     let mut batch = Vec::new();
     for (path, png, px) in ready {
-        stoat.images.pending.remove(&path);
+        stoat.surface.ledger.images.pending.remove(&path);
         if png.is_empty() {
-            stoat.images.failed.insert(path);
+            stoat.surface.ledger.images.failed.insert(path);
             continue;
         }
 
@@ -289,9 +298,14 @@ fn drain_transmits(stoat: &mut Stoat) -> Vec<u8> {
         // replaces the record, so the same frame's placement diff deletes the
         // old id with its pixels and places the new one. No frame between the
         // two shows nothing.
-        stoat.images.next_id += 1;
-        let id = stoat.images.next_id;
-        stoat.images.sent.insert(path, SentImage { id, px });
+        stoat.surface.ledger.images.next_id += 1;
+        let id = stoat.surface.ledger.images.next_id;
+        stoat
+            .surface
+            .ledger
+            .images
+            .sent
+            .insert(path, SentImage { id, px });
         transmit_into(&mut batch, id, &png);
     }
     batch
@@ -306,7 +320,7 @@ fn placements(
     wanted
         .iter()
         .filter_map(|(path, px, rect, placement)| {
-            let image = stoat.images.sent.get(path)?.id;
+            let image = stoat.surface.ledger.images.sent.get(path)?.id;
             let (cols, rows, col_off, row_off) = fit_cells(*px, (rect.width, rect.height), cell_px);
             (cols > 0 && rows > 0).then_some(Placement {
                 image,

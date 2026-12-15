@@ -2,6 +2,7 @@
 //! paints.
 
 use crate::{
+    image_emit::ImageRuntime,
     jobs::TraySpan,
     pane::PaneId,
     pane_cache::PaneCacheEntry,
@@ -122,4 +123,11 @@ pub struct EmitLedger {
     /// on any anchored pool that glides. So the emit releases this pool once its
     /// pane is no longer the focused editor. `None` when no pool holds one.
     pub pool_cursor_holder: Option<u32>,
+    /// Images this session has transmitted to the terminal, and where each one
+    /// currently sits.
+    ///
+    /// Held for the session because the protocol has no way to ask the terminal
+    /// what it already holds. An editor that forgot would re-transmit a file on
+    /// every frame that shows it.
+    pub images: ImageRuntime,
 }

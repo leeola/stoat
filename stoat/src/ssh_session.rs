@@ -30,7 +30,7 @@ use stoatty_protocol::command::{MinimapDropCommand, encode_minimap_drop_into, en
 /// declared to, so an attach calls this without checking.
 pub fn retire_terminal_state(stoat: &mut Stoat) {
     crate::image_emit::emit_drop_all_images(stoat);
-    stoat.images.forget();
+    stoat.surface.ledger.images.forget();
 
     let mut out = Vec::new();
     stoat.surface.ledger.smooth_scroll.drop_all(&mut out);
