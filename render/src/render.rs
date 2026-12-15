@@ -1632,6 +1632,7 @@ pub fn frame(
             .flatten()
             .is_some_and(|(id, pane)| Some(id) != overlay_pane && pane.area == hold.rect);
         let current = stoat
+            .surface
             .pane_cache
             .get(&hold.pane)
             .is_some_and(|entry| entry.is_held_by(&hold));
@@ -1753,11 +1754,11 @@ pub fn frame(
             _ => None,
         };
         let damaged = terminal
-            .zip(stoat.pane_cache.get(&(workspace, id)))
+            .zip(stoat.surface.pane_cache.get(&(workspace, id)))
             .map(|(agent, entry)| agent.term.damaged_rows_since(entry.generation));
         if let Some(key) = key
             && !matches!(damaged, Some(None))
-            && let Some(entry) = stoat.pane_cache.get_mut(&(workspace, id))
+            && let Some(entry) = stoat.surface.pane_cache.get_mut(&(workspace, id))
             && entry.key == Some(key)
         {
             entry.replay(buf, scene, undercurls, hold.is_none());
@@ -1809,7 +1810,7 @@ pub fn frame(
         if let Some(key) = key {
             let content = pane.area;
             let generation = terminal.map_or(0, |agent| agent.term.generation());
-            let entry = stoat.pane_cache.entry((workspace, id)).or_default();
+            let entry = stoat.surface.pane_cache.entry((workspace, id)).or_default();
             if entry.capture_into(key, content, buf, scene, undercurls, mark, tick, generation) {
                 stoat.pane_captures += 1;
                 frame_holds.push(entry.hold((workspace, id)));
@@ -1827,6 +1828,7 @@ pub fn frame(
         .flat_map(|tree| tree.split_pane_ids())
         .collect();
     stoat
+        .surface
         .pane_cache
         .retain(|(ws_id, pane_id), _| *ws_id == workspace && live.contains(pane_id));
 

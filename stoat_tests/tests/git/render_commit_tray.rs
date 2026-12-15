@@ -594,7 +594,7 @@ fn a_pane_too_short_for_the_tray_gives_the_message_every_row() {
 #[test]
 fn another_pane_on_another_buffer_draws_no_tray() {
     let mut h = tray_harness(false);
-    h.stoat.pane_cache.clear();
+    h.stoat.surface.pane_cache.clear();
     h.stoat.render();
     let ws = h.stoat.active_workspace();
     let split = ws.panes.split_pane_ids()[0];

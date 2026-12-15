@@ -47,7 +47,6 @@ use crate::{
         emit::{self},
     },
     pane::{DockId, DockVisibility, FocusTarget, NodeId, PaneId, Placement, View},
-    pane_cache::PaneCacheEntry,
     pending_chord::{FindKind, LastMotion, MarkRequest, SurroundReplaceStage, TextobjectMode},
     picker::{DisplayCache, RowMetrics},
     pool_state::{HeldStackPage, PoolOwner, TerminalPage, WindowPage},
@@ -2580,18 +2579,6 @@ pub struct Stoat {
     /// of whether the theme itself moved and is hashed into the pooled page
     /// versions.
     pub paint_generation: u64,
-    /// Each editor pane's last paint, replayed while its key holds.
-    ///
-    /// Keyed by pane so a split's panes cache independently, and by workspace
-    /// because a pane key comes from a per-workspace map: two workspaces can
-    /// name one key, and a split at the same rect in each would replay the
-    /// other's cells.
-    ///
-    /// Swept after every paint down to the panes the active workspace holds. A
-    /// pane id never returns, so an entry left behind would hold one pane's
-    /// cells for the process. A switch back to another workspace repaints its
-    /// panes once.
-    pub pane_cache: std::collections::HashMap<(WorkspaceId, PaneId), PaneCacheEntry>,
     /// How many panes this session has actually painted, as opposed to
     /// replayed.
     ///
@@ -3189,7 +3176,6 @@ impl Stoat {
             walkthrough_runs_opened: 0,
             theme_epoch: 0,
             paint_generation: 0,
-            pane_cache: std::collections::HashMap::new(),
             pane_paints: 0,
             pane_captures: 0,
             pane_replays_held: 0,

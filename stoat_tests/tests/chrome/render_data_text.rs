@@ -3088,7 +3088,7 @@ fn a_caret_move_in_a_hosted_query_repaints_its_head() {
     let steady = frame(&mut h);
     h.type_keys("h");
     let moved = frame(&mut h);
-    h.stoat.pane_cache.clear();
+    h.stoat.surface.pane_cache.clear();
     let repainted = frame(&mut h);
 
     assert_ne!(steady.1, repainted.1, "the move draws the caret elsewhere");
@@ -3113,7 +3113,7 @@ fn a_refusal_landing_under_newer_text_repaints_the_head() {
     h.settle();
     let landed = frame(&mut h);
     let head = focused_editor(&h).head_px;
-    h.stoat.pane_cache.clear();
+    h.stoat.surface.pane_cache.clear();
     let repainted = frame(&mut h);
 
     assert_eq!(head, 86, "the landed head keeps the refusal's row");
@@ -3136,7 +3136,7 @@ fn records_coming_to_share_a_line_repaint_the_head() {
         ws.tables[id].flat = true;
     }
     let flat = frame(&mut h);
-    h.stoat.pane_cache.clear();
+    h.stoat.surface.pane_cache.clear();
     let repainted = frame(&mut h);
 
     assert_ne!(steady.1, repainted.1, "the flat head draws other words");
@@ -3679,7 +3679,7 @@ fn a_pooled_page_carries_the_query_notes() {
         editor.query_marks = Some(Arc::new(layer));
     }
     let moved = frame(&mut h);
-    h.stoat.pane_cache.clear();
+    h.stoat.surface.pane_cache.clear();
     let repainted = frame(&mut h);
 
     assert_eq!(

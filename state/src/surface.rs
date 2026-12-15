@@ -1,9 +1,12 @@
 //! What one window's frame records, which `Stoat` keeps for the window it
 //! paints.
 
-use crate::{jobs::TraySpan, undercurl::UndercurlBatch};
+use crate::{
+    jobs::TraySpan, pane::PaneId, pane_cache::PaneCacheEntry, undercurl::UndercurlBatch,
+    workspace::WorkspaceId,
+};
 use ratatui::layout::Rect;
-use std::ops::Range;
+use std::{collections::HashMap, ops::Range};
 use stoat_widgets::ApcScene;
 
 /// What a frame records about the window it draws.
@@ -43,4 +46,16 @@ pub struct Surface {
     /// on the frame. Reused across frames like [`Self::apc_scene`], down to each
     /// span's cell record, so a steady frame allocates nothing here.
     pub pending_undercurls: UndercurlBatch,
+    /// Each editor pane's last paint, replayed while its key holds.
+    ///
+    /// Keyed by pane so a split's panes cache independently, and by workspace
+    /// because a pane key comes from a per-workspace map: two workspaces can
+    /// name one key, and a split at the same rect in each would replay the
+    /// other's cells.
+    ///
+    /// Swept after every paint down to the panes the active workspace holds. A
+    /// pane id never returns, so an entry left behind would hold one pane's
+    /// cells for the process. A switch back to another workspace repaints its
+    /// panes once.
+    pub pane_cache: HashMap<(WorkspaceId, PaneId), PaneCacheEntry>,
 }

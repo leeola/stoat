@@ -2162,7 +2162,7 @@ fn the_first_paint_after_a_reload_matches_a_steady_paint() {
     let _ = h.stoat.render();
 
     let first = reload_file(&mut h, "b.txt", &with_mid_lines(1));
-    h.stoat.pane_cache.clear();
+    h.stoat.surface.pane_cache.clear();
 
     assert_eq!(first, h.stoat.render());
 }
@@ -2184,7 +2184,7 @@ fn a_move_back_after_a_reload_paints_the_rows_there() {
 
     with_stack(&mut h, |state, _| state.scroll = scroll);
     let moved_back = h.stoat.render();
-    h.stoat.pane_cache.clear();
+    h.stoat.surface.pane_cache.clear();
 
     assert_eq!(moved_back, h.stoat.render());
 }

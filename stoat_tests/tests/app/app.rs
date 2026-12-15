@@ -7055,7 +7055,7 @@ fn a_replayed_pane_paints_what_repainting_it_would() {
         "the edited pane painted and the other replayed",
     );
 
-    h.stoat.pane_cache.clear();
+    h.stoat.surface.pane_cache.clear();
     let painted_before = h.stoat.pane_paints;
     let repainted = frame_output(&mut h);
     assert_eq!(
@@ -7087,7 +7087,7 @@ fn a_replayed_pane_keeps_a_dotted_undercurl() {
     let replayed = frame_output(&mut h).2;
     let painted = h.stoat.pane_paints - painted_before;
 
-    h.stoat.pane_cache.clear();
+    h.stoat.surface.pane_cache.clear();
     let repainted = frame_output(&mut h).2;
     let styles: Vec<_> = repainted.iter().map(|span| span.4).collect();
 
@@ -7201,7 +7201,7 @@ fn a_replayed_terminal_pane_paints_what_repainting_it_would() {
     let replayed = h.stoat.render();
     let paints = h.stoat.pane_paints - painted_before;
 
-    h.stoat.pane_cache.clear();
+    h.stoat.surface.pane_cache.clear();
     assert_eq!(
         (paints, replayed),
         (1, h.stoat.render()),
@@ -7220,7 +7220,7 @@ fn a_replayed_terminal_pane_paints_what_repainting_it_would() {
 fn a_terminal_replay_paints_only_the_damaged_rows() {
     let mut h = stoat::test_harness::TestHarness::default();
     let term_id = focused_terminal_pane(&mut h, b"one\r\ntwo\r\nthree");
-    h.stoat.pane_cache.clear();
+    h.stoat.surface.pane_cache.clear();
     let _ = h.stoat.render();
     let (buf, mut holds) = paint_held(&mut h);
     for hold in &mut holds {
@@ -7623,7 +7623,7 @@ fn a_held_screen_row_leaves_no_capture_under_the_scroll_it_moved() {
     }
     let replayed = frame_output(&mut h);
 
-    h.stoat.pane_cache.clear();
+    h.stoat.surface.pane_cache.clear();
     let repainted = frame_output(&mut h);
     assert_eq!(
         (held != before, &replayed.0),
@@ -7681,7 +7681,7 @@ fn a_replayed_pane_keeps_its_content_lane_beside_the_status_lane() {
         "the other pane replayed"
     );
 
-    h.stoat.pane_cache.clear();
+    h.stoat.surface.pane_cache.clear();
     let repainted = pane_lanes(&mut h);
 
     assert!(
@@ -7907,7 +7907,7 @@ fn a_status_row_change_replays_the_focused_pane_content() {
             "{change} moves the status row and replays both panes' content"
         );
 
-        h.stoat.pane_cache.clear();
+        h.stoat.surface.pane_cache.clear();
         let repainted = frame_output(&mut h);
         assert_eq!(replayed.0, repainted.0, "{change}: the cells match");
         assert_eq!(replayed.1, repainted.1, "{change}: the scene bytes match");
@@ -7946,7 +7946,7 @@ fn a_spinner_tick_replays_the_focused_pane_content() {
         "the tick draws a frame that moves the status row and replays the content"
     );
 
-    h.stoat.pane_cache.clear();
+    h.stoat.surface.pane_cache.clear();
     let repainted = frame_output(&mut h);
     assert_eq!(ticked.0, repainted.0, "the cells match");
     assert_eq!(ticked.1, repainted.1, "the scene bytes match");
@@ -8048,7 +8048,7 @@ fn a_replayed_changes_view_paints_what_repainting_it_would() {
     let replayed_lanes = split_lanes(&h);
     let replay_paints = h.stoat.pane_paints - painted_before;
 
-    h.stoat.pane_cache.clear();
+    h.stoat.surface.pane_cache.clear();
     let repainted = frame_output(&mut h);
     assert_eq!(replay_paints, 0, "the status message replays the content");
     assert_eq!(replayed.0, repainted.0, "the cells match");
@@ -8118,7 +8118,7 @@ fn a_step_inside_the_window_replays_and_records_the_cursor() {
     action_handlers::dispatch(&mut h.stoat, &stoat_action::DiffChangesNext);
     let _ = h.stoat.render();
     let replayed = (h.stoat.pane_paints - painted, stack_cursor(&mut h));
-    h.stoat.pane_cache.clear();
+    h.stoat.surface.pane_cache.clear();
     let _ = h.stoat.render();
     let repainted = stack_cursor(&mut h);
     assert_eq!(
@@ -8214,7 +8214,7 @@ fn a_replay_with_the_focused_excerpt_scrolled_off_leaves_its_cursor() {
     h.stoat.pending_message = Some("saved".to_owned());
     let _ = h.stoat.render();
     let replayed = (h.stoat.pane_paints - painted, stack_cursor(&mut h));
-    h.stoat.pane_cache.clear();
+    h.stoat.surface.pane_cache.clear();
     let _ = h.stoat.render();
     assert_eq!(
         replayed,
@@ -8266,7 +8266,7 @@ fn a_cursor_follow_leaves_no_capture_under_the_scroll_it_moved() {
 
     changes_state(&mut h).scroll = before;
     let replayed = frame_output(&mut h);
-    h.stoat.pane_cache.clear();
+    h.stoat.surface.pane_cache.clear();
     let repainted = frame_output(&mut h);
     assert_eq!(
         (followed != before, &replayed.0),
@@ -8298,7 +8298,7 @@ fn a_cursor_under_the_pinned_header_leaves_no_capture_under_the_scroll() {
     let (paints, uncovered) = (h.stoat.pane_paints - painted, changes_state(&mut h).scroll);
     changes_state(&mut h).scroll = first;
     let replayed = (frame_output(&mut h), stack_cursor(&mut h));
-    h.stoat.pane_cache.clear();
+    h.stoat.surface.pane_cache.clear();
     let repainted = frame_output(&mut h);
     assert_eq!(
         (paints, uncovered, &replayed.0.0, replayed.1),
@@ -8325,7 +8325,7 @@ fn a_held_stack_row_leaves_no_capture_under_the_scroll_it_moved() {
     let held = changes_state(&mut h).scroll;
     changes_state(&mut h).scroll = before;
     let replayed = (frame_output(&mut h), stack_cursor(&mut h));
-    h.stoat.pane_cache.clear();
+    h.stoat.surface.pane_cache.clear();
     let repainted = frame_output(&mut h);
     assert_eq!(
         (held != before, &replayed.0.0, replayed.1),
@@ -8768,7 +8768,7 @@ fn a_badge_over_the_status_row_replays_the_content_above_it() {
         "the badge moves the status row, and the right pane's content replays",
     );
 
-    h.stoat.pane_cache.clear();
+    h.stoat.surface.pane_cache.clear();
     let repainted = frame_output(&mut h);
     assert_eq!(raised.0, repainted.0, "the cells match");
     assert_eq!(raised.1, repainted.1, "the scene bytes match");
@@ -8837,7 +8837,7 @@ fn a_replayed_diff_pane_paints_what_repainting_it_would() {
         "the edited pane painted and the diff pane replayed",
     );
 
-    h.stoat.pane_cache.clear();
+    h.stoat.surface.pane_cache.clear();
     let painted_before = h.stoat.pane_paints;
     let repainted = frame_output(&mut h);
     assert_eq!(
@@ -8880,7 +8880,7 @@ fn a_dial_turn_repaints_an_unfocused_diff_pane() {
     );
 
     let replayed = frame_output(&mut h);
-    h.stoat.pane_cache.clear();
+    h.stoat.surface.pane_cache.clear();
     let repainted = frame_output(&mut h);
     assert_eq!(replayed.0, repainted.0, "the cells match");
     assert_eq!(replayed.1, repainted.1, "the scene bytes match");
@@ -9159,6 +9159,7 @@ fn each_input_that_moves_reaches_the_key() {
         };
         let before = h
             .stoat
+            .surface
             .pane_cache
             .get(&(h.stoat.active_workspace, unfocused))
             .expect("the unfocused pane cached its paint")
@@ -9170,6 +9171,7 @@ fn each_input_that_moves_reaches_the_key() {
 
         let after = h
             .stoat
+            .surface
             .pane_cache
             .get(&(h.stoat.active_workspace, unfocused))
             .expect("and cached it again")
@@ -9202,6 +9204,7 @@ fn a_publish_for_another_file_leaves_a_panes_key_alone() {
     };
     let before = h
         .stoat
+        .surface
         .pane_cache
         .get(&(h.stoat.active_workspace, pane))
         .expect("cached paint")
@@ -9219,6 +9222,7 @@ fn a_publish_for_another_file_leaves_a_panes_key_alone() {
     assert_eq!(
         before,
         h.stoat
+            .surface
             .pane_cache
             .get(&(h.stoat.active_workspace, pane))
             .expect("cached again")
@@ -9247,7 +9251,10 @@ fn closing_a_split_drops_its_cached_paint() {
         (workspace, unfocused)
     };
     assert!(
-        h.stoat.pane_cache.contains_key(&(workspace, unfocused)),
+        h.stoat
+            .surface
+            .pane_cache
+            .contains_key(&(workspace, unfocused)),
         "the unfocused pane cached its paint",
     );
 
@@ -9267,7 +9274,10 @@ fn closing_a_split_drops_its_cached_paint() {
     );
 
     assert!(
-        !h.stoat.pane_cache.contains_key(&(workspace, unfocused)),
+        !h.stoat
+            .surface
+            .pane_cache
+            .contains_key(&(workspace, unfocused)),
         "and the close takes it rather than leaving it for the process",
     );
 }
