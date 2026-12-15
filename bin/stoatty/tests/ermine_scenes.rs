@@ -5343,6 +5343,131 @@ fn the_json_tree_draws_its_columns_and_switch() {
     expect_checks(&shot, &mut home, &checks, "json_tree");
 }
 
+/// The RON tree draws its root row, its fields one level in past the flat
+/// lead, and its chips and variant in the colors board StructFormats draws
+/// `theme.ron` in.
+///
+/// `:table` opens the tree under a one-line query, so the body's top is y 114
+/// and the inner left x 15. The flat tree's 8 px lead and its gaps put the
+/// path column at x 31 and the value column at x 467. The root row `$` takes
+/// y 114 to 131, and tree row i the 18 px from y 132 + 18 i. `jjl` opens
+/// `Island` and `jjjl` opens `Overlay`, so rows 2, 4, and 9 are `Island`, its
+/// `shadow`, and `gutter`.
+///
+/// The root row and row 2 carry a `struct` chip, row 4 an `enum` chip, and
+/// row 9 a `tuple` chip, each in its tag's tint, as [`chip_at`] reads them.
+/// The lead and the 24 px left of the fields' level hold only the base over
+/// rows 0 and 1, and the open mark of row 1, `panels`, inks from x 47, one
+/// level in.
+/// Row 4's value `Tucked` draws in the variant's yellow, and its note
+/// `unit variant` right of it in the muted gray.
+#[test]
+fn the_ron_tree_draws_its_root_tags_and_flat_lead() {
+    let mut home = support::scratch_home();
+    let shot = tree_frame(
+        home.path(),
+        "theme.ron",
+        (132, SELECT),
+        "jjl<Settle>jjjl<Settle>",
+    );
+    let row = |i: u32| 132 + 18 * i;
+
+    let yellow = |[r, g, b]: [u8; 3]| r > b.saturating_add(60) && g > b.saturating_add(40);
+    let value = (467, row(4), 200, 18);
+    let note = last_column_where(&shot, value, yellow).map(|x| (x + 1, row(4), 666 - x, 18));
+
+    let checks = [
+        (
+            "the root row's struct chip",
+            chip_at(&shot, 114, TINT_SPECIAL),
+        ),
+        ("Island's struct chip", chip_at(&shot, row(2), TINT_SPECIAL)),
+        ("shadow's enum chip", chip_at(&shot, row(4), TINT_FILTER)),
+        ("gutter's tuple chip", chip_at(&shot, row(9), TINT_INTERNAL)),
+        (
+            "the lead on the base",
+            pixels_of(&shot, (15, row(0), 8, 36), BASE) == 8 * 36,
+        ),
+        (
+            "the base left of the fields' level",
+            pixels_of(&shot, (23, row(0), 24, 36), BASE) == 24 * 36,
+        ),
+        (
+            "panels' open mark from x 47",
+            pixels_where(&shot, (47, row(1), 9, 18), inked) > 0,
+        ),
+        ("Tucked in the variant's yellow", note.is_some()),
+        (
+            "its note in the muted gray",
+            note.is_some_and(|band| muted_ink_in(&shot, band)),
+        ),
+    ];
+    expect_checks(&shot, &mut home, &checks, "ron_tree");
+}
+
+/// The YAML tree draws each document as a top row with no root row over it,
+/// with the chips and the parts of values board StructFormats draws for
+/// `ci.yaml`.
+///
+/// `:table` opens the tree under a one-line query, and a stream has no root
+/// row, so tree row i takes the 18 px from y 114 + 18 i. `jl`, `jjjl`, and
+/// `jl` open `defaults`, `jobs`, and `test`, so rows 0 and 11 are the two
+/// documents, row 1 `defaults`, row 6 the merge key `<<`, and row 9 `run`.
+///
+/// The documents' `doc` chips draw on the overlay surface, and the chips of
+/// the anchor and the alias in the internal tint, as [`chip_at`] reads them.
+/// A document's row stands at no indent, so its open mark inks left of x 47,
+/// where row 1's path starts one level in. The merge key's value and its note
+/// draw in the muted gray. Row 9's string draws in the green, and its comment
+/// `# all crates` right of it in the quiet gray.
+#[test]
+fn the_yaml_tree_draws_its_documents_with_no_root_row() {
+    let mut home = support::scratch_home();
+    let shot = tree_frame(
+        home.path(),
+        "ci.yaml",
+        (114, TABLE_CURSOR_ROW),
+        "jl<Settle>jjjl<Settle>jl<Settle>",
+    );
+    let row = |i: u32| 114 + 18 * i;
+
+    let green = |[r, g, b]: [u8; 3]| g > r.saturating_add(30) && g > b.saturating_add(30);
+    let value = (467, row(9), 250, 18);
+    let comment = last_column_where(&shot, value, green).map(|x| (x + 1, row(9), 300, 18));
+    let quiet = QUIET_NOTE.into_iter().max().expect("a color has channels");
+
+    let checks = [
+        ("the first document's chip", chip_at(&shot, row(0), OVERLAY)),
+        (
+            "the second document's chip",
+            chip_at(&shot, row(11), OVERLAY),
+        ),
+        ("the anchor's chip", chip_at(&shot, row(1), TINT_INTERNAL)),
+        ("the alias's chip", chip_at(&shot, row(6), TINT_INTERNAL)),
+        (
+            "the first document's open mark left of x 47",
+            pixels_where(&shot, (15, row(0), 32, 18), inked) > 0,
+        ),
+        (
+            "the base left of x 47 on row 1",
+            pixels_of(&shot, (15, row(1), 32, 18), BASE) == 32 * 18,
+        ),
+        (
+            "the merge key's value and note in the muted gray",
+            muted_ink_in(&shot, (467, row(6), 250, 18)),
+        ),
+        ("run's string in the green", comment.is_some()),
+        (
+            "its comment in the quiet gray",
+            comment.is_some_and(|band| {
+                pixels_where(&shot, band, quiet_ink) > 0
+                    && (quiet - 13..=quiet).contains(&brightest(&shot, band))
+            }),
+        ),
+    ];
+    expect_checks(&shot, &mut home, &checks, "yaml_tree");
+}
+
 /// The data-diff fixture's csv diffs as two grids, its HEAD rows in the left
 /// half and its working rows in the right, as board TableDiff draws them.
 ///
@@ -6855,6 +6980,27 @@ fn table_frame(home: &Path, fixture: &str, file: &str, keys: &str) -> Snapshot {
     session.snapshot().expect("a snapshot")
 }
 
+/// The frame the `data-view` scene settles on with the tree of `file` open
+/// under a one-line query, once the tree's rows land and `keys` play.
+///
+/// `:table` opens the tree, whose rows land from a run as a table's do, so
+/// the scene waits for `fill` on the tree's first row, the 18 pixel rows from
+/// `first`, where the cursor opens. The cursor's row takes the cursor's fill,
+/// or [`SELECT`] when a Path Column reads it, as one does each field of a RON
+/// struct. The session ends before this returns, as in [`settled_frame`].
+fn tree_frame(home: &Path, file: &str, (first, fill): (u32, [u8; 3]), keys: &str) -> Snapshot {
+    let mut session = spawn_settled(home, "data-view", file);
+    play(&mut session, ":table<Enter>");
+    wait_for_color(
+        &mut session,
+        (15, first, 1410, 18),
+        fill,
+        "the tree's first row",
+    );
+    play(&mut session, keys);
+    session.snapshot().expect("a snapshot")
+}
+
 /// The frame the `data-view` scene settles on with `file` open as Structured
 /// Text, once its parse lands and `keys` play.
 ///
@@ -6951,6 +7097,37 @@ fn view_format_frame(home: &Path, file: &str, rows: u32, keys: &str) -> Snapshot
 fn quiet_ink([r, g, b]: [u8; 3]) -> bool {
     let (high, low) = (r.max(g).max(b), r.min(g).min(b));
     high > 70 && high - low < 24
+}
+
+/// Whether `rect` of `shot` holds ink of [`MUTED`] and no pixel brighter.
+///
+/// A run at the caption size covers few pixels whole, so its ink is any gray
+/// brighter than the brightest channel of [`QUIET_NOTE`], which a quiet run
+/// never passes. No pixel passes the brightest channel of [`MUTED`], so a run
+/// in the text color fails.
+fn muted_ink_in(shot: &Snapshot, rect: PixelRect) -> bool {
+    let [quiet, muted] =
+        [QUIET_NOTE, MUTED].map(|color| color.into_iter().max().expect("a color has channels"));
+    let gray = |[r, g, b]: [u8; 3]| {
+        let (high, low) = (r.max(g).max(b), r.min(g).min(b));
+        high > quiet && high - low < 24
+    };
+    pixels_where(shot, rect, gray) > 0 && brightest(shot, rect) <= muted
+}
+
+/// Whether the pixel tree row from pixel row `top` of `shot` carries a chip
+/// of `tint` in its path column, x 31 to 280.
+///
+/// A chip is a box 14 px tall, 2 px under its row's top, so `tint` fills
+/// exactly the pixel rows from `top + 2` to `top + 15`. The narrowest box,
+/// the `doc` chip's, keeps 278 pixels of its tint around its word, so a chip
+/// shows at least 250 of them.
+fn chip_at(shot: &Snapshot, top: u32, tint: [u8; 3]) -> bool {
+    let rows: Vec<u32> = (top..top + 18)
+        .filter(|&y| pixels_of(shot, (31, y, 250, 1), tint) > 0)
+        .collect();
+    rows == (top + 2..top + 16).collect::<Vec<u32>>()
+        && pixels_of(shot, (31, top + 2, 250, 14), tint) >= 250
 }
 
 /// Whether `pixel` is inked in a data file's text rows, by a glyph or the
@@ -7546,6 +7723,18 @@ fn pixels_where(
         })
         .filter(|&rgb| pred(rgb))
         .count()
+}
+
+/// The rightmost pixel column of `rect` in `shot` that holds a pixel whose
+/// `[red, green, blue]` passes `pred`, or `None` when no pixel does.
+fn last_column_where(
+    shot: &Snapshot,
+    (x, y, width, height): PixelRect,
+    pred: impl Fn([u8; 3]) -> bool,
+) -> Option<u32> {
+    (x..x + width)
+        .rev()
+        .find(|&col| pixels_where(shot, (col, y, 1, height), &pred) > 0)
 }
 
 /// The pixels of `rect` in `shot` that draw a diff strip's text, within 6 of

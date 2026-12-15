@@ -25,7 +25,9 @@ use std::{
     io::{self, Write},
     path::{Path, PathBuf},
 };
-use stoat_state::test_fixture::table::{SALES_HEAD, SALES_WORK, SETTINGS_HEAD, SETTINGS_WORK};
+use stoat_state::test_fixture::table::{
+    FORMATS_RON, FORMATS_YAML, SALES_HEAD, SALES_WORK, SETTINGS_HEAD, SETTINGS_WORK,
+};
 
 mod walkthrough;
 
@@ -508,36 +510,19 @@ const DATA_VIEW_ORDERS_JSON: &str = r#"[
 ]
 "#;
 
-/// The RON the `data-view` fixture commits, a struct with a nested map and a
-/// list.
-const DATA_VIEW_THEME_RON: &str = r##"Theme(
-    name: "ermine_night",
-    inherits: Some("default_dark"),
-    palette: {
-        "base": "#17191e",
-        "green": "#8fd18a",
-        "yellow": "#e8bd6a",
-    },
-    ramp: ["#4f5a6e", "#5d79a8", "#a9c8ff"],
-)
-"##;
+/// The RON the `data-view` fixture commits, the StructFormats board's
+/// `theme.ron`.
+///
+/// The state's tests read the same text, so the fixture's tree and theirs
+/// hold the board's rows.
+const DATA_VIEW_THEME_RON: &str = FORMATS_RON;
 
-/// The YAML the `data-view` fixture commits, a CI workflow with nested
-/// mappings and a sequence of steps.
-const DATA_VIEW_CI_YAML: &str = "\
-name: ci
-on:
-  push:
-    branches: [main]
-jobs:
-  test:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - run: cargo fmt --check
-      - run: cargo clippy --workspace
-      - run: cargo test --workspace
-";
+/// The YAML the `data-view` fixture commits, the StructFormats board's
+/// `ci.yaml`.
+///
+/// The state's tests read the same text, so the fixture's tree and theirs
+/// hold the board's rows.
+const DATA_VIEW_CI_YAML: &str = FORMATS_YAML;
 
 /// The settings file of the StructTextErrors board, which the `data-view`
 /// fixture commits. It breaks JSON nine times and holds one comment.
@@ -942,12 +927,13 @@ pub enum FixtureError {
 /// - `data-view`: one commit of the Data View boards' files. `data/sales.csv` is a header and 59
 ///   orders, so its Text runs 60 lines, and `data/sales.csv.gz` holds the same text under gzip.
 ///   `orders.json`, `theme.ron`, and `ci.yaml` are Structured Text, and so are the six board files
-///   beside the csv. `data/stoat.json` breaks JSON nine times, and `data/shapes.json` holds
-///   escapes, an integer above 2^53, a value nested five deep, and a list of 250 items that opens
-///   folded. `data/response.json`, `data/minified.json`, and `data/min.json` each hold one line of
-///   minified JSON, so each opens in View Format. `data/settings.jsonc` holds commented settings
-///   whose keys a sort moves. The csv opens as the table grid, and the chord that flips it to Text
-///   shows the header strip over its text.
+///   beside the csv. `theme.ron` and `ci.yaml` are the StructFormats board's two files, a struct
+///   whose map holds two structs and a stream of two documents. `data/stoat.json` breaks JSON nine
+///   times, and `data/shapes.json` holds escapes, an integer above 2^53, a value nested five deep,
+///   and a list of 250 items that opens folded. `data/response.json`, `data/minified.json`, and
+///   `data/min.json` each hold one line of minified JSON, so each opens in View Format.
+///   `data/settings.jsonc` holds commented settings whose keys a sort moves. The csv opens as the
+///   table grid, and the chord that flips it to Text shows the header strip over its text.
 /// - `data-tour`: one commit of the `data-view` fixture's `data/sales.csv` with a one-stop tour
 ///   under `.stoat/walkthroughs/tour.json` that rings one order and labels it. Flipped to Text, the
 ///   csv's rows stand under the header strip off their cells, and the tour's slide stands over
@@ -1751,6 +1737,8 @@ mod tests {
         walkthrough::{self, store},
     };
     use git2::{ObjectType, Sort, TreeWalkMode, TreeWalkResult};
+    use std::sync::Arc;
+    use stoat_state::kit::doc::ron;
 
     #[test]
     fn basic_diff_reports_staged_and_unstaged_split() {
@@ -2207,6 +2195,39 @@ mod tests {
                 60,
                 250,
                 [(201, false), (54, false), (31, false)],
+            ),
+        );
+    }
+
+    /// The committed `theme.ron` reads as the StructFormats board's struct,
+    /// with no problem, the root tag `Theme`, and five fields.
+    #[test]
+    fn the_data_view_ron_file_is_the_formats_board_struct() {
+        let dir = tempfile::tempdir().unwrap();
+        materialize("data-view", dir.path()).unwrap();
+        let text = std::fs::read_to_string(dir.path().join("theme.ron")).unwrap();
+        let doc = ron::read("theme.ron", Arc::from(text));
+        let root = doc.root();
+
+        let problems: Vec<&str> = doc
+            .problems()
+            .iter()
+            .map(|problem| problem.message.as_str())
+            .collect();
+        let fields: Vec<String> = root
+            .entries()
+            .into_iter()
+            .map(|(name, _)| name.to_string())
+            .collect();
+
+        assert_eq!(
+            (problems, root.tag(), fields),
+            (
+                Vec::<&str>::new(),
+                Some("Theme"),
+                ["name", "panels", "accent", "gutter", "dim"]
+                    .map(String::from)
+                    .to_vec(),
             ),
         );
     }
