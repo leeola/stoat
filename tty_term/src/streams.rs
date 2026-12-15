@@ -34,7 +34,7 @@ const PRIMARY: u32 = 0;
 /// A window's terminal is a full terminal, but what it raises is filtered. Its
 /// replies are dropped, because a reply on the one PTY carries no window id and
 /// the program could not tell whose query it answers. Its events reach the
-/// host only when they act on the whole process.
+/// host only when they act on the whole process or retitle the window.
 pub struct WindowStreams {
     /// The primary window's terminal, which takes every byte outside a span.
     pub primary: Terminal,
@@ -162,8 +162,9 @@ impl WindowStreams {
     ///
     /// Every event of the primary is here. A window's events are here only when
     /// they act on the whole process, which the bell, a clipboard store, a
-    /// desktop notification and a font step do. Window lifecycle and the zoom
-    /// claim belong to the primary's stream, and a window's title goes nowhere.
+    /// desktop notification and a font step do, or when they retitle the
+    /// window, which arrives as [`TermEvent::WindowTitle`]. Window lifecycle and
+    /// the zoom claim belong to the primary's stream.
     pub fn take_events(&mut self) -> Vec<TermEvent> {
         mem::take(&mut self.events)
     }
@@ -289,7 +290,8 @@ impl WindowStreams {
     }
 }
 
-/// Pass on what one window's terminal raised that acts on the whole process.
+/// Pass on what one window's terminal raised that acts on the whole process or
+/// retitles the window.
 fn settle_window(
     window: u32,
     terminal: &mut Terminal,
@@ -303,29 +305,45 @@ fn settle_window(
     // A reply on the one PTY carries no window id, so the program could not
     // tell which window's query it answers.
     let _ = terminal.take_responses();
-    events.extend(terminal.take_events().into_iter().filter(forwards));
+    events.extend(
+        terminal
+            .take_events()
+            .into_iter()
+            .filter_map(|event| forwarded(window, event)),
+    );
 }
 
-/// Whether an event a window's terminal raised reaches the host.
+/// What the host receives of an event that `window`'s terminal raised, or
+/// `None` when it receives nothing.
 ///
-/// Only an event that acts on the whole process does. Window lifecycle and the
-/// zoom claim belong to the primary's stream, and a window's title goes nowhere.
-fn forwards(event: &TermEvent) -> bool {
+/// An event that acts on the whole process passes as it is. A title passes as
+/// the window's own. Window lifecycle and the zoom claim belong to the
+/// primary's stream.
+fn forwarded(window: u32, event: TermEvent) -> Option<TermEvent> {
     match event {
         TermEvent::Bell
         | TermEvent::ClipboardStore(_)
         | TermEvent::Notification { .. }
-        | TermEvent::FontStep(_) => true,
-        TermEvent::Title(_)
-        | TermEvent::ResetTitle
-        | TermEvent::Hello(_)
+        | TermEvent::FontStep(_) => Some(event),
+        // An empty title leaves the window with no name, so it returns the
+        // window to its default as a reset does.
+        TermEvent::Title(title) => Some(TermEvent::WindowTitle {
+            window,
+            title: Some(title).filter(|title| !title.is_empty()),
+        }),
+        TermEvent::ResetTitle => Some(TermEvent::WindowTitle {
+            window,
+            title: None,
+        }),
+        TermEvent::Hello(_)
         | TermEvent::WindowOpen(_)
         | TermEvent::WindowClose(_)
         | TermEvent::WindowFocus(_)
         | TermEvent::WindowDirty(_)
+        | TermEvent::WindowTitle { .. }
         | TermEvent::ConfigReload
         | TermEvent::ZoomCapture { .. }
-        | TermEvent::AltScreenLeft => false,
+        | TermEvent::AltScreenLeft => None,
     }
 }
 
@@ -566,7 +584,7 @@ mod tests {
     /// Each event comes in a read of its own, since one read reports a scanned
     /// event ahead of a parsed one.
     #[test]
-    fn only_a_window_event_that_acts_on_the_whole_process_reaches_the_host() {
+    fn only_a_window_title_and_events_acting_on_the_whole_process_reach_the_host() {
         let mut streams = streams();
         let (font_step, open_4) = (encode_font_step(1), open(4));
         streams.advance(&open(3));
@@ -588,6 +606,10 @@ mod tests {
             (
                 vec![
                     TermEvent::Bell,
+                    TermEvent::WindowTitle {
+                        window: 3,
+                        title: Some("t".to_owned()),
+                    },
                     TermEvent::ClipboardStore("hi".to_owned()),
                     TermEvent::Notification {
                         title: None,
@@ -597,6 +619,26 @@ mod tests {
                 ],
                 true,
             ),
+        );
+    }
+
+    /// The pop restores the entry pushed before the window had a title, which
+    /// is how a terminal comes to raise a reset.
+    #[test]
+    fn an_empty_or_popped_window_title_reports_a_reset() {
+        let mut streams = streams();
+        let title = |title: Option<&str>| TermEvent::WindowTitle {
+            window: 3,
+            title: title.map(str::to_owned),
+        };
+        streams.advance(&open(3));
+        streams.take_events();
+
+        streams.advance(&span(3, b"\x1b[22t\x1b]0;t\x07\x1b[23t\x1b]0;\x07"));
+
+        assert_eq!(
+            streams.take_events(),
+            [title(Some("t")), title(None), title(None)],
         );
     }
 

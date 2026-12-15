@@ -964,6 +964,13 @@ pub enum TermEvent {
     /// A window-bound pool's content changed, so the aux window with this id
     /// needs a redraw. Coalesced to one per window within an advance.
     WindowDirty(u32),
+    /// A program set the title of the Extended Window with this id from inside
+    /// that window's stream, or reset it with `None`.
+    ///
+    /// An empty title reports as a reset. Raised by
+    /// [`WindowStreams`](crate::streams::WindowStreams) and never by a lone
+    /// [`Terminal`].
+    WindowTitle { window: u32, title: Option<String> },
     /// A program reported that the terminal's config file changed on disk, so
     /// the host should re-read and re-apply it.
     ConfigReload,

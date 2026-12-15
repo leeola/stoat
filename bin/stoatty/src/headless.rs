@@ -26,7 +26,7 @@ use crate::{
         extended_resized, extended_scale_changed, extended_wheel, flush_due_sync_update,
         focus_window, grid_pixels, install_window_screen, net_font_step, pty_sink, redraw,
         request_dirty_redraws, request_due_screen_frames, set_window_title, sync_row_anchor,
-        type_press, update_cell_pixels,
+        title_extended_window, type_press, update_cell_pixels,
     },
     cli::VERSION_INFO,
     config::CursorAnimation,
@@ -624,6 +624,23 @@ impl HeadlessSession {
             .clone()
     }
 
+    /// The title Extended Window `window` shows, or `None` when no window with
+    /// that id is open.
+    ///
+    /// A window shows the title its `window_open` gave until the child sets
+    /// one inside the window's stream.
+    pub fn window_title(&self, window: u32) -> Option<String> {
+        self.windows
+            .iter()
+            .find(|(id, _)| *id == window)
+            .map(|(_, host)| {
+                host.title
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .clone()
+            })
+    }
+
     /// The child's exit status, once a pump has seen the child exit.
     pub fn exit_status(&self) -> Option<ExitStatus> {
         self.exit.clone()
@@ -779,6 +796,9 @@ impl HeadlessSession {
                         aux.window.request_redraw();
                     }
                 },
+                TermEvent::WindowTitle { window, title } => {
+                    title_extended_window(&mut self.state.extended, window, title)
+                },
                 other => tracing::debug!(?other, "a headless session ignores this event"),
             }
         }
@@ -826,6 +846,8 @@ impl HeadlessSession {
             window: host.clone(),
             screen: None,
             pools: PoolCompose::new(),
+            last_title: Some(title.clone()),
+            title,
         };
         install_window_screen(
             &mut aux,
@@ -1288,6 +1310,31 @@ mod tests {
             "the window's size and length, its pixel one in from the corner, the open windows' \
              titles, and window 9 not open",
         );
+    }
+
+    /// The primary is titled after window 2 opens and before the span, so a
+    /// span title that also reached the primary would show there.
+    #[test]
+    fn a_title_inside_a_span_titles_that_window_alone() {
+        let dir = tempfile::tempdir().expect("a scratch working directory");
+        let session = span_title_session(dir.path(), b"\x1b]0;inner\x07");
+
+        assert_eq!(
+            (
+                session.title(),
+                session.window_title(2),
+                session.window_title(9),
+            ),
+            ("outer".to_owned(), Some("inner".to_owned()), None),
+        );
+    }
+
+    #[test]
+    fn an_empty_title_inside_a_span_returns_the_window_to_its_open_title() {
+        let dir = tempfile::tempdir().expect("a scratch working directory");
+        let session = span_title_session(dir.path(), b"\x1b]0;inner\x07\x1b]0;\x07");
+
+        assert_eq!(session.window_title(2), Some("second".to_owned()));
     }
 
     /// A span paints the window it is for, and the bytes after it paint the
@@ -2006,6 +2053,25 @@ mod tests {
         line.strip_suffix('\n')
             .expect("a line ends with a newline")
             .to_owned()
+    }
+
+    /// A session in `dir` whose child opens window 2 titled `second`, titles
+    /// the primary `outer`, and streams `titles` to window 2, settled.
+    fn span_title_session(dir: &Path, titles: &[u8]) -> HeadlessSession {
+        let frames = printed(&[
+            encode_window_open(&open_command(2, "second")),
+            b"\x1b]0;outer\x07".to_vec(),
+            encode_window_stream(&WindowStreamCommand {
+                window: 2,
+                len: titles.len() as u32,
+            }),
+            titles.to_vec(),
+        ]);
+        let mut session = spawn(shell_scene(&format!("printf '{frames}x'; sleep 60"), dir));
+        session
+            .wait_settled(Duration::from_millis(100), Duration::from_secs(10))
+            .expect("the screen comes to rest");
+        session
     }
 
     /// A `/bin/sh -c script` scene of 20 by 4 cells at a 14-point font, run in

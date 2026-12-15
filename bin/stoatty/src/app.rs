@@ -549,6 +549,14 @@ pub(crate) struct ExtendedWindow {
     pub(crate) window: Arc<dyn Host>,
     pub(crate) screen: Option<Screen>,
     pub(crate) pools: PoolCompose,
+    /// The title the window's `window_open` gave, which a title reset inside
+    /// its stream returns it to.
+    pub(crate) title: String,
+    /// The title last pushed to [`Self::window`], so a repeated one costs no
+    /// platform write.
+    ///
+    /// Starts as [`Self::title`], which the OS window is created with.
+    pub(crate) last_title: Option<String>,
 }
 
 /// The state for composing a window from the pools the primary binds to it.
@@ -3133,6 +3141,9 @@ fn handle_term_events(
                     aux.window.request_redraw();
                 }
             },
+            TermEvent::WindowTitle { window, title } => {
+                title_extended_window(&mut state.extended, window, title)
+            },
             // Filtered out before this fan-out, since re-applying a config
             // touches window state this function has no handle on.
             TermEvent::ConfigReload => {},
@@ -3206,6 +3217,22 @@ pub(crate) fn set_window_title(window: &dyn Host, last: &mut Option<String>, tit
 
     window.set_title(title);
     *last = Some(title.to_owned());
+}
+
+/// Give Extended Window `window` the title a program set inside its stream, or
+/// the title its `window_open` gave when `title` is `None`.
+///
+/// A title for a window that is not open is dropped.
+pub(crate) fn title_extended_window(
+    extended: &mut [ExtendedWindow],
+    window: u32,
+    title: Option<String>,
+) {
+    let Some(aux) = extended.iter_mut().find(|aux| aux.id == window) else {
+        return;
+    };
+    let title = title.as_deref().unwrap_or(&aux.title);
+    set_window_title(aux.window.as_ref(), &mut aux.last_title, title);
 }
 
 /// What a `window_open` frame is allowed to do, decided before any OS window
@@ -3307,7 +3334,7 @@ fn open_aux_window(
 
     let attributes = with_app_name(
         Window::default_attributes()
-            .with_title(title)
+            .with_title(&title)
             .with_inner_size(grid_window_size(
                 cols,
                 rows,
@@ -3330,6 +3357,8 @@ fn open_aux_window(
         window: window.clone(),
         screen: None,
         pools: PoolCompose::new(),
+        last_title: Some(title.clone()),
+        title,
     });
 
     let size = window.inner_size();
@@ -6744,6 +6773,8 @@ mod tests {
                 window: host,
                 screen: Some(screen),
                 pools: PoolCompose::new(),
+                title: String::new(),
+                last_title: None,
             };
             aux.pools.streamed = streamed;
             (
@@ -7000,6 +7031,8 @@ mod tests {
             window: host.clone(),
             screen: None,
             pools: PoolCompose::new(),
+            title: String::new(),
+            last_title: None,
         });
         extended[0].screen = Some(second);
 
@@ -7027,6 +7060,8 @@ mod tests {
             window: host,
             screen: None,
             pools: PoolCompose::new(),
+            title: String::new(),
+            last_title: None,
         };
         install_window_screen(&mut aux, screen.gpu, &streams, 18, 18, 1.0);
 
