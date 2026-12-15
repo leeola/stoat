@@ -283,7 +283,8 @@ struct OverlayScreenState<'a> {
 /// without the render path reaching back into [`Stoat`].
 #[derive(Clone, Copy)]
 pub struct MinimapChrome<'a> {
-    /// Active workspace, the first half of the [`Stoat::minimap_content`] key.
+    /// Active workspace, the first half of the
+    /// [`EmitLedger::minimap_content`](stoat_state::surface::EmitLedger::minimap_content) key.
     pub(crate) workspace: WorkspaceId,
     /// Content stores this session declared, read for each strip's `content_id`.
     pub(crate) content: &'a HashMap<(WorkspaceId, BufferId), MinimapContent>,
@@ -1380,16 +1381,20 @@ pub fn frame(
         let palette = stoat.minimap_class_table.palette();
         MinimapChrome {
             workspace: stoat.active_workspace,
-            content: &stoat.minimap_content,
-            diff_view_strips: &stoat.diff_view_strips,
-            data_diff_strips: &stoat.data_diff_strips,
+            content: &stoat.surface.ledger.minimap_content,
+            diff_view_strips: &stoat.surface.ledger.diff_view_strips,
+            data_diff_strips: &stoat.surface.ledger.data_diff_strips,
             palette,
             dimmed_palette: palettes.dimmed.as_deref().unwrap_or(palette),
             diff_changes_content: stoat
+                .surface
+                .ledger
                 .diff_changes_strips
                 .get(&stoat.active_workspace)
                 .map(|strip| strip.content_id()),
             diff_changes_rail: stoat
+                .surface
+                .ledger
                 .diff_changes_strips
                 .get(&stoat.active_workspace)
                 .and_then(|strip| strip.held_rail_id()),
@@ -2286,6 +2291,8 @@ pub fn frame(
         },
         Some(ActiveModal::GitStatus) => {
             let strip = stoat
+                .surface
+                .ledger
                 .git_status_strip
                 .as_ref()
                 .map(|strip| strip.content_id());

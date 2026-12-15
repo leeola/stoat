@@ -1515,6 +1515,8 @@ fn rail_drag(stoat: &Stoat, drag: MinimapDrag, strip: Rect, column: u16) -> Mini
             .get(editor_id)
             .and_then(|editor| editor.minimap_density),
         MinimapDrag::DiffChanges(_) => stoat
+            .surface
+            .ledger
             .diff_changes_strips
             .get(&stoat.active_workspace)
             .map(|strip| strip.density)
@@ -1621,6 +1623,8 @@ fn scrub_to_display_row(
 fn scrub_minimap_diff_changes(stoat: &mut Stoat, id: DiffChangesId, strip: Rect, screen_row: u16) {
     let thumb_min_rows = stoat.minimap_thumb_min_rows();
     let density = stoat
+        .surface
+        .ledger
         .diff_changes_strips
         .get(&stoat.active_workspace)
         .map_or(Density::LINE, |strip| strip.density);
@@ -1680,6 +1684,8 @@ fn scrub_minimap_diff_changes_rail(
     screen_row: u16,
 ) {
     let density = stoat
+        .surface
+        .ledger
         .diff_changes_strips
         .get(&stoat.active_workspace)
         .map_or(Density::LINE, |strip| strip.density);

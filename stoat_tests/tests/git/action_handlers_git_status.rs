@@ -1101,6 +1101,8 @@ fn a_long_stack_keeps_frames_coming_until_its_strip_fills() {
     h.stoat.render();
     let strip = h
         .stoat
+        .surface
+        .ledger
         .git_status_strip
         .as_mut()
         .expect("the open panel holds a strip");
@@ -1180,7 +1182,7 @@ fn the_minimap_off_declares_no_status_strip() {
         (
             declared,
             strip_views(&frame),
-            h.stoat.git_status_strip.is_some(),
+            h.stoat.surface.ledger.git_status_strip.is_some(),
             status_layout(&h).minimap
         ),
         (0, Vec::new(), false, None),
@@ -2260,7 +2262,7 @@ fn focus_edges(h: &mut TestHarness, pane: Rect) -> Vec<u16> {
 /// The open panel's layout over the harness's window.
 fn status_layout(h: &TestHarness) -> GitStatusLayout {
     let panel = h.stoat.git_status.as_ref().expect("the panel is open");
-    let minimap = h.stoat.minimap_enabled() && h.stoat.git_status_strip.is_some();
+    let minimap = h.stoat.minimap_enabled() && h.stoat.surface.ledger.git_status_strip.is_some();
     git_status::git_status_layout(
         h.stoat.size(),
         panel.model.as_ref(),
@@ -2369,6 +2371,8 @@ fn minimap_frame(h: &mut TestHarness) -> Vec<Command> {
 /// The content id of the open panel's stack strip.
 fn strip_id(h: &TestHarness) -> u32 {
     h.stoat
+        .surface
+        .ledger
         .git_status_strip
         .as_ref()
         .map(GitStatusStrip::content_id)

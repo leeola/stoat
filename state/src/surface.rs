@@ -2,8 +2,15 @@
 //! paints.
 
 use crate::{
+    buffer::BufferId,
+    data_diff::DataDiffId,
+    editor_state::EditorId,
     image_emit::ImageRuntime,
     jobs::TraySpan,
+    minimap::{
+        MinimapContent, data_diff::DataDiffStrip, diff_changes::DiffChangesStrip,
+        diff_view::DiffViewStrip, git_status::GitStatusStrip,
+    },
     pane::PaneId,
     pane_cache::PaneCacheEntry,
     pool_state::{HeldStackPage, PoolOwner, TerminalPage},
@@ -130,4 +137,32 @@ pub struct EmitLedger {
     /// what it already holds. An editor that forgot would re-transmit a file on
     /// every frame that shows it.
     pub images: ImageRuntime,
+    /// Per-line minimap summaries for the strips declared this session, keyed by
+    /// `(workspace, buffer)` so a buffer id reused across workspaces never
+    /// aliases another workspace's content.
+    ///
+    /// `emit_minimap` syncs each entry from its buffer's edits at the
+    /// frame seam and drains the resulting splices into `minimap_lines`.
+    pub minimap_content: HashMap<(WorkspaceId, BufferId), MinimapContent>,
+    /// The minimap strip of each workspace's changes view, kept in step with
+    /// that workspace's changes view document.
+    ///
+    /// Every changes view of a workspace shows the one document, so the
+    /// workspace holds one strip. It exists while the workspace holds a changes
+    /// view or a parked stack.
+    pub diff_changes_strips: HashMap<WorkspaceId, DiffChangesStrip>,
+    /// The minimap strip of each diff view editor, which shows the editor's
+    /// display rows in place of its buffer's lines.
+    ///
+    /// It exists while its editor is in the diff view, from the first frame
+    /// that shows the editor there.
+    pub diff_view_strips: HashMap<(WorkspaceId, EditorId), DiffViewStrip>,
+    /// The minimap strip of each data diff, which shows one line per row pair.
+    ///
+    /// It exists while its diff does, from the first frame that shows the
+    /// diff in a pane.
+    pub data_diff_strips: HashMap<(WorkspaceId, DataDiffId), DataDiffStrip>,
+    /// The minimap strip of the git status panel's stack, from the first frame
+    /// the panel shows with the minimap on until a frame finds it closed.
+    pub git_status_strip: Option<GitStatusStrip>,
 }

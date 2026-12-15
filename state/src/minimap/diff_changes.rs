@@ -575,11 +575,12 @@ pub(crate) fn sync_diff_changes_strip(stoat: &mut Stoat, ws_id: WorkspaceId, out
     };
     let Stoat {
         workspaces,
-        diff_changes_strips,
+        surface,
         minimap_class_table,
         executor,
         ..
     } = stoat;
+    let diff_changes_strips = &mut surface.ledger.diff_changes_strips;
     let (Some(ws), Some(strip)) = (
         workspaces.get_mut(ws_id),
         diff_changes_strips.get_mut(&ws_id),
@@ -766,6 +767,8 @@ pub(crate) fn emit_diff_changes_thumb(
     let single = stoat.minimap_mode() == MinimapMode::Single;
     let single_band = stoat.surface.single_minimap_rect;
     let density = stoat
+        .surface
+        .ledger
         .diff_changes_strips
         .get(&ws_id)
         .map_or(Density::LINE, |strip| strip.density);

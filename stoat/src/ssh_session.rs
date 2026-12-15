@@ -45,7 +45,7 @@ pub fn retire_terminal_state(stoat: &mut Stoat) {
     stoat.surface.ledger.diff_changes_pages.clear();
     // Nor the cursor anchor that the changes view's pool took.
     stoat.surface.ledger.stack_cursor = None;
-    for (_, content) in std::mem::take(&mut stoat.minimap_content) {
+    for (_, content) in std::mem::take(&mut stoat.surface.ledger.minimap_content) {
         encode_minimap_drop_into(
             &mut out,
             &MinimapDropCommand {
@@ -53,7 +53,7 @@ pub fn retire_terminal_state(stoat: &mut Stoat) {
             },
         );
     }
-    for (_, strip) in std::mem::take(&mut stoat.diff_view_strips) {
+    for (_, strip) in std::mem::take(&mut stoat.surface.ledger.diff_view_strips) {
         encode_minimap_drop_into(
             &mut out,
             &MinimapDropCommand {

@@ -798,7 +798,7 @@ fn strip_rect(h: &TestHarness) -> Option<Rect> {
 fn strip_store(h: &TestHarness) -> u32 {
     let ws = h.stoat.active_workspace();
     let id = ws.focused_data_diff_id().expect("a focused data diff");
-    h.stoat.data_diff_strips[&(h.stoat.active_workspace, id)].content_id()
+    h.stoat.surface.ledger.data_diff_strips[&(h.stoat.active_workspace, id)].content_id()
 }
 
 /// The lines that `commands` leave in the store of the focused diff's strip.
@@ -3663,7 +3663,13 @@ fn a_long_diff_keeps_frames_coming_until_its_strip_fills() {
     {
         let id = h.stoat.active_workspace().focused_data_diff_id();
         let key = (h.stoat.active_workspace, id.expect("a focused data diff"));
-        let strip = h.stoat.data_diff_strips.get_mut(&key).expect("a strip");
+        let strip = h
+            .stoat
+            .surface
+            .ledger
+            .data_diff_strips
+            .get_mut(&key)
+            .expect("a strip");
         strip.budget = Duration::ZERO;
     }
     let pending = [(); 2].map(|()| {
@@ -3692,7 +3698,7 @@ fn a_panel_over_a_table_diff_leaves_its_strip_s_lines() {
 
     assert_eq!(
         (
-            h.stoat.git_status_strip.is_some(),
+            h.stoat.surface.ledger.git_status_strip.is_some(),
             strip_lines(&h, &commands)
         ),
         (true, board_bars(&h)),

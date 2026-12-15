@@ -207,6 +207,8 @@ fn set_theme_keeps_the_minimap_and_re_declares_its_palette() {
 
     let stores: Vec<(u32, u64)> = h
         .stoat
+        .surface
+        .ledger
         .minimap_content
         .values()
         .map(|content| (content.content_id(), content.synced_version()))
@@ -233,6 +235,8 @@ fn set_theme_keeps_the_minimap_and_re_declares_its_palette() {
 
     assert_eq!(
         h.stoat
+            .surface
+            .ledger
             .minimap_content
             .values()
             .map(|content| (content.content_id(), content.synced_version()))
@@ -262,6 +266,8 @@ fn set_theme_keeps_the_minimap_and_re_declares_its_palette() {
 
     assert_eq!(
         h.stoat
+            .surface
+            .ledger
             .minimap_content
             .values()
             .map(|content| (content.content_id(), content.synced_version()))

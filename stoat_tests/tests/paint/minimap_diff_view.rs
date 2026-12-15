@@ -112,7 +112,7 @@ fn frame(h: &mut TestHarness, rx: &mut UnboundedReceiver<Vec<u8>>) -> Vec<Comman
 /// The id of the focused diff view editor's strip.
 fn strip_id(h: &TestHarness) -> u32 {
     let editor_id = h.stoat.focused_editor_ids().expect("an editor").0;
-    h.stoat.diff_view_strips[&(h.stoat.active_workspace, editor_id)].content_id()
+    h.stoat.surface.ledger.diff_view_strips[&(h.stoat.active_workspace, editor_id)].content_id()
 }
 
 /// The classes of `row`'s runs in order, with each repeat of the class
@@ -258,15 +258,17 @@ fn a_parse_or_lsp_tokens_start_no_pass_over_the_strip() {
     for _ in 0..4 {
         frame(&mut h, &mut rx);
     }
-    let settled = !h.stoat.diff_view_strips[&key].build_pending();
+    let settled = !h.stoat.surface.ledger.diff_view_strips[&key].build_pending();
     h.stoat
+        .surface
+        .ledger
         .diff_view_strips
         .get_mut(&key)
         .expect("the strip")
         .budget = Duration::ZERO;
     let pending = |h: &mut TestHarness, rx: &mut UnboundedReceiver<Vec<u8>>| {
         frame(h, rx);
-        h.stoat.diff_view_strips[&key].build_pending()
+        h.stoat.surface.ledger.diff_view_strips[&key].build_pending()
     };
     let paint = |h: &mut TestHarness| {
         focused_editor_mut(&mut h.stoat)

@@ -1025,7 +1025,7 @@ pub fn emit_smooth_scroll(stoat: &mut Stoat) {
     // gate there would retire the pool of a stack drawn on top of it. The
     // stack waits for its build, as the commit picker's diff does.
     let git_status_stack = stoat.git_status.as_ref().and_then(|panel| {
-        let minimap = stoat.minimap_enabled() && stoat.git_status_strip.is_some();
+        let minimap = stoat.minimap_enabled() && stoat.surface.ledger.git_status_strip.is_some();
         let cell = stoat.scaled_cell();
         let layout = crate::render::git_status::git_status_layout(
             stoat.size(),

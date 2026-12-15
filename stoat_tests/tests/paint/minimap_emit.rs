@@ -32,7 +32,7 @@ use tokio::sync::mpsc::UnboundedReceiver;
 /// never ends a sync. A test that needs a file to take several syncs sets
 /// this after the render that creates the strip.
 fn one_slice_per_sync(stoat: &mut Stoat) {
-    for content in stoat.minimap_content.values_mut() {
+    for content in stoat.surface.ledger.minimap_content.values_mut() {
         content.budget = Duration::ZERO;
     }
 }
@@ -554,7 +554,7 @@ fn a_file_past_the_cap_declares_a_rail_with_its_hunks() {
         .single_minimap_rect
         .expect("single mode reserves a band");
     let buffer_id = h.stoat.focused_editor_ids().expect("editor").1;
-    let content = &h.stoat.minimap_content[&(h.stoat.active_workspace, buffer_id)];
+    let content = &h.stoat.surface.ledger.minimap_content[&(h.stoat.active_workspace, buffer_id)];
     let (strip_id, rail_id) = (content.content_id(), content.held_rail_id());
     let modified = h.stoat.minimap_class_table.edge_class(EdgeClass::Modified);
 
@@ -618,7 +618,8 @@ fn a_fitting_file_declares_no_rail() {
         .single_minimap_rect
         .expect("single mode reserves a band");
     let buffer_id = h.stoat.focused_editor_ids().expect("editor").1;
-    let strip_id = h.stoat.minimap_content[&(h.stoat.active_workspace, buffer_id)].content_id();
+    let strip_id =
+        h.stoat.surface.ledger.minimap_content[&(h.stoat.active_workspace, buffer_id)].content_id();
 
     assert_eq!(
         (declared, stores.keys().copied().collect::<Vec<_>>()),
@@ -659,7 +660,8 @@ fn a_rail_drops_once_its_file_fits() {
     let (mut h, mut rx) = open_changed_in_band(6_000, 5_000);
     settle_stores(&mut h, &mut rx);
     let buffer_id = h.stoat.focused_editor_ids().expect("editor").1;
-    let rail_id = h.stoat.minimap_content[&(h.stoat.active_workspace, buffer_id)].held_rail_id();
+    let rail_id = h.stoat.surface.ledger.minimap_content[&(h.stoat.active_workspace, buffer_id)]
+        .held_rail_id();
 
     let text = numbered(6_000, 0..0).join("\n");
     let cut = text
@@ -698,7 +700,7 @@ fn closing_a_railed_buffer_drops_its_rail() {
     h.resize(120, 24);
     settle_stores(&mut h, &mut rx);
     let buffer_id = h.stoat.focused_editor_ids().expect("editor").1;
-    let content = &h.stoat.minimap_content[&(h.stoat.active_workspace, buffer_id)];
+    let content = &h.stoat.surface.ledger.minimap_content[&(h.stoat.active_workspace, buffer_id)];
     let held = (Some(content.content_id()), content.held_rail_id());
 
     action_handlers::dispatch(&mut h.stoat, &stoat_action::CloseBuffer);
@@ -1087,7 +1089,9 @@ fn single_minimap_mode_declares_one_strip_following_focus() {
             .get(editor_id)
             .expect("editor")
             .buffer_id;
-        h.minimap_content
+        h.surface
+            .ledger
+            .minimap_content
             .get(&(h.active_workspace, buffer_id))
             .expect("minimap content for the focused buffer")
             .content_id()
@@ -1440,6 +1444,8 @@ fn single_minimap_mode_syncs_content_for_every_visible_buffer() {
         .iter()
         .map(|&buffer_id| {
             h.stoat
+                .surface
+                .ledger
                 .minimap_content
                 .get(&(h.stoat.active_workspace, buffer_id))
                 .expect("content for a visible buffer")
@@ -1576,7 +1582,8 @@ fn single_band_tracks_the_editor_focus_leaves_for_a_label() {
             },
             _ => None,
         });
-        let content = h.stoat.minimap_content[&(h.stoat.active_workspace, buffer)].content_id();
+        let content = h.stoat.surface.ledger.minimap_content[&(h.stoat.active_workspace, buffer)]
+            .content_id();
 
         let band = h
             .stoat
@@ -1985,7 +1992,8 @@ fn a_diff_view_band_declares_the_syntax_palette() {
     let flat = emit_frame(&mut h, &mut rx);
 
     let editor_id = h.stoat.focused_editor_ids().expect("editor").0;
-    let strip = h.stoat.diff_view_strips[&(h.stoat.active_workspace, editor_id)].content_id();
+    let strip = h.stoat.surface.ledger.diff_view_strips[&(h.stoat.active_workspace, editor_id)]
+        .content_id();
     let table = &h.stoat.minimap_class_table;
     let first_palette = table.palette().to_vec();
     assert_eq!(

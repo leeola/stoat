@@ -119,11 +119,12 @@ pub(crate) fn sync_data_diff_strips(stoat: &mut Stoat, ws_id: WorkspaceId, out: 
     let weighted = stoat.stoatty_protocol >= WEIGHTED_RUN_PROTOCOL;
     let Stoat {
         workspaces,
-        data_diff_strips,
+        surface,
         minimap_class_table,
         executor,
         ..
     } = stoat;
+    let data_diff_strips = &mut surface.ledger.data_diff_strips;
     let Some(ws) = workspaces.get(ws_id) else {
         return;
     };
@@ -167,11 +168,11 @@ pub(crate) fn emit_data_diff_thumb(
 ) {
     let Stoat {
         workspaces,
-        data_diff_strips,
         surface,
         ..
     } = stoat;
     let smooth_scroll = &mut surface.ledger.smooth_scroll;
+    let data_diff_strips = &mut surface.ledger.data_diff_strips;
     let Some(strip) = data_diff_strips.get_mut(&(ws_id, id)) else {
         return;
     };

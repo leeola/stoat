@@ -169,11 +169,12 @@ pub(crate) fn sync_diff_view_strip(
     };
     let Stoat {
         workspaces,
-        diff_view_strips,
+        surface,
         minimap_class_table,
         executor,
         ..
     } = stoat;
+    let diff_view_strips = &mut surface.ledger.diff_view_strips;
     let (Some(ws), Some(strip)) = (
         workspaces.get_mut(ws_id),
         diff_view_strips.get_mut(&(ws_id, editor_id)),

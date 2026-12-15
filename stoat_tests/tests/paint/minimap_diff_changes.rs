@@ -381,7 +381,8 @@ fn a_rail_drops_once_the_strip_shows_none() {
     for thumb_min_rows in [2, 23] {
         let (mut h, mut rx) = railed_stack();
         frame(&mut h, &mut rx);
-        let held = h.stoat.diff_changes_strips[&h.stoat.active_workspace].held_rail_id();
+        let held =
+            h.stoat.surface.ledger.diff_changes_strips[&h.stoat.active_workspace].held_rail_id();
 
         h.stoat.settings.editor_minimap_thumb_min_rows = Some(thumb_min_rows);
         let dropped = drops(&frame(&mut h, &mut rx));
@@ -391,7 +392,8 @@ fn a_rail_drops_once_the_strip_shows_none() {
             (
                 held,
                 dropped,
-                h.stoat.diff_changes_strips[&h.stoat.active_workspace].held_rail_id()
+                h.stoat.surface.ledger.diff_changes_strips[&h.stoat.active_workspace]
+                    .held_rail_id()
             ),
             (Some(rail), vec![rail], None),
             "under a Thumb Minimum of {thumb_min_rows}",
@@ -713,7 +715,7 @@ fn strip_frames(commands: &[Command]) -> (Vec<Splice>, Vec<(u32, u32, u32)>) {
 }
 
 fn strip_id(h: &TestHarness) -> u32 {
-    h.stoat.diff_changes_strips[&h.stoat.active_workspace].content_id()
+    h.stoat.surface.ledger.diff_changes_strips[&h.stoat.active_workspace].content_id()
 }
 
 /// The changes view's scroll and its painted rows.
@@ -793,6 +795,8 @@ fn one_slice_per_frame(h: &mut TestHarness) {
     let _ = h.stoat.render();
     let ws_id = h.stoat.active_workspace;
     h.stoat
+        .surface
+        .ledger
         .diff_changes_strips
         .get_mut(&ws_id)
         .expect("the paint makes the strip")
@@ -857,7 +861,7 @@ fn a_banded_strip_starts_at_the_header_past_a_lead_pad() {
         .active_workspace()
         .focused_diff_changes()
         .map(|state| state.lead_rows);
-    let per_row = h.stoat.diff_changes_strips[&h.stoat.active_workspace]
+    let per_row = h.stoat.surface.ledger.diff_changes_strips[&h.stoat.active_workspace]
         .density
         .lines_per_row;
     let first = splices.first().map(|splice| splice.3[0].clone());
@@ -1300,6 +1304,8 @@ fn closing_the_last_changes_view_drops_the_strip() {
         (
             drops,
             h.stoat
+                .surface
+                .ledger
                 .diff_changes_strips
                 .contains_key(&h.stoat.active_workspace)
         ),
@@ -1334,6 +1340,8 @@ fn the_strip_lives_across_a_flip_until_a_close() {
             .collect();
         let held = h
             .stoat
+            .surface
+            .ledger
             .diff_changes_strips
             .get(&h.stoat.active_workspace)
             .map(|strip| strip.content_id());
@@ -1343,6 +1351,8 @@ fn the_strip_lives_across_a_flip_until_a_close() {
     let flipped = press(&mut h, "Ctrl-t");
     let diff_strips: Vec<u32> = h
         .stoat
+        .surface
+        .ledger
         .diff_view_strips
         .values()
         .map(|strip| strip.content_id())

@@ -538,7 +538,8 @@ pub fn boxed_modal_surfaces(stoat: &Stoat) -> Option<ModalSurfaces> {
         // for the box, so a press never reaches the panes under the modal.
         ActiveModal::GitStatus => {
             let layout = stoat.git_status.as_ref().and_then(|panel| {
-                let minimap = stoat.minimap_enabled() && stoat.git_status_strip.is_some();
+                let minimap =
+                    stoat.minimap_enabled() && stoat.surface.ledger.git_status_strip.is_some();
                 let scaled = stoat.scaled_cell().is_some();
                 crate::render::git_status::git_status_layout(
                     size,

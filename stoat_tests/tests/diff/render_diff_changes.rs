@@ -2529,7 +2529,8 @@ fn diff_changes_strip(h: &TestHarness, strip_id: u32, dim: f32) -> Declared {
         .iter()
         .map(|&color| theme_colors::dim_rgb(color, bg, dim))
         .collect();
-    let content_id = h.stoat.diff_changes_strips[&h.stoat.active_workspace].content_id();
+    let content_id =
+        h.stoat.surface.ledger.diff_changes_strips[&h.stoat.active_workspace].content_id();
     (strip_id, content_id, palette)
 }
 

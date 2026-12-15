@@ -1170,9 +1170,6 @@ pub struct Stoat {
     pub workspace_picker: Option<WorkspacePicker>,
     /// The git status panel, or `None` while it is closed.
     pub git_status: Option<GitStatusPanel>,
-    /// The minimap strip of the git status panel's stack, from the first frame
-    /// the panel shows with the minimap on until a frame finds it closed.
-    pub git_status_strip: Option<crate::minimap::git_status::GitStatusStrip>,
     /// The Glance of a Job, or `None` while it is closed.
     pub job_glance: Option<crate::jobs::Glance>,
     /// The Job List, or `None` while it is closed.
@@ -2591,14 +2588,6 @@ pub struct Stoat {
     /// covers the class table too, since a config install replaces
     /// [`Self::theme`] and [`Self::minimap_class_table`] together.
     pub minimap_palettes: Option<emit::MinimapPalettes>,
-    /// Per-line minimap summaries for the strips declared this session, keyed by
-    /// `(workspace, buffer)` so a buffer id reused across workspaces never
-    /// aliases another workspace's content.
-    ///
-    /// [`Self::emit_minimap`] syncs each entry from its buffer's edits at the
-    /// frame seam and drains the resulting splices into `minimap_lines`.
-    pub minimap_content:
-        std::collections::HashMap<(WorkspaceId, BufferId), crate::minimap::MinimapContent>,
     /// Monotonic source of the `content_id`s naming minimap content stores on the
     /// terminal, global so ids stay unique across workspaces.
     pub(crate) minimap_next_content_id: u32,
@@ -2606,31 +2595,6 @@ pub struct Stoat {
     /// recomputed by [`Self::emit_minimap`]. Keeps the run loop's frame timer
     /// firing so idle frames drive the build to completion.
     pub minimap_build_pending: bool,
-    /// The minimap strip of each workspace's changes view, kept in step with
-    /// that workspace's changes view document.
-    ///
-    /// Every changes view of a workspace shows the one document, so the
-    /// workspace holds one strip. It exists while the workspace holds a changes
-    /// view or a parked stack.
-    pub diff_changes_strips:
-        std::collections::HashMap<WorkspaceId, crate::minimap::diff_changes::DiffChangesStrip>,
-    /// The minimap strip of each diff view editor, which shows the editor's
-    /// display rows in place of its buffer's lines.
-    ///
-    /// It exists while its editor is in the diff view, from the first frame
-    /// that shows the editor there.
-    pub diff_view_strips: std::collections::HashMap<
-        (WorkspaceId, EditorId),
-        crate::minimap::diff_view::DiffViewStrip,
-    >,
-    /// The minimap strip of each data diff, which shows one line per row pair.
-    ///
-    /// It exists while its diff does, from the first frame that shows the
-    /// diff in a pane.
-    pub data_diff_strips: std::collections::HashMap<
-        (WorkspaceId, crate::data_diff::DataDiffId),
-        crate::minimap::data_diff::DataDiffStrip,
-    >,
     /// Whether a visible run or terminal fed output since the last frame tick, so
     /// the tick repaints once rather than the output arm repainting per PTY chunk.
     /// A terminal that changed its title sets it too, visible or not.
@@ -2846,7 +2810,6 @@ impl Stoat {
             symbol_finder: None,
             workspace_picker: None,
             git_status: None,
-            git_status_strip: None,
             job_glance: None,
             job_list: None,
             job_submit: false,
@@ -3127,12 +3090,8 @@ impl Stoat {
             completion_layouts: std::cell::Cell::new(0),
             chrome: None,
             minimap_palettes: None,
-            minimap_content: std::collections::HashMap::new(),
             minimap_next_content_id: 0,
             minimap_build_pending: false,
-            diff_changes_strips: std::collections::HashMap::new(),
-            diff_view_strips: std::collections::HashMap::new(),
-            data_diff_strips: std::collections::HashMap::new(),
             pty_dirty: false,
             spinner_clock: 0.0,
             minimap_class_table,
@@ -7176,7 +7135,11 @@ impl Stoat {
         let ws_id = self.active_workspace;
         let mut earned = false;
         for landing in installed {
-            let strip = self.minimap_content.get_mut(&(ws_id, landing.buffer_id));
+            let strip = self
+                .surface
+                .ledger
+                .minimap_content
+                .get_mut(&(ws_id, landing.buffer_id));
             earned |= match landing.restyle {
                 ParseRestyle::Unchanged => false,
                 ParseRestyle::Offscreen => strip.is_some(),

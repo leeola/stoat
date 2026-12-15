@@ -29,6 +29,7 @@ use crate::{
         rows::RailUpdate,
     },
     pane::View,
+    surface::EmitLedger,
     theme::Theme,
     theme_colors,
     workspace::WorkspaceId,
@@ -66,16 +67,20 @@ pub fn ensure_minimap_content_ids(stoat: &mut Stoat) {
     // other.
     let Stoat {
         workspaces,
+        surface,
+        minimap_next_content_id,
+        executor,
+        git_status,
+        ..
+    } = stoat;
+    let EmitLedger {
         minimap_content,
         diff_changes_strips,
         diff_view_strips,
         data_diff_strips,
-        minimap_next_content_id,
-        executor,
-        git_status,
         git_status_strip,
         ..
-    } = stoat;
+    } = &mut surface.ledger;
     let ws = &workspaces[ws_id];
 
     if git_status.is_some() && git_status_strip.is_none() {
@@ -270,6 +275,8 @@ pub fn emit_minimap(stoat: &mut Stoat) {
         if display_rows {
             diff_view::sync_diff_view_strip(stoat, ws_id, editor_id, &mut out);
             stoat.minimap_build_pending |= stoat
+                .surface
+                .ledger
                 .diff_view_strips
                 .get(&(ws_id, editor_id))
                 .is_some_and(DiffViewStrip::build_pending);
@@ -277,6 +284,8 @@ pub fn emit_minimap(stoat: &mut Stoat) {
         }
         sync_minimap_strip(stoat, ws_id, buffer_id, editor_id, &mut out);
         stoat.minimap_build_pending |= stoat
+            .surface
+            .ledger
             .minimap_content
             .get(&(ws_id, buffer_id))
             .is_some_and(|content| content.build_pending());
@@ -284,17 +293,23 @@ pub fn emit_minimap(stoat: &mut Stoat) {
     if !diff_changes_views.is_empty() {
         diff_changes::sync_diff_changes_strip(stoat, ws_id, &mut out);
         stoat.minimap_build_pending |= stoat
+            .surface
+            .ledger
             .diff_changes_strips
             .get(&ws_id)
             .is_some_and(DiffChangesStrip::build_pending);
     }
     git_status::sync_git_status_strip(stoat, &mut out);
     stoat.minimap_build_pending |= stoat
+        .surface
+        .ledger
         .git_status_strip
         .as_ref()
         .is_some_and(GitStatusStrip::build_pending);
     data_diff::sync_data_diff_strips(stoat, ws_id, &mut out);
     stoat.minimap_build_pending |= stoat
+        .surface
+        .ledger
         .data_diff_strips
         .iter()
         .any(|((ws, _), strip)| *ws == ws_id && strip.build_pending());
@@ -310,6 +325,8 @@ pub fn emit_minimap(stoat: &mut Stoat) {
     }
 
     let dropped: Vec<(WorkspaceId, BufferId)> = stoat
+        .surface
+        .ledger
         .minimap_content
         .keys()
         .filter(|(ws, buffer_id)| {
@@ -318,7 +335,7 @@ pub fn emit_minimap(stoat: &mut Stoat) {
         .copied()
         .collect();
     for key in dropped {
-        if let Some(content) = stoat.minimap_content.remove(&key) {
+        if let Some(content) = stoat.surface.ledger.minimap_content.remove(&key) {
             stoatty_protocol::command::encode_minimap_drop_into(
                 &mut out,
                 &stoatty_protocol::command::MinimapDropCommand {
@@ -336,6 +353,8 @@ pub fn emit_minimap(stoat: &mut Stoat) {
         }
     }
     let retired: Vec<(WorkspaceId, EditorId)> = stoat
+        .surface
+        .ledger
         .diff_view_strips
         .keys()
         .filter(|(ws, editor_id)| {
@@ -348,7 +367,7 @@ pub fn emit_minimap(stoat: &mut Stoat) {
         .copied()
         .collect();
     for key in retired {
-        if let Some(strip) = stoat.diff_view_strips.remove(&key) {
+        if let Some(strip) = stoat.surface.ledger.diff_view_strips.remove(&key) {
             for content_id in [Some(strip.content_id()), strip.held_rail_id()]
                 .into_iter()
                 .flatten()
@@ -364,7 +383,7 @@ pub fn emit_minimap(stoat: &mut Stoat) {
     // every excerpt that did not move still held and sends none of them.
     let ws = &stoat.workspaces[ws_id];
     let stackless = ws.diff_changes_views.is_empty() && ws.parked_diff_changes.is_none();
-    if stackless && let Some(strip) = stoat.diff_changes_strips.remove(&ws_id) {
+    if stackless && let Some(strip) = stoat.surface.ledger.diff_changes_strips.remove(&ws_id) {
         for content_id in [Some(strip.content_id()), strip.held_rail_id()]
             .into_iter()
             .flatten()
@@ -390,7 +409,12 @@ fn sync_minimap_strip(
     editor_id: EditorId,
     out: &mut Vec<u8>,
 ) {
-    let (content_id, synced_version) = match stoat.minimap_content.get(&(ws_id, buffer_id)) {
+    let (content_id, synced_version) = match stoat
+        .surface
+        .ledger
+        .minimap_content
+        .get(&(ws_id, buffer_id))
+    {
         Some(content) => (content.content_id(), content.synced_version()),
         None => return,
     };
@@ -486,6 +510,8 @@ fn sync_minimap_strip(
     };
 
     let content = stoat
+        .surface
+        .ledger
         .minimap_content
         .get_mut(&(ws_id, buffer_id))
         .expect("checked above");
