@@ -2194,27 +2194,41 @@ pub(crate) fn apply_font_step(state: &mut State, delta: i32) {
     };
     state.font_size = font_size;
     state.terminal_font_size = stepped_font_size(state.terminal_font_size, delta);
-    state
-        .primary
-        .gpu
-        .set_font_size(font_size, state.primary.scale_factor as f32);
-    update_cell_pixels(
+    let (rows, cols) = refit_screen_cells(
+        &mut state.primary,
         &state.terminal,
         font_size,
         state.terminal_font_size,
-        state.primary.scale_factor as f32,
     );
-    sync_row_anchor(&state.terminal, state.primary.gpu.grid_layout());
 
-    let (rows, cols) = state.primary.gpu.grid_size();
     let (pixel_width, pixel_height) =
         grid_pixels(font_size, state.primary.scale_factor as f32, rows, cols);
-    state.terminal.lock().resize(rows, cols);
     let _ = state
         .pty
         .resize(rows as u16, cols as u16, pixel_width, pixel_height);
 
     state.primary.window.request_redraw();
+}
+
+/// Re-derive one screen's cells at `font_size` and the screen's own scale.
+///
+/// The surface keeps its size, so `terminal` is fitted to the grid the surface
+/// then holds, answered as `(rows, cols)`. Whatever else sizes itself by that
+/// grid, such as the primary's PTY, is the caller's to tell.
+fn refit_screen_cells(
+    screen: &mut Screen,
+    terminal: &FairMutex<Terminal>,
+    font_size: u32,
+    terminal_font_size: u32,
+) -> (usize, usize) {
+    let scale = screen.scale_factor as f32;
+    screen.gpu.set_font_size(font_size, scale);
+    update_cell_pixels(terminal, font_size, terminal_font_size, scale);
+    sync_row_anchor(terminal, screen.gpu.grid_layout());
+
+    let (rows, cols) = screen.gpu.grid_size();
+    terminal.lock().resize(rows, cols);
+    (rows, cols)
 }
 
 /// Send one key event to the child in the encoding its keyboard modes ask for.
@@ -2631,35 +2645,32 @@ fn apply_config_reload(
     let terminal_font_moved = config.terminal_font_size != state.terminal_font_size;
     state.font_size = config.font_size;
     state.terminal_font_size = config.terminal_font_size;
-    if font_moved || terminal_font_moved {
-        update_cell_pixels(
+    if font_moved {
+        // The surface is unchanged, so only the cell metrics moved. Re-read the
+        // grid size and resize the rest to match, as the font-zoom path does.
+        let (rows, cols) = refit_screen_cells(
+            &mut state.primary,
             &state.terminal,
             state.font_size,
             state.terminal_font_size,
-            state.primary.scale_factor as f32,
         );
-    }
-
-    if font_moved {
-        state
-            .primary
-            .gpu
-            .set_font_size(state.font_size, state.primary.scale_factor as f32);
-        sync_row_anchor(&state.terminal, state.primary.gpu.grid_layout());
-
-        // The surface is unchanged, so only the cell metrics moved. Re-read the
-        // grid size and resize the rest to match, as the font-zoom path does.
-        let (rows, cols) = state.primary.gpu.grid_size();
         let (pixel_width, pixel_height) = grid_pixels(
             state.font_size,
             state.primary.scale_factor as f32,
             rows,
             cols,
         );
-        state.terminal.lock().resize(rows, cols);
         let _ = state
             .pty
             .resize(rows as u16, cols as u16, pixel_width, pixel_height);
+    } else if terminal_font_moved {
+        // A GPU font reset would clear both shape caches for an editor size that did not move.
+        update_cell_pixels(
+            &state.terminal,
+            state.font_size,
+            state.terminal_font_size,
+            state.primary.scale_factor as f32,
+        );
     }
 
     state.cursor_animation = config.cursor_animation;
@@ -4550,9 +4561,9 @@ mod tests {
         bell_should_ring, classify_window_open, compose_aux_grid, earliest, fit_screen,
         forced_damage, gesture_cell, grid_pixels, grid_window_size, inset_anchor, net_font_step,
         notification_should_show, pointer_pool_at, pool_cell, pool_composite, pool_drag_reports,
-        pool_grid_reports, selection_copy_text, side_button_event, snap_shift_to_pixels,
-        step_popovers, swallow_super_combo, sync_row_anchor, update_cell_pixels, wheel_upstream,
-        zoom_route,
+        pool_grid_reports, refit_screen_cells, selection_copy_text, side_button_event,
+        snap_shift_to_pixels, step_popovers, swallow_super_combo, sync_row_anchor,
+        update_cell_pixels, wheel_upstream, zoom_route,
     };
     #[cfg(unix)]
     use super::{
@@ -6068,6 +6079,27 @@ mod tests {
                 fit_screen(&mut screen, &terminal),
             ),
             (Some(fitted), fitted, fitted, None),
+        );
+    }
+
+    /// A font size change re-derives a screen's cells and fits the terminal it
+    /// shows to the grid its unchanged surface then holds.
+    #[test]
+    fn a_font_size_change_refits_the_screen_and_the_terminal() {
+        let (mut screen, _host) = offscreen_screen(20, 4, 1.0);
+        let terminal = FairMutex::new(Terminal::new(4, 20, Theme::default()));
+        let refit = {
+            let (width, height) = grid_pixels(14, 1.0, 4, 20);
+            render::grid_size(u32::from(width), u32::from(height), 28, 1.0)
+        };
+
+        assert_eq!(
+            (
+                refit_screen_cells(&mut screen, &terminal, 28, 28),
+                screen.gpu.grid_size(),
+                terminal_size(&terminal),
+            ),
+            (refit, refit, refit),
         );
     }
 
