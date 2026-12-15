@@ -47,7 +47,7 @@ use scroll_region::decode_scroll_region;
 use sketch::decode_sketch;
 use terminal_control::{decode_font_step, decode_hello, decode_zoom_capture};
 use text_run::{decode_text_run, decode_text_runs};
-use window::{decode_window_close, decode_window_focus, decode_window_open};
+use window::{decode_window_close, decode_window_focus, decode_window_open, decode_window_stream};
 
 pub mod bar;
 pub mod border;
@@ -128,9 +128,10 @@ pub use text_run::{
     encode_text_runs_into,
 };
 pub use window::{
-    WindowCloseCommand, WindowFocusCommand, WindowOpenCommand, encode_window_close,
-    encode_window_close_into, encode_window_focus, encode_window_focus_into, encode_window_open,
-    encode_window_open_into,
+    WINDOW_STREAM_FRAME_LEN, WindowCloseCommand, WindowFocusCommand, WindowOpenCommand,
+    WindowStreamCommand, encode_window_close, encode_window_close_into, encode_window_focus,
+    encode_window_focus_into, encode_window_open, encode_window_open_into, encode_window_stream,
+    encode_window_stream_into,
 };
 
 /// A decoded stoatty command.
@@ -285,6 +286,8 @@ pub enum Command {
     WindowClose(WindowCloseCommand),
     /// Raise and OS-focus an aux window.
     WindowFocus(WindowFocusCommand),
+    /// Hand the bytes that follow the frame to one window's own screen.
+    WindowStream(WindowStreamCommand),
     /// Clear all accumulated stoatty decoration state, so the program can redraw
     /// its scene from scratch. Carries no payload.
     Reset,
@@ -507,6 +510,7 @@ pub fn encode_into(out: &mut Vec<u8>, command: &Command) {
         Command::WindowOpen(c) => encode_window_open_into(out, c),
         Command::WindowClose(c) => encode_window_close_into(out, c),
         Command::WindowFocus(c) => encode_window_focus_into(out, c),
+        Command::WindowStream(c) => encode_window_stream_into(out, c),
         Command::Reset => encode_reset_into(out),
         Command::LaneBegin(id) => encode_lane_begin_into(out, *id),
         Command::LaneEnd => encode_lane_end_into(out),
@@ -572,6 +576,7 @@ fn dispatch(sub: &str, args: &[Vec<u8>]) -> Option<Command> {
         "window_open" => decode_window_open(args).map(Command::WindowOpen),
         "window_close" => decode_window_close(args).map(Command::WindowClose),
         "window_focus" => decode_window_focus(args).map(Command::WindowFocus),
+        "window_stream" => decode_window_stream(args).map(Command::WindowStream),
         "reset" => Some(Command::Reset),
         "lane_begin" => decode_lane_begin(args).map(Command::LaneBegin),
         "lane_end" => Some(Command::LaneEnd),
@@ -674,6 +679,10 @@ mod tests {
             (
                 "window_focus",
                 encode_window_focus(&WindowFocusCommand { window: 1 }),
+            ),
+            (
+                "window_stream",
+                encode_window_stream(&WindowStreamCommand { window: 1, len: 2 }),
             ),
             (
                 "bar",

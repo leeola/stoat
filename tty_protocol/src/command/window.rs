@@ -33,6 +33,24 @@ pub struct WindowFocusCommand {
     pub window: u32,
 }
 
+/// Hand the next `len` bytes of the stream to the screen of window `window`.
+///
+/// Window `0` is the primary. The bytes of a span are content only, so a
+/// `window_stream` frame among them is not read as another span.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct WindowStreamCommand {
+    pub window: u32,
+    pub len: u32,
+}
+
+/// The length in bytes of every `window_stream` frame.
+///
+/// `ESC _` (2), `Gstoatty` (8), `;` (1), `window_stream` (13), `;` (1), the
+/// twelve base64 characters of the 8-byte argument (12), and `ESC \` (2) sum
+/// to 39. The fixed length lets a reader recognize the frame without scanning
+/// for its terminator.
+pub const WINDOW_STREAM_FRAME_LEN: usize = 39;
+
 /// Encode a [`WindowOpenCommand`] as a full `Gstoatty;window_open` frame.
 pub fn encode_window_open(command: &WindowOpenCommand) -> Vec<u8> {
     let mut out = Vec::new();
@@ -80,6 +98,23 @@ pub fn encode_window_focus_into(out: &mut Vec<u8>, command: &WindowFocusCommand)
     frame::end(out);
 }
 
+/// Encode a [`WindowStreamCommand`] as a full `Gstoatty;window_stream` frame.
+pub fn encode_window_stream(command: &WindowStreamCommand) -> Vec<u8> {
+    let mut out = Vec::new();
+    encode_window_stream_into(&mut out, command);
+    out
+}
+
+/// Append a `Gstoatty;window_stream` frame for `command` to `out`.
+pub fn encode_window_stream_into(out: &mut Vec<u8>, command: &WindowStreamCommand) {
+    frame::begin(out, "window_stream");
+    frame::push_arg(out, |w| {
+        w.write_all(&command.window.to_be_bytes())?;
+        w.write_all(&command.len.to_be_bytes())
+    });
+    frame::end(out);
+}
+
 pub(super) fn decode_window_open(args: &[Vec<u8>]) -> Option<WindowOpenCommand> {
     let [head, title, ..] = args else {
         return None;
@@ -108,10 +143,21 @@ pub(super) fn decode_window_focus(args: &[Vec<u8>]) -> Option<WindowFocusCommand
     })
 }
 
+pub(super) fn decode_window_stream(args: &[Vec<u8>]) -> Option<WindowStreamCommand> {
+    let arg: &[u8; 8] = args.first()?.get(..8)?.try_into().ok()?;
+    Some(WindowStreamCommand {
+        window: u32::from_be_bytes([arg[0], arg[1], arg[2], arg[3]]),
+        len: u32::from_be_bytes([arg[4], arg[5], arg[6], arg[7]]),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::command::{Command, decode};
+    use crate::{
+        WINDOW_STREAM_PROTOCOL,
+        command::{Command, decode},
+    };
 
     #[test]
     fn window_open_round_trips() {
@@ -145,6 +191,41 @@ mod tests {
         assert_eq!(
             decode(&encode_window_focus(&command)),
             Some(Command::WindowFocus(command))
+        );
+    }
+
+    #[test]
+    fn window_stream_round_trips() {
+        let command = WindowStreamCommand {
+            window: 7,
+            len: 4096,
+        };
+
+        assert_eq!(
+            decode(&encode_window_stream(&command)),
+            Some(Command::WindowStream(command))
+        );
+    }
+
+    #[test]
+    fn a_window_stream_frame_is_39_bytes_for_every_id_and_length() {
+        let edges = [0, 1, u32::MAX];
+        let lens: Vec<usize> = edges
+            .iter()
+            .flat_map(|&window| {
+                edges.iter().map(move |&len| {
+                    encode_window_stream(&WindowStreamCommand { window, len }).len()
+                })
+            })
+            .collect();
+
+        assert_eq!(
+            lens, [WINDOW_STREAM_FRAME_LEN; 9],
+            "frame length per id and length"
+        );
+        assert_eq!(
+            WINDOW_STREAM_PROTOCOL, 47,
+            "the version that reads the frame"
         );
     }
 }

@@ -295,9 +295,18 @@
 /// program sends a sketch under a nudge only to a terminal at
 /// [`SKETCH_NUDGE_PROTOCOL`] or later.
 ///
+/// Version 47 adds `window_stream`, whose argument is a window id and a byte
+/// count. The bytes that follow the frame, that many of them, are the output of
+/// that window's own screen, and the terminal draws each opened window from its
+/// own screen once a span has reached it. The window socket lines `resized`,
+/// `pool_sized` and `pool_mouse` change layout at the same version. A terminal
+/// that predates it ignores the frame and would print the span on the primary
+/// screen, so a program sends a span only to a terminal at
+/// [`WINDOW_STREAM_PROTOCOL`] or later.
+///
 /// Zero is reserved for a peer whose handshake carries no version at all, which
 /// is every build from before the field existed.
-pub const PROTOCOL_VERSION: u32 = 46;
+pub const PROTOCOL_VERSION: u32 = 47;
 
 /// The first [`PROTOCOL_VERSION`] whose terminal reads the `text_runs` and
 /// `bars` batches.
@@ -446,6 +455,14 @@ pub const GRID_INSET_PROTOCOL: u32 = 45;
 /// nudge, so a program that moves a mark off the cell grid sends it under a
 /// nudge only to a terminal at this version or later.
 pub const SKETCH_NUDGE_PROTOCOL: u32 = 46;
+
+/// The first [`PROTOCOL_VERSION`] whose terminal draws a `window_stream` span
+/// on its window's own screen.
+///
+/// An earlier terminal ignores the frame and prints the span on the primary
+/// screen, so a program sends a span only to a terminal at this version or
+/// later.
+pub const WINDOW_STREAM_PROTOCOL: u32 = 47;
 
 pub mod command;
 pub mod detect;

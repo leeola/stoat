@@ -28,7 +28,7 @@ use stoatty_protocol::command::{
     PopoverChrome, PopoverCommand, PopoverSpan, RepositionCommand, ScaleCommand, ScrimCommand,
     ScrollCommand, ScrollRegionCommand, SketchBounds, SketchCommand, SketchEasing, SketchPhase,
     SketchShape, SketchStyle, SketchTiming, TextRunCommand, TextRunsCommand, WindowOpenCommand,
-    encode_bar, encode_bars, encode_border, encode_config_reload, encode_fill,
+    WindowStreamCommand, encode_bar, encode_bars, encode_border, encode_config_reload, encode_fill,
     encode_fill_decorations_scope, encode_fill_end, encode_fill_rows_scope, encode_font_step,
     encode_grid_inset, encode_hello, encode_icon, encode_ident_reply, encode_ink,
     encode_lane_begin, encode_lane_end, encode_line_layout, encode_minimap, encode_minimap_drop,
@@ -37,7 +37,7 @@ use stoatty_protocol::command::{
     encode_pool_drop, encode_pool_pointer, encode_pool_region, encode_popover, encode_reposition,
     encode_reset, encode_scale, encode_scrim, encode_scroll, encode_scroll_region, encode_sketch,
     encode_text_run, encode_text_run_end, encode_text_runs, encode_window_open,
-    encode_zoom_capture,
+    encode_window_stream, encode_zoom_capture,
 };
 
 /// Base64, for a test feeding a graphics payload.
@@ -4770,6 +4770,25 @@ fn window_open_command_surfaces_as_a_term_event() {
     terminal.advance(&encode_window_open(&open));
 
     assert_eq!(terminal.take_events(), vec![TermEvent::WindowOpen(open)]);
+}
+
+#[test]
+fn a_window_stream_frame_leaves_its_bytes_on_the_terminal_that_read_it() {
+    let mut terminal = Terminal::new(4, 8, Theme::default());
+    let mut stream = encode_window_stream(&WindowStreamCommand { window: 3, len: 2 });
+    stream.extend_from_slice(b"ab");
+    terminal.advance(&stream);
+
+    let mut grid = Grid::new(4, 8);
+    terminal.project(&mut grid);
+
+    assert_eq!(
+        (terminal.take_events(), row_texts(&grid)),
+        (
+            vec![],
+            vec!["ab".to_owned(), String::new(), String::new(), String::new()],
+        ),
+    );
 }
 
 #[test]

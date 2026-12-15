@@ -2293,6 +2293,10 @@ impl Terminal {
             Command::WindowFocus(focus) => self
                 .pending_events
                 .push(TermEvent::WindowFocus(focus.window)),
+            // A span is split out of the stream ahead of this terminal. One that
+            // reaches a terminal directly has no other screen to go to, so its
+            // bytes stay here.
+            Command::WindowStream(_) => {},
             // Not a decoration, so it never stages behind a synchronized
             // update. Rereading a config has nothing to do with the frame being
             // composed, and delaying it would only defer the user's edit.
@@ -2735,6 +2739,7 @@ impl Terminal {
             | Command::WindowOpen(_)
             | Command::WindowClose(_)
             | Command::WindowFocus(_)
+            | Command::WindowStream(_)
             | Command::Hello(_)
             | Command::ConfigReload
             | Command::ZoomCapture { .. }

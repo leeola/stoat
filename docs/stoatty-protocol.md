@@ -163,6 +163,7 @@ session control. "Head" is the fixed prefix of the first argument.
 | `window_open` | P | 8 B + title | Aux OS window as a second render target |
 | `window_close` | P | 4 B | |
 | `window_focus` | P | 4 B | |
+| `window_stream` | C | 8 B | Routes the next bytes to one window's own screen |
 | `reset` | C | -- | Clears every decoration |
 | `lane_begin` | C | 4 B | Opens a numbered lane and clears its decorations |
 | `lane_end` | C | -- | Closes the open lane |
@@ -342,6 +343,18 @@ decoration even inside a `fill` scope, so it takes the live lane's nudge. A
 terminal below version 46 draws a sketch at its declared place under any
 nudge, so send a sketch under a nudge only to a terminal at version 46 or
 later.
+
+From protocol version 47, a `window_stream` frame carries an 8-byte argument:
+a window id and a byte count, each a big-endian u32. The bytes that follow the
+frame, that many of them, are the output of that window's own screen, and the
+terminal draws each opened window from its own screen once a span has reached
+it. The frame is a fixed 39 bytes: `ESC _` (2), `Gstoatty` (8), `;` (1),
+`window_stream` (13), `;` (1), the twelve base64 characters of the argument
+(12), and `ESC \` (2), so a reader recognizes it without scanning for a
+terminator. The window socket lines `resized`, `pool_sized`, and `pool_mouse`
+change layout at the same version. A terminal below version 47 ignores the
+frame and would print the span on the primary screen, so send a span only to a
+terminal at version 47 or later.
 
 `ident` travels the other way, terminal to program, and arrives as input bytes
 on stdin. `decode` never yields it; use `decode_ident_reply`.
