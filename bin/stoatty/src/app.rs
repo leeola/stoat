@@ -1535,26 +1535,14 @@ impl ApplicationHandler<PtyEvent> for App {
                 state.primary.window.request_redraw();
             },
             WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
-                state.primary.scale_factor = scale_factor;
                 tracing::info!(scale_factor, "scale factor changed");
-                state
-                    .primary
-                    .gpu
-                    .set_font_size(state.font_size, scale_factor as f32);
-                update_cell_pixels(
+                apply_scale_change(
+                    &mut state.primary,
                     &state.terminal,
+                    scale_factor,
                     state.font_size,
                     state.terminal_font_size,
-                    scale_factor as f32,
                 );
-
-                // The cell metrics moved with the new density, so the grid has
-                // to be re-derived even though the surface has not changed
-                // size. Recording the size it already has does that, and costs
-                // nothing at the surface, which refuses a size it is at.
-                let (width, height) = state.primary.window.inner_size();
-                state.primary.pending_resize.record(width, height);
-                state.primary.window.request_redraw();
             },
             WindowEvent::RedrawRequested => redraw(state),
             WindowEvent::ModifiersChanged(modifiers) => {
@@ -2229,6 +2217,30 @@ fn refit_screen_cells(
     let (rows, cols) = screen.gpu.grid_size();
     terminal.lock().resize(rows, cols);
     (rows, cols)
+}
+
+/// Re-derive one screen's cells for the display density its window moved to.
+///
+/// The cells take the process font sizes at `scale_factor`. The grid is fitted
+/// by the next frame, which re-fits it to the surface the window already has.
+fn apply_scale_change(
+    screen: &mut Screen,
+    terminal: &FairMutex<Terminal>,
+    scale_factor: f64,
+    font_size: u32,
+    terminal_font_size: u32,
+) {
+    screen.scale_factor = scale_factor;
+    screen.gpu.set_font_size(font_size, scale_factor as f32);
+    update_cell_pixels(terminal, font_size, terminal_font_size, scale_factor as f32);
+
+    // The cell metrics moved with the new density, so the grid has
+    // to be re-derived even though the surface has not changed
+    // size. Recording the size it already has does that, and costs
+    // nothing at the surface, which refuses a size it is at.
+    let (width, height) = screen.window.inner_size();
+    screen.pending_resize.record(width, height);
+    screen.window.request_redraw();
 }
 
 /// Send one key event to the child in the encoding its keyboard modes ask for.
@@ -4555,15 +4567,16 @@ fn selection_copy_text(terminal: &FairMutex<Terminal>) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::{
-        ActivePool, AnchoredCursor, ForceFull, FrameOutcome, Input, MAX_AUX_WINDOWS, PendingResize,
-        PoolView, PtyWrite, TermEvent, Visibility, WindowIpcEvent, WindowOpenVerdict, ZoomRoute,
-        app_has_focus, aux_content_hash, aux_drag_event, aux_geometry_hash, aux_pool_composite,
-        bell_should_ring, classify_window_open, compose_aux_grid, earliest, fit_screen,
-        forced_damage, gesture_cell, grid_pixels, grid_window_size, inset_anchor, net_font_step,
-        notification_should_show, pointer_pool_at, pool_cell, pool_composite, pool_drag_reports,
-        pool_grid_reports, refit_screen_cells, selection_copy_text, side_button_event,
-        snap_shift_to_pixels, step_popovers, swallow_super_combo, sync_row_anchor,
-        update_cell_pixels, wheel_upstream, zoom_route,
+        ActivePool, AnchoredCursor, ForceFull, FrameOutcome, Host, Input, MAX_AUX_WINDOWS,
+        PendingResize, PoolView, PtyWrite, TermEvent, Visibility, WindowIpcEvent,
+        WindowOpenVerdict, ZoomRoute, app_has_focus, apply_scale_change, aux_content_hash,
+        aux_drag_event, aux_geometry_hash, aux_pool_composite, bell_should_ring,
+        classify_window_open, compose_aux_grid, earliest, fit_screen, forced_damage, gesture_cell,
+        grid_pixels, grid_window_size, inset_anchor, net_font_step, notification_should_show,
+        pointer_pool_at, pool_cell, pool_composite, pool_drag_reports, pool_grid_reports,
+        refit_screen_cells, selection_copy_text, side_button_event, snap_shift_to_pixels,
+        step_popovers, swallow_super_combo, sync_row_anchor, update_cell_pixels, wheel_upstream,
+        zoom_route,
     };
     #[cfg(unix)]
     use super::{
@@ -6100,6 +6113,54 @@ mod tests {
                 terminal_size(&terminal),
             ),
             (refit, refit, refit),
+        );
+    }
+
+    /// A scale change re-derives a screen's cells at the new density, states
+    /// it in each ident reply, and asks the next frame to re-fit the grid at
+    /// the size the window already has.
+    #[test]
+    fn a_scale_change_rederives_the_cells_and_asks_for_a_fit() {
+        let (mut screen, host) = offscreen_screen(20, 4, 1.0);
+        let terminal = FairMutex::new(Terminal::new(4, 20, Theme::default()));
+        let ident = IdentReply {
+            pid: 1,
+            log_id: String::new(),
+            hostname: String::new(),
+            version: String::new(),
+            protocol: stoatty_protocol::PROTOCOL_VERSION,
+            scale: 0,
+        };
+        terminal.lock().set_ident(ident.clone());
+
+        apply_scale_change(&mut screen, &terminal, 2.0, 14, 14);
+        terminal.lock().advance(&encode_hello(&HelloCommand {
+            pid: 2,
+            log_id: String::new(),
+            hostname: String::new(),
+            version: String::new(),
+            protocol: stoatty_protocol::PROTOCOL_VERSION,
+        }));
+
+        let (width, height) = host.inner_size();
+        assert_eq!(
+            (
+                screen.scale_factor,
+                screen.pending_resize.take(),
+                host.take_redraw(),
+                screen.gpu.grid_size(),
+                terminal.lock().take_responses(),
+            ),
+            (
+                2.0,
+                Some((width, height)),
+                true,
+                render::grid_size(width, height, 14, 2.0),
+                encode_ident_reply(&IdentReply {
+                    scale: 2000,
+                    ..ident
+                }),
+            ),
         );
     }
 
