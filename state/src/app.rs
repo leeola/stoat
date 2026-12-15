@@ -1321,12 +1321,6 @@ pub struct Stoat {
     /// workspace active, cleared by the ssh session's `reconnect_when_ready` once
     /// the terminal report lets the handoff run.
     pub remote_pending: bool,
-    /// Pixels per cell as the tty reports them, or `None` while it has not.
-    ///
-    /// An image is transmitted in pixels and placed in cells, so fitting one to
-    /// a pane needs the ratio between them, and only the tty knows it. Re-read
-    /// on every resize, since a window that changed size or font has changed it.
-    pub cell_pixels: Option<(u16, u16)>,
     /// Images this session has transmitted to the terminal, and where each one
     /// currently sits.
     ///
@@ -1334,7 +1328,7 @@ pub struct Stoat {
     /// what it already holds. An editor that forgot would re-transmit a file on
     /// every frame that shows it.
     pub images: crate::image_emit::ImageRuntime,
-    /// Carries [`Self::cell_pixels`] from the ui thread, which owns the tty this
+    /// Carries [`Surface::cell_pixels`] from the ui thread, which owns the tty this
     /// is read from.
     pub cell_pixels_rx: UnboundedReceiver<Option<(u16, u16)>>,
     /// Whether the window-event socket is currently connected. Gates pane
@@ -2546,12 +2540,6 @@ pub struct Stoat {
     /// unless [`Self::stoatty`] is set, since a foreign terminal answers no
     /// handshake at all.
     pub stoatty_protocol: u32,
-    /// The display scale that the stoatty on the other end stated, the physical
-    /// px of one logical px, or `None` while none has.
-    ///
-    /// A nudge is in logical px and the winsize gives a cell in physical px, so
-    /// a list laid out by pixels reads both through [`Self::pixel_rows`].
-    pub display_scale: Option<f32>,
     /// Walkthroughs opened this session, which distinguishes one run's mark ids
     /// from the last one's.
     ///
@@ -2943,7 +2931,6 @@ impl Stoat {
             attached_rx,
             terminal_reported: false,
             remote_pending: false,
-            cell_pixels: None,
             images: crate::image_emit::ImageRuntime::default(),
             cell_pixels_rx,
             window_ipc_connected: false,
@@ -3172,7 +3159,6 @@ impl Stoat {
             passthrough_link: None,
             stoatty: false,
             stoatty_protocol: 0,
-            display_scale: None,
             walkthrough_runs_opened: 0,
             theme_epoch: 0,
             paint_generation: 0,
@@ -3382,7 +3368,7 @@ impl Stoat {
     ///
     /// Handed over the same way and for the same reason as
     /// [`Self::set_stoatty_rx`]: the ui thread owns the tty. Left uncalled,
-    /// [`Self::cell_pixels`] stays absent, which is what a run with no terminal
+    /// [`Surface::cell_pixels`] stays absent, which is what a run with no terminal
     /// under it should see.
     pub fn set_cell_pixels_rx(&mut self, cell_pixels_rx: UnboundedReceiver<Option<(u16, u16)>>) {
         self.cell_pixels_rx = cell_pixels_rx;
@@ -3762,7 +3748,8 @@ impl Stoat {
     /// draws.
     pub fn scaled_cell(&self) -> Option<[u16; 2]> {
         let capable = self.stoatty && self.stoatty_protocol >= POOL_SCALE_PROTOCOL;
-        self.cell_pixels
+        self.surface
+            .cell_pixels
             .filter(|_| capable)
             .map(|(width, height)| [width, height])
     }
@@ -3778,7 +3765,7 @@ impl Stoat {
         let cell = self
             .scaled_cell()
             .filter(|_| self.stoatty_protocol >= PAGE_NUDGE_PROTOCOL)?;
-        let scale = self.display_scale?;
+        let scale = self.surface.display_scale?;
         Some(RowMetrics { cell, scale })
     }
 

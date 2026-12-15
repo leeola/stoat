@@ -72,8 +72,8 @@ fn glance(h: &mut TestHarness, wanted: &[&str]) -> (Vec<PanelSpec>, Vec<Run>) {
 /// at the scale 1, whose tab bar takes a band.
 fn in_pixels(mut h: TestHarness) -> TestHarness {
     h.stoat.stoatty_protocol = PROTOCOL_VERSION;
-    h.stoat.cell_pixels = Some((9, 18));
-    h.stoat.display_scale = Some(1.0);
+    h.stoat.surface.cell_pixels = Some((9, 18));
+    h.stoat.surface.display_scale = Some(1.0);
     h
 }
 

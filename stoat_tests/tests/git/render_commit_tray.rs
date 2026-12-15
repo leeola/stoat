@@ -127,8 +127,8 @@ fn open_message(live: bool, left_out: bool) -> TestHarness {
     if live {
         h.stoat.stoatty = true;
         h.stoat.stoatty_protocol = PROTOCOL_VERSION;
-        h.stoat.cell_pixels = Some((9, 18));
-        h.stoat.display_scale = Some(1.0);
+        h.stoat.surface.cell_pixels = Some((9, 18));
+        h.stoat.surface.display_scale = Some(1.0);
     }
     h.seed_linear_history(
         "/repo",

@@ -58,4 +58,16 @@ pub struct Surface {
     /// cells for the process. A switch back to another workspace repaints its
     /// panes once.
     pub pane_cache: HashMap<(WorkspaceId, PaneId), PaneCacheEntry>,
+    /// Pixels per cell as the tty reports them, or `None` while it has not.
+    ///
+    /// An image is transmitted in pixels and placed in cells, so fitting one to
+    /// a pane needs the ratio between them, and only the tty knows it. Re-read
+    /// on every resize, since a window that changed size or font has changed it.
+    pub cell_pixels: Option<(u16, u16)>,
+    /// The display scale that the stoatty on the other end stated, the physical
+    /// px of one logical px, or `None` while none has.
+    ///
+    /// A nudge is in logical px and the winsize gives a cell in physical px, so
+    /// a list laid out by pixels reads both through [`crate::Stoat::pixel_rows`].
+    pub display_scale: Option<f32>,
 }

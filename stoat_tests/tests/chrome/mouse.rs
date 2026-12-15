@@ -2446,8 +2446,8 @@ fn a_press_on_a_tray_chip_opens_its_glance() {
 fn pixel_chips() -> (stoat::test_harness::TestHarness, CmdId, CmdId) {
     let mut h = stoat::test_harness::TestHarness::default();
     h.stoat.stoatty_protocol = stoatty_protocol::PROTOCOL_VERSION;
-    h.stoat.cell_pixels = Some((9, 18));
-    h.stoat.display_scale = Some(1.0);
+    h.stoat.surface.cell_pixels = Some((9, 18));
+    h.stoat.surface.display_scale = Some(1.0);
     let older = h.push_job("sleep 30").cmd;
     let newer = h.push_job("sleep 31").cmd;
     h.snapshot();
@@ -2528,8 +2528,8 @@ fn a_press_on_a_job_list_row_selects_it_and_a_second_opens_it() {
 fn a_press_on_a_pixel_job_row_selects_the_row_under_the_pointer() {
     let mut h = stoat::test_harness::TestHarness::default();
     h.stoat.stoatty_protocol = stoatty_protocol::PROTOCOL_VERSION;
-    h.stoat.cell_pixels = Some((9, 18));
-    h.stoat.display_scale = Some(1.0);
+    h.stoat.surface.cell_pixels = Some((9, 18));
+    h.stoat.surface.display_scale = Some(1.0);
     h.push_job("sleep 30");
     h.push_job("sleep 31");
     h.type_keys("escape space J j");
@@ -2568,8 +2568,8 @@ fn a_press_on_a_pixel_job_row_selects_the_row_under_the_pointer() {
 fn a_press_under_the_last_pixel_job_row_on_show_names_none() {
     let mut h = stoat::test_harness::TestHarness::default();
     h.stoat.stoatty_protocol = stoatty_protocol::PROTOCOL_VERSION;
-    h.stoat.cell_pixels = Some((9, 18));
-    h.stoat.display_scale = Some(1.0);
+    h.stoat.surface.cell_pixels = Some((9, 18));
+    h.stoat.surface.display_scale = Some(1.0);
     for n in 0..6 {
         h.push_job(&format!("sleep {n}"));
     }
@@ -2697,7 +2697,7 @@ fn a_press_in_a_scrolled_git_status_body_names_the_row_drawn_there() {
 fn a_press_in_the_list_beside_a_scaled_stack_reads_its_sixty_columns() {
     let mut h = git_status_harness(160, 30, 2);
     h.stoat.stoatty_protocol = stoatty_protocol::PROTOCOL_VERSION;
-    h.stoat.cell_pixels = Some((9, 18));
+    h.stoat.surface.cell_pixels = Some((9, 18));
     h.snapshot();
     let list = git_status_list(&h);
     left_press(&mut h, list.x + 50, list.y + 2);
@@ -3104,8 +3104,8 @@ fn a_press_on_a_pick_row_selects_it() {
 fn a_press_on_a_pixel_pick_row_selects_the_row_under_the_pointer() {
     let mut h = stoat::test_harness::TestHarness::with_size(120, 30);
     h.stoat.stoatty_protocol = stoatty_protocol::PROTOCOL_VERSION;
-    h.stoat.cell_pixels = Some((9, 18));
-    h.stoat.display_scale = Some(1.0);
+    h.stoat.surface.cell_pixels = Some((9, 18));
+    h.stoat.surface.display_scale = Some(1.0);
     h.stoat.reload_user_config(
         r#"command peek { arg f = pick("ls"); run = shell("cat {f}"); output = notify; }"#,
     );
@@ -3170,8 +3170,8 @@ fn a_press_under_the_last_pixel_pick_row_names_no_row() {
     let rows: String = (0..40).map(|at| format!("r{at}\n")).collect();
     let mut h = stoat::test_harness::TestHarness::with_size(120, 30);
     h.stoat.stoatty_protocol = stoatty_protocol::PROTOCOL_VERSION;
-    h.stoat.cell_pixels = Some((9, 18));
-    h.stoat.display_scale = Some(1.0);
+    h.stoat.surface.cell_pixels = Some((9, 18));
+    h.stoat.surface.display_scale = Some(1.0);
     h.stoat.reload_user_config(
         r#"command peek { arg f = pick("ls"); run = shell("cat {f}"); output = notify; }"#,
     );
@@ -3294,8 +3294,8 @@ fn a_press_with_no_pixel_report_takes_the_middle_of_its_cell() {
 fn a_press_on_an_argument_list_lands_on_the_pixel_row_under_the_pointer() {
     let mut h = stoat::test_harness::TestHarness::default();
     h.stoat.stoatty_protocol = stoatty_protocol::PROTOCOL_VERSION;
-    h.stoat.cell_pixels = Some((9, 18));
-    h.stoat.display_scale = Some(1.0);
+    h.stoat.surface.cell_pixels = Some((9, 18));
+    h.stoat.surface.display_scale = Some(1.0);
     let root = PathBuf::from("/pixel-argument-press");
     for n in 0..5 {
         h.fake_fs()
@@ -3337,8 +3337,8 @@ fn a_press_on_an_argument_list_lands_on_the_pixel_row_under_the_pointer() {
 fn a_press_on_the_command_list_lands_on_the_pixel_row_under_the_pointer() {
     let mut h = stoat::test_harness::TestHarness::default();
     h.stoat.stoatty_protocol = stoatty_protocol::PROTOCOL_VERSION;
-    h.stoat.cell_pixels = Some((9, 18));
-    h.stoat.display_scale = Some(1.0);
+    h.stoat.surface.cell_pixels = Some((9, 18));
+    h.stoat.surface.display_scale = Some(1.0);
     h.type_text(":");
     h.snapshot();
     let list = boxed_modal_surfaces(&h.stoat)

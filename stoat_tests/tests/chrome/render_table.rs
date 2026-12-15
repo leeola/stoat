@@ -460,8 +460,8 @@ fn gzip_sales_in_pixels() -> TestHarness {
 fn pixel_stoatty(mut h: TestHarness) -> TestHarness {
     h.stoat.stoatty = true;
     h.stoat.stoatty_protocol = INK_PROTOCOL;
-    h.stoat.cell_pixels = Some((9, 18));
-    h.stoat.display_scale = Some(1.0);
+    h.stoat.surface.cell_pixels = Some((9, 18));
+    h.stoat.surface.display_scale = Some(1.0);
     h
 }
 
@@ -5743,8 +5743,8 @@ fn stoatty_at(protocol: u32) -> TestHarness {
     let mut h = TestHarness::with_size(120, 24);
     h.stoat.stoatty = true;
     h.stoat.stoatty_protocol = protocol;
-    h.stoat.cell_pixels = Some((9, 18));
-    h.stoat.display_scale = Some(1.0);
+    h.stoat.surface.cell_pixels = Some((9, 18));
+    h.stoat.surface.display_scale = Some(1.0);
     h
 }
 
@@ -6053,8 +6053,8 @@ fn a_rust_file_reads_no_presentation() {
 fn the_data_chip_draws_at_its_label_plus_twelve_px() {
     let mut h = TestHarness::with_size(120, 24);
     h.stoat.stoatty_protocol = PROTOCOL_VERSION;
-    h.stoat.cell_pixels = Some((9, 18));
-    h.stoat.display_scale = Some(1.0);
+    h.stoat.surface.cell_pixels = Some((9, 18));
+    h.stoat.surface.display_scale = Some(1.0);
     let h = shown_as_table(h, "sales.csv", SALES_CSV);
     let edges = [
         Edge::Inset(1),
@@ -6076,8 +6076,8 @@ fn the_data_chip_draws_at_its_label_plus_twelve_px() {
 fn the_data_chip_follows_a_cell_width_change() {
     let mut h = TestHarness::with_size(120, 24);
     h.stoat.stoatty_protocol = PROTOCOL_VERSION;
-    h.stoat.cell_pixels = Some((9, 18));
-    h.stoat.display_scale = Some(1.0);
+    h.stoat.surface.cell_pixels = Some((9, 18));
+    h.stoat.surface.display_scale = Some(1.0);
     let mut h = opened(h, "orders.json", ORDERS_JSON);
     let edges = |h: &TestHarness| {
         data_chip_panels(h)
@@ -6086,7 +6086,7 @@ fn the_data_chip_follows_a_cell_width_change() {
             .collect::<Vec<_>>()
     };
     let narrow = edges(&h);
-    h.stoat.cell_pixels = Some((18, 36));
+    h.stoat.surface.cell_pixels = Some((18, 36));
     h.snapshot();
 
     assert_eq!(
@@ -6199,8 +6199,8 @@ fn a_table_before_the_ink_protocol_keeps_its_cells() {
             "ermine_night",
         );
         h.stoat.stoatty_protocol = INK_PROTOCOL - 1;
-        h.stoat.cell_pixels = cell_pixels;
-        h.stoat.display_scale = Some(1.0);
+        h.stoat.surface.cell_pixels = cell_pixels;
+        h.stoat.surface.display_scale = Some(1.0);
         rows(&shown_as_table(h, "sales.csv", SALES_CSV), 6)
     };
 

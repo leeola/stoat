@@ -2040,7 +2040,7 @@ fn a_selection_move_refills_the_stack_pages() {
 fn the_stack_pools_at_preview_scale_on_a_scaling_terminal() {
     let mut h = changed_files(3);
     run(&mut h, ":git status");
-    h.stoat.cell_pixels = Some((9, 18));
+    h.stoat.surface.cell_pixels = Some((9, 18));
     let pooled = |h: &mut TestHarness| {
         let buf = h.stoat.render();
         let region = status_region(&emitted(h)).expect("the stack pools");
@@ -2203,7 +2203,7 @@ fn the_stack_s_rows_are_preview_scale_rows_once_the_terminal_scales_pools() {
     let mut h = half_staged_harness();
     run(&mut h, ":git status");
     let preview = status_preview(&h);
-    h.stoat.cell_pixels = Some((9, 18));
+    h.stoat.surface.cell_pixels = Some((9, 18));
     let answered = [POOL_SCALE_PROTOCOL - 1, POOL_SCALE_PROTOCOL].map(|protocol| {
         h.stoat.stoatty_protocol = protocol;
         render::modal_surfaces::modal_preview_rows(&h.stoat)

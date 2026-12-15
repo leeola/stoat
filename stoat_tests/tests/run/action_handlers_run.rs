@@ -1678,8 +1678,8 @@ fn a_cmd_of_a_pixel_pane_takes_the_columns_of_its_body() {
     let started = |painted: bool| {
         let mut h = TestHarness::default();
         h.stoat.stoatty_protocol = stoatty_protocol::PROTOCOL_VERSION;
-        h.stoat.cell_pixels = Some((9, 18));
-        h.stoat.display_scale = Some(1.0);
+        h.stoat.surface.cell_pixels = Some((9, 18));
+        h.stoat.surface.display_scale = Some(1.0);
         let run = h.open_run();
         let _ = h.stoat.render();
         let pixel_box = h.stoat.active_workspace().runs[run].pixel_box;

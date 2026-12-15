@@ -505,8 +505,8 @@ fn pixel_harness(width: u16, height: u16, overrides: &str) -> TestHarness {
     };
     h.stoat.stoatty = true;
     h.stoat.stoatty_protocol = INK_PROTOCOL;
-    h.stoat.cell_pixels = Some((9, 18));
-    h.stoat.display_scale = Some(1.0);
+    h.stoat.surface.cell_pixels = Some((9, 18));
+    h.stoat.surface.display_scale = Some(1.0);
     h
 }
 
@@ -561,6 +561,7 @@ fn written_rows(h: &mut TestHarness) -> Vec<String> {
 fn cell(h: &TestHarness) -> [i32; 2] {
     let (width, height) = h
         .stoat
+        .surface
         .cell_pixels
         .expect("a terminal that reports its cell");
     [i32::from(width), i32::from(height)]
@@ -2663,7 +2664,7 @@ fn the_cursor_on_a_pixel_fold_lights_its_words() {
 #[test]
 fn the_tree_body_takes_the_rows_that_fit_the_island() {
     let mut h = pixel_harness(160, 20, "");
-    h.stoat.cell_pixels = Some((9, 16));
+    h.stoat.surface.cell_pixels = Some((9, 16));
     let h = diff_in(h, SETTINGS_FILE);
     let [left, top, width, height] = island(&h, focused_area(&h));
     let mut tops: Vec<i32> = screen_runs(&h)
@@ -3122,7 +3123,7 @@ fn a_changed_cell_fills_its_padded_box_on_each_side() {
 #[test]
 fn a_changed_cell_fills_its_box_at_any_cell_width() {
     let mut h = pixel_harness(160, 40, "");
-    h.stoat.cell_pixels = Some((11, 18));
+    h.stoat.surface.cell_pixels = Some((11, 18));
     let h = sales_diff_in_pixels_at(h);
     let m = marks(&h, focused_area(&h));
     let fills: Vec<_> = m
@@ -3552,7 +3553,7 @@ fn the_cursor_cell_fills_on_both_halves_of_its_pair() {
 #[test]
 fn the_body_takes_the_rows_that_fit_the_island() {
     let mut h = pixel_harness(160, 20, "");
-    h.stoat.cell_pixels = Some((9, 16));
+    h.stoat.surface.cell_pixels = Some((9, 16));
     let h = sales_diff_in_pixels_at(h);
     let [left, top, _, height] = island(&h, focused_area(&h));
     let ordinals: Vec<(String, i32)> = screen_runs(&h)

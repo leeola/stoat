@@ -995,14 +995,14 @@ impl EventLoop for Stoat {
         effect = effect.merge(ssh_session::reconnect_when_ready(self));
         // The last report wins: an intermediate size from a drag that is already
         // over describes a window that no longer exists.
-        let before = self.cell_pixels;
+        let before = self.surface.cell_pixels;
         while let Ok(cell_pixels) = self.cell_pixels_rx.try_recv() {
-            self.cell_pixels = cell_pixels;
+            self.surface.cell_pixels = cell_pixels;
             coalesced += 1;
         }
         // A window that moves to a display of another scale changes the cell
         // size, and only a fresh ident states the scale of the new display.
-        if let (Some(before), Some(after)) = (before, self.cell_pixels)
+        if let (Some(before), Some(after)) = (before, self.surface.cell_pixels)
             && before != after
             && self.stoatty
         {
@@ -2281,7 +2281,7 @@ impl EventLoop for Stoat {
         // Set before the check below, because a plain terminal reports `None`
         // and that answer still ends the wait a reconnect is gated on.
         self.terminal_reported = true;
-        self.display_scale = peer
+        self.surface.display_scale = peer
             .map(|peer| peer.scale)
             .filter(|&scale| scale > 0)
             .map(|scale| scale as f32 / 1000.0);

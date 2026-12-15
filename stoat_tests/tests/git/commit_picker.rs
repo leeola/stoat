@@ -469,7 +469,7 @@ fn the_preview_rows_are_the_scaled_rows_at_preview_scale() {
 fn draws_scaled_pools(h: &mut stoat::test_harness::TestHarness, protocol: u32) {
     h.stoat.stoatty = true;
     h.stoat.stoatty_protocol = protocol;
-    h.stoat.cell_pixels = Some((9, 18));
+    h.stoat.surface.cell_pixels = Some((9, 18));
 }
 
 /// The `(rows, cols)` of Preview Scale cells over `preview` at a 9 by 18 px

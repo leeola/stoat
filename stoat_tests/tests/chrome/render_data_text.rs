@@ -3735,8 +3735,8 @@ fn in_pixels(width: u16, name: &str, bytes: &[u8]) -> TestHarness {
     h.stoat.minimap_override = Some(false);
     h.stoat.stoatty = true;
     h.stoat.stoatty_protocol = PROTOCOL_VERSION;
-    h.stoat.cell_pixels = Some((9, 18));
-    h.stoat.display_scale = Some(1.0);
+    h.stoat.surface.cell_pixels = Some((9, 18));
+    h.stoat.surface.display_scale = Some(1.0);
     action_handlers::dispatch(
         &mut h.stoat,
         &SetTheme {

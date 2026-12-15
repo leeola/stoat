@@ -826,8 +826,8 @@ fn a_pane_before_the_ink_protocol_keeps_its_cells() {
         let mut h = stacked(&[("echo ok", b"ok\r\n", Some(0))]);
         h.stoat.stoatty = true;
         h.stoat.stoatty_protocol = protocol;
-        h.stoat.cell_pixels = Some((9, 18));
-        h.stoat.display_scale = Some(1.0);
+        h.stoat.surface.cell_pixels = Some((9, 18));
+        h.stoat.surface.display_scale = Some(1.0);
         let buf = h.stoat.render();
         let area = pane_area(&h);
         let row = area.bottom() - 3;

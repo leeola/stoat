@@ -800,8 +800,8 @@ fn strip_at(
     let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
     h.stoat.set_apc_tx(tx);
     h.stoat.stoatty_protocol = protocol;
-    h.stoat.cell_pixels = Some((9, 18));
-    h.stoat.display_scale = Some(1.0);
+    h.stoat.surface.cell_pixels = Some((9, 18));
+    h.stoat.surface.display_scale = Some(1.0);
     h.stoat
         .settings
         .data_view_open
@@ -6845,8 +6845,8 @@ fn a_pixel_palette_list_fills_a_resident_pool() {
 
     let mut h = stoat::test_harness::TestHarness::default();
     h.stoat.stoatty_protocol = stoatty_protocol::PROTOCOL_VERSION;
-    h.stoat.cell_pixels = Some((9, 18));
-    h.stoat.display_scale = Some(1.0);
+    h.stoat.surface.cell_pixels = Some((9, 18));
+    h.stoat.surface.display_scale = Some(1.0);
     h.type_text(":");
     h.snapshot();
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
@@ -6993,8 +6993,8 @@ fn data_tag_refill(
 
     let mut h = stoat::test_harness::TestHarness::default();
     h.stoat.stoatty_protocol = stoatty_protocol::PROTOCOL_VERSION;
-    h.stoat.cell_pixels = Some((9, 18));
-    h.stoat.display_scale = Some(1.0);
+    h.stoat.surface.cell_pixels = Some((9, 18));
+    h.stoat.surface.display_scale = Some(1.0);
 
     let root = PathBuf::from("/data-tag");
     h.fake_fs().insert_file(root.join("sales.csv"), b"a,b\n");
@@ -7077,8 +7077,8 @@ fn a_pixel_argument_list_asks_for_the_pixel_pointer() {
 
     let mut h = stoat::test_harness::TestHarness::default();
     h.stoat.stoatty_protocol = stoatty_protocol::PROTOCOL_VERSION;
-    h.stoat.cell_pixels = Some((9, 18));
-    h.stoat.display_scale = Some(1.0);
+    h.stoat.surface.cell_pixels = Some((9, 18));
+    h.stoat.surface.display_scale = Some(1.0);
     h.stoat.window_ipc_connected = true;
     let root = PathBuf::from("/pixel-argument");
     h.fake_fs().insert_file(root.join("a.rs"), b"x\n");
@@ -7119,7 +7119,7 @@ fn a_pixel_finder_list_refills_at_another_scale() {
     h.stoat.render();
     let _ = emit_raw(&mut h, &mut rx);
 
-    h.stoat.display_scale = Some(2.0);
+    h.stoat.surface.display_scale = Some(2.0);
     h.stoat.render();
     let pooled = emit_raw(&mut h, &mut rx);
 
@@ -7378,7 +7378,7 @@ fn a_step_between_matches_in_one_file_moves_the_preview_mark() {
     h.stoat.set_apc_tx(tx);
     h.stoat.stoatty = true;
     h.stoat.stoatty_protocol = stoatty_protocol::POOL_SCALE_PROTOCOL;
-    h.stoat.cell_pixels = Some((9, 18));
+    h.stoat.surface.cell_pixels = Some((9, 18));
     let root = PathBuf::from("/marked-step");
     h.fake_fs()
         .insert_file(root.join("a.txt"), b"one\nneedle two\nthree\nneedle four\n");
@@ -7438,7 +7438,7 @@ fn the_finder_preview_region_states_its_top_inset() {
     let pool = stoat::pool_state::non_pane_pool::MODAL_PREVIEW;
     let declared = |protocol: u32, scale: Option<f32>| {
         let (mut h, mut rx) = scaled_preview_harness(protocol);
-        h.stoat.display_scale = scale;
+        h.stoat.surface.display_scale = scale;
         h.stoat.render();
         let layout = finder_layout(&h);
         let header = layout.preview_header.expect("a preview header");
@@ -7483,8 +7483,8 @@ fn the_pick_preview_region_states_its_pad() {
         let mut h = stoat::test_harness::TestHarness::with_size(120, 30);
         h.stoat.stoatty = true;
         h.stoat.stoatty_protocol = protocol;
-        h.stoat.cell_pixels = Some((9, 18));
-        h.stoat.display_scale = Some(1.0);
+        h.stoat.surface.cell_pixels = Some((9, 18));
+        h.stoat.surface.display_scale = Some(1.0);
         h.stoat.reload_user_config(concat!(
             r#"command peek { arg f = pick("ls", preview: "cat {line}"); "#,
             r#"run = shell("cat {f}"); }"#,
@@ -7534,7 +7534,7 @@ fn scaled_preview_harness(
     h.stoat.set_apc_tx(tx);
     h.stoat.stoatty = true;
     h.stoat.stoatty_protocol = protocol;
-    h.stoat.cell_pixels = Some((9, 18));
+    h.stoat.surface.cell_pixels = Some((9, 18));
 
     let root = PathBuf::from("/scaled-preview");
     for name in ["a.txt", "b.txt"] {
@@ -8316,8 +8316,8 @@ fn a_pixel_history_declares_a_pointer_region_with_no_page() {
     let walked = |protocol: u32, socket: bool| {
         let mut h = stoat::test_harness::TestHarness::default();
         h.stoat.stoatty_protocol = protocol;
-        h.stoat.cell_pixels = Some((9, 18));
-        h.stoat.display_scale = Some(1.0);
+        h.stoat.surface.cell_pixels = Some((9, 18));
+        h.stoat.surface.display_scale = Some(1.0);
         h.stoat.window_ipc_connected = socket;
         h.stoat.active_workspace_mut().palette_history =
             stoat::input_history::InputHistory::from_entries(vec!["pwd".to_string()]);
@@ -8398,8 +8398,8 @@ fn a_pixel_run_pane_declares_its_pointer_region() {
     let emits = |protocol: u32, socket: bool| {
         let mut h = stoat::test_harness::TestHarness::default();
         h.stoat.stoatty_protocol = protocol;
-        h.stoat.cell_pixels = Some((9, 18));
-        h.stoat.display_scale = Some(1.0);
+        h.stoat.surface.cell_pixels = Some((9, 18));
+        h.stoat.surface.display_scale = Some(1.0);
         h.stoat.window_ipc_connected = socket;
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
         h.stoat.set_apc_tx(tx);
@@ -8438,8 +8438,8 @@ fn a_pixel_table_pane_declares_its_pointer_region() {
         let mut h = stoat::test_harness::TestHarness::with_size(120, 24);
         h.stoat.theme = theme.clone();
         h.stoat.stoatty_protocol = protocol;
-        h.stoat.cell_pixels = Some((9, 18));
-        h.stoat.display_scale = Some(1.0);
+        h.stoat.surface.cell_pixels = Some((9, 18));
+        h.stoat.surface.display_scale = Some(1.0);
         h.stoat.window_ipc_connected = socket;
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
         h.stoat.set_apc_tx(tx);
@@ -8545,8 +8545,8 @@ fn the_tray_declares_its_pointer_region() {
     let emits = |protocol: u32, cell: Option<(u16, u16)>, socket: bool| {
         let mut h = stoat::test_harness::TestHarness::default();
         h.stoat.stoatty_protocol = protocol;
-        h.stoat.cell_pixels = cell;
-        h.stoat.display_scale = Some(1.0);
+        h.stoat.surface.cell_pixels = cell;
+        h.stoat.surface.display_scale = Some(1.0);
         h.stoat.window_ipc_connected = socket;
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
         h.stoat.set_apc_tx(tx);
@@ -8619,8 +8619,8 @@ fn the_job_list_declares_its_pointer_region() {
     let emits = |protocol: u32, cell: Option<(u16, u16)>, socket: bool| {
         let mut h = stoat::test_harness::TestHarness::default();
         h.stoat.stoatty_protocol = protocol;
-        h.stoat.cell_pixels = cell;
-        h.stoat.display_scale = Some(1.0);
+        h.stoat.surface.cell_pixels = cell;
+        h.stoat.surface.display_scale = Some(1.0);
         h.stoat.window_ipc_connected = socket;
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
         h.stoat.set_apc_tx(tx);
@@ -8716,8 +8716,8 @@ fn arg_list_pointer(
 
     let mut h = stoat::test_harness::TestHarness::with_size(120, 30);
     h.stoat.stoatty_protocol = stoatty_protocol::PROTOCOL_VERSION;
-    h.stoat.cell_pixels = Some((9, 18));
-    h.stoat.display_scale = Some(1.0);
+    h.stoat.surface.cell_pixels = Some((9, 18));
+    h.stoat.surface.display_scale = Some(1.0);
     h.stoat.window_ipc_connected = true;
     h.stoat.reload_user_config(source);
     h.fake_shell.set_response(

@@ -1245,8 +1245,8 @@ fn a_pixel_pick_list_pages_by_the_rows_that_fit() {
     let rows: String = (1..=40).map(|at| format!("row {at:02}\n")).collect();
     let mut h = TestHarness::with_size(120, 30);
     h.stoat.stoatty_protocol = stoatty_protocol::PROTOCOL_VERSION;
-    h.stoat.cell_pixels = Some((9, 18));
-    h.stoat.display_scale = Some(1.0);
+    h.stoat.surface.cell_pixels = Some((9, 18));
+    h.stoat.surface.display_scale = Some(1.0);
     h.stoat
         .reload_user_config(r#"command peek { arg f = pick("ls"); run = shell("cat {f}"); }"#);
     h.fake_shell.set_response("ls", stdout(&rows));

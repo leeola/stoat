@@ -91,8 +91,8 @@ pub fn finder_layout(h: &TestHarness) -> crate::render::file_finder::FinderLayou
 pub fn pixel_finder(files: usize) -> TestHarness {
     let mut h = TestHarness::default();
     h.stoat.stoatty_protocol = stoatty_protocol::PROTOCOL_VERSION;
-    h.stoat.cell_pixels = Some((9, 18));
-    h.stoat.display_scale = Some(1.0);
+    h.stoat.surface.cell_pixels = Some((9, 18));
+    h.stoat.surface.display_scale = Some(1.0);
 
     let root = PathBuf::from("/pixel-finder");
     for n in 0..files {

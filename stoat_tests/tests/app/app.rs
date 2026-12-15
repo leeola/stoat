@@ -477,7 +477,7 @@ fn an_ident_report_keeps_its_display_scale() {
     let mut report = |scale, protocol: Option<u32>| {
         let peer = protocol.map(|protocol| StoattyPeer { protocol, scale });
         h.stoat.handle_stoatty_present(peer);
-        h.stoat.display_scale
+        h.stoat.surface.display_scale
     };
     let current = Some(stoatty_protocol::PROTOCOL_VERSION);
 
@@ -498,10 +498,10 @@ fn an_ident_report_keeps_its_display_scale() {
 #[test]
 fn a_list_lays_out_by_pixels_from_the_page_nudge_protocol() {
     let mut h = stoat::test_harness::TestHarness::with_size(80, 24);
-    h.stoat.cell_pixels = Some((9, 18));
+    h.stoat.surface.cell_pixels = Some((9, 18));
     let mut rows = |protocol, scale| {
         h.stoat.stoatty_protocol = protocol;
-        h.stoat.display_scale = scale;
+        h.stoat.surface.display_scale = scale;
         h.stoat.pixel_rows()
     };
     let page = PAGE_NUDGE_PROTOCOL;
@@ -2430,8 +2430,8 @@ fn history_rows_harness() -> stoat::test_harness::TestHarness {
 fn pixel_history_harness() -> (stoat::test_harness::TestHarness, Rect) {
     let mut h = stoat::test_harness::TestHarness::default();
     h.stoat.stoatty_protocol = stoatty_protocol::PROTOCOL_VERSION;
-    h.stoat.cell_pixels = Some((9, 18));
-    h.stoat.display_scale = Some(1.0);
+    h.stoat.surface.cell_pixels = Some((9, 18));
+    h.stoat.surface.display_scale = Some(1.0);
     let h = walked_history(h);
     let palette = h.stoat.command_palette.as_ref().expect("palette open");
     let body = palette
@@ -6327,8 +6327,8 @@ fn pool_gesture(pool: u32, kind: MouseKind, grid: (u16, u16), cell: (u16, u16)) 
 fn pixel_run_pane() -> stoat::test_harness::TestHarness {
     let mut h = stoat::test_harness::TestHarness::default();
     h.stoat.stoatty_protocol = stoatty_protocol::PROTOCOL_VERSION;
-    h.stoat.cell_pixels = Some((9, 18));
-    h.stoat.display_scale = Some(1.0);
+    h.stoat.surface.cell_pixels = Some((9, 18));
+    h.stoat.surface.display_scale = Some(1.0);
     h.open_run();
     let handle = h.submit_run("echo hello");
     h.inject_cmd_output(handle.cmd, b"hello\r\n");
@@ -18635,7 +18635,7 @@ fn an_image_pane_transmits_its_file_and_places_it() {
     h.stoat.set_apc_tx(tx);
     h.stoat.stoatty = true;
     h.stoat.stoatty_protocol = 2;
-    h.stoat.cell_pixels = Some((8, 16));
+    h.stoat.surface.cell_pixels = Some((8, 16));
 
     let png = {
         let buffer = image::RgbaImage::from_pixel(32, 32, image::Rgba([1, 2, 3, 255]));
@@ -18692,7 +18692,7 @@ fn an_image_larger_than_its_pane_transmits_at_the_pane_size() {
     h.stoat.set_apc_tx(tx);
     h.stoat.stoatty = true;
     h.stoat.stoatty_protocol = 2;
-    h.stoat.cell_pixels = Some((8, 16));
+    h.stoat.surface.cell_pixels = Some((8, 16));
 
     let png = {
         let buffer = image::RgbaImage::from_pixel(3200, 3200, image::Rgba([1, 2, 3, 255]));
@@ -18745,7 +18745,7 @@ fn a_grown_image_pane_transmits_again_and_frees_the_old_pixels() {
     h.stoat.set_apc_tx(tx);
     h.stoat.stoatty = true;
     h.stoat.stoatty_protocol = 2;
-    h.stoat.cell_pixels = Some((8, 16));
+    h.stoat.surface.cell_pixels = Some((8, 16));
 
     let png = {
         let buffer = image::RgbaImage::from_pixel(3200, 3200, image::Rgba([1, 2, 3, 255]));
@@ -18832,7 +18832,7 @@ fn an_image_reopened_after_its_pane_moved_on_transmits_again() {
     h.stoat.set_apc_tx(tx);
     h.stoat.stoatty = true;
     h.stoat.stoatty_protocol = 2;
-    h.stoat.cell_pixels = Some((8, 16));
+    h.stoat.surface.cell_pixels = Some((8, 16));
 
     let png = {
         let buffer = image::RgbaImage::from_pixel(32, 32, image::Rgba([1, 2, 3, 255]));

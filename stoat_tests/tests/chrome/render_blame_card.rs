@@ -136,8 +136,8 @@ fn a_card_near_the_pane_bottom_opens_over_the_line() {
 fn a_card_over_risen_text_rises_with_it() {
     let mut h = TestHarness::with_size(120, 24);
     h.stoat.stoatty_protocol = PROTOCOL_VERSION;
-    h.stoat.cell_pixels = Some((9, 18));
-    h.stoat.display_scale = Some(1.0);
+    h.stoat.surface.cell_pixels = Some((9, 18));
+    h.stoat.surface.display_scale = Some(1.0);
     h.stoat
         .settings
         .data_view_open

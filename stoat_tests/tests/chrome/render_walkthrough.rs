@@ -1627,8 +1627,8 @@ fn risen_tour_at(protocol: u32) -> TestHarness {
     let mut h = TestHarness::with_size(120, 24);
     h.stoat.stoatty = true;
     h.stoat.stoatty_protocol = protocol;
-    h.stoat.cell_pixels = Some((9, 18));
-    h.stoat.display_scale = Some(1.0);
+    h.stoat.surface.cell_pixels = Some((9, 18));
+    h.stoat.surface.display_scale = Some(1.0);
     h.stoat
         .settings
         .data_view_open

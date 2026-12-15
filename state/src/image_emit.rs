@@ -135,7 +135,7 @@ impl ImageRuntime {
 /// turn a pane's rectangle into the pixels an image should fill.
 pub fn emit_images(stoat: &mut Stoat) {
     let capable = stoat.stoatty && stoat.stoatty_protocol >= 2;
-    let Some(cell_px) = stoat.cell_pixels.filter(|_| capable) else {
+    let Some(cell_px) = stoat.surface.cell_pixels.filter(|_| capable) else {
         return;
     };
     let Some(apc_tx) = stoat.apc_tx.clone() else {

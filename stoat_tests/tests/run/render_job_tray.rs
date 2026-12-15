@@ -407,8 +407,8 @@ fn a_plain_terminal_draws_the_chip_in_cells() {
 /// at the scale 1, whose tab bar takes a band.
 fn in_pixels(mut h: TestHarness) -> TestHarness {
     h.stoat.stoatty_protocol = PROTOCOL_VERSION;
-    h.stoat.cell_pixels = Some((9, 18));
-    h.stoat.display_scale = Some(1.0);
+    h.stoat.surface.cell_pixels = Some((9, 18));
+    h.stoat.surface.display_scale = Some(1.0);
     h
 }
 
@@ -586,8 +586,8 @@ fn a_top_right_badge_ends_the_pixel_tray_on_its_blank_cell() {
 #[test]
 fn a_chip_at_the_scale_two_counts_physical_pixels() {
     let mut h = in_pixels(TestHarness::default());
-    h.stoat.cell_pixels = Some((20, 40));
-    h.stoat.display_scale = Some(2.0);
+    h.stoat.surface.cell_pixels = Some((20, 40));
+    h.stoat.surface.display_scale = Some(2.0);
     h.push_job("sleep 30");
     h.advance_clock(Duration::from_secs(41));
     let tray = tray(&mut h);
