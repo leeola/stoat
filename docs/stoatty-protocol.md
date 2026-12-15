@@ -435,8 +435,10 @@ Deliberate deviations, so a reader is not left hunting for a bug:
   the live grid and are dropped once fully off-screen.
 - Unicode placeholders, relative placements, and the below-background z bucket
   are out.
-- Pools and aux windows draw no images. A client places against the live grid,
-  and an aux window owns a separate GPU device.
+- Pools draw no images, since a client places against the live grid. An
+  Extended Window that has received a `window_stream` span draws the images
+  placed in its own stream, and one still drawn from window-bound pools draws
+  none.
 
 
 ### iTerm2 inline images

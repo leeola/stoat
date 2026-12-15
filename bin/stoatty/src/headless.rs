@@ -820,7 +820,14 @@ impl HeadlessSession {
             screen: None,
             pools: PoolCompose::new(self.state.font_size),
         };
-        install_window_screen(&mut aux, gpu, self.state.primary.scale_factor);
+        install_window_screen(
+            &mut aux,
+            gpu,
+            &self.state.streams,
+            self.state.font_size,
+            self.state.terminal_font_size,
+            self.state.primary.scale_factor,
+        );
 
         self.state.extended.push(aux);
         self.windows.push((window, host));
@@ -901,10 +908,11 @@ fn shows_content(grid: &Grid, background: Rgb) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{
-        FRAME_TICK, HeadlessError, HeadlessHost, HeadlessSession, Scene, WindowInput, shows_content,
+        FRAME_TICK, HeadlessError, HeadlessHost, HeadlessSession, Scene, Snapshot, WindowInput,
+        shows_content,
     };
     use crate::{
-        app::{Host, focus_window, grid_pixels},
+        app::{Host, focus_window, grid_pixels, request_dirty_redraws},
         config::CursorAnimation,
     };
     use libc::{c_int, pid_t};
@@ -915,9 +923,12 @@ mod tests {
         time::{Duration, Instant},
     };
     use stoatty_protocol::command::{
-        GridInsetCommand, WindowCloseCommand, WindowFocusCommand, WindowOpenCommand,
-        encode_grid_inset, encode_window_close, encode_window_focus, encode_window_open,
+        FillCommand, GridInsetCommand, PoolKind, PoolRegionCommand, WindowCloseCommand,
+        WindowFocusCommand, WindowOpenCommand, WindowStreamCommand, encode_fill, encode_fill_end,
+        encode_grid_inset, encode_pool_region, encode_window_close, encode_window_focus,
+        encode_window_open, encode_window_stream,
     };
+    use stoatty_render::render;
     use stoatty_term::{
         grid::{Cell, Flags, Grid, Rgb},
         term::TermEvent,
@@ -931,7 +942,6 @@ mod tests {
             os::unix::net::UnixStream,
         },
         stoatty_protocol::window_ipc::{MouseButton as IpcMouseButton, MouseKind, WindowIpcEvent},
-        stoatty_render::render,
         winit::event::MouseButton,
     };
 
@@ -1270,6 +1280,132 @@ mod tests {
         );
     }
 
+    /// A span paints the window it is for, and the bytes after it paint the
+    /// primary.
+    ///
+    /// The window draws its own terminal once the span reaches it, so its cell
+    /// (0, 0) shows the span's red while the primary's shows the green written
+    /// after the span.
+    #[test]
+    fn a_span_paints_the_window_it_is_for_and_not_the_primary() {
+        let dir = tempfile::tempdir().expect("a scratch working directory");
+        let span = b"\x1b[48;2;200;40;40m  ".to_vec();
+        let script = printed(&[
+            encode_window_open(&open_command(2, "second")),
+            encode_window_stream(&WindowStreamCommand {
+                window: 2,
+                len: span.len() as u32,
+            }),
+            span,
+            b"\x1b[48;2;40;200;40m  ".to_vec(),
+        ]);
+        let mut session = spawn(shell_scene(
+            &format!("printf '{script}'; sleep 60"),
+            dir.path(),
+        ));
+        session
+            .wait_settled(Duration::from_millis(100), Duration::from_secs(10))
+            .expect("the screen comes to rest");
+
+        let primary = session.snapshot().expect("a snapshot");
+        let window = session.snapshot_window(2).expect("window 2 reads back");
+        assert_eq!(
+            (pixel(&primary, 1, 1), pixel(&window, 1, 1)),
+            ([40, 200, 40], [200, 40, 40]),
+            "the pixel one in from the corner of the primary and of window 2",
+        );
+    }
+
+    /// A window that no span has reached keeps drawing the pools the primary
+    /// binds to it.
+    ///
+    /// The window's own terminal holds nothing, so only the composite of the
+    /// pool bound to it shows the pool's red there.
+    #[test]
+    fn a_window_with_no_span_keeps_its_pool_composed_frame() {
+        let dir = tempfile::tempdir().expect("a scratch working directory");
+        // A grid pool composes its page with the first row of the next one, so
+        // page 0 shows only once page 1 is buffered too.
+        let page = |index| {
+            let mut page = encode_fill(&FillCommand { pool: 1, index });
+            page.extend_from_slice(b"\x1b[48;2;200;40;40m    ");
+            page.extend_from_slice(&encode_fill_end());
+            page
+        };
+        let script = printed(&[
+            encode_window_open(&open_command(2, "second")),
+            encode_pool_region(&PoolRegionCommand {
+                pool: 1,
+                top: 0,
+                left: 0,
+                width: 4,
+                height: 2,
+                window: 2,
+                kind: PoolKind::Grid,
+                dim: 0,
+                resident: false,
+                inset: [0, 0],
+            }),
+            page(0),
+            page(1),
+        ]);
+        let mut session = spawn(shell_scene(
+            &format!("printf '{script}x'; sleep 60"),
+            dir.path(),
+        ));
+        session
+            .wait_settled(Duration::from_millis(100), Duration::from_secs(10))
+            .expect("the screen comes to rest");
+
+        let shot = session.snapshot_window(2).expect("window 2 reads back");
+        assert_eq!(
+            (
+                session.state.streams.lock().has_stream(2),
+                pixel(&shot, 1, 1)
+            ),
+            (false, [200, 40, 40]),
+            "whether a span reached window 2, and its pixel one in from the corner",
+        );
+    }
+
+    /// A window that draws its own screen draws its cursor in its own
+    /// terminal's color, hollow without the focus and solid with it.
+    ///
+    /// The primary sets its cursor color before the window's first span, so a
+    /// window that kept the colors its pool frames drew with shows that one.
+    #[test]
+    fn a_window_draws_its_own_cursor_hollow_without_the_focus_and_solid_with_it() {
+        let dir = tempfile::tempdir().expect("a scratch working directory");
+        let script = printed(&[
+            b"\x1b]12;rgb:00/ff/00\x07".to_vec(),
+            encode_window_open(&open_command(2, "second")),
+        ]);
+        let mut session = spawn(shell_scene(
+            &format!("printf '{script}x'; sleep 60"),
+            dir.path(),
+        ));
+        session
+            .wait_settled(Duration::from_millis(100), Duration::from_secs(10))
+            .expect("the screen comes to rest");
+        stream_span(&mut session, 2, b"\r");
+
+        let [width, height] = render::cell_size(14, 1.0);
+        let mut middle = |focused| {
+            session.deliver_window_event(2, WindowInput::Focused(focused));
+            let shot = session.snapshot_window(2).expect("window 2 reads back");
+            pixel(&shot, (width / 2.0) as usize, (height / 2.0) as usize)
+        };
+        let shown = (middle(false), middle(true));
+
+        let theme = Theme::default();
+        let rgb = |color: Rgb| [color.r, color.g, color.b];
+        assert_eq!(
+            shown,
+            (rgb(theme.background), rgb(theme.cursor)),
+            "the middle of window 2's cursor cell without the focus and with it",
+        );
+    }
+
     /// A second `window_open` frame for an open id focuses the window that
     /// carries it and opens nothing, and a `window_close` frame closes only the
     /// window it is for.
@@ -1555,6 +1691,53 @@ mod tests {
         );
     }
 
+    /// The frame that first draws a window from its span fits the window's
+    /// terminal to the surface a resize gave it while pools drew it, and
+    /// reports the grid it then holds.
+    ///
+    /// The frame of a later span reports nothing, so the focus line follows.
+    #[cfg(unix)]
+    #[test]
+    fn a_window_s_first_span_fits_its_terminal_to_the_surface_and_reports_it_once() {
+        let dir = tempfile::tempdir().expect("a scratch working directory");
+        let sockets = tempfile::tempdir().expect("a scratch socket directory");
+        let (mut session, mut reader) = window_session(dir.path(), sockets.path());
+        session.deliver_window_event(2, WindowInput::Resized { cols: 6, rows: 2 });
+        session
+            .pump(Instant::now() + Duration::from_millis(200))
+            .expect("the child runs on");
+        let mut lines = vec![line(&mut reader)];
+
+        for span in [b"x", b"y"] {
+            stream_span(&mut session, 2, span);
+            session
+                .pump(Instant::now() + Duration::from_millis(200))
+                .expect("the child runs on");
+        }
+        session.deliver_window_event(2, WindowInput::Focused(true));
+        lines.extend([line(&mut reader), line(&mut reader)]);
+
+        let grid = {
+            let mut grid = Grid::new(0, 0);
+            session
+                .state
+                .streams
+                .lock()
+                .terminal_mut(2)
+                .expect("window 2's terminal")
+                .project(&mut grid);
+            (grid.rows(), grid.cols())
+        };
+        let report = resized_event(2, 6, 2, 14, 1.0).encode_line();
+        let focused = WindowIpcEvent::Focused { window: 2 }.encode_line();
+        assert_eq!(
+            (lines, grid),
+            (vec![report.clone(), report, focused], (2, 6)),
+            "the lines after the pool frame's resize, two spans and a focus, and the window's \
+             terminal grid",
+        );
+    }
+
     /// A window whose close control is used reports its close, and its host,
     /// its texture and its terminal go with it.
     #[cfg(unix)]
@@ -1688,6 +1871,24 @@ mod tests {
 
     /// Each open Extended Window's id and the title on its host, in the order
     /// the windows opened.
+    /// The red, green and blue of the pixel at (`x`, `y`) in `shot`.
+    fn pixel(shot: &Snapshot, x: usize, y: usize) -> [u8; 3] {
+        let at = 4 * (y * shot.width as usize + x);
+        [shot.rgba[at], shot.rgba[at + 1], shot.rgba[at + 2]]
+    }
+
+    /// Stream `bytes` to `window` as a chunk the reader parsed, and ask for the
+    /// frames it dirtied.
+    fn stream_span(session: &mut HeadlessSession, window: u32, bytes: &[u8]) {
+        let mut chunk = encode_window_stream(&WindowStreamCommand {
+            window,
+            len: bytes.len() as u32,
+        });
+        chunk.extend_from_slice(bytes);
+        session.state.streams.lock().advance(&chunk);
+        request_dirty_redraws(&mut session.state);
+    }
+
     fn window_titles(session: &HeadlessSession) -> Vec<(u32, String)> {
         session
             .windows

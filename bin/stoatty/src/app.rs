@@ -532,8 +532,8 @@ impl PendingResize {
 
 /// One Extended Window, a second OS window of the same program.
 ///
-/// It is a second render target for the window-bound pools the primary
-/// composite omits.
+/// Until a span reaches it, it draws the window-bound pools the primary
+/// composite omits. From the first span on, it draws its own screen.
 ///
 /// The winit window is created on the main thread when a
 /// [`TermEvent::WindowOpen`] arrives, while its [`GpuContext`] builds on a
@@ -585,6 +585,13 @@ pub(crate) struct PoolCompose {
     /// Reused buffer for the window's pool snapshots, so a redraw allocates no
     /// fresh Vec to gather them.
     pool_scratch: Vec<PoolView>,
+    /// Whether the window has drawn its own screen, which it does from the
+    /// first span that reaches it.
+    ///
+    /// The frame that first does so repaints the whole grid, takes the clear
+    /// and cursor colors from the window's terminal, and fits that terminal to
+    /// the surface, so it is the one that sets this.
+    streamed: bool,
 }
 
 impl PoolCompose {
@@ -596,6 +603,7 @@ impl PoolCompose {
             last_geometry: None,
             last_content: None,
             pool_scratch: Vec::new(),
+            streamed: false,
         }
     }
 }
@@ -668,7 +676,7 @@ pub(crate) struct State {
     /// The live font size in logical points for the terminal and agent panes a
     /// stoat child draws, seeded from the config and stepped with
     /// [`Self::font_size`], so the two sizes keep their spacing.
-    terminal_font_size: u32,
+    pub(crate) terminal_font_size: u32,
     /// The most recent modifier state, tracked from `ModifiersChanged` so a key
     /// press can tell whether the platform zoom modifier is held.
     modifiers: ModifiersState,
@@ -1163,7 +1171,14 @@ impl ApplicationHandler<PtyEvent> for App {
                     if let Some(scanned) = self.scanned_fonts.as_deref() {
                         gpu.merge_fonts(scanned.clone());
                     }
-                    install_window_screen(aux, gpu, state.primary.scale_factor);
+                    install_window_screen(
+                        aux,
+                        gpu,
+                        &state.streams,
+                        state.font_size,
+                        state.terminal_font_size,
+                        state.primary.scale_factor,
+                    );
                 }
             },
             PtyEvent::FontsScanned(scanned) => {
@@ -1866,6 +1881,26 @@ fn next_screen_wake(screen: &Screen) -> Option<Instant> {
 
 /// The OS asked the Extended Window that carries `window` for a frame.
 pub(crate) fn extended_redraw(state: &mut State, window: u32) {
+    // A window draws its own screen from its first span on. Until then it
+    // shows the pools the primary binds to it.
+    if state.streams.lock().has_stream(window) {
+        if let Some(aux) = state.extended.iter_mut().find(|aux| aux.id == window)
+            && !aux.pools.streamed
+            && let Some(screen) = aux.screen.as_mut()
+        {
+            // The grid still holds the pool compose, the clear and cursor
+            // colors are the primary terminal's, and the window's terminal
+            // still has the grid its open frame gave rather than the surface's.
+            aux.pools.streamed = true;
+            screen.force_full.force();
+            screen.last_clear_bg = None;
+            let (width, height) = aux.window.inner_size();
+            screen.pending_resize.record(width, height);
+        }
+        redraw(state, window);
+        return;
+    }
+
     let mut report = None;
     if let Some(aux) = state.extended.iter_mut().find(|aux| aux.id == window)
         && let Some(screen) = aux.screen.as_mut()
@@ -1912,6 +1947,9 @@ pub(crate) fn extended_resized(state: &mut State, window: u32, width: u32, heigh
 /// The Extended Window that carries `window` gained or lost the OS's input
 /// focus.
 ///
+/// A loss hollows the cursor block of the window's screen, and a gain fills it
+/// again, as the primary's focus does.
+///
 /// A gain reaches the window socket even before the window's screen arrives,
 /// because a window can take the focus as soon as it is created. The screen's
 /// install reads the focus from the host, so it needs no record of this event.
@@ -1922,6 +1960,14 @@ pub(crate) fn extended_focused(state: &mut State, window: u32, gained: bool) {
 
     if let Some(screen) = aux.screen.as_mut() {
         screen.focused = gained;
+        screen.gpu.set_cursor_fill(if gained {
+            CursorFill::Solid
+        } else {
+            CursorFill::Hollow
+        });
+        // An idle window draws no frame until something asks for one, so the
+        // new fill paints only on request.
+        aux.window.request_redraw();
     }
     if gained {
         send_window_event(state, WindowIpcEvent::Focused { window });
@@ -3207,7 +3253,23 @@ fn open_aux_window(
 /// The screen takes the window's size and focus from its host, so a resize or
 /// a focus change that came before the context is not lost. The first frame
 /// fits the screen's grid to that size.
-pub(crate) fn install_window_screen(aux: &mut ExtendedWindow, gpu: GpuContext, scale_factor: f64) {
+///
+/// The window's terminal in `streams` learns the cell pixels of `font_size`
+/// and `terminal_font_size` at `scale_factor`, so a terminal pool its own
+/// stream declares sizes its pages by them.
+pub(crate) fn install_window_screen(
+    aux: &mut ExtendedWindow,
+    gpu: GpuContext,
+    streams: &FairMutex<WindowStreams>,
+    font_size: u32,
+    terminal_font_size: u32,
+    scale_factor: f64,
+) {
+    if let Some(terminal) = streams.lock().terminal_mut(aux.id) {
+        update_cell_pixels(terminal, font_size, terminal_font_size, scale_factor as f32);
+        sync_row_anchor(terminal, gpu.grid_layout());
+    }
+
     let mut screen = Screen::new(
         aux.id,
         aux.window.clone(),
@@ -3243,21 +3305,21 @@ fn grid_window_size(cols: u16, rows: u16, font_size: u32, scale: f64) -> Logical
 /// Assemble and present one frame of the screen that carries `window`.
 ///
 /// Steps the frame's easing by the wall time since the last one, projects the
-/// terminal under the lock, and draws the pools, the cursor, and the
+/// window's terminal under the lock, and draws the pools, the cursor, and the
 /// decorations.
 ///
-/// Returns without drawing when no screen carries `window` or its window is
-/// not visible. The visibility gate covers the terminal lock, the projection,
-/// the render, and the ease self-request together, so a hidden window stops
-/// asking for frames.
+/// Returns without drawing when no screen carries `window`, when its window is
+/// not visible, or when the stream has closed its terminal. The visibility gate
+/// covers the terminal lock, the projection, the render, and the ease
+/// self-request together, so a hidden window stops asking for frames.
 ///
 /// See also:
-/// - [`redraw_aux`] for the aux windows' counterpart.
+/// - [`redraw_aux`] to draw a window that no span has reached.
 pub(crate) fn redraw(state: &mut State, window: u32) {
-    // The lookup borrows the screen field alone, which leaves the terminal, the
-    // PTY, the font sizes and the socket sender free to read while the screen
-    // is held.
-    let Some(screen) = screen_mut(&mut state.primary, window) else {
+    // The lookup borrows the two screen fields alone, which leaves the
+    // terminals, the PTY, the font sizes and the socket sender free to read
+    // while the screen is held.
+    let Some(screen) = screen_mut(&mut state.primary, &mut state.extended, window) else {
         return;
     };
 
@@ -3273,7 +3335,13 @@ pub(crate) fn redraw(state: &mut State, window: u32) {
     // stamp here too means a frame nobody's output asked for reports no
     // latency rather than the previous wakeup's.
     screen.gpu.mark_redraw_start();
-    let ingest = state.ingest_at.swap(0, Ordering::Relaxed);
+    // The ingest stamp and the launch clock both measure the one PTY and the
+    // launch, so only the primary's frame reads them.
+    let is_primary = window == PRIMARY_WINDOW;
+    let ingest = match is_primary {
+        true => state.ingest_at.swap(0, Ordering::Relaxed),
+        false => 0,
+    };
     if ingest != 0 {
         screen
             .gpu
@@ -3282,12 +3350,27 @@ pub(crate) fn redraw(state: &mut State, window: u32) {
 
     // A Resized event asks for this frame, and winit delivers the request
     // before the batch ends, so fitting here is what keeps the frame from
-    // going out against the surface the resize was meant to replace.
-    apply_primary_resize(screen, &state.streams, &state.pty, state.font_size);
+    // going out against the surface the resize was meant to replace. Only the
+    // primary's grid goes to the PTY. Another window's goes to the program
+    // over the window socket.
+    if is_primary {
+        apply_primary_resize(screen, &state.streams, &state.pty, state.font_size);
+    } else if let Some((rows, cols)) = fit_screen(screen, &state.streams) {
+        queue_window_event(
+            state.window_event_tx.as_ref(),
+            resized_event(
+                window,
+                cols as u16,
+                rows as u16,
+                state.font_size,
+                screen.scale_factor as f32,
+            ),
+        );
+    }
 
     // The first redraw drives the first present, so report the total
     // cold-start time once, then never again.
-    if let Some(start) = state.first_frame_start.take() {
+    if is_primary && let Some(start) = state.first_frame_start.take() {
         tracing::info!(elapsed = ?start.elapsed(), "first frame");
     }
 
@@ -3322,7 +3405,11 @@ pub(crate) fn redraw(state: &mut State, window: u32) {
         glided,
         clear_colors,
     } = {
-        let terminal = &mut state.streams.lock().primary;
+        let mut streams = state.streams.lock();
+        // A window the stream has closed has no terminal left to draw.
+        let Some(terminal) = streams.terminal_mut(window) else {
+            return;
+        };
         // Last frame's row flags, back before anything asks for
         // this frame's.
         for spare in screen.damage_spares.drain(..) {
@@ -3438,7 +3525,10 @@ pub(crate) fn redraw(state: &mut State, window: u32) {
 
             let mut sb_damage = Damage::Partial(Vec::new());
             if rebuild {
-                let terminal = &mut state.streams.lock().primary;
+                let mut streams = state.streams.lock();
+                let Some(terminal) = streams.terminal_mut(window) else {
+                    return;
+                };
                 terminal.project_scrollback(
                     &mut screen.scrollback_grid,
                     screen.scrollback_visual,
@@ -3664,9 +3754,10 @@ pub(crate) fn redraw(state: &mut State, window: u32) {
     // scrolls. When all settle the loop idles until the next PTY
     // output or resize.
     // The perf HUD updates every frame while shown, so it keeps the
-    // loop alive like an easing animation does.
+    // loop alive like an easing animation does. It shows on the primary
+    // alone.
     #[cfg(feature = "perf")]
-    let hud_streaming = state.show_perf_hud;
+    let hud_streaming = state.show_perf_hud && is_primary;
     #[cfg(not(feature = "perf"))]
     let hud_streaming = false;
     if cursor_easing
@@ -3682,9 +3773,23 @@ pub(crate) fn redraw(state: &mut State, window: u32) {
     }
 }
 
-/// The screen that carries wire id `window`, or `None` when no screen does.
-fn screen_mut(primary: &mut Screen, window: u32) -> Option<&mut Screen> {
-    (primary.id == window).then_some(primary)
+/// The screen that carries wire id `window`.
+///
+/// That is the primary for its own id, and otherwise the screen of the Extended
+/// Window that carries the id. `None` when no window carries it, or while that
+/// window's screen has not arrived.
+fn screen_mut<'a>(
+    primary: &'a mut Screen,
+    extended: &'a mut [ExtendedWindow],
+    window: u32,
+) -> Option<&'a mut Screen> {
+    if primary.id == window {
+        return Some(primary);
+    }
+    extended
+        .iter_mut()
+        .find(|aux| aux.id == window)
+        .and_then(|aux| aux.screen.as_mut())
 }
 
 /// `anchor` moved by its pool's inset over `cell`-sized cells, so a cursor
@@ -4380,10 +4485,11 @@ fn pool_grid_reports(
 ///
 /// This is the backstop, not the main path. winit dispatches
 /// `RedrawRequested` before `AboutToWait`, so the redraw a `Resized` event asks
-/// for arrives first and fits itself ([`apply_primary_resize`] at the top of
-/// [`redraw`], [`fit_aux`] in [`extended_redraw`]). What is left for here is a
-/// batch that scheduled no frame at all. An occluded window is that case. It
-/// draws nothing, and its pty still has to learn the new size.
+/// for arrives first and fits itself (at the top of [`redraw`], or through
+/// [`fit_aux`] in [`extended_redraw`] for a window drawn from pools). What is
+/// left for here is a batch that scheduled no frame at all. An occluded window
+/// is that case. It draws nothing, and its pty or its program still has to
+/// learn the new size.
 fn apply_pending_resizes(state: &mut State) {
     apply_primary_resize(
         &mut state.primary,
@@ -4392,23 +4498,43 @@ fn apply_pending_resizes(state: &mut State) {
         state.font_size,
     );
 
-    let mut reports: Vec<(u32, u16, u16, u32, f32)> = Vec::new();
     for aux in &mut state.extended {
-        if let Some(screen) = aux.screen.as_mut()
-            && let Some((cols, rows)) = fit_aux(screen)
-        {
-            reports.push((
-                aux.id,
-                cols,
-                rows,
-                aux.pools.font_size,
-                screen.scale_factor as f32,
-            ));
+        if let Some(report) = fit_extended(aux, &state.streams, state.font_size) {
+            queue_window_event(state.window_event_tx.as_ref(), report);
         }
     }
-    for (window, cols, rows, font_size, scale) in reports {
-        send_window_event(state, resized_event(window, cols, rows, font_size, scale));
-    }
+}
+
+/// Fit one Extended Window to the size its last batch settled on, answering
+/// the `resized` report of the grid it then holds.
+///
+/// A window that draws its own screen fits its terminal in `streams` with the
+/// surface, as its own frame does, and reports at `font_size`. One drawn from
+/// pools fits the surface alone. `None` while the window has no screen or no
+/// size waits.
+fn fit_extended(
+    aux: &mut ExtendedWindow,
+    streams: &FairMutex<WindowStreams>,
+    font_size: u32,
+) -> Option<WindowIpcEvent> {
+    let screen = aux.screen.as_mut()?;
+    let (cols, rows, font_size) = match aux.pools.streamed {
+        true => {
+            let (rows, cols) = fit_screen(screen, streams)?;
+            (cols as u16, rows as u16, font_size)
+        },
+        false => {
+            let (cols, rows) = fit_aux(screen)?;
+            (cols, rows, aux.pools.font_size)
+        },
+    };
+    Some(resized_event(
+        aux.id,
+        cols,
+        rows,
+        font_size,
+        screen.scale_factor as f32,
+    ))
 }
 
 /// Fit the primary window's surface, terminal, and pty to the size its last
@@ -4815,12 +4941,13 @@ fn selection_copy_text(streams: &FairMutex<WindowStreams>) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::{
-        ActivePool, AnchoredCursor, ForceFull, FrameOutcome, Host, Input, MAX_EXTENDED_WINDOWS,
-        PendingResize, PoolView, PtyWrite, TermEvent, Visibility, WindowIpcEvent,
-        WindowOpenVerdict, ZoomRoute, app_has_focus, apply_scale_change, aux_content_hash,
-        aux_drag_event, aux_geometry_hash, aux_pool_composite, bell_should_ring,
-        classify_window_open, compose_aux_grid, earliest, fit_aux, fit_screen, forced_damage,
-        gesture_cell, grid_pixels, grid_window_size, inset_anchor, net_font_step, next_screen_wake,
+        ActivePool, AnchoredCursor, ExtendedWindow, ForceFull, FrameOutcome, Host, Input,
+        MAX_EXTENDED_WINDOWS, PendingResize, PoolCompose, PoolView, PtyWrite, TermEvent,
+        Visibility, WindowIpcEvent, WindowOpenVerdict, ZoomRoute, app_has_focus,
+        apply_scale_change, aux_content_hash, aux_drag_event, aux_geometry_hash,
+        aux_pool_composite, bell_should_ring, classify_window_open, compose_aux_grid, earliest,
+        fit_aux, fit_extended, fit_screen, forced_damage, gesture_cell, grid_pixels,
+        grid_window_size, inset_anchor, install_window_screen, net_font_step, next_screen_wake,
         notification_should_show, pointer_pool_at, pointer_pool_cell, pool_cell, pool_composite,
         pool_drag_reports, pool_grid_reports, refit_screen_cells, report_pool_grids,
         request_due_frames, resized_event, screen_mut, selection_copy_text, side_button_event,
@@ -6446,6 +6573,40 @@ mod tests {
         );
     }
 
+    /// A window that draws its own screen fits its terminal with its surface
+    /// when the backstop fits it, and one drawn from pools keeps the grid its
+    /// open frame gave.
+    #[test]
+    fn a_backstop_fit_resizes_the_terminal_of_a_window_that_draws_its_own_screen() {
+        let fit = |streamed| {
+            let streams = streams_with_window(3);
+            let (mut screen, host) = offscreen_screen(20, 4, 1.0);
+            screen.id = 3;
+            let (width, height) = grid_pixels(14, 1.0, 2, 10);
+            screen
+                .pending_resize
+                .record(u32::from(width), u32::from(height));
+            let mut aux = ExtendedWindow {
+                id: 3,
+                window: host,
+                screen: Some(screen),
+                pools: PoolCompose::new(14),
+            };
+            aux.pools.streamed = streamed;
+            (
+                fit_extended(&mut aux, &streams, 14),
+                terminal_size(&streams, 3),
+            )
+        };
+
+        let report = Some(resized_event(3, 10, 2, 14, 1.0));
+        assert_eq!(
+            [fit(true), fit(false)],
+            [(report, (2, 10)), (report, (4, 20))],
+            "the report and the window's terminal grid of a fit with and without a span",
+        );
+    }
+
     /// Fit a screen carrying `window` to the surface of a two by ten grid.
     fn fit_window_screen(
         streams: &FairMutex<WindowStreams>,
@@ -6616,16 +6777,51 @@ mod tests {
     }
 
     #[test]
-    fn a_window_id_selects_only_the_screen_that_carries_it() {
-        let (mut screen, _host) = offscreen_screen(20, 4, 1.0);
+    fn a_window_id_selects_the_primary_or_the_extended_screen_that_carries_it() {
+        let (mut primary, _host) = offscreen_screen(20, 4, 1.0);
+        let (mut second, host) = offscreen_screen(20, 4, 1.0);
+        second.id = 3;
+        let mut extended = [3, 5].map(|id| ExtendedWindow {
+            id,
+            window: host.clone(),
+            screen: None,
+            pools: PoolCompose::new(14),
+        });
+        extended[0].screen = Some(second);
 
         assert_eq!(
+            [PRIMARY_WINDOW, 3, 5, 9]
+                .map(|id| screen_mut(&mut primary, &mut extended, id).map(|screen| screen.id)),
+            [Some(0), Some(3), None, None],
+            "the primary's id finds the primary, an open window's id finds its screen, and a \
+             window with no screen or an id no window carries finds none",
+        );
+    }
+
+    /// A window's screen install gives the window's terminal its cell pixels,
+    /// and the primary keeps its unset cells.
+    ///
+    /// A CSI 14 t query is answered once a terminal has a cell size, so the
+    /// reply shows which terminal the install reached.
+    #[test]
+    fn a_window_s_install_gives_its_terminal_the_cell_pixels() {
+        let streams = streams_with_window(3);
+        let (screen, host) = offscreen_screen(20, 4, 1.0);
+        let mut aux = ExtendedWindow {
+            id: 3,
+            window: host,
+            screen: None,
+            pools: PoolCompose::new(14),
+        };
+        install_window_screen(&mut aux, screen.gpu, &streams, 14, 14, 1.0);
+
+        let [width, height] = render::cell_size(14, 1.0).map(|side| side.round() as u16);
+        assert_eq!(
+            (text_area(&streams, 3), text_area(&streams, PRIMARY_WINDOW)),
             (
-                screen_mut(&mut screen, PRIMARY_WINDOW).map(|screen| screen.id),
-                screen_mut(&mut screen, 7).map(|screen| screen.id),
+                format!("\x1b[4;{};{}t", 4 * height, 20 * width).into_bytes(),
+                Vec::new(),
             ),
-            (Some(0), None),
-            "the primary's id finds the primary, and an id no screen carries finds none",
         );
     }
 
