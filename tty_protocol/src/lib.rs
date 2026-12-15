@@ -469,4 +469,5 @@ pub mod detect;
 pub mod frame;
 pub mod iterm;
 pub mod kitty;
+pub mod stream;
 pub mod window_ipc;
