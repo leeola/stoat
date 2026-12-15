@@ -78,7 +78,7 @@ use winit::platform::wayland::WindowAttributesExtWayland;
 use winit::{
     application::ApplicationHandler,
     dpi::{LogicalSize, PhysicalSize},
-    event::{ElementState, KeyEvent, MouseButton, WindowEvent},
+    event::{ElementState, KeyEvent, MouseButton, MouseScrollDelta, WindowEvent},
     event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy},
     keyboard::{Key, ModifiersState, PhysicalKey},
     platform::modifier_supplement::KeyEventExtModifierSupplement,
@@ -1325,186 +1325,44 @@ impl ApplicationHandler<PtyEvent> for App {
         // Keyboard and modifier events fall through to the primary handling
         // below so an aux keypress drives the one PTY like a primary keypress.
         let primary = state.primary.window.window_id() == Some(id);
-        if !primary {
+        let keyboard = matches!(
+            event,
+            WindowEvent::KeyboardInput { .. } | WindowEvent::ModifiersChanged(_)
+        );
+        if !primary && !keyboard {
+            let Some(window) = state
+                .extended
+                .iter()
+                .find(|aux| aux.window.id() == id)
+                .map(|aux| aux.id)
+            else {
+                return;
+            };
             match &event {
-                WindowEvent::KeyboardInput { .. } | WindowEvent::ModifiersChanged(_) => {},
-                WindowEvent::RedrawRequested => {
-                    let mut report = None;
-                    if let Some(aux) = state.extended.iter_mut().find(|aux| aux.window.id() == id) {
-                        if !aux.visibility.admit() {
-                            return;
-                        }
-                        // Same ordering as the primary window's frame: the
-                        // redraw a resize asked for arrives before the batch
-                        // ends, so it fits itself first.
-                        report = fit_aux(aux).map(|(cols, rows)| {
-                            (aux.id, cols, rows, aux.font_size, aux.scale_factor)
-                        });
-                        let now = Instant::now();
-                        let dt = aux
-                            .last_redraw
-                            .map(|prev| now.duration_since(prev).min(MAX_EASE_DT))
-                            .unwrap_or(EASE_BASELINE_FRAME);
-                        aux.last_redraw = Some(now);
-                        let (font_size, scale) = (aux.font_size, aux.scale_factor);
-                        if redraw_aux(aux, &state.streams, font_size, scale, dt) {
-                            aux.window.request_redraw();
-                        }
-                    }
-                    // Sent out here, since the socket lives on the whole state
-                    // and the fit above borrows one window out of it.
-                    if let Some((window, cols, rows, font_size, scale)) = report {
-                        send_window_event(
-                            state,
-                            resized_event(window, cols, rows, font_size, scale),
-                        );
-                    }
-                    return;
-                },
+                WindowEvent::RedrawRequested => extended_redraw(state, window),
                 WindowEvent::Resized(size) => {
-                    let size = *size;
-                    if let Some(aux) = state.extended.iter_mut().find(|aux| aux.window.id() == id) {
-                        aux.pending_resize.record(size.width, size.height);
-                        aux.window.request_redraw();
-                    }
-                    return;
+                    extended_resized(state, window, size.width, size.height)
                 },
-                WindowEvent::Focused(gained) => {
-                    let gained = *gained;
-                    let window = state
-                        .extended
-                        .iter_mut()
-                        .find(|aux| aux.window.id() == id)
-                        .map(|aux| {
-                            aux.focused = gained;
-                            aux.id
-                        });
-                    if gained && let Some(window) = window {
-                        send_window_event(state, WindowIpcEvent::Focused { window });
-                    }
-                    return;
-                },
-                WindowEvent::Occluded(hidden) => {
-                    let hidden = *hidden;
-                    if let Some(aux) = state.extended.iter_mut().find(|aux| aux.window.id() == id)
-                        && aux.visibility.set_occluded(hidden)
-                    {
-                        // The ease step is the gap since the last frame, and the
-                        // gap across a hiding is not one anyone watched, so the
-                        // resumed frame starts its clock fresh. A mark restarts
-                        // for the same reason: half a stroke drawn behind
-                        // another window is not half a stroke anyone saw.
-                        aux.last_redraw = None;
-                        aux.sketch_clocks = SketchClocks::default();
-                        aux.sketch_wake = None;
-                        aux.window.request_redraw();
-                    }
-                    return;
-                },
-                WindowEvent::CloseRequested => {
-                    if let Some(window) = state
-                        .extended
-                        .iter()
-                        .find(|aux| aux.window.id() == id)
-                        .map(|aux| aux.id)
-                    {
-                        send_window_event(state, WindowIpcEvent::Closed { window });
-                    }
-                    state.extended.retain(|aux| aux.window.id() != id);
-                    return;
-                },
+                WindowEvent::Focused(gained) => extended_focused(state, window, *gained),
+                WindowEvent::Occluded(hidden) => extended_occluded(state, window, *hidden),
+                WindowEvent::CloseRequested => extended_close_requested(state, window),
                 WindowEvent::CursorMoved { position, .. } => {
-                    let position = *position;
-                    let mods = modifier_bits(state.modifiers);
-                    let event = state
-                        .extended
-                        .iter_mut()
-                        .find(|aux| aux.window.id() == id)
-                        .and_then(|aux| {
-                            let layout = aux.gpu.as_ref()?.grid_layout();
-                            let cell_size = render::cell_size(aux.font_size, aux.scale_factor);
-                            let (col, row) = cell_at(position.x, position.y, cell_size, layout);
-                            let cell = (col as u16, row as u16);
-                            let event =
-                                aux_drag_event(aux.id, aux.pointer_cell, cell, aux.pressed, mods);
-                            // Recorded wherever the pointer is, not only where a
-                            // drag was reported, since the wheel and button arms
-                            // read it for the cell under the pointer.
-                            aux.pointer_cell = cell;
-                            event
-                        });
-                    if let Some(event) = event {
-                        send_window_event(state, event);
-                    }
-                    return;
+                    extended_pointer_moved(state, window, position.x, position.y)
                 },
                 WindowEvent::MouseInput {
                     state: element_state,
                     button,
                     ..
-                } => {
-                    let pressed = *element_state == ElementState::Pressed;
-                    let button = *button;
-                    let mods = modifier_bits(state.modifiers);
-                    let event = state
-                        .extended
-                        .iter_mut()
-                        .find(|aux| aux.window.id() == id)
-                        .and_then(|aux| {
-                            let ipc = ipc_button(button)?;
-                            aux.pressed = pressed.then_some(button);
-                            let (col, row) = aux.pointer_cell;
-                            let kind = if pressed {
-                                MouseKind::Press(ipc)
-                            } else {
-                                MouseKind::Release(ipc)
-                            };
-                            Some(WindowIpcEvent::Mouse {
-                                window: aux.id,
-                                kind,
-                                col,
-                                row,
-                                mods,
-                            })
-                        });
-                    if let Some(event) = event {
-                        send_window_event(state, event);
-                    }
-                    return;
-                },
-                WindowEvent::MouseWheel { delta, .. } => {
-                    let delta = *delta;
-                    let mods = modifier_bits(state.modifiers);
-                    // An aux window always has the upstream channel, so its
-                    // travel goes as one fractional event rather than a burst of
-                    // whole-notch reports.
-                    let at = state
-                        .extended
-                        .iter()
-                        .find(|aux| aux.window.id() == id)
-                        .map(|aux| {
-                            let cell_height =
-                                render::cell_size(aux.font_size, aux.scale_factor)[1] as f64;
-                            (aux.id, aux.pointer_cell, cell_height)
-                        });
-                    if let Some((window, (col, row), cell_height)) = at {
-                        send_window_event(
-                            state,
-                            WindowIpcEvent::Wheel {
-                                window,
-                                col,
-                                row,
-                                mods,
-                                // Positive travel is up into history here and
-                                // down the document on the wire.
-                                lines: -wheel_travel(delta, cell_height) as f32,
-                            },
-                        );
-                    }
-                    return;
-                },
-                _ => return,
+                } => extended_button(
+                    state,
+                    window,
+                    *button,
+                    *element_state == ElementState::Pressed,
+                ),
+                WindowEvent::MouseWheel { delta, .. } => extended_wheel(state, window, *delta),
+                _ => {},
             }
+            return;
         }
 
         match event {
@@ -1998,6 +1856,181 @@ impl ApplicationHandler<PtyEvent> for App {
             },
             _ => {},
         }
+    }
+}
+
+/// The OS asked the Extended Window that carries `window` for a frame.
+pub(crate) fn extended_redraw(state: &mut State, window: u32) {
+    let mut report = None;
+    if let Some(aux) = state.extended.iter_mut().find(|aux| aux.id == window) {
+        if !aux.visibility.admit() {
+            return;
+        }
+
+        // Same ordering as the primary window's frame: the redraw a resize
+        // asked for arrives before the batch ends, so it fits itself first.
+        report = fit_aux(aux).map(|(cols, rows)| (cols, rows, aux.font_size, aux.scale_factor));
+
+        let now = Instant::now();
+        let dt = aux
+            .last_redraw
+            .map(|prev| now.duration_since(prev).min(MAX_EASE_DT))
+            .unwrap_or(EASE_BASELINE_FRAME);
+        aux.last_redraw = Some(now);
+
+        let (font_size, scale) = (aux.font_size, aux.scale_factor);
+        if redraw_aux(aux, &state.streams, font_size, scale, dt) {
+            aux.window.request_redraw();
+        }
+    }
+
+    // Sent out here, since the socket lives on the whole state and the fit
+    // above borrows one window out of it.
+    if let Some((cols, rows, font_size, scale)) = report {
+        send_window_event(state, resized_event(window, cols, rows, font_size, scale));
+    }
+}
+
+/// The OS resized the Extended Window that carries `window` to `width` by
+/// `height` physical pixels.
+pub(crate) fn extended_resized(state: &mut State, window: u32, width: u32, height: u32) {
+    if let Some(aux) = state.extended.iter_mut().find(|aux| aux.id == window) {
+        aux.pending_resize.record(width, height);
+        aux.window.request_redraw();
+    }
+}
+
+/// The Extended Window that carries `window` gained or lost the OS's input
+/// focus.
+pub(crate) fn extended_focused(state: &mut State, window: u32, gained: bool) {
+    let Some(aux) = state.extended.iter_mut().find(|aux| aux.id == window) else {
+        return;
+    };
+
+    aux.focused = gained;
+    if gained {
+        send_window_event(state, WindowIpcEvent::Focused { window });
+    }
+}
+
+/// The OS hid the Extended Window that carries `window`, or showed it again.
+pub(crate) fn extended_occluded(state: &mut State, window: u32, hidden: bool) {
+    if let Some(aux) = state.extended.iter_mut().find(|aux| aux.id == window)
+        && aux.visibility.set_occluded(hidden)
+    {
+        // The ease step is the gap since the last frame, and the gap across a
+        // hiding is not one anyone watched, so the resumed frame starts its
+        // clock fresh. A mark restarts for the same reason: half a stroke drawn
+        // behind another window is not half a stroke anyone saw.
+        aux.last_redraw = None;
+        aux.sketch_clocks = SketchClocks::default();
+        aux.sketch_wake = None;
+        aux.window.request_redraw();
+    }
+}
+
+/// The OS asked to close the Extended Window that carries `window`.
+///
+/// The window's screen closes with it, so a span that arrives after the close
+/// is dropped rather than painted on a terminal no window draws.
+pub(crate) fn extended_close_requested(state: &mut State, window: u32) {
+    if !state.extended.iter().any(|aux| aux.id == window) {
+        return;
+    }
+
+    send_window_event(state, WindowIpcEvent::Closed { window });
+    state.extended.retain(|aux| aux.id != window);
+    state.streams.lock().close_window(window);
+}
+
+/// The pointer moved to (`x`, `y`) physical pixels over the Extended Window that
+/// carries `window`.
+pub(crate) fn extended_pointer_moved(state: &mut State, window: u32, x: f64, y: f64) {
+    let mods = modifier_bits(state.modifiers);
+    let event = state
+        .extended
+        .iter_mut()
+        .find(|aux| aux.id == window)
+        .and_then(|aux| {
+            let layout = aux.gpu.as_ref()?.grid_layout();
+            let cell_size = render::cell_size(aux.font_size, aux.scale_factor);
+            let (col, row) = cell_at(x, y, cell_size, layout);
+            let cell = (col as u16, row as u16);
+            let event = aux_drag_event(aux.id, aux.pointer_cell, cell, aux.pressed, mods);
+
+            // Recorded wherever the pointer is, not only where a drag was
+            // reported, since the wheel and button handlers read it for the
+            // cell under the pointer.
+            aux.pointer_cell = cell;
+            event
+        });
+
+    if let Some(event) = event {
+        send_window_event(state, event);
+    }
+}
+
+/// A pointer button was pressed or released over the Extended Window that
+/// carries `window`.
+pub(crate) fn extended_button(state: &mut State, window: u32, button: MouseButton, pressed: bool) {
+    let mods = modifier_bits(state.modifiers);
+    let event = state
+        .extended
+        .iter_mut()
+        .find(|aux| aux.id == window)
+        .and_then(|aux| {
+            let ipc = ipc_button(button)?;
+            aux.pressed = pressed.then_some(button);
+
+            let (col, row) = aux.pointer_cell;
+            let kind = if pressed {
+                MouseKind::Press(ipc)
+            } else {
+                MouseKind::Release(ipc)
+            };
+            Some(WindowIpcEvent::Mouse {
+                window: aux.id,
+                kind,
+                col,
+                row,
+                mods,
+            })
+        });
+
+    if let Some(event) = event {
+        send_window_event(state, event);
+    }
+}
+
+/// The wheel or touchpad scrolled by `delta` over the Extended Window that
+/// carries `window`.
+pub(crate) fn extended_wheel(state: &mut State, window: u32, delta: MouseScrollDelta) {
+    let mods = modifier_bits(state.modifiers);
+
+    // An aux window always has the upstream channel, so its travel goes as one
+    // fractional event rather than a burst of whole-notch reports.
+    let at = state
+        .extended
+        .iter()
+        .find(|aux| aux.id == window)
+        .map(|aux| {
+            let cell_height = render::cell_size(aux.font_size, aux.scale_factor)[1] as f64;
+            (aux.pointer_cell, cell_height)
+        });
+
+    if let Some(((col, row), cell_height)) = at {
+        send_window_event(
+            state,
+            WindowIpcEvent::Wheel {
+                window,
+                col,
+                row,
+                mods,
+                // Positive travel is up into history here and down the
+                // document on the wire.
+                lines: -wheel_travel(delta, cell_height) as f32,
+            },
+        );
     }
 }
 
@@ -4291,7 +4324,7 @@ fn pool_grid_reports(
 /// This is the backstop, not the main path. winit dispatches
 /// `RedrawRequested` before `AboutToWait`, so the redraw a `Resized` event asks
 /// for arrives first and fits itself ([`apply_primary_resize`] at the top of
-/// [`redraw`], [`fit_aux`] in the aux redraw arm). What is left for here is a
+/// [`redraw`], [`fit_aux`] in [`extended_redraw`]). What is left for here is a
 /// batch that scheduled no frame at all. An occluded window is that case. It
 /// draws nothing, and its pty still has to learn the new size.
 fn apply_pending_resizes(state: &mut State) {
