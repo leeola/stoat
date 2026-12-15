@@ -577,6 +577,10 @@ impl InlayMap {
 /// Stepping a whole character rather than one byte is what keeps the bound
 /// usable. The sync slices the rope by these ranges, and a bound landing inside
 /// a character is not a slice the rope can take.
+///
+/// The text's end has no character after it, so an offset there spans the one
+/// before. The sync keeps the old transforms past the last range, and a hint
+/// with no range of its own would be left out of them.
 fn splice_patch(mut offsets: Vec<usize>, rope: &Rope) -> Patch<usize> {
     offsets.sort_unstable();
     offsets.dedup();
@@ -584,12 +588,16 @@ fn splice_patch(mut offsets: Vec<usize>, rope: &Rope) -> Patch<usize> {
     let text_len = rope.len();
     let mut patch = Patch::empty();
     for offset in offsets {
-        let start = offset.min(text_len);
-        let end = rope.clip_offset((offset + 1).min(text_len), Bias::Right);
-        if start < end {
+        let offset = offset.min(text_len);
+        let after = rope.clip_offset((offset + 1).min(text_len), Bias::Right);
+        let range = match offset < after {
+            true => offset..after,
+            false => rope.clip_offset(offset.saturating_sub(1), Bias::Left)..offset,
+        };
+        if !range.is_empty() {
             patch.push(stoat_text::patch::Edit {
-                old: start..end,
-                new: start..end,
+                old: range.clone(),
+                new: range,
             });
         }
     }
@@ -1756,6 +1764,39 @@ mod tests {
             painted_text(&patched_snapshot),
             painted_text(&rebuilt_snapshot),
         );
+    }
+
+    /// A splice marks the character after each hint for rebuild, and the
+    /// text's end has none. A hint there still has to reach the sync, which
+    /// keeps the old transforms past the last mark.
+    #[test]
+    fn a_hint_spliced_at_the_text_end_draws() {
+        for (content, want) in [
+            ("alpha beta", "alpha: a beta: z"),
+            ("alpha b\u{e9}", "alpha: a b\u{e9}: z"),
+        ] {
+            let buffer = TextBuffer::with_text(BufferId::new(0), content);
+            let multi_buffer = MultiBuffer::singleton(Arc::new(RwLock::new(buffer)));
+            let buffer_snapshot = multi_buffer.snapshot();
+            let hint = |offset: usize, text: &str| {
+                (
+                    buffer_snapshot.anchor_at(offset, Bias::Right),
+                    text.to_string(),
+                    super::InlayKind::Hint,
+                )
+            };
+
+            let mut map = InlayMap::new(buffer_snapshot.clone()).0;
+            map.sync(buffer_snapshot.clone(), &Patch::empty());
+            map.splice(
+                &buffer_snapshot,
+                Vec::new(),
+                vec![hint(5, ": a"), hint(content.len(), ": z")],
+            );
+            let (snapshot, _) = map.sync(buffer_snapshot, &Patch::empty());
+
+            assert_eq!(painted_text(&snapshot), want, "{content:?}");
+        }
     }
 
     #[test]
