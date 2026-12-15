@@ -4301,7 +4301,13 @@ fn queue_window_event(events: Option<&Sender<String>>, event: WindowIpcEvent) {
 ///
 /// The cell is in physical px and the scale in thousandths, the units
 /// [`update_cell_pixels`] states them in to the terminal.
-fn resized_event(window: u32, cols: u16, rows: u16, font_size: u32, scale: f32) -> WindowIpcEvent {
+pub(crate) fn resized_event(
+    window: u32,
+    cols: u16,
+    rows: u16,
+    font_size: u32,
+    scale: f32,
+) -> WindowIpcEvent {
     let [cell_w, cell_h] = render::cell_size(font_size, scale).map(|side| side.round() as u16);
     WindowIpcEvent::Resized {
         window,
@@ -4501,7 +4507,7 @@ fn app_has_focus(primary: bool, aux: impl IntoIterator<Item = bool>) -> bool {
 /// The path is per pid, so no other process binds it while this one lives, and
 /// the drop removes the file without a check of what the path names.
 pub(crate) struct WindowSocket {
-    path: PathBuf,
+    pub(crate) path: PathBuf,
 }
 
 // Removing the socket file is socket lifecycle, and the terminal holds no
@@ -4560,15 +4566,27 @@ fn window_socket_name(pid: u32) -> String {
 ///
 /// A log directory too long for the socket path gives way to the directory
 /// that [`stoat_log::socket_bind_dir`] prepares.
-// Creating the log directory and clearing a stale socket are socket lifecycle,
-// and the terminal holds no FsHost to route them through.
+#[cfg(unix)]
+fn bind_window_socket() -> io::Result<(WindowSocket, Sender<String>, Arc<AtomicBool>)> {
+    let name = window_socket_name(std::process::id());
+    bind_window_socket_in(&stoat_log::socket_bind_dir(stoat_log::log_dir()?, &name)?)
+}
+
+/// Bind this process's window-event socket in `dir`, created when missing, and
+/// spawn the thread forwarding queued events to the connected child.
+///
+/// The socket file is named for the process, so two sockets bound in one `dir`
+/// share a path. The second replaces the first's file, and the first one's drop
+/// removes the second's.
+// Creating the directory and clearing a stale socket are socket lifecycle, and
+// the terminal holds no FsHost to route them through.
 #[cfg(unix)]
 #[allow(clippy::disallowed_methods)]
-fn bind_window_socket() -> io::Result<(WindowSocket, Sender<String>, Arc<AtomicBool>)> {
-    let pid = std::process::id();
-    let dir = stoat_log::socket_bind_dir(stoat_log::log_dir()?, &window_socket_name(pid))?;
-    std::fs::create_dir_all(&dir)?;
-    let path = window_socket_path(&dir, pid);
+pub(crate) fn bind_window_socket_in(
+    dir: &Path,
+) -> io::Result<(WindowSocket, Sender<String>, Arc<AtomicBool>)> {
+    std::fs::create_dir_all(dir)?;
+    let path = window_socket_path(dir, std::process::id());
     // A prior process at this pid may have left its socket behind, and bind
     // fails on an existing path, so clear a stale one first.
     let _ = std::fs::remove_file(&path);

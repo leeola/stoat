@@ -191,6 +191,7 @@ fn basic_diff_scene(home: &Path) -> Scene {
             .to_vec(),
         working_directory: Some(home.to_owned()),
         stoat_dir: None,
+        window_socket_dir: None,
         cols: 100,
         rows: 30,
         font_size: FONT_SIZE,

@@ -7294,6 +7294,7 @@ fn ermine_scene(fixture: &str, file: &str, home: &Path) -> Scene {
         args: ["--fixture", fixture, file].map(String::from).to_vec(),
         working_directory: Some(home.to_owned()),
         stoat_dir: None,
+        window_socket_dir: None,
         cols: COLS,
         rows: ROWS,
         font_size: FONT_SIZE,

@@ -185,6 +185,7 @@ fn shoot(args: ShotArgs) -> Result<(), Box<dyn Error>> {
         args: program_args,
         working_directory,
         stoat_dir,
+        window_socket_dir: None,
         cols: args.size.cols,
         rows: args.size.rows,
         font_size: args.font_size.unwrap_or(config.font_size),

@@ -59,7 +59,7 @@ use stoatty_term::{
 use winit::window::{UserAttentionType, WindowId};
 #[cfg(unix)]
 use {
-    crate::signals,
+    crate::{app::bind_window_socket_in, signals},
     std::{sync::mpsc::Sender, thread},
 };
 
@@ -86,6 +86,14 @@ pub struct Scene {
     /// The directory put first on the child's `PATH`, so a nested bare `stoat`
     /// resolves to the binary stoatty launched.
     pub stoat_dir: Option<PathBuf>,
+    /// The directory to bind the window socket in, whose path the child gets
+    /// as `STOATTY_WINDOW_SOCKET`, or `None` for a session whose windows report
+    /// nothing.
+    ///
+    /// The socket is named for the process, so sessions that run at once need
+    /// a directory each. A non-unix build binds no socket and ignores the
+    /// directory.
+    pub window_socket_dir: Option<PathBuf>,
     pub cols: u16,
     pub rows: u16,
     /// The editor font size, in logical points.
@@ -275,6 +283,17 @@ impl HeadlessSession {
         let ingest_epoch = Instant::now();
         let (wake, events) = mpsc::channel();
 
+        let (window_socket, window_event_tx, window_client_connected) =
+            match scene.window_socket_dir.as_deref() {
+                #[cfg(unix)]
+                Some(dir) => {
+                    let (socket, events, connected) =
+                        bind_window_socket_in(dir).context(SpawnSnafu)?;
+                    (Some(socket), Some(events), connected)
+                },
+                _ => (None, None, Arc::new(AtomicBool::new(false))),
+            };
+
         let (pixel_width, pixel_height) = grid_pixels(scene.font_size, scale, rows, cols);
         let pty = Pty::spawn(
             &scene.program,
@@ -282,7 +301,9 @@ impl HeadlessSession {
             scene.working_directory.as_deref(),
             scene.stoat_dir.as_deref(),
             ident::get().map(|current| current.id.as_str()),
-            None,
+            window_socket
+                .as_ref()
+                .and_then(|socket| socket.path.to_str()),
             &scene.theme_name,
             rows as u16,
             cols as u16,
@@ -328,9 +349,9 @@ impl HeadlessSession {
             sync_pending,
             ingest_at,
             ingest_epoch,
-            None,
-            None,
-            Arc::new(AtomicBool::new(false)),
+            window_socket,
+            window_event_tx,
+            window_client_connected,
             scene.font_size,
             scene.terminal_font_size,
             scene.cursor_animation,
@@ -825,6 +846,14 @@ mod tests {
         grid::{Cell, Flags, Grid, Rgb},
         term::TermEvent,
         theme::Theme,
+    };
+    #[cfg(unix)]
+    use {
+        crate::app::resized_event,
+        std::{
+            io::{BufRead, BufReader},
+            os::unix::net::UnixStream,
+        },
     };
 
     /// A frame asks the host for the next frame and sets the title through it,
@@ -1321,6 +1350,79 @@ mod tests {
         );
     }
 
+    /// A scene with a socket directory binds the window socket there, creating
+    /// the directory, and gives its path to the child. The socket carries the
+    /// lines the session's windows report, the first being the fit report of
+    /// window 2's first frame.
+    ///
+    /// A line sent before the test connects waits for the first client.
+    #[cfg(unix)]
+    #[test]
+    fn a_scene_with_a_socket_dir_gives_the_child_a_socket_that_carries_window_lines() {
+        let dir = tempfile::tempdir().expect("a scratch working directory");
+        let scratch = tempfile::tempdir().expect("a scratch directory to hold the socket's");
+        let sockets = scratch.path().join("sockets");
+        let _session = socket_report_session(dir.path(), Some(&sockets));
+
+        let sock = child_file(dir.path(), "sock");
+        let path = Path::new(sock.trim_end());
+        let line = {
+            let stream = UnixStream::connect(path).expect("the window socket accepts");
+            stream
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .expect("a read timeout");
+            let mut line = String::new();
+            BufReader::new(stream)
+                .read_line(&mut line)
+                .expect("a window line");
+            line
+        };
+        assert_eq!(
+            (path.parent(), line),
+            (
+                Some(sockets.as_path()),
+                format!("{}\n", resized_event(2, 10, 3, 14, 1.0).encode_line()),
+            ),
+            "the socket's directory and the first line it carries",
+        );
+    }
+
+    /// A scene with no socket directory gives the child no window socket.
+    #[cfg(unix)]
+    #[test]
+    fn a_scene_without_a_socket_dir_exports_no_socket() {
+        let dir = tempfile::tempdir().expect("a scratch working directory");
+        let _session = socket_report_session(dir.path(), None);
+
+        assert_eq!(
+            child_file(dir.path(), "sock"),
+            "\n",
+            "the socket path the child got, as the line it wrote",
+        );
+    }
+
+    /// A settled [`shell_scene`] in `dir` with the window socket in
+    /// `window_socket_dir`, whose child writes the socket path it got to `sock`
+    /// and then opens window 2.
+    ///
+    /// The child writes the path before it draws, so the file holds it once the
+    /// screen settles.
+    #[cfg(unix)]
+    fn socket_report_session(dir: &Path, window_socket_dir: Option<&Path>) -> HeadlessSession {
+        let open = printed(&[encode_window_open(&open_command(2, "second"))]);
+        let mut session = spawn(Scene {
+            window_socket_dir: window_socket_dir.map(Path::to_owned),
+            ..shell_scene(
+                &format!("echo \"$STOATTY_WINDOW_SOCKET\" > sock; printf '{open}x'; sleep 60"),
+                dir,
+            )
+        });
+        session
+            .wait_settled(Duration::from_millis(100), Duration::from_secs(10))
+            .expect("the screen comes to rest");
+        session
+    }
+
     /// A `/bin/sh -c script` scene of 20 by 4 cells at a 14-point font, run in
     /// `dir`.
     fn shell_scene(script: &str, dir: &Path) -> Scene {
@@ -1329,6 +1431,7 @@ mod tests {
             args: vec!["-c".to_owned(), script.to_owned()],
             working_directory: Some(dir.to_owned()),
             stoat_dir: None,
+            window_socket_dir: None,
             cols: 20,
             rows: 4,
             font_size: 14,
@@ -1374,15 +1477,16 @@ mod tests {
             .collect()
     }
 
-    /// The process id that a [`shell_scene`] script wrote to `pid` in `dir`.
-    // The pid file is this test's own disk state, written by the child it runs.
+    /// What a [`shell_scene`] script wrote to the file `name` in `dir`.
+    // The file is this test's own disk state, written by the child it runs.
     #[allow(clippy::disallowed_methods)]
+    fn child_file(dir: &Path, name: &str) -> String {
+        fs::read_to_string(dir.join(name)).expect("a file the child wrote")
+    }
+
+    /// The process id that a [`shell_scene`] script wrote to `pid` in `dir`.
     fn child_pid(dir: &Path) -> pid_t {
-        fs::read_to_string(dir.join("pid"))
-            .expect("the child's pid file")
-            .trim()
-            .parse()
-            .expect("a pid")
+        child_file(dir, "pid").trim().parse().expect("a pid")
     }
 
     /// Send `signal` to `pid`, failing the test when it cannot go.

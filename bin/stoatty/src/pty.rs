@@ -420,7 +420,9 @@ const HOST_ENV_VARS: [&str; 3] = ["STOAT_SESSION", "STOAT_AGENT_SOCK", "STOAT_TE
 /// `STOATTY_LOG_ID`, when set, carries this session's log id so a child
 /// prefixes its own log filenames with it and one session's files sort together.
 /// `STOATTY_WINDOW_SOCKET`, when set, is the unix-socket path a child editor
-/// connects to for upstream window focus, resize, and close events.
+/// connects to for upstream window focus, resize, and close events. With no
+/// `window_socket`, an inherited one is removed, since it belongs to the
+/// terminal this stoatty started in and reports none of this one's windows.
 /// `STOAT_THEME` carries stoatty's configured theme name so a child editor
 /// adopts the terminal's theme by default. An empty `theme` exports nothing,
 /// leaving the child on its own configured default.
@@ -459,8 +461,9 @@ fn configure_child_env(
     if let Some(id) = log_id {
         command.env("STOATTY_LOG_ID", id);
     }
-    if let Some(socket) = window_socket {
-        command.env("STOATTY_WINDOW_SOCKET", socket);
+    match window_socket {
+        Some(socket) => command.env("STOATTY_WINDOW_SOCKET", socket),
+        None => command.env_remove("STOATTY_WINDOW_SOCKET"),
     }
     if !theme.is_empty() {
         command.env("STOAT_THEME", theme);
@@ -945,6 +948,19 @@ mod tests {
 
         let kept: Vec<Option<&OsStr>> = host.iter().map(|var| command.get_env(var)).collect();
         assert_eq!(kept, [None; 3]);
+    }
+
+    /// A stoatty started from another stoatty's terminal inherits that
+    /// terminal's window socket, and a child with no socket of this stoatty's
+    /// own would connect to it unless this removes it.
+    #[test]
+    fn configure_child_env_strips_an_inherited_window_socket() {
+        let mut command = CommandBuilder::new("/bin/sh");
+        command.env("STOATTY_WINDOW_SOCKET", "/run/outer/stoatty-win-7.sock");
+
+        configure_child_env(&mut command, None, None, None, "", &[]);
+
+        assert_eq!(command.get_env("STOATTY_WINDOW_SOCKET"), None);
     }
 
     /// A stoatty launched from another terminal inherits that terminal's
