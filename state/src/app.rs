@@ -65,6 +65,7 @@ use crate::{
     selection::{SpanLanding, merge_overlapping_spans},
     session_log::SessionLog,
     ssh,
+    surface::Surface,
     symbol_finder::SymbolFinder,
     table::{TableState, catalog::TableDrop},
     term_session::{TermId, ViewLocation},
@@ -1005,7 +1006,8 @@ pub struct ViewWatcher {
 }
 
 pub struct Stoat {
-    pub size: Rect,
+    /// The surface of the window whose layout the active workspace has seated.
+    pub surface: Surface,
     /// Fallback mode store, read and written only when the focused target has
     /// no mode of its own -- no focused editor, run, or terminal pane, and no
     /// open input modal. The live mode for those targets lives on the target
@@ -2910,7 +2912,7 @@ impl Stoat {
         let home = env_host.var("HOME").map(PathBuf::from);
 
         let mut stoat = Self {
-            size: Rect::default(),
+            surface: Surface::default(),
             fallback_mode: "normal".into(),
             frame_mode: String::new(),
             user_vars: std::collections::HashMap::new(),
@@ -3795,7 +3797,7 @@ impl Stoat {
     }
 
     pub fn size(&self) -> Rect {
-        self.size
+        self.surface.size
     }
 
     /// The grid cell's pixel size `[width, height]` while the terminal draws
@@ -3878,10 +3880,10 @@ impl Stoat {
         let margin = self.island_margin();
         let size = match self.single_minimap_rect {
             Some(band) => Rect {
-                width: self.size.width.saturating_sub(band.width + margin),
-                ..self.size
+                width: self.size().width.saturating_sub(band.width + margin),
+                ..self.size()
             },
-            None => self.size,
+            None => self.size(),
         };
         let size = Rect {
             x: size.x + margin,
@@ -3914,14 +3916,14 @@ impl Stoat {
     /// `None` for a window too short to hold the status rows and one row of
     /// panes, which keeps its rows for the panes.
     pub fn status_bar_rect(&self) -> Option<Rect> {
-        if self.size.height < self.status_rows() + 1 {
+        if self.size().height < self.status_rows() + 1 {
             return None;
         }
         let margin = self.island_margin();
         Some(Rect {
-            x: self.size.x + margin,
-            y: self.size.y + self.size.height - 1,
-            width: self.size.width.saturating_sub(2 * margin),
+            x: self.size().x + margin,
+            y: self.size().y + self.size().height - 1,
+            width: self.size().width.saturating_sub(2 * margin),
             height: 1,
         })
     }

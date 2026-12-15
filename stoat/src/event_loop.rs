@@ -802,7 +802,7 @@ impl EventLoop for Stoat {
                                 let spare = recycled
                                     .take()
                                     .and_then(|arc| Arc::try_unwrap(arc).ok())
-                                    .unwrap_or_else(|| Buffer::empty(self.size));
+                                    .unwrap_or_else(|| Buffer::empty(self.size()));
                                 (spare, None)
                             },
                         };
@@ -1044,7 +1044,7 @@ impl EventLoop for Stoat {
 
         let effect = match event {
             Event::Resize(w, h) => {
-                self.size = Rect::new(0, 0, w, h);
+                self.surface.size = Rect::new(0, 0, w, h);
                 let size = self.layout_size();
                 self.active_workspace_mut().layout(size);
                 tracing::debug!(target: "stoat::app", cols = w, rows = h, "terminal resized");
@@ -2302,7 +2302,7 @@ impl EventLoop for Stoat {
 
     #[cfg(any(test, feature = "test-support"))]
     fn render(&mut self) -> Buffer {
-        let mut buf = Buffer::empty(self.size);
+        let mut buf = Buffer::empty(self.size());
         self.paint_into(&mut buf, None);
         buf
     }
@@ -2317,8 +2317,8 @@ impl EventLoop for Stoat {
         let (blanked, holds) = blanked.unzip();
         // Checked before the resize, which pads a grown buffer with
         // `Cell::EMPTY` rather than the blank.
-        let prefilled = buf.area == self.size && blanked == Some(&blank);
-        buf.resize(self.size);
+        let prefilled = buf.area == self.size() && blanked == Some(&blank);
+        buf.resize(self.size());
         let holds = match prefilled {
             true => holds.unwrap_or_default(),
             false => {

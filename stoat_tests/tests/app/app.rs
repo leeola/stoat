@@ -6959,7 +6959,7 @@ fn poisoned(area: Rect) -> Buffer {
 fn a_buffer_blanked_off_the_loop_paints_a_fresh_frame() {
     let mut h = stoat::test_harness::TestHarness::default();
     let blank = stoat::render::themed_blank(&h.stoat.theme);
-    let blanked = Buffer::filled(h.stoat.size, blank.clone());
+    let blanked = Buffer::filled(h.stoat.size(), blank.clone());
 
     assert_eq!(paint_blanked(&mut h, blanked, &blank), h.stoat.render());
 }
@@ -6971,7 +6971,7 @@ fn a_buffer_blanked_to_another_theme_is_filled_again() {
     let mut h = stoat::test_harness::TestHarness::default();
     let mut stale = stoat::render::themed_blank(&h.stoat.theme);
     stale.bg = Color::Blue;
-    let area = h.stoat.size;
+    let area = h.stoat.size();
 
     assert_eq!(
         paint_blanked(&mut h, poisoned(area), &stale),
@@ -6986,8 +6986,8 @@ fn a_buffer_blanked_at_another_size_is_filled_again() {
     let mut h = stoat::test_harness::TestHarness::default();
     let blank = stoat::render::themed_blank(&h.stoat.theme);
     let wider = Rect {
-        width: h.stoat.size.width + 1,
-        ..h.stoat.size
+        width: h.stoat.size().width + 1,
+        ..h.stoat.size()
     };
 
     assert_eq!(
@@ -7100,7 +7100,7 @@ fn a_replayed_pane_keeps_a_dotted_undercurl() {
 /// Paint one frame into a fresh buffer, and answer it with the holds the
 /// frame ends with.
 fn paint_held(h: &mut stoat::test_harness::TestHarness) -> (Buffer, Vec<Hold>) {
-    let mut buf = Buffer::empty(h.stoat.size);
+    let mut buf = Buffer::empty(h.stoat.size());
     let (holds, _) = h.stoat.paint_into(&mut buf, None);
     (buf, holds)
 }
@@ -7561,7 +7561,7 @@ fn a_glance_dims_nothing() {
 fn a_frame_lists_the_captures_it_shows_whole() {
     let mut h = stoat::test_harness::TestHarness::default();
     split_pair(&mut h);
-    let mut buf = Buffer::empty(h.stoat.size);
+    let mut buf = Buffer::empty(h.stoat.size());
     let (holds, bare) = h.stoat.paint_into(&mut buf, None);
     action_handlers::dispatch(&mut h.stoat, &stoat_action::OpenFileFinder);
     h.settle();
@@ -7579,7 +7579,7 @@ fn a_workspace_switch_lists_another_tick_at_the_same_rect() {
     let mut h = stoat::test_harness::TestHarness::default();
     let a = h.write_file("a.txt", "alpha\n");
     h.open_file(&a);
-    let mut buf = Buffer::empty(h.stoat.size);
+    let mut buf = Buffer::empty(h.stoat.size());
     let (_, before) = h.stoat.paint_into(&mut buf, None);
     h.type_action("NewWorkspace()");
     let b = h.write_file("b.txt", "bravo\n");

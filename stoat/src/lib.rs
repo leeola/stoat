@@ -37,9 +37,9 @@ pub use stoat_state::{
     lsp, merge_view, minimap, multi_buffer, pane, pane_cache, pane_finder, paths, pending_chord,
     picker, pool_state, project_env, quit_all_confirm, rebase, register, resolve_mouse_captured,
     review_session, review_walk, run, search_state, selection, session_log, session_report, ssh,
-    structured, symbol_finder, table, term_screen, term_session, theme, theme_colors, toggle, tty,
-    ui, undercurl, user_command, user_config_path, user_themes_dir, view_lifecycle, walkthrough,
-    workspace, workspace_picker,
+    structured, surface, symbol_finder, table, term_screen, term_session, theme, theme_colors,
+    toggle, tty, ui, undercurl, user_command, user_config_path, user_themes_dir, view_lifecycle,
+    walkthrough, workspace, workspace_picker,
 };
 pub(crate) use stoat_state::{agent_goto, cell_text, goto_word, kit, markdown, walkthrough_picker};
 use stoat_state::{checkout_confirm, edit_landing, review_apply, term_keys};

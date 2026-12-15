@@ -276,8 +276,8 @@ pub fn spawn_armed(stoat: &mut Stoat) -> UpdateEffect {
         },
         env_remove: Vec::new(),
         cwd: stoat.active_workspace().git_root.clone(),
-        width: stoat.size.width,
-        rows: stoat.size.height,
+        width: stoat.size().width,
+        rows: stoat.size().height,
     };
 
     // The local terminal host opens the PTY synchronously, so the spawn future
