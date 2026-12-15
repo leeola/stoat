@@ -5,7 +5,7 @@ use crate::{
 use std::{
     borrow::Cow,
     cmp::Ordering,
-    collections::{HashMap, HashSet},
+    collections::HashSet,
     mem,
     ops::{Add, AddAssign, Deref, Range, Sub},
     sync::Arc,
@@ -368,16 +368,16 @@ impl InlayMap {
 
         if !self.inlays_sorted {
             // Points are monotonic in offset, so this is the (row, column)
-            // order, and the sort is stable either way for inlays sharing one
-            // offset.
-            resolved.sort_by_key(|(offset, _)| *offset);
-            let id_to_pos: HashMap<usize, usize> = resolved
-                .iter()
-                .enumerate()
-                .map(|(i, (_, r))| (r.id.0, i))
-                .collect();
-            self.inlays
-                .sort_by_key(|ai| id_to_pos.get(&ai.id.0).copied().unwrap_or(usize::MAX));
+            // order. Inlays sharing an offset go in anchor order, the order an
+            // incremental sync keeps them in, and the stable sort keeps inlays
+            // with one anchor in the order they were added.
+            let mut paired: Vec<((usize, Inlay), AnchoredInlay)> =
+                resolved.into_iter().zip(self.inlays.drain(..)).collect();
+            paired.sort_by(|((a_offset, _), a), ((b_offset, _), b)| {
+                Ord::cmp(a_offset, b_offset)
+                    .then_with(|| buffer_snapshot.cmp_anchors(&a.position, &b.position))
+            });
+            (resolved, self.inlays) = paired.into_iter().unzip();
             self.inlays_sorted = true;
         }
 
@@ -487,6 +487,11 @@ impl InlayMap {
     /// `buffer_snapshot` is what the inserted anchors resolve against, which is
     /// how the set stays ordered by offset. Leaving it unordered would cost the
     /// next sync a full re-resolve of every anchor.
+    ///
+    /// Inlays sharing an offset draw in the order of their anchors, and inlays
+    /// with one anchor in the order they were added. That order holds however
+    /// the set was built up, so a map that saw every splice draws what a map
+    /// handed the same set at once draws.
     pub fn splice(
         &mut self,
         buffer_snapshot: &MultiBufferSnapshot,
@@ -544,9 +549,16 @@ impl InlayMap {
             };
 
             if offsets_usable {
-                // After any inlay already at this offset, so a batch arriving
-                // together keeps the order it was handed over in.
-                let at = self.cached_offsets.partition_point(|&o| o <= offset);
+                // Among the inlays already at this offset, after the last whose
+                // anchor is not past this one, so a batch with one anchor keeps
+                // the order it was handed over in.
+                let run = self.cached_offsets.partition_point(|&o| o < offset)
+                    ..self.cached_offsets.partition_point(|&o| o <= offset);
+                let at = run.start
+                    + self.inlays[run].partition_point(|ai| {
+                        buffer_snapshot.cmp_anchors(&ai.position, &inlay.position)
+                            != Ordering::Greater
+                    });
                 self.inlays.insert(at, inlay);
                 self.cached_offsets.insert(at, offset);
                 self.spliced_offsets.push(offset);
@@ -1796,6 +1808,53 @@ mod tests {
             let (snapshot, _) = map.sync(buffer_snapshot, &Patch::empty());
 
             assert_eq!(painted_text(&snapshot), want, "{content:?}");
+        }
+    }
+
+    /// Hints sharing an offset draw in the order of their anchors, whatever
+    /// order they were handed over in. An edit keeps them in that order, so
+    /// text typed between a left-biased hint and a right-biased one at the
+    /// same spot lands between them. Hints with one anchor keep the order they
+    /// were added in.
+    #[test]
+    fn hints_sharing_an_offset_draw_in_anchor_order() {
+        for reorder in [false, true] {
+            let shared = Arc::new(RwLock::new(TextBuffer::with_text(BufferId::new(0), "abcd")));
+            let multi_buffer = MultiBuffer::singleton(shared.clone());
+            let before = multi_buffer.snapshot();
+            let hint = |bias: Bias, text: &str| {
+                (
+                    before.anchor_at(1, bias),
+                    text.to_string(),
+                    super::InlayKind::Hint,
+                )
+            };
+
+            let mut map = InlayMap::new(before.clone()).0;
+            map.sync(before.clone(), &Patch::empty());
+            if reorder {
+                map.rebuild_order();
+            }
+            map.splice(
+                &before,
+                Vec::new(),
+                vec![
+                    hint(Bias::Right, "R"),
+                    hint(Bias::Left, "L"),
+                    hint(Bias::Left, "M"),
+                ],
+            );
+            let (spliced, _) = map.sync(before.clone(), &Patch::empty());
+
+            shared.write().expect("poisoned").edit(1..1, "x");
+            let after = multi_buffer.snapshot();
+            let (edited, _) = map.sync(after.clone(), &after.edits_since(before.version()));
+
+            assert_eq!(
+                [painted_text(&spliced), painted_text(&edited)],
+                ["aLMRbcd", "aLMxRbcd"],
+                "spliced after rebuild_order: {reorder}",
+            );
         }
     }
 
