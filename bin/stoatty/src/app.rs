@@ -478,7 +478,7 @@ impl App {
 /// One that stays silent leaves a window drawing exactly as it would without
 /// this, which is the right way to be wrong.
 #[derive(Debug, Default, PartialEq, Eq)]
-struct Visibility {
+pub(crate) struct Visibility {
     occluded: bool,
     /// A redraw arrived while occluded and still has to happen. Held rather than
     /// dropped so the window is current the moment it comes back.
@@ -605,7 +605,7 @@ struct AuxWindow {
     /// fresh Vec to gather them.
     pool_scratch: Vec<PoolView>,
     /// The background this window's GPU clear was last set to, mirroring
-    /// [`State::last_clear_bg`] so each window follows the override on its own.
+    /// [`Screen::last_clear_bg`] so each window follows the override on its own.
     last_clear_bg: Option<Rgb>,
     /// Whether this window's next frame owes it a full redraw, per
     /// [`ForceFull`].
@@ -665,8 +665,6 @@ pub(crate) struct State {
     /// The base [`Self::ingest_at`] counts from, taken before the reader
     /// starts so every stamp it writes is positive.
     ingest_epoch: Instant,
-    /// Whether the next frame owes the screen a full redraw, per [`ForceFull`].
-    force_full: ForceFull,
     /// Set by the reader while a DEC 2026 synchronized update is buffering in the
     /// parser, so [`App::about_to_wait`] arms a wait until the update's timeout
     /// and flushes it if no ESU arrives. Cleared once the update flushes.
@@ -706,11 +704,6 @@ pub(crate) struct State {
     /// Meaningless while [`Self::zoom_capture`] is clear, since the two arrive
     /// together and a release names no delivery.
     pub(crate) zoom_inband: bool,
-    /// Whether the primary window currently holds focus, tracked from
-    /// `WindowEvent::Focused`. Combined with each aux window's focus into the
-    /// app-wide DECSET 1004 report via [`reconcile_app_focus`]. It also selects
-    /// the cursor fill, so a window without focus draws its cursor hollow.
-    focused: bool,
     /// The last app-wide focus state reported to the child (true when the
     /// primary or any aux window is focused). A DECSET 1004 report fires only
     /// when this flips, so a switch between stoatty windows sends nothing while
@@ -812,10 +805,6 @@ pub(crate) struct State {
     /// or live output redamaged the grid. `None` when the previous frame
     /// rendered the live grid.
     last_scrollback_offset: Option<i32>,
-    /// The background the GPU clear was last set to, so the setter runs only
-    /// when the terminal's default background actually moves. `None` until the
-    /// first frame reads it.
-    last_clear_bg: Option<Rgb>,
     /// The scroll region's eased vertical offset, in rows. Seeded by the change
     /// in the region's declared offset and eased toward zero, so the region's
     /// content glides when the program scrolls it.
@@ -913,13 +902,6 @@ pub(crate) struct State {
     /// on, since Xwayland keeps one of its own that a compositor need not sync
     /// with the Wayland one.
     clipboard: Option<arboard::Clipboard>,
-    /// When the previous `RedrawRequested` ran, so each frame's easing advances
-    /// by the wall time actually elapsed rather than a fixed per-frame step.
-    /// `None` until the first frame.
-    last_redraw: Option<Instant>,
-    /// Whether the main window is on screen, tracked from
-    /// `WindowEvent::Occluded`.
-    visibility: Visibility,
     /// Whether the perf HUD overlay is shown, toggled by the platform modifier
     /// plus Shift+P. Drives both the HUD composite and the redraw keep-alive.
     #[cfg(feature = "perf")]
@@ -961,7 +943,6 @@ impl State {
             dirty,
             ingest_at,
             ingest_epoch,
-            force_full: ForceFull::default(),
             sync_pending,
             pty,
             font_size,
@@ -970,7 +951,6 @@ impl State {
             forwarded_presses: Vec::new(),
             zoom_capture: false,
             zoom_inband: false,
-            focused: true,
             app_focused: true,
             last_bell: None,
             last_notification: None,
@@ -991,7 +971,6 @@ impl State {
             scrollback_target: 0.0,
             scrollback_grid: Grid::new(0, 0),
             last_scrollback_offset: None,
-            last_clear_bg: None,
             region_scroll: 0.0,
             last_region_offset: 0.0,
             pool_frame: PoolFrame::default(),
@@ -1013,8 +992,6 @@ impl State {
             pointer_side_right: false,
             native_drag: false,
             clipboard: None,
-            last_redraw: None,
-            visibility: Visibility::default(),
             #[cfg(feature = "perf")]
             show_perf_hud: false,
         }
@@ -1360,7 +1337,7 @@ impl ApplicationHandler<PtyEvent> for App {
 
                 // A cell that shaped to tofu is not damaged, so only a whole
                 // repaint reaches it.
-                state.force_full.force();
+                state.primary.force_full.force();
                 state.primary.window.request_redraw();
 
                 for aux in state.aux.iter_mut() {
@@ -1678,7 +1655,7 @@ impl ApplicationHandler<PtyEvent> for App {
                 event_loop.exit();
             },
             WindowEvent::Focused(gained) => {
-                state.focused = gained;
+                state.primary.focused = gained;
                 tracing::debug!(gained, "window focus");
                 state.primary.gpu.set_cursor_fill(if gained {
                     CursorFill::Solid
@@ -1708,13 +1685,13 @@ impl ApplicationHandler<PtyEvent> for App {
                 }
             },
             WindowEvent::Occluded(hidden) => {
-                if state.visibility.set_occluded(hidden) {
+                if state.primary.visibility.set_occluded(hidden) {
                     // The ease step is the gap since the last frame, and the gap
                     // across a hiding is not one anyone watched, so the resumed
                     // frame starts its clock fresh. A mark restarts for the same
                     // reason: half a stroke drawn behind another window is not
                     // half a stroke anyone saw.
-                    state.last_redraw = None;
+                    state.primary.last_redraw = None;
                     state.sketch_clocks = SketchClocks::default();
                     state.sketch_wake = None;
                     state.primary.window.request_redraw();
@@ -3218,7 +3195,7 @@ pub(crate) fn redraw(state: &mut State) {
     // Every frame goes through here, so one gate covers the lock, the
     // projection, the render, and the ease self-request below that
     // would otherwise keep asking for frames nobody sees.
-    if !state.visibility.admit() {
+    if !state.primary.visibility.admit() {
         return;
     }
 
@@ -3253,15 +3230,16 @@ pub(crate) fn redraw(state: &mut State) {
     let dt = {
         let now = Instant::now();
         let dt = state
+            .primary
             .last_redraw
             .map(|prev| now.duration_since(prev).min(MAX_EASE_DT))
             .unwrap_or(EASE_BASELINE_FRAME);
-        state.last_redraw = Some(now);
+        state.primary.last_redraw = Some(now);
         dt
     };
 
     // Taken before the lock, since the latch names no terminal state.
-    let force_full = state.force_full.take();
+    let force_full = state.primary.force_full.take();
 
     let FrameProjection {
         cursor,
@@ -3301,8 +3279,8 @@ pub(crate) fn redraw(state: &mut State) {
     // past the grid keeps whatever the clear was last set to, so
     // follow the override here rather than only at config reload.
     let (clear_bg, clear_cursor) = clear_colors;
-    if state.last_clear_bg != Some(clear_bg) {
-        state.last_clear_bg = Some(clear_bg);
+    if state.primary.last_clear_bg != Some(clear_bg) {
+        state.primary.last_clear_bg = Some(clear_bg);
         state.primary.gpu.set_theme_colors(clear_bg, clear_cursor);
     }
 
@@ -3427,7 +3405,7 @@ pub(crate) fn redraw(state: &mut State) {
                 },
             );
             latch_skipped(
-                &mut state.force_full,
+                &mut state.primary.force_full,
                 state.primary.window.as_ref(),
                 outcome,
             );
@@ -3484,7 +3462,7 @@ pub(crate) fn redraw(state: &mut State) {
                 },
             );
             latch_skipped(
-                &mut state.force_full,
+                &mut state.primary.force_full,
                 state.primary.window.as_ref(),
                 outcome,
             );
@@ -3606,7 +3584,7 @@ pub(crate) fn redraw(state: &mut State) {
             cursor_scissor,
         );
         latch_skipped(
-            &mut state.force_full,
+            &mut state.primary.force_full,
             state.primary.window.as_ref(),
             outcome,
         );
@@ -3989,7 +3967,7 @@ fn aux_pool_composite<'a>(
 /// so the rows it was given never reach the GPU and stay stale until something
 /// else happens to change them. One full frame is what puts them back.
 #[derive(Default)]
-struct ForceFull(bool);
+pub(crate) struct ForceFull(bool);
 
 impl ForceFull {
     /// Arm the latch when `outcome` says the frame drew nothing, reporting
@@ -4377,8 +4355,11 @@ fn fit_aux(aux: &mut AuxWindow) -> Option<(u16, u16)> {
 /// a switch between stoatty windows nets no report and only a move to or from a
 /// foreign app crosses the boundary. Gated on the child having requested focus
 /// reporting.
-fn reconcile_app_focus(state: &mut State) {
-    let focused = app_has_focus(state.focused, state.aux.iter().map(|aux| aux.focused));
+pub(crate) fn reconcile_app_focus(state: &mut State) {
+    let focused = app_has_focus(
+        state.primary.focused,
+        state.aux.iter().map(|aux| aux.focused),
+    );
     if focused == state.app_focused {
         return;
     }
@@ -4530,7 +4511,7 @@ fn ring_bell(state: &mut State, now: Instant) {
     }
     state.last_bell = Some(now);
 
-    if !state.focused {
+    if !state.primary.focused {
         state
             .primary
             .window
