@@ -3143,7 +3143,7 @@ pub(crate) fn redraw(state: &mut State) {
     // Read off the pool snapshot the projection just took, so the report costs
     // no lock of its own. Every change to a pool's grid marks the window dirty
     // or asks for a frame, so the frame after it carries the report.
-    report_pool_grids(state);
+    report_pool_grids(&mut state.primary, state.window_event_tx.as_ref());
 
     // A program that set OSC 11 recolors the cells, but the gutter
     // past the grid keeps whatever the clear was last set to, so
@@ -4099,7 +4099,16 @@ fn mouse_reporting(state: &State) -> bool {
 /// so this never blocks on socket IO. The serving thread forwards it to the
 /// connected child.
 fn send_window_event(state: &State, event: WindowIpcEvent) {
-    if let Some(tx) = &state.window_event_tx {
+    queue_window_event(state.window_event_tx.as_ref(), event);
+}
+
+/// Queue a window-lifecycle event on the window-event socket's channel.
+///
+/// The form of [`send_window_event`] for a caller that holds one screen out of
+/// the state and so cannot lend the state whole. `None` stands for a socket
+/// that did not bind, which drops the event.
+fn queue_window_event(events: Option<&Sender<String>>, event: WindowIpcEvent) {
+    if let Some(tx) = events {
         let _ = tx.send(event.encode_line());
     }
 }
@@ -4107,16 +4116,13 @@ fn send_window_event(state: &State, event: WindowIpcEvent) {
 /// Report over the window socket every terminal pool whose grid the program has
 /// not heard yet.
 ///
-/// A terminal pool's grid is how many cells of the terminal font its region
-/// holds. Only this side knows the font, so the program sizes that pane's
-/// emulator by the report.
-fn report_pool_grids(state: &mut State) {
-    let reports = pool_grid_reports(
-        &state.primary.pool_frame.pools,
-        &mut state.primary.reported_pool_grids,
-    );
-    for event in reports {
-        send_window_event(state, event);
+/// The pools are the ones the screen's last projection listed. A terminal
+/// pool's grid is how many cells of the terminal font its region holds. Only
+/// this side knows the font, so the program sizes that pane's emulator by the
+/// report.
+fn report_pool_grids(screen: &mut Screen, events: Option<&Sender<String>>) {
+    for event in pool_grid_reports(&screen.pool_frame.pools, &mut screen.reported_pool_grids) {
+        queue_window_event(events, event);
     }
 }
 
@@ -4574,9 +4580,9 @@ mod tests {
         classify_window_open, compose_aux_grid, earliest, fit_screen, forced_damage, gesture_cell,
         grid_pixels, grid_window_size, inset_anchor, net_font_step, notification_should_show,
         pointer_pool_at, pool_cell, pool_composite, pool_drag_reports, pool_grid_reports,
-        refit_screen_cells, selection_copy_text, side_button_event, snap_shift_to_pixels,
-        step_popovers, swallow_super_combo, sync_row_anchor, update_cell_pixels, wheel_upstream,
-        zoom_route,
+        refit_screen_cells, report_pool_grids, selection_copy_text, side_button_event,
+        snap_shift_to_pixels, step_popovers, swallow_super_combo, sync_row_anchor,
+        update_cell_pixels, wheel_upstream, zoom_route,
     };
     #[cfg(unix)]
     use super::{
@@ -4593,11 +4599,9 @@ mod tests {
         screen::{PRIMARY_WINDOW, Screen},
     };
     use alacritty_terminal::sync::FairMutex;
-    #[cfg(unix)]
-    use std::sync::mpsc;
     use std::{
         collections::BTreeMap,
-        sync::Arc,
+        sync::{Arc, mpsc},
         time::{Duration, Instant},
     };
     use stoatty_protocol::command::{
@@ -6160,6 +6164,36 @@ mod tests {
                     scale: 2000,
                     ..ident
                 }),
+            ),
+        );
+    }
+
+    /// A screen reports a terminal pool's grid once, and a frame that finds the
+    /// grid where it was sends nothing more.
+    #[test]
+    fn a_screen_reports_a_terminal_pool_grid_once() {
+        let (mut screen, _host) = offscreen_screen(20, 4, 1.0);
+        screen.pool_frame.pools = vec![primary_pool(4, PoolKind::Terminal, false, (0, 0, 10, 2))];
+        let (tx, rx) = mpsc::channel::<String>();
+
+        report_pool_grids(&mut screen, Some(&tx));
+        report_pool_grids(&mut screen, Some(&tx));
+
+        assert_eq!(
+            (
+                rx.try_iter().collect::<Vec<_>>(),
+                screen.reported_pool_grids
+            ),
+            (
+                vec![
+                    WindowIpcEvent::PoolSized {
+                        pool: 4,
+                        cols: 10,
+                        rows: 2,
+                    }
+                    .encode_line(),
+                ],
+                BTreeMap::from([(4, (2, 10))]),
             ),
         );
     }
