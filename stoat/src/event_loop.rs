@@ -813,7 +813,8 @@ impl EventLoop for Stoat {
                         #[cfg(feature = "perf")]
                         self.perf
                             .record_paint(self.executor.now().duration_since(painted));
-                        let undercurl = undercurl::build(&b, self.pending_undercurls.spans());
+                        let undercurl =
+                            undercurl::build(&b, self.surface.pending_undercurls.spans());
                         (Arc::new(b), undercurl, captured)
                     };
                     let cursor = self.primary_cursor_screen_pos();
@@ -2344,7 +2345,7 @@ impl EventLoop for Stoat {
         // Take the scene and undercurl buffers out so `frame` can hold `&mut`
         // to them alongside its `&mut self` borrow. Widgets append into the
         // scene and the editor renderer records diagnostic spans during paint.
-        let mut scene = std::mem::take(&mut self.apc_scene);
+        let mut scene = std::mem::take(&mut self.surface.apc_scene);
         scene.clear();
         // Re-declared per frame rather than at construction. The session paints
         // before the ident handshake answers, so a scene built with `Stoat` would
@@ -2356,11 +2357,11 @@ impl EventLoop for Stoat {
         scene.set_grid_inset_protocol(self.stoatty_protocol >= GRID_INSET_PROTOCOL);
         scene.set_scaled_cell(self.scaled_cell());
         scene.set_pixel_rows(self.pixel_rows().map(|rows| (rows.cell, rows.scale)));
-        let mut undercurls = std::mem::take(&mut self.pending_undercurls);
+        let mut undercurls = std::mem::take(&mut self.surface.pending_undercurls);
         undercurls.begin();
         let painted = crate::render::frame(self, buf, &mut scene, &mut undercurls, holds);
-        self.apc_scene = scene;
-        self.pending_undercurls = undercurls;
+        self.surface.apc_scene = scene;
+        self.surface.pending_undercurls = undercurls;
         painted
     }
 }

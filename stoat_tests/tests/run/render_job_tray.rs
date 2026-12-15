@@ -55,7 +55,7 @@ fn tray(h: &mut TestHarness) -> Tray {
     h.snapshot();
     let mut tray = Tray::default();
     let mut runs = Vec::new();
-    for command in command::decode_stream(&h.stoat.apc_scene.all_bytes()) {
+    for command in command::decode_stream(&h.stoat.surface.apc_scene.all_bytes()) {
         match command {
             Command::Panel(panel) if panel.top == 0 && panel.fill == Some(RAISED) => {
                 tray.boxes.push((panel.left, panel.width, panel.edges))
@@ -132,7 +132,7 @@ fn a_chip_in_a_band_takes_the_pill_of_the_tab() {
 
     let mut nudge = [0, 0];
     let mut boxes = Vec::new();
-    for command in command::decode_stream(h.stoat.apc_scene.lane_bytes(0)) {
+    for command in command::decode_stream(h.stoat.surface.apc_scene.lane_bytes(0)) {
         match command {
             Command::Nudge(offset) => nudge = offset,
             Command::Panel(panel) if panel.top == 0 && panel.fill == Some(RAISED) => {

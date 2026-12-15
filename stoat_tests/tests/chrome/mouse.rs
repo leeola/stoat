@@ -759,7 +759,7 @@ fn a_press_on_an_open_chunk_s_chip_offers_three_buttons() {
     conflict_press(&mut h, chip.x + 2, chip.y, false);
     h.stoat.render();
 
-    let boxes: Vec<[u8; 3]> = command::decode_stream(&h.stoat.apc_scene.all_bytes())
+    let boxes: Vec<[u8; 3]> = command::decode_stream(&h.stoat.surface.apc_scene.all_bytes())
         .into_iter()
         .filter_map(|command| match command {
             Command::Bar(bar) if bar.radius > 0 && BUTTON_TINTS.contains(&bar.color) => {
@@ -947,7 +947,7 @@ fn a_hovered_side_rings_in_the_frame() {
     );
     h.stoat.render();
 
-    let rings = command::decode_stream(&h.stoat.apc_scene.all_bytes())
+    let rings = command::decode_stream(&h.stoat.surface.apc_scene.all_bytes())
         .into_iter()
         .filter(|command| {
             matches!(command, Command::Panel(panel) if panel.fill.is_none() && panel.corner_radius == 2)

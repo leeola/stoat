@@ -109,7 +109,7 @@ fn a_floats_island_casts_no_shadow_where_islands_cast_one() {
     let role = h.stoat.theme.panel(PanelRole::Island).shadow;
     let split = h.stoat.active_workspace().panes.split_pane_ids()[0];
     let lane = content_lane(h.stoat.active_workspace().panes.pane(split).index);
-    let split_island = decode_stream(h.stoat.apc_scene.lane_bytes(lane))
+    let split_island = decode_stream(h.stoat.surface.apc_scene.lane_bytes(lane))
         .into_iter()
         .find_map(|command| match command {
             Command::Panel(panel) if panel.backdrop => Some(panel.shadow),
@@ -227,7 +227,7 @@ fn floated_over_files(protocol: u32) -> (TestHarness, FloatRects, PaneId) {
 
 /// The first four panels of the float lane.
 fn float_panels(h: &TestHarness) -> Vec<PanelParts> {
-    decode_stream(h.stoat.apc_scene.lane_bytes(FLOAT_LANE))
+    decode_stream(h.stoat.surface.apc_scene.lane_bytes(FLOAT_LANE))
         .into_iter()
         .filter_map(|command| match command {
             Command::Panel(panel) => Some((
@@ -254,7 +254,7 @@ fn expected_panels(
     shadow: PanelShadow,
 ) -> Vec<PanelParts> {
     let theme = &h.stoat.theme;
-    let colors = chrome::plate_colors(theme, &h.stoat.apc_scene).expect("the plate look");
+    let colors = chrome::plate_colors(theme, &h.stoat.surface.apc_scene).expect("the plate look");
     let radius = theme.panel(PanelRole::Island).corner_radius;
     vec![
         (
@@ -308,7 +308,7 @@ fn the_float_header_reads_its_number_its_name_and_the_pane_keys() {
 fn the_live_header_draws_the_chip_as_a_bar_under_a_nine_px_lift() {
     let (mut h, rects, _) = floated_over_files(PROTOCOL_VERSION);
     h.stoat.render();
-    let lane = decode_stream(h.stoat.apc_scene.lane_bytes(FLOAT_LANE));
+    let lane = decode_stream(h.stoat.surface.apc_scene.lane_bytes(FLOAT_LANE));
     let start = lane
         .iter()
         .position(|command| matches!(command, Command::Nudge([1, -9])))
@@ -333,7 +333,7 @@ fn the_live_header_draws_the_chip_as_a_bar_under_a_nine_px_lift() {
         })
         .collect();
     let (largest, _, _) = floated(FloatSize::Largest, PROTOCOL_VERSION);
-    let largest_lift = decode_stream(largest.stoat.apc_scene.lane_bytes(FLOAT_LANE))
+    let largest_lift = decode_stream(largest.stoat.surface.apc_scene.lane_bytes(FLOAT_LANE))
         .into_iter()
         .find_map(|command| match command {
             Command::Nudge(nudge) => Some(nudge),
@@ -442,7 +442,7 @@ fn the_live_status_row_draws_eleven_px_down_in_the_float_lane() {
     let (mut h, rects, float) = floated_over_files(PROTOCOL_VERSION);
     h.stoat.active_workspace_mut().panes.set_focus(float);
     h.stoat.render();
-    let lane = decode_stream(h.stoat.apc_scene.lane_bytes(FLOAT_LANE));
+    let lane = decode_stream(h.stoat.surface.apc_scene.lane_bytes(FLOAT_LANE));
     let start = lane
         .iter()
         .position(|command| matches!(command, Command::Nudge([0, 11])))
@@ -461,7 +461,7 @@ fn the_live_status_row_draws_eleven_px_down_in_the_float_lane() {
     let float_rows = i16::try_from(rects.outer.y).expect("y fits")
         ..i16::try_from(rects.outer.bottom()).expect("bottom fits");
     let (on_float, elsewhere): (Vec<i16>, Vec<i16>) =
-        decode_stream(h.stoat.apc_scene.lane_bytes(STATUS_LANE))
+        decode_stream(h.stoat.surface.apc_scene.lane_bytes(STATUS_LANE))
             .into_iter()
             .filter_map(|command| match command {
                 Command::TextRun(run) => Some(run.row.div_euclid(16)),
@@ -470,7 +470,7 @@ fn the_live_status_row_draws_eleven_px_down_in_the_float_lane() {
             .partition(|row| float_rows.contains(row));
     let (largest, _, _) = floated(FloatSize::Largest, PROTOCOL_VERSION);
     let largest_nudges: Vec<[i16; 2]> =
-        decode_stream(largest.stoat.apc_scene.lane_bytes(FLOAT_LANE))
+        decode_stream(largest.stoat.surface.apc_scene.lane_bytes(FLOAT_LANE))
             .into_iter()
             .filter_map(|command| match command {
                 Command::Nudge(nudge) => Some(nudge),

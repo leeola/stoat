@@ -1212,7 +1212,7 @@ impl TestHarness {
     /// carries the chrome the scene draws off-grid.
     pub fn render_composited(&mut self) -> Buffer {
         let mut buf = self.stoat.render();
-        let cmds = command::decode_stream(&self.stoat.apc_scene.all_bytes());
+        let cmds = command::decode_stream(&self.stoat.surface.apc_scene.all_bytes());
         apc::composite_scene(&mut buf, &cmds);
         buf
     }

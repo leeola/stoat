@@ -46,7 +46,7 @@ fn the_commits_graph_fills_heads_node_in_the_text_color() {
     h.open_commits("/repo");
     h.render_composited();
 
-    let fills: Vec<[u8; 3]> = command::decode_stream(&h.stoat.apc_scene.all_bytes())
+    let fills: Vec<[u8; 3]> = command::decode_stream(&h.stoat.surface.apc_scene.all_bytes())
         .into_iter()
         .filter_map(|cmd| match cmd {
             Command::Polyline(line) if line.points.len() == 1 => Some(line.color),

@@ -417,6 +417,7 @@ fn content_bars(
     let index = ws.panes.pane(ws.panes.focus()).index;
     decode_stream(
         h.stoat
+            .surface
             .apc_scene
             .lane_bytes(stoat::render::content_lane(index)),
     )
@@ -1703,7 +1704,7 @@ fn bg_runs(buf: &Buffer, y: u16, xs: std::ops::Range<u16>) -> Vec<Color> {
 /// The cell rects the frame's hatched bars cover, each with its fill and its
 /// hatch color.
 fn hatched_rects(h: &stoat::test_harness::TestHarness) -> Vec<(Rect, [u8; 3], [u8; 3])> {
-    decode_stream(&h.stoat.apc_scene.all_bytes())
+    decode_stream(&h.stoat.surface.apc_scene.all_bytes())
         .into_iter()
         .filter_map(|command| match command {
             Command::Bar(bar) => bar.hatch.map(|hatch| {
@@ -1765,7 +1766,7 @@ fn a_one_sided_row_hatches_its_empty_half() {
 /// The dashed outlines in `h`'s last frame, each as its cell rect and the
 /// pool anchor it rides.
 fn ghost_outlines(h: &stoat::test_harness::TestHarness) -> Vec<(Rect, Option<(u32, f32)>)> {
-    decode_stream(&h.stoat.apc_scene.all_bytes())
+    decode_stream(&h.stoat.surface.apc_scene.all_bytes())
         .into_iter()
         .filter_map(|command| match command {
             Command::Panel(panel) if panel.style == BorderStyle::Dashed => Some((

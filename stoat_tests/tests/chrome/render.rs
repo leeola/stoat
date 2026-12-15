@@ -321,7 +321,7 @@ mod pane_badge_tests {
 
     /// The popovers the last frame sent to the host.
     fn popovers(h: &TestHarness) -> Vec<PopoverCommand> {
-        command::decode_stream(&h.stoat.apc_scene.all_bytes())
+        command::decode_stream(&h.stoat.surface.apc_scene.all_bytes())
             .into_iter()
             .filter_map(|cmd| match cmd {
                 Command::Popover(popover) => Some(popover),
@@ -349,7 +349,7 @@ mod minimap_chrome_tests {
         h.seed_focused_buffer(&"line\n".repeat(60));
         h.stoat.render();
 
-        let strip = command::decode_stream(&h.stoat.apc_scene.all_bytes())
+        let strip = command::decode_stream(&h.stoat.surface.apc_scene.all_bytes())
             .into_iter()
             .find_map(|cmd| match cmd {
                 Command::Minimap(strip) => Some(strip),
@@ -449,7 +449,7 @@ mod modal_dim_tests {
         h.seed_focused_buffer(&"line\n".repeat(60));
         let strip = |h: &mut TestHarness| {
             h.stoat.render();
-            command::decode_stream(&h.stoat.apc_scene.all_bytes())
+            command::decode_stream(&h.stoat.surface.apc_scene.all_bytes())
                 .into_iter()
                 .find_map(|cmd| match cmd {
                     Command::Minimap(strip) => Some(strip),

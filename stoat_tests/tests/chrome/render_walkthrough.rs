@@ -118,7 +118,7 @@ fn harness_with_stops(annotations: &[(u32, &str)], code: &str, extra: &[Location
 /// rather than calling it again, which would emit every part twice.
 fn frame(h: &mut TestHarness) -> Vec<Command> {
     h.stoat.render();
-    let bytes = h.stoat.apc_scene.all_bytes();
+    let bytes = h.stoat.surface.apc_scene.all_bytes();
 
     command::decode_stream(&bytes)
 }
@@ -1687,7 +1687,7 @@ fn risen_tour_at(protocol: u32) -> TestHarness {
 
 /// The commands of `h`'s overlay lane in order.
 fn overlay_lane(h: &TestHarness) -> Vec<Command> {
-    command::decode_stream(h.stoat.apc_scene.lane_bytes(OVERLAY_LANE))
+    command::decode_stream(h.stoat.surface.apc_scene.lane_bytes(OVERLAY_LANE))
 }
 
 /// The offsets of the nudges in `lane`, in order.

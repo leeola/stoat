@@ -63,8 +63,12 @@ fn a_chip_on_a_chrome_band_takes_the_band_nudge() {
         h.settle();
         h.stoat.render();
 
-        let lane =
-            command::decode_stream(h.stoat.apc_scene.lane_bytes(stoat::render::OVERLAY_LANE));
+        let lane = command::decode_stream(
+            h.stoat
+                .surface
+                .apc_scene
+                .lane_bytes(stoat::render::OVERLAY_LANE),
+        );
         let in_effect = |at: usize| {
             lane[..at]
                 .iter()

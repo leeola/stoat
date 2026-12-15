@@ -35,7 +35,7 @@ fn the_prompt_rule_spans_the_inset_width() {
     let rule = style_rgb(h.stoat.theme.get(scope::UI_RUN_PROMPT_RULE).fg)
         .expect("an RGB prompt rule color");
     let prompt_row = content.y + content.height - 1;
-    let hairlines: Vec<_> = command::decode_stream(&h.stoat.apc_scene.all_bytes())
+    let hairlines: Vec<_> = command::decode_stream(&h.stoat.surface.apc_scene.all_bytes())
         .into_iter()
         .filter_map(|cmd| match cmd {
             Command::Bar(bar)
@@ -74,7 +74,7 @@ fn a_finished_header_ends_in_its_mark_and_runtime() {
     h.inject_cmd_done(handle.cmd, 0);
     h.render_composited();
     let area = pane_area(&h);
-    let runs: Vec<_> = command::decode_stream(&h.stoat.apc_scene.all_bytes())
+    let runs: Vec<_> = command::decode_stream(&h.stoat.surface.apc_scene.all_bytes())
         .into_iter()
         .filter_map(|cmd| match cmd {
             Command::TextRun(run) if ["\u{2713}", "18ms"].contains(&run.text.as_str()) => {

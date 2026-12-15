@@ -73,7 +73,6 @@ use crate::{
     theme_colors::{self, ResolvedChrome},
     theme_pool::{ThemePool, VscodeSource},
     ui::{FrameBatchesHold, StoattyPeer},
-    undercurl::UndercurlBatch,
     workspace::{ParseRestyle, Workspace, WorkspaceId, WorkspaceUid, diff::PendingChangedFileJump},
     workspace_picker::WorkspacePicker,
 };
@@ -97,7 +96,7 @@ use stoat_text::{
     Anchor, Bias, IndentStyle, Rope, Selection, SelectionGoal,
     auto_pairs::{self, AutoPairs, PairAction},
 };
-use stoat_widgets::{ApcScene, pool::SmoothScrollState};
+use stoat_widgets::pool::SmoothScrollState;
 use stoatty_protocol::{
     BACKDROP_PANEL_PROTOCOL, NUDGE_PROTOCOL, PAGE_NUDGE_PROTOCOL, POOL_INSET_PROTOCOL,
     POOL_SCALE_PROTOCOL, SCRIM_PROTOCOL,
@@ -2561,17 +2560,6 @@ pub struct Stoat {
     /// otherwise reuse its ids, and the terminal would read the new marks as
     /// the old ones mid-draw.
     pub walkthrough_runs_opened: u32,
-    /// Reused per-frame APC decoration buffer. Widgets append their component
-    /// frames while painting; [`Self::emit_apc_scene`] diffs it against the last
-    /// flush so unchanged decoration costs no bytes. Empty until a widget appends.
-    pub apc_scene: ApcScene,
-    /// Diagnostic underline spans collected during the current paint.
-    ///
-    /// The editor renderer fills this while painting under stoatty, and
-    /// the run loop's `paint_into` turns it into the curly-underline VT re-stamp carried
-    /// on the frame. Reused across frames like [`Self::apc_scene`], down to each
-    /// span's cell record, so a steady frame allocates nothing here.
-    pub pending_undercurls: UndercurlBatch,
     /// Counter bumped every time the active theme changes.
     ///
     /// Every pooled surface paints theme colors, so a page buffered in the
@@ -3199,8 +3187,6 @@ impl Stoat {
             stoatty_protocol: 0,
             display_scale: None,
             walkthrough_runs_opened: 0,
-            apc_scene: ApcScene::new(),
-            pending_undercurls: UndercurlBatch::default(),
             theme_epoch: 0,
             paint_generation: 0,
             pane_cache: std::collections::HashMap::new(),

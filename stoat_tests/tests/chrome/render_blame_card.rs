@@ -190,7 +190,7 @@ fn a_card_over_risen_text_rises_with_it() {
 
 /// The overlay lane's nudges and grid insets, in order.
 fn nudges_and_insets(h: &TestHarness) -> Vec<Command> {
-    decode_stream(h.stoat.apc_scene.lane_bytes(OVERLAY_LANE))
+    decode_stream(h.stoat.surface.apc_scene.lane_bytes(OVERLAY_LANE))
         .into_iter()
         .filter(|command| matches!(command, Command::Nudge(_) | Command::GridInset(_)))
         .collect()
@@ -199,7 +199,7 @@ fn nudges_and_insets(h: &TestHarness) -> Vec<Command> {
 /// The overlay lane's nudges and panels from its first nudge on, which is
 /// where the card starts.
 fn card_commands(h: &TestHarness) -> Vec<CardCommand> {
-    decode_stream(h.stoat.apc_scene.lane_bytes(OVERLAY_LANE))
+    decode_stream(h.stoat.surface.apc_scene.lane_bytes(OVERLAY_LANE))
         .iter()
         .skip_while(|command| !matches!(command, Command::Nudge(_)))
         .filter_map(|command| match command {

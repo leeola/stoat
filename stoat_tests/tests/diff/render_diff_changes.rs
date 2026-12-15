@@ -1337,7 +1337,7 @@ fn a_header_lies_between_two_hairlines() {
             .any(|top| y >= top && y + height as i16 <= top + 16)
     };
     let hairlines: Vec<_> = frame_bars(decode_stream(
-        h.stoat.apc_scene.lane_bytes(content_lane(index)),
+        h.stoat.surface.apc_scene.lane_bytes(content_lane(index)),
     ))
     .into_iter()
     .filter(|bar| bar.4 == HAIRLINE && in_header(bar.1, bar.3))
@@ -1572,7 +1572,7 @@ fn a_pinned_header_covers_its_row_with_a_frameless_panel() {
     let mut first_row_lane = |scroll: usize| -> Vec<String> {
         stack(&mut h).0.scroll = scroll;
         h.stoat.render();
-        decode_stream(h.stoat.apc_scene.lane_bytes(content_lane(index)))
+        decode_stream(h.stoat.surface.apc_scene.lane_bytes(content_lane(index)))
             .into_iter()
             .flat_map(|command| match command {
                 Command::Panel(panel) if panel.top > 0 => Vec::new(),
@@ -1820,7 +1820,7 @@ fn a_pinned_scope_draws_its_scope_past_the_divide() {
     };
     stack(&mut h).0.scroll = 20;
     h.stoat.render();
-    let commands = decode_stream(h.stoat.apc_scene.lane_bytes(content_lane(index)));
+    let commands = decode_stream(h.stoat.surface.apc_scene.lane_bytes(content_lane(index)));
     let covers: Vec<(u16, u16, u16, u16)> = commands
         .iter()
         .filter_map(|command| match command {
@@ -2382,7 +2382,7 @@ fn a_split_changes_view_draws_no_base_frame() {
         ws.panes.pane(ws.panes.focus()).index
     };
     let bars = frame_bars(decode_stream(
-        h.stoat.apc_scene.lane_bytes(content_lane(index)),
+        h.stoat.surface.apc_scene.lane_bytes(content_lane(index)),
     ));
 
     assert_eq!(

@@ -185,9 +185,10 @@ pub fn emit_apc_scene(stoat: &mut Stoat) {
 
     let mut batch = Vec::new();
     stoat
+        .surface
         .apc_scene
         .set_lane_protocol(stoat.stoatty_protocol >= LANE_PROTOCOL);
-    let _ = stoat.apc_scene.flush_to(&mut batch);
+    let _ = stoat.surface.apc_scene.flush_to(&mut batch);
     if !batch.is_empty() {
         let _ = apc_tx.send(batch);
     }
@@ -1307,7 +1308,7 @@ pub fn emit_smooth_scroll(stoat: &mut Stoat) {
     // The frame's scene keeps the pixel rows it painted under, which a page's
     // own scene never states, so the pages draw their chips and notes as the
     // grid did.
-    let pixel_rows = crate::render::pixel_rows::row_metrics_of(theme, &stoat.apc_scene);
+    let pixel_rows = crate::render::pixel_rows::row_metrics_of(theme, &stoat.surface.apc_scene);
     for (_, editor_id, region) in &panes {
         let region = *region;
         let Some(editor) = ws.editors.get_mut(*editor_id) else {
@@ -3015,7 +3016,8 @@ pub fn emit_smooth_scroll(stoat: &mut Stoat) {
             inset: [0, 0],
         };
         let detail_scroll = help.detail_scroll() as u32;
-        let surface = crate::render::chrome::plate_colors(theme, &stoat.apc_scene).is_some();
+        let surface =
+            crate::render::chrome::plate_colors(theme, &stoat.surface.apc_scene).is_some();
         // The detail body is the selected entry's, so a hash of its name is
         // the content version. It bumps on a selection move and on a filter
         // change that lands a different entry at the same index. The theme
@@ -3750,13 +3752,17 @@ pub fn resident_pool_rects(stoat: &Stoat) -> Vec<Rect> {
         return pools;
     }
 
-    stoat.apc_scene.panels().fold(pools, |rects, panel| {
-        let hole = Rect::new(panel.left, panel.top, panel.width, panel.height);
-        rects
-            .into_iter()
-            .flat_map(|rect| subtract_rect(rect, hole))
-            .collect()
-    })
+    stoat
+        .surface
+        .apc_scene
+        .panels()
+        .fold(pools, |rects, panel| {
+            let hole = Rect::new(panel.left, panel.top, panel.width, panel.height);
+            rects
+                .into_iter()
+                .flat_map(|rect| subtract_rect(rect, hole))
+                .collect()
+        })
 }
 
 /// The cells of `rect` outside `hole`, as up to four rects.

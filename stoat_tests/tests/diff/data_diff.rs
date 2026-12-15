@@ -314,7 +314,7 @@ fn bg_runs(buf: &Buffer, y: u16, xs: Range<u16>) -> Vec<Color> {
 /// The cell rects the frame's hatched bars cover, each with its fill and its
 /// hatch color.
 fn hatched_rects(h: &TestHarness) -> Vec<(Rect, [u8; 3], [u8; 3])> {
-    decode_stream(&h.stoat.apc_scene.all_bytes())
+    decode_stream(&h.stoat.surface.apc_scene.all_bytes())
         .into_iter()
         .filter_map(|command| match command {
             Command::Bar(bar) => bar.hatch.map(|hatch| {
@@ -622,7 +622,7 @@ fn island(h: &TestHarness, area: Rect) -> [i32; 4] {
 /// stands.
 fn placed(h: &TestHarness) -> Vec<([i16; 2], Command)> {
     let mut nudge = [0, 0];
-    decode_stream(&h.stoat.apc_scene.all_bytes())
+    decode_stream(&h.stoat.surface.apc_scene.all_bytes())
         .into_iter()
         .filter_map(|command| match command {
             Command::Nudge(offset) => {

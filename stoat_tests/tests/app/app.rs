@@ -5024,7 +5024,7 @@ fn the_git_chord_marks_its_toggles() {
     let rgb = |name| style_rgb(h.stoat.theme.get(name).fg).expect("the theme colors the mark");
     let (active, inactive) = (rgb(scope::UI_TOGGLE_ACTIVE), rgb(scope::UI_TOGGLE_INACTIVE));
     let (on, off) = ("\u{25cf}", "\u{25cb}");
-    let marks: Vec<(String, [u8; 3])> = decode_stream(&h.stoat.apc_scene.all_bytes())
+    let marks: Vec<(String, [u8; 3])> = decode_stream(&h.stoat.surface.apc_scene.all_bytes())
         .into_iter()
         .filter_map(|command| match command {
             Command::TextRun(run) if run.text == on || run.text == off => {
@@ -5166,7 +5166,7 @@ fn select_mode_auto_shows_no_hints_box() {
 fn frame_scene(stoat: &mut Stoat) -> String {
     let mut buf = Buffer::empty(stoat.size());
     stoat.paint_into(&mut buf, None);
-    String::from_utf8_lossy(&stoat.apc_scene.all_bytes()).into_owned()
+    String::from_utf8_lossy(&stoat.surface.apc_scene.all_bytes()).into_owned()
 }
 
 /// The same paint with every spliceable frame dropped, which is the scene a
@@ -7017,9 +7017,10 @@ fn repaint_focused_pane(h: &mut stoat::test_harness::TestHarness) {
 
 fn frame_output(h: &mut stoat::test_harness::TestHarness) -> FrameOutput {
     let buf = h.stoat.render();
-    let scene = h.stoat.apc_scene.all_bytes();
+    let scene = h.stoat.surface.apc_scene.all_bytes();
     let spans = h
         .stoat
+        .surface
         .pending_undercurls
         .spans()
         .iter()
@@ -7380,8 +7381,8 @@ fn frame_scrims(h: &mut stoat::test_harness::TestHarness) -> [Vec<ScrimCommand>;
             .collect()
     };
     [
-        scrims(h.stoat.apc_scene.lane_bytes(0)),
-        scrims(&h.stoat.apc_scene.all_bytes()),
+        scrims(h.stoat.surface.apc_scene.lane_bytes(0)),
+        scrims(&h.stoat.surface.apc_scene.all_bytes()),
     ]
 }
 
@@ -7652,7 +7653,7 @@ fn split_lanes(h: &stoat::test_harness::TestHarness) -> Vec<Vec<u8>> {
         .into_iter()
         .map(content_lane)
         .chain([STATUS_LANE])
-        .map(|lane| h.stoat.apc_scene.lane_bytes(lane).to_vec())
+        .map(|lane| h.stoat.surface.apc_scene.lane_bytes(lane).to_vec())
         .collect()
 }
 
@@ -7704,7 +7705,7 @@ fn the_status_lane_holds_the_status_rows_alone() {
 
     // A run rides in sixteenths of a cell, so this reads its cell.
     let text_cells = |lane: u32| -> Vec<(i16, i16)> {
-        command::decode_stream(h.stoat.apc_scene.lane_bytes(lane))
+        command::decode_stream(h.stoat.surface.apc_scene.lane_bytes(lane))
             .into_iter()
             .filter_map(|cmd| match cmd {
                 command::Command::TextRun(run) => {
@@ -7871,7 +7872,7 @@ fn a_cursor_path_note_that_lands_repaints_its_pane() {
 
 /// The bytes the status lane held in the last frame.
 fn status_lane_bytes(h: &stoat::test_harness::TestHarness) -> Vec<u8> {
-    h.stoat.apc_scene.lane_bytes(STATUS_LANE).to_vec()
+    h.stoat.surface.apc_scene.lane_bytes(STATUS_LANE).to_vec()
 }
 
 /// Each input only the status row reads moves that row alone. The focused
@@ -17044,7 +17045,7 @@ fn first_row_boxes(
     let _ = h.stoat.render();
     let first = Rect::new(rows.x, rows.y, rows.width, 1);
     (
-        row_boxes(&h.stoat.apc_scene.all_bytes(), first),
+        row_boxes(&h.stoat.surface.apc_scene.all_bytes(), first),
         rounded_row_boxes(select),
     )
 }

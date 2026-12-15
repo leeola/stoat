@@ -2803,7 +2803,7 @@ fn read_only_paint(h: &mut stoat::test_harness::TestHarness) -> (Vec<command::Co
 
     let mut buf = Buffer::empty(h.stoat.size());
     event_loop::paint_frame(&mut h.stoat, &mut buf);
-    let marks = command::decode_stream(&h.stoat.apc_scene.all_bytes())
+    let marks = command::decode_stream(&h.stoat.surface.apc_scene.all_bytes())
         .into_iter()
         .filter(|cmd| match cmd {
             Command::Panel(panel) => {
@@ -5131,7 +5131,7 @@ fn a_composited_stack_outlines_the_ghost_cursor_in_the_pane_s_scene() {
         let (editor, _) = ws.focused_editor().expect("the focused excerpt");
         ws.editors[editor].ghost_cursor_cell
     };
-    let outlines: Vec<_> = command::decode_stream(&h.stoat.apc_scene.all_bytes())
+    let outlines: Vec<_> = command::decode_stream(&h.stoat.surface.apc_scene.all_bytes())
         .into_iter()
         .filter_map(|command| match command {
             Command::Panel(panel) if panel.style == BorderStyle::Dashed => Some((
@@ -5161,7 +5161,7 @@ fn a_panel_over_a_stack_pool_leaves_the_mask() {
     let rect = focused_content(&h);
     let hole = Rect::new(rect.x + 10, rect.y + 2, 20, 5);
     command::encode_panel_into(
-        h.stoat.apc_scene.buffer(),
+        h.stoat.surface.apc_scene.buffer(),
         &command::PanelCommand {
             top: hole.y,
             left: hole.x,
@@ -5562,6 +5562,7 @@ fn an_unfocused_stack_page_shows_what_the_live_paint_shows() {
     let (pool, _, region) = diff_changes_pool_panes(&h.stoat, None)[0];
     let lane = h
         .stoat
+        .surface
         .apc_scene
         .lane_bytes(stoat::render::content_lane(pool))
         .to_vec();
@@ -5872,7 +5873,7 @@ fn gutter_stack(
 /// What the last paint put in the content lane of pool `pool`'s pane.
 fn content_lane_bytes(h: &stoat::test_harness::TestHarness, pool: u32) -> Vec<u8> {
     let lane = stoat::render::content_lane(pool);
-    h.stoat.apc_scene.lane_bytes(lane).to_vec()
+    h.stoat.surface.apc_scene.lane_bytes(lane).to_vec()
 }
 
 /// A step that scrolls a held stack leaves the stack's runs and bars out of
@@ -6800,7 +6801,7 @@ fn a_pixel_finder_list_fills_a_resident_pool_with_nudged_runs() {
         .iter()
         .filter(|command| matches!(command, Command::TextRun(_)))
         .count();
-    let live_runs = command::decode_stream(&h.stoat.apc_scene.all_bytes())
+    let live_runs = command::decode_stream(&h.stoat.surface.apc_scene.all_bytes())
         .into_iter()
         .filter(|command| match command {
             Command::TextRun(run) => {
@@ -6888,7 +6889,7 @@ fn a_pixel_palette_list_fills_a_resident_pool() {
         .iter()
         .filter(|command| matches!(command, Command::TextRun(_)))
         .count();
-    let live_runs = command::decode_stream(&h.stoat.apc_scene.all_bytes())
+    let live_runs = command::decode_stream(&h.stoat.surface.apc_scene.all_bytes())
         .into_iter()
         .filter(|command| match command {
             Command::TextRun(run) => {
@@ -7868,7 +7869,7 @@ fn the_finder_rounds_its_live_selected_row_and_keeps_the_bar_on_its_page() {
             .expect("an RGB select fill");
 
     h.stoat.render();
-    let live = h.stoat.apc_scene.all_bytes();
+    let live = h.stoat.surface.apc_scene.all_bytes();
     let pooled = emit_raw(&mut h, &mut rx);
     let page = fill_payload(&pooled, stoat::pool_state::non_pane_pool::FINDER, 0);
 

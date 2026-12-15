@@ -186,7 +186,7 @@ fn each_kind_class_leads_its_row_with_its_badge() {
             (cell.symbol(), cell.fg, cell.bg)
         })
         .collect();
-    let scene = decode_stream(&h.stoat.apc_scene.all_bytes());
+    let scene = decode_stream(&h.stoat.surface.apc_scene.all_bytes());
     let panels: Vec<PanelCommand> = scene
         .iter()
         .filter_map(|command| match command {

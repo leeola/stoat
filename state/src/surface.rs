@@ -1,9 +1,10 @@
 //! What one window's frame records, which `Stoat` keeps for the window it
 //! paints.
 
-use crate::jobs::TraySpan;
+use crate::{jobs::TraySpan, undercurl::UndercurlBatch};
 use ratatui::layout::Rect;
 use std::ops::Range;
+use stoat_widgets::ApcScene;
 
 /// What a frame records about the window it draws.
 ///
@@ -31,4 +32,15 @@ pub struct Surface {
     /// on a wide-enough window while a split pane shows an editor or a changes
     /// view, and `None` in per-pane and off modes.
     pub single_minimap_rect: Option<Rect>,
+    /// Reused per-frame APC decoration buffer. Widgets append their component
+    /// frames while painting, and `emit_apc_scene` diffs it against the last
+    /// flush so unchanged decoration costs no bytes. Empty until a widget appends.
+    pub apc_scene: ApcScene,
+    /// Diagnostic underline spans collected during the current paint.
+    ///
+    /// The editor renderer fills this while painting under stoatty, and
+    /// the run loop's `paint_into` turns it into the curly-underline VT re-stamp carried
+    /// on the frame. Reused across frames like [`Self::apc_scene`], down to each
+    /// span's cell record, so a steady frame allocates nothing here.
+    pub pending_undercurls: UndercurlBatch,
 }

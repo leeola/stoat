@@ -103,7 +103,7 @@ fn the_graph_header_draws_its_swatches_and_rule_as_bars() {
     let tip = tip_colors(theme, 2);
     let raised = style_rgb(theme.get(scope::UI_SURFACE_RAISED).bg).expect("an RGB surface");
     let bars: Vec<(i16, i16, u16, u16, [u8; 3])> =
-        command::decode_stream(&h.stoat.apc_scene.all_bytes())
+        command::decode_stream(&h.stoat.surface.apc_scene.all_bytes())
             .into_iter()
             .filter_map(|cmd| match cmd {
                 Command::Bar(bar)
@@ -231,7 +231,7 @@ fn a_file_rows_stat_bar_fills_its_shares_over_the_track() {
         (rgb(scope::DIFF_DELETED), "deleted"),
     ];
     let bars: Vec<(&str, i16, i16, u16, u8, u8)> =
-        command::decode_stream(&h.stoat.apc_scene.all_bytes())
+        command::decode_stream(&h.stoat.surface.apc_scene.all_bytes())
             .into_iter()
             .filter_map(|cmd| match cmd {
                 Command::Bar(bar) if bar.height == STAT_BAR_HEIGHT => kinds
@@ -297,7 +297,7 @@ fn remote_and_tag_badges_ring_themselves_in_hairline_bars() {
         let fg = style_rgb(theme.get(name).fg).expect("an RGB badge");
         blend(ground, fg, RING_PERCENT)
     };
-    let commands = command::decode_stream(&h.stoat.apc_scene.all_bytes());
+    let commands = command::decode_stream(&h.stoat.surface.apc_scene.all_bytes());
     let bars_in = |color: [u8; 3]| -> Vec<(i16, i16, u16, u16)> {
         commands
             .iter()
@@ -361,7 +361,7 @@ fn the_commits_screen_draws_its_chip_boxes_as_panels() {
             Edge::Inset(5),
         ],
     ];
-    let mut panels: Vec<_> = command::decode_stream(&h.stoat.apc_scene.all_bytes())
+    let mut panels: Vec<_> = command::decode_stream(&h.stoat.surface.apc_scene.all_bytes())
         .into_iter()
         .filter_map(|command| match command {
             Command::Panel(panel) if panel.height == 1 && chip_edges.contains(&panel.edges) => {

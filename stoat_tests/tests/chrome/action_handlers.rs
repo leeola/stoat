@@ -1483,7 +1483,7 @@ fn hint_box_visible(stoat: &mut Stoat, title: &str) -> bool {
 
     let needle = format!(" {title} ");
     let mut buf = stoat.render();
-    let cmds = command::decode_stream(&stoat.apc_scene.all_bytes());
+    let cmds = command::decode_stream(&stoat.surface.apc_scene.all_bytes());
     apc::composite_scene(&mut buf, &cmds);
     let area = buf.area;
     (area.y..area.y + area.height).any(|y| {

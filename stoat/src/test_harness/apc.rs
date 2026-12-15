@@ -446,7 +446,7 @@ mod tests {
         );
         let chip = crate::theme_colors::style_rgb(Some(mode));
         let filled: Vec<_> =
-            stoatty_protocol::command::decode_stream(&h.stoat.apc_scene.all_bytes())
+            stoatty_protocol::command::decode_stream(&h.stoat.surface.apc_scene.all_bytes())
                 .into_iter()
                 .filter_map(|command| match command {
                     Command::Panel(panel) if panel.fill.is_some() => {
@@ -475,7 +475,7 @@ mod tests {
             let mut h = frame_after("space");
             h.stoat.stoatty_protocol = protocol;
             h.stoat.render();
-            stoatty_protocol::command::decode_stream(&h.stoat.apc_scene.all_bytes())
+            stoatty_protocol::command::decode_stream(&h.stoat.surface.apc_scene.all_bytes())
                 .into_iter()
                 .filter_map(|command| match command {
                     Command::Panel(panel) if panel.shadow == PanelShadow::Halo => Some(panel.edges),

@@ -685,7 +685,7 @@ fn the_preview_opens_at_the_blamed_line_ringed_and_labeled() {
     let theme = &h.stoat.theme;
     let accent = theme_colors::style_rgb(theme.get(scope::UI_BORDER_FOCUSED).fg);
     let tint = theme_colors::style_rgb(theme.get(scope::VCS_COMMIT_ROW_ADDED).bg);
-    let commands = decode_stream(h.stoat.apc_scene.lane_bytes(OVERLAY_LANE));
+    let commands = decode_stream(h.stoat.surface.apc_scene.lane_bytes(OVERLAY_LANE));
     let rings: Vec<(usize, Rect)> = commands
         .iter()
         .enumerate()
@@ -1147,7 +1147,7 @@ fn the_preview_covers_the_status_rows_behind_the_confirm_too() {
     h.stoat.stoatty_protocol = PROTOCOL_VERSION;
     let status_parts = |h: &mut TestHarness| {
         h.stoat.render();
-        decode_stream(h.stoat.apc_scene.lane_bytes(STATUS_LANE))
+        decode_stream(h.stoat.surface.apc_scene.lane_bytes(STATUS_LANE))
             .into_iter()
             .filter(|command| !matches!(command, Command::Nudge(_)))
             .count()
@@ -1183,7 +1183,7 @@ fn the_preview_covers_a_floats_status_row() {
     }
     let status_lift = |h: &mut TestHarness| {
         h.stoat.render();
-        decode_stream(h.stoat.apc_scene.lane_bytes(FLOAT_LANE))
+        decode_stream(h.stoat.surface.apc_scene.lane_bytes(FLOAT_LANE))
             .iter()
             .any(|command| matches!(command, Command::Nudge([0, 11])))
     };

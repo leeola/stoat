@@ -2243,7 +2243,7 @@ fn stack_scroll(h: &mut TestHarness) -> usize {
 fn focus_edges(h: &mut TestHarness, pane: Rect) -> Vec<u16> {
     h.stoat.render();
     let left = pane.x as i16 * 16;
-    command::decode_stream(&h.stoat.apc_scene.all_bytes())
+    command::decode_stream(&h.stoat.surface.apc_scene.all_bytes())
         .into_iter()
         .filter_map(|sent| match sent {
             Command::Bar(bar) if bar.x == left && bar.width == 6 => Some(bar.y as u16 / 16),

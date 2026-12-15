@@ -35,7 +35,7 @@ fn glance(h: &mut TestHarness, wanted: &[&str]) -> (Vec<PanelSpec>, Vec<Run>) {
     let mut panels = Vec::new();
     let mut runs = Vec::new();
     let wanted = |text: &str| wanted.contains(&text);
-    for command in command::decode_stream(&h.stoat.apc_scene.all_bytes()) {
+    for command in command::decode_stream(&h.stoat.surface.apc_scene.all_bytes()) {
         match command {
             Command::Panel(panel) if panel.corner_radius == 6 && panel.fill == Some(RAISED) => {
                 panels.push((
@@ -182,7 +182,7 @@ fn a_glance_in_a_band_stands_six_pixels_under_the_bar() {
 
     let mut nudge = [0, 0];
     let mut glance = Vec::new();
-    for command in command::decode_stream(h.stoat.apc_scene.lane_bytes(OVERLAY_LANE)) {
+    for command in command::decode_stream(h.stoat.surface.apc_scene.lane_bytes(OVERLAY_LANE)) {
         match command {
             Command::Nudge(offset) => nudge = offset,
             Command::Panel(panel) if panel.corner_radius == 6 && panel.fill == Some(RAISED) => {
@@ -210,7 +210,7 @@ fn the_glance_of_an_older_job_hangs_under_its_chip() {
     h.type_keys("escape space J k h");
     h.snapshot();
 
-    let lefts: Vec<u16> = command::decode_stream(&h.stoat.apc_scene.all_bytes())
+    let lefts: Vec<u16> = command::decode_stream(&h.stoat.surface.apc_scene.all_bytes())
         .into_iter()
         .filter_map(|command| match command {
             Command::Panel(panel) if panel.corner_radius == 6 && panel.fill == Some(RAISED) => {

@@ -351,7 +351,7 @@ fn ruler_at(text: Rect, column: u16, color: [u8; 3]) -> (i16, i16, u16, u16, [u8
 /// place, its size, and its color.
 fn rulers(h: &mut TestHarness) -> Vec<(i16, i16, u16, u16, [u8; 3])> {
     h.render_composited();
-    command::decode_stream(&h.stoat.apc_scene.all_bytes())
+    command::decode_stream(&h.stoat.surface.apc_scene.all_bytes())
         .into_iter()
         .filter_map(|cmd| match cmd {
             Command::Bar(bar) if bar.occludes && bar.height >= 16 => {
@@ -365,7 +365,7 @@ fn rulers(h: &mut TestHarness) -> Vec<(i16, i16, u16, u16, [u8; 3])> {
 /// Each run in the composited frame that reads a subject count.
 fn counts(h: &mut TestHarness) -> Vec<TextRunCommand> {
     h.render_composited();
-    command::decode_stream(&h.stoat.apc_scene.all_bytes())
+    command::decode_stream(&h.stoat.surface.apc_scene.all_bytes())
         .into_iter()
         .filter_map(|cmd| match cmd {
             Command::TextRun(run) if run.text.ends_with(" / 50") => Some(run),

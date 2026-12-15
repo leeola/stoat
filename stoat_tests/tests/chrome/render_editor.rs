@@ -2942,6 +2942,7 @@ fn collected_undercurls(
     let _ = h.stoat.render();
     let spans = h
         .stoat
+        .surface
         .pending_undercurls
         .spans()
         .iter()
@@ -3052,6 +3053,7 @@ fn a_span_reaching_into_a_scrolled_viewport_still_paints() {
 
     let colors: Vec<[u8; 3]> = h
         .stoat
+        .surface
         .pending_undercurls
         .spans()
         .iter()
@@ -3090,7 +3092,7 @@ fn a_repaint_drops_the_spans_the_diagnostics_no_longer_carry() {
     );
     let _ = h.stoat.render();
     assert_eq!(
-        h.stoat.pending_undercurls.spans().len(),
+        h.stoat.surface.pending_undercurls.spans().len(),
         2,
         "both spans paint"
     );
@@ -3101,7 +3103,7 @@ fn a_repaint_drops_the_spans_the_diagnostics_no_longer_carry() {
     );
     let _ = h.stoat.render();
     assert_eq!(
-        h.stoat.pending_undercurls.spans().len(),
+        h.stoat.surface.pending_undercurls.spans().len(),
         1,
         "only the span the new set carries paints",
     );
@@ -4262,6 +4264,7 @@ fn lane_commands(h: &stoat::test_harness::TestHarness) -> Vec<Command> {
 fn pane_lane_commands(h: &stoat::test_harness::TestHarness, index: u32) -> Vec<Command> {
     let lane = h
         .stoat
+        .surface
         .apc_scene
         .lane_bytes(stoat::render::content_lane(index));
     decode_stream(lane)

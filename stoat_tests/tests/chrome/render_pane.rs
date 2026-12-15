@@ -943,7 +943,7 @@ fn a_diff_s_status_row_tags_its_file_s_kind() {
         let row: Vec<char> = bar_row(&h.render_composited()).chars().collect();
         let fill =
             style_rgb(diff_changes::kind_tag_style(&h.stoat.theme, &kind).bg).expect("an RGB tag");
-        let tags: Vec<(String, [Edge; 4])> = decode_stream(&h.stoat.apc_scene.all_bytes())
+        let tags: Vec<(String, [Edge; 4])> = decode_stream(&h.stoat.surface.apc_scene.all_bytes())
             .into_iter()
             .filter_map(|command| match command {
                 Command::Panel(panel) if panel.fill == Some(fill) => {
@@ -1126,7 +1126,12 @@ fn a_status_row_is_a_band_from_the_nudge_protocol_on() {
             })
             .map(|row| row.y)
             .collect();
-        let lane = decode_stream(h.stoat.apc_scene.lane_bytes(stoat::render::STATUS_LANE));
+        let lane = decode_stream(
+            h.stoat
+                .surface
+                .apc_scene
+                .lane_bytes(stoat::render::STATUS_LANE),
+        );
         let nudges: Vec<Command> = [lane.first(), lane.last()]
             .into_iter()
             .flatten()
@@ -1135,6 +1140,7 @@ fn a_status_row_is_a_band_from_the_nudge_protocol_on() {
             .collect();
         let bottoms: Vec<Edge> = h
             .stoat
+            .surface
             .apc_scene
             .panels()
             .filter(|panel| panel.backdrop)
@@ -1201,7 +1207,7 @@ fn the_tab_bar_is_a_band_from_the_nudge_protocol_on() {
             .collect();
         tops.sort_unstable();
 
-        let lane = decode_stream(h.stoat.apc_scene.lane_bytes(0));
+        let lane = decode_stream(h.stoat.surface.apc_scene.lane_bytes(0));
         let mut order: Vec<Option<[i16; 2]>> = lane
             .iter()
             .filter_map(|command| match command {
@@ -1221,6 +1227,7 @@ fn the_tab_bar_is_a_band_from_the_nudge_protocol_on() {
 
         let mut islands: Vec<(u16, Edge)> = h
             .stoat
+            .surface
             .apc_scene
             .panels()
             .filter(|panel| panel.backdrop)
@@ -1756,6 +1763,7 @@ fn the_band_island_spans_the_pane_rows_and_no_status_row_reaches_it() {
         .collect();
     let mut islands: Vec<PanelCommand> = h
         .stoat
+        .surface
         .apc_scene
         .panels()
         .filter(|panel| panel.backdrop)
@@ -2804,7 +2812,8 @@ fn the_live_tab_bar_boxes_the_focused_layout_s_chip() {
     .expect("the theme fills the active chip in RGB");
     let chips = |h: &mut stoat::test_harness::TestHarness| {
         h.render_composited();
-        let scene = stoatty_protocol::command::decode_stream(&h.stoat.apc_scene.all_bytes());
+        let scene =
+            stoatty_protocol::command::decode_stream(&h.stoat.surface.apc_scene.all_bytes());
         let panels: Vec<_> = scene
             .iter()
             .filter_map(|command| match command {
@@ -2866,7 +2875,7 @@ fn the_layout_chips_end_left_of_the_tray() {
     ];
     let boxes = |h: &mut stoat::test_harness::TestHarness| -> Vec<(u16, u16)> {
         h.render_composited();
-        stoatty_protocol::command::decode_stream(&h.stoat.apc_scene.all_bytes())
+        stoatty_protocol::command::decode_stream(&h.stoat.surface.apc_scene.all_bytes())
             .into_iter()
             .filter_map(|command| match command {
                 Command::Panel(panel) if panel.top == 0 && fills.contains(&panel.fill) => {
@@ -2997,7 +3006,7 @@ fn the_live_tab_bar_divides_the_name_boxes_the_active_tab_and_colors_each_suffix
         anchor: None,
     };
 
-    let scene = stoatty_protocol::command::decode_stream(&h.stoat.apc_scene.all_bytes());
+    let scene = stoatty_protocol::command::decode_stream(&h.stoat.surface.apc_scene.all_bytes());
     let panels: Vec<PanelCommand> = scene
         .iter()
         .filter_map(|command| match command {
@@ -3104,7 +3113,7 @@ fn the_tab_bar_marks_a_conflicted_file_and_ends_in_the_conflict_chip() {
     dispatch(&mut h.stoat, &Conflict);
     h.settle();
     let buf = h.render_composited();
-    let scene = stoatty_protocol::command::decode_stream(&h.stoat.apc_scene.all_bytes());
+    let scene = stoatty_protocol::command::decode_stream(&h.stoat.surface.apc_scene.all_bytes());
     let panels: Vec<_> = scene
         .iter()
         .filter_map(|command| match command {
@@ -3166,7 +3175,7 @@ fn the_conflict_chip_ends_left_of_the_tray() {
     let fills = [Some([0x33, 0x20, 0x1f]), Some([0x1e, 0x21, 0x27])];
     let boxes = |h: &mut stoat::test_harness::TestHarness| -> Vec<(u16, u16)> {
         h.render_composited();
-        stoatty_protocol::command::decode_stream(&h.stoat.apc_scene.all_bytes())
+        stoatty_protocol::command::decode_stream(&h.stoat.surface.apc_scene.all_bytes())
             .into_iter()
             .filter_map(|command| match command {
                 stoatty_protocol::command::Command::Panel(panel)
@@ -3217,7 +3226,7 @@ fn the_tab_bar_marks_an_applied_file_resolved() {
     h.settle();
 
     let buf = h.render_composited();
-    let chip = stoatty_protocol::command::decode_stream(&h.stoat.apc_scene.all_bytes())
+    let chip = stoatty_protocol::command::decode_stream(&h.stoat.surface.apc_scene.all_bytes())
         .into_iter()
         .find_map(|command| match command {
             stoatty_protocol::command::Command::TextRun(run)

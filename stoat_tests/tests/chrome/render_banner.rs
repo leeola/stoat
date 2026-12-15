@@ -135,7 +135,7 @@ fn banner_harness(
 fn band_banner(mut h: TestHarness) -> (Vec<Command>, Option<Edge>) {
     h.stoat.stoatty_protocol = PROTOCOL_VERSION;
     h.stoat.render();
-    let commands = decode_stream(&h.stoat.apc_scene.all_bytes());
+    let commands = decode_stream(&h.stoat.surface.apc_scene.all_bytes());
     let panel = commands
         .iter()
         .position(|command| matches!(command, Command::Panel(panel) if panel.fill == Some(TINT)))

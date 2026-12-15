@@ -1657,7 +1657,7 @@ fn body_bars(h: &mut TestHarness) -> (i16, Vec<BodyBar>) {
         ws.panes.pane(ws.panes.focus()).area
     };
     let x = (stoat::run::stack_rect(area).x * 16) as i16;
-    let bars = command::decode_stream(&h.stoat.apc_scene.all_bytes())
+    let bars = command::decode_stream(&h.stoat.surface.apc_scene.all_bytes())
         .into_iter()
         .filter_map(|cmd| match cmd {
             Command::Bar(bar) if bar.width == 4 && bar.x == x => {
@@ -2047,7 +2047,7 @@ fn progress_bars(h: &mut TestHarness, rows_up: u16) -> (i16, u16, Vec<ProgressBa
     };
     let inner = stoat::run::stack_rect(area);
     let y = ((area.bottom() - rows_up) * 16) as i16;
-    let bars = command::decode_stream(&h.stoat.apc_scene.all_bytes())
+    let bars = command::decode_stream(&h.stoat.surface.apc_scene.all_bytes())
         .into_iter()
         .filter_map(|cmd| match cmd {
             Command::Bar(bar) if bar.height == 2 && bar.y == y => {
@@ -3218,7 +3218,7 @@ fn row_scene(h: &TestHarness, row: Rect) -> (Vec<SceneRun>, Vec<SceneBox>) {
     let top = i32::from(row.y) * 16;
     let on_row = |y: i16| (top..top + 16).contains(&i32::from(y));
     let (mut runs, mut boxes) = (Vec::new(), Vec::new());
-    for cmd in command::decode_stream(&h.stoat.apc_scene.all_bytes()) {
+    for cmd in command::decode_stream(&h.stoat.surface.apc_scene.all_bytes()) {
         match cmd {
             Command::TextRun(run) if on_row(run.row) => runs.push((run.text, run.color)),
             Command::TextRuns(group) => runs.extend(

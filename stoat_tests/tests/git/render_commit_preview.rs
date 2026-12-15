@@ -103,11 +103,11 @@ fn the_live_box_draws_a_plate_with_one_island() {
     };
 
     let theme = &h.stoat.theme;
-    let plate = chrome::plate_colors(theme, &h.stoat.apc_scene).expect("the plate look");
+    let plate = chrome::plate_colors(theme, &h.stoat.surface.apc_scene).expect("the plate look");
     let chip_fill =
         theme_colors::style_rgb(theme.get(scope::UI_PREVIEW_CHIP).bg).expect("an RGB chip");
     let chip_bars: Vec<(i16, i16, u16, u16, u8)> =
-        decode_stream(h.stoat.apc_scene.lane_bytes(OVERLAY_LANE))
+        decode_stream(h.stoat.surface.apc_scene.lane_bytes(OVERLAY_LANE))
             .into_iter()
             .filter_map(|command| match command {
                 Command::Bar(bar) if bar.color == chip_fill => {
@@ -287,7 +287,7 @@ fn the_open_preview_hides_the_terminal_cursor() {
 /// so the inner cells leave it out.
 fn box_panels(h: &TestHarness) -> Vec<PanelParts> {
     let area = Rect::new(2, 3, 116, 20);
-    decode_stream(h.stoat.apc_scene.lane_bytes(OVERLAY_LANE))
+    decode_stream(h.stoat.surface.apc_scene.lane_bytes(OVERLAY_LANE))
         .iter()
         .filter_map(|command| match command {
             Command::Panel(panel) => Some((

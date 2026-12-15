@@ -213,7 +213,7 @@ fn focus_behind(h: &mut TestHarness) {
 /// The float lane's commands, each with the nudge it draws under.
 fn float_commands(h: &TestHarness) -> Vec<([i16; 2], Command)> {
     let mut nudge = [0, 0];
-    decode_stream(h.stoat.apc_scene.lane_bytes(FLOAT_LANE))
+    decode_stream(h.stoat.surface.apc_scene.lane_bytes(FLOAT_LANE))
         .into_iter()
         .filter_map(|cmd| match cmd {
             Command::Nudge(offset) => {

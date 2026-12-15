@@ -469,7 +469,7 @@ fn pixel_stoatty(mut h: TestHarness) -> TestHarness {
 /// stands.
 fn placed(h: &TestHarness) -> Vec<([i16; 2], Command)> {
     let mut nudge = [0, 0];
-    decode_stream(&h.stoat.apc_scene.all_bytes())
+    decode_stream(&h.stoat.surface.apc_scene.all_bytes())
         .into_iter()
         .filter_map(|command| match command {
             Command::Nudge(offset) => {
@@ -630,7 +630,7 @@ fn opens_as_table(name: &str) -> bool {
 /// color too.
 fn frame_marks(h: &TestHarness) -> Vec<Command> {
     let bottom = i16::try_from(focused_area(h).bottom()).expect("a small frame") * 16;
-    decode_stream(&h.stoat.apc_scene.all_bytes())
+    decode_stream(&h.stoat.surface.apc_scene.all_bytes())
         .into_iter()
         .filter(|command| match command {
             Command::Panel(panel) => {
@@ -650,7 +650,7 @@ fn frame_marks(h: &TestHarness) -> Vec<Command> {
 /// The runs match by their text, since the label's cyan also inks other runs,
 /// such as the Data chip's words.
 fn duck_marks(h: &TestHarness, label: &str) -> Vec<Command> {
-    decode_stream(&h.stoat.apc_scene.all_bytes())
+    decode_stream(&h.stoat.surface.apc_scene.all_bytes())
         .into_iter()
         .filter(|command| match command {
             Command::Panel(panel) => panel.border == DUCK_RING,
@@ -813,7 +813,7 @@ fn the_grid_shows_names_then_rows() {
     );
     let small = h.stoat.theme.type_scale(TypeRole::Small);
     assert_eq!(
-        decode_stream(&h.stoat.apc_scene.all_bytes())
+        decode_stream(&h.stoat.surface.apc_scene.all_bytes())
             .into_iter()
             .filter_map(|command| match command {
                 Command::TextRun(run) if run.row == 48 => Some((run.text, run.scale)),
@@ -1760,7 +1760,7 @@ fn the_cursor_columns_tag_sits_on_its_fill() {
     let surface = [0x1b, 0x1d, 0x22];
 
     assert_eq!(
-        decode_stream(&h.stoat.apc_scene.all_bytes())
+        decode_stream(&h.stoat.surface.apc_scene.all_bytes())
             .into_iter()
             .filter_map(|command| match command {
                 Command::TextRun(run) if run.row == 48 => Some((run.text, run.bg)),
@@ -1937,7 +1937,7 @@ fn a_theme_without_the_frame_scopes_draws_no_frame() {
 fn a_grouped_result_draws_the_query_frame() {
     let mut h = shown_framed(TestHarness::default(), "sales.csv", SALES_CSV.as_bytes());
     ran_query(&mut h, "group {region} (aggregate {n = count this})");
-    let kind = decode_stream(&h.stoat.apc_scene.all_bytes())
+    let kind = decode_stream(&h.stoat.surface.apc_scene.all_bytes())
         .into_iter()
         .find_map(|command| match command {
             Command::TextRun(run) if run.text.starts_with(" query") => Some(run.color),
@@ -1969,7 +1969,7 @@ fn a_filtered_result_keeps_the_raw_frame() {
 #[test]
 fn a_relation_declares_a_solid_teal_ring_and_its_label() {
     let h = framed_duck(SALES_SQL);
-    let kind = decode_stream(&h.stoat.apc_scene.all_bytes())
+    let kind = decode_stream(&h.stoat.surface.apc_scene.all_bytes())
         .into_iter()
         .find_map(|command| match command {
             Command::TextRun(run) if run.text == " duckdb table " => Some(run.color),
@@ -2218,7 +2218,7 @@ fn the_grid_status_name_colors_its_suffix() {
 #[test]
 fn the_kind_takes_the_frame_label_color() {
     let colors = |h: TestHarness| {
-        let runs = decode_stream(&h.stoat.apc_scene.all_bytes());
+        let runs = decode_stream(&h.stoat.surface.apc_scene.all_bytes());
         let color = |text: &str| {
             runs.iter().find_map(|command| match command {
                 Command::TextRun(run) if run.text.starts_with(text) => Some(run.color),
@@ -2300,7 +2300,7 @@ fn the_query_gutter_sits_on_the_query_surface() {
     let h = shown_as_table(TestHarness::default(), "sales.csv", SALES_CSV);
 
     assert_eq!(
-        decode_stream(&h.stoat.apc_scene.all_bytes())
+        decode_stream(&h.stoat.surface.apc_scene.all_bytes())
             .into_iter()
             .filter_map(|command| match command {
                 Command::TextRun(run) if run.row == 16 => Some((run.text, run.bg)),
@@ -2753,7 +2753,7 @@ fn the_strip_boxes_its_lit_capabilities_and_rings_the_rest() {
     let bytes = test_harness::gzip(SALES_CSV.as_bytes());
     let mut h = shown_bytes(TestHarness::default(), "sales.csv.gz", &bytes);
     ran_query(&mut h, "filter qty > 1");
-    let panels: Vec<_> = decode_stream(&h.stoat.apc_scene.all_bytes())
+    let panels: Vec<_> = decode_stream(&h.stoat.surface.apc_scene.all_bytes())
         .into_iter()
         .filter_map(|command| match command {
             Command::Panel(panel) if panel.top == 2 => Some((
@@ -4482,7 +4482,7 @@ fn a_clause_row_carries_its_chips_bar_inside_stoatty() {
         &mut h,
         "filter region == \"west\"\nsort {-revenue}\nfilter qty > 1 | sort {date}",
     );
-    let bars: Vec<_> = decode_stream(&h.stoat.apc_scene.all_bytes())
+    let bars: Vec<_> = decode_stream(&h.stoat.surface.apc_scene.all_bytes())
         .into_iter()
         .filter_map(|command| match command {
             Command::Bar(bar) if bar.width == 4 => Some((bar.x, bar.y, bar.height, bar.color)),
@@ -5010,7 +5010,7 @@ fn strip_bars(h: &TestHarness) -> Vec<([i16; 2], BarCommand)> {
     let area = focused_area(h);
     let rows = area.y as i16 * 16..(area.y as i16 + 2) * 16;
     let mut nudge = [0, 0];
-    decode_stream(&h.stoat.apc_scene.all_bytes())
+    decode_stream(&h.stoat.surface.apc_scene.all_bytes())
         .into_iter()
         .filter_map(|command| match command {
             Command::Nudge(offset) => {
@@ -5054,7 +5054,7 @@ fn strip_row(h: &TestHarness, left: &str, tail: &str) -> String {
 /// the Data View chip.
 fn data_chip_panels(h: &TestHarness) -> Vec<PanelCommand> {
     let row = h.rendered_buffer().area.bottom() - 1;
-    decode_stream(&h.stoat.apc_scene.all_bytes())
+    decode_stream(&h.stoat.surface.apc_scene.all_bytes())
         .into_iter()
         .filter_map(|command| match command {
             Command::Panel(panel) if panel.top == row && panel.fill == Some(DATA_CHIP_BOX) => {
@@ -5157,7 +5157,7 @@ fn the_pixel_strip_of_a_csv_with_no_write_access_says_read_only() {
     let (left, right) = (area.x as i16 * 16, area.right() as i16 * 16 - 18);
 
     assert_eq!(
-        decode_stream(&h.stoat.apc_scene.all_bytes())
+        decode_stream(&h.stoat.surface.apc_scene.all_bytes())
             .into_iter()
             .filter_map(|command| match command {
                 Command::TextRun(run) if rows.contains(&run.row) => Some((run.col, run.text)),
@@ -5330,7 +5330,7 @@ fn a_text_strip_float_raises_its_rows_under_its_head() {
 
     assert_eq!(
         (
-            grid_insets(&decode_stream(&h.stoat.apc_scene.all_bytes())),
+            grid_insets(&decode_stream(&h.stoat.surface.apc_scene.all_bytes())),
             ws.editors[editor].text_inset,
         ),
         (vec![risen_rows(split), risen_rows(float.area)], 9),
@@ -5680,7 +5680,7 @@ fn place_hover(h: &mut TestHarness, rect: Rect) {
 
 /// The commands of `h`'s overlay lane in order.
 fn overlay_lane(h: &TestHarness) -> Vec<Command> {
-    decode_stream(h.stoat.apc_scene.lane_bytes(OVERLAY_LANE))
+    decode_stream(h.stoat.surface.apc_scene.lane_bytes(OVERLAY_LANE))
 }
 
 /// The inset that raises the cells of an overlay over `area` as far as a
@@ -5729,6 +5729,7 @@ fn a_plain_pane_sends_the_same_bytes_at_either_protocol() {
     let scene = |protocol| {
         opened(stoatty_at(protocol), "notes.txt", "alpha\nbeta\n")
             .stoat
+            .surface
             .apc_scene
             .all_bytes()
     };
@@ -5761,7 +5762,7 @@ fn text_strip_at(protocol: u32) -> TestHarness {
 fn pane_lane(h: &TestHarness, nth: usize) -> Vec<Command> {
     let panes = &h.stoat.active_workspace().panes;
     let index = panes.pane(panes.split_pane_ids()[nth]).index;
-    decode_stream(h.stoat.apc_scene.lane_bytes(content_lane(index)))
+    decode_stream(h.stoat.surface.apc_scene.lane_bytes(content_lane(index)))
 }
 
 /// The grid insets in `commands`, in order.
@@ -5844,7 +5845,7 @@ fn a_read_only_strip_draws_no_ring() {
 #[test]
 fn the_status_row_chips_a_table_as_data_view() {
     let h = shown_as_table(TestHarness::with_size(120, 24), "sales.csv", SALES_CSV);
-    let words = decode_stream(&h.stoat.apc_scene.all_bytes())
+    let words = decode_stream(&h.stoat.surface.apc_scene.all_bytes())
         .into_iter()
         .find_map(|command| match command {
             Command::TextRun(run) if run.text == " data view \u{b7} table " => Some(run.color),
@@ -7837,7 +7838,7 @@ fn a_cell_grid_rules_its_header_off_in_the_strip_rules_color() {
         SALES_CSV,
     );
     let header = i16::try_from(focused_area(&h).y + 3).expect("a header row") * 16;
-    let hairlines: Vec<[u8; 3]> = decode_stream(&h.stoat.apc_scene.all_bytes())
+    let hairlines: Vec<[u8; 3]> = decode_stream(&h.stoat.surface.apc_scene.all_bytes())
         .into_iter()
         .filter_map(|command| match command {
             Command::Bar(bar) if bar.height == 1 && bar.y == header + 15 => Some(bar.color),

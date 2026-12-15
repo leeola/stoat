@@ -1005,7 +1005,7 @@ fn a_fold_chip_is_a_14_px_bar_with_a_small_run_in_px() {
 
     assert_eq!(
         (
-            marks_at(decode_stream(&h.stoat.apc_scene.all_bytes()), text),
+            marks_at(decode_stream(&h.stoat.surface.apc_scene.all_bytes()), text),
             under,
         ),
         (
@@ -1094,7 +1094,7 @@ fn the_root_array_line_notes_its_size_in_px() {
 
     assert_eq!(
         (
-            marks_at(decode_stream(&h.stoat.apc_scene.all_bytes()), text),
+            marks_at(decode_stream(&h.stoat.surface.apc_scene.all_bytes()), text),
             row
         ),
         (
@@ -1165,7 +1165,7 @@ fn a_pooled_page_draws_the_tail_counts() {
 fn guides_are_one_px_bars_at_each_two_cell_step() {
     let h = in_pixels(120, "nested.json", NESTED.as_bytes());
     let [x, y] = text_origin(&h);
-    let drawn = unbatched(decode_stream(&h.stoat.apc_scene.all_bytes()));
+    let drawn = unbatched(decode_stream(&h.stoat.surface.apc_scene.all_bytes()));
 
     assert_eq!(
         [1, 2, 3, 4].map(|row| bars_at(drawn.clone(), [x, y + row * 16])),
@@ -1208,7 +1208,7 @@ fn a_schema_note_draws_in_the_warning_color() {
 
     assert_eq!(
         marks_at(
-            decode_stream(&h.stoat.apc_scene.all_bytes()),
+            decode_stream(&h.stoat.surface.apc_scene.all_bytes()),
             [x, y + 2 * 16]
         ),
         [([0, -9], note_run(col, "\u{25b2} only in 1 of 3", WARNING))],
@@ -1232,7 +1232,10 @@ fn the_open_data_menu_notes_its_target_in_the_chord_color() {
     let col = line.len() as i16 * 16 + NOTE_GAP;
 
     assert_eq!(
-        marks_at(decode_stream(&h.stoat.apc_scene.all_bytes()), [x, y]),
+        marks_at(
+            decode_stream(&h.stoat.surface.apc_scene.all_bytes()),
+            [x, y]
+        ),
         [([0, -9], note_run(col, "sort keys \u{2193}", CHORD))],
     );
 }
@@ -1250,7 +1253,10 @@ fn a_format_notes_its_line_counts_in_the_warning_color() {
     let note = "1 \u{2192} 3 lines \u{b7} whole file rewritten";
 
     assert_eq!(
-        marks_at(decode_stream(&h.stoat.apc_scene.all_bytes()), [x, y]),
+        marks_at(
+            decode_stream(&h.stoat.surface.apc_scene.all_bytes()),
+            [x, y]
+        ),
         [([0, -9], note_run(col, note, WARNING))],
     );
 }
@@ -1271,7 +1277,10 @@ fn the_fix_chip_is_a_14_px_bar_10_px_after_the_note() {
     let [x, y] = text_origin(&h);
 
     assert_eq!(
-        marks_at(decode_stream(&h.stoat.apc_scene.all_bytes()), [x, y + 16]),
+        marks_at(
+            decode_stream(&h.stoat.surface.apc_scene.all_bytes()),
+            [x, y + 16]
+        ),
         trailing_comma_note(line.len() as i16 * 16).map(|command| ([0, -9], command)),
     );
 }
@@ -1289,7 +1298,7 @@ fn the_structured_gutter_places_number_arrow_and_rule_in_px() {
     let h = structured_in_pixels();
     let left = focused_area(&h).x as i16 * 16;
     let [text_x, text_y] = text_origin(&h);
-    let commands = unbatched(decode_stream(&h.stoat.apc_scene.all_bytes()));
+    let commands = unbatched(decode_stream(&h.stoat.surface.apc_scene.all_bytes()));
 
     assert_eq!(
         (gutter_marks(commands, [left, text_y]), text_x - left),
@@ -1306,7 +1315,7 @@ fn a_folded_object_turns_its_arrow_right() {
     h.snapshot();
     let left = focused_area(&h).x as i16 * 16;
     let [_, text_y] = text_origin(&h);
-    let commands = unbatched(decode_stream(&h.stoat.apc_scene.all_bytes()));
+    let commands = unbatched(decode_stream(&h.stoat.surface.apc_scene.all_bytes()));
     let (mut runs, rule) = order_gutter();
     runs[1].1 = "\u{25b8}".to_string();
 
@@ -1347,7 +1356,7 @@ fn the_mark_lane_sets_a_triangle_on_a_warning_line_and_a_dot_on_an_error_line() 
     let left = focused_area(&h).x as i16 * 16;
     let [_, text_y] = text_origin(&h);
     let row = |line: i16| {
-        let commands = unbatched(decode_stream(&h.stoat.apc_scene.all_bytes()));
+        let commands = unbatched(decode_stream(&h.stoat.surface.apc_scene.all_bytes()));
         gutter_marks(commands, [left, text_y + line * 16])
     };
 
@@ -1423,7 +1432,7 @@ fn a_moved_line_sets_its_mark_in_the_lane_in_the_key_blue() {
     let left = focused_area(&h).x as i16 * 16;
     let [_, text_y] = text_origin(&h);
     let row = |line: i16| {
-        let commands = unbatched(decode_stream(&h.stoat.apc_scene.all_bytes()));
+        let commands = unbatched(decode_stream(&h.stoat.surface.apc_scene.all_bytes()));
         gutter_marks(commands, [left, text_y + line * 16])
     };
 
@@ -1513,7 +1522,7 @@ fn a_laid_out_line_signs_the_rows_of_the_entries_a_sort_wrote() {
     h.snapshot();
     let left = focused_area(&h).x as i16 * 16;
     let [text_x, text_y] = text_origin(&h);
-    let commands = unbatched(decode_stream(&h.stoat.apc_scene.all_bytes()));
+    let commands = unbatched(decode_stream(&h.stoat.surface.apc_scene.all_bytes()));
     let signed = |row: &i16| {
         marks_before(commands.clone(), [left, text_y + row * 16], text_x - left)
             .0
@@ -1628,7 +1637,7 @@ fn a_plain_rust_editor_keeps_its_gutter_width() {
     let h = in_pixels(120, "main.rs", b"fn main() {\n    run();\n}\n");
     let left = focused_area(&h).x as i16 * 16;
     let [text_x, text_y] = text_origin(&h);
-    let commands = unbatched(decode_stream(&h.stoat.apc_scene.all_bytes()));
+    let commands = unbatched(decode_stream(&h.stoat.surface.apc_scene.all_bytes()));
 
     assert_eq!(
         (gutter_marks(commands, [left, text_y]), text_x - left),
@@ -1652,7 +1661,7 @@ fn an_unfocused_data_gutter_fades_its_arrow() {
     let [_, text_y] = text_origin(&h);
     h.type_action("SplitDown()");
     h.snapshot();
-    let commands = unbatched(decode_stream(&h.stoat.apc_scene.all_bytes()));
+    let commands = unbatched(decode_stream(&h.stoat.surface.apc_scene.all_bytes()));
     let faded = |rgb| dim_rgb(rgb, SURFACE, 0.5);
 
     assert_eq!(
@@ -1703,7 +1712,7 @@ fn a_label_gutter_places_label_arrow_and_rule_in_px() {
     h.snapshot();
     let left = focused_area(&h).x as i16 * 16;
     let [text_x, text_y] = text_origin(&h);
-    let commands = unbatched(decode_stream(&h.stoat.apc_scene.all_bytes()));
+    let commands = unbatched(decode_stream(&h.stoat.surface.apc_scene.all_bytes()));
     let row = |top| marks_before(commands.clone(), [left, top], LABEL_TEXT);
     let next_row = vec![
         (37..53, "2".to_string(), MUTED),
@@ -1732,7 +1741,7 @@ fn a_laid_out_line_draws_an_arrow_beside_each_row_that_opens_a_broken_container(
     let h = in_pixels(120, "response.json", RESPONSE.as_bytes());
     let left = focused_area(&h).x as i16 * 16;
     let [text_x, text_y] = text_origin(&h);
-    let commands = unbatched(decode_stream(&h.stoat.apc_scene.all_bytes()));
+    let commands = unbatched(decode_stream(&h.stoat.surface.apc_scene.all_bytes()));
     let arrowed = |row: &i16| {
         marks_before(commands.clone(), [left, text_y + row * 16], text_x - left)
             .0
@@ -1775,7 +1784,7 @@ fn a_laid_out_line_marks_notes_and_guides_each_row_by_its_bytes() {
     let mut h = in_pixels(120, "order.json", ONE_LINE.as_bytes());
     lay_out(&mut h, &ONE_LINE_ROWS);
     let [text_x, text_y] = text_origin(&h);
-    let commands = unbatched(decode_stream(&h.stoat.apc_scene.all_bytes()));
+    let commands = unbatched(decode_stream(&h.stoat.surface.apc_scene.all_bytes()));
     let row = |index: i16| marks_at(commands.clone(), [text_x, text_y + index * 16]);
 
     assert_eq!(
@@ -1833,7 +1842,7 @@ fn a_pooled_page_notes_an_unsaved_edit_until_a_save() {
     h.snapshot();
     let [text_x, text_y] = text_origin(&h);
     let live = marks_at(
-        unbatched(decode_stream(&h.stoat.apc_scene.all_bytes())),
+        unbatched(decode_stream(&h.stoat.surface.apc_scene.all_bytes())),
         [text_x, text_y + 5 * 16],
     );
     let (tx, mut rx) = mpsc::unbounded_channel();
@@ -1891,7 +1900,7 @@ fn the_cursor_number_of_a_data_file_stands_on_the_data_fill() {
     let h = structured_in_pixels();
     let left = focused_area(&h).x as i16 * 16;
     let [_, text_y] = text_origin(&h);
-    let commands = unbatched(decode_stream(&h.stoat.apc_scene.all_bytes()));
+    let commands = unbatched(decode_stream(&h.stoat.surface.apc_scene.all_bytes()));
     let boxes: Vec<_> = marks_at(commands, [left, text_y])
         .into_iter()
         .filter_map(|(_, command)| match command {
@@ -3074,7 +3083,7 @@ fn a_caret_move_in_a_hosted_query_repaints_its_head() {
     h.type_keys("Escape");
     h.advance_clock(TABLE_RUN_DEBOUNCE);
     h.settle();
-    let frame = |h: &mut TestHarness| (h.stoat.render(), h.stoat.apc_scene.all_bytes());
+    let frame = |h: &mut TestHarness| (h.stoat.render(), h.stoat.surface.apc_scene.all_bytes());
     frame(&mut h);
     let steady = frame(&mut h);
     h.type_keys("h");
@@ -3097,7 +3106,7 @@ fn a_refusal_landing_under_newer_text_repaints_the_head() {
     h.hold_blocking();
     h.advance_clock(TABLE_RUN_DEBOUNCE);
     h.type_text(" x");
-    let frame = |h: &mut TestHarness| (h.stoat.render(), h.stoat.apc_scene.all_bytes());
+    let frame = |h: &mut TestHarness| (h.stoat.render(), h.stoat.surface.apc_scene.all_bytes());
     frame(&mut h);
     frame(&mut h);
     h.run_held_blocking();
@@ -3118,7 +3127,7 @@ fn a_refusal_landing_under_newer_text_repaints_the_head() {
 fn records_coming_to_share_a_line_repaint_the_head() {
     let mut h = in_pixels(120, "orders.json", ORDERS_JSON.as_bytes());
     host_query(&mut h, PAID);
-    let frame = |h: &mut TestHarness| (h.stoat.render(), h.stoat.apc_scene.all_bytes());
+    let frame = |h: &mut TestHarness| (h.stoat.render(), h.stoat.surface.apc_scene.all_bytes());
     frame(&mut h);
     let steady = frame(&mut h);
     {
@@ -3655,7 +3664,7 @@ fn a_pooled_page_carries_the_query_notes() {
         [gutter, 0],
     );
 
-    let frame = |h: &mut TestHarness| (h.stoat.render(), h.stoat.apc_scene.all_bytes());
+    let frame = |h: &mut TestHarness| (h.stoat.render(), h.stoat.surface.apc_scene.all_bytes());
     frame(&mut h);
     let steady = frame(&mut h);
     {
@@ -3981,7 +3990,7 @@ fn hosted_text(h: &TestHarness) -> String {
 /// expanded into the single runs or bars it stands for.
 fn placed(h: &TestHarness) -> Vec<([i16; 2], Command)> {
     let mut nudge = [0, 0];
-    unbatched(decode_stream(&h.stoat.apc_scene.all_bytes()))
+    unbatched(decode_stream(&h.stoat.surface.apc_scene.all_bytes()))
         .into_iter()
         .filter_map(|command| match command {
             Command::Nudge(offset) => {
@@ -4220,7 +4229,7 @@ fn plain_runs(runs: &[(i16, &str, [u8; 3])]) -> Vec<(i16, String, [u8; 3], bool)
 fn strip_bars(h: &TestHarness, area: Rect) -> Vec<([i16; 2], BarCommand)> {
     let rows = area.y as i16 * 16..(area.y as i16 + 2) * 16;
     let mut nudge = [0, 0];
-    decode_stream(&h.stoat.apc_scene.all_bytes())
+    decode_stream(&h.stoat.surface.apc_scene.all_bytes())
         .into_iter()
         .filter_map(|command| match command {
             Command::Nudge(offset) => {
@@ -4237,7 +4246,7 @@ fn strip_bars(h: &TestHarness, area: Rect) -> Vec<([i16; 2], BarCommand)> {
 /// col from the area's left, its text, its color, and whether it is bold.
 fn strip_runs(h: &TestHarness, area: Rect) -> Vec<(i16, String, [u8; 3], bool)> {
     let (left, row) = (area.x as i16 * 16, area.y as i16 * 16);
-    decode_stream(&h.stoat.apc_scene.all_bytes())
+    decode_stream(&h.stoat.surface.apc_scene.all_bytes())
         .into_iter()
         .filter_map(|command| match command {
             Command::TextRun(run) if run.row == row => {
@@ -4253,7 +4262,7 @@ fn strip_runs(h: &TestHarness, area: Rect) -> Vec<(i16, String, [u8; 3], bool)> 
 fn strip_run_nudges(h: &TestHarness, area: Rect) -> Vec<[i16; 2]> {
     let row = area.y as i16 * 16;
     let mut nudge = [0, 0];
-    decode_stream(&h.stoat.apc_scene.all_bytes())
+    decode_stream(&h.stoat.surface.apc_scene.all_bytes())
         .into_iter()
         .filter_map(|command| match command {
             Command::Nudge(offset) => {
@@ -4291,7 +4300,7 @@ fn mode_word(h: &TestHarness) -> String {
 /// left out.
 fn status_row_runs(h: &TestHarness) -> Vec<(String, [u8; 3])> {
     let row = (h.rendered_buffer().area.bottom() - 1) as i16 * 16;
-    let mut runs: Vec<_> = unbatched(decode_stream(&h.stoat.apc_scene.all_bytes()))
+    let mut runs: Vec<_> = unbatched(decode_stream(&h.stoat.surface.apc_scene.all_bytes()))
         .into_iter()
         .filter_map(|command| match command {
             Command::TextRun(run) if run.row == row && !run.text.trim().is_empty() => {
@@ -4520,7 +4529,7 @@ fn gutter_marks(commands: Vec<Command>, origin: [i16; 2]) -> GutterMarks {
 fn mark_lane(h: &TestHarness, row: i16) -> Vec<(Range<i16>, String, [u8; 3])> {
     let left = focused_area(h).x as i16 * 16;
     let [_, text_y] = text_origin(h);
-    let commands = unbatched(decode_stream(&h.stoat.apc_scene.all_bytes()));
+    let commands = unbatched(decode_stream(&h.stoat.surface.apc_scene.all_bytes()));
     let (runs, _) = gutter_marks(commands, [left, text_y + row * 16]);
     runs.into_iter()
         .filter(|(cols, ..)| cols.start == 0)

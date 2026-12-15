@@ -66,8 +66,8 @@ pub fn retire_terminal_state(stoat: &mut Stoat) {
         let _ = apc_tx.send(out);
     }
 
-    stoat.apc_scene.clear();
-    stoat.apc_scene.forget_flushed();
+    stoat.surface.apc_scene.clear();
+    stoat.surface.apc_scene.forget_flushed();
 
     stoat.zoom_claimed = false;
     apc_emit::emit_zoom_capture(stoat, false);
