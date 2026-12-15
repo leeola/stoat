@@ -13,17 +13,20 @@
 //!
 //! An Extended Window the child opens with a `window_open` frame draws the
 //! same way into a texture of its own, and reads back through
-//! [`HeadlessSession::snapshot_window`].
+//! [`HeadlessSession::snapshot_window`]. The events its OS window would raise
+//! reach it through [`HeadlessSession::deliver_window_event`].
 
 pub mod script;
 
 use crate::{
     app::{
         DEFAULT_TITLE, ExtendedWindow, Host, MAX_EXTENDED_WINDOWS, PoolCompose, PtyEvent, State,
-        admit_window_open, apply_font_step, earliest, earliest_screen_wake, extended_redraw,
-        flush_due_sync_update, focus_window, grid_pixels, install_window_screen, net_font_step,
-        pty_sink, redraw, request_dirty_redraws, request_due_screen_frames, set_window_title,
-        sync_row_anchor, type_press, update_cell_pixels,
+        admit_window_open, apply_font_step, earliest, earliest_screen_wake, extended_button,
+        extended_close_requested, extended_focused, extended_pointer_moved, extended_redraw,
+        extended_resized, extended_wheel, flush_due_sync_update, focus_window, grid_pixels,
+        install_window_screen, net_font_step, pty_sink, redraw, request_dirty_redraws,
+        request_due_screen_frames, set_window_title, sync_row_anchor, type_press,
+        update_cell_pixels,
     },
     cli::VERSION_INFO,
     config::CursorAnimation,
@@ -56,7 +59,10 @@ use stoatty_term::{
     term::{TermEvent, Terminal},
     theme::Theme,
 };
-use winit::window::{UserAttentionType, WindowId};
+use winit::{
+    event::{MouseButton, MouseScrollDelta},
+    window::{UserAttentionType, WindowId},
+};
 #[cfg(unix)]
 use {
     crate::{app::bind_window_socket_in, signals},
@@ -153,6 +159,30 @@ pub struct Snapshot {
     pub rgba: Vec<u8>,
 }
 
+/// An event an OS window raises, for an Extended Window of a session, which
+/// has no OS window to raise it.
+///
+/// See also:
+/// - [`HeadlessSession::deliver_window_event`] to give one to a window.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum WindowInput {
+    /// The window gained the input focus, or lost it.
+    Focused(bool),
+    /// The window was resized to hold `cols` by `rows` cells at the session's
+    /// font size and scale.
+    Resized { cols: u16, rows: u16 },
+    /// The window's close control was used.
+    CloseRequested,
+    /// The pointer moved to (`x`, `y`), in physical pixels from the window's
+    /// top-left corner.
+    PointerMoved { x: f64, y: f64 },
+    /// A pointer button was pressed or released where the pointer is.
+    Button { button: MouseButton, pressed: bool },
+    /// The wheel turned `lines` lines, positive up into history, as a
+    /// [`MouseScrollDelta::LineDelta`] counts them.
+    Wheel { lines: f32 },
+}
+
 /// Failure starting or driving a [`HeadlessSession`].
 #[derive(Debug, Snafu)]
 pub enum HeadlessError {
@@ -207,7 +237,8 @@ pub(crate) struct HeadlessHost {
     /// a window so a test can read it.
     focus_requests: AtomicUsize,
     /// The texture's size in physical pixels, which [`HeadlessSession::resize`]
-    /// moves.
+    /// moves for the primary and a delivered [`WindowInput::Resized`] moves for
+    /// an Extended Window.
     size: Mutex<(u32, u32)>,
 }
 
@@ -541,6 +572,42 @@ impl HeadlessSession {
         self.host.request_redraw();
     }
 
+    /// Give the Extended Window that carries `window` an event its OS window
+    /// would have raised.
+    ///
+    /// The event runs the handling a window launch gives it, so the window
+    /// reports over the socket what a window launch reports. An event for a
+    /// window that is not open does nothing. A resize takes effect on the
+    /// window's next frame, as [`Self::resize`] does for the primary.
+    pub fn deliver_window_event(&mut self, window: u32, event: WindowInput) {
+        match event {
+            WindowInput::Focused(gained) => extended_focused(&mut self.state, window, gained),
+            WindowInput::Resized { cols, rows } => {
+                let (width, height) = self.window_texture_size(cols, rows);
+                let Some((_, host)) = self.windows.iter().find(|(id, _)| *id == window) else {
+                    return;
+                };
+                *host.size.lock().unwrap_or_else(PoisonError::into_inner) = (width, height);
+                extended_resized(&mut self.state, window, width, height);
+            },
+            WindowInput::CloseRequested => {
+                extended_close_requested(&mut self.state, window);
+                self.windows.retain(|(id, _)| *id != window);
+            },
+            WindowInput::PointerMoved { x, y } => {
+                extended_pointer_moved(&mut self.state, window, x, y)
+            },
+            WindowInput::Button { button, pressed } => {
+                extended_button(&mut self.state, window, button, pressed)
+            },
+            WindowInput::Wheel { lines } => extended_wheel(
+                &mut self.state,
+                window,
+                MouseScrollDelta::LineDelta(0.0, lines),
+            ),
+        }
+    }
+
     /// The title the child last set, or the default before it sets one.
     pub fn title(&self) -> String {
         self.host
@@ -731,21 +798,13 @@ impl HeadlessSession {
             return;
         }
 
-        let font_size = self.state.font_size;
-        let scale = self.state.primary.scale_factor as f32;
-        // A texture with a zero side is invalid, and a frame may ask for no
-        // cells.
-        let (width, height) = {
-            let (width, height) =
-                grid_pixels(font_size, scale, usize::from(rows), usize::from(cols));
-            (u32::from(width).max(1), u32::from(height).max(1))
-        };
+        let (width, height) = self.window_texture_size(cols, rows);
         let gpu = GpuContext::offscreen(
             &self.state.primary.gpu.shared(),
             [width, height],
             FontConfig {
-                size: font_size,
-                scale_factor: scale,
+                size: self.state.font_size,
+                scale_factor: self.state.primary.scale_factor as f32,
                 family: &self.window_font.family,
                 ligatures: self.window_font.ligatures,
             },
@@ -759,12 +818,27 @@ impl HeadlessSession {
             id: window,
             window: host.clone(),
             screen: None,
-            pools: PoolCompose::new(font_size),
+            pools: PoolCompose::new(self.state.font_size),
         };
         install_window_screen(&mut aux, gpu, self.state.primary.scale_factor);
 
         self.state.extended.push(aux);
         self.windows.push((window, host));
+    }
+
+    /// The size in physical pixels of an Extended Window's texture that holds
+    /// `cols` by `rows` cells at the session's font size and scale.
+    ///
+    /// Each side is at least one pixel, since a texture with a zero side is
+    /// invalid and a window may hold no cells.
+    fn window_texture_size(&self, cols: u16, rows: u16) -> (u32, u32) {
+        let (width, height) = grid_pixels(
+            self.state.font_size,
+            self.state.primary.scale_factor as f32,
+            usize::from(rows),
+            usize::from(cols),
+        );
+        (u32::from(width).max(1), u32::from(height).max(1))
     }
 }
 
@@ -826,7 +900,9 @@ fn shows_content(grid: &Grid, background: Rgb) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{FRAME_TICK, HeadlessError, HeadlessHost, HeadlessSession, Scene, shows_content};
+    use super::{
+        FRAME_TICK, HeadlessError, HeadlessHost, HeadlessSession, Scene, WindowInput, shows_content,
+    };
     use crate::{
         app::{Host, focus_window, grid_pixels},
         config::CursorAnimation,
@@ -854,6 +930,9 @@ mod tests {
             io::{BufRead, BufReader},
             os::unix::net::UnixStream,
         },
+        stoatty_protocol::window_ipc::{MouseButton as IpcMouseButton, MouseKind, WindowIpcEvent},
+        stoatty_render::render,
+        winit::event::MouseButton,
     };
 
     /// A frame asks the host for the next frame and sets the title through it,
@@ -1366,22 +1445,11 @@ mod tests {
 
         let sock = child_file(dir.path(), "sock");
         let path = Path::new(sock.trim_end());
-        let line = {
-            let stream = UnixStream::connect(path).expect("the window socket accepts");
-            stream
-                .set_read_timeout(Some(Duration::from_secs(5)))
-                .expect("a read timeout");
-            let mut line = String::new();
-            BufReader::new(stream)
-                .read_line(&mut line)
-                .expect("a window line");
-            line
-        };
         assert_eq!(
-            (path.parent(), line),
+            (path.parent(), line(&mut connect(path))),
             (
                 Some(sockets.as_path()),
-                format!("{}\n", resized_event(2, 10, 3, 14, 1.0).encode_line()),
+                resized_event(2, 10, 3, 14, 1.0).encode_line(),
             ),
             "the socket's directory and the first line it carries",
         );
@@ -1398,6 +1466,125 @@ mod tests {
             child_file(dir.path(), "sock"),
             "\n",
             "the socket path the child got, as the line it wrote",
+        );
+    }
+
+    /// The events delivered to a session's window reach the socket as a window
+    /// launch reports them, each with the window's id. The first pointer move
+    /// reports nothing, since no button is held as it moves.
+    #[cfg(unix)]
+    #[test]
+    fn a_window_s_events_reach_the_socket_with_its_id() {
+        let dir = tempfile::tempdir().expect("a scratch working directory");
+        let sockets = tempfile::tempdir().expect("a scratch socket directory");
+        let (mut session, mut reader) = window_session(dir.path(), sockets.path());
+
+        let [cell_width, cell_height] = render::cell_size(14, 1.0).map(f64::from);
+        let to_middle_of = |col: f64| WindowInput::PointerMoved {
+            x: (col + 0.5) * cell_width,
+            y: 1.5 * cell_height,
+        };
+        let left = |pressed| WindowInput::Button {
+            button: MouseButton::Left,
+            pressed,
+        };
+        for event in [
+            WindowInput::Focused(true),
+            to_middle_of(4.0),
+            left(true),
+            to_middle_of(5.0),
+            left(false),
+            WindowInput::Wheel { lines: 1.0 },
+        ] {
+            session.deliver_window_event(2, event);
+        }
+
+        let mouse = |kind, col| WindowIpcEvent::Mouse {
+            window: 2,
+            kind,
+            col,
+            row: 1,
+            mods: 0,
+        };
+        let expected = [
+            WindowIpcEvent::Focused { window: 2 },
+            mouse(MouseKind::Press(IpcMouseButton::Left), 4),
+            mouse(MouseKind::Drag(IpcMouseButton::Left), 5),
+            mouse(MouseKind::Release(IpcMouseButton::Left), 5),
+            WindowIpcEvent::Wheel {
+                window: 2,
+                col: 5,
+                row: 1,
+                mods: 0,
+                lines: -1.0,
+            },
+        ]
+        .map(|event| event.encode_line());
+        let lines: Vec<String> = expected.iter().map(|_| line(&mut reader)).collect();
+        assert_eq!(lines, expected);
+    }
+
+    /// A resized window fits its texture and its grid on its next frame, and
+    /// reports the grid it then holds.
+    #[cfg(unix)]
+    #[test]
+    fn a_resized_window_reports_its_grid_and_reads_back_at_the_new_size() {
+        let dir = tempfile::tempdir().expect("a scratch working directory");
+        let sockets = tempfile::tempdir().expect("a scratch socket directory");
+        let (mut session, mut reader) = window_session(dir.path(), sockets.path());
+
+        session.deliver_window_event(2, WindowInput::Resized { cols: 6, rows: 2 });
+        session
+            .pump(Instant::now() + Duration::from_millis(200))
+            .expect("the child runs on");
+        let shot = session.snapshot_window(2).expect("window 2 is open");
+
+        let (width, height) = {
+            let (width, height) = grid_pixels(14, 1.0, 2, 6);
+            (u32::from(width), u32::from(height))
+        };
+        assert_eq!(
+            (line(&mut reader), shot.width, shot.height, shot.rgba.len()),
+            (
+                resized_event(2, 6, 2, 14, 1.0).encode_line(),
+                width,
+                height,
+                (width * height * 4) as usize,
+            ),
+            "the fit report, and the snapshot's size and its bytes",
+        );
+    }
+
+    /// A window whose close control is used reports its close, and its host,
+    /// its texture and its terminal go with it.
+    #[cfg(unix)]
+    #[test]
+    fn a_closed_window_reports_its_close_and_is_gone() {
+        let dir = tempfile::tempdir().expect("a scratch working directory");
+        let sockets = tempfile::tempdir().expect("a scratch socket directory");
+        let (mut session, mut reader) = window_session(dir.path(), sockets.path());
+
+        session.deliver_window_event(2, WindowInput::CloseRequested);
+
+        let gone = matches!(
+            session.snapshot_window(2),
+            Err(HeadlessError::NoWindow { window: 2, .. })
+        );
+        let terminal_gone = session.state.streams.lock().terminal(2).is_none();
+        assert_eq!(
+            (
+                line(&mut reader),
+                gone,
+                window_titles(&session),
+                terminal_gone
+            ),
+            (
+                WindowIpcEvent::Closed { window: 2 }.encode_line(),
+                true,
+                Vec::new(),
+                true,
+            ),
+            "the close report, the snapshot's failure, the open windows, and the terminal",
         );
     }
 
@@ -1421,6 +1608,38 @@ mod tests {
             .wait_settled(Duration::from_millis(100), Duration::from_secs(10))
             .expect("the screen comes to rest");
         session
+    }
+
+    /// A [`socket_report_session`] in `dir` with the window socket in `socket`,
+    /// and that socket connected and read past the fit report of window 2's
+    /// first frame.
+    #[cfg(unix)]
+    fn window_session(dir: &Path, socket: &Path) -> (HeadlessSession, BufReader<UnixStream>) {
+        let session = socket_report_session(dir, Some(socket));
+        let mut reader = connect(Path::new(child_file(dir, "sock").trim_end()));
+        line(&mut reader);
+        (session, reader)
+    }
+
+    /// The window socket at `path`, connected, with reads that give up after
+    /// five seconds.
+    #[cfg(unix)]
+    fn connect(path: &Path) -> BufReader<UnixStream> {
+        let stream = UnixStream::connect(path).expect("the window socket accepts");
+        stream
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .expect("a read timeout");
+        BufReader::new(stream)
+    }
+
+    /// The next line `reader` carries, without the newline that ends it.
+    #[cfg(unix)]
+    fn line(reader: &mut BufReader<UnixStream>) -> String {
+        let mut line = String::new();
+        reader.read_line(&mut line).expect("a window line");
+        line.strip_suffix('\n')
+            .expect("a line ends with a newline")
+            .to_owned()
     }
 
     /// A `/bin/sh -c script` scene of 20 by 4 cells at a 14-point font, run in
