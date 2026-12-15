@@ -1487,6 +1487,30 @@ fn project_reports_no_scroll_while_scrolled_back() {
 }
 
 #[test]
+fn a_window_terminal_keeps_no_scrollback() {
+    let mut primary = Terminal::new(2, 8, Theme::default());
+    let mut window = Terminal::for_window(2, 8, Theme::default());
+    let mut grid = Grid::new(2, 8);
+
+    for terminal in [&mut primary, &mut window] {
+        terminal.advance(b"one\r\ntwo\r\nthree\r\nfour");
+        terminal.scroll_display(2);
+    }
+    window.project(&mut grid);
+
+    assert_eq!(
+        (primary.display_offset(), window.display_offset()),
+        (2, 0),
+        "only the primary has history to scroll back into",
+    );
+    assert_eq!(
+        row_texts(&grid),
+        ["three", "four"],
+        "the window stays at the live bottom",
+    );
+}
+
+#[test]
 fn mode_queries_reflect_terminal_mode() {
     let mut terminal = Terminal::new(4, 8, Theme::default());
     // alacritty enables alternate-scroll by default; the rest start off.

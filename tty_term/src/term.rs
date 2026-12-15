@@ -1309,11 +1309,30 @@ impl Terminal {
     /// Create a `rows` by `cols` terminal with an empty screen, resolving colors
     /// against `theme`.
     pub fn new(rows: usize, cols: usize, theme: Theme) -> Terminal {
+        Terminal::with_history(rows, cols, theme, Config::default().scrolling_history)
+    }
+
+    /// Create a `rows` by `cols` terminal for the screen of one Extended Window.
+    ///
+    /// It keeps no scrollback, because the program that paints a window's
+    /// screen repaints it whole. It is otherwise a full terminal, so a window's
+    /// stream can use every command the primary's can.
+    pub fn for_window(rows: usize, cols: usize, theme: Theme) -> Terminal {
+        Terminal::with_history(rows, cols, theme, 0)
+    }
+
+    /// Create a `rows` by `cols` terminal that keeps at most `scrolling_history`
+    /// lines of scrollback.
+    ///
+    /// [`Self::new`] and [`Self::for_window`] differ only in the history they
+    /// keep.
+    fn with_history(rows: usize, cols: usize, theme: Theme, scrolling_history: usize) -> Terminal {
         let responses = ResponseSink::default();
         // The default config turns the kitty keyboard protocol off, and with it
         // off the parser drops every push, pop, and query of the key flags.
         let config = Config {
             kitty_keyboard: true,
+            scrolling_history,
             ..Config::default()
         };
         let scrollback_limit = config.scrolling_history;
