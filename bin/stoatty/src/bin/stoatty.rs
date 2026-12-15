@@ -21,7 +21,7 @@ use stoatty_bin::{
     cli::{Adapter, Cli, ShotArgs, TtyCommand},
     config,
     headless::{
-        HeadlessSession, Scene,
+        HeadlessSession, Scene, Snapshot,
         script::{self, Step},
     },
     stoat_bin,
@@ -126,8 +126,11 @@ fn run_shot(args: ShotArgs) -> i32 {
     }
 }
 
-/// Play `args.script`, write each shot it names to `<out>/<name>.png`, and
-/// print each path written on stdout.
+/// Play `args.script`, write each shot it names, and print each path written
+/// on stdout.
+///
+/// A shot writes the primary to `<out>/<name>.png`, then each Extended Window
+/// open at that step to `<out>/<name>-w<id>.png` in ascending id order.
 fn shoot(args: ShotArgs) -> Result<(), Box<dyn Error>> {
     let steps = script::parse(&args.script)?;
 
@@ -207,13 +210,23 @@ fn shoot(args: ShotArgs) -> Result<(), Box<dyn Error>> {
             session.type_keys(slice::from_ref(step))?;
             continue;
         };
-        let shot = session.snapshot()?;
-        let path = args.out.join(format!("{name}.png"));
-        image::RgbaImage::from_raw(shot.width, shot.height, shot.rgba)
-            .expect("the readback is width by height")
-            .save(&path)?;
-        println!("{}", path.display());
+        save_shot(session.snapshot()?, &args.out.join(format!("{name}.png")))?;
+        for window in session.open_windows() {
+            save_shot(
+                session.snapshot_window(window)?,
+                &args.out.join(format!("{name}-w{window}.png")),
+            )?;
+        }
     }
+    Ok(())
+}
+
+/// Write `shot` to `path` as a PNG and print the path on stdout.
+fn save_shot(shot: Snapshot, path: &Path) -> Result<(), Box<dyn Error>> {
+    image::RgbaImage::from_raw(shot.width, shot.height, shot.rgba)
+        .expect("the readback is width by height")
+        .save(path)?;
+    println!("{}", path.display());
     Ok(())
 }
 

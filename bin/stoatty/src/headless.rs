@@ -552,6 +552,17 @@ impl HeadlessSession {
         })
     }
 
+    /// The ids of the Extended Windows open after the last pump, in ascending
+    /// order.
+    ///
+    /// See also:
+    /// - [`Self::snapshot_window`] to read one back.
+    pub fn open_windows(&self) -> Vec<u32> {
+        let mut windows: Vec<u32> = self.windows.iter().map(|(id, _)| *id).collect();
+        windows.sort_unstable();
+        windows
+    }
+
     /// Resize the session to `cols` by `rows` cells.
     ///
     /// The next frame fits the texture, the terminal, and the child to the new
@@ -1540,6 +1551,19 @@ mod tests {
             "the pixel one in from the window's corner, the snapshot's frame pacing the next, \
              then whether the window wants a frame after the snapshot and after the dirty mark",
         );
+    }
+
+    #[test]
+    fn open_windows_lists_the_open_windows_in_ascending_order() {
+        let dir = tempfile::tempdir().expect("a scratch working directory");
+        let mut session = spawn(shell_scene("sleep 60", dir.path()));
+
+        session.handle_events(vec![
+            TermEvent::WindowOpen(open_command(5, "fifth")),
+            TermEvent::WindowOpen(open_command(2, "second")),
+        ]);
+
+        assert_eq!(session.open_windows(), [2, 5]);
     }
 
     /// A `window_open` for no cells opens a window one pixel square, since a

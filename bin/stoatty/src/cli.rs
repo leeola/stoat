@@ -161,8 +161,9 @@ pub struct ShotArgs {
     #[arg(long, default_value = "<Settle><Shot:final>")]
     pub script: String,
 
-    /// The directory each `<Shot:name>` writes `name.png` into, made when it
-    /// does not exist.
+    /// The directory each `<Shot:name>` writes `name.png` into, and
+    /// `name-w<id>.png` for each Extended Window open at that step, made when
+    /// it does not exist.
     #[arg(long, value_name = "DIR", value_hint = ValueHint::DirPath)]
     pub out: PathBuf,
 
