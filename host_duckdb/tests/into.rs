@@ -137,6 +137,7 @@ fn write(
         table: &table(name),
         mode,
         comment: None,
+        cancelled: None,
     };
     write_rows(&**database, &target, &columns(rows), rows.iter())
 }
@@ -164,6 +165,7 @@ fn applied(database: &Arc<dyn Database>, query: &str) -> Result<(), WriteError> 
         table: &pending.table,
         mode: pending.mode,
         comment: None,
+        cancelled: None,
     };
     write_select(&**database, &target, &select.sql)
 }
@@ -662,6 +664,7 @@ fn a_comment_records_where_the_rows_came_from() {
         table: &table("items"),
         mode: IntoMode::Create,
         comment: Some("imported from data/it's.csv"),
+        cancelled: None,
     };
 
     assert_eq!(
@@ -812,6 +815,7 @@ fn a_statement_write_takes_a_comment() {
         table: &table("one"),
         mode: IntoMode::Create,
         comment: Some("made by a query"),
+        cancelled: None,
     };
 
     assert_eq!(write_select(&*database, &target, "SELECT 1 AS a"), Ok(()));

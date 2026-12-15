@@ -74,8 +74,7 @@ type WriteEnd = Result<Option<u64>, Diagnostic>;
 ///
 /// Dropping it stops the write. A job that has not begun its statements
 /// writes nothing, and a statement already running is interrupted, so DuckDB
-/// rolls it back. A drop between the job's last check and its statement's
-/// start misses both, so that write still reaches the database.
+/// rolls it back. A write whose statements have all run still commits.
 pub(super) struct PendingWrite {
     rx: UnboundedReceiver<WriteEnd>,
     cancel: Arc<AtomicBool>,
@@ -166,8 +165,8 @@ struct WriteJob {
 
 impl WriteJob {
     /// Read the rows, open the database, and write, answering how the write
-    /// ended, or `None` when the table stopped wanting the write before it
-    /// began.
+    /// ended, or `None` when the table stopped wanting the write by the time
+    /// the database opened.
     ///
     /// A file's text is read before the database opens, so a file that does
     /// not parse leaves the database as it was.
@@ -193,7 +192,6 @@ impl WriteJob {
         };
         *handle.lock().expect("write handle poisoned") = Some(Arc::clone(&database));
 
-        // FIXME: A cancel between the flag check and the statement's start does not stop the write.
         if cancel.load(Ordering::Relaxed) {
             return None;
         }
@@ -201,6 +199,7 @@ impl WriteJob {
             path: &self.database,
             into: &self.into,
             comment: self.comment.as_deref(),
+            cancelled: cancel,
         };
         Some(target.write(&*database, &fields, &rows))
     }
@@ -292,6 +291,9 @@ struct WriteTarget<'a> {
     path: &'a Path,
     into: &'a PendingInto,
     comment: Option<&'a str>,
+    /// The job's flag, which the write's statements read once an interrupt
+    /// would stop them.
+    cancelled: &'a AtomicBool,
 }
 
 impl WriteTarget<'_> {
@@ -304,6 +306,7 @@ impl WriteTarget<'_> {
             table: &self.into.table,
             mode: self.into.mode,
             comment: self.comment,
+            cancelled: Some(self.cancelled),
         };
         if let Some(select) = &self.into.select
             && Path::new(&*select.database) == self.path
@@ -775,17 +778,131 @@ fn refused(stoat: &mut Stoat, id: TableId, write: &PendingWrite, diagnostic: Dia
 
 #[cfg(test)]
 mod tests {
-    use super::{FileText, JobRows, created_text, reads, table_name};
+    use super::{
+        FileText, JobRows, PendingWrite, WriteJob, WriteKind, created_text, reads, table_name,
+    };
     use crate::{
         buffer::BufferId,
+        host::{Database, DuckError, DuckHost, MemoryDuckHost, RelationInfo, duckdb::ReadEvent},
         table::{SourceFormat, TableSource},
     };
     use std::{
+        ops::ControlFlow,
         path::{Path, PathBuf},
+        sync::{Arc, Mutex, atomic::AtomicBool},
         time::{Duration, UNIX_EPOCH},
     };
-    use stoat_kit::span::Span;
+    use stoat_kit::{
+        plan::{IntoMode, TableName},
+        run::{IntoSelect, PendingInto},
+        span::Span,
+    };
+    use stoat_scheduler::TestScheduler;
     use stoat_text::Rope;
+    use tokio::sync::Notify;
+
+    const DATABASE: &str = "/w/stoat.duckdb";
+
+    /// A DuckDB host whose databases drop the write in `pending` as the
+    /// write's job reads their relations, which it does after it checks its
+    /// flag and before its statements start.
+    struct DroppingHost {
+        duck: Arc<MemoryDuckHost>,
+        pending: Arc<Mutex<Option<PendingWrite>>>,
+    }
+
+    struct DroppingDatabase {
+        database: Arc<dyn Database>,
+        pending: Arc<Mutex<Option<PendingWrite>>>,
+    }
+
+    impl DuckHost for DroppingHost {
+        fn open(&self, path: &Path, create: bool) -> Result<Arc<dyn Database>, DuckError> {
+            Ok(Arc::new(DroppingDatabase {
+                database: self.duck.open(path, create)?,
+                pending: Arc::clone(&self.pending),
+            }))
+        }
+    }
+
+    impl Database for DroppingDatabase {
+        fn execute_unless(
+            &self,
+            statements: &[&str],
+            cancelled: &AtomicBool,
+        ) -> Result<(), DuckError> {
+            self.database.execute_unless(statements, cancelled)
+        }
+
+        fn relations(&self) -> Result<Vec<RelationInfo>, DuckError> {
+            let write = self.pending.lock().expect("pending write").take();
+            drop(write);
+            self.database.relations()
+        }
+
+        fn read(
+            &self,
+            sql: &str,
+            sink: &mut dyn FnMut(ReadEvent) -> ControlFlow<()>,
+        ) -> Result<(), DuckError> {
+            self.database.read(sql, sink)
+        }
+
+        fn interrupt(&self) {
+            self.database.interrupt();
+        }
+    }
+
+    /// Dropping a write as its job reads the database's relations, after the
+    /// job checked its flag and before the statements start, writes nothing,
+    /// though the interrupt the drop sends finds nothing running.
+    #[test]
+    fn a_drop_after_the_job_checks_its_flag_writes_nothing() {
+        let scheduler = Arc::new(TestScheduler::new());
+        scheduler.hold_blocking();
+        let duck = Arc::new(MemoryDuckHost::new());
+        let pending = Arc::new(Mutex::new(None));
+        let job = WriteJob {
+            duck: Arc::new(DroppingHost {
+                duck: Arc::clone(&duck),
+                pending: Arc::clone(&pending),
+            }),
+            database: PathBuf::from(DATABASE),
+            into: PendingInto {
+                table: TableName {
+                    schema: None,
+                    name: Arc::from("rev"),
+                },
+                mode: IntoMode::Create,
+                step: Span::new(0, 0),
+                select: Some(IntoSelect {
+                    database: Arc::from(DATABASE),
+                    sql: "SELECT 42 AS n".to_string(),
+                }),
+            },
+            comment: None,
+            rows: JobRows::Previewed {
+                fields: Vec::new(),
+                rows: Vec::new(),
+            },
+        };
+
+        let kind = WriteKind::Import {
+            file: String::new(),
+        };
+        let write = PendingWrite::start(&scheduler.executor(), job, &Arc::new(Notify::new()), kind);
+        *pending.lock().expect("pending write") = Some(write);
+        scheduler.run_held_blocking();
+
+        let tables = duck
+            .open(Path::new(DATABASE), false)
+            .and_then(|database| database.relations())
+            .map(|relations| relations.len());
+        assert_eq!(
+            (pending.lock().expect("pending write").is_none(), tables),
+            (true, Ok(0)),
+        );
+    }
 
     /// A table takes its file's name up to the first dot, lowercased, with a
     /// char outside ASCII letters, digits, and `_` made `_`, and a leading `_`

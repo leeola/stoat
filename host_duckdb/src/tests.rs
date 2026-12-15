@@ -6,7 +6,11 @@ use rust_decimal::Decimal;
 use std::{
     ops::ControlFlow,
     path::Path,
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
     thread::{self, JoinHandle},
     time::{Duration, Instant},
 };
@@ -806,6 +810,54 @@ fn interrupt_from_another_thread_ends_a_running_execute() {
             db.execute(&["SELEC 1"])
         ),
         (Err(DuckError::Interrupted), selec_rejected())
+    );
+}
+
+/// A flag set while an execute waits for its handle stops the statements,
+/// though the interrupt sent after it ends the read that holds the handle,
+/// and the next execute runs as usual.
+#[test]
+fn a_flag_set_while_an_execute_waits_stops_its_statements() {
+    let db = empty();
+    let (columns_seen, reading) = mpsc::channel();
+    let reader = thread::spawn({
+        let db = Arc::clone(&db);
+        move || {
+            db.read(ENDLESS_COUNT, &mut |_| {
+                let _ = columns_seen.send(());
+                ControlFlow::Continue(())
+            })
+        }
+    });
+    reading.recv().expect("the read hands out its columns");
+
+    let cancelled = Arc::new(AtomicBool::new(false));
+    let writer = thread::spawn({
+        let (db, cancelled) = (Arc::clone(&db), Arc::clone(&cancelled));
+        move || db.execute_unless(&["CREATE TABLE t (x INTEGER)"], &cancelled)
+    });
+    thread::sleep(Duration::from_millis(50));
+    cancelled.store(true, Ordering::SeqCst);
+    db.interrupt();
+
+    let ends = (
+        reader.join().expect("reader thread"),
+        writer.join().expect("writer thread"),
+    );
+    let next = db.execute(&["CREATE TABLE u (x INTEGER)"]);
+    let names: Vec<String> = db
+        .relations()
+        .expect("relations")
+        .into_iter()
+        .map(|info| info.name)
+        .collect();
+    assert_eq!(
+        (ends, next, names),
+        (
+            (Err(DuckError::Interrupted), Err(DuckError::Interrupted)),
+            Ok(()),
+            vec!["u".to_string()]
+        )
     );
 }
 

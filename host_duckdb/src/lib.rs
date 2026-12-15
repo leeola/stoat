@@ -25,7 +25,7 @@ use snafu::Snafu;
 use std::{
     ops::ControlFlow,
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{Arc, atomic::AtomicBool},
 };
 use stoat_kit::value::Value;
 pub use write::{TableWrite, WriteError, write_rows, write_select};
@@ -68,7 +68,20 @@ pub trait Database: Send + Sync {
     /// The first statement that fails rolls back every statement of the call
     /// and is the error. One entry may hold several statements separated by
     /// semicolons.
-    fn execute(&self, statements: &[&str]) -> Result<(), DuckError>;
+    fn execute(&self, statements: &[&str]) -> Result<(), DuckError> {
+        self.execute_unless(statements, &AtomicBool::new(false))
+    }
+
+    /// Run `statements` as [`Database::execute`] does, unless `cancelled` is
+    /// set by the time they would start.
+    ///
+    /// The flag is read once an interrupt of this handle would stop the
+    /// statements. A caller that sets the flag and then calls
+    /// [`Database::interrupt`] thus stops the run wherever the two land,
+    /// though an interrupt alone does nothing to a run that has yet to begin.
+    /// The call then answers [`DuckError::Interrupted`] and writes nothing,
+    /// unless every statement had already run.
+    fn execute_unless(&self, statements: &[&str], cancelled: &AtomicBool) -> Result<(), DuckError>;
 
     /// List the database's tables and views.
     ///
@@ -115,6 +128,9 @@ pub trait Database: Send + Sync {
     ///
     /// It never waits for the running statement, so another thread, or a
     /// read's own sink, may call it while a statement holds the handle.
+    ///
+    /// See also:
+    /// - [`Database::execute_unless`] to stop an execute that has yet to begin.
     fn interrupt(&self);
 }
 

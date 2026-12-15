@@ -229,8 +229,8 @@ impl Relation for Unpushed {
 }
 
 impl Database for Hooked {
-    fn execute(&self, statements: &[&str]) -> Result<(), DuckError> {
-        self.database.execute(statements)
+    fn execute_unless(&self, statements: &[&str], cancelled: &AtomicBool) -> Result<(), DuckError> {
+        self.database.execute_unless(statements, cancelled)
     }
 
     fn relations(&self) -> Result<Vec<RelationInfo>, DuckError> {

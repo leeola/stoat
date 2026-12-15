@@ -9,7 +9,10 @@ use std::{
     mem,
     ops::ControlFlow,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, MutexGuard, PoisonError},
+    sync::{
+        Arc, Mutex, MutexGuard, PoisonError,
+        atomic::{AtomicBool, Ordering},
+    },
     thread,
     time::Duration,
 };
@@ -243,7 +246,7 @@ impl Session {
 }
 
 impl Database for Session {
-    fn execute(&self, statements: &[&str]) -> Result<(), DuckError> {
+    fn execute_unless(&self, statements: &[&str], cancelled: &AtomicBool) -> Result<(), DuckError> {
         let conn = self.conn.lock().expect("duckdb session lock");
         self.interrupts.begin();
         let failed = |error: Error| self.failure(error);
@@ -253,7 +256,13 @@ impl Database for Session {
         // cannot be interrupted, and neither can the commit.
         let tx = conn.unchecked_transaction().map_err(failed)?;
         {
+            // The flag is read once the run is armed. A cancel whose interrupt
+            // came before `begin` was forgotten, but its flag was set first, so
+            // this read sees it. A cancel that lands later finds the run armed.
             let _armed = self.interrupts.arm()?;
+            if cancelled.load(Ordering::SeqCst) {
+                return Err(DuckError::Interrupted);
+            }
             for statement in statements {
                 tx.execute_batch(statement).map_err(failed)?;
             }

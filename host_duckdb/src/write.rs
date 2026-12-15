@@ -11,7 +11,7 @@
 //! keeps DuckDB's type.
 
 use crate::{BATCH_ROWS, Database, DuckError, RelationInfo, types::DuckType};
-use std::borrow::Borrow;
+use std::{borrow::Borrow, sync::atomic::AtomicBool};
 use stoat_kit::{
     diag::{Code, Diagnostic},
     plan::{IntoMode, TableName},
@@ -28,6 +28,14 @@ pub struct TableWrite<'a> {
     /// The note the written table carries, such as the file an import read its
     /// rows from.
     pub comment: Option<&'a str>,
+    /// A flag that stops the write once set, which the write reads as
+    /// [`Database::execute_unless`] does.
+    ///
+    /// A caller that sets it and then interrupts the database stops the write
+    /// wherever the two land, unless every statement had already run. A
+    /// stopped write ends as [`WriteError::Failed`] with
+    /// [`DuckError::Interrupted`].
+    pub cancelled: Option<&'a AtomicBool>,
 }
 
 /// Why [`write_rows`] wrote nothing.
@@ -215,12 +223,14 @@ fn commit(
     }
 
     let statements: Vec<&str> = statements.iter().map(String::as_str).collect();
-    database
-        .execute(&statements)
-        .map_err(|error| WriteError::Failed {
-            table: write.table.to_string(),
-            error,
-        })
+    let run = match write.cancelled {
+        Some(cancelled) => database.execute_unless(&statements, cancelled),
+        None => database.execute(&statements),
+    };
+    run.map_err(|error| WriteError::Failed {
+        table: write.table.to_string(),
+        error,
+    })
 }
 
 /// The table or view of `database` that `table` names.
