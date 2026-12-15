@@ -1169,6 +1169,44 @@ fn an_inlay_spliced_above_a_fold_leaves_it_folded() {
     assert_eq!(rows(&mut map), fresh(&shared), "and after a later edit");
 }
 
+/// Hints spliced at both ends of a fold in one splice keep the rows below
+/// the fold.
+///
+/// The rows rebuilt for the hint above the fold reach to the fold's last
+/// row, over the hint inside it, which opens two rows. The old rows they
+/// replace end two short of the new ones, and taking as many old rows as
+/// new ones swallows the row after the fold.
+#[test]
+fn hints_spliced_at_both_ends_of_a_fold_keep_the_rows_below_it() {
+    let text: String = (0..5).map(|i| format!("row{i} ab cd\n")).collect();
+    let mut map = create_display_map(&text);
+    map.fold(vec![Point::new(1, 6)..Point::new(3, 9)]);
+    map.snapshot();
+
+    let hints = {
+        let snapshot = map.buffer_snapshot();
+        let hint = |at: Point, bias: stoat_text::Bias, text: &str| {
+            let offset = snapshot.rope().point_to_offset(at);
+            (
+                snapshot.anchor_at(offset, bias),
+                text.to_string(),
+                InlayKind::Hint,
+            )
+        };
+        vec![
+            hint(Point::new(1, 4), stoat_text::Bias::Right, ":h"),
+            hint(Point::new(3, 0), stoat_text::Bias::Left, "\n\n "),
+        ]
+    };
+    map.splice_inlays(Vec::new(), hints);
+
+    let snapshot = map.snapshot();
+    let rows: Vec<String> = (0..snapshot.line_count())
+        .map(|row| snapshot.display_line(row))
+        .collect();
+    assert_eq!(rows, ["row0 ab cd", "row1:h a...d", "row4 ab cd", ""]);
+}
+
 /// A fold follows its text across an edit that removes a row above it
 /// without changing the buffer's length.
 ///

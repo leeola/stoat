@@ -1357,33 +1357,44 @@ fn sync_fold_incremental(
     // region, before a single row of it is rebuilt.
     //
     // The walk holds two positions, one in the old tree and one in what it has
-    // built, and relies on them naming the same place: the old text from the
-    // cursor to a region's old start is exactly the new text from what is built
-    // to that region's new start. Widening breaks that on its own, since an
-    // edit can reach back over rows its predecessor already rebuilt.
+    // built, and relies on them standing at the same place: the old text from
+    // the cursor to a region's old start is exactly the new text from what is
+    // built to that region's new start. Widening breaks that on its own, since
+    // an edit can reach back over rows its predecessor already rebuilt, and
+    // merging is what restores it.
     //
-    // Merging is what restores it. Pulling each range forward to the last row
-    // covered instead cannot, because two widened edits can meet in one
-    // coordinate space and not the other, and no single amount to move by
-    // satisfies both.
-    let regions = {
-        let mut regions: Vec<(Range<u32>, Range<u32>)> = Vec::new();
+    // A region takes shape in new rows, where the folds it widens to stand.
+    // Rows outside every region run one for one, so each bound goes back to
+    // old rows less the rows the edits before it added. Counting from an
+    // edit's own end instead goes wrong once widening reaches over the next
+    // edit, since the rows that edit added then sit inside the reach.
+    let regions: Vec<(Range<u32>, Range<u32>)> = {
+        let mut grown: Vec<(Range<u32>, i64, i64)> = Vec::new();
+        let mut growth = 0;
         for edit in inlay_edits {
             let new_rows = rows_covering_folds(resolved_folds, edit.new.clone());
-            let grew_start = edit.new.start - new_rows.start;
-            let grew_end = new_rows.end - edit.new.end;
-            let old_rows = edit.old.start.saturating_sub(grew_start)..edit.old.end + grew_end;
-            match regions.last_mut() {
-                Some((prev_old, prev_new))
-                    if old_rows.start <= prev_old.end || new_rows.start <= prev_new.end =>
-                {
-                    prev_old.end = prev_old.end.max(old_rows.end);
-                    prev_new.end = prev_new.end.max(new_rows.end);
+            let growth_before = growth;
+            growth +=
+                i64::from(edit.new.end - edit.new.start) - i64::from(edit.old.end - edit.old.start);
+            match grown.last_mut() {
+                Some((prev_rows, _, prev_growth)) if new_rows.start <= prev_rows.end => {
+                    prev_rows.end = prev_rows.end.max(new_rows.end);
+                    *prev_growth = growth;
                 },
-                _ => regions.push((old_rows, new_rows)),
+                _ => grown.push((new_rows, growth_before, growth)),
             }
         }
-        regions
+
+        let old_row = |new_row: u32, growth: i64| (i64::from(new_row) - growth) as u32;
+        grown
+            .into_iter()
+            .map(|(rows, before, through)| {
+                (
+                    old_row(rows.start, before)..old_row(rows.end, through),
+                    rows,
+                )
+            })
+            .collect()
     };
 
     for (index, (old_rows, new_rows)) in regions.iter().enumerate() {
