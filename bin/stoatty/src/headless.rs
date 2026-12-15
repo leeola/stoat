@@ -15,9 +15,9 @@ pub mod script;
 
 use crate::{
     app::{
-        DEFAULT_TITLE, Host, PtyEvent, State, apply_font_step, earliest, flush_due_sync_update,
-        grid_pixels, net_font_step, pty_sink, redraw, set_window_title, sync_row_anchor,
-        type_press, update_cell_pixels,
+        DEFAULT_TITLE, Host, MAX_AUX_WINDOWS, PtyEvent, State, apply_font_step, earliest,
+        flush_due_sync_update, grid_pixels, net_font_step, pty_sink, redraw, request_dirty_redraws,
+        set_window_title, sync_row_anchor, type_press, update_cell_pixels,
     },
     cli::VERSION_INFO,
     config::CursorAnimation,
@@ -43,6 +43,7 @@ use stoatty_protocol::{PROTOCOL_VERSION, command::IdentReply};
 use stoatty_render::gpu::{FontConfig, GpuContext, headless_gpu};
 use stoatty_term::{
     grid::{Grid, Rgb},
+    streams::WindowStreams,
     term::{TermEvent, Terminal},
     theme::Theme,
 };
@@ -208,12 +209,17 @@ impl HeadlessSession {
         );
 
         let (rows, cols) = gpu.grid_size();
-        let terminal = Arc::new(FairMutex::new(Terminal::new(rows, cols, scene.theme)));
-        update_cell_pixels(&terminal, scene.font_size, scene.terminal_font_size, scale);
-        sync_row_anchor(&terminal, gpu.grid_layout());
+        let mut terminal = Terminal::new(rows, cols, scene.theme);
+        update_cell_pixels(
+            &mut terminal,
+            scene.font_size,
+            scene.terminal_font_size,
+            scale,
+        );
+        sync_row_anchor(&mut terminal, gpu.grid_layout());
         // Answered with an empty log id when this process names none, so a
         // child that asks who its terminal is still gets an answer.
-        terminal.lock().set_ident(IdentReply {
+        terminal.set_ident(IdentReply {
             pid: std::process::id(),
             log_id: ident::get()
                 .map(|current| current.id.to_string())
@@ -223,6 +229,11 @@ impl HeadlessSession {
             protocol: PROTOCOL_VERSION,
             scale: 0,
         });
+        let streams = Arc::new(FairMutex::new(WindowStreams::new(
+            terminal,
+            scene.theme,
+            MAX_AUX_WINDOWS,
+        )));
 
         let dirty = Arc::new(AtomicBool::new(false));
         let sync_pending = Arc::new(AtomicBool::new(false));
@@ -251,7 +262,7 @@ impl HeadlessSession {
                         let _ = wake.send(event);
                     }
                 },
-                terminal.clone(),
+                streams.clone(),
                 dirty.clone(),
                 sync_pending.clone(),
                 ingest_at.clone(),
@@ -277,7 +288,7 @@ impl HeadlessSession {
                 Grid::new(rows, cols),
                 scene.scale_factor,
             ),
-            terminal,
+            streams,
             pty,
             dirty,
             sync_pending,
@@ -376,7 +387,7 @@ impl HeadlessSession {
             let seen = self.redraws_seen;
             let idle_before = self.state.pty.child_idle();
             self.pump(Instant::now() + hold)?;
-            let background = self.state.terminal.lock().default_background();
+            let background = self.state.streams.lock().primary.default_background();
             let at_rest = idle_before
                 && shows_content(&self.state.primary.grid, background)
                 && self.redraws_seen == seen
@@ -478,7 +489,7 @@ impl HeadlessSession {
                 .map_or_else(Instant::now, |tick| tick + FRAME_TICK)
         });
         let sync = match self.state.sync_pending.load(Ordering::Relaxed) {
-            true => self.state.terminal.lock().sync_deadline(),
+            true => self.state.streams.lock().sync_deadline(),
             false => None,
         };
         let wake = earliest(
@@ -498,7 +509,7 @@ impl HeadlessSession {
                 // Cleared before the request, so a chunk parsed during this
                 // cycle arms the next wakeup.
                 self.state.dirty.store(false, Ordering::Relaxed);
-                self.host.request_redraw();
+                request_dirty_redraws(&mut self.state);
                 self.redraws_seen += 1;
             },
             PtyEvent::Term(events) => self.handle_events(events),
@@ -530,7 +541,6 @@ impl HeadlessSession {
             }
             if deadline.is_none() {
                 self.state.sync_pending.store(false, Ordering::Relaxed);
-                self.host.request_redraw();
             }
         }
 
@@ -724,6 +734,27 @@ mod tests {
                 usize::from(width) * usize::from(height) * 4,
             ),
             "a resized session reads back at the new size",
+        );
+    }
+
+    /// A synchronized update the child never ends is flushed once its timeout
+    /// passes, and the screen comes to rest after it.
+    ///
+    /// The reader holds the update's bytes back and wakes nothing, so only the
+    /// session's own flush at the deadline ends the update. The `a` ahead of it
+    /// is the content a settle waits for.
+    #[test]
+    fn a_synchronized_update_left_open_is_flushed_at_its_timeout() {
+        let dir = tempfile::tempdir().expect("a scratch working directory");
+        let mut session = spawn(shell_scene("printf 'a\\033[?2026hx'; sleep 60", dir.path()));
+
+        session
+            .wait_settled(Duration::from_millis(100), Duration::from_secs(10))
+            .expect("the screen comes to rest");
+        assert_eq!(
+            session.state.streams.lock().sync_deadline(),
+            None,
+            "no update still buffers",
         );
     }
 

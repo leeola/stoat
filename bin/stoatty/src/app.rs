@@ -1,7 +1,8 @@
 //! The winit application: owns the window, the PTY shell, and the event loop.
 //!
-//! The reader thread parses shell output into a [`Terminal`] it shares with the
-//! main thread behind a [`FairMutex`], then wakes the loop with a [`PtyEvent`].
+//! The reader thread parses shell output into a [`WindowStreams`], a
+//! [`Terminal`] for each window, which it shares with the main thread behind a
+//! [`FairMutex`], then wakes the loop with a [`PtyEvent`].
 //! The main thread projects the parsed screen onto a [`Grid`] and drives
 //! [`stoatty_render`] to draw it, so a flood of output never blocks input
 //! handling on the main thread. This is the windowing boundary: the window lives
@@ -68,6 +69,7 @@ use stoatty_render::{
 use stoatty_term::{
     NON_PANE_POOL_BASE,
     grid::{Grid, PoolKind, PoolRegion, Rgb},
+    streams::WindowStreams,
     term::{Damage, PoolView, TermEvent, Terminal},
     theme::Theme,
 };
@@ -125,7 +127,7 @@ const CHILD_OUTPUT_TAIL_CAP: usize = 2048;
 /// ceiling a single crafted file catted to the terminal buries the desktop.
 /// Detached panes are a handful in practice, so the limit costs a real session
 /// nothing.
-const MAX_AUX_WINDOWS: usize = 8;
+pub(crate) const MAX_AUX_WINDOWS: usize = 8;
 
 /// Open the stoatty window running the launch command, or the resolved stoat
 /// editor when none is given, at the winit default window size.
@@ -644,15 +646,21 @@ pub(crate) struct State {
     /// Process-start instant, taken once when the first frame is presented to
     /// log the total cold-start time. `None` after that first frame.
     first_frame_start: Option<Instant>,
-    /// The parsed screen, shared with the reader thread that advances it. The
-    /// [`FairMutex`] lets the main thread lock it to project while the reader
-    /// locks it to parse, neither starving the other under heavy output.
-    pub(crate) terminal: Arc<FairMutex<Terminal>>,
+    /// The parsed screens of the primary and of each Extended Window, shared
+    /// with the reader thread that advances them.
+    ///
+    /// The frame path reads each screen's terminal from here. The [`FairMutex`]
+    /// lets the main thread lock it to project while the reader locks it to
+    /// parse, neither starving the other under heavy output.
+    pub(crate) streams: Arc<FairMutex<WindowStreams>>,
     /// Set by the reader when it parses output not yet redrawn, cleared when the
     /// main thread services a [`PtyEvent::Redraw`]. The reader sends a redraw
     /// wakeup only on the clean-to-dirty edge, so a flood of chunks coalesces
     /// into one wakeup per render cycle instead of one per chunk.
     pub(crate) dirty: Arc<AtomicBool>,
+    /// The windows [`request_dirty_redraws`] last drained from
+    /// [`Self::streams`], kept between drains so a drain allocates nothing.
+    dirty_scratch: Vec<u32>,
     /// When the reader last set [`Self::dirty`] from clean, as nanoseconds
     /// since [`Self::ingest_epoch`]. Zero means no wakeup is outstanding.
     ///
@@ -774,7 +782,7 @@ impl State {
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn new(
         primary: Screen,
-        terminal: Arc<FairMutex<Terminal>>,
+        streams: Arc<FairMutex<WindowStreams>>,
         pty: Pty,
         dirty: Arc<AtomicBool>,
         sync_pending: Arc<AtomicBool>,
@@ -793,8 +801,9 @@ impl State {
             primary,
             last_title: None,
             first_frame_start: Some(start),
-            terminal,
+            streams,
             dirty,
+            dirty_scratch: Vec::new(),
             ingest_at,
             ingest_epoch,
             sync_pending,
@@ -935,17 +944,15 @@ impl ApplicationHandler<PtyEvent> for App {
             self.font_size,
             scale_factor as f32,
         );
-        let terminal = Arc::new(FairMutex::new(Terminal::new(
-            spawn_rows, spawn_cols, self.theme,
-        )));
+        let mut terminal = Terminal::new(spawn_rows, spawn_cols, self.theme);
         update_cell_pixels(
-            &terminal,
+            &mut terminal,
             self.font_size,
             self.terminal_font_size,
             scale_factor as f32,
         );
         sync_row_anchor(
-            &terminal,
+            &mut terminal,
             render::grid_layout(
                 size.width.max(1),
                 size.height.max(1),
@@ -954,17 +961,20 @@ impl ApplicationHandler<PtyEvent> for App {
             ),
         );
         if let Some(ident) = stoat_log::ident::get() {
-            terminal
-                .lock()
-                .set_ident(stoatty_protocol::command::IdentReply {
-                    pid: std::process::id(),
-                    log_id: ident.id.to_string(),
-                    hostname: stoat_log::ident::hostname(),
-                    version: crate::cli::VERSION_INFO.to_string(),
-                    protocol: stoatty_protocol::PROTOCOL_VERSION,
-                    scale: 0,
-                });
+            terminal.set_ident(stoatty_protocol::command::IdentReply {
+                pid: std::process::id(),
+                log_id: ident.id.to_string(),
+                hostname: stoat_log::ident::hostname(),
+                version: crate::cli::VERSION_INFO.to_string(),
+                protocol: stoatty_protocol::PROTOCOL_VERSION,
+                scale: 0,
+            });
         }
+        let streams = Arc::new(FairMutex::new(WindowStreams::new(
+            terminal,
+            self.theme,
+            MAX_AUX_WINDOWS,
+        )));
         let dirty = Arc::new(AtomicBool::new(false));
         let sync_pending = Arc::new(AtomicBool::new(false));
         let ingest_at = Arc::new(AtomicU64::new(0));
@@ -1000,7 +1010,7 @@ impl ApplicationHandler<PtyEvent> for App {
                         let _ = proxy.send_event(event);
                     }
                 },
-                terminal.clone(),
+                streams.clone(),
                 dirty.clone(),
                 sync_pending.clone(),
                 ingest_at.clone(),
@@ -1045,7 +1055,7 @@ impl ApplicationHandler<PtyEvent> for App {
         if (rows, cols) != (spawn_rows, spawn_cols) {
             let (pixel_width, pixel_height) =
                 grid_pixels(self.font_size, scale_factor as f32, rows, cols);
-            terminal.lock().resize(rows, cols);
+            streams.lock().primary.resize(rows, cols);
             let _ = pty.resize(rows as u16, cols as u16, pixel_width, pixel_height);
             tracing::info!(
                 spawned = ?(spawn_rows, spawn_cols),
@@ -1073,7 +1083,7 @@ impl ApplicationHandler<PtyEvent> for App {
         window.request_redraw();
         let state = State::new(
             Screen::new(PRIMARY_WINDOW, window, gpu, grid, scale_factor),
-            terminal,
+            streams,
             pty,
             dirty,
             sync_pending,
@@ -1115,7 +1125,7 @@ impl ApplicationHandler<PtyEvent> for App {
                 // Clear before requesting so a chunk parsed during this cycle
                 // re-arms the next wakeup; the redraw projects the latest state.
                 state.dirty.store(false, Ordering::Relaxed);
-                state.primary.window.request_redraw();
+                request_dirty_redraws(state);
             },
             PtyEvent::Term(mut events) => {
                 // The reload runs before the rest, so an aux window opened in
@@ -1274,7 +1284,6 @@ impl ApplicationHandler<PtyEvent> for App {
 
         if deadline.is_none() {
             state.sync_pending.store(false, Ordering::Relaxed);
-            state.primary.window.request_redraw();
         }
         let aux_wake = state
             .aux
@@ -1326,7 +1335,7 @@ impl ApplicationHandler<PtyEvent> for App {
                             .unwrap_or(EASE_BASELINE_FRAME);
                         aux.last_redraw = Some(now);
                         let (font_size, scale) = (aux.font_size, aux.scale_factor);
-                        if redraw_aux(aux, &state.terminal, font_size, scale, dt) {
+                        if redraw_aux(aux, &state.streams, font_size, scale, dt) {
                             aux.window.request_redraw();
                         }
                     }
@@ -1544,7 +1553,7 @@ impl ApplicationHandler<PtyEvent> for App {
                 tracing::info!(scale_factor, "scale factor changed");
                 apply_scale_change(
                     &mut state.primary,
-                    &state.terminal,
+                    &state.streams,
                     scale_factor,
                     state.font_size,
                     state.terminal_font_size,
@@ -1653,7 +1662,7 @@ impl ApplicationHandler<PtyEvent> for App {
                     // succeeds, so encode_key never sends a stray "v".
                     if let Some(text) = pasted {
                         Input {
-                            terminal: &state.terminal,
+                            streams: &state.streams,
                             pty: &mut state.pty,
                         }
                         .paste(&text);
@@ -1668,7 +1677,7 @@ impl ApplicationHandler<PtyEvent> for App {
                 if clip_combo && is_copy_key {
                     // Re-copy the live selection, keeping it highlighted. An empty
                     // selection falls through so a bare Ctrl-C still SIGINTs.
-                    if let Some(text) = selection_copy_text(&state.terminal) {
+                    if let Some(text) = selection_copy_text(&state.streams) {
                         copy_to_clipboard(state, text);
                         return;
                     }
@@ -1721,7 +1730,7 @@ impl ApplicationHandler<PtyEvent> for App {
                 let lines = wheel_lines(delta, &mut state.primary.wheel_pixels, cell_height);
                 if lines != 0 {
                     let moved = Input {
-                        terminal: &state.terminal,
+                        streams: &state.streams,
                         pty: &mut state.pty,
                     }
                     .wheel(
@@ -1765,7 +1774,7 @@ impl ApplicationHandler<PtyEvent> for App {
                         || state.primary.pointer_side_right != previous_side
                     {
                         let (col, row) = state.primary.pointer_cell;
-                        state.terminal.lock().update_selection(
+                        state.streams.lock().primary.update_selection(
                             row,
                             col,
                             state.primary.pointer_side_right,
@@ -1823,7 +1832,7 @@ impl ApplicationHandler<PtyEvent> for App {
                 }
 
                 Input {
-                    terminal: &state.terminal,
+                    streams: &state.streams,
                     pty: &mut state.pty,
                 }
                 .motion(
@@ -1864,7 +1873,7 @@ impl ApplicationHandler<PtyEvent> for App {
                 let pressed = element_state == ElementState::Pressed;
                 state.primary.pressed_button = pressed.then_some(code);
                 let sgr = {
-                    let terminal = state.terminal.lock();
+                    let terminal = &state.streams.lock().primary;
                     terminal.mouse_mode() && terminal.sgr_mouse()
                 };
 
@@ -1911,7 +1920,7 @@ impl ApplicationHandler<PtyEvent> for App {
                 if code == 0 && (!sgr || state.modifiers.shift_key()) {
                     let (col, row) = state.primary.pointer_cell;
                     if pressed {
-                        state.terminal.lock().start_selection(
+                        state.streams.lock().primary.start_selection(
                             row,
                             col,
                             state.primary.pointer_side_right,
@@ -1923,7 +1932,7 @@ impl ApplicationHandler<PtyEvent> for App {
                         // Cmd-C can re-copy and the highlight does not flash away.
                         // It is cleared on supersession by a new drag, typing, or
                         // a paste.
-                        if let Some(text) = selection_copy_text(&state.terminal) {
+                        if let Some(text) = selection_copy_text(&state.streams) {
                             copy_to_clipboard(state, text);
                         }
                     }
@@ -1981,7 +1990,7 @@ impl ApplicationHandler<PtyEvent> for App {
     }
 }
 
-/// Build the sink that parses a child's output into `terminal` on the reader
+/// Build the sink that parses a child's output into `streams` on the reader
 /// thread, for [`Pty::spawn`].
 ///
 /// `wake` carries each thing the main thread acts on. These are a redraw on
@@ -1995,7 +2004,7 @@ impl ApplicationHandler<PtyEvent> for App {
 /// which tells the main thread to drive its timeout flush.
 pub(crate) fn pty_sink(
     wake: impl Fn(PtyEvent) + Send + 'static,
-    terminal: Arc<FairMutex<Terminal>>,
+    streams: Arc<FairMutex<WindowStreams>>,
     dirty: Arc<AtomicBool>,
     sync_pending: Arc<AtomicBool>,
     ingest_at: Arc<AtomicU64>,
@@ -2013,10 +2022,10 @@ pub(crate) fn pty_sink(
                 // child. Better to leave the bytes with the reader and
                 // take them once the frame is out.
                 let (redraw, responses, events) = {
-                    let Some(mut terminal) = (if may_refuse {
-                        terminal.try_lock_unfair()
+                    let Some(mut streams) = (if may_refuse {
+                        streams.try_lock_unfair()
                     } else {
-                        Some(terminal.lock())
+                        Some(streams.lock())
                     }) else {
                         return false;
                     };
@@ -2025,11 +2034,11 @@ pub(crate) fn pty_sink(
                     // ones come back and would otherwise land twice.
                     pty::push_tail(&mut tail, bytes, CHILD_OUTPUT_TAIL_CAP);
 
-                    let redraw = terminal.advance(bytes);
+                    let redraw = streams.advance(bytes);
                     // A buffering synchronized update needs the main
                     // thread to arm and drive its timeout flush.
-                    sync_pending.store(terminal.sync_deadline().is_some(), Ordering::Relaxed);
-                    (redraw, terminal.take_responses(), terminal.take_events())
+                    sync_pending.store(streams.sync_deadline().is_some(), Ordering::Relaxed);
+                    (redraw, streams.take_responses(), streams.take_events())
                 };
                 // Written from here rather than posted to the main
                 // thread, which the parse would then wait on for every
@@ -2065,28 +2074,23 @@ pub(crate) fn pty_sink(
     }
 }
 
-/// Flush a buffered DEC 2026 synchronized update whose timeout has passed.
+/// Flush every buffered DEC 2026 synchronized update whose timeout has passed.
 ///
-/// Returns the deadline still pending, `None` once the update has flushed or
-/// when the parser held none back, and the terminal events the flushed bytes
-/// raised, for the caller to handle. The host replies those bytes owe go to the child
-/// here.
+/// Returns the earliest deadline still pending, `None` once no terminal holds
+/// an update back, and the terminal events the flushed bytes raised, for the
+/// caller to handle. The host replies those bytes owe go to the child here, and
+/// each window a flush changed is asked for a frame.
 pub(crate) fn flush_due_sync_update(state: &mut State) -> (Option<Instant>, Vec<TermEvent>) {
     // Flushing a synchronized update dispatches its buffered bytes, which
     // can carry host queries and notifications the parse held back, so
     // drain both alongside the flush rather than losing them.
     let (deadline, drained) = {
-        let mut terminal = state.terminal.lock();
-        match terminal.sync_deadline() {
-            Some(deadline) if deadline <= Instant::now() => {
-                terminal.flush_synchronized_update();
-                (
-                    None,
-                    Some((terminal.take_responses(), terminal.take_events())),
-                )
-            },
-            other => (other, None),
-        }
+        let mut streams = state.streams.lock();
+        let flushed = streams.flush_due(Instant::now());
+        (
+            streams.sync_deadline(),
+            flushed.then(|| (streams.take_responses(), streams.take_events())),
+        )
     };
 
     let Some((responses, events)) = drained else {
@@ -2095,7 +2099,23 @@ pub(crate) fn flush_due_sync_update(state: &mut State) -> (Option<Instant>, Vec<
     if !responses.is_empty() {
         let _ = state.pty.write(&responses);
     }
+    request_dirty_redraws(state);
     (deadline, events)
+}
+
+/// Ask for a frame from each window whose screen changed since the last call.
+///
+/// A window is dirty when bytes routed to it changed what it shows. The primary
+/// is window 0, and an id no open window carries asks for nothing.
+pub(crate) fn request_dirty_redraws(state: &mut State) {
+    state.streams.lock().dirty_windows(&mut state.dirty_scratch);
+    for &window in &state.dirty_scratch {
+        if window == PRIMARY_WINDOW {
+            state.primary.window.request_redraw();
+        } else if let Some(aux) = state.aux.iter().find(|aux| aux.id == window) {
+            aux.window.request_redraw();
+        }
+    }
 }
 
 /// Record both physical cell pixel sizes in the terminal.
@@ -2110,7 +2130,7 @@ pub(crate) fn flush_due_sync_update(state: &mut State) -> (Option<Instant>, Vec<
 /// The display scale goes in too, in thousandths, so each ident reply states
 /// the ratio of a logical px to a physical one that these cells are drawn at.
 pub(crate) fn update_cell_pixels(
-    terminal: &FairMutex<Terminal>,
+    terminal: &mut Terminal,
     font_size: u32,
     terminal_font_size: u32,
     scale_factor: f32,
@@ -2119,7 +2139,6 @@ pub(crate) fn update_cell_pixels(
     let ([width, height], [terminal_width, terminal_height]) =
         (pixels(font_size), pixels(terminal_font_size));
 
-    let mut terminal = terminal.lock();
     terminal.set_cell_pixels(width, height);
     terminal.set_terminal_cell_pixels(terminal_width, terminal_height);
     terminal.set_display_scale((scale_factor * 1000.0).round() as u32);
@@ -2134,12 +2153,10 @@ pub(crate) fn update_cell_pixels(
 ///
 /// Re-run whenever the surface size or the editor cell size changes, since
 /// both move the last row.
-pub(crate) fn sync_row_anchor(terminal: &FairMutex<Terminal>, layout: GridLayout) {
+pub(crate) fn sync_row_anchor(terminal: &mut Terminal, layout: GridLayout) {
     // The surface height and the cell height are whole pixels, so
     // `bottom_row_y` is too and the cast drops nothing.
-    terminal
-        .lock()
-        .set_row_anchor(layout.bottom_row_y as u32, layout.rows.saturating_sub(1));
+    terminal.set_row_anchor(layout.bottom_row_y as u32, layout.rows.saturating_sub(1));
 }
 
 /// The text area's pixel extent, which the pty reports so an image client can
@@ -2235,7 +2252,7 @@ pub(crate) fn apply_font_step(state: &mut State, delta: i32) {
     state.terminal_font_size = stepped_font_size(state.terminal_font_size, delta);
     let (rows, cols) = refit_screen_cells(
         &mut state.primary,
-        &state.terminal,
+        &state.streams,
         font_size,
         state.terminal_font_size,
     );
@@ -2251,39 +2268,47 @@ pub(crate) fn apply_font_step(state: &mut State, delta: i32) {
 
 /// Re-derive one screen's cells at `font_size` and the screen's own scale.
 ///
-/// The surface keeps its size, so `terminal` is fitted to the grid the surface
-/// then holds, answered as `(rows, cols)`. Whatever else sizes itself by that
-/// grid, such as the primary's PTY, is the caller's to tell.
+/// The surface keeps its size, so the terminal in `streams` that carries the
+/// screen's id is fitted to the grid the surface then holds, answered as
+/// `(rows, cols)`. A screen whose window has no terminal, because the stream
+/// closed it first, refits its surface alone. Whatever else sizes itself by
+/// that grid, such as the primary's PTY, is the caller's to tell.
 fn refit_screen_cells(
     screen: &mut Screen,
-    terminal: &FairMutex<Terminal>,
+    streams: &FairMutex<WindowStreams>,
     font_size: u32,
     terminal_font_size: u32,
 ) -> (usize, usize) {
     let scale = screen.scale_factor as f32;
     screen.gpu.set_font_size(font_size, scale);
-    update_cell_pixels(terminal, font_size, terminal_font_size, scale);
-    sync_row_anchor(terminal, screen.gpu.grid_layout());
 
     let (rows, cols) = screen.gpu.grid_size();
-    terminal.lock().resize(rows, cols);
+    if let Some(terminal) = streams.lock().terminal_mut(screen.id) {
+        update_cell_pixels(terminal, font_size, terminal_font_size, scale);
+        sync_row_anchor(terminal, screen.gpu.grid_layout());
+        terminal.resize(rows, cols);
+    }
     (rows, cols)
 }
 
 /// Re-derive one screen's cells for the display density its window moved to.
 ///
-/// The cells take the process font sizes at `scale_factor`. The grid is fitted
-/// by the next frame, which re-fits it to the surface the window already has.
+/// The cells take the process font sizes at `scale_factor`, and so does the
+/// terminal in `streams` that carries the screen's id, when one does. The grid
+/// is fitted by the next frame, which re-fits it to the surface the window
+/// already has.
 fn apply_scale_change(
     screen: &mut Screen,
-    terminal: &FairMutex<Terminal>,
+    streams: &FairMutex<WindowStreams>,
     scale_factor: f64,
     font_size: u32,
     terminal_font_size: u32,
 ) {
     screen.scale_factor = scale_factor;
     screen.gpu.set_font_size(font_size, scale_factor as f32);
-    update_cell_pixels(terminal, font_size, terminal_font_size, scale_factor as f32);
+    if let Some(terminal) = streams.lock().terminal_mut(screen.id) {
+        update_cell_pixels(terminal, font_size, terminal_font_size, scale_factor as f32);
+    }
 
     // The cell metrics moved with the new density, so the grid has
     // to be re-derived even though the surface has not changed
@@ -2314,7 +2339,7 @@ fn send_key(state: &mut State, event: &KeyEvent, kind: KeyEventKind) {
     // A guard taken in the `if let` scrutinee stays alive through
     // the body, where `Input::key` locks again and deadlocks.
     let (app_cursor, keyboard) = {
-        let terminal = state.terminal.lock();
+        let terminal = &state.streams.lock().primary;
         (terminal.app_cursor(), terminal.keyboard_modes())
     };
     let unmodified = event.key_without_modifiers();
@@ -2333,7 +2358,7 @@ fn send_key(state: &mut State, event: &KeyEvent, kind: KeyEventKind) {
             let _ = state.pty.write(&bytes);
         } else {
             Input {
-                terminal: &state.terminal,
+                streams: &state.streams,
                 pty: &mut state.pty,
             }
             .key(&bytes);
@@ -2350,12 +2375,12 @@ pub(crate) fn type_press(state: &mut State, press: &KeyPress<'_>, mods: Modifier
     // A guard taken in the `if let` scrutinee stays alive through
     // the body, where `Input::key` locks again and deadlocks.
     let (app_cursor, keyboard) = {
-        let terminal = state.terminal.lock();
+        let terminal = &state.streams.lock().primary;
         (terminal.app_cursor(), terminal.keyboard_modes())
     };
     if let Some(bytes) = encode_key(press, mods, app_cursor, keyboard) {
         Input {
-            terminal: &state.terminal,
+            streams: &state.streams,
             pty: &mut state.pty,
         }
         .key(&bytes);
@@ -2382,7 +2407,7 @@ impl PtyWrite for Pty {
 /// what they do lives here instead, where a test can call it with a terminal it
 /// built and a writer it can read back.
 pub(crate) struct Input<'a, W: PtyWrite> {
-    terminal: &'a FairMutex<Terminal>,
+    streams: &'a FairMutex<WindowStreams>,
     pty: &'a mut W,
 }
 
@@ -2394,7 +2419,7 @@ impl<W: PtyWrite> Input<'_, W> {
     /// thread wants is not held across a syscall.
     pub(crate) fn key(&mut self, bytes: &[u8]) {
         {
-            let mut terminal = self.terminal.lock();
+            let terminal = &mut self.streams.lock().primary;
             terminal.clear_selection();
             terminal.scroll_to_bottom();
         }
@@ -2415,7 +2440,7 @@ impl<W: PtyWrite> Input<'_, W> {
         // Snapshot the routing modes under one lock so the branch below reads a
         // consistent terminal state.
         let (mouse_report, alternate_scroll) = {
-            let terminal = self.terminal.lock();
+            let terminal = &self.streams.lock().primary;
             (
                 terminal.mouse_mode() && terminal.sgr_mouse(),
                 terminal.is_alt_screen() && terminal.alternate_scroll(),
@@ -2436,7 +2461,7 @@ impl<W: PtyWrite> Input<'_, W> {
         // actually shifted the viewport, which is an idiomatic multiple of the
         // wheel's delta until the history edge clamps it. The render loop eases
         // the visual position toward it, so the motion lands cell-aligned.
-        let mut terminal = self.terminal.lock();
+        let terminal = &mut self.streams.lock().primary;
         let before = terminal.display_offset() as i32;
         terminal.scroll_display(lines * SCROLLBACK_SCROLL_MULTIPLIER);
         Some(terminal.display_offset() as i32 - before)
@@ -2453,7 +2478,7 @@ impl<W: PtyWrite> Input<'_, W> {
         // Snapshot the routing modes under one lock, matching the wheel path,
         // so the decision reads a consistent terminal state.
         let (sgr, drag, motion) = {
-            let terminal = self.terminal.lock();
+            let terminal = &self.streams.lock().primary;
             (
                 terminal.mouse_mode() && terminal.sgr_mouse(),
                 terminal.mouse_drag(),
@@ -2474,7 +2499,7 @@ impl<W: PtyWrite> Input<'_, W> {
     /// it, resetting the view the way typing does.
     fn paste(&mut self, text: &str) {
         let bracketed = {
-            let mut terminal = self.terminal.lock();
+            let terminal = &mut self.streams.lock().primary;
             terminal.clear_selection();
             terminal.scroll_to_bottom();
             terminal.bracketed_paste()
@@ -2709,7 +2734,7 @@ fn apply_config_reload(
 
     *theme = config.resolve_theme();
     theme_name.clone_from(&config.theme);
-    state.terminal.lock().set_theme(*theme);
+    state.streams.lock().set_theme(*theme);
     state
         .primary
         .gpu
@@ -2724,7 +2749,7 @@ fn apply_config_reload(
         // grid size and resize the rest to match, as the font-zoom path does.
         let (rows, cols) = refit_screen_cells(
             &mut state.primary,
-            &state.terminal,
+            &state.streams,
             state.font_size,
             state.terminal_font_size,
         );
@@ -2740,7 +2765,7 @@ fn apply_config_reload(
     } else if terminal_font_moved {
         // A GPU font reset would clear both shape caches for an editor size that did not move.
         update_cell_pixels(
-            &state.terminal,
+            &mut state.streams.lock().primary,
             state.font_size,
             state.terminal_font_size,
             state.primary.scale_factor as f32,
@@ -3149,7 +3174,7 @@ pub(crate) fn redraw(state: &mut State, window: u32) {
     // A Resized event asks for this frame, and winit delivers the request
     // before the batch ends, so fitting here is what keeps the frame from
     // going out against the surface the resize was meant to replace.
-    apply_primary_resize(screen, &state.terminal, &state.pty, state.font_size);
+    apply_primary_resize(screen, &state.streams, &state.pty, state.font_size);
 
     // The first redraw drives the first present, so report the total
     // cold-start time once, then never again.
@@ -3188,14 +3213,14 @@ pub(crate) fn redraw(state: &mut State, window: u32) {
         glided,
         clear_colors,
     } = {
-        let mut terminal = state.terminal.lock();
+        let terminal = &mut state.streams.lock().primary;
         // Last frame's row flags, back before anything asks for
         // this frame's.
         for spare in screen.damage_spares.drain(..) {
             terminal.recycle_damage(spare);
         }
         project_frame(
-            &mut terminal,
+            terminal,
             &mut screen.grid,
             &mut screen.pool_frame,
             force_full,
@@ -3304,7 +3329,7 @@ pub(crate) fn redraw(state: &mut State, window: u32) {
 
             let mut sb_damage = Damage::Partial(Vec::new());
             if rebuild {
-                let mut terminal = state.terminal.lock();
+                let terminal = &mut state.streams.lock().primary;
                 terminal.project_scrollback(
                     &mut screen.scrollback_grid,
                     screen.scrollback_visual,
@@ -3712,7 +3737,7 @@ fn pool_cell_height(kind: PoolKind, ch: f32) -> f32 {
 /// is still building.
 fn redraw_aux(
     aux: &mut AuxWindow,
-    terminal: &FairMutex<Terminal>,
+    streams: &FairMutex<WindowStreams>,
     font_size: u32,
     scale: f32,
     dt: Duration,
@@ -3740,7 +3765,7 @@ fn redraw_aux(
     // What the base compose changed, when one ran at all.
     let mut composed = None;
     {
-        let mut terminal = terminal.lock();
+        let terminal = &mut streams.lock().primary;
         // The aux clear follows the terminal's default background for the same
         // reason the primary one does, so an OSC 11 override reaches the gutter
         // of every window rather than only the first.
@@ -3768,7 +3793,7 @@ fn redraw_aux(
                 anim.restart(pool);
             }
             let reposition = terminal.take_reposition(pool.id);
-            match advance_pool_glide(anim, pool, &terminal, reposition, dt) {
+            match advance_pool_glide(anim, pool, terminal, reposition, dt) {
                 PoolStep::Settled => {},
                 PoolStep::Degraded => easing = true,
                 PoolStep::Gliding(tile) => {
@@ -3800,7 +3825,7 @@ fn redraw_aux(
             aux.last_geometry = Some(geometry);
             aux.last_content = Some(content);
             compose_aux_grid(
-                &terminal,
+                terminal,
                 &pools,
                 &mut aux.grid,
                 &mut aux.scratch,
@@ -4140,7 +4165,7 @@ pub(crate) fn earliest(a: Option<Instant>, b: Option<Instant>) -> Option<Instant
 /// Reads the routing mode under one lock, the same read [`Input::wheel`] takes
 /// before it decides where a notch goes.
 fn mouse_reporting(state: &State) -> bool {
-    let terminal = state.terminal.lock();
+    let terminal = &state.streams.lock().primary;
     terminal.mouse_mode() && terminal.sgr_mouse()
 }
 
@@ -4249,7 +4274,7 @@ fn pool_grid_reports(
 fn apply_pending_resizes(state: &mut State) {
     apply_primary_resize(
         &mut state.primary,
-        &state.terminal,
+        &state.streams,
         &state.pty,
         state.font_size,
     );
@@ -4273,11 +4298,11 @@ fn apply_pending_resizes(state: &mut State) {
 /// window actually has.
 fn apply_primary_resize(
     screen: &mut Screen,
-    terminal: &FairMutex<Terminal>,
+    streams: &FairMutex<WindowStreams>,
     pty: &Pty,
     font_size: u32,
 ) {
-    let Some((rows, cols)) = fit_screen(screen, terminal) else {
+    let Some((rows, cols)) = fit_screen(screen, streams) else {
         return;
     };
     let (pixel_width, pixel_height) =
@@ -4285,20 +4310,23 @@ fn apply_primary_resize(
     let _ = pty.resize(rows as u16, cols as u16, pixel_width, pixel_height);
 }
 
-/// Fit one screen's surface and `terminal` to the size its last batch settled
-/// on.
+/// Fit one screen's surface, and the terminal in `streams` that carries the
+/// screen's id, to the size its last batch settled on.
 ///
 /// Answers the grid both then hold as `(rows, cols)`, or `None` when no size
-/// waits. The PTY is the caller's to tell, since only the primary's grid goes
-/// to it.
-fn fit_screen(screen: &mut Screen, terminal: &FairMutex<Terminal>) -> Option<(usize, usize)> {
+/// waits. A screen whose window has no terminal, because the stream closed it
+/// first, fits its surface alone. The PTY is the caller's to tell, since only
+/// the primary's grid goes to it.
+fn fit_screen(screen: &mut Screen, streams: &FairMutex<WindowStreams>) -> Option<(usize, usize)> {
     let (width, height) = screen.pending_resize.take()?;
     let grid_before = screen.gpu.grid_size();
     screen.gpu.resize(width, height);
-    sync_row_anchor(terminal, screen.gpu.grid_layout());
 
     let (rows, cols) = screen.gpu.grid_size();
-    terminal.lock().resize(rows, cols);
+    if let Some(terminal) = streams.lock().terminal_mut(screen.id) {
+        sync_row_anchor(terminal, screen.gpu.grid_layout());
+        terminal.resize(rows, cols);
+    }
     // A dragged edge resizes once per frame, and the grid moves only when a
     // whole cell fits or goes.
     if (rows, cols) != grid_before {
@@ -4338,7 +4366,7 @@ pub(crate) fn reconcile_app_focus(state: &mut State) {
         return;
     }
     state.app_focused = focused;
-    if state.terminal.lock().report_focus_in_out() {
+    if state.streams.lock().primary.report_focus_in_out() {
         let report: &[u8] = if focused { b"\x1b[I" } else { b"\x1b[O" };
         let _ = state.pty.write(report);
     }
@@ -4640,8 +4668,12 @@ fn copy_to_clipboard(state: &mut State, text: String) {
 /// The current selection's text for a copy, or `None` when nothing non-empty is
 /// selected. Reads the selection without clearing it, so the highlight persists
 /// for a later re-copy.
-fn selection_copy_text(terminal: &FairMutex<Terminal>) -> Option<String> {
-    terminal.lock().selection_text().filter(|t| !t.is_empty())
+fn selection_copy_text(streams: &FairMutex<WindowStreams>) -> Option<String> {
+    streams
+        .lock()
+        .primary
+        .selection_text()
+        .filter(|t| !t.is_empty())
 }
 
 #[cfg(test)]
@@ -4680,9 +4712,9 @@ mod tests {
     };
     use stoatty_protocol::command::{
         FillCommand, HelloCommand, IdentReply, PoolAnchorCommand, PoolDropCommand, PoolKind,
-        PoolRegionCommand, ScrollCommand, encode_fill, encode_fill_end, encode_hello,
-        encode_ident_reply, encode_pool_anchor, encode_pool_drop, encode_pool_region,
-        encode_scroll,
+        PoolRegionCommand, ScrollCommand, WindowOpenCommand, encode_fill, encode_fill_end,
+        encode_hello, encode_ident_reply, encode_pool_anchor, encode_pool_drop, encode_pool_region,
+        encode_scroll, encode_window_open,
     };
     use stoatty_render::{
         gpu::{FontConfig, GpuContext, PoolCell, headless_gpu},
@@ -4690,6 +4722,7 @@ mod tests {
     };
     use stoatty_term::{
         grid::{Damage, DocumentOffset, Grid, PoolRegion},
+        streams::WindowStreams,
         term::Terminal,
         theme::Theme,
     };
@@ -5585,7 +5618,7 @@ mod tests {
     /// learns the ratio of its logical px to a physical px of a cell.
     #[test]
     fn update_cell_pixels_records_the_display_scale() {
-        let terminal = FairMutex::new(Terminal::new(4, 8, Theme::default()));
+        let mut terminal = Terminal::new(4, 8, Theme::default());
         let ident = IdentReply {
             pid: 1,
             log_id: String::new(),
@@ -5594,9 +5627,9 @@ mod tests {
             protocol: stoatty_protocol::PROTOCOL_VERSION,
             scale: 0,
         };
-        terminal.lock().set_ident(ident.clone());
-        update_cell_pixels(&terminal, 20, 20, 1.25);
-        terminal.lock().advance(&encode_hello(&HelloCommand {
+        terminal.set_ident(ident.clone());
+        update_cell_pixels(&mut terminal, 20, 20, 1.25);
+        terminal.advance(&encode_hello(&HelloCommand {
             pid: 2,
             log_id: String::new(),
             hostname: String::new(),
@@ -5605,7 +5638,7 @@ mod tests {
         }));
 
         assert_eq!(
-            terminal.lock().take_responses(),
+            terminal.take_responses(),
             encode_ident_reply(&IdentReply {
                 scale: 1250,
                 ..ident
@@ -5638,7 +5671,7 @@ mod tests {
         let terminal = FairMutex::new(terminal_pooled(b"ab"));
         let mut reported = BTreeMap::new();
         let mut reports = |font_size, terminal_font_size| {
-            update_cell_pixels(&terminal, font_size, terminal_font_size, 1.0);
+            update_cell_pixels(&mut terminal.lock(), font_size, terminal_font_size, 1.0);
             pool_grid_reports(0, &terminal.lock().pools(), &mut reported)
         };
         let sized = |cols, rows| {
@@ -5671,7 +5704,7 @@ mod tests {
                 cols: 8,
                 bottom_row_y: 16.0,
             };
-            sync_row_anchor(&terminal, anchor);
+            sync_row_anchor(&mut terminal.lock(), anchor);
             pool_grid_reports(0, &terminal.lock().pools(), &mut reported)
         };
         let anchored = anchor_reports();
@@ -6173,7 +6206,7 @@ mod tests {
     #[test]
     fn a_pending_size_fits_the_surface_and_the_terminal_once() {
         let (mut screen, _host) = offscreen_screen(20, 4, 1.0);
-        let terminal = FairMutex::new(Terminal::new(4, 20, Theme::default()));
+        let streams = streams_of(Terminal::new(4, 20, Theme::default()));
         let (width, height) = {
             let (width, height) = grid_pixels(14, 1.0, 2, 10);
             (u32::from(width), u32::from(height))
@@ -6183,13 +6216,58 @@ mod tests {
         let fitted = render::grid_size(width, height, 14, 1.0);
         assert_eq!(
             (
-                fit_screen(&mut screen, &terminal),
+                fit_screen(&mut screen, &streams),
                 screen.gpu.grid_size(),
-                terminal_size(&terminal),
-                fit_screen(&mut screen, &terminal),
+                terminal_size(&streams, PRIMARY_WINDOW),
+                fit_screen(&mut screen, &streams),
             ),
             (Some(fitted), fitted, fitted, None),
         );
+    }
+
+    /// A screen fits the terminal that carries its id, and the primary keeps
+    /// its grid.
+    #[test]
+    fn a_screen_fits_the_terminal_that_carries_its_id() {
+        let streams = streams_with_window(3);
+        fit_window_screen(&streams, 3);
+
+        assert_eq!(
+            (
+                terminal_size(&streams, 3),
+                terminal_size(&streams, PRIMARY_WINDOW),
+            ),
+            ((2, 10), (4, 20)),
+        );
+    }
+
+    /// A screen whose window has no terminal, because the stream closed it
+    /// first, still fits its surface, and the primary keeps its grid.
+    #[test]
+    fn a_fit_for_a_closed_window_still_fits_the_surface() {
+        let streams = streams_of(Terminal::new(4, 20, Theme::default()));
+
+        assert_eq!(
+            (
+                fit_window_screen(&streams, 3),
+                terminal_size(&streams, PRIMARY_WINDOW),
+            ),
+            (Some((2, 10)), (4, 20)),
+        );
+    }
+
+    /// Fit a screen carrying `window` to the surface of a two by ten grid.
+    fn fit_window_screen(
+        streams: &FairMutex<WindowStreams>,
+        window: u32,
+    ) -> Option<(usize, usize)> {
+        let (mut screen, _host) = offscreen_screen(20, 4, 1.0);
+        screen.id = window;
+        let (width, height) = grid_pixels(14, 1.0, 2, 10);
+        screen
+            .pending_resize
+            .record(u32::from(width), u32::from(height));
+        fit_screen(&mut screen, streams)
     }
 
     /// A font size change re-derives a screen's cells and fits the terminal it
@@ -6197,7 +6275,7 @@ mod tests {
     #[test]
     fn a_font_size_change_refits_the_screen_and_the_terminal() {
         let (mut screen, _host) = offscreen_screen(20, 4, 1.0);
-        let terminal = FairMutex::new(Terminal::new(4, 20, Theme::default()));
+        let streams = streams_of(Terminal::new(4, 20, Theme::default()));
         let refit = {
             let (width, height) = grid_pixels(14, 1.0, 4, 20);
             render::grid_size(u32::from(width), u32::from(height), 28, 1.0)
@@ -6205,9 +6283,9 @@ mod tests {
 
         assert_eq!(
             (
-                refit_screen_cells(&mut screen, &terminal, 28, 28),
+                refit_screen_cells(&mut screen, &streams, 28, 28),
                 screen.gpu.grid_size(),
-                terminal_size(&terminal),
+                terminal_size(&streams, PRIMARY_WINDOW),
             ),
             (refit, refit, refit),
         );
@@ -6219,7 +6297,7 @@ mod tests {
     #[test]
     fn a_scale_change_rederives_the_cells_and_asks_for_a_fit() {
         let (mut screen, host) = offscreen_screen(20, 4, 1.0);
-        let terminal = FairMutex::new(Terminal::new(4, 20, Theme::default()));
+        let streams = streams_of(Terminal::new(4, 20, Theme::default()));
         let ident = IdentReply {
             pid: 1,
             log_id: String::new(),
@@ -6228,10 +6306,10 @@ mod tests {
             protocol: stoatty_protocol::PROTOCOL_VERSION,
             scale: 0,
         };
-        terminal.lock().set_ident(ident.clone());
+        streams.lock().primary.set_ident(ident.clone());
 
-        apply_scale_change(&mut screen, &terminal, 2.0, 14, 14);
-        terminal.lock().advance(&encode_hello(&HelloCommand {
+        apply_scale_change(&mut screen, &streams, 2.0, 14, 14);
+        streams.lock().primary.advance(&encode_hello(&HelloCommand {
             pid: 2,
             log_id: String::new(),
             hostname: String::new(),
@@ -6246,7 +6324,7 @@ mod tests {
                 screen.pending_resize.take(),
                 host.take_redraw(),
                 screen.gpu.grid_size(),
-                terminal.lock().take_responses(),
+                streams.lock().primary.take_responses(),
             ),
             (
                 2.0,
@@ -6257,6 +6335,38 @@ mod tests {
                     scale: 2000,
                     ..ident
                 }),
+            ),
+        );
+    }
+
+    /// A screen's scale and font size changes reach the terminal that carries
+    /// its id, and the primary keeps its grid and its unset cells.
+    ///
+    /// A CSI 14 t query is answered once a terminal has a cell size, so the
+    /// reply shows which terminal a change reached.
+    #[test]
+    fn a_screen_s_cell_changes_reach_the_terminal_that_carries_its_id() {
+        let streams = streams_with_window(3);
+        let (mut screen, _host) = offscreen_screen(20, 4, 1.0);
+        screen.id = 3;
+
+        apply_scale_change(&mut screen, &streams, 2.0, 14, 14);
+        let scaled = text_area(&streams, 3);
+        let refit = refit_screen_cells(&mut screen, &streams, 28, 28);
+
+        let [width, height] = render::cell_size(14, 2.0).map(|side| side.round() as u16);
+        assert_eq!(
+            (
+                scaled,
+                terminal_size(&streams, 3),
+                text_area(&streams, PRIMARY_WINDOW),
+                terminal_size(&streams, PRIMARY_WINDOW),
+            ),
+            (
+                format!("\x1b[4;{};{}t", 4 * height, 20 * width).into_bytes(),
+                refit,
+                Vec::new(),
+                (4, 20),
             ),
         );
     }
@@ -6364,11 +6474,50 @@ mod tests {
         (screen, host)
     }
 
-    /// The grid `terminal` holds, as `(rows, cols)`.
-    fn terminal_size(terminal: &FairMutex<Terminal>) -> (usize, usize) {
+    /// The grid the terminal of `window` in `streams` holds, as `(rows, cols)`.
+    fn terminal_size(streams: &FairMutex<WindowStreams>, window: u32) -> (usize, usize) {
         let mut grid = Grid::new(0, 0);
-        terminal.lock().project(&mut grid);
+        streams
+            .lock()
+            .terminal_mut(window)
+            .expect("a terminal for the window")
+            .project(&mut grid);
         (grid.rows(), grid.cols())
+    }
+
+    /// `terminal` as the primary of a session's streams, behind the lock the
+    /// reader and the frame path share.
+    fn streams_of(terminal: Terminal) -> FairMutex<WindowStreams> {
+        FairMutex::new(WindowStreams::new(
+            terminal,
+            Theme::default(),
+            MAX_AUX_WINDOWS,
+        ))
+    }
+
+    /// Streams of a 4 by 20 primary in which `window` is open at the same grid.
+    fn streams_with_window(window: u32) -> FairMutex<WindowStreams> {
+        let streams = streams_of(Terminal::new(4, 20, Theme::default()));
+        streams
+            .lock()
+            .advance(&encode_window_open(&WindowOpenCommand {
+                window,
+                cols: 20,
+                rows: 4,
+                title: "w".to_owned(),
+            }));
+        streams
+    }
+
+    /// The reply the terminal of `window` in `streams` gives a CSI 14 t query,
+    /// which is empty while it has no cell size.
+    fn text_area(streams: &FairMutex<WindowStreams>, window: u32) -> Vec<u8> {
+        let mut streams = streams.lock();
+        let terminal = streams
+            .terminal_mut(window)
+            .expect("a terminal for the window");
+        terminal.advance(b"\x1b[14t");
+        terminal.take_responses()
     }
 
     #[test]
@@ -6911,9 +7060,9 @@ mod tests {
         }
     }
 
-    /// A terminal holding `text`, scrolled back with a selection over it, which
-    /// is the state an input event is supposed to reset.
-    fn scrolled_back_with_a_selection() -> FairMutex<Terminal> {
+    /// Streams whose primary holds four lines, scrolled back with a selection
+    /// over them, which is the state an input event is supposed to reset.
+    fn scrolled_back_with_a_selection() -> FairMutex<WindowStreams> {
         let mut terminal = Terminal::new(2, 8, Theme::default());
         terminal.advance(b"one\r\ntwo\r\nthree\r\nfour\r\n");
         terminal.start_selection(0, 0, false);
@@ -6923,22 +7072,22 @@ mod tests {
             terminal.display_offset() > 0,
             "the fixture is scrolled back"
         );
-        FairMutex::new(terminal)
+        streams_of(terminal)
     }
 
     #[test]
     fn typing_reaches_the_shell_and_resets_the_view() {
-        let terminal = scrolled_back_with_a_selection();
+        let streams = scrolled_back_with_a_selection();
         let mut pty = SpyPty::default();
 
         Input {
-            terminal: &terminal,
+            streams: &streams,
             pty: &mut pty,
         }
         .key(b"x");
 
         assert_eq!(pty.written, b"x", "the keystroke reaches the shell");
-        let terminal = terminal.lock();
+        let terminal = &streams.lock().primary;
         assert_eq!(
             terminal.display_offset(),
             0,
@@ -6953,10 +7102,10 @@ mod tests {
     #[test]
     fn a_paste_is_bracketed_only_when_the_shell_asked_for_it() {
         let plain = {
-            let terminal = scrolled_back_with_a_selection();
+            let streams = scrolled_back_with_a_selection();
             let mut pty = SpyPty::default();
             Input {
-                terminal: &terminal,
+                streams: &streams,
                 pty: &mut pty,
             }
             .paste("hi");
@@ -6964,11 +7113,11 @@ mod tests {
         };
 
         let bracketed = {
-            let terminal = scrolled_back_with_a_selection();
-            terminal.lock().advance(b"\x1b[?2004h");
+            let streams = scrolled_back_with_a_selection();
+            streams.lock().primary.advance(b"\x1b[?2004h");
             let mut pty = SpyPty::default();
             Input {
-                terminal: &terminal,
+                streams: &streams,
                 pty: &mut pty,
             }
             .paste("hi");
@@ -6984,18 +7133,18 @@ mod tests {
 
     #[test]
     fn a_wheel_notch_scrolls_the_history_when_nothing_claims_it() {
-        let terminal = scrolled_back_with_a_selection();
-        let before = terminal.lock().display_offset() as i32;
+        let streams = scrolled_back_with_a_selection();
+        let before = streams.lock().primary.display_offset() as i32;
         let mut pty = SpyPty::default();
 
         let moved = Input {
-            terminal: &terminal,
+            streams: &streams,
             pty: &mut pty,
         }
         .wheel(1, (0, 0), false, 0);
 
         assert_eq!(
-            terminal.lock().display_offset() as i32 - before,
+            streams.lock().primary.display_offset() as i32 - before,
             moved.expect("the scrollback took the notch"),
             "the rows reported are the rows the viewport moved"
         );
@@ -7004,14 +7153,14 @@ mod tests {
 
     #[test]
     fn a_mouse_reporting_app_gets_the_wheel_as_a_button() {
-        let terminal = scrolled_back_with_a_selection();
+        let streams = scrolled_back_with_a_selection();
         // SGR mouse reporting on, which is what routes the wheel to the shell.
-        terminal.lock().advance(b"\x1b[?1000h\x1b[?1006h");
-        let before = terminal.lock().display_offset();
+        streams.lock().primary.advance(b"\x1b[?1000h\x1b[?1006h");
+        let before = streams.lock().primary.display_offset();
         let mut pty = SpyPty::default();
 
         let moved = Input {
-            terminal: &terminal,
+            streams: &streams,
             pty: &mut pty,
         }
         .wheel(1, (2, 3), false, 0);
@@ -7023,7 +7172,7 @@ mod tests {
             "the notch goes as a button press at the pointer"
         );
         assert_eq!(
-            terminal.lock().display_offset(),
+            streams.lock().primary.display_offset(),
             before,
             "the viewport stays where it was"
         );
@@ -7032,12 +7181,12 @@ mod tests {
     #[test]
     fn shift_takes_the_wheel_back_from_an_alternate_scroll_pager() {
         let routed = |shift: bool| {
-            let terminal = scrolled_back_with_a_selection();
+            let streams = scrolled_back_with_a_selection();
             // Alt screen with alternate scroll on, which a pager sets.
-            terminal.lock().advance(b"\x1b[?1049h\x1b[?1007h");
+            streams.lock().primary.advance(b"\x1b[?1049h\x1b[?1007h");
             let mut pty = SpyPty::default();
             let moved = Input {
-                terminal: &terminal,
+                streams: &streams,
                 pty: &mut pty,
             }
             .wheel(1, (0, 0), shift, 0);
@@ -7066,16 +7215,16 @@ mod tests {
         // 1002 is drag reporting, 1003 any motion, 1006 the SGR encoding the
         // routing also requires.
         let reported = |modes: &[u16], button: Option<u8>| {
-            let terminal = scrolled_back_with_a_selection();
+            let streams = scrolled_back_with_a_selection();
             {
-                let mut terminal = terminal.lock();
+                let terminal = &mut streams.lock().primary;
                 for mode in modes {
                     terminal.advance(format!("\x1b[?{mode}h").as_bytes());
                 }
             }
             let mut pty = SpyPty::default();
             let sent = Input {
-                terminal: &terminal,
+                streams: &streams,
                 pty: &mut pty,
             }
             .motion((1, 2), button, 0);
@@ -7105,12 +7254,12 @@ mod tests {
 
     #[test]
     fn a_reported_motion_carries_the_pointer_cell_and_the_button() {
-        let terminal = scrolled_back_with_a_selection();
-        terminal.lock().advance(b"\x1b[?1003h\x1b[?1006h");
+        let streams = scrolled_back_with_a_selection();
+        streams.lock().primary.advance(b"\x1b[?1003h\x1b[?1006h");
         let mut pty = SpyPty::default();
 
         Input {
-            terminal: &terminal,
+            streams: &streams,
             pty: &mut pty,
         }
         .motion((4, 9), Some(0), 0);
@@ -7124,31 +7273,31 @@ mod tests {
 
     #[test]
     fn selection_copy_text_reads_without_clearing() {
-        let terminal = FairMutex::new(Terminal::new(4, 8, Theme::default()));
+        let streams = streams_of(Terminal::new(4, 8, Theme::default()));
 
         assert_eq!(
-            selection_copy_text(&terminal),
+            selection_copy_text(&streams),
             None,
             "no selection yields nothing to copy"
         );
 
         {
-            let mut t = terminal.lock();
+            let t = &mut streams.lock().primary;
             t.advance(b"hello");
             t.start_selection(0, 0, false);
             t.update_selection(0, 4, true);
         }
 
-        assert_eq!(selection_copy_text(&terminal).as_deref(), Some("hello"));
+        assert_eq!(selection_copy_text(&streams).as_deref(), Some("hello"));
         assert_eq!(
-            selection_copy_text(&terminal).as_deref(),
+            selection_copy_text(&streams).as_deref(),
             Some("hello"),
             "reading the selection for a copy leaves it intact for a re-copy"
         );
 
-        terminal.lock().clear_selection();
+        streams.lock().primary.clear_selection();
         assert_eq!(
-            selection_copy_text(&terminal),
+            selection_copy_text(&streams),
             None,
             "the supersession path clears the highlight"
         );
