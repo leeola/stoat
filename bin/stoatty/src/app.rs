@@ -13,11 +13,11 @@ use crate::signals;
 use crate::{
     anim::{
         ActivePool, AnchorRide, AnchoredCursor, EASE_BASELINE_FRAME, FrameProjection, MAX_EASE_DT,
-        PoolAnim, PoolFrame, PoolStep, PopoverScroll, SketchClocks, advance_pool_glide,
-        advance_sketches, anchored_shift, cell_in_region, cursor_in_region, forced_damage,
-        intersect_scissor, project_frame, refresh_popover_overflows, region_scissor,
-        seed_settle_flight, shift_scissor, step_anchored_cursor, step_grid_scroll,
-        step_popover_scroll, step_region_scroll, step_scrollback_scroll, step_vt_cursor,
+        PoolAnim, PoolStep, PopoverScroll, SketchClocks, advance_pool_glide, advance_sketches,
+        anchored_shift, cell_in_region, cursor_in_region, forced_damage, intersect_scissor,
+        project_frame, refresh_popover_overflows, region_scissor, seed_settle_flight,
+        shift_scissor, step_anchored_cursor, step_grid_scroll, step_popover_scroll,
+        step_region_scroll, step_scrollback_scroll, step_vt_cursor,
     },
     config::{self, Config, CursorAnimation},
     input::{
@@ -720,16 +720,6 @@ pub(crate) struct State {
     /// Cursor motion style, copied from [`App`] at construction. Selects which
     /// animation [`Self::step_cursor`] advances each frame.
     cursor_animation: CursorAnimation,
-    /// The pools' animation state and the buffers each frame's
-    /// [`project_frame`] reuses.
-    pool_frame: PoolFrame,
-    /// Row-flag buffers from the frame before, handed back to the terminal at
-    /// the start of the next one so its damage flags land in the same
-    /// allocation rather than a fresh one.
-    ///
-    /// Held here rather than in the terminal because the frame owns them once
-    /// it is handed them, and reads them after the lock is released.
-    damage_spares: Vec<Damage>,
     /// Live aux OS windows, each hosting a detached pane's window-bound pools.
     /// Empty until a [`TermEvent::WindowOpen`] opens the first one.
     aux: Vec<AuxWindow>,
@@ -755,9 +745,6 @@ pub(crate) struct State {
     /// would queue for a reader that is not there, so the combo goes back to
     /// stepping the font.
     window_client_connected: Arc<AtomicBool>,
-    /// The grid each terminal pool was last reported at over the window socket,
-    /// by pool id, so a frame reports only a grid that moved.
-    reported_pool_grids: BTreeMap<u32, (usize, usize)>,
     /// Unspent vertical wheel travel in physical pixels, accumulated from
     /// high-resolution `PixelDelta` events until it reaches a whole cell so a
     /// trackpad scrolls scrollback smoothly without losing sub-line motion.
@@ -855,14 +842,11 @@ impl State {
             last_bell: None,
             last_notification: None,
             cursor_animation,
-            pool_frame: PoolFrame::default(),
-            damage_spares: Vec::new(),
             aux: Vec::new(),
             warned_window_open_refused: false,
             _window_socket: window_socket,
             window_event_tx,
             window_client_connected,
-            reported_pool_grids: BTreeMap::new(),
             wheel_pixels: 0.0,
             pointer_cell: (0, 0),
             pressed_button: None,
@@ -1842,6 +1826,7 @@ impl ApplicationHandler<PtyEvent> for App {
                 if let Some((pool, held)) = state.pool_gesture {
                     let crossed = state.pointer_cell != previous;
                     let cell = state
+                        .primary
                         .pool_frame
                         .pools
                         .iter()
@@ -1917,6 +1902,7 @@ impl ApplicationHandler<PtyEvent> for App {
                 // shift held.
                 if !pressed && let Some((pool, held)) = state.pool_gesture.take() {
                     let cell = state
+                        .primary
                         .pool_frame
                         .pools
                         .iter()
@@ -1963,8 +1949,9 @@ impl ApplicationHandler<PtyEvent> for App {
                 // which only this side knows, so the gesture rides the window
                 // socket in place of an SGR report until its release.
                 if sgr && pressed {
-                    let press = pointer_pool_at(&state.pool_frame.pools, state.pointer_cell)
-                        .map(|view| (view.id, pointer_pool_cell(state, view)));
+                    let press =
+                        pointer_pool_at(&state.primary.pool_frame.pools, state.pointer_cell)
+                            .map(|view| (view.id, pointer_pool_cell(state, view)));
                     if let (Some((pool, cell)), Some(button)) = (press, ipc_button(button)) {
                         state.pool_gesture = Some((pool, cell));
                         let mods = modifier_bits(state.modifiers);
@@ -3148,13 +3135,13 @@ pub(crate) fn redraw(state: &mut State) {
         let mut terminal = state.terminal.lock();
         // Last frame's row flags, back before anything asks for
         // this frame's.
-        for spare in state.damage_spares.drain(..) {
+        for spare in state.primary.damage_spares.drain(..) {
             terminal.recycle_damage(spare);
         }
         project_frame(
             &mut terminal,
             &mut state.primary.grid,
-            &mut state.pool_frame,
+            &mut state.primary.pool_frame,
             force_full,
             dt,
         )
@@ -3307,7 +3294,7 @@ pub(crate) fn redraw(state: &mut State) {
             // Read now, so the row flags go back for the next
             // projection to fill rather than being dropped and
             // allocated again a frame later.
-            state.damage_spares.push(sb_damage);
+            state.primary.damage_spares.push(sb_damage);
             false
         } else {
             // At the live bottom, render the projected live grid (cursor
@@ -3382,7 +3369,7 @@ pub(crate) fn redraw(state: &mut State) {
         let composites = active
             .iter()
             .map(|pool| {
-                let anim = &state.pool_frame.anims[&pool.id];
+                let anim = &state.primary.pool_frame.anims[&pool.id];
                 pool_composite(
                     pool,
                     &anim.document_grid,
@@ -3400,7 +3387,7 @@ pub(crate) fn redraw(state: &mut State) {
         // The component half of a ride. The renderer matches these against each
         // panel's, mark's, and text run's own anchor, so a component rides its
         // host whether or not a popup pool rides the same host.
-        let riding_hosts = state.pool_frame.host_rides(&glided, layout, cw, ch);
+        let riding_hosts = state.primary.pool_frame.host_rides(&glided, layout, cw, ch);
 
         let (base_cursor, base_corners, cursor_easing) = match cursor_anchor {
             Some(anchor) => {
@@ -3493,11 +3480,11 @@ pub(crate) fn redraw(state: &mut State) {
         cursor_easing
     };
 
-    state.pool_frame.recycle(active, rides);
+    state.primary.pool_frame.recycle(active, rides);
     // Held for the next frame, which hands them back before it asks
     // the terminal for its damage.
-    state.damage_spares.push(damage);
-    state.damage_spares.push(decoration_damage);
+    state.primary.damage_spares.push(damage);
+    state.primary.damage_spares.push(decoration_damage);
 
     // Keep the vsync-paced loop running while the cursor eases, a
     // popover scrolls, or the grid, scrollback, a region, or a pool
@@ -4131,7 +4118,10 @@ fn send_window_event(state: &State, event: WindowIpcEvent) {
 /// holds. Only this side knows the font, so the program sizes that pane's
 /// emulator by the report.
 fn report_pool_grids(state: &mut State) {
-    let reports = pool_grid_reports(&state.pool_frame.pools, &mut state.reported_pool_grids);
+    let reports = pool_grid_reports(
+        &state.primary.pool_frame.pools,
+        &mut state.primary.reported_pool_grids,
+    );
     for event in reports {
         send_window_event(state, event);
     }

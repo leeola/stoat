@@ -1,10 +1,13 @@
 use crate::{
-    anim::{PopoverScroll, SketchClocks},
+    anim::{PoolFrame, PopoverScroll, SketchClocks},
     app::{ForceFull, Host, PendingResize, Visibility},
 };
-use std::{sync::Arc, time::Instant};
+use std::{collections::BTreeMap, sync::Arc, time::Instant};
 use stoatty_render::gpu::{GpuContext, SketchReveal};
-use stoatty_term::grid::{Grid, Rgb};
+use stoatty_term::{
+    grid::{Grid, Rgb},
+    term::Damage,
+};
 
 /// The wire id of the primary window, which no `window_open` frame opens.
 pub(crate) const PRIMARY_WINDOW: u32 = 0;
@@ -147,6 +150,19 @@ pub(crate) struct Screen {
     /// frame whose overlays were not re-applied keeps the answers already in it.
     /// `None` until the first redraw fills it.
     pub(crate) last_popovers_epoch: Option<u64>,
+    /// The pools' animation state and the buffers each frame's
+    /// [`project_frame`](crate::anim::project_frame) reuses.
+    pub(crate) pool_frame: PoolFrame,
+    /// Row-flag buffers from the frame before, handed back to the terminal at
+    /// the start of the next one so its damage flags land in the same
+    /// allocation rather than a fresh one.
+    ///
+    /// Held here rather than in the terminal because the frame owns them once
+    /// it is handed them, and reads them after the lock is released.
+    pub(crate) damage_spares: Vec<Damage>,
+    /// The grid each terminal pool was last reported at over the window socket,
+    /// by pool id, so a frame reports only a grid that moved.
+    pub(crate) reported_pool_grids: BTreeMap<u32, (usize, usize)>,
 }
 
 impl Screen {
@@ -189,6 +205,9 @@ impl Screen {
             last_region_offset: 0.0,
             overflows_scratch: Vec::new(),
             last_popovers_epoch: None,
+            pool_frame: PoolFrame::default(),
+            damage_spares: Vec::new(),
+            reported_pool_grids: BTreeMap::new(),
         }
     }
 }
