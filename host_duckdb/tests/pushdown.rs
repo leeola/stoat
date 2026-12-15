@@ -89,6 +89,24 @@ const NUMBERS: &str = "CREATE TABLE numbers (id INTEGER, d DOUBLE, f FLOAT, \
     (7, 'inf', 1.5, 1.50, 1, '2025-06-30 23:59:59'), \
     (8, 2.0, 0.1, 0.10, 2, '2026-01-02 10:00:00')";
 
+/// A table of the temporals the host reads at its edges, which a CSV cannot
+/// type.
+///
+/// It holds a date past year 9999, dates past the years Kit holds, both
+/// infinities, DuckDB's last and first timestamps, and the time 24:00:00,
+/// beside NULLs. Rows 4 and 6 hold one moment at two offsets, and other rows
+/// repeat values, so groups tie.
+const TEMPORALS: &str = "CREATE TABLE temporals (id INTEGER, day DATE, tod TIME, \
+    ts TIMESTAMP, tz TIMESTAMPTZ); INSERT INTO temporals VALUES \
+    (1, '12000-01-01', '24:00:00', '12000-01-01 10:00:00', '12000-01-01 10:00:00+00'), \
+    (2, '5881580-07-10', '00:00:00', 'infinity', '-infinity'), \
+    (3, NULL, NULL, NULL, NULL), \
+    (4, 'infinity', '24:00:00', '294247-01-10 04:00:54.775806', '2026-01-02 10:00:00+00'), \
+    (5, '12000-01-01', NULL, '12000-01-01 10:00:00', NULL), \
+    (6, '5877642-06-25 (BC)', '10:30:00', '290309-12-22 (BC) 00:00:00', \
+    '2026-01-02 12:00:00+02'), \
+    (7, '5881580-07-10', '24:00:00', 'infinity', '12000-01-01 10:00:00+00')";
+
 /// People with a NULL STRUCT, a STRUCT of NULL fields, and a LIST that is
 /// NULL or empty.
 const PEOPLE: &str = "CREATE TABLE people (id INTEGER, \
@@ -556,6 +574,8 @@ fn each_pushed_filter_agrees_with_the_native_engine() {
         "filter paid == false || qty == 0",
         "filter day == @2026-01-02",
         "filter day != @2026-01-02",
+        "filter day == null",
+        "filter day != null",
         "filter qty > 0 | take 2",
     ] {
         let pushed = agree(query);
@@ -584,7 +604,6 @@ fn a_filter_outside_the_exact_set_stays_native() {
         "filter qty > \"a\"",
         "filter region == 3",
         "filter day > @2026-01-01",
-        "filter day == null",
         "filter qty + 1 > 3",
         "filter text.lower region == \"west\"",
         "filter exists region",
@@ -637,6 +656,37 @@ fn float_and_wide_number_filters_agree() {
         "filter h == 1",
         "filter t > @2026-01-01T00:00:00",
         "filter d > 1.5d",
+    ] {
+        assert_eq!(pushed(query), (0, false), "{query}");
+    }
+}
+
+/// A null test and a group of a temporal column run in DuckDB, since the
+/// host reads only a NULL as null. An order comparison and a sort of one stay
+/// native, since the host reads an infinite date as a string.
+#[test]
+fn temporal_null_tests_and_groups_agree() {
+    let pushed = |query: &str| {
+        let pushed = agree_typed(TEMPORALS, "temporals", query);
+        (pushed.steps, pushed.whole)
+    };
+    for query in [
+        "filter day == null",
+        "filter day != null",
+        "filter tod == null",
+        "filter ts != null",
+        "filter tz == null",
+        "group {day} (aggregate {n = count this})",
+        "group {tod, tz} (aggregate {n = count this})",
+        "group {ts} (aggregate {n = count this})",
+    ] {
+        assert_eq!(pushed(query), (1, true), "{query}");
+    }
+    for query in [
+        "filter day > @2026-01-01",
+        "filter tod < @12:00",
+        "sort {day}",
+        "sort {-ts}",
     ] {
         assert_eq!(pushed(query), (0, false), "{query}");
     }
@@ -895,6 +945,7 @@ fn each_pushed_group_agrees_with_the_native_engine() {
         "group {region} (aggregate {s = sum units}) | sort {-s}",
         "group {region} (aggregate {m = average units}) | sort {m}",
         "group {product} (aggregate {low = min revenue, high = max region}) | sort {low, -high}",
+        "group {day} (aggregate {n = count this})",
     ] {
         let pushed = agree(query);
         assert_eq!(
@@ -966,7 +1017,6 @@ fn folds_outside_the_exact_set_stay_native() {
         "aggregate {mean = average qty}",
         "aggregate {mean = average revenue}",
         "aggregate {top = max day}",
-        "group {day} (aggregate {n = count this})",
         "aggregate {r = sum units / count this}",
     ] {
         let pushed = agree(query);

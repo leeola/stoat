@@ -98,11 +98,14 @@ notify = "8"
 nucleo = "0.5"
 tempfile = "3"
 ron = "0.12"
+# large-dates lets a kit temporal hold the years past 9999 that DuckDB's dates
+# and timestamps reach.
 time = { version = "0.3", features = [
   "formatting",
   "parsing",
   "macros",
   "serde",
+  "large-dates",
 ] }
 blake3 = "1"
 postcard = { version = "1", features = ["alloc"] }

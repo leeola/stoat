@@ -9,6 +9,11 @@
 //! A number keeps an exact kit kind while one is wide enough for it, and past
 //! that becomes a float, the rule kit's JSON reader applies to a number too
 //! wide for a decimal.
+//!
+//! A date or a time that kit's temporals cannot hold reads as DuckDB's text
+//! for it. Those are an infinite date or timestamp, a date more than 999,999
+//! years from year 0, and the time 24:00:00. A string keeps the value DuckDB
+//! holds, where a null would lose it.
 
 use crate::types::DuckType;
 use duckdb::types::{TimeUnit, Value as DuckValue, ValueRef};
@@ -19,12 +24,16 @@ use stoat_kit::{
     temporal::Temporal,
     value::{Record, Value},
 };
-use time::{Date, Duration, OffsetDateTime, PrimitiveDateTime, Time};
+use time::{Date, Duration, OffsetDateTime, PrimitiveDateTime, Time, macros::date};
 
-/// The Julian day of 1970-01-01, the day DuckDB counts dates from.
-const UNIX_EPOCH_JULIAN_DAY: i32 = 2_440_588;
+/// The day DuckDB counts dates from.
+const UNIX_EPOCH: Date = date!(1970 - 01 - 01);
 
-/// The microseconds in a day, one past the last time of day.
+/// The days in 400 years, after which the Gregorian calendar repeats.
+const CYCLE_DAYS: i64 = 146_097;
+
+/// The microseconds in a day, and the count of DuckDB's time 24:00:00, which
+/// ends one.
 const DAY_MICROS: i64 = 86_400_000_000;
 
 /// The type a child is read with when the tree gives it none.
@@ -67,9 +76,7 @@ fn owned(value: &DuckValue, ty: &DuckType, column: &str) -> Value {
         },
         DuckValue::Double(value) => Value::Float(*value),
         DuckValue::Text(value) => text(value.as_bytes(), ty, column),
-        // FIXME: A DATE or TIMESTAMP past year 9999 and the TIME 24:00:00 read as
-        // null, because the time crate's types end there.
-        DuckValue::Date32(days) => date(*days).unwrap_or(Value::Null),
+        DuckValue::Date32(days) => date(*days),
         DuckValue::Time64(unit, value) => {
             time_of_day(unit.to_micros(*value)).unwrap_or(Value::Null)
         },
@@ -161,16 +168,50 @@ fn decimal(value: i128, scale: u8) -> Value {
 }
 
 /// A date counted in days from 1970-01-01.
-fn date(days: i32) -> Option<Value> {
+///
+/// A date more than 999,999 years from year 0, past the years a kit date
+/// holds, reads as DuckDB's text for it.
+fn date(days: i32) -> Value {
     if let Some(infinite) = infinity(i64::from(days), i64::from(i32::MAX)) {
-        return Some(infinite);
+        return infinite;
     }
-    let day = Date::from_julian_day(days.checked_add(UNIX_EPOCH_JULIAN_DAY)?).ok()?;
-    Some(Value::Temporal(Temporal::Date(day)))
+    match UNIX_EPOCH.checked_add(Duration::days(i64::from(days))) {
+        Some(day) => Value::Temporal(Temporal::Date(day)),
+        None => Value::Str(far_date(days).into()),
+    }
+}
+
+/// DuckDB's text for the date `days` after 1970-01-01.
+///
+/// DuckDB writes a year with at least four digits. It writes a year before 1
+/// by its era, which has no year 0, so year 0 is 1 BC and year -1 is 2 BC,
+/// followed by ` (BC)`.
+///
+/// The calendar repeats every 400 years, so the date has the month and day
+/// of the day a whole number of cycles away that falls within the four
+/// centuries after 1970, and that day's year moved back 400 years a cycle.
+fn far_date(days: i32) -> String {
+    let days = i64::from(days);
+    let near = UNIX_EPOCH + Duration::days(days.rem_euclid(CYCLE_DAYS));
+    let year = i64::from(near.year()) + 400 * days.div_euclid(CYCLE_DAYS);
+    let (month, day) = (u8::from(near.month()), near.day());
+
+    if year < 1 {
+        format!("{:04}-{month:02}-{day:02} (BC)", 1 - year)
+    } else {
+        format!("{year:04}-{month:02}-{day:02}")
+    }
 }
 
 /// A time of day counted in microseconds from midnight.
+///
+/// DuckDB's times run to 24:00:00, one past the last time a kit time holds,
+/// so that time reads as DuckDB's text for it. A count outside the day is
+/// `None`, and no DuckDB time is one.
 fn time_of_day(micros: i64) -> Option<Value> {
+    if micros == DAY_MICROS {
+        return Some(Value::Str("24:00:00".into()));
+    }
     (0..DAY_MICROS).contains(&micros).then(|| {
         Value::Temporal(Temporal::Time(
             Time::MIDNIGHT + Duration::microseconds(micros),
@@ -180,6 +221,9 @@ fn time_of_day(micros: i64) -> Option<Value> {
 
 /// A timestamp counted in `unit` from the Unix epoch, zoned when `ty` is
 /// [`DuckType::TimestampTz`].
+///
+/// A count past the years a kit timestamp holds is `None`. No DuckDB
+/// timestamp is one, since DuckDB's end in year 294247 and kit's in 999,999.
 fn timestamp(unit: TimeUnit, value: i64, ty: &DuckType) -> Option<Value> {
     if let Some(infinite) = infinity(value, i64::MAX) {
         return Some(infinite);

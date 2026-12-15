@@ -597,7 +597,8 @@ impl Select {
     ///
     /// The key must be a path to a value of a type the engine orders as Kit
     /// orders it. A temporal is not one, since the host reads an infinite date
-    /// as a string and a far one as null. Kit sorts a null or a missing value
+    /// as a string, which Kit sorts before every temporal and the engine sorts
+    /// `infinity` after every finite date. Kit sorts a null or a missing value
     /// after every other in both directions, and the engine reads both as a
     /// NULL, which `NULLS LAST` puts there too.
     fn sort_key(&self, key: &SortKey) -> Option<String> {
@@ -687,8 +688,9 @@ impl Select {
     /// the engine holds equal exactly when Kit does. A text groups by its
     /// bytes, and later steps read its key as the `GROUP BY` term itself,
     /// which SQL requires of a grouped value. A float is no key, since its
-    /// two zeros tie and each engine may keep either. Nor is a temporal,
-    /// since the host reads a far date as null.
+    /// two zeros tie and each engine may keep either. A temporal the host
+    /// reads as a string, such as an infinite date, equals only that string
+    /// in Kit, as its value equals only itself in the engine.
     fn key(&self, expr: &Expr) -> Option<Leaf> {
         let Expr::Path(path) = expr else {
             return None;
@@ -699,7 +701,12 @@ impl Select {
         }
 
         match leaf.ty {
-            SqlType::Bool | SqlType::Int { .. } => Some(leaf),
+            SqlType::Bool
+            | SqlType::Int { .. }
+            | SqlType::Date
+            | SqlType::Time
+            | SqlType::Timestamp
+            | SqlType::TimestampTz => Some(leaf),
             SqlType::Decimal { width, .. } if exact_width(width) => Some(leaf),
             SqlType::Text => Some(Leaf {
                 sql: leaf.compared(),
@@ -985,8 +992,8 @@ impl Leaf {
     /// The condition of this value `==` or `!=` null.
     ///
     /// Only a type whose NULL is the one value the host reads as null takes
-    /// one. The host also reads some values of the other types as null, such
-    /// as a date past year 9999 and the time 24:00:00.
+    /// one. The host also reads a JSON `null` as null, so a type under
+    /// [`SqlType::Other`] takes none.
     fn null_test(&self, op: BinaryOp) -> Option<String> {
         let nullable = matches!(
             self.ty,
@@ -995,6 +1002,10 @@ impl Leaf {
                 | SqlType::Float
                 | SqlType::Decimal { .. }
                 | SqlType::Text
+                | SqlType::Date
+                | SqlType::Time
+                | SqlType::Timestamp
+                | SqlType::TimestampTz
                 | SqlType::Struct(_)
         );
         if !nullable {
@@ -1167,7 +1178,9 @@ fn order_symbol(op: BinaryOp) -> Option<&'static str> {
 /// does.
 ///
 /// `ordered` is true for `<`, `<=`, `>`, and `>=`, which a bool or a temporal
-/// never takes.
+/// never takes. The host reads an infinite date, a date past the years Kit
+/// holds, and the time 24:00:00 as strings, and Kit orders a string against
+/// no temporal and notes the row, which no SQL condition does.
 fn operand(ty: &SqlType, value: &Value, ordered: bool) -> Option<String> {
     match (ty, value) {
         (SqlType::Bool, Value::Bool(flag)) if !ordered => {
@@ -1306,10 +1319,11 @@ fn digits(text: &str) -> usize {
     text.bytes().filter(u8::is_ascii_digit).count()
 }
 
-/// Whether a year lies from 1 to 9999, the years Kit and DuckDB write alike.
+/// Whether a year lies from 1 to 9999, the years a literal spells as DuckDB
+/// writes them.
 ///
-/// Kit holds no year past 9999, and it writes a year before 1 as 0 or below,
-/// where DuckDB writes the year with a `(BC)` era.
+/// A literal's year has four digits, and Kit writes a year before 1 as 0 or
+/// below, where DuckDB writes the year with a `(BC)` era.
 fn plain_year(year: i32) -> bool {
     (1..=9999).contains(&year)
 }
@@ -1709,6 +1723,10 @@ mod tests {
                 "tz == @2026-10-31T10:30+02:00",
                 "t0.\"tz\" IS NOT DISTINCT FROM TIMESTAMPTZ '2026-10-31T10:30:00+02:00'",
             ),
+            ("day == null", "(t0.\"day\" IS NULL)"),
+            ("at != null", "(NOT (t0.\"at\" IS NULL))"),
+            ("null == ts", "(t0.\"ts\" IS NULL)"),
+            ("tz != null", "(NOT (t0.\"tz\" IS NULL))"),
             ("s == null", "(t0.\"s\" IS NULL)"),
             (
                 "s.tier == null",
@@ -1772,7 +1790,6 @@ mod tests {
             "at == @10:30:15.0000005",
             "day == @0000-01-01",
             "day > @2026-01-01",
-            "day == null",
             "day == @2026-01-02T00:00",
             "ts == @0000-06-01T10:00",
             "ts == @2026-10-31T10:30:00.0000005",
@@ -2161,8 +2178,9 @@ mod tests {
     }
 
     /// The keys lead each group row and hide a field of their name, a text
-    /// key groups by its bytes, and each group's least row number orders the
-    /// groups and breaks the ties of a sort of them.
+    /// key groups by its bytes, a temporal key by its value, and each group's
+    /// least row number orders the groups and breaks the ties of a sort of
+    /// them.
     #[test]
     fn a_group_compiles_to_group_by_in_first_seen_order() {
         let name = "t0.\"name\" COLLATE \"C\"";
@@ -2176,6 +2194,7 @@ mod tests {
                 "group {name} (aggregate {n = count this}) | select {m = n, name}",
                 "group {price} (aggregate {}) | take 1",
                 "group {name} (aggregate {m = average units, low = min name}) | sort {m, -low}",
+                "group {day, at, ts, tz} (aggregate {n = count this})",
             ]
             .map(compiled),
             [
@@ -2216,6 +2235,14 @@ mod tests {
                          DESC NULLS LAST, min(t0.rowid)"
                     )
                 ),
+                (
+                    1,
+                    format!(
+                        "SELECT t0.\"day\" AS c0, t0.\"at\" AS c1, t0.\"ts\" AS c2, t0.\"tz\" AS \
+                         c3, count(*) AS c4 {FROM_T} GROUP BY t0.\"day\", t0.\"at\", t0.\"ts\", \
+                         t0.\"tz\" ORDER BY min(t0.rowid)"
+                    )
+                ),
             ],
         );
     }
@@ -2225,7 +2252,6 @@ mod tests {
         let read = compiled("").1;
         for query in [
             "group {d} (aggregate {n = count this})",
-            "group {day} (aggregate {n = count this})",
             "group {big} (aggregate {n = count this})",
             "group {s} (aggregate {n = count this})",
             "group {t = s.tier} (aggregate {n = count this})",

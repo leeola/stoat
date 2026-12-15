@@ -15,6 +15,7 @@ use stoat_kit::{
     temporal::Temporal,
     value::{Record, Value},
 };
+use time::{Date, Month};
 
 const PATH: &str = "/w/stoat.duckdb";
 
@@ -102,6 +103,11 @@ fn string(text: &str) -> Value {
 
 fn temporal(text: &str) -> Value {
     Value::Temporal(Temporal::parse(text).expect("temporal"))
+}
+
+/// The date of a year kit holds that a literal's four digits cannot spell.
+fn far_day(year: i32, month: Month, day: u8) -> Date {
+    Date::from_calendar_date(year, month, day).expect("a date kit holds")
 }
 
 fn list<const N: usize>(items: [Value; N]) -> Value {
@@ -469,12 +475,64 @@ fn unmapped_types_read_as_duckdb_varchar_text() {
     );
 }
 
+/// The dates at each end of the years kit holds, a date past year 9999, and
+/// DuckDB's own last and first timestamps read as kit temporals.
 #[test]
-fn temporals_past_the_time_range_read_as_text_or_null() {
+fn far_dates_and_timestamps_read_as_temporals() {
     let read = events(
         &*empty(),
-        "SELECT DATE 'infinity' AS d, TIMESTAMP '-infinity' AS t, DATE '12000-01-01' AS far, \
-         TIME '24:00:00' AS t24, TIMESTAMP '12000-01-01 00:00:00' AS far_ts",
+        "SELECT DATE '12000-01-01' AS far, DATE '999999-12-31' AS last, \
+         DATE '1000000-01-01 (BC)' AS first, \
+         TIMESTAMP '294247-01-10 04:00:54.775806' AS ts_last, \
+         TIMESTAMP '290309-12-22 (BC) 00:00:00' AS ts_first, \
+         '294247-01-10 04:00:54'::TIMESTAMP_S AS secs, \
+         TIMESTAMPTZ '12000-01-01 10:30:00+00' AS tz",
+    );
+
+    let stamp = |year, month, day, (hour, minute, second, micro)| {
+        far_day(year, month, day)
+            .with_hms_micro(hour, minute, second, micro)
+            .expect("a time")
+    };
+    assert_same(
+        &read.expect("read"),
+        &[
+            columns(&[
+                ("far", "DATE"),
+                ("last", "DATE"),
+                ("first", "DATE"),
+                ("ts_last", "TIMESTAMP"),
+                ("ts_first", "TIMESTAMP"),
+                ("secs", "TIMESTAMP_S"),
+                ("tz", "TIMESTAMP WITH TIME ZONE"),
+            ]),
+            ReadEvent::Rows(vec![
+                [
+                    Temporal::Date(far_day(12_000, Month::January, 1)),
+                    Temporal::Date(far_day(999_999, Month::December, 31)),
+                    Temporal::Date(far_day(-999_999, Month::January, 1)),
+                    Temporal::Timestamp(stamp(294_247, Month::January, 10, (4, 0, 54, 775_806))),
+                    Temporal::Timestamp(stamp(-290_308, Month::December, 22, (0, 0, 0, 0))),
+                    Temporal::Timestamp(stamp(294_247, Month::January, 10, (4, 0, 54, 0))),
+                    Temporal::Zoned(stamp(12_000, Month::January, 1, (10, 30, 0, 0)).assume_utc()),
+                ]
+                .map(Value::Temporal)
+                .into(),
+            ]),
+        ],
+    );
+}
+
+/// An infinite date or timestamp, the time 24:00:00, and the dates past the
+/// years kit holds, DuckDB's last and first among them, read as the text
+/// DuckDB writes for them.
+#[test]
+fn temporals_past_kits_range_read_as_duckdbs_text() {
+    let read = events(
+        &*empty(),
+        "SELECT DATE 'infinity' AS d, TIMESTAMP '-infinity' AS t, TIME '24:00:00' AS t24, \
+         DATE '1000000-01-01' AS far, DATE '1000001-12-31 (BC)' AS far_bc, \
+         DATE '5881580-07-10' AS last, DATE '5877642-06-25 (BC)' AS first",
     );
 
     assert_same(
@@ -483,19 +541,58 @@ fn temporals_past_the_time_range_read_as_text_or_null() {
             columns(&[
                 ("d", "DATE"),
                 ("t", "TIMESTAMP"),
-                ("far", "DATE"),
                 ("t24", "TIME"),
-                ("far_ts", "TIMESTAMP"),
+                ("far", "DATE"),
+                ("far_bc", "DATE"),
+                ("last", "DATE"),
+                ("first", "DATE"),
             ]),
             ReadEvent::Rows(vec![vec![
                 string("infinity"),
                 string("-infinity"),
-                Value::Null,
-                Value::Null,
-                Value::Null,
+                string("24:00:00"),
+                string("1000000-01-01"),
+                string("1000001-12-31 (BC)"),
+                string("5881580-07-10"),
+                string("5877642-06-25 (BC)"),
             ]]),
         ],
     );
+}
+
+/// Dates spread over the years past kit's on both sides, and leap days in
+/// them, each read beside DuckDB's own text for it, which the date matches.
+#[test]
+fn each_far_date_reads_as_the_text_duckdb_writes() {
+    let read = events(
+        &*empty(),
+        "SELECT d, CAST(d AS VARCHAR) FROM (\
+         SELECT DATE '1000000-01-01' + CAST(i * 1699999 AS INTEGER) AS d FROM range(1000) r(i) \
+         UNION ALL \
+         SELECT DATE '1000001-12-31 (BC)' - CAST(i * 1699999 AS INTEGER) FROM range(1000) r(i) \
+         UNION ALL \
+         SELECT * FROM (VALUES (DATE '1000004-02-29'), (DATE '1000100-02-28'), \
+         (DATE '1000100-03-01'), (DATE '1000001-02-29 (BC)'), (DATE '1000401-03-01 (BC)'), \
+         (DATE '5881580-07-10')))",
+    )
+    .expect("read");
+
+    let pairs: Vec<[String; 2]> = read
+        .iter()
+        .filter_map(|event| match event {
+            ReadEvent::Rows(rows) => Some(rows),
+            _ => None,
+        })
+        .flatten()
+        .map(|row| [&row[0], &row[1]].map(|value| format!("{value:?}")))
+        .collect();
+    let unmatched: Vec<&[String; 2]> = pairs.iter().filter(|[date, text]| date != text).collect();
+    let texts = pairs
+        .iter()
+        .filter(|[_, text]| text.starts_with("Str("))
+        .count();
+
+    assert_eq!((pairs.len(), texts, unmatched), (2006, 2006, Vec::new()));
 }
 
 #[test]
