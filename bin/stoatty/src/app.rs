@@ -2947,7 +2947,8 @@ pub(crate) fn set_window_title(window: &dyn Host, last: &mut Option<String>, tit
 enum WindowOpenVerdict {
     /// No open window carries the id and there is room for another.
     Open,
-    /// A window already carries the id, so the frame names one that exists.
+    /// The primary or an open window already carries the id, so the frame asks
+    /// for a window that exists.
     Duplicate,
     /// [`MAX_EXTENDED_WINDOWS`] are already open.
     AtCapacity,
@@ -2963,6 +2964,10 @@ fn classify_window_open(
     open_ids: impl IntoIterator<Item = u32>,
     window_id: u32,
 ) -> WindowOpenVerdict {
+    if window_id == PRIMARY_WINDOW {
+        return WindowOpenVerdict::Duplicate;
+    }
+
     let mut open = 0;
     for id in open_ids {
         if id == window_id {
@@ -6613,7 +6618,7 @@ mod tests {
 
     #[test]
     fn window_open_is_refused_when_the_id_is_open_or_the_list_is_full() {
-        let full: Vec<u32> = (0..MAX_EXTENDED_WINDOWS as u32).collect();
+        let full: Vec<u32> = (1..=MAX_EXTENDED_WINDOWS as u32).collect();
 
         assert!(matches!(
             classify_window_open([7, 9], 4),
@@ -6627,6 +6632,13 @@ mod tests {
             classify_window_open([7, 9], 9),
             WindowOpenVerdict::Duplicate
         ));
+        assert!(
+            matches!(
+                classify_window_open(std::iter::empty(), 0),
+                WindowOpenVerdict::Duplicate
+            ),
+            "window 0 is the primary's"
+        );
         assert!(matches!(
             classify_window_open(full.iter().copied(), 99),
             WindowOpenVerdict::AtCapacity
@@ -6634,7 +6646,7 @@ mod tests {
         // A duplicate outranks the cap, so a full list still reports the id
         // rather than hiding it behind the limit.
         assert!(matches!(
-            classify_window_open(full.iter().copied(), 0),
+            classify_window_open(full.iter().copied(), 1),
             WindowOpenVerdict::Duplicate
         ));
         assert!(
