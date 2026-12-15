@@ -1508,6 +1508,7 @@ impl ApplicationHandler<PtyEvent> for App {
                     state.primary.window.request_user_attention(None);
                 } else if let Some(button) = state.primary.held_side_button.take()
                     && let Some(event) = side_button_event(
+                        state.primary.id,
                         button,
                         false,
                         state.primary.pointer_cell,
@@ -1700,7 +1701,7 @@ impl ApplicationHandler<PtyEvent> for App {
                     send_window_event(
                         state,
                         WindowIpcEvent::Wheel {
-                            window: 0,
+                            window: state.primary.id,
                             col: col as u16,
                             row: row as u16,
                             mods: modifier_bits(state.modifiers),
@@ -1781,7 +1782,15 @@ impl ApplicationHandler<PtyEvent> for App {
                         .pools
                         .iter()
                         .find(|view| view.id == pool)
-                        .map(|view| (view, pointer_pool_cell(state, view)))
+                        .map(|view| {
+                            let cell = pointer_pool_cell(
+                                &state.primary,
+                                state.font_size,
+                                state.terminal_font_size,
+                                view,
+                            );
+                            (view, cell)
+                        })
                         .filter(|&(view, cell)| pool_drag_reports(view, held, cell, crossed))
                         .map(|(_, cell)| cell);
                     let button = state.primary.pressed_button.and_then(ipc_button_for_code);
@@ -1822,6 +1831,7 @@ impl ApplicationHandler<PtyEvent> for App {
                 if matches!(button, MouseButton::Back | MouseButton::Forward) {
                     let pressed = element_state == ElementState::Pressed;
                     if let Some(event) = side_button_event(
+                        state.primary.id,
                         button,
                         pressed,
                         state.primary.pointer_cell,
@@ -1857,7 +1867,14 @@ impl ApplicationHandler<PtyEvent> for App {
                         .pools
                         .iter()
                         .find(|view| view.id == pool)
-                        .map_or(held, |view| pointer_pool_cell(state, view));
+                        .map_or(held, |view| {
+                            pointer_pool_cell(
+                                &state.primary,
+                                state.font_size,
+                                state.terminal_font_size,
+                                view,
+                            )
+                        });
                     if let Some(button) = ipc_button(button) {
                         let mods = modifier_bits(state.modifiers);
                         let kind = MouseKind::Release(button);
@@ -1904,7 +1921,15 @@ impl ApplicationHandler<PtyEvent> for App {
                         &state.primary.pool_frame.pools,
                         state.primary.pointer_cell,
                     )
-                    .map(|view| (view.id, pointer_pool_cell(state, view)));
+                    .map(|view| {
+                        let cell = pointer_pool_cell(
+                            &state.primary,
+                            state.font_size,
+                            state.terminal_font_size,
+                            view,
+                        );
+                        (view.id, cell)
+                    });
                     if let (Some((pool, cell)), Some(button)) = (press, ipc_button(button)) {
                         state.primary.pool_gesture = Some((pool, cell));
                         let mods = modifier_bits(state.modifiers);
@@ -2518,17 +2543,25 @@ fn pool_pixels(pool: &PoolView, x: f64, y: f64, ui_cell: [f32; 2]) -> (usize, us
     )
 }
 
-/// The cell of pool `view` under the pointer, at the window's grid and
-/// terminal font sizes, as [`gesture_cell`] names it.
-fn pointer_pool_cell(state: &State, view: &PoolView) -> (usize, usize) {
-    let scale = state.primary.scale_factor as f32;
-    let (x, y) = state.primary.pointer_pixels;
+/// The cell of pool `view` under `screen`'s pointer, found by [`gesture_cell`].
+///
+/// The grid and terminal cells take `font_size` and `terminal_font_size` at the
+/// screen's own scale, since each window can sit on a display of its own
+/// density.
+fn pointer_pool_cell(
+    screen: &Screen,
+    font_size: u32,
+    terminal_font_size: u32,
+    view: &PoolView,
+) -> (usize, usize) {
+    let scale = screen.scale_factor as f32;
+    let (x, y) = screen.pointer_pixels;
     gesture_cell(
         view,
         x,
         y,
-        render::cell_size(state.font_size, scale),
-        render::cell_size(state.terminal_font_size, scale),
+        render::cell_size(font_size, scale),
+        render::cell_size(terminal_font_size, scale),
     )
 }
 
@@ -2586,11 +2619,12 @@ fn pool_mouse_event(
     }
 }
 
-/// The report the primary window sends for a side button going down or up at
-/// `cell`, or `None` for any other button.
+/// The report a window sends for a side button going down or up at `cell`, or
+/// `None` for any other button.
 ///
 /// Both edges go out, so the program sees when a hold of the button ends.
 fn side_button_event(
+    window: u32,
     button: MouseButton,
     pressed: bool,
     cell: (usize, usize),
@@ -2607,7 +2641,7 @@ fn side_button_event(
         MouseKind::Release(ipc)
     };
     Some(WindowIpcEvent::Mouse {
-        window: 0,
+        window,
         kind,
         col: cell.0 as u16,
         row: cell.1 as u16,
@@ -4579,10 +4613,10 @@ mod tests {
         aux_drag_event, aux_geometry_hash, aux_pool_composite, bell_should_ring,
         classify_window_open, compose_aux_grid, earliest, fit_screen, forced_damage, gesture_cell,
         grid_pixels, grid_window_size, inset_anchor, net_font_step, notification_should_show,
-        pointer_pool_at, pool_cell, pool_composite, pool_drag_reports, pool_grid_reports,
-        refit_screen_cells, report_pool_grids, selection_copy_text, side_button_event,
-        snap_shift_to_pixels, step_popovers, swallow_super_combo, sync_row_anchor,
-        update_cell_pixels, wheel_upstream, zoom_route,
+        pointer_pool_at, pointer_pool_cell, pool_cell, pool_composite, pool_drag_reports,
+        pool_grid_reports, refit_screen_cells, report_pool_grids, selection_copy_text,
+        side_button_event, snap_shift_to_pixels, step_popovers, swallow_super_combo,
+        sync_row_anchor, update_cell_pixels, wheel_upstream, zoom_route,
     };
     #[cfg(unix)]
     use super::{
@@ -6198,6 +6232,28 @@ mod tests {
         );
     }
 
+    /// A screen finds the pool cell under its own pointer at its own scale.
+    ///
+    /// The pointer sits inside the pool's grid, so a wrong scale or font size
+    /// moves the answer rather than clamping it to the same edge cell.
+    #[test]
+    fn a_screen_finds_the_pool_cell_under_its_own_pointer_at_its_own_scale() {
+        let (mut screen, _host) = offscreen_screen(20, 4, 2.0);
+        screen.pointer_pixels = (100.0, 70.0);
+        let view = primary_pool(4, PoolKind::Terminal, false, (2, 1, 10, 3));
+
+        assert_eq!(
+            pointer_pool_cell(&screen, 14, 10, &view),
+            gesture_cell(
+                &view,
+                100.0,
+                70.0,
+                render::cell_size(14, 2.0),
+                render::cell_size(10, 2.0),
+            ),
+        );
+    }
+
     /// A primary screen drawing at 14 points into a texture the extent of
     /// `cols` by `rows` cells, and the host that records what it asks of its
     /// window.
@@ -6744,7 +6800,7 @@ mod tests {
         use winit::event::MouseButton;
 
         let at_cell = |kind, mods| WindowIpcEvent::Mouse {
-            window: 0,
+            window: 3,
             kind,
             col: 3,
             row: 4,
@@ -6753,16 +6809,17 @@ mod tests {
 
         assert_eq!(
             [
-                side_button_event(MouseButton::Back, true, (3, 4), 0),
-                side_button_event(MouseButton::Forward, false, (3, 4), 2),
-                side_button_event(MouseButton::Left, true, (3, 4), 0),
+                side_button_event(3, MouseButton::Back, true, (3, 4), 0),
+                side_button_event(3, MouseButton::Forward, false, (3, 4), 2),
+                side_button_event(3, MouseButton::Left, true, (3, 4), 0),
             ],
             [
                 Some(at_cell(MouseKind::Press(IpcMouseButton::Back), 0)),
                 Some(at_cell(MouseKind::Release(IpcMouseButton::Forward), 2)),
                 None,
             ],
-            "a side button reports both edges, and another button reports nothing"
+            "a side button reports both edges from the caller's window, and another button \
+             reports nothing"
         );
     }
 
