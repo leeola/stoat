@@ -83,6 +83,7 @@ use stoat::{
     },
     ui::StoattyPeer,
     undercurl::UnderlineKind,
+    window::WindowId,
     workspace::{Workspace, WorkspaceId, WorkspaceUid, diff::DiffBase},
 };
 use stoat_action::OpenFile;
@@ -297,6 +298,28 @@ fn window_ipc_closed_reattaches_pane() {
     let split = panes.split_pane_ids();
     assert_eq!(split.len(), 2, "the root and the reattached pane");
     assert!(split.contains(&detached));
+}
+
+/// A pane detached into a window of its own and a window opened in the
+/// registry take their ids from one sequence.
+#[test]
+fn a_detached_pane_and_a_registry_window_share_one_id_sequence() {
+    let (mut stoat, _) = stoat_rooted("/repo");
+    stoat.window_ipc_connected = true;
+    let detached = stoat
+        .active_workspace_mut()
+        .panes
+        .split(stoat::pane::Axis::Vertical);
+    action_handlers::dispatch(&mut stoat, &stoat_action::DetachPane);
+    let opened = stoat.windows.open("w2".to_owned());
+    let placement = stoat
+        .active_workspace()
+        .panes
+        .pane(detached)
+        .placement
+        .clone();
+
+    assert_eq!((placement, opened), (Placement::Window(1), WindowId(2)));
 }
 
 /// Nothing may assume a stoatty is listening before the handshake says so,

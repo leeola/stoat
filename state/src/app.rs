@@ -72,6 +72,7 @@ use crate::{
     theme_colors::{self, ResolvedChrome},
     theme_pool::{ThemePool, VscodeSource},
     ui::{FrameBatchesHold, StoattyPeer},
+    window::Windows,
     workspace::{ParseRestyle, Workspace, WorkspaceId, WorkspaceUid, diff::PendingChangedFileJump},
     workspace_picker::WorkspacePicker,
 };
@@ -1005,6 +1006,11 @@ pub struct ViewWatcher {
 pub struct Stoat {
     /// The surface of the window whose layout the active workspace has seated.
     pub surface: Surface,
+    /// The registry of the process's windows, in Window order.
+    ///
+    /// The seated window's surface lives in [`Self::surface`], and every other
+    /// window's lives in its entry here.
+    pub windows: Windows,
     /// Fallback mode store, read and written only when the focused target has
     /// no mode of its own -- no focused editor, run, or terminal pane, and no
     /// open input modal. The live mode for those targets lives on the target
@@ -2455,10 +2461,6 @@ pub struct Stoat {
     /// [`Self::set_version_info`]. Defaults to "unknown" so tests are
     /// deterministic without a build stamp.
     pub version_info: &'static str,
-    /// Next aux-window id handed out when a pane detaches. Ids are per-process
-    /// and monotonic, shared across workspaces, so a window id never aliases a
-    /// pane detached from a different workspace.
-    pub next_aux_window: u32,
     /// Ordered, non-dropping channel carrying stoatty APC byte batches from
     /// the app loop to the UI thread, written to stdout right after each
     /// rendered frame. Separate from the latest-wins render watch because
@@ -2782,6 +2784,7 @@ impl Stoat {
 
         let mut stoat = Self {
             surface: Surface::default(),
+            windows: Windows::new(),
             fallback_mode: "normal".into(),
             frame_mode: String::new(),
             user_vars: std::collections::HashMap::new(),
@@ -3067,7 +3070,6 @@ impl Stoat {
             completion_context: None,
             active_snippet: None,
             version_info: "unknown",
-            next_aux_window: 1,
             apc_tx: None,
             frame_batches: None,
             passthrough: None,

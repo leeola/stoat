@@ -43,7 +43,7 @@ pub(super) fn detach_focused_pane(stoat: &mut Stoat) {
     }
 
     let focused = stoat.active_workspace().panes.focus();
-    let window = stoat.next_aux_window;
+    let window = stoat.windows.upcoming_id();
     let ws = stoat.active_workspace_mut();
     let old = ws.panes.pane(focused).area;
     if !ws.panes.detach(focused, window) {
@@ -51,7 +51,7 @@ pub(super) fn detach_focused_pane(stoat: &mut Stoat) {
     }
     ws.panes.pane_mut(focused).area = Rect::new(0, 0, old.width, old.height);
     ws.panes.set_focus(focused);
-    stoat.next_aux_window += 1;
+    stoat.windows.reserve_id();
 }
 
 /// Floats the focused split pane over the layout on a Medium plate, or docks
