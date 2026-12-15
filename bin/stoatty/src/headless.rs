@@ -16,8 +16,8 @@ pub mod script;
 use crate::{
     app::{
         DEFAULT_TITLE, Host, MAX_EXTENDED_WINDOWS, PtyEvent, State, apply_font_step, earliest,
-        flush_due_sync_update, grid_pixels, net_font_step, pty_sink, redraw, request_dirty_redraws,
-        set_window_title, sync_row_anchor, type_press, update_cell_pixels,
+        flush_due_sync_update, focus_window, grid_pixels, net_font_step, pty_sink, redraw,
+        request_dirty_redraws, set_window_title, sync_row_anchor, type_press, update_cell_pixels,
     },
     cli::VERSION_INFO,
     config::CursorAnimation,
@@ -33,7 +33,7 @@ use std::{
     path::PathBuf,
     sync::{
         Arc, Mutex, PoisonError,
-        atomic::{AtomicBool, AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
         mpsc::{self, Receiver, RecvTimeoutError},
     },
     time::{Duration, Instant},
@@ -172,6 +172,9 @@ pub enum HeadlessError {
 pub(crate) struct HeadlessHost {
     redraw_wanted: AtomicBool,
     title: Mutex<String>,
+    /// How many times the session asked for focus, counted in place of raising
+    /// a window so a test can read it.
+    focus_requests: AtomicUsize,
     /// The texture's size in physical pixels, which [`HeadlessSession::resize`]
     /// moves.
     size: Mutex<(u32, u32)>,
@@ -589,6 +592,11 @@ impl HeadlessSession {
                 TermEvent::WindowOpen(_) => {
                     tracing::warn!("a headless session opens no aux window")
                 },
+                TermEvent::WindowFocus(window) => focus_window(
+                    self.state.primary.window.as_ref(),
+                    &self.state.extended,
+                    window,
+                ),
                 other => tracing::debug!(?other, "a headless session ignores this event"),
             }
         }
@@ -604,6 +612,7 @@ impl HeadlessHost {
         HeadlessHost {
             redraw_wanted: AtomicBool::new(false),
             title: Mutex::new(DEFAULT_TITLE.to_owned()),
+            focus_requests: AtomicUsize::new(0),
             size: Mutex::new(size),
         }
     }
@@ -624,6 +633,10 @@ impl Host for HeadlessHost {
     }
 
     fn request_user_attention(&self, _request: Option<UserAttentionType>) {}
+
+    fn focus(&self) {
+        self.focus_requests.fetch_add(1, Ordering::Relaxed);
+    }
 
     fn inner_size(&self) -> (u32, u32) {
         *self.size.lock().unwrap_or_else(PoisonError::into_inner)
@@ -650,23 +663,27 @@ fn shows_content(grid: &Grid, background: Rgb) -> bool {
 mod tests {
     use super::{HeadlessError, HeadlessHost, HeadlessSession, Scene, shows_content};
     use crate::{
-        app::{Host, grid_pixels},
+        app::{Host, focus_window, grid_pixels},
         config::CursorAnimation,
     };
     use libc::{c_int, pid_t};
     use std::{
         fs,
         path::Path,
+        sync::atomic::Ordering,
         time::{Duration, Instant},
     };
-    use stoatty_protocol::command::{GridInsetCommand, encode_grid_inset};
+    use stoatty_protocol::command::{
+        GridInsetCommand, WindowFocusCommand, encode_grid_inset, encode_window_focus,
+    };
     use stoatty_term::{
         grid::{Cell, Flags, Grid, Rgb},
         theme::Theme,
     };
 
     /// A frame asks the host for the next frame and sets the title through it,
-    /// so the host keeps both for the session to read.
+    /// so the host keeps both for the session to read. A focus request is
+    /// counted, since there is no window to raise.
     #[test]
     fn a_headless_host_records_a_redraw_request_and_the_title() {
         let host = HeadlessHost::new((40, 20));
@@ -675,6 +692,7 @@ mod tests {
 
         host.request_redraw();
         host.set_title("vim");
+        host.focus();
         assert_eq!(
             (
                 fresh,
@@ -683,6 +701,7 @@ mod tests {
                 title(&host),
                 host.inner_size(),
                 host.window_id(),
+                host.focus_requests.load(Ordering::Relaxed),
             ),
             (
                 "stoatty".to_owned(),
@@ -690,9 +709,28 @@ mod tests {
                 false,
                 "vim".to_owned(),
                 (40, 20),
-                None
+                None,
+                1
             ),
-            "the default title, one redraw taken once, the set title, the size, no window",
+            "the default title, one redraw taken once, the set title, the size, no window, \
+             one focus request",
+        );
+    }
+
+    /// A focus for window 0 reaches the primary's host, and an id no open
+    /// window carries reaches nothing.
+    #[test]
+    fn window_0_focuses_the_primary_and_an_unknown_id_focuses_nothing() {
+        let host = HeadlessHost::new((40, 20));
+        let requests = |host: &HeadlessHost| host.focus_requests.load(Ordering::Relaxed);
+
+        focus_window(&host, &[], 3);
+        let unknown = requests(&host);
+        focus_window(&host, &[], 0);
+        assert_eq!(
+            (unknown, requests(&host)),
+            (0, 1),
+            "focus requests after id 3, then after id 0",
         );
     }
 
@@ -882,6 +920,33 @@ mod tests {
             cursor_rows,
             (26..43).collect::<Vec<_>>(),
             "the pixel rows of column 4 in the cursor color",
+        );
+    }
+
+    /// A `window_focus` frame for window 0 asks the session's host to raise the
+    /// primary window. The `x` after it is the content a settle waits for.
+    ///
+    /// The child prints the frame as octal escapes, which carry its ESC bytes
+    /// and the backslash of its terminator through `printf`.
+    #[test]
+    fn a_window_focus_frame_for_the_primary_asks_its_host_for_focus() {
+        let dir = tempfile::tempdir().expect("a scratch working directory");
+        let frame: String = encode_window_focus(&WindowFocusCommand { window: 0 })
+            .iter()
+            .map(|byte| format!("\\{byte:03o}"))
+            .collect();
+        let mut session = spawn(shell_scene(
+            &format!("printf '{frame}x'; sleep 60"),
+            dir.path(),
+        ));
+
+        session
+            .wait_settled(Duration::from_millis(100), Duration::from_secs(10))
+            .expect("the screen comes to rest");
+        assert_eq!(
+            session.host.focus_requests.load(Ordering::Relaxed),
+            1,
+            "focus requests after one frame",
         );
     }
 

@@ -540,7 +540,7 @@ impl PendingResize {
 /// background thread and installs via [`PtyEvent::AuxGpuReady`], so the primary
 /// never stalls on aux GPU setup. Until it arrives `gpu` is `None` and redraw
 /// requests find nothing to draw.
-struct ExtendedWindow {
+pub(crate) struct ExtendedWindow {
     id: u32,
     window: Arc<Window>,
     gpu: Option<GpuContext>,
@@ -732,7 +732,7 @@ pub(crate) struct State {
     cursor_animation: CursorAnimation,
     /// Live Extended Windows, each hosting a detached pane's window-bound pools.
     /// Empty until a [`TermEvent::WindowOpen`] opens the first one.
-    extended: Vec<ExtendedWindow>,
+    pub(crate) extended: Vec<ExtendedWindow>,
     /// Whether a refused `window_open` has already been reported.
     ///
     /// One line per session rather than per frame, since the writer that sends
@@ -836,8 +836,9 @@ impl State {
 ///
 /// A launch hands a winit [`Window`] in. A driver with no display server
 /// implements this over no window at all, so a frame requests redraws and sets
-/// titles the same way on both paths. Aux windows stay winit windows, because a
-/// detached pane is a real OS window on every path.
+/// titles the same way on both paths. That host counts focus requests in place
+/// of raising anything. Aux windows stay winit windows, because a detached pane
+/// is a real OS window on every path.
 pub(crate) trait Host {
     fn request_redraw(&self);
 
@@ -846,6 +847,11 @@ pub(crate) trait Host {
     /// Ask for the user's attention with `request`, or clear a pending request
     /// with `None`.
     fn request_user_attention(&self, request: Option<UserAttentionType>);
+
+    /// Ask the OS to raise this window and give it input focus.
+    ///
+    /// A compositor may refuse, as Wayland does without an activation token.
+    fn focus(&self);
 
     /// The drawable's (width, height) in physical pixels.
     fn inner_size(&self) -> (u32, u32);
@@ -866,6 +872,10 @@ impl Host for Window {
 
     fn request_user_attention(&self, request: Option<UserAttentionType>) {
         Window::request_user_attention(self, request);
+    }
+
+    fn focus(&self) {
+        Window::focus_window(self);
     }
 
     fn inner_size(&self) -> (u32, u32) {
@@ -2850,9 +2860,7 @@ fn handle_term_events(
             TermEvent::WindowOpen(cmd) => open_aux_window(state, event_loop, config, cmd),
             TermEvent::WindowClose(window) => state.extended.retain(|aux| aux.id != window),
             TermEvent::WindowFocus(window) => {
-                if let Some(aux) = state.extended.iter().find(|aux| aux.id == window) {
-                    aux.window.focus_window();
-                }
+                focus_window(state.primary.window.as_ref(), &state.extended, window)
             },
             TermEvent::WindowDirty(window) => {
                 if let Some(aux) = state.extended.iter().find(|aux| aux.id == window) {
@@ -2882,6 +2890,17 @@ fn handle_term_events(
 
     if font_step != 0 {
         apply_font_step(state, font_step);
+    }
+}
+
+/// Ask the OS to raise the window that carries `window` and give it input focus.
+///
+/// Window 0 is the primary, and an id no open window carries focuses nothing.
+pub(crate) fn focus_window(primary: &dyn Host, extended: &[ExtendedWindow], window: u32) {
+    if window == PRIMARY_WINDOW {
+        primary.focus();
+    } else if let Some(aux) = extended.iter().find(|aux| aux.id == window) {
+        Host::focus(aux.window.as_ref());
     }
 }
 
@@ -2996,9 +3015,7 @@ fn open_aux_window(
         WindowOpenVerdict::Open => {},
         WindowOpenVerdict::Duplicate => {
             warn_window_open_refused(state, window_id, "id is already open");
-            if let Some(aux) = state.extended.iter().find(|aux| aux.id == window_id) {
-                aux.window.focus_window();
-            }
+            focus_window(state.primary.window.as_ref(), &state.extended, window_id);
             return;
         },
         WindowOpenVerdict::AtCapacity => {
