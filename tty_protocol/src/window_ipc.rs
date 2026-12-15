@@ -18,7 +18,19 @@ pub enum WindowIpcEvent {
     /// The window gained OS focus.
     Focused { window: u32 },
     /// The window's cell grid was resized to `cols` by `rows`.
-    Resized { window: u32, cols: u16, rows: u16 },
+    ///
+    /// The cell size and the display scale come with the grid, so a program
+    /// can size a pixel surface for the window from the report alone.
+    Resized {
+        window: u32,
+        cols: u16,
+        rows: u16,
+        /// The width and height of one cell in physical px.
+        cell: (u16, u16),
+        /// The window's display scale in thousandths, 1000 for one physical px
+        /// a logical px.
+        scale: u32,
+    },
     /// The window was closed via its OS close control.
     Closed { window: u32 },
     /// A pointer event at cell `col`, `row` (window-relative) with keyboard
@@ -60,18 +72,26 @@ pub enum WindowIpcEvent {
         mods: u8,
         lines: f32,
     },
-    /// The cell grid a terminal-kind `pool` holds, `cols` by `rows` at the
-    /// terminal font size.
+    /// The cell grid a terminal-kind `pool` of window `window` holds, `cols` by
+    /// `rows` at the terminal font size.
     ///
     /// The pool's region is declared in the grid's cells, which are a different
     /// size, so only the terminal knows how many terminal cells fit in it. A
     /// program sizes the pane's emulator and PTY to this answer.
-    PoolSized { pool: u32, cols: u16, rows: u16 },
-    /// A pointer gesture pressed in `pool`, a terminal-kind pool or one a
-    /// `pool_pointer` frame asked for pixels, with modifiers `mods` as a
-    /// bitmask.
     ///
-    /// `col` and `row` are the primary-grid cell under the pointer. In a
+    /// Each window numbers its pools on its own, so `pool` means nothing
+    /// without `window`.
+    PoolSized {
+        window: u32,
+        pool: u32,
+        cols: u16,
+        rows: u16,
+    },
+    /// A pointer gesture pressed in `pool` of window `window`, a terminal-kind
+    /// pool or one a `pool_pointer` frame asked for pixels, with modifiers
+    /// `mods` as a bitmask.
+    ///
+    /// `col` and `row` are the cell of the window's grid under the pointer. In a
     /// terminal pool, `cell_col` and `cell_row` are the pool's cell at the
     /// terminal font size, which only the terminal knows. In a pool that asked
     /// for pixels, they are the pointer's offset from the region's top-left in
@@ -79,6 +99,7 @@ pub enum WindowIpcEvent {
     /// grid cell. A gesture pressed in either pool rides this event in place of
     /// an SGR report.
     PoolMouse {
+        window: u32,
         pool: u32,
         kind: MouseKind,
         col: u16,
@@ -170,9 +191,13 @@ impl WindowIpcEvent {
     pub fn encode_line(&self) -> String {
         match self {
             WindowIpcEvent::Focused { window } => format!("focused {window}"),
-            WindowIpcEvent::Resized { window, cols, rows } => {
-                format!("resized {window} {cols} {rows}")
-            },
+            WindowIpcEvent::Resized {
+                window,
+                cols,
+                rows,
+                cell: (cell_w, cell_h),
+                scale,
+            } => format!("resized {window} {cols} {rows} {cell_w} {cell_h} {scale}"),
             WindowIpcEvent::Closed { window } => format!("closed {window}"),
             WindowIpcEvent::Mouse {
                 window,
@@ -185,6 +210,7 @@ impl WindowIpcEvent {
                 format!("mouse {window} {col} {row} {mods} {verb} {arg}")
             },
             WindowIpcEvent::PoolMouse {
+                window,
                 pool,
                 kind,
                 col,
@@ -194,7 +220,9 @@ impl WindowIpcEvent {
                 mods,
             } => {
                 let (verb, arg) = kind.words();
-                format!("pool_mouse {pool} {col} {row} {cell_col} {cell_row} {mods} {verb} {arg}")
+                format!(
+                    "pool_mouse {window} {pool} {col} {row} {cell_col} {cell_row} {mods} {verb} {arg}"
+                )
             },
             WindowIpcEvent::Zoom { window, delta } => format!("zoom {window} {delta}"),
             WindowIpcEvent::Chord { window, ch } => format!("chord {window} {ch}"),
@@ -205,9 +233,12 @@ impl WindowIpcEvent {
                 mods,
                 lines,
             } => format!("wheel {window} {col} {row} {mods} {lines}"),
-            WindowIpcEvent::PoolSized { pool, cols, rows } => {
-                format!("pool_sized {pool} {cols} {rows}")
-            },
+            WindowIpcEvent::PoolSized {
+                window,
+                pool,
+                cols,
+                rows,
+            } => format!("pool_sized {window} {pool} {cols} {rows}"),
         }
     }
 }
@@ -227,6 +258,8 @@ pub fn parse_line(line: &str) -> Option<WindowIpcEvent> {
             window: parts.next()?.parse().ok()?,
             cols: parts.next()?.parse().ok()?,
             rows: parts.next()?.parse().ok()?,
+            cell: (parts.next()?.parse().ok()?, parts.next()?.parse().ok()?),
+            scale: parts.next()?.parse().ok()?,
         },
         "closed" => WindowIpcEvent::Closed {
             window: parts.next()?.parse().ok()?,
@@ -269,11 +302,13 @@ pub fn parse_line(line: &str) -> Option<WindowIpcEvent> {
             lines: parts.next()?.parse().ok()?,
         },
         "pool_sized" => WindowIpcEvent::PoolSized {
+            window: parts.next()?.parse().ok()?,
             pool: parts.next()?.parse().ok()?,
             cols: parts.next()?.parse().ok()?,
             rows: parts.next()?.parse().ok()?,
         },
         "pool_mouse" => {
+            let window = parts.next()?.parse().ok()?;
             let pool = parts.next()?.parse().ok()?;
             let col = parts.next()?.parse().ok()?;
             let row = parts.next()?.parse().ok()?;
@@ -282,6 +317,7 @@ pub fn parse_line(line: &str) -> Option<WindowIpcEvent> {
             let mods = parts.next()?.parse().ok()?;
             let kind = MouseKind::from_words(parts.next()?, parts.next()?)?;
             WindowIpcEvent::PoolMouse {
+                window,
                 pool,
                 kind,
                 col,
@@ -316,9 +352,11 @@ mod tests {
                 window: 2,
                 cols: 80,
                 rows: 24,
+                cell: (9, 18),
+                scale: 1250,
             }
             .encode_line(),
-            "resized 2 80 24"
+            "resized 2 80 24 9 18 1250"
         );
         assert_eq!(
             WindowIpcEvent::Closed { window: 2 }.encode_line(),
@@ -334,6 +372,8 @@ mod tests {
                 window: 3,
                 cols: 120,
                 rows: 40,
+                cell: (17, 34),
+                scale: 2000,
             },
             WindowIpcEvent::Closed { window: 7 },
         ] {
@@ -369,6 +409,7 @@ mod tests {
     #[test]
     fn pool_sized_events_round_trip() {
         let event = WindowIpcEvent::PoolSized {
+            window: 0,
             pool: 3,
             cols: 96,
             rows: 30,
@@ -376,9 +417,9 @@ mod tests {
 
         assert_eq!(
             (event.encode_line(), parse_line(&event.encode_line())),
-            ("pool_sized 3 96 30".to_string(), Some(event)),
+            ("pool_sized 0 3 96 30".to_string(), Some(event)),
         );
-        assert_eq!(parse_line("pool_sized 3 96"), None, "missing rows");
+        assert_eq!(parse_line("pool_sized 0 3 96"), None, "missing rows");
     }
 
     #[test]
@@ -464,6 +505,16 @@ mod tests {
         assert_eq!(parse_line("focused x"), None, "non-numeric window");
         assert_eq!(parse_line("resized 2 80"), None, "missing rows");
         assert_eq!(parse_line("closed 2 3"), None, "trailing token");
+        assert_eq!(
+            parse_line("resized 2 80 24"),
+            None,
+            "a resize with no cell or scale"
+        );
+        assert_eq!(
+            parse_line("pool_sized 3 96 30"),
+            None,
+            "a pool grid with no window"
+        );
     }
 
     #[test]
@@ -512,6 +563,7 @@ mod tests {
     #[test]
     fn pool_mouse_events_round_trip() {
         let gesture = |kind, cell_col| WindowIpcEvent::PoolMouse {
+            window: 0,
             pool: 3,
             kind,
             col: 10,
@@ -530,21 +582,21 @@ mod tests {
             events.map(|event| (event.encode_line(), parse_line(&event.encode_line()))),
             [
                 (
-                    "pool_mouse 3 10 4 11 5 2 press left".to_string(),
+                    "pool_mouse 0 3 10 4 11 5 2 press left".to_string(),
                     Some(events[0])
                 ),
                 (
-                    "pool_mouse 3 10 4 12 5 2 drag left".to_string(),
+                    "pool_mouse 0 3 10 4 12 5 2 drag left".to_string(),
                     Some(events[1])
                 ),
                 (
-                    "pool_mouse 3 10 4 12 5 2 release left".to_string(),
+                    "pool_mouse 0 3 10 4 12 5 2 release left".to_string(),
                     Some(events[2])
                 ),
             ],
         );
         assert_eq!(
-            parse_line("pool_mouse 3 10 4 11 5 2 press"),
+            parse_line("pool_mouse 0 3 10 4 11 5 2 press"),
             None,
             "missing button",
         );

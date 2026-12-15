@@ -8767,6 +8767,7 @@ fn a_pixel_press_maps_through_the_box() {
     event_loop::deliver_window_event(
         &mut h.stoat,
         WindowIpcEvent::PoolMouse {
+            window: 0,
             pool,
             kind: MouseKind::Press(IpcMouseButton::Left),
             col: area.x,
@@ -8949,6 +8950,7 @@ fn pool_press(h: &mut TestHarness, [x, y]: [i32; 2]) {
     event_loop::deliver_window_event(
         &mut h.stoat,
         WindowIpcEvent::PoolMouse {
+            window: 0,
             pool,
             kind: MouseKind::Press(IpcMouseButton::Left),
             col: area.x,

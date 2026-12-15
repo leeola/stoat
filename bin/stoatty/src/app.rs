@@ -1316,7 +1316,9 @@ impl ApplicationHandler<PtyEvent> for App {
                         // Same ordering as the primary window's frame: the
                         // redraw a resize asked for arrives before the batch
                         // ends, so it fits itself first.
-                        report = fit_aux(aux).map(|(cols, rows)| (aux.id, cols, rows));
+                        report = fit_aux(aux).map(|(cols, rows)| {
+                            (aux.id, cols, rows, aux.font_size, aux.scale_factor)
+                        });
                         let now = Instant::now();
                         let dt = aux
                             .last_redraw
@@ -1330,8 +1332,11 @@ impl ApplicationHandler<PtyEvent> for App {
                     }
                     // Sent out here, since the socket lives on the whole state
                     // and the fit above borrows one window out of it.
-                    if let Some((window, cols, rows)) = report {
-                        send_window_event(state, WindowIpcEvent::Resized { window, cols, rows });
+                    if let Some((window, cols, rows, font_size, scale)) = report {
+                        send_window_event(
+                            state,
+                            resized_event(window, cols, rows, font_size, scale),
+                        );
                     }
                     return;
                 },
@@ -1800,7 +1805,14 @@ impl ApplicationHandler<PtyEvent> for App {
                         let kind = MouseKind::Drag(button);
                         send_window_event(
                             state,
-                            pool_mouse_event(pool, kind, state.primary.pointer_cell, cell, mods),
+                            pool_mouse_event(
+                                state.primary.id,
+                                pool,
+                                kind,
+                                state.primary.pointer_cell,
+                                cell,
+                                mods,
+                            ),
                         );
                     }
                     return;
@@ -1880,7 +1892,14 @@ impl ApplicationHandler<PtyEvent> for App {
                         let kind = MouseKind::Release(button);
                         send_window_event(
                             state,
-                            pool_mouse_event(pool, kind, state.primary.pointer_cell, cell, mods),
+                            pool_mouse_event(
+                                state.primary.id,
+                                pool,
+                                kind,
+                                state.primary.pointer_cell,
+                                cell,
+                                mods,
+                            ),
                         );
                     }
                     return;
@@ -1936,7 +1955,14 @@ impl ApplicationHandler<PtyEvent> for App {
                         let kind = MouseKind::Press(button);
                         send_window_event(
                             state,
-                            pool_mouse_event(pool, kind, state.primary.pointer_cell, cell, mods),
+                            pool_mouse_event(
+                                state.primary.id,
+                                pool,
+                                kind,
+                                state.primary.pointer_cell,
+                                cell,
+                                mods,
+                            ),
                         );
                         return;
                     }
@@ -2599,9 +2625,10 @@ fn pool_drag_reports(
     cell != held && (crossed || !view.pointer_pixels)
 }
 
-/// The `pool_mouse` report of `kind` in `pool`, at grid cell `grid` and pool
-/// cell `cell`, both as `(col, row)`.
+/// The `pool_mouse` report of `kind` in `pool` of window `window`, at grid cell
+/// `grid` and pool cell `cell`, both as `(col, row)`.
 fn pool_mouse_event(
+    window: u32,
     pool: u32,
     kind: MouseKind,
     grid: (usize, usize),
@@ -2609,6 +2636,7 @@ fn pool_mouse_event(
     mods: u8,
 ) -> WindowIpcEvent {
     WindowIpcEvent::PoolMouse {
+        window,
         pool,
         kind,
         col: grid.0 as u16,
@@ -4136,26 +4164,48 @@ fn queue_window_event(events: Option<&Sender<String>>, event: WindowIpcEvent) {
     }
 }
 
+/// The `resized` report of window `window`, whose grid is `cols` by `rows` at
+/// `font_size` and display scale `scale`.
+///
+/// The cell is in physical px and the scale in thousandths, the units
+/// [`update_cell_pixels`] states them in to the terminal.
+fn resized_event(window: u32, cols: u16, rows: u16, font_size: u32, scale: f32) -> WindowIpcEvent {
+    let [cell_w, cell_h] = render::cell_size(font_size, scale).map(|side| side.round() as u16);
+    WindowIpcEvent::Resized {
+        window,
+        cols,
+        rows,
+        cell: (cell_w, cell_h),
+        scale: (scale * 1000.0).round() as u32,
+    }
+}
+
 /// Report over the window socket every terminal pool whose grid the program has
 /// not heard yet.
 ///
-/// The pools are the ones the screen's last projection listed. A terminal
-/// pool's grid is how many cells of the terminal font its region holds. Only
-/// this side knows the font, so the program sizes that pane's emulator by the
-/// report.
+/// The pools are the ones the screen's last projection listed, and each report
+/// carries the screen's window. A terminal pool's grid is how many cells of the
+/// terminal font its region holds. Only this side knows the font, so the
+/// program sizes that pane's emulator by the report.
 fn report_pool_grids(screen: &mut Screen, events: Option<&Sender<String>>) {
-    for event in pool_grid_reports(&screen.pool_frame.pools, &mut screen.reported_pool_grids) {
+    for event in pool_grid_reports(
+        screen.id,
+        &screen.pool_frame.pools,
+        &mut screen.reported_pool_grids,
+    ) {
         queue_window_event(events, event);
     }
 }
 
-/// The `pool_sized` events `pools` owes the program, given the grids it has
-/// already heard in `reported`, which is brought up to date.
+/// The `pool_sized` events of window `window` that `pools` owes the program,
+/// given the grids it has already heard in `reported`, which is brought up to
+/// date.
 ///
 /// A terminal pool reports when it first appears and whenever its grid moves.
 /// A pool `pools` no longer lists leaves `reported`, so declaring it again
 /// reports it again. A grid wider or taller than the wire's 16 bits saturates.
 fn pool_grid_reports(
+    window: u32,
     pools: &[PoolView],
     reported: &mut BTreeMap<u32, (usize, usize)>,
 ) -> Vec<WindowIpcEvent> {
@@ -4174,6 +4224,7 @@ fn pool_grid_reports(
         let (rows, cols) = pool.grid;
         let wire = |count: usize| u16::try_from(count).unwrap_or(u16::MAX);
         events.push(WindowIpcEvent::PoolSized {
+            window,
             pool: pool.id,
             cols: wire(cols),
             rows: wire(rows),
@@ -4203,14 +4254,14 @@ fn apply_pending_resizes(state: &mut State) {
         state.font_size,
     );
 
-    let mut reports: Vec<(u32, u16, u16)> = Vec::new();
+    let mut reports: Vec<(u32, u16, u16, u32, f32)> = Vec::new();
     for aux in &mut state.aux {
         if let Some((cols, rows)) = fit_aux(aux) {
-            reports.push((aux.id, cols, rows));
+            reports.push((aux.id, cols, rows, aux.font_size, aux.scale_factor));
         }
     }
-    for (window, cols, rows) in reports {
-        send_window_event(state, WindowIpcEvent::Resized { window, cols, rows });
+    for (window, cols, rows, font_size, scale) in reports {
+        send_window_event(state, resized_event(window, cols, rows, font_size, scale));
     }
 }
 
@@ -4603,9 +4654,9 @@ mod tests {
         classify_window_open, compose_aux_grid, earliest, fit_screen, forced_damage, gesture_cell,
         grid_pixels, grid_window_size, inset_anchor, net_font_step, notification_should_show,
         pointer_pool_at, pointer_pool_cell, pool_cell, pool_composite, pool_drag_reports,
-        pool_grid_reports, refit_screen_cells, report_pool_grids, screen_mut, selection_copy_text,
-        side_button_event, snap_shift_to_pixels, step_popovers, swallow_super_combo,
-        sync_row_anchor, update_cell_pixels, wheel_upstream, zoom_route,
+        pool_grid_reports, refit_screen_cells, report_pool_grids, resized_event, screen_mut,
+        selection_copy_text, side_button_event, snap_shift_to_pixels, step_popovers,
+        swallow_super_combo, sync_row_anchor, update_cell_pixels, wheel_upstream, zoom_route,
     };
     #[cfg(unix)]
     use super::{
@@ -5562,6 +5613,24 @@ mod tests {
         );
     }
 
+    /// A `resized` report states the window's cell in physical px and its
+    /// display scale in thousandths.
+    #[test]
+    fn a_resized_report_states_the_cell_and_the_scale() {
+        let cell = render::cell_size(14, 1.25).map(|side| side.round() as u16);
+
+        assert_eq!(
+            resized_event(3, 80, 24, 14, 1.25),
+            WindowIpcEvent::Resized {
+                window: 3,
+                cols: 80,
+                rows: 24,
+                cell: (cell[0], cell[1]),
+                scale: 1250,
+            },
+        );
+    }
+
     /// A terminal pool reports its grid once when it appears, again when a font
     /// change moves it, and again when it is declared after a retire.
     #[test]
@@ -5570,10 +5639,11 @@ mod tests {
         let mut reported = BTreeMap::new();
         let mut reports = |font_size, terminal_font_size| {
             update_cell_pixels(&terminal, font_size, terminal_font_size, 1.0);
-            pool_grid_reports(&terminal.lock().pools(), &mut reported)
+            pool_grid_reports(0, &terminal.lock().pools(), &mut reported)
         };
         let sized = |cols, rows| {
             vec![WindowIpcEvent::PoolSized {
+                window: 0,
                 pool: 1,
                 cols,
                 rows,
@@ -5602,7 +5672,7 @@ mod tests {
                 bottom_row_y: 16.0,
             };
             sync_row_anchor(&terminal, anchor);
-            pool_grid_reports(&terminal.lock().pools(), &mut reported)
+            pool_grid_reports(0, &terminal.lock().pools(), &mut reported)
         };
         let anchored = anchor_reports();
         let reanchored = anchor_reports();
@@ -6191,11 +6261,12 @@ mod tests {
         );
     }
 
-    /// A screen reports a terminal pool's grid once, and a frame that finds the
-    /// grid where it was sends nothing more.
+    /// A screen reports a terminal pool's grid once, as a pool of its own
+    /// window, and a frame that finds the grid where it was sends nothing more.
     #[test]
     fn a_screen_reports_a_terminal_pool_grid_once() {
         let (mut screen, _host) = offscreen_screen(20, 4, 1.0);
+        screen.id = 2;
         screen.pool_frame.pools = vec![primary_pool(4, PoolKind::Terminal, false, (0, 0, 10, 2))];
         let (tx, rx) = mpsc::channel::<String>();
 
@@ -6210,6 +6281,7 @@ mod tests {
             (
                 vec![
                     WindowIpcEvent::PoolSized {
+                        window: 2,
                         pool: 4,
                         cols: 10,
                         rows: 2,

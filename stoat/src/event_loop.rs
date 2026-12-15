@@ -370,6 +370,7 @@ impl EventLoop for Stoat {
         // A pool's pointer runs the pane-apply path that a terminal report runs,
         // and the pane-tree borrow below leaves that path unreachable.
         if let WindowIpcEvent::PoolMouse {
+            window,
             pool,
             kind,
             col,
@@ -379,6 +380,11 @@ impl EventLoop for Stoat {
             mods,
         } = event
         {
+            // A pool id is per screen, and only the primary's pools are in this
+            // pane tree.
+            if window != 0 {
+                return UpdateEffect::None;
+            }
             return handle_pool_mouse(self, pool, kind, col, row, (cell_col, cell_row), mods);
         }
 
@@ -439,7 +445,18 @@ impl EventLoop for Stoat {
 
         // A grid lands beside the pane tree it is looked up through, which the
         // pane-tree borrow below leaves unreachable.
-        if let WindowIpcEvent::PoolSized { pool, cols, rows } = event {
+        if let WindowIpcEvent::PoolSized {
+            window,
+            pool,
+            cols,
+            rows,
+        } = event
+        {
+            // A pool id is per screen, and only the primary's pools are in this
+            // pane tree.
+            if window != 0 {
+                return UpdateEffect::None;
+            }
             return self.handle_pool_sized(pool, cols, rows);
         }
 
@@ -466,7 +483,9 @@ impl EventLoop for Stoat {
             },
             // The window's last row is its status row, so the pane takes the rows
             // above it.
-            WindowIpcEvent::Resized { window, cols, rows } => {
+            WindowIpcEvent::Resized {
+                window, cols, rows, ..
+            } => {
                 if let Some(id) = pane_for_window(panes, window) {
                     panes.pane_mut(id).area = Rect::new(0, 0, cols, rows.saturating_sub(1));
                 }

@@ -113,6 +113,8 @@ fn window_ipc_resize_sets_detached_pane_area() {
         window: 3,
         cols: 50,
         rows: 20,
+        cell: (9, 18),
+        scale: 1000,
     }));
     assert_eq!(
         stoat.active_workspace().panes.pane(detached).area,
@@ -6308,6 +6310,7 @@ fn pooled_terminal_pane(content: &[u8]) -> (stoat::test_harness::TestHarness, Te
 /// `cell`, with no modifiers.
 fn pool_gesture(pool: u32, kind: MouseKind, grid: (u16, u16), cell: (u16, u16)) -> WindowIpc {
     WindowIpc::Event(WindowIpcEvent::PoolMouse {
+        window: 0,
         pool,
         kind,
         col: grid.0,
@@ -6502,7 +6505,12 @@ fn pooled_terminal(
 }
 
 fn pool_sized(pool: u32, cols: u16, rows: u16) -> WindowIpc {
-    WindowIpc::Event(WindowIpcEvent::PoolSized { pool, cols, rows })
+    WindowIpc::Event(WindowIpcEvent::PoolSized {
+        window: 0,
+        pool,
+        cols,
+        rows,
+    })
 }
 
 /// A `pool_sized` report fits the pane's terminal and its shell to the reported
@@ -6539,6 +6547,46 @@ fn a_pool_sized_report_fits_the_terminal_to_the_reported_grid() {
             Some((6, 30))
         ),
         "the report sizes the emulator and the shell, once",
+    );
+}
+
+/// A pool report from another window changes nothing, since a pool id is per
+/// screen and only the primary's pools are in the pane tree.
+#[test]
+fn a_pool_report_from_another_window_changes_nothing() {
+    let mut h = stoat::test_harness::TestHarness::default();
+    let (term_id, index, _) = pooled_terminal(&mut h);
+    let size = |h: &stoat::test_harness::TestHarness| {
+        let term = &h.stoat.active_workspace().terms[term_id].term;
+        (term.rows(), term.cols())
+    };
+    let before = size(&h);
+
+    let sized = h
+        .stoat
+        .handle_window_ipc(WindowIpc::Event(WindowIpcEvent::PoolSized {
+            window: 3,
+            pool: index,
+            cols: 30,
+            rows: 6,
+        }));
+    let pressed = h
+        .stoat
+        .handle_window_ipc(WindowIpc::Event(WindowIpcEvent::PoolMouse {
+            window: 3,
+            pool: index,
+            kind: MouseKind::Press(IpcMouseButton::Left),
+            col: 0,
+            row: 0,
+            cell_col: 0,
+            cell_row: 0,
+            mods: 0,
+        }));
+    let _ = h.stoat.render();
+
+    assert_eq!(
+        (sized, pressed, size(&h)),
+        (UpdateEffect::None, UpdateEffect::None, before),
     );
 }
 

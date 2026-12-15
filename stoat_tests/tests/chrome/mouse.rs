@@ -2462,6 +2462,7 @@ fn a_press_on_a_chip_reads_the_pointer_s_pixel() {
     let mut named = Vec::new();
     for (col, x) in [(62, 143), (63, 147), (63, 145)] {
         let press = WindowIpcEvent::PoolMouse {
+            window: 0,
             pool: stoat::pool_state::non_pane_pool::JOB_TRAY,
             kind: MouseKind::Press(IpcMouseButton::Left),
             col,
@@ -2539,6 +2540,7 @@ fn a_press_on_a_pixel_job_row_selects_the_row_under_the_pointer() {
     let mut selected = Vec::new();
     for pixel in [26, 3, 25] {
         let press = WindowIpcEvent::PoolMouse {
+            window: 0,
             pool: stoat::pool_state::non_pane_pool::JOB_LIST,
             kind: MouseKind::Press(IpcMouseButton::Left),
             col: rows.x + 5,
@@ -2577,6 +2579,7 @@ fn a_press_under_the_last_pixel_job_row_on_show_names_none() {
         .rows;
 
     let press = WindowIpcEvent::PoolMouse {
+        window: 0,
         pool: stoat::pool_state::non_pane_pool::JOB_LIST,
         kind: MouseKind::Press(IpcMouseButton::Left),
         col: rows.x + 5,
@@ -3131,6 +3134,7 @@ fn a_press_on_a_pixel_pick_row_selects_the_row_under_the_pointer() {
         match report {
             Some(pixel_row) => {
                 let press = WindowIpcEvent::PoolMouse {
+                    window: 0,
                     pool: stoat::pool_state::non_pane_pool::PALETTE,
                     kind: MouseKind::Press(IpcMouseButton::Left),
                     col: list.x + 1,
@@ -3197,6 +3201,7 @@ fn a_press_under_the_last_pixel_pick_row_names_no_row() {
     );
 
     let press = WindowIpcEvent::PoolMouse {
+        window: 0,
         pool: stoat::pool_state::non_pane_pool::PALETTE,
         kind: MouseKind::Press(IpcMouseButton::Left),
         col: list.x + 1,
@@ -3243,6 +3248,7 @@ fn reported_presses(presses: &[(u32, u16, u16)]) -> Vec<usize> {
         .iter()
         .map(|&(pool, row, pixel_row)| {
             let press = WindowIpcEvent::PoolMouse {
+                window: 0,
                 pool,
                 kind: MouseKind::Press(IpcMouseButton::Left),
                 col: list.x + 1,
@@ -3300,6 +3306,7 @@ fn a_press_on_an_argument_list_lands_on_the_pixel_row_under_the_pointer() {
 
     let mut press = |pixel_row| {
         let press = WindowIpcEvent::PoolMouse {
+            window: 0,
             pool: stoat::pool_state::non_pane_pool::PALETTE,
             kind: MouseKind::Press(IpcMouseButton::Left),
             col: list.x + 1,
@@ -3338,6 +3345,7 @@ fn a_press_on_the_command_list_lands_on_the_pixel_row_under_the_pointer() {
 
     let mut press = |pixel_row| {
         let press = WindowIpcEvent::PoolMouse {
+            window: 0,
             pool: stoat::pool_state::non_pane_pool::PALETTE,
             kind: MouseKind::Press(IpcMouseButton::Left),
             col: list.x + 1,

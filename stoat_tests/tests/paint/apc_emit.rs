@@ -3402,6 +3402,8 @@ fn a_moved_status_row_redeclares_its_region_though_its_segments_match() {
             window,
             cols: 80,
             rows: 24,
+            cell: (9, 18),
+            scale: 1000,
         },
     );
     emit_smooth_scroll(&mut h.stoat);
@@ -3421,6 +3423,8 @@ fn a_moved_status_row_redeclares_its_region_though_its_segments_match() {
             window,
             cols: 80,
             rows: 18,
+            cell: (9, 18),
+            scale: 1000,
         },
     );
     emit_smooth_scroll(&mut h.stoat);
@@ -3564,6 +3568,8 @@ fn a_window_status_row_paints_a_message_in_the_color_of_its_kind() {
                 window,
                 cols: 120,
                 rows: 10,
+                cell: (9, 18),
+                scale: 1000,
             },
         );
         h.stoat.notify(kind, "zq");
@@ -3667,6 +3673,8 @@ fn detached_diff_row(
             window,
             cols: 120,
             rows: 10,
+            cell: (9, 18),
+            scale: 1000,
         },
     );
     let bytes = emit_raw(&mut h, &mut rx);
@@ -9337,6 +9345,8 @@ fn a_detached_conflict_pane_s_row_runs_whole() {
             window,
             cols: 120,
             rows: 10,
+            cell: (9, 18),
+            scale: 1000,
         },
     );
     let bytes = emit_raw(&mut h, &mut rx);

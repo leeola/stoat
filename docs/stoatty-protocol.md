@@ -177,8 +177,9 @@ session control. "Head" is the fixed prefix of the first argument.
 From protocol version 9, a `pool_region` for a terminal pane appends a kind
 byte of 1. The terminal composites that pool every frame at the terminal font
 size and reports the cell grid it holds as a `pool_sized` line on the window
-socket. Before version 14 a grid pool omits the byte, so its frame stays the
-16-byte head an older terminal reads.
+socket. From version 47 the line carries the window the pool belongs to.
+Before version 14 a grid pool omits the byte, so its frame stays the 16-byte
+head an older terminal reads.
 
 From protocol version 10, a `fill_rows` scope repaints whole rows of a
 buffered page and keeps its other rows. Its head names the pool, the page, the
@@ -271,9 +272,9 @@ to return the pool to the report of its kind. Such a gesture rides the window
 socket as a `pool_mouse` line in place of an SGR report, and its pool cell is
 the pointer's offset from the region's top-left in physical px, held inside
 the region. A drag reports only when the pointer enters another grid cell.
-The setting lives on the pool, so a `pool_drop` ends it and a re-declare
-keeps it. A terminal below version 41 ignores the frame and reports the grid
-cell.
+From version 47 the line carries the window the pool belongs to. The setting
+lives on the pool, so a `pool_drop` ends it and a re-declare keeps it. A
+terminal below version 41 ignores the frame and reports the grid cell.
 
 From protocol version 42, every `pool_region` carries a fixed 27-byte head: the
 25 bytes of version 38, then the pool's inset, a left and a top byte in logical
@@ -351,10 +352,20 @@ terminal draws each opened window from its own screen once a span has reached
 it. The frame is a fixed 39 bytes: `ESC _` (2), `Gstoatty` (8), `;` (1),
 `window_stream` (13), `;` (1), the twelve base64 characters of the argument
 (12), and `ESC \` (2), so a reader recognizes it without scanning for a
-terminator. The window socket lines `resized`, `pool_sized`, and `pool_mouse`
-change layout at the same version. A terminal below version 47 ignores the
-frame and would print the span on the primary screen, so send a span only to a
-terminal at version 47 or later.
+terminator. A terminal below version 47 ignores the frame and would print the
+span on the primary screen, so send a span only to a terminal at version 47 or
+later.
+
+The window socket lines `resized`, `pool_sized`, and `pool_mouse` change
+layout at version 47, where `<w>` is the window the line describes:
+
+- `resized <w> <cols> <rows> <cell_w> <cell_h> <scale>`
+- `pool_sized <w> <pool> <cols> <rows>`
+- `pool_mouse <w> <pool> <col> <row> <cell_col> <cell_row> <mods> <verb> <arg>`
+
+The cell is in physical px and the scale in thousandths, so a program can size
+a pixel surface for each window from its `resized` line. Each window numbers
+its pools on its own, so a pool line means nothing without its window.
 
 `ident` travels the other way, terminal to program, and arrives as input bytes
 on stdin. `decode` never yields it; use `decode_ident_reply`.
