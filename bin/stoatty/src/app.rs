@@ -57,18 +57,18 @@ use std::{
 use stoat_cli::CommonArgs;
 use stoatty_protocol::{
     command::WindowOpenCommand,
-    window_ipc::{MouseKind, WindowIpcEvent},
+    window_ipc::{MouseButton as IpcMouseButton, MouseKind, WindowIpcEvent},
 };
 use stoatty_render::{
     gpu::{
         FontConfig, FontLoad, Frame, FrameOutcome, GpuContext, PoolCell, PoolComposite, Scroll,
-        SharedFonts, SharedGpu, SketchReveal, fontdb::Database as FontDatabase,
+        SharedFonts, SharedGpu, fontdb::Database as FontDatabase,
     },
     render::{self, GridLayout, background::CursorFill},
 };
 use stoatty_term::{
     NON_PANE_POOL_BASE,
-    grid::{Grid, PoolKind, PoolRegion, Rgb},
+    grid::{Grid, PoolKind, PoolRegion},
     streams::WindowStreams,
     term::{Damage, PoolView, TermEvent, Terminal},
     theme::Theme,
@@ -538,12 +538,23 @@ impl PendingResize {
 /// The winit window is created on the main thread when a
 /// [`TermEvent::WindowOpen`] arrives, while its [`GpuContext`] builds on a
 /// background thread and installs via [`PtyEvent::AuxGpuReady`], so the primary
-/// never stalls on aux GPU setup. Until it arrives `gpu` is `None` and redraw
-/// requests find nothing to draw.
+/// never stalls on aux GPU setup.
+///
+/// The window has no [`Screen`] until its context arrives, and an event before
+/// then is dropped. A focus change still reaches the window socket. The install
+/// reads the window's size and focus from its host, so a resize or a focus
+/// change that came first is not lost.
 pub(crate) struct ExtendedWindow {
     id: u32,
-    window: Arc<Window>,
-    gpu: Option<GpuContext>,
+    window: Arc<dyn Host>,
+    screen: Option<Screen>,
+    pools: PoolCompose,
+}
+
+/// The state for composing a window from the pools the primary binds to it.
+///
+/// That is how an Extended Window draws until a span reaches its own screen.
+struct PoolCompose {
     /// The font size this window's GPU draws at, fixed when the window opens.
     ///
     /// A zoom or a config reload moves the primary's font size, and a display
@@ -551,47 +562,13 @@ pub(crate) struct ExtendedWindow {
     /// it was built with. Its pointer cells and pool scissors use these, so they
     /// match what it draws.
     font_size: u32,
-    /// The display scale this window's GPU draws at, fixed when the window
-    /// opens. See [`Self::font_size`].
-    scale_factor: f32,
-    /// Size this window's surface has yet to be fitted to. See
-    /// [`PendingResize`].
-    pending_resize: PendingResize,
-    /// The window's composed content grid, rendered whole each redraw.
-    grid: Grid,
     /// Scratch that [`Terminal::project_pool`] composes one pool into before its
-    /// rows are blitted into `grid` at the pool's window-relative region.
+    /// rows are blitted into the screen's grid at the pool's window-relative
+    /// region.
     scratch: Grid,
-    /// Whether this window holds OS focus, tracked from `WindowEvent::Focused`.
-    /// Feeds the app-wide DECSET 1004 report so a switch between stoatty windows
-    /// keeps the app focused.
-    focused: bool,
-    /// Whether this window is on screen, tracked from `WindowEvent::Occluded`.
-    visibility: Visibility,
-    /// The last pointer cell, tracked from `CursorMoved` so a `MouseInput` press
-    /// or release -- which carries no position -- reports at the right cell.
-    pointer_cell: (u16, u16),
-    /// The button held down, so a `CursorMoved` while pressed reports a drag.
-    pressed: Option<MouseButton>,
     /// Per-pool ease state for this window's pools, in ascending-id (z) order,
     /// so a scroll glides toward its target rather than jumping like the primary.
     pool_anims: BTreeMap<u32, PoolAnim>,
-    /// Wall-clock of the previous redraw, driving this window's own ease step.
-    /// Aux windows redraw independently, so each keeps its own frame clock.
-    last_redraw: Option<Instant>,
-    /// This window's own mark clocks. An aux window composes its own grid from
-    /// its own pools, so a mark declared in one is not the mark of the same id
-    /// in another.
-    sketch_clocks: SketchClocks,
-    /// How much of each of this window's marks is revealed, in
-    /// [`Grid::sketches`] order.
-    sketch_reveals: Vec<SketchReveal>,
-    /// When the loop has to wake to start a delayed stroke in this window.
-    ///
-    /// An aux window asks for its next frame through [`redraw_aux`]'s return,
-    /// which reports motion rather than a deadline, so a stroke still counting
-    /// down its delay needs this to bring the loop back.
-    sketch_wake: Option<Instant>,
     /// Hash of where the last base compose put things: the pool set, their
     /// regions, and the window size. A move here changes which cells any pool
     /// covers at all, so the grid goes back to the window background and every
@@ -608,15 +585,19 @@ pub(crate) struct ExtendedWindow {
     /// Reused buffer for the window's pool snapshots, so a redraw allocates no
     /// fresh Vec to gather them.
     pool_scratch: Vec<PoolView>,
-    /// The background this window's GPU clear was last set to, mirroring
-    /// [`Screen::last_clear_bg`] so each window follows the override on its own.
-    last_clear_bg: Option<Rgb>,
-    /// Whether this window's next frame owes it a full redraw, per
-    /// [`ForceFull`].
-    ///
-    /// Its own latch rather than the primary's, since the two windows present
-    /// independently and either can lose a frame while the other does not.
-    force_full: ForceFull,
+}
+
+impl PoolCompose {
+    fn new(font_size: u32) -> PoolCompose {
+        PoolCompose {
+            font_size,
+            scratch: Grid::new(0, 0),
+            pool_anims: BTreeMap::new(),
+            last_geometry: None,
+            last_content: None,
+            pool_scratch: Vec::new(),
+        }
+    }
 }
 
 /// The renderer-construction inputs an aux window needs, read from [`App`]
@@ -832,13 +813,12 @@ impl State {
     }
 }
 
-/// The primary window, reduced to what the frame loop asks of it.
+/// A window, reduced to what the frame loop asks of it.
 ///
 /// A launch hands a winit [`Window`] in. A driver with no display server
 /// implements this over no window at all, so a frame requests redraws and sets
 /// titles the same way on both paths. That host counts focus requests in place
-/// of raising anything. Aux windows stay winit windows, because a detached pane
-/// is a real OS window on every path.
+/// of raising anything.
 pub(crate) trait Host {
     fn request_redraw(&self);
 
@@ -852,6 +832,11 @@ pub(crate) trait Host {
     ///
     /// A compositor may refuse, as Wayland does without an activation token.
     fn focus(&self);
+
+    /// Whether this window holds the OS's input focus.
+    ///
+    /// A host with no window holds none.
+    fn has_focus(&self) -> bool;
 
     /// The drawable's (width, height) in physical pixels.
     fn inner_size(&self) -> (u32, u32);
@@ -876,6 +861,10 @@ impl Host for Window {
 
     fn focus(&self) {
         Window::focus_window(self);
+    }
+
+    fn has_focus(&self) -> bool {
+        Window::has_focus(self)
     }
 
     fn inner_size(&self) -> (u32, u32) {
@@ -1170,10 +1159,23 @@ impl ApplicationHandler<PtyEvent> for App {
             },
             PtyEvent::AuxGpuReady { window, gpu } => {
                 if let Some(aux) = state.extended.iter_mut().find(|aux| aux.id == window) {
-                    let gpu = aux.gpu.insert(*gpu);
+                    let mut gpu = *gpu;
                     if let Some(scanned) = self.scanned_fonts.as_deref() {
                         gpu.merge_fonts(scanned.clone());
                     }
+
+                    let mut screen = Screen::new(
+                        aux.id,
+                        aux.window.clone(),
+                        gpu,
+                        Grid::new(0, 0),
+                        state.primary.scale_factor,
+                    );
+                    screen.focused = aux.window.has_focus();
+                    let (width, height) = aux.window.inner_size();
+                    screen.pending_resize.record(width, height);
+
+                    aux.screen = Some(screen);
                     aux.window.request_redraw();
                 }
             },
@@ -1186,10 +1188,10 @@ impl ApplicationHandler<PtyEvent> for App {
                 state.primary.window.request_redraw();
 
                 for aux in state.extended.iter_mut() {
-                    if let Some(gpu) = aux.gpu.as_mut() {
-                        gpu.merge_fonts((*scanned).clone());
+                    if let Some(screen) = aux.screen.as_mut() {
+                        screen.gpu.merge_fonts((*scanned).clone());
+                        screen.force_full.force();
                     }
-                    aux.force_full.force();
                     aux.window.request_redraw();
                 }
 
@@ -1238,43 +1240,24 @@ impl ApplicationHandler<PtyEvent> for App {
         reconcile_app_focus(state);
         apply_pending_resizes(state);
 
-        // The loop woke for this and nothing else will ask: the keep-alive
-        // requests a frame while something is easing, and a popover resting at
-        // an end is not.
-        if state
-            .primary
-            .popover_wake
-            .is_some_and(|at| at <= Instant::now())
-        {
-            state.primary.popover_wake = None;
-            state.primary.window.request_redraw();
-        }
-        // Same story for a stroke waiting out its delay. It is not animating
-        // yet, so nothing else brings the loop back to start it.
         let now = Instant::now();
-        if state.primary.sketch_wake.is_some_and(|at| at <= now) {
-            state.primary.sketch_wake = None;
-            state.primary.window.request_redraw();
-        }
-        for aux in &mut state.extended {
-            if aux.sketch_wake.is_some_and(|at| at <= now) {
-                aux.sketch_wake = None;
-                aux.window.request_redraw();
-            }
+        request_due_frames(&mut state.primary, now);
+        for screen in state
+            .extended
+            .iter_mut()
+            .filter_map(|aux| aux.screen.as_mut())
+        {
+            request_due_frames(screen, now);
         }
 
         if !state.sync_pending.load(Ordering::Relaxed) {
-            let aux_wake = state
+            let wake = state
                 .extended
                 .iter()
-                .fold(None, |wake, aux| earliest(wake, aux.sketch_wake));
-            wait_until(
-                event_loop,
-                earliest(
-                    state.primary.popover_wake,
-                    earliest(state.primary.sketch_wake, aux_wake),
-                ),
-            );
+                .filter_map(|aux| aux.screen.as_ref())
+                .map(next_screen_wake)
+                .fold(next_screen_wake(&state.primary), earliest);
+            wait_until(event_loop, wake);
             return;
         }
 
@@ -1297,20 +1280,13 @@ impl ApplicationHandler<PtyEvent> for App {
         if deadline.is_none() {
             state.sync_pending.store(false, Ordering::Relaxed);
         }
-        let aux_wake = state
+        let wake = state
             .extended
             .iter()
-            .fold(None, |wake, aux| earliest(wake, aux.sketch_wake));
-        wait_until(
-            event_loop,
-            earliest(
-                deadline,
-                earliest(
-                    state.primary.popover_wake,
-                    earliest(state.primary.sketch_wake, aux_wake),
-                ),
-            ),
-        );
+            .filter_map(|aux| aux.screen.as_ref())
+            .map(next_screen_wake)
+            .fold(next_screen_wake(&state.primary), earliest);
+        wait_until(event_loop, earliest(deadline, wake));
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
@@ -1333,7 +1309,7 @@ impl ApplicationHandler<PtyEvent> for App {
             let Some(window) = state
                 .extended
                 .iter()
-                .find(|aux| aux.window.id() == id)
+                .find(|aux| aux.window.window_id() == Some(id))
                 .map(|aux| aux.id)
             else {
                 return;
@@ -1859,27 +1835,64 @@ impl ApplicationHandler<PtyEvent> for App {
     }
 }
 
+/// Ask for one frame of `screen` when a popover's dwell or a stroke's delay has
+/// run out by `at`, and clear each wake that ran out.
+///
+/// The loop sleeps until [`next_screen_wake`] for these, and nothing else asks
+/// for the frame they need.
+pub(crate) fn request_due_frames(screen: &mut Screen, at: Instant) {
+    // The loop woke for this and nothing else will ask: the keep-alive
+    // requests a frame while something is easing, and a popover resting at
+    // an end is not.
+    let popover_due = screen.popover_wake.is_some_and(|wake| wake <= at);
+    if popover_due {
+        screen.popover_wake = None;
+    }
+
+    // Same story for a stroke waiting out its delay. It is not animating
+    // yet, so nothing else brings the loop back to start it.
+    let sketch_due = screen.sketch_wake.is_some_and(|wake| wake <= at);
+    if sketch_due {
+        screen.sketch_wake = None;
+    }
+
+    if popover_due || sketch_due {
+        screen.window.request_redraw();
+    }
+}
+
+/// The earliest instant `screen` needs a frame that no ease asks for, or `None`
+/// when it waits on nothing.
+///
+/// See also:
+/// - [`request_due_frames`] to ask for that frame once the instant passes.
+pub(crate) fn next_screen_wake(screen: &Screen) -> Option<Instant> {
+    earliest(screen.popover_wake, screen.sketch_wake)
+}
+
 /// The OS asked the Extended Window that carries `window` for a frame.
 pub(crate) fn extended_redraw(state: &mut State, window: u32) {
     let mut report = None;
-    if let Some(aux) = state.extended.iter_mut().find(|aux| aux.id == window) {
-        if !aux.visibility.admit() {
+    if let Some(aux) = state.extended.iter_mut().find(|aux| aux.id == window)
+        && let Some(screen) = aux.screen.as_mut()
+    {
+        if !screen.visibility.admit() {
             return;
         }
 
         // Same ordering as the primary window's frame: the redraw a resize
         // asked for arrives before the batch ends, so it fits itself first.
-        report = fit_aux(aux).map(|(cols, rows)| (cols, rows, aux.font_size, aux.scale_factor));
+        report = fit_aux(screen)
+            .map(|(cols, rows)| (cols, rows, aux.pools.font_size, screen.scale_factor as f32));
 
         let now = Instant::now();
-        let dt = aux
+        let dt = screen
             .last_redraw
             .map(|prev| now.duration_since(prev).min(MAX_EASE_DT))
             .unwrap_or(EASE_BASELINE_FRAME);
-        aux.last_redraw = Some(now);
+        screen.last_redraw = Some(now);
 
-        let (font_size, scale) = (aux.font_size, aux.scale_factor);
-        if redraw_aux(aux, &state.streams, font_size, scale, dt) {
+        if redraw_aux(aux.id, screen, &mut aux.pools, &state.streams, dt) {
             aux.window.request_redraw();
         }
     }
@@ -1894,20 +1907,28 @@ pub(crate) fn extended_redraw(state: &mut State, window: u32) {
 /// The OS resized the Extended Window that carries `window` to `width` by
 /// `height` physical pixels.
 pub(crate) fn extended_resized(state: &mut State, window: u32, width: u32, height: u32) {
-    if let Some(aux) = state.extended.iter_mut().find(|aux| aux.id == window) {
-        aux.pending_resize.record(width, height);
+    if let Some(aux) = state.extended.iter_mut().find(|aux| aux.id == window)
+        && let Some(screen) = aux.screen.as_mut()
+    {
+        screen.pending_resize.record(width, height);
         aux.window.request_redraw();
     }
 }
 
 /// The Extended Window that carries `window` gained or lost the OS's input
 /// focus.
+///
+/// A gain reaches the window socket even before the window's screen arrives,
+/// because a window can take the focus as soon as it is created. The screen's
+/// install reads the focus from the host, so it needs no record of this event.
 pub(crate) fn extended_focused(state: &mut State, window: u32, gained: bool) {
     let Some(aux) = state.extended.iter_mut().find(|aux| aux.id == window) else {
         return;
     };
 
-    aux.focused = gained;
+    if let Some(screen) = aux.screen.as_mut() {
+        screen.focused = gained;
+    }
     if gained {
         send_window_event(state, WindowIpcEvent::Focused { window });
     }
@@ -1916,15 +1937,16 @@ pub(crate) fn extended_focused(state: &mut State, window: u32, gained: bool) {
 /// The OS hid the Extended Window that carries `window`, or showed it again.
 pub(crate) fn extended_occluded(state: &mut State, window: u32, hidden: bool) {
     if let Some(aux) = state.extended.iter_mut().find(|aux| aux.id == window)
-        && aux.visibility.set_occluded(hidden)
+        && let Some(screen) = aux.screen.as_mut()
+        && screen.visibility.set_occluded(hidden)
     {
         // The ease step is the gap since the last frame, and the gap across a
         // hiding is not one anyone watched, so the resumed frame starts its
         // clock fresh. A mark restarts for the same reason: half a stroke drawn
         // behind another window is not half a stroke anyone saw.
-        aux.last_redraw = None;
-        aux.sketch_clocks = SketchClocks::default();
-        aux.sketch_wake = None;
+        screen.last_redraw = None;
+        screen.sketch_clocks = SketchClocks::default();
+        screen.sketch_wake = None;
         aux.window.request_redraw();
     }
 }
@@ -1952,16 +1974,28 @@ pub(crate) fn extended_pointer_moved(state: &mut State, window: u32, x: f64, y: 
         .iter_mut()
         .find(|aux| aux.id == window)
         .and_then(|aux| {
-            let layout = aux.gpu.as_ref()?.grid_layout();
-            let cell_size = render::cell_size(aux.font_size, aux.scale_factor);
+            let screen = aux.screen.as_mut()?;
+            let layout = screen.gpu.grid_layout();
+            let cell_size = render::cell_size(aux.pools.font_size, screen.scale_factor as f32);
             let (col, row) = cell_at(x, y, cell_size, layout);
-            let cell = (col as u16, row as u16);
-            let event = aux_drag_event(aux.id, aux.pointer_cell, cell, aux.pressed, mods);
+            let (last_col, last_row) = screen.pointer_cell;
+
+            let held = screen
+                .pressed_button
+                .and_then(ipc_button_for_code)
+                .or(screen.held_side_button.and_then(ipc_button));
+            let event = aux_drag_event(
+                aux.id,
+                (last_col as u16, last_row as u16),
+                (col as u16, row as u16),
+                held,
+                mods,
+            );
 
             // Recorded wherever the pointer is, not only where a drag was
             // reported, since the wheel and button handlers read it for the
             // cell under the pointer.
-            aux.pointer_cell = cell;
+            screen.pointer_cell = (col, row);
             event
         });
 
@@ -1979,10 +2013,19 @@ pub(crate) fn extended_button(state: &mut State, window: u32, button: MouseButto
         .iter_mut()
         .find(|aux| aux.id == window)
         .and_then(|aux| {
+            let screen = aux.screen.as_mut()?;
             let ipc = ipc_button(button)?;
-            aux.pressed = pressed.then_some(button);
+            match button {
+                MouseButton::Left => screen.pressed_button = pressed.then_some(0),
+                MouseButton::Middle => screen.pressed_button = pressed.then_some(1),
+                MouseButton::Right => screen.pressed_button = pressed.then_some(2),
+                MouseButton::Back | MouseButton::Forward => {
+                    screen.held_side_button = pressed.then_some(button)
+                },
+                MouseButton::Other(_) => {},
+            }
 
-            let (col, row) = aux.pointer_cell;
+            let (col, row) = screen.pointer_cell;
             let kind = if pressed {
                 MouseKind::Press(ipc)
             } else {
@@ -1991,8 +2034,8 @@ pub(crate) fn extended_button(state: &mut State, window: u32, button: MouseButto
             Some(WindowIpcEvent::Mouse {
                 window: aux.id,
                 kind,
-                col,
-                row,
+                col: col as u16,
+                row: row as u16,
                 mods,
             })
         });
@@ -2013,9 +2056,10 @@ pub(crate) fn extended_wheel(state: &mut State, window: u32, delta: MouseScrollD
         .extended
         .iter()
         .find(|aux| aux.id == window)
-        .map(|aux| {
-            let cell_height = render::cell_size(aux.font_size, aux.scale_factor)[1] as f64;
-            (aux.pointer_cell, cell_height)
+        .and_then(|aux| {
+            let screen = aux.screen.as_ref()?;
+            let cell_size = render::cell_size(aux.pools.font_size, screen.scale_factor as f32);
+            Some((screen.pointer_cell, cell_size[1] as f64))
         });
 
     if let Some(((col, row), cell_height)) = at {
@@ -2023,8 +2067,8 @@ pub(crate) fn extended_wheel(state: &mut State, window: u32, delta: MouseScrollD
             state,
             WindowIpcEvent::Wheel {
                 window,
-                col,
-                row,
+                col: col as u16,
+                row: row as u16,
                 mods,
                 // Positive travel is up into history here and down the
                 // document on the wire.
@@ -2552,8 +2596,8 @@ impl<W: PtyWrite> Input<'_, W> {
     }
 }
 
-/// The drag an aux window reports for a pointer that moved from `previous` to
-/// `cell`, or `None` when there is nothing to say.
+/// The drag an aux window reports when the pointer goes from cell `previous` to
+/// `cell` with `button` held, or `None` when there is nothing to say.
 ///
 /// A drag names a cell, so a pointer travelling inside one carries nothing the
 /// last report did not. Winit delivers a move per pointer poll, and each report
@@ -2564,17 +2608,16 @@ fn aux_drag_event(
     window: u32,
     previous: (u16, u16),
     cell: (u16, u16),
-    pressed: Option<MouseButton>,
+    button: Option<IpcMouseButton>,
     mods: u8,
 ) -> Option<WindowIpcEvent> {
     if cell == previous {
         return None;
     }
 
-    let button = ipc_button(pressed?)?;
     Some(WindowIpcEvent::Mouse {
         window,
-        kind: MouseKind::Drag(button),
+        kind: MouseKind::Drag(button?),
         col: cell.0,
         row: cell.1,
         mods,
@@ -2825,8 +2868,10 @@ fn apply_config_reload(
         .gpu
         .set_display_transfer(config.display_transfer.into());
     for aux in &mut state.extended {
-        if let Some(gpu) = aux.gpu.as_mut() {
-            gpu.set_display_transfer(config.display_transfer.into());
+        if let Some(screen) = aux.screen.as_mut() {
+            screen
+                .gpu
+                .set_display_transfer(config.display_transfer.into());
         }
         aux.window.request_redraw();
     }
@@ -3029,10 +3074,10 @@ fn warn_window_open_refused(state: &mut State, window_id: u32, reason: &str) {
 ///
 /// The winit window is made on the main thread (winit requires it) sized to the
 /// command's cell grid at the primary's current cell metrics, and pushed with no
-/// GPU yet. Its [`GpuContext`] is built on a named background thread -- adapter
+/// screen yet. Its [`GpuContext`] is built on a named background thread -- adapter
 /// and device acquisition block there, never on the run loop -- and installed via
 /// [`PtyEvent::AuxGpuReady`], so opening a window never stalls the primary. Until
-/// it arrives the window's redraws find no GPU and draw nothing.
+/// it arrives the window has no screen and draws nothing.
 ///
 /// A frame [`classify_window_open`] rules out opens nothing. A duplicate id
 /// focuses the window already carrying it, which is what the frame names.
@@ -3085,26 +3130,8 @@ fn open_aux_window(
     state.extended.push(ExtendedWindow {
         id: window_id,
         window: window.clone(),
-        gpu: None,
-        font_size,
-        scale_factor,
-        pending_resize: PendingResize::default(),
-        grid: Grid::new(0, 0),
-        scratch: Grid::new(0, 0),
-        focused: false,
-        visibility: Visibility::default(),
-        pointer_cell: (0, 0),
-        pressed: None,
-        pool_anims: BTreeMap::new(),
-        last_redraw: None,
-        sketch_clocks: SketchClocks::default(),
-        sketch_reveals: Vec::new(),
-        sketch_wake: None,
-        last_geometry: None,
-        last_content: None,
-        pool_scratch: Vec::new(),
-        last_clear_bg: None,
-        force_full: ForceFull::default(),
+        screen: None,
+        pools: PoolCompose::new(font_size),
     });
 
     let size = window.inner_size();
@@ -3789,32 +3816,29 @@ fn pool_cell_height(kind: PoolKind, ch: f32) -> f32 {
 ///
 /// The terminal is locked only for the read-only compose and step, then released
 /// before the GPU present, so the reader thread and the primary redraw path are
-/// never held off by an aux frame. Returns `false` without drawing when the GPU
-/// is still building.
+/// never held off by an aux frame.
 fn redraw_aux(
-    aux: &mut ExtendedWindow,
+    window: u32,
+    screen: &mut Screen,
+    compose: &mut PoolCompose,
     streams: &FairMutex<WindowStreams>,
-    font_size: u32,
-    scale: f32,
     dt: Duration,
 ) -> bool {
-    let Some(gpu) = aux.gpu.as_mut() else {
-        return false;
-    };
+    let gpu = &mut screen.gpu;
     let (rows, cols) = gpu.grid_size();
     let layout = gpu.grid_layout();
-    let [cw, ch] = render::cell_size(font_size, scale);
+    let [cw, ch] = render::cell_size(compose.font_size, screen.scale_factor as f32);
 
     // Taken before the lock, since the latch names no terminal state.
-    let force_full = aux.force_full.take();
+    let force_full = screen.force_full.take();
 
     let sketch_step = advance_sketches(
-        &mut aux.sketch_clocks,
-        aux.grid.sketches(),
+        &mut screen.sketch_clocks,
+        screen.grid.sketches(),
         Instant::now(),
-        &mut aux.sketch_reveals,
+        &mut screen.sketch_reveals,
     );
-    aux.sketch_wake = sketch_step.wake;
+    screen.sketch_wake = sketch_step.wake;
 
     let mut easing = false;
     let mut active: Vec<ActivePool> = Vec::new();
@@ -3826,22 +3850,23 @@ fn redraw_aux(
         // reason the primary one does, so an OSC 11 override reaches the gutter
         // of every window rather than only the first.
         let clear_bg = terminal.default_background();
-        if aux.last_clear_bg != Some(clear_bg) {
-            aux.last_clear_bg = Some(clear_bg);
+        if screen.last_clear_bg != Some(clear_bg) {
+            screen.last_clear_bg = Some(clear_bg);
             gpu.set_theme_colors(clear_bg, terminal.default_cursor());
         }
 
-        let mut pools = mem::take(&mut aux.pool_scratch);
-        terminal.window_pools_into(aux.id, &mut pools);
+        let mut pools = mem::take(&mut compose.pool_scratch);
+        terminal.window_pools_into(window, &mut pools);
 
         // Step each window pool's ease and collect the ones still gliding, in
         // ascending-id z-order, dropping anim state for pools the app retired.
         // Ahead of the compose below, which reads which pools came out of this
         // with a composite over them.
-        aux.pool_anims
+        compose
+            .pool_anims
             .retain(|id, _| pools.iter().any(|pool| pool.id == *id));
         for pool in &pools {
-            let anim = aux
+            let anim = compose
                 .pool_anims
                 .entry(pool.id)
                 .or_insert_with(|| PoolAnim::new(pool.scroll_target.pages()));
@@ -3873,18 +3898,18 @@ fn redraw_aux(
         // ones that came back different are rebuilt.
         let geometry = aux_geometry_hash(&pools, rows, cols);
         let content = aux_content_hash(&pools, &active);
-        if aux.last_geometry != Some(geometry) || aux.last_content != Some(content) {
-            let mut damage = match aux.last_geometry == Some(geometry) {
+        if compose.last_geometry != Some(geometry) || compose.last_content != Some(content) {
+            let mut damage = match compose.last_geometry == Some(geometry) {
                 true => Damage::Partial(vec![None; rows]),
                 false => Damage::Full,
             };
-            aux.last_geometry = Some(geometry);
-            aux.last_content = Some(content);
+            compose.last_geometry = Some(geometry);
+            compose.last_content = Some(content);
             compose_aux_grid(
                 terminal,
                 &pools,
-                &mut aux.grid,
-                &mut aux.scratch,
+                &mut screen.grid,
+                &mut compose.scratch,
                 rows,
                 cols,
                 &mut damage,
@@ -3892,7 +3917,7 @@ fn redraw_aux(
             composed = Some(damage);
         }
 
-        aux.pool_scratch = pools;
+        compose.pool_scratch = pools;
     }
 
     // Composite each gliding pool from the rows its glide composed, placed at
@@ -3900,7 +3925,7 @@ fn redraw_aux(
     let composites = active
         .iter()
         .map(|pool| {
-            let grid = &aux.pool_anims[&pool.id].document_grid;
+            let grid = &compose.pool_anims[&pool.id].document_grid;
             aux_pool_composite(pool, grid, [cw, ch], layout)
         })
         .collect::<Vec<_>>();
@@ -3911,7 +3936,7 @@ fn redraw_aux(
     // widens this frame to everything.
     let damage = forced_damage(force_full, composed.unwrap_or(Damage::Partial(Vec::new())));
     let outcome = gpu.render_with_pools(
-        &aux.grid,
+        &screen.grid,
         Frame {
             cursor: None,
             cursor_corners: None,
@@ -3925,13 +3950,13 @@ fn redraw_aux(
             damage: &damage,
             decoration_damage: &damage,
             scrolled_rows: 0,
-            sketch_reveals: &aux.sketch_reveals,
+            sketch_reveals: &screen.sketch_reveals,
         },
         &composites,
         &[],
         None,
     );
-    latch_skipped(&mut aux.force_full, aux.window.as_ref(), outcome);
+    latch_skipped(&mut screen.force_full, screen.window.as_ref(), outcome);
     easing || sketch_step.animating || outcome.atlas_stale
 }
 
@@ -4337,8 +4362,16 @@ fn apply_pending_resizes(state: &mut State) {
 
     let mut reports: Vec<(u32, u16, u16, u32, f32)> = Vec::new();
     for aux in &mut state.extended {
-        if let Some((cols, rows)) = fit_aux(aux) {
-            reports.push((aux.id, cols, rows, aux.font_size, aux.scale_factor));
+        if let Some(screen) = aux.screen.as_mut()
+            && let Some((cols, rows)) = fit_aux(screen)
+        {
+            reports.push((
+                aux.id,
+                cols,
+                rows,
+                aux.pools.font_size,
+                screen.scale_factor as f32,
+            ));
         }
     }
     for (window, cols, rows, font_size, scale) in reports {
@@ -4394,16 +4427,12 @@ fn fit_screen(screen: &mut Screen, streams: &FairMutex<WindowStreams>) -> Option
 /// Fit one aux window's surface to the size its last batch settled on,
 /// returning the cell dimensions to report to the child.
 ///
-/// `None` when no size waits or the window's GPU has not arrived yet. A size
-/// that arrives before the GPU waits for it, so the first redraw after the GPU
-/// install fits the window and reports its grid. The caller sends the report,
-/// since the socket lives on the whole [`State`] while this borrows one window
-/// out of it.
-fn fit_aux(aux: &mut ExtendedWindow) -> Option<(u16, u16)> {
-    let gpu = aux.gpu.as_mut()?;
-    let (width, height) = aux.pending_resize.take()?;
-    gpu.resize(width, height);
-    let (rows, cols) = gpu.grid_size();
+/// `None` when no size waits. The caller sends the report, since the socket
+/// lives on the whole [`State`] while this borrows one window out of it.
+fn fit_aux(screen: &mut Screen) -> Option<(u16, u16)> {
+    let (width, height) = screen.pending_resize.take()?;
+    screen.gpu.resize(width, height);
+    let (rows, cols) = screen.gpu.grid_size();
     Some((cols as u16, rows as u16))
 }
 
@@ -4413,10 +4442,17 @@ fn fit_aux(aux: &mut ExtendedWindow) -> Option<(u16, u16)> {
 /// a switch between stoatty windows nets no report and only a move to or from a
 /// foreign app crosses the boundary. Gated on the child having requested focus
 /// reporting.
+///
+/// An aux window whose screen has not arrived answers from its host, since a
+/// window can take the focus before its screen exists.
 pub(crate) fn reconcile_app_focus(state: &mut State) {
     let focused = app_has_focus(
         state.primary.focused,
-        state.extended.iter().map(|aux| aux.focused),
+        state.extended.iter().map(|aux| {
+            aux.screen
+                .as_ref()
+                .map_or_else(|| aux.window.has_focus(), |screen| screen.focused)
+        }),
     );
     if focused == state.app_focused {
         return;
@@ -4739,12 +4775,13 @@ mod tests {
         PendingResize, PoolView, PtyWrite, TermEvent, Visibility, WindowIpcEvent,
         WindowOpenVerdict, ZoomRoute, app_has_focus, apply_scale_change, aux_content_hash,
         aux_drag_event, aux_geometry_hash, aux_pool_composite, bell_should_ring,
-        classify_window_open, compose_aux_grid, earliest, fit_screen, forced_damage, gesture_cell,
-        grid_pixels, grid_window_size, inset_anchor, net_font_step, notification_should_show,
-        pointer_pool_at, pointer_pool_cell, pool_cell, pool_composite, pool_drag_reports,
-        pool_grid_reports, refit_screen_cells, report_pool_grids, resized_event, screen_mut,
-        selection_copy_text, side_button_event, snap_shift_to_pixels, step_popovers,
-        swallow_super_combo, sync_row_anchor, update_cell_pixels, wheel_upstream, zoom_route,
+        classify_window_open, compose_aux_grid, earliest, fit_aux, fit_screen, forced_damage,
+        gesture_cell, grid_pixels, grid_window_size, inset_anchor, net_font_step, next_screen_wake,
+        notification_should_show, pointer_pool_at, pointer_pool_cell, pool_cell, pool_composite,
+        pool_drag_reports, pool_grid_reports, refit_screen_cells, report_pool_grids,
+        request_due_frames, resized_event, screen_mut, selection_copy_text, side_button_event,
+        snap_shift_to_pixels, step_popovers, swallow_super_combo, sync_row_anchor,
+        update_cell_pixels, wheel_upstream, zoom_route,
     };
     #[cfg(unix)]
     use super::{
@@ -4924,6 +4961,43 @@ mod tests {
             ),
             (Some(now), Some(now), Some(now), Some(now), None),
             "whichever deadline comes first, in either order, and none from none",
+        );
+    }
+
+    /// A screen's popover turn and stroke start each ask for a frame once their
+    /// instant arrives, and each clears so it asks only once.
+    #[test]
+    fn a_due_wake_asks_for_one_frame_and_clears() {
+        let (mut screen, host) = offscreen_screen(20, 4, 1.0);
+        let now = Instant::now();
+        let ahead = now + Duration::from_secs(60);
+        screen.popover_wake = Some(now);
+        screen.sketch_wake = Some(ahead);
+        let wakes = |screen: &Screen| {
+            (
+                screen.popover_wake,
+                screen.sketch_wake,
+                next_screen_wake(screen),
+            )
+        };
+
+        let before = wakes(&screen);
+        request_due_frames(&mut screen, now);
+        let popover_due = (wakes(&screen), host.take_redraw());
+        request_due_frames(&mut screen, ahead);
+        let sketch_due = (wakes(&screen), host.take_redraw());
+        request_due_frames(&mut screen, ahead);
+
+        assert_eq!(
+            (before, popover_due, sketch_due, host.take_redraw()),
+            (
+                (Some(now), Some(ahead), Some(now)),
+                ((None, Some(ahead), Some(ahead)), true),
+                ((None, None, None), true),
+                false,
+            ),
+            "the next wake is the earliest left, each one clears and asks for a \
+             frame at its instant, and nothing due asks for nothing",
         );
     }
 
@@ -6312,6 +6386,22 @@ mod tests {
         );
     }
 
+    /// An Extended Window's fit reports the grid its resized surface holds as
+    /// columns then rows, and a second fit with no size waiting reports nothing.
+    #[test]
+    fn a_fit_reports_the_grid_of_a_resized_window_once() {
+        let (mut screen, _host) = offscreen_screen(20, 4, 1.0);
+        let (width, height) = grid_pixels(14, 1.0, 2, 10);
+        screen
+            .pending_resize
+            .record(u32::from(width), u32::from(height));
+
+        assert_eq!(
+            (fit_aux(&mut screen), fit_aux(&mut screen)),
+            (Some((10, 2)), None),
+        );
+    }
+
     /// Fit a screen carrying `window` to the surface of a two by ten grid.
     fn fit_window_screen(
         streams: &FairMutex<WindowStreams>,
@@ -6905,9 +6995,8 @@ mod tests {
         use stoatty_protocol::window_ipc::{
             MouseButton as IpcMouseButton, MouseKind, WindowIpcEvent,
         };
-        use winit::event::MouseButton;
 
-        let held = Some(MouseButton::Left);
+        let held = Some(IpcMouseButton::Left);
         let reported = |previous, cell, pressed| {
             aux_drag_event(7, previous, cell, pressed, 0).map(|event| match event {
                 WindowIpcEvent::Mouse { col, row, .. } => (col, row),

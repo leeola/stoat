@@ -16,8 +16,9 @@ pub mod script;
 use crate::{
     app::{
         DEFAULT_TITLE, Host, MAX_EXTENDED_WINDOWS, PtyEvent, State, apply_font_step, earliest,
-        flush_due_sync_update, focus_window, grid_pixels, net_font_step, pty_sink, redraw,
-        request_dirty_redraws, set_window_title, sync_row_anchor, type_press, update_cell_pixels,
+        flush_due_sync_update, focus_window, grid_pixels, net_font_step, next_screen_wake,
+        pty_sink, redraw, request_dirty_redraws, request_due_frames, set_window_title,
+        sync_row_anchor, type_press, update_cell_pixels,
     },
     cli::VERSION_INFO,
     config::CursorAnimation,
@@ -495,13 +496,7 @@ impl HeadlessSession {
             true => self.state.streams.lock().sync_deadline(),
             false => None,
         };
-        let wake = earliest(
-            earliest(frame, sync),
-            earliest(
-                self.state.primary.popover_wake,
-                self.state.primary.sketch_wake,
-            ),
-        );
+        let wake = earliest(earliest(frame, sync), next_screen_wake(&self.state.primary));
         wake.map_or(until, |at| at.min(until))
     }
 
@@ -548,14 +543,7 @@ impl HeadlessSession {
         }
 
         let now = Instant::now();
-        if self.state.primary.popover_wake.is_some_and(|at| at <= now) {
-            self.state.primary.popover_wake = None;
-            self.host.request_redraw();
-        }
-        if self.state.primary.sketch_wake.is_some_and(|at| at <= now) {
-            self.state.primary.sketch_wake = None;
-            self.host.request_redraw();
-        }
+        request_due_frames(&mut self.state.primary, now);
 
         let tick_due = self.last_tick.is_none_or(|tick| now >= tick + FRAME_TICK);
         if tick_due && self.host.take_redraw() {
@@ -638,6 +626,10 @@ impl Host for HeadlessHost {
         self.focus_requests.fetch_add(1, Ordering::Relaxed);
     }
 
+    fn has_focus(&self) -> bool {
+        false
+    }
+
     fn inner_size(&self) -> (u32, u32) {
         *self.size.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -683,7 +675,7 @@ mod tests {
 
     /// A frame asks the host for the next frame and sets the title through it,
     /// so the host keeps both for the session to read. A focus request is
-    /// counted, since there is no window to raise.
+    /// counted, since there is no window to raise, and the host holds no focus.
     #[test]
     fn a_headless_host_records_a_redraw_request_and_the_title() {
         let host = HeadlessHost::new((40, 20));
@@ -702,6 +694,7 @@ mod tests {
                 host.inner_size(),
                 host.window_id(),
                 host.focus_requests.load(Ordering::Relaxed),
+                host.has_focus(),
             ),
             (
                 "stoatty".to_owned(),
@@ -710,10 +703,11 @@ mod tests {
                 "vim".to_owned(),
                 (40, 20),
                 None,
-                1
+                1,
+                false,
             ),
             "the default title, one redraw taken once, the set title, the size, no window, \
-             one focus request",
+             one focus request, and no focus held",
         );
     }
 
@@ -793,6 +787,35 @@ mod tests {
             session.state.streams.lock().sync_deadline(),
             None,
             "no update still buffers",
+        );
+    }
+
+    /// A resting session sleeps until its screen's next wake, and servicing a
+    /// wake that has arrived clears it.
+    ///
+    /// The wanted frame is taken first, so the wake is the only thing the
+    /// session could wait for.
+    #[test]
+    fn a_session_waits_for_and_clears_its_screen_wakes() {
+        let dir = tempfile::tempdir().expect("a scratch working directory");
+        let mut session = spawn(shell_scene("printf x; sleep 60", dir.path()));
+        session
+            .wait_settled(Duration::from_millis(100), Duration::from_secs(10))
+            .expect("the screen comes to rest");
+        session.host.take_redraw();
+
+        let now = Instant::now();
+        let (soon, until) = (now + Duration::from_secs(5), now + Duration::from_secs(60));
+        session.state.primary.sketch_wake = Some(soon);
+        let wake = session.next_wake(until);
+
+        session.state.primary.popover_wake = Some(now);
+        session.service();
+
+        assert_eq!(
+            (wake, session.state.primary.popover_wake),
+            (soon, None),
+            "the stroke's start is the wake, and a popover turn that has arrived clears",
         );
     }
 
