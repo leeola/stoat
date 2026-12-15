@@ -22,6 +22,7 @@ use crate::{
     cli::VERSION_INFO,
     config::CursorAnimation,
     pty::Pty,
+    screen::{PRIMARY_WINDOW, Screen},
 };
 use alacritty_terminal::sync::FairMutex;
 use portable_pty::ExitStatus;
@@ -269,8 +270,7 @@ impl HeadlessSession {
 
         let host = Arc::new(HeadlessHost::new((width, height)));
         let state = State::new(
-            host.clone(),
-            gpu,
+            Screen::new(PRIMARY_WINDOW, host.clone(), gpu),
             terminal,
             pty,
             Grid::new(rows, cols),
@@ -397,6 +397,7 @@ impl HeadlessSession {
         let (width, height) = self.host.inner_size();
         let rgba = self
             .state
+            .primary
             .gpu
             .read_back()
             .expect("a headless session draws into an offscreen texture");

@@ -12,6 +12,7 @@ pub mod config;
 pub mod headless;
 mod input;
 pub mod pty;
+mod screen;
 #[cfg(unix)]
 pub mod signals;
 pub mod stoat_bin;

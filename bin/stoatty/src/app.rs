@@ -28,6 +28,7 @@ use crate::{
         wheel_travel, zoom_csi_u,
     },
     pty::{self, Pty, PtyOutput, PtyWriter},
+    screen::{PRIMARY_WINDOW, Screen},
     stoat_bin,
 };
 use alacritty_terminal::sync::FairMutex;
@@ -626,9 +627,8 @@ struct AuxWindowConfig<'a> {
 }
 
 pub(crate) struct State {
-    /// The primary window, behind [`Host`] so a driver with no display server
-    /// stands in for the winit one.
-    window: Arc<dyn Host>,
+    /// The primary window's screen, the one that shows the PTY's own terminal.
+    pub(crate) primary: Screen,
     /// The GPU handles and font database the primary window's context was built
     /// on, for the aux windows to build on rather than each asking the driver
     /// and the font directories the same questions again.
@@ -637,14 +637,13 @@ pub(crate) struct State {
     /// can be opened, since opening one is driven by the child over the window
     /// socket the primary serves.
     shared_gpu: Option<(SharedGpu, SharedFonts)>,
-    /// The title last pushed to [`Self::window`], so a repeated one costs no platform
-    /// write. `None` until the first title lands, which leaves the window showing the
-    /// title it was created with.
+    /// The title last pushed to the primary's [`Screen::window`], so a repeated one
+    /// costs no platform write. `None` until the first title lands, which leaves the
+    /// window showing the title it was created with.
     pub(crate) last_title: Option<String>,
     /// Process-start instant, taken once when the first frame is presented to
     /// log the total cold-start time. `None` after that first frame.
     first_frame_start: Option<Instant>,
-    pub(crate) gpu: GpuContext,
     /// The parsed screen, shared with the reader thread that advances it. The
     /// [`FairMutex`] lets the main thread lock it to project while the reader
     /// locks it to parse, neither starving the other under heavy output.
@@ -934,7 +933,7 @@ pub(crate) struct State {
 }
 
 impl State {
-    /// The window state a launch starts from, over the window, GPU context,
+    /// The window state a launch starts from, over the primary screen,
     /// terminal, and child it built.
     ///
     /// Every field the arguments do not name starts at rest, with no input
@@ -944,8 +943,7 @@ impl State {
     /// process-start instant the first frame logs its cold-start time from.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn new(
-        window: Arc<dyn Host>,
-        gpu: GpuContext,
+        primary: Screen,
         terminal: Arc<FairMutex<Terminal>>,
         pty: Pty,
         grid: Grid,
@@ -963,12 +961,11 @@ impl State {
         start: Instant,
     ) -> State {
         State {
-            window,
-            shared_gpu: Some((gpu.shared(), gpu.fonts())),
+            shared_gpu: Some((primary.gpu.shared(), primary.gpu.fonts())),
+            primary,
             pending_resize: PendingResize::default(),
             last_title: None,
             first_frame_start: Some(start),
-            gpu,
             terminal,
             dirty,
             ingest_at,
@@ -1286,8 +1283,7 @@ impl ApplicationHandler<PtyEvent> for App {
 
         window.request_redraw();
         let state = State::new(
-            window,
-            gpu,
+            Screen::new(PRIMARY_WINDOW, window, gpu),
             terminal,
             pty,
             grid,
@@ -1332,7 +1328,7 @@ impl ApplicationHandler<PtyEvent> for App {
                 // Clear before requesting so a chunk parsed during this cycle
                 // re-arms the next wakeup; the redraw projects the latest state.
                 state.dirty.store(false, Ordering::Relaxed);
-                state.window.request_redraw();
+                state.primary.window.request_redraw();
             },
             PtyEvent::Term(mut events) => {
                 // The reload runs before the rest, so an aux window opened in
@@ -1373,12 +1369,12 @@ impl ApplicationHandler<PtyEvent> for App {
                 }
             },
             PtyEvent::FontsScanned(scanned) => {
-                state.gpu.merge_fonts((*scanned).clone());
+                state.primary.gpu.merge_fonts((*scanned).clone());
 
                 // A cell that shaped to tofu is not damaged, so only a whole
                 // repaint reaches it.
                 state.force_full.force();
-                state.window.request_redraw();
+                state.primary.window.request_redraw();
 
                 for aux in state.aux.iter_mut() {
                     if let Some(gpu) = aux.gpu.as_mut() {
@@ -1391,7 +1387,7 @@ impl ApplicationHandler<PtyEvent> for App {
                 // A window opened from here builds its own font system, and the
                 // shared copy is what it builds from.
                 if let Some((_, fonts)) = state.shared_gpu.as_mut() {
-                    *fonts = state.gpu.fonts();
+                    *fonts = state.primary.gpu.fonts();
                 }
                 self.scanned_fonts = Some(scanned);
             },
@@ -1438,14 +1434,14 @@ impl ApplicationHandler<PtyEvent> for App {
         // an end is not.
         if state.popover_wake.is_some_and(|at| at <= Instant::now()) {
             state.popover_wake = None;
-            state.window.request_redraw();
+            state.primary.window.request_redraw();
         }
         // Same story for a stroke waiting out its delay. It is not animating
         // yet, so nothing else brings the loop back to start it.
         let now = Instant::now();
         if state.sketch_wake.is_some_and(|at| at <= now) {
             state.sketch_wake = None;
-            state.window.request_redraw();
+            state.primary.window.request_redraw();
         }
         for aux in &mut state.aux {
             if aux.sketch_wake.is_some_and(|at| at <= now) {
@@ -1484,7 +1480,7 @@ impl ApplicationHandler<PtyEvent> for App {
 
         if deadline.is_none() {
             state.sync_pending.store(false, Ordering::Relaxed);
-            state.window.request_redraw();
+            state.primary.window.request_redraw();
         }
         let aux_wake = state
             .aux
@@ -1510,7 +1506,7 @@ impl ApplicationHandler<PtyEvent> for App {
         // socket so they never reach the primary arms with aux coordinates.
         // Keyboard and modifier events fall through to the primary handling
         // below so an aux keypress drives the one PTY like a primary keypress.
-        let primary = state.window.window_id() == Some(id);
+        let primary = state.primary.window.window_id() == Some(id);
         if !primary {
             match &event {
                 WindowEvent::KeyboardInput { .. } | WindowEvent::ModifiersChanged(_) => {},
@@ -1697,21 +1693,22 @@ impl ApplicationHandler<PtyEvent> for App {
             WindowEvent::Focused(gained) => {
                 state.focused = gained;
                 tracing::debug!(gained, "window focus");
-                state.gpu.set_cursor_fill(if gained {
+                state.primary.gpu.set_cursor_fill(if gained {
                     CursorFill::Solid
                 } else {
                     CursorFill::Hollow
                 });
                 // An idle window draws no frame until something asks for one, so
                 // the new fill paints only on request.
-                state.window.request_redraw();
+                state.primary.window.request_redraw();
                 // The app-wide DECSET 1004 report is reconciled in about_to_wait
                 // so a switch between stoatty windows nets no report.
                 if gained {
-                    send_window_event(state, WindowIpcEvent::Focused { window: 0 });
+                    let window = state.primary.id;
+                    send_window_event(state, WindowIpcEvent::Focused { window });
                     // Regaining focus clears any pending attention request, e.g.
                     // a dock bounce a bell raised while the window was in back.
-                    state.window.request_user_attention(None);
+                    state.primary.window.request_user_attention(None);
                 } else if let Some(button) = state.held_side_button.take()
                     && let Some(event) = side_button_event(
                         button,
@@ -1733,17 +1730,18 @@ impl ApplicationHandler<PtyEvent> for App {
                     state.last_redraw = None;
                     state.sketch_clocks = SketchClocks::default();
                     state.sketch_wake = None;
-                    state.window.request_redraw();
+                    state.primary.window.request_redraw();
                 }
             },
             WindowEvent::Resized(size) => {
                 state.pending_resize.record(size.width, size.height);
-                state.window.request_redraw();
+                state.primary.window.request_redraw();
             },
             WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
                 state.scale_factor = scale_factor;
                 tracing::info!(scale_factor, "scale factor changed");
                 state
+                    .primary
                     .gpu
                     .set_font_size(state.font_size, scale_factor as f32);
                 update_cell_pixels(
@@ -1757,9 +1755,9 @@ impl ApplicationHandler<PtyEvent> for App {
                 // to be re-derived even though the surface has not changed
                 // size. Recording the size it already has does that, and costs
                 // nothing at the surface, which refuses a size it is at.
-                let (width, height) = state.window.inner_size();
+                let (width, height) = state.primary.window.inner_size();
                 state.pending_resize.record(width, height);
-                state.window.request_redraw();
+                state.primary.window.request_redraw();
             },
             WindowEvent::RedrawRequested => redraw(state),
             WindowEvent::ModifiersChanged(modifiers) => {
@@ -1836,8 +1834,8 @@ impl ApplicationHandler<PtyEvent> for App {
                     && matches!(&event.logical_key, Key::Character(c) if c.eq_ignore_ascii_case("p"))
                 {
                     state.show_perf_hud = !state.show_perf_hud;
-                    state.gpu.set_perf_hud(state.show_perf_hud);
-                    state.window.request_redraw();
+                    state.primary.gpu.set_perf_hud(state.show_perf_hud);
+                    state.primary.window.request_redraw();
                     return;
                 }
 
@@ -1946,13 +1944,13 @@ impl ApplicationHandler<PtyEvent> for App {
                     // repaint for. One the shell took redraws on its answer.
                     if let Some(moved) = moved {
                         state.scrollback_target += moved as f32;
-                        state.window.request_redraw();
+                        state.primary.window.request_redraw();
                     }
                 }
             },
             WindowEvent::CursorMoved { position, .. } => {
                 let cell_size = render::cell_size(state.font_size, state.scale_factor as f32);
-                let layout = state.gpu.grid_layout();
+                let layout = state.primary.gpu.grid_layout();
                 let previous = state.pointer_cell;
                 let previous_side = state.pointer_side_right;
                 state.pointer_cell = risen_cell_at(
@@ -1977,7 +1975,7 @@ impl ApplicationHandler<PtyEvent> for App {
                             .terminal
                             .lock()
                             .update_selection(row, col, state.pointer_side_right);
-                        state.window.request_redraw();
+                        state.primary.window.request_redraw();
                     }
                     return;
                 }
@@ -2101,7 +2099,7 @@ impl ApplicationHandler<PtyEvent> for App {
                             copy_to_clipboard(state, text);
                         }
                     }
-                    state.window.request_redraw();
+                    state.primary.window.request_redraw();
                     return;
                 }
 
@@ -2390,6 +2388,7 @@ pub(crate) fn apply_font_step(state: &mut State, delta: i32) {
     state.font_size = font_size;
     state.terminal_font_size = stepped_font_size(state.terminal_font_size, delta);
     state
+        .primary
         .gpu
         .set_font_size(font_size, state.scale_factor as f32);
     update_cell_pixels(
@@ -2398,16 +2397,16 @@ pub(crate) fn apply_font_step(state: &mut State, delta: i32) {
         state.terminal_font_size,
         state.scale_factor as f32,
     );
-    sync_row_anchor(&state.terminal, state.gpu.grid_layout());
+    sync_row_anchor(&state.terminal, state.primary.gpu.grid_layout());
 
-    let (rows, cols) = state.gpu.grid_size();
+    let (rows, cols) = state.primary.gpu.grid_size();
     let (pixel_width, pixel_height) = grid_pixels(font_size, state.scale_factor as f32, rows, cols);
     state.terminal.lock().resize(rows, cols);
     let _ = state
         .pty
         .resize(rows as u16, cols as u16, pixel_width, pixel_height);
 
-    state.window.request_redraw();
+    state.primary.window.request_redraw();
 }
 
 /// Send one key event to the child in the encoding its keyboard modes ask for.
@@ -2815,7 +2814,10 @@ fn apply_config_reload(
     *theme = config.resolve_theme();
     theme_name.clone_from(&config.theme);
     state.terminal.lock().set_theme(*theme);
-    state.gpu.set_theme_colors(theme.background, theme.cursor);
+    state
+        .primary
+        .gpu
+        .set_theme_colors(theme.background, theme.cursor);
 
     let font_moved = config.font_size != state.font_size;
     let terminal_font_moved = config.terminal_font_size != state.terminal_font_size;
@@ -2832,13 +2834,14 @@ fn apply_config_reload(
 
     if font_moved {
         state
+            .primary
             .gpu
             .set_font_size(state.font_size, state.scale_factor as f32);
-        sync_row_anchor(&state.terminal, state.gpu.grid_layout());
+        sync_row_anchor(&state.terminal, state.primary.gpu.grid_layout());
 
         // The surface is unchanged, so only the cell metrics moved. Re-read the
         // grid size and resize the rest to match, as the font-zoom path does.
-        let (rows, cols) = state.gpu.grid_size();
+        let (rows, cols) = state.primary.gpu.grid_size();
         let (pixel_width, pixel_height) =
             grid_pixels(state.font_size, state.scale_factor as f32, rows, cols);
         state.terminal.lock().resize(rows, cols);
@@ -2852,6 +2855,7 @@ fn apply_config_reload(
 
     *display_transfer = config.display_transfer;
     state
+        .primary
         .gpu
         .set_display_transfer(config.display_transfer.into());
     for aux in &mut state.aux {
@@ -2867,7 +2871,7 @@ fn apply_config_reload(
         *ligatures = config.ligatures;
     }
 
-    state.window.request_redraw();
+    state.primary.window.request_redraw();
 }
 
 /// Apply host-facing terminal notifications off the grid.
@@ -2891,11 +2895,13 @@ fn handle_term_events(
     for event in events {
         match event {
             TermEvent::Title(title) => {
-                set_window_title(state.window.as_ref(), &mut state.last_title, &title)
+                set_window_title(state.primary.window.as_ref(), &mut state.last_title, &title)
             },
-            TermEvent::ResetTitle => {
-                set_window_title(state.window.as_ref(), &mut state.last_title, DEFAULT_TITLE)
-            },
+            TermEvent::ResetTitle => set_window_title(
+                state.primary.window.as_ref(),
+                &mut state.last_title,
+                DEFAULT_TITLE,
+            ),
             TermEvent::ClipboardStore(text) => copy_to_clipboard(state, text),
             TermEvent::Bell => ring_bell(state, Instant::now()),
             TermEvent::Notification { title, body } => {
@@ -3227,10 +3233,11 @@ pub(crate) fn redraw(state: &mut State) {
     // cost covers where it actually waits under a flood. Taking the ingest
     // stamp here too means a frame nobody's output asked for reports no
     // latency rather than the previous wakeup's.
-    state.gpu.mark_redraw_start();
+    state.primary.gpu.mark_redraw_start();
     let ingest = state.ingest_at.swap(0, Ordering::Relaxed);
     if ingest != 0 {
         state
+            .primary
             .gpu
             .mark_ingest(state.ingest_epoch + Duration::from_nanos(ingest));
     }
@@ -3303,7 +3310,7 @@ pub(crate) fn redraw(state: &mut State) {
     let (clear_bg, clear_cursor) = clear_colors;
     if state.last_clear_bg != Some(clear_bg) {
         state.last_clear_bg = Some(clear_bg);
-        state.gpu.set_theme_colors(clear_bg, clear_cursor);
+        state.primary.gpu.set_theme_colors(clear_bg, clear_cursor);
     }
 
     let mut overflows = mem::take(&mut state.overflows_scratch);
@@ -3408,7 +3415,7 @@ pub(crate) fn redraw(state: &mut State) {
             let scroll_offset = (state.scrollback_visual - state.scrollback_visual.floor()) - 1.0;
 
             let sb_damage = forced_damage(force_full, sb_damage);
-            let outcome = state.gpu.render(
+            let outcome = state.primary.gpu.render(
                 &state.scrollback_grid,
                 Frame {
                     cursor: None,
@@ -3426,7 +3433,11 @@ pub(crate) fn redraw(state: &mut State) {
                     sketch_reveals: &[],
                 },
             );
-            latch_skipped(&mut state.force_full, state.window.as_ref(), outcome);
+            latch_skipped(
+                &mut state.force_full,
+                state.primary.window.as_ref(),
+                outcome,
+            );
             // Read now, so the row flags go back for the next
             // projection to fill rather than being dropped and
             // allocated again a frame later.
@@ -3456,7 +3467,7 @@ pub(crate) fn redraw(state: &mut State) {
                 state.scale_factor as f32,
                 dt,
             );
-            let outcome = state.gpu.render(
+            let outcome = state.primary.gpu.render(
                 &state.grid,
                 Frame {
                     cursor,
@@ -3479,7 +3490,11 @@ pub(crate) fn redraw(state: &mut State) {
                     sketch_reveals: &state.sketch_reveals,
                 },
             );
-            latch_skipped(&mut state.force_full, state.window.as_ref(), outcome);
+            latch_skipped(
+                &mut state.force_full,
+                state.primary.window.as_ref(),
+                outcome,
+            );
             easing
         }
     } else {
@@ -3493,7 +3508,7 @@ pub(crate) fn redraw(state: &mut State) {
         // after the app exits appears at once instead of under a frozen
         // pool.
         let [cw, ch] = render::cell_size(state.font_size, state.scale_factor as f32);
-        let layout = state.gpu.grid_layout();
+        let layout = state.primary.gpu.grid_layout();
 
         // Unlike the pool, active, and overflow buffers, this one holds
         // borrows into the pool animations. A reused state field needs a
@@ -3576,7 +3591,7 @@ pub(crate) fn redraw(state: &mut State) {
                 .map(|pool| region_scissor(pool.region, layout, cw, ch)),
         };
 
-        let outcome = state.gpu.render_with_pools(
+        let outcome = state.primary.gpu.render_with_pools(
             &state.grid,
             Frame {
                 cursor: base_cursor,
@@ -3597,13 +3612,17 @@ pub(crate) fn redraw(state: &mut State) {
             &riding_hosts,
             cursor_scissor,
         );
-        latch_skipped(&mut state.force_full, state.window.as_ref(), outcome);
+        latch_skipped(
+            &mut state.force_full,
+            state.primary.window.as_ref(),
+            outcome,
+        );
         if outcome.atlas_stale {
             // A pool composite grew or evicted from the atlas after
             // the live grid was drawn, so the live buffers now hold
             // stale UVs. Schedule the heal frame an idle screen would
             // otherwise skip. The next prepare rebuilds them.
-            state.window.request_redraw();
+            state.primary.window.request_redraw();
         }
         cursor_easing
     };
@@ -3633,7 +3652,7 @@ pub(crate) fn redraw(state: &mut State) {
         || pool_easing
         || hud_streaming
     {
-        state.window.request_redraw();
+        state.primary.window.request_redraw();
     }
 }
 
@@ -4322,10 +4341,10 @@ fn apply_primary_resize(state: &mut State) {
     let Some((width, height)) = state.pending_resize.take() else {
         return;
     };
-    let grid_before = state.gpu.grid_size();
-    state.gpu.resize(width, height);
-    sync_row_anchor(&state.terminal, state.gpu.grid_layout());
-    let (rows, cols) = state.gpu.grid_size();
+    let grid_before = state.primary.gpu.grid_size();
+    state.primary.gpu.resize(width, height);
+    sync_row_anchor(&state.terminal, state.primary.gpu.grid_layout());
+    let (rows, cols) = state.primary.gpu.grid_size();
     let (pixel_width, pixel_height) =
         grid_pixels(state.font_size, state.scale_factor as f32, rows, cols);
     state.terminal.lock().resize(rows, cols);
@@ -4516,6 +4535,7 @@ fn ring_bell(state: &mut State, now: Instant) {
 
     if !state.focused {
         state
+            .primary
             .window
             .request_user_attention(Some(UserAttentionType::Informational));
     }
