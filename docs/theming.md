@@ -576,6 +576,13 @@ The typed UI scopes, by group (syntax scopes are open-ended):
 - `ui.tabbar.name` -- the workspace name that leads the tab bar, in its
   foreground. A theme that leaves it unset draws the name in the text color
   of `ui.tabbar.inactive`.
+- `ui.tabbar.window.focused`, `ui.tabbar.window.unfocused` -- the Window Chip
+  that follows the workspace name while more than one window is open, reading
+  `W<order> <name>`. The window that holds the focus takes the first, every
+  other window the second. Unset, they draw as `ui.tabbar.active` and
+  `ui.tabbar.inactive`.
+- `ui.tabbar.rule` -- the rule before the tabs, in its foreground. Unset, it
+  draws in `ui.border.inactive`.
 - `ui.statusline.<mode>` -- the mode chip color per editor mode (`normal`,
   `insert`, `select`, `prompt`, `run`, `commits`, `rebase`, `reword`,
   `conflict`, `review`, `submode`, `default`).

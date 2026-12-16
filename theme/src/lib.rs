@@ -1470,6 +1470,19 @@ pub mod scope {
     /// The workspace name that leads the tab bar. A theme that leaves it unset
     /// draws the name in the text color of [`UI_TABBAR_INACTIVE`].
     pub const UI_TABBAR_NAME: &str = "ui.tabbar.name";
+    /// The Window Chip of the window that holds the focus.
+    ///
+    /// The chip follows the workspace name in the tab bar while more than one
+    /// window is open. A theme that leaves it unset draws it in
+    /// [`UI_TABBAR_ACTIVE`].
+    pub const UI_TABBAR_WINDOW_FOCUSED: &str = "ui.tabbar.window.focused";
+    /// The Window Chip of every window without the focus. A theme that leaves
+    /// it unset draws it in [`UI_TABBAR_INACTIVE`].
+    pub const UI_TABBAR_WINDOW_UNFOCUSED: &str = "ui.tabbar.window.unfocused";
+    /// The rule that parts the tabs from what leads the bar, in its
+    /// foreground. A theme that leaves it unset draws it in
+    /// [`UI_BORDER_INACTIVE`].
+    pub const UI_TABBAR_RULE: &str = "ui.tabbar.rule";
     /// The chips at the tab bar's right that name the two diff layouts while
     /// one has the focus, the focused layout's chip active.
     pub const UI_TABBAR_TOGGLE_ACTIVE: &str = "ui.tabbar.toggle.active";
@@ -2790,6 +2803,45 @@ mod tests {
             ),
             (Some(rgb(0xc59af0)), None),
             "the special color, and no name color under default_dark",
+        );
+    }
+
+    /// Both shipped themes color the two Window Chips, and only the ermine
+    /// theme colors the tab bar's rule, so default_dark's rule keeps the
+    /// inactive border's color.
+    #[test]
+    fn the_shipped_themes_color_the_window_chip_and_the_rule() {
+        let colors = shipped_themes().map(|theme| {
+            let focused = theme.get(scope::UI_TABBAR_WINDOW_FOCUSED);
+            let unfocused = theme.get(scope::UI_TABBAR_WINDOW_UNFOCUSED);
+            (
+                focused.fg,
+                focused.bg,
+                unfocused.fg,
+                unfocused.bg,
+                theme
+                    .try_get(scope::UI_TABBAR_RULE)
+                    .and_then(|style| style.fg),
+            )
+        });
+        assert_eq!(
+            colors,
+            [
+                (
+                    Some(rgb(0x6cc7d6)),
+                    Some(rgb(0x1b2a2d)),
+                    Some(rgb(0x838a98)),
+                    Some(rgb(0x1e2127)),
+                    Some(rgb(0x2e323b)),
+                ),
+                (
+                    Some(rgb(0x56b6c2)),
+                    Some(rgb(0x3e4452)),
+                    Some(rgb(0x636d83)),
+                    Some(rgb(0x282c34)),
+                    None,
+                ),
+            ],
         );
     }
 

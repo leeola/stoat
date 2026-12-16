@@ -149,6 +149,8 @@ theme default_dark {
     ui.tabbar.inactive     = { fg: dim, bg: subtle };
     ui.tabbar.toggle.active   = { fg: text, bg: subtle };
     ui.tabbar.toggle.inactive = { fg: muted };
+    ui.tabbar.window.focused   = { fg: accent, bg: selection };
+    ui.tabbar.window.unfocused = { fg: muted, bg: black };
 
     ui.statusline.normal.fg   = primary;
     ui.statusline.insert.fg   = success;
@@ -457,6 +459,9 @@ theme ermine_night inherits default_dark {
     ui.tabbar.active       = { fg: text, bg: tab_wash };
     ui.tabbar.inactive     = { fg: muted, bg: ground };
     ui.tabbar.name.fg      = special;
+    ui.tabbar.window.focused   = { fg: info, bg: tint_internal };
+    ui.tabbar.window.unfocused = { fg: muted, bg: raised };
+    ui.tabbar.rule.fg          = hairline;
     ui.statusbar.focused   = { fg: dim, bg: ground };
     ui.statusbar.unfocused = { fg: dim, bg: ground };
     ui.mode_label          = { fg: chrome, modifiers: [bold] };
