@@ -301,20 +301,21 @@ impl StatusBar<'_> {
 /// The extent of each box of `boxes` that a bar of left segments `texts`
 /// draws in `segments_width` cells, in sixteenths from the bar's left edge.
 ///
-/// Each segment advances at `scale`. These are the boxes
+/// Each segment advances at `scale`, and a box sizes at its own scale where it
+/// states one, as [`SegmentBox::scale`] does. These are the boxes
 /// [`StatusBar::draw_components_within`] draws, so a press hit-tests against
 /// what is on screen. A box past the bar's edge has no entry, and one that the
 /// edge cuts ends there.
 pub fn box_spans(
     texts: &[&str],
-    boxes: &[Range<usize>],
+    boxes: &[(Range<usize>, Option<u16>)],
     scale: u16,
     segments_width: u16,
 ) -> Vec<Range<u16>> {
     layout_left(
         texts.len(),
         |index| texts[index],
-        boxes.iter().map(|run| (run.clone(), None)),
+        boxes.iter().cloned(),
         scale,
         cells::span_sixteenths(segments_width),
     )
@@ -1373,7 +1374,7 @@ mod tests {
     #[test]
     fn box_spans_are_the_boxes_the_bar_draws() {
         let texts = ["ab", "cde", "fghij", "k"];
-        let boxes = [1..3, 3..4];
+        let boxes = [(1..3, None), (3..4, None)];
         let spans = |scale: u16, width: u16| {
             box_spans(&texts, &boxes, scale, width)
                 .into_iter()
@@ -1391,6 +1392,23 @@ mod tests {
                 vec![(32, 96)],
                 vec![],
             ],
+        );
+    }
+
+    /// A box that states its own scale spans what its run takes at that scale,
+    /// and the box after it starts where it ends.
+    #[test]
+    fn a_box_with_its_own_scale_spans_what_its_run_takes_at_that_scale() {
+        assert_eq!(
+            box_spans(
+                &["ab", "cde", "k"],
+                &[(1..2, Some(256)), (2..3, None)],
+                160,
+                20
+            ),
+            [32..80, 80..96],
+            "ab advances 20, so the first box starts on cell 2 and takes three cells at 256, \
+             and the second takes one cell at 160",
         );
     }
 }

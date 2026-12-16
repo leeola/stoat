@@ -1677,12 +1677,21 @@ pub fn frame(
             scene.nudge([0, i16::from(TAB_BAR_PAD)]);
         }
         let main_window = stoat.windows.seated == MAIN_WINDOW;
+        let window_chip = (stoat.windows.len() > 1)
+            .then(|| stoat.windows.get(stoat.windows.seated))
+            .flatten()
+            .map(|window| pane::WindowChip {
+                order: stoat.windows.order_of(window.id).unwrap_or(1),
+                name: &window.name,
+                focused: window.id == stoat.windows.focused,
+            });
         stoat.surface.tray_spans = pane::render_tab_bar(
             ws,
             bar,
             frame,
             tray_cover,
             main_window,
+            window_chip,
             buf,
             scene,
             &mut stoat.surface.tab_bar_spans,

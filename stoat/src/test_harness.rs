@@ -1279,6 +1279,19 @@ impl TestHarness {
         buf
     }
 
+    /// The composited frame of `window`, for a test that reads the styles of
+    /// its cells.
+    ///
+    /// The window is seated for the frame, and the window seated before it is
+    /// seated again afterwards.
+    pub fn window_buffer(&mut self, window: WindowId) -> Buffer {
+        let seated = self.stoat.windows.seated;
+        self.stoat.seat_window(window);
+        let buf = self.render_composited();
+        self.stoat.seat_window(seated);
+        buf
+    }
+
     pub fn capture(&mut self, action: &str) {
         // First render spawns any pending parse jobs. Settling the test
         // scheduler runs them to completion. The second render polls the

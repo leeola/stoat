@@ -24,7 +24,7 @@ use stoat::{
         pane::{focused_staged_label, muted_tint, name_segments, repo_segments},
     },
     term_session::TermId,
-    window::MAIN_WINDOW_NAME,
+    window::{MAIN_WINDOW, MAIN_WINDOW_NAME, WindowId},
     workspace::diff::{DIFF_SETTLE, RepoStatus, WorktreeBase},
 };
 use stoat_action::{
@@ -3062,7 +3062,7 @@ fn the_tab_segments_box_each_tab() {
         theme.get(stoat::theme::scope::UI_TABBAR_ACTIVE),
         theme.get(stoat::theme::scope::UI_TABBAR_INACTIVE),
     );
-    let segments = tab_segments(h.stoat.active_workspace(), theme, "ws", styles, true);
+    let segments = tab_segments(h.stoat.active_workspace(), theme, "ws", styles, true, None);
     let boxes: Vec<_> = segments
         .boxes
         .iter()
@@ -3072,6 +3072,53 @@ fn the_tab_segments_box_each_tab() {
     assert_eq!(
         boxes,
         vec![(2..4, None), (4..6, None), (6..8, Some(BoxShape::Tab))],
+    );
+}
+
+/// A Window Chip takes the box after the workspace name. In the main window a
+/// blank segment follows the chip, where the rule stands, and then the tabs,
+/// and an Extended Window's segments end at the chip.
+#[test]
+fn the_tab_segments_put_the_window_chip_before_the_tabs() {
+    use stoat::render::pane::{BoxShape, WindowChip, tab_segments};
+
+    let h = tagged_tabs_harness();
+    let theme = &h.stoat.theme;
+    let styles = (
+        theme.get(stoat::theme::scope::UI_TABBAR_ACTIVE),
+        theme.get(stoat::theme::scope::UI_TABBAR_INACTIVE),
+    );
+    let chip = WindowChip {
+        order: 2,
+        name: "left",
+        focused: true,
+    };
+    let boxes = |main: bool| -> Vec<_> {
+        tab_segments(
+            h.stoat.active_workspace(),
+            theme,
+            "ws",
+            styles,
+            main,
+            Some(chip),
+        )
+        .boxes
+        .iter()
+        .map(|run_box| (run_box.segments.clone(), run_box.shape))
+        .collect()
+    };
+
+    assert_eq!(
+        (boxes(true), boxes(false)),
+        (
+            vec![
+                (2..4, Some(BoxShape::Window { chars: 9 })),
+                (5..7, None),
+                (7..9, None),
+                (9..11, Some(BoxShape::Tab)),
+            ],
+            vec![(2..4, Some(BoxShape::Window { chars: 9 }))],
+        ),
     );
 }
 
@@ -3530,17 +3577,13 @@ fn a_hidden_tab_bar_stays_hidden_with_a_second_window_open() {
     );
 }
 
-/// An Extended Window's bar holds the session name alone, while the main
-/// window's bar goes on to list the tabs.
+/// An Extended Window's bar holds the session name and its Window Chip, while
+/// the main window's bar goes on to list the tabs.
 ///
 /// The bar paints in cells, so each window's first row reads the bar's text.
 #[test]
 fn an_extended_window_s_bar_holds_the_session_name_and_no_tab() {
-    let mut h = stoat::test_harness::TestHarness::with_size(80, 24);
-    h.stoat.active_workspace_mut().name = "kit".to_owned();
-    let file = h.write_file("a.rs", "fn a() {}\n");
-    h.open_file(&file);
-    let w = h.open_window("left", 40, 10);
+    let (mut h, w) = kit_with_left_window();
     h.stoat.stoatty = false;
 
     h.snapshot();
@@ -3557,7 +3600,12 @@ fn an_extended_window_s_bar_holds_the_session_name_and_no_tab() {
                 .get(w)
                 .map(|window| window.surface.tab_bar_spans.len()),
         ),
-        (Some(" kit   a.rs"), Some(" kit"), 1, Some(0))
+        (
+            Some(" kit   W1 main   a.rs"),
+            Some(" kit   W2 left"),
+            1,
+            Some(0)
+        )
     );
 }
 
@@ -3582,6 +3630,227 @@ fn the_job_tray_stands_in_the_main_window_s_bar_alone() {
         ),
         (1, Some(0))
     );
+}
+
+/// Each window's bar reads the session name and then the window's chip, and
+/// the main window's goes on to its tab.
+///
+/// The chip of the window that holds the focus takes
+/// `ui.tabbar.window.focused` and every other chip
+/// `ui.tabbar.window.unfocused`, its order in bold, so moving the focus swaps
+/// the two.
+#[test]
+fn each_window_s_bar_reads_its_session_name_and_window_chip() {
+    use ratatui::style::Modifier;
+
+    let (mut h, w) = kit_with_left_window();
+    h.stoat.stoatty = false;
+    let read = |buf: Buffer| {
+        let row: String = (0..buf.area.width).map(|x| buf[(x, 0)].symbol()).collect();
+        let chip: Vec<_> = (6..15)
+            .map(|x| {
+                let cell = &buf[(x, 0)];
+                (cell.fg, cell.bg, cell.modifier.contains(Modifier::BOLD))
+            })
+            .collect();
+        (row.trim_end().to_owned(), chip)
+    };
+
+    let before = [read(h.window_buffer(MAIN_WINDOW)), read(h.window_buffer(w))];
+    h.stoat.focus_window(w);
+    let after = [read(h.window_buffer(MAIN_WINDOW)), read(h.window_buffer(w))];
+
+    let cells = |scope: &str| {
+        let style = h.stoat.theme.get(scope);
+        let fg = style.fg.expect("the theme colors the chip's text");
+        let bg = style.bg.expect("the theme fills the chip");
+        [vec![(fg, bg, true); 3], vec![(fg, bg, false); 6]].concat()
+    };
+    let focused = cells(stoat::theme::scope::UI_TABBAR_WINDOW_FOCUSED);
+    let unfocused = cells(stoat::theme::scope::UI_TABBAR_WINDOW_UNFOCUSED);
+    let main = " kit   W1 main   a.rs".to_owned();
+    let left = " kit   W2 left".to_owned();
+    assert_eq!(
+        [before, after].concat(),
+        [
+            (main.clone(), focused.clone()),
+            (left.clone(), unfocused.clone()),
+            (main, unfocused),
+            (left, focused),
+        ],
+    );
+}
+
+/// Under a live scene each window's Window Chip is a panel the height of the
+/// row with its text at the Caption scale, and in the main window the rule
+/// stands half a cell past the chip, ahead of the tab.
+///
+/// The chip keeps the File Kind Tag's sides, since the harness states no cell
+/// pixels. The Extended Window's bar draws no rule, since no tab follows its
+/// chip.
+#[test]
+fn the_live_window_chip_is_a_panel_at_the_caption_scale_and_the_rule_follows_it_in_main() {
+    use ratatui::style::Color;
+    use stoat::{theme::TypeRole, theme_colors::style_rgb};
+    use stoatty_protocol::command::{self, BorderStyle, Command, Edge, PanelCommand, PanelShadow};
+
+    let (mut h, w) = kit_with_left_window();
+    h.window_buffer(MAIN_WINDOW);
+    h.window_buffer(w);
+
+    let main = command::decode_stream(&h.stoat.surface.apc_scene.all_bytes());
+    let window = command::decode_stream(
+        &h.stoat
+            .windows
+            .get(w)
+            .expect("the window is open")
+            .surface
+            .apc_scene
+            .all_bytes(),
+    );
+    let panels = |scene: &[Command]| -> Vec<PanelCommand> {
+        scene
+            .iter()
+            .filter_map(|command| match command {
+                Command::Panel(panel) if panel.top == 0 => Some(*panel),
+                _ => None,
+            })
+            .collect()
+    };
+    let rules = |scene: &[Command]| -> Vec<_> {
+        scene
+            .iter()
+            .filter_map(|command| match command {
+                Command::Bar(bar) if bar.y == 2 && bar.width == 1 => {
+                    Some((bar.x, bar.y, bar.width, bar.height, bar.color))
+                },
+                _ => None,
+            })
+            .collect()
+    };
+    let chip_texts: Vec<_> = window
+        .iter()
+        .filter_map(|command| match command {
+            Command::TextRun(run)
+                if run.row < 16 && [" W2", " left "].contains(&run.text.as_str()) =>
+            {
+                Some((run.text.as_str(), run.scale, run.color, run.bold))
+            },
+            _ => None,
+        })
+        .collect();
+
+    let theme = &h.stoat.theme;
+    let rgb = |color: Option<Color>| style_rgb(color).expect("the theme colors it in RGB");
+    let focused = theme.get(stoat::theme::scope::UI_TABBAR_WINDOW_FOCUSED);
+    let unfocused = theme.get(stoat::theme::scope::UI_TABBAR_WINDOW_UNFOCUSED);
+    let active = theme.get(stoat::theme::scope::UI_TABBAR_ACTIVE);
+    let rule = rgb(theme.get(stoat::theme::scope::UI_TABBAR_RULE).fg);
+    let caption = theme.type_scale(TypeRole::Caption);
+    let window_chip = PanelCommand {
+        top: 0,
+        left: 6,
+        width: 9,
+        height: 1,
+        style: BorderStyle::None_,
+        border: rgb(unfocused.bg),
+        corner_radius: 4,
+        fill: Some(rgb(unfocused.bg)),
+        shadow: PanelShadow::None_,
+        edges: [
+            Edge::Inset(0),
+            Edge::Inset(2),
+            Edge::Inset(0),
+            Edge::Inset(2),
+        ],
+        corners: 0,
+        fillets: 0,
+        fillet_radius: 2,
+        hatch: None,
+        above_pools: false,
+        backdrop: false,
+        anchor: None,
+    };
+    let tab_span = 256..352;
+
+    assert_eq!(
+        (
+            panels(&main)
+                .iter()
+                .map(|panel| (panel.left, panel.width, panel.fill))
+                .collect::<Vec<_>>(),
+            rules(&main),
+            h.stoat.surface.tab_bar_spans.clone(),
+            panels(&window),
+            rules(&window),
+            chip_texts,
+        ),
+        (
+            vec![(6, 9, Some(rgb(focused.bg))), (16, 6, Some(rgb(active.bg)))],
+            vec![(248, 2, 1, 12, rule)],
+            vec![tab_span],
+            vec![window_chip],
+            Vec::new(),
+            vec![
+                (" W2", caption, rgb(unfocused.fg), true),
+                (" left ", caption, rgb(unfocused.fg), false),
+            ],
+        ),
+    );
+}
+
+/// The rule before the tabs takes `ui.tabbar.rule`, and a theme that leaves the
+/// key unset draws the rule in `ui.border.inactive`.
+#[test]
+fn the_rule_takes_the_tab_bar_rule_or_else_the_inactive_border() {
+    use stoat::{app::DEFAULT_KEYMAP, theme::Theme, theme_colors::style_rgb};
+    use stoatty_protocol::command::{self, Command};
+
+    let rules_and_border = |src: &str, theme: &str| {
+        let mut h = tagged_tabs_harness();
+        let (config, _) = stoat_config::parse(src);
+        h.stoat.theme = Theme::from_config(&config.expect("the config parses"), theme)
+            .expect("the theme loads")
+            .into();
+        h.render_composited();
+
+        let rules: Vec<[u8; 3]> = command::decode_stream(&h.stoat.surface.apc_scene.all_bytes())
+            .iter()
+            .filter_map(|command| match command {
+                Command::Bar(bar) if bar.y == 2 && bar.width == 1 => Some(bar.color),
+                _ => None,
+            })
+            .collect();
+        let border = style_rgb(
+            h.stoat
+                .theme
+                .get(stoat::theme::scope::UI_BORDER_INACTIVE)
+                .fg,
+        )
+        .expect("the theme colors the border in RGB");
+        (rules, border)
+    };
+    let marked = format!(
+        "{DEFAULT_KEYMAP}\ntheme marked inherits ermine_night {{ ui.tabbar.rule.fg = \"#010203\"; }}"
+    );
+    let (marked_rules, _) = rules_and_border(&marked, "marked");
+    let (dark_rules, dark_border) = rules_and_border(DEFAULT_KEYMAP, "default_dark");
+
+    assert_eq!(
+        (marked_rules, dark_rules),
+        (vec![[1, 2, 3]], vec![dark_border]),
+    );
+}
+
+/// An 80 by 24 harness whose workspace is `kit`, with `a.rs` open in its one
+/// tab and the Extended Window `left` open at 40 by 10.
+fn kit_with_left_window() -> (stoat::test_harness::TestHarness, WindowId) {
+    let mut h = stoat::test_harness::TestHarness::with_size(80, 24);
+    h.stoat.active_workspace_mut().name = "kit".to_owned();
+    let file = h.write_file("a.rs", "fn a() {}\n");
+    h.open_file(&file);
+    let w = h.open_window("left", 40, 10);
+    (h, w)
 }
 
 /// A focused Run pane's row counts the Cmds of its stack in Jobs after its

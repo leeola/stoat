@@ -96,11 +96,11 @@ pub(super) const MINIMAP_THUMB_RADIUS: u8 = 4;
 /// The tab bar's conflict chip's `padding: 0 8px`, two sixteenths to the px.
 pub(super) const CHIP_PAD: u16 = 16;
 
-/// The top of the hairline that parts the tab bar's workspace name from its
-/// tabs, in sixteenths down the row.
+/// The top of the rule that parts the tab bar's tabs from what leads the bar,
+/// in sixteenths down the row.
 const TAB_DIVIDER_TOP: i16 = 2;
 
-/// The height of that hairline in sixteenths, which centers it in the row.
+/// The height of that rule in sixteenths, which centers it in the row.
 ///
 /// The Editor board draws a 14 px rule, and a sixteenth of the 18 px row is
 /// 1.125 px, so 12 sixteenths are the nearest whole count.
@@ -1774,6 +1774,9 @@ pub enum BoxShape {
     /// The Data View chip, as [`data_chip_panel`] draws it around a segment
     /// `chars` chars long, with its label at [`TypeRole::Caption`].
     Data { chars: u16 },
+    /// The Window Chip, as [`window_chip_panel`] draws it around a run `chars`
+    /// chars long, with its text at [`TypeRole::Caption`].
+    Window { chars: u16 },
 }
 
 /// The box a run that leads with the mode chip draws it in, or none for a run
@@ -1871,6 +1874,21 @@ fn data_chip_panel(fill: [u8; 3], chars: u16, scale: u16, cell_width: Option<u16
             edge(start),
         ],
         ..Panel::chip(fill)
+    }
+}
+
+/// The Window Chip's panel in `fill`, inside the box of whole cells that a
+/// `chars`-char run takes at `scale`, where a cell is `cell_width` logical px
+/// wide.
+///
+/// The boards draw the chip 18 px tall, the whole of the bar's 18 px row, with
+/// 6 px of pad at each side of its label. So it keeps the Data View chip's
+/// sides and stands flush with the row's top and bottom.
+fn window_chip_panel(fill: [u8; 3], chars: u16, scale: u16, cell_width: Option<u16>) -> Panel {
+    let chip = data_chip_panel(fill, chars, scale, cell_width);
+    Panel {
+        edges: [Edge::Inset(0), chip.edges[1], Edge::Inset(0), chip.edges[3]],
+        ..chip
     }
 }
 
@@ -2204,11 +2222,14 @@ fn render_status_runs(
                         BoxShape::Data { chars } => {
                             vec![data_chip_panel(first.bg, chars, caption, cell_width)]
                         },
+                        BoxShape::Window { chars } => {
+                            vec![window_chip_panel(first.bg, chars, caption, cell_width)]
+                        },
                     }),
                 scale: match run_box.shape {
                     Some(BoxShape::Chip) => Some(frame.theme.type_scale(TypeRole::Mode)),
                     Some(BoxShape::Tag) => Some(frame.theme.type_scale(TypeRole::Small)),
-                    Some(BoxShape::Data { .. }) => Some(caption),
+                    Some(BoxShape::Data { .. } | BoxShape::Window { .. }) => Some(caption),
                     Some(BoxShape::Tab) | None => None,
                 },
             })
@@ -2265,8 +2286,8 @@ fn cell_width_px(scene: &ApcScene) -> Option<u16> {
     }
 }
 
-/// Paint the tab bar across `area`, the workspace name first and then one label
-/// per tab.
+/// Paint the tab bar across `area`, the workspace name first, then the Window
+/// Chip and one label per tab.
 ///
 /// The name leads in bold, since the status row leaves it out while the bar
 /// shows. It takes the color of `ui.tabbar.name` where the theme sets one. A
@@ -2276,11 +2297,18 @@ fn cell_width_px(scene: &ApcScene) -> Option<u16> {
 /// picks up the same scaled-run rendering under stoatty and the same cell
 /// fallback elsewhere.
 ///
-/// Under a live scene a hairline in `ui.border.inactive` follows the name,
-/// each tab takes whole cells with its text centered, and the active tab
-/// draws as a chip in its background, one logical pixel inside the row. In
-/// cells the active tab is its background. Every tab takes a box, so no tab
-/// moves when another becomes the active one.
+/// While more than one window is open, `window_chip` follows the name and
+/// reads `W<order> <name>` for the window the bar paints in. It takes
+/// `ui.tabbar.window.focused` in the window that holds the focus and
+/// `ui.tabbar.window.unfocused` in any other. Under a live scene the chip is a
+/// panel the height of the row, with its text at the Caption scale.
+///
+/// Under a live scene a rule in `ui.tabbar.rule` parts the tabs from the
+/// Window Chip, or from the name where no chip shows. Each tab takes whole
+/// cells with its text centered, and the active tab draws as a chip in its
+/// background, one logical pixel inside the row. In cells the active tab is
+/// its background. Every tab takes a box, so no tab moves when another
+/// becomes the active one.
 ///
 /// While the split pane in focus shows a diff view or a changes view, the bar
 /// ends in two chips, `files` and `changes`, which name the two diff layouts.
@@ -2297,9 +2325,9 @@ fn cell_width_px(scene: &ApcScene) -> Option<u16> {
 /// top-right badges, and [`job_tray::draw_tray`] draws them. The tabs and the
 /// chips above lay out left of the tray.
 ///
-/// In a window other than the `main` one the bar holds the workspace name and
-/// the chips of the focused pane, and no tab, no hairline and no Job Tray,
-/// because tabs and Jobs belong to the main window.
+/// In a window other than the `main` one the bar holds the workspace name, its
+/// Window Chip and the chips of the focused pane, and no tab, no rule and no
+/// Job Tray, because tabs and Jobs belong to the main window.
 ///
 /// Leaves in `spans` the extent of each painted tab, in sixteenths of a cell
 /// from the left edge of `area`, so a pointer press resolves against the
@@ -2313,6 +2341,7 @@ pub(crate) fn render_tab_bar(
     frame: FrameCtx<'_>,
     cover: Option<Rect>,
     main: bool,
+    window_chip: Option<WindowChip<'_>>,
     buf: &mut Buffer,
     scene: &mut ApcScene,
     spans: &mut Vec<Range<u16>>,
@@ -2329,8 +2358,14 @@ pub(crate) fn render_tab_bar(
         buf[(x, area.y)].set_char(' ').set_style(inactive);
     }
 
-    let TabSegments { left, boxes } =
-        tab_segments(ws, theme, frame.workspace_name, (active, inactive), main);
+    let TabSegments { left, boxes } = tab_segments(
+        ws,
+        theme,
+        frame.workspace_name,
+        (active, inactive),
+        main,
+        window_chip,
+    );
 
     // The chips pack from the bar's edge in slice order, so they list from
     // right to left after the pad that ends the bar.
@@ -2410,9 +2445,6 @@ pub(crate) fn render_tab_bar(
     } else {
         FULL_CELL_SCALE
     };
-    if rich && main {
-        draw_tab_divider(&runs[0], scale, theme, buf, scene);
-    }
     draw_layout_chips(
         &right,
         lead,
@@ -2434,13 +2466,38 @@ pub(crate) fn render_tab_bar(
         scene,
     );
 
+    let caption = theme.type_scale(TypeRole::Caption);
     let texts: Vec<&str> = runs[0].left.iter().map(|(text, _)| text.as_str()).collect();
-    let tabs: Vec<Range<usize>> = runs[0]
+    let boxes: Vec<(Range<usize>, Option<u16>)> = runs[0]
         .boxes
         .iter()
-        .map(|run_box| run_box.segments.clone())
+        .map(|run_box| {
+            let own = match run_box.shape {
+                Some(BoxShape::Window { .. }) if rich => Some(caption),
+                _ => None,
+            };
+            (run_box.segments.clone(), own)
+        })
         .collect();
-    spans.extend(status_bar::box_spans(&texts, &tabs, scale, segments.width));
+    let mut extents = status_bar::box_spans(&texts, &boxes, scale, segments.width);
+
+    // The Window Chip's box leads the extents, and a press resolves against
+    // the tabs alone. The rule stands half a cell past the chip's box, in the
+    // middle of the blank cell, clear of the chip's rounded end.
+    let rule = match window_chip {
+        Some(_) => (!extents.is_empty()).then(|| extents.remove(0).end + 8),
+        None => Some(text_run::advance_sixteenths(
+            texts[0].chars().count(),
+            scale,
+        )),
+    };
+    if rich
+        && main
+        && let Some(x) = rule
+    {
+        draw_tab_divider(x, &runs[0], theme, buf, scene);
+    }
+    spans.extend(extents);
 
     placed
         .into_iter()
@@ -2452,11 +2509,22 @@ pub(crate) fn render_tab_bar(
         .collect()
 }
 
-/// The tab bar's left segments, the workspace name and then each tab, with
-/// what a live scene draws them with.
+/// What a window's tab bar says of the window in its Window Chip.
+#[derive(Clone, Copy)]
+pub struct WindowChip<'a> {
+    /// The window's 1-based Window order, the number after the chip's `W`.
+    pub order: usize,
+    pub name: &'a str,
+    /// Whether the window holds the process's one focused pane.
+    pub focused: bool,
+}
+
+/// The tab bar's left segments, the workspace name, the Window Chip where the
+/// bar has one, and then each tab, with what a live scene draws them with.
 pub struct TabSegments {
     left: Vec<StatusSeg>,
-    /// One box per tab, the active tab's a [`BoxShape::Tab`].
+    /// The Window Chip's box where the bar has one, then one box per tab, the
+    /// active tab's a [`BoxShape::Tab`].
     pub boxes: Vec<RunBox>,
 }
 
@@ -2467,13 +2535,21 @@ pub struct TabSegments {
 /// is its stem, and its extension follows as a suffix in the tag's color.
 ///
 /// Only the bar of the `main` window lists the tabs. An Extended Window holds
-/// one layout per session and no tab, so its segments end after the name.
+/// one layout per session and no tab, so its segments end after the name and
+/// its chip.
+///
+/// A `chip` follows the name as the window's order in bold and then its name,
+/// in `ui.tabbar.window.focused` for the window that holds the focus and in
+/// `ui.tabbar.window.unfocused` for any other. A theme that leaves the key
+/// unset draws the chip as the active or an inactive tab. In the main window a
+/// blank cell follows the chip, where the rule before the tabs stands.
 pub fn tab_segments(
     ws: &Workspace,
     theme: &stoat_state::theme::Theme,
     workspace_name: &str,
     (active, inactive): (Style, Style),
     main: bool,
+    chip: Option<WindowChip<'_>>,
 ) -> TabSegments {
     let name = theme
         .try_get(stoat_state::theme::scope::UI_TABBAR_NAME)
@@ -2485,6 +2561,32 @@ pub fn tab_segments(
         (" ".to_string(), inactive),
     ];
     let mut boxes = Vec::new();
+
+    if let Some(chip) = chip {
+        let (scope, fallback) = match chip.focused {
+            true => (stoat_state::theme::scope::UI_TABBAR_WINDOW_FOCUSED, active),
+            false => (
+                stoat_state::theme::scope::UI_TABBAR_WINDOW_UNFOCUSED,
+                inactive,
+            ),
+        };
+        let style = inactive.patch(theme.try_get(scope).unwrap_or(fallback));
+        let order = format!(" W{}", chip.order);
+        let label = format!(" {} ", chip.name);
+        let chars = (order.chars().count() + label.chars().count()) as u16;
+
+        let first = left.len();
+        left.push((order, style.add_modifier(Modifier::BOLD)));
+        left.push((label, style));
+        boxes.push(RunBox {
+            segments: first..left.len(),
+            shape: Some(BoxShape::Window { chars }),
+        });
+        if main {
+            left.push((" ".to_string(), inactive));
+        }
+    }
+
     let tabs = match main {
         true => ws.tabs.len(),
         false => 0,
@@ -2513,25 +2615,28 @@ pub fn tab_segments(
     TabSegments { left, boxes }
 }
 
-/// Draw the hairline that parts the workspace name from the tabs in the tab
-/// bar's `run`, at the end of the name, its first segment, at `scale`.
+/// Draw the rule that parts the tabs from the Window Chip in the tab bar's
+/// `run`, `x` sixteenths from its left edge.
 ///
-/// The hairline takes `ui.border.inactive`, and a theme without an RGB color
-/// there draws none. A name that fills the bar leaves no room for it.
+/// In a bar with no chip the rule parts the tabs from the workspace name. It
+/// takes `ui.tabbar.rule`, or `ui.border.inactive` where the theme leaves that
+/// unset, and a theme without an RGB color there draws none. A rule at or past
+/// the end of the run's segments has no room and draws none.
 fn draw_tab_divider(
+    x: u16,
     run: &StatusRun,
-    scale: u16,
     theme: &stoat_state::theme::Theme,
     buf: &mut Buffer,
     scene: &mut ApcScene,
 ) {
-    let Some(color) = style_rgb(theme.get(stoat_state::theme::scope::UI_BORDER_INACTIVE).fg) else {
+    let Some(color) = style_rgb(
+        theme
+            .try_get(stoat_state::theme::scope::UI_TABBAR_RULE)
+            .and_then(|style| style.fg)
+            .or_else(|| theme.get(stoat_state::theme::scope::UI_BORDER_INACTIVE).fg),
+    ) else {
         return;
     };
-    let Some((name, _)) = run.left.first() else {
-        return;
-    };
-    let x = text_run::advance_sixteenths(name.chars().count(), scale);
     if u32::from(x) >= u32::from(run.segments.width) * 16 {
         return;
     }
