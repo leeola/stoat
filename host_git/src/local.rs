@@ -1332,6 +1332,30 @@ impl GitRepo for LocalGitRepo {
         repo.set_head(&full_name).map_err(err_msg)
     }
 
+    fn checkout_tracking_branch(&self, name: &str, upstream: &str) -> Result<(), GitApplyError> {
+        let repo = self.repo.lock().expect("git repo lock");
+        if repo.find_branch(name, BranchType::Local).is_ok() {
+            return BackendSnafu {
+                reason: format!("a branch named {name} already exists"),
+            }
+            .fail();
+        }
+        let commit = repo
+            .find_branch(upstream, BranchType::Remote)
+            .and_then(|branch| branch.get().peel_to_commit())
+            .map_err(err_msg)?;
+        // `set_upstream` maps the ref back to the remote that fetches it. A ref
+        // no configured remote fetches fails here, before the tree moves.
+        repo.branch_remote_name(&format!("refs/remotes/{upstream}"))
+            .map_err(err_msg)?;
+
+        checkout_commit(&repo, &commit)?;
+        repo.branch(name, &commit, false)
+            .and_then(|mut branch| branch.set_upstream(Some(upstream)))
+            .and_then(|()| repo.set_head(&format!("refs/heads/{name}")))
+            .map_err(err_msg)
+    }
+
     fn set_branch_target(&self, name: &str, sha: &str) -> Result<(), GitApplyError> {
         let repo = self.repo.lock().expect("git repo lock");
         let oid = git2::Oid::from_str(sha).map_err(err_msg)?;
@@ -3285,6 +3309,97 @@ mod tests {
         git.checkout_ref("main").unwrap();
         assert_eq!(std::fs::read_to_string(&tracked).unwrap(), "three");
         assert_eq!(git.head_branch().as_deref(), Some("main"));
+    }
+
+    /// The new branch starts at the remote branch's tip and tracks it, and
+    /// HEAD and the working tree follow it.
+    #[test]
+    fn checkout_tracking_branch_creates_a_branch_tracking_the_remote_one() {
+        let (dir, repo, shas) = seeded_repo();
+        seed_remote_topic(&repo, &shas[0], true);
+        let git = discover(&dir);
+
+        git.checkout_tracking_branch("topic", "origin/topic")
+            .unwrap();
+        assert_eq!(
+            (
+                git.local_branches(),
+                git.head_branch(),
+                git.upstream_name(),
+                std::fs::read_to_string(dir.path().join("a.txt")).unwrap(),
+            ),
+            (
+                vec![
+                    ("main".to_string(), shas[2].clone()),
+                    ("topic".to_string(), shas[0].clone()),
+                ],
+                Some("topic".to_string()),
+                Some("origin/topic".to_string()),
+                "one".to_string(),
+            ),
+        );
+    }
+
+    /// A taken name, a missing upstream, a ref no configured remote fetches,
+    /// and a local edit the checkout would overwrite each refuse the tracking
+    /// checkout, and leave the branches, HEAD, and the working tree alone.
+    #[test]
+    fn a_refused_tracking_checkout_changes_nothing() {
+        let attempt = |name: &str, upstream: &str, configured: bool, text: &str| {
+            let (dir, repo, shas) = seeded_repo();
+            seed_remote_topic(&repo, &shas[0], configured);
+            let tracked = dir.path().join("a.txt");
+            std::fs::write(&tracked, text).unwrap();
+            let git = discover(&dir);
+
+            let refused = git.checkout_tracking_branch(name, upstream).is_err();
+            let branches: Vec<String> = git
+                .local_branches()
+                .into_iter()
+                .map(|(name, _)| name)
+                .collect();
+            let text = std::fs::read_to_string(&tracked).unwrap();
+            (refused, branches, git.head_branch(), text)
+        };
+        let unchanged = |text: &str| {
+            (
+                true,
+                vec!["main".to_string()],
+                Some("main".to_string()),
+                text.to_string(),
+            )
+        };
+
+        assert_eq!(
+            [
+                attempt("main", "origin/topic", true, "three"),
+                attempt("topic", "origin/nope", true, "three"),
+                attempt("topic", "origin/topic", false, "three"),
+                attempt("topic", "origin/topic", true, "local edit"),
+            ],
+            [
+                unchanged("three"),
+                unchanged("three"),
+                unchanged("three"),
+                unchanged("local edit"),
+            ],
+        );
+    }
+
+    /// Point `refs/remotes/origin/topic` at `sha`, and configure `origin` to
+    /// fetch it when `configured`.
+    fn seed_remote_topic(repo: &Repository, sha: &str, configured: bool) {
+        repo.reference(
+            "refs/remotes/origin/topic",
+            Oid::from_str(sha).unwrap(),
+            false,
+            "seed",
+        )
+        .unwrap();
+        if configured {
+            repo.remote("origin", "https://example.invalid/repo.git")
+                .unwrap();
+        }
     }
 
     #[test]

@@ -269,8 +269,12 @@ pub(crate) fn git_stash_list(stoat: &mut Stoat) -> UpdateEffect {
     open_commit_picker(stoat, &repo, CommitPickerRole::Stash, workdir, head, None)
 }
 
-/// Check `reference` out, attaching HEAD when it names a local branch and
+/// Check `reference` out, attaching HEAD when it is a local branch and
 /// detaching HEAD at the commit it resolves to otherwise.
+///
+/// A name that resolves to nothing, and that one remote holds as a branch,
+/// checks out a new local branch of that name tracking the remote one, as
+/// git's checkout does.
 ///
 /// The checkout runs behind every git write queued before the press, and the
 /// open buffers, the diffs, and the commits lists follow the tree it leaves. A
@@ -328,24 +332,65 @@ fn check_out(
     repo: &dyn crate::host::GitRepo,
     reference: &str,
 ) -> Result<String, (&'static str, Option<String>)> {
-    let refused = |err: crate::host::GitApplyError| ("checkout failed", Some(err.to_string()));
     if repo
         .local_branches()
         .iter()
         .any(|(name, _)| name == reference)
     {
-        repo.checkout_ref(reference).map_err(refused)?;
+        repo.checkout_ref(reference).map_err(checkout_refused)?;
         return Ok(format!("checked out {reference}"));
     }
 
     let Some(sha) = repo.resolve_rev(reference) else {
-        return Err((
+        return check_out_tracking(repo, reference);
+    };
+    repo.checkout_detached(&sha).map_err(checkout_refused)?;
+    Ok(format!("HEAD detached at {}", &sha[..sha.len().min(7)]))
+}
+
+/// Check out a new local branch `reference` that tracks the one
+/// remote-tracking branch of that name, as git's checkout does for a name only
+/// a remote holds.
+///
+/// A name that several remotes hold is refused rather than resolved to one of
+/// them, and a name no remote holds is an unknown revision.
+fn check_out_tracking(
+    repo: &dyn crate::host::GitRepo,
+    reference: &str,
+) -> Result<String, (&'static str, Option<String>)> {
+    let upstreams: Vec<String> = repo
+        .remote_branches()
+        .into_iter()
+        .map(|(name, _)| name)
+        .filter(|name| {
+            name.split_once('/')
+                .is_some_and(|(_, branch)| branch == reference)
+        })
+        .collect();
+
+    match upstreams.as_slice() {
+        [] => Err((
             "unknown revision",
             Some(format!("no revision named {reference}")),
-        ));
-    };
-    repo.checkout_detached(&sha).map_err(refused)?;
-    Ok(format!("HEAD detached at {}", &sha[..sha.len().min(7)]))
+        )),
+        [upstream] => {
+            repo.checkout_tracking_branch(reference, upstream)
+                .map_err(checkout_refused)?;
+            Ok(format!("checked out {reference}, tracking {upstream}"))
+        },
+        _ => Err((
+            "ambiguous branch",
+            Some(format!(
+                "{reference} matches {} remote branches",
+                upstreams.len()
+            )),
+        )),
+    }
+}
+
+/// The badge label and detail for a checkout the backend refused.
+fn checkout_refused(err: crate::host::GitApplyError) -> (&'static str, Option<String>) {
+    ("checkout failed", Some(err.to_string()))
 }
 
 /// Bring the editor to the tree a checkout left, or badge why HEAD did not

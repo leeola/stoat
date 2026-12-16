@@ -960,6 +960,18 @@ pub trait GitRepo: Send + Sync {
     /// named `name` exists rather than leaving HEAD on an unborn branch.
     fn checkout_ref(&self, name: &str) -> Result<(), GitApplyError>;
 
+    /// Create local branch `name` at the tip of remote-tracking branch
+    /// `upstream`, tracking it, and check the new branch out.
+    ///
+    /// This is git's checkout of a name that only one remote holds. Local
+    /// modifications refuse it as they refuse [`Self::checkout_ref`], and the
+    /// working tree moves before the branch exists, so a refusal leaves no
+    /// branch behind.
+    ///
+    /// Fails without a change when a local branch named `name` exists, or when
+    /// `upstream` is not a remote-tracking branch of a configured remote.
+    fn checkout_tracking_branch(&self, name: &str, upstream: &str) -> Result<(), GitApplyError>;
+
     /// Point local branch `name` at `sha`, leaving HEAD and the working
     /// tree where they are.
     ///

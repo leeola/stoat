@@ -190,6 +190,24 @@ impl FakeGit {
             .unwrap_or_default()
     }
 
+    /// Snapshot the upstream of each branch [`GitRepo::checkout_tracking_branch`]
+    /// created in `workdir`'s repo, keyed by the local branch. Empty when the
+    /// repo is unknown.
+    pub fn tracking(&self, workdir: &Path) -> BTreeMap<String, String> {
+        let state = self.state.lock().expect("FakeGit lock poisoned");
+        state
+            .repos
+            .get(workdir)
+            .map(|repo| {
+                repo.state
+                    .lock()
+                    .expect("FakeGit lock poisoned")
+                    .tracking
+                    .clone()
+            })
+            .unwrap_or_default()
+    }
+
     /// Snapshot the branches merged into `workdir`'s repo through
     /// [`GitRepo::merge_branch`], in call order. A refused merge and an
     /// up-to-date one do not appear. Empty when the repo is unknown.
@@ -1108,6 +1126,10 @@ struct FakeRepoState {
     /// Remote-tracking branch name to tip sha, seeded via
     /// [`FakeRepoBuilder::remote_branch`], ordered as `branches` is.
     remotes: BTreeMap<String, String>,
+    /// Local branch name to the remote-tracking branch it tracks, for each
+    /// branch [`GitRepo::checkout_tracking_branch`] created. Read via
+    /// [`FakeGit::tracking`].
+    tracking: BTreeMap<String, String>,
     /// Tag name to commit sha, seeded via [`FakeRepoBuilder::tag`], ordered as
     /// `branches` is.
     tags: BTreeMap<String, String>,
@@ -2540,6 +2562,31 @@ impl GitRepo for FakeGitRepo {
             .fail();
         };
 
+        state.checkouts.push(format!("ref:{name}"));
+        state.head = Some(tip);
+        state.head_branch = Some(name.to_string());
+        Ok(())
+    }
+
+    fn checkout_tracking_branch(&self, name: &str, upstream: &str) -> Result<(), GitApplyError> {
+        let mut state = self.state.lock().expect("FakeGitRepo lock poisoned");
+        let Some(tip) = state.remotes.get(upstream).cloned() else {
+            return BackendSnafu {
+                reason: format!("unknown branch: {upstream}"),
+            }
+            .fail();
+        };
+        if state.branches.contains_key(name) {
+            return BackendSnafu {
+                reason: format!("branch exists: {name}"),
+            }
+            .fail();
+        }
+
+        state.branches.insert(name.to_string(), tip.clone());
+        state
+            .tracking
+            .insert(name.to_string(), upstream.to_string());
         state.checkouts.push(format!("ref:{name}"));
         state.head = Some(tip);
         state.head_branch = Some(name.to_string());
@@ -4293,6 +4340,57 @@ mod tests {
             (refused.is_ok(), repo.local_branches()),
             (false, vec![("main".to_string(), "c1".to_string())]),
             "the branch moved to c1 and the unknown sha left it there",
+        );
+    }
+
+    /// A tracking checkout adds the branch at the remote tip, records what it
+    /// tracks, and attaches HEAD. A taken name and a missing upstream are
+    /// refused and record nothing.
+    #[test]
+    fn checkout_tracking_branch_attaches_a_new_branch_tracking_the_remote() {
+        let host = FakeGit::new();
+        host.add_repo(workdir())
+            .commit("c1", &[])
+            .commit_with_parent("c2", "c1", &[])
+            .branch("main", "c2")
+            .remote_branch("origin/topic", "c1")
+            .set_head_branch("main");
+        let repo = host.discover(&workdir()).unwrap();
+
+        let refusals = [
+            repo.checkout_tracking_branch("main", "origin/topic"),
+            repo.checkout_tracking_branch("topic", "origin/nope"),
+        ]
+        .map(|refused| refused.map_err(|err| err.to_string()));
+        let refused_state = (host.checkouts(&workdir()), host.tracking(&workdir()));
+        repo.checkout_tracking_branch("topic", "origin/topic")
+            .unwrap();
+
+        assert_eq!(
+            (
+                refusals,
+                refused_state,
+                host.checkouts(&workdir()),
+                host.tracking(&workdir()),
+                repo.head_branch(),
+                repo.resolve_rev("HEAD"),
+                repo.local_branches(),
+            ),
+            (
+                [
+                    Err("git backend failure: branch exists: main".to_string()),
+                    Err("git backend failure: unknown branch: origin/nope".to_string()),
+                ],
+                (Vec::new(), BTreeMap::new()),
+                vec!["ref:topic".to_string()],
+                BTreeMap::from([("topic".to_string(), "origin/topic".to_string())]),
+                Some("topic".to_string()),
+                Some("c1".to_string()),
+                vec![
+                    ("main".to_string(), "c2".to_string()),
+                    ("topic".to_string(), "c1".to_string()),
+                ],
+            ),
         );
     }
 

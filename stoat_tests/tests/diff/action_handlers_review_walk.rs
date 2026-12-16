@@ -1,4 +1,7 @@
-use std::path::{Path, PathBuf};
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+};
 use stoat::{
     action_handlers::review_walk::{
         WalkEntry, WalkFailure, WalkLandingKind, check_restored_walk, land_walk_check,
@@ -16,6 +19,7 @@ use stoat::{
     test_harness::TestHarness,
     workspace::{diff, diff::DiffBase},
 };
+use stoat_action::GitCheckout;
 
 /// The text a checkout writes into `/repo/a.rs`. The fake host moves HEAD
 /// without writing the tree, so a test writes this text itself in place of
@@ -1038,6 +1042,86 @@ fn git_checkout_attaches_a_branch_and_detaches_any_other_revision() {
                 Some("main".to_string()),
                 None,
                 Some("unknown revision".to_string()),
+            ),
+        ],
+    );
+}
+
+/// A name only one remote holds checks out a new local branch tracking that
+/// remote's branch. Two remotes holding it refuse the checkout rather than
+/// pick one, and a name no remote holds as a whole branch stays unknown. A
+/// name that resolves as a revision detaches there first, as git tries the
+/// revision before the remotes.
+///
+/// The test dispatches the checkout so the name reaches the handler as
+/// written, whatever row the palette's picker highlights.
+#[test]
+fn git_checkout_tracks_the_one_remote_branch_of_a_name() {
+    let check_out = |reference: &str, remotes: &[&str]| {
+        let mut h = harness();
+        for remote in remotes {
+            h.fake_git()
+                .add_repo("/repo")
+                .remote_branch(remote, "a1b2c3d4");
+        }
+        stoat::action_handlers::dispatch(
+            &mut h.stoat,
+            &GitCheckout {
+                reference: reference.to_string(),
+            },
+        );
+        h.settle();
+
+        let badge = {
+            let ws = h.stoat.active_workspace();
+            ws.badges
+                .find_by_source(BadgeSource::Review)
+                .and_then(|id| ws.badges.get(id))
+                .map(|badge| (badge.label.clone(), badge.detail.clone()))
+        };
+        (
+            checkouts(&h),
+            head_branch(&h),
+            h.stoat.pending_message.clone(),
+            badge,
+            h.fake_git().tracking(Path::new("/repo")),
+        )
+    };
+    let refused = |label: &str, detail: &str| {
+        (
+            Vec::new(),
+            Some("main".to_string()),
+            None,
+            Some((label.to_string(), Some(detail.to_string()))),
+            BTreeMap::new(),
+        )
+    };
+
+    assert_eq!(
+        [
+            check_out("topic", &["origin/topic"]),
+            check_out("topic", &["origin/topic", "fork/topic"]),
+            check_out("topic", &[]),
+            check_out("topic", &["origin/xtopic", "origin/feature/topic"]),
+            check_out("a1b2c3d4", &["origin/a1b2c3d4"]),
+        ],
+        [
+            (
+                vec!["ref:topic".to_string()],
+                Some("topic".to_string()),
+                Some("checked out topic, tracking origin/topic".to_string()),
+                None,
+                BTreeMap::from([("topic".to_string(), "origin/topic".to_string())]),
+            ),
+            refused("ambiguous branch", "topic matches 2 remote branches"),
+            refused("unknown revision", "no revision named topic"),
+            refused("unknown revision", "no revision named topic"),
+            (
+                vec!["detached:a1b2c3d4".to_string()],
+                None,
+                Some("HEAD detached at a1b2c3d".to_string()),
+                None,
+                BTreeMap::new(),
             ),
         ],
     );
