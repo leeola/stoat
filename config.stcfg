@@ -712,7 +712,7 @@ on init {
 
     # The tab bar holds the top row with one tab or many, and carries the
     # session name. auto shows it only while a workspace holds a second tab
-    # or a Job, and never hides it.
+    # or a Job, or while more than one window is open, and never hides it.
     ui.tab_bar = always;
 
     # How far an unfocused pane's colors blend toward the theme background,

@@ -4052,8 +4052,10 @@ impl Stoat {
     /// Whether the tab bar occupies the window's top row this frame.
     ///
     /// [`TabBarMode::Auto`] reveals it only while the active workspace holds a
-    /// second tab or a Job, so a single-tab session keeps the whole window
-    /// until it has a tab to switch to or a Tray Chip to show. `:tabs`
+    /// second tab or a Job, or while the process has more than one window. A
+    /// single-tab session in one window keeps the whole window until it has a
+    /// tab to switch to or a Tray Chip to show. With a second window open the
+    /// bar is what tells the windows apart, so every window shows it. `:tabs`
     /// overrides the configured mode for the session.
     pub fn tab_bar_visible(&self) -> bool {
         let mode = self
@@ -4064,8 +4066,10 @@ impl Stoat {
             TabBarMode::Always => true,
             TabBarMode::Never => false,
             TabBarMode::Auto => {
-                let ws = self.active_workspace();
-                ws.tabs.len() > 1 || !ws.jobs.is_empty()
+                self.windows.len() > 1 || {
+                    let ws = self.active_workspace();
+                    ws.tabs.len() > 1 || !ws.jobs.is_empty()
+                }
             },
         }
     }

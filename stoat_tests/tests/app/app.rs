@@ -1027,6 +1027,9 @@ fn first_published_frame<T>(
 /// A frame of the run loop paints the main window from its own seat, with no
 /// terminal cursor while another window holds the focus. The frame carries
 /// that window's grid with the cursor, and the focused window is seated again.
+///
+/// The tab bar takes every window's top row while two windows are open, so
+/// the window's cursor sits on the row below the bar.
 #[test]
 fn a_run_loop_frame_paints_every_window_and_seats_the_focused_one_again() {
     let (mut h, w) = harness_with_w2(Rect::new(0, 0, 40, 10));
@@ -1047,7 +1050,7 @@ fn a_run_loop_frame_paints_every_window_and_seats_the_focused_one_again() {
             (
                 Rect::new(0, 0, 80, 24),
                 None,
-                vec![(w, Rect::new(0, 0, 40, 10), Some((6, 0)))]
+                vec![(w, Rect::new(0, 0, 40, 10), Some((6, 1)))]
             ),
             w
         )

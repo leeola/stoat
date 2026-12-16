@@ -196,8 +196,9 @@ pub struct Settings {
     /// N;` in stcfg. Consulted only by [`WrapMode::Bounded`].
     pub editor_wrap_column: Option<u32>,
     /// When the tab bar shows, one of `auto`, `always`, or `never`. `None`
-    /// falls back to [`TabBarMode::Auto`], which reveals the bar only once a
-    /// workspace holds a second tab. The `:tabs` command flips it at runtime.
+    /// falls back to [`TabBarMode::Auto`], which reveals the bar only while a
+    /// workspace holds a second tab or a Job, or while more than one window is
+    /// open. The `:tabs` command flips it at runtime.
     pub ui_tab_bar: Option<TabBarMode>,
     /// Fraction an unfocused pane's colors blend toward the theme background,
     /// so an inactive split reads as dimmed. `None` falls back to 0.25; `0`

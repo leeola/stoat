@@ -232,7 +232,8 @@ pub fn settings_schema() -> &'static [SettingDef] {
             path: &[Lit("ui"), Lit("tab_bar")],
             shape: ValueShape::Enum(&["auto", "always", "never"]),
             doc: "When the tab bar occupies the top row. `auto` shows it only \
-                  while a workspace holds a second tab or a Job.",
+                  while a workspace holds a second tab or a Job, or while more \
+                  than one window is open.",
             default: "auto",
         },
         SettingDef {

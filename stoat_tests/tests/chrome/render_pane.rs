@@ -3491,6 +3491,45 @@ fn the_auto_tab_bar_shows_while_a_job_exists() {
     );
 }
 
+/// Under `ui.tab_bar = auto` a second window reveals the bar in every window,
+/// and the bar hides again once that window closes.
+///
+/// Each window's bar takes two rows, a band at the protocol the harness opens
+/// the window under.
+#[test]
+fn the_auto_tab_bar_shows_in_every_window_while_a_second_window_is_open() {
+    let mut h = stoat::test_harness::TestHarness::default();
+    let before = h.stoat.tab_bar_visible();
+    let w = h.open_window("left", 40, 10);
+    let rows = [
+        h.stoat.tab_bar_rows(),
+        h.stoat.in_window(w, |stoat| stoat.tab_bar_rows()),
+    ];
+    h.stoat.close_window(w);
+
+    assert_eq!(
+        (before, rows, h.stoat.tab_bar_visible()),
+        (false, [2, 2], false)
+    );
+}
+
+/// A bar that `:tabs` hid stays hidden in every window while a second window
+/// is open, so the `tab bar hidden` it reported stays true.
+#[test]
+fn a_hidden_tab_bar_stays_hidden_with_a_second_window_open() {
+    let mut h = stoat::test_harness::TestHarness::default();
+    let w = h.open_window("left", 40, 10);
+    h.stoat.tab_bar_override = Some(stoat_config::TabBarMode::Never);
+
+    assert_eq!(
+        [
+            h.stoat.tab_bar_rows(),
+            h.stoat.in_window(w, |stoat| stoat.tab_bar_rows()),
+        ],
+        [0, 0]
+    );
+}
+
 /// A focused Run pane's row counts the Cmds of its stack in Jobs after its
 /// count of Cmds, while any is in Jobs.
 ///

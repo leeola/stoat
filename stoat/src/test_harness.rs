@@ -2010,10 +2010,6 @@ mod tests {
 
     /// An 80x24 harness whose workspace is `kit`, with both APC channels
     /// installed and `w2` open at 40x10.
-    ///
-    /// The tab bar takes the shipped `always` mode. A harness otherwise hides
-    /// the bar until a second tab opens, and the bar's row is where a window
-    /// shows the session name.
     fn kit_with_w2() -> (
         TestHarness,
         UnboundedReceiver<Vec<u8>>,
@@ -2021,7 +2017,6 @@ mod tests {
         WindowId,
     ) {
         let mut h = TestHarness::with_size(80, 24);
-        h.stoat.settings.ui_tab_bar = Some(TabBarMode::Always);
         let (main_tx, main_rx) = tokio::sync::mpsc::unbounded_channel();
         let (window_tx, window_rx) = tokio::sync::mpsc::unbounded_channel();
         h.stoat.set_apc_tx(main_tx);
