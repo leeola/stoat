@@ -13,12 +13,14 @@ use crate::{
     keymap_state::arg_as_str,
     lsp::registry::ServerSelector,
     multi_buffer::ShownRange,
+    window::WindowId,
 };
 use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
 use flate2::{Compression, read::GzEncoder};
 use futures::FutureExt;
 use ratatui::{
     buffer::Buffer,
+    layout::Rect,
     style::{Color, Modifier},
 };
 use std::{
@@ -30,7 +32,7 @@ use std::{
 };
 use stoat_config::{Settings, TabBarMode};
 use stoat_scheduler::TestScheduler;
-use stoatty_protocol::command;
+use stoatty_protocol::{PROTOCOL_VERSION, command};
 use tokio::sync::Notify;
 use unicode_width::UnicodeWidthStr;
 
@@ -93,6 +95,8 @@ pub struct TestHarness {
     pub(crate) fake_terminal_host: Arc<crate::host::FakeTerminalHost>,
     pub fake_shell: Arc<crate::host::FakeShell>,
     frames: Vec<Frame>,
+    /// The last capture of each Extended Window, apart from [`Self::frames`].
+    window_frames: BTreeMap<WindowId, Frame>,
     last_buffer: Option<Buffer>,
     step: usize,
     sub_frame: usize,
@@ -210,6 +214,7 @@ impl TestHarness {
             fake_terminal_host,
             fake_shell,
             frames: Vec::new(),
+            window_frames: BTreeMap::new(),
             last_buffer: None,
             step: 0,
             sub_frame: 0,
@@ -690,6 +695,63 @@ impl TestHarness {
     pub fn snapshot(&mut self) -> &Frame {
         self.capture("snapshot");
         self.frames.last().expect("no frames captured")
+    }
+
+    /// Open an Extended Window named `name` of `cols` by `rows` cells, as
+    /// `:window-new` opens one under a stoatty that gives each window a screen.
+    ///
+    /// The stoatty, its protocol and the window socket are set so the command
+    /// passes [`Stoat::extended_windows_on`]. The size goes straight onto the
+    /// window's surface, where the terminal's report of the window's size would
+    /// put it.
+    pub fn open_window(&mut self, name: &str, cols: u16, rows: u16) -> WindowId {
+        self.stoat.stoatty = true;
+        self.stoat.stoatty_protocol = PROTOCOL_VERSION;
+        self.stoat.window_ipc_connected = true;
+        crate::action_handlers::dispatch(
+            &mut self.stoat,
+            &stoat_action::NewWindow {
+                name: Some(name.to_owned()),
+            },
+        );
+
+        let id = self.stoat.windows.by_name(name).expect("the window opened");
+        if let Some(window) = self.stoat.windows.get_mut(id) {
+            window.surface.size = Rect::new(0, 0, cols, rows);
+        }
+        id
+    }
+
+    /// Paint `window` from its own seat and capture the frame it shows.
+    ///
+    /// The window seated before the call is seated after it. Each window keeps
+    /// its last capture apart from [`Self::frames`], so a window's capture never
+    /// lands among the main window's.
+    pub fn snapshot_window(&mut self, window: WindowId) -> &Frame {
+        self.stoat.drive_background();
+        let seated = self.stoat.windows.seated;
+        self.stoat.seat_window(window);
+        let buf = self.render_composited();
+        let (pane_count, focused_pane) = self.pane_metadata();
+        let mode = self.stoat.focused_mode().to_string();
+        self.stoat.seat_window(seated);
+
+        let frame = Frame {
+            number: self.step + self.sub_frame,
+            actions: vec!["snapshot_window".to_string()],
+            mode,
+            size: (buf.area.width, buf.area.height),
+            pane_count,
+            focused_pane,
+            content: buffer_to_text(&buf),
+        };
+        self.window_frames.insert(window, frame);
+        &self.window_frames[&window]
+    }
+
+    /// The text `window` paints, rows joined by newlines.
+    pub fn window_text(&mut self, window: WindowId) -> String {
+        self.snapshot_window(window).content.clone()
     }
 
     /// The most recently rendered terminal buffer, styles included. Populated by
@@ -1602,6 +1664,9 @@ fn key_description(event: &KeyEvent) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ui::ApcBatch;
+    use stoatty_protocol::{command::WindowOpenCommand, stream::StreamSplitter};
+    use tokio::sync::mpsc::UnboundedReceiver;
 
     #[test]
     fn parse_keys_single_char() {
@@ -1940,6 +2005,124 @@ mod tests {
             messages,
             vec!["from ra1".to_string(), "from ra2".to_string()],
             "diagnostics from both servers merge in the store",
+        );
+    }
+
+    /// An 80x24 harness whose workspace is `kit`, with both APC channels
+    /// installed and `w2` open at 40x10.
+    ///
+    /// The tab bar takes the shipped `always` mode. A harness otherwise hides
+    /// the bar until a second tab opens, and the bar's row is where a window
+    /// shows the session name.
+    fn kit_with_w2() -> (
+        TestHarness,
+        UnboundedReceiver<Vec<u8>>,
+        UnboundedReceiver<ApcBatch>,
+        WindowId,
+    ) {
+        let mut h = TestHarness::with_size(80, 24);
+        h.stoat.settings.ui_tab_bar = Some(TabBarMode::Always);
+        let (main_tx, main_rx) = tokio::sync::mpsc::unbounded_channel();
+        let (window_tx, window_rx) = tokio::sync::mpsc::unbounded_channel();
+        h.stoat.set_apc_tx(main_tx);
+        h.stoat.set_window_apc_tx(window_tx);
+        h.stoat.active_workspace_mut().name = "kit".to_owned();
+        let w = h.open_window("w2", 40, 10);
+        (h, main_rx, window_rx, w)
+    }
+
+    /// `bytes` as text, with each CSI sequence from `ESC [` through its final
+    /// byte dropped.
+    fn visible_text(bytes: &[u8]) -> String {
+        let mut text = Vec::new();
+        let mut rest = bytes;
+        while let Some((&byte, tail)) = rest.split_first() {
+            if byte == 0x1b && tail.first() == Some(&b'[') {
+                let end = tail[1..]
+                    .iter()
+                    .position(|b| (0x40..=0x7e).contains(b))
+                    .map_or(tail.len(), |final_at| final_at + 2);
+                rest = &tail[end..];
+                continue;
+            }
+            text.push(byte);
+            rest = tail;
+        }
+        String::from_utf8(text).expect("the cells are UTF-8")
+    }
+
+    #[test]
+    fn an_extended_window_paints_the_session_row_and_one_scratch_pane() {
+        let (mut h, _main_rx, _window_rx, w) = kit_with_w2();
+        crate::action_handlers::dispatch(&mut h.stoat, &stoat_action::SplitRight);
+
+        insta::assert_snapshot!("extended_window_scratch", h.window_text(w));
+        let frame = h.snapshot_window(w);
+        let shape = (frame.size, frame.pane_count);
+        assert_eq!(
+            (shape, h.stoat.windows.seated),
+            (((40, 10), 1), crate::window::MAIN_WINDOW)
+        );
+    }
+
+    #[test]
+    fn an_extended_window_s_first_frame_streams_every_cell_in_one_span() {
+        let (mut h, _main_rx, _window_rx, _w) = kit_with_w2();
+
+        let frames = crate::event_loop::paint_extended_windows(&mut h.stoat);
+        let bytes = crate::ui::window_stream_bytes(&frames, Vec::new());
+        let mut segments: Vec<(u32, Vec<u8>)> = Vec::new();
+        StreamSplitter::default().split(&bytes, &mut |window, segment| {
+            segments.push((window, segment.to_vec()));
+        });
+
+        let windows: Vec<u32> = segments.iter().map(|(window, _)| *window).collect();
+        let cells: String = frames[0]
+            .buffer
+            .content
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect();
+        assert_eq!((windows, visible_text(&segments[0].1)), (vec![1], cells));
+    }
+
+    #[test]
+    fn opening_a_window_sends_window_open_before_its_stream() {
+        let (mut h, mut main_rx, mut window_rx, w) = kit_with_w2();
+        let opens: Vec<WindowOpenCommand> = crate::test_fixture::drain_apc(&mut main_rx)
+            .into_iter()
+            .filter_map(|sent| match sent {
+                command::Command::WindowOpen(open) => Some(open),
+                _ => None,
+            })
+            .collect();
+
+        crate::event_loop::paint_extended_windows(&mut h.stoat);
+        h.stoat.in_window(w, crate::apc_emit::emit_smooth_scroll);
+        h.settle();
+
+        let pane_index = h.stoat.in_window(w, |stoat| {
+            let ws = stoat.active_workspace();
+            ws.panes.pane(ws.panes.focus()).index
+        });
+        let pools: Vec<u32> = crate::test_fixture::drain_apc_window(&mut window_rx, w)
+            .into_iter()
+            .filter_map(|sent| match sent {
+                command::Command::PoolRegion(region) => Some(region.pool),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            (opens, pools),
+            (
+                vec![WindowOpenCommand {
+                    window: 1,
+                    cols: 80,
+                    rows: 24,
+                    title: "stoat w2".into(),
+                }],
+                vec![pane_index]
+            )
         );
     }
 }
