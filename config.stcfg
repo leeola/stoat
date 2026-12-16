@@ -973,6 +973,9 @@ on init {
 #   tabs           the number of tabs in the active workspace
 #   prev_tab       a tab was active before the current one
 #   workspaces     the number of open workspaces
+#   window         the Window order of the window that holds the focus, 1 for
+#                  the first
+#   windows        the number of open windows, 1 with no Extended Window
 #   jump_back      the focused pane's jumplist has an older entry, though a
 #                  walk skips an entry at the cursor's own position
 #   jump_forward   the focused pane's jumplist has a newer entry

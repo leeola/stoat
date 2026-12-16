@@ -38,6 +38,8 @@ pub const BUILTIN_FIELDS: &[&str] = &[
     "tabs",
     "prev_tab",
     "workspaces",
+    "window",
+    "windows",
     "jump_back",
     "jump_forward",
     "prev_buffer",
@@ -148,6 +150,12 @@ pub struct Flags {
     /// The number of open workspaces. An app value that [`Self::with_app`] copies
     /// in.
     pub(crate) workspaces: u32,
+    /// The Window order of the window that holds the focus. An app value that
+    /// [`Self::with_app`] copies in.
+    pub(crate) window: u32,
+    /// The number of open windows. An app value that [`Self::with_app`] copies
+    /// in.
+    pub(crate) windows: u32,
     /// Whether the focused split pane's jumplist has an older entry to step back
     /// to. A backward step records the live position first, so it also needs
     /// an editor in that pane.
@@ -224,6 +232,8 @@ impl Flags {
             tabs: u32::try_from(ws.tabs.len()).unwrap_or(u32::MAX),
             prev_tab: ws.last_tab.is_some(),
             workspaces: 0,
+            window: 0,
+            windows: 0,
             jump_back: resolve_focus(ws).is_some() && jumps.is_some_and(|list| list.cursor() > 0),
             jump_forward: jumps.is_some_and(|list| list.cursor() + 1 < list.entries().len()),
             prev_buffer: prev_buffer(ws),
@@ -237,6 +247,8 @@ impl Flags {
     pub fn with_app(mut self, app: AppFlags) -> Self {
         self.window_ipc = app.window_ipc;
         self.workspaces = app.workspaces;
+        self.window = app.window;
+        self.windows = app.windows;
         self.last_picker = app.last_picker;
         self.any_diags = app.any_diags;
         self.blame_card = app.blame_card;
@@ -253,6 +265,8 @@ impl Flags {
 pub struct AppFlags {
     pub(crate) window_ipc: bool,
     pub(crate) workspaces: u32,
+    pub(crate) window: u32,
+    pub(crate) windows: u32,
     pub(crate) last_picker: bool,
     pub(crate) any_diags: bool,
     pub(crate) blame_card: bool,
@@ -263,6 +277,12 @@ impl AppFlags {
         Self {
             window_ipc: stoat.window_ipc_connected,
             workspaces: u32::try_from(stoat.workspaces.len()).unwrap_or(u32::MAX),
+            window: stoat
+                .windows
+                .order_of(stoat.windows.focused)
+                .and_then(|order| u32::try_from(order).ok())
+                .unwrap_or(1),
+            windows: u32::try_from(stoat.windows.len()).unwrap_or(u32::MAX),
             last_picker: stoat.last_picker_action.is_some(),
             any_diags: stoat.diagnostics.iter().next().is_some(),
             blame_card: stoat.blame_card.is_some(),
@@ -324,6 +344,10 @@ pub struct StoatKeymapState<'a> {
     prev_tab: StateValue,
     /// The number of open workspaces.
     workspaces: StateValue,
+    /// The Window order of the window that holds the focus.
+    window: StateValue,
+    /// The number of open windows.
+    windows: StateValue,
     /// Whether the focused pane's jumplist has an older entry.
     jump_back: StateValue,
     /// Whether the focused pane's jumplist has a newer entry.
@@ -429,6 +453,8 @@ impl<'a> StoatKeymapState<'a> {
             tabs: StateValue::Number(f64::from(flags.tabs)),
             prev_tab: StateValue::Bool(flags.prev_tab),
             workspaces: StateValue::Number(f64::from(flags.workspaces)),
+            window: StateValue::Number(f64::from(flags.window)),
+            windows: StateValue::Number(f64::from(flags.windows)),
             jump_back: StateValue::Bool(flags.jump_back),
             jump_forward: StateValue::Bool(flags.jump_forward),
             prev_buffer: StateValue::Bool(flags.prev_buffer),
@@ -586,6 +612,8 @@ impl KeymapState for StoatKeymapState<'_> {
             "tabs" => Some(&self.tabs),
             "prev_tab" => Some(&self.prev_tab),
             "workspaces" => Some(&self.workspaces),
+            "window" => Some(&self.window),
+            "windows" => Some(&self.windows),
             "jump_back" => Some(&self.jump_back),
             "jump_forward" => Some(&self.jump_forward),
             "prev_buffer" => Some(&self.prev_buffer),
@@ -1490,7 +1518,7 @@ pub fn zoom_target_kind(stoat: &Stoat) -> Option<ModalKind> {
 mod tests {
     use super::*;
     use crate::{app::DEFAULT_KEYMAP, test_fixture::resolved};
-    use std::collections::HashSet;
+    use std::collections::BTreeSet;
     use stoat_config::Value;
 
     /// Every variant, in the canonical order [`active_modal`] resolves them.
@@ -1732,8 +1760,14 @@ mod tests {
         );
     }
 
+    /// The config's predicate field list holds an entry for every built-in
+    /// field and for no other field.
+    ///
+    /// Only the field names that open an entry line count. A description that
+    /// mentions a field, as the `detached` entry mentions `window`, lists
+    /// nothing.
     #[test]
-    fn every_builtin_field_is_documented_in_the_default_config() {
+    fn the_default_config_lists_exactly_the_builtin_fields() {
         let start = DEFAULT_KEYMAP
             .find("# Predicate fields:")
             .expect("the default config lists its predicate fields");
@@ -1741,19 +1775,18 @@ mod tests {
             + DEFAULT_KEYMAP[start..]
                 .find("# Operators:")
                 .expect("the operator list follows the predicate fields");
-        let documented: HashSet<&str> = DEFAULT_KEYMAP[start..end]
-            .split(|c: char| !c.is_alphanumeric() && c != '_')
+        let listed: BTreeSet<&str> = DEFAULT_KEYMAP[start..end]
+            .lines()
+            .filter_map(|line| line.strip_prefix("#   "))
+            .filter(|entry| !entry.starts_with(' '))
+            .filter_map(|entry| entry.split("  ").next())
+            .flat_map(|names| names.split(", "))
             .collect();
 
-        let missing: Vec<&str> = BUILTIN_FIELDS
-            .iter()
-            .copied()
-            .filter(|field| !documented.contains(field))
-            .collect();
         assert_eq!(
-            missing,
-            Vec::<&str>::new(),
-            "built-in fields absent from the config's predicate field list",
+            listed,
+            BUILTIN_FIELDS.iter().copied().collect::<BTreeSet<_>>(),
+            "the config's predicate field entries against the built-in fields",
         );
     }
 

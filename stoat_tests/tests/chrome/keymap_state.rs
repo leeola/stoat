@@ -15,7 +15,7 @@ use stoat::{
     review_walk::{ReturnRef, ReviewWalk, WalkOrigin, WalkSpan},
     run::RunId,
     test_fixture::{field, open_kit_with_server, resolved},
-    window::MAIN_WINDOW_NAME,
+    window::{MAIN_WINDOW, MAIN_WINDOW_NAME},
 };
 use stoat_action::Action;
 use stoat_config::Value;
@@ -454,6 +454,33 @@ fn workspaces_counts_the_open_workspaces() {
         [one, count(&h)],
         [1.0, 2.0].map(|n| Some(StateValue::Number(n))),
         "one workspace, then a second",
+    );
+}
+
+/// `window` reads the window that holds the focus, which takes the keys, also
+/// while another window is seated for its paint.
+#[test]
+fn window_and_windows_read_the_window_registry() {
+    let mut h = stoat::test_harness::TestHarness::default();
+    let read = |h: &stoat::test_harness::TestHarness| {
+        let state = StoatKeymapState::from_stoat(&h.stoat);
+        ["window", "windows"].map(|field| state.get(field).cloned())
+    };
+    let start = read(&h);
+
+    let w = h.open_window("left", 40, 10);
+    let opened = read(&h);
+    h.stoat.focus_window(w);
+    let focused = read(&h);
+    h.stoat.seat_window(MAIN_WINDOW);
+    let main_seated = read(&h);
+    h.stoat.windows.set_order(w, 1);
+    let first = read(&h);
+
+    assert_eq!(
+        [start, opened, focused, main_seated, first],
+        [[1.0, 1.0], [1.0, 2.0], [2.0, 2.0], [2.0, 2.0], [1.0, 2.0]]
+            .map(|record| record.map(|n| Some(StateValue::Number(n)))),
     );
 }
 
