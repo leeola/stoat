@@ -18,15 +18,16 @@ use stoat::{
     },
     run::RunId,
     term_session::{TermId, ViewLocation},
-    test_fixture::{fake_term_session, table::SALES_CSV},
+    test_fixture::{drain_apc, fake_term_session, table::SALES_CSV},
     test_harness::TestHarness,
     theme::scope,
-    window::MAIN_WINDOW_NAME,
+    window::{MAIN_WINDOW, MAIN_WINDOW_NAME, WindowId},
     workspace::{BridgeWaiter, LayoutSlot, ParseJob, TabConflictMark, Workspace},
 };
 use stoat_action::{Conflict, NewTab, OpenRun};
 use stoat_scheduler::Executor;
-use tokio::sync::mpsc;
+use stoatty_protocol::command::Command;
+use tokio::sync::mpsc::{self, UnboundedReceiver};
 
 /// A closed buffer's parses ran on the pool, so its release asks the run
 /// loop to return the pages their trees held.
@@ -65,6 +66,148 @@ fn view_location_finds_a_run_in_a_parked_tab() {
         ),
         (Some(ViewLocation::Pane { tab: 0, pane }), None),
     );
+}
+
+/// A run shown only in an Extended Window's layout has that window's place,
+/// whether the window's layout is parked or seated.
+#[test]
+fn view_location_finds_a_run_in_a_window_layout() {
+    let mut h = TestHarness::with_size(80, 24);
+    let (w, view, pane) = a_run_in_w2(&mut h);
+
+    let parked = h.stoat.active_workspace().view_location(&view);
+    let seated = h
+        .stoat
+        .in_window(w, |stoat| stoat.active_workspace().view_location(&view));
+
+    let place = Some(ViewLocation::Window {
+        window: "w2".into(),
+        pane,
+    });
+    assert_eq!([parked, seated], [place.clone(), place]);
+}
+
+/// Revealing a run's place in an Extended Window's layout focuses that
+/// window and the pane, and asks the terminal to raise the window.
+#[test]
+fn revealing_a_view_in_a_window_focuses_and_raises_the_window() {
+    let mut h = TestHarness::with_size(80, 24);
+    let (tx, mut rx) = mpsc::unbounded_channel::<Vec<u8>>();
+    h.stoat.set_apc_tx(tx);
+    let (w, view, pane) = a_run_in_w2(&mut h);
+    h.stoat.in_window(w, |stoat| {
+        let panes = &mut stoat.active_workspace_mut().panes;
+        let other = panes.split(Axis::Vertical);
+        panes.pane_mut(other).view = View::Label("other".into());
+    });
+    let at = h
+        .stoat
+        .active_workspace()
+        .view_location(&view)
+        .expect("the run has a place");
+    drain_apc(&mut rx);
+
+    let moved = h.stoat.reveal_location(at);
+
+    assert_eq!(
+        (
+            moved,
+            h.stoat.windows.focused,
+            h.stoat.active_workspace().panes.focus(),
+            window_raises(&mut rx),
+        ),
+        (true, w, pane, vec![w.0]),
+    );
+}
+
+/// A window place the focus already holds, a pane the window's layout does
+/// not hold, and a window that is gone are not revealed, and no raise goes
+/// out for them.
+#[test]
+fn a_window_place_the_focus_holds_or_that_is_gone_is_not_revealed() {
+    let mut h = TestHarness::with_size(80, 24);
+    let (tx, mut rx) = mpsc::unbounded_channel::<Vec<u8>>();
+    h.stoat.set_apc_tx(tx);
+    let (w, _, pane) = a_run_in_w2(&mut h);
+    h.stoat.focus_window(w);
+    drain_apc(&mut rx);
+    let place = |window: &str, pane| ViewLocation::Window {
+        window: window.into(),
+        pane,
+    };
+
+    let refused = [
+        place("w2", pane),
+        place("w2", PaneId::default()),
+        place("w9", pane),
+    ]
+    .map(|at| h.stoat.reveal_location(at));
+
+    assert_eq!(
+        (
+            refused,
+            h.stoat.windows.focused,
+            h.stoat.active_workspace().panes.focus(),
+            window_raises(&mut rx),
+        ),
+        ([false; 3], w, pane, vec![]),
+    );
+}
+
+/// Revealing a pane of the window whose dock holds the keys hands the keys
+/// to the pane.
+#[test]
+fn revealing_a_window_pane_from_its_dock_hands_the_pane_the_keys() {
+    let mut h = TestHarness::with_size(80, 24);
+    let (w, _, pane) = a_run_in_w2(&mut h);
+    h.stoat.focus_window(w);
+    let ws = h.stoat.active_workspace_mut();
+    ws.panes.split(Axis::Vertical);
+    let dock = ws.docks.insert(DockPanel {
+        view: View::Label("dock".into()),
+        side: DockSide::Right,
+        visibility: DockVisibility::Open { width: 30 },
+        default_width: 30,
+        window: "w2".to_owned(),
+        area: Rect::default(),
+    });
+    ws.focus = FocusTarget::Dock(dock);
+
+    let moved = h.stoat.reveal_location(ViewLocation::Window {
+        window: "w2".into(),
+        pane,
+    });
+
+    let ws = h.stoat.active_workspace();
+    assert_eq!(
+        (moved, ws.focus, ws.panes.focus()),
+        (true, FocusTarget::SplitPane, pane),
+    );
+}
+
+/// Open window `w2` at 80 by 24, show a run in its one pane, and give the
+/// focus back to the main window. Returns `w2`, the run's view and its pane.
+fn a_run_in_w2(h: &mut TestHarness) -> (WindowId, View, PaneId) {
+    let w = h.open_window("w2", 80, 24);
+    h.stoat.focus_window(w);
+    dispatch(&mut h.stoat, &OpenRun);
+    let ws = h.stoat.active_workspace();
+    let pane = ws.panes.focus();
+    let view = ws.panes.pane(pane).view.clone();
+    assert!(matches!(view, View::Run(_)), "OpenRun shows a run in w2");
+    h.stoat.focus_window(MAIN_WINDOW);
+    (w, view, pane)
+}
+
+/// The windows the raises queued on the main APC channel bring to the front.
+fn window_raises(rx: &mut UnboundedReceiver<Vec<u8>>) -> Vec<u32> {
+    drain_apc(rx)
+        .into_iter()
+        .filter_map(|command| match command {
+            Command::WindowFocus(focus) => Some(focus.window),
+            _ => None,
+        })
+        .collect()
 }
 
 /// Insert a session with a fake PTY into `ws`, newer than every session
@@ -814,7 +957,7 @@ fn a_seat_round_trip_on_a_later_tab_restores_that_tab() {
 }
 
 /// A view in the parked main layout keeps its tab's place while a window's
-/// layout is seated, and a view of the window's layout has no tab's place.
+/// layout is seated, and a view of the seated layout has the window's place.
 #[test]
 fn view_location_reads_the_tabs_under_a_window_seat() {
     let mut h = TestHarness::with_size(80, 24);
@@ -832,7 +975,13 @@ fn view_location_reads_the_tabs_under_a_window_seat() {
             ws.view_location(&View::Label("main".into())),
             ws.view_location(&View::Label("window".into())),
         ),
-        (Some(ViewLocation::Pane { tab: 0, pane }), None),
+        (
+            Some(ViewLocation::Pane { tab: 0, pane }),
+            Some(ViewLocation::Window {
+                window: "w2".into(),
+                pane: focus,
+            }),
+        ),
     );
 }
 

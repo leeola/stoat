@@ -1613,10 +1613,10 @@ impl Workspace {
 
     /// The first place whose view `shows` accepts.
     ///
-    /// The search reads the active tab's panes first, then each other tab's,
-    /// then the docks. A tab's split panes come first, then its floats, then
-    /// its detached panes. The panes of an Extended Window's layout are not
-    /// searched, whichever layout is seated.
+    /// The search reads the seated layout first, then each parked tab's tree
+    /// with the active tab's first, then the parked layouts of Extended
+    /// Windows in name order, then the docks. A tree's split panes come first,
+    /// then its floats, then its detached panes.
     fn locate(&self, shows: impl Fn(&View) -> bool) -> Option<ViewLocation> {
         let in_tree = |tree: &PaneTree| {
             tree.shown_panes()
@@ -1629,6 +1629,19 @@ impl Workspace {
                         .find(|id| shows(&tree.pane(*id).view))
                 })
         };
+        if let Some(pane) = in_tree(&self.panes) {
+            return Some(match &self.seat {
+                LayoutSlot::Main => ViewLocation::Pane {
+                    tab: self.active_tab,
+                    pane,
+                },
+                LayoutSlot::Window(name) => ViewLocation::Window {
+                    window: name.clone(),
+                    pane,
+                },
+            });
+        }
+
         let tabs = std::iter::once(self.active_tab)
             .chain((0..self.tabs.len()).filter(|&tab| tab != self.active_tab));
         for tab in tabs {
@@ -1636,6 +1649,16 @@ impl Workspace {
                 return Some(ViewLocation::Pane { tab, pane });
             }
         }
+
+        for (name, tree) in &self.window_layouts {
+            if let Some(pane) = in_tree(tree) {
+                return Some(ViewLocation::Window {
+                    window: name.clone(),
+                    pane,
+                });
+            }
+        }
+
         self.docks
             .iter()
             .find(|(_, dock)| shows(&dock.view))

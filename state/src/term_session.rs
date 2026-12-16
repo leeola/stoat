@@ -28,13 +28,23 @@ new_key_type! {
     pub struct TermId;
 }
 
-/// Where a view shows, which is a split or detached pane of a tab, or a dock.
+/// Where a view shows, which is a pane of a tab in the main window, a pane of
+/// an Extended Window's layout, or a dock.
 ///
 /// The pane arm carries a tab index, because the view sits in a parked tab at
 /// times. The index is good only against the workspace that gave it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ViewLocation {
-    Pane { tab: usize, pane: PaneId },
+    Pane {
+        tab: usize,
+        pane: PaneId,
+    },
+    /// A split or floating pane in the layout of the Extended Window with this
+    /// name.
+    Window {
+        window: String,
+        pane: PaneId,
+    },
     Dock(DockId),
 }
 

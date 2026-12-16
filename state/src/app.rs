@@ -3962,6 +3962,18 @@ impl Stoat {
         true
     }
 
+    /// Ask the terminal to bring `window` to the front.
+    ///
+    /// Keys follow the focused pane, so a window that takes the focus behind
+    /// other windows would take keys out of the reader's sight.
+    pub fn raise_window(&self, window: WindowId) {
+        if let Some(tx) = &self.apc_tx {
+            let _ = tx.to(MAIN_WINDOW).send(command::encode_window_focus(
+                &command::WindowFocusCommand { window: window.0 },
+            ));
+        }
+    }
+
     /// Rename the Extended Window `id` to `name`, and rekey what each loaded
     /// workspace keeps under the window's name.
     ///
@@ -5834,10 +5846,12 @@ impl Stoat {
     /// Move focus to `at`, and switch to its tab when the tab is parked.
     /// Returns whether focus moved.
     ///
-    /// A detached pane that takes focus comes to the front.
+    /// A detached pane that takes focus comes to the front. A pane of an
+    /// Extended Window's layout takes the focus in that window, and the window
+    /// comes to the front.
     ///
     /// Returns `false` for the place focus already sits, a closed pane, a
-    /// dropped dock, or a tab that is gone.
+    /// dropped dock, or a tab or a window that is gone.
     pub(crate) fn focus_location(&mut self, at: ViewLocation) -> bool {
         match at {
             ViewLocation::Dock(id) => {
@@ -5878,6 +5892,28 @@ impl Stoat {
                 // A parked tab's detached windows are closed. The next frame
                 // opens them again, and stoatty opens a window focused, so a
                 // raise sent now finds no window to raise.
+                true
+            },
+            ViewLocation::Window { window, pane } => {
+                let Some(id) = self.windows.by_name(&window) else {
+                    return false;
+                };
+                let (held, focused) = self.in_window(id, |stoat| {
+                    let panes = &stoat.active_workspace().panes;
+                    (
+                        panes.selectable_pane_ids().contains(&pane),
+                        panes.focus() == pane,
+                    )
+                });
+                if !held || (self.windows.focused == id && focused) {
+                    return false;
+                }
+
+                self.focus_window(id);
+                let ws = self.active_workspace_mut();
+                ws.panes.set_focus(pane);
+                ws.focus = FocusTarget::SplitPane;
+                self.raise_window(id);
                 true
             },
         }
