@@ -982,6 +982,400 @@ fn a_detached_pane_s_resize_reaches_it_under_another_window_s_focus() {
     );
 }
 
+/// A pointer event of `kind` from socket window `window` at cell `col`, `row`.
+fn pointer_from(window: u32, kind: MouseKind, col: u16, row: u16) -> WindowIpc {
+    WindowIpc::Event(WindowIpcEvent::Mouse {
+        window,
+        kind,
+        col,
+        row,
+        mods: 0,
+    })
+}
+
+/// One line of precise wheel travel from `window` at cell 5, 3.
+fn line_of_wheel_from(window: WindowId) -> WindowIpc {
+    WindowIpc::Event(WindowIpcEvent::Wheel {
+        window: window.0,
+        col: 5,
+        row: 3,
+        mods: 0,
+        lines: 1.0,
+    })
+}
+
+/// An 80x24 harness with `w2` opened at 60x20 over a 200-line file, painted
+/// once, with the focus on the main window.
+fn long_file_in_w2() -> (stoat::test_harness::TestHarness, WindowId) {
+    let mut h = stoat::test_harness::TestHarness::with_size(80, 24);
+    let w = h.open_window("w2", 60, 20);
+    h.stoat.focus_window(w);
+    let body: String = (0..200).map(|i| format!("line {i}\n")).collect();
+    open_scratch_file(&mut h, &body);
+    h.stoat.focus_window(MAIN_WINDOW);
+    h.snapshot_window(w);
+    (h, w)
+}
+
+/// The scroll target of the focused editor of `window`, in rows.
+fn scroll_target_in(h: &mut stoat::test_harness::TestHarness, window: WindowId) -> f32 {
+    h.stoat.in_window(window, |stoat| {
+        let editor = app::focused_editor_mut(stoat).expect("editor");
+        editor.scroll_row as f32 + editor.scroll_frac
+    })
+}
+
+/// An 80x24 harness with `w2` opened at 60x20 and holding the focus.
+fn w2_focused() -> (stoat::test_harness::TestHarness, WindowId) {
+    let mut h = stoat::test_harness::TestHarness::with_size(80, 24);
+    let w = h.open_window("w2", 60, 20);
+    h.stoat.focus_window(w);
+    (h, w)
+}
+
+/// A harness whose main layout holds a 200-line editor detached to its own
+/// window, with `w2` open and holding the focus. Returns the editor, the
+/// detached pane's window and `w2`.
+fn detached_editor_under_w2_focus() -> (stoat::test_harness::TestHarness, EditorId, u32, WindowId) {
+    let (mut h, detached, window) = stoat_with_detached_editor(200);
+    let View::Editor(editor) = h.stoat.active_workspace().panes.pane(detached).view else {
+        panic!("detached pane is an editor");
+    };
+    let w = h.open_window("w2", 60, 20);
+    h.stoat.focus_window(w);
+    (h, editor, window, w)
+}
+
+/// An 80x24 harness whose main layout holds a pane detached to window 9,
+/// with the focus on `w2` and the main layout's focus on another pane.
+fn detached_pane_under_w2_focus() -> (stoat::test_harness::TestHarness, PaneId) {
+    let mut h = stoat::test_harness::TestHarness::with_size(80, 24);
+    let w = h.open_window("w2", 60, 20);
+    let ws = h.stoat.active_workspace_mut();
+    let split = ws.panes.focus();
+    let detached = ws.panes.split(stoat::pane::Axis::Vertical);
+    assert!(ws.panes.detach(detached, 9));
+    ws.panes.set_focus(split);
+    h.stoat.focus_window(w);
+    (h, detached)
+}
+
+/// A press in a window without the focus moves the focus there, then lands
+/// on the pane that window's own hit-test finds under the pointer.
+#[test]
+fn a_press_in_another_window_focuses_it_and_the_pane_under_the_pointer() {
+    let (mut h, w) = w2_focused();
+    action_handlers::dispatch(&mut h.stoat, &stoat_action::SplitRight);
+    let left = h.stoat.active_workspace().panes.split_pane_ids()[0];
+    h.stoat.focus_window(MAIN_WINDOW);
+
+    h.stoat.handle_window_ipc(pointer_from(
+        w.0,
+        MouseKind::Press(IpcMouseButton::Left),
+        2,
+        3,
+    ));
+
+    let ws = h.stoat.active_workspace();
+    assert_eq!(
+        (
+            h.stoat.windows.focused,
+            h.stoat.windows.seated,
+            ws.seat.clone(),
+            ws.panes.focus()
+        ),
+        (w, w, LayoutSlot::Window("w2".into()), left)
+    );
+}
+
+/// The focus moves before the press is noted, so the move leaves the press's
+/// double-click pair in place, keyed to the window it arrived in.
+#[test]
+fn a_press_in_another_window_starts_its_own_double_click_pair() {
+    let mut h = stoat::test_harness::TestHarness::with_size(80, 24);
+    let w = h.open_window("w2", 60, 20);
+
+    h.stoat.handle_window_ipc(pointer_from(
+        w.0,
+        MouseKind::Press(IpcMouseButton::Left),
+        2,
+        3,
+    ));
+
+    assert_eq!(
+        h.stoat.click.as_ref().map(|click| click.cell),
+        Some((Some(w.0), 2, 3))
+    );
+}
+
+#[test]
+fn a_wheel_over_a_window_without_the_focus_scrolls_its_pane_and_keeps_the_focus() {
+    let (mut h, w) = long_file_in_w2();
+
+    h.stoat.handle_window_ipc(line_of_wheel_from(w));
+
+    assert_eq!(
+        (
+            h.stoat.windows.focused,
+            h.stoat.windows.seated,
+            scroll_target_in(&mut h, w)
+        ),
+        (MAIN_WINDOW, MAIN_WINDOW, 3.0)
+    );
+}
+
+#[test]
+fn a_notch_over_a_window_without_the_focus_scrolls_its_pane() {
+    let (mut h, w) = long_file_in_w2();
+
+    h.stoat
+        .handle_window_ipc(pointer_from(w.0, MouseKind::WheelDown, 5, 3));
+
+    assert_eq!(
+        (h.stoat.windows.focused, scroll_target_in(&mut h, w)),
+        (MAIN_WINDOW, 3.0)
+    );
+}
+
+/// A modal shows in the focused window alone, so a wheel over another window
+/// passes it and scrolls the pane under the pointer there.
+#[test]
+fn a_wheel_over_a_window_without_the_focus_passes_the_open_modal() {
+    let (mut h, w) = long_file_in_w2();
+    let root = PathBuf::from("/wheel-ipc-finder");
+    for name in ["a.rs", "b.rs", "c.rs"] {
+        h.fake_fs().insert_file(root.join(name), b"x\n");
+    }
+    h.stoat.active_workspace_mut().git_root = root;
+    action_handlers::dispatch(&mut h.stoat, &stoat_action::OpenFileFinder);
+    h.settle();
+
+    h.stoat.handle_window_ipc(line_of_wheel_from(w));
+
+    let selected = h
+        .stoat
+        .file_finder
+        .as_ref()
+        .expect("finder open")
+        .active_core_ref()
+        .picklist
+        .selected;
+    assert_eq!((selected, scroll_target_in(&mut h, w)), (0, 3.0));
+}
+
+/// A drag or a release needs a press in its own window to have started it,
+/// and a window without the focus holds no such press, so both leave the
+/// drag armed in the focused window alone.
+#[test]
+fn a_drag_and_a_release_from_a_window_without_the_focus_are_dropped() {
+    let (mut h, w) = long_file_in_w2();
+    let body: String = (0..20).map(|i| format!("main line {i}\n")).collect();
+    let path = h.write_file("main.rs", &body);
+    h.open_file(&path);
+    h.stoat
+        .update(mouse_event(MouseEventKind::Down(MouseButton::Left), 8, 4));
+    let (armed, head) = (h.stoat.editor_drag, h.primary_head_offset());
+    assert!(armed.is_some(), "the main window's press arms a drag");
+
+    let effects = [
+        MouseKind::Drag(IpcMouseButton::Left),
+        MouseKind::Release(IpcMouseButton::Left),
+    ]
+    .map(|kind| h.stoat.handle_window_ipc(pointer_from(w.0, kind, 5, 3)));
+
+    assert_eq!(
+        (
+            effects,
+            h.stoat.windows.focused,
+            h.stoat.editor_drag,
+            h.primary_head_offset()
+        ),
+        ([UpdateEffect::None; 2], MAIN_WINDOW, armed, head)
+    );
+}
+
+/// The terminal the process runs in is the main window, so a press in its
+/// own stream takes the focus back there.
+#[test]
+fn a_terminal_press_returns_the_focus_to_the_main_window() {
+    let (mut h, _) = w2_focused();
+
+    h.stoat
+        .update(mouse_event(MouseEventKind::Down(MouseButton::Left), 5, 3));
+
+    assert_eq!(
+        (
+            h.stoat.windows.focused,
+            h.stoat.windows.seated,
+            h.stoat.active_workspace().seat.clone()
+        ),
+        (MAIN_WINDOW, MAIN_WINDOW, LayoutSlot::Main)
+    );
+}
+
+/// The focus moves before a terminal press is noted, so the move leaves the
+/// press's double-click pair in place.
+#[test]
+fn a_terminal_press_under_another_window_s_focus_starts_its_double_click_pair() {
+    let (mut h, _) = w2_focused();
+
+    h.stoat
+        .update(mouse_event(MouseEventKind::Down(MouseButton::Left), 5, 3));
+
+    assert_eq!(
+        h.stoat.click.as_ref().map(|click| click.cell),
+        Some((None, 5, 3))
+    );
+}
+
+#[test]
+fn terminal_motion_under_another_window_s_focus_sets_no_hover() {
+    let (mut h, w) = w2_focused();
+
+    h.stoat.update(mouse_event(MouseEventKind::Moved, 5, 3));
+
+    assert_eq!((h.stoat.hover_cell, h.stoat.windows.focused), (None, w));
+}
+
+/// A pool stands in the main window's grid, so a press on it takes the focus
+/// back to the main window.
+#[test]
+fn a_pool_press_returns_the_focus_to_the_main_window() {
+    let (mut h, _) = w2_focused();
+
+    stoat::event_loop::deliver_window_event(
+        &mut h.stoat,
+        WindowIpcEvent::PoolMouse {
+            window: 0,
+            pool: 0,
+            kind: MouseKind::Press(IpcMouseButton::Left),
+            col: 5,
+            row: 3,
+            cell_col: 0,
+            cell_row: 0,
+            mods: 0,
+        },
+    );
+
+    assert_eq!(
+        (h.stoat.windows.focused, h.stoat.windows.seated),
+        (MAIN_WINDOW, MAIN_WINDOW)
+    );
+}
+
+/// The main window's left press arrives in the terminal's own stream, so
+/// the same press over the socket is not read a second time.
+#[test]
+fn a_left_press_from_the_main_window_over_the_socket_is_not_read() {
+    let mut h = stoat::test_harness::TestHarness::with_size(80, 24);
+    h.open_window("w2", 60, 20);
+
+    let effect = h.stoat.handle_window_ipc(pointer_from(
+        MAIN_WINDOW.0,
+        MouseKind::Press(IpcMouseButton::Left),
+        2,
+        3,
+    ));
+
+    assert_eq!((effect, h.stoat.editor_drag), (UpdateEffect::None, None));
+}
+
+/// A detached pane stands in the main layout, so its press under another
+/// window's focus moves the focus to the main window and onto that pane.
+#[test]
+fn a_detached_pane_s_press_under_another_window_s_focus_returns_the_focus_to_main() {
+    let (mut h, detached) = detached_pane_under_w2_focus();
+
+    h.stoat.handle_window_ipc(pointer_from(
+        9,
+        MouseKind::Press(IpcMouseButton::Left),
+        3,
+        2,
+    ));
+
+    assert_eq!(
+        (
+            h.stoat.windows.focused,
+            h.stoat.active_workspace().panes.focus()
+        ),
+        (MAIN_WINDOW, detached)
+    );
+}
+
+/// The focus moves before a detached pane's press is noted, so the move
+/// leaves that press's double-click pair in place.
+#[test]
+fn a_detached_pane_s_press_under_another_window_s_focus_starts_its_double_click_pair() {
+    let (mut h, _) = detached_pane_under_w2_focus();
+
+    h.stoat.handle_window_ipc(pointer_from(
+        9,
+        MouseKind::Press(IpcMouseButton::Left),
+        3,
+        2,
+    ));
+
+    assert_eq!(
+        h.stoat.click.as_ref().map(|click| click.cell),
+        Some((Some(9), 3, 2))
+    );
+}
+
+/// A detached pane's gestures run under the main window's seat, so a release
+/// from its window under another window's focus moves the focus to the main
+/// window and onto that pane.
+#[test]
+fn a_detached_pane_s_release_under_another_window_s_focus_returns_the_focus_to_main() {
+    let (mut h, detached) = detached_pane_under_w2_focus();
+
+    h.stoat.handle_window_ipc(pointer_from(
+        9,
+        MouseKind::Release(IpcMouseButton::Left),
+        3,
+        2,
+    ));
+
+    assert_eq!(
+        (
+            h.stoat.windows.focused,
+            h.stoat.active_workspace().panes.focus()
+        ),
+        (MAIN_WINDOW, detached)
+    );
+}
+
+/// A detached pane stands in the main layout, so a notch or precise travel
+/// over its window scrolls it under another window's focus and moves no
+/// focus.
+#[test]
+fn a_detached_pane_scrolls_under_another_window_s_focus() {
+    let scrolled = |event: fn(u32) -> WindowIpc| {
+        let (mut h, editor, window, w) = detached_editor_under_w2_focus();
+        h.stoat.handle_window_ipc(event(window));
+        let editor = &h.stoat.active_workspace().editors[editor];
+        (
+            h.stoat.windows.focused == w,
+            editor.scroll_row as f32 + editor.scroll_frac,
+        )
+    };
+
+    assert_eq!(
+        [
+            scrolled(|window| pointer_from(window, MouseKind::WheelDown, 3, 2)),
+            scrolled(|window| {
+                WindowIpc::Event(WindowIpcEvent::Wheel {
+                    window,
+                    col: 3,
+                    row: 2,
+                    mods: 0,
+                    lines: 1.0,
+                })
+            }),
+        ],
+        [(true, 3.0); 2]
+    );
+}
+
 /// A detach is refused while an Extended Window holds the focus, because a
 /// detached pane stands in the main layout.
 #[test]

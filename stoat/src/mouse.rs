@@ -804,6 +804,11 @@ pub(crate) fn handle_mouse(stoat: &mut Stoat, mouse: MouseEvent) -> UpdateEffect
             },
         );
     }
+    // A window without the focus shows no modal, popup or armed drag, so the
+    // wheel above is all its pointer does.
+    if !stoat.seat_has_focus() {
+        return UpdateEffect::None;
+    }
     if let MouseEventKind::Moved = mouse.kind {
         return handle_hover(stoat, mouse.column, mouse.row, mouse.modifiers);
     }
@@ -1270,10 +1275,10 @@ fn take(stoat: &mut Stoat, edit: impl FnOnce(&mut Stoat)) -> ConflictPress {
 /// Route a pane-relative pointer event to whichever focused pane kind owns
 /// it, returning [`UpdateEffect::Redraw`] when one consumes it.
 ///
-/// The shared tail of both the primary mouse path and an aux window's
-/// pointer events. The caller resolves and focuses the target pane first --
-/// the primary via its grid hit-test, an aux window via its pane binding --
-/// so `col`/`row` are relative to the focused pane's content area.
+/// The shared tail of the grid mouse path and a detached pane's pointer
+/// events. The caller resolves and focuses the target pane first, by the grid
+/// hit-test or by a detached pane's binding, so `col`/`row` are relative to the
+/// focused pane's content area.
 ///
 /// A left press with Alt in `modifiers` opens the Value Menu on the value
 /// under it where the pane shows Structured Text in Data View, in either
@@ -2058,7 +2063,14 @@ fn take_whole_notches(stoat: &mut Stoat, lines: f32) -> i32 {
 /// other surface steps by whole notches, so travel worth less than one accrues
 /// on the session rather than falling through to the pane beneath it, which
 /// would scroll the wrong thing under the pointer.
+///
+/// Under a window without the focus the travel goes straight to the pane or
+/// dock under the pointer. A wheel binding, a modal, a screen and a popup all
+/// belong to the focused window.
 pub fn handle_mouse_scroll(stoat: &mut Stoat, mouse: MouseEvent, lines: f32) -> UpdateEffect {
+    if !stoat.seat_has_focus() {
+        return scroll_panel_at(stoat, mouse, lines);
+    }
     if let Some(effect) = wheel_binding(stoat, mouse) {
         return effect;
     }
@@ -2178,6 +2190,11 @@ pub fn handle_mouse_scroll(stoat: &mut Stoat, mouse: MouseEvent, lines: f32) -> 
         return UpdateEffect::Redraw;
     }
 
+    scroll_panel_at(stoat, mouse, lines)
+}
+
+/// Scroll the pane or dock under `mouse` by `lines` of travel.
+fn scroll_panel_at(stoat: &mut Stoat, mouse: MouseEvent, lines: f32) -> UpdateEffect {
     let Some(target) = target_at(stoat, mouse.column, mouse.row) else {
         return UpdateEffect::None;
     };

@@ -108,13 +108,17 @@ pub trait EventLoop {
     /// terminal's own stream.
     fn handle_window_ipc(&mut self, message: WindowIpc) -> UpdateEffect;
 
-    /// Route a pointer event from aux window `window` to the pane bound to it.
+    /// Route a pointer event that arrived over the window socket from window
+    /// `window`.
     ///
-    /// Resolves the window's pane and focuses it, so the shared apply targets it
-    /// without the primary grid hit-test ever running -- an aux click cannot
-    /// land on a primary pane whose rect overlaps. `col`/`row` are
-    /// window-relative, which equal pane-relative coordinates since a detached
-    /// pane's area sits at (0, 0).
+    /// A window of the registry runs the grid hit-test in its own coordinates,
+    /// under its own seat. From the main window only the side buttons are
+    /// read, since its other buttons arrive in the terminal's own stream.
+    ///
+    /// Any other id is a detached pane's window, whose one pane takes the
+    /// event with no hit-test, so a click there cannot land on a main pane
+    /// whose rect overlaps. `col`/`row` are window-relative, which equal
+    /// pane-relative coordinates since a detached pane's area sits at (0, 0).
     fn handle_aux_mouse(
         &mut self,
         window: u32,
@@ -424,6 +428,13 @@ impl EventLoop for Stoat {
                 row,
                 mods,
             };
+            // A press moves the focus before it is noted, so its double-click
+            // pair and its repeat start in the window it focused.
+            if let MouseKind::Press(_) = kind
+                && let Some(focus) = socket_pointer_window(self, window)
+            {
+                move_window_focus(self, focus);
+            }
             button_repeat::note_press(self, source);
             double_click::note_press(self, source);
             let effect = self.handle_aux_mouse(window, kind, col, row, mods);
@@ -583,26 +594,55 @@ impl EventLoop for Stoat {
         row: u16,
         mods: u8,
     ) -> UpdateEffect {
-        if let Some(effect) = handle_side_buttons(self, window, kind, mods) {
-            return effect;
+        let id = WindowId(window);
+        if self.windows.get(id).is_some() {
+            return in_pointer_window(self, id, |stoat| {
+                if let Some(effect) = handle_side_buttons(stoat, 0, kind, mods) {
+                    return effect;
+                }
+                if id == MAIN_WINDOW {
+                    return UpdateEffect::None;
+                }
+                let Some(kind) = mouse_event_kind(kind) else {
+                    return UpdateEffect::None;
+                };
+                route_seated_mouse(
+                    stoat,
+                    MouseEvent {
+                        kind,
+                        column: col,
+                        row,
+                        modifiers: ipc_modifiers(mods),
+                    },
+                )
+            });
         }
 
-        let Some(pane_id) = pane_for_window(&self.active_workspace().panes, window) else {
+        let Some(pane_id) = self.in_window(MAIN_WINDOW, |stoat| {
+            pane_for_window(&stoat.active_workspace().panes, window)
+        }) else {
             return UpdateEffect::None;
         };
 
         // A wheel scrolls the window's pane without focusing it, as the primary
         // wheel scrolls the pane under the cursor rather than the focused one.
         if matches!(kind, MouseKind::WheelUp | MouseKind::WheelDown) {
-            let (view, area) = {
-                let pane = self.active_workspace().panes.pane(pane_id);
-                (pane.view.clone(), pane.area)
-            };
-            let lines = match matches!(kind, MouseKind::WheelDown) {
-                true => 1.0,
-                false => -1.0,
-            };
-            return mouse::scroll_view_at(self, view, area, lines);
+            return self.in_window(MAIN_WINDOW, |stoat| {
+                let (view, area) = {
+                    let pane = stoat.active_workspace().panes.pane(pane_id);
+                    (pane.view.clone(), pane.area)
+                };
+                let lines = match matches!(kind, MouseKind::WheelDown) {
+                    true => 1.0,
+                    false => -1.0,
+                };
+                mouse::scroll_view_at(stoat, view, area, lines)
+            });
+        }
+
+        move_window_focus(self, MAIN_WINDOW);
+        if let Some(effect) = handle_side_buttons(self, window, kind, mods) {
+            return effect;
         }
 
         let Some(kind) = mouse_event_kind(kind) else {
@@ -1215,7 +1255,7 @@ impl EventLoop for Stoat {
                     effect
                 }
             },
-            Event::Mouse(mouse) => route_mouse(self, mouse),
+            Event::Mouse(mouse) => route_mouse(self, MAIN_WINDOW, mouse),
             Event::Paste(text) => handle_paste(self, &text),
             Event::FocusGained => {
                 self.window_focused = true;
@@ -2552,6 +2592,7 @@ fn handle_pool_mouse(
     stoat.pool_pointer = Some((pool, cell.0, cell.1));
     let effect = route_mouse(
         stoat,
+        MAIN_WINDOW,
         MouseEvent {
             kind,
             column: col,
@@ -2563,20 +2604,57 @@ fn handle_pool_mouse(
     effect
 }
 
-/// Route a pointer event in grid cells through the pane mouse handlers, and
-/// reset the chord mode of a pane that the event took the focus from.
-fn route_mouse(stoat: &mut Stoat, mouse: MouseEvent) -> UpdateEffect {
+/// Route a pointer event in the grid cells of `window` through the pane mouse
+/// handlers under that window's seat.
+///
+/// A press moves the focus to `window` before anything reads it, so its
+/// double-click pair and its repeat start in that window.
+fn route_mouse(stoat: &mut Stoat, window: WindowId, mouse: MouseEvent) -> UpdateEffect {
+    if let MouseEventKind::Down(_) = mouse.kind {
+        move_window_focus(stoat, window);
+    }
     button_repeat::note_press(stoat, PressSource::Terminal(mouse));
     double_click::note_press(stoat, PressSource::Terminal(mouse));
+    let effect = in_pointer_window(stoat, window, |stoat| route_seated_mouse(stoat, mouse));
+    // A press that no handler took leaves the pair unread, and a repeat's
+    // replay of it must find none.
+    stoat.double_press = None;
+    effect
+}
+
+/// Route a pointer event through the pane mouse handlers of the seated
+/// window, and reset the chord mode of a pane that the event took the focus
+/// from.
+///
+/// The pane ids the reset compares are read under the one seat the event
+/// runs in.
+fn route_seated_mouse(stoat: &mut Stoat, mouse: MouseEvent) -> UpdateEffect {
     let workspace_before = stoat.active_workspace;
     let focus_before = stoat.active_workspace().focus;
     let pane_before = stoat.active_workspace().panes.focus();
     let effect = mouse::handle_mouse(stoat, mouse);
-    // A press that no handler took leaves the pair unread, and a repeat's
-    // replay of it must find none.
-    stoat.double_press = None;
     stoat.rest_left_pane(workspace_before, focus_before, pane_before);
     effect
+}
+
+/// Run `route` for a pointer event from `window` under that window's seat.
+///
+/// A press moves the focus to its window before this runs, outside any
+/// [`Stoat::in_window`]. The pressed window is then the seated one, and its
+/// event runs under that seat with nothing to restore.
+fn in_pointer_window(
+    stoat: &mut Stoat,
+    window: WindowId,
+    route: impl FnOnce(&mut Stoat) -> UpdateEffect,
+) -> UpdateEffect {
+    // The focused window is the seated one, and its event runs directly. A
+    // press can run an action that moves the focus to another window, and
+    // `in_window` would seat the window it recorded again afterwards, apart
+    // from the focus.
+    if stoat.windows.focused == window {
+        return route(stoat);
+    }
+    stoat.in_window(window, route)
 }
 
 /// Move the process's focus to `window` and rest the pane the focus left.
@@ -2601,10 +2679,10 @@ fn move_window_focus(stoat: &mut Stoat, window: WindowId) {
 /// Route `lines` of precision wheel travel from `window` at cell `col`,
 /// `row`, with `mods` as the modifier bitmask.
 ///
-/// The primary window runs the same routing a notch takes, so a binding, a
-/// modal, a popup, and a pane each answer the way they always have. An aux
-/// window scrolls the pane it holds without focusing it, as its notch path
-/// does.
+/// A window of the registry runs the same routing a notch takes, under its
+/// own seat, so a binding, a modal, a popup, and a pane each answer the way
+/// they do for a notch. Any other id is a detached pane's window, which
+/// scrolls the pane it holds without focusing it, as its notch path does.
 fn handle_window_wheel(
     stoat: &mut Stoat,
     window: u32,
@@ -2613,7 +2691,8 @@ fn handle_window_wheel(
     mods: u8,
     lines: f32,
 ) -> UpdateEffect {
-    if window == 0 {
+    let id = WindowId(window);
+    if stoat.windows.get(id).is_some() {
         let mouse = MouseEvent {
             kind: match lines >= 0.0 {
                 true => MouseEventKind::ScrollDown,
@@ -2623,17 +2702,21 @@ fn handle_window_wheel(
             row,
             modifiers: ipc_modifiers(mods),
         };
-        return mouse::handle_mouse_scroll(stoat, mouse, lines);
+        return in_pointer_window(stoat, id, |stoat| {
+            mouse::handle_mouse_scroll(stoat, mouse, lines)
+        });
     }
 
-    let Some(pane_id) = pane_for_window(&stoat.active_workspace().panes, window) else {
-        return UpdateEffect::None;
-    };
-    let (view, area) = {
-        let pane = stoat.active_workspace().panes.pane(pane_id);
-        (pane.view.clone(), pane.area)
-    };
-    mouse::scroll_view_at(stoat, view, area, lines)
+    stoat.in_window(MAIN_WINDOW, |stoat| {
+        let Some(pane_id) = pane_for_window(&stoat.active_workspace().panes, window) else {
+            return UpdateEffect::None;
+        };
+        let (view, area) = {
+            let pane = stoat.active_workspace().panes.pane(pane_id);
+            (pane.view.clone(), pane.area)
+        };
+        mouse::scroll_view_at(stoat, view, area, lines)
+    })
 }
 
 /// Run what the keymap binds to a platform-modifier digit chord.
@@ -2724,9 +2807,10 @@ fn handle_zoom_step(stoat: &mut Stoat, delta: i32) -> UpdateEffect {
 ///
 /// These buttons reach stoat only over the window socket, since no in-band
 /// terminal encoding carries them, so this runs before the window's pane
-/// binding is resolved. The primary window has no binding of its own, and
-/// its presses act on whatever pane holds focus. An aux window's presses
-/// focus its pane first, as its other gestures do.
+/// binding is resolved. A window of the registry passes `0` and has no
+/// binding of its own, so its presses act on whatever pane holds the focus
+/// under its seat. A detached pane's window focuses its pane first, as its
+/// other gestures do.
 ///
 /// Handling every gesture of both buttons here is what keeps them away from
 /// [`mouse_event_kind`], which has no crossterm button to map them onto.
@@ -3533,6 +3617,24 @@ fn pane_for_window(panes: &PaneTree, window: u32) -> Option<PaneId> {
         .into_iter()
         .find(|(_, w)| *w == window)
         .map(|(id, _)| id)
+}
+
+/// The window of the registry that a pointer event from socket window
+/// `window` acts in, or `None` for an id that is neither a window of the
+/// registry nor a detached pane's window.
+///
+/// A detached pane's window acts in the main window, whose layout holds the
+/// pane.
+fn socket_pointer_window(stoat: &mut Stoat, window: u32) -> Option<WindowId> {
+    let id = WindowId(window);
+    if stoat.windows.get(id).is_some() {
+        return Some(id);
+    }
+    stoat
+        .in_window(MAIN_WINDOW, |stoat| {
+            pane_for_window(&stoat.active_workspace().panes, window)
+        })
+        .map(|_| MAIN_WINDOW)
 }
 
 #[cfg(test)]
