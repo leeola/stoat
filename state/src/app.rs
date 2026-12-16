@@ -2365,8 +2365,8 @@ pub struct Stoat {
     /// burst does not queue duplicate writes.
     pub pending_saves: Vec<PendingSave>,
     /// The pane a `:wq` (`write_quit`) was pressed in,
-    /// with its workspace, the buffer it saves, and whether it is the forced
-    /// `:wq!`, while that buffer's write is on its way.
+    /// with its workspace and window, the buffer it saves, and whether it is
+    /// the forced `:wq!`, while that buffer's write is on its way.
     ///
     /// The pump that lands that buffer's write takes it and closes the pane,
     /// and sets [`Self::quit_requested`] only when the pane is the last and
@@ -2375,7 +2375,11 @@ pub struct Stoat {
     /// lands saves again first, so the quit waits for its latest text. A
     /// failed write or a pane that is gone drops the quit and leaves the
     /// buffer for the user.
-    pub quit_after_save: Option<(WorkspaceId, PaneId, BufferId, bool)>,
+    ///
+    /// The window is the one that held the focus when the quit was deferred.
+    /// A pane id identifies a pane only within one window's layout, so a
+    /// focus that has left that window drops the quit.
+    pub quit_after_save: Option<(WorkspaceId, WindowId, PaneId, BufferId, bool)>,
     /// Set once a `:wq`-driven write has landed and the pane it closes is the
     /// last, as [`Self::quit_after_save`] describes. The run loop takes it right
     /// after [`Self::drive_background`] and quits, so a quit deferred behind a

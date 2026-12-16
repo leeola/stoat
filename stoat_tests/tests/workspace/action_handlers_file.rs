@@ -12,8 +12,11 @@ use stoat::{
     buffer_registry::ReadOnly,
     host::{FakeFsOp, FsHost},
     lsp::sync,
+    pane::PaneId,
     test_harness,
     test_harness::{TestHarness, editor},
+    window::MAIN_WINDOW,
+    workspace::WorkspaceId,
 };
 use stoat_action::{
     ForceSaveBuffer, ForceWriteQuit, GotoLastAccessed, NewWorkspace, OpenFile, SaveBuffer,
@@ -1302,10 +1305,7 @@ fn write_quit_with_a_second_pane_closes_only_its_pane() {
 #[test]
 fn a_deferred_write_quit_drops_after_a_workspace_switch() {
     let mut h = TestHarness::default();
-    let pane = h.stoat.active_workspace().panes.focus();
-    let workspace = h.stoat.active_workspace;
-    let buffer_id = h.stoat.focused_editor_ids().expect("editor").1;
-    h.stoat.quit_after_save = Some((workspace, pane, buffer_id, false));
+    let (workspace, _, buffer_id) = defer_main_write_quit(&mut h);
     let other = h.create_workspace();
     h.set_active_workspace(other);
 
@@ -1319,6 +1319,85 @@ fn a_deferred_write_quit_drops_after_a_workspace_switch() {
         (false, 1),
         "the quit names a pane of the workspace it left",
     );
+}
+
+/// A `:wq` whose write lands after the focus moved to another window drops,
+/// though that window's layout holds a pane under the same id.
+#[test]
+fn a_deferred_write_quit_drops_after_the_focus_moves_to_another_window() {
+    let mut h = TestHarness::with_size(80, 24);
+    let w = h.open_window("w2", 40, 10);
+    let (workspace, pane, buffer_id) = defer_main_write_quit(&mut h);
+    h.stoat.focus_window(w);
+
+    stoat::action_handlers::file::finish_deferred_quit(&mut h.stoat, true, workspace, buffer_id);
+
+    let panes = &h.stoat.active_workspace().panes;
+    assert_eq!(
+        (
+            h.stoat.quit_requested,
+            h.stoat.quit_after_save,
+            panes.split_pane_ids().len(),
+            panes.contains(pane),
+        ),
+        (false, None, 1, true),
+    );
+}
+
+/// A `:wq` whose write lands while its window holds the focus closes its
+/// pane, with another window open beside it.
+#[test]
+fn a_deferred_write_quit_closes_its_pane_while_its_window_holds_the_focus() {
+    let mut h = TestHarness::with_size(80, 24);
+    h.open_window("w2", 40, 10);
+    dispatch(&mut h.stoat, &SplitRight);
+    let (workspace, _, buffer_id) = defer_main_write_quit(&mut h);
+
+    stoat::action_handlers::file::finish_deferred_quit(&mut h.stoat, true, workspace, buffer_id);
+
+    assert_eq!(
+        (
+            h.stoat.quit_requested,
+            h.stoat.active_workspace().panes.split_pane_ids().len()
+        ),
+        (false, 1),
+    );
+}
+
+/// A `:wq` pressed in an Extended Window behind an earlier save closes its
+/// pane there once the buffer's latest text is on disk, so the window rides
+/// the quit through the second save.
+#[test]
+fn a_deferred_write_quit_in_an_extended_window_closes_its_pane_there() {
+    let mut h = TestHarness::with_size(80, 24);
+    let w = h.open_window("w2", 40, 10);
+    h.stoat.focus_window(w);
+    let path = open_edited(&mut h, Path::new("/wq-window"), "a.txt", b"one\n");
+    dispatch(&mut h.stoat, &SplitRight);
+    dispatch(&mut h.stoat, &SaveBuffer);
+    edit_focused(&mut h, "more ");
+
+    dispatch(&mut h.stoat, &WriteQuit);
+    h.settle();
+
+    assert_eq!(
+        (
+            on_disk(&h, &path),
+            h.stoat.quit_requested,
+            h.stoat.active_workspace().panes.split_pane_ids().len()
+        ),
+        (b"more edited one\n".to_vec(), false, 1),
+    );
+}
+
+/// Defer a `:wq` on the focused pane of the main window, as a write still on
+/// its way leaves it. Returns the quit's workspace, pane and buffer.
+fn defer_main_write_quit(h: &mut TestHarness) -> (WorkspaceId, PaneId, BufferId) {
+    let workspace = h.stoat.active_workspace;
+    let pane = h.stoat.active_workspace().panes.focus();
+    let buffer_id = h.stoat.focused_editor_ids().expect("editor").1;
+    h.stoat.quit_after_save = Some((workspace, MAIN_WINDOW, pane, buffer_id, false));
+    (workspace, pane, buffer_id)
 }
 
 /// A save of one buffer leaves a save of another alone. A `:wq` pressed
@@ -1595,7 +1674,13 @@ fn write_quit_with_format_on_save_defers_the_quit_until_the_write_lands() {
     assert_eq!(dispatch(&mut h.stoat, &WriteQuit), UpdateEffect::Redraw);
     assert_eq!(
         h.stoat.quit_after_save,
-        Some((h.stoat.active_workspace, pane, buffer_id, false)),
+        Some((
+            h.stoat.active_workspace,
+            MAIN_WINDOW,
+            pane,
+            buffer_id,
+            false
+        )),
         "the quit defers behind the formatted write"
     );
     assert!(!h.stoat.quit_requested);
@@ -1642,7 +1727,7 @@ fn force_write_quit_with_format_on_save_exits_over_another_unsaved_buffer() {
             h.stoat.quit_requested
         ),
         (
-            Some((h.stoat.active_workspace, pane, buffer_id, true)),
+            Some((h.stoat.active_workspace, MAIN_WINDOW, pane, buffer_id, true)),
             b"fn main() {}\n".to_vec(),
             true,
             true

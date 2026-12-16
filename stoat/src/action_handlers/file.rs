@@ -88,8 +88,15 @@ pub(super) fn write_quit(stoat: &mut Stoat, force: bool) -> UpdateEffect {
         },
         SaveFlow::Armed | SaveFlow::AlreadyPending => {
             let pane = stoat.active_workspace().panes.focus();
-            stoat.quit_after_save =
-                buffer_id.map(|buffer_id| (stoat.active_workspace, pane, buffer_id, force));
+            stoat.quit_after_save = buffer_id.map(|buffer_id| {
+                (
+                    stoat.active_workspace,
+                    stoat.windows.focused,
+                    pane,
+                    buffer_id,
+                    force,
+                )
+            });
             UpdateEffect::Redraw
         },
         SaveFlow::RefusedReadOnly | SaveFlow::RefusedDiskChanged | SaveFlow::Failed => {
@@ -113,9 +120,10 @@ pub(super) fn write_quit(stoat: &mut Stoat, force: bool) -> UpdateEffect {
 ///
 /// The quit drops when the write failed, so the buffer stays for the user, and
 /// the same holds for a refused or failed follow-up save. It also drops when
-/// the pane is gone or its workspace is not the active one. A pane id names a
-/// pane only within its own workspace, so after a switch it names no pane on
-/// screen.
+/// the pane is gone, when its workspace is not the active one, or when the
+/// focus has left its window. A pane id identifies a pane only within the
+/// layout it was read from, and the layout of another workspace or window can
+/// hold the same id for another pane.
 ///
 /// The last pane exits as [`super::pane::quit_or_exit`] allows, so a `:wq`
 /// stays over another unsaved buffer and a `:wq!` does not. The follow-up save
@@ -126,7 +134,7 @@ pub fn finish_deferred_quit(
     workspace: WorkspaceId,
     buffer_id: BufferId,
 ) {
-    let Some((quit_workspace, pane, quit_buffer, force)) = stoat.quit_after_save else {
+    let Some((quit_workspace, window, pane, quit_buffer, force)) = stoat.quit_after_save else {
         return;
     };
     if (quit_workspace, quit_buffer) != (workspace, buffer_id) {
@@ -136,6 +144,7 @@ pub fn finish_deferred_quit(
 
     if !wrote
         || stoat.active_workspace != workspace
+        || stoat.windows.focused != window
         || !stoat.active_workspace().panes.contains(pane)
     {
         return;
@@ -149,7 +158,7 @@ pub fn finish_deferred_quit(
     if dirty {
         match save_buffer_flow(stoat, buffer_id, force) {
             SaveFlow::Armed | SaveFlow::AlreadyPending => {
-                stoat.quit_after_save = Some((workspace, pane, buffer_id, force));
+                stoat.quit_after_save = Some((workspace, window, pane, buffer_id, force));
                 return;
             },
             SaveFlow::Wrote => {},
