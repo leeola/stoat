@@ -6112,6 +6112,28 @@ fn a_step_onto_a_continuation_row_redecorates_a_rich_stack_page() {
     );
 }
 
+/// An emit paints a stack page in the mode of the window it runs in, not in
+/// the mode the last window's paint settled. Under relative numbering a page
+/// painted in insert numbers its rows absolutely, so a stale insert would
+/// change the numbered rows a cursor step repaints.
+#[test]
+fn an_emit_settles_the_mode_of_its_own_window() {
+    let emit_after_a_step = |frame_mode: &str| {
+        let (mut h, mut rx, pool) = relative_stack(30, rgb_diagnostic_theme());
+        h.type_keys("j");
+        h.stoat.render();
+        h.stoat.frame_mode = frame_mode.to_owned();
+        emit_raw(&mut h, &mut rx);
+        (h.stoat.frame_mode.clone(), held_stack_cells(&h, pool))
+    };
+
+    let (mode, pages) = emit_after_a_step("insert");
+    assert_eq!(
+        (mode.as_str(), pages),
+        ("normal", emit_after_a_step("normal").1),
+    );
+}
+
 /// The text of each run in the decorations-only fill of page `index` of
 /// `pool` among `commands`, empty when no such fill went out.
 fn decoration_texts(commands: &[command::Command], pool: u32, index: u64) -> Vec<String> {

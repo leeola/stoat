@@ -806,6 +806,9 @@ pub fn emit_smooth_scroll(stoat: &mut Stoat) {
     };
     let focus = stoat.seat_has_focus();
     crate::render::editor::refresh_chrome(stoat);
+    // Every window is painted before any window emits, so the mode a paint
+    // settled is the last painted window's.
+    stoat.refresh_frame_mode();
 
     // Every pool's rectangle moves again on the next event of a resize burst,
     // so the pools render no page for one until the burst's settle deadline

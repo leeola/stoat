@@ -1025,6 +1025,10 @@ pub struct Stoat {
     /// [`Self::focused_mode`] borrows the whole app, which a paint holding the
     /// active workspace mutably cannot do. Rewritten only when the mode string
     /// actually differs, so the steady frame reads it without copying it.
+    ///
+    /// A paint settles it for the window it paints. Every window is painted
+    /// before any window emits, so an emit settles it again for the window it
+    /// runs in.
     pub frame_mode: String,
     /// Config-defined session variables set by `SetVar`. Session-local and never
     /// persisted. The keymap reads them after its built-in predicate fields.
