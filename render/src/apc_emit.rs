@@ -1146,16 +1146,22 @@ pub fn emit_smooth_scroll(stoat: &mut Stoat) {
     let hover_layout = hover_layout.filter(|_| focus);
 
     let inactive_dim = stoat.painted_inactive_dim();
-    let modal_dim = stoat.modal_dim();
+    // A window without the focus paints no modal fade, and its pooled pages
+    // carry the fade its live grid paints.
+    let modal_dim = match focus {
+        true => stoat.modal_dim(),
+        false => 0.0,
+    };
 
     // A terminal or agent pane draws at the terminal font size as a terminal
     // pool, which a terminal before that protocol does not know. The live grid
     // leaves a pooled terminal blank, so the pool stays beside an overlay
-    // screen. Only the pane that a rebase screen paints over gives it up.
+    // screen. Only the pane that a rebase screen paints over gives it up, and
+    // only the window that holds the focus paints that screen.
     let terminal_panes = match stoat.stoatty_protocol < TERMINAL_POOL_PROTOCOL {
         true => Vec::new(),
         false => {
-            let covered = crate::render::overlay_pane(stoat.active_workspace());
+            let covered = crate::render::overlay_pane(stoat.active_workspace()).filter(|_| focus);
             terminal_pool_panes(stoat, inactive_dim, modal_dim, covered)
         },
     };

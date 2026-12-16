@@ -11069,6 +11069,40 @@ fn a_window_without_the_focus_pools_no_palette_and_no_hover() {
     );
 }
 
+/// A dimming modal open in the window holding the focus fades no page of
+/// another window, so that window's first emit is the one it sends with no
+/// modal open.
+#[test]
+fn a_dimming_modal_fades_no_page_of_another_window() {
+    use stoat_action::OpenFileFinder;
+
+    let first_emit = |modal: bool| {
+        let mut h = stoat::test_harness::TestHarness::default();
+        h.stoat.settings.ui_modal_dim = Some(0.65);
+        let (main_tx, _main_rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
+        let (window_tx, mut window_rx) = tokio::sync::mpsc::unbounded_channel::<ApcBatch>();
+        h.stoat.set_apc_tx(main_tx);
+        h.stoat.set_window_apc_tx(window_tx);
+        if modal {
+            action_handlers::dispatch(&mut h.stoat, &OpenFileFinder);
+            h.settle();
+        }
+        let size = h.stoat.size();
+        let w = h.stoat.windows.open("w2".to_owned());
+        h.stoat.windows.get_mut(w).expect("w2 is open").surface.size = size;
+
+        h.stoat.in_window(w, |stoat| {
+            let _ = stoat.render();
+            emit_smooth_scroll(stoat);
+        });
+        h.settle();
+        (h.stoat.modal_dim(), drain_apc_window(&mut window_rx, w))
+    };
+
+    let (dim, with_modal) = first_emit(true);
+    assert_eq!((dim, with_modal), (0.65, first_emit(false).1));
+}
+
 /// A 300-line file in a stoatty harness whose view rests on row 100 after one
 /// settled emit, with the cursor above the view on row 0, and the file's
 /// path.
