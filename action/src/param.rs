@@ -39,12 +39,14 @@ pub enum ValueSource {
     Themes,
     /// Slugs of the walkthroughs stored in the workspace, for the player.
     Walkthroughs,
-    /// Local branch names, HEAD's branch first. A typed revision that names no
-    /// listed branch, such as a sha or `HEAD~2`, passes through as typed, so
-    /// the list suggests values rather than restricting them.
+    /// Local branch names, HEAD's branch first, then remote-tracking branch
+    /// names. A typed revision outside the list, such as a sha or `HEAD~2`,
+    /// passes through as typed, so the list suggests values rather than
+    /// restricting them.
     Branches,
-    /// Local branch names, HEAD's branch first, then the short sha and summary
-    /// of the newest commits HEAD reaches by first parent.
+    /// Local branch names, HEAD's branch first, then remote-tracking branch
+    /// names, then the short sha and summary of the newest commits HEAD
+    /// reaches by first parent.
     ///
     /// A chosen row's value is the text before its first space, so a commit row
     /// yields its short sha and a branch row its name. Free text passes through

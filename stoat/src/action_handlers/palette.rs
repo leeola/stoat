@@ -55,9 +55,10 @@ pub(super) enum ArgCandidates {
 /// background walk the file finder uses. `Directories` derives the workspace's
 /// directories from that same list or walk. `Buffers` returns the
 /// currently-open buffer paths. `Branches` returns the local branch names with
-/// HEAD's first, and none outside a repository. `Revisions` adds the newest
-/// commits of HEAD's history after them. `Values` returns the argument's
-/// accepted spellings. `None` yields no picker.
+/// HEAD's first, then the remote-tracking branch names, and none outside a
+/// repository. `Revisions` adds the newest commits of HEAD's history after
+/// them. `Values` returns the argument's accepted spellings. `None` yields no
+/// picker.
 ///
 /// The non-path sources still ride [`ArgCandidates::Paths`]: the picker filters
 /// and displays a relative path by its text, so a bare name passes through it
@@ -131,24 +132,39 @@ fn cached_workspace_paths(stoat: &Stoat, git_root: &Path) -> Option<Arc<Vec<Path
 }
 
 /// The local branch names of the repository holding `git_root`, sorted, with
-/// the branch HEAD is attached to moved to the front. Empty outside a
-/// repository.
+/// the branch HEAD is attached to moved to the front, then its remote-tracking
+/// branch names, sorted. Empty outside a repository.
 fn branch_candidates(stoat: &Stoat, git_root: &Path) -> Vec<PathBuf> {
     let Some(repo) = stoat.git_host.discover(git_root) else {
         return Vec::new();
     };
-    let mut names: Vec<String> = repo
-        .local_branches()
-        .into_iter()
-        .map(|(name, _)| name)
-        .collect();
+    branch_rows(
+        repo.local_branches(),
+        repo.head_branch(),
+        repo.remote_branches(),
+    )
+}
+
+/// The rows of [`branch_candidates`], from a repository's local branches, the
+/// branch HEAD is attached to, and its remote-tracking branches.
+///
+/// Each list is sorted here because a backend promises no order for either.
+/// libgit2 lists loose refs before packed ones, so a fetch that rewrites some
+/// refs loose reorders them.
+fn branch_rows(
+    local: Vec<(String, String)>,
+    head: Option<String>,
+    remote: Vec<(String, String)>,
+) -> Vec<PathBuf> {
+    let mut names: Vec<String> = local.into_iter().map(|(name, _)| name).collect();
     names.sort_unstable();
-    if let Some(at) = repo
-        .head_branch()
-        .and_then(|head| names.iter().position(|name| *name == head))
-    {
+    if let Some(at) = head.and_then(|head| names.iter().position(|name| *name == head)) {
         names[..=at].rotate_right(1);
     }
+
+    let mut remotes: Vec<String> = remote.into_iter().map(|(name, _)| name).collect();
+    remotes.sort_unstable();
+    names.extend(remotes);
     names.into_iter().map(PathBuf::from).collect()
 }
 
@@ -1486,9 +1502,27 @@ pub(crate) fn open_run_block(stoat: &mut Stoat, id: CmdId) {
 
 #[cfg(test)]
 mod tests {
-    use super::list_child_dirs;
+    use super::{branch_rows, list_child_dirs};
     use crate::host::FakeFs;
     use std::path::PathBuf;
+
+    #[test]
+    fn branch_rows_sort_each_list_with_head_first() {
+        let refs = |names: &[&str]| -> Vec<(String, String)> {
+            names
+                .iter()
+                .map(|name| (name.to_string(), String::new()))
+                .collect()
+        };
+        assert_eq!(
+            branch_rows(
+                refs(&["topic", "main", "feature"]),
+                Some("main".to_string()),
+                refs(&["origin/topic", "origin/alpha"]),
+            ),
+            ["main", "feature", "topic", "origin/alpha", "origin/topic"].map(PathBuf::from),
+        );
+    }
 
     #[test]
     fn list_child_dirs_lists_one_level_sorted_hidden_last() {

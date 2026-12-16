@@ -5345,6 +5345,20 @@ fn a_ref_argument_lists_the_branches_with_heads_first() {
     );
 }
 
+/// Tab on a ref argument completes a remote-tracking branch, which the list
+/// holds after the local branches.
+#[test]
+fn tab_on_a_ref_argument_completes_a_remote_tracking_branch() {
+    let mut h = branch_harness();
+    h.fake_git()
+        .add_repo("/repo")
+        .remote_branch("origin/topic", "a1b2c3d4");
+    h.type_text(":git co top");
+    h.snapshot();
+    h.type_keys("tab");
+    assert_eq!(palette_text(&h), "git co origin/topic");
+}
+
 /// A typed prefix narrows the branches, and Enter takes the highlighted
 /// branch rather than the prefix.
 #[test]

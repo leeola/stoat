@@ -737,12 +737,22 @@ fn revision_candidates_list_branches_then_head_history() {
         .commit_with_parent_message("c2", "c1", "chore: tweak a", &[])
         .branch("main", "c2")
         .branch("feature", "c1")
+        .remote_branch("origin/topic", "c1")
+        .remote_branch("origin/alpha", "c1")
         .set_head_branch("main");
     h.fake_git().add_repo("/bare").branch("main", "c9");
 
     assert_eq!(
         revision_candidates(&h.stoat, Path::new("/repo")),
-        ["main", "feature", "c2 chore: tweak a", "c1 commit c1"].map(PathBuf::from),
+        [
+            "main",
+            "feature",
+            "origin/alpha",
+            "origin/topic",
+            "c2 chore: tweak a",
+            "c1 commit c1",
+        ]
+        .map(PathBuf::from),
     );
     assert_eq!(
         revision_candidates(&h.stoat, Path::new("/bare")),

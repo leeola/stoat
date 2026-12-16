@@ -170,7 +170,7 @@ const GIT_CHECKOUT_PARAMS: &[ParamDef] = &[ParamDef {
     kind: ParamKind::String,
     value_source: ValueSource::Branches,
     required: true,
-    description: "Local branch to attach HEAD to, or a commit to detach at.",
+    description: "Branch to attach HEAD to, or a remote-tracking branch or commit to detach at.",
 }];
 
 define_action_def!(

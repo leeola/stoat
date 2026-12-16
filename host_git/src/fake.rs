@@ -1967,6 +1967,9 @@ impl GitRepo for FakeGitRepo {
         if let Some(tip) = state.branches.get(rev) {
             return Some(tip.clone());
         }
+        if let Some(tip) = state.remotes.get(rev) {
+            return Some(tip.clone());
+        }
         if rev == "HEAD" {
             return state.head.clone();
         }
@@ -3717,12 +3720,14 @@ mod tests {
             .commit("aaa111", &[])
             .commit_with_parent("bbb222", "aaa111", &[])
             .branch("feature", "bbb222")
+            .remote_branch("origin/main", "aaa111")
             .set_head("bbb222");
         let repo = host.discover(&workdir()).unwrap();
 
         assert_eq!(repo.resolve_rev("aaa111").as_deref(), Some("aaa111"));
         assert_eq!(repo.resolve_rev("bbb").as_deref(), Some("bbb222"));
         assert_eq!(repo.resolve_rev("feature").as_deref(), Some("bbb222"));
+        assert_eq!(repo.resolve_rev("origin/main").as_deref(), Some("aaa111"));
         assert_eq!(repo.resolve_rev("HEAD").as_deref(), Some("bbb222"));
         assert_eq!(repo.resolve_rev("nope"), None);
     }
