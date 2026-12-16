@@ -1169,11 +1169,12 @@ pub fn emit_smooth_scroll(stoat: &mut Stoat) {
     // A changes view keeps its stack composited at rest as a resident pool,
     // which a terminal before that protocol does not know, and its live grid
     // shows the stack instead. Like a terminal pane, the pool stays beside an
-    // overlay screen and gives way only under one.
+    // overlay screen and gives way only under one, which only the window that
+    // holds the focus paints.
     let stack_panes = match stoat.stoatty_protocol < RESIDENT_POOL_PROTOCOL {
         true => Vec::new(),
         false => {
-            let covered = crate::render::overlay_pane(stoat.active_workspace());
+            let covered = crate::render::overlay_pane(stoat.active_workspace()).filter(|_| focus);
             diff_changes_pool_panes(stoat, covered)
         },
     };
@@ -3868,7 +3869,8 @@ pub fn resident_pool_rects(stoat: &Stoat) -> Vec<Rect> {
     if composited.is_empty() {
         return Vec::new();
     }
-    let covered = crate::render::overlay_pane(stoat.active_workspace());
+    let covered =
+        crate::render::overlay_pane(stoat.active_workspace()).filter(|_| stoat.seat_has_focus());
     let pools: Vec<Rect> = diff_changes_pool_panes(stoat, covered)
         .into_iter()
         .map(|(pool, _, region)| {

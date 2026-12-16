@@ -23,7 +23,7 @@ use stoat::{
     term_session::TermId,
     test_fixture::fake_term_session,
     ui::ApcBatch,
-    window::MAIN_WINDOW_NAME,
+    window::{MAIN_WINDOW, MAIN_WINDOW_NAME},
     workspace::{Workspace, diff},
 };
 use stoat_config::{DataOpen, LineNumbers, WrapMode};
@@ -11141,6 +11141,53 @@ fn a_window_emit_leaves_through_its_own_stream() {
         ),
         (vec![pane_index], Vec::new())
     );
+}
+
+/// A window without the focus keeps the stack pool of its changes view and
+/// that pool's mask while a rebase screen is open, since only the window that
+/// holds the focus paints that screen.
+#[test]
+fn a_window_without_the_focus_keeps_its_stack_pool_beside_a_rebase() {
+    use stoatty_protocol::command::Command;
+
+    let mut h = stoat::test_harness::TestHarness::with_size(120, 24);
+    let (main_tx, _main_rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
+    let (window_tx, mut window_rx) = tokio::sync::mpsc::unbounded_channel::<ApcBatch>();
+    h.stoat.set_apc_tx(main_tx);
+    h.stoat.set_window_apc_tx(window_tx);
+    h.stoat.stoatty_protocol = RESIDENT_POOL_PROTOCOL;
+    h.stoat.settings.editor_minimap = Some(MinimapMode::Off);
+    let size = h.stoat.size();
+    let w = h.stoat.windows.open("w2".to_owned());
+    h.stoat.windows.get_mut(w).expect("w2 is open").surface.size = size;
+    h.stage_review_scenario("/repo", TWO_FILES);
+    h.stoat.focus_window(w);
+    h.open_file(&PathBuf::from("/repo/a.txt"));
+    h.cover_with_diff_changes(false);
+    h.settle();
+    h.stoat.focus_window(MAIN_WINDOW);
+    h.stoat.active_workspace_mut().rebase = Some(stoat::rebase::RebaseState::new(
+        PathBuf::from("/repo"),
+        "onto".into(),
+        vec![],
+    ));
+
+    let (pool, rect, mask) = h.stoat.in_window(w, |stoat| {
+        let _ = stoat.render();
+        emit_smooth_scroll(stoat);
+        let (pool, _, region) = diff_changes_pool_panes(stoat, None)[0];
+        let rect = Rect::new(region.left, region.top, region.width, region.height);
+        (pool, rect, resident_pool_rects(stoat))
+    });
+
+    let pools: Vec<u32> = drain_apc_window(&mut window_rx, w)
+        .into_iter()
+        .filter_map(|command| match command {
+            Command::PoolRegion(region) => Some(region.pool),
+            _ => None,
+        })
+        .collect();
+    assert_eq!((pools, mask), (vec![pool], vec![rect]));
 }
 
 /// A 300-line file in a stoatty harness whose view rests on row 100 after one
