@@ -100,6 +100,12 @@ pub trait EventLoop {
     /// focus to that window through [`Stoat::focus_window`]. Any other
     /// `Focused` moves it to the main window first, since a detached pane
     /// stands in the main layout.
+    ///
+    /// A `Resized` for an Extended Window of the registry writes that window's
+    /// size, cell pixels and display scale and lays its layout out. A zero cell
+    /// or scale reads as none stated. A `Resized` for the main window is not
+    /// read, because the main window's size, cell and scale arrive in the
+    /// terminal's own stream.
     fn handle_window_ipc(&mut self, message: WindowIpc) -> UpdateEffect;
 
     /// Route a pointer event from aux window `window` to the pane bound to it.
@@ -488,9 +494,34 @@ impl EventLoop for Stoat {
         }
 
         // An aux window's own resize drag moves its pane's rectangle the way the
-        // terminal's does, and the pools it feeds are the same pools.
-        if let WindowIpcEvent::Resized { .. } = event {
+        // terminal's does, and the pools it feeds are the same pools. A window of
+        // the registry takes the report whole. Any other id is a detached pane's
+        // window, which the arms below serve. The main window's size, cell and
+        // scale arrive in the terminal's own stream, and two sources for one
+        // value would race.
+        if let WindowIpcEvent::Resized {
+            window,
+            cols,
+            rows,
+            cell,
+            scale,
+        } = event
+        {
             debounce::arm_pool_settle(self);
+            let id = WindowId(window);
+            if id != MAIN_WINDOW && self.windows.get(id).is_some() {
+                self.in_window(id, |stoat| {
+                    stoat.surface.size = Rect::new(0, 0, cols, rows);
+                    stoat.surface.cell_pixels =
+                        Some(cell).filter(|&(width, height)| width > 0 && height > 0);
+                    stoat.surface.display_scale = Some(scale)
+                        .filter(|&scale| scale > 0)
+                        .map(|scale| scale as f32 / 1000.0);
+                    let size = stoat.layout_size();
+                    stoat.active_workspace_mut().layout(size);
+                });
+                return UpdateEffect::Redraw;
+            }
         }
 
         // Every detached pane stands in the main layout, whichever window is

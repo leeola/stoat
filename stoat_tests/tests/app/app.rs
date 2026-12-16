@@ -651,12 +651,13 @@ fn an_os_close_merges_the_window_and_leaves_the_focus_where_it_is() {
 /// layout, and its scratch editor and buffer go with it.
 #[test]
 fn closing_a_window_drops_its_untouched_scratch_pane() {
-    let (mut h, _rx, w) = harness_with_w2_and_main_channel();
+    let mut h = stoat::test_harness::TestHarness::with_size(80, 24);
     let counts = |stoat: &Stoat| {
         let ws = stoat.active_workspace();
         (ws.editors.len(), ws.buffers.len())
     };
     let before = counts(&h.stoat);
+    let w = h.open_window("w2", 60, 20);
     paint_window(&mut h.stoat, w);
 
     stoat::event_loop::deliver_window_event(&mut h.stoat, WindowIpcEvent::Closed { window: w.0 });
@@ -1060,6 +1061,123 @@ fn an_extended_window_frame_carries_the_cursor_only_while_it_holds_the_focus() {
     h.stoat.focus_window(w);
 
     assert_eq!([before, cursor(&mut h)], [false, true]);
+}
+
+/// A harness at 80 by 24 with the Extended Window `w2` open at 40 by 10.
+fn w2_at_40_by_10() -> (stoat::test_harness::TestHarness, WindowId) {
+    let mut h = stoat::test_harness::TestHarness::with_size(80, 24);
+    let w = h.open_window("w2", 40, 10);
+    (h, w)
+}
+
+/// Deliver the report that sizes `window` to 50 by 20 with `cell` and `scale`.
+fn report_50_by_20(
+    h: &mut stoat::test_harness::TestHarness,
+    window: WindowId,
+    cell: (u16, u16),
+    scale: u32,
+) -> UpdateEffect {
+    stoat::event_loop::deliver_window_event(
+        &mut h.stoat,
+        WindowIpcEvent::Resized {
+            window: window.0,
+            cols: 50,
+            rows: 20,
+            cell,
+            scale,
+        },
+    )
+}
+
+/// A resize report for an Extended Window writes that window's size, cell and
+/// scale and lays its layout out, and leaves the main window as it was.
+#[test]
+fn a_resize_report_sizes_its_window_and_lays_its_layout_out() {
+    let (mut h, w) = w2_at_40_by_10();
+    h.stoat.pool_settle = None;
+
+    let effect = report_50_by_20(&mut h, w, (9, 18), 2000);
+
+    let window = h.stoat.in_window(w, |stoat| {
+        let ws = stoat.active_workspace();
+        (
+            stoat.size(),
+            stoat.surface.cell_pixels,
+            stoat.surface.display_scale,
+            ws.panes.pane(ws.panes.focus()).area == stoat.layout_size(),
+        )
+    });
+    assert_eq!(
+        (
+            window,
+            (h.stoat.size(), h.stoat.pool_settle.is_some(), effect)
+        ),
+        (
+            (Rect::new(0, 0, 50, 20), Some((9, 18)), Some(2.0), true),
+            (Rect::new(0, 0, 80, 24), true, UpdateEffect::Redraw)
+        )
+    );
+}
+
+/// A resize report with a zero cell and a zero scale clears the cell and the
+/// scale its window held.
+#[test]
+fn a_resize_report_with_no_cell_or_scale_clears_them() {
+    let (mut h, w) = w2_at_40_by_10();
+    report_50_by_20(&mut h, w, (9, 18), 2000);
+
+    report_50_by_20(&mut h, w, (0, 0), 0);
+
+    assert_eq!(
+        h.stoat.in_window(w, |stoat| {
+            (stoat.surface.cell_pixels, stoat.surface.display_scale)
+        }),
+        (None, None)
+    );
+}
+
+/// A resize report fits the terminal its window shows to the terminal's pane
+/// before the next frame.
+#[test]
+fn a_resize_report_fits_the_terminal_of_its_window() {
+    let (mut h, w) = w2_at_40_by_10();
+    let id = h.stoat.in_window(w, |stoat| {
+        let ws = stoat.active_workspace_mut();
+        let id = ws.terms.insert(fake_term_session(4, 10).0);
+        let focus = ws.panes.focus();
+        ws.panes.pane_mut(focus).view = View::Terminal(id);
+        id
+    });
+
+    report_50_by_20(&mut h, w, (9, 18), 2000);
+
+    let (term, area) = h.stoat.in_window(w, |stoat| {
+        let ws = stoat.active_workspace();
+        let term = &ws.terms[id].term;
+        (
+            (term.rows(), term.cols()),
+            ws.panes.pane(ws.panes.focus()).area,
+        )
+    });
+    assert_eq!(term, (usize::from(area.height), usize::from(area.width)));
+}
+
+/// A resize report that names the main window is not read, because the main
+/// window's size, cell and scale arrive in the terminal's own stream.
+#[test]
+fn a_resize_report_for_the_main_window_is_not_read() {
+    let (mut h, _w) = w2_at_40_by_10();
+
+    report_50_by_20(&mut h, MAIN_WINDOW, (9, 18), 2000);
+
+    assert_eq!(
+        (
+            h.stoat.size(),
+            h.stoat.surface.cell_pixels,
+            h.stoat.surface.display_scale
+        ),
+        (Rect::new(0, 0, 80, 24), None, None)
+    );
 }
 
 #[test]

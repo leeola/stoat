@@ -13,14 +13,13 @@ use crate::{
     keymap_state::arg_as_str,
     lsp::registry::ServerSelector,
     multi_buffer::ShownRange,
-    window::WindowId,
+    window::{MAIN_WINDOW, WindowId},
 };
 use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
 use flate2::{Compression, read::GzEncoder};
 use futures::FutureExt;
 use ratatui::{
     buffer::Buffer,
-    layout::Rect,
     style::{Color, Modifier},
 };
 use std::{
@@ -32,7 +31,7 @@ use std::{
 };
 use stoat_config::{Settings, TabBarMode};
 use stoat_scheduler::TestScheduler;
-use stoatty_protocol::{PROTOCOL_VERSION, command};
+use stoatty_protocol::{PROTOCOL_VERSION, command, window_ipc::WindowIpcEvent};
 use tokio::sync::Notify;
 use unicode_width::UnicodeWidthStr;
 
@@ -701,9 +700,9 @@ impl TestHarness {
     /// `:window-new` opens one under a stoatty that gives each window a screen.
     ///
     /// The stoatty, its protocol and the window socket are set so the command
-    /// passes [`Stoat::extended_windows_on`]. The size goes straight onto the
-    /// window's surface, where the terminal's report of the window's size would
-    /// put it.
+    /// passes [`Stoat::extended_windows_on`]. The window then takes the size
+    /// report that stoatty sends for a window it opens, with the main window's
+    /// cell pixels and display scale.
     pub fn open_window(&mut self, name: &str, cols: u16, rows: u16) -> WindowId {
         self.stoat.stoatty = true;
         self.stoat.stoatty_protocol = PROTOCOL_VERSION;
@@ -716,9 +715,19 @@ impl TestHarness {
         );
 
         let id = self.stoat.windows.by_name(name).expect("the window opened");
-        if let Some(window) = self.stoat.windows.get_mut(id) {
-            window.surface.size = Rect::new(0, 0, cols, rows);
-        }
+        let (cell, scale) = self.stoat.in_window(MAIN_WINDOW, |stoat| {
+            (stoat.surface.cell_pixels, stoat.surface.display_scale)
+        });
+        crate::event_loop::deliver_window_event(
+            &mut self.stoat,
+            WindowIpcEvent::Resized {
+                window: id.0,
+                cols,
+                rows,
+                cell: cell.unwrap_or((0, 0)),
+                scale: scale.map_or(0, |scale| (scale * 1000.0).round() as u32),
+            },
+        );
         id
     }
 
@@ -1678,6 +1687,7 @@ fn key_description(event: &KeyEvent) -> String {
 mod tests {
     use super::*;
     use crate::ui::ApcBatch;
+    use ratatui::layout::Rect;
     use stoatty_protocol::{command::WindowOpenCommand, stream::StreamSplitter};
     use tokio::sync::mpsc::UnboundedReceiver;
 
@@ -2069,7 +2079,28 @@ mod tests {
         let shape = (frame.size, frame.pane_count);
         assert_eq!(
             (shape, h.stoat.windows.seated),
-            (((40, 10), 1), crate::window::MAIN_WINDOW)
+            (((40, 10), 1), MAIN_WINDOW)
+        );
+    }
+
+    #[test]
+    fn open_window_sizes_the_window_by_its_report() {
+        let mut h = TestHarness::with_size(80, 24);
+        h.stoat.surface.cell_pixels = Some((9, 18));
+        h.stoat.surface.display_scale = Some(1.5);
+
+        let w = h.open_window("w2", 40, 10);
+
+        let window = h.stoat.in_window(w, |stoat| {
+            (
+                stoat.size(),
+                stoat.surface.cell_pixels,
+                stoat.surface.display_scale,
+            )
+        });
+        assert_eq!(
+            (window, h.stoat.pool_settle.is_some()),
+            ((Rect::new(0, 0, 40, 10), Some((9, 18)), Some(1.5)), true)
         );
     }
 
