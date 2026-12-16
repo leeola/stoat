@@ -118,6 +118,11 @@ pub struct RenderFrame {
     /// paints over the panes anywhere, so a frame that paints one lists no
     /// capture.
     pub captures: Vec<(Rect, u64)>,
+    /// The frames of the Extended Windows, in Window order.
+    ///
+    /// Empty for a process with one window. A window whose terminal has not
+    /// reported a size has no frame.
+    pub extended: Vec<WindowFrame>,
     /// The APC batches that the run loop sends for this frame after the publish.
     ///
     /// The UI thread waits for them, for at most [`FRAME_BATCH_WAIT`], before
@@ -133,6 +138,34 @@ pub struct RenderFrame {
     /// covers frames actually flushed, which is the user-visible latency.
     #[cfg(feature = "perf")]
     pub input_time: Option<Instant>,
+}
+
+/// One Extended Window's painted frame, published beside the main window's in
+/// [`RenderFrame::extended`].
+#[derive(Clone)]
+pub struct WindowFrame {
+    /// The window whose terminal shows the frame.
+    pub window: WindowId,
+    /// The window's painted grid, the counterpart of [`RenderFrame::buffer`].
+    pub buffer: Arc<Buffer>,
+    /// The window's terminal-cursor cell, the counterpart of
+    /// [`RenderFrame::cursor`].
+    ///
+    /// `None` in every window but the one that holds the focus, since only
+    /// that window shows a terminal cursor.
+    pub cursor: Option<(u16, u16)>,
+    /// The raw VT that re-stamps the window's diagnostic undercurls, the
+    /// counterpart of [`RenderFrame::undercurl`].
+    pub undercurl: Vec<u8>,
+    /// The rects the window's resident pools composite over, the counterpart
+    /// of [`RenderFrame::resident`].
+    pub resident: Vec<Rect>,
+    /// The pane captures the window's grid shows, the counterpart of
+    /// [`RenderFrame::captures`].
+    ///
+    /// Always empty, so the UI thread compares every cell of the window's
+    /// grid.
+    pub captures: Vec<(Rect, u64)>,
 }
 
 /// The APC batches that the run loop sends for one published frame.

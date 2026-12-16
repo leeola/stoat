@@ -11103,6 +11103,46 @@ fn a_dimming_modal_fades_no_page_of_another_window() {
     assert_eq!((dim, with_modal), (0.65, first_emit(false).1));
 }
 
+/// An Extended Window's emit pools its own pane through its own stream, and
+/// the main window's stream carries none of it.
+#[test]
+fn a_window_emit_leaves_through_its_own_stream() {
+    use stoatty_protocol::command::Command;
+
+    let mut h = stoat::test_harness::TestHarness::default();
+    let (main_tx, mut main_rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
+    let (window_tx, mut window_rx) = tokio::sync::mpsc::unbounded_channel::<ApcBatch>();
+    h.stoat.set_apc_tx(main_tx);
+    h.stoat.set_window_apc_tx(window_tx);
+    let w = h.stoat.windows.open("w2".to_owned());
+    h.stoat.windows.get_mut(w).expect("w2 is open").surface.size = Rect::new(0, 0, 40, 10);
+
+    event_loop::paint_extended_windows(&mut h.stoat);
+    h.stoat.in_window(w, emit_smooth_scroll);
+    h.settle();
+
+    let pane_index = h.stoat.in_window(w, |stoat| {
+        let ws = stoat.active_workspace();
+        ws.panes.pane(ws.panes.focus()).index
+    });
+    let pools = |commands: Vec<Command>| -> Vec<u32> {
+        commands
+            .into_iter()
+            .filter_map(|command| match command {
+                Command::PoolRegion(region) => Some(region.pool),
+                _ => None,
+            })
+            .collect()
+    };
+    assert_eq!(
+        (
+            pools(drain_apc_window(&mut window_rx, w)),
+            pools(drain_apc(&mut main_rx))
+        ),
+        (vec![pane_index], Vec::new())
+    );
+}
+
 /// A 300-line file in a stoatty harness whose view rests on row 100 after one
 /// settled emit, with the cursor above the view on row 0, and the file's
 /// path.

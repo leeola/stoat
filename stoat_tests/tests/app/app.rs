@@ -20,7 +20,8 @@ use stoat::{
     agent_status::{AgentHookEvent, AgentStatus},
     alloc_trim,
     apc_emit::{
-        display_map_stamp, editor_page_content_version, osc_default_colors, window_content_version,
+        display_map_stamp, editor_page_content_version, emit_apc_scene, osc_default_colors,
+        window_content_version,
     },
     app,
     app::{
@@ -53,8 +54,9 @@ use stoat::{
     line_marks::{LineMarks, LineNote, NoteKind},
     lsp::requests::RenameInputState,
     minimap::{
-        MinimapDrag,
+        MinimapDrag, SYNC_SLICE,
         density::{Density, Tier},
+        emit::emit_minimap,
     },
     mouse,
     pane::{DockPanel, DockSide, DockVisibility, FocusTarget, PaneId, PaneTree, Placement, View},
@@ -81,7 +83,7 @@ use stoat::{
         keys::{ctrl, key},
         stoat_rooted,
     },
-    ui::StoattyPeer,
+    ui::{ApcBatch, RenderFrame, StoattyPeer},
     undercurl::UnderlineKind,
     window::{MAIN_WINDOW, MAIN_WINDOW_NAME, WindowId},
     workspace::{LayoutSlot, Workspace, WorkspaceId, WorkspaceUid, diff::DiffBase},
@@ -579,6 +581,250 @@ fn a_window_without_the_focus_marks_no_dock_focused() {
     assert_eq!(
         (unfocused, corner_fg(&mut h)),
         (Color::Rgb(0x55, 0x66, 0x77), Color::Rgb(0xaa, 0xbb, 0xcc))
+    );
+}
+
+/// Each Extended Window paints at its own terminal's size from its own seat,
+/// and the main window is seated again once every window has painted.
+#[test]
+fn a_frame_paints_each_extended_window_at_its_own_size() {
+    let (mut h, a) = harness_with_w2(Rect::new(0, 0, 40, 10));
+    let b = h.stoat.windows.open("w3".to_owned());
+    h.stoat.windows.get_mut(b).expect("w3 is open").surface.size = Rect::new(0, 0, 30, 8);
+
+    let frames = stoat::event_loop::paint_extended_windows(&mut h.stoat);
+
+    let painted: Vec<_> = frames
+        .iter()
+        .map(|frame| {
+            (
+                frame.window,
+                frame.buffer.area,
+                frame.cursor,
+                frame.captures.len(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        (painted, h.stoat.windows.seated, h.stoat.size()),
+        (
+            vec![
+                (a, Rect::new(0, 0, 40, 10), None, 0),
+                (b, Rect::new(0, 0, 30, 8), None, 0)
+            ],
+            MAIN_WINDOW,
+            Rect::new(0, 0, 80, 24)
+        )
+    );
+}
+
+/// A window whose terminal has not reported a size paints no frame.
+#[test]
+fn a_window_with_no_size_paints_no_frame() {
+    let (mut h, _) = harness_with_w2(Rect::default());
+
+    let frames = stoat::event_loop::paint_extended_windows(&mut h.stoat);
+
+    assert_eq!(frames.len(), 0);
+}
+
+/// An Extended Window's frame carries the undercurls of the diagnostics its
+/// own grid shows.
+#[test]
+fn an_extended_window_frame_carries_its_own_undercurls() {
+    let (mut h, w) = harness_with_w2(Rect::new(0, 0, 40, 10));
+    let path = h.write_file("a.txt", "alpha\n");
+    h.stoat.focus_window(w);
+    h.open_file(&path);
+    let undercurls = |h: &mut stoat::test_harness::TestHarness| {
+        stoat::event_loop::paint_extended_windows(&mut h.stoat)
+            .iter()
+            .map(|frame| (frame.window, frame.undercurl.is_empty()))
+            .collect::<Vec<_>>()
+    };
+    let clean = undercurls(&mut h);
+
+    publish_one_diagnostic(&mut h, &path, lsp_types::DiagnosticSeverity::ERROR);
+
+    assert_eq!(
+        (clean, undercurls(&mut h)),
+        (vec![(w, true)], vec![(w, false)])
+    );
+}
+
+/// Run the loop to its first published frame and hand that frame to `read`.
+///
+/// `read` runs while the loop is alive and after the frame's last emit, since
+/// the frame awaits nothing between its publish and that emit.
+fn first_published_frame<T>(
+    h: &mut stoat::test_harness::TestHarness,
+    read: impl FnOnce(&RenderFrame) -> T,
+) -> T {
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("runtime");
+    rt.block_on(async {
+        h.stoat.persistence_disabled = true;
+        h.stoat.redraw_notify.notify_one();
+        let (event_tx, event_rx) = tokio::sync::mpsc::unbounded_channel::<Event>();
+        let (render_tx, mut render_rx) = watch::channel(None);
+        let _keep = event_tx;
+
+        let read = tokio::select! {
+            _ = h.stoat.run(event_rx, render_tx) => None,
+            read = async {
+                render_rx.changed().await.ok()?;
+                render_rx.borrow().as_ref().map(read)
+            } => read,
+        };
+        read.expect("the loop publishes a frame")
+    })
+}
+
+/// A frame of the run loop paints the main window from its own seat, with no
+/// terminal cursor while another window holds the focus. The frame carries
+/// that window's grid with the cursor, and the focused window is seated again.
+#[test]
+fn a_run_loop_frame_paints_every_window_and_seats_the_focused_one_again() {
+    let (mut h, w) = harness_with_w2(Rect::new(0, 0, 40, 10));
+    h.stoat.focus_window(w);
+
+    let painted = first_published_frame(&mut h, |frame| {
+        let extended: Vec<_> = frame
+            .extended
+            .iter()
+            .map(|window| (window.window, window.buffer.area, window.cursor))
+            .collect();
+        (frame.buffer.area, frame.cursor, extended)
+    });
+
+    assert_eq!(
+        (painted, h.stoat.windows.seated),
+        (
+            (
+                Rect::new(0, 0, 80, 24),
+                None,
+                vec![(w, Rect::new(0, 0, 40, 10), Some((6, 0)))]
+            ),
+            w
+        )
+    );
+}
+
+/// A frame of the run loop runs each Extended Window's emits from that
+/// window's seat, so the window's scene, its pane's pool and its one-line
+/// minimap leave through its own stream.
+#[test]
+fn a_run_loop_frame_emits_each_window_through_its_own_stream() {
+    let (mut h, w) = harness_with_w2(Rect::new(0, 0, 40, 10));
+    let (main_tx, _main_rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
+    let (window_tx, mut window_rx) = tokio::sync::mpsc::unbounded_channel::<ApcBatch>();
+    h.stoat.set_apc_tx(main_tx);
+    h.stoat.set_window_apc_tx(window_tx);
+
+    first_published_frame(&mut h, |_| ());
+
+    let pane_index = h.stoat.in_window(w, |stoat| {
+        let ws = stoat.active_workspace();
+        ws.panes.pane(ws.panes.focus()).index
+    });
+    let commands = stoat::test_fixture::drain_apc_window(&mut window_rx, w);
+    let resets = commands
+        .iter()
+        .filter(|command| matches!(command, command::Command::Reset))
+        .count();
+    let pools: Vec<u32> = commands
+        .iter()
+        .filter_map(|command| match command {
+            command::Command::PoolRegion(region) => Some(region.pool),
+            _ => None,
+        })
+        .collect();
+    let minimap_lines: Vec<u32> = commands
+        .iter()
+        .filter_map(|command| match command {
+            command::Command::MinimapLen(len) => Some(len.lines),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        (resets, pools, minimap_lines),
+        (1, vec![pane_index], vec![1])
+    );
+}
+
+/// An 80x24 harness with an Extended Window `w2` of 40x10, whose main window
+/// builds the minimap of an eight-slice file one slice per sync.
+///
+/// The build is pending. The receiver comes back to keep the main window's
+/// stream open, and no test reads it.
+fn pending_build_beside_w2() -> (
+    stoat::test_harness::TestHarness,
+    UnboundedReceiver<Vec<u8>>,
+    WindowId,
+) {
+    let (mut h, w) = harness_with_w2(Rect::new(0, 0, 40, 10));
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
+    h.stoat.set_apc_tx(tx);
+    open_scratch_file(
+        &mut h,
+        &vec!["fn a() {}"; 8 * SYNC_SLICE as usize].join("\n"),
+    );
+    let _ = h.stoat.render();
+    emit_apc_scene(&mut h.stoat);
+    for content in h.stoat.surface.ledger.minimap_content.values_mut() {
+        content.budget = std::time::Duration::ZERO;
+    }
+    emit_minimap(&mut h.stoat);
+    assert!(
+        h.stoat.minimap_build_pending,
+        "an eight-slice build outruns one sync"
+    );
+    (h, rx, w)
+}
+
+/// A frame's emits keep the main window's minimap build pending after an
+/// Extended Window's emit finds none, so the frame timer keeps advancing it.
+#[test]
+fn a_run_loop_frame_keeps_a_build_pending_past_another_windows_emit() {
+    let (mut h, _rx, _) = pending_build_beside_w2();
+
+    first_published_frame(&mut h, |_| ());
+
+    assert!(h.stoat.minimap_build_pending, "the main build is pending");
+}
+
+/// Build-only frame ticks finish the main window's minimap build while
+/// another window holds the focus, since each tick keeps the build pending
+/// until it ends.
+#[test]
+fn build_only_ticks_finish_the_main_build_from_another_window() {
+    let (mut h, _rx, w) = pending_build_beside_w2();
+    h.stoat.focus_window(w);
+
+    for _ in 0..64 {
+        if !h.stoat.minimap_build_pending {
+            break;
+        }
+        h.stoat.frame_tick(SCROLL_FRAME.as_secs_f32());
+    }
+
+    let main_pending = h.stoat.in_window(MAIN_WINDOW, |stoat| {
+        stoat
+            .surface
+            .ledger
+            .minimap_content
+            .values()
+            .any(|content| content.build_pending())
+    });
+    assert_eq!(
+        (
+            main_pending,
+            h.stoat.minimap_build_pending,
+            h.stoat.windows.seated
+        ),
+        (false, false, w)
     );
 }
 

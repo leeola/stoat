@@ -38,8 +38,9 @@ use crate::{
     run::PtyNotification,
     ssh_session, term_keys,
     term_session::TermId,
-    ui::{FrameBatches, RenderFrame, StoattyPeer},
+    ui::{FrameBatches, RenderFrame, StoattyPeer, WindowFrame},
     undercurl, view_lifecycle,
+    window::MAIN_WINDOW,
     workspace::{BridgeWaiter, Workspace, WorkspaceId},
 };
 use crossterm::event::{
@@ -50,7 +51,7 @@ use ratatui::{
     layout::Rect,
 };
 use serde_json::{Value, json};
-use std::{io, path::Path, sync::Arc};
+use std::{io, iter, path::Path, sync::Arc};
 use stoat_action::{Conflict, DiffFiles, OpenFile};
 use stoatty_protocol::{
     BATCHED_DECORATIONS_PROTOCOL, GRID_INSET_PROTOCOL, INK_PROTOCOL, NUDGE_PROTOCOL,
@@ -791,6 +792,13 @@ impl EventLoop for Stoat {
                         self.save_all_workspaces();
                         break;
                     }
+                    // Between frames the window that holds the focus stays
+                    // seated, since input acts on it. The frame paints and
+                    // emits the main window from its own seat and every
+                    // Extended Window through `in_window`, then seats the
+                    // focused window again.
+                    let focused = self.windows.focused;
+                    self.seat_window(MAIN_WINDOW);
                     let (buffer, undercurl, (holds, captures)) = {
                         let (mut b, blanked) = match take_blanked(&mut blanking) {
                             Some(BlankedBuffer {
@@ -817,7 +825,11 @@ impl EventLoop for Stoat {
                             undercurl::build(&b, self.surface.pending_undercurls.spans());
                         (Arc::new(b), undercurl, captured)
                     };
-                    let cursor = self.primary_cursor_screen_pos();
+                    let cursor = self
+                        .seat_has_focus()
+                        .then(|| self.primary_cursor_screen_pos())
+                        .flatten();
+                    let extended = paint_extended_windows(self);
                     let (hold, batches) = FrameBatches::start();
                     self.frame_batches = Some(hold);
                     let prior = render.send_replace(Some(RenderFrame {
@@ -827,6 +839,7 @@ impl EventLoop for Stoat {
                         resident: apc_emit::resident_pool_rects(self),
                         holds,
                         captures,
+                        extended,
                         batches,
                         #[cfg(feature = "perf")]
                         input_time: t_event,
@@ -865,6 +878,23 @@ impl EventLoop for Stoat {
                     apc_emit::emit_windows(self);
                     apc_emit::emit_smooth_scroll(self);
                     emit::emit_minimap(self);
+                    // `emit_windows` serves the main window's detached panes,
+                    // so it runs from the main seat alone. `emit_minimap`
+                    // clears the pending flag before it syncs, so the flag
+                    // gathers every window's pending build and keeps the
+                    // frame timer firing for each.
+                    let mut minimap_pending = self.minimap_build_pending;
+                    for id in self.windows.extended_ids() {
+                        self.in_window(id, |stoat| {
+                            apc_emit::emit_apc_scene(stoat);
+                            crate::image_emit::emit_images(stoat);
+                            apc_emit::emit_smooth_scroll(stoat);
+                            emit::emit_minimap(stoat);
+                        });
+                        minimap_pending |= self.minimap_build_pending;
+                    }
+                    self.minimap_build_pending = minimap_pending;
+                    self.seat_window(focused);
                     // The UI thread holds the frame's synchronized update open
                     // until every hold is gone, so the loop's own goes after
                     // the frame's last emit.
@@ -924,9 +954,16 @@ impl EventLoop for Stoat {
             action_handlers::lsp::inlay_hints_trigger(self);
             UpdateEffect::Redraw
         } else if building {
-            // A build-only wakeup advances one minimap build chunk with no
-            // repaint. A Redraw frame resumes the build through the seam.
-            emit::emit_minimap(self);
+            // A build-only wakeup advances one minimap build chunk in every
+            // window with no repaint. A Redraw frame resumes the build in its
+            // emits. The seated window is the focused one, which need not be
+            // main, so main goes through `in_window` too.
+            let mut pending = false;
+            for window in iter::once(MAIN_WINDOW).chain(self.windows.extended_ids()) {
+                self.in_window(window, emit::emit_minimap);
+                pending |= self.minimap_build_pending;
+            }
+            self.minimap_build_pending = pending;
             UpdateEffect::None
         } else {
             UpdateEffect::None
@@ -2383,6 +2420,46 @@ pub fn deliver_window_event(stoat: &mut Stoat, event: WindowIpcEvent) -> UpdateE
 pub fn paint_frame(stoat: &mut Stoat, buf: &mut Buffer) {
     stoat.sync_repo_root();
     stoat.paint_into(buf, None);
+}
+
+/// Paint every Extended Window in Window order, each from its own seat.
+///
+/// A window whose terminal has not reported a size paints no frame. Only the
+/// window that holds the focus answers a terminal cursor, and no frame lists
+/// a capture. The window seated on entry is seated again on return.
+///
+/// See also:
+/// - [`RenderFrame::extended`], which carries the frames to the UI thread.
+pub fn paint_extended_windows(stoat: &mut Stoat) -> Vec<WindowFrame> {
+    let mut frames = Vec::new();
+
+    // FIXME: Every window paints on every frame, so a change in one window
+    // costs a paint of all of them.
+    for window in stoat.windows.extended_ids() {
+        let frame = stoat.in_window(window, |stoat| {
+            if stoat.size().is_empty() {
+                return None;
+            }
+            let mut buffer = Buffer::empty(stoat.size());
+            stoat.paint_into(&mut buffer, None);
+            let undercurl = undercurl::build(&buffer, stoat.surface.pending_undercurls.spans());
+            let cursor = stoat
+                .seat_has_focus()
+                .then(|| stoat.primary_cursor_screen_pos())
+                .flatten();
+
+            Some(WindowFrame {
+                window,
+                buffer: Arc::new(buffer),
+                cursor,
+                undercurl,
+                resident: apc_emit::resident_pool_rects(stoat),
+                captures: Vec::new(),
+            })
+        });
+        frames.extend(frame);
+    }
+    frames
 }
 
 /// Route a gesture that stoatty reported in pool `pool`, a terminal pool or
