@@ -4017,14 +4017,18 @@ impl Stoat {
     ///
     /// The banner shows while the active workspace's review walk is one that a
     /// blame checkout opened. Every other walk shows no banner.
+    ///
+    /// The banner stands in the main window, so a frame seated on another
+    /// window reserves no row for it.
     pub fn banner_shown(&self) -> bool {
-        matches!(
-            self.active_workspace().review_walk,
-            Some(ReviewWalk {
-                origin: WalkOrigin::Blame { .. },
-                ..
-            })
-        )
+        self.windows.seated == MAIN_WINDOW
+            && matches!(
+                self.active_workspace().review_walk,
+                Some(ReviewWalk {
+                    origin: WalkOrigin::Blame { .. },
+                    ..
+                })
+            )
     }
 
     /// The grid rows the checkout banner takes under the tab bar this frame.

@@ -132,6 +132,7 @@ use stoat_state::{
     table::{TableId, TableState, catalog},
     term_session::{TermId, TermSession},
     toggle::{self, Toggle, ToggleStates},
+    window::MAIN_WINDOW,
     workspace::{
         self, Workspace, WorkspaceId,
         diff::{self, HunkPosition, RepoStatus},
@@ -1675,11 +1676,13 @@ pub fn frame(
         if chrome_bands {
             scene.nudge([0, i16::from(TAB_BAR_PAD)]);
         }
+        let main_window = stoat.windows.seated == MAIN_WINDOW;
         stoat.surface.tray_spans = pane::render_tab_bar(
             ws,
             bar,
             frame,
             tray_cover,
+            main_window,
             buf,
             scene,
             &mut stoat.surface.tab_bar_spans,

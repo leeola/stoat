@@ -13855,6 +13855,30 @@ fn a_blame_walk_takes_the_banner_rows_above_the_panes() {
     );
 }
 
+/// The checkout banner takes its rows in the main window alone.
+///
+/// The main window's panes start under the bar's band and the banner's, and
+/// an Extended Window's start under the bar's band.
+#[test]
+fn the_checkout_banner_takes_rows_in_the_main_window_alone() {
+    let mut h = stoat::test_harness::TestHarness::default();
+    let w = h.open_window("left", 40, 10);
+    h.stoat.active_workspace_mut().review_walk = Some(ReviewWalk::blame_checkout(
+        "c1",
+        ReturnRef::Branch("main".into()),
+        None,
+    ));
+
+    assert_eq!(
+        [
+            (h.stoat.banner_rows(), h.stoat.layout_size().y),
+            h.stoat
+                .in_window(w, |stoat| (stoat.banner_rows(), stoat.layout_size().y)),
+        ],
+        [(2, 4), (0, 2)]
+    );
+}
+
 /// The single minimap band starts under the checkout banner's row, as the pane
 /// tree does, and still stops above the status row.
 #[test]

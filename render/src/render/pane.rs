@@ -2297,16 +2297,22 @@ fn cell_width_px(scene: &ApcScene) -> Option<u16> {
 /// top-right badges, and [`job_tray::draw_tray`] draws them. The tabs and the
 /// chips above lay out left of the tray.
 ///
+/// In a window other than the `main` one the bar holds the workspace name and
+/// the chips of the focused pane, and no tab, no hairline and no Job Tray,
+/// because tabs and Jobs belong to the main window.
+///
 /// Leaves in `spans` the extent of each painted tab, in sixteenths of a cell
 /// from the left edge of `area`, so a pointer press resolves against the
 /// segments as painted. Answers the cells of each Tray Chip that it drew, and
 /// its pixels where it stands at the board's pixels, with the Cmd of its Job,
 /// which a press on a chip and the Glance read.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn render_tab_bar(
     ws: &Workspace,
     area: Rect,
     frame: FrameCtx<'_>,
     cover: Option<Rect>,
+    main: bool,
     buf: &mut Buffer,
     scene: &mut ApcScene,
     spans: &mut Vec<Range<u16>>,
@@ -2324,7 +2330,7 @@ pub(crate) fn render_tab_bar(
     }
 
     let TabSegments { left, boxes } =
-        tab_segments(ws, theme, frame.workspace_name, (active, inactive));
+        tab_segments(ws, theme, frame.workspace_name, (active, inactive), main);
 
     // The chips pack from the bar's edge in slice order, so they list from
     // right to left after the pad that ends the bar.
@@ -2339,7 +2345,10 @@ pub(crate) fn render_tab_bar(
         segments.iter().map(|(text, _)| text.chars().count()).sum()
     };
 
-    let views = jobs::views(ws);
+    let views = match main {
+        true => jobs::views(ws),
+        false => Vec::new(),
+    };
     let tray_colors = scene.live().then(|| job_tray::tray_colors(theme)).flatten();
     let tray_scale = tray_colors
         .as_ref()
@@ -2401,7 +2410,7 @@ pub(crate) fn render_tab_bar(
     } else {
         FULL_CELL_SCALE
     };
-    if rich {
+    if rich && main {
         draw_tab_divider(&runs[0], scale, theme, buf, scene);
     }
     draw_layout_chips(
@@ -2456,11 +2465,15 @@ pub struct TabSegments {
 ///
 /// A tab's segments are its conflict mark and its label. A tagged file's label
 /// is its stem, and its extension follows as a suffix in the tag's color.
+///
+/// Only the bar of the `main` window lists the tabs. An Extended Window holds
+/// one layout per session and no tab, so its segments end after the name.
 pub fn tab_segments(
     ws: &Workspace,
     theme: &stoat_state::theme::Theme,
     workspace_name: &str,
     (active, inactive): (Style, Style),
+    main: bool,
 ) -> TabSegments {
     let name = theme
         .try_get(stoat_state::theme::scope::UI_TABBAR_NAME)
@@ -2472,7 +2485,11 @@ pub fn tab_segments(
         (" ".to_string(), inactive),
     ];
     let mut boxes = Vec::new();
-    for idx in 0..ws.tabs.len() {
+    let tabs = match main {
+        true => ws.tabs.len(),
+        false => 0,
+    };
+    for idx in 0..tabs {
         let is_active = idx == ws.active_tab;
         let style = if is_active { active } else { inactive };
         let first = left.len();

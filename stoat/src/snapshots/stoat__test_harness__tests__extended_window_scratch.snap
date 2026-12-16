@@ -2,7 +2,7 @@
 source: stoat/src/test_harness.rs
 expression: h.window_text(w)
 ---
- kit ─ scratch ─────────────────────────
+ kit  ──────────────────────────────────
 
  ┌────────────────────────────────────┐
  │                                    │

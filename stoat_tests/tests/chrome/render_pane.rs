@@ -3062,7 +3062,7 @@ fn the_tab_segments_box_each_tab() {
         theme.get(stoat::theme::scope::UI_TABBAR_ACTIVE),
         theme.get(stoat::theme::scope::UI_TABBAR_INACTIVE),
     );
-    let segments = tab_segments(h.stoat.active_workspace(), theme, "ws", styles);
+    let segments = tab_segments(h.stoat.active_workspace(), theme, "ws", styles, true);
     let boxes: Vec<_> = segments
         .boxes
         .iter()
@@ -3527,6 +3527,60 @@ fn a_hidden_tab_bar_stays_hidden_with_a_second_window_open() {
             h.stoat.in_window(w, |stoat| stoat.tab_bar_rows()),
         ],
         [0, 0]
+    );
+}
+
+/// An Extended Window's bar holds the session name alone, while the main
+/// window's bar goes on to list the tabs.
+///
+/// The bar paints in cells, so each window's first row reads the bar's text.
+#[test]
+fn an_extended_window_s_bar_holds_the_session_name_and_no_tab() {
+    let mut h = stoat::test_harness::TestHarness::with_size(80, 24);
+    h.stoat.active_workspace_mut().name = "kit".to_owned();
+    let file = h.write_file("a.rs", "fn a() {}\n");
+    h.open_file(&file);
+    let w = h.open_window("left", 40, 10);
+    h.stoat.stoatty = false;
+
+    h.snapshot();
+    let main = h.rendered_text();
+    let window = h.window_text(w);
+
+    assert_eq!(
+        (
+            main.lines().next(),
+            window.lines().next(),
+            h.stoat.surface.tab_bar_spans.len(),
+            h.stoat
+                .windows
+                .get(w)
+                .map(|window| window.surface.tab_bar_spans.len()),
+        ),
+        (Some(" kit   a.rs"), Some(" kit"), 1, Some(0))
+    );
+}
+
+/// A Job's Tray Chip stands in the main window's bar alone, since a press on
+/// the chip opens the Job's Glance from that bar.
+#[test]
+fn the_job_tray_stands_in_the_main_window_s_bar_alone() {
+    let mut h = stoat::test_harness::TestHarness::default();
+    h.push_job("sleep 30");
+    let w = h.open_window("left", 40, 10);
+
+    h.snapshot();
+    h.window_text(w);
+
+    assert_eq!(
+        (
+            h.stoat.surface.tray_spans.len(),
+            h.stoat
+                .windows
+                .get(w)
+                .map(|window| window.surface.tray_spans.len()),
+        ),
+        (1, Some(0))
     );
 }
 
