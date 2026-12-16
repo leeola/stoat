@@ -56,9 +56,10 @@ pub(super) enum ArgCandidates {
 /// directories from that same list or walk. `Buffers` returns the
 /// currently-open buffer paths. `Branches` returns the local branch names with
 /// HEAD's first, then the remote-tracking branch names, and none outside a
-/// repository. `Revisions` adds the newest commits of HEAD's history after
-/// them. `Values` returns the argument's accepted spellings. `None` yields no
-/// picker.
+/// repository. `CheckoutBranches` puts the names a checkout turns into
+/// tracking branches between those two lists. `Revisions` adds the newest
+/// commits of HEAD's history after the `Branches` rows. `Values` returns the
+/// argument's accepted spellings. `None` yields no picker.
 ///
 /// The non-path sources still ride [`ArgCandidates::Paths`]: the picker filters
 /// and displays a relative path by its text, so a bare name passes through it
@@ -108,6 +109,10 @@ pub(super) fn arg_candidates(stoat: &Stoat, source: ValueSource) -> Option<ArgCa
             stoat,
             &stoat.active_workspace().git_root,
         ))),
+        ValueSource::CheckoutBranches => Some(ArgCandidates::Paths(checkout_candidates(
+            stoat,
+            &stoat.active_workspace().git_root,
+        ))),
         ValueSource::Revisions => Some(ArgCandidates::Paths(revision_candidates(
             stoat,
             &stoat.active_workspace().git_root,
@@ -135,8 +140,31 @@ fn cached_workspace_paths(stoat: &Stoat, git_root: &Path) -> Option<Arc<Vec<Path
 /// the branch HEAD is attached to moved to the front, then its remote-tracking
 /// branch names, sorted. Empty outside a repository.
 fn branch_candidates(stoat: &Stoat, git_root: &Path) -> Vec<PathBuf> {
+    let (local, remote) = branch_lists(stoat, git_root);
+    local.into_iter().chain(remote).map(PathBuf::from).collect()
+}
+
+/// The rows of [`branch_candidates`], with the names a checkout turns into
+/// tracking branches between the local and the remote-tracking names.
+///
+/// A typed name submits the highlighted row, so a bare name needs a row of its
+/// own for a checkout to reach the tracking branch rather than the remote one.
+fn checkout_candidates(stoat: &Stoat, git_root: &Path) -> Vec<PathBuf> {
+    let (local, remote) = branch_lists(stoat, git_root);
+    let tracking = tracking_names(&local, &remote);
+    local
+        .into_iter()
+        .chain(tracking)
+        .chain(remote)
+        .map(PathBuf::from)
+        .collect()
+}
+
+/// The local and the remote-tracking branch names of the repository holding
+/// `git_root`, ordered by [`branch_rows`]. Both are empty outside a repository.
+fn branch_lists(stoat: &Stoat, git_root: &Path) -> (Vec<String>, Vec<String>) {
     let Some(repo) = stoat.git_host.discover(git_root) else {
-        return Vec::new();
+        return (Vec::new(), Vec::new());
     };
     branch_rows(
         repo.local_branches(),
@@ -145,8 +173,8 @@ fn branch_candidates(stoat: &Stoat, git_root: &Path) -> Vec<PathBuf> {
     )
 }
 
-/// The rows of [`branch_candidates`], from a repository's local branches, the
-/// branch HEAD is attached to, and its remote-tracking branches.
+/// A repository's local branch names, sorted with the branch HEAD is attached
+/// to first, and its remote-tracking branch names, sorted.
 ///
 /// Each list is sorted here because a backend promises no order for either.
 /// libgit2 lists loose refs before packed ones, so a fetch that rewrites some
@@ -155,7 +183,7 @@ fn branch_rows(
     local: Vec<(String, String)>,
     head: Option<String>,
     remote: Vec<(String, String)>,
-) -> Vec<PathBuf> {
+) -> (Vec<String>, Vec<String>) {
     let mut names: Vec<String> = local.into_iter().map(|(name, _)| name).collect();
     names.sort_unstable();
     if let Some(at) = head.and_then(|head| names.iter().position(|name| *name == head)) {
@@ -164,8 +192,29 @@ fn branch_rows(
 
     let mut remotes: Vec<String> = remote.into_iter().map(|(name, _)| name).collect();
     remotes.sort_unstable();
-    names.extend(remotes);
-    names.into_iter().map(PathBuf::from).collect()
+    (names, remotes)
+}
+
+/// The names a checkout turns into tracking branches, sorted.
+///
+/// Each is a remote-tracking branch's name past its remote, the text after the
+/// first `/`, as the checkout handler reads it. A name two remotes hold is left
+/// out, since its checkout refuses rather than pick a remote. So is a name a
+/// local branch has, since its checkout attaches that branch.
+fn tracking_names(local: &[String], remote: &[String]) -> Vec<String> {
+    let mut names: Vec<&str> = remote
+        .iter()
+        .filter_map(|name| name.split_once('/').map(|(_, branch)| branch))
+        .collect();
+    names.sort_unstable();
+
+    names
+        .chunk_by(|a, b| a == b)
+        .filter_map(|run| match run {
+            [name] if !local.iter().any(|branch| branch == name) => Some(name.to_string()),
+            _ => None,
+        })
+        .collect()
 }
 
 /// The rows of [`branch_candidates`], then the newest commits of HEAD's
@@ -1502,9 +1551,13 @@ pub(crate) fn open_run_block(stoat: &mut Stoat, id: CmdId) {
 
 #[cfg(test)]
 mod tests {
-    use super::{branch_rows, list_child_dirs};
+    use super::{branch_rows, list_child_dirs, tracking_names};
     use crate::host::FakeFs;
     use std::path::PathBuf;
+
+    fn owned(names: &[&str]) -> Vec<String> {
+        names.iter().map(|name| name.to_string()).collect()
+    }
 
     #[test]
     fn branch_rows_sort_each_list_with_head_first() {
@@ -1520,7 +1573,29 @@ mod tests {
                 Some("main".to_string()),
                 refs(&["origin/topic", "origin/alpha"]),
             ),
-            ["main", "feature", "topic", "origin/alpha", "origin/topic"].map(PathBuf::from),
+            (
+                owned(&["main", "feature", "topic"]),
+                owned(&["origin/alpha", "origin/topic"]),
+            ),
+        );
+    }
+
+    #[test]
+    fn tracking_names_keep_a_name_one_remote_holds_and_no_local_branch_has() {
+        assert_eq!(
+            tracking_names(
+                &owned(&["main", "feature"]),
+                &owned(&[
+                    "fork/shared",
+                    "origin/feature",
+                    "origin/main",
+                    "origin/shared",
+                    "origin/team/x",
+                    "origin/topic",
+                    "up/alpha",
+                ]),
+            ),
+            owned(&["alpha", "team/x", "topic"]),
         );
     }
 

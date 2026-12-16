@@ -44,6 +44,14 @@ pub enum ValueSource {
     /// passes through as typed, so the list suggests values rather than
     /// restricting them.
     Branches,
+    /// The rows of [`Self::Branches`], with the names a checkout turns into
+    /// tracking branches between the local and the remote-tracking names.
+    ///
+    /// Such a name is a remote-tracking branch's name past its remote. It is
+    /// listed when exactly one remote holds it and no local branch has it,
+    /// the case in which checking it out creates a local branch tracking that
+    /// remote.
+    CheckoutBranches,
     /// Local branch names, HEAD's branch first, then remote-tracking branch
     /// names, then the short sha and summary of the newest commits HEAD
     /// reaches by first parent.

@@ -5345,10 +5345,61 @@ fn a_ref_argument_lists_the_branches_with_heads_first() {
     );
 }
 
-/// Tab on a ref argument completes a remote-tracking branch, which the list
-/// holds after the local branches.
+/// A checkout argument lists, between the local and the remote-tracking
+/// branches, the name of each branch exactly one remote holds and no local
+/// branch has. Other ref arguments list the branches alone. Neither previews,
+/// as no row is a file.
 #[test]
-fn tab_on_a_ref_argument_completes_a_remote_tracking_branch() {
+fn a_checkout_argument_lists_the_names_one_remote_holds() {
+    let shown = |text: &str| {
+        let mut h = branch_harness();
+        for remote in [
+            "origin/topic",
+            "origin/main",
+            "origin/shared",
+            "fork/shared",
+        ] {
+            h.fake_git()
+                .add_repo("/repo")
+                .remote_branch(remote, "a1b2c3d4");
+        }
+        h.type_text(text);
+        h.snapshot();
+        h.settle();
+        (listed_arg_rows(&h), arg_preview_text(&h))
+    };
+    let rows = |names: &[&str]| {
+        let listed: Vec<String> = names.iter().map(|name| name.to_string()).collect();
+        (listed, String::new())
+    };
+    assert_eq!(
+        [shown(":git co "), shown(":git log ")],
+        [
+            rows(&[
+                "main",
+                "feature",
+                "topic",
+                "fork/shared",
+                "origin/main",
+                "origin/shared",
+                "origin/topic",
+            ]),
+            rows(&[
+                "main",
+                "feature",
+                "fork/shared",
+                "origin/main",
+                "origin/shared",
+                "origin/topic",
+            ]),
+        ],
+    );
+}
+
+/// Tab on a checkout argument completes the bare name of a branch only a
+/// remote holds, and the next press steps to the remote-tracking branch.
+#[test]
+fn tab_on_a_checkout_argument_completes_the_bare_name_then_the_remote_branch() {
     let mut h = branch_harness();
     h.fake_git()
         .add_repo("/repo")
@@ -5356,7 +5407,12 @@ fn tab_on_a_ref_argument_completes_a_remote_tracking_branch() {
     h.type_text(":git co top");
     h.snapshot();
     h.type_keys("tab");
-    assert_eq!(palette_text(&h), "git co origin/topic");
+    let first = palette_text(&h);
+    h.type_keys("tab");
+    assert_eq!(
+        (first.as_str(), palette_text(&h).as_str()),
+        ("git co topic", "git co origin/topic"),
+    );
 }
 
 /// A typed prefix narrows the branches, and Enter takes the highlighted

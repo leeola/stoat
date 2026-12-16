@@ -993,7 +993,9 @@ fn git_ls_with_an_unknown_rev_badges_without_opening_anything() {
 
 /// A branch name attaches HEAD to the branch, any other revision detaches
 /// HEAD at its commit, a remote-tracking branch among them, and a name that
-/// resolves to nothing moves nothing.
+/// resolves to nothing moves nothing. The name of a branch only a remote holds
+/// is a row of its own, ahead of the remote one, so Enter on it checks out a
+/// branch tracking the remote.
 #[test]
 fn git_checkout_attaches_a_branch_and_detaches_any_other_revision() {
     let check_out = |text: &str| {
@@ -1016,6 +1018,7 @@ fn git_checkout_attaches_a_branch_and_detaches_any_other_revision() {
             check_out(":git checkout feature"),
             check_out(":git co a1b2c3d4"),
             check_out(":git co origin/topic"),
+            check_out(":git co topic"),
             check_out(":git co junk"),
         ],
         [
@@ -1035,6 +1038,12 @@ fn git_checkout_attaches_a_branch_and_detaches_any_other_revision() {
                 vec!["detached:a1b2c3d4".to_string()],
                 None,
                 Some("HEAD detached at a1b2c3d".to_string()),
+                None,
+            ),
+            (
+                vec!["ref:topic".to_string()],
+                Some("topic".to_string()),
+                Some("checked out topic, tracking origin/topic".to_string()),
                 None,
             ),
             (

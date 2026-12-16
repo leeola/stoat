@@ -653,8 +653,10 @@ impl ArgPicker {
     ) -> Self {
         let mut core = PathPicker::new(ws, executor, git_root, walk);
         core.all_paths = all_paths;
-        core.picklist.keeps_base_order =
-            matches!(source, ValueSource::Branches | ValueSource::Revisions);
+        core.picklist.keeps_base_order = matches!(
+            source,
+            ValueSource::Branches | ValueSource::CheckoutBranches | ValueSource::Revisions
+        );
         Self {
             source,
             core,
@@ -934,6 +936,7 @@ impl ArgPicker {
             ValueSource::Themes
             | ValueSource::Walkthroughs
             | ValueSource::Branches
+            | ValueSource::CheckoutBranches
             | ValueSource::Revisions
             | ValueSource::Values(_) => PreviewPolicy::NoPreview,
             _ => PreviewPolicy::File,
@@ -1461,10 +1464,11 @@ impl CommandPalette {
     /// The value source of the argument being typed when it drives an inline
     /// picker ([`ValueSource::Files`], [`ValueSource::Directories`],
     /// [`ValueSource::Buffers`], [`ValueSource::Themes`],
-    /// [`ValueSource::Branches`], [`ValueSource::Revisions`], or
-    /// [`ValueSource::Values`], e.g. `:o `,
-    /// `:cd `, `:b `, `:SetTheme `, `:git log `, or `:auto-reload `), or `None`
-    /// otherwise. Gates rendering the picker and routing selection keys to it.
+    /// [`ValueSource::Branches`], [`ValueSource::CheckoutBranches`],
+    /// [`ValueSource::Revisions`], or [`ValueSource::Values`], e.g. `:o `,
+    /// `:cd `, `:b `, `:SetTheme `, `:git log `, `:git co `, or
+    /// `:auto-reload `), or `None` otherwise. Gates rendering the picker and
+    /// routing selection keys to it.
     ///
     /// The argument of a user command picks from the list of its kind, as
     /// [`kind_source`] maps it.
