@@ -961,6 +961,32 @@ impl PaneTree {
         self.recalculate();
     }
 
+    /// Docks `pane`, which came from another layout, beside the split focus
+    /// and focuses it.
+    ///
+    /// The pane keeps its view and its navigation state, and takes the next
+    /// number of this layout. A floating or windowed pane docks as a split
+    /// pane, where [`Self::attach`] docks one.
+    ///
+    /// Its opener becomes the pane it docked beside, because the opener it
+    /// arrived with belongs to the layout it left. A close of the adopted pane
+    /// then returns the focus there, as a close of a split does.
+    pub fn adopt(&mut self, mut pane: Pane) -> PaneId {
+        let anchor = self.focus_anchor();
+        pane.placement = Placement::Split;
+        pane.area = Rect::default();
+        pane.index = self.next_index;
+        pane.opener = Some(anchor);
+
+        let id = self.panes.insert(pane);
+        self.next_index += 1;
+
+        self.insert_pane_leaf(id, Axis::Vertical);
+        self.set_focus(id);
+        self.recalculate();
+        id
+    }
+
     /// Removes leaf `node_id` from the tree and collapses a resulting
     /// single-child split into its parent, leaving the backing pane in the
     /// slotmap for the caller to remove or repurpose.
@@ -2395,6 +2421,109 @@ mod tests {
                 control.pane(left).area,
                 control.pane(right).area,
             ),
+        );
+    }
+
+    /// A pane record as another layout hands it over, floating there with that
+    /// layout's number and area, its review latch, its Blame Column and a
+    /// buffer history.
+    fn arriving(label: &str) -> Pane {
+        Pane {
+            view: View::Label(label.into()),
+            prev_view: None,
+            placement: Placement::Float,
+            area: Rect::new(3, 3, 9, 9),
+            index: 7,
+            jumplist: JumpList::default(),
+            change_landing: None,
+            diff_mode: true,
+            blame: true,
+            buffer_history: vec![BufferId::new(3)],
+            opener: None,
+        }
+    }
+
+    /// An adopted pane docks right of the split focus, where a vertical split
+    /// of that pane puts its new pane, and keeps its view state.
+    #[test]
+    fn adopt_docks_the_pane_right_of_the_split_focus_and_focuses_it() {
+        let mut tree = PaneTree::new(area());
+        let a = tree.focus();
+        let id = tree.adopt(arriving("x"));
+        let mut control = PaneTree::new(area());
+        let left = control.focus();
+        let right = control.split(Axis::Vertical);
+        let adopted = tree.pane(id);
+
+        assert_eq!(
+            (
+                tree.split_pane_ids(),
+                tree.focus(),
+                adopted.placement.clone(),
+                adopted.index,
+                adopted.opener,
+                adopted.diff_mode,
+                adopted.blame,
+                adopted.buffer_history.clone(),
+                tree.pane(a).area,
+                adopted.area,
+            ),
+            (
+                vec![a, id],
+                id,
+                Placement::Split,
+                1,
+                Some(a),
+                true,
+                true,
+                vec![BufferId::new(3)],
+                control.pane(left).area,
+                control.pane(right).area,
+            ),
+        );
+    }
+
+    /// Under a float's focus, an adopted pane docks right of the first split
+    /// pane, where an attached float docks, and that pane is its opener.
+    #[test]
+    fn adopt_under_a_float_focus_docks_beside_the_first_split_pane() {
+        let mut tree = PaneTree::new(area());
+        let a = tree.focus();
+        let b = tree.split(Axis::Vertical);
+        tree.open_float(FloatSize::Medium);
+        let id = tree.adopt(arriving("x"));
+
+        assert_eq!(
+            (tree.split_pane_ids(), tree.focus(), tree.pane(id).opener),
+            (vec![a, id, b], id, Some(a))
+        );
+    }
+
+    /// A pane split after an adoption takes the number after the adopted
+    /// pane's, so no two panes of the layout share one.
+    #[test]
+    fn a_split_after_an_adoption_takes_the_next_number() {
+        let mut tree = PaneTree::new(area());
+        let id = tree.adopt(arriving("x"));
+        let later = tree.split(Axis::Vertical);
+
+        assert_eq!([tree.pane(id).index, tree.pane(later).index], [1, 2]);
+    }
+
+    /// Closing an adopted pane hands the focus to the pane it docked beside,
+    /// though the next pane in traversal order is another.
+    #[test]
+    fn a_closed_adopted_pane_returns_the_focus_to_the_pane_it_docked_beside() {
+        let mut tree = PaneTree::new(area());
+        let a = tree.focus();
+        let b = tree.split(Axis::Vertical);
+        tree.set_focus(a);
+        let id = tree.adopt(arriving("x"));
+        let closed = tree.close(id);
+
+        assert_eq!(
+            (closed, tree.split_pane_ids(), tree.focus()),
+            (true, vec![a, b], a)
         );
     }
 
