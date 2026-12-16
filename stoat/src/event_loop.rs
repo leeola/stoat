@@ -84,28 +84,28 @@ const MAX_FRAME_DT: f32 = 0.1;
 ///
 /// A caller needs the trait in scope to call them.
 pub trait EventLoop {
-    /// Apply one window-event socket message to the active workspace.
+    /// Apply one window-event socket message.
     ///
-    /// Connected/Disconnected track the socket state that gates detach. The rest
-    /// route to the pane bound to the reported window. `Focused{0}`, the primary
-    /// window, returns focus to the split layout when it currently sits on a
-    /// detached pane. `Focused{n}` focuses that window's pane, `Resized` re-sizes
-    /// it, and `Closed` reattaches it. Every event is a no-op when no pane
-    /// matches, absorbing a report that races a reattach.
+    /// `Connected` and `Disconnected` track the socket, which gates detach.
     ///
-    /// A `Closed` for an Extended Window of the registry closes that window
-    /// through [`Stoat::close_window`] instead, as `:window-close` does.
+    /// A report that names a window of the registry acts on that window. A
+    /// focus report focuses it through [`Stoat::focus_window`], a size report
+    /// sizes it and lays its layout out, and a close merges its panes into the
+    /// main window through [`Stoat::close_window`]. A pointer or pool report
+    /// is read in its coordinates, under its seat.
     ///
-    /// A `Focused` for an Extended Window of the registry moves the process's
-    /// focus to that window through [`Stoat::focus_window`]. Any other
-    /// `Focused` moves it to the main window first, since a detached pane
-    /// stands in the main layout.
+    /// The main window's size, cell and scale, and its buttons other than the
+    /// side buttons, arrive in the terminal's own stream, so those reports
+    /// from the main window are not read. The main window never closes. A
+    /// focus report for the main window also returns the focus from a
+    /// detached pane to the split layout. A zero cell or scale in a size
+    /// report reads as none stated.
     ///
-    /// A `Resized` for an Extended Window of the registry writes that window's
-    /// size, cell pixels and display scale and lays its layout out. A zero cell
-    /// or scale reads as none stated. A `Resized` for the main window is not
-    /// read, because the main window's size, cell and scale arrive in the
-    /// terminal's own stream.
+    /// A report that names any other window acts on the detached pane bound
+    /// to it, which stands in the main layout, and does nothing when no pane
+    /// is bound, which absorbs a report that races a reattach. Its focus
+    /// report moves the focus to the main window and onto that pane. Its pool
+    /// reports are dropped, since a detached pane's window draws no pool.
     fn handle_window_ipc(&mut self, message: WindowIpc) -> UpdateEffect;
 
     /// Route a pointer event that arrived over the window socket from window
@@ -402,12 +402,21 @@ impl EventLoop for Stoat {
             mods,
         } = event
         {
-            // A pool id is per screen, and only the primary's pools are in this
-            // pane tree.
-            if window != 0 {
+            // A pool id is the index of the pane it draws, and indexes restart in
+            // every layout, so only the window that holds the pool can read it.
+            // A detached pane's window draws no pool.
+            if self.windows.get(WindowId(window)).is_none() {
                 return UpdateEffect::None;
             }
-            return handle_pool_mouse(self, pool, kind, col, row, (cell_col, cell_row), mods);
+            return handle_pool_mouse(
+                self,
+                WindowId(window),
+                pool,
+                kind,
+                (col, row),
+                (cell_col, cell_row),
+                mods,
+            );
         }
 
         // A pointer event runs the full pane-apply path, which borrows self more
@@ -481,12 +490,15 @@ impl EventLoop for Stoat {
             rows,
         } = event
         {
-            // A pool id is per screen, and only the primary's pools are in this
-            // pane tree.
-            if window != 0 {
-                return UpdateEffect::None;
-            }
-            return self.handle_pool_sized(pool, cols, rows);
+            // A pool id is the index of the pane it draws, and indexes restart in
+            // every layout, so the report sizes the terminal of the window that
+            // holds the pool. The handler moves no focus, so `in_window` serves
+            // the focused window too. A detached pane's window draws no pool.
+            let id = WindowId(window);
+            return match self.windows.get(id).is_some() {
+                true => self.in_window(id, |stoat| stoat.handle_pool_sized(pool, cols, rows)),
+                false => UpdateEffect::None,
+            };
         }
 
         // A window of the registry closes here. Any other id is a detached pane's
@@ -2567,21 +2579,22 @@ pub fn paint_extended_windows(stoat: &mut Stoat) -> Vec<WindowFrame> {
     frames
 }
 
-/// Route a gesture that stoatty reported in pool `pool`, a terminal pool or
-/// a pixel list's, at grid cell `col`, `row` and at the pool's own `cell`,
-/// with `mods` as the modifier bitmask.
+/// Route a gesture that stoatty reported in pool `pool` of `window`, a
+/// terminal pool or a pixel list's, at grid cell `grid` and at the pool's
+/// own `cell`, with `mods` as the modifier bitmask.
 ///
-/// The grid cell runs the modal gates, the divider arming, and the focus
-/// that a terminal report runs. The surface that takes the gesture reads
-/// `cell` through [`Stoat::pool_pointer`], since only the terminal knows
-/// which cell of a terminal pool, or which pixel of a pixel list, is under
-/// the pointer. A side button does nothing.
+/// The gesture is read in the window that holds the pool, as a terminal
+/// report is read in the main window. The grid cell runs the modal gates,
+/// the divider arming, and the focus there. The surface that takes the
+/// gesture reads `cell` through [`Stoat::pool_pointer`], since only the
+/// terminal knows which cell of a terminal pool, or which pixel of a pixel
+/// list, is under the pointer. A side button does nothing.
 fn handle_pool_mouse(
     stoat: &mut Stoat,
+    window: WindowId,
     pool: u32,
     kind: MouseKind,
-    col: u16,
-    row: u16,
+    grid: (u16, u16),
     cell: (u16, u16),
     mods: u8,
 ) -> UpdateEffect {
@@ -2592,11 +2605,11 @@ fn handle_pool_mouse(
     stoat.pool_pointer = Some((pool, cell.0, cell.1));
     let effect = route_mouse(
         stoat,
-        MAIN_WINDOW,
+        window,
         MouseEvent {
             kind,
-            column: col,
-            row,
+            column: grid.0,
+            row: grid.1,
             modifiers: ipc_modifiers(mods),
         },
     );

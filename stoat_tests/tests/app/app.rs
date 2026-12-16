@@ -1237,29 +1237,138 @@ fn terminal_motion_under_another_window_s_focus_sets_no_hover() {
     assert_eq!((h.stoat.hover_cell, h.stoat.windows.focused), (None, w));
 }
 
-/// A pool stands in the main window's grid, so a press on it takes the focus
-/// back to the main window.
+/// A left press on pool 0 of socket window `window` at cell 2, 3.
+fn pool_press(window: u32) -> WindowIpc {
+    WindowIpc::Event(WindowIpcEvent::PoolMouse {
+        window,
+        pool: 0,
+        kind: MouseKind::Press(IpcMouseButton::Left),
+        col: 2,
+        row: 3,
+        cell_col: 1,
+        cell_row: 1,
+        mods: 0,
+    })
+}
+
+/// A 30 by 100 grid reported for pool 0 of socket window `window`.
+fn pool_sized_in(window: u32) -> WindowIpc {
+    WindowIpc::Event(WindowIpcEvent::PoolSized {
+        window,
+        pool: 0,
+        cols: 100,
+        rows: 30,
+    })
+}
+
+/// An 80x24 harness with `w2` opened at 60x20, where the main window's one
+/// pane shows one terminal session and `w2`'s one pane shows another. Both
+/// panes are of index 0, so both draw pool 0. Returns the main window's
+/// session first.
+fn a_terminal_in_each_window() -> (stoat::test_harness::TestHarness, WindowId, TermId, TermId) {
+    let mut h = stoat::test_harness::TestHarness::with_size(80, 24);
+    let w = h.open_window("w2", 60, 20);
+    let show_a_session = |stoat: &mut Stoat| {
+        let ws = stoat.active_workspace_mut();
+        let id = ws.terms.insert(fake_term_session(4, 10).0);
+        let focus = ws.panes.focus();
+        ws.panes.pane_mut(focus).view = View::Terminal(id);
+        id
+    };
+    let first = show_a_session(&mut h.stoat);
+    let second = h.stoat.in_window(w, show_a_session);
+    (h, w, first, second)
+}
+
+/// The pool grids the workspace holds for `first` and `second`.
+fn pool_grids(
+    h: &stoat::test_harness::TestHarness,
+    first: TermId,
+    second: TermId,
+) -> [Option<(u16, u16)>; 2] {
+    let grids = &h.stoat.active_workspace().term_pool_grids;
+    [first, second].map(|id| grids.get(&id).copied())
+}
+
+/// The main window's pool stands in its grid, so a press on it takes the
+/// focus back to the main window.
 #[test]
 fn a_pool_press_returns_the_focus_to_the_main_window() {
     let (mut h, _) = w2_focused();
 
-    stoat::event_loop::deliver_window_event(
-        &mut h.stoat,
-        WindowIpcEvent::PoolMouse {
-            window: 0,
-            pool: 0,
-            kind: MouseKind::Press(IpcMouseButton::Left),
-            col: 5,
-            row: 3,
-            cell_col: 0,
-            cell_row: 0,
-            mods: 0,
-        },
-    );
+    h.stoat.handle_window_ipc(pool_press(MAIN_WINDOW.0));
 
     assert_eq!(
         (h.stoat.windows.focused, h.stoat.windows.seated),
         (MAIN_WINDOW, MAIN_WINDOW)
+    );
+}
+
+/// Pool 0 exists in every window, so a size report sizes the terminal of the
+/// window it names.
+#[test]
+fn a_pool_size_report_sizes_the_terminal_of_its_window() {
+    let (mut h, w, first, second) = a_terminal_in_each_window();
+
+    h.stoat.handle_window_ipc(pool_sized_in(w.0));
+
+    assert_eq!(pool_grids(&h, first, second), [None, Some((30, 100))]);
+}
+
+#[test]
+fn a_pool_size_report_for_the_main_window_lands_there_under_another_window_s_focus() {
+    let (mut h, w, first, second) = a_terminal_in_each_window();
+    h.stoat.focus_window(w);
+
+    h.stoat.handle_window_ipc(pool_sized_in(MAIN_WINDOW.0));
+
+    assert_eq!(
+        (pool_grids(&h, first, second), h.stoat.windows.seated),
+        ([Some((30, 100)), None], w)
+    );
+}
+
+/// A pool press focuses its window first, then lands on the pane that
+/// window's own hit-test finds under the pointer, and the pool's cell is
+/// held only while the press is routed.
+#[test]
+fn a_pool_press_focuses_its_window_and_the_pane_under_it() {
+    let (mut h, w) = w2_focused();
+    action_handlers::dispatch(&mut h.stoat, &stoat_action::SplitRight);
+    let left = h.stoat.active_workspace().panes.split_pane_ids()[0];
+    h.stoat.focus_window(MAIN_WINDOW);
+
+    h.stoat.handle_window_ipc(pool_press(w.0));
+
+    let ws = h.stoat.active_workspace();
+    assert_eq!(
+        (
+            h.stoat.windows.focused,
+            ws.seat.clone(),
+            ws.panes.focus(),
+            h.stoat.pool_pointer
+        ),
+        (w, LayoutSlot::Window("w2".into()), left, None)
+    );
+}
+
+/// A detached pane's window draws no pool, so a pool report from a window
+/// the registry does not hold is dropped rather than read in another window.
+#[test]
+fn a_pool_report_for_an_unknown_window_is_dropped() {
+    let (mut h, w, _, _) = a_terminal_in_each_window();
+    h.stoat.focus_window(w);
+
+    let effects =
+        [pool_sized_in(99), pool_press(99)].map(|message| h.stoat.handle_window_ipc(message));
+
+    assert_eq!(
+        (
+            effects,
+            h.stoat.active_workspace().term_pool_grids.len(),
+            h.stoat.windows.focused
+        ),
+        ([UpdateEffect::None; 2], 0, w)
     );
 }
 
@@ -8749,10 +8858,10 @@ fn a_pool_sized_report_fits_the_terminal_to_the_reported_grid() {
     );
 }
 
-/// A pool report from another window changes nothing, since a pool id is per
-/// screen and only the primary's pools are in the pane tree.
+/// A pool report from a window the registry does not hold changes nothing,
+/// since a detached pane's window draws no pool.
 #[test]
-fn a_pool_report_from_another_window_changes_nothing() {
+fn a_pool_report_from_a_window_outside_the_registry_changes_nothing() {
     let mut h = stoat::test_harness::TestHarness::default();
     let (term_id, index, _) = pooled_terminal(&mut h);
     let size = |h: &stoat::test_harness::TestHarness| {
