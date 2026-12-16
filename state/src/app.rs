@@ -3885,6 +3885,10 @@ impl Stoat {
     /// Rename the Extended Window `id` to `name`, and rekey what each loaded
     /// workspace keeps under the window's name.
     ///
+    /// The window's OS title follows the name. It reads `stoat <name>`, as
+    /// [`Self::open_window`] titles a window, with any control character of
+    /// the name left out.
+    ///
     /// Returns `false` and changes nothing for the main window, for an id the
     /// registry does not hold, and for a name another window has. A layout
     /// already parked under `name` in a workspace is replaced, so a caller
@@ -3898,9 +3902,16 @@ impl Stoat {
             return false;
         };
 
-        // FIXME: The OS title of a renamed window keeps the name it opened with.
         for ws in self.workspaces.values_mut() {
             ws.rename_window(&previous, &name);
+        }
+
+        if let Some(tx) = &self.apc_tx {
+            // A control character in the name would end the title sequence early.
+            let title: String = name.chars().filter(|c| !c.is_control()).collect();
+            let _ = tx
+                .to(id)
+                .send(format!("\x1b]0;stoat {title}\x07").into_bytes());
         }
         true
     }

@@ -784,6 +784,72 @@ fn window_name_without_stoatty_reports() {
     );
 }
 
+/// A harness that stoatty's window streams reach, with `left` opened by
+/// `:window-new` and focused, and both channels drained of what the open sent.
+fn harness_with_focused_left() -> (
+    stoat::test_harness::TestHarness,
+    UnboundedReceiver<Vec<u8>>,
+    UnboundedReceiver<ApcBatch>,
+    WindowId,
+) {
+    let (mut h, mut main_rx, mut window_rx) = harness_with_window_streams();
+    window_new_outcome(&mut h, Some("left"));
+    let w = h.stoat.windows.by_name("left").expect("left is open");
+    h.stoat.focus_window(w);
+    while main_rx.try_recv().is_ok() {}
+    while window_rx.try_recv().is_ok() {}
+    (h, main_rx, window_rx, w)
+}
+
+/// The new title goes out on the renamed window's own stream, which stoatty
+/// writes inside that window's span, and the main window's stream carries
+/// nothing.
+#[test]
+fn renaming_a_window_retitles_it_through_its_own_stream() {
+    let (mut h, mut main_rx, mut window_rx, w) = harness_with_focused_left();
+
+    let message = window_name_outcome(&mut h, "dash");
+
+    assert_eq!(
+        (
+            message,
+            main_rx.try_recv().ok(),
+            std::iter::from_fn(|| window_rx.try_recv().ok()).collect::<Vec<_>>(),
+        ),
+        (
+            None,
+            None,
+            vec![ApcBatch {
+                window: w,
+                bytes: b"\x1b]0;stoat dash\x07".to_vec(),
+            }],
+        )
+    );
+}
+
+/// A control character would end the title sequence early, so the title
+/// leaves it out.
+#[test]
+fn a_control_character_in_a_window_name_stays_out_of_its_title() {
+    let (mut h, _main_rx, mut window_rx, w) = harness_with_focused_left();
+
+    let renamed = h.stoat.rename_window(w, "da\x07sh".into());
+
+    assert_eq!(
+        (
+            renamed,
+            std::iter::from_fn(|| window_rx.try_recv().ok()).collect::<Vec<_>>(),
+        ),
+        (
+            true,
+            vec![ApcBatch {
+                window: w,
+                bytes: b"\x1b]0;stoat dash\x07".to_vec(),
+            }],
+        )
+    );
+}
+
 /// An 80x24 harness with an Extended Window `w2` whose parked surface covers
 /// `parked`.
 fn harness_with_w2(parked: Rect) -> (stoat::test_harness::TestHarness, WindowId) {
