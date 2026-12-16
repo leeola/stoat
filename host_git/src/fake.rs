@@ -877,6 +877,19 @@ impl<'a> FakeRepoBuilder<'a> {
         self
     }
 
+    /// Set git config `key` to `value`, as [`GitRepo::config_string`] reports
+    /// it.
+    ///
+    /// Keys match as written, where git matches the section and variable in
+    /// any case, so a test seeds the spelling its caller reads.
+    pub fn config(&mut self, key: &str, value: &str) -> &mut Self {
+        let (key, value) = (key.to_string(), value.to_string());
+        self.mutate_repo(|state| {
+            state.config.insert(key, value);
+        });
+        self
+    }
+
     /// Program the repo to return `Err(GitApplyError::Backend(message))`
     /// for every subsequent call to [`GitRepo::apply_to_index`] until
     /// [`Self::clear_apply_failure`] is called. The failing calls still
@@ -1145,6 +1158,8 @@ struct FakeRepoState {
     /// The push time [`GitRepo::last_push_time`] reports while an upstream is
     /// seeded, set by [`FakeRepoBuilder::last_push`].
     last_push: Option<i64>,
+    /// Git config key to value, as set by [`FakeRepoBuilder::config`].
+    config: BTreeMap<String, String>,
     /// When set, rewrite/rebase calls that touch this sha return a
     /// conflict error without mutating state. Used by error-path tests.
     conflict_at: Option<String>,
@@ -2101,6 +2116,11 @@ impl GitRepo for FakeGitRepo {
             from_reach.difference(&to_reach).count(),
             to_reach.difference(&from_reach).count(),
         ))
+    }
+
+    fn config_string(&self, key: &str) -> Option<String> {
+        let state = self.state.lock().expect("FakeGitRepo lock poisoned");
+        state.config.get(key).cloned()
     }
 
     /// Reports each registration's seeded lines on its own side, and each
@@ -4448,6 +4468,23 @@ mod tests {
                 repo.divergence("ghost", "main"),
             ),
             (Some((1, 2)), Some((2, 1)), None, None),
+        );
+    }
+
+    /// A seeded key reads its value, and a key no test seeds has no answer.
+    #[test]
+    fn config_string_reads_the_seeded_value() {
+        let host = FakeGit::new();
+        host.add_repo(workdir())
+            .config("checkout.defaultRemote", "fork");
+        let repo = host.discover(&workdir()).unwrap();
+
+        assert_eq!(
+            [
+                repo.config_string("checkout.defaultRemote"),
+                repo.config_string("remote.fork.url"),
+            ],
+            [Some("fork".to_string()), None],
         );
     }
 

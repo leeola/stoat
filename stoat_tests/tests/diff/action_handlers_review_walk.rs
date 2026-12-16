@@ -1057,21 +1057,28 @@ fn git_checkout_attaches_a_branch_and_detaches_any_other_revision() {
 }
 
 /// A name only one remote holds checks out a new local branch tracking that
-/// remote's branch. Two remotes holding it refuse the checkout rather than
-/// pick one, and a name no remote holds as a whole branch stays unknown. A
-/// name that resolves as a revision detaches there first, as git tries the
-/// revision before the remotes.
+/// remote's branch, whatever remote `checkout.defaultRemote` sets. Of two
+/// remotes holding it, the one the setting sets is tracked, and with the
+/// setting unset or on neither the checkout is refused rather than pick one.
+/// A name no remote holds as a whole branch stays unknown. A name that
+/// resolves as a revision detaches there first, as git tries the revision
+/// before the remotes.
 ///
 /// The test dispatches the checkout so the name reaches the handler as
 /// written, whatever row the palette's picker highlights.
 #[test]
 fn git_checkout_tracks_the_one_remote_branch_of_a_name() {
-    let check_out = |reference: &str, remotes: &[&str]| {
+    let check_out = |reference: &str, remotes: &[&str], default_remote: Option<&str>| {
         let mut h = harness();
         for remote in remotes {
             h.fake_git()
                 .add_repo("/repo")
                 .remote_branch(remote, "a1b2c3d4");
+        }
+        if let Some(remote) = default_remote {
+            h.fake_git()
+                .add_repo("/repo")
+                .config("checkout.defaultRemote", remote);
         }
         stoat::action_handlers::dispatch(
             &mut h.stoat,
@@ -1096,6 +1103,15 @@ fn git_checkout_tracks_the_one_remote_branch_of_a_name() {
             h.fake_git().tracking(Path::new("/repo")),
         )
     };
+    let tracking = |upstream: &str| {
+        (
+            vec!["ref:topic".to_string()],
+            Some("topic".to_string()),
+            Some(format!("checked out topic, tracking {upstream}")),
+            None,
+            BTreeMap::from([("topic".to_string(), upstream.to_string())]),
+        )
+    };
     let refused = |label: &str, detail: &str| {
         (
             Vec::new(),
@@ -1106,23 +1122,24 @@ fn git_checkout_tracks_the_one_remote_branch_of_a_name() {
         )
     };
 
+    let both = ["origin/topic", "fork/topic"];
     assert_eq!(
         [
-            check_out("topic", &["origin/topic"]),
-            check_out("topic", &["origin/topic", "fork/topic"]),
-            check_out("topic", &[]),
-            check_out("topic", &["origin/xtopic", "origin/feature/topic"]),
-            check_out("a1b2c3d4", &["origin/a1b2c3d4"]),
+            check_out("topic", &["origin/topic"], None),
+            check_out("topic", &both, None),
+            check_out("topic", &both, Some("fork")),
+            check_out("topic", &both, Some("upstream")),
+            check_out("topic", &["fork/topic"], Some("origin")),
+            check_out("topic", &[], None),
+            check_out("topic", &["origin/xtopic", "origin/feature/topic"], None),
+            check_out("a1b2c3d4", &["origin/a1b2c3d4"], None),
         ],
         [
-            (
-                vec!["ref:topic".to_string()],
-                Some("topic".to_string()),
-                Some("checked out topic, tracking origin/topic".to_string()),
-                None,
-                BTreeMap::from([("topic".to_string(), "origin/topic".to_string())]),
-            ),
+            tracking("origin/topic"),
             refused("ambiguous branch", "topic matches 2 remote branches"),
+            tracking("fork/topic"),
+            refused("ambiguous branch", "topic matches 2 remote branches"),
+            tracking("fork/topic"),
             refused("unknown revision", "no revision named topic"),
             refused("unknown revision", "no revision named topic"),
             (

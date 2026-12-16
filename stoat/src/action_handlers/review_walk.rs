@@ -274,7 +274,8 @@ pub(crate) fn git_stash_list(stoat: &mut Stoat) -> UpdateEffect {
 ///
 /// A name that resolves to nothing, and that one remote holds as a branch,
 /// checks out a new local branch of that name tracking the remote one, as
-/// git's checkout does.
+/// git's checkout does. Of several remotes holding it, the one
+/// `checkout.defaultRemote` sets is tracked.
 ///
 /// The checkout runs behind every git write queued before the press, and the
 /// open buffers, the diffs, and the commits lists follow the tree it leaves. A
@@ -348,12 +349,13 @@ fn check_out(
     Ok(format!("HEAD detached at {}", &sha[..sha.len().min(7)]))
 }
 
-/// Check out a new local branch `reference` that tracks the one
-/// remote-tracking branch of that name, as git's checkout does for a name only
-/// a remote holds.
+/// Check out a new local branch `reference` that tracks the remote-tracking
+/// branch of that name, as git's checkout does for a name only remotes hold.
 ///
-/// A name that several remotes hold is refused rather than resolved to one of
-/// them, and a name no remote holds is an unknown revision.
+/// A name one remote holds tracks that remote's branch. Of several remotes
+/// holding it, the one `checkout.defaultRemote` sets is tracked, and without
+/// that remote among them the name is refused rather than resolved to one. A
+/// name no remote holds is an unknown revision.
 fn check_out_tracking(
     repo: &dyn crate::host::GitRepo,
     reference: &str,
@@ -368,24 +370,36 @@ fn check_out_tracking(
         })
         .collect();
 
-    match upstreams.as_slice() {
-        [] => Err((
-            "unknown revision",
-            Some(format!("no revision named {reference}")),
-        )),
-        [upstream] => {
-            repo.checkout_tracking_branch(reference, upstream)
-                .map_err(checkout_refused)?;
-            Ok(format!("checked out {reference}, tracking {upstream}"))
+    let upstream = match upstreams.as_slice() {
+        [] => {
+            return Err((
+                "unknown revision",
+                Some(format!("no revision named {reference}")),
+            ));
         },
-        _ => Err((
-            "ambiguous branch",
-            Some(format!(
-                "{reference} matches {} remote branches",
-                upstreams.len()
-            )),
-        )),
-    }
+        [upstream] => upstream,
+        _ => {
+            let preferred = repo
+                .config_string("checkout.defaultRemote")
+                .map(|remote| format!("{remote}/{reference}"));
+            let Some(upstream) = upstreams
+                .iter()
+                .find(|upstream| preferred.as_ref() == Some(*upstream))
+            else {
+                return Err((
+                    "ambiguous branch",
+                    Some(format!(
+                        "{reference} matches {} remote branches",
+                        upstreams.len()
+                    )),
+                ));
+            };
+            upstream
+        },
+    };
+    repo.checkout_tracking_branch(reference, upstream)
+        .map_err(checkout_refused)?;
+    Ok(format!("checked out {reference}, tracking {upstream}"))
 }
 
 /// The badge label and detail for a checkout the backend refused.

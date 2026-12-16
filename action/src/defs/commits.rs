@@ -170,7 +170,7 @@ const GIT_CHECKOUT_PARAMS: &[ParamDef] = &[ParamDef {
     kind: ParamKind::String,
     value_source: ValueSource::CheckoutBranches,
     required: true,
-    description: "Branch to attach HEAD to, a branch only one remote holds to track, or a \
+    description: "Branch to attach HEAD to, a branch only remotes hold to track, or a \
                   remote-tracking branch or commit to detach at.",
 }];
 
@@ -182,9 +182,11 @@ define_action_def!(
     "Check out a local branch and attach HEAD to it, or check out any other \
      revision and detach HEAD at its commit. A name that only one remote \
      holds as a branch checks out a new local branch tracking it, as git \
-     does. The open buffers, the diffs, and the commits lists follow the \
-     new tree. Refuses while a review walk or a rebase holds HEAD, and when \
-     the checkout has to overwrite a tracked file's local edit.",
+     does. Of several remotes holding it, the one checkout.defaultRemote \
+     sets is tracked. The open buffers, the diffs, and the commits lists \
+     follow the new tree. Refuses while a review walk or a rebase holds \
+     HEAD, and when the checkout has to overwrite a tracked file's local \
+     edit.",
     ActionPriority::Common,
     aliases = &["git co"],
     command_name = "git checkout",
@@ -193,8 +195,8 @@ define_action_def!(
 
 #[derive(Debug)]
 pub struct GitCheckout {
-    /// Local branch to attach HEAD to, branch only one remote holds to check
-    /// out as a new tracking branch, or any other revision to detach at.
+    /// Local branch to attach HEAD to, branch only remotes hold to check out
+    /// as a new tracking branch, or any other revision to detach at.
     pub reference: String,
 }
 

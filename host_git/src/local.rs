@@ -973,6 +973,11 @@ impl GitRepo for LocalGitRepo {
         repo.graph_ahead_behind(commit(from)?, commit(to)?).ok()
     }
 
+    fn config_string(&self, key: &str) -> Option<String> {
+        let repo = self.repo.lock().expect("git repo lock");
+        repo.config().ok()?.get_string(key).ok()
+    }
+
     fn change_line_stats(&self) -> ChangeLineStats {
         let repo = self.repo.lock().expect("git repo lock");
         // `None` diffs against the empty tree, which is all an unborn branch
@@ -3232,6 +3237,27 @@ mod tests {
                 git.divergence("main", "nope"),
             ),
             (Some((1, 2)), Some((2, 1)), Some((0, 2)), None),
+        );
+    }
+
+    /// A key reads the repository's setting with its section and variable in
+    /// any case, and a key no config file sets has no answer.
+    #[test]
+    fn config_string_reads_the_repository_config() {
+        let (dir, repo, _) = seeded_repo();
+        repo.config()
+            .unwrap()
+            .set_str("checkout.defaultRemote", "fork")
+            .unwrap();
+        let git = discover(&dir);
+
+        assert_eq!(
+            [
+                git.config_string("checkout.defaultRemote"),
+                git.config_string("CHECKOUT.defaultremote"),
+                git.config_string("remote.fork.url"),
+            ],
+            [Some("fork".to_string()), Some("fork".to_string()), None],
         );
     }
 

@@ -702,6 +702,14 @@ pub trait GitRepo: Send + Sync {
     /// names no commit.
     fn divergence(&self, from: &str, to: &str) -> Option<(usize, usize)>;
 
+    /// The text value of git config `key`, such as `checkout.defaultRemote`.
+    ///
+    /// The repository's own setting answers ahead of the user's and the
+    /// system's, and the section and variable of `key` match in any case, as
+    /// in git. `None` when no config file sets `key`, or its value is not
+    /// UTF-8.
+    fn config_string(&self, key: &str) -> Option<String>;
+
     /// Added and deleted lines per changed file, on each side of the index.
     ///
     /// The sides split as [`Self::hunk_tallies`] splits them. An untracked
@@ -963,7 +971,7 @@ pub trait GitRepo: Send + Sync {
     /// Create local branch `name` at the tip of remote-tracking branch
     /// `upstream`, tracking it, and check the new branch out.
     ///
-    /// This is git's checkout of a name that only one remote holds. Local
+    /// This is git's checkout of a branch name that only remotes hold. Local
     /// modifications refuse it as they refuse [`Self::checkout_ref`], and the
     /// working tree moves before the branch exists, so a refusal leaves no
     /// branch behind.
