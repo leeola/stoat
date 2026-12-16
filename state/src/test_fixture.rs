@@ -25,6 +25,8 @@ use crate::{
     keymap_state::StoatKeymapState,
     term_screen::TermScreen,
     term_session::TermSession,
+    ui::ApcBatch,
+    window::WindowId,
 };
 use crossterm::event::{Event, KeyModifiers, MouseEvent, MouseEventKind};
 use lsp_types::{
@@ -46,6 +48,24 @@ pub fn drain_apc(rx: &mut UnboundedReceiver<Vec<u8>>) -> Vec<command::Command> {
     let mut cmds = Vec::new();
     while let Ok(batch) = rx.try_recv() {
         cmds.extend(command::decode_stream(&batch));
+    }
+    cmds
+}
+
+/// Drain every batch queued on the Extended Windows' APC channel and decode
+/// the batches of `window`, in order, into one command list.
+///
+/// The batches of other windows are drained and dropped, so the channel is
+/// empty afterwards, as [`drain_apc`] leaves the main one.
+pub fn drain_apc_window(
+    rx: &mut UnboundedReceiver<ApcBatch>,
+    window: WindowId,
+) -> Vec<command::Command> {
+    let mut cmds = Vec::new();
+    while let Ok(batch) = rx.try_recv() {
+        if batch.window == window {
+            cmds.extend(command::decode_stream(&batch.bytes));
+        }
     }
     cmds
 }

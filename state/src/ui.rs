@@ -22,6 +22,7 @@ use crate::{
     tty,
     undercurl::UndercurlStamp,
     vt_input,
+    window::{MAIN_WINDOW, WindowId},
 };
 use crossterm::{
     cursor::Show,
@@ -243,6 +244,80 @@ pub struct UiChannels {
     /// input-to-flush span ends on the clock it starts on.
     #[cfg(feature = "perf")]
     pub clock: Executor,
+}
+
+/// One APC batch bound for an Extended Window's terminal.
+///
+/// The main window's batches go out as bare bytes, so only a batch on the
+/// Extended Windows' channel carries its window beside it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ApcBatch {
+    pub window: WindowId,
+    pub bytes: Vec<u8>,
+}
+
+/// The error of an APC send that no terminal will receive.
+///
+/// The window's channel has closed, or the window is an Extended Window and no
+/// channel for those is installed.
+#[derive(Debug, PartialEq, Eq)]
+pub struct ApcClosed;
+
+/// The app's end of the APC channels, stamped with the window its batches
+/// belong to.
+///
+/// A clone keeps the window it was cloned under. That is what lets a job that
+/// ends late, such as a page fill on the blocking pool, still reach its window
+/// after the run loop has moved on to another.
+///
+/// The main window's batches ride the bare-bytes channel the UI thread drains
+/// after each frame, which the clipboard host shares. An Extended Window's ride
+/// a second channel as [`ApcBatch`]. Nothing orders one window's batches
+/// against another's, since each window's stream feeds a terminal of its own.
+#[derive(Clone)]
+pub struct ApcSender {
+    main: UnboundedSender<Vec<u8>>,
+    pub(crate) extended: Option<UnboundedSender<ApcBatch>>,
+    /// The window whose terminal [`Self::send`] reaches.
+    pub window: WindowId,
+}
+
+impl ApcSender {
+    /// A sender stamped with the main window, with no channel for Extended
+    /// Windows yet.
+    pub fn new(main: UnboundedSender<Vec<u8>>) -> Self {
+        Self {
+            main,
+            extended: None,
+            window: MAIN_WINDOW,
+        }
+    }
+
+    /// Queues `bytes` for the terminal of [`Self::window`].
+    ///
+    /// Fails when that window's channel has closed, and for an Extended Window
+    /// when no channel for those is installed.
+    pub fn send(&self, bytes: Vec<u8>) -> Result<(), ApcClosed> {
+        if self.window == MAIN_WINDOW {
+            return self.main.send(bytes).map_err(|_| ApcClosed);
+        }
+
+        let extended = self.extended.as_ref().ok_or(ApcClosed)?;
+        extended
+            .send(ApcBatch {
+                window: self.window,
+                bytes,
+            })
+            .map_err(|_| ApcClosed)
+    }
+
+    /// A clone of this sender stamped with `window`.
+    pub fn to(&self, window: WindowId) -> Self {
+        Self {
+            window,
+            ..self.clone()
+        }
+    }
 }
 
 /// What a stoatty states about itself in its ident reply, the part the app
@@ -1929,5 +2004,74 @@ mod tests {
         };
 
         assert_eq!(cell_pixels_from_winsize(&ws), Some((8, 16)));
+    }
+
+    /// Everything queued on `rx`, in order.
+    fn drained<T>(rx: &mut UnboundedReceiver<T>) -> Vec<T> {
+        std::iter::from_fn(|| rx.try_recv().ok()).collect()
+    }
+
+    /// A main-window sender over `main` that also holds `extended`.
+    fn with_extended(
+        main: UnboundedSender<Vec<u8>>,
+        extended: UnboundedSender<ApcBatch>,
+    ) -> ApcSender {
+        ApcSender {
+            extended: Some(extended),
+            ..ApcSender::new(main)
+        }
+    }
+
+    /// The main window's bytes go out bare on the main channel, and another
+    /// window's go on the extended channel with that window beside them.
+    #[test]
+    fn a_sender_routes_its_bytes_by_window() {
+        let (main_tx, mut main_rx) = tokio::sync::mpsc::unbounded_channel();
+        let (extended_tx, mut extended_rx) = tokio::sync::mpsc::unbounded_channel();
+        let sender = with_extended(main_tx, extended_tx);
+
+        sender
+            .send(b"a".to_vec())
+            .expect("the main channel is open");
+        sender
+            .to(WindowId(2))
+            .send(b"b".to_vec())
+            .expect("the extended channel is open");
+
+        assert_eq!(
+            (drained(&mut main_rx), drained(&mut extended_rx)),
+            (
+                vec![b"a".to_vec()],
+                vec![ApcBatch {
+                    window: WindowId(2),
+                    bytes: b"b".to_vec(),
+                }],
+            ),
+        );
+    }
+
+    /// Without an extended channel a window other than main has nowhere to
+    /// send, and nothing lands on the main channel in its place.
+    #[test]
+    fn a_sender_with_no_extended_end_refuses_window_bytes() {
+        let (main_tx, mut main_rx) = tokio::sync::mpsc::unbounded_channel();
+
+        let sent = ApcSender::new(main_tx).to(WindowId(2)).send(vec![1]);
+
+        assert_eq!((sent, drained(&mut main_rx)), (Err(ApcClosed), Vec::new()));
+    }
+
+    /// A send fails once the receiver of its window's channel is gone, which is
+    /// what stops a pool job from rendering pages no terminal will read.
+    #[test]
+    fn a_sender_refuses_bytes_once_its_channel_closes() {
+        let (main_tx, _) = tokio::sync::mpsc::unbounded_channel();
+        let (extended_tx, _) = tokio::sync::mpsc::unbounded_channel();
+        let sender = with_extended(main_tx, extended_tx);
+
+        assert_eq!(
+            [sender.send(vec![1]), sender.to(WindowId(2)).send(vec![2])],
+            [Err(ApcClosed), Err(ApcClosed)],
+        );
     }
 }

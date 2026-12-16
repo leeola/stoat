@@ -53,6 +53,7 @@ use stoat_state::{
     pool_state::{HeldStackPage, PaintedSelection, PoolOwner, TerminalPage, WindowPage},
     review_session::DiffDocument,
     term_session::{TermId, TermSession},
+    window::MAIN_WINDOW,
     workspace::{Workspace, diff},
 };
 use stoat_widgets::{
@@ -194,25 +195,29 @@ pub fn emit_apc_scene(stoat: &mut Stoat) {
     }
 }
 
-/// Push the active theme's colors to the hosting terminal as its defaults.
+/// Push the active theme's colors to every window's terminal as its defaults.
 ///
 /// Normalized cells cover the grid, but the terminal resolves its own
 /// defaults wherever no cell reaches, so without this the window gutter past
-/// the grid keeps showing the host's theme. Sent once a listener is
-/// confirmed and on every theme switch after that. A no-op until
+/// the grid keeps showing the host's theme. Each window's terminal resolves
+/// its own, so every window in [`Stoat::windows`] gets a copy. Sent once a
+/// listener is confirmed and on every theme switch after that. A no-op until
 /// [`Stoat::stoatty`] confirms one, and when the theme defines neither color
 /// as RGB.
 ///
 /// Paired with [`emit_reset_default_colors`], which gates the same way
 /// so a session that never colored the host never uncolors it either.
 pub fn emit_theme_default_colors(stoat: &Stoat) {
-    let Some(apc_tx) = stoat.apc_tx.clone().filter(|_| stoat.stoatty) else {
+    let Some(apc_tx) = stoat.apc_tx.as_ref().filter(|_| stoat.stoatty) else {
         return;
     };
 
     let out = osc_default_colors(&stoat.theme);
-    if !out.is_empty() {
-        let _ = apc_tx.send(out);
+    if out.is_empty() {
+        return;
+    }
+    for window in stoat.windows.iter() {
+        let _ = apc_tx.to(window.id).send(out.clone());
     }
 }
 
@@ -226,7 +231,12 @@ pub fn emit_theme_default_colors(stoat: &Stoat) {
 /// A no-op until [`Stoat::stoatty`] confirms a listener, which is what keeps
 /// it paired with [`emit_theme_default_colors`].
 pub fn emit_reset_default_colors(stoat: &Stoat) {
-    let Some(apc_tx) = stoat.apc_tx.clone().filter(|_| stoat.stoatty) else {
+    let Some(apc_tx) = stoat
+        .apc_tx
+        .as_ref()
+        .filter(|_| stoat.stoatty)
+        .map(|tx| tx.to(MAIN_WINDOW))
+    else {
         return;
     };
     let _ = apc_tx.send(OSC_RESET_DEFAULT_COLORS.to_vec());
@@ -239,7 +249,12 @@ pub fn emit_reset_default_colors(stoat: &Stoat) {
 /// frame-seam emitters this carries no state to reconcile. Each call reports
 /// one save, and the terminal reads the file itself.
 pub fn emit_config_reload(stoat: &Stoat) {
-    let Some(apc_tx) = stoat.apc_tx.clone().filter(|_| stoat.stoatty) else {
+    let Some(apc_tx) = stoat
+        .apc_tx
+        .as_ref()
+        .filter(|_| stoat.stoatty)
+        .map(|tx| tx.to(MAIN_WINDOW))
+    else {
         return;
     };
 
@@ -266,7 +281,12 @@ pub fn emit_config_reload(stoat: &Stoat) {
 /// other terminal the combo never reaches stoat at all and that terminal
 /// keeps its own font zoom.
 pub fn emit_zoom_capture(stoat: &Stoat, on: bool) {
-    let Some(apc_tx) = stoat.apc_tx.clone().filter(|_| stoat.stoatty) else {
+    let Some(apc_tx) = stoat
+        .apc_tx
+        .as_ref()
+        .filter(|_| stoat.stoatty)
+        .map(|tx| tx.to(MAIN_WINDOW))
+    else {
         return;
     };
 
@@ -304,7 +324,7 @@ pub fn sync_zoom_claim(stoat: &mut Stoat) {
 /// stoat. Sending is unconditional here, so the caller decides whether a
 /// terminal is listening and reports it otherwise.
 pub fn emit_font_step(stoat: &Stoat, delta: i32) {
-    let Some(apc_tx) = stoat.apc_tx.clone() else {
+    let Some(apc_tx) = stoat.apc_tx.as_ref().map(|tx| tx.to(MAIN_WINDOW)) else {
         return;
     };
 
@@ -322,7 +342,7 @@ pub fn emit_font_step(stoat: &Stoat, delta: i32) {
 /// before [`emit_smooth_scroll`], so a window exists before its pool
 /// content ships. An unchanged set sends nothing.
 pub fn emit_windows(stoat: &mut Stoat) {
-    let Some(apc_tx) = stoat.apc_tx.clone() else {
+    let Some(apc_tx) = stoat.apc_tx.as_ref().map(|tx| tx.to(MAIN_WINDOW)) else {
         return;
     };
 

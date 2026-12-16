@@ -71,8 +71,8 @@ use crate::{
     theme::PanelRole,
     theme_colors::{self, ResolvedChrome},
     theme_pool::{ThemePool, VscodeSource},
-    ui::{FrameBatchesHold, StoattyPeer},
-    window::Windows,
+    ui::{ApcBatch, ApcSender, FrameBatchesHold, StoattyPeer},
+    window::{MAIN_WINDOW, Windows},
     workspace::{ParseRestyle, Workspace, WorkspaceId, WorkspaceUid, diff::PendingChangedFileJump},
     workspace_picker::WorkspacePicker,
 };
@@ -2461,13 +2461,18 @@ pub struct Stoat {
     /// [`Self::set_version_info`]. Defaults to "unknown" so tests are
     /// deterministic without a build stamp.
     pub version_info: &'static str,
-    /// Ordered, non-dropping channel carrying stoatty APC byte batches from
-    /// the app loop to the UI thread, written to stdout right after each
-    /// rendered frame. Separate from the latest-wins render watch because
-    /// `fill` page content must not be coalesced or dropped. `None` until
-    /// [`Self::set_apc_tx`] installs it, which startup does after construction
-    /// and a test need not do at all.
-    pub apc_tx: Option<UnboundedSender<Vec<u8>>>,
+    /// Ordered, non-dropping sender of stoatty APC byte batches, stamped with
+    /// the window they belong to.
+    ///
+    /// The main window's batches reach the UI thread, which writes them to
+    /// stdout right after each rendered frame. Separate from the latest-wins
+    /// render watch because `fill` page content must not be coalesced or
+    /// dropped. `None` until [`Self::set_apc_tx`] installs it, which startup
+    /// does after construction and a test need not do at all.
+    ///
+    /// An Extended Window's batches go nowhere until
+    /// [`Self::set_window_apc_tx`] installs their channel.
+    pub apc_tx: Option<ApcSender>,
     /// The hold on the APC batches of the frame that [`Self::run`] publishes,
     /// from the publish until the frame's emits end.
     ///
@@ -3240,11 +3245,26 @@ impl Stoat {
 
     /// Enable the stoatty smooth-scroll APC path.
     ///
-    /// `apc_tx` is the ordered channel the app loop pushes APC byte batches onto
-    /// for the UI thread to write after each frame. The bin layer calls this once
-    /// at startup, before [`Self::run`].
+    /// `apc_tx` is the ordered channel the app loop pushes the main window's APC
+    /// byte batches onto for the UI thread to write after each frame. The bin
+    /// layer calls this once at startup, before [`Self::run`].
+    ///
+    /// The installed sender is stamped with the main window, and keeps the
+    /// channel an earlier [`Self::set_window_apc_tx`] installed.
     pub fn set_apc_tx(&mut self, apc_tx: UnboundedSender<Vec<u8>>) {
-        self.apc_tx = Some(apc_tx);
+        let mut sender = ApcSender::new(apc_tx);
+        sender.extended = self.apc_tx.take().and_then(|installed| installed.extended);
+        self.apc_tx = Some(sender);
+    }
+
+    /// Install the channel an Extended Window's APC batches ride.
+    ///
+    /// The channel goes on the sender [`Self::set_apc_tx`] installed, so this
+    /// is called after it, and before it this does nothing.
+    pub fn set_window_apc_tx(&mut self, tx: UnboundedSender<ApcBatch>) {
+        if let Some(sender) = &mut self.apc_tx {
+            sender.extended = Some(tx);
+        }
     }
 
     /// Install the app's ends of the `:ssh` and `:mosh` passthrough plumbing.
@@ -7694,9 +7714,11 @@ pub fn raise_detached_window(stoat: &Stoat, pane: PaneId) {
     if let Placement::Window(window) = &stoat.active_workspace().panes.pane(pane).placement
         && let Some(tx) = &stoat.apc_tx
     {
-        let _ = tx.send(command::encode_window_focus(&command::WindowFocusCommand {
-            window: *window,
-        }));
+        let _ =
+            tx.to(MAIN_WINDOW)
+                .send(command::encode_window_focus(&command::WindowFocusCommand {
+                    window: *window,
+                }));
     }
 }
 

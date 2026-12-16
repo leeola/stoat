@@ -5,10 +5,13 @@ use stoat::{
     apc_emit::{
         FILL_DECORATIONS_PROTOCOL, LANE_PROTOCOL, RESIDENT_POOL_PROTOCOL, composited_pages,
         composited_stacks, diff_changes_pool_panes, editor_pool_panes, emit_apc_scene,
-        emit_reset_default_colors, emit_smooth_scroll, emit_windows, render_terminal_page,
-        resident_pool_rects, subtract_rect, terminal_pool_panes,
+        emit_config_reload, emit_font_step, emit_reset_default_colors, emit_smooth_scroll,
+        emit_theme_default_colors, emit_windows, emit_zoom_capture, osc_default_colors,
+        render_terminal_page, resident_pool_rects, subtract_rect, terminal_pool_panes,
     },
-    app::{MessageKind, ModalKind, Stoat, modal_split_share, modal_zoom_steps},
+    app::{
+        MessageKind, ModalKind, Stoat, modal_split_share, modal_zoom_steps, raise_detached_window,
+    },
     badge::{Anchor as BadgeAnchor, Badge, BadgeSource, BadgeState},
     cursor_motion, debounce, diff_changes,
     display_map::{GutterNumbering, InlayKind},
@@ -19,6 +22,7 @@ use stoat::{
     render::TypeScale,
     term_session::TermId,
     test_fixture::fake_term_session,
+    ui::ApcBatch,
     window::MAIN_WINDOW_NAME,
     workspace::{Workspace, diff},
 };
@@ -10817,6 +10821,113 @@ fn quitting_hands_the_terminal_its_own_defaults_back() {
         sent,
         b"\x1b]110\x1b\\\x1b]111\x1b\\".to_vec(),
         "OSC 110 and 111 undo the defaults the session overrode",
+    );
+}
+
+/// The theme's default colors go to the terminal of every window, since each
+/// terminal resolves its own defaults.
+#[test]
+fn the_theme_colors_go_to_every_window() {
+    let mut h = stoat::test_harness::TestHarness::default();
+    let (main_tx, mut main_rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
+    let (window_tx, mut window_rx) = tokio::sync::mpsc::unbounded_channel::<ApcBatch>();
+    h.stoat.set_apc_tx(main_tx);
+    h.stoat.set_window_apc_tx(window_tx);
+    let w2 = h.stoat.windows.open("w2".to_owned());
+
+    emit_theme_default_colors(&h.stoat);
+
+    let colors = osc_default_colors(&h.stoat.theme);
+    assert_eq!(
+        (
+            std::iter::from_fn(|| main_rx.try_recv().ok()).collect::<Vec<_>>(),
+            std::iter::from_fn(|| window_rx.try_recv().ok()).collect::<Vec<_>>(),
+        ),
+        (
+            vec![colors.clone()],
+            vec![ApcBatch {
+                window: w2,
+                bytes: colors,
+            }],
+        ),
+    );
+}
+
+/// A main channel installed again keeps the window channel installed before
+/// it, so an Extended Window's batches still reach its terminal.
+#[test]
+fn a_main_channel_installed_again_keeps_the_window_channel() {
+    let mut h = stoat::test_harness::TestHarness::default();
+    let (main_tx, _main_rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
+    let (window_tx, mut window_rx) = tokio::sync::mpsc::unbounded_channel::<ApcBatch>();
+    h.stoat.set_apc_tx(main_tx.clone());
+    h.stoat.set_window_apc_tx(window_tx);
+    h.stoat.set_apc_tx(main_tx);
+    let w2 = h.stoat.windows.open("w2".to_owned());
+
+    emit_theme_default_colors(&h.stoat);
+
+    assert_eq!(
+        std::iter::from_fn(|| window_rx.try_recv().ok()).collect::<Vec<_>>(),
+        vec![ApcBatch {
+            window: w2,
+            bytes: osc_default_colors(&h.stoat.theme),
+        }],
+    );
+}
+
+/// The commands addressed to the process rather than to one window reach the
+/// main window's terminal, whatever window the sender carries.
+#[test]
+fn process_commands_go_to_the_main_window() {
+    let mut h = stoat::test_harness::TestHarness::default();
+    let (main_tx, mut main_rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
+    let (window_tx, mut window_rx) = tokio::sync::mpsc::unbounded_channel::<ApcBatch>();
+    h.stoat.set_apc_tx(main_tx);
+    h.stoat.set_window_apc_tx(window_tx);
+    let w2 = h.stoat.windows.open("w2".to_owned());
+    h.stoat.apc_tx = h.stoat.apc_tx.take().map(|tx| tx.to(w2));
+    h.stoat.aux_windows.insert(7, (10, 4));
+    let pane = h.stoat.active_workspace().panes.focus();
+
+    emit_reset_default_colors(&h.stoat);
+    emit_config_reload(&h.stoat);
+    emit_zoom_capture(&h.stoat, true);
+    emit_font_step(&h.stoat, 1);
+    emit_windows(&mut h.stoat);
+    h.stoat
+        .active_workspace_mut()
+        .panes
+        .pane_mut(pane)
+        .placement = Placement::Window(5);
+    raise_detached_window(&h.stoat, pane);
+
+    let encoded = |encode: &dyn Fn(&mut Vec<u8>)| {
+        let mut out = Vec::new();
+        encode(&mut out);
+        out
+    };
+    assert_eq!(
+        (
+            std::iter::from_fn(|| main_rx.try_recv().ok()).collect::<Vec<_>>(),
+            std::iter::from_fn(|| window_rx.try_recv().ok()).collect::<Vec<_>>(),
+        ),
+        (
+            vec![
+                b"\x1b]110\x1b\\\x1b]111\x1b\\".to_vec(),
+                encoded(&command::encode_config_reload_into),
+                encoded(&|out| command::encode_zoom_capture_into(out, true, true)),
+                encoded(&|out| command::encode_font_step_into(out, 1)),
+                encoded(&|out| {
+                    command::encode_window_close_into(
+                        out,
+                        &command::WindowCloseCommand { window: 7 },
+                    )
+                }),
+                command::encode_window_focus(&command::WindowFocusCommand { window: 5 }),
+            ],
+            Vec::new(),
+        ),
     );
 }
 

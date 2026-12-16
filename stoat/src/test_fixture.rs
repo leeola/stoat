@@ -27,9 +27,9 @@ use stoat_action::{OpenFile, OpenFileFinder};
 use stoat_config::MinimapMode;
 pub use stoat_state::test_fixture::{
     action, apply_minimap, column_rules, command_palette, commit_picker, commit_preview,
-    completion_request, corner_badge, diag, diff_changes, diff_rows, drain_apc, fake_term_session,
-    field, flat_symbol, image_emit, lsp_semantic_tokens, lsp_util, mark, marked_rows,
-    minimap_declarations, mouse_event, picker, rail_mark, render_completion,
+    completion_request, corner_badge, diag, diff_changes, diff_rows, drain_apc, drain_apc_window,
+    fake_term_session, field, flat_symbol, image_emit, lsp_semantic_tokens, lsp_util, mark,
+    marked_rows, minimap_declarations, mouse_event, picker, rail_mark, render_completion,
     render_conflict_view_grid, render_job_glance, render_job_list, resolved, row_rules,
     smooth_scroll, table, user_command_run, watched_files_registration, workspace_diff,
 };
