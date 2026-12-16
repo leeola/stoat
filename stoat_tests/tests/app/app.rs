@@ -20225,6 +20225,34 @@ fn an_attach_forgets_every_extended_window() {
     );
 }
 
+/// The window socket stays with the terminal that left, so a stoatty that
+/// attaches and identifies at the window protocol still opens no Extended
+/// Window.
+#[test]
+fn an_attach_leaves_extended_windows_off_when_stoatty_identifies_again() {
+    let mut h = stoat::test_harness::TestHarness::with_size(80, 24);
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
+    h.stoat.set_apc_tx(tx);
+    install_passthrough(&mut h.stoat);
+    h.stoat.stoatty_protocol = stoatty_protocol::PROTOCOL_VERSION;
+    h.stoat.window_ipc_connected = true;
+    let recorded = h.stoat.extended_windows_on();
+
+    ssh_session::terminal_replaced(&mut h.stoat);
+    h.stoat
+        .handle_stoatty_present(Some(peer(stoatty_protocol::PROTOCOL_VERSION)));
+
+    assert_eq!(
+        (
+            recorded,
+            h.stoat.stoatty,
+            h.stoat.extended_windows_on(),
+            window_new_outcome(&mut h, None)
+        ),
+        (true, true, false, (1, Some("needs stoatty".to_owned()))),
+    );
+}
+
 /// A remote owns the screen, so the client that got replaced is that
 /// session's, not this one's. This process declared nothing to retire.
 #[test]

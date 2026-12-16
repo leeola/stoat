@@ -178,6 +178,11 @@ pub fn connect(
 /// fresh session starts with, the UI thread re-enters the alternate screen, and
 /// the input thread identifies the new terminal.
 ///
+/// The window socket stays with the terminal that left, so Extended Windows,
+/// pane detaching and the pixel reports of presses in pools all stay off after
+/// an attach. A running process has no way to learn the socket of the terminal
+/// that attached.
+///
 /// No effect while a remote owns the screen. That session's own client is what
 /// was replaced, and this process is a byte pipe with nothing declared.
 ///
@@ -198,6 +203,11 @@ pub fn terminal_replaced(stoat: &mut Stoat) -> UpdateEffect {
     stoat.stoatty = false;
     stoat.stoatty_protocol = 0;
     stoat.terminal_reported = false;
+    // The window socket belongs to the terminal that left.
+    // FIXME: A stoatty that attaches cannot hand this process its window socket,
+    // so Extended Windows and everything else on the socket stay off after an
+    // attach.
+    stoat.window_ipc_connected = false;
 
     if let Some(link) = &stoat.passthrough_link {
         let _ = link.ui_tx.send(UiControl::Resume);
