@@ -93,7 +93,7 @@ use stoat_action::{
     Action, ActionKind, AutoReload, AutoReloadConfig, DiffFiles, Dump, FocusPane, GitAdd,
     GitCheckout, GitLs, GitMerge, GitRebase, GitReset, GitReview, GitStashPush, GotoTab, Mosh,
     NewWindow, Notify, OpenBuffer, OpenConfig, OpenFile, OpenLogs, OpenReviewAgentEdits, RenameTab,
-    RenameWorkspace, Review, Run, SetCwd, SetTheme, SortData, Ssh, WalkthroughOpen,
+    RenameWindow, RenameWorkspace, Review, Run, SetCwd, SetTheme, SortData, Ssh, WalkthroughOpen,
 };
 use stoat_text::BufferId;
 pub use terminal::respawn_terminal_panes;
@@ -339,6 +339,13 @@ pub fn dispatch(stoat: &mut Stoat, action: &dyn Action) -> UpdateEffect {
             window::new_window(stoat, new.name.as_deref())
         },
         ActionKind::CloseWindow => window::close_window(stoat),
+        ActionKind::RenameWindow => {
+            let rename = action
+                .as_any()
+                .downcast_ref::<RenameWindow>()
+                .expect("RenameWindow action downcast");
+            window::rename_window(stoat, &rename.name)
+        },
         ActionKind::OpenFile => {
             let open = action
                 .as_any()

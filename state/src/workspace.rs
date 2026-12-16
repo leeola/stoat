@@ -935,6 +935,28 @@ impl Workspace {
         }
     }
 
+    /// Move everything the workspace keeps under the window name `from` to
+    /// the name `to`.
+    ///
+    /// The window's parked layout, the seat while its layout is seated, and
+    /// each dock that stands in the window follow the window to its new name.
+    ///
+    /// A layout already parked under `to` is replaced and its panes are lost,
+    /// so a caller renames only to a name no layout is parked under.
+    pub fn rename_window(&mut self, from: &str, to: &str) {
+        if matches!(&self.seat, LayoutSlot::Window(name) if name == from) {
+            self.seat = LayoutSlot::Window(to.to_owned());
+        }
+        if let Some(tree) = self.window_layouts.remove(from) {
+            self.window_layouts.insert(to.to_owned(), tree);
+        }
+        for dock in self.docks.values_mut() {
+            if dock.window == from {
+                dock.window = to.to_owned();
+            }
+        }
+    }
+
     /// The pane tree of tab `idx`, or `None` past the last tab.
     ///
     /// The answer is the same whichever window's layout is seated, so a reader

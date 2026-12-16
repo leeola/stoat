@@ -88,7 +88,7 @@ use stoat::{
     window::{MAIN_WINDOW, MAIN_WINDOW_NAME, WindowId},
     workspace::{LayoutSlot, Workspace, WorkspaceId, WorkspaceUid, diff::DiffBase},
 };
-use stoat_action::{CloseWindow, NewWindow, OpenFile};
+use stoat_action::{CloseWindow, NewWindow, OpenFile, RenameWindow};
 use stoat_config::{LineNumbers, MinimapMode, RepeatButton, Settings};
 use stoat_text::{Bias, Point, SelectionGoal};
 use stoatty_protocol::{
@@ -663,6 +663,124 @@ fn closing_a_window_from_another_window_tells_stoatty_on_the_main_stream() {
             window_closes(&mut main_rx),
         ),
         (true, 2, w3, w3, vec![WindowCloseCommand { window: 1 }])
+    );
+}
+
+/// Dispatch one `:window-name` and return the status message it leaves behind.
+fn window_name_outcome(h: &mut stoat::test_harness::TestHarness, name: &str) -> Option<String> {
+    action_handlers::dispatch(
+        &mut h.stoat,
+        &RenameWindow {
+            name: name.to_owned(),
+        },
+    );
+    h.stoat.pending_message.clone()
+}
+
+/// The names of the open windows, in Window order.
+fn window_names(stoat: &Stoat) -> Vec<&str> {
+    stoat
+        .windows
+        .iter()
+        .map(|window| window.name.as_str())
+        .collect()
+}
+
+/// Park a layout under the window name `name` in workspace `ws`, as a window
+/// of that name leaves one once the main window's layout is seated again.
+fn park_window_layout(h: &mut stoat::test_harness::TestHarness, ws: WorkspaceId, name: &str) {
+    let executor = h.stoat.executor.clone();
+    let workspace = &mut h.stoat.workspaces[ws];
+    workspace.seat_layout(LayoutSlot::Window(name.to_owned()), &executor);
+    workspace.seat_layout(LayoutSlot::Main, &executor);
+}
+
+/// The focused window takes the trimmed name, and each loaded workspace keeps
+/// the window's layout under it, seated or parked.
+#[test]
+fn window_name_renames_the_focused_window_in_every_loaded_workspace() {
+    let mut h = stoat::test_harness::TestHarness::with_size(80, 24);
+    let w = h.open_window("w2", 40, 10);
+    let other = h.create_workspace();
+    park_window_layout(&mut h, other, "w2");
+    h.stoat.focus_window(w);
+
+    let message = window_name_outcome(&mut h, " left ");
+
+    assert_eq!(
+        (
+            window_names(&h.stoat),
+            h.stoat.active_workspace().seat.clone(),
+            h.stoat.workspaces[other]
+                .window_layouts
+                .keys()
+                .cloned()
+                .collect::<Vec<_>>(),
+            message,
+        ),
+        (
+            vec!["main", "left"],
+            LayoutSlot::Window("left".into()),
+            vec!["left".to_owned()],
+            None,
+        )
+    );
+}
+
+/// Each refusal reports why and leaves every window's name as it was. A name
+/// is in use while a window has it or a workspace parks a layout under it.
+#[test]
+fn window_name_refusals_change_no_name() {
+    let mut h = stoat::test_harness::TestHarness::with_size(80, 24);
+    let w = h.open_window("w2", 40, 10);
+    h.open_window("dash", 40, 10);
+    let other = h.create_workspace();
+    park_window_layout(&mut h, other, "old");
+
+    let mut messages = vec![window_name_outcome(&mut h, "x")];
+    h.stoat.focus_window(w);
+    for name in ["  ", "main", "dash", "old"] {
+        messages.push(window_name_outcome(&mut h, name));
+    }
+
+    assert_eq!(
+        (messages, window_names(&h.stoat)),
+        (
+            [
+                "the main window keeps its name",
+                "window name is empty",
+                "window main exists",
+                "window dash exists",
+                "window old exists",
+            ]
+            .map(|message| Some(message.to_owned()))
+            .to_vec(),
+            vec!["main", "w2", "dash"],
+        )
+    );
+}
+
+#[test]
+fn window_name_to_the_window_s_own_name_reports_nothing() {
+    let mut h = stoat::test_harness::TestHarness::with_size(80, 24);
+    let w = h.open_window("w2", 40, 10);
+    h.stoat.focus_window(w);
+
+    let message = window_name_outcome(&mut h, "w2");
+
+    assert_eq!(
+        (window_names(&h.stoat), message),
+        (vec!["main", "w2"], None)
+    );
+}
+
+#[test]
+fn window_name_without_stoatty_reports() {
+    let mut h = stoat::test_harness::TestHarness::default();
+
+    assert_eq!(
+        window_name_outcome(&mut h, "left"),
+        Some("needs stoatty".to_owned())
     );
 }
 

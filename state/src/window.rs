@@ -4,6 +4,7 @@
 //! Extended Window with a layout of its own.
 
 use crate::surface::Surface;
+use std::mem;
 
 /// The id a window carries on the wire.
 ///
@@ -82,6 +83,22 @@ impl Windows {
         }
         let index = self.index_of(id)?;
         Some(self.list.remove(index))
+    }
+
+    /// Renames the window `id` to `name` and returns the name it had.
+    ///
+    /// Returns `None` and changes nothing for the main window, for an id the
+    /// registry does not hold, and when another window has `name`. The main
+    /// window's name is the fixed key its layout and docks are kept under, so
+    /// it does not change.
+    pub fn rename(&mut self, id: WindowId, name: String) -> Option<String> {
+        let taken = self.by_name(&name).is_some_and(|other| other != id);
+        if id == MAIN_WINDOW || taken {
+            return None;
+        }
+
+        let window = self.get_mut(id)?;
+        Some(mem::replace(&mut window.name, name))
     }
 
     pub fn get(&self, id: WindowId) -> Option<&Window> {
@@ -248,6 +265,41 @@ mod tests {
                 windows.prev(a),
             ],
             [None, Some(a), None, Some(MAIN_WINDOW)],
+        );
+    }
+
+    /// A window's own name is in use by no other window, so a rename to it
+    /// answers that name.
+    #[test]
+    fn rename_answers_the_previous_name_and_refuses_main_and_a_name_in_use() {
+        let (mut windows, [a, b]) = with_windows(["w2", "w3"]);
+
+        assert_eq!(
+            (
+                [
+                    windows.rename(a, "left".into()),
+                    windows.rename(MAIN_WINDOW, "x".into()),
+                    windows.rename(b, "left".into()),
+                    windows.rename(b, "main".into()),
+                    windows.rename(b, "w3".into()),
+                    windows.rename(WindowId(99), "y".into()),
+                ],
+                windows
+                    .iter()
+                    .map(|window| window.name.as_str())
+                    .collect::<Vec<_>>(),
+            ),
+            (
+                [
+                    Some("w2".to_owned()),
+                    None,
+                    None,
+                    None,
+                    Some("w3".to_owned()),
+                    None
+                ],
+                vec!["main", "left", "w3"],
+            ),
         );
     }
 

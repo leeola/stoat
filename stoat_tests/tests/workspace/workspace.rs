@@ -533,6 +533,53 @@ fn seating_a_window_again_restores_its_layout() {
     );
 }
 
+/// A renamed window's parked layout, its seat and the docks that stand in it
+/// follow the window to its new name, and another window's seat and docks
+/// keep theirs.
+#[test]
+fn renaming_a_window_rekeys_its_layout_its_seat_and_its_docks() {
+    let mut h = TestHarness::with_size(80, 24);
+    let executor = h.stoat.executor.clone();
+    let ws = h.stoat.active_workspace_mut();
+    for window in ["w2", MAIN_WINDOW_NAME] {
+        ws.docks.insert(DockPanel {
+            view: View::Label("dock".into()),
+            side: DockSide::Left,
+            visibility: DockVisibility::Open { width: 20 },
+            default_width: 20,
+            window: window.to_owned(),
+            area: Default::default(),
+        });
+    }
+    let keys = |ws: &Workspace| ws.window_layouts.keys().cloned().collect::<Vec<String>>();
+
+    ws.seat_layout(w2(), &executor);
+    ws.seat_layout(LayoutSlot::Window("x".into()), &executor);
+    ws.rename_window("w2", "left");
+    let parked = (
+        ws.seat.clone(),
+        keys(ws),
+        ws.docks
+            .values()
+            .map(|dock| dock.window.clone())
+            .collect::<Vec<_>>(),
+    );
+    ws.seat_layout(LayoutSlot::Window("left".into()), &executor);
+    ws.rename_window("left", "dash");
+
+    assert_eq!(
+        (parked, (ws.seat.clone(), keys(ws))),
+        (
+            (
+                LayoutSlot::Window("x".into()),
+                vec!["left".to_owned()],
+                vec!["left".to_owned(), "main".to_owned()],
+            ),
+            (LayoutSlot::Window("dash".into()), vec!["x".to_owned()]),
+        )
+    );
+}
+
 /// The main window's layout parks in the active tab's slot and comes back
 /// from there, whichever tab is active.
 #[test]

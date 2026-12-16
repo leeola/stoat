@@ -47,3 +47,46 @@ pub(super) fn close_window(stoat: &mut Stoat) -> UpdateEffect {
     stoat.close_window(focused);
     UpdateEffect::Redraw
 }
+
+/// Rename the Extended Window that holds the focus to `name`, trimmed.
+///
+/// Refused with a status message unless stoatty can give a window a screen of
+/// its own, for a name that trims to nothing, while the main window holds the
+/// focus, and for a name in use. The main window keeps `main`, the fixed key
+/// its layout and docks are kept under. A name is in use while a window has
+/// it or while a loaded workspace parks a layout under it, since that layout
+/// belongs to the window of that name. A rename to the window's own name
+/// changes nothing and reports nothing.
+pub(super) fn rename_window(stoat: &mut Stoat, name: &str) -> UpdateEffect {
+    if !stoat.extended_windows_on() {
+        stoat.set_status("needs stoatty");
+        return UpdateEffect::Redraw;
+    }
+
+    let name = name.trim();
+    if name.is_empty() {
+        stoat.set_status("window name is empty");
+        return UpdateEffect::Redraw;
+    }
+
+    let focused = stoat.windows.focused;
+    if focused == MAIN_WINDOW {
+        stoat.set_status("the main window keeps its name");
+        return UpdateEffect::Redraw;
+    }
+    if stoat.windows.by_name(name) == Some(focused) {
+        return UpdateEffect::Redraw;
+    }
+
+    let parked = stoat
+        .workspaces
+        .values()
+        .any(|ws| ws.window_layouts.contains_key(name));
+    if stoat.windows.by_name(name).is_some() || parked {
+        stoat.set_status(format!("window {name} exists"));
+        return UpdateEffect::Redraw;
+    }
+
+    stoat.rename_window(focused, name.to_owned());
+    UpdateEffect::Redraw
+}

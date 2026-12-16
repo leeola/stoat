@@ -3882,6 +3882,29 @@ impl Stoat {
         true
     }
 
+    /// Rename the Extended Window `id` to `name`, and rekey what each loaded
+    /// workspace keeps under the window's name.
+    ///
+    /// Returns `false` and changes nothing for the main window, for an id the
+    /// registry does not hold, and for a name another window has. A layout
+    /// already parked under `name` in a workspace is replaced, so a caller
+    /// renames only to a name no workspace parks a layout under.
+    ///
+    /// See also:
+    /// - [`Windows::rename`] for the refusals.
+    /// - [`Workspace::rename_window`] for what follows the name.
+    pub fn rename_window(&mut self, id: WindowId, name: String) -> bool {
+        let Some(previous) = self.windows.rename(id, name.clone()) else {
+            return false;
+        };
+
+        // FIXME: The OS title of a renamed window keeps the name it opened with.
+        for ws in self.workspaces.values_mut() {
+            ws.rename_window(&previous, &name);
+        }
+        true
+    }
+
     /// The pixel widths of a Preview Scale cell and of a grid cell while the
     /// terminal draws the finder's preview at Preview Scale, or `None` while it
     /// draws the preview at the grid size.

@@ -56,6 +56,47 @@ define_action!(
     command_name = "window-close"
 );
 
+const RENAME_WINDOW_PARAMS: &[ParamDef] = &[ParamDef {
+    name: "name",
+    kind: ParamKind::String,
+    value_source: ValueSource::None,
+    required: true,
+    description: "new name of this window",
+}];
+
+define_action_def!(
+    RenameWindowDef,
+    "RenameWindow",
+    ActionKind::RenameWindow,
+    "rename this window",
+    "Give this OS window, the one that takes the keys, another name. The \
+     name shows in the window's chip in the bar, and each session keeps its \
+     layout for the window under it. The main window keeps the name main, \
+     and a name another window has is refused.",
+    ActionPriority::Common,
+    command_name = "window-name",
+    params = RENAME_WINDOW_PARAMS
+);
+
+#[derive(Debug)]
+pub struct RenameWindow {
+    pub name: String,
+}
+
+impl RenameWindow {
+    pub const DEF: &RenameWindowDef = &RenameWindowDef;
+}
+
+impl Action for RenameWindow {
+    fn def(&self) -> &'static dyn ActionDef {
+        Self::DEF
+    }
+
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -87,6 +128,27 @@ mod tests {
                 "CloseWindow",
                 0,
                 Some("window-close")
+            ),
+        );
+    }
+
+    #[test]
+    fn rename_window_def_metadata() {
+        assert_eq!(
+            (
+                RenameWindow {
+                    name: String::new()
+                }
+                .kind(),
+                RenameWindow::DEF.name(),
+                RenameWindow::DEF.params().len(),
+                RenameWindow::DEF.command_name(),
+            ),
+            (
+                ActionKind::RenameWindow,
+                "RenameWindow",
+                1,
+                Some("window-name")
             ),
         );
     }

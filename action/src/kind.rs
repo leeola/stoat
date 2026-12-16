@@ -64,6 +64,7 @@ action_kinds! {
     FloatToggle,
     NewWindow,
     CloseWindow,
+    RenameWindow,
     OpenFile,
     OpenConfig,
     ToggleMinimap,
