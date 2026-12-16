@@ -590,6 +590,7 @@ mod tests {
             GutterRow {
                 number: None,
                 height: 1,
+                text_rows: 1,
                 label: None,
             },
             numbered(2, 1),
@@ -737,6 +738,7 @@ mod tests {
         GutterRow {
             number: Some(number),
             height,
+            text_rows: height,
             label: None,
         }
     }

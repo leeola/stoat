@@ -6774,6 +6774,7 @@ fn goto_next_change_lands_on_the_gutter_row_after_an_insert_above() {
             .map(|number| GutterRow {
                 number: Some(number),
                 height: 1,
+                text_rows: 1,
                 label: None,
             })
             .collect();

@@ -163,8 +163,8 @@ pub struct Gutter<'a> {
 ///
 /// With [`Self::seam`] set, the hunk slot draws as a short top-aligned bar,
 /// since a deletion occupies no line of its own and marks the row that now
-/// sits below the removed content. A normal change fills the code row. The
-/// state slot always spans the line height.
+/// sits below the removed content. A normal change fills the line's
+/// [`GutterLine::text_rows`]. The state slot always spans the line height.
 #[derive(Clone, Copy)]
 pub struct GitMark {
     /// The bar color per slot, `None` for a slot that paints nothing on this
@@ -182,8 +182,16 @@ pub struct GutterLine {
     ///
     /// A label longer than [`Gutter::width_digits`] draws its last characters.
     pub label: Option<GutterLabel>,
-    /// Rows the line occupies: one, plus any inline-expansion rows beneath it.
+    /// Rows the line occupies, its text rows and then any inline-expansion
+    /// rows beneath them.
     pub height: u16,
+    /// The leading rows of [`Self::height`] that show the line's own text,
+    /// which are its first row and its soft-wrap rows.
+    ///
+    /// A [`GitMark`]'s hunk bar spans them, since a change marks the whole
+    /// line. The rows below them belong to blocks under the line, so the bar
+    /// leaves them unmarked.
+    pub text_rows: u16,
     /// Git-diff mark, or `None` for an unchanged line.
     pub git: Option<GitMark>,
     /// The diagnostic drawn in the icon cell of the line's first row, or
@@ -229,6 +237,9 @@ pub struct GutterLine {
 pub struct GutterRow {
     pub number: Option<u32>,
     pub height: u16,
+    /// The leading rows of [`Self::height`] that show the line's own text. See
+    /// [`GutterLine::text_rows`].
+    pub text_rows: u16,
     /// The text the row draws in place of its number. See
     /// [`GutterLine::label`].
     pub label: Option<GutterLabel>,
@@ -528,7 +539,7 @@ impl Gutter<'_> {
                     let height = match slot {
                         1 => cells::span_sixteenths(line.height),
                         _ if git.seam => 6,
-                        _ => 16,
+                        _ => cells::span_sixteenths(line.text_rows),
                     };
                     bars.push(
                         area,
@@ -923,6 +934,7 @@ mod tests {
             number,
             label: None,
             height: 1,
+            text_rows: 1,
             git,
             diagnostic,
             sign: None,
@@ -1594,20 +1606,23 @@ mod tests {
         );
     }
 
+    /// A line of two text rows over a block row takes a hunk bar down its text
+    /// rows and a state bar down all three.
     #[test]
     fn the_state_lane_spans_the_line_height() {
         let lines = [GutterLine {
-            height: 2,
+            height: 3,
+            text_rows: 2,
             ..line(1, marks([Some(GREEN), Some(GRAY)], false), error())
         }];
-        let scene = emit(&config(&lines), 2);
+        let scene = emit(&config(&lines), 3);
 
         assert!(
-            contains(&scene, &bar(0, 0, 6, 16, GREEN)),
-            "the hunk bar marks only the code row"
+            contains(&scene, &bar(0, 0, 6, 32, GREEN)),
+            "the hunk bar should span the line's text rows"
         );
         assert!(
-            contains(&scene, &bar(7, 0, 6, 32, GRAY)),
+            contains(&scene, &bar(7, 0, 6, 48, GRAY)),
             "the state bar spans the full line height"
         );
         assert!(
@@ -1706,20 +1721,28 @@ mod tests {
         );
     }
 
-    /// On a deletion mark the hunk slot draws short, and the state slot keeps
-    /// its full height.
+    /// On a deletion mark the hunk slot draws short, on a wrapped line too, and
+    /// the state slot keeps its full height.
     #[test]
     fn seam_git_mark_draws_a_short_top_aligned_bar() {
-        let lines = [line(4, marks([Some(RED), Some(GRAY)], true), None)];
-        let scene = emit(&config(&lines), 1);
+        let lines = [
+            line(4, marks([Some(RED), Some(GRAY)], true), None),
+            GutterLine {
+                height: 2,
+                text_rows: 2,
+                ..line(5, marks([Some(RED), None], true), None)
+            },
+        ];
+        let scene = emit(&config(&lines), 3);
 
         assert_eq!(
             [
                 contains(&scene, &bar(0, 0, 6, 6, RED)),
                 contains(&scene, &bar(7, 0, 6, 16, GRAY)),
+                contains(&scene, &bar(0, 16, 6, 6, RED)),
             ],
-            [true; 2],
-            "slot 0 draws the short deletion bar, and slot 1 fills the row"
+            [true; 3],
+            "slot 0 should draw the short deletion bar on each line, and slot 1 fill the row"
         );
     }
 

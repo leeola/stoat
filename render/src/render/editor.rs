@@ -1904,12 +1904,17 @@ fn gutter_icon(sev: DiagnosticSeverity) -> Option<IconKind> {
 
 /// One display row's role when folding the gutter.
 ///
-/// A row is the first row of a buffer line, a soft-wrap or block row belonging
-/// to the line above it, or a hidden-run row, which belongs to no line.
+/// A row is the first row of a buffer line, a soft-wrap row or a block row
+/// belonging to the line above it, or a hidden-run row, which belongs to no
+/// line.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(crate) enum RowKind {
     LineStart(u32),
-    Continuation,
+    /// A soft-wrap row, which shows more of the line above it.
+    Wrap,
+    /// A block row under the line above it, which shows none of that line's
+    /// text.
+    Block,
     Detached,
 }
 
@@ -1918,35 +1923,40 @@ pub(crate) fn row_kind(snapshot: &DisplaySnapshot, display_row: u32) -> RowKind 
         return RowKind::Detached;
     }
     if snapshot.is_wrap_continuation(display_row) {
-        return RowKind::Continuation;
+        return RowKind::Wrap;
     }
     match snapshot.classify_row(display_row) {
         BlockRowKind::BufferRow { buffer_row } => RowKind::LineStart(buffer_row),
-        BlockRowKind::Block { .. } => RowKind::Continuation,
+        BlockRowKind::Block { .. } => RowKind::Block,
     }
 }
 
 /// Fold per-display-row classifications into one gutter entry per logical line.
 ///
-/// Each `LineStart(buffer_row)` opens an entry numbered `buffer_row + 1`;
-/// `Continuation` rows (soft wraps and blocks) extend the current entry's
-/// height, so the number sits at the top and a severity bar spans the whole
-/// line. Continuations before the first `LineStart` -- a viewport opening
-/// mid-line or on a block row -- attach to `lead_number`, the buffer line they
-/// belong to.
+/// Each `LineStart(buffer_row)` opens an entry numbered `buffer_row + 1`. A
+/// `Wrap` or `Block` row extends the current entry's height, so the number
+/// sits at the top and a severity bar spans the whole line. A `Wrap` row also
+/// adds to the entry's text rows, which a hunk mark spans. A `Block` row shows
+/// none of the line's text, so it does not.
 ///
-/// A `Detached` row takes an unnumbered entry of its own. No continuation
-/// extends one, since the row stands for no line, so a continuation right
-/// after it opens another unnumbered entry.
+/// Rows before the first `LineStart` attach to `lead_number`, the buffer line
+/// they belong to, as when a viewport opens mid-line or on a block row.
+///
+/// A `Detached` row takes an unnumbered entry of its own. No row extends one,
+/// since the row stands for no line, so a `Wrap` or `Block` row right after it
+/// opens another unnumbered entry.
 pub(crate) fn fold_gutter_lines(rows: &[RowKind], lead_number: u32) -> Vec<GutterRow> {
     let mut out: Vec<GutterRow> = Vec::new();
     for kind in rows {
         let number = match kind {
             RowKind::LineStart(buffer_row) => Some(buffer_row + 1),
             RowKind::Detached => None,
-            RowKind::Continuation => match out.last_mut() {
+            RowKind::Wrap | RowKind::Block => match out.last_mut() {
                 Some(last) if last.number.is_some() => {
                     last.height += 1;
+                    if *kind == RowKind::Wrap {
+                        last.text_rows += 1;
+                    }
                     continue;
                 },
                 Some(_) => None,
@@ -1956,6 +1966,7 @@ pub(crate) fn fold_gutter_lines(rows: &[RowKind], lead_number: u32) -> Vec<Gutte
         out.push(GutterRow {
             number,
             height: 1,
+            text_rows: 1,
             label: None,
         });
     }
@@ -2029,6 +2040,7 @@ fn line_column_rows(snapshot: &DisplaySnapshot, rows: Range<u32>) -> Vec<GutterR
                 _ => out.push(GutterRow {
                     number: None,
                     height: 1,
+                    text_rows: 1,
                     label: None,
                 }),
             }
@@ -2053,6 +2065,7 @@ fn line_column_rows(snapshot: &DisplaySnapshot, rows: Range<u32>) -> Vec<GutterR
         out.push(GutterRow {
             number: Some(point.row + 1),
             height: 1,
+            text_rows: 1,
             label: Some(GutterLabel::new(&text)),
         });
     }
@@ -2295,6 +2308,7 @@ pub(crate) fn gutter_component_lines(
                     number: 0,
                     label: None,
                     height: entry.height,
+                    text_rows: 1,
                     git: None,
                     diagnostic: None,
                     sign: None,
@@ -2315,6 +2329,7 @@ pub(crate) fn gutter_component_lines(
                 number: gutter_display_number(number, current_line),
                 label: entry.label,
                 height: entry.height,
+                text_rows: entry.text_rows,
                 git: diff_marks.get(&(number - 1)).map(|mark| GitMark {
                     slots: [
                         Some(diff_colors.for_status(mark.status)),
@@ -2927,6 +2942,7 @@ pub(crate) fn draw_fallback_line_numbers(
     for &GutterRow {
         number: line,
         height,
+        text_rows,
         label,
     } in folded
     {
@@ -3007,9 +3023,15 @@ pub(crate) fn draw_fallback_line_numbers(
                 DiffHunkStatus::Deleted => '▔',
                 _ => '▎',
             };
-            buf[(glyph_x, y)]
-                .set_char(glyph)
-                .set_style(style_for(scope));
+            let rows = if status == DiffHunkStatus::Deleted {
+                1
+            } else {
+                text_rows
+            };
+            let style = style_for(scope);
+            for row in y..y.saturating_add(rows).min(inner.y + inner.height) {
+                buf[(glyph_x, row)].set_char(glyph).set_style(style);
+            }
         }
         top += height;
     }
@@ -4066,6 +4088,7 @@ mod tests {
         GutterRow {
             number: Some(number),
             height,
+            text_rows: 1,
             label: None,
         }
     }
@@ -4075,32 +4098,41 @@ mod tests {
         numbers.map(|number| numbered(number, 1)).collect()
     }
 
+    /// Line 1, then line 2 soft-wrapped onto a second row with a block row
+    /// under it, then line 3. The wrap row adds a text row and the block row
+    /// adds only height.
     #[test]
     fn fold_gutter_lines_numbers_and_folds_wraps_and_blocks() {
-        use super::RowKind::{Continuation, LineStart};
-        // Line 1, then line 2 soft-wrapped over two extra rows with a block row
-        // folded under it, then line 3.
-        let rows = [
-            LineStart(0),
-            LineStart(1),
-            Continuation,
-            Continuation,
-            LineStart(2),
-        ];
+        use super::RowKind::{Block, LineStart, Wrap};
+        let rows = [LineStart(0), LineStart(1), Wrap, Block, LineStart(2)];
         assert_eq!(
             super::fold_gutter_lines(&rows, 1),
-            [numbered(1, 1), numbered(2, 3), numbered(3, 1)]
+            [
+                numbered(1, 1),
+                GutterRow {
+                    text_rows: 2,
+                    ..numbered(2, 3)
+                },
+                numbered(3, 1),
+            ]
         );
     }
 
+    /// A viewport opening on wrap rows of buffer line 7 attaches them to the
+    /// lead entry, number 8, as its text rows.
     #[test]
     fn fold_gutter_lines_attaches_leading_continuations_to_lead() {
-        use super::RowKind::{Continuation, LineStart};
-        // Viewport opens on wrap continuations of buffer line 7 (number 8).
-        let rows = [Continuation, Continuation, LineStart(8)];
+        use super::RowKind::{LineStart, Wrap};
+        let rows = [Wrap, Wrap, LineStart(8)];
         assert_eq!(
             super::fold_gutter_lines(&rows, 8),
-            [numbered(8, 2), numbered(9, 1)]
+            [
+                GutterRow {
+                    text_rows: 2,
+                    ..numbered(8, 2)
+                },
+                numbered(9, 1),
+            ]
         );
     }
 
@@ -4108,24 +4140,21 @@ mod tests {
     /// opens another rather than joining a line.
     #[test]
     fn fold_gutter_lines_gives_a_detached_row_its_own_entry() {
-        use super::RowKind::{Continuation, Detached, LineStart};
-        let rows = [
-            LineStart(4),
-            Continuation,
-            Detached,
-            Continuation,
-            LineStart(0),
-            Detached,
-        ];
+        use super::RowKind::{Block, Detached, LineStart, Wrap};
+        let rows = [LineStart(4), Wrap, Detached, Block, LineStart(0), Detached];
         let unnumbered = GutterRow {
             number: None,
             height: 1,
+            text_rows: 1,
             label: None,
         };
         assert_eq!(
             super::fold_gutter_lines(&rows, 1),
             [
-                numbered(5, 2),
+                GutterRow {
+                    text_rows: 2,
+                    ..numbered(5, 2)
+                },
                 unnumbered,
                 unnumbered,
                 numbered(1, 1),
@@ -4194,6 +4223,7 @@ mod tests {
             GutterRow {
                 number: None,
                 height: 1,
+                text_rows: 1,
                 label: None,
             },
             numbered(2, 1),
@@ -4265,6 +4295,7 @@ mod tests {
         GutterRow {
             number: Some(number),
             height: 1,
+            text_rows: 1,
             label: Some(GutterLabel::new(label)),
         }
     }
@@ -4341,6 +4372,59 @@ mod tests {
         );
     }
 
+    /// Under line numbering a soft-wrapped line's wrap row counts toward its
+    /// text rows, and the block row under the line adds height alone.
+    #[test]
+    fn line_numbering_counts_wrap_rows_as_text_rows() {
+        let mut editor = editor_over("abcdefghijklmno\nend");
+        editor.display_map.set_wrap_width(Some(10));
+        editor
+            .display_map
+            .insert_blocks(vec![BlockProperties::from_text(
+                BlockPlacement::Below(0),
+                vec![String::new()],
+                BlockStyle::Fixed,
+            )]);
+
+        assert_eq!(
+            super::gutter_geometry(&editor.display_map.snapshot(), 0, 4).0,
+            [
+                GutterRow {
+                    text_rows: 2,
+                    ..numbered(1, 3)
+                },
+                numbered(2, 1),
+            ]
+        );
+    }
+
+    /// A gutter line takes its entry's text rows, which its hunk bar spans.
+    #[test]
+    fn a_component_line_carries_its_entry_text_rows() {
+        let lines = super::gutter_component_lines(
+            &[GutterRow {
+                text_rows: 2,
+                ..numbered(1, 3)
+            }],
+            0,
+            &RowSeverity::default(),
+            None,
+            &Default::default(),
+            (&distinct_mark_colors(), &no_severity()),
+            None,
+            None,
+            None,
+            &[],
+        );
+        assert_eq!(
+            lines
+                .iter()
+                .map(|line| (line.height, line.text_rows))
+                .collect::<Vec<_>>(),
+            [(3, 2)],
+        );
+    }
+
     /// A block row shows no character, so it lengthens the labeled entry above
     /// it, and a window opening on it gives it an unnumbered entry.
     #[test]
@@ -4372,6 +4456,7 @@ mod tests {
                     GutterRow {
                         number: None,
                         height: 1,
+                        text_rows: 1,
                         label: None,
                     },
                     labeled(2, "2:1"),
@@ -4410,6 +4495,7 @@ mod tests {
                 GutterRow {
                     number: None,
                     height: 1,
+                    text_rows: 1,
                     label: None,
                 },
                 labeled(3, "3:1"),
@@ -4825,6 +4911,48 @@ mod tests {
             (width, row(0), row(1)),
             (5, "       E 1".to_string(), "         2".to_string()),
             "the reserved width stays whole while every write stays inside the pane",
+        );
+    }
+
+    /// A changed line's glyph runs down its text rows and stops above the block
+    /// row under them, and a deletion's tick stays on the line's first row. A
+    /// pane shorter than the line stops the glyph at its bottom edge.
+    #[test]
+    fn fallback_gutter_marks_each_text_row_of_a_changed_line() {
+        use stoat_state::diff_map::DiffHunkStatus;
+        let theme = stoat_state::theme::Theme::empty();
+        let folded = [GutterRow {
+            text_rows: 2,
+            ..numbered(1, 3)
+        }];
+        let glyph_column = |status, pane_rows| {
+            let diff_marks = std::collections::BTreeMap::from([(0u32, mark(status))]);
+            let area = Rect::new(0, 0, 5, pane_rows);
+            let mut buf = Buffer::empty(Rect::new(0, 0, 5, 3));
+            super::draw_fallback_line_numbers(
+                &folded,
+                0,
+                2,
+                &RowSeverity::default(),
+                None,
+                &diff_marks,
+                None,
+                &[],
+                None,
+                area,
+                &theme,
+                &mut buf,
+            );
+            (0..3u16).map(|y| buf[(3, y)].symbol()).collect::<String>()
+        };
+
+        assert_eq!(
+            [
+                glyph_column(DiffHunkStatus::Modified, 3),
+                glyph_column(DiffHunkStatus::Deleted, 3),
+                glyph_column(DiffHunkStatus::Modified, 1),
+            ],
+            ["\u{258e}\u{258e} ", "\u{2594}  ", "\u{258e}  "],
         );
     }
 

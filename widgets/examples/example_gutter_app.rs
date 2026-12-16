@@ -329,6 +329,7 @@ fn gutter_lines() -> Vec<GutterLine> {
             number: index as u32 + 1,
             label: None,
             height: line_height(line),
+            text_rows: 1,
             git: line.git.map(|g| GitMark {
                 slots: [Some(git_color(g)), Some(git_color(g))],
                 seam: false,
