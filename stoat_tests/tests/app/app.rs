@@ -19903,6 +19903,29 @@ fn connect_refuses_while_a_pane_is_detached() {
     );
 }
 
+/// An Extended Window lives in a window of this process that the remote
+/// knows nothing about, so the handoff refuses while one is open.
+#[test]
+fn connect_refuses_while_an_extended_window_is_open() {
+    let mut h = stoat::test_harness::TestHarness::default();
+    install_passthrough(&mut h.stoat);
+    h.stoat.windows.open("w2".to_owned());
+
+    let effect = ssh_session::connect(&mut h.stoat, ssh::Transport::Ssh, Some("somewhere"), &[]);
+    assert_eq!(
+        (
+            effect,
+            h.stoat.passthrough.is_none(),
+            h.stoat.pending_message.clone()
+        ),
+        (
+            UpdateEffect::Redraw,
+            true,
+            Some("close extended windows before :ssh".to_owned())
+        ),
+    );
+}
+
 /// The whole run, from the ack the spawn waits for to the exit report.
 #[test]
 fn a_remote_session_spawns_pipes_its_output_and_reports_its_exit() {
@@ -20174,6 +20197,32 @@ fn an_attach_retires_the_terminal_and_asks_who_it_is() {
     h.stoat.handle_stoatty_present(Some(peer(1)));
     assert!(h.stoat.stoatty, "and the new terminal's answer upgrades it");
     assert_eq!(h.stoat.stoatty_protocol, 1);
+}
+
+/// Every Extended Window went with the terminal that left, so an attach
+/// forgets them all without telling the new terminal to close any, and the
+/// main window takes the seat and the focus back.
+#[test]
+fn an_attach_forgets_every_extended_window() {
+    let mut h = stoat::test_harness::TestHarness::with_size(80, 24);
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
+    h.stoat.set_apc_tx(tx);
+    install_passthrough(&mut h.stoat);
+    h.stoat.windows.open("w2".to_owned());
+    let w3 = h.stoat.windows.open("w3".to_owned());
+    h.stoat.focus_window(w3);
+    while rx.try_recv().is_ok() {}
+
+    ssh_session::terminal_replaced(&mut h.stoat);
+
+    let windows = &h.stoat.windows;
+    assert_eq!(
+        (
+            (windows.len(), windows.focused, windows.seated),
+            window_closes(&mut rx)
+        ),
+        ((1, MAIN_WINDOW, MAIN_WINDOW), Vec::new()),
+    );
 }
 
 /// A remote owns the screen, so the client that got replaced is that

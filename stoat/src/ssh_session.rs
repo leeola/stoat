@@ -12,6 +12,7 @@ use crate::{
     host::terminal::{SpawnArgs, TerminalSession},
     run,
     ssh::{Passthrough, PassthroughLink, RemoteTarget, Transport, UiControl, mosh_argv, ssh_argv},
+    window::MAIN_WINDOW,
 };
 use futures::FutureExt;
 use std::{collections::VecDeque, sync::Arc};
@@ -28,7 +29,13 @@ use stoatty_protocol::command::{MinimapDropCommand, encode_minimap_drop_into, en
 /// nothing of what is on it, and an attach brings a terminal that holds nothing
 /// this session sent. Every drop is a no-op against a terminal that was never
 /// declared to, so an attach calls this without checking.
+///
+/// The main window is seated first, so the ledger and scene retired are the main
+/// window's, whichever window was seated before. No other window is open when
+/// either caller runs this. A handoff refuses while one is open, and an attach
+/// forgets them all first.
 pub fn retire_terminal_state(stoat: &mut Stoat) {
+    stoat.seat_window(MAIN_WINDOW);
     crate::image_emit::emit_drop_all_images(stoat);
     stoat.surface.ledger.images.forget();
 
@@ -119,6 +126,13 @@ pub fn connect(
         ));
         return UpdateEffect::Redraw;
     }
+    if stoat.windows.len() > 1 {
+        stoat.set_status(format!(
+            "close extended windows before :{}",
+            transport.name()
+        ));
+        return UpdateEffect::Redraw;
+    }
 
     if stoat.stoatty {
         retire_terminal_state(stoat);
@@ -159,10 +173,10 @@ pub fn connect(
 /// Start over against a terminal that just attached.
 ///
 /// A client that attaches brings a terminal holding nothing this session sent,
-/// and it is a different stoatty, or none at all. So everything declared is
-/// retired, the identity resets to what a fresh session starts with, the UI
-/// thread re-enters the alternate screen, and the input thread identifies the
-/// new terminal.
+/// and it is a different stoatty, or none at all. So every Extended Window is
+/// forgotten, everything declared is retired, the identity resets to what a
+/// fresh session starts with, the UI thread re-enters the alternate screen, and
+/// the input thread identifies the new terminal.
 ///
 /// No effect while a remote owns the screen. That session's own client is what
 /// was replaced, and this process is a byte pipe with nothing declared.
@@ -175,6 +189,11 @@ pub fn terminal_replaced(stoat: &mut Stoat) -> UpdateEffect {
         return UpdateEffect::None;
     }
 
+    // Each Extended Window went with the terminal that left, so no close is sent
+    // for it.
+    for id in stoat.windows.extended_ids() {
+        stoat.forget_window(id);
+    }
     retire_terminal_state(stoat);
     stoat.stoatty = false;
     stoat.stoatty_protocol = 0;
