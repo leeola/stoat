@@ -567,31 +567,149 @@ fn window_close_forgets_the_focused_window_and_returns_the_focus_to_main() {
     );
 }
 
-/// The closed window's layout stays parked under its name, so a window opened
-/// again under that name shows the panes it held.
+/// An 80x24 harness with the main window's channel installed and `w2` opened
+/// at 60x20 by `:window-new`.
+fn harness_with_w2_and_main_channel() -> (
+    stoat::test_harness::TestHarness,
+    UnboundedReceiver<Vec<u8>>,
+    WindowId,
+) {
+    let mut h = stoat::test_harness::TestHarness::with_size(80, 24);
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    h.stoat.set_apc_tx(tx);
+    let w = h.open_window("w2", 60, 20);
+    (h, rx, w)
+}
+
+/// Closing the focused window moves its pane into the main layout, and the
+/// focus follows the pane there.
 #[test]
-fn a_closed_window_s_layout_stays_parked_under_its_name() {
-    let (mut h, _main_rx, w2) = harness_with_opened_w2();
-    let focused_editor =
-        |stoat: &Stoat| stoat.active_workspace().focused_editor().map(|(id, _)| id);
-    h.stoat.focus_window(w2);
-    let held = focused_editor(&h.stoat);
+fn window_close_moves_the_window_s_pane_to_main_and_keeps_the_focus_on_it() {
+    let (mut h, _rx, w) = harness_with_w2_and_main_channel();
+    let path = h.write_file("a.txt", "a\n");
+    h.stoat.focus_window(w);
+    h.open_file(&path);
 
     action_handlers::dispatch(&mut h.stoat, &CloseWindow);
-    let parked: Vec<String> = h
-        .stoat
-        .active_workspace()
-        .window_layouts
-        .keys()
-        .cloned()
-        .collect();
-    window_new_outcome(&mut h, Some("w2"));
-    h.stoat
-        .focus_window(h.stoat.windows.by_name("w2").expect("w2 is open again"));
+
+    let ws = h.stoat.active_workspace();
+    assert_eq!(
+        (
+            h.stoat.windows.len(),
+            h.stoat.windows.focused,
+            ws.seat.clone(),
+            ws.window_layouts.len(),
+            ws.panes.split_pane_ids().len(),
+            h.stoat
+                .focused_editor_ids()
+                .and_then(|(_, buffer)| ws.buffers.path_for(buffer)),
+        ),
+        (1, MAIN_WINDOW, LayoutSlot::Main, 0, 2, Some(path.as_path()))
+    );
+}
+
+/// An OS close of a window that does not hold the focus merges its pane into
+/// the main layout and moves no focus. The close goes out on the main
+/// window's stream as `:window-close` sends it.
+#[test]
+fn an_os_close_merges_the_window_and_leaves_the_focus_where_it_is() {
+    let (mut h, mut rx, w) = harness_with_w2_and_main_channel();
+    let path = h.write_file("a.txt", "a\n");
+    h.stoat.focus_window(w);
+    h.open_file(&path);
+    h.stoat.focus_window(MAIN_WINDOW);
+    let focus = h.stoat.active_workspace().panes.focus();
+    stoat::test_fixture::drain_apc(&mut rx);
+
+    let effect = stoat::event_loop::deliver_window_event(
+        &mut h.stoat,
+        WindowIpcEvent::Closed { window: w.0 },
+    );
+
+    let panes = &h.stoat.active_workspace().panes;
+    assert_eq!(
+        (
+            effect,
+            h.stoat.windows.len(),
+            h.stoat.windows.focused,
+            panes.split_pane_ids().len(),
+            panes.focus() == focus,
+            window_closes(&mut rx),
+        ),
+        (
+            UpdateEffect::Redraw,
+            1,
+            MAIN_WINDOW,
+            2,
+            true,
+            vec![WindowCloseCommand { window: w.0 }],
+        )
+    );
+}
+
+/// A window that only ever showed its scratch pane leaves no pane in the main
+/// layout, and its scratch editor and buffer go with it.
+#[test]
+fn closing_a_window_drops_its_untouched_scratch_pane() {
+    let (mut h, _rx, w) = harness_with_w2_and_main_channel();
+    let counts = |stoat: &Stoat| {
+        let ws = stoat.active_workspace();
+        (ws.editors.len(), ws.buffers.len())
+    };
+    let before = counts(&h.stoat);
+    paint_window(&mut h.stoat, w);
+
+    stoat::event_loop::deliver_window_event(&mut h.stoat, WindowIpcEvent::Closed { window: w.0 });
 
     assert_eq!(
-        (parked, focused_editor(&h.stoat) == held),
-        (vec!["w2".to_owned()], true)
+        (
+            h.stoat.active_workspace().panes.split_pane_ids().len(),
+            counts(&h.stoat),
+        ),
+        (1, before)
+    );
+}
+
+/// A workspace that is not active merges its own layout for the closed
+/// window.
+#[test]
+fn closing_a_window_merges_its_layout_in_every_loaded_workspace() {
+    let (mut h, _rx, w) = harness_with_w2_and_main_channel();
+    let other = h.create_workspace();
+    let executor = h.stoat.executor.clone();
+    let ws = &mut h.stoat.workspaces[other];
+    ws.seat_layout(LayoutSlot::Window("w2".into()), &executor);
+    let focus = ws.panes.focus();
+    ws.panes.pane_mut(focus).view = View::Label("kept".into());
+
+    stoat::event_loop::deliver_window_event(&mut h.stoat, WindowIpcEvent::Closed { window: w.0 });
+
+    let ws = &h.stoat.workspaces[other];
+    assert_eq!(
+        (
+            ws.seat.clone(),
+            ws.window_layouts.len(),
+            ws.panes
+                .split_panes()
+                .map(|(_, pane)| pane.view.clone())
+                .nth(1),
+        ),
+        (LayoutSlot::Main, 0, Some(View::Label("kept".into())))
+    );
+}
+
+#[test]
+fn a_closed_report_for_an_unknown_window_changes_nothing() {
+    let (mut h, _rx, _) = harness_with_w2_and_main_channel();
+
+    stoat::event_loop::deliver_window_event(&mut h.stoat, WindowIpcEvent::Closed { window: 99 });
+
+    assert_eq!(
+        (
+            h.stoat.windows.len(),
+            h.stoat.active_workspace().panes.split_pane_ids().len(),
+        ),
+        (2, 1)
     );
 }
 

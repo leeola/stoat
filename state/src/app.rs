@@ -3836,10 +3836,11 @@ impl Stoat {
 
     /// Forget the Extended Window `id` without telling the terminal.
     ///
-    /// The focus moves to the main window when `id` held it, and the main
-    /// window is seated when `id` was. The window's surface goes with it. Each
-    /// workspace keeps the window's layout parked under its name, so no pane
-    /// is lost and a window opened again under that name shows it.
+    /// The window's layout in every loaded workspace is merged into that
+    /// workspace's main layout first, so no pane is lost. The focus moves to
+    /// the main window when `id` held it, and lands on the pane that held it
+    /// in the closed window. The main window is seated when `id` was, and the
+    /// window's surface goes with it.
     ///
     /// Returns `false` and changes nothing for the main window, which never
     /// closes, and for an id the registry does not hold. A terminal that was
@@ -3848,9 +3849,20 @@ impl Stoat {
     ///
     /// See also:
     /// - [`Self::close_window`], which also tells the terminal.
+    /// - [`Workspace::merge_window_layout`] for how a layout merges.
     pub fn forget_window(&mut self, id: WindowId) -> bool {
-        if id == MAIN_WINDOW || self.windows.get(id).is_none() {
+        if id == MAIN_WINDOW {
             return false;
+        }
+        let Some(name) = self.windows.get(id).map(|window| window.name.clone()) else {
+            return false;
+        };
+
+        // The merge reads each workspace's seat to tell whether the closing
+        // layout held the focus, so it runs before the focus move seats main.
+        let executor = self.executor.clone();
+        for ws in self.workspaces.values_mut() {
+            ws.merge_window_layout(&name, &executor);
         }
 
         if self.windows.focused == id {

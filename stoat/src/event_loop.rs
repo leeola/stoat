@@ -40,7 +40,7 @@ use crate::{
     term_session::TermId,
     ui::{FrameBatches, RenderFrame, StoattyPeer, WindowFrame},
     undercurl, view_lifecycle,
-    window::MAIN_WINDOW,
+    window::{MAIN_WINDOW, WindowId},
     workspace::{BridgeWaiter, Workspace, WorkspaceId},
 };
 use crossterm::event::{
@@ -92,6 +92,9 @@ pub trait EventLoop {
     /// detached pane. `Focused{n}` focuses that window's pane, `Resized` re-sizes
     /// it, and `Closed` reattaches it. Every event is a no-op when no pane
     /// matches, absorbing a report that races a reattach.
+    ///
+    /// A `Closed` for an Extended Window of the registry closes that window
+    /// through [`Stoat::close_window`] instead, as `:window-close` does.
     fn handle_window_ipc(&mut self, message: WindowIpc) -> UpdateEffect;
 
     /// Route a pointer event from aux window `window` to the pane bound to it.
@@ -459,6 +462,14 @@ impl EventLoop for Stoat {
                 return UpdateEffect::None;
             }
             return self.handle_pool_sized(pool, cols, rows);
+        }
+
+        // A window of the registry closes here. Any other id is a detached pane's
+        // window, which the arms below serve.
+        if let WindowIpcEvent::Closed { window } = event
+            && self.close_window(WindowId(window))
+        {
+            return UpdateEffect::Redraw;
         }
 
         // An aux window's own resize drag moves its pane's rectangle the way the
