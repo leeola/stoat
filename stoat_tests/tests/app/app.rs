@@ -1005,6 +1005,63 @@ fn detach_is_refused_while_an_extended_window_holds_the_focus() {
     );
 }
 
+/// A harness at 80 by 24 with a file open in the main window and the Extended
+/// Window `w2` open, the focus in main.
+fn file_and_w2() -> (stoat::test_harness::TestHarness, WindowId) {
+    let mut h = stoat::test_harness::TestHarness::with_size(80, 24);
+    let file = h.write_file("a.rs", "fn main() {}\n");
+    h.open_file(&file);
+    let w = h.open_window("w2", 60, 20);
+    (h, w)
+}
+
+/// The terminal cursor stands only in the window that holds the focus, though
+/// each window's layout keeps a focused editor of its own.
+///
+/// The window the focus left answers no cell before its next paint too, while
+/// its editor still holds the cell of its last paint.
+#[test]
+fn the_terminal_cursor_stands_only_in_the_focused_window() {
+    let (mut h, w) = file_and_w2();
+    let read = |h: &mut stoat::test_harness::TestHarness| {
+        [MAIN_WINDOW, w].map(|window| {
+            h.stoat
+                .in_window(window, |stoat| stoat.primary_cursor_screen_pos())
+                .is_some()
+        })
+    };
+    let paint_and_read = |h: &mut stoat::test_harness::TestHarness| {
+        h.snapshot_window(MAIN_WINDOW);
+        h.snapshot_window(w);
+        read(h)
+    };
+
+    let before = paint_and_read(&mut h);
+    h.stoat.focus_window(w);
+    let unpainted = read(&mut h);
+
+    assert_eq!(
+        [before, unpainted, paint_and_read(&mut h)],
+        [[true, false], [false, false], [false, true]]
+    );
+}
+
+/// An Extended Window's frame carries the terminal cursor only while that
+/// window holds the focus.
+#[test]
+fn an_extended_window_frame_carries_the_cursor_only_while_it_holds_the_focus() {
+    let (mut h, w) = file_and_w2();
+    let cursor = |h: &mut stoat::test_harness::TestHarness| {
+        stoat::event_loop::paint_extended_windows(&mut h.stoat)[0]
+            .cursor
+            .is_some()
+    };
+    let before = cursor(&mut h);
+    h.stoat.focus_window(w);
+
+    assert_eq!([before, cursor(&mut h)], [false, true]);
+}
+
 #[test]
 fn window_close_without_stoatty_reports() {
     let mut h = stoat::test_harness::TestHarness::default();

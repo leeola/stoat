@@ -857,10 +857,7 @@ impl EventLoop for Stoat {
                             undercurl::build(&b, self.surface.pending_undercurls.spans());
                         (Arc::new(b), undercurl, captured)
                     };
-                    let cursor = self
-                        .seat_has_focus()
-                        .then(|| self.primary_cursor_screen_pos())
-                        .flatten();
+                    let cursor = self.primary_cursor_screen_pos();
                     let extended = paint_extended_windows(self);
                     let (hold, batches) = FrameBatches::start();
                     self.frame_batches = Some(hold);
@@ -2475,15 +2472,11 @@ pub fn paint_extended_windows(stoat: &mut Stoat) -> Vec<WindowFrame> {
             let mut buffer = Buffer::empty(stoat.size());
             stoat.paint_into(&mut buffer, None);
             let undercurl = undercurl::build(&buffer, stoat.surface.pending_undercurls.spans());
-            let cursor = stoat
-                .seat_has_focus()
-                .then(|| stoat.primary_cursor_screen_pos())
-                .flatten();
 
             Some(WindowFrame {
                 window,
                 buffer: Arc::new(buffer),
-                cursor,
+                cursor: stoat.primary_cursor_screen_pos(),
                 undercurl,
                 resident: apc_emit::resident_pool_rects(stoat),
                 captures: Vec::new(),

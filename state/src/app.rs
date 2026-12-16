@@ -5561,7 +5561,13 @@ impl Stoat {
     ///
     /// For a changes view, returns the cursor cell of the focused excerpt. While
     /// that excerpt is outside the window, returns `None`.
+    ///
+    /// It answers `None` while the seated window does not hold the focus,
+    /// because the terminal cursor stands in the focused window alone.
     pub fn primary_cursor_screen_pos(&self) -> Option<(u16, u16)> {
+        if !self.seat_has_focus() {
+            return None;
+        }
         if self.commit_preview.is_some() {
             return None;
         }
