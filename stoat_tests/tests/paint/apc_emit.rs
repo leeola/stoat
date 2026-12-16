@@ -125,8 +125,8 @@ use std::path::PathBuf;
 use stoat::{
     action_handlers, app, auto_reload, event_loop,
     test_fixture::{
-        drain_apc, finder_layout, help_layout, open_with_minimap_strip, palette_arg_layout,
-        palette_sizing,
+        drain_apc, drain_apc_window, finder_layout, help_layout, open_with_minimap_strip,
+        palette_arg_layout, palette_sizing,
         table::{SALES_CSV, catalog_sql},
     },
     ui::FrameBatches,
@@ -10928,6 +10928,144 @@ fn process_commands_go_to_the_main_window() {
             ],
             Vec::new(),
         ),
+    );
+}
+
+/// A window without the focus pools no surface of the modal that the focused
+/// window shows.
+#[test]
+fn a_window_without_the_focus_pools_no_modal_surface() {
+    use stoat_action::OpenFileFinder;
+    use stoatty_protocol::command::{Command, NON_PANE_POOL_BASE};
+
+    let mut h = stoat::test_harness::TestHarness::default();
+    let (main_tx, _main_rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
+    let (window_tx, mut window_rx) = tokio::sync::mpsc::unbounded_channel::<ApcBatch>();
+    h.stoat.set_apc_tx(main_tx);
+    h.stoat.set_window_apc_tx(window_tx);
+    let root = PathBuf::from("/finder");
+    for name in ["a.rs", "b.rs", "c.rs"] {
+        h.fake_fs().insert_file(root.join(name), b"x\n");
+    }
+    h.stoat.active_workspace_mut().git_root = root;
+    action_handlers::dispatch(&mut h.stoat, &OpenFileFinder);
+    h.settle();
+    let size = h.stoat.size();
+    let w = h.stoat.windows.open("w2".to_owned());
+    h.stoat.windows.get_mut(w).expect("w2 is open").surface.size = size;
+
+    h.stoat.in_window(w, emit_smooth_scroll);
+
+    let modal_pools: Vec<u32> = drain_apc_window(&mut window_rx, w)
+        .into_iter()
+        .filter_map(|command| match command {
+            Command::PoolRegion(region) if region.pool >= NON_PANE_POOL_BASE => Some(region.pool),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(modal_pools, Vec::<u32>::new());
+}
+
+/// Another window's emit leaves the records of the main window's detached
+/// panes as they were, since only the main window's layout holds those panes.
+#[test]
+fn an_emit_in_another_window_keeps_the_detached_pane_records() {
+    use stoat::pool_state::WindowPage;
+
+    let mut h = stoat::test_harness::TestHarness::default();
+    let (main_tx, _main_rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
+    let (window_tx, _window_rx) = tokio::sync::mpsc::unbounded_channel::<ApcBatch>();
+    h.stoat.set_apc_tx(main_tx);
+    h.stoat.set_window_apc_tx(window_tx);
+    let region = PoolRegionCommand {
+        pool: 7,
+        top: 0,
+        left: 0,
+        width: 10,
+        height: 4,
+        window: 3,
+        kind: PoolKind::Grid,
+        dim: 0,
+        resident: false,
+        inset: [0, 0],
+    };
+    h.stoat.window_pages.insert(
+        7,
+        WindowPage {
+            view: View::Label("detached".into()),
+            region,
+            page: Buffer::empty(Rect::default()),
+            spare: Buffer::empty(Rect::default()),
+        },
+    );
+    h.stoat.aux_cursor = Some((7, 1, 2));
+    let size = h.stoat.size();
+    let w = h.stoat.windows.open("w2".to_owned());
+    h.stoat.windows.get_mut(w).expect("w2 is open").surface.size = size;
+
+    h.stoat.in_window(w, emit_smooth_scroll);
+
+    assert_eq!(
+        (
+            h.stoat.window_pages.keys().copied().collect::<Vec<_>>(),
+            h.stoat.aux_cursor,
+        ),
+        (vec![7], Some((7, 1, 2)))
+    );
+}
+
+/// A window without the focus pools neither the palette nor a hover that the
+/// window holding the focus pools.
+#[test]
+fn a_window_without_the_focus_pools_no_palette_and_no_hover() {
+    use ratatui::style::Style;
+    use stoat::{
+        lsp::hover::HoverPopup,
+        pool_state::non_pane_pool::{HOVER, PALETTE},
+    };
+    use stoat_action::OpenCommandPalette;
+    use stoatty_protocol::command::{Command, NON_PANE_POOL_BASE};
+
+    let mut h = stoat::test_harness::TestHarness::default();
+    let (main_tx, mut main_rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
+    let (window_tx, mut window_rx) = tokio::sync::mpsc::unbounded_channel::<ApcBatch>();
+    h.stoat.set_apc_tx(main_tx);
+    h.stoat.set_window_apc_tx(window_tx);
+    let size = h.stoat.size();
+    let w = h.stoat.windows.open("w2".to_owned());
+    h.stoat.windows.get_mut(w).expect("w2 is open").surface.size = size;
+    let _ = h.stoat.render();
+    let editor = h.stoat.focused_editor_ids().expect("a focused editor").0;
+    h.stoat.pending_hover = Some(HoverPopup::new(
+        vec![vec![("hover".to_owned(), Style::default())]],
+        0,
+        editor,
+    ));
+    action_handlers::dispatch(&mut h.stoat, &OpenCommandPalette);
+    h.settle();
+
+    emit_smooth_scroll(&mut h.stoat);
+    h.stoat.in_window(w, |stoat| {
+        let _ = stoat.render();
+        emit_smooth_scroll(stoat);
+    });
+
+    let modal_pools = |cmds: Vec<Command>| -> Vec<u32> {
+        cmds.into_iter()
+            .filter_map(|cmd| match cmd {
+                Command::PoolRegion(region) if region.pool >= NON_PANE_POOL_BASE => {
+                    Some(region.pool)
+                },
+                _ => None,
+            })
+            .collect()
+    };
+    assert_eq!(
+        (
+            modal_pools(drain_apc(&mut main_rx)),
+            modal_pools(drain_apc_window(&mut window_rx, w)),
+        ),
+        (vec![PALETTE, HOVER], Vec::new())
     );
 }
 

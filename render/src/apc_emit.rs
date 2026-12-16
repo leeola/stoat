@@ -804,6 +804,7 @@ pub fn emit_smooth_scroll(stoat: &mut Stoat) {
     let Some(apc_tx) = stoat.apc_tx.clone().filter(|_| stoat.stoatty) else {
         return;
     };
+    let focus = stoat.seat_has_focus();
     crate::render::editor::refresh_chrome(stoat);
 
     // Every pool's rectangle moves again on the next event of a resize burst,
@@ -1125,6 +1126,25 @@ pub fn emit_smooth_scroll(stoat: &mut Stoat) {
         .then(|| hover_frozen.or_else(|| crate::render::hover::hover_popup_layout(stoat)))
         .flatten();
 
+    // A window without the focus pools its panes and no surface of a modal,
+    // since a modal paints only in the window that holds the focus. One this
+    // window pooled before the focus left is absent here, so `drop_absent`
+    // retires it.
+    let finder_list = finder_list.filter(|_| focus);
+    let modal_preview = modal_preview.filter(|_| focus);
+    let code_search_list = code_search_list.filter(|_| focus);
+    let symbol_finder_list = symbol_finder_list.filter(|_| focus);
+    let palette_pointer = palette_pointer.filter(|_| focus);
+    let job_list_pointer = job_list_pointer.filter(|_| focus);
+    let palette_list = palette_list.filter(|_| focus);
+    let palette_arg_list = palette_arg_list.filter(|_| focus);
+    let commit_picker_body = commit_picker_body.filter(|_| focus);
+    let commit_picker_preview = commit_picker_preview.filter(|_| focus);
+    let git_status_stack = git_status_stack.filter(|_| focus);
+    let completion = completion.filter(|_| focus);
+    let help_layout = help_layout.filter(|_| focus);
+    let hover_layout = hover_layout.filter(|_| focus);
+
     let inactive_dim = stoat.painted_inactive_dim();
     let modal_dim = stoat.modal_dim();
 
@@ -1187,10 +1207,13 @@ pub fn emit_smooth_scroll(stoat: &mut Stoat) {
         }
     }
     // A held page describes a pool that stoatty keeps only while its pane
-    // paints a window's content.
-    stoat
-        .window_pages
-        .retain(|index, _| window_content.contains(index));
+    // paints a window's content. Detached panes live in the main window's
+    // layout, so another window's emit leaves their pages alone.
+    if stoat.windows.seated == MAIN_WINDOW {
+        stoat
+            .window_pages
+            .retain(|index, _| window_content.contains(index));
+    }
     if finder_list.is_some() {
         active.push(crate::smooth_scroll::non_pane_pool::FINDER);
     }
@@ -1302,7 +1325,10 @@ pub fn emit_smooth_scroll(stoat: &mut Stoat) {
     // Relative numbering follows the same pane the live render calls focused:
     // the focused split editor outside insert mode. Resolved before the ws
     // borrow so the per-pane loop can gate on it.
-    let focused_editor = stoat.focused_editor_ids().map(|(id, _)| id);
+    let focused_editor = stoat
+        .focused_editor_ids()
+        .map(|(id, _)| id)
+        .filter(|_| focus);
     let band_editor = stoat.active_workspace().band_editor_id();
     let focused_pool = panes
         .iter()
@@ -1841,7 +1867,7 @@ pub fn emit_smooth_scroll(stoat: &mut Stoat) {
     let mut stack_anchor: Option<(u32, u64, u16)> = None;
     let mut stack_patches: Vec<Vec<u8>> = Vec::new();
     if !stack_panes.is_empty() {
-        let focused_index = matches!(ws.focus, FocusTarget::SplitPane)
+        let focused_index = (focus && matches!(ws.focus, FocusTarget::SplitPane))
             .then(|| ws.panes.pane(ws.panes.focus()).index);
         // A page's diff gutter lays its numbers as runs when the diff colors
         // resolve, so a terminal that reads decorations-only fills takes a
@@ -2123,8 +2149,10 @@ pub fn emit_smooth_scroll(stoat: &mut Stoat) {
     }
 
     // Ship the focused detached pane's cursor when it moved. An idle frame,
-    // or focus leaving every detached pane, ships nothing.
-    if detached_cursor != stoat.aux_cursor {
+    // or focus leaving every detached pane, ships nothing. Detached panes live
+    // in the main window's layout, so another window's emit leaves the cursor
+    // alone.
+    if stoat.windows.seated == MAIN_WINDOW && detached_cursor != stoat.aux_cursor {
         if let Some((pool, row, col)) = detached_cursor {
             stoatty_protocol::command::encode_pool_cursor_into(
                 &mut out,
@@ -3928,7 +3956,8 @@ pub fn terminal_pool_panes(
     covered: Option<PaneId>,
 ) -> Vec<TerminalPoolPane> {
     let ws = stoat.active_workspace();
-    let focused = matches!(ws.focus, FocusTarget::SplitPane).then(|| ws.panes.focus());
+    let focused = (stoat.seat_has_focus() && matches!(ws.focus, FocusTarget::SplitPane))
+        .then(|| ws.panes.focus());
     // The live grid fades an unfocused pane only toward an RGB theme
     // background, which is the one stoatty's clear color follows.
     let region_fades = stoat.stoatty_protocol >= POOL_DIM_PROTOCOL

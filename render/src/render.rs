@@ -1293,6 +1293,9 @@ pub fn frame(
     holds: Vec<Hold>,
 ) -> (Vec<Hold>, Vec<(Rect, u64)>) {
     let full = stoat.size();
+    // A window without the focus paints its panes and chrome and none of the
+    // state that follows the focus.
+    let overlays = stoat.seat_has_focus();
 
     // Settled before the frame borrows the rest of the state it paints from,
     // since every pane reads these and only a theme change moves them.
@@ -1348,11 +1351,14 @@ pub fn frame(
                 .saturating_sub(status_rows + tab_bar_rows + banner_rows),
         });
     let single_minimap_rect = stoat.surface.single_minimap_rect;
-    let modal_overlay = modal_overlay_open(stoat);
+    let modal_overlay = overlays && modal_overlay_open(stoat);
     let size = stoat.layout_size();
     let inactive_dim = stoat.painted_inactive_dim();
-    let modal_dim = stoat.modal_dim();
-    let modal_scrim = stoat.modal_scrim();
+    let modal_dim = match overlays {
+        true => stoat.modal_dim(),
+        false => 0.0,
+    };
+    let modal_scrim = stoat.modal_scrim().filter(|_| overlays);
 
     // A per-pane strip takes its dimmed palette whenever its pane dims, so the
     // palette builds at the deeper of the two fades.
@@ -1361,7 +1367,7 @@ pub fn frame(
     // Resolved before the field borrows below, because snapshotting the prompt
     // editor's display map takes the whole app mutably. Nothing between here
     // and the status bars opens or closes the prompt.
-    let status_prompt = search_state::prompt_display(stoat);
+    let status_prompt = search_state::prompt_display(stoat).filter(|_| overlays);
 
     // The last whole-app borrows are behind us, so what the frame reads from
     // here on is field by field and can live alongside the workspace below.
@@ -1416,7 +1422,7 @@ pub fn frame(
     // takes the whole &Stoat, and ws holds a &mut into it from the next line to
     // the end of the function. Nothing between here and the chain opens or closes
     // a modal, so the value still holds there.
-    let painted_modal = active_modal(stoat);
+    let painted_modal = active_modal(stoat).filter(|_| overlays);
     let modal_label = painted_modal.and_then(ActiveModal::label);
     // Resolved here for the same reason. Both constructors read the whole
     // &Stoat, and the dials are separate fields on it.
@@ -1424,7 +1430,10 @@ pub fn frame(
     let preview_dials = commits::PreviewDials::from_stoat(stoat);
     // Resolved here for the same reason. It reads the whole &Stoat to find the
     // input that holds focus.
-    let terminal_cursor_editor = stoat.focused_editor_ids().map(|(id, _)| id);
+    let terminal_cursor_editor = stoat
+        .focused_editor_ids()
+        .map(|(id, _)| id)
+        .filter(|_| overlays);
     // Resolved here for the same reason. It reads the terminal's pools and the
     // protocol off the whole &Stoat.
     let composited_stacks = apc_emit::composited_stacks(stoat);
@@ -1465,12 +1474,14 @@ pub fn frame(
         height: full.height,
         ..size
     };
-    let badge_cover = badges::bottom_right_cover(&ws.badges, &stoat.badges, badge_area);
-    let tray_cover = badges::top_right_cover(&ws.badges, &stoat.badges, badge_area);
+    let badge_cover =
+        badges::bottom_right_cover(&ws.badges, &stoat.badges, badge_area).filter(|_| overlays);
+    let tray_cover =
+        badges::top_right_cover(&ws.badges, &stoat.badges, badge_area).filter(|_| overlays);
 
     let screen = stoat_state::keymap_state::view_predicate(ws);
 
-    let overlay_pane = overlay_pane(ws);
+    let overlay_pane = overlay_pane(ws).filter(|_| overlays);
 
     let workspace_name = workspace::display_name_of(&ws.name, &ws.git_root);
 
@@ -1576,7 +1587,7 @@ pub fn frame(
             .lsp_message
             .as_ref()
             .map(|(typ, message)| (*typ, message.as_str())),
-        status_message: stoat.pending_message.as_deref(),
+        status_message: stoat.pending_message.as_deref().filter(|_| overlays),
         status_kind: stoat.pending_message_kind,
         goto_word_labels: stoat.pending_goto_word.as_ref(),
         mode_label: pane::mode_segment(
@@ -1626,6 +1637,7 @@ pub fn frame(
     let tick = stoat.render_tick;
     let workspace = stoat.active_workspace;
     let split_focused = ws.panes.focus();
+    let split_focus = overlays && matches!(ws.focus, FocusTarget::SplitPane);
 
     // A painter writes over a blank buffer and leaves the cells it skips. So
     // before any pane paints, the frame blanks each held rect whose pane is
@@ -1722,7 +1734,7 @@ pub fn frame(
 
     let strip_metrics = data_strip::metrics(frame.theme, scene);
     for (id, pane) in ws.panes.split_panes() {
-        let is_focused = matches!(ws.focus, FocusTarget::SplitPane) && id == split_focused;
+        let is_focused = split_focus && id == split_focused;
         if Some(id) == overlay_pane {
             continue;
         }
@@ -1895,7 +1907,7 @@ pub fn frame(
     // every pane.
     let mut overlaid = overlay_pane.is_some();
     if let Some(pane_id) = overlay_pane.filter(|&id| !ws.panes.is_floating(id)) {
-        let is_focused = matches!(ws.focus, FocusTarget::SplitPane) && ws.panes.focus() == pane_id;
+        let is_focused = split_focus && ws.panes.focus() == pane_id;
         render_overlay_screen(
             ws.panes.pane(pane_id),
             screen,
@@ -1927,7 +1939,7 @@ pub fn frame(
         };
         render_pane_status_row(
             pane,
-            matches!(ws.focus, FocusTarget::SplitPane) && split_focused == id,
+            split_focus && split_focused == id,
             overlay_pane == Some(id),
             row,
             PaneCtx {
@@ -1962,7 +1974,7 @@ pub fn frame(
             continue;
         };
         let pane = ws.panes.pane(id);
-        let is_focused = matches!(ws.focus, FocusTarget::SplitPane) && id == split_focused;
+        let is_focused = split_focus && id == split_focused;
         let screened = overlay_pane == Some(id);
         // The chip reads the digit the Pane Picker's badge gives the pane, so
         // the float shows its number whether or not the picker is up.
@@ -2060,7 +2072,7 @@ pub fn frame(
         {
             continue;
         }
-        let is_focused = matches!(ws.focus, FocusTarget::Dock(id) if id == dock_id);
+        let is_focused = overlays && matches!(ws.focus, FocusTarget::Dock(id) if id == dock_id);
         if matches!(dock.visibility, DockVisibility::Minimized) {
             overlaid |=
                 dock::render_dock_minimized(dock, is_focused, &stoat.theme, buf, &mut *scene);
@@ -2086,17 +2098,19 @@ pub fn frame(
             );
         }
     }
-    // Before the hover, so the card the slide points at is already placed when
-    // the connector to it is emitted.
-    overlaid |= walkthrough::render_slide(stoat, buf, &mut *scene);
-    overlaid |= hover::render_hover(stoat, buf, &mut *scene);
-    overlaid |= blame_card::render_blame_card(stoat, buf, &mut *scene);
-    overlaid |= signature_help::render_signature_help(stoat, buf, &mut *scene);
-    overlaid |= completion::render_completion(stoat, buf, &mut *scene);
-    overlaid |= code_action::render_code_action(stoat, buf, &mut *scene);
-    overlaid |= rename_input::render_rename_input(stoat, buf, &mut *scene);
-    overlaid |= table_name_input::render_table_name_input(stoat, buf, &mut *scene);
-    overlaid |= symbol_picker::render_symbol_picker(stoat, buf, &mut *scene);
+    if overlays {
+        // Before the hover, so the card the slide points at is already placed when
+        // the connector to it is emitted.
+        overlaid |= walkthrough::render_slide(stoat, buf, &mut *scene);
+        overlaid |= hover::render_hover(stoat, buf, &mut *scene);
+        overlaid |= blame_card::render_blame_card(stoat, buf, &mut *scene);
+        overlaid |= signature_help::render_signature_help(stoat, buf, &mut *scene);
+        overlaid |= completion::render_completion(stoat, buf, &mut *scene);
+        overlaid |= code_action::render_code_action(stoat, buf, &mut *scene);
+        overlaid |= rename_input::render_rename_input(stoat, buf, &mut *scene);
+        overlaid |= table_name_input::render_table_name_input(stoat, buf, &mut *scene);
+        overlaid |= symbol_picker::render_symbol_picker(stoat, buf, &mut *scene);
+    }
     // The modals below paint editors of their own, and this is the same set the
     // pane path already rides down FrameCtx. Bound here because the workspace
     // borrow on the next line rules out rebuilding a FrameCtx.
@@ -2116,16 +2130,18 @@ pub fn frame(
     // borrow on the next line.
     let chord = pending_chord_hints(stoat);
     let ws = &mut stoat.workspaces[stoat.active_workspace];
-    overlaid |= badges::render_badges(
-        &ws.badges,
-        &stoat.badges,
-        badge_area,
-        chrome_bands,
-        tab_bar_rows > 0,
-        &stoat.theme,
-        buf,
-        &mut *scene,
-    );
+    if overlays {
+        overlaid |= badges::render_badges(
+            &ws.badges,
+            &stoat.badges,
+            badge_area,
+            chrome_bands,
+            tab_bar_rows > 0,
+            &stoat.theme,
+            buf,
+            &mut *scene,
+        );
+    }
     // Each arm that paints a box paints one whenever its modal is open.
     overlaid |= painted_modal.is_some_and(ActiveModal::paints_own_box);
     let on_request = painted_modal.is_some_and(ActiveModal::hints_on_request);
@@ -2843,7 +2859,8 @@ pub fn frame(
         || screen == Some("review")
         || chord.is_some();
 
-    if !painted_modal.is_some_and(ActiveModal::paints_own_box)
+    if overlays
+        && !painted_modal.is_some_and(ActiveModal::paints_own_box)
         && mode != "space_pane_display"
         && (auto_shown || toggled)
     {

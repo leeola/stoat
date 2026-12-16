@@ -322,20 +322,29 @@ fn a_detached_pane_and_a_registry_window_share_one_id_sequence() {
     assert_eq!((placement, opened), (Placement::Window(1), WindowId(2)));
 }
 
-/// An 80x24 harness with an Extended Window `w2` whose parked surface is
-/// 40x10.
-fn harness_with_w2() -> (stoat::test_harness::TestHarness, WindowId) {
+/// An 80x24 harness with an Extended Window `w2` whose parked surface covers
+/// `parked`.
+fn harness_with_w2(parked: Rect) -> (stoat::test_harness::TestHarness, WindowId) {
     let mut h = stoat::test_harness::TestHarness::with_size(80, 24);
     let w = h.stoat.windows.open("w2".to_owned());
-    h.stoat.windows.get_mut(w).expect("w2 is open").surface.size = Rect::new(0, 0, 40, 10);
+    h.stoat.windows.get_mut(w).expect("w2 is open").surface.size = parked;
     (h, w)
+}
+
+/// The cells one frame of `window` paints, with that window seated for it.
+fn paint_window(stoat: &mut Stoat, window: WindowId) -> Buffer {
+    stoat.in_window(window, |stoat| {
+        let mut buf = Buffer::empty(stoat.size());
+        stoat::event_loop::paint_frame(stoat, &mut buf);
+        buf
+    })
 }
 
 /// Inside `in_window` the size, the layout and the focus answers are the
 /// seated window's, and afterwards they are the main window's again.
 #[test]
 fn in_window_swaps_the_surface_and_the_layout_and_puts_both_back() {
-    let (mut h, w) = harness_with_w2();
+    let (mut h, w) = harness_with_w2(Rect::new(0, 0, 40, 10));
     let focused_editor =
         |stoat: &Stoat| stoat.active_workspace().focused_editor().map(|(id, _)| id);
     let main_editor = focused_editor(&h.stoat);
@@ -376,7 +385,7 @@ fn in_window_swaps_the_surface_and_the_layout_and_puts_both_back() {
 /// window's surface, which stays with the window once main is seated again.
 #[test]
 fn a_stamp_written_in_a_window_stays_in_that_window() {
-    let (mut h, w) = harness_with_w2();
+    let (mut h, w) = harness_with_w2(Rect::new(0, 0, 40, 10));
     let span = 0..4;
 
     h.stoat
@@ -398,7 +407,7 @@ fn a_stamp_written_in_a_window_stays_in_that_window() {
 /// `in_window` goes to that window's terminal.
 #[test]
 fn the_seated_window_stamps_the_apc_sender() {
-    let (mut h, w) = harness_with_w2();
+    let (mut h, w) = harness_with_w2(Rect::new(0, 0, 40, 10));
     let (main_tx, _main_rx) = tokio::sync::mpsc::unbounded_channel();
     let (window_tx, _window_rx) = tokio::sync::mpsc::unbounded_channel();
     h.stoat.set_apc_tx(main_tx);
@@ -414,7 +423,7 @@ fn the_seated_window_stamps_the_apc_sender() {
 /// the focused one.
 #[test]
 fn focus_window_seats_the_window_it_focuses() {
-    let (mut h, w) = harness_with_w2();
+    let (mut h, w) = harness_with_w2(Rect::new(0, 0, 40, 10));
 
     h.stoat.focus_window(w);
 
@@ -444,6 +453,132 @@ fn an_unknown_window_is_neither_seated_nor_focused() {
             h.stoat.size()
         ),
         (MAIN_WINDOW, MAIN_WINDOW, Rect::new(0, 0, 80, 24))
+    );
+}
+
+/// A modal opened while the main window holds the focus paints and dims
+/// there and leaves every cell of another window as it was.
+#[test]
+fn a_modal_paints_only_in_the_focused_window() {
+    use stoat_action::OpenCommandPalette;
+
+    let (mut h, w) = harness_with_w2(Rect::new(0, 0, 80, 24));
+    h.stoat.settings.ui_modal_dim = Some(0.65);
+    let main_before = paint_window(&mut h.stoat, MAIN_WINDOW);
+    let w_before = paint_window(&mut h.stoat, w);
+
+    action_handlers::dispatch(&mut h.stoat, &OpenCommandPalette);
+
+    assert_eq!(
+        (
+            paint_window(&mut h.stoat, w) == w_before,
+            paint_window(&mut h.stoat, MAIN_WINDOW) != main_before,
+        ),
+        (true, true)
+    );
+}
+
+/// A window paints its focused pane's mode chip only while it holds the
+/// focus, so the focus coming and going changes its cells and puts them back.
+#[test]
+fn a_window_without_the_focus_marks_no_pane_focused() {
+    let (mut h, w) = harness_with_w2(Rect::new(0, 0, 80, 24));
+    h.stoat.stoatty = false;
+    let chips = |buf: &Buffer| {
+        let text: String = buf.content.iter().map(|cell| cell.symbol()).collect();
+        text.matches(" NOR ").count()
+    };
+    let unfocused = paint_window(&mut h.stoat, w);
+
+    h.stoat.focus_window(w);
+    let focused = paint_window(&mut h.stoat, w);
+    h.stoat.focus_window(MAIN_WINDOW);
+
+    assert_eq!(
+        (
+            chips(&unfocused),
+            chips(&focused),
+            paint_window(&mut h.stoat, w) == unfocused
+        ),
+        (0, 1, true)
+    );
+}
+
+/// A hover, the key hints and a badge shown while the main window holds the
+/// focus leave every cell of another window as it was.
+#[test]
+fn a_popup_the_hints_and_a_badge_paint_only_in_the_focused_window() {
+    use ratatui::style::Style;
+    use stoat::{lsp::hover::HoverPopup, test_fixture::corner_badge};
+
+    let (mut h, w) = harness_with_w2(Rect::new(0, 0, 80, 24));
+    let editor = h.stoat.focused_editor_ids().expect("a focused editor").0;
+    let w_before = paint_window(&mut h.stoat, w);
+
+    h.stoat.pending_hover = Some(HoverPopup::new(
+        vec![vec![("hover".to_owned(), Style::default())]],
+        0,
+        editor,
+    ));
+    h.stoat.key_hints_visible = true;
+    h.stoat.badges.insert(corner_badge("badge"));
+
+    assert_eq!(paint_window(&mut h.stoat, w), w_before);
+}
+
+/// A dimming modal opened while the main window holds the focus lays its
+/// scrim over that window and none over another.
+#[test]
+fn a_modal_scrim_lays_only_in_the_focused_window() {
+    let mut h = dimming_harness(stoatty_protocol::PROTOCOL_VERSION);
+    let size = h.stoat.size();
+    let w = h.stoat.windows.open("w2".to_owned());
+    h.stoat.windows.get_mut(w).expect("w2 is open").surface.size = size;
+    open_finder(&mut h);
+
+    let main = frame_scrims(&mut h).map(|scrims| scrims.len());
+    h.stoat.seat_window(w);
+
+    assert_eq!(
+        (main, frame_scrims(&mut h)),
+        ([1, 1], [Vec::new(), Vec::new()])
+    );
+}
+
+/// A window's dock paints its border marked only while the window holds the
+/// focus, even with the workspace focus on that dock.
+#[test]
+fn a_window_without_the_focus_marks_no_dock_focused() {
+    let (mut h, w) = harness_with_w2(Rect::new(0, 0, 80, 24));
+    h.stoat.stoatty = false;
+    let (config, _) = stoat_config::parse(
+        r##"theme t { ui.border.focused.fg = "#aabbcc"; ui.border.inactive.fg = "#556677"; }"##,
+    );
+    let theme = stoat::theme::Theme::from_config(&config.expect("the theme parses"), "t")
+        .expect("the theme builds");
+    h.stoat.theme = Arc::new(theme);
+    let ws = h.stoat.active_workspace_mut();
+    let dock = ws.docks.insert(DockPanel {
+        view: View::Label("dock".into()),
+        side: DockSide::Right,
+        visibility: DockVisibility::Open { width: 30 },
+        default_width: 30,
+        window: "w2".to_owned(),
+        area: Rect::default(),
+    });
+    ws.focus = FocusTarget::Dock(dock);
+    let corner_fg = |h: &mut stoat::test_harness::TestHarness| {
+        let buf = paint_window(&mut h.stoat, w);
+        let area = h.stoat.active_workspace().docks[dock].area;
+        buf[(area.x, area.y)].fg
+    };
+    let unfocused = corner_fg(&mut h);
+
+    h.stoat.focus_window(w);
+
+    assert_eq!(
+        (unfocused, corner_fg(&mut h)),
+        (Color::Rgb(0x55, 0x66, 0x77), Color::Rgb(0xaa, 0xbb, 0xcc))
     );
 }
 
