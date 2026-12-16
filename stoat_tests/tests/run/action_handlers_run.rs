@@ -21,6 +21,7 @@ use stoat::{
         vterm::BodyRow,
     },
     term_session::TermId,
+    test_fixture::with_extended_windows,
     test_harness::{CmdHandle, TestHarness, editor},
     theme::scope,
     theme_colors::style_rgb,
@@ -863,6 +864,27 @@ fn closing_a_pane_whose_terminal_covers_a_run_pane_ends_that_run() {
     assert_eq!(
         (ws.panes.split_panes().count(), ws.runs.len(), ws.cmds.len()),
         (1, 0, 0),
+    );
+}
+
+/// A quit that empties an Extended Window's only pane ends the terminal the
+/// pane showed and the Run pane that terminal covered.
+#[test]
+fn quitting_a_window_s_last_pane_ends_its_terminal_and_the_run_it_covers() {
+    let mut h = TestHarness::default();
+    stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::SplitRight);
+    h.open_run();
+    h.submit_run("true");
+    stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::Terminal);
+    with_extended_windows(&mut h.stoat);
+    stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::DetachPane);
+
+    let effect = stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::Quit);
+
+    let ws = h.stoat.active_workspace();
+    assert_eq!(
+        (effect, ws.terms.len(), ws.runs.len(), ws.cmds.len()),
+        (UpdateEffect::Redraw, 0, 0, 0),
     );
 }
 

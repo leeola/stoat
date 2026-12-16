@@ -20836,6 +20836,24 @@ fn quit_on_a_bridged_buffer(keys: &str, expected: (Result<BridgeOutcome, TryRecv
     assert_eq!((done_rx.try_recv(), open), expected);
 }
 
+/// A quit that empties an Extended Window's only pane closes the clean
+/// bridged buffer it showed, as a quit that closes a pane does.
+#[test]
+fn a_quit_that_empties_a_window_closes_a_clean_bridged_buffer() {
+    let mut h = stoat::test_harness::TestHarness::default();
+    with_extended_windows(&mut h.stoat);
+    let (buffer_id, mut done_rx) = open_agent_editor(&mut h);
+    action_handlers::dispatch(&mut h.stoat, &stoat_action::DetachPane);
+
+    let effect = action_handlers::dispatch(&mut h.stoat, &stoat_action::Quit);
+
+    let open = h.stoat.active_workspace().buffers.get(buffer_id).is_some();
+    assert_eq!(
+        (effect, done_rx.try_recv(), open),
+        (UpdateEffect::Redraw, Ok(BridgeOutcome::Closed), false),
+    );
+}
+
 /// The whole point of the emission: an image pane on a capable terminal
 /// puts the file's pixels on the wire and asks for them to be drawn.
 #[test]

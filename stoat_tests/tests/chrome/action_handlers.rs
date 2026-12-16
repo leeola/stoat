@@ -510,6 +510,49 @@ fn force_quit_exits_over_unsaved_edits() {
     assert_eq!(dispatch(&mut stoat, &ForceQuit), UpdateEffect::Quit);
 }
 
+/// A quit on the only pane of an Extended Window empties the pane, and the
+/// window and the process stay.
+#[test]
+fn quit_on_a_window_s_last_pane_empties_it_and_keeps_the_window() {
+    let mut h = a_txt_split();
+    dispatch(&mut h.stoat, &DetachPane);
+
+    let effect = dispatch(&mut h.stoat, &Quit);
+
+    assert_eq!(
+        (
+            effect,
+            h.stoat.windows.len(),
+            focused_window_name(&h),
+            lone_scratch(&mut h.stoat),
+            h.stoat.in_window(MAIN_WINDOW, |stoat| {
+                stoat.active_workspace().panes.split_pane_ids().len()
+            }),
+        ),
+        (UpdateEffect::Redraw, 2, "w2".to_owned(), true, 1),
+    );
+}
+
+/// A forced quit on the only pane of an Extended Window keeps the process,
+/// and a buffer with unsaved edits that the pane showed stays.
+#[test]
+fn force_quit_on_a_window_s_last_pane_keeps_the_process() {
+    let mut h = a_txt_split();
+    dispatch(&mut h.stoat, &DetachPane);
+    editor::seed_focused_buffer(&mut h.stoat, "unsaved");
+
+    let effect = dispatch(&mut h.stoat, &ForceQuit);
+
+    assert_eq!(
+        (
+            effect,
+            h.stoat.windows.len(),
+            h.stoat.active_workspace().buffers.dirty_buffers().len(),
+        ),
+        (UpdateEffect::Redraw, 2, 1),
+    );
+}
+
 #[test]
 fn quit_closes_one_of_two_panes_over_unsaved_edits() {
     let mut stoat = stoat();

@@ -412,35 +412,42 @@ pub fn close_pane_by_id(stoat: &mut Stoat, id: PaneId) -> bool {
     }
 
     dispose_view(ws, &executor, view, EditorDisposal::Remove);
+    dispose_closed_cover(ws, &executor, covered);
+    true
+}
+
+/// Ends the shell, Run pane, commits list or changes view that a closed pane
+/// covered, unless another view shows it.
+fn dispose_closed_cover(ws: &mut Workspace, executor: &Executor, covered: Option<View>) {
     match covered {
         Some(View::Terminal(term_id)) if !ws.term_shown(term_id) => dispose_view(
             ws,
-            &executor,
+            executor,
             View::Terminal(term_id),
             EditorDisposal::Remove,
         ),
         Some(View::Run(run)) if ws.view_location(&View::Run(run)).is_none() => {
-            dispose_view(ws, &executor, View::Run(run), EditorDisposal::Remove)
+            dispose_view(ws, executor, View::Run(run), EditorDisposal::Remove)
         },
         Some(View::Commits(list)) => {
-            dispose_view(ws, &executor, View::Commits(list), EditorDisposal::Remove)
+            dispose_view(ws, executor, View::Commits(list), EditorDisposal::Remove)
         },
         Some(View::DiffChanges(diff_changes)) => dispose_view(
             ws,
-            &executor,
+            executor,
             View::DiffChanges(diff_changes),
             EditorDisposal::Remove,
         ),
         _ => {},
     }
-    true
 }
 
 /// Return `id` to the shell it covers, or close it when it covers none.
 ///
-/// Returns `false` when it is the last pane and covers no shell, which is when
-/// the caller exits. A clean bridged buffer that the quit released is closed
-/// with it.
+/// The last pane of an Extended Window is emptied in place of a close.
+/// Returns `false` when it is the main window's last pane and covers no
+/// shell, which is when the caller exits. A clean bridged buffer that the
+/// quit released is closed with it.
 pub(super) fn quit_pane(stoat: &mut Stoat, id: PaneId) -> bool {
     let held = {
         let ws = stoat.active_workspace();
@@ -454,11 +461,35 @@ pub(super) fn quit_pane(stoat: &mut Stoat, id: PaneId) -> bool {
         }
     };
 
-    let quit = restore_covered_terminal(stoat, id) || close_pane_by_id(stoat, id);
+    let quit = restore_covered_terminal(stoat, id)
+        || close_pane_by_id(stoat, id)
+        || vacate_last_pane(stoat, id);
     if quit && let Some(buffer_id) = held {
         buffer_lifecycle::close_released_buffer(stoat, buffer_id);
     }
     quit
+}
+
+/// Empties `id` when it is the only pane of an Extended Window's layout, and
+/// reports whether it did.
+///
+/// The pane shows a scratch buffer with no history, and what it showed is
+/// disposed as a close disposes it.
+fn vacate_last_pane(stoat: &mut Stoat, id: PaneId) -> bool {
+    if stoat.windows.focused == MAIN_WINDOW {
+        return false;
+    }
+
+    let executor = stoat.executor.clone();
+    let ws = stoat.active_workspace_mut();
+    let view = scratch_editor_view(ws, executor.clone());
+    let Some(pane) = ws.panes.vacate(id, view) else {
+        return false;
+    };
+
+    dispose_view(ws, &executor, pane.view, EditorDisposal::Remove);
+    dispose_closed_cover(ws, &executor, pane.prev_view);
+    true
 }
 
 /// Close `id` as [`quit_pane`] closes it, or exit when it is the last pane.
@@ -467,6 +498,11 @@ pub(super) fn quit_pane(stoat: &mut Stoat, id: PaneId) -> bool {
 /// holds unsaved edits, since the exit ends every workspace. The status names
 /// those buffers instead. A pane that shows a clean buffer switches to the
 /// first unsaved buffer of the active workspace, so the edits come into view.
+///
+/// The last pane of an Extended Window does not exit. It is emptied and its
+/// window stays, because a quit there closes a pane of one window. A buffer
+/// with unsaved edits that the emptied pane showed stays in the workspace, as
+/// it does when one of two panes closes.
 pub(super) fn quit_or_exit(stoat: &mut Stoat, id: PaneId, force: bool) -> UpdateEffect {
     if quit_pane(stoat, id) {
         return UpdateEffect::Redraw;
