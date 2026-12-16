@@ -11,6 +11,7 @@ use crate::{
     view_lifecycle::{
         EditorDisposal, dispose_view, restore_covered_terminal, scratch_editor_view, view_is_live,
     },
+    window::MAIN_WINDOW,
     workspace::Workspace,
 };
 use ratatui::layout::Rect;
@@ -33,8 +34,15 @@ pub(super) fn close_focused_pane(stoat: &mut Stoat) -> bool {
 /// silently when the tree refuses (the last split pane). On success the pane
 /// keeps its size as window-relative coordinates, focus stays on it, and the
 /// next aux-window id is consumed.
+///
+/// It is also a no-op with a status message while an Extended Window holds
+/// the focus, because a detached pane stands in the main layout.
 pub(super) fn detach_focused_pane(stoat: &mut Stoat) {
     if refuses_on_float(stoat, "detach") {
+        return;
+    }
+    if stoat.windows.focused != MAIN_WINDOW {
+        stoat.set_status("detach from the main window");
         return;
     }
     if !stoat.window_ipc_connected {

@@ -95,6 +95,11 @@ pub trait EventLoop {
     ///
     /// A `Closed` for an Extended Window of the registry closes that window
     /// through [`Stoat::close_window`] instead, as `:window-close` does.
+    ///
+    /// A `Focused` for an Extended Window of the registry moves the process's
+    /// focus to that window through [`Stoat::focus_window`]. Any other
+    /// `Focused` moves it to the main window first, since a detached pane
+    /// stands in the main layout.
     fn handle_window_ipc(&mut self, message: WindowIpc) -> UpdateEffect;
 
     /// Route a pointer event from aux window `window` to the pane bound to it.
@@ -472,52 +477,68 @@ impl EventLoop for Stoat {
             return UpdateEffect::Redraw;
         }
 
+        // A detached pane's window is not in the registry. Its pane stands in the
+        // main layout, so its focus is the main window's.
+        if let WindowIpcEvent::Focused { window } = event {
+            let id = WindowId(window);
+            match self.windows.get(id).is_some() {
+                true => move_window_focus(self, id),
+                false => move_window_focus(self, MAIN_WINDOW),
+            }
+        }
+
         // An aux window's own resize drag moves its pane's rectangle the way the
         // terminal's does, and the pools it feeds are the same pools.
         if let WindowIpcEvent::Resized { .. } = event {
             debounce::arm_pool_settle(self);
         }
 
-        let panes = &mut self.active_workspace_mut().panes;
-        match event {
-            WindowIpcEvent::Focused { window: 0 } => {
-                let focused = panes.focus();
-                if matches!(panes.pane(focused).placement, Placement::Window(_))
-                    && let Some(target) = panes.last_split_focus()
-                {
-                    panes.set_focus(target);
-                }
-            },
-            WindowIpcEvent::Focused { window } => {
-                if let Some(id) = pane_for_window(panes, window) {
-                    panes.set_focus(id);
-                }
-            },
-            // The window's last row is its status row, so the pane takes the rows
-            // above it.
-            WindowIpcEvent::Resized {
-                window, cols, rows, ..
-            } => {
-                if let Some(id) = pane_for_window(panes, window) {
-                    panes.pane_mut(id).area = Rect::new(0, 0, cols, rows.saturating_sub(1));
-                }
-            },
-            WindowIpcEvent::Closed { window } => {
-                if let Some(id) = pane_for_window(panes, window) {
-                    panes.attach(id);
-                }
-            },
-            WindowIpcEvent::Mouse { .. } => unreachable!("mouse events return above"),
-            WindowIpcEvent::Zoom { .. } => unreachable!("zoom events return above"),
-            // Only `6`, `7`, `8`, `9` and `0` are spoken for, and each returns above.
-            // Another digit is a chord the terminal forwarded on the claim and
-            // nothing here answers.
-            WindowIpcEvent::Chord { .. } => return UpdateEffect::None,
-            WindowIpcEvent::Wheel { .. } => unreachable!("wheel events return above"),
-            WindowIpcEvent::PoolSized { .. } => unreachable!("pool sizes return above"),
-            WindowIpcEvent::PoolMouse { .. } => unreachable!("pool pointer events return above"),
-        }
-        UpdateEffect::Redraw
+        // Every detached pane stands in the main layout, whichever window is
+        // seated, and no arm below moves the focus between windows.
+        self.in_window(MAIN_WINDOW, |stoat| {
+            let panes = &mut stoat.active_workspace_mut().panes;
+            match event {
+                WindowIpcEvent::Focused { window: 0 } => {
+                    let focused = panes.focus();
+                    if matches!(panes.pane(focused).placement, Placement::Window(_))
+                        && let Some(target) = panes.last_split_focus()
+                    {
+                        panes.set_focus(target);
+                    }
+                },
+                WindowIpcEvent::Focused { window } => {
+                    if let Some(id) = pane_for_window(panes, window) {
+                        panes.set_focus(id);
+                    }
+                },
+                // The window's last row is its status row, so the pane takes the
+                // rows above it.
+                WindowIpcEvent::Resized {
+                    window, cols, rows, ..
+                } => {
+                    if let Some(id) = pane_for_window(panes, window) {
+                        panes.pane_mut(id).area = Rect::new(0, 0, cols, rows.saturating_sub(1));
+                    }
+                },
+                WindowIpcEvent::Closed { window } => {
+                    if let Some(id) = pane_for_window(panes, window) {
+                        panes.attach(id);
+                    }
+                },
+                WindowIpcEvent::Mouse { .. } => unreachable!("mouse events return above"),
+                WindowIpcEvent::Zoom { .. } => unreachable!("zoom events return above"),
+                // Only `6`, `7`, `8`, `9` and `0` are spoken for, and each returns
+                // above. Another digit is a chord the terminal forwarded on the
+                // claim and nothing here answers.
+                WindowIpcEvent::Chord { .. } => return UpdateEffect::None,
+                WindowIpcEvent::Wheel { .. } => unreachable!("wheel events return above"),
+                WindowIpcEvent::PoolSized { .. } => unreachable!("pool sizes return above"),
+                WindowIpcEvent::PoolMouse { .. } => {
+                    unreachable!("pool pointer events return above")
+                },
+            }
+            UpdateEffect::Redraw
+        })
     }
 
     fn handle_aux_mouse(
@@ -2523,6 +2544,25 @@ fn route_mouse(stoat: &mut Stoat, mouse: MouseEvent) -> UpdateEffect {
     stoat.double_press = None;
     stoat.rest_left_pane(workspace_before, focus_before, pane_before);
     effect
+}
+
+/// Move the process's focus to `window` and rest the pane the focus left.
+///
+/// It is never called inside [`Stoat::in_window`], so the seated window is
+/// the focused one when it returns.
+fn move_window_focus(stoat: &mut Stoat, window: WindowId) {
+    if stoat.windows.focused == window {
+        return;
+    }
+    let workspace = stoat.active_workspace;
+    let focus = stoat.active_workspace().focus;
+    let pane = stoat.active_workspace().panes.focus();
+
+    stoat.focus_window(window);
+    // FIXME: `rest_left_pane` looks the pane up in the layout seated after the
+    // move, which holds another window's panes, so the pane the focus left is
+    // not reliably the one it rests.
+    stoat.rest_left_pane(workspace, focus, pane);
 }
 
 /// Route `lines` of precision wheel travel from `window` at cell `col`,

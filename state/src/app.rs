@@ -3727,12 +3727,55 @@ impl Stoat {
     ///
     /// Outside [`Self::in_window`] the seated window is the focused one. A no-op
     /// for a window the registry does not hold.
+    ///
+    /// A move to another window ends the pointer gestures and the hover of the
+    /// window left. The move also returns a dock focus to the split layout when
+    /// its dock is gone or stands in another window, since one focus target
+    /// serves every window of the workspace.
     pub fn focus_window(&mut self, window: WindowId) {
         if self.windows.get(window).is_none() {
             return;
         }
+        let moved = window != self.windows.focused;
+        if moved {
+            self.end_pointer_gestures();
+        }
         self.windows.focused = window;
         self.seat_window(window);
+
+        if moved {
+            let ws = self.active_workspace_mut();
+            if let FocusTarget::Dock(id) = ws.focus
+                && ws
+                    .docks
+                    .get(id)
+                    .is_none_or(|dock| dock.window != ws.seat.window_name())
+            {
+                ws.focus = FocusTarget::SplitPane;
+            }
+        }
+    }
+
+    /// End every pointer gesture and close the hover.
+    ///
+    /// A gesture and a hover belong to the window that held the focus when
+    /// they began, so they end when the focus leaves it. [`Self::focus_window`]
+    /// calls this on a move to another window.
+    fn end_pointer_gestures(&mut self) {
+        self.button_repeat = None;
+        self.click = None;
+        self.editor_drag = None;
+        self.terminal_drag = None;
+        self.divider_drag = None;
+        self.modal_separator_drag = None;
+        self.commits_separator_drag = false;
+        self.minimap_drag = None;
+
+        self.hover_cell = None;
+        self.hover_diag = None;
+        self.conflict_hover = None;
+        self.pending_hover = None;
+        self.pending_hover_request.clear();
     }
 
     /// Whether the window being painted or handled holds the process's one

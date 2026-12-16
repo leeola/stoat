@@ -713,6 +713,298 @@ fn a_closed_report_for_an_unknown_window_changes_nothing() {
     );
 }
 
+/// A focus report moves the process's focus to the window it names, which
+/// seats that window's layout, and a report for the main window brings it
+/// back.
+#[test]
+fn a_focus_report_moves_the_focus_to_its_window_and_back() {
+    let (mut h, _rx, w) = harness_with_w2_and_main_channel();
+    let mut report = |window: u32| {
+        stoat::event_loop::deliver_window_event(&mut h.stoat, WindowIpcEvent::Focused { window });
+        (
+            h.stoat.windows.focused,
+            h.stoat.windows.seated,
+            h.stoat.active_workspace().seat.clone(),
+        )
+    };
+
+    assert_eq!(
+        [report(w.0), report(0)],
+        [
+            (w, w, LayoutSlot::Window("w2".into())),
+            (MAIN_WINDOW, MAIN_WINDOW, LayoutSlot::Main),
+        ]
+    );
+}
+
+/// A focus move to another window ends every pointer gesture and closes the
+/// hover of the window it left.
+#[test]
+fn a_focus_move_between_windows_ends_the_gestures_and_closes_the_hover() {
+    use ratatui::style::Style;
+    use stoat::{
+        app::{ButtonRepeat, Click, PressSource},
+        conflict_session::ConflictHover,
+        lsp::hover::{HoverOutcome, HoverPopup},
+        merge_view::Side,
+        pane::NodeId,
+    };
+
+    let (mut h, _rx, w) = harness_with_w2_and_main_channel();
+    let (editor, buffer) = h.stoat.focused_editor_ids().expect("a focused editor");
+    let s = &mut h.stoat;
+    let now = s.executor.now();
+    let press = MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Left),
+        column: 1,
+        row: 1,
+        modifiers: KeyModifiers::NONE,
+    };
+    s.button_repeat = Some(ButtonRepeat {
+        source: PressSource::Terminal(press),
+        due: now,
+        _timer: s.executor.spawn(async {}),
+    });
+    s.click = Some(Click {
+        cell: (None, 1, 1),
+        at: now,
+        placed: None,
+    });
+    s.editor_drag = Some((editor, buffer, true));
+    s.terminal_drag = Some((TermId::default(), true));
+    s.divider_drag = Some((NodeId::default(), 0));
+    s.modal_separator_drag = Some(ModalKind::Palette);
+    s.commits_separator_drag = true;
+    s.minimap_drag = Some(MinimapDrag::Editor(editor));
+
+    s.hover_cell = Some((1, 1));
+    s.hover_diag = Some(0);
+    s.conflict_hover = Some(ConflictHover {
+        chunk: 0,
+        side: Side::Ours,
+        merge_row: None,
+    });
+    s.pending_hover = Some(HoverPopup::new(
+        vec![vec![("hi".to_owned(), Style::default())]],
+        0,
+        editor,
+    ));
+    s.pending_hover_request
+        .arm(s.executor.spawn_blocking(|| HoverOutcome::Empty));
+
+    stoat::event_loop::deliver_window_event(&mut h.stoat, WindowIpcEvent::Focused { window: w.0 });
+
+    let s = &h.stoat;
+    assert_eq!(
+        (
+            (
+                s.commits_separator_drag,
+                s.hover_cell,
+                s.editor_drag,
+                s.terminal_drag,
+                s.divider_drag,
+                s.modal_separator_drag,
+                s.hover_diag,
+                s.conflict_hover,
+            ),
+            [
+                s.minimap_drag.is_none(),
+                s.pending_hover.is_none(),
+                !s.pending_hover_request.is_pending(),
+                s.click.is_none(),
+                s.button_repeat.is_none(),
+            ],
+        ),
+        ((false, None, None, None, None, None, None, None), [true; 5])
+    );
+}
+
+/// A focus report for the window that holds the focus moves nothing, so a
+/// gesture in progress goes on. Focusing that window directly moves nothing
+/// either.
+#[test]
+fn a_focus_report_for_the_focused_window_keeps_a_gesture() {
+    let (mut h, _rx, _) = harness_with_w2_and_main_channel();
+    h.stoat.commits_separator_drag = true;
+
+    stoat::event_loop::deliver_window_event(&mut h.stoat, WindowIpcEvent::Focused { window: 0 });
+    h.stoat.focus_window(MAIN_WINDOW);
+
+    assert!(h.stoat.commits_separator_drag, "the drag goes on");
+}
+
+/// An open modal follows the focus to the other window.
+///
+/// Each window is compared with its own paint under the same focus with no
+/// modal open, since a window without the focus paints its panes faded.
+#[test]
+fn an_open_modal_follows_the_focus_to_the_other_window() {
+    use stoat_action::OpenCommandPalette;
+
+    let (mut h, _rx, w) = harness_with_w2_and_main_channel();
+    stoat::event_loop::deliver_window_event(&mut h.stoat, WindowIpcEvent::Focused { window: w.0 });
+    let main_unfocused = paint_window(&mut h.stoat, MAIN_WINDOW);
+    let w_focused = paint_window(&mut h.stoat, w);
+    stoat::event_loop::deliver_window_event(&mut h.stoat, WindowIpcEvent::Focused { window: 0 });
+
+    action_handlers::dispatch(&mut h.stoat, &OpenCommandPalette);
+    stoat::event_loop::deliver_window_event(&mut h.stoat, WindowIpcEvent::Focused { window: w.0 });
+
+    assert_eq!(
+        (
+            h.stoat.command_palette.is_some(),
+            paint_window(&mut h.stoat, MAIN_WINDOW) == main_unfocused,
+            paint_window(&mut h.stoat, w) != w_focused,
+        ),
+        (true, true, true)
+    );
+}
+
+/// A dock focus returns to the split layout when the focus moves to a window
+/// the dock does not stand in, and stays when the dock stands in the window
+/// the focus moves to. A focus on a dock that is gone returns too.
+#[test]
+fn a_dock_focus_returns_to_the_split_layout_when_the_focus_changes_window() {
+    let (mut h, _rx, w) = harness_with_w2_and_main_channel();
+    let [dock, gone] = [(); 2].map(|()| {
+        h.stoat.active_workspace_mut().docks.insert(DockPanel {
+            view: View::Label("dock".into()),
+            side: DockSide::Left,
+            visibility: DockVisibility::Open { width: 20 },
+            default_width: 20,
+            window: MAIN_WINDOW_NAME.into(),
+            area: Default::default(),
+        })
+    });
+    h.stoat.active_workspace_mut().docks.remove(gone);
+    let mut focus_after_report = |target, window: u32| {
+        h.stoat.active_workspace_mut().focus = FocusTarget::Dock(target);
+        stoat::event_loop::deliver_window_event(&mut h.stoat, WindowIpcEvent::Focused { window });
+        h.stoat.active_workspace().focus
+    };
+
+    assert_eq!(
+        [
+            focus_after_report(dock, w.0),
+            focus_after_report(dock, 0),
+            focus_after_report(gone, w.0),
+        ],
+        [
+            FocusTarget::SplitPane,
+            FocusTarget::Dock(dock),
+            FocusTarget::SplitPane,
+        ]
+    );
+}
+
+/// A dock the focus leaves for another window ends its chord mode, as a view
+/// the focus leaves within one window does.
+#[test]
+fn a_dock_the_focus_leaves_for_another_window_ends_its_chord_mode() {
+    use stoat::view_lifecycle::scratch_editor_view;
+
+    let (mut h, _rx, w) = harness_with_w2_and_main_channel();
+    let executor = h.stoat.executor.clone();
+    let ws = h.stoat.active_workspace_mut();
+    let view = scratch_editor_view(ws, executor);
+    let View::Editor(editor) = view else {
+        panic!("a scratch editor view");
+    };
+    ws.editors[editor].mode = "space_pane_display".into();
+    let dock = ws.docks.insert(DockPanel {
+        view,
+        side: DockSide::Left,
+        visibility: DockVisibility::Open { width: 20 },
+        default_width: 20,
+        window: MAIN_WINDOW_NAME.into(),
+        area: Default::default(),
+    });
+    ws.focus = FocusTarget::Dock(dock);
+
+    stoat::event_loop::deliver_window_event(&mut h.stoat, WindowIpcEvent::Focused { window: w.0 });
+
+    assert_eq!(h.stoat.active_workspace().editors[editor].mode, "normal");
+}
+
+/// A detached pane's window is not in the registry, so its focus report
+/// moves the focus to the main window and then onto that pane.
+#[test]
+fn a_detached_pane_s_focus_report_returns_the_focus_to_the_main_window() {
+    let (mut h, _rx, w) = harness_with_w2_and_main_channel();
+    let ws = h.stoat.active_workspace_mut();
+    let split = ws.panes.focus();
+    let detached = ws.panes.split(stoat::pane::Axis::Vertical);
+    assert!(ws.panes.detach(detached, 9));
+    ws.panes.set_focus(split);
+    h.stoat.focus_window(w);
+
+    stoat::event_loop::deliver_window_event(&mut h.stoat, WindowIpcEvent::Focused { window: 9 });
+
+    assert_eq!(
+        (
+            h.stoat.windows.focused,
+            h.stoat.active_workspace().panes.focus()
+        ),
+        (MAIN_WINDOW, detached)
+    );
+}
+
+/// A detached pane's report reaches its pane in the main layout while an
+/// Extended Window holds the focus, and moves no focus.
+#[test]
+fn a_detached_pane_s_resize_reaches_it_under_another_window_s_focus() {
+    let (mut h, _rx, w) = harness_with_w2_and_main_channel();
+    let ws = h.stoat.active_workspace_mut();
+    let detached = ws.panes.split(stoat::pane::Axis::Vertical);
+    assert!(ws.panes.detach(detached, 9));
+    h.stoat.focus_window(w);
+
+    stoat::event_loop::deliver_window_event(
+        &mut h.stoat,
+        WindowIpcEvent::Resized {
+            window: 9,
+            cols: 50,
+            rows: 20,
+            cell: (9, 18),
+            scale: 1000,
+        },
+    );
+
+    assert_eq!(
+        (
+            h.stoat.windows.focused,
+            h.stoat.in_window(MAIN_WINDOW, |stoat| {
+                stoat.active_workspace().panes.pane(detached).area
+            }),
+        ),
+        (w, Rect::new(0, 0, 50, 19))
+    );
+}
+
+/// A detach is refused while an Extended Window holds the focus, because a
+/// detached pane stands in the main layout.
+#[test]
+fn detach_is_refused_while_an_extended_window_holds_the_focus() {
+    let (mut h, _rx, w) = harness_with_w2_and_main_channel();
+    h.stoat.window_ipc_connected = true;
+    stoat::event_loop::deliver_window_event(&mut h.stoat, WindowIpcEvent::Focused { window: w.0 });
+    h.stoat
+        .active_workspace_mut()
+        .panes
+        .split(stoat::pane::Axis::Vertical);
+
+    h.type_action("DetachPane()");
+
+    assert_eq!(
+        (
+            h.stoat.pending_message.clone(),
+            h.stoat.windows.focused,
+            h.stoat.active_workspace().panes.split_pane_ids().len(),
+        ),
+        (Some("detach from the main window".to_owned()), w, 2)
+    );
+}
+
 #[test]
 fn window_close_without_stoatty_reports() {
     let mut h = stoat::test_harness::TestHarness::default();
