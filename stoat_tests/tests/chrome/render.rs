@@ -633,6 +633,7 @@ mod lsp_filter_tests {
         pending_chord::{REGISTER_HINTS, TextobjectMode},
         test_fixture::with_extended_windows,
         test_harness::{TestHarness, keys},
+        window::MAIN_WINDOW,
     };
     use stoat_action::registry;
 
@@ -1679,6 +1680,34 @@ mod lsp_filter_tests {
              a split, a split with the window link, a detached pane, a float in its \
              window, a float over one split pane, and a float over two with the window \
              link",
+        );
+    }
+
+    /// The send rows bind once a second window is open, and a float takes
+    /// none of them.
+    #[test]
+    fn the_pane_chord_box_lists_send_rows_only_with_a_second_window() {
+        let mut h = TestHarness::with_size(150, 50);
+        let sends = |rows: Vec<String>| {
+            ["SendPaneNextWindow", "SendPanePrevWindow"]
+                .map(|name| rows.iter().any(|row| row == short_desc(name)))
+        };
+        let one_window = sends(chord_rows(&mut h, "space a"));
+
+        h.open_window("w2", 80, 24);
+        h.stoat.focus_window(MAIN_WINDOW);
+        let two_windows = sends(chord_rows(&mut h, "space a"));
+
+        stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::SplitRight);
+        stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::FloatToggle);
+
+        assert_eq!(
+            [
+                one_window,
+                two_windows,
+                sends(chord_rows(&mut h, "space a"))
+            ],
+            [[false, false], [true, true], [false, false]],
         );
     }
 

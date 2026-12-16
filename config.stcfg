@@ -2869,11 +2869,11 @@ on key {
     }
     # The layout keys bind only with a second split pane and the focus in the
     # split layout. The detach key also needs stoatty's window link, and the
-    # reattach key needs the focus in an Extended Window. A floating pane
-    # holds no place in the layout, so it takes none of the keys that split,
-    # widen, detach, reattach, or move through the layout. It closes over a
-    # single split pane, and its float key docks it. The focus walk binds once
-    # a float gives it somewhere to go.
+    # reattach key needs the focus in an Extended Window. The send keys need a
+    # second window. A floating pane holds no place in the layout, so it takes
+    # none of the keys that split, widen, detach, reattach, send, or move
+    # through the layout. It closes over a single split pane, and its float key
+    # docks it. The focus walk binds once a float gives it somewhere to go.
     mode == space_pane_nav {
         Escape -> SetMode(normal);
         e -> SetMode(space_pane_display);
@@ -2893,6 +2893,11 @@ on key {
 
         window > 1 && !floating {
             r -> [ReattachPane(), SetMode(normal)];
+        }
+
+        windows > 1 && !floating {
+            > -> [SendPaneNextWindow(), SetMode(normal)];
+            < -> [SendPanePrevWindow(), SetMode(normal)];
         }
 
         panes > 1 && !detached && !floating {

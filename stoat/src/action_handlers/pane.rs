@@ -93,6 +93,33 @@ pub(super) fn reattach_focused_pane(stoat: &mut Stoat) {
     move_focused_pane(stoat, MAIN_WINDOW);
 }
 
+/// Moves the focused pane to the window after this one in Window order, or
+/// the one before it, and reports when there is none.
+pub(super) fn send_focused_pane(stoat: &mut Stoat, forward: bool) {
+    if refuses_on_float(stoat, "move to another window") {
+        return;
+    }
+    if !stoat.extended_windows_on() {
+        stoat.set_status("needs stoatty");
+        return;
+    }
+
+    let from = stoat.windows.focused;
+    let target = match forward {
+        true => stoat.windows.next(from),
+        false => stoat.windows.prev(from),
+    };
+    let Some(target) = target else {
+        stoat.set_status(match forward {
+            true => "no next window",
+            false => "no previous window",
+        });
+        return;
+    };
+
+    move_focused_pane(stoat, target);
+}
+
 /// Moves the focused split pane into the layout of `target`, and the focus
 /// with it.
 ///

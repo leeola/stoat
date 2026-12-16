@@ -328,6 +328,14 @@ pub fn dispatch(stoat: &mut Stoat, action: &dyn Action) -> UpdateEffect {
             pane::reattach_focused_pane(stoat);
             UpdateEffect::Redraw
         },
+        ActionKind::SendPaneNextWindow => {
+            pane::send_focused_pane(stoat, true);
+            UpdateEffect::Redraw
+        },
+        ActionKind::SendPanePrevWindow => {
+            pane::send_focused_pane(stoat, false);
+            UpdateEffect::Redraw
+        },
         ActionKind::FloatToggle => {
             pane::toggle_float(stoat);
             UpdateEffect::Redraw

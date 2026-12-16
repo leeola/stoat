@@ -16,13 +16,14 @@ use stoat::{
     test_fixture::with_extended_windows,
     test_harness::{draw_type_at_full_cell, editor, keys, stoat},
     view_lifecycle::scratch_editor_view,
-    window::{MAIN_WINDOW, MAIN_WINDOW_NAME},
+    window::{MAIN_WINDOW, MAIN_WINDOW_NAME, WindowId},
 };
 use stoat_action::{
     Action, CloseOtherPanes, ClosePane, DetachPane, FloatToggle, FocusLeft, FocusPane, FocusRight,
     ForceQuit, ForceQuitAll, JumpBackward, MoveDown, MovePaneLeft, MovePaneNext, MovePaneRight,
     OpenFile, OpenFileFinderHSplit, OpenFileFinderVSplit, Quit, QuitAll, ReattachPane,
-    RenameWorkspace, SaveSelection, SetTheme, SplitNewRight, SplitRight, TogglePaneWiden,
+    RenameWorkspace, SaveSelection, SendPaneNextWindow, SendPanePrevWindow, SetTheme,
+    SplitNewRight, SplitRight, TogglePaneWiden,
 };
 use stoat_config::Settings;
 use stoat_scheduler::TestScheduler;
@@ -1180,32 +1181,18 @@ fn detach_reports_on_a_last_pane_and_without_stoatty() {
 #[test]
 fn reattach_moves_the_pane_to_main_and_leaves_a_scratch_pane() {
     let mut h = a_txt_split();
-    let view = {
-        let panes = &h.stoat.active_workspace().panes;
-        panes.pane(panes.focus()).view.clone()
-    };
+    let view = focused_view(&h);
     dispatch(&mut h.stoat, &DetachPane);
     let w = h.stoat.windows.focused;
 
     dispatch(&mut h.stoat, &ReattachPane);
 
-    let lone_scratch = |stoat: &mut Stoat| {
-        let ws = stoat.active_workspace();
-        ws.untouched_scratch_view(&ws.panes).is_some()
-    };
-    let (main_panes, focused_view) = {
-        let panes = &h.stoat.active_workspace().panes;
-        (
-            panes.split_pane_ids().len(),
-            panes.pane(panes.focus()).view.clone(),
-        )
-    };
     assert_eq!(
         (
             h.stoat.windows.focused,
             h.stoat.windows.len(),
-            main_panes,
-            focused_view == view,
+            h.stoat.active_workspace().panes.split_pane_ids().len(),
+            focused_view(&h) == view,
             h.stoat.in_window(w, lone_scratch),
         ),
         (MAIN_WINDOW, 2, 2, true, true),
@@ -1218,10 +1205,7 @@ fn reattach_moves_the_pane_to_main_and_leaves_a_scratch_pane() {
 fn reattach_takes_the_focus_from_a_dock_of_the_main_window() {
     let mut h = a_txt_split();
     dispatch(&mut h.stoat, &DetachPane);
-    let view = {
-        let panes = &h.stoat.active_workspace().panes;
-        panes.pane(panes.focus()).view.clone()
-    };
+    let view = focused_view(&h);
     let ws = h.stoat.active_workspace_mut();
     let dock = ws.docks.insert(DockPanel {
         view: View::Label("dock".into()),
@@ -1235,9 +1219,8 @@ fn reattach_takes_the_focus_from_a_dock_of_the_main_window() {
 
     dispatch(&mut h.stoat, &ReattachPane);
 
-    let ws = h.stoat.active_workspace();
     assert_eq!(
-        (ws.focus, ws.panes.pane(ws.panes.focus()).view.clone()),
+        (h.stoat.active_workspace().focus, focused_view(&h)),
         (FocusTarget::SplitPane, view),
     );
 }
@@ -1286,19 +1269,188 @@ fn reattach_in_the_main_window_reports() {
     );
 }
 
+/// Two sends from the main window walk the focused pane into `w2` and then
+/// `w3` with the focus, and `w2` keeps a scratch pane once the pane leaves.
+#[test]
+fn send_next_moves_the_pane_one_window_along_and_the_focus_with_it() {
+    let (mut h, w2, w3) = three_windows();
+    dispatch(&mut h.stoat, &SplitRight);
+    let view = focused_view(&h);
+
+    let mut send = || {
+        dispatch(&mut h.stoat, &SendPaneNextWindow);
+        (
+            h.stoat.windows.focused,
+            focused_view(&h) == view,
+            h.stoat.active_workspace().panes.shown_panes().count(),
+        )
+    };
+    let steps = [send(), send()];
+
+    assert_eq!(
+        (steps, h.stoat.in_window(w2, lone_scratch)),
+        ([(w2, true, 1), (w3, true, 1)], true),
+    );
+}
+
+/// A send past either end of Window order reports and moves nothing, since
+/// the order does not wrap, and a send back from the last window lands in the
+/// one before it.
+#[test]
+fn send_prev_walks_back_and_neither_send_wraps() {
+    let (mut h, w2, w3) = three_windows();
+    let panes = h.stoat.active_workspace().panes.split_pane_ids();
+
+    dispatch(&mut h.stoat, &SendPanePrevWindow);
+    let first = (
+        h.stoat.pending_message.clone(),
+        h.stoat.windows.focused,
+        h.stoat.active_workspace().panes.split_pane_ids() == panes,
+    );
+    h.stoat.focus_window(w3);
+    dispatch(&mut h.stoat, &SendPaneNextWindow);
+    let last = (h.stoat.pending_message.clone(), h.stoat.windows.focused);
+    dispatch(&mut h.stoat, &SendPanePrevWindow);
+
+    assert_eq!(
+        (first, last, h.stoat.windows.focused),
+        (
+            (Some("no previous window".to_owned()), MAIN_WINDOW, true),
+            (Some("no next window".to_owned()), w3),
+            w2,
+        ),
+    );
+}
+
+/// A send of a window's only pane leaves an empty scratch pane in its place.
+#[test]
+fn send_from_a_window_s_only_pane_leaves_a_scratch_pane() {
+    let (mut h, w2, _) = three_windows();
+    open_a_txt(&mut h);
+    let view = focused_view(&h);
+
+    dispatch(&mut h.stoat, &SendPaneNextWindow);
+
+    assert_eq!(
+        (
+            h.stoat.windows.focused,
+            focused_view(&h) == view,
+            h.stoat.in_window(MAIN_WINDOW, lone_scratch),
+        ),
+        (w2, true, true),
+    );
+}
+
+/// A send reports and moves nothing for a floating pane and without a
+/// stoatty that gives each window a screen.
+#[test]
+fn send_reports_on_a_float_and_without_stoatty() {
+    let (mut h, _, _) = three_windows();
+    dispatch(&mut h.stoat, &SplitRight);
+    dispatch(&mut h.stoat, &FloatToggle);
+    dispatch(&mut h.stoat, &SendPaneNextWindow);
+
+    let mut bare = stoat::test_harness::TestHarness::with_size(80, 24);
+    dispatch(&mut bare.stoat, &SendPaneNextWindow);
+
+    assert_eq!(
+        [
+            h.stoat.pending_message.as_deref(),
+            bare.stoat.pending_message.as_deref(),
+        ],
+        [
+            Some("a floating pane does not move to another window"),
+            Some("needs stoatty"),
+        ],
+    );
+}
+
+/// A pane sent into a window that a send left with a scratch pane takes the
+/// scratch pane's place.
+#[test]
+fn a_pane_sent_into_a_vacated_window_takes_the_scratch_pane_s_place() {
+    let (mut h, w2, _) = three_windows();
+    dispatch(&mut h.stoat, &SplitRight);
+    let other = {
+        let panes = &h.stoat.active_workspace().panes;
+        panes
+            .split_pane_ids()
+            .into_iter()
+            .find(|&id| id != panes.focus())
+            .expect("the split left a second pane")
+    };
+    dispatch(&mut h.stoat, &SendPaneNextWindow);
+    dispatch(&mut h.stoat, &SendPanePrevWindow);
+    let vacated = h.stoat.in_window(w2, lone_scratch);
+
+    h.stoat.active_workspace_mut().panes.set_focus(other);
+    let view = focused_view(&h);
+    dispatch(&mut h.stoat, &SendPaneNextWindow);
+
+    assert_eq!(
+        (
+            vacated,
+            h.stoat.windows.focused,
+            h.stoat.active_workspace().panes.shown_panes().count(),
+            focused_view(&h) == view,
+        ),
+        (true, w2, 1, true),
+    );
+}
+
+/// `space a >` sends the focused pane to the next window and `space a <`
+/// sends it back.
+#[test]
+fn space_a_angle_brackets_send_the_pane_both_ways() {
+    let (mut h, w2, _) = three_windows();
+
+    h.type_keys("space a >");
+    let sent = h.stoat.windows.focused;
+    h.type_keys("space a <");
+
+    assert_eq!((sent, h.stoat.windows.focused), (w2, MAIN_WINDOW));
+}
+
 /// An 80 by 24 harness under a stoatty that gives each window a screen,
 /// with `/w/a.txt` open and split right, so the focused pane shows the file
 /// beside a pane that shows it too.
 fn a_txt_split() -> stoat::test_harness::TestHarness {
     let mut h = stoat::test_harness::TestHarness::with_size(80, 24);
     with_extended_windows(&mut h.stoat);
+    open_a_txt(&mut h);
+    dispatch(&mut h.stoat, &SplitRight);
+    h.settle();
+    h
+}
+
+/// An 80 by 24 harness with the Extended Windows `w2` and `w3` open and the
+/// focus back in the main window. Returns the harness, `w2` and `w3`.
+fn three_windows() -> (stoat::test_harness::TestHarness, WindowId, WindowId) {
+    let mut h = stoat::test_harness::TestHarness::with_size(80, 24);
+    let w2 = h.open_window("w2", 80, 24);
+    let w3 = h.open_window("w3", 80, 24);
+    h.stoat.focus_window(MAIN_WINDOW);
+    (h, w2, w3)
+}
+
+/// Opens `/w/a.txt` in the focused pane.
+fn open_a_txt(h: &mut stoat::test_harness::TestHarness) {
     let path = std::path::PathBuf::from("/w/a.txt");
     h.fake_fs().insert_file(&path, b"hello\n");
     dispatch(&mut h.stoat, &OpenFile { path });
     h.settle();
-    dispatch(&mut h.stoat, &SplitRight);
-    h.settle();
-    h
+}
+
+/// The view of the seated layout's focused pane.
+fn focused_view(h: &stoat::test_harness::TestHarness) -> View {
+    let panes = &h.stoat.active_workspace().panes;
+    panes.pane(panes.focus()).view.clone()
+}
+
+/// Whether the seated layout is one empty scratch pane.
+fn lone_scratch(stoat: &mut Stoat) -> bool {
+    let ws = stoat.active_workspace();
+    ws.untouched_scratch_view(&ws.panes).is_some()
 }
 
 /// The name of the window that holds the focus.

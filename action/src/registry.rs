@@ -180,7 +180,10 @@ use crate::{
             WalkthroughNext, WalkthroughNextAnnotation, WalkthroughOpen, WalkthroughPrev,
             WalkthroughPrevAnnotation, WalkthroughShowDescription, WalkthroughShowNarration,
         },
-        window::{CloseWindow, NewWindow, RenameWindow, SetWindowOrder},
+        window::{
+            CloseWindow, NewWindow, RenameWindow, SendPaneNextWindow, SendPanePrevWindow,
+            SetWindowOrder,
+        },
         workspace::{
             CloseWorkspace, CopyWorkspace, Mosh, NewWorkspace, ReloadEnv, RenameWorkspace, SetCwd,
             ShowCwd, Ssh, SwitchWorkspace, WorkspacePickerCloseSession, WorkspacePickerCreateSub,
@@ -426,6 +429,12 @@ fn init() -> HashMap<&'static str, RegistryEntry> {
         Ok(Box::new(SetWindowOrder {
             order: raw as usize,
         }))
+    });
+    add(SendPaneNextWindow::DEF, |_| {
+        Ok(Box::new(SendPaneNextWindow))
+    });
+    add(SendPanePrevWindow::DEF, |_| {
+        Ok(Box::new(SendPanePrevWindow))
     });
     add(OpenCommandPalette::DEF, |_| {
         Ok(Box::new(OpenCommandPalette))
@@ -2935,7 +2944,8 @@ mod tests {
         // + 1 CloseWindow.
         // + 1 RenameWindow.
         // + 1 SetWindowOrder.
-        assert_eq!(all().count(), 624);
+        // + 2 SendPaneNextWindow, SendPanePrevWindow.
+        assert_eq!(all().count(), 626);
     }
 
     #[test]

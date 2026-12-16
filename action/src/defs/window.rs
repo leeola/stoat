@@ -139,6 +139,32 @@ impl Action for SetWindowOrder {
     }
 }
 
+define_action!(
+    SendPaneNextWindowDef,
+    SendPaneNextWindow,
+    "SendPaneNextWindow",
+    ActionKind::SendPaneNextWindow,
+    "send pane to the next window",
+    "Move the focused pane, with its buffer, cursor and history, to the \
+     window after this one in Window order. The focus follows it. The last \
+     window has no next window.",
+    ActionPriority::Common,
+    command_name = "pane-send-next"
+);
+
+define_action!(
+    SendPanePrevWindowDef,
+    SendPanePrevWindow,
+    "SendPanePrevWindow",
+    ActionKind::SendPanePrevWindow,
+    "send pane to the previous window",
+    "Move the focused pane, with its buffer, cursor and history, to the \
+     window before this one in Window order. The focus follows it. The first \
+     window has no previous window.",
+    ActionPriority::Common,
+    command_name = "pane-send-prev"
+);
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -210,6 +236,40 @@ mod tests {
                 1,
                 Some("window-order")
             ),
+        );
+    }
+
+    #[test]
+    fn send_pane_window_defs_metadata() {
+        assert_eq!(
+            [
+                (
+                    SendPaneNextWindow.kind(),
+                    SendPaneNextWindow::DEF.name(),
+                    SendPaneNextWindow::DEF.params().len(),
+                    SendPaneNextWindow::DEF.command_name(),
+                ),
+                (
+                    SendPanePrevWindow.kind(),
+                    SendPanePrevWindow::DEF.name(),
+                    SendPanePrevWindow::DEF.params().len(),
+                    SendPanePrevWindow::DEF.command_name(),
+                ),
+            ],
+            [
+                (
+                    ActionKind::SendPaneNextWindow,
+                    "SendPaneNextWindow",
+                    0,
+                    Some("pane-send-next")
+                ),
+                (
+                    ActionKind::SendPanePrevWindow,
+                    "SendPanePrevWindow",
+                    0,
+                    Some("pane-send-prev")
+                ),
+            ],
         );
     }
 }
