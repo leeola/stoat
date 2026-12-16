@@ -1384,6 +1384,19 @@ impl FakeRepoState {
             self.head_contents.remove(&path);
         }
     }
+
+    /// The branch whose tip is `sha`, as [`MergeState::head_name`] reads it.
+    ///
+    /// Both maps iterate in name order, so the first match is the least name.
+    fn branch_at(&self, sha: &str) -> Option<String> {
+        let first_at = |branches: &BTreeMap<String, String>| {
+            branches
+                .iter()
+                .find(|(_, tip)| *tip == sha)
+                .map(|(name, _)| name.clone())
+        };
+        first_at(&self.branches).or_else(|| first_at(&self.remotes))
+    }
 }
 
 /// The row a seeded commit reports through any of the log walks.
@@ -1465,9 +1478,8 @@ impl GitRepo for FakeGitRepo {
     /// branch tip's files over HEAD's.
     ///
     /// A local branch wins over a remote-tracking branch of the same name, as
-    /// git resolves the name. A stopped merge of a remote-tracking branch
-    /// takes the local branch at its tip as its head name, as
-    /// [`MergeState::head_name`] states.
+    /// git resolves the name. A stopped merge takes the branch at its head as
+    /// its head name, as [`MergeState::head_name`] states.
     fn merge_branch(&self, name: &str) -> Result<MergeOutcome, GitApplyError> {
         let mut state = self.state.lock().expect("FakeGitRepo lock poisoned");
         let refusal = if state.merge_head.is_some() {
@@ -1497,18 +1509,14 @@ impl GitRepo for FakeGitRepo {
         }
         state.merges.push(name.to_string());
 
-        let (message, head_name) = if remote {
-            let local = state
-                .branches
-                .iter()
-                .find(|(_, sha)| **sha == tip)
-                .map(|(branch, _)| branch.clone());
-            (format!("Merge remote-tracking branch '{name}'"), local)
+        let message = if remote {
+            format!("Merge remote-tracking branch '{name}'")
         } else {
-            (format!("Merge branch '{name}'"), Some(name.to_string()))
+            format!("Merge branch '{name}'")
         };
         if !state.merge_conflicts.is_empty() {
             state.conflicts = mem::take(&mut state.merge_conflicts);
+            let head_name = state.branch_at(&tip);
             state.merge_head = Some((tip, head_name, message));
             return Ok(MergeOutcome::Conflicts {
                 files: state.conflicts.len(),
@@ -3082,10 +3090,10 @@ mod tests {
     }
 
     /// A conflicting merge of a remote-tracking branch takes the local branch
-    /// at the remote's tip as its head name, and none when no local branch is
-    /// there.
+    /// at the remote's tip as its head name, and the remote-tracking branch
+    /// when no local branch is there.
     #[test]
-    fn a_conflicting_remote_merge_names_the_local_branch_at_its_tip() {
+    fn a_conflicting_remote_merge_reads_the_branch_at_its_tip() {
         let head_name = |local: bool| {
             let host = FakeGit::new();
             let mut builder = host.add_repo(workdir());
@@ -3103,7 +3111,7 @@ mod tests {
 
         assert_eq!(
             [head_name(false), head_name(true)],
-            [None, Some("topic".to_string())],
+            [Some("origin/topic".to_string()), Some("topic".to_string())],
         );
     }
 

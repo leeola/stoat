@@ -1,6 +1,6 @@
 use std::{path::Path, sync::Arc};
 use stoat::{
-    action_handlers::dispatch, badge::BadgeSource, host::GitRepo, test_harness::TestHarness,
+    action_handlers::dispatch, app, badge::BadgeSource, host::GitRepo, test_harness::TestHarness,
 };
 use stoat_action::GitMergeAbort;
 
@@ -93,6 +93,35 @@ fn a_conflicting_merge_opens_the_conflict_view() {
             h.stoat.pending_message.clone(),
         ),
         (true, Some(1), Some("merge: 1 conflicted file".to_string())),
+    );
+}
+
+/// A conflicting merge of a branch only a remote holds labels theirs by the
+/// remote-tracking branch, in the conflict view and in the status bar.
+#[test]
+fn a_conflicting_remote_merge_labels_theirs_by_the_remote_branch() {
+    let mut h = harness();
+    h.fake_git()
+        .add_repo("/repo")
+        .commit_with_parent("t1", "c1", &[("c.rs", "topic\n")])
+        .remote_branch("origin/topic", "t1")
+        .set_head("c2");
+    conflict_next_merge(&h);
+    h.stoat.set_diff_warm_auto(true);
+    submit(&mut h, ":git merge origin/topic");
+    h.settle_diff_jobs();
+
+    let theirs = app::focused_editor_mut(&mut h.stoat)
+        .and_then(|editor| editor.conflict_view.as_ref())
+        .map(|view| view.labels.theirs_label());
+    let status = h
+        .stoat
+        .active_workspace()
+        .repo_status()
+        .and_then(|status| status.merge_head);
+    assert_eq!(
+        (theirs.as_deref(), status.as_deref()),
+        (Some("origin/topic \u{b7} t1"), Some("origin/topic")),
     );
 }
 

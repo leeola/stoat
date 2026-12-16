@@ -238,8 +238,8 @@ impl ConflictViewState {
 pub struct ConflictLabels {
     /// The branch HEAD is on, `None` for a detached HEAD.
     ours_branch: Option<String>,
-    /// The local branch at the merge head, `None` with no merge or no branch
-    /// at its head.
+    /// The branch at the merge head, as [`MergeState::head_name`] reads it.
+    /// `None` with no merge or no branch at its head.
     theirs_name: Option<String>,
     /// The merge head's short sha, `None` with no merge.
     theirs_sha: Option<String>,

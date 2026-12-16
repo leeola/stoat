@@ -1071,8 +1071,12 @@ pub struct ConflictedFile {
 pub struct MergeState {
     /// The full sha of the commit the merge brings in.
     pub head_sha: String,
-    /// The local branch whose tip is the merge head, or `None` when no local
-    /// branch points at it.
+    /// The branch whose tip is the merge head, or `None` when no branch points
+    /// at it.
+    ///
+    /// A local branch answers ahead of a remote-tracking one, so a merge of
+    /// `origin/foo` reads `origin/foo` unless a local branch shares its tip. Of
+    /// several branches of one kind, the first in name order answers.
     pub head_name: Option<String>,
     /// The message the merge commit takes.
     pub message: String,

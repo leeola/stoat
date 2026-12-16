@@ -106,7 +106,7 @@ impl GitRepo for LocalGitRepo {
         }
         let head_sha = merge_heads(&mut repo).first()?.to_string();
         Some(MergeState {
-            head_name: local_branch_at(&repo, &head_sha),
+            head_name: branch_at(&repo, &head_sha),
             message: repo.message().unwrap_or_default(),
             conflicted: conflicted_entries(&repo).map_or(0, |entries| entries.len()),
             head_sha,
@@ -1652,14 +1652,28 @@ fn branch_tip(branch: &Branch<'_>) -> Option<(String, String)> {
     Some((name, tip))
 }
 
-/// The local branch whose tip is `sha`, or `None` when no local branch points
-/// at it. Of several such branches, the first in name order answers.
-fn local_branch_at(repo: &Repository, sha: &str) -> Option<String> {
-    repo.branches(Some(BranchType::Local))
-        .ok()?
-        .filter_map(|entry| branch_tip(&entry.ok()?.0))
-        .find(|(_, tip)| tip == sha)
-        .map(|(name, _)| name)
+/// The branch whose tip is `sha`, as [`MergeState::head_name`] reads it, or
+/// `None` when no branch points at it.
+///
+/// libgit2 lists loose refs before packed ones, so the least name is taken
+/// rather than the first listed. A symbolic ref such as `origin/HEAD` is left
+/// out, since it only aliases a branch that answers under its own name.
+fn branch_at(repo: &Repository, sha: &str) -> Option<String> {
+    let least_at = |kind| {
+        repo.branches(Some(kind))
+            .ok()?
+            .filter_map(|entry| {
+                let (branch, _) = entry.ok()?;
+                match branch.get().symbolic_target_bytes() {
+                    Some(_) => None,
+                    None => branch_tip(&branch),
+                }
+            })
+            .filter(|(_, tip)| tip == sha)
+            .map(|(name, _)| name)
+            .min()
+    };
+    least_at(BranchType::Local).or_else(|| least_at(BranchType::Remote))
 }
 
 /// Point the branch HEAD names at `commit`, or HEAD itself when it is
@@ -2345,8 +2359,8 @@ mod tests {
         MergeOutcome, MergeState, RebaseTodo, RebaseTodoOp, StagedKind,
     };
     use git2::{
-        Commit, Oid, Repository, RepositoryInitOptions, RepositoryState, Signature, Time,
-        build::CheckoutBuilder,
+        BranchType, Commit, Oid, Repository, RepositoryInitOptions, RepositoryState, Signature,
+        Time, build::CheckoutBuilder,
     };
     use std::{
         collections::BTreeMap,
@@ -3680,6 +3694,45 @@ mod tests {
                             .to_string(),
                     conflicted: 1,
                 }),
+            ),
+        );
+    }
+
+    /// A conflicting merge of a remote-tracking branch that no local branch
+    /// shares reads that branch as the merge head's name. A loose `zeta/topic`
+    /// at the same commit, which libgit2 lists ahead of the packed
+    /// `origin/topic`, does not answer first, and neither does the symbolic
+    /// `origin/HEAD` that aliases it.
+    #[test]
+    fn a_stopped_merge_reads_the_remote_branch_at_its_head() {
+        let (dir, repo) = diverged_repo(&[("a.txt", b"ours\n")], &[("a.txt", b"theirs\n")]);
+        let topic = repo.revparse_single("feature").unwrap().id();
+        repo.find_branch("feature", BranchType::Local)
+            .unwrap()
+            .delete()
+            .unwrap();
+        repo.reference("refs/remotes/origin/topic", topic, false, "seed")
+            .unwrap();
+        repo.refdb_compress().unwrap();
+        repo.reference("refs/remotes/zeta/topic", topic, false, "seed")
+            .unwrap();
+        repo.reference_symbolic(
+            "refs/remotes/origin/HEAD",
+            "refs/remotes/origin/topic",
+            false,
+            "seed",
+        )
+        .unwrap();
+        let git = discover(&dir);
+
+        assert_eq!(
+            (
+                git.merge_branch("origin/topic"),
+                git.merge_state().and_then(|merge| merge.head_name),
+            ),
+            (
+                Ok(MergeOutcome::Conflicts { files: 1 }),
+                Some("origin/topic".to_string()),
             ),
         );
     }

@@ -1904,8 +1904,8 @@ pub struct RepoStatus {
     /// Whether a rebase is paused in the repository.
     pub rebasing: bool,
     /// The name of the branch a merge in progress brings in, or the merge
-    /// head's short sha when no local branch points at it. `None` with no
-    /// merge in progress.
+    /// head's short sha when no branch points at it. `None` with no merge in
+    /// progress.
     pub merge_head: Option<String>,
 }
 
