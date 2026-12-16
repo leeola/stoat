@@ -46,6 +46,7 @@ use crate::{
     syntax_parse::{ParseJobOutput, parse_buffer_step},
     table::{self, TableFocus, TableId, TableState, relation::RelationRef},
     term_session::{TermId, TermSession, ViewLocation},
+    view_lifecycle::{self, EditorDisposal},
     walkthrough::run::SlideParts,
     window::MAIN_WINDOW_NAME,
     workspace::diff::{
@@ -1450,6 +1451,91 @@ impl Workspace {
         std::iter::once(&mut self.panes)
             .chain(self.tabs.iter_mut().filter_map(|t| t.parked.as_mut()))
             .chain(self.window_layouts.values_mut())
+    }
+
+    /// The view of `tree` when it is one pane on a scratch buffer nobody used.
+    ///
+    /// That is the layout a window shows for a session that never used it.
+    /// [`Self::merge_window_layout`] drops such a layout where it keeps
+    /// another.
+    pub fn untouched_scratch_view(&self, tree: &PaneTree) -> Option<View> {
+        if tree.pane_count() != 1 {
+            return None;
+        }
+        let (_, pane) = tree.shown_panes().next()?;
+        let View::Editor(editor_id) = pane.view else {
+            return None;
+        };
+        if pane.prev_view.is_some() {
+            return None;
+        }
+
+        let editor = self.editors.get(editor_id)?;
+        self.buffers
+            .is_empty_scratch(editor.buffer_id)
+            .then(|| pane.view.clone())
+    }
+
+    /// Move every pane of the layout held for window `name` into the main
+    /// layout.
+    ///
+    /// The panes dock right of the main layout's focus in the order they had,
+    /// the split panes in traversal order, then the floats, then any detached
+    /// pane, each a split pane beside the one before. The main layout is the
+    /// active tab's tree, since only the main window has tabs.
+    ///
+    /// A layout that is one untouched scratch pane is dropped with its editor
+    /// and its buffer instead. That pane is what a window shows for a session
+    /// that never used it, and merging it would add an empty pane to the main
+    /// layout at every close.
+    ///
+    /// When the window's layout was seated, the main layout is seated and its
+    /// focus lands on the moved pane that held the window's focus. Otherwise
+    /// the main layout keeps its focus, so a window closed elsewhere moves
+    /// nothing under the reader.
+    ///
+    /// The window's docks move to the main window too, so a name the
+    /// workspace holds no layout for moves only its docks.
+    pub fn merge_window_layout(&mut self, name: &str, executor: &Executor) {
+        let seated = self.seat == LayoutSlot::Window(name.to_owned());
+        if seated {
+            self.seat_layout(LayoutSlot::Main, executor);
+        }
+        for dock in self.docks.values_mut() {
+            if dock.window == name {
+                dock.window = MAIN_WINDOW_NAME.to_owned();
+            }
+        }
+
+        let Some(tree) = self.window_layouts.remove(name) else {
+            return;
+        };
+        if let Some(view) = self.untouched_scratch_view(&tree) {
+            drop(tree);
+            view_lifecycle::dispose_view(self, executor, view, EditorDisposal::GcIfUnreferenced);
+            return;
+        }
+
+        let (panes, focused) = tree.into_panes();
+        let main = match self.seat == LayoutSlot::Main {
+            true => &mut self.panes,
+            false => self.tabs[self.active_tab]
+                .parked
+                .as_mut()
+                .expect("a seated window layout leaves every tab parked"),
+        };
+        let kept = main.focus();
+        let mut landed = kept;
+        for (at, pane) in panes.into_iter().enumerate() {
+            let id = main.adopt(pane);
+            if at == focused {
+                landed = id;
+            }
+        }
+        main.set_focus(match seated {
+            true => landed,
+            false => kept,
+        });
     }
 
     /// The buffers an editor holds, in any tab or dock.

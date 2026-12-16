@@ -1265,6 +1265,21 @@ impl PaneTree {
         ids
     }
 
+    /// Every pane of the layout in [`Self::selectable_pane_ids`] order, with the
+    /// position of the one that held the focus.
+    ///
+    /// For a caller that moves the panes into another layout, which docks
+    /// each one with [`Self::adopt`].
+    pub(crate) fn into_panes(mut self) -> (Vec<Pane>, usize) {
+        let ids = self.selectable_pane_ids();
+        let focused = ids.iter().position(|&id| id == self.focus).unwrap_or(0);
+        let panes = ids
+            .into_iter()
+            .filter_map(|id| self.panes.remove(id))
+            .collect();
+        (panes, focused)
+    }
+
     /// Enumerate the 1-cell gap segments that sit between adjacent children
     /// of every [`Split`] in the tree. [`PaneTree::recalculate`] already
     /// reserves these gaps; this walk emits the line segment that should be

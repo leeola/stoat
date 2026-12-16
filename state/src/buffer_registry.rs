@@ -273,6 +273,27 @@ impl BufferRegistry {
         guard.snapshot.is_empty() || guard.snapshot.visible_text.to_string() == "\n"
     }
 
+    /// Whether buffer `id` is a scratch buffer nobody used.
+    ///
+    /// Such a buffer has no path, is no picker's preview, is not dirty and
+    /// holds no text. A lone newline counts as no text, for the reason
+    /// [`Self::is_untouched_scratch`] gives.
+    ///
+    /// The answer is about this one buffer, whatever else the registry holds,
+    /// which is where it differs from [`Self::is_untouched_scratch`].
+    pub fn is_empty_scratch(&self, id: BufferId) -> bool {
+        let Some(entry) = self.buffers.get(&id) else {
+            return false;
+        };
+        if entry.path.is_some() || entry.preview {
+            return false;
+        }
+
+        let guard = entry.buffer.read().expect("buffer poisoned");
+        !guard.dirty
+            && (guard.snapshot.is_empty() || guard.snapshot.visible_text.to_string() == "\n")
+    }
+
     fn allocate_id(&mut self) -> BufferId {
         let id = BufferId::new(self.next_id);
         self.next_id += 1;
@@ -1533,6 +1554,53 @@ mod tests {
         let preview_ids = reg.preview_buffer_ids();
         assert_eq!(preview_ids, vec![preview_id]);
         assert!(!preview_ids.contains(&plain_id));
+    }
+
+    /// A clean scratch holding a lone newline counts as empty too, for the
+    /// reason [`BufferRegistry::is_untouched_scratch`] gives.
+    #[test]
+    fn an_empty_scratch_stays_empty_beside_a_file_buffer() {
+        let mut reg = BufferRegistry::new();
+        let (id, _) = reg.new_scratch();
+        let (newline, newline_buffer) = reg.new_scratch();
+        {
+            let mut buffer = newline_buffer.write().expect("buffer poisoned");
+            buffer.edit(0..0, "\n");
+            buffer.mark_clean();
+        }
+        reg.open(Path::new("/a.txt"), "a\n");
+
+        assert_eq!(
+            (
+                reg.is_empty_scratch(id),
+                reg.is_empty_scratch(newline),
+                reg.is_untouched_scratch(id),
+            ),
+            (true, true, false)
+        );
+    }
+
+    /// None of a preview surface, a dirty scratch with no text, a clean
+    /// scratch with text, an empty file buffer and an id the registry never
+    /// handed out is an empty scratch.
+    #[test]
+    fn a_preview_an_edited_and_a_filled_scratch_are_not_empty() {
+        let mut reg = BufferRegistry::new();
+        let (preview, _) = reg.new_scratch_preview();
+        let (edited, edited_buffer) = reg.new_scratch();
+        edited_buffer.write().expect("buffer poisoned").dirty = true;
+        let (filled, filled_buffer) = reg.new_scratch();
+        {
+            let mut buffer = filled_buffer.write().expect("buffer poisoned");
+            buffer.edit(0..0, "x");
+            buffer.mark_clean();
+        }
+        let (file, _) = reg.open(Path::new("/empty.txt"), "");
+
+        assert_eq!(
+            [preview, edited, filled, file, BufferId::new(99)].map(|id| reg.is_empty_scratch(id)),
+            [false; 5]
+        );
     }
 
     #[test]

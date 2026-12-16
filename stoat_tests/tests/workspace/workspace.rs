@@ -13,7 +13,9 @@ use stoat::{
     commit_list::CommitListId,
     diff_changes::DiffChangesId,
     editor_state::EditorId,
-    pane::{Axis, DockId, DockPanel, DockSide, DockVisibility, FocusTarget, View},
+    pane::{
+        Axis, DockId, DockPanel, DockSide, DockVisibility, FloatSize, FocusTarget, PaneId, View,
+    },
     run::RunId,
     term_session::{TermId, ViewLocation},
     test_fixture::{fake_term_session, table::SALES_CSV},
@@ -23,6 +25,7 @@ use stoat::{
     workspace::{BridgeWaiter, LayoutSlot, ParseJob, TabConflictMark, Workspace},
 };
 use stoat_action::{Conflict, NewTab, OpenRun};
+use stoat_scheduler::Executor;
 use tokio::sync::mpsc;
 
 /// A closed buffer's parses ran on the pool, so its release asks the run
@@ -577,6 +580,211 @@ fn renaming_a_window_rekeys_its_layout_its_seat_and_its_docks() {
             ),
             (LayoutSlot::Window("dash".into()), vec!["x".to_owned()]),
         )
+    );
+}
+
+/// Seat window `name`'s layout with panes `a` and `b` side by side and a
+/// float `f`, each labelled with its letter, and the focus on `a`.
+fn labelled_window(ws: &mut Workspace, name: &str, executor: &Executor) -> [PaneId; 3] {
+    ws.seat_layout(LayoutSlot::Window(name.into()), executor);
+    let a = ws.panes.focus();
+    ws.panes.pane_mut(a).view = View::Label("a".into());
+    let b = ws.panes.split(Axis::Vertical);
+    ws.panes.pane_mut(b).view = View::Label("b".into());
+    let f = ws.panes.open_float(FloatSize::Medium);
+    ws.panes.pane_mut(f).view = View::Label("f".into());
+    ws.panes.set_focus(a);
+    [a, b, f]
+}
+
+/// A merged window's panes dock right of the main focus in the order they
+/// had, its float as a split pane, and the main layout keeps its focus.
+#[test]
+fn merging_a_parked_window_layout_docks_its_panes_right_of_the_main_focus() {
+    let mut h = TestHarness::with_size(80, 24);
+    let executor = h.stoat.executor.clone();
+    let ws = h.stoat.active_workspace_mut();
+    labelled_window(ws, "w2", &executor);
+    ws.seat_layout(LayoutSlot::Main, &executor);
+    let main = ws.panes.focus();
+    let main_view = ws.panes.pane(main).view.clone();
+
+    ws.merge_window_layout("w2", &executor);
+
+    assert_eq!(
+        (
+            ws.panes
+                .split_panes()
+                .map(|(_, pane)| pane.view.clone())
+                .collect::<Vec<_>>(),
+            ws.panes
+                .split_panes()
+                .map(|(_, pane)| pane.index)
+                .collect::<Vec<_>>(),
+            ws.panes.float_ids().len(),
+            ws.panes.focus() == main,
+            ws.window_layouts.len(),
+        ),
+        (
+            vec![
+                main_view,
+                View::Label("a".into()),
+                View::Label("b".into()),
+                View::Label("f".into()),
+            ],
+            vec![0, 1, 2, 3],
+            0,
+            true,
+            0,
+        )
+    );
+}
+
+/// Merging the seated window layout seats the main layout, with the focus on
+/// the moved pane that held the window's focus.
+#[test]
+fn merging_the_seated_window_layout_seats_main_and_focuses_the_pane_that_held_the_focus() {
+    let mut h = TestHarness::with_size(80, 24);
+    let executor = h.stoat.executor.clone();
+    let ws = h.stoat.active_workspace_mut();
+    let [_, _, f] = labelled_window(ws, "w2", &executor);
+    ws.panes.set_focus(f);
+
+    ws.merge_window_layout("w2", &executor);
+
+    assert_eq!(
+        (
+            ws.seat.clone(),
+            ws.tabs[0].parked.is_none(),
+            ws.panes.pane(ws.panes.focus()).view.clone(),
+            ws.panes.split_pane_ids().len(),
+        ),
+        (LayoutSlot::Main, true, View::Label("f".into()), 4)
+    );
+}
+
+/// A window merged while another window's layout is seated moves its panes
+/// into the main layout where that layout is parked.
+#[test]
+fn merging_under_another_window_s_seat_reaches_the_parked_main_layout() {
+    let mut h = TestHarness::with_size(80, 24);
+    let executor = h.stoat.executor.clone();
+    let ws = h.stoat.active_workspace_mut();
+    labelled_window(ws, "w2", &executor);
+    ws.seat_layout(LayoutSlot::Window("w3".into()), &executor);
+
+    ws.merge_window_layout("w2", &executor);
+
+    assert_eq!(
+        (
+            ws.seat.clone(),
+            ws.tabs[0]
+                .parked
+                .as_ref()
+                .map(|tree| tree.split_pane_ids().len()),
+            ws.window_layouts.len(),
+        ),
+        (LayoutSlot::Window("w3".into()), Some(4), 0)
+    );
+}
+
+/// A window layout that is one untouched scratch pane is dropped rather than
+/// merged, and its editor and buffer go with it.
+#[test]
+fn an_untouched_scratch_layout_is_dropped_with_its_editor_and_buffer() {
+    let mut h = TestHarness::with_size(80, 24);
+    let executor = h.stoat.executor.clone();
+    let ws = h.stoat.active_workspace_mut();
+    let before = (ws.editors.len(), ws.buffers.len());
+    ws.seat_layout(w2(), &executor);
+    ws.seat_layout(LayoutSlot::Main, &executor);
+
+    ws.merge_window_layout("w2", &executor);
+
+    assert_eq!(
+        (
+            (ws.editors.len(), ws.buffers.len()),
+            ws.panes.split_pane_ids().len(),
+            ws.window_layouts.len(),
+        ),
+        (before, 1, 0)
+    );
+}
+
+/// A window layout holding a scratch pane is merged when the layout gained a
+/// second pane, the pane showed another view, or its buffer was edited.
+#[test]
+fn a_scratch_layout_that_was_used_is_merged() {
+    let mut h = TestHarness::with_size(80, 24);
+    let executor = h.stoat.executor.clone();
+    let ws = h.stoat.active_workspace_mut();
+    let main_view = ws.panes.pane(ws.panes.focus()).view.clone();
+
+    ws.seat_layout(w2(), &executor);
+    let split_view = ws.panes.pane(ws.panes.focus()).view.clone();
+    let b = ws.panes.split(Axis::Vertical);
+    ws.panes.pane_mut(b).view = View::Label("b".into());
+
+    ws.seat_layout(LayoutSlot::Window("w3".into()), &executor);
+    let focus = ws.panes.focus();
+    let navigated_view = ws.panes.pane(focus).view.clone();
+    ws.panes.pane_mut(focus).prev_view = Some(View::Label("x".into()));
+
+    ws.seat_layout(LayoutSlot::Window("w4".into()), &executor);
+    let edited_view = ws.panes.pane(ws.panes.focus()).view.clone();
+    let (_, buffer) = ws.focused_editor().expect("scratch editor");
+    ws.buffers
+        .get(buffer)
+        .expect("scratch buffer")
+        .write()
+        .expect("buffer poisoned")
+        .dirty = true;
+
+    ws.seat_layout(LayoutSlot::Main, &executor);
+    for name in ["w2", "w3", "w4"] {
+        ws.merge_window_layout(name, &executor);
+    }
+
+    assert_eq!(
+        ws.panes
+            .split_panes()
+            .map(|(_, pane)| pane.view.clone())
+            .collect::<Vec<_>>(),
+        vec![
+            main_view,
+            edited_view,
+            navigated_view,
+            split_view,
+            View::Label("b".into()),
+        ]
+    );
+}
+
+/// Only the merged window's docks move to the main window.
+#[test]
+fn a_dock_of_the_merged_window_moves_to_main() {
+    let mut h = TestHarness::with_size(80, 24);
+    let executor = h.stoat.executor.clone();
+    let ws = h.stoat.active_workspace_mut();
+    let [merged, other] = ["w2", "w3"].map(|window| {
+        ws.docks.insert(DockPanel {
+            view: View::Label("dock".into()),
+            side: DockSide::Left,
+            visibility: DockVisibility::Open { width: 20 },
+            default_width: 20,
+            window: window.into(),
+            area: Default::default(),
+        })
+    });
+
+    ws.merge_window_layout("w2", &executor);
+
+    assert_eq!(
+        [
+            ws.docks[merged].window.as_str(),
+            ws.docks[other].window.as_str(),
+        ],
+        [MAIN_WINDOW_NAME, "w3"]
     );
 }
 
