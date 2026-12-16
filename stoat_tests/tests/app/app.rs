@@ -88,7 +88,7 @@ use stoat::{
     window::{MAIN_WINDOW, MAIN_WINDOW_NAME, WindowId},
     workspace::{LayoutSlot, Workspace, WorkspaceId, WorkspaceUid, diff::DiffBase},
 };
-use stoat_action::{CloseWindow, NewWindow, OpenFile, RenameWindow};
+use stoat_action::{CloseWindow, NewWindow, OpenFile, RenameWindow, SetWindowOrder};
 use stoat_config::{LineNumbers, MinimapMode, RepeatButton, Settings};
 use stoat_text::{Bias, Point, SelectionGoal};
 use stoatty_protocol::{
@@ -847,6 +847,98 @@ fn a_control_character_in_a_window_name_stays_out_of_its_title() {
                 bytes: b"\x1b]0;stoat dash\x07".to_vec(),
             }],
         )
+    );
+}
+
+/// An 80 by 24 harness whose workspace is `kit`, with the Extended Windows
+/// `left` and `dash` open at 40 by 10, in that Window order.
+fn kit_with_left_and_dash() -> (stoat::test_harness::TestHarness, WindowId, WindowId) {
+    let mut h = stoat::test_harness::TestHarness::with_size(80, 24);
+    h.stoat.active_workspace_mut().name = "kit".to_owned();
+    let left = h.open_window("left", 40, 10);
+    let dash = h.open_window("dash", 40, 10);
+    (h, left, dash)
+}
+
+/// Dispatch one `:window-order` and return the status message it leaves
+/// behind.
+fn window_order_outcome(h: &mut stoat::test_harness::TestHarness, order: usize) -> Option<String> {
+    action_handlers::dispatch(&mut h.stoat, &SetWindowOrder { order });
+    h.stoat.pending_message.clone()
+}
+
+/// The focused window takes the order, the windows it passes shift by one,
+/// and the chip in every window's bar reads its new `W<n>`.
+///
+/// The bars paint in cells, so each window's first row reads its bar. The
+/// main window's row is cut after its chip, since its tab follows.
+#[test]
+fn window_order_places_the_focused_window_and_every_chip_follows() {
+    let (mut h, left, dash) = kit_with_left_and_dash();
+    h.stoat.focus_window(dash);
+
+    let message = window_order_outcome(&mut h, 1);
+    h.stoat.stoatty = false;
+    let [dash_bar, main_bar, left_bar] = [dash, MAIN_WINDOW, left]
+        .map(|window| h.window_text(window).lines().next().map(str::to_owned));
+    let main_chip: Option<String> = main_bar.map(|row| row.chars().take(14).collect());
+
+    assert_eq!(
+        (
+            window_names(&h.stoat),
+            message,
+            dash_bar.as_deref(),
+            main_chip.as_deref(),
+            left_bar.as_deref(),
+        ),
+        (
+            vec!["dash", "main", "left"],
+            None,
+            Some(" kit   W1 dash"),
+            Some(" kit   W2 main"),
+            Some(" kit   W3 left"),
+        )
+    );
+}
+
+#[test]
+fn window_order_of_zero_or_past_the_last_window_is_refused() {
+    let (mut h, _left, _dash) = kit_with_left_and_dash();
+
+    let messages = [0, 4].map(|order| window_order_outcome(&mut h, order));
+
+    assert_eq!(
+        (window_names(&h.stoat), messages),
+        (
+            vec!["main", "left", "dash"],
+            [
+                Some("no window order 0".to_owned()),
+                Some("no window order 4".to_owned())
+            ]
+        )
+    );
+}
+
+#[test]
+fn window_order_at_the_window_s_own_position_changes_nothing() {
+    let (mut h, _left, dash) = kit_with_left_and_dash();
+    h.stoat.focus_window(dash);
+
+    let message = window_order_outcome(&mut h, 3);
+
+    assert_eq!(
+        (window_names(&h.stoat), message),
+        (vec!["main", "left", "dash"], None)
+    );
+}
+
+#[test]
+fn window_order_without_stoatty_reports() {
+    let mut h = stoat::test_harness::TestHarness::default();
+
+    assert_eq!(
+        window_order_outcome(&mut h, 1),
+        Some("needs stoatty".to_owned())
     );
 }
 

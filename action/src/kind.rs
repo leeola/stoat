@@ -65,6 +65,7 @@ action_kinds! {
     NewWindow,
     CloseWindow,
     RenameWindow,
+    SetWindowOrder,
     OpenFile,
     OpenConfig,
     ToggleMinimap,

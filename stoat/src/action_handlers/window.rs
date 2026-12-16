@@ -90,3 +90,28 @@ pub(super) fn rename_window(stoat: &mut Stoat, name: &str) -> UpdateEffect {
     stoat.rename_window(focused, name.to_owned());
     UpdateEffect::Redraw
 }
+
+/// Put the window that holds the focus at position `order` of Window order.
+///
+/// Refused with a status message unless stoatty can give a window a screen of
+/// its own, and for an order of 0 or past the last window. The order the
+/// window already has changes nothing and reports nothing.
+pub(super) fn set_window_order(stoat: &mut Stoat, order: usize) -> UpdateEffect {
+    if !stoat.extended_windows_on() {
+        stoat.set_status("needs stoatty");
+        return UpdateEffect::Redraw;
+    }
+
+    if order == 0 || order > stoat.windows.len() {
+        stoat.set_status(format!("no window order {order}"));
+        return UpdateEffect::Redraw;
+    }
+
+    let focused = stoat.windows.focused;
+    if stoat.windows.order_of(focused) == Some(order) {
+        return UpdateEffect::Redraw;
+    }
+
+    stoat.windows.set_order(focused, order);
+    UpdateEffect::Redraw
+}

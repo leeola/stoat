@@ -97,6 +97,48 @@ impl Action for RenameWindow {
     }
 }
 
+const SET_WINDOW_ORDER_PARAMS: &[ParamDef] = &[ParamDef {
+    name: "order",
+    kind: ParamKind::Number,
+    value_source: ValueSource::None,
+    required: true,
+    description: "1-based position in Window order.",
+}];
+
+define_action_def!(
+    SetWindowOrderDef,
+    "SetWindowOrder",
+    ActionKind::SetWindowOrder,
+    "set this window's order",
+    "Put this OS window, the one that takes the keys, at the given 1-based \
+     position among the windows. The position is the W number in each \
+     window's bar, and it orders the Pane Numbers and which window is next \
+     or previous. A position past the last window is reported in the status \
+     line and changes nothing.",
+    ActionPriority::Common,
+    command_name = "window-order",
+    params = SET_WINDOW_ORDER_PARAMS
+);
+
+#[derive(Debug)]
+pub struct SetWindowOrder {
+    pub order: usize,
+}
+
+impl SetWindowOrder {
+    pub const DEF: &SetWindowOrderDef = &SetWindowOrderDef;
+}
+
+impl Action for SetWindowOrder {
+    fn def(&self) -> &'static dyn ActionDef {
+        Self::DEF
+    }
+
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -149,6 +191,24 @@ mod tests {
                 "RenameWindow",
                 1,
                 Some("window-name")
+            ),
+        );
+    }
+
+    #[test]
+    fn set_window_order_def_metadata() {
+        assert_eq!(
+            (
+                SetWindowOrder { order: 1 }.kind(),
+                SetWindowOrder::DEF.name(),
+                SetWindowOrder::DEF.params().len(),
+                SetWindowOrder::DEF.command_name(),
+            ),
+            (
+                ActionKind::SetWindowOrder,
+                "SetWindowOrder",
+                1,
+                Some("window-order")
             ),
         );
     }

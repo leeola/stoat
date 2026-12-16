@@ -180,7 +180,7 @@ use crate::{
             WalkthroughNext, WalkthroughNextAnnotation, WalkthroughOpen, WalkthroughPrev,
             WalkthroughPrevAnnotation, WalkthroughShowDescription, WalkthroughShowNarration,
         },
-        window::{CloseWindow, NewWindow, RenameWindow},
+        window::{CloseWindow, NewWindow, RenameWindow, SetWindowOrder},
         workspace::{
             CloseWorkspace, CopyWorkspace, Mosh, NewWorkspace, ReloadEnv, RenameWorkspace, SetCwd,
             ShowCwd, Ssh, SwitchWorkspace, WorkspacePickerCloseSession, WorkspacePickerCreateSub,
@@ -405,6 +405,26 @@ fn init() -> HashMap<&'static str, RegistryEntry> {
             })?;
         Ok(Box::new(RenameWindow {
             name: raw.to_owned(),
+        }))
+    });
+    add(SetWindowOrder::DEF, |params| {
+        let raw = params
+            .first()
+            .context(MissingSnafu { name: "order" })?
+            .as_number()
+            .context(WrongKindSnafu {
+                name: "order",
+                expected: ParamKind::Number,
+            })?;
+        if raw < 1.0 || raw.fract() != 0.0 {
+            return ParseFailureSnafu {
+                expected: ParamKind::Number,
+                input: raw.to_string(),
+            }
+            .fail();
+        }
+        Ok(Box::new(SetWindowOrder {
+            order: raw as usize,
         }))
     });
     add(OpenCommandPalette::DEF, |_| {
@@ -2590,6 +2610,32 @@ mod tests {
     }
 
     #[test]
+    fn window_order_parses_a_one_based_position() {
+        let entry = lookup("SetWindowOrder").expect("SetWindowOrder");
+        let order = |params: &[ParamValue]| {
+            (entry.create)(params).map(|action| {
+                action
+                    .as_any()
+                    .downcast_ref::<SetWindowOrder>()
+                    .expect("SetWindowOrder")
+                    .order
+            })
+        };
+
+        assert_eq!(
+            (
+                order(&[ParamValue::Number(3.0)]).ok(),
+                [
+                    order(&[ParamValue::Number(0.0)]).is_err(),
+                    order(&[ParamValue::Number(1.5)]).is_err(),
+                    order(&[]).is_err(),
+                ],
+            ),
+            (Some(3), [true, true, true])
+        );
+    }
+
+    #[test]
     fn all_returns_complete_list() {
         // 70 previous + 13 Phase-5 rebase primitives + 1 Dump + 1 OpenHelp
         // + 4 workspace actions + 5 prompt-input plumbing actions
@@ -2888,7 +2934,8 @@ mod tests {
         // + 1 NewWindow.
         // + 1 CloseWindow.
         // + 1 RenameWindow.
-        assert_eq!(all().count(), 623);
+        // + 1 SetWindowOrder.
+        assert_eq!(all().count(), 624);
     }
 
     #[test]

@@ -33,7 +33,9 @@ pub struct Window {
 /// The registry of the process's windows, in Window order.
 ///
 /// Window order is the position in the list, which the screen shows 1-based.
-/// The main window is first and never closes.
+/// The main window opens first and never closes. Any window can take any
+/// position through [`Self::set_order`], so the main window is found by its
+/// id and never by its position.
 ///
 /// Every window id comes from the registry, including the id of a pane
 /// detached into a window of its own, so one id never identifies two windows.
@@ -101,6 +103,24 @@ impl Windows {
         Some(mem::replace(&mut window.name, name))
     }
 
+    /// Puts the window `id` at the 1-based Window order `order`, and the
+    /// windows between its old and new places shift by one.
+    ///
+    /// Returns `false` and leaves the order as it was for an order of 0, an
+    /// order past the last window, and an id the registry does not hold.
+    pub fn set_order(&mut self, id: WindowId, order: usize) -> bool {
+        if order == 0 || order > self.list.len() {
+            return false;
+        }
+        let Some(from) = self.index_of(id) else {
+            return false;
+        };
+
+        let window = self.list.remove(from);
+        self.list.insert(order - 1, window);
+        true
+    }
+
     pub fn get(&self, id: WindowId) -> Option<&Window> {
         self.list.iter().find(|window| window.id == id)
     }
@@ -154,7 +174,7 @@ impl Windows {
         self.list.get(index + 1).map(|window| window.id)
     }
 
-    /// The window before `id` in Window order, or `None` at the main window,
+    /// The window before `id` in Window order, or `None` at the first window,
     /// since the order does not wrap.
     pub fn prev(&self, id: WindowId) -> Option<WindowId> {
         let index = self.index_of(id)?.checked_sub(1)?;
@@ -164,7 +184,7 @@ impl Windows {
     /// The name a window opened without one takes.
     ///
     /// It is `w<n>` for the lowest n from 2 that no open window has. The count
-    /// starts at 2 because the main window is window 1 on screen.
+    /// starts at 2 because the main window opens as window 1.
     pub fn default_name(&self) -> String {
         let mut n = 2;
         loop {
@@ -299,6 +319,28 @@ mod tests {
                     None
                 ],
                 vec!["main", "left", "w3"],
+            ),
+        );
+    }
+
+    #[test]
+    fn set_order_places_a_window_and_shifts_the_ones_between() {
+        let (mut windows, [a, b, c]) = with_windows(["a", "b", "c"]);
+
+        assert_eq!(
+            (
+                [
+                    windows.set_order(c, 1),
+                    windows.set_order(MAIN_WINDOW, 4),
+                    windows.set_order(a, 0),
+                    windows.set_order(a, 5),
+                    windows.set_order(WindowId(99), 1),
+                ],
+                windows.iter().map(|window| window.id).collect::<Vec<_>>(),
+            ),
+            (
+                [true, true, false, false, false],
+                vec![c, a, b, MAIN_WINDOW]
             ),
         );
     }
