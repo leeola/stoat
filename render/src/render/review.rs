@@ -239,8 +239,9 @@ impl DiffDials {
 /// the cursor.
 ///
 /// Both columns soft-wrap at the narrower one's width, which the caller sets on
-/// the display map. A continuation row carries text alone, with no number, no
-/// status glyph, and no base line of its own.
+/// the display map. A continuation row carries its line's text and status bars,
+/// with no number and no base line of its own. A staged deletion's tick marks
+/// the gap above a line, so it stays on the line's first row.
 ///
 /// Lays its columns out per [`DiffLayout::diff_view`], sized for the larger of
 /// the two files' line counts. When a `scene` is threaded (a stoatty terminal)
@@ -1145,7 +1146,7 @@ pub(crate) fn paint_diff_rows(
                         theme.get(s::DIFF_MOVED).add_modifier(Modifier::ITALIC),
                     );
                 }
-                if !continuation && let Some(mark) = mark {
+                if let Some(mark) = mark {
                     // A modified row's live side is the text its change added,
                     // as its base side is the text the change removed.
                     let change_scope = match status {
@@ -1192,40 +1193,41 @@ pub(crate) fn paint_diff_rows(
                             (line_buf.as_str(), 0..line_buf.len(), 0)
                         },
                     };
-                    if !continuation {
-                        // In the unified layout the live row's number holds the
-                        // one number column. The cursor walks by that number, so
-                        // the base line's number paints only in its own column.
-                        if sep_x.is_some() {
-                            draw_diff_num(
-                                &mut rich,
-                                buf,
-                                &mut num_text,
-                                inner,
-                                (left_x, left_num_x),
-                                y,
-                                line_base + 1,
-                                dim_style,
-                                digits,
-                            );
-                        }
-                        if let Some(GutterMark { status, state }) = snapshot
-                            .diff_map()
-                            .and_then(|dm| dm.staged_mark_at_base_line(line_base))
-                        {
-                            draw_diff_status(
-                                &mut rich,
-                                buf,
-                                inner,
-                                (left_x, status_left_x),
-                                true,
-                                y,
-                                staged_mark_scope(status),
-                                state,
-                                status == DiffHunkStatus::Deleted,
-                                theme,
-                            );
-                        }
+                    // In the unified layout the live row's number holds the one
+                    // number column. The cursor walks by that number, so the
+                    // base line's number paints only in its own column.
+                    if !continuation && sep_x.is_some() {
+                        draw_diff_num(
+                            &mut rich,
+                            buf,
+                            &mut num_text,
+                            inner,
+                            (left_x, left_num_x),
+                            y,
+                            line_base + 1,
+                            dim_style,
+                            digits,
+                        );
+                    }
+                    // A staged deletion's tick marks the gap above the line,
+                    // so it stays on the line's first row.
+                    if let Some(GutterMark { status, state }) = snapshot
+                        .diff_map()
+                        .and_then(|dm| dm.staged_mark_at_base_line(line_base))
+                        && (!continuation || status != DiffHunkStatus::Deleted)
+                    {
+                        draw_diff_status(
+                            &mut rich,
+                            buf,
+                            inner,
+                            (left_x, status_left_x),
+                            true,
+                            y,
+                            staged_mark_scope(status),
+                            state,
+                            status == DiffHunkStatus::Deleted,
+                            theme,
+                        );
                     }
                     if !decorations_only {
                         // An unchanged line reads the same on both sides, so
@@ -2834,8 +2836,8 @@ struct BaseRow<'a> {
     column: u32,
     /// Columns the row's text starts past, nonzero on a wrapped continuation.
     indent: usize,
-    /// Whether this is the line's first row, the one that takes its number and
-    /// its status bar.
+    /// Whether this is the line's first row, the one that takes its number
+    /// and a staged deletion's tick.
     first: bool,
 }
 
@@ -2898,8 +2900,9 @@ impl<'a> BaseRow<'a> {
 ///
 /// The row takes its part of the line's text with the base change-span washes.
 /// A line the change removed whole reads in the removed style, and a refined
-/// line reads in it only inside its change spans. The line's first row also
-/// takes the line number and the staged status.
+/// line reads in it only inside its change spans. Every row takes the line's
+/// status bars. The first row also takes the line number and a staged
+/// deletion's tick.
 ///
 /// A refined line that no change span reaches paints as the mirror of an
 /// unchanged line, dimmed and softened. A block the formatter re-indented then
@@ -3011,9 +3014,6 @@ fn paint_base_side(
         );
     }
 
-    if !row.first {
-        return;
-    }
     let removal = snapshot
         .diff_map()
         .and_then(|dm| dm.base_line_mark(base_line));
@@ -3043,6 +3043,7 @@ fn paint_base_side(
             if let Some(GutterMark { status, state }) = snapshot
                 .diff_map()
                 .and_then(|dm| dm.staged_mark_at_base_line(base_line))
+                && (row.first || status != DiffHunkStatus::Deleted)
             {
                 draw_diff_status(
                     rich,
@@ -6963,7 +6964,7 @@ mod tests {
 
     /// The right status column is the one [`wide_columns`] gives at width 120.
     #[test]
-    fn a_continuation_row_takes_no_status_bar() {
+    fn a_continuation_row_carries_its_line_status_bar() {
         let long = long_line(45, 44);
         let text = format!("keep\n{long}\n");
         let mut editor = diff_editor_staged("keep\n", &text, &text);
@@ -6990,15 +6991,15 @@ mod tests {
             (0..3)
                 .map(|y| buf[(wide_columns().status_right_x, y)].symbol())
                 .collect::<Vec<_>>(),
-            [" ", "▎", " "],
-            "the added line's first row carries the bar and its continuation none",
+            [" ", "\u{258e}", "\u{258e}"],
+            "the added line's bar runs down its continuation",
         );
     }
 
-    /// A removed line's block takes the bar on its first row alone, as a live
-    /// line does. The left status column sits at x 5 at width 120.
+    /// A removed line's block carries the bar down every row, as a live line
+    /// does. The left status column sits at x 5 at width 120.
     #[test]
-    fn a_block_continuation_takes_no_status_bar() {
+    fn a_block_continuation_carries_its_line_status_bar() {
         let base = format!("keep\n{}\n", long_line(45, 44));
         let mut editor = diff_editor_staged(&base, &base, "keep\n");
         editor.display_map.set_wrap_width(Some(51));
@@ -7024,7 +7025,32 @@ mod tests {
             (0..3)
                 .map(|y| buf[(wide_columns().status_left_x, y)].symbol())
                 .collect::<Vec<_>>(),
-            [" ", "▎", " "],
+            [" ", "\u{258e}", "\u{258e}"],
+        );
+    }
+
+    /// An unchanged line that the index modified carries its staged mark down
+    /// both of its rows, and a staged deletion above the line ticks its first
+    /// row alone.
+    #[test]
+    fn an_unchanged_wrapped_line_carries_its_staged_mark_down_its_rows() {
+        let long = long_line(45, 44);
+        let text = format!("keep\n{long}\n");
+        let left_status = |from: &str| {
+            let mut editor = diff_editor_with_staged_marks(from, &text, &text);
+            editor.display_map.set_wrap_width(Some(51));
+            let (buf, columns) = cell_paint(&mut editor);
+            (0..3)
+                .map(|y| buf[(columns.status_left_x, y)].symbol().to_string())
+                .collect::<Vec<_>>()
+        };
+
+        assert_eq!(
+            [
+                left_status("keep\nshort\n"),
+                left_status(&format!("keep\ngone\n{long}\n")),
+            ],
+            [[" ", "\u{258e}", "\u{258e}"], [" ", "\u{2594}", " "]],
         );
     }
 

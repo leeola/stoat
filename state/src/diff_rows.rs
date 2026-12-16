@@ -59,8 +59,8 @@ pub struct DiffRowState {
     pub paired: bool,
     /// Whether this row is a soft-wrap continuation of the buffer row above.
     ///
-    /// A continuation carries the row's text and nothing else: no line number,
-    /// no status glyph, and no base line of its own.
+    /// A continuation carries the row's text and its line's status bars, with
+    /// no line number and no base line of its own.
     pub continuation: bool,
     /// Whether a `Modified` hunk with token detail covers this `Modified` row,
     /// so the chars outside its change spans are unchanged text.
