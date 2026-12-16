@@ -856,6 +856,37 @@ impl PaneTree {
         true
     }
 
+    /// Removes split pane `id` from the layout and returns its record, for
+    /// another layout to adopt.
+    ///
+    /// Returns `None`, with the layout untouched, for the last split pane, for
+    /// a float, and for an id the layout holds no leaf for. Focus moves as
+    /// [`Self::close`] moves it, and a widen of the pane ends.
+    ///
+    /// The record comes back with a [`Placement::Split`] placement, no opener
+    /// and an empty area, because an opener is an id of this layout and the
+    /// area is a slot in it. Its view, covered view, jumplist, change landing,
+    /// diff and blame latches and buffer history are untouched.
+    pub fn take(&mut self, id: PaneId) -> Option<Pane> {
+        if self.split_pane_count() <= 1 {
+            return None;
+        }
+        let node_id = self.leaf_node(id)?;
+
+        if self.focus == id {
+            let next = self.focus_after(id);
+            self.set_focus(next);
+        }
+
+        self.detach_node(node_id);
+        let mut pane = self.panes.remove(id)?;
+        self.recalculate();
+
+        pane.opener = None;
+        pane.area = Rect::default();
+        Some(pane)
+    }
+
     /// Detaches the pane into stoatty aux window `window`, keeping it in the
     /// slotmap outside the split tree. Returns `false` when it is the last split
     /// pane or has no tree node.
@@ -2220,6 +2251,83 @@ mod tests {
         assert_eq!(panes.len(), 2);
         let total_width: u16 = panes.iter().map(|(_, p)| p.area.width).sum::<u16>() + 1; // +1 gap
         assert_eq!(total_width, 120);
+    }
+
+    /// A taken pane comes back as it stood, less the opener and the area that
+    /// belong to the layout it left, and the layout closes over its place.
+    #[test]
+    fn take_returns_the_record_and_closes_the_layout_over_it() {
+        let mut tree = PaneTree::new(area());
+        let a = tree.focus();
+        let b = tree.split(Axis::Vertical);
+        let shown = tree.pane_mut(b);
+        shown.view = View::Label("moved".into());
+        shown.prev_view = Some(View::Label("covered".into()));
+        shown.diff_mode = true;
+        shown.blame = true;
+        shown.record_shown(BufferId::new(3));
+        let expected = Pane {
+            opener: None,
+            area: Rect::default(),
+            ..tree.pane(b).clone()
+        };
+
+        let taken = tree.take(b);
+
+        assert_eq!(
+            (
+                format!("{taken:?}"),
+                tree.split_pane_ids(),
+                tree.pane_count(),
+                tree.focus(),
+                tree.pane(a).area,
+            ),
+            (format!("{:?}", Some(expected)), vec![a], 1, a, area()),
+        );
+    }
+
+    /// The last split pane stays with its layout, and a float or an unknown
+    /// id has no place in the layout to close over, so each is refused with
+    /// the layout and its focus as they were.
+    #[test]
+    fn take_refuses_the_last_split_pane_a_float_and_an_unknown_id() {
+        let mut tree = PaneTree::new(area());
+        let a = tree.focus();
+        let b = tree.split(Axis::Vertical);
+        let float = tree.open_float(FloatSize::Medium);
+        let float_and_unknown =
+            [float, PaneId::default()].map(|id| tree.take(id).map(|pane| pane.index));
+        tree.close(b);
+        let last = tree.take(a).map(|pane| pane.index);
+
+        assert_eq!(
+            (
+                float_and_unknown,
+                last,
+                tree.split_pane_ids(),
+                tree.pane_count(),
+                tree.focus(),
+            ),
+            ([None, None], None, vec![a], 2, float),
+        );
+    }
+
+    /// Taking the focused pane hands the focus to the pane it was split from,
+    /// as a close does, and ends the pane's widen.
+    #[test]
+    fn take_hands_focus_to_the_opener_and_ends_a_widen() {
+        let mut tree = PaneTree::new(area());
+        let first = tree.focus();
+        let opener = tree.split(Axis::Vertical);
+        let last = tree.split(Axis::Vertical);
+        assert!(tree.widen(last), "the last pane widens");
+
+        tree.take(last);
+
+        assert_eq!(
+            (tree.focus(), tree.widened(), tree.split_pane_ids()),
+            (opener, None, vec![first, opener]),
+        );
     }
 
     #[test]
