@@ -3682,6 +3682,23 @@ impl Stoat {
         self.surface.size
     }
 
+    /// The main window's surface, whether it is seated or parked.
+    ///
+    /// A report that describes the terminal the process runs in writes here,
+    /// since that terminal is the main window whichever window is seated.
+    pub fn main_surface_mut(&mut self) -> &mut Surface {
+        match self.windows.seated == MAIN_WINDOW {
+            true => &mut self.surface,
+            false => {
+                &mut self
+                    .windows
+                    .get_mut(MAIN_WINDOW)
+                    .expect("the registry always holds the main window")
+                    .surface
+            },
+        }
+    }
+
     /// Seat `window`, so [`Self::surface`] and the active workspace's
     /// [`Workspace::panes`] are its own.
     ///

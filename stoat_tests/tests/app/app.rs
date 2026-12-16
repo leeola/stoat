@@ -1180,6 +1180,58 @@ fn a_resize_report_for_the_main_window_is_not_read() {
     );
 }
 
+/// The terminal's own resize sizes and lays out the main window while an
+/// Extended Window holds the focus, and leaves that window seated.
+#[test]
+fn a_terminal_resize_sizes_the_main_window_under_another_window_s_focus() {
+    let (mut h, w) = w2_at_40_by_10();
+    h.stoat.focus_window(w);
+
+    h.stoat.update(Event::Resize(100, 30));
+
+    let main = h.stoat.in_window(MAIN_WINDOW, |stoat| {
+        let ws = stoat.active_workspace();
+        (
+            stoat.size(),
+            ws.panes.pane(ws.panes.focus()).area == stoat.layout_size(),
+        )
+    });
+    assert_eq!(
+        (h.stoat.size(), main, h.stoat.windows.seated),
+        (Rect::new(0, 0, 40, 10), (Rect::new(0, 0, 100, 30), true), w)
+    );
+}
+
+/// The tty's cell size and the ident reply's display scale land on the main
+/// window while an Extended Window holds the focus, and the focused window
+/// keeps its own.
+#[test]
+fn the_terminal_s_cell_size_and_scale_reach_the_main_window_alone() {
+    let (mut h, w) = w2_at_40_by_10();
+    h.stoat.focus_window(w);
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    h.stoat.set_cell_pixels_rx(rx);
+    let (_events_tx, mut events) = tokio::sync::mpsc::unbounded_channel();
+
+    tx.send(Some((9, 18))).expect("the app holds the receiver");
+    h.stoat.drain_pending(&mut events);
+    h.stoat.handle_stoatty_present(Some(StoattyPeer {
+        protocol: stoatty_protocol::PROTOCOL_VERSION,
+        scale: 2000,
+    }));
+
+    assert_eq!(
+        (
+            h.stoat.surface.cell_pixels,
+            h.stoat.surface.display_scale,
+            h.stoat.in_window(MAIN_WINDOW, |stoat| {
+                (stoat.surface.cell_pixels, stoat.surface.display_scale)
+            }),
+        ),
+        (None, None, (Some((9, 18)), Some(2.0)))
+    );
+}
+
 #[test]
 fn window_close_without_stoatty_reports() {
     let mut h = stoat::test_harness::TestHarness::default();
@@ -2290,6 +2342,21 @@ fn a_change_of_the_cell_pixel_size_asks_for_the_ident_again() {
     let mut h = stoat::test_harness::TestHarness::default();
     let (slot, _ui_rx) = install_passthrough(&mut h.stoat);
     h.stoat.stoatty = true;
+
+    assert_eq!(
+        slot_after_cell_sizes(&mut h, &slot, &[(9, 18), (18, 36), (18, 36)]),
+        ["idle", "reidentify", "idle"],
+    );
+}
+
+/// The tty's cell size is the main window's, so its change asks for the ident
+/// again while an Extended Window holds the focus.
+#[test]
+fn a_change_of_the_cell_pixel_size_asks_for_the_ident_under_another_window_s_focus() {
+    let mut h = stoat::test_harness::TestHarness::default();
+    let (slot, _ui_rx) = install_passthrough(&mut h.stoat);
+    let w = h.open_window("w2", 40, 10);
+    h.stoat.focus_window(w);
 
     assert_eq!(
         slot_after_cell_sizes(&mut h, &slot, &[(9, 18), (18, 36), (18, 36)]),

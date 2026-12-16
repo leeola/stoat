@@ -331,6 +331,9 @@ pub trait EventLoop {
     /// for a stoatty already confirmed follows a change of the cell size, as a
     /// move to a display of another scale gives, and it repaints against that
     /// size and scale while the protocol of the first report stays.
+    ///
+    /// The display scale is the main window's, whichever window is seated,
+    /// because the reply describes the terminal the process runs in.
     fn handle_stoatty_present(&mut self, peer: Option<StoattyPeer>) -> UpdateEffect;
 
     /// Paint the current state into a fresh [`Buffer`] and return it.
@@ -1092,14 +1095,15 @@ impl EventLoop for Stoat {
         effect = effect.merge(ssh_session::reconnect_when_ready(self));
         // The last report wins: an intermediate size from a drag that is already
         // over describes a window that no longer exists.
-        let before = self.surface.cell_pixels;
+        let before = self.main_surface_mut().cell_pixels;
         while let Ok(cell_pixels) = self.cell_pixels_rx.try_recv() {
-            self.surface.cell_pixels = cell_pixels;
+            self.main_surface_mut().cell_pixels = cell_pixels;
             coalesced += 1;
         }
         // A window that moves to a display of another scale changes the cell
         // size, and only a fresh ident states the scale of the new display.
-        if let (Some(before), Some(after)) = (before, self.surface.cell_pixels)
+        let after = self.main_surface_mut().cell_pixels;
+        if let (Some(before), Some(after)) = (before, after)
             && before != after
             && self.stoatty
         {
@@ -1142,9 +1146,13 @@ impl EventLoop for Stoat {
 
         let effect = match event {
             Event::Resize(w, h) => {
-                self.surface.size = Rect::new(0, 0, w, h);
-                let size = self.layout_size();
-                self.active_workspace_mut().layout(size);
+                // The terminal the process runs in is the main window, whichever
+                // window holds the focus.
+                self.in_window(MAIN_WINDOW, |stoat| {
+                    stoat.surface.size = Rect::new(0, 0, w, h);
+                    let size = stoat.layout_size();
+                    stoat.active_workspace_mut().layout(size);
+                });
                 tracing::debug!(target: "stoat::app", cols = w, rows = h, "terminal resized");
                 // A drag reports a resize per column or row it crosses, and each
                 // one moves every pool's rectangle, so the pools hold their
@@ -2378,10 +2386,11 @@ impl EventLoop for Stoat {
         // Set before the check below, because a plain terminal reports `None`
         // and that answer still ends the wait a reconnect is gated on.
         self.terminal_reported = true;
-        self.surface.display_scale = peer
+        let display_scale = peer
             .map(|peer| peer.scale)
             .filter(|&scale| scale > 0)
             .map(|scale| scale as f32 / 1000.0);
+        self.main_surface_mut().display_scale = display_scale;
 
         let Some(peer) = peer else {
             return UpdateEffect::None;
