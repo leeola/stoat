@@ -26,4 +26,5 @@ pub mod tab;
 pub mod table;
 pub mod terminal;
 pub mod walkthrough;
+pub mod window;
 pub mod workspace;

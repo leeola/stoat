@@ -101,8 +101,8 @@ use stoat_text::{
 };
 use stoatty_protocol::{
     BACKDROP_PANEL_PROTOCOL, NUDGE_PROTOCOL, PAGE_NUDGE_PROTOCOL, POOL_INSET_PROTOCOL,
-    POOL_SCALE_PROTOCOL, SCRIM_PROTOCOL,
-    command::{self, PanelShadow},
+    POOL_SCALE_PROTOCOL, SCRIM_PROTOCOL, WINDOW_STREAM_PROTOCOL,
+    command::{self, PanelShadow, WindowOpenCommand},
     window_ipc::{MouseKind, WindowIpcEvent},
 };
 use tokio::{
@@ -3779,6 +3779,59 @@ impl Stoat {
     /// page between two cell edges keeps its cell layout there.
     pub fn pool_insets(&self) -> bool {
         self.stoatty && self.stoatty_protocol >= POOL_INSET_PROTOCOL
+    }
+
+    /// Whether this process may open an Extended Window.
+    ///
+    /// Every path that opens, closes or addresses one checks this one gate. A
+    /// stoatty at [`WINDOW_STREAM_PROTOCOL`] or later gives each window a
+    /// screen of its own, which an earlier one does not. The window socket
+    /// carries each window's events back.
+    pub fn extended_windows_on(&self) -> bool {
+        self.stoatty && self.stoatty_protocol >= WINDOW_STREAM_PROTOCOL && self.window_ipc_connected
+    }
+
+    /// Open an Extended Window named `name` and ask the terminal for its
+    /// screen.
+    ///
+    /// The window takes the main window's size, cell pixels and display scale
+    /// until the window's own reports correct them. The focus stays where it
+    /// is. The open goes out on the main window's stream ahead of the next
+    /// frame, so the terminal hears of the window before any span of it.
+    ///
+    /// See also:
+    /// - [`Self::extended_windows_on`], the gate a caller checks first.
+    pub fn open_window(&mut self, name: String) -> WindowId {
+        let main = match self.windows.seated == MAIN_WINDOW {
+            true => Some(&self.surface),
+            false => self.windows.get(MAIN_WINDOW).map(|window| &window.surface),
+        };
+        let (size, cell_pixels, display_scale) = main
+            .map(|surface| (surface.size, surface.cell_pixels, surface.display_scale))
+            .unwrap_or_default();
+
+        let id = self.windows.open(name.clone());
+        if let Some(window) = self.windows.get_mut(id) {
+            window.surface.size = size;
+            window.surface.cell_pixels = cell_pixels;
+            window.surface.display_scale = display_scale;
+        }
+
+        if let Some(apc_tx) = &self.apc_tx {
+            let mut out = Vec::new();
+            command::encode_window_open_into(
+                &mut out,
+                &WindowOpenCommand {
+                    window: id.0,
+                    cols: size.width,
+                    rows: size.height,
+                    title: format!("stoat {name}"),
+                },
+            );
+            let _ = apc_tx.to(MAIN_WINDOW).send(out);
+        }
+
+        id
     }
 
     /// The pixel widths of a Preview Scale cell and of a grid cell while the

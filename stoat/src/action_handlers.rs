@@ -48,6 +48,7 @@ pub(crate) mod textobject_nav;
 pub mod user_command;
 pub mod view;
 pub mod walkthrough;
+pub(crate) mod window;
 pub mod workspace;
 pub mod yank;
 
@@ -91,7 +92,7 @@ use std::sync::Arc;
 use stoat_action::{
     Action, ActionKind, AutoReload, AutoReloadConfig, DiffFiles, Dump, FocusPane, GitAdd,
     GitCheckout, GitLs, GitMerge, GitRebase, GitReset, GitReview, GitStashPush, GotoTab, Mosh,
-    Notify, OpenBuffer, OpenConfig, OpenFile, OpenLogs, OpenReviewAgentEdits, RenameTab,
+    NewWindow, Notify, OpenBuffer, OpenConfig, OpenFile, OpenLogs, OpenReviewAgentEdits, RenameTab,
     RenameWorkspace, Review, Run, SetCwd, SetTheme, SortData, Ssh, WalkthroughOpen,
 };
 use stoat_text::BufferId;
@@ -329,6 +330,13 @@ pub fn dispatch(stoat: &mut Stoat, action: &dyn Action) -> UpdateEffect {
         ActionKind::FloatToggle => {
             pane::toggle_float(stoat);
             UpdateEffect::Redraw
+        },
+        ActionKind::NewWindow => {
+            let new = action
+                .as_any()
+                .downcast_ref::<NewWindow>()
+                .expect("NewWindow action downcast");
+            window::new_window(stoat, new.name.as_deref())
         },
         ActionKind::OpenFile => {
             let open = action

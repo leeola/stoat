@@ -15,7 +15,7 @@ pub use defs::{
     agent::*, app::*, blame::*, commits::*, conflict::*, data::*, diff_changes::*, dump::*,
     editor::*, file::*, file_finder::*, fold::*, git_status::*, help::*, jobs::*, lsp::*,
     palette::*, pane::*, picker::*, prompt::*, rebase::*, review::*, run::*, set_theme::*, tab::*,
-    table::*, terminal::*, walkthrough::*, workspace::*,
+    table::*, terminal::*, walkthrough::*, window::*, workspace::*,
 };
 pub use kind::ActionKind;
 pub use param::{ParamDef, ParamError, ParamKind, ParamValue, ValueSource};

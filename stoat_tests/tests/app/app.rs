@@ -88,12 +88,12 @@ use stoat::{
     window::{MAIN_WINDOW, MAIN_WINDOW_NAME, WindowId},
     workspace::{LayoutSlot, Workspace, WorkspaceId, WorkspaceUid, diff::DiffBase},
 };
-use stoat_action::OpenFile;
+use stoat_action::{NewWindow, OpenFile};
 use stoat_config::{LineNumbers, MinimapMode, RepeatButton, Settings};
 use stoat_text::{Bias, Point, SelectionGoal};
 use stoatty_protocol::{
     BACKDROP_PANEL_PROTOCOL, NUDGE_PROTOCOL, PAGE_NUDGE_PROTOCOL, POOL_INSET_PROTOCOL,
-    command::{self, PoolKind, PoolRegionCommand, ScrimCommand},
+    command::{self, PoolKind, PoolRegionCommand, ScrimCommand, WindowOpenCommand},
     window_ipc::{MouseButton as IpcMouseButton, MouseKind, WindowIpcEvent},
 };
 use tokio::sync::{
@@ -322,6 +322,185 @@ fn a_detached_pane_and_a_registry_window_share_one_id_sequence() {
         .clone();
 
     assert_eq!((placement, opened), (Placement::Window(1), WindowId(2)));
+}
+
+/// A harness that a stoatty at the current protocol hosts over a connected
+/// window socket, with the receivers of the main window's and the Extended
+/// Windows' APC channels.
+fn harness_with_window_streams() -> (
+    stoat::test_harness::TestHarness,
+    UnboundedReceiver<Vec<u8>>,
+    UnboundedReceiver<ApcBatch>,
+) {
+    let mut h = stoat::test_harness::TestHarness::default();
+    h.stoat.stoatty = true;
+    h.stoat.stoatty_protocol = stoatty_protocol::PROTOCOL_VERSION;
+    h.stoat.window_ipc_connected = true;
+    let (main_tx, main_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (window_tx, window_rx) = tokio::sync::mpsc::unbounded_channel();
+    h.stoat.set_apc_tx(main_tx);
+    h.stoat.set_window_apc_tx(window_tx);
+    (h, main_rx, window_rx)
+}
+
+/// Dispatch one `:window-new` and return the number of windows and the status
+/// message it leaves behind.
+fn window_new_outcome(
+    h: &mut stoat::test_harness::TestHarness,
+    name: Option<&str>,
+) -> (usize, Option<String>) {
+    action_handlers::dispatch(
+        &mut h.stoat,
+        &NewWindow {
+            name: name.map(str::to_owned),
+        },
+    );
+    (h.stoat.windows.len(), h.stoat.pending_message.clone())
+}
+
+#[test]
+fn window_new_without_stoatty_reports_and_opens_nothing() {
+    let mut h = stoat::test_harness::TestHarness::default();
+
+    assert_eq!(
+        window_new_outcome(&mut h, None),
+        (1, Some("needs stoatty".to_owned()))
+    );
+}
+
+/// Stoatty, the protocol that gives a window a screen of its own, and the
+/// window socket each hold a window back with the other two in place.
+#[test]
+fn window_new_needs_stoatty_its_window_protocol_and_the_window_socket() {
+    let refused = |off: fn(&mut Stoat)| {
+        let (mut h, _main_rx, _window_rx) = harness_with_window_streams();
+        off(&mut h.stoat);
+        window_new_outcome(&mut h, None)
+    };
+
+    assert_eq!(
+        vec![
+            refused(|stoat| stoat.stoatty = false),
+            refused(|stoat| {
+                stoat.stoatty_protocol = stoatty_protocol::WINDOW_STREAM_PROTOCOL - 1;
+            }),
+            refused(|stoat| stoat.window_ipc_connected = false),
+        ],
+        vec![(1, Some("needs stoatty".to_owned())); 3]
+    );
+}
+
+/// A new window takes the main window's size, cell pixels and display scale,
+/// and stoatty hears of it on the main window's stream, also when the command
+/// comes from an Extended Window that holds the focus.
+#[test]
+fn window_new_opens_at_the_main_window_size_cell_and_scale() {
+    let (mut h, mut main_rx, _window_rx) = harness_with_window_streams();
+    h.stoat.surface.cell_pixels = Some((9, 18));
+    h.stoat.surface.display_scale = Some(2.0);
+    let parked = |h: &stoat::test_harness::TestHarness, name: &str| {
+        h.stoat
+            .windows
+            .by_name(name)
+            .and_then(|id| h.stoat.windows.get(id))
+            .map(|window| {
+                let surface = &window.surface;
+                (surface.size, surface.cell_pixels, surface.display_scale)
+            })
+    };
+
+    window_new_outcome(&mut h, None);
+    let w2 = parked(&h, "w2");
+    h.stoat
+        .focus_window(h.stoat.windows.by_name("w2").expect("w2 is open"));
+    h.stoat.surface.size = Rect::new(0, 0, 40, 10);
+    h.stoat.surface.cell_pixels = Some((7, 14));
+    h.stoat.surface.display_scale = Some(1.0);
+    window_new_outcome(&mut h, None);
+
+    let opens: Vec<(u32, u16, u16)> = stoat::test_fixture::drain_apc(&mut main_rx)
+        .into_iter()
+        .filter_map(|sent| match sent {
+            command::Command::WindowOpen(open) => Some((open.window, open.cols, open.rows)),
+            _ => None,
+        })
+        .collect();
+    let main = Some((Rect::new(0, 0, 80, 24), Some((9, 18)), Some(2.0)));
+    assert_eq!(
+        (w2, parked(&h, "w3"), opens),
+        (main, main, vec![(1, 80, 24), (2, 80, 24)])
+    );
+}
+
+/// The new window's terminal takes the theme's default colors.
+#[test]
+fn window_new_sends_the_new_window_the_theme_colors() {
+    let (mut h, _main_rx, mut window_rx) = harness_with_window_streams();
+
+    window_new_outcome(&mut h, None);
+
+    assert_eq!(
+        std::iter::from_fn(|| window_rx.try_recv().ok()).collect::<Vec<_>>(),
+        vec![ApcBatch {
+            window: WindowId(1),
+            bytes: osc_default_colors(&h.stoat.theme),
+        }],
+    );
+}
+
+/// A window opened without a name takes the next free `w<n>`, and stoatty
+/// hears of each window at the main window's size, titled by its name.
+#[test]
+fn window_new_opens_a_named_window_and_tells_stoatty() {
+    let (mut h, mut rx, _window_rx) = harness_with_window_streams();
+
+    window_new_outcome(&mut h, None);
+    window_new_outcome(&mut h, Some("left"));
+
+    let names: Vec<&str> = h
+        .stoat
+        .windows
+        .iter()
+        .map(|window| window.name.as_str())
+        .collect();
+    let opens: Vec<WindowOpenCommand> = stoat::test_fixture::drain_apc(&mut rx)
+        .into_iter()
+        .filter_map(|sent| match sent {
+            command::Command::WindowOpen(open) => Some(open),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        (names, opens),
+        (
+            vec!["main", "w2", "left"],
+            vec![
+                WindowOpenCommand {
+                    window: 1,
+                    cols: 80,
+                    rows: 24,
+                    title: "stoat w2".into(),
+                },
+                WindowOpenCommand {
+                    window: 2,
+                    cols: 80,
+                    rows: 24,
+                    title: "stoat left".into(),
+                },
+            ]
+        )
+    );
+}
+
+#[test]
+fn window_new_refuses_a_name_in_use() {
+    let (mut h, _main_rx, _window_rx) = harness_with_window_streams();
+    window_new_outcome(&mut h, Some("left"));
+
+    assert_eq!(
+        window_new_outcome(&mut h, Some("left")),
+        (2, Some("window left exists".to_owned()))
+    );
 }
 
 /// An 80x24 harness with an Extended Window `w2` whose parked surface covers

@@ -180,6 +180,7 @@ use crate::{
             WalkthroughNext, WalkthroughNextAnnotation, WalkthroughOpen, WalkthroughPrev,
             WalkthroughPrevAnnotation, WalkthroughShowDescription, WalkthroughShowNarration,
         },
+        window::NewWindow,
         workspace::{
             CloseWorkspace, CopyWorkspace, Mosh, NewWorkspace, ReloadEnv, RenameWorkspace, SetCwd,
             ShowCwd, Ssh, SwitchWorkspace, WorkspacePickerCloseSession, WorkspacePickerCreateSub,
@@ -377,6 +378,21 @@ fn init() -> HashMap<&'static str, RegistryEntry> {
     add(DetachPane::DEF, |_| Ok(Box::new(DetachPane)));
     add(ReattachPane::DEF, |_| Ok(Box::new(ReattachPane)));
     add(FloatToggle::DEF, |_| Ok(Box::new(FloatToggle)));
+    add(NewWindow::DEF, |params| {
+        let name = params
+            .first()
+            .map(|param| {
+                param.as_string().context(WrongKindSnafu {
+                    name: "name",
+                    expected: ParamKind::String,
+                })
+            })
+            .transpose()?
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .map(str::to_owned);
+        Ok(Box::new(NewWindow { name }))
+    });
     add(OpenCommandPalette::DEF, |_| {
         Ok(Box::new(OpenCommandPalette))
     });
@@ -2518,6 +2534,29 @@ mod tests {
     }
 
     #[test]
+    fn window_new_parses_an_optional_name() {
+        let entry = lookup("NewWindow").expect("NewWindow");
+        let name = |params: &[ParamValue]| {
+            (entry.create)(params)
+                .expect("valid")
+                .as_any()
+                .downcast_ref::<NewWindow>()
+                .expect("NewWindow")
+                .name
+                .clone()
+        };
+
+        assert_eq!(
+            [
+                name(&[]),
+                name(&[ParamValue::String("  ".into())]),
+                name(&[ParamValue::String("left".into())]),
+            ],
+            [None, None, Some("left".to_owned())]
+        );
+    }
+
+    #[test]
     fn all_returns_complete_list() {
         // 70 previous + 13 Phase-5 rebase primitives + 1 Dump + 1 OpenHelp
         // + 4 workspace actions + 5 prompt-input plumbing actions
@@ -2813,7 +2852,8 @@ mod tests {
         // + 6 ValueMenuOpen/ValueMenuFilter/ValueMenuFilterNot/ValueMenuSort/
         //   ValueMenuSelect/ValueMenuCopyPath.
         // + 1 DataDiffOpen.
-        assert_eq!(all().count(), 620);
+        // + 1 NewWindow.
+        assert_eq!(all().count(), 621);
     }
 
     #[test]
