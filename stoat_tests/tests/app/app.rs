@@ -83,8 +83,8 @@ use stoat::{
     },
     ui::StoattyPeer,
     undercurl::UnderlineKind,
-    window::{MAIN_WINDOW_NAME, WindowId},
-    workspace::{Workspace, WorkspaceId, WorkspaceUid, diff::DiffBase},
+    window::{MAIN_WINDOW, MAIN_WINDOW_NAME, WindowId},
+    workspace::{LayoutSlot, Workspace, WorkspaceId, WorkspaceUid, diff::DiffBase},
 };
 use stoat_action::OpenFile;
 use stoat_config::{LineNumbers, MinimapMode, RepeatButton, Settings};
@@ -320,6 +320,131 @@ fn a_detached_pane_and_a_registry_window_share_one_id_sequence() {
         .clone();
 
     assert_eq!((placement, opened), (Placement::Window(1), WindowId(2)));
+}
+
+/// An 80x24 harness with an Extended Window `w2` whose parked surface is
+/// 40x10.
+fn harness_with_w2() -> (stoat::test_harness::TestHarness, WindowId) {
+    let mut h = stoat::test_harness::TestHarness::with_size(80, 24);
+    let w = h.stoat.windows.open("w2".to_owned());
+    h.stoat.windows.get_mut(w).expect("w2 is open").surface.size = Rect::new(0, 0, 40, 10);
+    (h, w)
+}
+
+/// Inside `in_window` the size, the layout and the focus answers are the
+/// seated window's, and afterwards they are the main window's again.
+#[test]
+fn in_window_swaps_the_surface_and_the_layout_and_puts_both_back() {
+    let (mut h, w) = harness_with_w2();
+    let focused_editor =
+        |stoat: &Stoat| stoat.active_workspace().focused_editor().map(|(id, _)| id);
+    let main_editor = focused_editor(&h.stoat);
+    let seen = |stoat: &Stoat| {
+        (
+            stoat.size(),
+            stoat.windows.seated,
+            stoat.active_workspace().seat.clone(),
+            focused_editor(stoat) == main_editor,
+            stoat.seat_has_focus(),
+        )
+    };
+
+    let inside = h.stoat.in_window(w, |stoat| seen(stoat));
+
+    assert_eq!(
+        (inside, seen(&h.stoat)),
+        (
+            (
+                Rect::new(0, 0, 40, 10),
+                w,
+                LayoutSlot::Window("w2".into()),
+                false,
+                false
+            ),
+            (
+                Rect::new(0, 0, 80, 24),
+                MAIN_WINDOW,
+                LayoutSlot::Main,
+                true,
+                true
+            ),
+        )
+    );
+}
+
+/// A paint that writes the surface while a window is seated writes that
+/// window's surface, which stays with the window once main is seated again.
+#[test]
+fn a_stamp_written_in_a_window_stays_in_that_window() {
+    let (mut h, w) = harness_with_w2();
+    let span = 0..4;
+
+    h.stoat
+        .in_window(w, |stoat| stoat.surface.tab_bar_spans.push(span.clone()));
+
+    assert_eq!(
+        (
+            h.stoat.surface.tab_bar_spans.clone(),
+            h.stoat
+                .windows
+                .get(w)
+                .map(|window| window.surface.tab_bar_spans.clone()),
+        ),
+        (Vec::new(), Some(vec![span]))
+    );
+}
+
+/// The APC sender carries the seated window, so a batch sent inside
+/// `in_window` goes to that window's terminal.
+#[test]
+fn the_seated_window_stamps_the_apc_sender() {
+    let (mut h, w) = harness_with_w2();
+    let (main_tx, _main_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (window_tx, _window_rx) = tokio::sync::mpsc::unbounded_channel();
+    h.stoat.set_apc_tx(main_tx);
+    h.stoat.set_window_apc_tx(window_tx);
+    let stamp = |stoat: &Stoat| stoat.apc_tx.as_ref().map(|tx| tx.window);
+
+    let inside = h.stoat.in_window(w, |stoat| stamp(stoat));
+
+    assert_eq!([inside, stamp(&h.stoat)], [Some(w), Some(MAIN_WINDOW)]);
+}
+
+/// Focusing a window seats it, so outside `in_window` the seated window is
+/// the focused one.
+#[test]
+fn focus_window_seats_the_window_it_focuses() {
+    let (mut h, w) = harness_with_w2();
+
+    h.stoat.focus_window(w);
+
+    assert_eq!(
+        (
+            h.stoat.windows.focused,
+            h.stoat.windows.seated,
+            h.stoat.seat_has_focus()
+        ),
+        (w, w, true)
+    );
+}
+
+/// A window the registry does not hold is neither seated nor focused, so the
+/// main window keeps its surface.
+#[test]
+fn an_unknown_window_is_neither_seated_nor_focused() {
+    let mut h = stoat::test_harness::TestHarness::with_size(80, 24);
+
+    h.stoat.seat_window(WindowId(99));
+    h.stoat.focus_window(WindowId(99));
+
+    assert_eq!(
+        (
+            h.stoat.windows.seated,
+            h.stoat.windows.focused,
+            h.stoat.size()
+        ),
+        (MAIN_WINDOW, MAIN_WINDOW, Rect::new(0, 0, 80, 24))
+    );
 }
 
 /// Nothing may assume a stoatty is listening before the handshake says so,

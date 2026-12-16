@@ -72,8 +72,11 @@ use crate::{
     theme_colors::{self, ResolvedChrome},
     theme_pool::{ThemePool, VscodeSource},
     ui::{ApcBatch, ApcSender, FrameBatchesHold, StoattyPeer},
-    window::{MAIN_WINDOW, Windows},
-    workspace::{ParseRestyle, Workspace, WorkspaceId, WorkspaceUid, diff::PendingChangedFileJump},
+    window::{MAIN_WINDOW, WindowId, Windows},
+    workspace::{
+        LayoutSlot, ParseRestyle, Workspace, WorkspaceId, WorkspaceUid,
+        diff::PendingChangedFileJump,
+    },
     workspace_picker::WorkspacePicker,
 };
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseEvent};
@@ -3669,6 +3672,73 @@ impl Stoat {
 
     pub fn size(&self) -> Rect {
         self.surface.size
+    }
+
+    /// Seat `window`, so [`Self::surface`] and the active workspace's
+    /// [`Workspace::panes`] are its own.
+    ///
+    /// The outgoing window's surface parks in its entry of [`Self::windows`] and
+    /// its layout parks in the active workspace. The APC sender is stamped with
+    /// `window`, so a batch sent while it is seated reaches its terminal. A no-op
+    /// for the seated window and for a window the registry does not hold.
+    pub fn seat_window(&mut self, window: WindowId) {
+        if window == self.windows.seated {
+            return;
+        }
+        let Some(name) = self.windows.get(window).map(|entry| entry.name.clone()) else {
+            return;
+        };
+
+        if let Some(outgoing) = self.windows.get_mut(self.windows.seated) {
+            std::mem::swap(&mut self.surface, &mut outgoing.surface);
+        }
+        if let Some(incoming) = self.windows.get_mut(window) {
+            std::mem::swap(&mut self.surface, &mut incoming.surface);
+        }
+        self.windows.seated = window;
+
+        if let Some(tx) = &mut self.apc_tx {
+            tx.window = window;
+        }
+
+        let slot = match window == MAIN_WINDOW {
+            true => LayoutSlot::Main,
+            false => LayoutSlot::Window(name),
+        };
+        let executor = self.executor.clone();
+        self.active_workspace_mut().seat_layout(slot, &executor);
+    }
+
+    /// Run `f` with `window` seated, then seat the window that was seated before.
+    ///
+    /// One paint or one handler serves any window this way, since it reads the
+    /// surface and the layout of the window seated around it. For a window the
+    /// registry does not hold, `f` runs in the seated window. The window seated
+    /// before the call is seated after it, unless it closed during `f`.
+    pub fn in_window<R>(&mut self, window: WindowId, f: impl FnOnce(&mut Self) -> R) -> R {
+        let front = self.windows.seated;
+        self.seat_window(window);
+        let result = f(self);
+        self.seat_window(front);
+        result
+    }
+
+    /// Give `window` the process's one focused pane and seat it.
+    ///
+    /// Outside [`Self::in_window`] the seated window is the focused one. A no-op
+    /// for a window the registry does not hold.
+    pub fn focus_window(&mut self, window: WindowId) {
+        if self.windows.get(window).is_none() {
+            return;
+        }
+        self.windows.focused = window;
+        self.seat_window(window);
+    }
+
+    /// Whether the window being painted or handled holds the process's one
+    /// focused pane.
+    pub fn seat_has_focus(&self) -> bool {
+        self.windows.seated == self.windows.focused
     }
 
     /// The grid cell's pixel size `[width, height]` while the terminal draws
