@@ -38,11 +38,12 @@ use crossterm::{
 };
 use flush::{FrameBackend, ShownFrame};
 use futures::FutureExt;
-use ratatui::{Terminal, buffer::Buffer, layout::Rect};
+use ratatui::{Terminal, backend::CrosstermBackend, buffer::Buffer, layout::Rect};
 #[cfg(feature = "perf")]
 use std::time::Instant;
 use std::{
     backtrace::Backtrace,
+    collections::BTreeMap,
     io::{self, PipeReader, Read, Stdout, Write},
     os::{fd::AsRawFd, unix::net::UnixStream},
     panic,
@@ -56,7 +57,7 @@ use std::{
 #[cfg(feature = "perf")]
 use stoat_scheduler::Executor;
 use stoatty_protocol::{
-    command::{self, HelloCommand},
+    command::{self, HelloCommand, WindowStreamCommand},
     detect,
 };
 use tokio::{
@@ -256,6 +257,9 @@ pub struct UiChannels {
     pub render_rx: watch::Receiver<Option<RenderFrame>>,
     /// Ordered stoatty APC byte batches, written after each grid frame.
     pub apc_rx: UnboundedReceiver<Vec<u8>>,
+    /// The Extended Windows' APC batches, each written into a span of its
+    /// window's stream.
+    pub window_apc_rx: UnboundedReceiver<ApcBatch>,
     /// The ident handshake's answer to the app, the peer when a stoatty replied
     /// and `None` when none did. The app learns it no other way, since the
     /// handshake needs raw mode and sole ownership of fd 0, both of which live
@@ -478,6 +482,75 @@ impl KeyboardFlags {
     }
 }
 
+/// What each Extended Window's terminal shows, for writing the window's frames
+/// as spans of its own stream.
+///
+/// stoatty hands the bytes of a `window_stream` span to the window's own
+/// terminal. Each window therefore keeps the cell record and the undercurl
+/// stamp that the run loop keeps for the main window. A window the frame no
+/// longer lists loses its record, so a window that comes back starts from a
+/// whole frame.
+#[derive(Default)]
+struct ExtendedStreams {
+    shown: BTreeMap<WindowId, (ShownFrame, UndercurlStamp)>,
+}
+
+impl ExtendedStreams {
+    /// Write each of `frames` to `out` as one span of its window, and then the
+    /// `batches` of windows with no frame.
+    ///
+    /// A span holds the window's cell diff, its undercurl re-stamp and its
+    /// batches in order, inside a synchronized update of its own, since it
+    /// commits on a terminal of its own.
+    fn write_frames(
+        &mut self,
+        frames: &[WindowFrame],
+        batches: Vec<ApcBatch>,
+        out: &mut impl Write,
+    ) -> io::Result<()> {
+        self.shown
+            .retain(|window, _| frames.iter().any(|frame| frame.window == *window));
+
+        for frame in frames {
+            let (shown, stamp) = self.shown.entry(frame.window).or_default();
+            let mut bytes = Vec::new();
+            queue!(bytes, BeginSynchronizedUpdate)?;
+            shown.flush_stream(
+                &mut CrosstermBackend::new(&mut bytes),
+                &frame.buffer,
+                frame.cursor,
+                &frame.resident,
+                &frame.captures,
+            )?;
+            if let Some(undercurl) = stamp.advance(frame.buffer.area, &frame.undercurl) {
+                bytes.extend_from_slice(undercurl);
+            }
+            for batch in batches.iter().filter(|batch| batch.window == frame.window) {
+                bytes.extend_from_slice(&batch.bytes);
+            }
+            queue!(bytes, EndSynchronizedUpdate)?;
+            write_span(out, frame.window, &bytes)?;
+        }
+
+        let unframed: Vec<ApcBatch> = batches
+            .into_iter()
+            .filter(|batch| frames.iter().all(|frame| frame.window != batch.window))
+            .collect();
+        write_window_batches(&unframed, out)
+    }
+}
+
+/// The bytes that the UI thread writes for the first frame of each of `frames`
+/// and for `batches`, after the main window's own.
+#[cfg(any(test, feature = "test-support"))]
+pub fn window_stream_bytes(frames: &[WindowFrame], batches: Vec<ApcBatch>) -> Vec<u8> {
+    let mut out = Vec::new();
+    ExtendedStreams::default()
+        .write_frames(frames, batches, &mut out)
+        .expect("a vector takes every write");
+    out
+}
+
 async fn run(
     channels: &mut UiChannels,
     terminal: &mut Terminal<FrameBackend<Stdout>>,
@@ -487,6 +560,7 @@ async fn run(
         event_tx,
         render_rx,
         apc_rx,
+        window_apc_rx,
         stoatty_tx,
         cell_pixels_tx,
         slot,
@@ -570,6 +644,7 @@ async fn run(
     // What the terminal shows, cell for cell, so a frame writes only the cells
     // it changed.
     let mut shown = ShownFrame::default();
+    let mut streams = ExtendedStreams::default();
     let mut keyboard_flags = KeyboardFlags::default();
 
     // UI-thread-local input-to-flush latency, logged periodically. The main
@@ -627,6 +702,7 @@ async fn run(
                         }
                         shown.repaint_all(terminal)?;
                         stamp = UndercurlStamp::default();
+                        streams = ExtendedStreams::default();
                     },
                 }
             }
@@ -674,19 +750,20 @@ async fn run(
                             src.captures.clone(),
                             src.batches.clone(),
                             restamp,
+                            src.extended.clone(),
                         )
                     })
                 };
-                let (undercurl, batches) = match framed {
-                    Some((buffer, cursor, resident, captures, batches, undercurl)) => {
+                let (undercurl, batches, extended) = match framed {
+                    Some((buffer, cursor, resident, captures, batches, undercurl, extended)) => {
                         shown.flush(terminal, &buffer, cursor, &resident, &captures)?;
                         // Drop the Arc before draining APC so the main thread's
                         // recycle can reclaim this buffer's allocation via
                         // Arc::try_unwrap instead of falling back to a fresh one.
                         drop(buffer);
-                        (undercurl, Some(batches))
+                        (undercurl, Some(batches), extended)
                     },
-                    None => (None, None),
+                    None => (None, None, Vec::new()),
                 };
                 // Re-stamp diagnostic curly underlines over the grid just drawn,
                 // before the APC batches composite over the same stdout.
@@ -699,6 +776,11 @@ async fn run(
                 // frame to the same stdout, after the grid frame so the pool
                 // composites over the content just drawn.
                 drain_frame_apc(batches, FRAME_BATCH_WAIT, apc_rx, terminal.backend_mut()).await?;
+                // The Extended Windows' spans follow everything the main stream
+                // queued, a window_open included, since stoatty drops a span for
+                // a window it has not opened.
+                let window_batches = drain_window_apc(None, window_apc_rx);
+                streams.write_frames(&extended, window_batches, terminal.backend_mut())?;
                 // Close the synchronized update so the cell diff, undercurl, and
                 // APC batch commit as one atomic frame. Its flush sends the
                 // whole frame, which the backend held until now.
@@ -722,6 +804,15 @@ async fn run(
                 queue!(terminal.backend_mut(), BeginSynchronizedUpdate)?;
                 drain_apc(Some(batch), apc_rx, terminal.backend_mut())?;
                 execute!(terminal.backend_mut(), EndSynchronizedUpdate)?;
+            }
+
+            // After the main window's batches, so a window_open still queued
+            // there reaches stoatty before the window's first span. Each span
+            // carries its own synchronized update.
+            Some(batch) = window_apc_rx.recv() => {
+                let batches = drain_window_apc(Some(batch), window_apc_rx);
+                write_window_batches(&batches, terminal.backend_mut())?;
+                terminal.backend_mut().flush()?;
             }
         }
     }
@@ -1220,9 +1311,13 @@ fn drain_apc(
     apc_rx: &mut UnboundedReceiver<Vec<u8>>,
     out: &mut impl Write,
 ) -> io::Result<()> {
-    let mut queued: Vec<Vec<u8>> = first.into_iter().collect();
-    while let Ok(batch) = apc_rx.try_recv() {
-        queued.push(batch);
+    let main_batch = |bytes| ApcBatch {
+        window: MAIN_WINDOW,
+        bytes,
+    };
+    let mut queued: Vec<ApcBatch> = first.into_iter().map(main_batch).collect();
+    while let Ok(bytes) = apc_rx.try_recv() {
+        queued.push(main_batch(bytes));
     }
     if queued.is_empty() {
         return Ok(());
@@ -1231,9 +1326,60 @@ fn drain_apc(
     supersede_stale_fills(&mut queued);
 
     for batch in &queued {
-        out.write_all(batch)?;
+        out.write_all(&batch.bytes)?;
     }
     Ok(())
+}
+
+/// Take `first`, then every Extended Window batch already queued on `rx`.
+///
+/// A pool fill that a later queued fill of its page replaces is dropped, as
+/// [`drain_apc`] drops it for the main window.
+fn drain_window_apc(
+    first: Option<ApcBatch>,
+    rx: &mut UnboundedReceiver<ApcBatch>,
+) -> Vec<ApcBatch> {
+    let mut queued: Vec<ApcBatch> = first.into_iter().collect();
+    while let Ok(batch) = rx.try_recv() {
+        queued.push(batch);
+    }
+    supersede_stale_fills(&mut queued);
+    queued
+}
+
+/// Write `batches` to `out` as spans, one per run of consecutive batches of one
+/// window, each inside a synchronized update of its own.
+fn write_window_batches(batches: &[ApcBatch], out: &mut impl Write) -> io::Result<()> {
+    for run in batches.chunk_by(|a, b| a.window == b.window) {
+        let mut bytes = Vec::new();
+        queue!(bytes, BeginSynchronizedUpdate)?;
+        for batch in run {
+            bytes.extend_from_slice(&batch.bytes);
+        }
+        queue!(bytes, EndSynchronizedUpdate)?;
+        write_span(out, run[0].window, &bytes)?;
+    }
+    Ok(())
+}
+
+/// Write `bytes` to `out` as one `window_stream` span of `window`.
+///
+/// Empty `bytes` write nothing, since a span of no bytes routes nothing.
+fn write_span(out: &mut impl Write, window: WindowId, bytes: &[u8]) -> io::Result<()> {
+    if bytes.is_empty() {
+        return Ok(());
+    }
+
+    let mut head = Vec::new();
+    command::encode_window_stream_into(
+        &mut head,
+        &WindowStreamCommand {
+            window: window.0,
+            len: bytes.len() as u32,
+        },
+    );
+    out.write_all(&head)?;
+    out.write_all(bytes)
 }
 
 /// Drop each queued pool fill or row patch that a later whole fill of the same
@@ -1251,15 +1397,18 @@ fn drain_apc(
 /// Only fills and patches are touched. Anything else is content this cannot
 /// reason about, so it keeps its place and its bytes. Walking backward is what
 /// makes the survivor the last whole fill of each page rather than the first.
-fn supersede_stale_fills(queued: &mut Vec<Vec<u8>>) {
-    let mut filled: Vec<(u32, u64)> = Vec::new();
+///
+/// Pool ids repeat across windows, since each window's terminal holds pools of
+/// its own, so a fill replaces only the fills and patches of its own window.
+fn supersede_stale_fills(queued: &mut Vec<ApcBatch>) {
+    let mut filled: Vec<(WindowId, u32, u64)> = Vec::new();
     let mut superseded = vec![false; queued.len()];
 
     for (at, batch) in queued.iter().enumerate().rev() {
-        let Some(key) = command::fill_batch_key(batch) else {
+        let Some(key) = command::fill_batch_key(&batch.bytes) else {
             continue;
         };
-        let page = (key.pool, key.index);
+        let page = (batch.window, key.pool, key.index);
         if filled.contains(&page) {
             superseded[at] = true;
         } else if key.whole {
@@ -1277,8 +1426,12 @@ fn supersede_stale_fills(queued: &mut Vec<Vec<u8>>) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    use crossterm::{
+        cursor::Hide,
+        event::{KeyCode, KeyEvent, KeyModifiers},
+    };
     use std::{cell::RefCell, collections::VecDeque, os::fd::RawFd, pin::pin};
+    use stoatty_protocol::stream::StreamSplitter;
 
     /// A queued fill goes out only if nothing later replaces its page, and
     /// everything else goes out untouched and in order.
@@ -1311,33 +1464,33 @@ mod tests {
             out
         };
 
-        let mut queued = vec![
+        let mut queued = on_main(vec![
             fill(1, 7, "stale"),
             other("keep me"),
             fill(1, 8, "another page"),
             fill(1, 7, "current"),
             other("keep me too"),
             fill(2, 7, "another pool"),
-        ];
+        ]);
         supersede_stale_fills(&mut queued);
 
         assert_eq!(
             queued,
-            vec![
+            on_main(vec![
                 other("keep me"),
                 fill(1, 8, "another page"),
                 fill(1, 7, "current"),
                 other("keep me too"),
                 fill(2, 7, "another pool"),
-            ],
+            ]),
             "only the earlier fill of the repeated page goes, and order holds",
         );
 
-        let mut alone = vec![fill(1, 7, "the only one")];
+        let mut alone = on_main(vec![fill(1, 7, "the only one")]);
         supersede_stale_fills(&mut alone);
         assert_eq!(
             alone,
-            vec![fill(1, 7, "the only one")],
+            on_main(vec![fill(1, 7, "the only one")]),
             "and a drain with nothing to supersede coalesces nothing",
         );
     }
@@ -1363,12 +1516,12 @@ mod tests {
         );
         command::encode_window_focus_into(&mut between, &command::WindowFocusCommand { window: 2 });
 
-        let mut queued = vec![page("stale"), between.clone(), page("current")];
+        let mut queued = on_main(vec![page("stale"), between.clone(), page("current")]);
         supersede_stale_fills(&mut queued);
 
         assert_eq!(
             queued,
-            vec![between, page("current")],
+            on_main(vec![between, page("current")]),
             "only the earlier page goes, and the batch between keeps its frames",
         );
     }
@@ -1377,12 +1530,12 @@ mod tests {
     /// the fill sets every row the patch set.
     #[test]
     fn a_whole_fill_drops_earlier_patches_of_its_page() {
-        let mut queued = vec![row_patch(3, 0, "rows"), page_fill(3, 0, "page")];
+        let mut queued = on_main(vec![row_patch(3, 0, "rows"), page_fill(3, 0, "page")]);
         supersede_stale_fills(&mut queued);
 
         assert_eq!(
             queued,
-            vec![page_fill(3, 0, "page")],
+            on_main(vec![page_fill(3, 0, "page")]),
             "the fill outlives the patch"
         );
     }
@@ -1391,12 +1544,12 @@ mod tests {
     /// paints them and stays.
     #[test]
     fn a_patch_drops_no_fill() {
-        let mut queued = vec![page_fill(3, 0, "page"), row_patch(3, 0, "rows")];
+        let mut queued = on_main(vec![page_fill(3, 0, "page"), row_patch(3, 0, "rows")]);
         supersede_stale_fills(&mut queued);
 
         assert_eq!(
             queued,
-            vec![page_fill(3, 0, "page"), row_patch(3, 0, "rows")],
+            on_main(vec![page_fill(3, 0, "page"), row_patch(3, 0, "rows")]),
             "the fill and the patch both stay",
         );
     }
@@ -1404,14 +1557,133 @@ mod tests {
     /// Two patches may set different rows, so neither replaces the other.
     #[test]
     fn two_patches_of_one_page_both_stay() {
-        let mut queued = vec![row_patch(3, 0, "first"), row_patch(3, 0, "second")];
+        let mut queued = on_main(vec![row_patch(3, 0, "first"), row_patch(3, 0, "second")]);
         supersede_stale_fills(&mut queued);
 
         assert_eq!(
             queued,
-            vec![row_patch(3, 0, "first"), row_patch(3, 0, "second")],
+            on_main(vec![row_patch(3, 0, "first"), row_patch(3, 0, "second")]),
             "both patches stay, in order",
         );
+    }
+
+    /// Pool ids repeat across windows, so a fill replaces only an earlier fill
+    /// of its page in its own window.
+    #[test]
+    fn a_fill_supersedes_only_within_its_window() {
+        let fill = |window: u32, tag: &str| ApcBatch {
+            window: WindowId(window),
+            bytes: page_fill(1, 7, tag),
+        };
+        let mut queued = vec![fill(1, "stale"), fill(2, "other"), fill(1, "current")];
+        supersede_stale_fills(&mut queued);
+
+        assert_eq!(queued, vec![fill(2, "other"), fill(1, "current")]);
+    }
+
+    /// A window drain takes the batch that woke it and then every queued one,
+    /// less a fill that a later queued fill of its page replaces.
+    #[test]
+    fn a_window_drain_takes_every_queued_batch_but_stale_fills() {
+        let fill = |tag: &str| ApcBatch {
+            window: WindowId(2),
+            bytes: page_fill(1, 7, tag),
+        };
+        let first = ApcBatch {
+            window: WindowId(3),
+            bytes: b"FIRST".to_vec(),
+        };
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        tx.send(fill("stale")).unwrap();
+        tx.send(fill("current")).unwrap();
+
+        assert_eq!(
+            drain_window_apc(Some(first.clone()), &mut rx),
+            vec![first, fill("current")],
+        );
+    }
+
+    /// A window's frame leaves as one span of its window, the cells, the
+    /// undercurl and then the window's batches inside one synchronized update.
+    /// The batches of a window with no frame leave in one span of their own.
+    #[test]
+    fn a_window_frame_leaves_as_one_span_with_its_batches() {
+        let buffer = Buffer::with_lines(["hi"]);
+        let frame = WindowFrame {
+            undercurl: b"CURL".to_vec(),
+            ..window_frame(2, &buffer)
+        };
+        let batch = |window: u32, bytes: &[u8]| ApcBatch {
+            window: WindowId(window),
+            bytes: bytes.to_vec(),
+        };
+        let batches = vec![batch(2, b"POOL"), batch(3, b"LATE"), batch(3, b"MORE")];
+        let bytes = window_stream_bytes(&[frame], batches);
+
+        let (begin, end) = sync_update();
+        let mut cells = Vec::new();
+        ShownFrame::default()
+            .flush_stream(
+                &mut CrosstermBackend::new(&mut cells),
+                &buffer,
+                None,
+                &[],
+                &[],
+            )
+            .unwrap();
+        assert_eq!(
+            routed(&bytes),
+            vec![
+                (
+                    2,
+                    [&begin, &cells, b"CURL".as_slice(), b"POOL", &end].concat()
+                ),
+                (3, [&begin, b"LATE".as_slice(), b"MORE", &end].concat()),
+            ],
+        );
+    }
+
+    /// A frame the window's terminal already shows writes no cell and no
+    /// undercurl, only the cursor command inside its span's synchronized
+    /// update.
+    #[test]
+    fn a_repeated_window_frame_writes_no_cell() {
+        let frames = [WindowFrame {
+            undercurl: b"CURL".to_vec(),
+            ..window_frame(2, &Buffer::with_lines(["hi"]))
+        }];
+        let mut streams = ExtendedStreams::default();
+        let mut first = Vec::new();
+        streams
+            .write_frames(&frames, Vec::new(), &mut first)
+            .unwrap();
+        let mut second = Vec::new();
+        streams
+            .write_frames(&frames, Vec::new(), &mut second)
+            .unwrap();
+
+        let (begin, end) = sync_update();
+        let mut hide = Vec::new();
+        queue!(hide, Hide).unwrap();
+        assert_eq!(routed(&second), vec![(2, [begin, hide, end].concat())]);
+    }
+
+    /// A window the frame stops listing loses what its terminal showed, so the
+    /// frame that lists it again is whole.
+    #[test]
+    fn a_window_that_comes_back_gets_a_whole_frame() {
+        let frames = [window_frame(2, &Buffer::with_lines(["hi"]))];
+        let mut streams = ExtendedStreams::default();
+        let mut write = |frames: &[WindowFrame]| {
+            let mut out = Vec::new();
+            streams.write_frames(frames, Vec::new(), &mut out).unwrap();
+            out
+        };
+        let whole = write(&frames);
+        let gone = write(&[]);
+        let back = write(&frames);
+
+        assert_eq!((gone, back), (Vec::new(), whole));
     }
 
     /// A frame's drain waits until every hold on the frame's batches is gone, a
@@ -1487,6 +1759,49 @@ mod tests {
             out.extend_from_slice(tag.as_bytes())
         });
         out
+    }
+
+    /// `batches` as the main window's.
+    fn on_main(batches: Vec<Vec<u8>>) -> Vec<ApcBatch> {
+        batches
+            .into_iter()
+            .map(|bytes| ApcBatch {
+                window: MAIN_WINDOW,
+                bytes,
+            })
+            .collect()
+    }
+
+    /// A frame of `buffer` for window `window`, with no cursor, undercurl,
+    /// resident rect or capture.
+    fn window_frame(window: u32, buffer: &Buffer) -> WindowFrame {
+        WindowFrame {
+            window: WindowId(window),
+            buffer: Arc::new(buffer.clone()),
+            cursor: None,
+            undercurl: Vec::new(),
+            resident: Vec::new(),
+            captures: Vec::new(),
+        }
+    }
+
+    /// The bytes that open and close a synchronized update.
+    fn sync_update() -> (Vec<u8>, Vec<u8>) {
+        let (mut begin, mut end) = (Vec::new(), Vec::new());
+        queue!(begin, BeginSynchronizedUpdate).unwrap();
+        queue!(end, EndSynchronizedUpdate).unwrap();
+        (begin, end)
+    }
+
+    /// What stoatty routes to each window for `stream`, as `(window, bytes)`
+    /// with the adjacent segments of one window joined.
+    fn routed(stream: &[u8]) -> Vec<(u32, Vec<u8>)> {
+        let mut segments: Vec<(u32, Vec<u8>)> = Vec::new();
+        StreamSplitter::default().split(stream, &mut |window, bytes| match segments.last_mut() {
+            Some((last, joined)) if *last == window => joined.extend_from_slice(bytes),
+            _ => segments.push((window, bytes.to_vec())),
+        });
+        segments
     }
 
     /// An idle slot with nothing armed, plus the raw and winsize closures a

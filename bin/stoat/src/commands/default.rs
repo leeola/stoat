@@ -375,6 +375,10 @@ fn run_tui(
     // from the render watch because `fill` page content must not coalesce or
     // drop; written to stdout by the UI thread right after each grid frame.
     let (apc_tx, apc_rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
+    // The Extended Windows' batches, which the UI thread writes into each
+    // window's own span of the stream.
+    let (window_apc_tx, window_apc_rx) =
+        tokio::sync::mpsc::unbounded_channel::<stoat::ui::ApcBatch>();
     // The UI thread's reports of whether a stoatty answered the ident handshake,
     // which only it can run: the reply arrives on raw stdin, which that thread
     // owns.
@@ -410,6 +414,7 @@ fn run_tui(
             event_tx,
             render_rx,
             apc_rx,
+            window_apc_rx,
             stoatty_tx,
             cell_pixels_tx,
             slot: passthrough_slot.clone(),
@@ -539,6 +544,7 @@ fn run_tui(
             env_theme,
         );
         stoat.set_apc_tx(apc_tx.clone());
+        stoat.set_window_apc_tx(window_apc_tx);
         stoat.set_passthrough_link(stoat::ssh::PassthroughLink {
             slot: passthrough_slot,
             ui_tx,

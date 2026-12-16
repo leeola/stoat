@@ -88,30 +88,12 @@ impl ShownFrame {
         captures: &[(Rect, u64)],
     ) -> Result<(), B::Error> {
         let screen = Rect::from(terminal.size()?);
-        if let Some(shown) = self.buffer.as_mut()
-            && shown.area == frame.area
-            && shown.area == screen
-        {
-            let uncovered: Vec<Rect> = self
-                .resident
-                .iter()
-                .filter(|rect| !resident.contains(rect))
-                .copied()
-                .collect();
-            let shared: Vec<Rect> = captures
-                .iter()
-                .filter(|capture| self.captures.contains(capture))
-                .map(|&(rect, _)| rect)
-                .collect();
-            let mut changed = Vec::new();
-            terminal.backend_mut().draw(FrameDiff::new(
-                shown,
-                frame,
-                resident,
-                &uncovered,
-                &shared,
-                &mut changed,
-            ))?;
+        let fits = self
+            .buffer
+            .as_ref()
+            .is_some_and(|shown| shown.area == frame.area && shown.area == screen);
+        if fits {
+            self.diff_rows(terminal.backend_mut(), frame, resident, captures)?;
             // Through the terminal rather than its backend, because the terminal
             // records a hidden cursor and shows it again when it drops.
             match cursor {
@@ -121,16 +103,6 @@ impl ShownFrame {
                 },
                 None => terminal.hide_cursor()?,
             }
-
-            let width = usize::from(frame.area.width);
-            for row in changed {
-                let cells = row * width..(row + 1) * width;
-                shown.content[cells.clone()].clone_from_slice(&frame.content[cells]);
-            }
-            self.resident.clear();
-            self.resident.extend_from_slice(resident);
-            self.captures.clear();
-            self.captures.extend_from_slice(captures);
             return Ok(());
         }
 
@@ -149,6 +121,100 @@ impl ShownFrame {
             }
         })?;
         self.buffer = (frame.area == screen).then(|| frame.clone());
+        self.resident.clear();
+        self.resident.extend_from_slice(resident);
+        self.captures.clear();
+        self.captures.extend_from_slice(captures);
+        Ok(())
+    }
+
+    /// Bring an Extended Window's screen from the shown frame to `frame`.
+    ///
+    /// The screen is taken to be `frame.area`, since an Extended Window's frame
+    /// is painted at the size its window reported, and no terminal is queried.
+    /// A frame of the shown frame's size writes only the cells that differ, by
+    /// the rules of [`Self::flush`]. Any other frame clears the screen and
+    /// writes the whole frame, as the main window's whole-screen draw does.
+    ///
+    /// The cursor goes to `cursor` through the backend, or is hidden when it is
+    /// `None`.
+    pub(super) fn flush_stream<B: Backend>(
+        &mut self,
+        backend: &mut B,
+        frame: &Buffer,
+        cursor: Option<(u16, u16)>,
+        resident: &[Rect],
+        captures: &[(Rect, u64)],
+    ) -> Result<(), B::Error> {
+        if self
+            .buffer
+            .as_ref()
+            .is_some_and(|shown| shown.area == frame.area)
+        {
+            self.diff_rows(backend, frame, resident, captures)?;
+        } else {
+            // A diff against a blank screen steps over the trailing columns of
+            // a wide cell. A write there would print at the column the wide
+            // glyph moved the cursor to, one right of where it belongs.
+            backend.clear()?;
+            let blank = Buffer::empty(frame.area);
+            backend.draw(blank.diff_iter(frame))?;
+            self.buffer = Some(frame.clone());
+            self.resident.clear();
+            self.resident.extend_from_slice(resident);
+            self.captures.clear();
+            self.captures.extend_from_slice(captures);
+        }
+
+        match cursor {
+            Some(position) => {
+                backend.show_cursor()?;
+                backend.set_cursor_position(position)?;
+            },
+            None => backend.hide_cursor()?,
+        }
+        Ok(())
+    }
+
+    /// Write the cells of `frame` that differ from the shown frame of its size,
+    /// and record `frame` as shown.
+    ///
+    /// A diff that writes no cell makes no draw call, since a crossterm draw
+    /// writes its attribute resets even for no cell.
+    fn diff_rows<B: Backend>(
+        &mut self,
+        backend: &mut B,
+        frame: &Buffer,
+        resident: &[Rect],
+        captures: &[(Rect, u64)],
+    ) -> Result<(), B::Error> {
+        let Some(shown) = self.buffer.as_mut() else {
+            return Ok(());
+        };
+
+        let uncovered: Vec<Rect> = self
+            .resident
+            .iter()
+            .filter(|rect| !resident.contains(rect))
+            .copied()
+            .collect();
+        let shared: Vec<Rect> = captures
+            .iter()
+            .filter(|capture| self.captures.contains(capture))
+            .map(|&(rect, _)| rect)
+            .collect();
+        let mut changed = Vec::new();
+        let mut diff =
+            FrameDiff::new(shown, frame, resident, &uncovered, &shared, &mut changed).peekable();
+        if diff.peek().is_some() {
+            backend.draw(diff)?;
+        }
+
+        let width = usize::from(frame.area.width);
+        for row in changed {
+            let cells = row * width..(row + 1) * width;
+            shown.content[cells.clone()].clone_from_slice(&frame.content[cells]);
+        }
         self.resident.clear();
         self.resident.extend_from_slice(resident);
         self.captures.clear();
@@ -1086,6 +1152,60 @@ mod tests {
             ],
             "the left column goes out whole, the middle column's changes do not, \
              and the change beside it does",
+        );
+    }
+
+    /// A window's first frame leaves the screen holding the frame and the cursor
+    /// on its cell, and the next frame leaves it holding the next one with the
+    /// cursor hidden.
+    #[test]
+    fn a_stream_flush_writes_every_cell_and_then_only_what_changed() {
+        let mut backend = TestBackend::new(4, 1);
+        let mut shown = ShownFrame::default();
+        let mut frame = Buffer::with_lines(["ab"]);
+        frame.resize(Rect::new(0, 0, 4, 1));
+
+        shown
+            .flush_stream(&mut backend, &frame, Some((1, 0)), &[], &[])
+            .unwrap();
+        let first = (
+            backend.buffer().clone(),
+            backend.get_cursor_position().unwrap(),
+        );
+        let first_frame = frame.clone();
+        frame[(1, 0)].set_symbol("x");
+        shown
+            .flush_stream(&mut backend, &frame, None, &[], &[])
+            .unwrap();
+
+        assert_eq!(
+            (first, backend.buffer()),
+            ((first_frame, Position::new(1, 0)), &frame),
+        );
+    }
+
+    /// A window's whole frame writes a wide cell once and steps over its
+    /// trailing column, as the main window's whole-screen draw does, and then
+    /// shows the cursor on its cell.
+    #[test]
+    fn a_stream_frame_writes_a_wide_cell_once() {
+        let mut backend = Recorder {
+            screen: TestBackend::new(3, 1),
+            ops: Vec::new(),
+        };
+        let frame = Buffer::with_lines(["\u{3042}b"]);
+        ShownFrame::default()
+            .flush_stream(&mut backend, &frame, Some((2, 0)), &[], &[])
+            .unwrap();
+
+        assert_eq!(
+            backend.ops,
+            [
+                Op::Clear(ClearType::All),
+                draw(&[(0, 0, "\u{3042}"), (2, 0, "b")]),
+                Op::ShowCursor,
+                Op::MoveCursor(2, 0),
+            ],
         );
     }
 
