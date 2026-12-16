@@ -180,7 +180,7 @@ use crate::{
             WalkthroughNext, WalkthroughNextAnnotation, WalkthroughOpen, WalkthroughPrev,
             WalkthroughPrevAnnotation, WalkthroughShowDescription, WalkthroughShowNarration,
         },
-        window::NewWindow,
+        window::{CloseWindow, NewWindow},
         workspace::{
             CloseWorkspace, CopyWorkspace, Mosh, NewWorkspace, ReloadEnv, RenameWorkspace, SetCwd,
             ShowCwd, Ssh, SwitchWorkspace, WorkspacePickerCloseSession, WorkspacePickerCreateSub,
@@ -393,6 +393,7 @@ fn init() -> HashMap<&'static str, RegistryEntry> {
             .map(str::to_owned);
         Ok(Box::new(NewWindow { name }))
     });
+    add(CloseWindow::DEF, |_| Ok(Box::new(CloseWindow)));
     add(OpenCommandPalette::DEF, |_| {
         Ok(Box::new(OpenCommandPalette))
     });
@@ -2853,7 +2854,8 @@ mod tests {
         //   ValueMenuSelect/ValueMenuCopyPath.
         // + 1 DataDiffOpen.
         // + 1 NewWindow.
-        assert_eq!(all().count(), 621);
+        // + 1 CloseWindow.
+        assert_eq!(all().count(), 622);
     }
 
     #[test]

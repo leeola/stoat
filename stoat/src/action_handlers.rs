@@ -338,6 +338,7 @@ pub fn dispatch(stoat: &mut Stoat, action: &dyn Action) -> UpdateEffect {
                 .expect("NewWindow action downcast");
             window::new_window(stoat, new.name.as_deref())
         },
+        ActionKind::CloseWindow => window::close_window(stoat),
         ActionKind::OpenFile => {
             let open = action
                 .as_any()

@@ -102,7 +102,7 @@ use stoat_text::{
 use stoatty_protocol::{
     BACKDROP_PANEL_PROTOCOL, NUDGE_PROTOCOL, PAGE_NUDGE_PROTOCOL, POOL_INSET_PROTOCOL,
     POOL_SCALE_PROTOCOL, SCRIM_PROTOCOL, WINDOW_STREAM_PROTOCOL,
-    command::{self, PanelShadow, WindowOpenCommand},
+    command::{self, PanelShadow, WindowCloseCommand, WindowOpenCommand},
     window_ipc::{MouseKind, WindowIpcEvent},
 };
 use tokio::{
@@ -3832,6 +3832,54 @@ impl Stoat {
         }
 
         id
+    }
+
+    /// Forget the Extended Window `id` without telling the terminal.
+    ///
+    /// The focus moves to the main window when `id` held it, and the main
+    /// window is seated when `id` was. The window's surface goes with it. Each
+    /// workspace keeps the window's layout parked under its name, so no pane
+    /// is lost and a window opened again under that name shows it.
+    ///
+    /// Returns `false` and changes nothing for the main window, which never
+    /// closes, and for an id the registry does not hold. A terminal that was
+    /// replaced holds no window to close, so its windows are forgotten this
+    /// way and nothing reaches the wire.
+    ///
+    /// See also:
+    /// - [`Self::close_window`], which also tells the terminal.
+    pub fn forget_window(&mut self, id: WindowId) -> bool {
+        if id == MAIN_WINDOW || self.windows.get(id).is_none() {
+            return false;
+        }
+
+        if self.windows.focused == id {
+            self.focus_window(MAIN_WINDOW);
+        }
+        if self.windows.seated == id {
+            self.seat_window(MAIN_WINDOW);
+        }
+        self.windows.close(id);
+        true
+    }
+
+    /// Close the Extended Window `id` and ask the terminal to close its
+    /// screen.
+    ///
+    /// The window is forgotten as [`Self::forget_window`] forgets it, with the
+    /// same answer. Only a window that was forgotten sends the terminal a
+    /// close, which goes out on the main window's stream.
+    pub fn close_window(&mut self, id: WindowId) -> bool {
+        if !self.forget_window(id) {
+            return false;
+        }
+
+        if let Some(apc_tx) = &self.apc_tx {
+            let mut out = Vec::new();
+            command::encode_window_close_into(&mut out, &WindowCloseCommand { window: id.0 });
+            let _ = apc_tx.to(MAIN_WINDOW).send(out);
+        }
+        true
     }
 
     /// The pixel widths of a Preview Scale cell and of a grid cell while the

@@ -1,6 +1,6 @@
 use crate::{
     Action, ActionDef, ActionKind, ActionPriority, ParamDef, ParamKind, ValueSource,
-    action::define_action_def,
+    action::{define_action, define_action_def},
 };
 use std::any::Any;
 
@@ -44,6 +44,18 @@ impl Action for NewWindow {
     }
 }
 
+define_action!(
+    CloseWindowDef,
+    CloseWindow,
+    "CloseWindow",
+    ActionKind::CloseWindow,
+    "close the focused window",
+    "Close the OS window that holds the focus. The main window does not \
+     close this way. Quitting stoat closes it.",
+    ActionPriority::Common,
+    command_name = "window-close"
+);
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -58,6 +70,24 @@ mod tests {
                 NewWindow::DEF.command_name(),
             ),
             (ActionKind::NewWindow, "NewWindow", 1, Some("window-new")),
+        );
+    }
+
+    #[test]
+    fn close_window_def_metadata() {
+        assert_eq!(
+            (
+                CloseWindow.kind(),
+                CloseWindow::DEF.name(),
+                CloseWindow::DEF.params().len(),
+                CloseWindow::DEF.command_name(),
+            ),
+            (
+                ActionKind::CloseWindow,
+                "CloseWindow",
+                0,
+                Some("window-close")
+            ),
         );
     }
 }

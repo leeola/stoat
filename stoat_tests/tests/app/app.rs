@@ -88,12 +88,14 @@ use stoat::{
     window::{MAIN_WINDOW, MAIN_WINDOW_NAME, WindowId},
     workspace::{LayoutSlot, Workspace, WorkspaceId, WorkspaceUid, diff::DiffBase},
 };
-use stoat_action::{NewWindow, OpenFile};
+use stoat_action::{CloseWindow, NewWindow, OpenFile};
 use stoat_config::{LineNumbers, MinimapMode, RepeatButton, Settings};
 use stoat_text::{Bias, Point, SelectionGoal};
 use stoatty_protocol::{
     BACKDROP_PANEL_PROTOCOL, NUDGE_PROTOCOL, PAGE_NUDGE_PROTOCOL, POOL_INSET_PROTOCOL,
-    command::{self, PoolKind, PoolRegionCommand, ScrimCommand, WindowOpenCommand},
+    command::{
+        self, PoolKind, PoolRegionCommand, ScrimCommand, WindowCloseCommand, WindowOpenCommand,
+    },
     window_ipc::{MouseButton as IpcMouseButton, MouseKind, WindowIpcEvent},
 };
 use tokio::sync::{
@@ -500,6 +502,167 @@ fn window_new_refuses_a_name_in_use() {
     assert_eq!(
         window_new_outcome(&mut h, Some("left")),
         (2, Some("window left exists".to_owned()))
+    );
+}
+
+/// A harness that stoatty's window streams reach, with `w2` opened by
+/// `:window-new` and its window-open drained from the main window's channel.
+fn harness_with_opened_w2() -> (
+    stoat::test_harness::TestHarness,
+    UnboundedReceiver<Vec<u8>>,
+    WindowId,
+) {
+    let (mut h, mut main_rx, _window_rx) = harness_with_window_streams();
+    window_new_outcome(&mut h, None);
+    stoat::test_fixture::drain_apc(&mut main_rx);
+    let w2 = h.stoat.windows.by_name("w2").expect("w2 is open");
+    (h, main_rx, w2)
+}
+
+/// The window-close commands queued on the main window's channel.
+fn window_closes(rx: &mut UnboundedReceiver<Vec<u8>>) -> Vec<WindowCloseCommand> {
+    stoat::test_fixture::drain_apc(rx)
+        .into_iter()
+        .filter_map(|sent| match sent {
+            command::Command::WindowClose(close) => Some(close),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn window_close_on_the_main_window_is_refused() {
+    let (mut h, _main_rx, _w2) = harness_with_opened_w2();
+
+    action_handlers::dispatch(&mut h.stoat, &CloseWindow);
+
+    assert_eq!(
+        (h.stoat.windows.len(), h.stoat.pending_message.clone()),
+        (2, Some("the main window cannot close".to_owned()))
+    );
+}
+
+#[test]
+fn window_close_forgets_the_focused_window_and_returns_the_focus_to_main() {
+    let (mut h, mut main_rx, w2) = harness_with_opened_w2();
+    h.stoat.focus_window(w2);
+
+    action_handlers::dispatch(&mut h.stoat, &CloseWindow);
+
+    assert_eq!(
+        (
+            h.stoat.windows.len(),
+            h.stoat.windows.focused,
+            h.stoat.windows.seated,
+            h.stoat.active_workspace().seat.clone(),
+            window_closes(&mut main_rx),
+        ),
+        (
+            1,
+            MAIN_WINDOW,
+            MAIN_WINDOW,
+            LayoutSlot::Main,
+            vec![WindowCloseCommand { window: 1 }]
+        )
+    );
+}
+
+/// The closed window's layout stays parked under its name, so a window opened
+/// again under that name shows the panes it held.
+#[test]
+fn a_closed_window_s_layout_stays_parked_under_its_name() {
+    let (mut h, _main_rx, w2) = harness_with_opened_w2();
+    let focused_editor =
+        |stoat: &Stoat| stoat.active_workspace().focused_editor().map(|(id, _)| id);
+    h.stoat.focus_window(w2);
+    let held = focused_editor(&h.stoat);
+
+    action_handlers::dispatch(&mut h.stoat, &CloseWindow);
+    let parked: Vec<String> = h
+        .stoat
+        .active_workspace()
+        .window_layouts
+        .keys()
+        .cloned()
+        .collect();
+    window_new_outcome(&mut h, Some("w2"));
+    h.stoat
+        .focus_window(h.stoat.windows.by_name("w2").expect("w2 is open again"));
+
+    assert_eq!(
+        (parked, focused_editor(&h.stoat) == held),
+        (vec!["w2".to_owned()], true)
+    );
+}
+
+#[test]
+fn window_close_without_stoatty_reports() {
+    let mut h = stoat::test_harness::TestHarness::default();
+
+    action_handlers::dispatch(&mut h.stoat, &CloseWindow);
+
+    assert_eq!(h.stoat.pending_message, Some("needs stoatty".to_owned()));
+}
+
+/// Closing the main window, or a window the registry does not hold, answers
+/// `false` and sends stoatty nothing.
+#[test]
+fn closing_the_main_or_an_unknown_window_changes_nothing() {
+    let (mut h, mut main_rx, _w2) = harness_with_opened_w2();
+
+    let answers = [
+        h.stoat.close_window(MAIN_WINDOW),
+        h.stoat.close_window(WindowId(9)),
+    ];
+
+    assert_eq!(
+        (answers, h.stoat.windows.len(), window_closes(&mut main_rx)),
+        ([false, false], 2, vec![])
+    );
+}
+
+/// A window closed while `in_window` seats it without the focus leaves the
+/// main window and its layout seated.
+#[test]
+fn closing_a_seated_window_without_the_focus_seats_main() {
+    let (mut h, _main_rx, w2) = harness_with_opened_w2();
+
+    let inside = h.stoat.in_window(w2, |stoat| {
+        (
+            stoat.close_window(w2),
+            stoat.windows.seated,
+            stoat.active_workspace().seat.clone(),
+        )
+    });
+
+    assert_eq!(
+        (inside, h.stoat.windows.len(), h.stoat.windows.seated),
+        ((true, MAIN_WINDOW, LayoutSlot::Main), 1, MAIN_WINDOW)
+    );
+}
+
+/// A window closed while another Extended Window holds the focus leaves that
+/// window focused and seated, and stoatty hears of the close on the main
+/// window's stream.
+#[test]
+fn closing_a_window_from_another_window_tells_stoatty_on_the_main_stream() {
+    let (mut h, mut main_rx, w2) = harness_with_opened_w2();
+    window_new_outcome(&mut h, None);
+    let w3 = h.stoat.windows.by_name("w3").expect("w3 is open");
+    h.stoat.focus_window(w3);
+    stoat::test_fixture::drain_apc(&mut main_rx);
+
+    let closed = h.stoat.close_window(w2);
+
+    assert_eq!(
+        (
+            closed,
+            h.stoat.windows.len(),
+            h.stoat.windows.focused,
+            h.stoat.windows.seated,
+            window_closes(&mut main_rx),
+        ),
+        (true, 2, w3, w3, vec![WindowCloseCommand { window: 1 }])
     );
 }
 

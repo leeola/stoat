@@ -63,6 +63,7 @@ action_kinds! {
     ReattachPane,
     FloatToggle,
     NewWindow,
+    CloseWindow,
     OpenFile,
     OpenConfig,
     ToggleMinimap,
