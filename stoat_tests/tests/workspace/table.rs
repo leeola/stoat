@@ -2433,14 +2433,17 @@ fn split_for_window(h: &mut TestHarness) {
     h.stoat.active_workspace_mut().layout(size);
 }
 
-/// Detaches `h`'s focused pane into an aux window, gives the first primary
-/// pane the focus, and answers the window.
+/// Detaches `h`'s focused pane into aux window 9, where its cells sit at the
+/// window's origin, gives the first primary pane the focus, and answers the
+/// window.
 fn detach_to_window(h: &mut TestHarness) -> u32 {
-    h.type_action("DetachPane()");
-    h.settle();
-    let (_, window) = h.stoat.active_workspace().panes.windowed_panes()[0];
+    let ws = h.stoat.active_workspace_mut();
+    let pane = ws.panes.focus();
+    let area = ws.panes.pane(pane).area;
+    assert!(ws.panes.detach(pane, 9));
+    ws.panes.pane_mut(pane).area = Rect::new(0, 0, area.width, area.height);
     action_handlers::dispatch(&mut h.stoat, &FocusPane { index: 1 });
-    window
+    9
 }
 
 /// A press of `button` at cell `(col, row)` of aux window `window`, with the

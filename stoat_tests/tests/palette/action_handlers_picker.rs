@@ -8,13 +8,11 @@ use stoat::{
     diff_changes::DiffChangesState,
     pane::View,
     run::Cmd,
-    test_fixture::{diag, drain_apc, open_scratch_file, store_two_tours},
+    test_fixture::{diag, open_scratch_file, store_two_tours},
     test_harness::{TestHarness, editor, keys, stoat},
 };
 use stoat_action::{Action, MoveDown, SaveSelection};
 use stoat_text::Point;
-use stoatty_protocol::command::Command;
-use tokio::sync::mpsc;
 
 /// The diagnostics list opened over a settled changes view of `a.rs` and
 /// `b.rs`, each with one diagnostic.
@@ -356,67 +354,6 @@ fn enter_on_a_run_or_terminal_row_switches_to_the_tab_that_shows_it() {
         ],
         [(true, 0, true); 2],
     );
-}
-
-/// A run or a terminal that only a detached pane shows takes focus there and
-/// raises the pane's window. The split pane that held focus keeps its view,
-/// so no second view opens over the terminal.
-#[test]
-fn enter_on_a_detached_row_focuses_and_raises_its_pane() {
-    let lands_on_the_detached_pane = |open: &dyn Action, query: &str| {
-        let mut h = TestHarness::default();
-        let (tx, mut rx) = mpsc::unbounded_channel::<Vec<u8>>();
-        h.stoat.set_apc_tx(tx);
-        h.stoat.window_ipc_connected = true;
-        h.resize(80, 24);
-        dispatch(&mut h.stoat, &stoat_action::SplitRight);
-        dispatch(&mut h.stoat, open);
-        dispatch(&mut h.stoat, &stoat_action::DetachPane);
-        let detached = h.stoat.active_workspace().panes.windowed_panes()[0].0;
-        dispatch(&mut h.stoat, &stoat_action::FocusPane { index: 1 });
-        let left = focused_view(&h);
-        dispatch(&mut h.stoat, &stoat_action::OpenPaneFinder);
-        while rx.try_recv().is_ok() {}
-
-        h.type_text(query);
-        h.type_keys("enter");
-        let raised = drain_apc(&mut rx)
-            .iter()
-            .any(|command| matches!(command, Command::WindowFocus(_)));
-        let ws = h.stoat.active_workspace();
-        (
-            ws.panes.focus() == detached,
-            raised,
-            ws.panes.split_panes().all(|(_, pane)| pane.view == left),
-        )
-    };
-    assert_eq!(
-        [
-            lands_on_the_detached_pane(&stoat_action::OpenRun, "run"),
-            lands_on_the_detached_pane(&stoat_action::Terminal, "term"),
-        ],
-        [(true, true, true); 2],
-    );
-}
-
-/// A detached pane of a parked tab takes focus once its tab is back.
-#[test]
-fn enter_on_a_detached_row_of_a_parked_tab_switches_to_it() {
-    let mut h = TestHarness::default();
-    h.stoat.window_ipc_connected = true;
-    h.resize(80, 24);
-    dispatch(&mut h.stoat, &stoat_action::SplitRight);
-    dispatch(&mut h.stoat, &stoat_action::OpenRun);
-    dispatch(&mut h.stoat, &stoat_action::DetachPane);
-    let detached = h.stoat.active_workspace().panes.windowed_panes()[0].0;
-    dispatch(&mut h.stoat, &stoat_action::NewTab);
-    dispatch(&mut h.stoat, &stoat_action::OpenPaneFinder);
-
-    h.type_text("run");
-    h.type_keys("enter");
-
-    let ws = h.stoat.active_workspace();
-    assert_eq!((ws.active_tab, ws.panes.focus()), (0, detached));
 }
 
 /// A buffer row opens where the reader stands, as the buffer picker opens

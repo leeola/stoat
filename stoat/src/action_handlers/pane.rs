@@ -1,4 +1,5 @@
 use crate::{
+    apc_emit,
     app::{Stoat, UpdateEffect, raise_detached_window},
     buffer::BufferId,
     buffer_lifecycle,
@@ -11,10 +12,9 @@ use crate::{
     view_lifecycle::{
         EditorDisposal, dispose_view, restore_covered_terminal, scratch_editor_view, view_is_live,
     },
-    window::MAIN_WINDOW,
+    window::{MAIN_WINDOW, WindowId},
     workspace::Workspace,
 };
-use ratatui::layout::Rect;
 use stoat_action::ActionKind;
 use stoat_scheduler::Executor;
 
@@ -27,39 +27,27 @@ pub(super) fn close_focused_pane(stoat: &mut Stoat) -> bool {
     close_pane_by_id(stoat, focused)
 }
 
-/// Detaches the focused editor pane into its own stoatty aux window.
+/// Opens an Extended Window and moves the focused pane into it.
 ///
-/// A no-op with a status message when the focused pane floats, when stoat is
-/// not running under stoatty, or when the focused pane is not an editor, and
-/// silently when the tree refuses (the last split pane). On success the pane
-/// keeps its size as window-relative coordinates, focus stays on it, and the
-/// next aux-window id is consumed.
-///
-/// It is also a no-op with a status message while an Extended Window holds
-/// the focus, because a detached pane stands in the main layout.
+/// Reports and does nothing for a floating pane, without a stoatty that gives
+/// each window a screen, and for a layout's only split pane.
 pub(super) fn detach_focused_pane(stoat: &mut Stoat) {
     if refuses_on_float(stoat, "detach") {
         return;
     }
-    if stoat.windows.focused != MAIN_WINDOW {
-        stoat.set_status("detach from the main window");
+    if !stoat.extended_windows_on() {
+        stoat.set_status("needs stoatty");
         return;
     }
-    if !stoat.window_ipc_connected {
-        stoat.set_status("detach needs stoatty");
+    if stoat.active_workspace().panes.split_pane_ids().len() <= 1 {
+        stoat.set_status("the last pane does not detach");
         return;
     }
 
-    let focused = stoat.active_workspace().panes.focus();
-    let window = stoat.windows.upcoming_id();
-    let ws = stoat.active_workspace_mut();
-    let old = ws.panes.pane(focused).area;
-    if !ws.panes.detach(focused, window) {
-        return;
-    }
-    ws.panes.pane_mut(focused).area = Rect::new(0, 0, old.width, old.height);
-    ws.panes.set_focus(focused);
-    stoat.windows.reserve_id();
+    let name = stoat.windows.default_name();
+    let window = stoat.open_window(name);
+    apc_emit::emit_theme_default_colors(stoat);
+    move_focused_pane(stoat, window);
 }
 
 /// Floats the focused split pane over the layout on a Medium plate, or docks
@@ -90,16 +78,75 @@ pub(super) fn toggle_float(stoat: &mut Stoat) {
     }
 }
 
-/// Reattaches the focused detached pane back into the split layout.
+/// Moves the focused pane to the main window's layout.
 ///
-/// A no-op unless the focused pane is currently detached into a window.
+/// The window it leaves stays open.
 pub(super) fn reattach_focused_pane(stoat: &mut Stoat) {
-    let ws = stoat.active_workspace_mut();
-    let focused = ws.panes.focus();
-    if !matches!(ws.panes.pane(focused).placement, Placement::Window(_)) {
+    if refuses_on_float(stoat, "reattach") {
         return;
     }
-    ws.panes.attach(focused);
+    if stoat.windows.focused == MAIN_WINDOW {
+        stoat.set_status("pane is in the main window");
+        return;
+    }
+
+    move_focused_pane(stoat, MAIN_WINDOW);
+}
+
+/// Moves the focused split pane into the layout of `target`, and the focus
+/// with it.
+///
+/// A layout that gives up its only split pane keeps a scratch pane in its
+/// place. A target that shows nothing but an empty scratch pane gives that
+/// pane up to the arrival. A moved terminal is fitted to its rect in the
+/// target window.
+pub(super) fn move_focused_pane(stoat: &mut Stoat, target: WindowId) {
+    let executor = stoat.executor.clone();
+    let ws = stoat.active_workspace_mut();
+    let id = ws.panes.focus();
+
+    let pane = match ws.panes.take(id) {
+        Some(pane) => pane,
+        None => {
+            let view = scratch_editor_view(ws, executor);
+            let Some(pane) = ws.panes.vacate(id, view) else {
+                return;
+            };
+            pane
+        },
+    };
+
+    let term = match pane.view {
+        View::Terminal(term) | View::Agent(term) => Some(term),
+        _ => None,
+    };
+
+    stoat.focus_window(target);
+
+    let placeholder = lone_empty_scratch(stoat.active_workspace());
+
+    let ws = stoat.active_workspace_mut();
+    ws.panes.adopt(pane);
+    ws.focus = FocusTarget::SplitPane;
+    if let Some(term) = term {
+        ws.term_pool_grids.remove(&term);
+    }
+
+    if let Some(placeholder) = placeholder {
+        close_pane_by_id(stoat, placeholder);
+    }
+
+    let size = stoat.layout_size();
+    stoat.active_workspace_mut().layout(size);
+
+    stoat.raise_window(target);
+}
+
+/// The id of the seated layout's one pane when that layout is one unused
+/// scratch pane.
+fn lone_empty_scratch(ws: &Workspace) -> Option<PaneId> {
+    ws.untouched_scratch_view(&ws.panes)?;
+    ws.panes.shown_panes().next().map(|(id, _)| id)
 }
 
 /// Closes every split pane except the focused one. Pre-collects the

@@ -14,7 +14,7 @@ use stoat::{
     pane::{DockPanel, DockSide, DockVisibility, FocusTarget, View},
     review_walk::{ReturnRef, ReviewWalk, WalkOrigin, WalkSpan},
     run::RunId,
-    test_fixture::{field, open_kit_with_server, resolved},
+    test_fixture::{field, open_kit_with_server, resolved, with_extended_windows},
     window::{MAIN_WINDOW, MAIN_WINDOW_NAME},
 };
 use stoat_action::Action;
@@ -281,17 +281,22 @@ fn panes_detached_and_window_ipc_read_the_layout_and_the_window_link() {
     let split = layout(&h);
 
     h.stoat.window_ipc_connected = true;
+    let link_alone = layout(&h);
+
+    with_extended_windows(&mut h.stoat);
     action_handlers::dispatch(&mut h.stoat, &stoat_action::DetachPane);
     let number = |n| Some(StateValue::Number(n));
     let flag = |on| Some(StateValue::Bool(on));
     assert_eq!(
-        [scratch, split, layout(&h)],
+        [scratch, split, link_alone, layout(&h)],
         [
             [number(1.0), flag(false), flag(false)],
             [number(2.0), flag(false), flag(false)],
-            [number(1.0), flag(true), flag(true)],
+            [number(2.0), flag(false), flag(false)],
+            [number(1.0), flag(false), flag(true)],
         ],
-        "one pane, a split, then the focused pane detached over a live window link",
+        "one pane, a split, the window link with no stoatty behind it, then the focused pane \
+         moved to a window of its own",
     );
 }
 
@@ -394,7 +399,7 @@ fn commit_draft_and_the_tray_s_modal_read_the_focused_pane() {
     let palette = read(&h);
     h.type_keys("escape");
     action_handlers::dispatch(&mut h.stoat, &stoat_action::FloatToggle);
-    h.stoat.window_ipc_connected = true;
+    with_extended_windows(&mut h.stoat);
     action_handlers::dispatch(&mut h.stoat, &stoat_action::DetachPane);
     let detached = read(&h);
 
@@ -412,10 +417,11 @@ fn commit_draft_and_the_tray_s_modal_read_the_focused_pane() {
             [flag(false), None],
             [flag(false), None],
             [flag(true), modal("palette")],
-            [flag(false), None],
+            [flag(true), modal("commit_tray")],
         ],
         "a scratch pane, the open message, the message as a diff, its tray, the pane behind, a \
-         dock, the palette over the tray, and the message docked then detached into a window",
+         dock, the palette over the tray, and the message docked then moved to a window, where \
+         its tray keeps the keys",
     );
 }
 

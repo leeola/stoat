@@ -77,6 +77,7 @@ use stoat::{
         fake_term_session, finder_layout, focused_editor_pane_area, mouse_event,
         open_indent_buffer, open_scratch_file, open_with_minimap_strip, palette_arg_layout,
         palette_sizing, picker_layout, seed, store_two_tours, target_picker_rows,
+        with_extended_windows,
     },
     test_harness::{
         draw_type_at_full_cell,
@@ -309,21 +310,15 @@ fn window_ipc_closed_reattaches_pane() {
 #[test]
 fn a_detached_pane_and_a_registry_window_share_one_id_sequence() {
     let (mut stoat, _) = stoat_rooted("/repo");
-    stoat.window_ipc_connected = true;
-    let detached = stoat
+    with_extended_windows(&mut stoat);
+    stoat
         .active_workspace_mut()
         .panes
         .split(stoat::pane::Axis::Vertical);
     action_handlers::dispatch(&mut stoat, &stoat_action::DetachPane);
-    let opened = stoat.windows.open("w2".to_owned());
-    let placement = stoat
-        .active_workspace()
-        .panes
-        .pane(detached)
-        .placement
-        .clone();
+    let opened = stoat.windows.open("w3".to_owned());
 
-    assert_eq!((placement, opened), (Placement::Window(1), WindowId(2)));
+    assert_eq!((stoat.windows.focused, opened), (WindowId(1), WindowId(2)));
 }
 
 /// A harness that a stoatty at the current protocol hosts over a connected
@@ -440,6 +435,24 @@ fn window_new_sends_the_new_window_the_theme_colors() {
     let (mut h, _main_rx, mut window_rx) = harness_with_window_streams();
 
     window_new_outcome(&mut h, None);
+
+    assert_eq!(
+        std::iter::from_fn(|| window_rx.try_recv().ok()).collect::<Vec<_>>(),
+        vec![ApcBatch {
+            window: WindowId(1),
+            bytes: osc_default_colors(&h.stoat.theme),
+        }],
+    );
+}
+
+/// The window a detach opens takes the theme's default colors, as a new
+/// window does.
+#[test]
+fn detach_sends_its_window_the_theme_colors() {
+    let (mut h, _main_rx, mut window_rx) = harness_with_window_streams();
+    action_handlers::dispatch(&mut h.stoat, &stoat_action::SplitRight);
+
+    action_handlers::dispatch(&mut h.stoat, &stoat_action::DetachPane);
 
     assert_eq!(
         std::iter::from_fn(|| window_rx.try_recv().ok()).collect::<Vec<_>>(),
@@ -1033,17 +1046,37 @@ fn w2_focused() -> (stoat::test_harness::TestHarness, WindowId) {
     (h, w)
 }
 
-/// A harness whose main layout holds a 200-line editor detached to its own
-/// window, with `w2` open and holding the focus. Returns the editor, the
-/// detached pane's window and `w2`.
+/// A harness whose main layout holds a 200-line editor detached to window 9,
+/// with `w2` open and holding the focus. Returns the editor, the detached
+/// pane's window and `w2`.
 fn detached_editor_under_w2_focus() -> (stoat::test_harness::TestHarness, EditorId, u32, WindowId) {
-    let (mut h, detached, window) = stoat_with_detached_editor(200);
-    let View::Editor(editor) = h.stoat.active_workspace().panes.pane(detached).view else {
+    let mut h = stoat::test_harness::TestHarness::default();
+    let root = PathBuf::from("/aux-mouse");
+    let path = root.join("a.txt");
+    let body = (0..200).map(|i| format!("line {i}\n")).collect::<String>();
+    h.fake_fs().insert_file(&path, body.as_bytes());
+    h.stoat.active_workspace_mut().git_root = root;
+    action_handlers::dispatch(&mut h.stoat, &OpenFile { path });
+    h.settle();
+    h.resize(80, 24);
+    h.type_action("SplitRight()");
+    h.settle();
+
+    let size = h.stoat.size();
+    let ws = h.stoat.active_workspace_mut();
+    ws.layout(size);
+    let detached = ws.panes.focus();
+    let area = ws.panes.pane(detached).area;
+    assert!(ws.panes.detach(detached, 9));
+    ws.panes.pane_mut(detached).area = Rect::new(0, 0, area.width, area.height);
+    ws.panes.set_focus(detached);
+    let View::Editor(editor) = ws.panes.pane(detached).view else {
         panic!("detached pane is an editor");
     };
+
     let w = h.open_window("w2", 60, 20);
     h.stoat.focus_window(w);
-    (h, editor, window, w)
+    (h, editor, 9, w)
 }
 
 /// An 80x24 harness whose main layout holds a pane detached to window 9,
@@ -1482,30 +1515,6 @@ fn a_detached_pane_scrolls_under_another_window_s_focus() {
             }),
         ],
         [(true, 3.0); 2]
-    );
-}
-
-/// A detach is refused while an Extended Window holds the focus, because a
-/// detached pane stands in the main layout.
-#[test]
-fn detach_is_refused_while_an_extended_window_holds_the_focus() {
-    let (mut h, _rx, w) = harness_with_w2_and_main_channel();
-    h.stoat.window_ipc_connected = true;
-    stoat::event_loop::deliver_window_event(&mut h.stoat, WindowIpcEvent::Focused { window: w.0 });
-    h.stoat
-        .active_workspace_mut()
-        .panes
-        .split(stoat::pane::Axis::Vertical);
-
-    h.type_action("DetachPane()");
-
-    assert_eq!(
-        (
-            h.stoat.pending_message.clone(),
-            h.stoat.windows.focused,
-            h.stoat.active_workspace().panes.split_pane_ids().len(),
-        ),
-        (Some("detach from the main window".to_owned()), w, 2)
     );
 }
 
@@ -12412,38 +12421,6 @@ fn space_a_z_reports_when_the_layout_blocks_widen() {
     );
 }
 
-#[test]
-fn detached_focus_parks_no_primary_cursor() {
-    let mut h = stoat::test_harness::TestHarness::default();
-    h.stoat.window_ipc_connected = true;
-
-    let path = PathBuf::from("/w/a.txt");
-    h.fake_fs().insert_file(&path, b"hello\n");
-    action_handlers::dispatch(&mut h.stoat, &OpenFile { path });
-    h.settle();
-    h.resize(80, 24);
-    h.type_action("SplitRight()");
-    h.settle();
-
-    // Stand in for the live paint's recorded cursor cell so the split-pane
-    // baseline is Some. The windowed check must return None regardless of it.
-    let (editor_id, _) = h.stoat.focused_editor_ids().expect("focused editor");
-    h.stoat
-        .active_workspace_mut()
-        .editors
-        .get_mut(editor_id)
-        .unwrap()
-        .cursor_screen_cell = Some((7, 3));
-    assert_eq!(h.stoat.primary_cursor_screen_pos(), Some((7, 3)));
-
-    h.type_action("DetachPane()");
-    assert_eq!(
-        h.stoat.primary_cursor_screen_pos(),
-        None,
-        "a detached focus draws its cursor in its window, not the primary"
-    );
-}
-
 fn window_region() -> PoolRegionCommand {
     PoolRegionCommand {
         pool: 1,
@@ -12643,98 +12620,6 @@ fn an_untracked_view_kind_reports_no_input_version() {
             h.stoat.active_workspace(),
         ),
         None
-    );
-}
-
-fn stoat_with_detached_editor(lines: usize) -> (stoat::test_harness::TestHarness, PaneId, u32) {
-    let mut h = stoat::test_harness::TestHarness::default();
-    h.stoat.window_ipc_connected = true;
-    let root = PathBuf::from("/aux-mouse");
-    let path = root.join("a.txt");
-    let body = (0..lines)
-        .map(|i| format!("line {i}\n"))
-        .collect::<String>();
-    h.fake_fs().insert_file(&path, body.as_bytes());
-    h.stoat.active_workspace_mut().git_root = root;
-    action_handlers::dispatch(&mut h.stoat, &OpenFile { path });
-    h.settle();
-    h.resize(80, 24);
-    h.type_action("SplitRight()");
-    h.settle();
-    let size = h.stoat.size();
-    h.stoat.active_workspace_mut().layout(size);
-    h.type_action("DetachPane()");
-    h.settle();
-    let (detached, window) = h.stoat.active_workspace().panes.windowed_panes()[0];
-    (h, detached, window)
-}
-
-#[test]
-fn aux_click_lands_in_the_bound_pane_not_a_primary() {
-    let (mut h, detached, window) = stoat_with_detached_editor(40);
-
-    // Focus a primary split pane, so the click can only reach the detached
-    // pane by resolving the window binding, never the grid hit-test.
-    action_handlers::dispatch(&mut h.stoat, &stoat_action::FocusPane { index: 1 });
-    assert_ne!(
-        h.stoat.active_workspace().panes.focus(),
-        detached,
-        "a primary pane holds focus before the aux click"
-    );
-
-    h.stoat
-        .handle_window_ipc(WindowIpc::Event(WindowIpcEvent::Mouse {
-            window,
-            kind: MouseKind::Press(IpcMouseButton::Left),
-            col: 3,
-            row: 2,
-            mods: 0,
-        }));
-
-    assert_eq!(
-        h.stoat.active_workspace().panes.focus(),
-        detached,
-        "the aux click resolves the bound pane, not a primary pane whose rect overlaps"
-    );
-    assert!(
-        h.stoat.editor_drag.is_some(),
-        "the click placed a block cursor in the detached editor and armed drag"
-    );
-}
-
-#[test]
-fn aux_wheel_scrolls_the_bound_editor() {
-    let (mut h, detached, window) = stoat_with_detached_editor(200);
-    let View::Editor(editor_id) = h.stoat.active_workspace().panes.pane(detached).view else {
-        panic!("detached pane is an editor");
-    };
-    let before = h
-        .stoat
-        .active_workspace()
-        .editors
-        .get(editor_id)
-        .unwrap()
-        .scroll_row;
-
-    h.stoat
-        .handle_window_ipc(WindowIpc::Event(WindowIpcEvent::Mouse {
-            window,
-            kind: MouseKind::WheelDown,
-            col: 3,
-            row: 2,
-            mods: 0,
-        }));
-
-    let after = h
-        .stoat
-        .active_workspace()
-        .editors
-        .get(editor_id)
-        .unwrap()
-        .scroll_row;
-    assert!(
-        after > before,
-        "the aux wheel advances the detached editor's scroll target"
     );
 }
 

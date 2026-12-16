@@ -139,8 +139,8 @@ pub struct Flags {
     /// Whether the open commit message's tray has the keys, which reads as the
     /// `commit_tray` modal. See [`commit_focus`].
     pub(crate) commit_tray: bool,
-    /// Whether stoatty's aux-window link is connected, which a pane detach
-    /// needs. An app value that [`Self::with_app`] copies in.
+    /// Whether stoatty gives each window a screen of its own, which a pane
+    /// detach needs. An app value that [`Self::with_app`] copies in.
     pub(crate) window_ipc: bool,
     /// The number of tabs in the workspace. See [`Workspace::tabs`].
     pub(crate) tabs: u32,
@@ -275,7 +275,7 @@ pub struct AppFlags {
 impl AppFlags {
     pub fn from_stoat(stoat: &Stoat) -> Self {
         Self {
-            window_ipc: stoat.window_ipc_connected,
+            window_ipc: stoat.extended_windows_on(),
             workspaces: u32::try_from(stoat.workspaces.len()).unwrap_or(u32::MAX),
             window: stoat
                 .windows
@@ -336,7 +336,7 @@ pub struct StoatKeymapState<'a> {
     floats: StateValue,
     /// Whether the focused pane shows the open commit message.
     commit_draft: StateValue,
-    /// Whether stoatty's aux-window link is connected.
+    /// Whether stoatty gives each window a screen of its own.
     window_ipc: StateValue,
     /// The number of tabs in the workspace.
     tabs: StateValue,

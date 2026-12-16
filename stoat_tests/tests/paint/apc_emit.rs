@@ -9,9 +9,7 @@ use stoat::{
         emit_theme_default_colors, emit_windows, emit_zoom_capture, osc_default_colors,
         render_terminal_page, resident_pool_rects, subtract_rect, terminal_pool_panes,
     },
-    app::{
-        MessageKind, ModalKind, Stoat, modal_split_share, modal_zoom_steps, raise_detached_window,
-    },
+    app::{ModalKind, Stoat, modal_split_share, modal_zoom_steps, raise_detached_window},
     badge::{Anchor as BadgeAnchor, Badge, BadgeSource, BadgeState},
     cursor_motion, debounce, diff_changes,
     display_map::{GutterNumbering, InlayKind},
@@ -128,12 +126,13 @@ use stoat::{
         drain_apc, drain_apc_window, finder_layout, help_layout, open_with_minimap_strip,
         palette_arg_layout, palette_sizing,
         table::{SALES_CSV, catalog_sql},
+        with_extended_windows,
     },
     ui::FrameBatches,
 };
-use stoat_action::{Conflict, DetachPane, OpenFile};
+use stoat_action::{Conflict, OpenFile};
 use stoat_config::MinimapMode;
-use stoatty_protocol::{command, window_ipc::WindowIpcEvent};
+use stoatty_protocol::command;
 
 /// A fill frame carries raw ANSI between its APC markers, so a terminal that
 /// drops the markers prints the payload over the screen. Nothing may reach
@@ -173,14 +172,16 @@ fn a_frame_emits_nothing_until_a_stoatty_is_confirmed() {
     );
 }
 
+/// A detach opens a window and raises it. A reattach raises the main window
+/// and closes none, so the window the pane left stays open.
 #[test]
-fn detach_emits_window_open_and_reattach_emits_window_close() {
+fn detach_opens_a_window_and_reattach_keeps_it() {
     use stoatty_protocol::command::Command;
 
     let mut h = stoat::test_harness::TestHarness::default();
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
     h.stoat.set_apc_tx(tx);
-    h.stoat.window_ipc_connected = true;
+    with_extended_windows(&mut h.stoat);
 
     let path = PathBuf::from("/w/a.txt");
     h.fake_fs().insert_file(&path, b"hello\n");
@@ -189,27 +190,42 @@ fn detach_emits_window_open_and_reattach_emits_window_close() {
     h.resize(80, 24);
     h.type_action("SplitRight()");
     h.settle();
+    let window_commands = |rx: &mut tokio::sync::mpsc::UnboundedReceiver<Vec<u8>>| {
+        drain_apc(rx)
+            .into_iter()
+            .filter_map(|command| match command {
+                Command::WindowOpen(open) => Some(("open", open.window)),
+                Command::WindowClose(close) => Some(("close", close.window)),
+                Command::WindowFocus(focus) => Some(("focus", focus.window)),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
 
     h.type_action("DetachPane()");
-    emit_windows(&mut h.stoat);
-    let opened = drain_apc(&mut rx);
-    assert!(
-        opened.iter().any(|c| matches!(c, Command::WindowOpen(_))),
-        "detach opens a window, got {opened:?}"
-    );
-
-    emit_windows(&mut h.stoat);
-    assert!(
-        drain_apc(&mut rx).is_empty(),
-        "an unchanged frame emits no window commands"
-    );
-
+    let detached = window_commands(&mut rx);
     h.type_action("ReattachPane()");
-    emit_windows(&mut h.stoat);
-    let closed = drain_apc(&mut rx);
-    assert!(
-        closed.iter().any(|c| matches!(c, Command::WindowClose(_))),
-        "reattach closes the window, got {closed:?}"
+    let reattached = window_commands(&mut rx);
+
+    let w = h
+        .stoat
+        .windows
+        .by_name("w2")
+        .expect("the detach opened w2")
+        .0;
+    assert_eq!(
+        (
+            detached,
+            reattached,
+            h.stoat.windows.len(),
+            h.stoat.windows.focused
+        ),
+        (
+            vec![("open", w), ("focus", w)],
+            vec![("focus", 0)],
+            2,
+            MAIN_WINDOW
+        ),
     );
 }
 
@@ -3297,14 +3313,19 @@ fn editor_pool_pages_fill_asynchronously() {
     );
 }
 
+/// A detached editor's pool goes out on the stream of the window it moved
+/// to, as a pool of that window's layout, and the main window's stream
+/// carries no pool bound to a window.
 #[test]
-fn detached_editor_ships_a_window_bound_pool() {
+fn a_detached_editor_s_pool_goes_to_its_window_s_stream() {
     use stoatty_protocol::command::Command;
 
     let mut h = stoat::test_harness::TestHarness::default();
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
+    let (window_tx, mut window_rx) = tokio::sync::mpsc::unbounded_channel::<ApcBatch>();
     h.stoat.set_apc_tx(tx);
-    h.stoat.window_ipc_connected = true;
+    h.stoat.set_window_apc_tx(window_tx);
+    with_extended_windows(&mut h.stoat);
 
     let root = PathBuf::from("/detach-emit");
     let path = root.join("a.txt");
@@ -3318,579 +3339,30 @@ fn detached_editor_ships_a_window_bound_pool() {
     h.type_action("SplitRight()");
     h.settle();
     h.type_action("DetachPane()");
-    while rx.try_recv().is_ok() {}
-
-    emit_smooth_scroll(&mut h.stoat);
-    let cmds = drain_apc(&mut rx);
-    assert!(
-        cmds.iter()
-            .any(|c| matches!(c, Command::PoolRegion(r) if r.window != 0)),
-        "the detached editor declares a window-bound pool, got {cmds:?}"
-    );
-}
-
-#[test]
-fn detached_focus_ships_a_pool_cursor_that_goes_quiet_when_idle() {
-    use stoatty_protocol::command::Command;
-
-    let mut h = stoat::test_harness::TestHarness::default();
-    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
-    h.stoat.set_apc_tx(tx);
-    h.stoat.window_ipc_connected = true;
-
-    let root = PathBuf::from("/detach-cursor");
-    let path = root.join("a.txt");
-    let body = (0..30).map(|i| format!("line {i}\n")).collect::<String>();
-    h.fake_fs().insert_file(&path, body.as_bytes());
-    h.stoat.active_workspace_mut().git_root = root;
-    action_handlers::dispatch(&mut h.stoat, &OpenFile { path });
     h.settle();
-    let size = h.stoat.size();
-    h.stoat.active_workspace_mut().layout(size);
-    h.type_action("SplitRight()");
-    h.settle();
-    h.type_action("DetachPane()");
-    while rx.try_recv().is_ok() {}
-
-    emit_smooth_scroll(&mut h.stoat);
-    assert!(
-        drain_apc(&mut rx)
-            .iter()
-            .any(|c| matches!(c, Command::PoolCursor(_))),
-        "the detached focus ships a pool cursor"
-    );
-
-    emit_smooth_scroll(&mut h.stoat);
-    assert!(
-        !drain_apc(&mut rx)
-            .iter()
-            .any(|c| matches!(c, Command::PoolCursor(_))),
-        "an unchanged frame ships no pool cursor"
-    );
-}
-
-/// Acting on an unchanged version now skips `emit_into` outright, and with
-/// it the region declaration that used to go out regardless. So the region
-/// has to be part of what the version is computed from.
-///
-/// Only the row count changes here. The segments are laid out against the
-/// row's width, so they come back identical and the region is the only thing
-/// that moved.
-#[test]
-fn a_moved_status_row_redeclares_its_region_though_its_segments_match() {
-    use stoatty_protocol::command::Command;
-
-    let status_base = stoat::pool_state::non_pane_pool::WINDOW_STATUS;
-    let mut h = stoat::test_harness::TestHarness::default();
-    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
-    h.stoat.set_apc_tx(tx);
-    h.stoat.window_ipc_connected = true;
-
-    let root = PathBuf::from("/status-move");
-    let path = root.join("a.txt");
-    h.fake_fs().insert_file(&path, b"hello\nworld\n");
-    h.stoat.active_workspace_mut().git_root = root;
-    action_handlers::dispatch(&mut h.stoat, &OpenFile { path });
-    h.settle();
-    let size = h.stoat.size();
-    h.stoat.active_workspace_mut().layout(size);
-    h.type_action("SplitRight()");
-    h.settle();
-    h.type_action("DetachPane()");
-
-    let panes = &h.stoat.active_workspace().panes;
-    let window = match &panes.pane(panes.focus()).placement {
-        Placement::Window(window) => *window,
-        other => panic!("the pane detaches into a window, got {other:?}"),
+    let w = h.stoat.windows.by_name("w2").expect("the detach opened w2");
+    let moved = {
+        let panes = &h.stoat.active_workspace().panes;
+        panes.pane(panes.focus()).index
     };
-    event_loop::deliver_window_event(
-        &mut h.stoat,
-        WindowIpcEvent::Resized {
-            window,
-            cols: 80,
-            rows: 24,
-            cell: (9, 18),
-            scale: 1000,
-        },
-    );
-    emit_smooth_scroll(&mut h.stoat);
     while rx.try_recv().is_ok() {}
+    while window_rx.try_recv().is_ok() {}
 
-    emit_smooth_scroll(&mut h.stoat);
-    assert!(
-        !drain_apc(&mut rx)
-            .iter()
-            .any(|c| matches!(c, Command::PoolRegion(r) if r.pool >= status_base)),
-        "an unchanged status row re-declares nothing"
-    );
+    h.stoat.in_window(MAIN_WINDOW, emit_smooth_scroll);
+    h.stoat.in_window(w, emit_smooth_scroll);
 
-    event_loop::deliver_window_event(
-        &mut h.stoat,
-        WindowIpcEvent::Resized {
-            window,
-            cols: 80,
-            rows: 18,
-            cell: (9, 18),
-            scale: 1000,
-        },
-    );
-    emit_smooth_scroll(&mut h.stoat);
-    let moved = drain_apc(&mut rx);
-    assert!(
-        moved
-            .iter()
-            .any(|c| matches!(c, Command::PoolRegion(r) if r.pool >= status_base)),
-        "a shorter window moves the status row up, got {moved:?}"
-    );
-}
-
-#[test]
-fn detached_pane_ships_a_window_status_row_that_goes_quiet_when_idle() {
-    use stoatty_protocol::command::Command;
-
-    let status_base = stoat::pool_state::non_pane_pool::WINDOW_STATUS;
-    let mut h = stoat::test_harness::TestHarness::default();
-    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
-    h.stoat.set_apc_tx(tx);
-    h.stoat.window_ipc_connected = true;
-
-    let root = PathBuf::from("/detach-status");
-    let path = root.join("a.txt");
-    h.fake_fs().insert_file(&path, b"hello\nworld\n");
-    h.stoat.active_workspace_mut().git_root = root;
-    action_handlers::dispatch(&mut h.stoat, &OpenFile { path });
-    h.settle();
-    let size = h.stoat.size();
-    h.stoat.active_workspace_mut().layout(size);
-    h.type_action("SplitRight()");
-    h.settle();
-    h.type_action("DetachPane()");
-    while rx.try_recv().is_ok() {}
-
-    emit_smooth_scroll(&mut h.stoat);
-    let cmds = drain_apc(&mut rx);
-    assert!(
-        cmds.iter()
-            .any(|c| matches!(c, Command::PoolRegion(r) if r.pool >= status_base && r.window != 0)),
-        "the detached pane declares a window-bound status pool, got {cmds:?}"
-    );
-
-    emit_smooth_scroll(&mut h.stoat);
-    assert!(
-        !drain_apc(&mut rx)
-            .iter()
-            .any(|c| matches!(c, Command::PoolRegion(r) if r.pool >= status_base)),
-        "an unchanged status bar re-declares nothing"
-    );
-}
-
-/// A detached plain editor's status row names its file and runs whole, with no
-/// diff sides in it.
-#[test]
-fn detached_pane_status_row_names_its_file_and_no_sides() {
-    let mut h = stoat::test_harness::TestHarness::default();
-    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
-    h.stoat.set_apc_tx(tx);
-    h.stoat.window_ipc_connected = true;
-
-    let root = PathBuf::from("/detach-row");
-    let path = root.join("named.txt");
-    h.fake_fs().insert_file(&path, b"hello\nworld\n");
-    h.stoat.active_workspace_mut().git_root = root;
-    action_handlers::dispatch(&mut h.stoat, &OpenFile { path });
-    h.settle();
-    let size = h.stoat.size();
-    h.stoat.active_workspace_mut().layout(size);
-    h.type_action("SplitRight()");
-    h.settle();
-    h.type_action("DetachPane()");
-    while rx.try_recv().is_ok() {}
-
-    emit_smooth_scroll(&mut h.stoat);
-    let mut raw = Vec::new();
-    while let Ok(batch) = rx.try_recv() {
-        raw.extend(batch);
-    }
-    let text = String::from_utf8_lossy(&raw);
-    assert_eq!(
-        (text.contains("named.txt"), text.contains("working tree")),
-        (true, false),
-        "the row names the file and no diff sides",
-    );
-}
-
-/// A detached Run pane's status row counts its Cmds in Jobs after its Cmds,
-/// as the row of a Run pane in the main window counts them.
-#[test]
-fn a_detached_run_pane_s_row_counts_its_cmds_in_jobs() {
-    let mut h = stoat::test_harness::TestHarness::default();
-    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
-    h.stoat.set_apc_tx(tx);
-    h.stoat.window_ipc_connected = true;
-    let size = h.stoat.size();
-    h.stoat.active_workspace_mut().layout(size);
-    h.type_action("SplitRight()");
-    h.push_job("sleep 30");
-    h.type_action("DetachPane()");
-    while rx.try_recv().is_ok() {}
-
-    emit_smooth_scroll(&mut h.stoat);
-    let mut raw = Vec::new();
-    while let Ok(batch) = rx.try_recv() {
-        raw.extend(batch);
-    }
-    let text = String::from_utf8_lossy(&raw);
-    assert!(
-        text.contains(" 1 Cmd \u{b7} 1 in Jobs "),
-        "the row counts the Cmd in Jobs",
-    );
-}
-
-/// A detached pane's status row paints a message in the color of its kind.
-#[test]
-fn a_window_status_row_paints_a_message_in_the_color_of_its_kind() {
-    let (config, _) = stoat_config::parse(app::DEFAULT_KEYMAP);
-    let theme = Arc::new(
-        stoat::theme::Theme::from_config(&config.expect("the config parses"), "ermine_night")
-            .expect("the theme loads"),
-    );
-    let ink = |kind: MessageKind| {
-        let mut h = stoat::test_harness::TestHarness::with_size(120, 24);
-        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
-        h.stoat.set_apc_tx(tx);
-        h.stoat.window_ipc_connected = true;
-        h.stoat.theme = theme.clone();
-        let path = PathBuf::from("/detach-message/a.txt");
-        h.fake_fs().insert_file(&path, b"hello\n");
-        action_handlers::dispatch(&mut h.stoat, &OpenFile { path });
-        h.settle();
-        h.type_action("SplitRight()");
-        h.settle();
-        action_handlers::dispatch(&mut h.stoat, &DetachPane);
-
-        let (window, pool) = focused_window_status_pool(&h);
-        event_loop::deliver_window_event(
-            &mut h.stoat,
-            WindowIpcEvent::Resized {
-                window,
-                cols: 120,
-                rows: 10,
-                cell: (9, 18),
-                scale: 1000,
-            },
-        );
-        h.stoat.notify(kind, "zq");
-        let row = page_cells(fill_payload(&emit_raw(&mut h, &mut rx), pool, 0), 120, 1).remove(0);
-        row.windows(2)
-            .find(|pair| (pair[0].0, pair[1].0) == ('z', 'q'))
-            .and_then(|pair| pair[0].1)
-    };
-
-    let rgb = |[r, g, b]: [u8; 3]| Some(Color::Rgb(r, g, b));
-    assert_eq!(
-        [
-            ink(MessageKind::Alert),
-            ink(MessageKind::Info),
-            ink(MessageKind::Success)
-        ],
-        [
-            rgb([0xf2, 0x77, 0x7f]),
-            rgb([0xa3, 0xa9, 0xb5]),
-            rgb([0x8f, 0xd1, 0x8a])
-        ],
-        "ermine_night's ui.message.error, ui.message.info, and ui.message.success",
-    );
-}
-
-/// The window that the focused pane detached into, and the pool of that
-/// window's status row.
-fn focused_window_status_pool(h: &stoat::test_harness::TestHarness) -> (u32, u32) {
-    let panes = &h.stoat.active_workspace().panes;
-    let pane = panes.pane(panes.focus());
-    let window = match &pane.placement {
-        Placement::Window(window) => *window,
-        other => panic!("the pane detaches into a window, got {other:?}"),
-    };
-    (
-        window,
-        stoat::pool_state::non_pane_pool::WINDOW_STATUS + pane.index,
-    )
-}
-
-/// A detached diff view's status row splits at the diff's divider into the
-/// diff's metrics and the pane's own row, as a split row in the main window
-/// does, and so does a detached changes view's row. Both halves and the
-/// divider's cell sit on the window ground, and the mode chip leads the
-/// target half.
-#[test]
-fn a_detached_diff_view_s_row_splits_at_the_divider() {
-    let split = detached_diff_row(|h| {
-        app::focused_editor_mut(&mut h.stoat)
-            .expect("focused editor")
-            .set_diff_view(true);
-    });
-    let changes = detached_diff_row(|h| {
-        action_handlers::dispatch(&mut h.stoat, &stoat_action::DiffChanges);
-        h.settle_diff_jobs();
-    });
-
-    let rgb = |hex: u32| Some(Color::Rgb((hex >> 16) as u8, (hex >> 8) as u8, hex as u8));
-    let halves = vec![(rgb(0x0c0e11), 60), (rgb(0x7fb0ff), 5), (rgb(0x0c0e11), 55)];
-    let row = |metrics: &str| {
-        (
-            halves.clone(),
-            [metrics.to_string(), "NOR repo a.rs 1:1".into()],
-        )
-    };
-    assert_eq!(
-        [split, changes],
-        [
-            row("vs HEAD \u{b7} structural diff \u{b7} hunk - / 1 +1 \u{2212}1"),
-            row("vs HEAD \u{b7} 1 file \u{b7} hunk - / 1 +1 \u{2212}1"),
-        ],
-    );
-}
-
-/// The status row of a detached 120-column window whose pane `show` turns to a
-/// diff of `/repo/a.rs`, as the runs of its background and the words of each
-/// half.
-///
-/// The halves lie either side of column 59, the divider of a 120-column diff
-/// body.
-fn detached_diff_row(
-    show: impl FnOnce(&mut stoat::test_harness::TestHarness),
-) -> (Vec<(Option<Color>, usize)>, [String; 2]) {
-    let mut h = stoat::test_harness::TestHarness::with_size(120, 24);
-    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
-    h.stoat.set_apc_tx(tx);
-    h.stoat.window_ipc_connected = true;
-    h.stage_review_scenario("/repo", &[("a.rs", "a\nb\nc\nold\n", "a\nb\nc\nnew\n")]);
-    h.stoat.set_diff_warm_auto(true);
-    h.open_file(&PathBuf::from("/repo/a.rs"));
-    h.settle_diff_jobs();
-    h.type_action("SplitRight()");
-    h.settle();
-    show(&mut h);
-    action_handlers::dispatch(&mut h.stoat, &DetachPane);
-
-    let (window, pool) = focused_window_status_pool(&h);
-    event_loop::deliver_window_event(
-        &mut h.stoat,
-        WindowIpcEvent::Resized {
-            window,
-            cols: 120,
-            rows: 10,
-            cell: (9, 18),
-            scale: 1000,
-        },
-    );
-    let bytes = emit_raw(&mut h, &mut rx);
-    let row = page_cells(fill_payload(&bytes, pool, 0), 120, 1).remove(0);
-
-    let mut runs: Vec<(Option<Color>, usize)> = Vec::new();
-    for &(_, _, bg) in &row {
-        match runs.last_mut() {
-            Some((color, count)) if *color == bg => *count += 1,
-            _ => runs.push((bg, 1)),
-        }
-    }
-    let words = |cells: &[(char, Option<Color>, Option<Color>)]| {
-        let text: String = cells.iter().map(|cell| cell.0).collect();
-        text.split_whitespace().collect::<Vec<_>>().join(" ")
-    };
-    (runs, [words(&row[..59]), words(&row[60..])])
-}
-
-/// A detached run pane that holds focus reads the run chip, counts its Cmds,
-/// and names its directory whole, as a run pane's row in the main window does. The prompt
-/// shortens the same directory to `/d/r/dir`.
-#[test]
-fn a_focused_detached_run_pane_s_row_reads_run_and_its_directory() {
-    let mut h = stoat::test_harness::TestHarness::default();
-    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
-    h.stoat.set_apc_tx(tx);
-    h.stoat.window_ipc_connected = true;
-    h.type_action("SplitRight()");
-    h.settle();
-    h.open_run();
-    h.stoat.active_workspace_mut().git_root = PathBuf::from("/detach/run/dir");
-    action_handlers::dispatch(&mut h.stoat, &DetachPane);
-    while rx.try_recv().is_ok() {}
-
-    emit_smooth_scroll(&mut h.stoat);
-    let mut raw = Vec::new();
-    while let Ok(batch) = rx.try_recv() {
-        raw.extend(batch);
-    }
-    let text = String::from_utf8_lossy(&raw);
-    assert_eq!(
-        (
-            text.contains(" RUN "),
-            text.contains(" 0 Cmds "),
-            text.contains("/detach/run/dir")
-        ),
-        (true, true, true),
-        "the row leads with the run chip, counts its Cmds, and names the directory whole",
-    );
-}
-
-#[test]
-fn detached_terminal_ships_a_content_pool_that_repaints_then_goes_quiet() {
-    use stoatty_protocol::command::Command;
-
-    let mut h = stoat::test_harness::TestHarness::default();
-    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
-    h.stoat.set_apc_tx(tx);
-    h.stoat.window_ipc_connected = true;
-    h.resize(80, 24);
-    h.type_action("SplitRight()");
-    h.settle();
-
-    // Point the focused split pane at a terminal. Its keys go to the child,
-    // so the detach is dispatched rather than typed.
-    let (term, _) = fake_term_session(24, 80);
-    let (focused, term_id, index) = {
-        let ws = h.stoat.active_workspace_mut();
-        let focused = ws.panes.focus();
-        let term_id = ws.terms.insert(term);
-        ws.panes.pane_mut(focused).view = View::Terminal(term_id);
-        (focused, term_id, ws.panes.pane(focused).index)
-    };
-
-    action_handlers::dispatch(&mut h.stoat, &DetachPane);
-    assert!(
-        matches!(
-            h.stoat.active_workspace().panes.pane(focused).placement,
-            Placement::Window(_)
-        ),
-        "a terminal pane detaches into its own window"
-    );
-    while rx.try_recv().is_ok() {}
-
-    emit_smooth_scroll(&mut h.stoat);
-    let cmds = drain_apc(&mut rx);
-    assert!(
-        cmds.iter()
-            .any(|c| matches!(c, Command::PoolRegion(r) if r.pool == index && r.window != 0)),
-        "the detached terminal declares a window-bound content pool, got {cmds:?}"
-    );
-
-    emit_smooth_scroll(&mut h.stoat);
-    let idle = drain_apc(&mut rx);
-    assert!(
-        !idle
-            .iter()
-            .any(|c| matches!(c, Command::PoolRegion(r) if r.pool == index)),
-        "an idle terminal re-declares no content pool, got {idle:?}"
-    );
-
-    h.stoat
-        .active_workspace_mut()
-        .terms
-        .get_mut(term_id)
-        .expect("terminal session")
-        .term
-        .feed(b"detached output");
-    emit_smooth_scroll(&mut h.stoat);
-    let after = drain_apc(&mut rx);
-    assert!(
-        after
-            .iter()
-            .any(|c| matches!(c, Command::Fill(f) if f.pool == index)),
-        "terminal output repaints the content pool, got {after:?}"
-    );
-}
-
-/// Under a terminal that paints row patches, an echo in a detached terminal
-/// sends the echoed row as one patch and no whole page.
-#[test]
-fn a_detached_terminal_echo_ships_one_row_patch() {
-    let (mut h, mut rx, term_id, index) = detached_terminal_sent(b"");
-    h.stoat.active_workspace_mut().terms[term_id]
-        .term
-        .feed(b"x");
-    let bytes = emit_raw(&mut h, &mut rx);
-
-    assert_eq!(
-        (pool_fills(&bytes, index), pool_patches(&bytes, index)),
-        (vec![], vec![(0, 1)]),
-        "the echo ships its row alone",
-    );
-}
-
-/// A title change moves a detached terminal's version but none of its cells,
-/// so it sends nothing.
-#[test]
-fn a_detached_terminal_title_change_sends_nothing() {
-    let (mut h, mut rx, term_id, index) = detached_terminal_sent(b"hello");
-    h.stoat.active_workspace_mut().terms[term_id]
-        .term
-        .feed(b"\x1b]0;a title\x07");
-    let bytes = emit_raw(&mut h, &mut rx);
-
-    assert_eq!(
-        (pool_commands(&bytes, index), pool_patches(&bytes, index)),
-        (vec![], vec![]),
-        "the title sends nothing for the content pool",
-    );
-}
-
-/// A detached pane that shows another terminal sends that terminal's page
-/// whole, since stoatty holds a page of another view.
-#[test]
-fn a_detached_pane_view_change_ships_a_whole_page() {
-    let (mut h, mut rx, _, index) = detached_terminal_sent(b"hello");
-    {
-        let (term, _) = fake_term_session(24, 80);
-        let ws = h.stoat.active_workspace_mut();
-        let other = ws.terms.insert(term);
-        ws.terms[other].term.feed(b"other");
-        let (pane, _) = ws.panes.windowed_panes()[0];
-        ws.panes.pane_mut(pane).view = View::Terminal(other);
-    }
-    let bytes = emit_raw(&mut h, &mut rx);
-
-    assert_eq!(
-        (pool_fills(&bytes, index), pool_patches(&bytes, index)),
-        (vec![0], vec![]),
-        "the other terminal's page goes out whole",
-    );
-}
-
-/// A stoat at protocol 10 whose split pane holds a fresh terminal fed `output`.
-/// The pane is detached into its own window, and its first content page is
-/// sent. The terminal's id and the pane's pool id come with it.
-fn detached_terminal_sent(
-    output: &[u8],
-) -> (
-    stoat::test_harness::TestHarness,
-    tokio::sync::mpsc::UnboundedReceiver<Vec<u8>>,
-    TermId,
-    u32,
-) {
-    let mut h = stoat::test_harness::TestHarness::default();
-    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
-    h.stoat.set_apc_tx(tx);
-    h.stoat.window_ipc_connected = true;
-    h.stoat.stoatty_protocol = 10;
-    h.resize(80, 24);
-    h.type_action("SplitRight()");
-    h.settle();
-
-    let (term, _) = fake_term_session(24, 80);
-    let (term_id, index) = {
-        let ws = h.stoat.active_workspace_mut();
-        let focused = ws.panes.focus();
-        let term_id = ws.terms.insert(term);
-        ws.panes.pane_mut(focused).view = View::Terminal(term_id);
-        (term_id, ws.panes.pane(focused).index)
-    };
-    action_handlers::dispatch(&mut h.stoat, &DetachPane);
-    h.stoat.active_workspace_mut().terms[term_id]
-        .term
-        .feed(output);
-    emit_raw(&mut h, &mut rx);
-    (h, rx, term_id, index)
+    let window_pools = drain_apc_window(&mut window_rx, w)
+        .into_iter()
+        .filter_map(|command| match command {
+            Command::PoolRegion(region) => Some((region.pool, region.window)),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    let bound_on_main = drain_apc(&mut rx)
+        .into_iter()
+        .filter(|command| matches!(command, Command::PoolRegion(region) if region.window != 0))
+        .collect::<Vec<_>>();
+    assert_eq!((window_pools, bound_on_main), (vec![(moved, 0)], vec![]));
 }
 
 /// A fresh terminal in the focused split pane, fit to that pane by a render and
@@ -6414,80 +5886,6 @@ fn a_rebase_screen_retires_only_the_terminal_pool_it_covers() {
         ),
         (vec!["drop"], vec![]),
         "the covered terminal retires its pool, and the terminal beside it keeps one"
-    );
-}
-
-#[test]
-fn focus_pane_by_number_reaches_and_raises_a_detached_window() {
-    use stoatty_protocol::command::Command;
-
-    let mut h = stoat::test_harness::TestHarness::default();
-    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
-    h.stoat.set_apc_tx(tx);
-    h.stoat.window_ipc_connected = true;
-    h.resize(80, 24);
-    h.type_action("SplitRight()");
-    h.settle();
-    h.type_action("DetachPane()");
-    h.settle();
-
-    let detached = h.stoat.active_workspace().panes.windowed_panes()[0].0;
-    action_handlers::dispatch(&mut h.stoat, &stoat_action::FocusPane { index: 1 });
-    while rx.try_recv().is_ok() {}
-
-    action_handlers::dispatch(&mut h.stoat, &stoat_action::FocusPane { index: 2 });
-    assert_eq!(
-        h.stoat.active_workspace().panes.focus(),
-        detached,
-        "FocusPane reaches the detached pane at selectable position 2"
-    );
-    assert!(
-        drain_apc(&mut rx)
-            .iter()
-            .any(|c| matches!(c, Command::WindowFocus(_))),
-        "focusing a detached pane raises its OS window"
-    );
-}
-
-#[test]
-fn detached_pane_status_badge_continues_the_split_count() {
-    let mut h = stoat::test_harness::TestHarness::default();
-    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
-    h.stoat.set_apc_tx(tx);
-    h.stoat.window_ipc_connected = true;
-    h.resize(80, 24);
-    h.type_action("SplitRight()");
-    h.settle();
-    h.type_action("DetachPane()");
-    h.settle();
-    let mut shows_two = |h: &mut stoat::test_harness::TestHarness| {
-        h.stoat.set_focused_mode("space_pane_display".to_string());
-        while rx.try_recv().is_ok() {}
-        emit_smooth_scroll(&mut h.stoat);
-        let mut bytes = Vec::new();
-        while let Ok(chunk) = rx.try_recv() {
-            bytes.extend(chunk);
-        }
-        bytes.windows(3).any(|w| w == b"[2]")
-    };
-
-    // The detached pane keeps the focus after the detach.
-    let focused_window = shows_two(&mut h);
-    let split = h
-        .stoat
-        .active_workspace()
-        .panes
-        .split_panes()
-        .next()
-        .map(|(id, _)| id)
-        .expect("a split pane stays in the layout");
-    h.stoat.active_workspace_mut().panes.set_focus(split);
-    let unfocused_window = shows_two(&mut h);
-
-    assert_eq!(
-        (focused_window, unfocused_window),
-        (false, true),
-        "the focused window shows no badge, and from the split pane the window's badge continues the split count to 2"
     );
 }
 
@@ -9328,70 +8726,6 @@ fn a_conflict_pane_pools_the_rows_below_its_header() {
         (region.top, region.height),
         (content.y + 2, content.height - 2),
     );
-}
-
-/// A detached conflict pane's row runs whole and reads the merge after the
-/// file's name, as the cell layout's row does.
-///
-/// The main window painted the MergeGrid before the detach, so the editor
-/// holds the columns in the main window's cells. The aux window streams the
-/// view's rows alone, and its row counts cells from its own edge.
-#[test]
-fn a_detached_conflict_pane_s_row_runs_whole() {
-    let mut h = stoat::test_harness::TestHarness::with_size(160, 24);
-    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
-    h.stoat.set_apc_tx(tx);
-    h.stoat.window_ipc_connected = true;
-    h.stoat.active_workspace_mut().git_root = PathBuf::from("/repo");
-    h.fake_git()
-        .add_repo("/repo")
-        .with_fs(h.fake_fs())
-        .conflicted_file(
-            "f.txt",
-            Some("a\nbase\n"),
-            Some("a\nours\n"),
-            Some("a\ntheirs\n"),
-        );
-    h.type_action("SplitRight()");
-    h.settle();
-    action_handlers::dispatch(&mut h.stoat, &Conflict);
-    h.settle();
-    h.stoat.render();
-    let painted = app::focused_editor_mut(&mut h.stoat)
-        .is_some_and(|editor| editor.conflict_layout.is_some());
-    action_handlers::dispatch(&mut h.stoat, &DetachPane);
-
-    let (window, pool) = {
-        let panes = &h.stoat.active_workspace().panes;
-        let pane = panes.pane(panes.focus());
-        let window = match &pane.placement {
-            Placement::Window(window) => *window,
-            other => panic!("the pane detaches into a window, got {other:?}"),
-        };
-        (
-            window,
-            stoat::pool_state::non_pane_pool::WINDOW_STATUS + pane.index,
-        )
-    };
-    event_loop::deliver_window_event(
-        &mut h.stoat,
-        WindowIpcEvent::Resized {
-            window,
-            cols: 120,
-            rows: 10,
-            cell: (9, 18),
-            scale: 1000,
-        },
-    );
-    let bytes = emit_raw(&mut h, &mut rx);
-    let row: String = page_cells(fill_payload(&bytes, pool, 0), 120, 1)
-        .remove(0)
-        .into_iter()
-        .map(|cell| cell.0)
-        .collect();
-
-    let lead = " NOR  repo f.txt  theirs \u{2192} HEAD \u{b7} chunk 1 / 1";
-    assert_eq!((painted, row), (true, format!("{lead:<116}2:1 ")));
 }
 
 /// A 150x24 harness with a conflicted file in the conflict view, before its

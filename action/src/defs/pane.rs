@@ -153,16 +153,16 @@ define_action!(
     DetachPane,
     "DetachPane",
     ActionKind::DetachPane,
-    "detach pane into its own window",
-    "Detach the focused pane into a separate stoatty OS window. Requires running under stoatty; the last split pane cannot detach."
+    "detach pane into a window",
+    "Open an Extended Window and move the focused pane into it with its buffer, cursor and history. Requires stoatty; a layout's last split pane and a floating pane do not detach."
 );
 define_action!(
     ReattachPaneDef,
     ReattachPane,
     "ReattachPane",
     ActionKind::ReattachPane,
-    "reattach a detached pane",
-    "Reattach the focused detached pane back into the split layout, closing its window."
+    "move pane to the main window",
+    "Move the focused pane from an Extended Window to the main window's layout. The window it leaves stays open and shows an empty pane once its last pane is gone."
 );
 define_action!(
     FloatToggleDef,

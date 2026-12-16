@@ -969,7 +969,7 @@ on init {
 #   floating       the focused pane floats over the split layout
 #   floats         the number of floating panes in the active tab
 #   commit_draft   the focused pane shows the open commit message
-#   window_ipc     stoatty's aux-window link is connected
+#   window_ipc     stoatty gives each window a screen of its own
 #   tabs           the number of tabs in the active workspace
 #   prev_tab       a tab was active before the current one
 #   workspaces     the number of open workspaces
@@ -2869,11 +2869,11 @@ on key {
     }
     # The layout keys bind only with a second split pane and the focus in the
     # split layout. The detach key also needs stoatty's window link, and the
-    # reattach key needs a detached pane. A floating pane holds no place in
-    # the layout, so it takes none of the keys that split, widen, detach, or
-    # move through the layout. It closes over a single split pane, and its
-    # float key docks it. The focus walk binds once a float gives it
-    # somewhere to go.
+    # reattach key needs the focus in an Extended Window. A floating pane
+    # holds no place in the layout, so it takes none of the keys that split,
+    # widen, detach, reattach, or move through the layout. It closes over a
+    # single split pane, and its float key docks it. The focus walk binds once
+    # a float gives it somewhere to go.
     mode == space_pane_nav {
         Escape -> SetMode(normal);
         e -> SetMode(space_pane_display);
@@ -2891,7 +2891,7 @@ on key {
             d -> [DetachPane(), SetMode(normal)];
         }
 
-        detached {
+        window > 1 && !floating {
             r -> [ReattachPane(), SetMode(normal)];
         }
 

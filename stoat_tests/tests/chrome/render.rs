@@ -631,6 +631,7 @@ mod lsp_filter_tests {
         key_hints::FooterKeys,
         lsp::LspSymbolKind,
         pending_chord::{REGISTER_HINTS, TextobjectMode},
+        test_fixture::with_extended_windows,
         test_harness::{TestHarness, keys},
     };
     use stoat_action::registry;
@@ -1625,22 +1626,28 @@ mod lsp_filter_tests {
         stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::SplitRight);
         let split = chord_rows(&mut h, "space a");
 
-        h.stoat.window_ipc_connected = true;
+        with_extended_windows(&mut h.stoat);
         let linked = chord_rows(&mut h, "space a");
 
-        // A third pane leaves two split panes beside the detached one, so only
-        // the detach gates the layout rows.
+        // The moved pane is its window's only pane, so no layout row binds and
+        // the reattach row does.
         stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::SplitRight);
         stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::DetachPane);
         let detached = chord_rows(&mut h, "space a");
 
+        stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::SplitRight);
+        stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::FloatToggle);
+        let window_float = chord_rows(&mut h, "space a");
+
         // A float closes and walks the focus, and takes no split, widen,
-        // detach, or close of the others. Over one split pane the focus walk
-        // binds for the float alone, and over two with the window link the
-        // float alone keeps the layout keys away.
+        // detach, reattach, or close of the others. Over one split pane the
+        // focus walk binds for the float alone, and over two with the window
+        // link the float alone keeps the layout keys away.
         let floating = |splits: usize, window_ipc: bool| {
             let mut f = TestHarness::with_size(150, 50);
-            f.stoat.window_ipc_connected = window_ipc;
+            if window_ipc {
+                with_extended_windows(&mut f.stoat);
+            }
             for _ in 1..=splits {
                 stoat::action_handlers::dispatch(&mut f.stoat, &stoat_action::SplitRight);
             }
@@ -1654,6 +1661,7 @@ mod lsp_filter_tests {
                 split,
                 linked,
                 detached,
+                window_float,
                 floating(1, false),
                 floating(2, true)
             ]
@@ -1665,10 +1673,12 @@ mod lsp_filter_tests {
                 (true, [false, false, false, false, false, true]),
                 (false, [true, false, false, true, false, false]),
                 (false, [true, false, false, true, false, false]),
+                (false, [true, false, false, true, false, false]),
             ],
             "close, close others, widen, focus, detach, and reattach rows on one pane, \
-             a split, a split with the window link, a detached pane, a float over one \
-             split pane, and a float over two with the window link",
+             a split, a split with the window link, a detached pane, a float in its \
+             window, a float over one split pane, and a float over two with the window \
+             link",
         );
     }
 

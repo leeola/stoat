@@ -5,7 +5,7 @@ use stoat::{
     file_finder::OpenIntent,
     pane::{DockVisibility, View},
     term_session::TermId,
-    test_fixture::action_handlers_terminal::args,
+    test_fixture::{action_handlers_terminal::args, fake_term_session, with_extended_windows},
     window::MAIN_WINDOW_NAME,
 };
 use stoat_action::SplitNewRight;
@@ -331,6 +331,37 @@ fn show_in_a_dock(stoat: &mut Stoat, term: TermId) {
         window: MAIN_WINDOW_NAME.to_owned(),
         area: Default::default(),
     });
+}
+
+/// A terminal that moves to another window drops the grid its pool had in
+/// the window it left, and its screen fits its pane in the window it joins.
+#[test]
+fn a_moved_terminal_is_fitted_to_its_window() {
+    let mut h = stoat::test_harness::TestHarness::with_size(80, 24);
+    with_extended_windows(&mut h.stoat);
+    stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::SplitRight);
+    let term = {
+        let ws = h.stoat.active_workspace_mut();
+        let (session, _) = fake_term_session(10, 20);
+        let term = ws.terms.insert(session);
+        let pane = ws.panes.focus();
+        ws.panes.pane_mut(pane).view = View::Terminal(term);
+        ws.term_pool_grids.insert(term, (5, 9));
+        term
+    };
+
+    stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::DetachPane);
+
+    let ws = h.stoat.active_workspace();
+    let area = ws.panes.pane(ws.panes.focus()).area;
+    let screen = &ws.terms[term].term;
+    assert_eq!(
+        (
+            ws.term_pool_grids.get(&term),
+            (screen.rows(), screen.cols())
+        ),
+        (None, (usize::from(area.height), usize::from(area.width))),
+    );
 }
 
 #[test]

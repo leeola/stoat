@@ -8,18 +8,21 @@ use stoat::{
     file_content::{OpenContent, read_open_content, read_text_via_host},
     host::FsHost,
     multi_buffer::MultiBuffer,
-    pane::{DockPanel, DockSide, DockVisibility, FloatSize, FocusTarget, PaneId, Placement, View},
+    pane::{
+        DockPanel, DockSide, DockVisibility, FloatSize, FocusTarget, Pane, PaneId, Placement, View,
+    },
     review_walk::{ReturnRef, ReviewWalk},
     selection::SelectionsCollection,
+    test_fixture::with_extended_windows,
     test_harness::{draw_type_at_full_cell, editor, keys, stoat},
     view_lifecycle::scratch_editor_view,
-    window::MAIN_WINDOW_NAME,
+    window::{MAIN_WINDOW, MAIN_WINDOW_NAME},
 };
 use stoat_action::{
     Action, CloseOtherPanes, ClosePane, DetachPane, FloatToggle, FocusLeft, FocusPane, FocusRight,
     ForceQuit, ForceQuitAll, JumpBackward, MoveDown, MovePaneLeft, MovePaneNext, MovePaneRight,
-    OpenFileFinderHSplit, OpenFileFinderVSplit, Quit, QuitAll, RenameWorkspace, SaveSelection,
-    SetTheme, SplitNewRight, SplitRight, TogglePaneWiden,
+    OpenFile, OpenFileFinderHSplit, OpenFileFinderVSplit, Quit, QuitAll, ReattachPane,
+    RenameWorkspace, SaveSelection, SetTheme, SplitNewRight, SplitRight, TogglePaneWiden,
 };
 use stoat_config::Settings;
 use stoat_scheduler::TestScheduler;
@@ -1070,16 +1073,17 @@ fn float_toggle_on_the_last_split_pane_reports_and_floats_nothing() {
     );
 }
 
-/// `FloatToggle` reports on a pane detached into a window, which reattaches
-/// before it floats, and on a dock focus, which holds no pane.
+/// `FloatToggle` reports on the only split pane of a window, which keeps its
+/// place as the last pane does, and on a dock focus, which holds no pane.
 #[test]
-fn float_toggle_reports_on_a_detached_pane_and_a_dock() {
+fn float_toggle_reports_on_a_window_s_only_pane_and_a_dock() {
     let mut stoat = stoat();
     dispatch(&mut stoat, &SplitRight);
-    stoat.window_ipc_connected = true;
+    with_extended_windows(&mut stoat);
     dispatch(&mut stoat, &DetachPane);
     dispatch(&mut stoat, &FloatToggle);
-    let detached = stoat.pending_message.clone();
+    let moved = stoat.pending_message.clone();
+    stoat.focus_window(MAIN_WINDOW);
     let ws = stoat.active_workspace_mut();
     let dock = ws.docks.insert(DockPanel {
         view: View::Label("dock".into()),
@@ -1094,16 +1098,217 @@ fn float_toggle_reports_on_a_detached_pane_and_a_dock() {
 
     assert_eq!(
         (
-            detached.as_deref(),
+            moved.as_deref(),
             stoat.pending_message.as_deref(),
             stoat.active_workspace().panes.float_ids()
         ),
         (
-            Some("reattach the pane first"),
+            Some("the last pane does not float"),
             Some("no pane to float"),
             vec![]
         ),
     );
+}
+
+/// A detach opens a window and moves the focused pane into it with its view,
+/// its jumplist and its buffer history, and the main layout keeps the pane
+/// beside it.
+#[test]
+fn detach_moves_the_pane_and_its_history_into_a_fresh_window() {
+    let mut h = a_txt_split();
+    let carried = |pane: &Pane| {
+        (
+            pane.view.clone(),
+            format!("{:?}", pane.jumplist),
+            pane.buffer_history.clone(),
+        )
+    };
+    let recorded = {
+        let panes = &h.stoat.active_workspace().panes;
+        carried(panes.pane(panes.focus()))
+    };
+
+    dispatch(&mut h.stoat, &DetachPane);
+
+    let shown: Vec<_> = h
+        .stoat
+        .active_workspace()
+        .panes
+        .shown_panes()
+        .map(|(_, pane)| carried(pane))
+        .collect();
+    assert_eq!(
+        (
+            h.stoat.windows.len(),
+            focused_window_name(&h),
+            shown,
+            h.stoat.in_window(MAIN_WINDOW, |stoat| {
+                stoat.active_workspace().panes.split_pane_ids().len()
+            }),
+        ),
+        (2, "w2".to_owned(), vec![recorded], 1),
+    );
+}
+
+/// A detach reports and opens no window on a layout's only split pane, and
+/// without a stoatty that gives each window a screen.
+#[test]
+fn detach_reports_on_a_last_pane_and_without_stoatty() {
+    let refused = |linked: bool, splits: usize| {
+        let mut h = stoat::test_harness::TestHarness::with_size(80, 24);
+        if linked {
+            with_extended_windows(&mut h.stoat);
+        }
+        for _ in 0..splits {
+            dispatch(&mut h.stoat, &SplitRight);
+        }
+        dispatch(&mut h.stoat, &DetachPane);
+        (h.stoat.pending_message.clone(), h.stoat.windows.len())
+    };
+
+    assert_eq!(
+        [refused(true, 0), refused(false, 1)],
+        [
+            (Some("the last pane does not detach".to_owned()), 1),
+            (Some("needs stoatty".to_owned()), 1),
+        ],
+    );
+}
+
+/// A reattach moves the focused pane and the focus to the main layout, and
+/// the window the pane left stays open on an empty scratch pane.
+#[test]
+fn reattach_moves_the_pane_to_main_and_leaves_a_scratch_pane() {
+    let mut h = a_txt_split();
+    let view = {
+        let panes = &h.stoat.active_workspace().panes;
+        panes.pane(panes.focus()).view.clone()
+    };
+    dispatch(&mut h.stoat, &DetachPane);
+    let w = h.stoat.windows.focused;
+
+    dispatch(&mut h.stoat, &ReattachPane);
+
+    let lone_scratch = |stoat: &mut Stoat| {
+        let ws = stoat.active_workspace();
+        ws.untouched_scratch_view(&ws.panes).is_some()
+    };
+    let (main_panes, focused_view) = {
+        let panes = &h.stoat.active_workspace().panes;
+        (
+            panes.split_pane_ids().len(),
+            panes.pane(panes.focus()).view.clone(),
+        )
+    };
+    assert_eq!(
+        (
+            h.stoat.windows.focused,
+            h.stoat.windows.len(),
+            main_panes,
+            focused_view == view,
+            h.stoat.in_window(w, lone_scratch),
+        ),
+        (MAIN_WINDOW, 2, 2, true, true),
+    );
+}
+
+/// A reattach gives the moved pane the focus over a dock of the main window
+/// that holds it, as a jump to that dock from another window leaves it.
+#[test]
+fn reattach_takes_the_focus_from_a_dock_of_the_main_window() {
+    let mut h = a_txt_split();
+    dispatch(&mut h.stoat, &DetachPane);
+    let view = {
+        let panes = &h.stoat.active_workspace().panes;
+        panes.pane(panes.focus()).view.clone()
+    };
+    let ws = h.stoat.active_workspace_mut();
+    let dock = ws.docks.insert(DockPanel {
+        view: View::Label("dock".into()),
+        side: DockSide::Left,
+        visibility: DockVisibility::Open { width: 20 },
+        default_width: 20,
+        window: MAIN_WINDOW_NAME.to_owned(),
+        area: Default::default(),
+    });
+    ws.focus = FocusTarget::Dock(dock);
+
+    dispatch(&mut h.stoat, &ReattachPane);
+
+    let ws = h.stoat.active_workspace();
+    assert_eq!(
+        (ws.focus, ws.panes.pane(ws.panes.focus()).view.clone()),
+        (FocusTarget::SplitPane, view),
+    );
+}
+
+/// A detach from a pane of an Extended Window opens another window for the
+/// pane, and the window it left keeps its other pane.
+#[test]
+fn detach_from_an_extended_window_opens_another_window() {
+    let mut h = a_txt_split();
+    dispatch(&mut h.stoat, &DetachPane);
+    dispatch(&mut h.stoat, &SplitRight);
+
+    dispatch(&mut h.stoat, &DetachPane);
+
+    let w2 = h
+        .stoat
+        .windows
+        .by_name("w2")
+        .expect("the first detach opened w2");
+    assert_eq!(
+        (
+            h.stoat.windows.len(),
+            focused_window_name(&h),
+            h.stoat.in_window(w2, |stoat| {
+                stoat.active_workspace().panes.split_pane_ids().len()
+            }),
+        ),
+        (3, "w3".to_owned(), 1),
+    );
+}
+
+/// A reattach with the focus in the main window reports and moves no pane.
+#[test]
+fn reattach_in_the_main_window_reports() {
+    let mut h = stoat::test_harness::TestHarness::with_size(80, 24);
+    let panes = h.stoat.active_workspace().panes.split_pane_ids();
+
+    dispatch(&mut h.stoat, &ReattachPane);
+
+    assert_eq!(
+        (
+            h.stoat.pending_message.as_deref(),
+            h.stoat.active_workspace().panes.split_pane_ids()
+        ),
+        (Some("pane is in the main window"), panes),
+    );
+}
+
+/// An 80 by 24 harness under a stoatty that gives each window a screen,
+/// with `/w/a.txt` open and split right, so the focused pane shows the file
+/// beside a pane that shows it too.
+fn a_txt_split() -> stoat::test_harness::TestHarness {
+    let mut h = stoat::test_harness::TestHarness::with_size(80, 24);
+    with_extended_windows(&mut h.stoat);
+    let path = std::path::PathBuf::from("/w/a.txt");
+    h.fake_fs().insert_file(&path, b"hello\n");
+    dispatch(&mut h.stoat, &OpenFile { path });
+    h.settle();
+    dispatch(&mut h.stoat, &SplitRight);
+    h.settle();
+    h
+}
+
+/// The name of the window that holds the focus.
+fn focused_window_name(h: &stoat::test_harness::TestHarness) -> String {
+    h.stoat
+        .windows
+        .get(h.stoat.windows.focused)
+        .expect("the focused window is in the registry")
+        .name
+        .clone()
 }
 
 /// A pane keeps its view and its cursor through a float and a dock.

@@ -18,6 +18,7 @@
 //! since render sits above the state.
 
 use crate::{
+    app::Stoat,
     badge::{Anchor, Badge, BadgeSource, BadgeState},
     diff_map::{DiffHunkStatus, GutterMark, MarkState},
     host::FakeTerminalSession,
@@ -37,7 +38,10 @@ use lsp_types::{
 use std::sync::Arc;
 use stoat_config::Value;
 use stoat_widgets::ApcScene;
-use stoatty_protocol::command::{self, LineSummary, MinimapRun};
+use stoatty_protocol::{
+    PROTOCOL_VERSION,
+    command::{self, LineSummary, MinimapRun},
+};
 use tokio::sync::mpsc::UnboundedReceiver;
 
 /// Drain every APC batch currently queued on `rx` into one decoded command
@@ -196,6 +200,14 @@ pub fn fake_term_session(rows: u16, cols: u16) -> (TermSession, Arc<FakeTerminal
         TermSession::next_token(),
     );
     (session, fake)
+}
+
+/// Stand a stoatty that gives every window a screen behind `stoat`, the
+/// state [`Stoat::extended_windows_on`] reads.
+pub fn with_extended_windows(stoat: &mut Stoat) {
+    stoat.stoatty = true;
+    stoat.stoatty_protocol = PROTOCOL_VERSION;
+    stoat.window_ipc_connected = true;
 }
 
 /// The hairline bars that `scene` declares down the middle of column `x`, as a
