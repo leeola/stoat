@@ -111,8 +111,14 @@ pub fn stack_lines(stack: &StatusStack, rows: Range<usize>, table: &ClassTable) 
 /// starts no pass, so the strip keeps the last read's lines while the next
 /// read's stack builds, and with no stack on show, as while the files view's
 /// stack builds, the strip keeps the lines it holds.
+///
+/// A window without the focus sends its strip nothing while the panel is
+/// open, since only the window that holds the focus paints the panel. It
+/// still drops the store once the panel closes, and a window that regains the
+/// focus resumes from the strip's key.
 pub(crate) fn sync_git_status_strip(stoat: &mut Stoat, out: &mut Vec<u8>) {
     let weighted = stoat.stoatty_protocol >= WEIGHTED_RUN_PROTOCOL;
+    let focus = stoat.seat_has_focus();
     let Stoat {
         git_status,
         minimap_class_table,
@@ -132,6 +138,9 @@ pub(crate) fn sync_git_status_strip(stoat: &mut Stoat, out: &mut Vec<u8>) {
         }
         return;
     };
+    if !focus {
+        return;
+    }
     let Some(strip) = git_status_strip.as_mut() else {
         return;
     };

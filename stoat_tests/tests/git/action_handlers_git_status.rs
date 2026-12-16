@@ -29,8 +29,11 @@ use stoat::{
         self,
         git_status::{self, GitStatusLayout},
     },
+    test_fixture::drain_apc_window,
     test_harness::TestHarness,
     theme::Theme,
+    ui::ApcBatch,
+    window::MAIN_WINDOW,
 };
 use stoat_config::MinimapMode;
 use stoat_widgets::pool;
@@ -1085,6 +1088,80 @@ fn a_class_table_change_sends_the_strip_again() {
     h.stoat.minimap_class_table = ClassTable::from_theme(&Theme::empty());
 
     assert_eq!(strip_splices(&minimap_frame(&mut h), id), [(0, 2, 2)]);
+}
+
+/// A window without the focus declares no strip for the panel, since only the
+/// window that holds the focus paints the panel.
+#[test]
+fn a_window_without_the_focus_declares_no_git_status_strip() {
+    let mut h = half_staged_harness();
+    h.stoat.settings.editor_minimap = Some(MinimapMode::PerPane);
+    run(&mut h, ":git status");
+    minimap_frame(&mut h);
+    let w = h.stoat.windows.open("w2".to_owned());
+    h.stoat.windows.get_mut(w).expect("w2 is open").surface.size = Rect::new(0, 0, 40, 10);
+
+    h.stoat.in_window(w, |stoat| {
+        stoat.render();
+        emit::emit_minimap(stoat);
+    });
+
+    assert_eq!(
+        (
+            h.stoat.surface.ledger.git_status_strip.is_some(),
+            h.stoat
+                .windows
+                .get(w)
+                .map(|window| window.surface.ledger.git_status_strip.is_some()),
+        ),
+        (true, Some(false)),
+    );
+}
+
+/// A window that holds the panel's strip but not the focus sends the strip no
+/// lines, though a class table change sends them again in the window that
+/// holds it, and drops the strip's store once the panel closes.
+#[test]
+fn a_window_without_the_focus_sends_its_strip_no_lines() {
+    let mut h = half_staged_harness();
+    h.stoat.settings.editor_minimap = Some(MinimapMode::PerPane);
+    let (main_tx, _main_rx) = mpsc::unbounded_channel::<Vec<u8>>();
+    let (window_tx, mut window_rx) = mpsc::unbounded_channel::<ApcBatch>();
+    h.stoat.set_apc_tx(main_tx);
+    h.stoat.set_window_apc_tx(window_tx);
+    let size = h.stoat.size();
+    let w = h.stoat.windows.open("w2".to_owned());
+    h.stoat.windows.get_mut(w).expect("w2 is open").surface.size = size;
+    let frame = |stoat: &mut Stoat| {
+        stoat.render();
+        emit::emit_minimap(stoat);
+    };
+    h.stoat.focus_window(w);
+    run(&mut h, ":git status");
+    frame(&mut h.stoat);
+    let id = strip_id(&h);
+    h.stoat.focus_window(MAIN_WINDOW);
+    h.stoat.minimap_class_table = ClassTable::from_theme(&Theme::empty());
+    drain_apc_window(&mut window_rx, w);
+
+    h.stoat.in_window(w, frame);
+    let open = strip_splices(&drain_apc_window(&mut window_rx, w), id);
+    h.type_keys("Escape");
+    h.stoat.in_window(w, frame);
+    let dropped: Vec<u32> = drain_apc_window(&mut window_rx, w)
+        .iter()
+        .filter_map(|sent| match sent {
+            Command::MinimapDrop(drop) => Some(drop.content_id),
+            _ => None,
+        })
+        .collect();
+    let held = h
+        .stoat
+        .windows
+        .get(w)
+        .map(|window| window.surface.ledger.git_status_strip.is_some());
+
+    assert_eq!((open, dropped, held), (vec![], vec![id], Some(false)));
 }
 
 /// A pass that its budget stops before the stack's last row keeps the frames

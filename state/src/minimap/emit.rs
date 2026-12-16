@@ -51,8 +51,8 @@ use stoat_text::{Bias, Rope};
 /// strip renders, to the strip of each visible diff view or conflict view
 /// editor, to the active workspace's changes view strip while an changes
 /// view shows, to the strip of each visible data diff, and to the git status
-/// panel's stack strip while the panel is open, so the declare widget reads
-/// the id while the frame paints.
+/// panel's stack strip while the panel is open in the window that holds the
+/// focus, so the declare widget reads the id while the frame paints.
 ///
 /// The summaries themselves sync afterward at the frame seam in
 /// [`emit_minimap`]. A no-op with the minimap off.
@@ -61,6 +61,7 @@ pub fn ensure_minimap_content_ids(stoat: &mut Stoat) {
         return;
     }
     let ws_id = stoat.active_workspace;
+    let focus = stoat.seat_has_focus();
     // The walk reads the workspace while the declaration writes to the
     // content store, so the two fields are borrowed apart rather than the
     // buffer ids being collected to get one loop out of the way of the
@@ -83,7 +84,8 @@ pub fn ensure_minimap_content_ids(stoat: &mut Stoat) {
     } = &mut surface.ledger;
     let ws = &workspaces[ws_id];
 
-    if git_status.is_some() && git_status_strip.is_none() {
+    // Only the window that holds the focus paints the panel.
+    if focus && git_status.is_some() && git_status_strip.is_none() {
         *git_status_strip = Some(GitStatusStrip::new(*minimap_next_content_id));
         *minimap_next_content_id += 1;
     }
