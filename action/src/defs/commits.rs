@@ -214,7 +214,7 @@ const GIT_MERGE_PARAMS: &[ParamDef] = &[ParamDef {
     kind: ParamKind::String,
     value_source: ValueSource::Branches,
     required: true,
-    description: "Local branch to merge into HEAD.",
+    description: "Branch to merge into HEAD.",
 }];
 
 define_action_def!(
@@ -222,7 +222,7 @@ define_action_def!(
     "GitMerge",
     ActionKind::GitMerge,
     "merge a branch into HEAD",
-    "Merge a local branch into HEAD. A branch that HEAD already holds changes \
+    "Merge a branch into HEAD. A branch that HEAD already holds changes \
      nothing, a branch ahead of HEAD fast-forwards it, and any other branch \
      merges into a commit over both tips. A merge that conflicts stops with \
      the conflicts in the index and opens the conflict view. Refuses while a \

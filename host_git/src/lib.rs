@@ -395,7 +395,10 @@ pub trait GitRepo: Send + Sync {
     /// The merge in progress, or `None` when the repository is not mid-merge.
     fn merge_state(&self) -> Option<MergeState>;
 
-    /// Merge the local branch `name` into HEAD.
+    /// Merge the local or remote-tracking branch `name` into HEAD.
+    ///
+    /// A local branch wins over a remote-tracking branch of the same name, as
+    /// git resolves the name.
     ///
     /// A branch that HEAD already holds answers [`MergeOutcome::UpToDate`],
     /// and a branch ahead of HEAD moves HEAD's branch to its tip. Any other

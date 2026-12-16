@@ -1,5 +1,6 @@
-//! The merge commands, which merge a local branch into HEAD, abort the merge in
-//! progress, and commit it through the commit message buffer.
+//! The merge commands, which merge a local or remote-tracking branch into HEAD,
+//! abort the merge in progress, and commit it through the commit message
+//! buffer.
 //!
 //! The merge and the abort are git writes, so each waits its turn in the git
 //! queue behind every write queued before the press, and runs on the pool.
@@ -12,7 +13,7 @@ use crate::{
     host::{GitApplyError, git::MergeOutcome},
 };
 
-/// Merge the local branch `branch` into HEAD.
+/// Merge the local or remote-tracking branch `branch` into HEAD.
 ///
 /// A fast-forward and a clean merge bring the editor to the new tree. A merge
 /// that conflicts opens the conflict view on the unmerged files. A review walk,

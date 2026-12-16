@@ -1433,13 +1433,19 @@ impl GitRepo for FakeGitRepo {
         })
     }
 
-    /// Merges over the seeded branches, with the refusals the trait states.
+    /// Merges over the seeded local and remote-tracking branches, with the
+    /// refusals the trait states.
     ///
     /// The fake models no ancestry past equality. A branch whose tip is HEAD
     /// is up to date. A conflict seeded through
     /// [`FakeRepoBuilder::merge_conflict`] stops the merge on the seeded
     /// files. Any other branch merges into a commit whose tree lays the
     /// branch tip's files over HEAD's.
+    ///
+    /// A local branch wins over a remote-tracking branch of the same name, as
+    /// git resolves the name. A stopped merge of a remote-tracking branch
+    /// takes the local branch at its tip as its head name, as
+    /// [`MergeState::head_name`] states.
     fn merge_branch(&self, name: &str) -> Result<MergeOutcome, GitApplyError> {
         let mut state = self.state.lock().expect("FakeGitRepo lock poisoned");
         let refusal = if state.merge_head.is_some() {
@@ -1454,21 +1460,34 @@ impl GitRepo for FakeGitRepo {
         if let Some(reason) = refusal {
             return BackendSnafu { reason }.fail();
         }
-        let Some(tip) = state.branches.get(name).cloned() else {
-            return BackendSnafu {
-                reason: format!("no branch named {name}"),
-            }
-            .fail();
+        let (tip, remote) = match (state.branches.get(name), state.remotes.get(name)) {
+            (Some(tip), _) => (tip.clone(), false),
+            (None, Some(tip)) => (tip.clone(), true),
+            (None, None) => {
+                return BackendSnafu {
+                    reason: format!("no branch named {name}"),
+                }
+                .fail();
+            },
         };
         if state.head.as_deref() == Some(tip.as_str()) {
             return Ok(MergeOutcome::UpToDate);
         }
         state.merges.push(name.to_string());
 
-        let message = format!("Merge branch '{name}'");
+        let (message, head_name) = if remote {
+            let local = state
+                .branches
+                .iter()
+                .find(|(_, sha)| **sha == tip)
+                .map(|(branch, _)| branch.clone());
+            (format!("Merge remote-tracking branch '{name}'"), local)
+        } else {
+            (format!("Merge branch '{name}'"), Some(name.to_string()))
+        };
         if !state.merge_conflicts.is_empty() {
             state.conflicts = mem::take(&mut state.merge_conflicts);
-            state.merge_head = Some((tip, Some(name.to_string()), message));
+            state.merge_head = Some((tip, head_name, message));
             return Ok(MergeOutcome::Conflicts {
                 files: state.conflicts.len(),
             });
@@ -2931,7 +2950,8 @@ mod tests {
     }
 
     /// The fake refuses a merge as the trait states, and a branch whose tip is
-    /// HEAD is up to date.
+    /// HEAD is up to date. A local branch at HEAD holds its name over a
+    /// remote-tracking branch of the same name, so the merge is up to date.
     #[test]
     fn merge_branch_refusals_and_a_branch_at_head() {
         assert_eq!(
@@ -2961,6 +2981,13 @@ mod tests {
                     },
                     "here",
                 ),
+                merge_answer(
+                    |repo| {
+                        repo.branch("origin/topic", "c1")
+                            .remote_branch("origin/topic", "t1");
+                    },
+                    "origin/topic",
+                ),
             ],
             [
                 Err("git backend failure: a merge is in progress".to_string()),
@@ -2968,7 +2995,65 @@ mod tests {
                 Err("git backend failure: working tree has changes".to_string()),
                 Err("git backend failure: no branch named nope".to_string()),
                 Ok(MergeOutcome::UpToDate),
+                Ok(MergeOutcome::UpToDate),
             ],
+        );
+    }
+
+    /// A remote-tracking branch merges under the message git writes for one,
+    /// and the merges log records it.
+    #[test]
+    fn merge_branch_merges_a_remote_tracking_branch() {
+        let host = FakeGit::new();
+        host.add_repo(workdir())
+            .commit("c1", &[("a.rs", "base")])
+            .commit_with_parent("t1", "c1", &[("b.rs", "theirs")])
+            .remote_branch("origin/topic", "t1")
+            .commit_with_parent("o1", "c1", &[("a.rs", "ours")])
+            .branch("main", "o1")
+            .set_head_branch("main");
+        let repo = host.discover(&workdir()).unwrap();
+
+        let Ok(MergeOutcome::Merged { sha }) = repo.merge_branch("origin/topic") else {
+            panic!("a remote-tracking branch merges");
+        };
+        assert_eq!(
+            (
+                repo.parent_shas(&sha),
+                repo.commit_message(&sha),
+                host.merges(&workdir()),
+            ),
+            (
+                vec!["o1".to_string(), "t1".to_string()],
+                Some("Merge remote-tracking branch 'origin/topic'".to_string()),
+                vec!["origin/topic".to_string()],
+            ),
+        );
+    }
+
+    /// A conflicting merge of a remote-tracking branch takes the local branch
+    /// at the remote's tip as its head name, and none when no local branch is
+    /// there.
+    #[test]
+    fn a_conflicting_remote_merge_names_the_local_branch_at_its_tip() {
+        let head_name = |local: bool| {
+            let host = FakeGit::new();
+            let mut builder = host.add_repo(workdir());
+            builder
+                .commit("c1", &[])
+                .remote_branch("origin/topic", "t1")
+                .merge_conflict("a.rs", Some("base"), Some("ours"), Some("theirs"));
+            if local {
+                builder.branch("topic", "t1");
+            }
+            let repo = host.discover(&workdir()).unwrap();
+            repo.merge_branch("origin/topic").unwrap();
+            repo.merge_state().and_then(|merge| merge.head_name)
+        };
+
+        assert_eq!(
+            [head_name(false), head_name(true)],
+            [None, Some("topic".to_string())],
         );
     }
 

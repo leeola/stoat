@@ -16,7 +16,7 @@ use git2::{
 use std::{
     cell::{Cell, RefCell},
     collections::{BTreeMap, BTreeSet, HashMap},
-    io,
+    fs, io,
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
 };
@@ -127,7 +127,10 @@ impl GitRepo for LocalGitRepo {
         if let Some(reason) = refusal {
             return BackendSnafu { reason }.fail();
         }
-        let Ok(branch) = repo.find_reference(&format!("refs/heads/{name}")) else {
+        let Ok(branch) = repo
+            .find_reference(&format!("refs/heads/{name}"))
+            .or_else(|_| repo.find_reference(&format!("refs/remotes/{name}")))
+        else {
             return BackendSnafu {
                 reason: format!("no branch named {name}"),
             }
@@ -152,6 +155,9 @@ impl GitRepo for LocalGitRepo {
 
         repo.merge(&[&annotated], None, Some(&mut CheckoutBuilder::new()))
             .map_err(err_msg)?;
+        if branch.is_remote() {
+            shorten_remote_in_merge_msg(&repo, name)?;
+        }
         let mut index = repo.index().map_err(err_msg)?;
         if index.has_conflicts() {
             let files = conflicted_entries(&repo)?.len();
@@ -1646,6 +1652,26 @@ fn move_head_to(repo: &Repository, commit: &Commit<'_>, reflog: &str) -> Result<
             .map_err(err_msg),
         None => repo.set_head_detached(commit.id()).map_err(err_msg),
     }
+}
+
+/// Rewrite `MERGE_MSG` to call the remote-tracking branch `name` what git
+/// calls it.
+///
+/// libgit2 writes the branch's full ref, `refs/remotes/origin/topic`, where git
+/// writes `origin/topic`. A clean merge commits under the message, and a
+/// stopped merge keeps it for the commit that ends the merge.
+fn shorten_remote_in_merge_msg(repo: &Repository, name: &str) -> Result<(), GitApplyError> {
+    let message = repo.message().map_err(err_msg)?.replacen(
+        &format!("'refs/remotes/{name}'"),
+        &format!("'{name}'"),
+        1,
+    );
+    fs::write(repo.path().join("MERGE_MSG"), message).map_err(|err| {
+        BackendSnafu {
+            reason: err.to_string(),
+        }
+        .build()
+    })
 }
 
 /// The commits `MERGE_HEAD` names, in its order. Empty outside a merge.
@@ -3460,6 +3486,85 @@ mod tests {
                 Some(feature),
                 Some("main".to_string()),
                 Some("c\n".to_string()),
+            ),
+        );
+    }
+
+    /// A [`diverged_repo`] with the remote-tracking branch `origin/topic` at
+    /// `feature`'s tip, which it returns too.
+    fn diverged_remote(
+        ours: &[(&str, &[u8])],
+        theirs: &[(&str, &[u8])],
+    ) -> (TempDir, Repository, Oid) {
+        let (dir, repo) = diverged_repo(ours, theirs);
+        let topic = repo.revparse_single("feature").unwrap().id();
+        repo.reference("refs/remotes/origin/topic", topic, false, "seed")
+            .unwrap();
+        (dir, repo, topic)
+    }
+
+    /// A remote-tracking branch merges into a commit over HEAD and the
+    /// remote's tip, under the message git writes for a remote-tracking
+    /// branch.
+    #[test]
+    fn merge_branch_merges_a_remote_tracking_branch() {
+        let (dir, repo, topic) = diverged_remote(&[("a.txt", b"a\n")], &[("c.txt", b"c\n")]);
+        let git = discover(&dir);
+        let parents = vec![tip(&repo, "main"), topic.to_string()];
+
+        let Ok(MergeOutcome::Merged { sha }) = git.merge_branch("origin/topic") else {
+            panic!("a remote-tracking branch merges");
+        };
+        assert_eq!(
+            (
+                git.parent_shas(&sha),
+                git.commit_message(&sha),
+                git.resolve_rev("main"),
+            ),
+            (
+                parents,
+                Some("Merge remote-tracking branch 'origin/topic'\n".to_string()),
+                Some(sha.clone()),
+            ),
+        );
+    }
+
+    /// A local branch holds its name over a remote-tracking branch of the
+    /// same name, as git resolves the name, so a local `origin/topic` at HEAD
+    /// leaves the merge up to date.
+    #[test]
+    fn merge_branch_takes_a_local_branch_over_a_remote_one_of_its_name() {
+        let (dir, repo, _) = diverged_remote(&[("a.txt", b"a\n")], &[("c.txt", b"c\n")]);
+        let main = repo.head().unwrap().peel_to_commit().unwrap();
+        repo.branch("origin/topic", &main, false).unwrap();
+
+        assert_eq!(
+            discover(&dir).merge_branch("origin/topic"),
+            Ok(MergeOutcome::UpToDate),
+        );
+    }
+
+    /// A remote-tracking branch that conflicts stops with git's message for
+    /// it in the merge state, which the commit that ends the merge takes, and
+    /// the local branch at the remote's tip as the merge head's name.
+    #[test]
+    fn a_conflicting_remote_tracking_merge_keeps_git_s_message() {
+        let (dir, _repo, topic) =
+            diverged_remote(&[("a.txt", b"ours\n")], &[("a.txt", b"theirs\n")]);
+        let git = discover(&dir);
+
+        assert_eq!(
+            (git.merge_branch("origin/topic"), git.merge_state()),
+            (
+                Ok(MergeOutcome::Conflicts { files: 1 }),
+                Some(MergeState {
+                    head_sha: topic.to_string(),
+                    head_name: Some("feature".to_string()),
+                    message:
+                        "Merge remote-tracking branch 'origin/topic'\n\n#Conflicts:\n#\ta.txt\n"
+                            .to_string(),
+                    conflicted: 1,
+                }),
             ),
         );
     }
