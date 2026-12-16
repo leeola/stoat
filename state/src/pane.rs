@@ -887,6 +887,44 @@ impl PaneTree {
         Some(pane)
     }
 
+    /// Returns the record of split pane `id` and leaves a pane showing `view`
+    /// in its place.
+    ///
+    /// The stand-in keeps the id, the leaf, the number and the rect, and
+    /// starts with no history, so the layout and its focus do not move. This
+    /// is how a layout gives up its only split pane, which [`Self::take`]
+    /// refuses.
+    ///
+    /// Returns `None` for a float and for an id the layout holds no leaf for.
+    /// The record comes back as [`Self::take`] returns one. A widen of the
+    /// pane ends, since the view it widened leaves with the record.
+    pub fn vacate(&mut self, id: PaneId, view: View) -> Option<Pane> {
+        self.leaf_node(id)?;
+        let slot = self.panes.get_mut(id)?;
+        let stand_in = Pane {
+            view,
+            prev_view: None,
+            placement: Placement::Split,
+            area: slot.area,
+            index: slot.index,
+            jumplist: JumpList::default(),
+            change_landing: None,
+            diff_mode: false,
+            blame: false,
+            buffer_history: Vec::new(),
+            opener: None,
+        };
+        let mut vacated = std::mem::replace(slot, stand_in);
+
+        if self.widened == Some(id) {
+            self.unwiden();
+        }
+
+        vacated.opener = None;
+        vacated.area = Rect::default();
+        Some(vacated)
+    }
+
     /// Detaches the pane into stoatty aux window `window`, keeping it in the
     /// slotmap outside the split tree. Returns `false` when it is the last split
     /// pane or has no tree node.
@@ -2327,6 +2365,85 @@ mod tests {
         assert_eq!(
             (tree.focus(), tree.widened(), tree.split_pane_ids()),
             (opener, None, vec![first, opener]),
+        );
+    }
+
+    /// The only split pane of a layout gives up its record whole, and a
+    /// stand-in showing the given view takes the slot with no history, so the
+    /// layout and the focus stay. The pane is the split of a closed first
+    /// pane, so it holds an opener and a number that is neither 0 nor the
+    /// next one.
+    #[test]
+    fn vacate_swaps_the_record_and_keeps_the_slot() {
+        let mut tree = PaneTree::new(area());
+        let first = tree.focus();
+        let a = tree.split(Axis::Vertical);
+        tree.close(first);
+        let shown = tree.pane_mut(a);
+        shown.view = View::Label("moved".into());
+        shown.prev_view = Some(View::Label("covered".into()));
+        shown.diff_mode = true;
+        shown.blame = true;
+        shown.record_shown(BufferId::new(3));
+        let record = Pane {
+            opener: None,
+            area: Rect::default(),
+            ..tree.pane(a).clone()
+        };
+        let fresh = PaneTree::new(area());
+        let stand_in = Pane {
+            view: View::Label("stand-in".into()),
+            index: 1,
+            ..fresh.pane(fresh.focus()).clone()
+        };
+
+        let vacated = tree.vacate(a, View::Label("stand-in".into()));
+
+        assert_eq!(
+            (
+                format!("{vacated:?}"),
+                format!("{:?}", tree.pane(a)),
+                tree.focus(),
+                tree.split_pane_ids(),
+            ),
+            (
+                format!("{:?}", Some(record)),
+                format!("{stand_in:?}"),
+                a,
+                vec![a],
+            ),
+        );
+    }
+
+    /// A float holds no slot in the layout and an unknown id holds none, so
+    /// neither is vacated.
+    #[test]
+    fn vacate_refuses_a_float_and_an_unknown_id() {
+        let mut tree = PaneTree::new(area());
+        let float = tree.open_float(FloatSize::Medium);
+        let refused = [float, PaneId::default()].map(|id| {
+            tree.vacate(id, View::Label("x".into()))
+                .map(|pane| pane.index)
+        });
+
+        assert_eq!((refused, tree.float_ids()), ([None, None], vec![float]));
+    }
+
+    /// A vacated pane's widen ends with the view it widened, and the pane it
+    /// covered comes back.
+    #[test]
+    fn vacate_ends_a_widen_of_the_pane() {
+        let mut tree = PaneTree::new(area());
+        let a = tree.focus();
+        let b = tree.split(Axis::Vertical);
+        let natural = [tree.pane(a).area, tree.pane(b).area];
+        assert!(tree.widen(b), "the right pane widens");
+
+        tree.vacate(b, View::Label("stand-in".into()));
+
+        assert_eq!(
+            (tree.widened(), [tree.pane(a).area, tree.pane(b).area]),
+            (None, natural),
         );
     }
 
