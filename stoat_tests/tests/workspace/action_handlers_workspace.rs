@@ -17,10 +17,10 @@ use stoat::{
     dump::DumpId,
     host::{FakeTerminalHost, FakeTerminalSession, FsHost},
     input_view::{InputView, SubmitTarget},
-    pane::View,
+    pane::{DockPanel, DockSide, DockVisibility, FocusTarget, View},
     test_fixture::fake_term_session,
     test_harness::TestHarness,
-    window::MAIN_WINDOW,
+    window::{MAIN_WINDOW, MAIN_WINDOW_NAME},
     workspace::{
         LayoutSlot, Workspace, WorkspaceId, WorkspaceUid, persist,
         persist::{SaveGate, state_path_for},
@@ -1107,6 +1107,41 @@ fn a_switch_seats_the_focused_windows_layout_and_parks_the_session_left_on_main(
             stoat.workspaces[b].tabs[0].parked.is_some(),
         ),
         (LayoutSlot::Main, LayoutSlot::Window("w2".into()), w, true),
+    );
+}
+
+/// A switch into a session whose focus is on a main-window dock keeps that
+/// focus when the main window holds the focus, and returns it to the split
+/// layout when an Extended Window does.
+#[test]
+fn a_switch_keeps_a_dock_focus_only_in_the_dock_s_window() {
+    let focus_after_switch = |from_w2: bool| {
+        let mut harness = TestHarness::with_size(80, 24);
+        let w = harness.open_window("w2", 40, 10);
+        let first = harness.stoat.active_workspace;
+        let ws = harness.stoat.active_workspace_mut();
+        let dock = ws.docks.insert(DockPanel {
+            view: View::Label("dock".into()),
+            side: DockSide::Left,
+            visibility: DockVisibility::Open { width: 20 },
+            default_width: 20,
+            window: MAIN_WINDOW_NAME.into(),
+            area: Default::default(),
+        });
+        ws.focus = FocusTarget::Dock(dock);
+
+        stoat::action_handlers::dispatch(&mut harness.stoat, &stoat_action::NewWorkspace);
+        if from_w2 {
+            harness.stoat.focus_window(w);
+        }
+        switch_active_workspace(&mut harness.stoat, first);
+        (harness.stoat.active_workspace().focus, dock)
+    };
+
+    let [(from_w2, _), (from_main, dock)] = [true, false].map(focus_after_switch);
+    assert_eq!(
+        [from_w2, from_main],
+        [FocusTarget::SplitPane, FocusTarget::Dock(dock)],
     );
 }
 

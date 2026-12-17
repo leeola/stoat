@@ -936,6 +936,23 @@ impl Workspace {
         }
     }
 
+    /// Return a dock focus to the split layout when its dock is gone or stands
+    /// in a window other than the seated one.
+    ///
+    /// One focus target serves every window of the workspace, and the seated
+    /// window is the one that holds the focus. A focus left on a dock in another
+    /// window would send keys to a dock the focused window does not show.
+    pub fn fit_dock_focus_to_seat(&mut self) {
+        if let FocusTarget::Dock(id) = self.focus
+            && self
+                .docks
+                .get(id)
+                .is_none_or(|dock| dock.window != self.seat.window_name())
+        {
+            self.focus = FocusTarget::SplitPane;
+        }
+    }
+
     /// Move everything the workspace keeps under the window name `from` to
     /// the name `to`.
     ///

@@ -3758,15 +3758,7 @@ impl Stoat {
         self.seat_window(window);
 
         if moved {
-            let ws = self.active_workspace_mut();
-            if let FocusTarget::Dock(id) = ws.focus
-                && ws
-                    .docks
-                    .get(id)
-                    .is_none_or(|dock| dock.window != ws.seat.window_name())
-            {
-                ws.focus = FocusTarget::SplitPane;
-            }
+            self.active_workspace_mut().fit_dock_focus_to_seat();
         }
     }
 

@@ -130,6 +130,9 @@ pub fn close_workspace(stoat: &mut Stoat) -> UpdateEffect {
 /// is laid out at that window's size. A window it has no layout for takes one
 /// scratch pane. The workspace left is seated on its main layout.
 ///
+/// A dock focus in the entered workspace returns to the split layout when its
+/// dock is gone or stands in a window other than the one that holds the focus.
+///
 /// The language servers follow the switch. They close the documents of the
 /// workspace left and open the entered one's, through
 /// [`crate::lsp::session::mirror_workspace`].
@@ -149,7 +152,9 @@ pub fn switch_active_workspace(stoat: &mut Stoat, next: WorkspaceId) {
     stoat.active_workspace = next;
     stoat.active_workspace_mut().last_active = stoat.executor.system_now();
     let slot = stoat.seated_slot();
-    stoat.active_workspace_mut().seat_layout(slot, &executor);
+    let ws = stoat.active_workspace_mut();
+    ws.seat_layout(slot, &executor);
+    ws.fit_dock_focus_to_seat();
 
     let windows: Vec<WindowId> = stoat.windows.iter().map(|window| window.id).collect();
     for window in windows {
