@@ -1,6 +1,6 @@
 use crate::{
     apc_emit,
-    app::{Stoat, UpdateEffect, raise_detached_window},
+    app::{Stoat, UpdateEffect},
     buffer::BufferId,
     buffer_lifecycle,
     editor_state::EditorId,
@@ -880,7 +880,6 @@ pub(super) fn focus_pane_by_index(stoat: &mut Stoat, index: usize) {
         return;
     };
     stoat.active_workspace_mut().panes.set_focus(id);
-    raise_detached_window(stoat, id);
 }
 
 pub(super) fn toggle_dock(stoat: &mut Stoat, side: DockSide) -> UpdateEffect {

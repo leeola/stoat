@@ -9,14 +9,14 @@ use stoat::{
         emit_theme_default_colors, emit_zoom_capture, osc_default_colors, render_terminal_page,
         resident_pool_rects, subtract_rect, terminal_pool_panes,
     },
-    app::{ModalKind, Stoat, modal_split_share, modal_zoom_steps, raise_detached_window},
+    app::{ModalKind, Stoat, modal_split_share, modal_zoom_steps},
     badge::{Anchor as BadgeAnchor, Badge, BadgeSource, BadgeState},
     cursor_motion, debounce, diff_changes,
     display_map::{GutterNumbering, InlayKind},
     editor_state::{EditorId, ScrollGlide},
     editor_view,
     lsp::hover::HoverFrame,
-    pane::{FloatSize, Placement, View},
+    pane::{FloatSize, View},
     render::TypeScale,
     term_session::TermId,
     test_fixture::fake_term_session,
@@ -10243,18 +10243,12 @@ fn process_commands_go_to_the_main_window() {
     h.stoat.set_window_apc_tx(window_tx);
     let w2 = h.stoat.windows.open("w2".to_owned());
     h.stoat.apc_tx = h.stoat.apc_tx.take().map(|tx| tx.to(w2));
-    let pane = h.stoat.active_workspace().panes.focus();
 
     emit_reset_default_colors(&h.stoat);
     emit_config_reload(&h.stoat);
     emit_zoom_capture(&h.stoat, true);
     emit_font_step(&h.stoat, 1);
-    h.stoat
-        .active_workspace_mut()
-        .panes
-        .pane_mut(pane)
-        .placement = Placement::Window(5);
-    raise_detached_window(&h.stoat, pane);
+    h.stoat.raise_window(w2);
 
     let encoded = |encode: &dyn Fn(&mut Vec<u8>)| {
         let mut out = Vec::new();
@@ -10272,7 +10266,7 @@ fn process_commands_go_to_the_main_window() {
                 encoded(&command::encode_config_reload_into),
                 encoded(&|out| command::encode_zoom_capture_into(out, true, true)),
                 encoded(&|out| command::encode_font_step_into(out, 1)),
-                command::encode_window_focus(&command::WindowFocusCommand { window: 5 }),
+                command::encode_window_focus(&command::WindowFocusCommand { window: w2.0 }),
             ],
             Vec::new(),
         ),

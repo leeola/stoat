@@ -15,7 +15,7 @@ use std::{
 use stoat::{
     EventLoop,
     action_handlers::{self, pane},
-    app::{self, Stoat, UpdateEffect, WindowIpc},
+    app::{self, Stoat, UpdateEffect},
     buffer::BufferId,
     buffer_lifecycle,
     buffer_registry::ReadOnly,
@@ -46,15 +46,14 @@ use stoat::{
     test_harness::{self, TestHarness, editor},
 };
 use stoat_action::{
-    CycleDataView, FocusPane, GotoLastAccessed, NewTab, ShowDataView, ShowText, SplitRight,
-    TableCatalogDrop, TableDown, TableDropAccept, TableEditQuery, TableFocusCatalog,
-    TableFocusQuery, TableFormatQuery, TableRedoQuery, TableToggleLayout, TableUndoQuery,
-    TableView, ToggleDataView, ToggleFold,
+    CycleDataView, GotoLastAccessed, NewTab, ShowDataView, ShowText, SplitRight, TableCatalogDrop,
+    TableDown, TableDropAccept, TableEditQuery, TableFocusCatalog, TableFocusQuery,
+    TableFormatQuery, TableRedoQuery, TableToggleLayout, TableUndoQuery, TableView, ToggleDataView,
+    ToggleFold,
 };
 use stoat_config::{DataOpen, LineNumbers};
 use stoat_kit::shape::{self, RowTag, TreeRoot};
 use stoat_text::Point;
-use stoatty_protocol::window_ipc::{MouseButton as IpcMouseButton, MouseKind, WindowIpcEvent};
 
 /// Opens `text` as the file `name` in the focused pane and returns the editor
 /// that shows it, the one under the table when the file shows as a table.
@@ -2354,115 +2353,6 @@ fn a_press_on_the_head_closes_the_menu() {
         (table.focus, table.value_menu.clone()),
         (TableFocus::Grid, None)
     );
-}
-
-/// A press in an aux window closes the menu open in a primary pane, whose keys
-/// the press moves to the window's pane, and owes a repaint where that pane
-/// takes no action on the press.
-#[test]
-fn a_press_in_an_aux_window_closes_the_menu() {
-    let (mut h, _) = orders_text();
-    split_for_window(&mut h);
-    let window = detach_to_window(&mut h);
-    let editor = focused_editor(&h);
-    put_cursor(&mut h, orders_offset("\"gold\""));
-    h.type_keys("space v");
-    let opened = hosted_table(&h, editor).focus;
-    let effect = window_press(&mut h, window, IpcMouseButton::Middle, (3, 2), 0);
-    let table = hosted_table(&h, editor);
-
-    assert_eq!(
-        (opened, effect, table.focus, table.value_menu.clone()),
-        (
-            TableFocus::Menu,
-            UpdateEffect::Redraw,
-            TableFocus::Grid,
-            None
-        ),
-    );
-}
-
-/// An Alt press on the first order's tier in a detached text opens its Value
-/// Menu there, as one in the primary window does. A primary pane holds the
-/// focus before it, so the press reaches the text only through its window.
-///
-/// The detached pane keeps the size it had in the split, and its cells sit at
-/// the window's origin, so the press lands on the cell the split drew the
-/// tier in less the pane's corner. The window is 320 wide, so each half
-/// draws the tier.
-#[test]
-fn an_alt_press_in_an_aux_window_opens_its_menu() {
-    let mut h = TestHarness::with_size(320, 24);
-    open(&mut h, "orders.json", ORDERS_JSON);
-    split_for_window(&mut h);
-    let editor = focused_editor(&h);
-    let (column, row) = text_cell(&mut h, editor, "\"gold\"");
-    let corner = {
-        let panes = &h.stoat.active_workspace().panes;
-        panes.pane(panes.focus()).area
-    };
-    let window = detach_to_window(&mut h);
-    let cell = (column - corner.x, row - corner.y);
-    let effect = window_press(&mut h, window, IpcMouseButton::Left, cell, IPC_ALT);
-
-    assert_eq!(
-        (effect, pressed(&mut h, editor)),
-        (
-            UpdateEffect::Redraw,
-            (
-                Some(orders_offset("\"gold\"")),
-                Some("$[0].customer.tier".to_string()),
-                Some(TableFocus::Menu),
-                "normal".to_string(),
-            ),
-        ),
-    );
-}
-
-/// The bit of a window socket pointer event's modifiers that holds Alt.
-const IPC_ALT: u8 = 0x4;
-
-/// Splits `h`'s focused pane to the right with the stoatty window socket
-/// standing, and lays the split out, so the right pane, which holds the
-/// focus, can detach into a window.
-fn split_for_window(h: &mut TestHarness) {
-    h.stoat.window_ipc_connected = true;
-    h.type_action("SplitRight()");
-    h.settle();
-    let size = h.stoat.size();
-    h.stoat.active_workspace_mut().layout(size);
-}
-
-/// Detaches `h`'s focused pane into aux window 9, where its cells sit at the
-/// window's origin, gives the first primary pane the focus, and answers the
-/// window.
-fn detach_to_window(h: &mut TestHarness) -> u32 {
-    let ws = h.stoat.active_workspace_mut();
-    let pane = ws.panes.focus();
-    let area = ws.panes.pane(pane).area;
-    assert!(ws.panes.detach(pane, 9));
-    ws.panes.pane_mut(pane).area = Rect::new(0, 0, area.width, area.height);
-    action_handlers::dispatch(&mut h.stoat, &FocusPane { index: 1 });
-    9
-}
-
-/// A press of `button` at cell `(col, row)` of aux window `window`, with the
-/// socket's modifier bits `mods`, and the effect the press answers.
-fn window_press(
-    h: &mut TestHarness,
-    window: u32,
-    button: IpcMouseButton,
-    (col, row): (u16, u16),
-    mods: u8,
-) -> UpdateEffect {
-    h.stoat
-        .handle_window_ipc(WindowIpc::Event(WindowIpcEvent::Mouse {
-            window,
-            kind: MouseKind::Press(button),
-            col,
-            row,
-            mods,
-        }))
 }
 
 /// A reshaped array of more than 200 items draws none of its list tail's

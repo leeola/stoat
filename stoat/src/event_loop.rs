@@ -31,7 +31,7 @@ use crate::{
     },
     minimap::emit::{self},
     mouse::{self, mouse_event_kind},
-    pane::{FocusTarget, PaneId, PaneTree, Placement, View},
+    pane::{FocusTarget, View},
     pane_cache::Hold,
     pending_chord::SurroundReplaceStage,
     render::BlankedBuffer,
@@ -97,15 +97,10 @@ pub trait EventLoop {
     /// The main window's size, cell and scale, and its buttons other than the
     /// side buttons, arrive in the terminal's own stream, so those reports
     /// from the main window are not read. The main window never closes. A
-    /// focus report for the main window also returns the focus from a
-    /// detached pane to the split layout. A zero cell or scale in a size
-    /// report reads as none stated.
+    /// zero cell or scale in a size report reads as none stated.
     ///
-    /// A report that names any other window acts on the detached pane bound
-    /// to it, which stands in the main layout, and does nothing when no pane
-    /// is bound, which absorbs a report that races a reattach. Its focus
-    /// report moves the focus to the main window and onto that pane. Its pool
-    /// reports are dropped, since a detached pane's window draws no pool.
+    /// A report for a window the registry does not hold changes nothing,
+    /// which absorbs a report that races the window's close.
     fn handle_window_ipc(&mut self, message: WindowIpc) -> UpdateEffect;
 
     /// Route a pointer event that arrived over the window socket from window
@@ -113,12 +108,8 @@ pub trait EventLoop {
     ///
     /// A window of the registry runs the grid hit-test in its own coordinates,
     /// under its own seat. From the main window only the side buttons are
-    /// read, since its other buttons arrive in the terminal's own stream.
-    ///
-    /// Any other id is a detached pane's window, whose one pane takes the
-    /// event with no hit-test, so a click there cannot land on a main pane
-    /// whose rect overlaps. `col`/`row` are window-relative, which equal
-    /// pane-relative coordinates since a detached pane's area sits at (0, 0).
+    /// read, since its other buttons arrive in the terminal's own stream. An
+    /// event from a window the registry does not hold changes nothing.
     fn handle_aux_mouse(
         &mut self,
         window: u32,
@@ -389,153 +380,117 @@ impl EventLoop for Stoat {
             WindowIpc::Event(event) => event,
         };
 
-        // A pool's pointer runs the pane-apply path that a terminal report runs,
-        // and the pane-tree borrow below leaves that path unreachable.
-        if let WindowIpcEvent::PoolMouse {
-            window,
-            pool,
-            kind,
-            col,
-            row,
-            cell_col,
-            cell_row,
-            mods,
-        } = event
-        {
-            // A pool id is the index of the pane it draws, and indexes restart in
-            // every layout, so only the window that holds the pool can read it.
-            // A detached pane's window draws no pool.
-            if self.windows.get(WindowId(window)).is_none() {
-                return UpdateEffect::None;
-            }
-            return handle_pool_mouse(
-                self,
-                WindowId(window),
+        match event {
+            WindowIpcEvent::PoolMouse {
+                window,
                 pool,
                 kind,
-                (col, row),
-                (cell_col, cell_row),
+                col,
+                row,
+                cell_col,
+                cell_row,
                 mods,
-            );
-        }
-
-        // A pointer event runs the full pane-apply path, which borrows self more
-        // broadly than the pane-only lifecycle arms below can while holding the
-        // pane-tree borrow.
-        if let WindowIpcEvent::Mouse {
-            window,
-            kind,
-            col,
-            row,
-            mods,
-        } = event
-        {
-            let source = PressSource::Window {
+            } => {
+                // A pool id is the index of the pane it draws, and indexes
+                // restart in every layout, so only the window that holds the
+                // pool can read it.
+                if self.windows.get(WindowId(window)).is_none() {
+                    return UpdateEffect::None;
+                }
+                handle_pool_mouse(
+                    self,
+                    WindowId(window),
+                    pool,
+                    kind,
+                    (col, row),
+                    (cell_col, cell_row),
+                    mods,
+                )
+            },
+            WindowIpcEvent::Mouse {
                 window,
                 kind,
                 col,
                 row,
                 mods,
-            };
-            // A press moves the focus before it is noted, so its double-click
-            // pair and its repeat start in the window it focused.
-            if let MouseKind::Press(_) = kind
-                && let Some(focus) = socket_pointer_window(self, window)
-            {
-                move_window_focus(self, focus);
-            }
-            button_repeat::note_press(self, source);
-            double_click::note_press(self, source);
-            let effect = self.handle_aux_mouse(window, kind, col, row, mods);
-            self.double_press = None;
-            return effect;
-        }
-
-        // A terminal predating the delivery mode reads the claim as the
-        // socket-mode one it has always understood and forwards the press here,
-        // so this is how the same claim is honored by an older host.
-        //
-        // Routing a zoom step reads the open modal and the zoom ledger, neither
-        // of which the pane-tree borrow below leaves reachable.
-        if let WindowIpcEvent::Zoom { delta, .. } = event {
-            return handle_zoom_step(self, delta);
-        }
-
-        // Precision wheel travel routes through the same surfaces a notch does,
-        // and both reads borrow more of self than the pane-tree borrow below
-        // leaves reachable.
-        if let WindowIpcEvent::Wheel {
-            window,
-            col,
-            row,
-            mods,
-            lines,
-        } = event
-        {
-            return handle_window_wheel(self, window, col, row, mods, lines);
-        }
-
-        // The diff chords read the focused view, which the pane-tree borrow
-        // below leaves unreachable for the same reason.
-        if let WindowIpcEvent::Chord { ch, .. } = event {
-            return handle_chord(self, ch);
-        }
-
-        // A grid lands beside the pane tree it is looked up through, which the
-        // pane-tree borrow below leaves unreachable.
-        if let WindowIpcEvent::PoolSized {
-            window,
-            pool,
-            cols,
-            rows,
-        } = event
-        {
-            // A pool id is the index of the pane it draws, and indexes restart in
-            // every layout, so the report sizes the terminal of the window that
-            // holds the pool. The handler moves no focus, so `in_window` serves
-            // the focused window too. A detached pane's window draws no pool.
-            let id = WindowId(window);
-            return match self.windows.get(id).is_some() {
-                true => self.in_window(id, |stoat| stoat.handle_pool_sized(pool, cols, rows)),
+            } => {
+                let source = PressSource::Window {
+                    window,
+                    kind,
+                    col,
+                    row,
+                    mods,
+                };
+                // A press moves the focus before it is noted, so its double-click
+                // pair and its repeat start in the window it focused.
+                let id = WindowId(window);
+                if let MouseKind::Press(_) = kind
+                    && self.windows.get(id).is_some()
+                {
+                    move_window_focus(self, id);
+                }
+                button_repeat::note_press(self, source);
+                double_click::note_press(self, source);
+                let effect = self.handle_aux_mouse(window, kind, col, row, mods);
+                self.double_press = None;
+                effect
+            },
+            // A terminal predating the delivery mode reads the claim as the
+            // socket-mode one it has always understood and forwards the press
+            // here, so this is how the same claim is honored by an older host.
+            WindowIpcEvent::Zoom { delta, .. } => handle_zoom_step(self, delta),
+            WindowIpcEvent::Wheel {
+                window,
+                col,
+                row,
+                mods,
+                lines,
+            } => handle_window_wheel(self, window, col, row, mods, lines),
+            WindowIpcEvent::Chord { ch, .. } => handle_chord(self, ch),
+            WindowIpcEvent::PoolSized {
+                window,
+                pool,
+                cols,
+                rows,
+            } => {
+                // A pool id is the index of the pane it draws, and indexes restart
+                // in every layout, so the report sizes the terminal of the window
+                // that holds the pool. The handler moves no focus, so `in_window`
+                // serves the focused window too.
+                let id = WindowId(window);
+                match self.windows.get(id).is_some() {
+                    true => self.in_window(id, |stoat| stoat.handle_pool_sized(pool, cols, rows)),
+                    false => UpdateEffect::None,
+                }
+            },
+            WindowIpcEvent::Closed { window } => match self.close_window(WindowId(window)) {
+                true => UpdateEffect::Redraw,
                 false => UpdateEffect::None,
-            };
-        }
-
-        // A window of the registry closes here. Any other id is a detached pane's
-        // window, which the arms below serve.
-        if let WindowIpcEvent::Closed { window } = event
-            && self.close_window(WindowId(window))
-        {
-            return UpdateEffect::Redraw;
-        }
-
-        // A detached pane's window is not in the registry. Its pane stands in the
-        // main layout, so its focus is the main window's.
-        if let WindowIpcEvent::Focused { window } = event {
-            let id = WindowId(window);
-            match self.windows.get(id).is_some() {
-                true => move_window_focus(self, id),
-                false => move_window_focus(self, MAIN_WINDOW),
-            }
-        }
-
-        // An aux window's own resize drag moves its pane's rectangle the way the
-        // terminal's does, and the pools it feeds are the same pools. A window of
-        // the registry takes the report whole. Any other id is a detached pane's
-        // window, which the arms below serve. The main window's size, cell and
-        // scale arrive in the terminal's own stream, and two sources for one
-        // value would race.
-        if let WindowIpcEvent::Resized {
-            window,
-            cols,
-            rows,
-            cell,
-            scale,
-        } = event
-        {
-            debounce::arm_pool_settle(self);
-            let id = WindowId(window);
-            if id != MAIN_WINDOW && self.windows.get(id).is_some() {
+            },
+            WindowIpcEvent::Focused { window } => {
+                let id = WindowId(window);
+                if self.windows.get(id).is_none() {
+                    return UpdateEffect::None;
+                }
+                move_window_focus(self, id);
+                UpdateEffect::Redraw
+            },
+            // A window's resize drag moves the pools it shows the way the
+            // terminal's does, so it holds their fills back the same way. The
+            // main window's size, cell and scale arrive in the terminal's own
+            // stream, and two sources for one value would race.
+            WindowIpcEvent::Resized {
+                window,
+                cols,
+                rows,
+                cell,
+                scale,
+            } => {
+                let id = WindowId(window);
+                if id == MAIN_WINDOW || self.windows.get(id).is_none() {
+                    return UpdateEffect::None;
+                }
+                debounce::arm_pool_settle(self);
                 self.in_window(id, |stoat| {
                     stoat.surface.size = Rect::new(0, 0, cols, rows);
                     stoat.surface.cell_pixels =
@@ -546,56 +501,9 @@ impl EventLoop for Stoat {
                     let size = stoat.layout_size();
                     stoat.active_workspace_mut().layout(size);
                 });
-                return UpdateEffect::Redraw;
-            }
+                UpdateEffect::Redraw
+            },
         }
-
-        // Every detached pane stands in the main layout, whichever window is
-        // seated, and no arm below moves the focus between windows.
-        self.in_window(MAIN_WINDOW, |stoat| {
-            let panes = &mut stoat.active_workspace_mut().panes;
-            match event {
-                WindowIpcEvent::Focused { window: 0 } => {
-                    let focused = panes.focus();
-                    if matches!(panes.pane(focused).placement, Placement::Window(_))
-                        && let Some(target) = panes.last_split_focus()
-                    {
-                        panes.set_focus(target);
-                    }
-                },
-                WindowIpcEvent::Focused { window } => {
-                    if let Some(id) = pane_for_window(panes, window) {
-                        panes.set_focus(id);
-                    }
-                },
-                // The window's last row is its status row, so the pane takes the
-                // rows above it.
-                WindowIpcEvent::Resized {
-                    window, cols, rows, ..
-                } => {
-                    if let Some(id) = pane_for_window(panes, window) {
-                        panes.pane_mut(id).area = Rect::new(0, 0, cols, rows.saturating_sub(1));
-                    }
-                },
-                WindowIpcEvent::Closed { window } => {
-                    if let Some(id) = pane_for_window(panes, window) {
-                        panes.attach(id);
-                    }
-                },
-                WindowIpcEvent::Mouse { .. } => unreachable!("mouse events return above"),
-                WindowIpcEvent::Zoom { .. } => unreachable!("zoom events return above"),
-                // Only `6`, `7`, `8`, `9` and `0` are spoken for, and each returns
-                // above. Another digit is a chord the terminal forwarded on the
-                // claim and nothing here answers.
-                WindowIpcEvent::Chord { .. } => return UpdateEffect::None,
-                WindowIpcEvent::Wheel { .. } => unreachable!("wheel events return above"),
-                WindowIpcEvent::PoolSized { .. } => unreachable!("pool sizes return above"),
-                WindowIpcEvent::PoolMouse { .. } => {
-                    unreachable!("pool pointer events return above")
-                },
-            }
-            UpdateEffect::Redraw
-        })
     }
 
     fn handle_aux_mouse(
@@ -607,69 +515,30 @@ impl EventLoop for Stoat {
         mods: u8,
     ) -> UpdateEffect {
         let id = WindowId(window);
-        if self.windows.get(id).is_some() {
-            return in_pointer_window(self, id, |stoat| {
-                if let Some(effect) = handle_side_buttons(stoat, 0, kind, mods) {
-                    return effect;
-                }
-                if id == MAIN_WINDOW {
-                    return UpdateEffect::None;
-                }
-                let Some(kind) = mouse_event_kind(kind) else {
-                    return UpdateEffect::None;
-                };
-                route_seated_mouse(
-                    stoat,
-                    MouseEvent {
-                        kind,
-                        column: col,
-                        row,
-                        modifiers: ipc_modifiers(mods),
-                    },
-                )
-            });
-        }
-
-        let Some(pane_id) = self.in_window(MAIN_WINDOW, |stoat| {
-            pane_for_window(&stoat.active_workspace().panes, window)
-        }) else {
+        if self.windows.get(id).is_none() {
             return UpdateEffect::None;
-        };
-
-        // A wheel scrolls the window's pane without focusing it, as the primary
-        // wheel scrolls the pane under the cursor rather than the focused one.
-        if matches!(kind, MouseKind::WheelUp | MouseKind::WheelDown) {
-            return self.in_window(MAIN_WINDOW, |stoat| {
-                let (view, area) = {
-                    let pane = stoat.active_workspace().panes.pane(pane_id);
-                    (pane.view.clone(), pane.area)
-                };
-                let lines = match matches!(kind, MouseKind::WheelDown) {
-                    true => 1.0,
-                    false => -1.0,
-                };
-                mouse::scroll_view_at(stoat, view, area, lines)
-            });
         }
 
-        move_window_focus(self, MAIN_WINDOW);
-        if let Some(effect) = handle_side_buttons(self, window, kind, mods) {
-            return effect;
-        }
-
-        let Some(kind) = mouse_event_kind(kind) else {
-            return UpdateEffect::None;
-        };
-
-        // A press closes an open Value Menu in the pane it moves the focus off,
-        // as a press in the primary window does.
-        let value_menu_closed = matches!(kind, MouseEventKind::Down(_))
-            && action_handlers::table::dismiss_value_menu(self);
-        self.active_workspace_mut().panes.set_focus(pane_id);
-        match mouse::apply_focused_pane_mouse(self, kind, ipc_modifiers(mods), col, row) {
-            UpdateEffect::None if value_menu_closed => UpdateEffect::Redraw,
-            effect => effect,
-        }
+        in_pointer_window(self, id, |stoat| {
+            if let Some(effect) = handle_side_buttons(stoat, kind, mods) {
+                return effect;
+            }
+            if id == MAIN_WINDOW {
+                return UpdateEffect::None;
+            }
+            let Some(kind) = mouse_event_kind(kind) else {
+                return UpdateEffect::None;
+            };
+            route_seated_mouse(
+                stoat,
+                MouseEvent {
+                    kind,
+                    column: col,
+                    row,
+                    modifiers: ipc_modifiers(mods),
+                },
+            )
+        })
     }
 
     fn open_file(&mut self, path: &Path) {
@@ -2691,8 +2560,8 @@ fn move_window_focus(stoat: &mut Stoat, window: WindowId) {
 ///
 /// A window of the registry runs the same routing a notch takes, under its
 /// own seat, so a binding, a modal, a popup, and a pane each answer the way
-/// they do for a notch. Any other id is a detached pane's window, which
-/// scrolls the pane it holds without focusing it, as its notch path does.
+/// they do for a notch. Travel from a window the registry does not hold
+/// changes nothing.
 fn handle_window_wheel(
     stoat: &mut Stoat,
     window: u32,
@@ -2702,30 +2571,21 @@ fn handle_window_wheel(
     lines: f32,
 ) -> UpdateEffect {
     let id = WindowId(window);
-    if stoat.windows.get(id).is_some() {
-        let mouse = MouseEvent {
-            kind: match lines >= 0.0 {
-                true => MouseEventKind::ScrollDown,
-                false => MouseEventKind::ScrollUp,
-            },
-            column: col,
-            row,
-            modifiers: ipc_modifiers(mods),
-        };
-        return in_pointer_window(stoat, id, |stoat| {
-            mouse::handle_mouse_scroll(stoat, mouse, lines)
-        });
+    if stoat.windows.get(id).is_none() {
+        return UpdateEffect::None;
     }
 
-    stoat.in_window(MAIN_WINDOW, |stoat| {
-        let Some(pane_id) = pane_for_window(&stoat.active_workspace().panes, window) else {
-            return UpdateEffect::None;
-        };
-        let (view, area) = {
-            let pane = stoat.active_workspace().panes.pane(pane_id);
-            (pane.view.clone(), pane.area)
-        };
-        mouse::scroll_view_at(stoat, view, area, lines)
+    let mouse = MouseEvent {
+        kind: match lines >= 0.0 {
+            true => MouseEventKind::ScrollDown,
+            false => MouseEventKind::ScrollUp,
+        },
+        column: col,
+        row,
+        modifiers: ipc_modifiers(mods),
+    };
+    in_pointer_window(stoat, id, |stoat| {
+        mouse::handle_mouse_scroll(stoat, mouse, lines)
     })
 }
 
@@ -2816,20 +2676,12 @@ fn handle_zoom_step(stoat: &mut Stoat, delta: i32) -> UpdateEffect {
 /// under a pin instead of releasing it.
 ///
 /// These buttons reach stoat only over the window socket, since no in-band
-/// terminal encoding carries them, so this runs before the window's pane
-/// binding is resolved. A window of the registry passes `0` and has no
-/// binding of its own, so its presses act on whatever pane holds the focus
-/// under its seat. A detached pane's window focuses its pane first, as its
-/// other gestures do.
+/// terminal encoding carries them. A press acts on whatever pane holds the
+/// focus under the seat of the window it came from.
 ///
 /// Handling every gesture of both buttons here is what keeps them away from
 /// [`mouse_event_kind`], which has no crossterm button to map them onto.
-fn handle_side_buttons(
-    stoat: &mut Stoat,
-    window: u32,
-    kind: MouseKind,
-    mods: u8,
-) -> Option<UpdateEffect> {
+fn handle_side_buttons(stoat: &mut Stoat, kind: MouseKind, mods: u8) -> Option<UpdateEffect> {
     let button = match kind {
         MouseKind::Press(IpcMouseButton::Back) => SideButton::Back,
         MouseKind::Press(IpcMouseButton::Forward) => SideButton::Forward,
@@ -2839,12 +2691,6 @@ fn handle_side_buttons(
         },
         _ => return None,
     };
-
-    if window != 0
-        && let Some(pane_id) = pane_for_window(&stoat.active_workspace().panes, window)
-    {
-        stoat.active_workspace_mut().panes.set_focus(pane_id);
-    }
 
     let bound = {
         let state = StoatKeymapState::from_stoat(stoat);
@@ -3618,33 +3464,6 @@ fn ipc_modifiers(mods: u8) -> KeyModifiers {
         }
     }
     out
-}
-
-/// The detached pane bound to aux window `window`, or `None` when none is.
-fn pane_for_window(panes: &PaneTree, window: u32) -> Option<PaneId> {
-    panes
-        .windowed_panes()
-        .into_iter()
-        .find(|(_, w)| *w == window)
-        .map(|(id, _)| id)
-}
-
-/// The window of the registry that a pointer event from socket window
-/// `window` acts in, or `None` for an id that is neither a window of the
-/// registry nor a detached pane's window.
-///
-/// A detached pane's window acts in the main window, whose layout holds the
-/// pane.
-fn socket_pointer_window(stoat: &mut Stoat, window: u32) -> Option<WindowId> {
-    let id = WindowId(window);
-    if stoat.windows.get(id).is_some() {
-        return Some(id);
-    }
-    stoat
-        .in_window(MAIN_WINDOW, |stoat| {
-            pane_for_window(&stoat.active_workspace().panes, window)
-        })
-        .map(|_| MAIN_WINDOW)
 }
 
 #[cfg(test)]

@@ -5830,9 +5830,8 @@ impl Stoat {
     /// Move focus to `at`, and switch to its tab when the tab is parked.
     /// Returns whether focus moved.
     ///
-    /// A detached pane that takes focus comes to the front. A pane of an
-    /// Extended Window's layout takes the focus in that window, and the window
-    /// comes to the front.
+    /// A pane of an Extended Window's layout takes the focus in that window,
+    /// and the window comes to the front.
     ///
     /// Returns `false` for the place focus already sits, a closed pane, a
     /// dropped dock, or a tab or a window that is gone.
@@ -5853,7 +5852,6 @@ impl Stoat {
                 }
                 ws.panes.set_focus(pane);
                 ws.focus = FocusTarget::SplitPane;
-                raise_detached_window(self, pane);
                 true
             },
             ViewLocation::Pane { tab, pane } => {
@@ -5873,9 +5871,6 @@ impl Stoat {
                 ws.layout(size);
                 ws.panes.set_focus(pane);
                 ws.focus = FocusTarget::SplitPane;
-                // A parked tab's detached windows are closed. The next frame
-                // opens them again, and stoatty opens a window focused, so a
-                // raise sent now finds no window to raise.
                 true
             },
             ViewLocation::Window { window, pane } => {
@@ -8023,22 +8018,6 @@ pub fn tick_animation(stoat: &mut Stoat, dt: f32) -> bool {
 #[cfg(any(test, feature = "test-support"))]
 pub fn animating(stoat: &Stoat) -> bool {
     stoat.is_animating()
-}
-
-/// Raise the OS window of `pane` when the pane is detached into one.
-///
-/// Keys route by the focused pane. Without the raise, a detached pane that
-/// takes focus behind other windows takes keys out of the user's sight.
-pub fn raise_detached_window(stoat: &Stoat, pane: PaneId) {
-    if let Placement::Window(window) = &stoat.active_workspace().panes.pane(pane).placement
-        && let Some(tx) = &stoat.apc_tx
-    {
-        let _ =
-            tx.to(MAIN_WINDOW)
-                .send(command::encode_window_focus(&command::WindowFocusCommand {
-                    window: *window,
-                }));
-    }
 }
 
 #[cfg(test)]
