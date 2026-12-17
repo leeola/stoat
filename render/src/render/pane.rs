@@ -1685,6 +1685,23 @@ pub(crate) fn render_pane_dividers(
     }
 }
 
+/// Draw the hairline in the free column left of `column`, a window's global
+/// column.
+///
+/// The flush layout draws it where islands leave a gap, so the column reads
+/// apart from the session area as a split pane reads apart from its neighbor.
+/// It keeps the inactive border style, since it borders the whole session area
+/// and the whole column rather than one pane.
+pub(crate) fn render_column_rule(
+    column: Rect,
+    theme: &stoat_state::theme::Theme,
+    buf: &mut Buffer,
+    scene: &mut ApcScene,
+) {
+    let style = theme.get(stoat_state::theme::scope::UI_BORDER_INACTIVE);
+    chrome::vline(buf, column.x - 1, column.y, column.height, style, scene);
+}
+
 /// Paint `status`, the status of `pane`, into its status row.
 ///
 /// The row changes with every cursor move, so the caller opens a lane of its

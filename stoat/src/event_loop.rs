@@ -369,6 +369,11 @@ pub trait EventLoop {
     /// buffer is resized and blanked here first and drops its holds, so both
     /// paint byte-identically to a fresh buffer.
     ///
+    /// A window that shows a global column paints it first, inside
+    /// [`Stoat::in_global`], and its session after it, so every modal covers
+    /// the column. Its buffer is blanked here and drops its holds whatever
+    /// `blanked` holds, and the captures it answers are the session's.
+    ///
     /// Blanking to the theme rather than to Reset is what keeps the ambient
     /// screen following `:theme`. The terminal resolves a cell that reaches it
     /// at Reset against its own theme instead.
@@ -2375,8 +2380,12 @@ impl EventLoop for Stoat {
         let blank = crate::render::themed_blank(&self.theme);
         let (blanked, holds) = blanked.unzip();
         // Checked before the resize, which pads a grown buffer with
-        // `Cell::EMPTY` rather than the blank.
-        let prefilled = buf.area == self.size() && blanked == Some(&blank);
+        // `Cell::EMPTY` rather than the blank. The session pass blanks stale
+        // holds after the global column has painted, so a window with a column
+        // starts from a blank buffer.
+        let prefilled = buf.area == self.size()
+            && blanked == Some(&blank)
+            && self.global_column_rect().is_none();
         buf.resize(self.size());
         let holds = match prefilled {
             true => holds.unwrap_or_default(),
@@ -2417,6 +2426,11 @@ impl EventLoop for Stoat {
         scene.set_pixel_rows(self.pixel_rows().map(|rows| (rows.cell, rows.scale)));
         let mut undercurls = std::mem::take(&mut self.surface.pending_undercurls);
         undercurls.begin();
+        // The column paints first, so the session pass's modals and popups
+        // cover it.
+        self.in_global(|stoat| {
+            crate::render::frame(stoat, buf, &mut scene, &mut undercurls, Vec::new());
+        });
         let painted = crate::render::frame(self, buf, &mut scene, &mut undercurls, holds);
         self.surface.apc_scene = scene;
         self.surface.pending_undercurls = undercurls;

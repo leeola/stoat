@@ -2167,12 +2167,7 @@ fn a_modal_scrim_lays_only_in_the_focused_window() {
 fn a_window_without_the_focus_marks_no_dock_focused() {
     let (mut h, w) = harness_with_w2(Rect::new(0, 0, 80, 24));
     h.stoat.stoatty = false;
-    let (config, _) = stoat_config::parse(
-        r##"theme t { ui.border.focused.fg = "#aabbcc"; ui.border.inactive.fg = "#556677"; }"##,
-    );
-    let theme = stoat::theme::Theme::from_config(&config.expect("the theme parses"), "t")
-        .expect("the theme builds");
-    h.stoat.theme = Arc::new(theme);
+    h.stoat.theme = two_border_theme();
     let ws = h.stoat.active_workspace_mut();
     let dock = ws.docks.insert(DockPanel {
         view: View::Label("dock".into()),
@@ -2196,6 +2191,17 @@ fn a_window_without_the_focus_marks_no_dock_focused() {
         (unfocused, corner_fg(&mut h)),
         (Color::Rgb(0x55, 0x66, 0x77), Color::Rgb(0xaa, 0xbb, 0xcc))
     );
+}
+
+/// A theme whose focused border inks `#aabbcc` and whose inactive border inks
+/// `#556677`, so a test reads a focus mark off one border cell.
+fn two_border_theme() -> Arc<stoat::theme::Theme> {
+    let (config, _) = stoat_config::parse(
+        r##"theme t { ui.border.focused.fg = "#aabbcc"; ui.border.inactive.fg = "#556677"; }"##,
+    );
+    let theme = stoat::theme::Theme::from_config(&config.expect("the theme parses"), "t")
+        .expect("the theme builds");
+    Arc::new(theme)
 }
 
 /// Each Extended Window paints at its own terminal's size from its own seat,
@@ -22322,9 +22328,315 @@ fn the_single_band_stands_left_of_the_global_column() {
     );
 }
 
+/// The global column paints right of the session area, past a hairline in the
+/// free column between them, which a plain terminal draws as glyphs.
+#[test]
+fn the_global_column_paints_right_of_the_session_area() {
+    let mut h = column_beside_a_file();
+    h.stoat.stoatty = false;
+
+    let buf = painted(&mut h);
+    assert_eq!(
+        (
+            row_text(&buf, 0, 41..80).contains("pinned"),
+            row_text(&buf, 0, 0..40).contains("pinned"),
+            buf[(40, 0)].symbol(),
+            row_text(&buf, 0, 0..40).contains("alpha"),
+        ),
+        (true, false, "\u{2502}", true),
+        "the global column should paint right of the session area",
+    );
+}
+
+/// The session pass paints after the column, so a modal covers the column with
+/// the box it paints without one, and the paint leaves no scope open.
+#[test]
+fn a_modal_covers_the_global_column() {
+    let mut h = column_beside_a_file();
+    let pane = global_pane_of_main(&h);
+    let before = painted(&mut h);
+    action_handlers::dispatch(&mut h.stoat, &stoat_action::OpenCommandPalette);
+    let after = painted(&mut h);
+    let panels = scene_panels(&h);
+
+    h.stoat.remove_global_pane(MAIN_WINDOW, pane);
+    painted(&mut h);
+    let column = |buf: &Buffer| {
+        (0..24)
+            .flat_map(|y| (41..80).map(move |x| (x, y)))
+            .map(|at| buf[at].clone())
+            .collect::<Vec<Cell>>()
+    };
+    assert_eq!(
+        (
+            column(&before) != column(&after),
+            (0..24).any(|y| row_text(&after, y, 41..80).contains("commands")),
+            panels == scene_panels(&h),
+            h.stoat.global_scope,
+        ),
+        (true, true, true, None),
+        "a modal should cover the global column",
+    );
+}
+
+/// One focus mark serves both passes, the session's while a session pane holds
+/// the focus and the column's while a Global Pane holds it.
+#[test]
+fn only_the_pass_that_owns_the_focus_marks_a_pane_focused() {
+    let mut h = column_beside_a_file();
+    let mut marks = Vec::new();
+    for global_focus in [false, true] {
+        h.stoat.global_focus = global_focus;
+        marks.push((
+            h.stoat.pane_focus_here(),
+            h.stoat.in_global(|stoat| stoat.pane_focus_here()),
+        ));
+    }
+
+    assert_eq!(
+        marks,
+        [(true, Some(false)), (false, Some(true))],
+        "only the pass that owns the focus should mark a pane focused",
+    );
+}
+
+/// The pass that owns the focus paints its pane in full and the other pass
+/// paints faded, so a Global Pane that takes the focus swaps the two inks.
+#[test]
+fn the_focus_mark_follows_the_pass_that_owns_the_focus() {
+    let mut h = column_beside_a_file();
+    let mut inks = Vec::new();
+    for global_focus in [false, true] {
+        h.stoat.global_focus = global_focus;
+        let buf = painted(&mut h);
+        inks.push((buf[(0, 22)].fg, buf[(41, 22)].fg));
+    }
+
+    let (session, column) = inks[0];
+    assert_eq!(
+        (session != column, inks[1]),
+        (true, (column, session)),
+        "the focus mark should follow the pass that owns the focus",
+    );
+}
+
+/// A buffer held from a frame before the column appeared still shows the
+/// column, since its stale holds are never blanked over the column.
+#[test]
+fn a_frame_held_from_before_the_column_shows_the_column() {
+    let mut h = stoat::test_harness::TestHarness::with_size(80, 24);
+    let file = h.write_file("a.txt", "alpha\n");
+    h.open_file(&file);
+    let (buf, holds) = paint_held(&mut h);
+    let held = holds.len();
+    pin_a_global_pane(&mut h);
+
+    let restored = paint_restored(&mut h, buf, holds);
+    assert_eq!(
+        (held, row_text(&restored, 0, 41..80).contains("pinned")),
+        (1, true),
+        "a held frame should show the column",
+    );
+}
+
+/// The tab bar shows the session's tabs, so the spans a press resolves against
+/// and the runs the bar sends are the same with a Global Pane as without one.
+#[test]
+fn the_global_pass_leaves_the_tab_bar_spans_alone() {
+    let mut h = column_beside_a_file();
+    let pane = global_pane_of_main(&h);
+    action_handlers::dispatch(&mut h.stoat, &stoat_action::NewTab);
+    painted(&mut h);
+    let with_column = (
+        h.stoat.surface.tab_bar_spans.clone(),
+        scene_row_texts(&h, 0),
+    );
+
+    h.stoat.remove_global_pane(MAIN_WINDOW, pane);
+    painted(&mut h);
+    let without_column = (
+        h.stoat.surface.tab_bar_spans.clone(),
+        scene_row_texts(&h, 0),
+    );
+    assert_eq!(
+        (with_column.0.len(), with_column == without_column),
+        (2, true),
+        "the global pass should leave the tab bar spans alone",
+    );
+}
+
+/// A session dock that holds the workspace focus paints unfocused while a
+/// Global Pane holds the process's one focus.
+#[test]
+fn a_global_pane_with_the_focus_leaves_the_dock_unfocused() {
+    let mut h = stoat::test_harness::TestHarness::with_size(80, 24);
+    h.stoat.stoatty = false;
+    h.stoat.theme = two_border_theme();
+    pin_a_global_pane(&mut h);
+    let ws = h.stoat.active_workspace_mut();
+    let dock = ws.docks.insert(DockPanel {
+        view: View::Label("dock".into()),
+        side: DockSide::Right,
+        visibility: DockVisibility::Open { width: 20 },
+        default_width: 20,
+        window: MAIN_WINDOW_NAME.to_owned(),
+        area: Rect::default(),
+    });
+    ws.focus = FocusTarget::Dock(dock);
+    let corner_fg = |h: &mut stoat::test_harness::TestHarness| {
+        let buf = painted(h);
+        let area = h.stoat.active_workspace().docks[dock].area;
+        buf[(area.x, area.y)].fg
+    };
+    let session_focus = corner_fg(&mut h);
+    h.stoat.global_focus = true;
+
+    assert_eq!(
+        (session_focus, corner_fg(&mut h)),
+        (Color::Rgb(0xaa, 0xbb, 0xcc), Color::Rgb(0x55, 0x66, 0x77)),
+        "a dock should paint unfocused while a Global Pane holds the focus",
+    );
+}
+
+/// Under islands the band beside a global column stands as one island, since
+/// the global pass neither stamps nor paints the session's band.
+#[test]
+fn under_islands_the_band_beside_a_global_column_paints_once() {
+    let mut h = stoat::test_harness::TestHarness::default();
+    h.stoat.settings.editor_minimap = Some(MinimapMode::Single);
+    h.stoat.stoatty_protocol = BACKDROP_PANEL_PROTOCOL;
+    h.resize(200, 24);
+    let file = h.write_file("a.txt", "a\n");
+    h.open_file(&file);
+    pin_a_global_pane(&mut h);
+    let _ = h.stoat.render();
+    let _ = h.stoat.render();
+
+    let panels = scene_panels(&h);
+    let distinct: BTreeSet<_> = panels.iter().collect();
+    assert_eq!(
+        (
+            h.stoat.surface.single_minimap_rect.is_some(),
+            panels.len() - distinct.len(),
+        ),
+        (true, 0),
+        "the band should paint one island beside the column",
+    );
+}
+
+/// A window that does not hold the focus paints its own column under its bar
+/// row, and the paint gives the focused window no column.
+#[test]
+fn a_column_paints_its_panes_while_another_window_holds_the_focus() {
+    let (mut h, w) = harness_with_w2(Rect::new(0, 0, 40, 10));
+    pin_a_global_pane(&mut h);
+    h.stoat.focus_window(w);
+
+    let buf = paint_window(&mut h.stoat, MAIN_WINDOW);
+    assert_eq!(
+        (
+            (0..24).find(|&y| row_text(&buf, y, 41..80).contains("pinned")),
+            global_column_names(&h.stoat),
+        ),
+        (Some(1), vec![MAIN_WINDOW_NAME.to_owned()]),
+        "an unfocused window should paint its own column",
+    );
+}
+
+/// The global pass leaves the session's pane cache alone, so on a steady frame
+/// the session's pane replays and only the label paints.
+#[test]
+fn the_global_pass_keeps_the_session_s_pane_cache() {
+    let mut h = column_beside_a_file();
+    painted(&mut h);
+    let painted_before = h.stoat.pane_paints;
+
+    painted(&mut h);
+    assert_eq!(
+        h.stoat.pane_paints - painted_before,
+        1,
+        "only the global pane should paint on a steady frame",
+    );
+}
+
+/// A modal that fades the window behind its box fades the global column with
+/// the session's panes.
+#[test]
+fn a_modal_fades_the_global_column_with_the_session() {
+    let mut h = column_beside_a_file();
+    h.stoat.settings.ui_modal_dim = Some(0.5);
+    let before = painted(&mut h);
+    action_handlers::dispatch(&mut h.stoat, &stoat_action::OpenCommandPalette);
+    let after = painted(&mut h);
+
+    let faded = |at: (u16, u16)| before[at].fg != after[at].fg;
+    assert_eq!(
+        (faded((0, 22)), faded((41, 22))),
+        (true, true),
+        "a modal should fade the global column with the session",
+    );
+}
+
 /// Pin a Global Pane showing the label `pinned` to the main window.
 fn pin_a_global_pane(h: &mut stoat::test_harness::TestHarness) {
     h.stoat
         .add_global_pane(MAIN_WINDOW, View::Label("pinned".into()))
         .expect("the main window is open");
+}
+
+/// The one Global Pane of the main window's column.
+fn global_pane_of_main(h: &stoat::test_harness::TestHarness) -> PaneId {
+    h.stoat
+        .global_column(MAIN_WINDOW)
+        .expect("the main window holds a column")
+        .split_pane_ids()[0]
+}
+
+/// An 80 by 24 harness whose main window holds the Global Pane `pinned` and
+/// whose session pane shows a file beginning `alpha`.
+///
+/// The column comes first, so the frames the open captures settle the session
+/// pane at the width the column leaves it.
+fn column_beside_a_file() -> stoat::test_harness::TestHarness {
+    let mut h = stoat::test_harness::TestHarness::with_size(80, 24);
+    pin_a_global_pane(&mut h);
+    let file = h.write_file("a.txt", "alpha\n");
+    h.open_file(&file);
+    h
+}
+
+/// One main window frame painted into a fresh buffer.
+fn painted(h: &mut stoat::test_harness::TestHarness) -> Buffer {
+    let mut buf = Buffer::empty(h.stoat.size());
+    stoat::event_loop::paint_frame(&mut h.stoat, &mut buf);
+    buf
+}
+
+/// The symbols of row `y` across the columns `xs`.
+fn row_text(buf: &Buffer, y: u16, xs: Range<u16>) -> String {
+    xs.map(|x| buf[(x, y)].symbol()).collect()
+}
+
+/// The cell rects of the panels the last frame's scene sends, in paint order.
+fn scene_panels(h: &stoat::test_harness::TestHarness) -> Vec<(u16, u16, u16, u16)> {
+    command::decode_stream(&h.stoat.surface.apc_scene.all_bytes())
+        .into_iter()
+        .filter_map(|cmd| match cmd {
+            command::Command::Panel(panel) => {
+                Some((panel.left, panel.top, panel.width, panel.height))
+            },
+            _ => None,
+        })
+        .collect()
+}
+
+/// The texts of the runs the last frame's scene sends on row `y`.
+fn scene_row_texts(h: &stoat::test_harness::TestHarness, y: i16) -> Vec<String> {
+    command::decode_stream(&h.stoat.surface.apc_scene.all_bytes())
+        .into_iter()
+        .filter_map(|cmd| match cmd {
+            command::Command::TextRun(run) if run.row.div_euclid(16) == y => Some(run.text),
+            _ => None,
+        })
+        .collect()
 }

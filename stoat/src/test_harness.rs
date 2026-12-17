@@ -1686,7 +1686,7 @@ fn key_description(event: &KeyEvent) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ui::ApcBatch;
+    use crate::{pane::View, ui::ApcBatch};
     use ratatui::layout::Rect;
     use stoatty_protocol::{command::WindowOpenCommand, stream::StreamSplitter};
     use tokio::sync::mpsc::UnboundedReceiver;
@@ -2081,6 +2081,19 @@ mod tests {
             (shape, h.stoat.windows.seated),
             (((40, 10), 1), MAIN_WINDOW)
         );
+    }
+
+    /// An Extended Window paints its global column right of its session area,
+    /// under the bar row that spans both.
+    #[test]
+    fn an_extended_window_paints_its_global_column() {
+        let mut h = TestHarness::with_size(80, 24);
+        let w = h.open_window("dash", 80, 24);
+        h.stoat
+            .add_global_pane(w, View::Label("pinned".into()))
+            .expect("dash is open");
+
+        insta::assert_snapshot!("extended_window_global_column", h.window_text(w));
     }
 
     /// A switch shows the entered session's layout in each window by the

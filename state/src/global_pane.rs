@@ -159,6 +159,15 @@ impl Stoat {
         self.global_scope.unwrap_or(self.active_workspace)
     }
 
+    /// Whether the pass being painted or handled owns the focused pane.
+    ///
+    /// The focused window's session layout owns it, or its global column does
+    /// while a Global Pane holds the focus. A window paints its column and its
+    /// session in two passes, so one focus mark needs both to read this.
+    pub fn pane_focus_here(&self) -> bool {
+        self.seat_has_focus() && self.global_focus == self.global_scope.is_some()
+    }
+
     /// Where the seated window's global column lays out, or `None` when the
     /// window shows no column.
     ///

@@ -1294,9 +1294,14 @@ pub fn frame(
     holds: Vec<Hold>,
 ) -> (Vec<Hold>, Vec<(Rect, u64)>) {
     let full = stoat.size();
+    // Inside the global scope the frame paints the window's global column. The
+    // session pass paints after it and owns the window's chrome and every
+    // overlay, so the column paints neither.
+    let column = stoat.global_scope.is_some();
     // A window without the focus paints its panes and chrome and none of the
     // state that follows the focus.
-    let overlays = stoat.seat_has_focus();
+    let overlays = stoat.seat_has_focus() && !column;
+    let pane_focus = stoat.pane_focus_here();
 
     // Settled before the frame borrows the rest of the state it paints from,
     // since every pane reads these and only a theme change moves them.
@@ -1305,11 +1310,14 @@ pub fn frame(
 
     // The Pane Picker numbers every window, so its badges paint in each one.
     // The focused window reads the mode settled above, and any other window
-    // asks the window that holds the focus.
-    let picker = match overlays {
-        true => stoat.frame_mode == PANE_PICKER_MODE,
-        false => stoat.pane_picker_up(),
-    };
+    // asks the window that holds the focus. A Global Pane takes no badge, and
+    // the column never asks, since the ask seats the focused window and the
+    // scope's holder would seat a layout of its own.
+    let picker = !column
+        && match overlays {
+            true => stoat.frame_mode == PANE_PICKER_MODE,
+            false => stoat.pane_picker_up(),
+        };
     // A float's chip continues the Pane Numbers of the windows ahead of this
     // one. The count reads the whole app, so it is taken before the
     // workspace borrow below.
@@ -1353,24 +1361,31 @@ pub fn frame(
     // beside it. While no split pane shows an editor or a changes view, the
     // band tracks no pane and is not reserved, so `layout_size` gives its
     // columns to the panes.
-    stoat.active_workspace_mut().refresh_band_pane();
-    let tracked = stoat.active_workspace().band_pane.is_some();
-    stoat.surface.single_minimap_rect = (minimap_mode == MinimapMode::Single
-        && full.width >= editor::MINIMAP_MIN_PANE_COLS
-        && tracked)
-        .then(|| Rect {
-            x: full.x + full.width - editor::MINIMAP_STRIP_COLS - margin - column_reserve,
-            y: full.y + tab_bar_rows + banner_rows,
-            width: editor::MINIMAP_STRIP_COLS,
-            height: full
-                .height
-                .saturating_sub(status_rows + tab_bar_rows + banner_rows),
-        });
-    let single_minimap_rect = stoat.surface.single_minimap_rect;
+    //
+    // The global pass neither stamps the band nor paints it, since the stamp
+    // belongs to the session pass that paints after it.
+    if !column {
+        stoat.active_workspace_mut().refresh_band_pane();
+        let tracked = stoat.active_workspace().band_pane.is_some();
+        stoat.surface.single_minimap_rect = (minimap_mode == MinimapMode::Single
+            && full.width >= editor::MINIMAP_MIN_PANE_COLS
+            && tracked)
+            .then(|| Rect {
+                x: full.x + full.width - editor::MINIMAP_STRIP_COLS - margin - column_reserve,
+                y: full.y + tab_bar_rows + banner_rows,
+                width: editor::MINIMAP_STRIP_COLS,
+                height: full
+                    .height
+                    .saturating_sub(status_rows + tab_bar_rows + banner_rows),
+            });
+    }
+    let single_minimap_rect = stoat.surface.single_minimap_rect.filter(|_| !column);
     let modal_overlay = overlays && modal_overlay_open(stoat);
     let size = stoat.layout_size();
     let inactive_dim = stoat.painted_inactive_dim();
-    let modal_dim = match overlays {
+    // A modal dims every pane of the window behind its box, so the global
+    // column fades with the session's panes.
+    let modal_dim = match stoat.seat_has_focus() {
         true => stoat.modal_dim(),
         false => 0.0,
     };
@@ -1653,7 +1668,7 @@ pub fn frame(
     let tick = stoat.render_tick;
     let workspace = stoat.active_workspace;
     let split_focused = ws.panes.focus();
-    let split_focus = overlays && matches!(ws.focus, FocusTarget::SplitPane);
+    let split_focus = pane_focus && matches!(ws.focus, FocusTarget::SplitPane);
 
     // A painter writes over a blank buffer and leaves the cells it skips. So
     // before any pane paints, the frame blanks each held rect whose pane is
@@ -1681,42 +1696,48 @@ pub fn frame(
     // band keeps the bar's cells on its first row and nudges the bar down to
     // center it in 32 px. The bar draws in lane 0, so the nudge ends before
     // the panes paint there.
-    if tab_bar_rows > 0 {
-        let bar = Rect {
-            x: full.x,
-            y: full.y,
-            width: full.width,
-            height: 1,
-        };
-        if chrome_bands {
-            scene.nudge([0, i16::from(TAB_BAR_PAD)]);
+    //
+    // The bar shows the session's tabs across the whole window, so the global
+    // pass paints none and leaves the spans a press resolves against to the
+    // session pass.
+    if !column {
+        if tab_bar_rows > 0 {
+            let bar = Rect {
+                x: full.x,
+                y: full.y,
+                width: full.width,
+                height: 1,
+            };
+            if chrome_bands {
+                scene.nudge([0, i16::from(TAB_BAR_PAD)]);
+            }
+            let main_window = stoat.windows.seated == MAIN_WINDOW;
+            let window_chip = (stoat.windows.len() > 1)
+                .then(|| stoat.windows.get(stoat.windows.seated))
+                .flatten()
+                .map(|window| pane::WindowChip {
+                    order: stoat.windows.order_of(window.id).unwrap_or(1),
+                    name: &window.name,
+                    focused: window.id == stoat.windows.focused,
+                });
+            stoat.surface.tray_spans = pane::render_tab_bar(
+                ws,
+                bar,
+                frame,
+                tray_cover,
+                main_window,
+                window_chip,
+                buf,
+                scene,
+                &mut stoat.surface.tab_bar_spans,
+            );
+            if chrome_bands {
+                scene.nudge([0, 0]);
+            }
+        } else {
+            stoat.surface.tab_bar_spans.clear();
+            stoat.surface.tray_spans.clear();
         }
-        let main_window = stoat.windows.seated == MAIN_WINDOW;
-        let window_chip = (stoat.windows.len() > 1)
-            .then(|| stoat.windows.get(stoat.windows.seated))
-            .flatten()
-            .map(|window| pane::WindowChip {
-                order: stoat.windows.order_of(window.id).unwrap_or(1),
-                name: &window.name,
-                focused: window.id == stoat.windows.focused,
-            });
-        stoat.surface.tray_spans = pane::render_tab_bar(
-            ws,
-            bar,
-            frame,
-            tray_cover,
-            main_window,
-            window_chip,
-            buf,
-            scene,
-            &mut stoat.surface.tab_bar_spans,
-        );
-        if chrome_bands {
-            scene.nudge([0, 0]);
-        }
-    } else {
-        stoat.surface.tab_bar_spans.clear();
-        stoat.surface.tray_spans.clear();
     }
 
     // The boards lay the overlay from the bottom of the tab bar down, which
@@ -1867,14 +1888,20 @@ pub fn frame(
     // pane's cells for the process. Every close path meets this sweep, which is
     // why none of them removes an entry itself. The live set is a handful of
     // ids, so the walk costs less than a cell blend.
-    let live: Vec<PaneId> = ws
-        .pane_trees()
-        .flat_map(|tree| tree.split_pane_ids())
-        .collect();
-    stoat
-        .surface
-        .pane_cache
-        .retain(|(ws_id, pane_id), _| *ws_id == workspace && live.contains(pane_id));
+    //
+    // The sweep keeps the active workspace's entries alone, and the global
+    // pass runs with the holder active, so it leaves the sweep to the session
+    // pass.
+    if !column {
+        let live: Vec<PaneId> = ws
+            .pane_trees()
+            .flat_map(|tree| tree.split_pane_ids())
+            .collect();
+        stoat
+            .surface
+            .pane_cache
+            .retain(|(ws_id, pane_id), _| *ws_id == workspace && live.contains(pane_id));
+    }
 
     // The band shows a buffer's minimap, which sits on the editor surface as a
     // pane's content does, so the band clears to that surface and not to the
@@ -1923,9 +1950,13 @@ pub fn frame(
     undercurl::snapshot_cells(buf, undercurls.spans_mut());
 
     // An island's halo marks where one pane ends and the next starts, so the gap
-    // between islands draws no hairline. A drag in the gap still resizes.
+    // between islands draws no hairline. A drag in the gap still resizes. The
+    // global column stands apart from the session area the same way.
     if !frame.islands {
         pane::render_pane_dividers(&dividers, &stoat.theme, buf, &mut *scene);
+        if column {
+            pane::render_column_rule(size, &stoat.theme, buf, &mut *scene);
+        }
     }
 
     // A paint from here on writes over the panes wherever its box falls, so
@@ -2098,7 +2129,7 @@ pub fn frame(
         {
             continue;
         }
-        let is_focused = overlays && matches!(ws.focus, FocusTarget::Dock(id) if id == dock_id);
+        let is_focused = pane_focus && matches!(ws.focus, FocusTarget::Dock(id) if id == dock_id);
         if matches!(dock.visibility, DockVisibility::Minimized) {
             overlaid |=
                 dock::render_dock_minimized(dock, is_focused, &stoat.theme, buf, &mut *scene);

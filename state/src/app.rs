@@ -1292,6 +1292,12 @@ pub struct Stoat {
     /// The shown session while [`Self::in_global`] runs with the holder as the
     /// active workspace, and `None` outside it.
     pub global_scope: Option<WorkspaceId>,
+    /// Whether a Global Pane of the focused window holds the process's one
+    /// focus.
+    ///
+    /// See also:
+    /// - [`Self::pane_focus_here`] for which paint pass marks a pane focused.
+    pub global_focus: bool,
     /// App-level badge tray for cross-workspace notifications. Badges here
     /// render regardless of which workspace is active, complementing each
     /// workspace's own [`Workspace::badges`]. The tray the badge lives in
@@ -2878,6 +2884,7 @@ impl Stoat {
             active_workspace,
             global_holder: None,
             global_scope: None,
+            global_focus: false,
             badges: BadgeTray::new(),
             pty_tx,
             pty_rx,
