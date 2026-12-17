@@ -144,6 +144,8 @@ theme default_dark {
     ui.statusbar.unstaged.fg  = accent;
     ui.statusbar.staged.fg    = info;
     ui.statusbar.clean.fg     = success;
+    ui.statusbar.global       = { fg: "#c59af0", bg: "#2a2236" };
+    ui.pane.global.border.fg  = "#6b4f8f";
 
     ui.tabbar.active       = { fg: text, bg: muted };
     ui.tabbar.inactive     = { fg: dim, bg: subtle };
@@ -357,6 +359,7 @@ theme ermine_night inherits default_dark {
     let tint_info        = "#1e3237";
     let tint_reveal      = "#1a2226";
     let tint_special     = "#2a2236";
+    let global_border    = "#6b4f8f";
     let tint_warning     = "#2e2a1e";
     let tint_success     = "#1d2a1f";
     let readonly         = "#c9b383";
@@ -467,6 +470,8 @@ theme ermine_night inherits default_dark {
     ui.mode_label          = { fg: chrome, modifiers: [bold] };
     ui.statusbar.separator.fg = ground;
     ui.statusbar.held.fg = info;
+    ui.statusbar.global = { fg: special, bg: tint_special };
+    ui.pane.global.border.fg = global_border;
     ui.message.info.fg = dim;
     ui.message.success.fg = success;
 

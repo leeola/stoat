@@ -1533,6 +1533,19 @@ pub mod scope {
     /// A theme that leaves it unset draws the label in [`UI_MESSAGE_INFO`]'s
     /// foreground, and with that unset too in the row's own color.
     pub const UI_STATUSBAR_HELD: &str = "ui.statusbar.held";
+    /// The `global` tag that starts a Global Pane's status row, its text in
+    /// the foreground on a chip in the background.
+    ///
+    /// A theme that sets the scope with no background draws the tag as text
+    /// with no chip. One that leaves the scope unset draws it in the status
+    /// row's own colors.
+    pub const UI_STATUSBAR_GLOBAL: &str = "ui.statusbar.global";
+    /// The ring around a Global Pane's island, in its foreground.
+    ///
+    /// The flush layout draws no island, so the rule left of a window's global
+    /// column takes this color there. A theme that leaves it unset draws no
+    /// ring, and the rule in [`UI_BORDER_INACTIVE`].
+    pub const UI_PANE_GLOBAL_BORDER: &str = "ui.pane.global.border";
     pub const UI_MODE_LABEL: &str = "ui.mode_label";
 
     pub const UI_STATUSLINE_NORMAL: &str = "ui.statusline.normal";
@@ -2842,6 +2855,31 @@ mod tests {
                     None,
                 ),
             ],
+        );
+    }
+
+    /// Both shipped themes ring a Global Pane in the boards' purple and set
+    /// its `global` tag on the boards' chip.
+    #[test]
+    fn both_shipped_themes_color_the_global_pane() {
+        let colors = shipped_themes().map(|theme| {
+            (
+                theme
+                    .try_get(scope::UI_PANE_GLOBAL_BORDER)
+                    .and_then(|style| style.fg),
+                theme
+                    .try_get(scope::UI_STATUSBAR_GLOBAL)
+                    .map(|style| (style.fg, style.bg)),
+            )
+        });
+        let global = (
+            Some(rgb(0x6b4f8f)),
+            Some((Some(rgb(0xc59af0)), Some(rgb(0x2a2236)))),
+        );
+        assert_eq!(
+            colors,
+            [global, global],
+            "both shipped themes should color the global pane",
         );
     }
 

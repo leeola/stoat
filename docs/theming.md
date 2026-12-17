@@ -564,6 +564,15 @@ The typed UI scopes, by group (syntax scopes are open-ended):
   waits on, such as `for git commit`. A theme that leaves it unset draws the
   label in `ui.message.info`, and with that unset too in the row's own color.
   default_dark leaves both unset.
+- `ui.statusbar.global` -- the `global` tag that starts a Global Pane's
+  status row, its text in the foreground on a chip in the background. A
+  focused Global Pane's row keeps the mode chip first and the tag after it.
+  A theme that sets the key with no background draws the tag as text with no
+  chip.
+- `ui.pane.global.border` -- the ring around a Global Pane, in its
+  foreground. Without islands, the rule left of a window's global column
+  takes it. A theme that leaves it unset draws no ring, and the rule in
+  `ui.border.inactive`.
 - `diff.staged`, `diff.unstaged`, `diff.untracked` -- the gutter's Status Lane,
   the bar beside each changed row that says whether the index holds the change
   or git tracks the file at all. A theme that leaves `diff.untracked` unset

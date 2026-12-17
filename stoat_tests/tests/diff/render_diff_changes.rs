@@ -1898,6 +1898,7 @@ fn live_frame(stoat: &Stoat) -> FrameCtx<'_> {
     FrameCtx {
         workspace_name: "",
         tab_bar_shown: false,
+        global: false,
         banner_shown: false,
         chrome_bands: false,
         workspace_root: Path::new(""),

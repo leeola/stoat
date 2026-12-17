@@ -1399,6 +1399,7 @@ pub fn emit_smooth_scroll(stoat: &mut Stoat) {
         let frame = crate::render::FrameCtx {
             workspace_name: "",
             tab_bar_shown: false,
+            global: false,
             banner_shown: false,
             chrome_bands: false,
             workspace_root: &ws.git_root,

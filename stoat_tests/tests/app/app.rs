@@ -22348,8 +22348,43 @@ fn the_global_column_paints_right_of_the_session_area() {
     );
 }
 
+/// The hairline left of the global column takes the Global Border, and a theme
+/// that colors no Global Border draws it in the inactive border, whether it
+/// leaves the scope unset or sets it with no foreground.
+#[test]
+fn the_column_rule_takes_the_global_border_or_else_the_inactive_border() {
+    let unlit = {
+        let (config, _) = stoat_config::parse(
+            r##"theme t { ui.border.inactive.fg = "#556677"; ui.pane.global.border.bg = "#010203"; }"##,
+        );
+        let theme = stoat::theme::Theme::from_config(&config.expect("the theme parses"), "t")
+            .expect("the theme builds");
+        Arc::new(theme)
+    };
+    let inks = [None, Some(two_border_theme()), Some(unlit)].map(|theme| {
+        let mut h = column_beside_a_file();
+        h.stoat.stoatty = false;
+        if let Some(theme) = theme {
+            h.stoat.theme = theme;
+        }
+        painted(&mut h)[(40, 0)].fg
+    });
+    assert_eq!(
+        inks,
+        [
+            Color::Rgb(0x6b, 0x4f, 0x8f),
+            Color::Rgb(0x55, 0x66, 0x77),
+            Color::Rgb(0x55, 0x66, 0x77),
+        ],
+        "the column rule should take the global border or else the inactive border",
+    );
+}
+
 /// The session pass paints after the column, so a modal covers the column with
 /// the box it paints without one, and the paint leaves no scope open.
+///
+/// The column's one panel is the `global` tag's chip on its status row, which
+/// paints ahead of every panel of the session pass.
 #[test]
 fn a_modal_covers_the_global_column() {
     let mut h = column_beside_a_file();
@@ -22361,6 +22396,11 @@ fn a_modal_covers_the_global_column() {
 
     h.stoat.remove_global_pane(MAIN_WINDOW, pane);
     painted(&mut h);
+    let tag_then_session = {
+        let mut panels = vec![(41, 23, 10, 1)];
+        panels.extend(scene_panels(&h));
+        panels
+    };
     let column = |buf: &Buffer| {
         (0..24)
             .flat_map(|y| (41..80).map(move |x| (x, y)))
@@ -22371,7 +22411,7 @@ fn a_modal_covers_the_global_column() {
         (
             column(&before) != column(&after),
             (0..24).any(|y| row_text(&after, y, 41..80).contains("commands")),
-            panels == scene_panels(&h),
+            panels == tag_then_session,
             h.stoat.global_scope,
         ),
         (true, true, true, None),
@@ -22500,6 +22540,9 @@ fn a_global_pane_with_the_focus_leaves_the_dock_unfocused() {
 
 /// Under islands the band beside a global column stands as one island, since
 /// the global pass neither stamps nor paints the session's band.
+///
+/// Only the panels that paint a surface count, since a Global Pane's ring
+/// shares its island's box.
 #[test]
 fn under_islands_the_band_beside_a_global_column_paints_once() {
     let mut h = stoat::test_harness::TestHarness::default();
@@ -22512,7 +22555,15 @@ fn under_islands_the_band_beside_a_global_column_paints_once() {
     let _ = h.stoat.render();
     let _ = h.stoat.render();
 
-    let panels = scene_panels(&h);
+    let panels: Vec<_> = command::decode_stream(&h.stoat.surface.apc_scene.all_bytes())
+        .into_iter()
+        .filter_map(|cmd| match cmd {
+            command::Command::Panel(panel) if panel.fill.is_some() => {
+                Some((panel.left, panel.top, panel.width, panel.height))
+            },
+            _ => None,
+        })
+        .collect();
     let distinct: BTreeSet<_> = panels.iter().collect();
     assert_eq!(
         (

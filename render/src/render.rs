@@ -375,6 +375,12 @@ pub struct FrameCtx<'a> {
     /// Whether the tab bar takes the frame's top rows. The bar then leads with
     /// the workspace name, so a status row leaves the name out.
     pub tab_bar_shown: bool,
+    /// Whether the frame paints a window's global column, whose panes take
+    /// the Global Border and the `global` tag.
+    ///
+    /// The holder of Global Panes is no session, so a status row the frame
+    /// paints leaves the session name out.
+    pub global: bool,
     /// Whether the checkout banner takes the rows under the tab bar, from
     /// [`Stoat::banner_shown`].
     pub banner_shown: bool,
@@ -1577,6 +1583,7 @@ pub fn frame(
     let frame = FrameCtx {
         workspace_name,
         tab_bar_shown: tab_bar_rows > 0,
+        global: column,
         banner_shown: banner_rows > 0,
         chrome_bands,
         workspace_root: &ws.git_root,

@@ -3884,3 +3884,177 @@ fn the_row_of_a_run_pane_counts_its_cmds_in_jobs() {
         ],
     );
 }
+
+/// A Global Pane's status row starts with the `global` tag in the tag's
+/// colors and then its name, and the session's row carries no tag.
+#[test]
+fn a_global_pane_s_status_row_starts_with_the_global_tag() {
+    use ratatui::style::Color;
+
+    let (_h, buf) = pinned_global_pane_cells(false);
+    assert_eq!(
+        (
+            status_text(&buf, 41..80).starts_with(" \u{25c8} global  pinned"),
+            (buf[(42, 23)].fg, buf[(42, 23)].bg),
+            status_text(&buf, 0..40).contains('\u{25c8}'),
+        ),
+        (
+            true,
+            (Color::Rgb(0xc5, 0x9a, 0xf0), Color::Rgb(0x2a, 0x22, 0x36)),
+            false,
+        ),
+        "a global pane's row should start with the global tag",
+    );
+}
+
+/// A Global Pane that holds the focus keeps the mode chip first in its row,
+/// then the `global` tag, and shows no session name, since the holder of
+/// Global Panes is no session.
+#[test]
+fn a_focused_global_pane_s_row_leads_with_the_mode_chip_and_shows_no_session_name() {
+    let (h, buf) = pinned_global_pane_cells(true);
+    let ws = h.stoat.active_workspace();
+    let session = stoat::workspace::display_name_of(&ws.name, &ws.git_root);
+    let row = status_text(&buf, 41..80);
+    assert_eq!(
+        (
+            row.starts_with(" NOR  \u{25c8} global  pinned"),
+            row.contains(session)
+        ),
+        (true, false),
+        "a focused global pane's row should lead with the mode chip and show no session name",
+    );
+}
+
+/// Under islands a Global Pane's island takes a Heavy ring in the Global
+/// Border, declared just before the island over the same box, and a window
+/// without a Global Pane declares no ring.
+#[test]
+fn a_global_pane_s_island_takes_a_heavy_ring_in_the_global_border() {
+    use stoatty_protocol::{
+        PROTOCOL_VERSION,
+        command::{BorderStyle, PanelCommand, PanelShadow},
+    };
+
+    let mut h = stoat::test_harness::TestHarness::with_size(80, 24);
+    h.stoat.stoatty_protocol = PROTOCOL_VERSION;
+    let pane = h
+        .stoat
+        .add_global_pane(MAIN_WINDOW, View::Label("pinned".into()))
+        .expect("main is open");
+    let ring_and_island = |h: &mut stoat::test_harness::TestHarness| {
+        h.stoat.render();
+        let panels: Vec<PanelCommand> = h.stoat.surface.apc_scene.panels().collect();
+        panels
+            .iter()
+            .position(|panel| panel.style == BorderStyle::Heavy)
+            .map(|at| (panels[at], panels.get(at + 1).copied()))
+    };
+
+    let (ring, island) = ring_and_island(&mut h).expect("the column's island takes a ring");
+    let island = island.expect("the island follows its ring");
+    h.stoat
+        .remove_global_pane(MAIN_WINDOW, pane)
+        .expect("the pane is global");
+    assert_eq!(
+        (ring, ring_and_island(&mut h)),
+        (
+            PanelCommand {
+                style: BorderStyle::Heavy,
+                border: [0x6b, 0x4f, 0x8f],
+                fill: None,
+                shadow: PanelShadow::None_,
+                ..island
+            },
+            None,
+        ),
+        "a global pane's island should take a heavy ring in the global border",
+    );
+}
+
+/// A Global Pane's `global` tag draws in the scene as its text in the tag's
+/// foreground over a File Kind Tag's chip in the tag's background, and a theme
+/// that sets the tag no background draws the text with no chip.
+#[test]
+fn a_global_pane_s_tag_draws_as_a_tag_chip_in_the_scene() {
+    use stoat::theme::Theme;
+    use stoatty_protocol::command::{Command, Edge, decode_stream};
+
+    let tag = |src: Option<&str>| {
+        let mut h = stoat::test_harness::TestHarness::with_size(80, 24);
+        if let Some(src) = src {
+            let (config, _) = stoat_config::parse(src);
+            h.stoat.theme = Theme::from_config(&config.expect("the config parses"), "bare")
+                .expect("the theme loads")
+                .into();
+        }
+        h.stoat
+            .add_global_pane(MAIN_WINDOW, View::Label("pinned".into()))
+            .expect("main is open");
+        h.stoat.render();
+
+        let mut chips = Vec::new();
+        let mut runs = Vec::new();
+        for command in decode_stream(&h.stoat.surface.apc_scene.all_bytes()) {
+            match command {
+                Command::Panel(panel) if panel.top == 23 && panel.left >= 41 => {
+                    chips.push((panel.left, panel.width, panel.fill, panel.edges));
+                },
+                Command::TextRun(run) if run.text.contains("global") => {
+                    runs.push((run.text, run.color));
+                },
+                _ => {},
+            }
+        }
+        (chips, runs)
+    };
+
+    let label = || (" \u{25c8} global ".to_owned(), [0xc5, 0x9a, 0xf0]);
+    assert_eq!(
+        (
+            tag(None),
+            tag(Some(
+                r##"theme bare { ui.statusbar = { fg: "#aaaaaa", bg: "#101010" }; ui.statusbar.global.fg = "#c59af0"; }"##,
+            )),
+        ),
+        (
+            (
+                vec![(
+                    41,
+                    10,
+                    Some([0x2a, 0x22, 0x36]),
+                    [
+                        Edge::Inset(1),
+                        Edge::Inset(2),
+                        Edge::Inset(1),
+                        Edge::Inset(2),
+                    ],
+                )],
+                vec![label()],
+            ),
+            (vec![], vec![label()]),
+        ),
+        "a global pane's tag should draw as a tag chip in the scene",
+    );
+}
+
+/// An 80 by 24 harness with the Global Pane `pinned` in the main window's
+/// column, painted once to a plain terminal's cells, with the process's one
+/// focus on the Global Pane when `global_focus` is set.
+fn pinned_global_pane_cells(global_focus: bool) -> (stoat::test_harness::TestHarness, Buffer) {
+    let mut h = stoat::test_harness::TestHarness::with_size(80, 24);
+    h.stoat.stoatty = false;
+    h.stoat
+        .add_global_pane(MAIN_WINDOW, View::Label("pinned".into()))
+        .expect("main is open");
+    h.stoat.global_focus = global_focus;
+    let mut buf = Buffer::empty(h.stoat.size());
+    stoat::event_loop::paint_frame(&mut h.stoat, &mut buf);
+    (h, buf)
+}
+
+/// The symbols of the bottom row, the status row, across the columns `xs`.
+fn status_text(buf: &Buffer, xs: impl Iterator<Item = u16>) -> String {
+    let y = buf.area.height - 1;
+    xs.map(|x| buf[(x, y)].symbol()).collect()
+}

@@ -128,6 +128,10 @@ const SPLIT_GRID_CELLS_MIN: u16 = 40;
 /// board draws as a 2 px curve whatever radius the islands take.
 pub const READ_ONLY_RING_RADIUS: u8 = 2;
 
+/// The tag that starts a Global Pane's status row, U+25C8 and `global` with a
+/// pad cell at each side.
+const GLOBAL_TAG: &str = " \u{25c8} global ";
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn render_pane(
     pane: &Pane,
@@ -870,13 +874,60 @@ impl OverlayRise {
 /// strips it reaches across take the surface. Its border is the window ground,
 /// which the renderer paints over the corner arcs inside the pane's cells. A
 /// floating pane's island casts no shadow, since its plate casts the box's.
+///
+/// A Global Pane's island takes the ring of [`global_ring`] as well.
 pub(crate) fn render_island(content_area: Rect, frame: FrameCtx<'_>, scene: &mut ApcScene) {
     let theme = frame.theme;
     let role = theme.panel(PanelRole::Island);
     let edges = island_edges(content_area, frame, role.inset_x);
-    if let Some(panel) = island_panel(edges, theme, island_shadow(frame)) {
-        panel.draw_components(content_area, scene);
+    let Some(panel) = island_panel(edges, theme, island_shadow(frame)) else {
+        return;
+    };
+
+    // The ring goes before the island. A later panel's box hides what an
+    // earlier panel draws inside it, so a ring declared after the island would
+    // take the island's surface out of the strips its sides reach across.
+    // FIXME: The island's box hides all but the ring's outer pixel in turn, so
+    // the ring draws 1 px of the boards' 2 px inset.
+    if let Some(ring) = global_ring(edges, frame) {
+        ring.draw_components(content_area, scene);
     }
+    panel.draw_components(content_area, scene);
+}
+
+/// The ring inside the box of a Global Pane's island whose sides reach as
+/// `edges` sets them, or `None` outside a window's global column and under a
+/// theme that colors no Global Border.
+///
+/// The ring is a panel of its own, since the island's border is the window
+/// ground that the renderer paints over the corner arcs. It is a backdrop, as
+/// every ring is, so the pane's pool composite and its images draw inside it.
+/// Its Heavy stroke stands 2 logical px inside the box, the boards' inset.
+fn global_ring(edges: [Edge; 4], frame: FrameCtx<'_>) -> Option<Panel> {
+    if !frame.global {
+        return None;
+    }
+    let theme = frame.theme;
+    let border = style_rgb(
+        theme
+            .get(stoat_state::theme::scope::UI_PANE_GLOBAL_BORDER)
+            .fg,
+    )?;
+    Some(Panel {
+        style: BorderStyle::Heavy,
+        border,
+        corner_radius: theme.panel(PanelRole::Island).corner_radius,
+        fill: None,
+        shadow: PanelShadow::None_,
+        edges,
+        corners: 0,
+        fillets: 0,
+        fillet_radius: 2,
+        hatch: None,
+        above_pools: false,
+        backdrop: true,
+        anchor: None,
+    })
 }
 
 /// The shadow of a pane's island, the island role's, or none for a floating
@@ -1690,15 +1741,19 @@ pub(crate) fn render_pane_dividers(
 ///
 /// The flush layout draws it where islands leave a gap, so the column reads
 /// apart from the session area as a split pane reads apart from its neighbor.
-/// It keeps the inactive border style, since it borders the whole session area
-/// and the whole column rather than one pane.
+/// It takes the Global Border, since the flush layout draws no island to ring
+/// a Global Pane. A theme that colors no Global Border draws it in the inactive
+/// border style.
 pub(crate) fn render_column_rule(
     column: Rect,
     theme: &stoat_state::theme::Theme,
     buf: &mut Buffer,
     scene: &mut ApcScene,
 ) {
-    let style = theme.get(stoat_state::theme::scope::UI_BORDER_INACTIVE);
+    let style = theme
+        .try_get(stoat_state::theme::scope::UI_PANE_GLOBAL_BORDER)
+        .filter(|style| style.fg.is_some())
+        .unwrap_or_else(|| theme.get(stoat_state::theme::scope::UI_BORDER_INACTIVE));
     chrome::vline(buf, column.x - 1, column.y, column.height, style, scene);
 }
 
@@ -3103,7 +3158,7 @@ fn status_segments(
         if let Some(prompt) = prompt {
             push_prompt(&mut left, &mut cursor, pane_end, prompt, bar_style);
         } else {
-            if !frame.tab_bar_shown {
+            if !frame.tab_bar_shown && !frame.global {
                 push_left(
                     &mut left,
                     &mut cursor,
@@ -3132,6 +3187,27 @@ fn status_segments(
                 );
             }
         }
+    }
+
+    // A Global Pane's row says so before its name, after the mode chip that
+    // keeps every row's first cell. The name then takes the pad cell it takes
+    // after the chip.
+    let leads_with_mode = chip_end.is_some();
+    let mut global_box = None;
+    if frame.global {
+        let style = theme.get(stoat_state::theme::scope::UI_STATUSBAR_GLOBAL);
+        global_box = Some(RunBox {
+            segments: left.len()..left.len() + 1,
+            shape: style.bg.is_some().then_some(BoxShape::Tag),
+        });
+        push_left(
+            &mut left,
+            &mut cursor,
+            pane_end,
+            GLOBAL_TAG.to_owned(),
+            style,
+        );
+        chip_end = Some(cursor);
     }
 
     let status = pane_status_info(
@@ -3558,8 +3634,9 @@ fn status_segments(
     }
     let _ = cursor;
     let _ = right_anchor;
-    let lead_boxes: Vec<RunBox> = mode_chip_box(chip_end.is_some())
+    let lead_boxes: Vec<RunBox> = mode_chip_box(leads_with_mode)
         .into_iter()
+        .chain(global_box)
         .chain(data_box)
         .collect();
 
