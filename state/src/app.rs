@@ -1289,6 +1289,9 @@ pub struct Stoat {
     /// The hidden workspace that owns every Global Pane, created by
     /// [`Self::ensure_global_holder`].
     pub global_holder: Option<WorkspaceId>,
+    /// The shown session while [`Self::in_global`] runs with the holder as the
+    /// active workspace, and `None` outside it.
+    pub global_scope: Option<WorkspaceId>,
     /// App-level badge tray for cross-workspace notifications. Badges here
     /// render regardless of which workspace is active, complementing each
     /// workspace's own [`Workspace::badges`]. The tray the badge lives in
@@ -2874,6 +2877,7 @@ impl Stoat {
             workspaces,
             active_workspace,
             global_holder: None,
+            global_scope: None,
             badges: BadgeTray::new(),
             pty_tx,
             pty_rx,
@@ -4233,10 +4237,25 @@ impl Stoat {
     /// row sits above it. It starts under the [`Self::tab_bar_rows`] rows of
     /// the tab bar and the [`Self::banner_rows`] rows of the checkout banner.
     ///
+    /// A window that shows a global column gives the column its right half.
+    /// The area is then [`Self::global_column_reserve`] columns narrower, the
+    /// columns of the global column and of the free column beside it, and a
+    /// reserved band stands left of them. While [`Self::in_global`] runs it
+    /// answers the seated window's global column instead.
+    ///
     /// Centered modals do not lay out here. They take the full [`Self::size`]
     /// and the strip yields to them, so their paint, pools, and mouse hit-tests
     /// derive from `size` instead.
     pub fn layout_size(&self) -> Rect {
+        match (self.global_scope, self.global_column_rect()) {
+            (Some(_), Some(column)) => column,
+            _ => self.session_layout_rect(),
+        }
+    }
+
+    /// The area the seated window's session layout takes, which
+    /// [`Self::layout_size`] answers outside [`Self::in_global`].
+    pub(crate) fn session_layout_rect(&self) -> Rect {
         let margin = self.island_margin();
         let size = match self.surface.single_minimap_rect {
             Some(band) => Rect {
@@ -4260,6 +4279,7 @@ impl Stoat {
         let top_rows = self.tab_bar_rows() + self.banner_rows();
         Rect {
             y: size.y + top_rows,
+            width: size.width.saturating_sub(self.global_column_reserve()),
             height: size.height.saturating_sub(top_rows),
             ..size
         }
@@ -4332,15 +4352,15 @@ impl Stoat {
 
     /// Whether the checkout banner shows under the tab bar this frame.
     ///
-    /// The banner shows while the active workspace's review walk is one that a
-    /// blame checkout opened. Every other walk shows no banner.
+    /// The banner shows while the review walk of [`Self::shown_workspace`] is
+    /// one that a blame checkout opened. Every other walk shows no banner.
     ///
     /// The banner stands in the main window, so a frame seated on another
     /// window reserves no row for it.
     pub fn banner_shown(&self) -> bool {
         self.windows.seated == MAIN_WINDOW
             && matches!(
-                self.active_workspace().review_walk,
+                self.workspaces[self.shown_workspace()].review_walk,
                 Some(ReviewWalk {
                     origin: WalkOrigin::Blame { .. },
                     ..
@@ -4372,12 +4392,12 @@ impl Stoat {
 
     /// Whether the tab bar occupies the window's top row this frame.
     ///
-    /// [`TabBarMode::Auto`] reveals it only while the active workspace holds a
-    /// second tab or a Job, or while the process has more than one window. A
-    /// single-tab session in one window keeps the whole window until it has a
-    /// tab to switch to or a Tray Chip to show. With a second window open the
-    /// bar is what tells the windows apart, so every window shows it. `:tabs`
-    /// overrides the configured mode for the session.
+    /// [`TabBarMode::Auto`] reveals it only while [`Self::shown_workspace`]
+    /// holds a second tab or a Job, or while the process has more than one
+    /// window. A single-tab session in one window keeps the whole window until
+    /// it has a tab to switch to or a Tray Chip to show. With a second window
+    /// open the bar is what tells the windows apart, so every window shows it.
+    /// `:tabs` overrides the configured mode for the session.
     pub fn tab_bar_visible(&self) -> bool {
         let mode = self
             .tab_bar_override
@@ -4388,7 +4408,7 @@ impl Stoat {
             TabBarMode::Never => false,
             TabBarMode::Auto => {
                 self.windows.len() > 1 || {
-                    let ws = self.active_workspace();
+                    let ws = &self.workspaces[self.shown_workspace()];
                     ws.tabs.len() > 1 || !ws.jobs.is_empty()
                 }
             },

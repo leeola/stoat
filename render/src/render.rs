@@ -1336,6 +1336,7 @@ pub fn frame(
     let chrome_bands = stoat.chrome_bands_on();
     let islands = stoat.islands_on();
     let margin = stoat.island_margin();
+    let column_reserve = stoat.global_column_reserve();
     stoat.active_workspace_mut().refresh_blame_rows();
 
     // Single mode reserves a strip band at the window's right edge and shrinks
@@ -1347,16 +1348,18 @@ pub fn frame(
     // Stoat for the mouse handler, then read back for this paint. It sits
     // inside the island margin, and `layout_size` leaves a gap column of the
     // margin's width left of it, so under islands the window reads margin,
-    // panes, gap, band, margin. While no split pane shows an editor or a
-    // changes view, the band tracks no pane and is not reserved, so
-    // `layout_size` gives its columns to the panes.
+    // panes, gap, band, margin. The band is the session's, so a window that
+    // shows a global column keeps it left of the column and the free column
+    // beside it. While no split pane shows an editor or a changes view, the
+    // band tracks no pane and is not reserved, so `layout_size` gives its
+    // columns to the panes.
     stoat.active_workspace_mut().refresh_band_pane();
     let tracked = stoat.active_workspace().band_pane.is_some();
     stoat.surface.single_minimap_rect = (minimap_mode == MinimapMode::Single
         && full.width >= editor::MINIMAP_MIN_PANE_COLS
         && tracked)
         .then(|| Rect {
-            x: full.x + full.width - editor::MINIMAP_STRIP_COLS - margin,
+            x: full.x + full.width - editor::MINIMAP_STRIP_COLS - margin - column_reserve,
             y: full.y + tab_bar_rows + banner_rows,
             width: editor::MINIMAP_STRIP_COLS,
             height: full

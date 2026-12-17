@@ -14,6 +14,15 @@ use crate::{
     window::{MAIN_WINDOW, WindowId},
     workspace::{LayoutSlot, Workspace, WorkspaceId},
 };
+use ratatui::layout::Rect;
+use std::mem;
+
+/// The fewest columns a global column or the session area beside it takes.
+///
+/// A shell narrower than this wraps its own prompt. A window too narrow to give
+/// both sides this much shows no column, and its Global Panes keep running at
+/// their last size until the window widens.
+pub const GLOBAL_COLUMN_MIN_COLS: u16 = 20;
 
 impl Stoat {
     /// The holder of Global Panes, which the first call creates.
@@ -109,6 +118,92 @@ impl Stoat {
             layouts.remove(&name);
         }
         Some(view)
+    }
+
+    /// Runs `f` with the holder as the active workspace and the seated
+    /// window's global column as its seated layout.
+    ///
+    /// Inside `f`, [`Self::layout_size`] answers the column's rect and
+    /// [`Self::shown_workspace`] the session the windows show. Returns `None`,
+    /// without running `f`, for a window that shows no column and inside
+    /// another call. `f` must not seat another window and must not add or
+    /// remove a Global Pane.
+    pub fn in_global<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> Option<R> {
+        let holder = self.global_holder?;
+        if self.global_scope.is_some() {
+            return None;
+        }
+        // Checked ahead of the seat, since seating a name the holder keeps no
+        // layout for builds a scratch layout in the holder.
+        self.global_column_rect()?;
+
+        let name = self.windows.get(self.windows.seated)?.name.clone();
+        let executor = self.executor.clone();
+        self.workspaces[holder].seat_layout(LayoutSlot::Window(name), &executor);
+        self.global_scope = Some(mem::replace(&mut self.active_workspace, holder));
+
+        let result = f(self);
+
+        if let Some(shown) = self.global_scope.take() {
+            self.active_workspace = shown;
+        }
+        self.workspaces[holder].seat_layout(LayoutSlot::Main, &executor);
+        Some(result)
+    }
+
+    /// The session the windows show.
+    ///
+    /// It is the active workspace, except inside [`Self::in_global`], where the
+    /// holder is active and this answers the session the scope set aside.
+    pub fn shown_workspace(&self) -> WorkspaceId {
+        self.global_scope.unwrap_or(self.active_workspace)
+    }
+
+    /// Where the seated window's global column lays out, or `None` when the
+    /// window shows no column.
+    ///
+    /// The column stands at the window's right edge inside the island margin,
+    /// on the rows the session area takes, with one free column between them.
+    pub fn global_column_rect(&self) -> Option<Rect> {
+        let cols = self.global_column_cols();
+        if cols == 0 {
+            return None;
+        }
+
+        let area = self.session_layout_rect();
+        Some(Rect {
+            x: self.size().x + self.size().width - self.island_margin() - cols,
+            width: cols,
+            ..area
+        })
+    }
+
+    /// The columns the seated window's global column takes from the session
+    /// area, the free column between them included, or 0 without a column.
+    pub fn global_column_reserve(&self) -> u16 {
+        match self.global_column_cols() {
+            0 => 0,
+            cols => cols + 1,
+        }
+    }
+
+    /// How many columns the seated window's global column takes, or 0 when the
+    /// window shows none.
+    ///
+    /// The column takes half of what the island margins leave, less the free
+    /// column beside it, rounded down. A window that holds no Global Pane shows
+    /// no column, and nor does one too narrow to give both sides
+    /// [`GLOBAL_COLUMN_MIN_COLS`].
+    pub fn global_column_cols(&self) -> u16 {
+        if self.global_column(self.windows.seated).is_none() {
+            return 0;
+        }
+
+        let usable = self.size().width.saturating_sub(2 * self.island_margin());
+        match usable < 2 * GLOBAL_COLUMN_MIN_COLS + 1 {
+            true => 0,
+            false => (usable - 1) / 2,
+        }
     }
 
     /// Move the column of the window `name` to the bottom of the main window's

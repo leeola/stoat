@@ -22120,3 +22120,211 @@ fn global_column_names(stoat: &Stoat) -> Vec<String> {
         .cloned()
         .collect()
 }
+
+/// A window that holds a Global Pane gives the right half of its layout to the
+/// column, with one free column between the column and the session area.
+///
+/// Inside the scope the holder is the active workspace, the layout answers the
+/// column, and the shown session is the one the scope set aside.
+#[test]
+fn a_global_column_takes_the_right_half_of_the_layout() {
+    let mut h = stoat::test_harness::TestHarness::with_size(80, 24);
+    let session = h.stoat.active_workspace;
+    pin_a_global_pane(&mut h);
+
+    assert_eq!(
+        (
+            h.stoat.layout_size(),
+            h.stoat.global_column_rect(),
+            h.stoat.in_global(|stoat| {
+                let holder = stoat.global_holder.expect("a Global Pane has a holder");
+                (
+                    stoat.layout_size(),
+                    stoat.active_workspace == holder,
+                    stoat.shown_workspace(),
+                )
+            }),
+            h.stoat.active_workspace,
+            h.stoat.global_scope,
+        ),
+        (
+            Rect::new(0, 0, 40, 23),
+            Some(Rect::new(41, 0, 39, 23)),
+            Some((Rect::new(41, 0, 39, 23), true, session)),
+            session,
+            None,
+        ),
+        "the global column should take the right half of the layout",
+    );
+}
+
+/// A window too narrow to give the session area and the column 20 columns each
+/// shows no column and keeps its whole layout, and one column more shows it.
+#[test]
+fn a_narrow_window_shows_no_global_column() {
+    let outcome = |width| {
+        let mut h = stoat::test_harness::TestHarness::with_size(width, 24);
+        pin_a_global_pane(&mut h);
+        (
+            h.stoat.layout_size(),
+            h.stoat.global_column_rect(),
+            h.stoat.in_global(|_| ()),
+        )
+    };
+
+    assert_eq!(
+        [outcome(40), outcome(41)],
+        [
+            (Rect::new(0, 0, 40, 23), None, None),
+            (
+                Rect::new(0, 0, 20, 23),
+                Some(Rect::new(21, 0, 20, 23)),
+                Some(())
+            ),
+        ],
+        "a window under 41 columns should show no global column",
+    );
+}
+
+/// The scope seats the column in the holder for its length alone, and a call
+/// inside it is refused.
+#[test]
+fn the_holder_seats_the_main_layout_again_after_the_scope() {
+    let mut h = stoat::test_harness::TestHarness::with_size(80, 24);
+    let session = h.stoat.active_workspace;
+    pin_a_global_pane(&mut h);
+
+    let inside = h.stoat.in_global(|stoat| {
+        let seated = {
+            let ws = stoat.active_workspace();
+            (
+                ws.seat.clone(),
+                ws.panes.pane(ws.panes.focus()).view.clone(),
+            )
+        };
+        (seated, stoat.in_global(|_| ()))
+    });
+
+    let holder = h.stoat.global_holder.expect("a Global Pane has a holder");
+    assert_eq!(
+        (
+            inside,
+            h.stoat.workspaces[holder].seat.clone(),
+            global_column_names(&h.stoat),
+            global_column_panes(&h.stoat, MAIN_WINDOW),
+            h.stoat.active_workspace,
+        ),
+        (
+            Some((
+                (
+                    LayoutSlot::Window(MAIN_WINDOW_NAME.into()),
+                    View::Label("pinned".into())
+                ),
+                None,
+            )),
+            LayoutSlot::Main,
+            vec![MAIN_WINDOW_NAME.to_owned()],
+            vec![(
+                View::Label("pinned".into()),
+                stoat::pool_state::GLOBAL_PANE_INDEX_BASE
+            )],
+            session,
+        ),
+        "the holder should seat its main layout again after the scope",
+    );
+}
+
+/// A window that holds no Global Pane keeps its whole layout, and the scope
+/// refuses it without seating a layout in the holder.
+#[test]
+fn a_window_without_global_panes_keeps_its_whole_layout() {
+    let mut h = stoat::test_harness::TestHarness::with_size(80, 24);
+    let holder = h.stoat.ensure_global_holder();
+
+    assert_eq!(
+        (
+            h.stoat.layout_size(),
+            h.stoat.in_global(|_| ()),
+            h.stoat.workspaces[holder].seat.clone(),
+            h.stoat.workspaces[holder].window_layouts.len(),
+        ),
+        (Rect::new(0, 0, 80, 23), None, LayoutSlot::Main, 0),
+        "a window with no Global Pane should keep its whole layout",
+    );
+}
+
+/// Inside the scope the chrome rows follow the session the windows show, so the
+/// global column starts under the session's tab bar and checkout banner.
+#[test]
+fn the_global_column_starts_under_the_shown_session_s_chrome_rows() {
+    let mut h = stoat::test_harness::TestHarness::with_size(80, 24);
+    pin_a_global_pane(&mut h);
+    let executor = h.stoat.executor.clone();
+    let session = h.stoat.active_workspace_mut();
+    session.new_tab(&executor);
+    session.review_walk = Some(ReviewWalk::blame_checkout(
+        "c1",
+        ReturnRef::Branch("main".into()),
+        None,
+    ));
+
+    assert_eq!(
+        (
+            h.stoat.layout_size(),
+            h.stoat.in_global(|stoat| stoat.layout_size()),
+        ),
+        (Rect::new(0, 2, 40, 21), Some(Rect::new(41, 2, 39, 21))),
+        "the global column should start under the session's chrome rows",
+    );
+}
+
+/// Under islands the session area and the global column each keep the island
+/// margin at their outer edge.
+#[test]
+fn under_islands_the_global_column_keeps_the_margin() {
+    let mut h = stoat::test_harness::TestHarness::with_size(80, 24);
+    h.stoat.stoatty = true;
+    h.stoat.stoatty_protocol = BACKDROP_PANEL_PROTOCOL;
+    pin_a_global_pane(&mut h);
+
+    assert_eq!(
+        (h.stoat.layout_size(), h.stoat.global_column_rect()),
+        (Rect::new(1, 0, 39, 23), Some(Rect::new(41, 0, 38, 23))),
+        "the global column should keep the island margin",
+    );
+}
+
+/// The single minimap band stays the session's and stands left of the global
+/// column, past the free column.
+#[test]
+fn the_single_band_stands_left_of_the_global_column() {
+    let mut h = stoat::test_harness::TestHarness::default();
+    h.stoat.settings.editor_minimap = Some(MinimapMode::Single);
+    h.resize(200, 24);
+    let file = h.write_file("a.txt", "a\n");
+    h.open_file(&file);
+    pin_a_global_pane(&mut h);
+    let _ = h.stoat.render();
+
+    let strip = stoat::render::editor::MINIMAP_STRIP_COLS;
+    assert_eq!(
+        (
+            h.stoat.layout_size(),
+            h.stoat.surface.single_minimap_rect,
+            h.stoat.global_column_rect(),
+        ),
+        (
+            Rect::new(0, 0, 100 - strip, 23),
+            Some(Rect::new(100 - strip, 0, strip, 23)),
+            Some(Rect::new(101, 0, 99, 23)),
+        ),
+        "the band should stand left of the global column",
+    );
+}
+
+/// Pin a Global Pane showing the label `pinned` to the main window.
+fn pin_a_global_pane(h: &mut stoat::test_harness::TestHarness) {
+    h.stoat
+        .add_global_pane(MAIN_WINDOW, View::Label("pinned".into()))
+        .expect("the main window is open");
+}
