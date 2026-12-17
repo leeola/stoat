@@ -120,9 +120,7 @@ impl WindowStreams {
 
     /// Whether a span has reached Extended Window `window`.
     ///
-    /// A host reads this to choose what the window shows. It shows its own
-    /// screen once a span has reached it, and until then the pools the primary
-    /// binds to it. False for the primary and for a window with no screen.
+    /// False for the primary and for a window with no screen.
     pub fn has_stream(&self, window: u32) -> bool {
         self.windows
             .get(&window)
@@ -339,7 +337,6 @@ fn forwarded(window: u32, event: TermEvent) -> Option<TermEvent> {
         | TermEvent::WindowOpen(_)
         | TermEvent::WindowClose(_)
         | TermEvent::WindowFocus(_)
-        | TermEvent::WindowDirty(_)
         | TermEvent::WindowTitle { .. }
         | TermEvent::ConfigReload
         | TermEvent::ZoomCapture { .. }

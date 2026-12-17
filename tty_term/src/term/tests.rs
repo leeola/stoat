@@ -4264,17 +4264,6 @@ fn window_bound_pool_is_excluded_from_the_primary_composite() {
         vec![1],
         "the aux pool stays out of the primary list"
     );
-
-    let aux: Vec<u32> = terminal
-        .window_pools(3)
-        .iter()
-        .map(|view| view.id)
-        .collect();
-    assert_eq!(aux, vec![2], "the aux pool appears under its window");
-    assert!(
-        terminal.window_pools(9).is_empty(),
-        "no pools for an unused window"
-    );
 }
 
 /// Declare terminal-kind pool `id` over a `rows` by `cols` region at the origin,
@@ -4359,7 +4348,7 @@ fn a_terminal_pool_fits_above_the_anchored_last_row() {
         resident: true,
         inset: [0, 0],
     }));
-    let aux = anchored_first.window_pools(1).first().map(|view| view.grid);
+    let aux = anchored_first.pools.get(&2).map(|pool| pool.grid);
 
     let mut declared_first = cell_sized();
     declare_terminal_pool(&mut declared_first, 1, 23, 40, 0);
@@ -4766,20 +4755,6 @@ fn a_resize_mid_fill_keeps_a_scaled_pools_page() {
         ["page", "", ""].map(String::from),
         "the page in flight lands whole on the scaled pool",
     );
-}
-
-#[test]
-fn a_fill_on_a_window_pool_marks_the_window_dirty_once() {
-    let mut terminal = Terminal::new(4, 8, Theme::default());
-    declare_window_pool(&mut terminal, 2, 3);
-    terminal.take_events();
-
-    let mut stream = encode_fill(&FillCommand { pool: 2, index: 0 });
-    stream.extend_from_slice(b"hi");
-    stream.extend_from_slice(&encode_fill_end());
-    terminal.advance(&stream);
-
-    assert_eq!(terminal.take_events(), vec![TermEvent::WindowDirty(3)]);
 }
 
 #[test]
@@ -5238,33 +5213,26 @@ fn a_row_patch_paints_its_page_and_spares_the_live_grid() {
 }
 
 /// Paint `text` into page `index` of pool 2, which is declared against
-/// window 3, and report the pool version and window events it produced.
-fn refill(terminal: &mut Terminal, index: u64, text: &[u8]) -> (u64, Vec<TermEvent>) {
-    terminal.take_events();
+/// window 3, and report the pool version it produced.
+fn refill(terminal: &mut Terminal, index: u64, text: &[u8]) -> u64 {
     let mut stream = encode_fill(&FillCommand { pool: 2, index });
     stream.extend_from_slice(text);
     stream.extend_from_slice(&encode_fill_end());
     terminal.advance(&stream);
-    (
-        terminal.pool_content_version(2).expect("pool declared"),
-        terminal.take_events(),
-    )
+    terminal.pool_content_version(2).expect("pool declared")
 }
 
 /// A caller watching the version refills every page it buffers whenever the
 /// version moves, so most fills repaint bytes that did not change. Each one
 /// reported as a change costs a recompose of everything the pool feeds.
 #[test]
-fn an_identical_refill_moves_neither_the_version_nor_the_window() {
+fn an_identical_refill_keeps_the_version() {
     let mut terminal = Terminal::new(4, 8, Theme::default());
     declare_window_pool(&mut terminal, 2, 3);
 
-    let (first, painted) = refill(&mut terminal, 0, b"hi");
-    assert_eq!(painted, vec![TermEvent::WindowDirty(3)]);
-
-    let (again, quiet) = refill(&mut terminal, 0, b"hi");
+    let first = refill(&mut terminal, 0, b"hi");
+    let again = refill(&mut terminal, 0, b"hi");
     assert_eq!(again, first, "the same bytes are not a new version of them");
-    assert_eq!(quiet, Vec::new(), "and nothing needs repainting");
 }
 
 /// A text run reading `text` at the top-left of its page.
@@ -5285,14 +5253,8 @@ fn page_run(text: &str) -> TextRunCommand {
 
 /// Replace the runs of page `index` of pool 2 with `runs` through a
 /// decorations-only scope that also streams `vt`, and report the pool
-/// version and window events it produced.
-fn redecorate(
-    terminal: &mut Terminal,
-    index: u64,
-    runs: &[&str],
-    vt: &[u8],
-) -> (u64, Vec<TermEvent>) {
-    terminal.take_events();
+/// version it produced.
+fn redecorate(terminal: &mut Terminal, index: u64, runs: &[&str], vt: &[u8]) -> u64 {
     let mut stream = Vec::new();
     encode_fill_decorations_scope(&mut stream, 2, index, |out| {
         out.extend_from_slice(vt);
@@ -5301,10 +5263,7 @@ fn redecorate(
         }
     });
     terminal.advance(&stream);
-    (
-        terminal.pool_content_version(2).expect("pool declared"),
-        terminal.take_events(),
-    )
+    terminal.pool_content_version(2).expect("pool declared")
 }
 
 /// The texts of the runs buffered on page `index` of pool 2.
@@ -5327,44 +5286,35 @@ fn a_decorations_only_fill_keeps_the_cells_and_replaces_the_runs() {
     terminal.advance(&stream);
     let filled = terminal.pool_content_version(2).expect("pool declared");
 
-    let (version, dirtied) = redecorate(&mut terminal, 0, &["2"], b"");
+    let version = redecorate(&mut terminal, 0, &["2"], b"");
 
     let page = pool_page(&terminal, 2, 0);
     assert_eq!((page.get(0, 0).ch, page.get(0, 1).ch), ('h', 'i'));
     assert_eq!(page_run_texts(&terminal, 0), ["2"], "only the new run");
     assert_ne!(version, filled, "the slot draws something else");
-    assert_eq!(dirtied, vec![TermEvent::WindowDirty(3)]);
 }
 
 #[test]
-fn an_identical_decorations_only_fill_moves_neither_the_version_nor_the_window() {
+fn an_identical_decorations_only_fill_keeps_the_version() {
     let mut terminal = Terminal::new(4, 8, Theme::default());
     declare_window_pool(&mut terminal, 2, 3);
     refill(&mut terminal, 0, b"hi");
 
-    let (first, _) = redecorate(&mut terminal, 0, &["2"], b"");
-    let (again, quiet) = redecorate(&mut terminal, 0, &["2"], b"");
+    let first = redecorate(&mut terminal, 0, &["2"], b"");
+    let again = redecorate(&mut terminal, 0, &["2"], b"");
 
-    assert_eq!(
-        (again, quiet),
-        (first, Vec::new()),
-        "the same runs are not a new version of them"
-    );
+    assert_eq!(again, first, "the same runs are not a new version of them");
 }
 
 #[test]
 fn a_decorations_only_fill_for_an_unbuffered_page_is_dropped() {
     let mut terminal = Terminal::new(4, 8, Theme::default());
     declare_window_pool(&mut terminal, 2, 3);
-    let (filled, _) = refill(&mut terminal, 0, b"hi");
+    let filled = refill(&mut terminal, 0, b"hi");
 
-    let (version, events) = redecorate(&mut terminal, 3, &["2"], b"");
+    let version = redecorate(&mut terminal, 3, &["2"], b"");
 
-    assert_eq!(
-        (version, events),
-        (filled, Vec::new()),
-        "no cells to draw over, so nothing moved"
-    );
+    assert_eq!(version, filled, "no cells to draw over, so nothing moved");
     assert!(terminal.pools[&2].page_pool.page_decorations(3).is_none());
 }
 
@@ -5374,7 +5324,7 @@ fn a_decorations_only_fill_for_an_unbuffered_page_is_dropped() {
 fn a_decorations_only_fill_replaces_the_page_icons() {
     let mut terminal = Terminal::new(4, 8, Theme::default());
     declare_window_pool(&mut terminal, 2, 3);
-    let (filled, _) = refill(&mut terminal, 0, b"hi");
+    let filled = refill(&mut terminal, 0, b"hi");
 
     let mut stream = Vec::new();
     encode_fill_decorations_scope(&mut stream, 2, 0, |out| {
@@ -5444,31 +5394,29 @@ fn vt_inside_a_decorations_only_fill_paints_nothing() {
 }
 
 #[test]
-fn a_refill_that_paints_something_else_moves_both() {
+fn a_refill_that_paints_something_else_moves_the_version() {
     let mut terminal = Terminal::new(4, 8, Theme::default());
     declare_window_pool(&mut terminal, 2, 3);
 
-    let (first, _) = refill(&mut terminal, 0, b"hi");
-    let (second, dirtied) = refill(&mut terminal, 0, b"ho");
+    let first = refill(&mut terminal, 0, b"hi");
+    let second = refill(&mut terminal, 0, b"ho");
 
     assert_ne!(second, first);
-    assert_eq!(dirtied, vec![TermEvent::WindowDirty(3)]);
 }
 
 #[test]
-fn a_slot_taking_another_page_moves_both_however_it_looks() {
+fn a_slot_taking_another_page_moves_the_version_however_it_looks() {
     let mut terminal = Terminal::new(4, 8, Theme::default());
     declare_window_pool(&mut terminal, 2, 3);
 
-    let (first, _) = refill(&mut terminal, 0, b"hi");
+    let first = refill(&mut terminal, 0, b"hi");
     // A page a whole capacity along shares page 0's slot, so this lands the
     // same bytes in the same place and only the page index differs. The
     // pool composes by document row through that index, so what the slot
     // answers for moved even though what it holds did not.
-    let (second, dirtied) = refill(&mut terminal, PAGE_POOL_CAPACITY as u64, b"hi");
+    let second = refill(&mut terminal, PAGE_POOL_CAPACITY as u64, b"hi");
 
     assert_ne!(second, first, "the slot answers for a different page now");
-    assert_eq!(dirtied, vec![TermEvent::WindowDirty(3)]);
 }
 
 /// The commit copies the fill's screen a row at a time, mapping each page row to

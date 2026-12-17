@@ -20,13 +20,13 @@ pub mod script;
 
 use crate::{
     app::{
-        DEFAULT_TITLE, ExtendedWindow, Host, MAX_EXTENDED_WINDOWS, PoolCompose, PtyEvent, State,
+        DEFAULT_TITLE, ExtendedWindow, Host, MAX_EXTENDED_WINDOWS, PtyEvent, State,
         admit_window_open, apply_font_step, earliest, earliest_screen_wake, extended_button,
-        extended_close_requested, extended_focused, extended_pointer_moved, extended_redraw,
-        extended_resized, extended_scale_changed, extended_wheel, flush_due_sync_update,
-        focus_window, grid_pixels, install_window_screen, net_font_step, pty_sink, redraw,
-        request_dirty_redraws, request_due_screen_frames, set_window_title, sync_row_anchor,
-        title_extended_window, type_press, update_cell_pixels,
+        extended_close_requested, extended_focused, extended_pointer_moved, extended_resized,
+        extended_scale_changed, extended_wheel, flush_due_sync_update, focus_window, grid_pixels,
+        install_window_screen, net_font_step, pty_sink, redraw, request_dirty_redraws,
+        request_due_screen_frames, set_window_title, sync_row_anchor, title_extended_window,
+        type_press, update_cell_pixels,
     },
     cli::VERSION_INFO,
     config::CursorAnimation,
@@ -530,7 +530,7 @@ impl HeadlessSession {
             .find_map(|(id, host)| (*id == window).then_some(host))
             .context(NoWindowSnafu { window })?;
         if host.take_redraw() {
-            extended_redraw(&mut self.state, window);
+            redraw(&mut self.state, window);
             self.last_tick = Some(Instant::now());
         }
 
@@ -761,7 +761,7 @@ impl HeadlessSession {
         }
         for (window, host) in &self.windows {
             if host.take_redraw() {
-                extended_redraw(&mut self.state, *window);
+                redraw(&mut self.state, *window);
                 self.last_tick = Some(now);
             }
         }
@@ -802,11 +802,6 @@ impl HeadlessSession {
                     &self.state.extended,
                     window,
                 ),
-                TermEvent::WindowDirty(window) => {
-                    if let Some(aux) = self.state.extended.iter().find(|aux| aux.id == window) {
-                        aux.window.request_redraw();
-                    }
-                },
                 TermEvent::WindowTitle { window, title } => {
                     title_extended_window(&mut self.state.extended, window, title)
                 },
@@ -856,7 +851,6 @@ impl HeadlessSession {
             id: window,
             window: host.clone(),
             screen: None,
-            pools: PoolCompose::new(),
             last_title: Some(title.clone()),
             title,
         };
@@ -1280,8 +1274,9 @@ mod tests {
     /// whose texture reads back at the size of the grid the frame asked for.
     /// An id no window carries reads back nothing.
     ///
-    /// The window binds no pool, so the pixel one in from its corner shows the
-    /// background, drawn opaque over a texture that starts transparent.
+    /// The window's terminal holds nothing, so the middle of the cell one in
+    /// from its corner shows the background, drawn opaque over a texture that
+    /// starts transparent.
     #[test]
     fn an_opened_window_reads_back_at_the_size_its_open_frame_gave() {
         let dir = tempfile::tempdir().expect("a scratch working directory");
@@ -1295,7 +1290,8 @@ mod tests {
             .wait_settled(Duration::from_millis(100), Duration::from_secs(10))
             .expect("the screen comes to rest");
         let shot = session.snapshot_window(2).expect("window 2 reads back");
-        let at = 4 * (shot.width as usize + 1);
+        let (x, y) = inner_cell_middle();
+        let at = 4 * (y * shot.width as usize + x);
         let (width, height) = grid_pixels(14, 1.0, 3, 10);
         let background = Theme::default().background;
         assert_eq!(
@@ -1384,13 +1380,12 @@ mod tests {
         );
     }
 
-    /// A window that no span has reached keeps drawing the pools the primary
-    /// binds to it.
+    /// A window that no span has reached draws its own empty screen.
     ///
-    /// The window's own terminal holds nothing, so only the composite of the
-    /// pool bound to it shows the pool's red there.
+    /// The primary binds a pool to the window and fills it red, and the window
+    /// shows none of it.
     #[test]
-    fn a_window_with_no_span_keeps_its_pool_composed_frame() {
+    fn a_window_with_no_span_draws_its_own_empty_screen() {
         let dir = tempfile::tempdir().expect("a scratch working directory");
         // A grid pool composes its page with the first row of the next one, so
         // page 0 shows only once page 1 is buffered too.
@@ -1426,21 +1421,44 @@ mod tests {
             .expect("the screen comes to rest");
 
         let shot = session.snapshot_window(2).expect("window 2 reads back");
+        let (x, y) = inner_cell_middle();
+        let background = Theme::default().background;
         assert_eq!(
             (
                 session.state.streams.lock().has_stream(2),
-                pixel(&shot, 1, 1)
+                pixel(&shot, x, y)
             ),
-            (false, [200, 40, 40]),
-            "whether a span reached window 2, and its pixel one in from the corner",
+            (false, [background.r, background.g, background.b]),
+            "window 2 should have no span and show its background inside the pool's region",
         );
     }
 
-    /// A window that draws its own screen draws its cursor in its own
-    /// terminal's color, hollow without the focus and solid with it.
+    /// An opened window reports the grid its surface holds from its first
+    /// frame, before any span reaches it.
+    #[cfg(unix)]
+    #[test]
+    fn an_opened_window_reports_its_grid_before_any_span() {
+        let dir = tempfile::tempdir().expect("a scratch working directory");
+        let sockets = tempfile::tempdir().expect("a scratch socket directory");
+        let session = socket_report_session(dir.path(), Some(sockets.path()), &[]);
+        let mut reader = connect(Path::new(child_file(dir.path(), "sock").trim_end()));
+
+        let (cols, rows) = open_surface_grid(14, 1.0);
+        assert_eq!(
+            (
+                line(&mut reader),
+                session.state.streams.lock().has_stream(2)
+            ),
+            (resized_event(2, cols, rows, 14, 1.0).encode_line(), false),
+            "the first socket line should report window 2's grid before any span",
+        );
+    }
+
+    /// A window draws its cursor in its own terminal's color, hollow without
+    /// the focus and solid with it.
     ///
-    /// The primary sets its cursor color before the window's first span, so a
-    /// window that kept the colors its pool frames drew with shows that one.
+    /// The primary sets its cursor color before the window opens, so a window
+    /// that drew with the primary's colors shows that one.
     #[test]
     fn a_window_draws_its_own_cursor_hollow_without_the_focus_and_solid_with_it() {
         let dir = tempfile::tempdir().expect("a scratch working directory");
@@ -1513,43 +1531,41 @@ mod tests {
     }
 
     /// A snapshot of a window draws the frame its host wants, which paces the
-    /// session's next frame, and a dirty window asks its host for one.
+    /// session's next frame.
     ///
     /// The window opens with no pump after it, so only the snapshot can draw
     /// its first frame over a texture that starts transparent.
     #[test]
-    fn a_window_snapshot_draws_its_wanted_frame_and_a_dirty_window_wants_one() {
+    fn a_window_snapshot_draws_its_wanted_frame() {
         let dir = tempfile::tempdir().expect("a scratch working directory");
         let mut session = spawn(shell_scene("printf x; sleep 60", dir.path()));
         session
             .wait_settled(Duration::from_millis(100), Duration::from_secs(10))
             .expect("the screen comes to rest");
 
-        session.handle_events(vec![TermEvent::WindowOpen(open_command(2, "second"))]);
+        let opened = {
+            let mut streams = session.state.streams.lock();
+            streams.advance(&encode_window_open(&open_command(2, "second")));
+            streams.take_events()
+        };
+        session.handle_events(opened);
         let before = Instant::now();
         let shot = session.snapshot_window(2).expect("window 2 reads back");
-        let at = 4 * (shot.width as usize + 1);
+        let (x, y) = inner_cell_middle();
+        let at = 4 * (y * shot.width as usize + x);
         let paced = session.last_tick.is_some_and(|tick| tick >= before);
-        let host = session.windows[0].1.clone();
-        let drawn = host.redraw_wanted.load(Ordering::Relaxed);
+        let drawn = session.windows[0].1.redraw_wanted.load(Ordering::Relaxed);
 
-        session.handle_events(vec![TermEvent::WindowDirty(9), TermEvent::WindowDirty(2)]);
         let background = Theme::default().background;
         assert_eq!(
-            (
-                &shot.rgba[at..at + 4],
-                paced,
-                drawn,
-                host.redraw_wanted.load(Ordering::Relaxed),
-            ),
+            (&shot.rgba[at..at + 4], paced, drawn),
             (
                 &[background.r, background.g, background.b, 0xff][..],
                 true,
                 false,
-                true,
             ),
-            "the pixel one in from the window's corner, the snapshot's frame pacing the next, \
-             then whether the window wants a frame after the snapshot and after the dirty mark",
+            "the snapshot should draw the window's background, pace the next frame, and leave \
+             the window wanting no frame",
         );
     }
 
@@ -1772,14 +1788,13 @@ mod tests {
         );
     }
 
-    /// The frame that first draws a window from its span fits the window's
-    /// terminal to the surface a resize gave it while pools drew it, and
-    /// reports the grid it then holds.
+    /// A resized window fits its terminal to the surface on its next frame and
+    /// reports the grid it then holds, before any span reaches it.
     ///
-    /// The frame of a later span reports nothing, so the focus line follows.
+    /// The frames of later spans report nothing, so the focus line follows.
     #[cfg(unix)]
     #[test]
-    fn a_window_s_first_span_fits_its_terminal_to_the_surface_and_reports_it_once() {
+    fn a_resize_fits_the_window_s_terminal_and_reports_it_once() {
         let dir = tempfile::tempdir().expect("a scratch working directory");
         let sockets = tempfile::tempdir().expect("a scratch socket directory");
         let (mut session, mut reader) = window_session(dir.path(), sockets.path(), &[]);
@@ -1787,17 +1802,6 @@ mod tests {
         session
             .pump(Instant::now() + Duration::from_millis(200))
             .expect("the child runs on");
-        let mut lines = vec![line(&mut reader)];
-
-        for span in [b"x", b"y"] {
-            stream_span(&mut session, 2, span);
-            session
-                .pump(Instant::now() + Duration::from_millis(200))
-                .expect("the child runs on");
-        }
-        session.deliver_window_event(2, WindowInput::Focused(true));
-        lines.extend([line(&mut reader), line(&mut reader)]);
-
         let grid = {
             let mut grid = Grid::new(0, 0);
             session
@@ -1809,13 +1813,23 @@ mod tests {
                 .project(&mut grid);
             (grid.rows(), grid.cols())
         };
+
+        for span in [b"x", b"y"] {
+            stream_span(&mut session, 2, span);
+            session
+                .pump(Instant::now() + Duration::from_millis(200))
+                .expect("the child runs on");
+        }
+        session.deliver_window_event(2, WindowInput::Focused(true));
+        let lines = [line(&mut reader), line(&mut reader)];
+
         let report = resized_event(2, 6, 2, 14, 1.0).encode_line();
         let focused = WindowIpcEvent::Focused { window: 2 }.encode_line();
         assert_eq!(
             (lines, grid),
-            (vec![report.clone(), report, focused], (2, 6)),
-            "the lines after the pool frame's resize, two spans and a focus, and the window's \
-             terminal grid",
+            ([report, focused], (2, 6)),
+            "the socket should report the grid once before the focus, and the resize frame \
+             should fit the window's terminal",
         );
     }
 
@@ -2148,6 +2162,16 @@ mod tests {
     fn pixel(shot: &Snapshot, x: usize, y: usize) -> [u8; 3] {
         let at = 4 * (y * shot.width as usize + x);
         [shot.rgba[at], shot.rgba[at + 1], shot.rgba[at + 2]]
+    }
+
+    /// The pixel in the middle of the cell one in from a window's corner, at a
+    /// 14-point font and scale 1.
+    ///
+    /// The cell lies outside the corner cell, where a terminal that has drawn
+    /// nothing shows its cursor.
+    fn inner_cell_middle() -> (usize, usize) {
+        let [width, height] = render::cell_size(14, 1.0);
+        ((1.5 * width) as usize, (1.5 * height) as usize)
     }
 
     /// Stream `bytes` to `window` as a chunk the reader parsed, and ask for the

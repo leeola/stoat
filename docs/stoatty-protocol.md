@@ -348,13 +348,12 @@ later.
 From protocol version 47, a `window_stream` frame carries an 8-byte argument:
 a window id and a byte count, each a big-endian u32. The bytes that follow the
 frame, that many of them, are the output of that window's own screen, and the
-terminal draws each opened window from its own screen once a span has reached
-it. The frame is a fixed 39 bytes: `ESC _` (2), `Gstoatty` (8), `;` (1),
-`window_stream` (13), `;` (1), the twelve base64 characters of the argument
-(12), and `ESC \` (2), so a reader recognizes it without scanning for a
-terminator. A terminal below version 47 ignores the frame and would print the
-span on the primary screen, so send a span only to a terminal at version 47 or
-later.
+terminal draws each opened window from its own screen. The frame is a fixed 39
+bytes: `ESC _` (2), `Gstoatty` (8), `;` (1), `window_stream` (13), `;` (1),
+the twelve base64 characters of the argument (12), and `ESC \` (2), so a reader
+recognizes it without scanning for a terminator. A terminal below version 47
+ignores the frame and would print the span on the primary screen, so send a span
+only to a terminal at version 47 or later.
 
 The window socket lines `resized`, `pool_sized`, and `pool_mouse` change
 layout at version 47, where `<w>` is the window the line describes:
@@ -435,10 +434,8 @@ Deliberate deviations, so a reader is not left hunting for a bug:
   the live grid and are dropped once fully off-screen.
 - Unicode placeholders, relative placements, and the below-background z bucket
   are out.
-- Pools draw no images, since a client places against the live grid. An
-  Extended Window that has received a `window_stream` span draws the images
-  placed in its own stream, and one still drawn from window-bound pools draws
-  none.
+- Pools draw no images, since a client places against the live grid. A window
+  draws the images placed in its own stream.
 
 
 ### iTerm2 inline images

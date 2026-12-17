@@ -961,9 +961,6 @@ pub enum TermEvent {
     WindowClose(u32),
     /// A program asked to raise and OS-focus the aux window with this id.
     WindowFocus(u32),
-    /// A window-bound pool's content changed, so the aux window with this id
-    /// needs a redraw. Coalesced to one per window within an advance.
-    WindowDirty(u32),
     /// A program set the title of the Extended Window with this id from inside
     /// that window's stream, or reset it with `None`.
     ///
@@ -1854,16 +1851,15 @@ impl Terminal {
             pool.grid = grid;
             pool.page_pool.rebuild(grid.0, grid.1);
             pool.content_version = pool.content_version.wrapping_add(1);
-            rebuilt.push((pool.region.pool, pool.region.window));
+            rebuilt.push(pool.region.pool);
         }
 
-        for (id, window) in rebuilt {
+        for id in rebuilt {
             if let Some(fill) = &mut self.fill
                 && fill.pool == id
             {
                 fill.discard = true;
             }
-            self.mark_window_dirty(window);
         }
     }
 
@@ -2122,7 +2118,6 @@ impl Terminal {
                 // one the pages were built for.
                 let region =
                     grid::from_command::pool_region_from_command(self.clamp_region(region));
-                let window = region.window;
                 let grid = pool_grid(
                     &region,
                     self.cell_pixels,
@@ -2167,71 +2162,46 @@ impl Terminal {
                 {
                     fill.discard = true;
                 }
-                self.mark_window_dirty(window);
             },
             Command::Fill(fill) => self.begin_fill(fill.pool, fill.index, true),
             Command::FillRows(patch) => self.begin_fill_rows(patch),
             Command::FillDecorations(fill) => self.begin_fill(fill.pool, fill.index, false),
             Command::FillEnd => self.commit_fill(),
             Command::Scroll(scroll) => {
-                let window = self.pools.get_mut(&scroll.pool).map(|pool| {
+                if let Some(pool) = self.pools.get_mut(&scroll.pool) {
                     pool.scroll_target = DocumentOffset {
                         page: scroll.page,
                         fraction: scroll.fraction as f32 / FRACTION_SCALE,
                     };
-                    pool.region.window
-                });
-                if let Some(window) = window {
-                    self.mark_window_dirty(window);
                 }
             },
             Command::PoolCursor(cursor) => {
-                let window = self.pools.get_mut(&cursor.pool).map(|pool| {
+                if let Some(pool) = self.pools.get_mut(&cursor.pool) {
                     pool.cursor_anchor = Some((cursor.row, cursor.col));
-                    pool.region.window
-                });
-                if let Some(window) = window {
-                    self.mark_window_dirty(window);
                 }
             },
             Command::PoolCursorRelease(release) => {
-                let window = self.pools.get_mut(&release.pool).map(|pool| {
+                if let Some(pool) = self.pools.get_mut(&release.pool) {
                     pool.cursor_anchor = None;
-                    pool.region.window
-                });
-                if let Some(window) = window {
-                    self.mark_window_dirty(window);
                 }
             },
             Command::PoolPointer(pointer) => {
-                let window = self.pools.get_mut(&pointer.pool).map(|pool| {
+                if let Some(pool) = self.pools.get_mut(&pointer.pool) {
                     pool.pointer_pixels = pointer.pixels;
-                    pool.region.window
-                });
-                if let Some(window) = window {
-                    self.mark_window_dirty(window);
                 }
             },
             Command::PoolAnchor(anchor) => {
-                let window = self.pools.get_mut(&anchor.pool).map(|pool| {
+                if let Some(pool) = self.pools.get_mut(&anchor.pool) {
                     pool.anchor = Some((anchor.host, anchor.top_rows));
-                    pool.region.window
-                });
-                if let Some(window) = window {
-                    self.mark_window_dirty(window);
                 }
             },
             Command::Reposition(reposition) => {
-                let window = self.pools.get_mut(&reposition.pool).map(|pool| {
+                if let Some(pool) = self.pools.get_mut(&reposition.pool) {
                     pool.scroll_target = DocumentOffset {
                         page: reposition.page,
                         fraction: 0.0,
                     };
                     pool.reposition = Some(reposition.page);
-                    pool.region.window
-                });
-                if let Some(window) = window {
-                    self.mark_window_dirty(window);
                 }
             },
             Command::PoolDrop(drop) => {
@@ -2398,20 +2368,6 @@ impl Terminal {
                 self.damage_pending = true;
             },
         }
-    }
-
-    /// Queue a [`TermEvent::WindowDirty`] for aux window `window`, coalescing
-    /// repeats within one advance.
-    ///
-    /// A no-op for the primary window (`0`), which composites on the main grid,
-    /// and when the last pending event is already the same dirty request, so a
-    /// region re-declare, a scroll, and a fill on one window in a single advance
-    /// yield a single redraw.
-    fn mark_window_dirty(&mut self, window: u32) {
-        if window == 0 || self.pending_events.last() == Some(&TermEvent::WindowDirty(window)) {
-            return;
-        }
-        self.pending_events.push(TermEvent::WindowDirty(window));
     }
 
     /// Splice the command's lines into the content store `content_id`, replacing
@@ -2920,30 +2876,6 @@ impl Terminal {
         );
     }
 
-    /// Snapshots of every pool bound to aux `window`, in ascending-id (z) order.
-    ///
-    /// The counterpart to [`Self::pools`], which yields only primary-grid pools.
-    /// A window-bound pool is kept out of the primary composite and drawn into
-    /// its own window from this list instead.
-    pub fn window_pools(&self, window: u32) -> Vec<PoolView> {
-        let mut out = Vec::new();
-        self.window_pools_into(window, &mut out);
-        out
-    }
-
-    /// Snapshot every pool bound to aux `window` into `out`, clearing it first so
-    /// a reused buffer holds only the current pools. See [`Self::window_pools`]
-    /// for the ordering and contents.
-    pub fn window_pools_into(&self, window: u32, out: &mut Vec<PoolView>) {
-        out.clear();
-        out.extend(
-            self.pools
-                .values()
-                .filter(|pool| pool.region.window == window)
-                .map(Self::pool_view),
-        );
-    }
-
     fn pool_view(pool: &Pool) -> PoolView {
         PoolView {
             id: pool.region.pool,
@@ -3433,8 +3365,6 @@ impl Terminal {
             };
             if changed {
                 pool.content_version = pool.content_version.wrapping_add(1);
-                let window = pool.region.window;
-                self.mark_window_dirty(window);
             }
         }
 

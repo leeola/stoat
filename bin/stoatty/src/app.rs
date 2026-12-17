@@ -14,11 +14,11 @@ use crate::signals;
 use crate::{
     anim::{
         ActivePool, AnchorRide, AnchoredCursor, EASE_BASELINE_FRAME, FrameProjection, MAX_EASE_DT,
-        PoolAnim, PoolStep, PopoverScroll, SketchClocks, advance_pool_glide, advance_sketches,
-        anchored_shift, cell_in_region, cursor_in_region, forced_damage, intersect_scissor,
-        project_frame, refresh_popover_overflows, region_scissor, seed_settle_flight,
-        shift_scissor, step_anchored_cursor, step_grid_scroll, step_popover_scroll,
-        step_region_scroll, step_scrollback_scroll, step_vt_cursor,
+        PopoverScroll, SketchClocks, advance_sketches, anchored_shift, cell_in_region,
+        cursor_in_region, forced_damage, intersect_scissor, project_frame,
+        refresh_popover_overflows, region_scissor, seed_settle_flight, shift_scissor,
+        step_anchored_cursor, step_grid_scroll, step_popover_scroll, step_region_scroll,
+        step_scrollback_scroll, step_vt_cursor,
     },
     config::{self, Config, CursorAnimation},
     input::{
@@ -532,8 +532,8 @@ impl PendingResize {
 
 /// One Extended Window, a second OS window of the same program.
 ///
-/// Until a span reaches it, it draws the window-bound pools the primary
-/// composite omits. From the first span on, it draws its own screen.
+/// It draws the terminal its own stream feeds, which shows nothing until a span
+/// reaches it.
 ///
 /// The winit window is created on the main thread when a
 /// [`TermEvent::WindowOpen`] arrives, while its [`GpuContext`] builds on a
@@ -548,7 +548,6 @@ pub(crate) struct ExtendedWindow {
     pub(crate) id: u32,
     pub(crate) window: Arc<dyn Host>,
     pub(crate) screen: Option<Screen>,
-    pub(crate) pools: PoolCompose,
     /// The title the window's `window_open` gave, which a title reset inside
     /// its stream returns it to.
     pub(crate) title: String,
@@ -557,55 +556,6 @@ pub(crate) struct ExtendedWindow {
     ///
     /// Starts as [`Self::title`], which the OS window is created with.
     pub(crate) last_title: Option<String>,
-}
-
-/// The state for composing a window from the pools the primary binds to it.
-///
-/// That is how an Extended Window draws until a span reaches its own screen.
-pub(crate) struct PoolCompose {
-    /// Scratch that [`Terminal::project_pool`] composes one pool into before its
-    /// rows are blitted into the screen's grid at the pool's window-relative
-    /// region.
-    scratch: Grid,
-    /// Per-pool ease state for this window's pools, in ascending-id (z) order,
-    /// so a scroll glides toward its target rather than jumping like the primary.
-    pool_anims: BTreeMap<u32, PoolAnim>,
-    /// Hash of where the last base compose put things: the pool set, their
-    /// regions, and the window size. A move here changes which cells any pool
-    /// covers at all, so the grid goes back to the window background and every
-    /// row is suspect. `None` forces the first frame to compose.
-    last_geometry: Option<u64>,
-    /// Hash of what the last base compose held: each pool's content version and,
-    /// for the ones no overlay covered, its scroll target. A move here leaves
-    /// every rectangle where it was, so the compose overwrites in place and
-    /// damages only the rows that came back different.
-    ///
-    /// A redraw where neither hash moved skips the recompose and reuses last
-    /// frame's instances. The sub-cell glide overlay still animates.
-    last_content: Option<u64>,
-    /// Reused buffer for the window's pool snapshots, so a redraw allocates no
-    /// fresh Vec to gather them.
-    pool_scratch: Vec<PoolView>,
-    /// Whether the window has drawn its own screen, which it does from the
-    /// first span that reaches it.
-    ///
-    /// The frame that first does so repaints the whole grid, takes the clear
-    /// and cursor colors from the window's terminal, and fits that terminal to
-    /// the surface, so it is the one that sets this.
-    streamed: bool,
-}
-
-impl PoolCompose {
-    pub(crate) fn new() -> PoolCompose {
-        PoolCompose {
-            scratch: Grid::new(0, 0),
-            pool_anims: BTreeMap::new(),
-            last_geometry: None,
-            last_content: None,
-            pool_scratch: Vec::new(),
-            streamed: false,
-        }
-    }
 }
 
 /// The renderer-construction inputs an aux window needs, read from [`App`]
@@ -1297,7 +1247,7 @@ impl ApplicationHandler<PtyEvent> for App {
                 return;
             };
             match &event {
-                WindowEvent::RedrawRequested => extended_redraw(state, window),
+                WindowEvent::RedrawRequested => redraw(state, window),
                 WindowEvent::Resized(size) => {
                     extended_resized(state, window, size.width, size.height)
                 },
@@ -1819,67 +1769,6 @@ fn request_due_frames(screen: &mut Screen, at: Instant) {
 /// - [`request_due_frames`] to ask for that frame once the instant passes.
 fn next_screen_wake(screen: &Screen) -> Option<Instant> {
     earliest(screen.popover_wake, screen.sketch_wake)
-}
-
-/// The OS asked the Extended Window that carries `window` for a frame.
-pub(crate) fn extended_redraw(state: &mut State, window: u32) {
-    // A window draws its own screen from its first span on. Until then it
-    // shows the pools the primary binds to it.
-    if state.streams.lock().has_stream(window) {
-        if let Some(aux) = state.extended.iter_mut().find(|aux| aux.id == window)
-            && !aux.pools.streamed
-            && let Some(screen) = aux.screen.as_mut()
-        {
-            // The grid still holds the pool compose, the clear and cursor
-            // colors are the primary terminal's, and the window's terminal
-            // still has the grid its open frame gave rather than the surface's.
-            aux.pools.streamed = true;
-            screen.force_full.force();
-            screen.last_clear_bg = None;
-            let (width, height) = aux.window.inner_size();
-            screen.pending_resize.record(width, height);
-        }
-        redraw(state, window);
-        return;
-    }
-
-    let mut report = None;
-    if let Some(aux) = state.extended.iter_mut().find(|aux| aux.id == window)
-        && let Some(screen) = aux.screen.as_mut()
-    {
-        if !screen.visibility.admit() {
-            return;
-        }
-
-        // Same ordering as the primary window's frame: the redraw a resize
-        // asked for arrives before the batch ends, so it fits itself first.
-        report = fit_aux(screen)
-            .map(|(cols, rows)| (cols, rows, state.font_size, screen.scale_factor as f32));
-
-        let now = Instant::now();
-        let dt = screen
-            .last_redraw
-            .map(|prev| now.duration_since(prev).min(MAX_EASE_DT))
-            .unwrap_or(EASE_BASELINE_FRAME);
-        screen.last_redraw = Some(now);
-
-        if redraw_aux(
-            aux.id,
-            screen,
-            &mut aux.pools,
-            &state.streams,
-            state.font_size,
-            dt,
-        ) {
-            aux.window.request_redraw();
-        }
-    }
-
-    // Sent out here, since the socket lives on the whole state and the fit
-    // above borrows one window out of it.
-    if let Some((cols, rows, font_size, scale)) = report {
-        send_window_event(state, resized_event(window, cols, rows, font_size, scale));
-    }
 }
 
 /// The OS resized the Extended Window that carries `window` to `width` by
@@ -3136,11 +3025,6 @@ fn handle_term_events(
             TermEvent::WindowFocus(window) => {
                 focus_window(state.primary.window.as_ref(), &state.extended, window)
             },
-            TermEvent::WindowDirty(window) => {
-                if let Some(aux) = state.extended.iter().find(|aux| aux.id == window) {
-                    aux.window.request_redraw();
-                }
-            },
             TermEvent::WindowTitle { window, title } => {
                 title_extended_window(&mut state.extended, window, title)
             },
@@ -3356,7 +3240,6 @@ fn open_aux_window(
         id: window_id,
         window: window.clone(),
         screen: None,
-        pools: PoolCompose::new(),
         last_title: Some(title.clone()),
         title,
     });
@@ -3429,7 +3312,9 @@ fn open_aux_window(
 ///
 /// The screen takes the window's size and focus from its host, so a resize or
 /// a focus change that came before the context is not lost. The first frame
-/// fits the screen's grid to that size.
+/// repaints every cell, fits the screen's grid and the window's terminal to
+/// that size, and reports the grid, whether or not a span has reached the
+/// window.
 ///
 /// The window's terminal in `streams` learns the cell pixels of `font_size`
 /// and `terminal_font_size` at `scale_factor`, so a terminal pool its own
@@ -3462,6 +3347,7 @@ pub(crate) fn install_window_screen(
         scale_factor,
     );
     screen.focused = aux.window.has_focus();
+    screen.force_full.force();
     let (width, height) = aux.window.inner_size();
     screen.pending_resize.record(width, height);
 
@@ -3496,9 +3382,6 @@ fn grid_window_size(cols: u16, rows: u16, font_size: u32, scale: f64) -> Logical
 /// not visible, or when the stream has closed its terminal. The visibility gate
 /// covers the terminal lock, the projection, the render, and the ease
 /// self-request together, so a hidden window stops asking for frames.
-///
-/// See also:
-/// - [`redraw_aux`] to draw a window that no span has reached.
 pub(crate) fn redraw(state: &mut State, window: u32) {
     // The lookup borrows the two screen fields alone, which leaves the
     // terminals, the PTY, the font sizes and the socket sender free to read
@@ -4115,199 +3998,6 @@ fn pool_cell_height(kind: PoolKind, ch: f32) -> f32 {
     f32::from(side)
 }
 
-/// Redraw one aux window, easing its window-bound pools toward their scroll
-/// targets and presenting the result. Returns whether any pool is still gliding,
-/// so the caller reschedules the next frame.
-///
-/// A [`compose_aux_grid`] base holds every pool at its target, so a settled pool
-/// shows there while the gliding ones composite over their regions at the eased
-/// offset. A pool drops its composite the instant it settles and the base's
-/// target content (its rested position) shows through, with no live grid to hand
-/// back to.
-///
-/// A target resting between two rows never settles. The base paints whole cells,
-/// so that pool keeps its composite at the resting fraction, asking for no
-/// further frames.
-///
-/// The terminal is locked only for the read-only compose and step, then released
-/// before the GPU present, so the reader thread and the primary redraw path are
-/// never held off by an aux frame.
-fn redraw_aux(
-    window: u32,
-    screen: &mut Screen,
-    compose: &mut PoolCompose,
-    streams: &FairMutex<WindowStreams>,
-    font_size: u32,
-    dt: Duration,
-) -> bool {
-    let gpu = &mut screen.gpu;
-    let (rows, cols) = gpu.grid_size();
-    let layout = gpu.grid_layout();
-    let [cw, ch] = render::cell_size(font_size, screen.scale_factor as f32);
-
-    // Taken before the lock, since the latch names no terminal state.
-    let force_full = screen.force_full.take();
-
-    let sketch_step = advance_sketches(
-        &mut screen.sketch_clocks,
-        screen.grid.sketches(),
-        Instant::now(),
-        &mut screen.sketch_reveals,
-    );
-    screen.sketch_wake = sketch_step.wake;
-
-    let mut easing = false;
-    let mut active: Vec<ActivePool> = Vec::new();
-    // What the base compose changed, when one ran at all.
-    let mut composed = None;
-    {
-        let terminal = &mut streams.lock().primary;
-        // The aux clear follows the terminal's default background for the same
-        // reason the primary one does, so an OSC 11 override reaches the gutter
-        // of every window rather than only the first.
-        let clear_bg = terminal.default_background();
-        if screen.last_clear_bg != Some(clear_bg) {
-            screen.last_clear_bg = Some(clear_bg);
-            gpu.set_theme_colors(clear_bg, terminal.default_cursor());
-        }
-
-        let mut pools = mem::take(&mut compose.pool_scratch);
-        terminal.window_pools_into(window, &mut pools);
-
-        // Step each window pool's ease and collect the ones still gliding, in
-        // ascending-id z-order, dropping anim state for pools the app retired.
-        // Ahead of the compose below, which reads which pools came out of this
-        // with a composite over them.
-        compose
-            .pool_anims
-            .retain(|id, _| pools.iter().any(|pool| pool.id == *id));
-        for pool in &pools {
-            let anim = compose
-                .pool_anims
-                .entry(pool.id)
-                .or_insert_with(|| PoolAnim::new(pool.scroll_target.pages()));
-            if anim.serial != pool.serial {
-                anim.restart(pool);
-            }
-            let reposition = terminal.take_reposition(pool.id);
-            match advance_pool_glide(anim, pool, terminal, reposition, dt) {
-                PoolStep::Settled => {},
-                PoolStep::Degraded => easing = true,
-                PoolStep::Gliding(tile) => {
-                    easing = true;
-                    active.push(tile);
-                },
-                // A rest holds its composite over the base without asking for
-                // the next frame, since nothing moves from here.
-                PoolStep::Resting(tile) => active.push(tile),
-            }
-        }
-
-        // Recomposed only when a hash of what it reads moves. A pure sub-cell
-        // glide leaves the base untouched and rides the overlay below, and so
-        // does a whole-row one under a pool the overlay covers.
-        //
-        // Which hash moved decides how much of the frame the recompose costs. A
-        // geometry move changes which cells any pool covers, so the grid is
-        // blanked and every row rebuilt. A content move leaves every rectangle
-        // where it was, so the same rows are overwritten in place and only the
-        // ones that came back different are rebuilt.
-        let geometry = aux_geometry_hash(&pools, rows, cols);
-        let content = aux_content_hash(&pools, &active);
-        if compose.last_geometry != Some(geometry) || compose.last_content != Some(content) {
-            let mut damage = match compose.last_geometry == Some(geometry) {
-                true => Damage::Partial(vec![None; rows]),
-                false => Damage::Full,
-            };
-            compose.last_geometry = Some(geometry);
-            compose.last_content = Some(content);
-            compose_aux_grid(
-                terminal,
-                &pools,
-                &mut screen.grid,
-                &mut compose.scratch,
-                rows,
-                cols,
-                &mut damage,
-            );
-            composed = Some(damage);
-        }
-
-        compose.pool_scratch = pools;
-    }
-
-    // Composite each gliding pool from the rows its glide composed, placed at
-    // the region origin, scissored to it and shifted by the sub-cell fraction.
-    let composites = active
-        .iter()
-        .map(|pool| {
-            let grid = &compose.pool_anims[&pool.id].document_grid;
-            aux_pool_composite(pool, grid, [cw, ch], layout)
-        })
-        .collect::<Vec<_>>();
-
-    // A skipped recompose reuses last frame's instances, so empty partial damage
-    // leaves them untouched. A frame that drew nothing left the grid ahead of
-    // the GPU instead, and no recompose will name those rows again, so that debt
-    // widens this frame to everything.
-    let damage = forced_damage(force_full, composed.unwrap_or(Damage::Partial(Vec::new())));
-    let outcome = gpu.render_with_pools(
-        &screen.grid,
-        Frame {
-            cursor: None,
-            cursor_corners: None,
-            scroll: Scroll {
-                grid: 0.0,
-                document: 0.0,
-                scrollback: 0.0,
-                region: 0.0,
-                popovers: &[],
-            },
-            damage: &damage,
-            decoration_damage: &damage,
-            scrolled_rows: 0,
-            sketch_reveals: &screen.sketch_reveals,
-        },
-        &composites,
-        &[],
-        None,
-    );
-    latch_skipped(&mut screen.force_full, screen.window.as_ref(), outcome);
-    easing || sketch_step.animating || outcome.atlas_stale
-}
-
-/// The composite that draws aux window pool `pool` from `grid`, the rows its
-/// glide composed, on a grid of `cell`-sized cells whose rows `layout` places.
-///
-/// Every pool but a scaled one draws at the live cell, and no pool fades,
-/// insets its page, or leaves a cell to the clear. A scaled pool draws at its
-/// scale, and its shift counts rows of its own cell.
-fn aux_pool_composite<'a>(
-    pool: &ActivePool,
-    grid: &'a Grid,
-    [cw, ch]: [f32; 2],
-    layout: GridLayout,
-) -> PoolComposite<'a> {
-    let region = pool.region;
-    PoolComposite {
-        id: pool.id,
-        grid,
-        cell: match region.kind {
-            PoolKind::Scaled { scale, .. } => PoolCell::Scaled(scale),
-            PoolKind::Grid | PoolKind::Terminal => PoolCell::Live,
-        },
-        origin_cells: [region.left as f32, region.top as f32],
-        scissor: region_scissor(region, layout, cw, ch),
-        shift_rows: -snap_shift_to_pixels(pool.frac, pool_cell_height(region.kind, ch)),
-        content_changed: pool.content_changed,
-        scrolled_rows: pool.scrolled_rows,
-        occludable: pool.id < NON_PANE_POOL_BASE,
-        skip_clear: false,
-        changed_rows: None,
-        dim: 0.0,
-    }
-}
-
 /// Whether the next frame must redraw the whole grid.
 ///
 /// A frame takes the terminal's damage to build itself, and the terminal forgets
@@ -4375,127 +4065,6 @@ fn snap_shift_to_pixels(frac: f32, cell_h: f32) -> f32 {
         return frac;
     }
     (frac * cell_h).round() / cell_h
-}
-
-/// Hash where [`compose_aux_grid`] puts things: the window size and, per pool in
-/// z-order, its id and region rectangle.
-///
-/// A move here changes which cells any pool covers at all, so the grid has to go
-/// back to the window background before the compose and every row of it is
-/// suspect. [`aux_content_hash`] covers what the pools hold, which is the
-/// cheaper half.
-fn aux_geometry_hash(pools: &[PoolView], rows: usize, cols: usize) -> u64 {
-    let mut hasher = FxHasher::default();
-    rows.hash(&mut hasher);
-    cols.hash(&mut hasher);
-    for pool in pools {
-        pool.id.hash(&mut hasher);
-        pool.region.top.hash(&mut hasher);
-        pool.region.left.hash(&mut hasher);
-        pool.region.width.hash(&mut hasher);
-        pool.region.height.hash(&mut hasher);
-    }
-    hasher.finish()
-}
-
-/// Hash what [`compose_aux_grid`] holds, which is the content version and the
-/// scroll target of each pool no overlay covers, in z-order.
-///
-/// A move here leaves every rectangle where it was, so the compose overwrites
-/// the same rows in place and damages only the ones that came back different.
-/// The sub-cell glide fraction is not covered, since it rides the overlay rather
-/// than the base.
-///
-/// `covered` are the pools drawing a composite over their own region this
-/// frame, whose content version and scroll target are left out. Such a pool
-/// hides the base beneath it whole, straddle row and all, so what the base
-/// holds there is not an input to anything on screen. A glide moves that
-/// target on every tick, and a fill that lands mid-glide moves that version.
-///
-/// Entering and leaving that set is what a glide costs. One recompose comes as
-/// the pool takes a composite, which puts the base at the destination. The
-/// other comes as the pool settles and both inputs are read again, which
-/// catches the base up to where the glide landed and to the output that
-/// arrived under the composite. The ticks and fills between read nothing and
-/// cost nothing.
-///
-/// The catch-up lands in the frame that reveals the base, because the settle
-/// takes the pool out of `covered` on that same frame. A pool whose composite
-/// fails draws none and stays out of `covered`, so its base follows its output.
-fn aux_content_hash(pools: &[PoolView], covered: &[ActivePool]) -> u64 {
-    let mut hasher = FxHasher::default();
-    for pool in pools {
-        if !covered.iter().any(|tile| tile.id == pool.id) {
-            pool.content_version.hash(&mut hasher);
-            pool.scroll_target.pages().to_bits().hash(&mut hasher);
-        }
-    }
-    hasher.finish()
-}
-
-/// Compose every pool in `pools` into `grid`, sized to `rows` x `cols`, each
-/// pool's cells and decorations placed at its window-relative region.
-///
-/// `scratch` is reused to project each pool before its rows are blitted. Pools
-/// compose in ascending-id order, their off-grid text runs and bars translated
-/// from region-local to window coordinates. v1 projects at each pool's scroll
-/// target directly, with no sub-cell glide, so only the region's own rows are
-/// copied and the straddle row `project_pool` composes is dropped.
-///
-/// A scaled pool is left out. Its composite stays on screen at rest and draws
-/// its region, and its cells, a scale of the live cell, have no place among
-/// this grid's live cells. A copy of them at the live cell paints past the
-/// region's edge.
-///
-/// `damage` says how much of the last compose survives, and collects what this
-/// one changed. Under a [`Damage::Full`] the grid is blanked first, so a cell no
-/// pool covers shows the window background. Under a partial one the cells stand
-/// and the pools overwrite them in place, marking the rows that came back
-/// different; only what sits beside the cells is reset, since a compose that
-/// kept it would stack this pass's decorations on the last one's.
-///
-/// A grid that had to be resized holds nothing worth comparing, so it is damaged
-/// whole whatever the caller asked for.
-fn compose_aux_grid(
-    terminal: &Terminal,
-    pools: &[PoolView],
-    grid: &mut Grid,
-    scratch: &mut Grid,
-    rows: usize,
-    cols: usize,
-    damage: &mut Damage,
-) {
-    if grid.rows() != rows || grid.cols() != cols {
-        grid.resize(rows, cols);
-        *damage = Damage::Full;
-    } else if matches!(damage, Damage::Full) {
-        grid.clear();
-    } else {
-        grid.clear_decorations();
-    }
-
-    for pool in pools {
-        if matches!(pool.region.kind, PoolKind::Scaled { .. }) {
-            continue;
-        }
-        if terminal
-            .project_pool(pool.id, scratch, pool.scroll_target.pages())
-            .is_none()
-        {
-            continue;
-        }
-
-        // The region's own rows only. v1 projects at the scroll target with no
-        // sub-cell glide, so the straddle row `project_pool` composes covers a
-        // sliver nothing here reveals.
-        grid.append_region(
-            scratch,
-            pool.region.top as usize,
-            pool.region.left as usize,
-            pool.region.height as usize,
-            damage,
-        );
-    }
 }
 
 /// Step every overlay's ping-pong scroll, filling `offsets` with where each one
@@ -4670,9 +4239,8 @@ fn pool_grid_reports(
 ///
 /// This is the backstop, not the main path. winit dispatches
 /// `RedrawRequested` before `AboutToWait`, so the redraw a `Resized` event asks
-/// for arrives first and fits itself (at the top of [`redraw`], or through
-/// [`fit_aux`] in [`extended_redraw`] for a window drawn from pools). What is
-/// left for here is a batch that scheduled no frame at all. An occluded window
+/// for arrives first and fits itself at the top of [`redraw`]. What is left for
+/// here is a batch that scheduled no frame at all. An occluded window
 /// is that case. It draws nothing, and its pty or its program still has to
 /// learn the new size.
 fn apply_pending_resizes(state: &mut State) {
@@ -4693,27 +4261,20 @@ fn apply_pending_resizes(state: &mut State) {
 /// Fit one Extended Window to the size its last batch settled on, answering
 /// the `resized` report of the grid it then holds.
 ///
-/// A window that draws its own screen fits its terminal in `streams` with the
-/// surface, as its own frame does. One drawn from pools fits the surface alone.
-/// The report states the cell at `font_size`. `None` while the window has no
-/// screen or no size waits.
+/// The window's terminal in `streams` fits with the surface, as the window's
+/// own frame fits it. The report states the cell at `font_size`. `None` while
+/// the window has no screen or no size waits.
 fn fit_extended(
     aux: &mut ExtendedWindow,
     streams: &FairMutex<WindowStreams>,
     font_size: u32,
 ) -> Option<WindowIpcEvent> {
     let screen = aux.screen.as_mut()?;
-    let (cols, rows) = match aux.pools.streamed {
-        true => {
-            let (rows, cols) = fit_screen(screen, streams)?;
-            (cols as u16, rows as u16)
-        },
-        false => fit_aux(screen)?,
-    };
+    let (rows, cols) = fit_screen(screen, streams)?;
     Some(resized_event(
         aux.id,
-        cols,
-        rows,
+        cols as u16,
+        rows as u16,
         font_size,
         screen.scale_factor as f32,
     ))
@@ -4762,18 +4323,6 @@ fn fit_screen(screen: &mut Screen, streams: &FairMutex<WindowStreams>) -> Option
         tracing::debug!(cols, rows, width, height, "window resized");
     }
     Some((rows, cols))
-}
-
-/// Fit one aux window's surface to the size its last batch settled on,
-/// returning the cell dimensions to report to the child.
-///
-/// `None` when no size waits. The caller sends the report, since the socket
-/// lives on the whole [`State`] while this borrows one window out of it.
-fn fit_aux(screen: &mut Screen) -> Option<(u16, u16)> {
-    let (width, height) = screen.pending_resize.take()?;
-    screen.gpu.resize(width, height);
-    let (rows, cols) = screen.gpu.grid_size();
-    Some((cols as u16, rows as u16))
 }
 
 /// Report an app-wide DECSET 1004 focus change to the child when it flips.
@@ -5124,11 +4673,10 @@ fn selection_copy_text(streams: &FairMutex<WindowStreams>) -> Option<String> {
 mod tests {
     use super::{
         ActivePool, AnchoredCursor, ExtendedWindow, ForceFull, FrameOutcome, Host, Input,
-        IpcMouseButton, MAX_EXTENDED_WINDOWS, MouseButton, MouseKind, PendingResize, PoolCompose,
-        PoolView, PtyWrite, TermEvent, Visibility, WindowIpcEvent, WindowOpenVerdict, ZoomRoute,
-        app_has_focus, apply_scale_change, aux_content_hash, aux_drag_event, aux_geometry_hash,
-        aux_pool_composite, bell_should_ring, classify_window_open, compose_aux_grid, earliest,
-        fit_aux, fit_extended, fit_screen, forced_damage, gesture_cell, grid_pixels,
+        IpcMouseButton, MAX_EXTENDED_WINDOWS, MouseButton, MouseKind, PendingResize, PoolView,
+        PtyWrite, TermEvent, Visibility, WindowIpcEvent, WindowOpenVerdict, ZoomRoute,
+        app_has_focus, apply_scale_change, aux_drag_event, bell_should_ring, classify_window_open,
+        earliest, fit_extended, fit_screen, forced_damage, gesture_cell, grid_pixels,
         grid_window_size, inset_anchor, install_window_screen, net_font_step, next_screen_wake,
         notification_should_show, pointer_pool_at, pointer_pool_cell, pool_cell, pool_composite,
         pool_drag, pool_drag_reports, pool_grid_reports, pool_mouse_event, pool_press,
@@ -5405,392 +4953,11 @@ mod tests {
         ));
     }
 
-    /// A pool drawing a composite over its own region hides the base beneath it
-    /// whole, so where the base holds that pool is not an input to anything on
-    /// screen. A glide moves the target every tick, and reading it would cost a
-    /// full recompose and a full-damage render on each of them.
-    #[test]
-    fn a_covered_pool_s_target_is_not_read() {
-        let (mut pool, covered) = gliding_pool();
-        let before = aux_content_hash(&[pool], &covered);
-
-        pool.scroll_target = DocumentOffset {
-            page: 3,
-            fraction: 0.25,
-        };
-        assert_eq!(
-            aux_content_hash(&[pool], &covered),
-            before,
-            "the target of a pool an overlay covers moves nothing",
-        );
-        assert_ne!(
-            aux_content_hash(&[pool], &[]),
-            before,
-            "and the same move on an uncovered pool is what the base rests on",
-        );
-    }
-
-    /// A glide costs one recompose as it starts and one as it settles, and none
-    /// in between. Entering and leaving the covered set is what moves the hash
-    /// at each end, and the settle is the catch-up: the pool drops its composite
-    /// onto a base that has to hold where the glide left it.
-    #[test]
-    fn a_glide_moves_the_hash_at_each_end_and_not_between() {
-        let (mut pool, covered) = gliding_pool();
-        let at_rest = aux_content_hash(&[pool], &[]);
-
-        // The wheel moves the target and the pool takes a composite, both on the
-        // frame the glide starts.
-        pool.scroll_target = DocumentOffset {
-            page: 5,
-            fraction: 0.0,
-        };
-        let starting = aux_content_hash(&[pool], &covered);
-        assert_ne!(at_rest, starting, "the base is composed at the destination");
-
-        // Every tick after moves the target again and reads none of it.
-        pool.scroll_target = DocumentOffset {
-            page: 5,
-            fraction: 0.5,
-        };
-        assert_eq!(
-            aux_content_hash(&[pool], &covered),
-            starting,
-            "a tick under the overlay costs nothing",
-        );
-
-        assert_ne!(
-            aux_content_hash(&[pool], &[]),
-            starting,
-            "and the settle is read, so the base catches up to the landing",
-        );
-    }
-
-    /// Output arriving mid-glide lands under a composite that hides the base,
-    /// so the base takes it on the settle, in the frame that reveals it.
-    #[test]
-    fn a_covered_pool_s_output_reaches_the_base_as_it_settles() {
-        let (pool, covered) = gliding_pool();
-        let before = aux_content_hash(&[pool], &covered);
-
-        let mut printed = pool;
-        printed.content_version = pool.content_version + 1;
-        assert_eq!(
-            aux_content_hash(&[printed], &covered),
-            before,
-            "content arriving under an overlay moves nothing",
-        );
-        assert_ne!(
-            aux_content_hash(&[printed], &[]),
-            aux_content_hash(&[pool], &[]),
-            "and the settle reads it, so the base catches up to the output",
-        );
-    }
-
-    /// The two hashes divide the compose's inputs between them, because what
-    /// moved decides how much of the frame the recompose costs. Where the pools
-    /// sit is the half that makes the grid go back to the window background and
-    /// every row rebuild.
-    #[test]
-    fn the_two_hashes_split_where_the_pools_sit_from_what_they_hold() {
-        let (pool, covered) = gliding_pool();
-        let (geometry, content) = (
-            aux_geometry_hash(&[pool], 24, 80),
-            aux_content_hash(&[pool], &covered),
-        );
-
-        let mut moved = pool;
-        moved.region.top += 1;
-        assert_ne!(
-            aux_geometry_hash(&[moved], 24, 80),
-            geometry,
-            "a region that moved uncovers base the pool no longer draws over",
-        );
-        assert_eq!(
-            aux_content_hash(&[moved], &covered),
-            content,
-            "and says nothing about what the pool holds",
-        );
-
-        assert_ne!(
-            aux_geometry_hash(&[pool], 25, 80),
-            geometry,
-            "so does a window that resized",
-        );
-
-        let mut printed = pool;
-        printed.content_version = pool.content_version + 1;
-        printed.scroll_target = DocumentOffset {
-            page: 9,
-            fraction: 0.0,
-        };
-        assert_eq!(
-            aux_geometry_hash(&[printed], 24, 80),
-            geometry,
-            "while new content and a new target leave every rectangle where it was",
-        );
-        assert_ne!(
-            aux_content_hash(&[printed], &[]),
-            content,
-            "and are read by the half that overwrites those rectangles in place",
-        );
-    }
-
-    /// A geometry move changes which cells any pool covers, so the grid goes
-    /// back to the window background first. A content move leaves every
-    /// rectangle where it was, so the cells stand and the pools overwrite them,
-    /// which is what makes the row compare below worth anything.
-    #[test]
-    fn a_full_compose_blanks_the_grid_and_a_partial_one_overwrites_it() {
-        let (terminal, pools) = composed_pool(b"aa");
-        let (mut grid, mut scratch) = (Grid::new(4, 4), Grid::new(1, 1));
-
-        // A cell outside every region, which only a blanking compose clears.
-        grid.get_mut(3, 3).ch = 'x';
-        compose_aux_grid(
-            &terminal,
-            &pools,
-            &mut grid,
-            &mut scratch,
-            4,
-            4,
-            &mut Damage::Full,
-        );
-        assert_eq!(
-            (grid.get(0, 0).ch, grid.get(3, 3).ch),
-            ('a', ' '),
-            "the pool lands and the cell no pool covers goes back to background",
-        );
-
-        grid.get_mut(3, 3).ch = 'x';
-        let mut damage = Damage::Partial(vec![None; 4]);
-        compose_aux_grid(
-            &terminal,
-            &pools,
-            &mut grid,
-            &mut scratch,
-            4,
-            4,
-            &mut damage,
-        );
-        assert_eq!(
-            (grid.get(0, 0).ch, grid.get(3, 3).ch),
-            ('a', 'x'),
-            "an in-place compose touches only what the pools cover",
-        );
-        assert_eq!(
-            marked_rows(&damage),
-            Vec::<usize>::new(),
-            "and marks nothing, since every row came back as it was",
-        );
-    }
-
-    /// The rows a pool overwrites with the bytes they already held are the ones
-    /// worth not rebuilding, which is the whole point of composing in place.
-    #[test]
-    fn an_in_place_compose_marks_only_the_rows_that_changed() {
-        let (mut terminal, pools) = composed_pool(b"aa\r\nbb");
-        let (mut grid, mut scratch) = (Grid::new(4, 4), Grid::new(1, 1));
-        compose_aux_grid(
-            &terminal,
-            &pools,
-            &mut grid,
-            &mut scratch,
-            4,
-            4,
-            &mut Damage::Full,
-        );
-
-        fill_page(&mut terminal, 1, 0, b"aa\r\nzz");
-        let mut damage = Damage::Partial(vec![None; 4]);
-        compose_aux_grid(
-            &terminal,
-            &pools,
-            &mut grid,
-            &mut scratch,
-            4,
-            4,
-            &mut damage,
-        );
-
-        assert_eq!(grid.get(1, 0).ch, 'z', "the row that changed is written");
-        assert_eq!(
-            marked_rows(&damage),
-            vec![1],
-            "and it is the only one marked",
-        );
-    }
-
-    /// A resized grid holds nothing the compare could read, so the compose says
-    /// so however little the caller thought had moved.
-    #[test]
-    fn a_compose_that_resizes_damages_the_whole_grid() {
-        let (terminal, pools) = composed_pool(b"aa");
-        let (mut grid, mut scratch) = (Grid::new(2, 2), Grid::new(1, 1));
-
-        let mut damage = Damage::Partial(vec![None; 4]);
-        compose_aux_grid(
-            &terminal,
-            &pools,
-            &mut grid,
-            &mut scratch,
-            4,
-            4,
-            &mut damage,
-        );
-
-        assert!(
-            matches!(damage, Damage::Full),
-            "a grid that came back a different size has no clean rows to keep",
-        );
-    }
-
-    /// A scaled pool's own composite draws its region, so the base holds none
-    /// of its cells. At the live cell, its four-column grid paints past its
-    /// two-column region.
-    #[test]
-    fn the_aux_base_holds_no_cells_of_a_scaled_pool() {
-        let mut terminal = Terminal::new(4, 8, Theme::default());
-        terminal.advance(&encode_pool_region(&PoolRegionCommand {
-            pool: 1,
-            top: 0,
-            left: 0,
-            width: 2,
-            height: 2,
-            window: 1,
-            kind: PoolKind::Scaled {
-                scale: 128,
-                rows: 4,
-                cols: 4,
-            },
-            dim: 0,
-            resident: true,
-            inset: [0, 0],
-        }));
-        fill_page(&mut terminal, 1, 0, b"abcd");
-        fill_page(&mut terminal, 1, 1, b"....");
-        let pools = terminal.window_pools(1);
-        let (mut grid, mut scratch) = (Grid::new(4, 8), Grid::new(1, 1));
-
-        compose_aux_grid(
-            &terminal,
-            &pools,
-            &mut grid,
-            &mut scratch,
-            4,
-            8,
-            &mut Damage::Full,
-        );
-
-        let rows: Vec<String> = (0..grid.rows())
-            .map(|row| grid.row(row).iter().map(|cell| cell.ch).collect())
-            .collect();
-        assert_eq!(
-            rows,
-            vec![" ".repeat(8); 4],
-            "no cell of the scaled pool lands"
-        );
-    }
-
-    /// A terminal holding one two-row pool with `text` painted into its first
-    /// page, and the view of it a compose reads.
-    fn composed_pool(text: &[u8]) -> (Terminal, Vec<PoolView>) {
-        let mut terminal = Terminal::new(4, 4, Theme::default());
-        terminal.advance(&encode_pool_region(&PoolRegionCommand {
-            pool: 1,
-            top: 0,
-            left: 0,
-            width: 2,
-            height: 2,
-            window: 1,
-            kind: PoolKind::Grid,
-            dim: 0,
-            resident: false,
-            inset: [0, 0],
-        }));
-        // A two-row page, and the one below it, since the compose spans a row
-        // more than the region is tall.
-        fill_page(&mut terminal, 1, 0, text);
-        fill_page(&mut terminal, 1, 1, b"..");
-
-        let pools = vec![PoolView {
-            id: 1,
-            region: PoolRegion {
-                pool: 1,
-                window: 1,
-                top: 0,
-                left: 0,
-                width: 2,
-                height: 2,
-                kind: PoolKind::Grid,
-                dim: 0,
-                resident: false,
-                inset: [0, 0],
-            },
-            scroll_target: DocumentOffset::default(),
-            cursor_anchor: None,
-            anchor: None,
-            pointer_pixels: false,
-            content_version: 0,
-            grid: (2, 2),
-            serial: 0,
-        }];
-        (terminal, pools)
-    }
-
     fn fill_page(terminal: &mut Terminal, pool: u32, index: u64, text: &[u8]) {
         let mut stream = encode_fill(&FillCommand { pool, index });
         stream.extend_from_slice(text);
         stream.extend_from_slice(&encode_fill_end());
         terminal.advance(&stream);
-    }
-
-    /// The rows a partial damage names, ascending.
-    fn marked_rows(damage: &Damage) -> Vec<usize> {
-        match damage {
-            Damage::Full => Vec::new(),
-            Damage::Partial(rows) => rows
-                .iter()
-                .enumerate()
-                .filter(|(_, row)| row.is_some())
-                .map(|(at, _)| at)
-                .collect(),
-        }
-    }
-
-    /// A pool at rest, and the one entry that says an overlay covers it.
-    fn gliding_pool() -> (PoolView, Vec<ActivePool>) {
-        let region = PoolRegion {
-            pool: 1,
-            window: 1,
-            top: 0,
-            left: 0,
-            width: 40,
-            height: 12,
-            kind: PoolKind::Grid,
-            dim: 0,
-            resident: false,
-            inset: [0, 0],
-        };
-        let pool = PoolView {
-            id: 1,
-            region,
-            scroll_target: DocumentOffset::default(),
-            cursor_anchor: None,
-            anchor: None,
-            pointer_pixels: false,
-            content_version: 7,
-            grid: (12, 40),
-            serial: 0,
-        };
-        let covered = vec![ActivePool {
-            id: 1,
-            region,
-            frac: 0.0,
-            content_changed: false,
-            scrolled_rows: Some(0),
-        }];
-        (pool, covered)
     }
 
     /// A pool whose target sits away from where it eased to glides this frame,
@@ -6422,59 +5589,6 @@ mod tests {
         );
     }
 
-    /// An aux window composites a scaled pool at its scale, with its glide shift
-    /// snapped to its own 12-pixel cell, and a grid pool at the live cell, with
-    /// its shift snapped to the live 24-pixel cell.
-    #[test]
-    fn an_aux_scaled_pool_composites_at_its_scale() {
-        let grid = Grid::new(1, 1);
-        let drawn = |kind| {
-            let tile = ActivePool {
-                id: 1,
-                region: PoolRegion {
-                    pool: 1,
-                    window: 1,
-                    top: 1,
-                    left: 2,
-                    width: 4,
-                    height: 2,
-                    kind,
-                    dim: 0,
-                    resident: true,
-                    inset: [0, 0],
-                },
-                frac: 0.3,
-                content_changed: true,
-                scrolled_rows: None,
-            };
-            let composite = aux_pool_composite(&tile, &grid, [12.0, 24.0], FLOORED);
-            (
-                composite.cell,
-                composite.origin_cells,
-                composite.scissor,
-                composite.shift_rows,
-            )
-        };
-        let scaled = PoolKind::Scaled {
-            scale: 128,
-            rows: 4,
-            cols: 8,
-        };
-
-        assert_eq!(
-            (drawn(scaled), drawn(PoolKind::Grid)),
-            (
-                (
-                    PoolCell::Scaled(128),
-                    [2.0, 1.0],
-                    [24, 24, 48, 48],
-                    -4.0 / 12.0
-                ),
-                (PoolCell::Live, [2.0, 1.0], [24, 24, 48, 48], -7.0 / 24.0),
-            ),
-        );
-    }
-
     /// A pool declared again under its id as a terminal pool drops what its
     /// glide held, which is a grid of another size.
     #[test]
@@ -6739,55 +5853,34 @@ mod tests {
         );
     }
 
-    /// An Extended Window's fit reports the grid its resized surface holds as
-    /// columns then rows, and a second fit with no size waiting reports nothing.
+    /// The backstop fits an Extended Window's terminal with its surface and
+    /// reports the grid it then holds, and a second fit with no size waiting
+    /// reports nothing.
     #[test]
-    fn a_fit_reports_the_grid_of_a_resized_window_once() {
-        let (mut screen, _host) = offscreen_screen(20, 4, 1.0);
+    fn a_backstop_fit_resizes_the_window_s_terminal_and_reports_once() {
+        let streams = streams_with_window(3);
+        let (mut screen, host) = offscreen_screen(20, 4, 1.0);
+        screen.id = 3;
         let (width, height) = grid_pixels(14, 1.0, 2, 10);
         screen
             .pending_resize
             .record(u32::from(width), u32::from(height));
-
-        assert_eq!(
-            (fit_aux(&mut screen), fit_aux(&mut screen)),
-            (Some((10, 2)), None),
-        );
-    }
-
-    /// A window that draws its own screen fits its terminal with its surface
-    /// when the backstop fits it, and one drawn from pools keeps the grid its
-    /// open frame gave.
-    #[test]
-    fn a_backstop_fit_resizes_the_terminal_of_a_window_that_draws_its_own_screen() {
-        let fit = |streamed| {
-            let streams = streams_with_window(3);
-            let (mut screen, host) = offscreen_screen(20, 4, 1.0);
-            screen.id = 3;
-            let (width, height) = grid_pixels(14, 1.0, 2, 10);
-            screen
-                .pending_resize
-                .record(u32::from(width), u32::from(height));
-            let mut aux = ExtendedWindow {
-                id: 3,
-                window: host,
-                screen: Some(screen),
-                pools: PoolCompose::new(),
-                title: String::new(),
-                last_title: None,
-            };
-            aux.pools.streamed = streamed;
-            (
-                fit_extended(&mut aux, &streams, 14),
-                terminal_size(&streams, 3),
-            )
+        let mut aux = ExtendedWindow {
+            id: 3,
+            window: host,
+            screen: Some(screen),
+            title: String::new(),
+            last_title: None,
         };
 
-        let report = Some(resized_event(3, 10, 2, 14, 1.0));
         assert_eq!(
-            [fit(true), fit(false)],
-            [(report, (2, 10)), (report, (4, 20))],
-            "the report and the window's terminal grid of a fit with and without a span",
+            (
+                fit_extended(&mut aux, &streams, 14),
+                fit_extended(&mut aux, &streams, 14),
+                terminal_size(&streams, 3),
+            ),
+            (Some(resized_event(3, 10, 2, 14, 1.0)), None, (2, 10)),
+            "a fit should report the grid once and resize the window's terminal",
         );
     }
 
@@ -7030,7 +6123,6 @@ mod tests {
             id,
             window: host.clone(),
             screen: None,
-            pools: PoolCompose::new(),
             title: String::new(),
             last_title: None,
         });
@@ -7059,7 +6151,6 @@ mod tests {
             id: 3,
             window: host,
             screen: None,
-            pools: PoolCompose::new(),
             title: String::new(),
             last_title: None,
         };

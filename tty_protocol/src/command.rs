@@ -280,7 +280,7 @@ pub enum Command {
     /// the terminal need not hold summaries for a minimap that will never render
     /// again.
     MinimapDrop(MinimapDropCommand),
-    /// Open an aux OS window as a second render target for window-bound pools.
+    /// Open an aux OS window that draws its own screen.
     WindowOpen(WindowOpenCommand),
     /// Close an aux OS window and free its render target.
     WindowClose(WindowCloseCommand),

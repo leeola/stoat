@@ -1,15 +1,16 @@
 //! The window commands open, close, and focus the aux OS windows.
 //!
-//! A window-bound pool composites into one of these rather than into the primary
-//! grid, so a program renders to a second native window through the same wire.
+//! Each window draws a screen of its own, which the spans of a
+//! [`WindowStreamCommand`] feed, so a program renders to a second native window
+//! through the same wire.
 
 use crate::frame;
 
 /// Open an aux OS window `cols` by `rows` cells with an initial `title`.
 ///
-/// The terminal creates a native window as a second render target for
-/// window-bound pools, those whose [`PoolRegionCommand::window`] names it. The
-/// primary grid is window `0` and is never opened this way.
+/// The terminal creates a native window as a second render target, which draws
+/// the screen that each [`WindowStreamCommand`] for its id feeds. The primary
+/// grid is window `0` and is never opened this way.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct WindowOpenCommand {
     pub window: u32,
@@ -20,8 +21,7 @@ pub struct WindowOpenCommand {
 
 /// Close the aux OS window named by [`WindowCloseCommand::window`].
 ///
-/// The terminal destroys the native window and frees its render target, so any
-/// pools still bound to it stop compositing.
+/// The terminal destroys the native window and frees its render target.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct WindowCloseCommand {
     pub window: u32,

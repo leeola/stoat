@@ -38,10 +38,11 @@ pub struct PoolRegionCommand {
     pub left: u16,
     pub width: u16,
     pub height: u16,
-    /// Which OS window the pool renders into. `0` is the primary grid, where the
-    /// region's coordinates are grid-absolute. A nonzero `N` binds the pool to
-    /// aux window `N`, where the coordinates are relative to that window's own
-    /// grid.
+    /// Which OS window the pool belongs to. `0` is the primary grid, where the
+    /// region's coordinates are grid-absolute.
+    ///
+    /// The terminal stores a pool with a nonzero window and draws it nowhere,
+    /// since an aux window draws only the screen its own stream feeds.
     pub window: u32,
     /// How the terminal draws the pool, which rides the frame as the byte
     /// after the placement.
