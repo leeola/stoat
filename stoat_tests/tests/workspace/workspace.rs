@@ -25,7 +25,7 @@ use stoat::{
     window::{MAIN_WINDOW, MAIN_WINDOW_NAME, WindowId},
     workspace::{BridgeWaiter, LayoutSlot, ParseJob, TabConflictMark, Workspace},
 };
-use stoat_action::{Conflict, NewTab, OpenRun};
+use stoat_action::{Conflict, GotoTab, NewTab, OpenRun};
 use stoat_scheduler::Executor;
 use stoatty_protocol::command::Command;
 use tokio::sync::mpsc::{self, UnboundedReceiver};
@@ -1557,6 +1557,63 @@ fn an_evicted_kit_file_lexes_again_when_shown() {
     h.stoat.drive_parse_jobs();
 
     assert_eq!(clones(&h) - hidden, 1);
+}
+
+/// Every open window paints each frame, so a file only another window shows
+/// keeps the highlight state that a hidden-buffer eviction drops.
+#[test]
+fn a_file_shown_in_another_window_keeps_its_highlight_state() {
+    let (mut h, first, second) = two_kit_files();
+    let w = h.open_window("w2", 40, 10);
+    h.stoat.focus_window(w);
+    h.open_file(&first);
+    h.stoat.focus_window(MAIN_WINDOW);
+    h.open_file(&second);
+    let held = parse_clones(&h);
+    h.stoat.focus_window(w);
+    h.stoat.drive_parse_jobs();
+
+    assert_eq!(
+        parse_clones(&h) - held,
+        0,
+        "a file another window shows should keep its tokens",
+    );
+}
+
+/// No window paints a parked tab, so a file only a parked tab shows loses
+/// its highlight state and lexes again when its tab shows again.
+#[test]
+fn a_file_in_a_parked_tab_loses_its_highlight_state() {
+    let (mut h, first, second) = two_kit_files();
+    h.open_file(&first);
+    dispatch(&mut h.stoat, &NewTab);
+    h.open_file(&second);
+    let held = parse_clones(&h);
+    dispatch(&mut h.stoat, &GotoTab { index: 1 });
+    h.stoat.drive_parse_jobs();
+
+    assert_eq!(
+        parse_clones(&h) - held,
+        1,
+        "a parked tab's file should lex again when its tab shows",
+    );
+}
+
+/// A harness that keeps no hidden highlight state, with the Kit files
+/// `a.kit` and `b.kit` written.
+///
+/// Showing the second file lands a lex, and a pass that lands one evicts the
+/// highlight state of every buffer no layout on screen shows.
+fn two_kit_files() -> (TestHarness, PathBuf, PathBuf) {
+    let mut h = TestHarness::with_size(80, 24);
+    h.stoat.settings.highlight_retention = Some(0);
+    let first = h.write_file("a.kit", "filter a\n");
+    let second = h.write_file("b.kit", "take 1\n");
+    (h, first, second)
+}
+
+fn parse_clones(h: &TestHarness) -> u64 {
+    h.stoat.active_workspace().parse_snapshot_clones.get()
 }
 
 /// A just-opened buffer parses on the blocking pool however small it is, so

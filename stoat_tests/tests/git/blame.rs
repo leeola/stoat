@@ -1,10 +1,13 @@
 use std::{ops::Range, path::Path, time::Duration};
 use stoat::{
     EventLoop,
+    action_handlers::dispatch,
     blame::LineBlame,
     test_harness::{CommitSpec, TestHarness},
+    window::MAIN_WINDOW,
     workspace::diff::DIFF_SETTLE,
 };
+use stoat_action::NewTab;
 
 /// The history every blamed file below sits over: c1 writes `one` to `a.rs`,
 /// and c2 adds `two`.
@@ -182,6 +185,60 @@ fn a_revision_blames_at_its_commit() {
             Some(Some("ONE\ntwo\n".to_owned()))
         ),
     );
+}
+
+/// Every open window paints each frame, so a file that only another
+/// window's blamed pane shows is blamed while the main window holds the
+/// focus. No window paints a parked tab, so a file only a parked tab shows
+/// waits for its tab.
+#[test]
+fn a_blamed_file_in_any_window_is_blamed_and_one_in_a_parked_tab_waits() {
+    let in_window = blamed_after_the_seat_moves(
+        |h| {
+            let w = h.open_window("w2", 40, 10);
+            h.stoat.focus_window(w);
+        },
+        |h| h.stoat.focus_window(MAIN_WINDOW),
+    );
+    let in_parked_tab = blamed_after_the_seat_moves(
+        |_| {},
+        |h| {
+            dispatch(&mut h.stoat, &NewTab);
+        },
+    );
+
+    assert_eq!(
+        [in_window, in_parked_tab],
+        [vec![true], vec![]],
+        "another window's file should be blamed and a parked tab's should wait",
+    );
+}
+
+/// For each buffer with a blame, whether it is the file of a blamed pane
+/// that `leave` moved the seat off.
+///
+/// `enter` runs before the file opens. The pane's Blame Column turns on with
+/// no pump in between, so no blame starts under the pane's own seat.
+fn blamed_after_the_seat_moves(
+    enter: impl FnOnce(&mut TestHarness),
+    leave: impl FnOnce(&mut TestHarness),
+) -> Vec<bool> {
+    let mut h = TestHarness::default();
+    h.seed_linear_history("/repo", HISTORY);
+    h.stoat.active_workspace_mut().git_root = "/repo".into();
+    h.fake_fs().insert_file("/repo/a.rs", "one\ntwo\n");
+    enter(&mut h);
+    h.open_file(Path::new("/repo/a.rs"));
+
+    let ws = h.stoat.active_workspace_mut();
+    let (_, id) = ws.focused_editor().expect("an editor holds the focus");
+    let pane = ws.panes.focus();
+    ws.panes.pane_mut(pane).blame = true;
+    leave(&mut h);
+    h.settle();
+
+    let files = h.stoat.active_workspace().blame.files.keys();
+    files.map(|blamed| *blamed == id).collect()
 }
 
 /// The file at `path` in a blamed pane, holding `content`, in a workspace

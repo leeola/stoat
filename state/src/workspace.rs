@@ -2419,9 +2419,9 @@ impl Workspace {
     }
 
     /// The buffers with a path or a revision that blamed split or floating panes
-    /// show, each once.
+    /// of any layout on screen show, each once.
     fn blamed_buffer_ids(&self, out: &mut Vec<BufferId>) {
-        for (_, pane) in self.panes.shown_panes() {
+        for (_, pane) in self.on_screen_trees().flat_map(PaneTree::shown_panes) {
             let View::Editor(editor_id) = pane.view else {
                 continue;
             };
@@ -2908,12 +2908,12 @@ impl Workspace {
         (files.next().is_none() && pair[0].1 != pair[1].1).then_some(pair)
     }
 
-    /// Buffer ids shown in a split or floating pane's editor or held as a
-    /// preview, deduplicated. Drives which buffers the background parse and diff
-    /// jobs keep current.
+    /// Buffer ids shown in the editor of a split or floating pane of any layout
+    /// on screen or held as a preview, deduplicated. Drives which buffers the
+    /// background parse and diff jobs keep current.
     fn collect_visible_buffer_ids(&self, visible: &mut Vec<BufferId>) {
         visible.clear();
-        for (_, pane) in self.panes.shown_panes() {
+        for (_, pane) in self.on_screen_trees().flat_map(PaneTree::shown_panes) {
             match pane.view {
                 View::Editor(editor_id) => {
                     if let Some(editor) = self.editors.get(editor_id)
