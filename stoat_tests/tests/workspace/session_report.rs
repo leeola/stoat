@@ -12,6 +12,7 @@ use stoat::{
     test_harness::TestHarness,
     walkthrough,
     walkthrough::{Location, Walkthrough},
+    window::MAIN_WINDOW,
     workspace::WorkspaceUid,
 };
 use stoat_action::Terminal;
@@ -391,6 +392,30 @@ fn a_scratch_buffer_lists_with_no_path() {
     );
 }
 
+/// A buffer that only an Extended Window shows reports that window and its
+/// pane, whichever window holds the focus.
+#[test]
+fn a_buffer_shown_in_another_window_reports_its_window() {
+    let mut h = TestHarness::with_size(80, 24);
+    let w = h.open_window("left", 40, 10);
+    let root = seed(&mut h, &[("a.rs", "fn a() {}\n")]);
+    h.stoat.focus_window(w);
+    open_buffer(&mut h, root.join("a.rs"));
+
+    let uid = h.stoat.active_workspace().uid;
+    let shown = |h: &TestHarness| buffers(&h.stoat, uid)["buffers"][0]["shown"].clone();
+    let from_left = shown(&h);
+    h.stoat.focus_window(MAIN_WINDOW);
+
+    assert_eq!(
+        [from_left, shown(&h)],
+        [
+            json!([{ "window": "left", "pane": 0 }]),
+            json!([{ "window": "left", "pane": 0 }])
+        ],
+    );
+}
+
 /// Every pane `area` in a `layout` report, taken out so the rest of the
 /// report holds only what the report itself decides.
 fn take_areas(report: &mut Value) -> Vec<Value> {
@@ -419,6 +444,7 @@ fn layout_lists_the_panes_of_the_active_tab_with_their_geometry() {
         report,
         json!({
             "size": { "cols": 80, "rows": 24 },
+            "window": "main",
             "active_tab": 0,
             "focus": "pane",
             "tabs": [{
@@ -445,6 +471,7 @@ fn layout_lists_the_panes_of_the_active_tab_with_their_geometry() {
                     },
                 ],
             }],
+            "windows": [],
             "docks": [],
         }),
     );
@@ -483,6 +510,58 @@ fn a_parked_tab_lists_its_panes_without_geometry() {
             report["tabs"][1]["panes"][0].get("area").is_some(),
         ),
         (&json!(1), &json!([parked_pane]), true),
+    );
+}
+
+/// What a `layout` report says about windows.
+///
+/// The fields are the name of the window that holds the focus, the number of
+/// panes in tab 0, and each window layout as its name, whether it is seated,
+/// its number of panes, and whether its first pane carries an `area`.
+type WindowSummary = (Value, usize, Vec<(String, bool, usize, bool)>);
+
+/// The [`WindowSummary`] of the `layout` report on the active session.
+fn window_summary(h: &TestHarness) -> WindowSummary {
+    let report = layout(&h.stoat, h.stoat.active_workspace().uid);
+    let panes = |holder: &Value| holder["panes"].as_array().expect("a pane list").len();
+    let windows = report["windows"]
+        .as_array()
+        .expect("a window list")
+        .iter()
+        .map(|window| {
+            (
+                window["name"].as_str().expect("a window name").to_owned(),
+                window["seated"].as_bool().expect("a seated flag"),
+                panes(window),
+                window["panes"][0].get("area").is_some(),
+            )
+        })
+        .collect();
+    (report["window"].clone(), panes(&report["tabs"][0]), windows)
+}
+
+#[test]
+fn layout_lists_the_seated_window_with_geometry() {
+    let mut h = TestHarness::with_size(80, 24);
+    let w = h.open_window("left", 40, 10);
+    h.stoat.focus_window(w);
+    h.snapshot();
+
+    assert_eq!(
+        window_summary(&h),
+        (json!("left"), 1, vec![("left".to_owned(), true, 1, true)]),
+    );
+}
+
+#[test]
+fn layout_lists_a_parked_window_layout_without_geometry() {
+    let mut h = TestHarness::with_size(80, 24);
+    h.open_window("left", 40, 10);
+    h.snapshot();
+
+    assert_eq!(
+        window_summary(&h),
+        (json!("main"), 1, vec![("left".to_owned(), false, 1, false)]),
     );
 }
 

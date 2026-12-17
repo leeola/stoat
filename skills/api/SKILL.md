@@ -227,8 +227,9 @@ Every buffer of the workspace. Buffers with a file come first, by path.
   a file that a jump or a walk only passed through.
 - A scratch buffer has a null `path`. `relative_path` is null for a file
   outside the root too.
-- `shown` lists each tab and pane, then each dock, whose editor holds the
-  buffer. An empty list means that no pane shows it.
+- `shown` lists each tab and pane, then each Extended Window and pane, then
+  each dock, whose editor holds the buffer. An empty list means that no pane
+  shows it.
 - `preview` marks the scratch buffer behind a picker's preview pane.
 
 ### layout
@@ -270,15 +271,22 @@ stoat api layout
       "renamed": false,
       "title": "term"
     }
-  ]
+  ],
+  "window": "main",
+  "windows": []
 }
 ```
 
-The terminal size, every tab with its panes, and every dock.
+The terminal size, every tab with its panes, every Extended Window layout,
+and every dock.
 
 - `focus` is `pane` or `dock`. `size` and each `area` count terminal cells.
 - Only the active tab's panes carry `area`. The panes of another tab have
   none until that tab is on screen again.
+- `window` is the window that holds the focus, and `size` and `focus` are
+  that window's. `windows` lists each Extended Window layout of the session
+  by window name, each with `name`, `seated`, and `panes`. Only the seated
+  one's panes carry `area`.
 - `widened` marks a pane that fills its tab. `renamed` marks a tab with a
   name of its own.
 - Each dock holds `side`, `visibility` (`open`, `minimized`, or `hidden`),

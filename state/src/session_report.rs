@@ -8,7 +8,7 @@ use crate::{
     display_map::DisplayPoint,
     keymap_state,
     pane::{DockSide, DockVisibility, FocusTarget, PaneTree, View},
-    workspace::{self, Workspace, WorkspaceId, WorkspaceUid},
+    workspace::{self, LayoutSlot, Workspace, WorkspaceId, WorkspaceUid},
 };
 use serde_json::{Value, json};
 use std::{
@@ -291,9 +291,9 @@ pub fn selection(stoat: &Stoat, uid: WorkspaceUid, with_text: bool) -> Value {
 ///
 /// The list holds every buffer the workspace has, including the ones a
 /// navigation only passed through and scratch buffers, which report a null
-/// `path`. Path-bound buffers come first, by path. `shown` names each tab and
-/// split pane, then each dock, whose editor holds the buffer. An unknown `uid`
-/// reports an error object.
+/// `path`. Path-bound buffers come first, by path. `shown` lists each tab and
+/// split pane, then each Extended Window and pane, then each dock, whose editor
+/// holds the buffer. An unknown `uid` reports an error object.
 pub fn buffers(stoat: &Stoat, uid: WorkspaceUid) -> Value {
     let Some(ws) = workspace_id(stoat, uid).map(|id| &stoat.workspaces[id]) else {
         return json!({ "error": "unknown session" });
@@ -324,7 +324,8 @@ pub fn buffers(stoat: &Stoat, uid: WorkspaceUid) -> Value {
 }
 
 /// Where `buffer_id` shows in `ws`, as each tab and split or floating pane
-/// whose editor holds it, in tab order, then each dock whose editor holds it.
+/// whose editor holds it, in tab order, then each Extended Window and pane in
+/// window name order, then each dock whose editor holds it.
 fn shown_in(ws: &Workspace, buffer_id: BufferId) -> Vec<Value> {
     let holds = |view: &View| match view {
         View::Editor(id) => ws
@@ -346,6 +347,14 @@ fn shown_in(ws: &Workspace, buffer_id: BufferId) -> Vec<Value> {
         }
     }
 
+    for (name, tree) in ws.window_trees() {
+        for (_, pane) in tree.shown_panes() {
+            if holds(&pane.view) {
+                shown.push(json!({ "window": name, "pane": pane.index }));
+            }
+        }
+    }
+
     for dock in ws.docks.values() {
         if holds(&dock.view) {
             shown.push(json!({ "dock": dock_side_name(dock.side) }));
@@ -361,6 +370,10 @@ fn shown_in(ws: &Workspace, buffer_id: BufferId) -> Vec<Value> {
 /// title, and file. Only the active tab's panes carry an `area`, because a
 /// parked tree's rectangles are stale until it is laid out again. An unknown
 /// `uid` reports an error object.
+///
+/// `window` is the window that holds the focus, and the report's size and
+/// focus are that window's. `windows` lists each Extended Window layout of the
+/// session by window name, and only the seated one's panes carry an `area`.
 pub fn layout(stoat: &Stoat, uid: WorkspaceUid) -> Value {
     let Some(ws) = workspace_id(stoat, uid).map(|id| &stoat.workspaces[id]) else {
         return json!({ "error": "unknown session" });
@@ -380,6 +393,19 @@ pub fn layout(stoat: &Stoat, uid: WorkspaceUid) -> Value {
                 "renamed": tab.name.is_some(),
                 "panes": pane_reports(ws, tree, active),
             }))
+        })
+        .collect();
+
+    let windows: Vec<Value> = ws
+        .window_trees()
+        .into_iter()
+        .map(|(name, tree)| {
+            let seated = matches!(&ws.seat, LayoutSlot::Window(seat) if seat == name);
+            json!({
+                "name": name,
+                "seated": seated,
+                "panes": pane_reports(ws, tree, seated),
+            })
         })
         .collect();
 
@@ -410,9 +436,11 @@ pub fn layout(stoat: &Stoat, uid: WorkspaceUid) -> Value {
     };
     json!({
         "size": { "cols": size.width, "rows": size.height },
+        "window": ws.seat.window_name(),
         "active_tab": ws.active_tab,
         "focus": focus,
         "tabs": tabs,
+        "windows": windows,
         "docks": docks,
     })
 }
