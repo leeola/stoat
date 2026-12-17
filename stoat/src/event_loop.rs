@@ -2742,6 +2742,11 @@ fn handle_side_buttons(stoat: &mut Stoat, kind: MouseKind, mods: u8) -> Option<U
 /// terminals and commits lists respawn. A target the reader switched away
 /// from waits for [`start_background_restore`] instead.
 ///
+/// A restored dock focus returns to the split layout when its dock is gone or
+/// stands in a window other than the one that holds the focus. A background
+/// target is seated on its main layout whichever window holds the focus, so
+/// its dock focus waits for the switch to it, which makes the same check.
+///
 /// A restore that does not install leaves the session file alone. See
 /// [`Stoat::fork_unrestored`].
 fn install_pending_workspace_restore(stoat: &mut Stoat) {
@@ -2815,6 +2820,7 @@ fn install_pending_workspace_restore(stoat: &mut Stoat) {
         }
         return;
     }
+    stoat.active_workspace_mut().fit_dock_focus_to_seat();
     crate::lsp::drain::reopen_buffers(stoat, None);
     action_handlers::respawn_terminal_panes(stoat);
     action_handlers::respawn_commits_panes(stoat);

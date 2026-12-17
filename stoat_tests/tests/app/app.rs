@@ -6160,6 +6160,79 @@ fn window_session_files() -> BTreeSet<PathBuf> {
     BTreeSet::from(["/test/a.txt", "/test/b.txt"].map(PathBuf::from))
 }
 
+/// A session saved with the focus on a main-window dock and reopened as the
+/// workspace picker reopens one keeps that focus when the main window holds
+/// the focus, and returns it to the split layout when an Extended Window does.
+#[test]
+fn a_restore_under_a_window_keeps_a_dock_focus_only_in_the_dock_s_window() {
+    let restored_focus = |from_w2: bool| {
+        let mut h = stoat::test_harness::TestHarness::default();
+        let w2 = h.open_window("w2", 40, 10);
+        let (docked, state_path) = save_a_session_focused_on_a_dock(&mut h, MAIN_WINDOW_NAME);
+        if from_w2 {
+            h.stoat.focus_window(w2);
+        }
+
+        let target = h.create_workspace();
+        action_handlers::workspace::switch_active_workspace(&mut h.stoat, target);
+        h.stoat.spawn_workspace_restore(target, state_path);
+        h.settle();
+        h.stoat.drive_background();
+        (h.stoat.active_workspace().focus, docked)
+    };
+
+    let [(from_w2, _), (from_main, docked)] = [true, false].map(restored_focus);
+    assert_eq!(
+        [from_w2, from_main],
+        [FocusTarget::SplitPane, docked],
+        "a restored dock focus should stay only in the dock's window",
+    );
+}
+
+/// A restore that lands in the background finds its workspace seated on the
+/// main layout, so the switch that shows the session is what judges its dock
+/// focus, against the window that holds the focus then.
+#[test]
+fn a_session_restored_in_the_background_keeps_its_dock_focus_for_the_switch() {
+    let mut h = stoat::test_harness::TestHarness::default();
+    let w2 = h.open_window("w2", 40, 10);
+    h.stoat.focus_window(w2);
+    let (docked, state_path) = save_a_session_focused_on_a_dock(&mut h, "w2");
+    let target = restore_into_a_background_workspace(&mut h, state_path);
+    action_handlers::workspace::switch_active_workspace(&mut h.stoat, target);
+
+    assert_eq!(
+        h.stoat.active_workspace().focus,
+        docked,
+        "a focus on a dock in the focused window should survive the switch",
+    );
+}
+
+/// Saves the active workspace with the focus on a dock that stands in
+/// `window`, and returns that focus and the session file.
+fn save_a_session_focused_on_a_dock(
+    h: &mut stoat::test_harness::TestHarness,
+    window: &str,
+) -> (FocusTarget, PathBuf) {
+    let ws = h.stoat.active_workspace_mut();
+    let dock = ws.docks.insert(DockPanel {
+        view: View::Label("dock".into()),
+        side: DockSide::Left,
+        visibility: DockVisibility::Open { width: 20 },
+        default_width: 20,
+        window: window.into(),
+        area: Rect::default(),
+    });
+    ws.focus = FocusTarget::Dock(dock);
+
+    let state_path = PathBuf::from("/state/session.ron");
+    h.stoat
+        .active_workspace()
+        .save_state(&state_path, &*h.stoat.fs_host)
+        .expect("save state");
+    (FocusTarget::Dock(dock), state_path)
+}
+
 /// Saves a session whose parked tab 1 shows a commits list over `/repo`, and
 /// returns the session file.
 fn save_a_session_with_a_parked_list(h: &mut stoat::test_harness::TestHarness) -> PathBuf {
