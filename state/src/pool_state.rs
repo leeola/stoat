@@ -89,6 +89,14 @@ pub enum PoolOwner {
     DiffChanges(WorkspaceId, DiffChangesId),
 }
 
+/// The first pane index of a window's global column.
+///
+/// A pane pool takes its pane's index as its id, and a window paints its
+/// session layout and its global column into one terminal, so the column
+/// counts from here to stay clear of every session pane and under
+/// [`non_pane_pool::BASE`].
+pub const GLOBAL_PANE_INDEX_BASE: u32 = 1 << 20;
+
 /// Pool ids for the non-pane smooth-scroll surfaces (overlays and popups).
 ///
 /// Split-pane editor pools key on [`crate::pane::Pane::index`], a monotonic

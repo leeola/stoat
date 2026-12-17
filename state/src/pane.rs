@@ -613,6 +613,20 @@ impl PaneTree {
         }
     }
 
+    /// A layout of one pane showing `view`, whose panes count their indices
+    /// from `first_index`.
+    ///
+    /// This is how a window's global column starts, so its pool ids never meet
+    /// a session pane's.
+    pub fn column(view: View, first_index: u32) -> Self {
+        let mut tree = Self::new(Rect::default());
+        let root = tree.focus;
+        tree.panes[root].view = view;
+        tree.panes[root].index = first_index;
+        tree.next_index = first_index + 1;
+        tree
+    }
+
     pub fn focus(&self) -> PaneId {
         self.focus
     }
@@ -3513,6 +3527,22 @@ mod tests {
             resized(true),
             resized(false),
             "the widen leaves the resize of the layout under it unchanged"
+        );
+    }
+
+    #[test]
+    fn a_column_counts_its_indices_from_the_base() {
+        let mut tree = PaneTree::column(View::Label("a".into()), 100);
+        let b = tree.split(Axis::Horizontal);
+
+        assert_eq!(
+            (
+                tree.pane(tree.split_pane_ids()[0]).index,
+                tree.pane(b).index,
+                tree.split_pane_ids().len(),
+            ),
+            (100, 101, 2),
+            "the column should count its indices from the base",
         );
     }
 }

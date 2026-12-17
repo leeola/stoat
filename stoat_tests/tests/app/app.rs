@@ -21907,3 +21907,119 @@ fn the_session_report_counts_sessions_and_does_not_know_the_holder() {
         "the report should know the sessions alone",
     );
 }
+
+/// Global Panes stack top to bottom in their window's column and count their
+/// indices from the base, and the session's layout keeps its panes.
+///
+/// The third pane lands at the bottom though the column's focus sits on its top
+/// pane, and no Global Pane has an opener to take the focus on a removal. Laid
+/// out at 40 by 32 cells, each pane takes the full width and ten rows, with a
+/// status row between two panes.
+#[test]
+fn global_panes_stack_in_their_window_s_column() {
+    let mut h = stoat::test_harness::TestHarness::with_size(80, 24);
+    let session_panes = h.stoat.active_workspace().panes.split_pane_ids().len();
+    let [top, _] = ["a", "b"].map(|label| {
+        h.stoat
+            .add_global_pane(MAIN_WINDOW, View::Label(label.into()))
+            .expect("the main window is open")
+    });
+    parked_main_column(&mut h).set_focus(top);
+    h.stoat
+        .add_global_pane(MAIN_WINDOW, View::Label("c".into()))
+        .expect("the main window is open");
+    parked_main_column(&mut h).resize(Rect::new(0, 0, 40, 32));
+
+    let base = stoat::pool_state::GLOBAL_PANE_INDEX_BASE;
+    let column = h
+        .stoat
+        .global_column(MAIN_WINDOW)
+        .expect("the main window has a column");
+    let panes: Vec<(View, u32, Option<PaneId>, Rect)> = column
+        .split_pane_ids()
+        .into_iter()
+        .map(|id| {
+            let pane = column.pane(id);
+            (pane.view.clone(), pane.index, pane.opener, pane.area)
+        })
+        .collect();
+    assert_eq!(
+        (
+            panes,
+            h.stoat.session_count(),
+            h.stoat.active_workspace().panes.split_pane_ids().len(),
+        ),
+        (
+            vec![
+                (View::Label("a".into()), base, None, Rect::new(0, 0, 40, 10)),
+                (
+                    View::Label("b".into()),
+                    base + 1,
+                    None,
+                    Rect::new(0, 11, 40, 10)
+                ),
+                (
+                    View::Label("c".into()),
+                    base + 2,
+                    None,
+                    Rect::new(0, 22, 40, 10)
+                ),
+            ],
+            1,
+            session_panes,
+        ),
+        "the Global Panes should stack in the main window's column",
+    );
+}
+
+/// The main window's global column as the holder parks it.
+fn parked_main_column(h: &mut stoat::test_harness::TestHarness) -> &mut PaneTree {
+    let holder = h.stoat.global_holder.expect("a Global Pane has a holder");
+    h.stoat.workspaces[holder]
+        .window_layouts
+        .get_mut(MAIN_WINDOW_NAME)
+        .expect("the main window has a column")
+}
+
+/// Each removal hands the pane's view back, a stale id removes nothing, and the
+/// column goes with its last pane.
+#[test]
+fn removing_the_last_global_pane_removes_the_column() {
+    let mut h = stoat::test_harness::TestHarness::with_size(80, 24);
+    let [a, b] = ["a", "b"].map(|label| {
+        h.stoat
+            .add_global_pane(MAIN_WINDOW, View::Label(label.into()))
+            .expect("the main window is open")
+    });
+
+    let views = [a, a, b].map(|pane| h.stoat.remove_global_pane(MAIN_WINDOW, pane));
+    assert_eq!(
+        (views, h.stoat.global_column(MAIN_WINDOW).is_none()),
+        (
+            [
+                Some(View::Label("a".into())),
+                None,
+                Some(View::Label("b".into())),
+            ],
+            true,
+        ),
+        "the column should go with its last pane",
+    );
+}
+
+/// A Global Pane needs an open window. Neither a refused add nor a removal from
+/// a window with no column creates the holder.
+#[test]
+fn a_global_pane_of_an_unknown_window_is_refused() {
+    let mut h = stoat::test_harness::TestHarness::with_size(80, 24);
+    let added = h
+        .stoat
+        .add_global_pane(WindowId(9), View::Label("a".into()));
+    let removed = h.stoat.remove_global_pane(MAIN_WINDOW, PaneId::default());
+
+    assert_eq!(
+        (added, removed, h.stoat.global_holder),
+        (None, None, None),
+        "an unknown window should be refused",
+    );
+}

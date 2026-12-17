@@ -9,7 +9,10 @@
 
 use crate::{
     app::Stoat,
-    workspace::{Workspace, WorkspaceId},
+    pane::{Axis, PaneId, PaneTree, View},
+    pool_state::GLOBAL_PANE_INDEX_BASE,
+    window::WindowId,
+    workspace::{LayoutSlot, Workspace, WorkspaceId},
 };
 
 impl Stoat {
@@ -41,5 +44,70 @@ impl Stoat {
     /// How many sessions are open, leaving out the holder of Global Panes.
     pub fn session_count(&self) -> usize {
         self.workspaces.len() - usize::from(self.global_holder.is_some())
+    }
+
+    /// The global column of `window`, or `None` when the window is not open or
+    /// holds no Global Pane.
+    pub fn global_column(&self, window: WindowId) -> Option<&PaneTree> {
+        let holder = self.global_holder?;
+        let name = self.windows.get(window)?.name.clone();
+        self.workspaces[holder].layout_tree(&LayoutSlot::Window(name))
+    }
+
+    /// Add a Global Pane showing `view` at the bottom of `window`'s column.
+    ///
+    /// The first Global Pane of a window starts its column, and the first of the
+    /// process creates the holder. Answers `None`, with nothing created, for a
+    /// window that is not open.
+    ///
+    /// It acts on the column parked in the holder's
+    /// [`Workspace::window_layouts`], and a column the holder has seated in
+    /// [`Workspace::panes`] is out of its reach.
+    pub fn add_global_pane(&mut self, window: WindowId, view: View) -> Option<PaneId> {
+        let name = self.windows.get(window)?.name.clone();
+        let holder = self.ensure_global_holder();
+        let layouts = &mut self.workspaces[holder].window_layouts;
+        match layouts.get_mut(&name) {
+            Some(tree) => {
+                if let Some(&last) = tree.split_pane_ids().last() {
+                    tree.set_focus(last);
+                }
+                let id = tree.split(Axis::Horizontal);
+                let pane = tree.pane_mut(id);
+                pane.view = view;
+                pane.opener = None;
+                Some(id)
+            },
+            None => {
+                let tree = PaneTree::column(view, GLOBAL_PANE_INDEX_BASE);
+                let id = tree.focus();
+                layouts.insert(name, tree);
+                Some(id)
+            },
+        }
+    }
+
+    /// Remove Global Pane `pane` from `window`'s column and hand its view back.
+    ///
+    /// The caller owns the view's state from then on. A column that loses its
+    /// last pane is removed whole, so the window holds no Global Pane. Answers
+    /// `None`, with nothing removed, for a window that is not open or holds no
+    /// such pane.
+    ///
+    /// It acts on the parked column, as [`Self::add_global_pane`] does.
+    pub fn remove_global_pane(&mut self, window: WindowId, pane: PaneId) -> Option<View> {
+        let name = self.windows.get(window)?.name.clone();
+        let holder = self.global_holder?;
+        let layouts = &mut self.workspaces[holder].window_layouts;
+        let tree = layouts.get_mut(&name)?;
+        if !tree.contains(pane) {
+            return None;
+        }
+
+        let view = tree.pane(pane).view.clone();
+        if !tree.close(pane) {
+            layouts.remove(&name);
+        }
+        Some(view)
     }
 }
