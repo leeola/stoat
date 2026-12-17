@@ -3133,6 +3133,10 @@ impl Workspace {
     /// content area is the pane's whole area, which is the rectangle the renderer
     /// composites the emulator into.
     ///
+    /// Only the terms of the seated layout in [`Self::panes`] are fitted. A
+    /// parked layout's terms keep their sizes until a layout pass runs with that
+    /// layout seated.
+    ///
     /// A term with a grid in [`Self::term_pool_grids`] takes that grid instead,
     /// since stoatty draws it at another font size than the content area's
     /// cells. A floating pane's term takes the pane's own rows and columns,

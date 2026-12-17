@@ -1,0 +1,28 @@
+---
+source: stoat/src/test_harness.rs
+expression: "after[0]"
+---
+ kit spec   W1 main   parser.rs
+  1  fn parser() {}
+  1
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+ NOR  /test/parser.rs                                                       1:1

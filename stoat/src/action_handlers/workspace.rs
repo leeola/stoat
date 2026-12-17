@@ -5,8 +5,9 @@ use crate::{
     jobs,
     pane::View,
     view_lifecycle::EditorDisposal,
+    window::WindowId,
     workspace::{
-        Workspace, WorkspaceId, WorkspaceUid, persist,
+        LayoutSlot, Workspace, WorkspaceId, WorkspaceUid, persist,
         registry::{self, RegistryEntry},
         state_path_for,
     },
@@ -124,6 +125,11 @@ pub fn close_workspace(stoat: &mut Stoat) -> UpdateEffect {
 /// The entered workspace's `last_active` takes the switch's instant, which is
 /// what orders the workspace picker's rows by recency.
 ///
+/// Every window stays open across the switch. The entered workspace seats its
+/// layout for the window that holds the focus, and its layout for each window
+/// is laid out at that window's size. A window it has no layout for takes one
+/// scratch pane. The workspace left is seated on its main layout.
+///
 /// The language servers follow the switch. They close the documents of the
 /// workspace left and open the entered one's, through
 /// [`crate::lsp::session::mirror_workspace`].
@@ -131,10 +137,28 @@ pub fn switch_active_workspace(stoat: &mut Stoat, next: WorkspaceId) {
     let from = stoat.active_workspace;
     // A close removes the workspace it leaves before it switches away.
     let from_uid = stoat.workspaces.get(from).map(|ws| ws.uid);
+    let executor = stoat.executor.clone();
+    // A background workspace holds its main layout in panes, so work that
+    // lands in it reads the layout its tabs describe.
+    if from != next
+        && let Some(ws) = stoat.workspaces.get_mut(from)
+    {
+        ws.seat_layout(LayoutSlot::Main, &executor);
+    }
+
     stoat.active_workspace = next;
     stoat.active_workspace_mut().last_active = stoat.executor.system_now();
-    let size = stoat.layout_size();
-    stoat.active_workspace_mut().layout(size);
+    let slot = stoat.seated_slot();
+    stoat.active_workspace_mut().seat_layout(slot, &executor);
+
+    let windows: Vec<WindowId> = stoat.windows.iter().map(|window| window.id).collect();
+    for window in windows {
+        stoat.in_window(window, |stoat| {
+            let size = stoat.layout_size();
+            stoat.active_workspace_mut().layout(size);
+        });
+    }
+
     stoat.watch_active_root();
     if from != next {
         let ws = stoat.active_workspace();

@@ -3798,6 +3798,16 @@ impl Stoat {
         self.windows.seated == self.windows.focused
     }
 
+    /// The layout slot that the seated window shows in every workspace.
+    ///
+    /// The active workspace holds this slot in [`Workspace::panes`], and a
+    /// switch seats it in the workspace it enters.
+    pub fn seated_slot(&self) -> LayoutSlot {
+        self.windows
+            .get(self.windows.seated)
+            .map_or(LayoutSlot::Main, Window::slot)
+    }
+
     /// The layout `window` shows in the active workspace, seated or parked.
     ///
     /// Serves [`Self::pane_numbers`] and [`Self::focus_pane`], which reach

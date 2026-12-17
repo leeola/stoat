@@ -1,0 +1,28 @@
+---
+source: stoat/src/test_harness.rs
+expression: "before[0]"
+---
+ ermine design   W1 main   chrome.rs
+  1  fn chrome() {}
+  1
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+ NOR  /test/chrome.rs                                                       1:1

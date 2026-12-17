@@ -1,3 +1,4 @@
+use ratatui::layout::Rect;
 use std::{
     path::{Path, PathBuf},
     sync::Arc,
@@ -16,9 +17,12 @@ use stoat::{
     dump::DumpId,
     host::{FakeTerminalHost, FakeTerminalSession, FsHost},
     input_view::{InputView, SubmitTarget},
+    pane::View,
+    test_fixture::fake_term_session,
     test_harness::TestHarness,
+    window::MAIN_WINDOW,
     workspace::{
-        Workspace, WorkspaceId, WorkspaceUid, persist,
+        LayoutSlot, Workspace, WorkspaceId, WorkspaceUid, persist,
         persist::{SaveGate, state_path_for},
         registry,
         registry::{RegistryEntry, WorkspaceMeta},
@@ -1007,6 +1011,32 @@ fn install_fake_session(harness: &mut TestHarness) -> Arc<FakeTerminalSession> {
     session
 }
 
+/// Closing a session ends the shell of its parked layout for a window, and
+/// every window stays open on the session the close enters.
+#[test]
+fn closing_a_session_ends_a_shell_in_its_parked_window_layout_and_keeps_the_windows() {
+    let mut harness = TestHarness::with_size(80, 24);
+    harness.allow_host_swap();
+    let w = harness.open_window("w2", 40, 10);
+    stoat::action_handlers::dispatch(&mut harness.stoat, &stoat_action::NewWorkspace);
+    harness.stoat.focus_window(w);
+    let shell = install_fake_session(&mut harness);
+    stoat::action_handlers::dispatch(&mut harness.stoat, &stoat_action::Terminal);
+    harness.stoat.focus_window(MAIN_WINDOW);
+
+    close_workspace(&mut harness.stoat);
+    harness.run_until_parked();
+    assert_eq!(
+        (
+            harness.stoat.workspaces.len(),
+            shell.was_killed(),
+            harness.stoat.windows.len(),
+            harness.stoat.active_workspace().seat.clone(),
+        ),
+        (1, true, 2, LayoutSlot::Main),
+    );
+}
+
 /// An untouched launch workspace that the picker drops stops its hook
 /// server. A shell that exited leaves the workspace untouched but served.
 #[test]
@@ -1054,6 +1084,67 @@ fn a_session_entered_again_ranks_by_that_entry() {
             .and_then(WorkspacePicker::selected_id),
         Some(first),
         "the session left last is the one the picker opens on"
+    );
+}
+
+/// A switch made from an Extended Window seats the entered session's layout
+/// for that window, and the session left holds its main layout.
+#[test]
+fn a_switch_seats_the_focused_windows_layout_and_parks_the_session_left_on_main() {
+    let mut harness = TestHarness::with_size(80, 24);
+    let w = harness.open_window("w2", 40, 10);
+    let a = harness.stoat.active_workspace;
+    harness.stoat.focus_window(w);
+    stoat::action_handlers::dispatch(&mut harness.stoat, &stoat_action::NewWorkspace);
+    let b = harness.stoat.active_workspace;
+
+    let stoat = &harness.stoat;
+    assert_eq!(
+        (
+            stoat.workspaces[a].seat.clone(),
+            stoat.workspaces[b].seat.clone(),
+            stoat.windows.focused,
+            stoat.workspaces[b].tabs[0].parked.is_some(),
+        ),
+        (LayoutSlot::Main, LayoutSlot::Window("w2".into()), w, true),
+    );
+}
+
+/// A switch lays out each window's layout at that window's size, so a
+/// terminal in a window without the focus fits the pane that shows it.
+#[test]
+fn a_switch_fits_a_terminal_to_the_window_that_shows_it() {
+    let mut harness = TestHarness::with_size(80, 24);
+    let w = harness.open_window("w2", 40, 10);
+    let first = harness.stoat.active_workspace;
+    harness.stoat.focus_window(w);
+    let term = {
+        let ws = harness.stoat.active_workspace_mut();
+        let term = ws.terms.insert(fake_term_session(24, 80).0);
+        let pane = ws.panes.focus();
+        ws.panes.pane_mut(pane).view = View::Terminal(term);
+        term
+    };
+    harness.stoat.focus_window(MAIN_WINDOW);
+
+    stoat::action_handlers::dispatch(&mut harness.stoat, &stoat_action::NewWorkspace);
+    let window = harness.stoat.windows.get_mut(w).expect("w2 is open");
+    window.surface.size = Rect::new(0, 0, 60, 20);
+    switch_active_workspace(&mut harness.stoat, first);
+
+    let window_size = harness.stoat.in_window(w, |stoat| stoat.layout_size());
+    let ws = harness.stoat.active_workspace();
+    let tree = &ws.window_layouts["w2"];
+    let area = tree.pane(tree.focus()).area;
+    let screen = &ws.terms[term].term;
+    assert_eq!(
+        (screen.rows(), screen.cols(), tree.area(), area.width > 40),
+        (
+            usize::from(area.height),
+            usize::from(area.width),
+            window_size,
+            true
+        ),
     );
 }
 

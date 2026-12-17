@@ -1,0 +1,14 @@
+---
+source: stoat/src/test_harness.rs
+expression: "after[1]"
+---
+ kit spec   W2 w2
+  1
+
+
+
+
+
+
+
+ scratch                            1:1

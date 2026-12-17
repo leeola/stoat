@@ -2083,6 +2083,41 @@ mod tests {
         );
     }
 
+    /// A switch shows the entered session's layout in each window by the
+    /// window's name, and a switch back shows the first session's layouts again.
+    ///
+    /// The frames paint in cells, so an editor's first line reads in its pane
+    /// rather than under the border that the scene composite draws there.
+    #[test]
+    fn a_session_switch_swaps_every_windows_layout_by_name() {
+        let (mut h, _main_rx, _window_rx, w) = kit_with_w2();
+        h.stoat.stoatty = false;
+        h.stoat.active_workspace_mut().name = "ermine design".to_owned();
+        let chrome = h.write_file("chrome.rs", "fn chrome() {}\n");
+        let orders = h.write_file("orders.json", "{\"order_id\": 1}\n");
+        let parser = h.write_file("parser.rs", "fn parser() {}\n");
+        h.open_file(&chrome);
+        h.stoat.focus_window(w);
+        h.open_file(&orders);
+        h.stoat.focus_window(MAIN_WINDOW);
+
+        let texts = |h: &mut TestHarness| [h.window_text(MAIN_WINDOW), h.window_text(w)];
+        let first = h.stoat.active_workspace;
+        let before = texts(&mut h);
+        crate::action_handlers::dispatch(&mut h.stoat, &stoat_action::NewWorkspace);
+        h.stoat.active_workspace_mut().name = "kit spec".to_owned();
+        h.open_file(&parser);
+        let after = texts(&mut h);
+        crate::action_handlers::workspace::switch_active_workspace(&mut h.stoat, first);
+        let back = texts(&mut h);
+
+        insta::assert_snapshot!("session_switch_first_main", before[0]);
+        insta::assert_snapshot!("session_switch_first_w2", before[1]);
+        insta::assert_snapshot!("session_switch_second_main", after[0]);
+        insta::assert_snapshot!("session_switch_second_w2", after[1]);
+        assert_eq!(back, before);
+    }
+
     #[test]
     fn open_window_sizes_the_window_by_its_report() {
         let mut h = TestHarness::with_size(80, 24);
