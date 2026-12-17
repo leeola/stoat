@@ -1589,7 +1589,9 @@ impl Workspace {
 
     /// The buffers an editor holds, in any tab or dock.
     ///
-    /// The save keeps these buffers, and the buffer picker lists them.
+    /// The buffer picker lists these buffers. A save keeps them all, except the
+    /// buffer of a window layout that is one untouched scratch pane, which the
+    /// save leaves out.
     pub fn held_buffers(&self) -> std::collections::HashSet<BufferId> {
         self.editors
             .values()

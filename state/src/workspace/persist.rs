@@ -37,7 +37,7 @@ use crate::{
 use serde::{Deserialize, Serialize};
 use slotmap::SlotMap;
 use std::{
-    collections::HashMap,
+    collections::{BTreeMap, HashMap, HashSet},
     io,
     path::{Path, PathBuf},
     sync::{
@@ -168,6 +168,13 @@ pub struct WorkspaceStateV1 {
     /// that predate the field.
     #[serde(default)]
     pub import_noticed: Vec<PathBuf>,
+    /// The layout of each Extended Window the session used, by window name.
+    ///
+    /// A layout that is one untouched scratch pane is left out, because every
+    /// start makes one for each window, so a window the session never used has
+    /// no entry. Empty on files that predate the field.
+    #[serde(default)]
+    pub windows: BTreeMap<String, PaneTree>,
     /// Selection endpoints owed a re-take against a compacted buffer's seed,
     /// resolved but not yet re-anchored.
     ///
@@ -352,14 +359,14 @@ impl WorkspaceStateV1 {
                     };
                     editor.selections.reanchor(remap);
                 },
-                ReanchorTarget::Jump { tab, pane, entry } => {
-                    let tree = if tab == self.active_tab {
-                        &mut self.panes
-                    } else {
-                        let Some(tree) = self.tabs.get_mut(tab).and_then(Option::as_mut) else {
-                            continue;
-                        };
-                        tree
+                ReanchorTarget::Jump { tree, pane, entry } => {
+                    let tree = match tree {
+                        SavedTree::Tab(tab) if tab == self.active_tab => Some(&mut self.panes),
+                        SavedTree::Tab(tab) => self.tabs.get_mut(tab).and_then(Option::as_mut),
+                        SavedTree::Window(name) => self.windows.get_mut(&name),
+                    };
+                    let Some(tree) = tree else {
+                        continue;
                     };
                     tree.pane_mut(pane).jumplist.reanchor_entry(entry, remap);
                 },
@@ -427,14 +434,30 @@ impl Workspace {
     /// Build a serializable snapshot of everything the workspace currently
     /// knows how to round-trip.
     pub fn to_state(&self) -> WorkspaceStateV1 {
+        // The editor and buffer of a window layout that is one untouched scratch
+        // pane are left out with it, or they would come back as an editor no
+        // pane shows.
+        let mut written_windows: Vec<(&str, &PaneTree)> = Vec::new();
+        let mut unwritten: HashSet<EditorId> = HashSet::new();
+        for (name, tree) in self.window_trees() {
+            match self.untouched_scratch_view(tree) {
+                Some(View::Editor(id)) => {
+                    unwritten.insert(id);
+                },
+                _ => written_windows.push((name, tree)),
+            }
+        }
+
         let editors: Vec<(EditorId, EditorStateSnapshot)> = self
             .editors
             .iter()
+            .filter(|(id, _)| !unwritten.contains(id))
             .map(|(id, state)| (id, state.snapshot()))
             .collect();
 
         let buffers = {
-            let held = self.held_buffers();
+            let held: HashSet<BufferId> =
+                editors.iter().map(|(_, editor)| editor.buffer_id).collect();
             self.buffers
                 .snapshot_retaining(|id, buffer| held.contains(&id) || buffer.dirty)
         };
@@ -442,8 +465,13 @@ impl Workspace {
         let main = self
             .tab_tree(self.active_tab)
             .expect("the active tab holds a tree");
-        let trees: Vec<(usize, &PaneTree)> = (0..self.tabs.len())
-            .filter_map(|i| self.tab_tree(i).map(|tree| (i, tree)))
+        let trees: Vec<(SavedTree, &PaneTree)> = (0..self.tabs.len())
+            .filter_map(|i| self.tab_tree(i).map(|tree| (SavedTree::Tab(i), tree)))
+            .chain(
+                written_windows
+                    .iter()
+                    .map(|(name, tree)| (SavedTree::Window((*name).to_owned()), *tree)),
+            )
             .collect();
         let pending_reanchors = pending_reanchors(&self.buffers, &buffers, &editors, &trees);
 
@@ -498,6 +526,10 @@ impl Workspace {
                 .collect(),
             blame_checkout: self.review_walk.as_ref().and_then(BlameCheckoutSnap::of),
             import_noticed: self.import_noticed.iter().cloned().collect(),
+            windows: written_windows
+                .iter()
+                .map(|(name, tree)| ((*name).to_owned(), self.persisted_tree(tree)))
+                .collect(),
             pending_reanchors,
             drifted_buffers: Vec::new(),
         }
@@ -903,16 +935,25 @@ pub(crate) struct PendingReanchor {
     endpoints: Vec<(usize, Bias)>,
 }
 
+/// Which tree of a [`WorkspaceStateV1`] a pane is in.
+///
+/// `Tab` indexes [`WorkspaceStateV1::tabs`], and the active tab's tree is
+/// [`WorkspaceStateV1::panes`]. `Window` is a key of
+/// [`WorkspaceStateV1::windows`].
+#[derive(Debug, Clone)]
+enum SavedTree {
+    Tab(usize),
+    Window(String),
+}
+
 /// What a [`PendingReanchor`]'s endpoints are re-taken into.
 #[derive(Debug)]
 enum ReanchorTarget {
     /// An editor's selection set.
     Editor(EditorId),
-    /// One entry of a pane's jumplist. `tab` indexes
-    /// [`WorkspaceStateV1::tabs`], and the active tab's tree is
-    /// [`WorkspaceStateV1::panes`].
+    /// One entry of a pane's jumplist, in the tree `tree` addresses.
     Jump {
-        tab: usize,
+        tree: SavedTree,
         pane: PaneId,
         entry: usize,
     },
@@ -920,7 +961,7 @@ enum ReanchorTarget {
 
 /// Resolve the selections of every editor showing a buffer whose history is
 /// persisting compacted, and of every jump into such a buffer from any pane of
-/// any tab in `trees`.
+/// any tab or window layout in `trees`.
 ///
 /// A selection endpoint is an anchor naming an insertion in the fragment tree
 /// the op log builds, and a compacted history replays a seed instead of that
@@ -939,7 +980,7 @@ fn pending_reanchors(
     registry: &BufferRegistry,
     snap: &BufferRegistrySnapshot,
     editors: &[(EditorId, EditorStateSnapshot)],
-    trees: &[(usize, &PaneTree)],
+    trees: &[(SavedTree, &PaneTree)],
 ) -> Vec<PendingReanchor> {
     let mut pending = Vec::new();
     for entry in snap.entries.iter().filter(|e| e.history.compacted) {
@@ -962,7 +1003,7 @@ fn pending_reanchors(
 
         // Pushed in the same per-buffer pass as the editors, because
         // `resolve_reanchors` builds one seed per run of a buffer's pendings.
-        for &(tab, tree) in trees {
+        for (key, tree) in trees {
             for (pane_id, pane) in tree.all_panes() {
                 for (index, jump) in pane.jumplist.entries().iter().enumerate() {
                     if jump.buffer_id != entry.id {
@@ -970,7 +1011,7 @@ fn pending_reanchors(
                     }
                     pending.push(PendingReanchor {
                         target: ReanchorTarget::Jump {
-                            tab,
+                            tree: key.clone(),
                             pane: pane_id,
                             entry: index,
                         },
@@ -2300,6 +2341,75 @@ mod tests {
         assert_eq!(
             (seated_layout, main_tabs, seated_tabs),
             (main_layout, vec![true], vec![true])
+        );
+    }
+
+    /// A save writes the layout of each window the session used under the
+    /// window's name, and writes the same layouts whichever one is seated.
+    ///
+    /// `dash` is seated without being used, so it has no entry.
+    #[test]
+    fn a_save_writes_each_window_layout_under_its_name_from_any_seat() {
+        let exec = executor();
+        let mut ws = new_laid_out_workspace(PathBuf::from("/win"), &exec);
+        let show = |ws: &mut Workspace, path: &str| {
+            let (id, buffer) = ws.buffers.open(Path::new(path), "text\n");
+            let editor = ws.editors.insert(EditorState::new(
+                id,
+                buffer,
+                exec.clone(),
+                crate::test_notify(),
+            ));
+            let focus = ws.panes.focus();
+            ws.panes.pane_mut(focus).view = View::Editor(editor);
+        };
+        let shape = |state: &WorkspaceStateV1| {
+            ron::ser::to_string(&(&state.panes, &state.tabs, &state.windows))
+                .expect("the layouts serialize")
+        };
+
+        show(&mut ws, "/win/a.txt");
+        ws.seat_layout(LayoutSlot::Window("left".into()), &exec);
+        show(&mut ws, "/win/b.txt");
+        let under_left = ws.to_state();
+        ws.seat_layout(LayoutSlot::Window("dash".into()), &exec);
+        let under_dash = ws.to_state();
+        ws.seat_layout(LayoutSlot::Main, &exec);
+        let under_main = ws.to_state();
+
+        assert_eq!(
+            [shape(&under_left), shape(&under_dash)],
+            [shape(&under_main), shape(&under_main)],
+            "a save should write the same layouts from every seat",
+        );
+        assert_eq!(
+            under_main.windows.keys().cloned().collect::<Vec<_>>(),
+            vec!["left".to_owned()],
+            "a save should write the used window's layout alone",
+        );
+    }
+
+    /// A window layout that is one untouched scratch pane is what every start
+    /// makes for each window, so a save writes neither it nor its editor and
+    /// buffer.
+    #[test]
+    fn an_untouched_window_layout_writes_no_layout_editor_or_buffer() {
+        let exec = executor();
+        let mut ws = new_laid_out_workspace(PathBuf::from("/dash"), &exec);
+        let before = ws.to_state();
+        ws.seat_layout(LayoutSlot::Window("dash".into()), &exec);
+        ws.seat_layout(LayoutSlot::Main, &exec);
+        let after = ws.to_state();
+
+        assert_eq!(
+            (
+                after.windows.len(),
+                after.editors.len(),
+                after.buffers.entries.len(),
+                ws.editors.len() - before.editors.len(),
+            ),
+            (0, before.editors.len(), before.buffers.entries.len(), 1),
+            "a save should leave out an untouched window layout with its editor and buffer",
         );
     }
 
