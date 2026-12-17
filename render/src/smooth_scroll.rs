@@ -2162,7 +2162,7 @@ mod tests {
     fn non_pane_pool_ids_are_distinct_and_above_the_base() {
         use super::non_pane_pool::{
             BASE, COMMITS, COMPLETION, FINDER, GIT_STATUS_PREVIEW, HELP_DETAIL, HELP_LIST, HOVER,
-            PALETTE, SYMBOL, WINDOW_STATUS, WORKSPACE_SYMBOL,
+            PALETTE, SYMBOL, WORKSPACE_SYMBOL,
         };
         use std::collections::BTreeSet;
 
@@ -2177,7 +2177,6 @@ mod tests {
             WORKSPACE_SYMBOL,
             HOVER,
             GIT_STATUS_PREVIEW,
-            WINDOW_STATUS,
         ];
         assert!(
             ids.iter().all(|&id| id >= BASE),

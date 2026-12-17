@@ -49,7 +49,6 @@ use crate::{
     pane::{DockId, DockVisibility, FocusTarget, NodeId, PaneId, Placement, View},
     pending_chord::{FindKind, LastMotion, MarkRequest, SurroundReplaceStage, TextobjectMode},
     picker::{DisplayCache, RowMetrics},
-    pool_state::WindowPage,
     quit_all_confirm::QuitAllConfirm,
     rebase::RebasePause,
     register,
@@ -1342,18 +1341,6 @@ pub struct Stoat {
     /// which arrive independently and in either order, so this keeps whichever
     /// lands second from claiming twice and the release from going out unclaimed.
     pub zoom_claimed: bool,
-    /// Aux windows stoatty has been told to open, keyed by window id with the
-    /// cell size last sent. [`Self::emit_windows`] diffs it against the detached
-    /// panes each frame to emit the WindowOpen and WindowClose commands.
-    pub aux_windows: std::collections::BTreeMap<u32, (u16, u16)>,
-    /// The pool cursor last shipped for a focused detached pane, as `(pool, row,
-    /// col)`, so [`Self::emit_smooth_scroll`] re-emits only when it moves and an
-    /// idle frame ships nothing. `None` when no detached pane holds focus.
-    pub aux_cursor: Option<(u32, u64, u16)>,
-    /// The content page each detached non-editor pane last sent to its aux
-    /// window, by pane index. `apc_emit::emit_smooth_scroll` compares a new
-    /// render against it so that only the changed rows go out.
-    pub window_pages: std::collections::HashMap<u32, WindowPage>,
     /// Cold-build worker, held only to keep the spawned scan alive while it
     /// runs. Progress arrives through [`Self::index_update_rx`].
     _index_build_task: Option<stoat_scheduler::Task<()>>,
@@ -2874,9 +2861,6 @@ impl Stoat {
             cell_pixels_rx,
             window_ipc_connected: false,
             zoom_claimed: false,
-            aux_windows: std::collections::BTreeMap::new(),
-            aux_cursor: None,
-            window_pages: std::collections::HashMap::new(),
             _index_build_task: None,
             redraw_notify,
             drain_notify,

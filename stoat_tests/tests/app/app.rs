@@ -21,7 +21,6 @@ use stoat::{
     alloc_trim,
     apc_emit::{
         display_map_stamp, editor_page_content_version, emit_apc_scene, osc_default_colors,
-        window_content_version,
     },
     app,
     app::{
@@ -69,7 +68,7 @@ use stoat::{
         review::{DiffColumns, DiffDials, DiffLayout},
     },
     review_walk::{ReturnRef, ReviewWalk, WalkOrigin},
-    run::{CmdId, GridSelection, PtyNotification, RunId, vterm::Handoff},
+    run::{CmdId, GridSelection, PtyNotification, RunId},
     ssh, ssh_session,
     symbol_finder::SymbolFinder,
     term_session::TermId,
@@ -12421,208 +12420,6 @@ fn space_a_z_reports_when_the_layout_blocks_widen() {
     );
 }
 
-fn window_region() -> PoolRegionCommand {
-    PoolRegionCommand {
-        pool: 1,
-        top: 0,
-        left: 0,
-        width: 80,
-        height: 23,
-        window: 2,
-        kind: PoolKind::Grid,
-        dim: 0,
-        resident: false,
-        inset: [0, 0],
-    }
-}
-
-/// Every input the terminal render reads has to reach the version, because
-/// the version is what decides whether the render runs at all. A field left
-/// out shows the user a stale pane until something else happens to move.
-#[test]
-fn a_terminal_pane_versions_on_everything_its_render_reads() {
-    let mut h = stoat::test_harness::TestHarness::default();
-    let (term, _) = fake_term_session(24, 80);
-    let term_id = h.stoat.active_workspace_mut().terms.insert(term);
-
-    let view = View::Terminal(term_id);
-    let region = window_region();
-    let version = |ws: &Workspace, focused, epoch, region| {
-        window_content_version(&view, region, focused, epoch, ws).expect("a terminal is versioned")
-    };
-
-    let ws = h.stoat.active_workspace();
-    let base = version(ws, true, 0, region);
-    assert_eq!(
-        base,
-        version(ws, true, 0, region),
-        "an untouched terminal holds still"
-    );
-    assert_ne!(
-        base,
-        version(ws, false, 0, region),
-        "focus draws the cursor cell"
-    );
-    assert_ne!(
-        base,
-        version(ws, true, 1, region),
-        "the theme recolors every cell"
-    );
-    assert_ne!(
-        base,
-        version(
-            ws,
-            true,
-            0,
-            PoolRegionCommand {
-                height: 12,
-                ..region
-            }
-        ),
-        "a resized pane must re-declare its region"
-    );
-
-    h.stoat.active_workspace_mut().terms[term_id]
-        .term
-        .start_selection(1, 1);
-    assert_eq!(
-        base,
-        version(h.stoat.active_workspace(), true, 0, region),
-        "a press marks no cell, so it moves nothing"
-    );
-    h.stoat.active_workspace_mut().terms[term_id]
-        .term
-        .extend_selection(1, 3);
-    let selected = version(h.stoat.active_workspace(), true, 0, region);
-    assert_ne!(base, selected, "a selection tints the cells it covers");
-    h.stoat.active_workspace_mut().terms[term_id]
-        .term
-        .extend_selection(1, 5);
-    let longer = version(h.stoat.active_workspace(), true, 0, region);
-    assert_ne!(selected, longer, "a longer drag tints more cells");
-
-    h.stoat.active_workspace_mut().terms[term_id]
-        .term
-        .feed(b"output");
-    assert_ne!(
-        longer,
-        version(h.stoat.active_workspace(), true, 0, region),
-        "output repaints the screen"
-    );
-}
-
-/// Every input the run render reads has to reach the version, on the same
-/// terms as the terminal sibling above.
-#[test]
-fn a_run_pane_versions_on_everything_its_render_reads() {
-    let mut h = stoat::test_harness::TestHarness::default();
-    let exec = h.stoat.executor.clone();
-    let run_id = {
-        let ws = h.stoat.active_workspace_mut();
-        let state = stoat::run::RunState::new(ws, exec);
-        ws.runs.insert(state)
-    };
-
-    let view = View::Run(run_id);
-    let region = window_region();
-    let version = |ws: &Workspace| {
-        window_content_version(&view, region, true, 0, ws).expect("a run pane is versioned")
-    };
-
-    let base = version(h.stoat.active_workspace());
-    assert_eq!(
-        base,
-        version(h.stoat.active_workspace()),
-        "an idle run pane holds still"
-    );
-
-    let ws = h.stoat.active_workspace_mut();
-    let cmd = ws.cmds.insert(stoat::run::Cmd::new(
-        "ls".into(),
-        PathBuf::from("/work"),
-        80,
-    ));
-    ws.runs[run_id].blocks.push(cmd);
-    let submitted = version(h.stoat.active_workspace());
-    assert_ne!(base, submitted, "a submitted command adds a prompt line");
-
-    h.stoat.active_workspace_mut().cmds[cmd].feed(b"a.txt\n");
-    let fed = version(h.stoat.active_workspace());
-    assert_ne!(submitted, fed, "output fills the block's grid");
-
-    h.stoat.active_workspace_mut().cmds[cmd].exit_status = Some(1);
-    let exited = version(h.stoat.active_workspace());
-    assert_ne!(fed, exited, "the exit code flags the next prompt");
-
-    h.stoat.active_workspace_mut().cmds[cmd].raw_view = true;
-    let raw = version(h.stoat.active_workspace());
-    assert_ne!(exited, raw, "the raw view swaps a report for its output");
-
-    h.stoat.active_workspace_mut().runs[run_id].scroll_offset = 3;
-    let scrolled = version(h.stoat.active_workspace());
-    assert_ne!(raw, scrolled, "scrolling picks different output lines");
-
-    let input_editor = h.stoat.active_workspace().runs[run_id].input.editor_id;
-    h.stoat.active_workspace_mut().editors[input_editor].scroll_row = 1;
-    let input_scrolled = version(h.stoat.active_workspace());
-    assert_ne!(
-        scrolled, input_scrolled,
-        "the input line scrolls under a long command"
-    );
-
-    let ws = h.stoat.active_workspace_mut();
-    let term = ws.terms.insert(fake_term_session(4, 20).0);
-    ws.cmds[cmd].handoff = Some(Handoff {
-        term,
-        label: "ls".into(),
-        agent: false,
-    });
-    let stub = version(h.stoat.active_workspace());
-    assert_ne!(
-        input_scrolled, stub,
-        "a handoff turns the block into a Stub"
-    );
-
-    h.stoat.active_workspace_mut().terms.remove(term);
-    let closed = version(h.stoat.active_workspace());
-    assert_ne!(
-        stub, closed,
-        "the end of the Stub's tab session moves its status"
-    );
-
-    h.stoat.active_workspace_mut().runs[run_id].prompt.chip = Some("cargo test");
-    let chipped = version(h.stoat.active_workspace());
-    assert_ne!(closed, chipped, "the prompt's resolve moves its chip");
-
-    h.stoat.active_workspace_mut().cmds[cmd].in_jobs = true;
-    let pushed = version(h.stoat.active_workspace());
-    assert_ne!(chipped, pushed, "a block in Jobs draws as a Stub");
-
-    h.stoat.active_workspace_mut().cmds[cmd].stopped = true;
-    assert_ne!(
-        pushed,
-        version(h.stoat.active_workspace()),
-        "a stop moves the state of a Job"
-    );
-}
-
-/// A view whose sources are untracked has to say so, since the caller reads
-/// `None` as "paint it and hash what came out" rather than "unchanged".
-#[test]
-fn an_untracked_view_kind_reports_no_input_version() {
-    let h = stoat::test_harness::TestHarness::default();
-    assert_eq!(
-        window_content_version(
-            &View::Label("scratch".into()),
-            window_region(),
-            true,
-            0,
-            h.stoat.active_workspace(),
-        ),
-        None
-    );
-}
-
 /// A wheel notch moves the scroll row, which the inlay-hint request keys
 /// on, so a flick used to arm and cancel a request per notch and throw
 /// every one away. Only the viewport the glide lands on is worth asking
@@ -21242,25 +21039,6 @@ fn connect_retires_the_terminal_state_and_arms_the_slot() {
     assert!(
         matches!(ui_rx.try_recv(), Ok(ssh::UiControl::HandOver)),
         "and the UI thread takes the keyboard flags off for the remote",
-    );
-}
-
-/// A detached pane lives in an aux window the remote knows nothing about,
-/// so the handoff refuses rather than stranding it.
-#[test]
-fn connect_refuses_while_a_pane_is_detached() {
-    let mut h = stoat::test_harness::TestHarness::default();
-    install_passthrough(&mut h.stoat);
-    h.stoat.aux_windows.insert(1, (80, 24));
-
-    assert_eq!(
-        ssh_session::connect(&mut h.stoat, ssh::Transport::Ssh, Some("somewhere"), &[]),
-        UpdateEffect::Redraw,
-    );
-    assert!(h.stoat.passthrough.is_none(), "nothing was handed over");
-    assert_eq!(
-        h.stoat.pending_message.as_deref(),
-        Some("reattach detached panes before :ssh"),
     );
 }
 

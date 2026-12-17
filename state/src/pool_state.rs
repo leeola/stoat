@@ -6,11 +6,10 @@
 //! sit with the state that holds them.
 
 use crate::{
-    diff_changes::DiffChangesId, editor_state::EditorId, pane::View, term_session::TermId,
+    diff_changes::DiffChangesId, editor_state::EditorId, term_session::TermId,
     workspace::WorkspaceId,
 };
 use ratatui::buffer::Buffer;
-use stoatty_protocol::command::PoolRegionCommand;
 
 /// The page a terminal pool last sent, held to tell whether a new render of
 /// its pane changes anything stoatty shows.
@@ -39,26 +38,6 @@ pub struct TerminalPage {
     /// selection, which is what `page` shows besides the screen. A move of any
     /// of them changes rows that no screen damage names.
     pub inputs: u64,
-}
-
-/// The content page a detached non-editor pane last sent to its aux window,
-/// held to send only the rows that a new render changes.
-///
-/// The page depends on the pane's view, focus, dim, theme, and selection. The
-/// rendered cells are exact for all of them, so a row compare against the held
-/// page finds every change.
-pub struct WindowPage {
-    /// The view the held page shows. A pane that changes view sends a whole
-    /// page, whatever its cells.
-    pub view: View,
-    /// The rectangle the held page was declared at. A pane that moves or
-    /// resizes sends a whole page.
-    pub region: PoolRegionCommand,
-    /// The page stoatty holds.
-    pub page: Buffer,
-    /// The buffer the next render's content rows are copied into, swapped
-    /// with `page` when they go out, so that a compare allocates nothing.
-    pub spare: Buffer,
 }
 
 /// A page that a changes view's pool filled, held to send only the rows that a
@@ -165,8 +144,4 @@ pub mod non_pane_pool {
     /// It keys the thumb's change gate, so a strip that a data diff places a
     /// thumb on and an editor feeds after it gets the editor's thumb back.
     pub(crate) const DATA_DIFF_THUMB: u32 = BASE + 18;
-    /// First id of the per-window status-bar partition. A detached pane's status
-    /// row pools at `WINDOW_STATUS + pane.index`, so the partition is offset far
-    /// enough above the fixed non-pane ids that pane indices never collide.
-    pub const WINDOW_STATUS: u32 = BASE + 0x100;
 }

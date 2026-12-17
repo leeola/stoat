@@ -990,14 +990,11 @@ impl EventLoop for Stoat {
                     }
                     apc_emit::emit_apc_scene(self);
                     crate::image_emit::emit_images(self);
-                    apc_emit::emit_windows(self);
                     apc_emit::emit_smooth_scroll(self);
                     emit::emit_minimap(self);
-                    // `emit_windows` serves the main window's detached panes,
-                    // so it runs from the main seat alone. `emit_minimap`
-                    // clears the pending flag before it syncs, so the flag
-                    // gathers every window's pending build and keeps the
-                    // frame timer firing for each.
+                    // `emit_minimap` clears the pending flag before it syncs,
+                    // so the flag gathers every window's pending build and
+                    // keeps the frame timer firing for each.
                     let mut minimap_pending = self.minimap_build_pending;
                     for id in self.windows.extended_ids() {
                         self.in_window(id, |stoat| {

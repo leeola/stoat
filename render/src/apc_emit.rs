@@ -1,15 +1,14 @@
 //! What the app sends stoatty each frame, over the APC wire.
 //!
 //! Running under stoatty, the app draws twice. The cell grid goes out as
-//! ordinary terminal writes, and everything the cells cannot express -- the
-//! smooth-scroll pools, the aux windows and their content, the theme's default
-//! colors -- goes out as APC command frames from here.
+//! ordinary terminal writes. Everything the cells cannot express, such as the
+//! smooth-scroll pools and the theme's default colors, goes out as APC command
+//! frames from here.
 //!
-//! Almost everything here is versioned rather than resent. A pool page, a window's
-//! content, and an input view each hash to a version, and a frame that hashes the
-//! same as the last one emits nothing. That is what keeps a per-frame protocol
-//! affordable: a still screen costs a few comparisons, and a scroll costs only
-//! the pages that moved.
+//! Almost everything here is versioned rather than resent. A pool page hashes
+//! to a version, and a frame that hashes the same as the last one emits
+//! nothing. That is what keeps a per-frame protocol affordable: a still screen
+//! costs a few comparisons, and a scroll costs only the pages that moved.
 
 use crate::render::{
     diff_changes::{PagePaint, merge_note},
@@ -42,7 +41,6 @@ use stoat_state::{
     editor_state::{EditorId, EditorState, ScrollGlide},
     editor_view,
     git_status::{ShownRows, StatusDials},
-    input_view::InputView,
     line_marks,
     lsp::hover::HoverFrame,
     minimap::{
@@ -50,11 +48,11 @@ use stoat_state::{
         rail_strip_id,
     },
     pane::{FocusTarget, PaneId, Placement, View},
-    pool_state::{HeldStackPage, PaintedSelection, PoolOwner, TerminalPage, WindowPage},
+    pool_state::{HeldStackPage, PaintedSelection, PoolOwner, TerminalPage},
     review_session::DiffDocument,
     term_session::{TermId, TermSession},
     window::MAIN_WINDOW,
-    workspace::{Workspace, diff},
+    workspace::Workspace,
 };
 use stoat_widgets::{
     ApcScene,
@@ -333,444 +331,6 @@ pub fn emit_font_step(stoat: &Stoat, delta: i32) {
     let _ = apc_tx.send(out);
 }
 
-/// Open and close the aux windows detached panes render into.
-///
-/// Diffs the [`Stoat::aux_windows`] ledger against the active workspace's
-/// detached panes. A newly detached pane emits a WindowOpen sized to its
-/// window-relative area and titled by its buffer, and a ledger window whose
-/// pane has reattached or closed emits a WindowClose. Runs at the frame seam
-/// before [`emit_smooth_scroll`], so a window exists before its pool
-/// content ships. An unchanged set sends nothing.
-pub fn emit_windows(stoat: &mut Stoat) {
-    let Some(apc_tx) = stoat.apc_tx.as_ref().map(|tx| tx.to(MAIN_WINDOW)) else {
-        return;
-    };
-
-    // No pane is detached and none was last frame either, so there is
-    // nothing to open and nothing to close. That is the overwhelmingly
-    // common shape, and the reason this checks before it builds anything.
-    if !stoat.active_workspace().panes.has_windowed_panes() && stoat.aux_windows.is_empty() {
-        return;
-    }
-
-    let (out, current) = {
-        let ws = stoat.active_workspace();
-        let mut out = Vec::new();
-        let mut current: std::collections::BTreeMap<u32, (u16, u16)> =
-            std::collections::BTreeMap::new();
-        for (pane_id, window) in ws.panes.windowed_panes() {
-            let pane = ws.panes.pane(pane_id);
-            let size = (pane.area.width, pane.area.height);
-            current.insert(window, size);
-            if !stoat.aux_windows.contains_key(&window) {
-                let title = match &pane.view {
-                    View::Editor(editor_id) => ws
-                        .editors
-                        .get(*editor_id)
-                        .and_then(|editor| ws.buffers.path_for(editor.buffer_id))
-                        .and_then(|path| path.file_name())
-                        .and_then(|name| name.to_str())
-                        .map(String::from)
-                        .unwrap_or_else(|| "stoat".to_string()),
-                    _ => "stoat".to_string(),
-                };
-                stoatty_protocol::command::encode_window_open_into(
-                    &mut out,
-                    &stoatty_protocol::command::WindowOpenCommand {
-                        window,
-                        cols: size.0,
-                        rows: size.1,
-                        title,
-                    },
-                );
-            }
-        }
-        for &window in stoat.aux_windows.keys() {
-            if !current.contains_key(&window) {
-                stoatty_protocol::command::encode_window_close_into(
-                    &mut out,
-                    &stoatty_protocol::command::WindowCloseCommand { window },
-                );
-            }
-        }
-        (out, current)
-    };
-
-    stoat.aux_windows = current;
-    if !out.is_empty() {
-        let _ = apc_tx.send(out);
-    }
-}
-
-/// Ship each detached pane's window-bound surfaces to its aux window.
-///
-/// Every detached pane gets a one-row status pool. A non-editor pane also
-/// gets a full-window content pool painted here, since only editors stream
-/// through the async editor pool.
-///
-/// Both are single-page repaint surfaces, content-versioned so an unchanged
-/// pane re-declares nothing. One [`crate::render::FrameCtx`] serves both
-/// painters. It is built inline rather than by a `frame_ctx(stoat)` helper
-/// because a whole-`Stoat` borrow would conflict with the `&mut ws.editors`
-/// paint.
-///
-/// If the terminal paints row patches, a held content page goes out as one
-/// `fill_rows` patch for each run of changed rows. stoatty holds a page when
-/// it has an earlier render of the same view in the same rectangle. If no row
-/// changed, nothing goes out. The patches are the answer, each a batch to send
-/// on its own after `out`. Every other content page goes out whole in `out`.
-fn emit_window_content(stoat: &mut Stoat, out: &mut Vec<u8>) -> Vec<Vec<u8>> {
-    let paints_patches = stoat.stoatty_protocol >= TERMINAL_ROWS_PROTOCOL;
-    let batch_decorations = stoat.stoatty_protocol >= BATCHED_DECORATIONS_PROTOCOL;
-    let mode = stoat.focused_mode().to_string();
-    let lsp_pending = stoat_state::lsp::lsp_pending_label(stoat);
-    // Resolved before the workspace borrow. The constructor reads the whole
-    // &Stoat, and the dials are three separate fields on it.
-    let preview_dials = crate::render::commits::PreviewDials::from_stoat(stoat);
-    let terminal_cursor_editor = stoat.focused_editor_ids().map(|(id, _)| id);
-    crate::render::editor::refresh_chrome(stoat);
-    let ws = &mut stoat.workspaces[stoat.active_workspace];
-    let windowed = ws.panes.windowed_panes();
-    if windowed.is_empty() {
-        return Vec::new();
-    }
-
-    let workspace_name = ws.display_name().to_owned();
-    let screen = stoat_state::keymap_state::view_predicate(ws);
-    let focus_target = ws.focus;
-    let focus_id = ws.panes.focus();
-
-    let diff_base_lead = ws.diff_base().and_then(crate::render::pane::diff_base_lead);
-    let diff_sides = diff::diff_sides(ws.diff_base());
-    let pair_sides: std::collections::HashMap<_, _> = ws
-        .pairs()
-        .map(|(path, pair)| (path.to_path_buf(), diff::pair_names(&pair.base_path, path)))
-        .collect();
-    let held_buffers = ws.held_buffer_labels();
-    let repo_status = ws.repo_status();
-    let tallies = ws.repo_tallies();
-    let run_cwd = crate::render::pane::focused_run_cwd(focus_target, &ws.panes, &ws.git_root);
-    let run_cmds = crate::render::pane::focused_run_cmds(focus_target, &ws.panes, &ws.runs);
-    let run_stubs =
-        crate::render::pane::focused_run_stubs(focus_target, &ws.panes, &ws.runs, &ws.cmds);
-
-    let frame = crate::render::FrameCtx {
-        workspace_name: &workspace_name,
-        tab_bar_shown: false,
-        banner_shown: false,
-        chrome_bands: false,
-        workspace_root: &ws.git_root,
-        mode: &mode,
-        screen,
-        theme: &stoat.theme,
-        commits_split: stoat.commits_split,
-        preview_dials,
-        diff_changes_building: ws.tally_pending(),
-        chrome: &stoat.chrome.as_ref().expect("refresh_chrome ran above").1,
-        pending_count: stoat.pending_count,
-        recording_register: stoat
-            .macro_recording
-            .as_ref()
-            .map(|rec| rec.register.name()),
-        held_buffers: &held_buffers,
-        data_view_open: &stoat.settings.data_view_open,
-        commit_tray: None,
-        reload_flashes: &[],
-        lsp_status_open: false,
-        lsp_progress_entries: &[],
-        spinner_phase: 0,
-        lsp_servers: &[],
-        diff_warm_busy: false,
-        repo: repo_status.as_ref(),
-        tallies: tallies.as_deref(),
-        repo_root: ws.repo_root.as_deref(),
-        hunk_position: diff::repo_hunk_position(ws),
-        conflict_position: stoat_state::conflict_session::conflict_position(ws),
-        diff_base: diff_base_lead.as_deref(),
-        diff_sides: (&diff_sides.0, &diff_sides.1),
-        pair_sides: &pair_sides,
-        lsp_pending,
-        lsp_message: stoat
-            .lsp_message
-            .as_ref()
-            .map(|(typ, message)| (*typ, message.as_str())),
-        status_message: stoat.pending_message.as_deref(),
-        status_kind: stoat.pending_message_kind,
-        goto_word_labels: None,
-        mode_label: crate::render::pane::mode_segment(
-            match run_cwd {
-                Some(_) => "run",
-                None => &mode,
-            },
-            &stoat.theme,
-            &stoat.settings.mode_badges,
-        ),
-        modal_label: None,
-        diagnostics: &stoat.diagnostics,
-        status_prompt: None,
-        terminal_cursor_editor,
-        composited_stacks: &[],
-        line_numbers: LineNumbers::Relative,
-        wrap_mode: WrapMode::EditorWidth,
-        wrap_column: 80,
-        scrolloff: stoat.settings.scrolloff.unwrap_or(3),
-        inactive_dim: 0.0,
-        modal_dim: 0.0,
-        diff_dials: DiffDials::shipped(),
-        images_capable: false,
-        batch_decorations,
-        minimap_enabled: false,
-        minimap_chrome: None,
-        minimap_band: None,
-        islands: false,
-        backdrop_panels: false,
-        pane_root: Rect::default(),
-        float_island: None,
-        dividers: &[],
-        badge_cover: None,
-        hover_cell: None,
-        home: stoat.home.as_deref(),
-        run_cwd,
-        run_cmds,
-        run_stubs,
-        blame: &ws.blame,
-        now_epoch: stoat_state::commit_picker::now_epoch(&stoat.executor),
-        #[cfg(feature = "perf")]
-        perf: None,
-    };
-
-    let shown_count = ws.panes.shown_pane_ids().len();
-    let show_badges = mode == "space_pane_display";
-    let mut patch_batches = Vec::new();
-
-    for (windowed_index, (pane_id, window)) in windowed.into_iter().enumerate() {
-        let (content, status, view, index, is_focused, area, blame) = {
-            let pane = ws.panes.pane(pane_id);
-            // The pane stops one row above its window's last row, which is the
-            // window's status row.
-            let content = pane.area;
-            let status = Rect {
-                y: pane.area.y + pane.area.height,
-                height: 1,
-                ..pane.area
-            };
-            let is_focused = matches!(focus_target, FocusTarget::SplitPane) && pane_id == focus_id;
-            let blame = match pane.view {
-                View::Editor(id) => ws.editors.get(id).is_some_and(|editor| pane.blames(editor)),
-                _ => false,
-            };
-            (
-                content,
-                status,
-                pane.view.clone(),
-                pane.index,
-                is_focused,
-                pane.area,
-                blame,
-            )
-        };
-
-        let region = PoolRegionCommand {
-            pool: index,
-            top: content.y,
-            left: content.x,
-            width: content.width,
-            height: content.height,
-            window,
-            kind: PoolKind::Grid,
-            dim: 0,
-            resident: false,
-            inset: [0, 0],
-        };
-        // A view whose render reads from a source that counts its own
-        // changes answers "nothing moved" from the counter, and skipping on
-        // that answer skips the render, the copy, and the serialize -- the
-        // work that otherwise runs only to produce the hash deciding it.
-        let input_version =
-            window_content_version(&view, region, is_focused, stoat.theme_epoch, ws);
-        let unchanged = input_version.is_some_and(|version| {
-            stoat
-                .surface
-                .ledger
-                .smooth_scroll
-                .already_emitted(index, version)
-        });
-
-        if !matches!(view, View::Editor(_)) && content.width > 0 && content.height > 0 && !unchanged
-        {
-            let mut buf = crate::smooth_scroll::page_buffer(area, &stoat.theme);
-            {
-                let mut scene = ApcScene::new();
-                let mut undercurls = UndercurlBatch::default();
-                let pane = ws.panes.pane(pane_id);
-                crate::render::pane::render_pane(
-                    pane,
-                    is_focused,
-                    crate::render::PaneCtx {
-                        editors: &mut ws.editors,
-                        buffers: &ws.buffers,
-                        runs: &mut ws.runs,
-                        cmds: &ws.cmds,
-                        terms: &ws.terms,
-                        term_pool_grids: &ws.term_pool_grids,
-                        commit_lists: &mut ws.commit_lists,
-                        diff_changes_views: &mut ws.diff_changes_views,
-                        tables: &mut ws.tables,
-                        data_diffs: &mut ws.data_diffs,
-                    },
-                    frame,
-                    &mut buf,
-                    &mut scene,
-                    &mut undercurls,
-                );
-            }
-
-            // The page holds the content rows alone, since the status pool below
-            // owns the window's last row. A pane that sent no page yet holds an
-            // empty one, which no content area equals.
-            let held = stoat
-                .window_pages
-                .entry(index)
-                .or_insert_with(|| WindowPage {
-                    view: view.clone(),
-                    region,
-                    page: Buffer::empty(Rect::default()),
-                    spare: Buffer::empty(Rect::default()),
-                });
-            held.spare.resize(content);
-            for y in content.top()..content.bottom() {
-                for x in content.left()..content.right() {
-                    held.spare[(x, y)] = buf[(x, y)].clone();
-                }
-            }
-
-            // A view with no tracked inputs falls back to hashing what it
-            // painted, which still suppresses the fill even though it could
-            // not suppress the paint.
-            let content_version = input_version.unwrap_or_else(|| {
-                let mut hasher = DefaultHasher::new();
-                stoat.theme_epoch.hash(&mut hasher);
-                held.spare.hash(&mut hasher);
-                hasher.finish()
-            });
-
-            let held_by_stoatty = held.view == view
-                && held.region == region
-                && held.page.area == held.spare.area
-                && stoat
-                    .surface
-                    .ledger
-                    .smooth_scroll
-                    .holds_region(index, &region);
-            if paints_patches && held_by_stoatty {
-                patch_batches.extend(row_patches(index, 0, &held.page, &held.spare));
-                stoat
-                    .surface
-                    .ledger
-                    .smooth_scroll
-                    .record_content_version(index, content_version);
-            } else {
-                let bytes = crate::render::serialize_buffer(&held.spare);
-                // A non-editor pane holds a single page, so only page 0 fills
-                // and the rest of the buffered window stays empty.
-                pool::emit_into(
-                    out,
-                    &mut stoat.surface.ledger.smooth_scroll,
-                    region,
-                    0.0,
-                    content_version,
-                    false,
-                    |page| {
-                        if page == 0 { bytes.clone() } else { Vec::new() }
-                    },
-                );
-                held.view = view.clone();
-                held.region = region;
-            }
-            std::mem::swap(&mut held.page, &mut held.spare);
-        }
-
-        if status.width == 0 || status.height == 0 {
-            continue;
-        }
-
-        let badge = show_badges
-            .then(|| shown_count + windowed_index)
-            .filter(|&position| position < 10)
-            .filter(|_| !is_focused)
-            .map(|position| (position as u32 + 1) % 10);
-
-        let row = Rect::new(0, 0, status.width, 1);
-        let region = PoolRegionCommand {
-            pool: crate::smooth_scroll::non_pane_pool::WINDOW_STATUS + index,
-            top: status.y,
-            left: status.x,
-            width: status.width,
-            height: 1,
-            window,
-            kind: PoolKind::Grid,
-            dim: 0,
-            resident: false,
-            inset: [0, 0],
-        };
-
-        // The segments are the row's content, so hashing them answers
-        // whether it moved without painting it. Assembling a handful of
-        // short strings is the cheap half of what the row used to cost
-        // every frame. Filling its cells and serializing them is the rest.
-        //
-        // The status rect shares the content's left edge, and the row paints
-        // that edge at its own x.
-        let cells = crate::render::pane::pane_status_cells(
-            &view,
-            is_focused,
-            row,
-            Rect {
-                x: row.x,
-                ..content
-            },
-            frame,
-            &mut ws.editors,
-            &ws.buffers,
-            &ws.terms,
-            &mut ws.diff_changes_views,
-            &ws.tables,
-            &ws.data_diffs,
-            badge,
-            blame,
-        );
-        let content_version = {
-            let mut hasher = DefaultHasher::new();
-            stoat.theme_epoch.hash(&mut hasher);
-            region.hash(&mut hasher);
-            cells.hash(&mut hasher);
-            hasher.finish()
-        };
-        if stoat
-            .surface
-            .ledger
-            .smooth_scroll
-            .already_emitted(region.pool, content_version)
-        {
-            continue;
-        }
-
-        let mut buf = crate::smooth_scroll::page_buffer(row, &stoat.theme);
-        crate::render::pane::paint_pane_status_cells(&cells, row, &mut buf);
-        let bytes = crate::render::serialize_buffer(&buf);
-        pool::emit_into(
-            out,
-            &mut stoat.surface.ledger.smooth_scroll,
-            region,
-            0.0,
-            content_version,
-            false,
-            |_| bytes.clone(),
-        );
-    }
-    patch_batches
-}
-
 /// Emit the stoatty smooth-scroll APC for every visible editor pane's current
 /// scroll position, pushing one shared byte batch onto the APC channel, then a
 /// batch for each terminal page it fills.
@@ -838,11 +398,7 @@ pub fn emit_smooth_scroll(stoat: &mut Stoat) {
     let panes = if overlay {
         Vec::new()
     } else {
-        // Detached editor panes ship through the same fill pipeline, their
-        // regions bound to their aux windows. An overlay blanks them too.
-        let mut panes = editor_pool_panes(stoat);
-        panes.extend(windowed_editor_pool_panes(stoat));
-        panes
+        editor_pool_panes(stoat)
     };
 
     // The file finder is a modal over normal mode (not a full-screen overlay
@@ -1195,35 +751,6 @@ pub fn emit_smooth_scroll(stoat: &mut Stoat) {
             .chain(&job_list_pointer)
             .map(|region| region.pool),
     );
-    // Each detached pane also keeps a one-row status pool alive.
-    for (pool, _, region) in &panes {
-        if region.window != 0 {
-            active.push(crate::smooth_scroll::non_pane_pool::WINDOW_STATUS + pool);
-        }
-    }
-    // Detached non-editor panes repaint through a full-window content pool
-    // plus a status row. The editor pool loop above declares neither.
-    let mut window_content = Vec::new();
-    {
-        let ws = stoat.active_workspace();
-        for (pane_id, _) in ws.panes.windowed_panes() {
-            let pane = ws.panes.pane(pane_id);
-            if matches!(pane.view, View::Editor(_)) {
-                continue;
-            }
-            active.push(pane.index);
-            active.push(crate::smooth_scroll::non_pane_pool::WINDOW_STATUS + pane.index);
-            window_content.push(pane.index);
-        }
-    }
-    // A held page describes a pool that stoatty keeps only while its pane
-    // paints a window's content. Detached panes live in the main window's
-    // layout, so another window's emit leaves their pages alone.
-    if stoat.windows.seated == MAIN_WINDOW {
-        stoat
-            .window_pages
-            .retain(|index, _| window_content.contains(index));
-    }
     if finder_list.is_some() {
         active.push(crate::smooth_scroll::non_pane_pool::FINDER);
     }
@@ -1342,15 +869,12 @@ pub fn emit_smooth_scroll(stoat: &mut Stoat) {
     let band_editor = stoat.active_workspace().band_editor_id();
     let focused_pool = panes
         .iter()
-        .find(|(_, id, region)| region.window == 0 && focused_editor == Some(*id))
+        .find(|(_, id, _)| focused_editor == Some(*id))
         .map(|(_, _, region)| region.pool);
     let focused_insert = stoat.focused_mode() == "insert";
     let single_band = stoat.surface.single_minimap_rect;
     let single_minimap = single_band.is_some();
     let thumb_min_rows = stoat.minimap_thumb_min_rows();
-    // The focused detached pane's pool cursor, collected during the pane loop
-    // and emitted after it, past the workspace borrow.
-    let mut detached_cursor: Option<(u32, u64, u16)> = None;
     // The pool that takes the cursor anchor in this pass, recorded after the
     // loop, past the workspace borrow.
     let mut anchored_pool: Option<u32> = None;
@@ -1439,10 +963,7 @@ pub fn emit_smooth_scroll(stoat: &mut Stoat) {
         {
             drop_pane_pool(
                 &mut stoat.surface.ledger.smooth_scroll,
-                [
-                    &mut stoat.aux_cursor,
-                    &mut stoat.surface.ledger.stack_cursor,
-                ],
+                &mut stoat.surface.ledger.stack_cursor,
                 &mut out,
                 region.pool,
             );
@@ -1706,10 +1227,7 @@ pub fn emit_smooth_scroll(stoat: &mut Stoat) {
 
         // Per-pane mode feeds each pane's own strip, keyed by its pool. Single
         // mode feeds one shared strip (u32::MAX) for the tracked pane only.
-        // Aux windows draw no minimap, so a windowed region feeds no strip.
-        let view_strip = if region.window != 0 {
-            None
-        } else if single_minimap {
+        let view_strip = if single_minimap {
             (band_editor == Some(*editor_id))
                 .then_some(stoat_state::minimap::SINGLE_MINIMAP_STRIP_ID)
         } else {
@@ -1805,14 +1323,12 @@ pub fn emit_smooth_scroll(stoat: &mut Stoat) {
         // While the focused pane glides, ship the cursor's content anchor so
         // the terminal draws it riding the eased offset. A None cell (cursor
         // off-view at the last paint) skips the emit, so the terminal falls
-        // back to its plain ease. A detached pane's cursor is handled just
-        // below instead, so it is excluded here.
+        // back to its plain ease.
         //
         // An unaligned rest ships it too. The terminal holds its composite at
         // that fraction rather than handing the region back, so the drawn
         // cursor has to ride the shifted content after the glide ends.
-        if region.window == 0
-            && focused_editor == Some(*editor_id)
+        if focused_editor == Some(*editor_id)
             && (editor.scroll_glide != ScrollGlide::None || editor.scroll_frac != 0.0)
             && let Some((col, _)) = editor.cursor_screen_cell
         {
@@ -1826,15 +1342,6 @@ pub fn emit_smooth_scroll(stoat: &mut Stoat) {
                 },
             );
             anchored_pool = Some(region.pool);
-        }
-
-        // A focused detached pane draws its cursor from its window pool. No
-        // live paint records its screen cell, so derive the display cell
-        // directly. The actual emit is change-gated after the loop.
-        if region.window != 0 && focused_editor == Some(*editor_id) {
-            let (row, column) = editor_view::cursor_display_cell(editor);
-            let col = region.left + editor.gutter_width + column as u16;
-            detached_cursor = Some((region.pool, row as u64, col));
         }
 
         if !entered.is_empty() || !redecorated.is_empty() {
@@ -1995,10 +1502,7 @@ pub fn emit_smooth_scroll(stoat: &mut Stoat) {
             {
                 drop_pane_pool(
                     &mut stoat.surface.ledger.smooth_scroll,
-                    [
-                        &mut stoat.aux_cursor,
-                        &mut stoat.surface.ledger.stack_cursor,
-                    ],
+                    &mut stoat.surface.ledger.stack_cursor,
                     &mut out,
                     region.pool,
                 );
@@ -2156,20 +1660,6 @@ pub fn emit_smooth_scroll(stoat: &mut Stoat) {
     let focused_pool = focused_pool.or(stack_anchor.map(|(pool, _, _)| pool));
     if let Some((pool, _, _)) = stack_anchor {
         anchored_pool = Some(pool);
-    }
-
-    // Ship the focused detached pane's cursor when it moved. An idle frame,
-    // or focus leaving every detached pane, ships nothing. Detached panes live
-    // in the main window's layout, so another window's emit leaves the cursor
-    // alone.
-    if stoat.windows.seated == MAIN_WINDOW && detached_cursor != stoat.aux_cursor {
-        if let Some((pool, row, col)) = detached_cursor {
-            stoatty_protocol::command::encode_pool_cursor_into(
-                &mut out,
-                &stoatty_protocol::command::PoolCursorCommand { pool, row, col },
-            );
-        }
-        stoat.aux_cursor = detached_cursor;
     }
 
     // An anchor outlives its glide in the terminal, so the pool keeps the cursor
@@ -3249,20 +2739,14 @@ pub fn emit_smooth_scroll(stoat: &mut Stoat) {
         }
     }
 
-    let window_patches = emit_window_content(stoat, &mut out);
-
     if !out.is_empty() {
         let _ = apc_tx.send(out);
     }
 
-    // Each terminal page and each window or stack patch rides a batch of its
-    // own, so a backed-up link that supersedes one drops nothing else. The
-    // batch above declared their pools.
-    for batch in page_batches
-        .into_iter()
-        .chain(window_patches)
-        .chain(stack_patches)
-    {
+    // Each terminal page and each stack patch rides a batch of its own, so a
+    // backed-up link that supersedes one drops nothing else. The batch above
+    // declared their pools.
+    for batch in page_batches.into_iter().chain(stack_patches) {
         let _ = apc_tx.send(batch);
     }
 
@@ -3635,14 +3119,10 @@ fn job_list_pointer_region(stoat: &Stoat) -> Option<PoolRegionCommand> {
 /// offset, so the pages of one file show over another until the refill lands.
 /// After the drop, this pass declares and fills the pool from scratch.
 ///
-/// A pool changes owner when it gains, loses, or swaps one. A gain or a loss
-/// matters for a detached pane that changes between an editor and another
-/// view, because [`emit_window_content`] keeps the same id active for the
-/// content pool of the other view.
+/// A pool changes owner when it gains, loses, or swaps one.
 ///
-/// The cursor records of a focused detached pane and of a focused changes view
-/// name their pools. A drop clears such a record, so the pass ships the cursor
-/// to the declared pool.
+/// The cursor record of a focused changes view holds its pool. A drop clears
+/// that record, so the pass ships the cursor to the declared pool.
 fn drop_reowned_pools(
     stoat: &mut Stoat,
     out: &mut Vec<u8>,
@@ -3679,10 +3159,7 @@ fn drop_reowned_pools(
     for pool in lost_or_swapped.chain(gained) {
         drop_pane_pool(
             &mut stoat.surface.ledger.smooth_scroll,
-            [
-                &mut stoat.aux_cursor,
-                &mut stoat.surface.ledger.stack_cursor,
-            ],
+            &mut stoat.surface.ledger.stack_cursor,
             out,
             pool,
         );
@@ -3691,20 +3168,20 @@ fn drop_reowned_pools(
     stoat.surface.ledger.pool_owners = owners;
 }
 
-/// Drop pane pool `pool` into `out`, and forget each of `cursors`, the cursor
-/// records of a focused detached pane and of a focused changes view, that
-/// names it, so the pass ships the cursor to the pool it declares again.
+/// Drop pane pool `pool` into `out`.
+///
+/// `cursor` is the cursor record of a focused changes view. A record that
+/// holds `pool` is forgotten, so the pass ships the cursor to the pool it
+/// declares again.
 fn drop_pane_pool(
     smooth_scroll: &mut SmoothScrollState,
-    cursors: [&mut Option<(u32, u64, u16)>; 2],
+    cursor: &mut Option<(u32, u64, u16)>,
     out: &mut Vec<u8>,
     pool: u32,
 ) {
     smooth_scroll.drop_pool(out, pool);
-    for cursor in cursors {
-        if cursor.is_some_and(|(cursor_pool, _, _)| cursor_pool == pool) {
-            *cursor = None;
-        }
+    if cursor.is_some_and(|(cursor_pool, _, _)| cursor_pool == pool) {
+        *cursor = None;
     }
 }
 
@@ -3942,7 +3419,7 @@ pub fn composited_stacks(stoat: &Stoat) -> Vec<(u32, Rect)> {
         .ledger
         .smooth_scroll
         .filled_regions()
-        .filter(|region| region.resident && region.kind == PoolKind::Grid && region.window == 0)
+        .filter(|region| region.resident && region.kind == PoolKind::Grid)
         .map(|region| {
             let rect = Rect::new(region.left, region.top, region.width, region.height);
             (region.pool, rect)
@@ -4308,49 +3785,6 @@ fn render_terminal_rows(
     }
 }
 
-/// The detached editor panes and their window-bound pool regions.
-///
-/// The counterpart to [`editor_pool_panes`] over the workspace's
-/// windowed panes. Each region's coordinates are relative to the pane's own
-/// aux window (`window` is nonzero), and no minimap-strip columns are
-/// reserved since aux windows draw no minimap.
-fn windowed_editor_pool_panes(stoat: &Stoat) -> Vec<(u32, EditorId, PoolRegionCommand)> {
-    let ws = stoat.active_workspace();
-    ws.panes
-        .windowed_panes()
-        .into_iter()
-        .filter_map(|(pane_id, window)| {
-            let pane = ws.panes.pane(pane_id);
-            let View::Editor(editor_id) = pane.view else {
-                return None;
-            };
-            ws.editors.get(editor_id)?;
-
-            let content = pane.area;
-            if content.width == 0 || content.height == 0 {
-                return None;
-            }
-
-            Some((
-                pane.index,
-                editor_id,
-                PoolRegionCommand {
-                    pool: pane.index,
-                    top: content.y,
-                    left: content.x,
-                    width: content.width,
-                    height: content.height,
-                    window,
-                    kind: PoolKind::Grid,
-                    dim: 0,
-                    resident: false,
-                    inset: [0, 0],
-                },
-            ))
-        })
-        .collect()
-}
-
 /// OSC 110 and OSC 111, restoring the terminal's own default foreground and
 /// background after [`osc_default_colors`] overrode them.
 const OSC_RESET_DEFAULT_COLORS: &[u8] = b"\x1b]110\x1b\\\x1b]111\x1b\\";
@@ -4381,122 +3815,6 @@ pub fn osc_default_colors(theme: &stoat_state::theme::Theme) -> Vec<u8> {
         style_rgb(theme.try_get(scope::UI_BACKGROUND).and_then(|s| s.bg)),
     );
     out
-}
-
-/// Content version of a detached pane's content rows, hashing what its render
-/// reads, or [`None`] for a view whose sources are not tracked.
-///
-/// `None` means the caller has to paint the pane and hash the result to learn
-/// whether anything moved, which is what every view did before any of them
-/// carried a counter. A version answers the same question without painting, so
-/// a pane sitting idle in an aux window costs a hash rather than a render, a
-/// buffer copy, and a serialize per frame.
-///
-/// The region belongs in the hash even though nothing inside the pane draws it.
-/// Acting on a match skips [`pool::emit_into`] altogether, and with it the
-/// region declaration that a resize or a move to another window otherwise
-/// emits.
-pub fn window_content_version(
-    view: &View,
-    region: PoolRegionCommand,
-    is_focused: bool,
-    theme_epoch: u64,
-    ws: &Workspace,
-) -> Option<u64> {
-    let mut hasher = DefaultHasher::new();
-    theme_epoch.hash(&mut hasher);
-    region.hash(&mut hasher);
-    is_focused.hash(&mut hasher);
-
-    match view {
-        // The leading tag keeps one view kind's inputs from aliasing another's
-        // after a pane changes view but keeps its index, and so its pool.
-        View::Agent(term_id) | View::Terminal(term_id) => {
-            let term = ws.terms.get(*term_id)?;
-            0u8.hash(&mut hasher);
-            term_id.hash(&mut hasher);
-            term.term.generation().hash(&mut hasher);
-            selection_key(term).hash(&mut hasher);
-        },
-        View::Run(run_id) => {
-            let run = ws.runs.get(*run_id)?;
-            1u8.hash(&mut hasher);
-            run_id.hash(&mut hasher);
-            run.scroll_offset.hash(&mut hasher);
-            run.prompt.hash(&mut hasher);
-            run.blocks.len().hash(&mut hasher);
-            for block in run.blocks.iter().filter_map(|id| ws.cmds.get(*id)) {
-                // Only the grid needs a counter. Every other field the block
-                // renders is a scalar or a short string, cheap enough to hash
-                // outright and safer than tracking who writes it.
-                block.grid.generation().hash(&mut hasher);
-                block.command.hash(&mut hasher);
-                block.cwd.hash(&mut hasher);
-                block.finished.hash(&mut hasher);
-                block.exit_status.hash(&mut hasher);
-                block.started.hash(&mut hasher);
-                block.ended.hash(&mut hasher);
-                block.run_count.hash(&mut hasher);
-                block.step.hash(&mut hasher);
-                block.elapsed_secs.hash(&mut hasher);
-                block.kind.hash(&mut hasher);
-                block.report.hash(&mut hasher);
-                block.locations.as_ref().map(Vec::len).hash(&mut hasher);
-                block.raw_view.hash(&mut hasher);
-                block.in_jobs.hash(&mut hasher);
-                block.stopped.hash(&mut hasher);
-                block.error.hash(&mut hasher);
-                block.selection.hash(&mut hasher);
-                // A Stub's status and hint turn on whether its tab's session
-                // lives, which no field of the Cmd records.
-                let handoff = block
-                    .handoff
-                    .as_ref()
-                    .map(|handoff| (handoff.term, ws.terms.contains_key(handoff.term)));
-                handoff.hash(&mut hasher);
-            }
-            input_view_version(&run.input, ws, &mut hasher)?;
-        },
-        // An image pane paints one label, so it feeds no pool. A commits list
-        // pools its rows as a surface of its own rather than as a pane, and a
-        // changes view, a table, and a data diff paint on the live grid. A
-        // saved relation's view paints nothing before the pump turns it into a
-        // table.
-        View::Editor(_)
-        | View::Label(_)
-        | View::Image { .. }
-        | View::Commits(_)
-        | View::DiffChanges(_)
-        | View::Table(_)
-        | View::DataDiff(_)
-        | View::Database { .. } => return None,
-    }
-
-    Some(hasher.finish())
-}
-
-/// Fold an input line's rendered state into `hasher`, or return [`None`] when
-/// its editor or buffer is gone and the version cannot be trusted.
-///
-/// The line is an editor over a one-row buffer, so what it draws moves on a
-/// text edit, a cursor move, and a horizontal scroll. The buffer version, the
-/// selection anchors, and the scroll row cover those in turn.
-///
-/// Hashing raw anchors rather than the offsets they resolve to is enough. An
-/// edit can move where an anchor lands without changing the anchor itself, but
-/// it bumps the buffer version in the same breath.
-fn input_view_version(input: &InputView, ws: &Workspace, hasher: &mut DefaultHasher) -> Option<()> {
-    let editor = ws.editors.get(input.editor_id)?;
-    editor.scroll_row.hash(hasher);
-    for selection in editor.selections.all_anchors() {
-        selection.start.hash(hasher);
-        selection.end.hash(hasher);
-    }
-
-    let buffer = ws.buffers.get(editor.buffer_id)?;
-    let version = buffer.read().ok()?.version();
-    version.hash(hasher);
-    Some(())
 }
 
 /// One scalar standing for the text a frame paints, for the caches that compare

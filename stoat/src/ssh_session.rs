@@ -48,7 +48,6 @@ pub fn retire_terminal_state(stoat: &mut Stoat) {
     }
     // The next terminal holds none of the pages these pools sent.
     stoat.surface.ledger.terminal_pages.clear();
-    stoat.window_pages.clear();
     stoat.surface.ledger.diff_changes_pages.clear();
     // Nor the cursor anchor that the changes view's pool took.
     stoat.surface.ledger.stack_cursor = None;
@@ -117,13 +116,6 @@ pub fn connect(
     }
     if stoat.passthrough_link.is_none() {
         stoat.set_status(format!("{} needs the terminal UI", transport.name()));
-        return UpdateEffect::Redraw;
-    }
-    if stoat.active_workspace().panes.has_windowed_panes() || !stoat.aux_windows.is_empty() {
-        stoat.set_status(format!(
-            "reattach detached panes before :{}",
-            transport.name()
-        ));
         return UpdateEffect::Redraw;
     }
     if stoat.windows.len() > 1 {

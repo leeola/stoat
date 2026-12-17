@@ -6,8 +6,8 @@ use stoat::{
         FILL_DECORATIONS_PROTOCOL, LANE_PROTOCOL, RESIDENT_POOL_PROTOCOL, composited_pages,
         composited_stacks, diff_changes_pool_panes, editor_pool_panes, emit_apc_scene,
         emit_config_reload, emit_font_step, emit_reset_default_colors, emit_smooth_scroll,
-        emit_theme_default_colors, emit_windows, emit_zoom_capture, osc_default_colors,
-        render_terminal_page, resident_pool_rects, subtract_rect, terminal_pool_panes,
+        emit_theme_default_colors, emit_zoom_capture, osc_default_colors, render_terminal_page,
+        resident_pool_rects, subtract_rect, terminal_pool_panes,
     },
     app::{ModalKind, Stoat, modal_split_share, modal_zoom_steps, raise_detached_window},
     badge::{Anchor as BadgeAnchor, Badge, BadgeSource, BadgeState},
@@ -10243,14 +10243,12 @@ fn process_commands_go_to_the_main_window() {
     h.stoat.set_window_apc_tx(window_tx);
     let w2 = h.stoat.windows.open("w2".to_owned());
     h.stoat.apc_tx = h.stoat.apc_tx.take().map(|tx| tx.to(w2));
-    h.stoat.aux_windows.insert(7, (10, 4));
     let pane = h.stoat.active_workspace().panes.focus();
 
     emit_reset_default_colors(&h.stoat);
     emit_config_reload(&h.stoat);
     emit_zoom_capture(&h.stoat, true);
     emit_font_step(&h.stoat, 1);
-    emit_windows(&mut h.stoat);
     h.stoat
         .active_workspace_mut()
         .panes
@@ -10274,12 +10272,6 @@ fn process_commands_go_to_the_main_window() {
                 encoded(&command::encode_config_reload_into),
                 encoded(&|out| command::encode_zoom_capture_into(out, true, true)),
                 encoded(&|out| command::encode_font_step_into(out, 1)),
-                encoded(&|out| {
-                    command::encode_window_close_into(
-                        out,
-                        &command::WindowCloseCommand { window: 7 },
-                    )
-                }),
                 command::encode_window_focus(&command::WindowFocusCommand { window: 5 }),
             ],
             Vec::new(),
@@ -10320,54 +10312,6 @@ fn a_window_without_the_focus_pools_no_modal_surface() {
         })
         .collect();
     assert_eq!(modal_pools, Vec::<u32>::new());
-}
-
-/// Another window's emit leaves the records of the main window's detached
-/// panes as they were, since only the main window's layout holds those panes.
-#[test]
-fn an_emit_in_another_window_keeps_the_detached_pane_records() {
-    use stoat::pool_state::WindowPage;
-
-    let mut h = stoat::test_harness::TestHarness::default();
-    let (main_tx, _main_rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
-    let (window_tx, _window_rx) = tokio::sync::mpsc::unbounded_channel::<ApcBatch>();
-    h.stoat.set_apc_tx(main_tx);
-    h.stoat.set_window_apc_tx(window_tx);
-    let region = PoolRegionCommand {
-        pool: 7,
-        top: 0,
-        left: 0,
-        width: 10,
-        height: 4,
-        window: 3,
-        kind: PoolKind::Grid,
-        dim: 0,
-        resident: false,
-        inset: [0, 0],
-    };
-    h.stoat.window_pages.insert(
-        7,
-        WindowPage {
-            view: View::Label("detached".into()),
-            region,
-            page: Buffer::empty(Rect::default()),
-            spare: Buffer::empty(Rect::default()),
-        },
-    );
-    h.stoat.aux_cursor = Some((7, 1, 2));
-    let size = h.stoat.size();
-    let w = h.stoat.windows.open("w2".to_owned());
-    h.stoat.windows.get_mut(w).expect("w2 is open").surface.size = size;
-
-    h.stoat.in_window(w, emit_smooth_scroll);
-
-    assert_eq!(
-        (
-            h.stoat.window_pages.keys().copied().collect::<Vec<_>>(),
-            h.stoat.aux_cursor,
-        ),
-        (vec![7], Some((7, 1, 2)))
-    );
 }
 
 /// A window without the focus pools neither the palette nor a hover that the
