@@ -46,7 +46,7 @@ use crate::{
         MinimapDrag,
         emit::{self},
     },
-    pane::{DockId, DockVisibility, FocusTarget, NodeId, PaneId, Placement, View},
+    pane::{DockId, DockVisibility, FocusTarget, NodeId, PaneId, PaneTree, Placement, View},
     pending_chord::{FindKind, LastMotion, MarkRequest, SurroundReplaceStage, TextobjectMode},
     picker::{DisplayCache, RowMetrics},
     quit_all_confirm::QuitAllConfirm,
@@ -71,7 +71,7 @@ use crate::{
     theme_colors::{self, ResolvedChrome},
     theme_pool::{ThemePool, VscodeSource},
     ui::{ApcBatch, ApcSender, FrameBatchesHold, StoattyPeer},
-    window::{MAIN_WINDOW, Window, WindowId, Windows},
+    window::{MAIN_WINDOW, PaneRef, Window, WindowId, Windows},
     workspace::{
         LayoutSlot, ParseRestyle, Workspace, WorkspaceId, WorkspaceUid,
         diff::PendingChangedFileJump,
@@ -3794,6 +3794,73 @@ impl Stoat {
     /// focused pane.
     pub fn seat_has_focus(&self) -> bool {
         self.windows.seated == self.windows.focused
+    }
+
+    /// The layout `window` shows in the active workspace, seated or parked.
+    ///
+    /// Serves [`Self::pane_numbers`] and [`Self::focus_pane`], which reach
+    /// every window without seating one.
+    fn window_tree(&self, window: &Window) -> Option<&PaneTree> {
+        self.active_workspace().layout_tree(&window.slot())
+    }
+
+    /// Every session pane a Pane Number reaches, in number order, so position
+    /// `n - 1` holds pane `n`.
+    ///
+    /// The windows come in Window order, each with its split panes in layout
+    /// order and then its floats. The main window counts its active tab only,
+    /// as a digit reaches only what is on screen. The answer is the same
+    /// whichever window is seated. A window never seated in the active
+    /// workspace has no layout there and adds nothing.
+    pub fn pane_numbers(&self) -> Vec<PaneRef> {
+        self.windows
+            .iter()
+            .flat_map(|window| {
+                let panes = self
+                    .window_tree(window)
+                    .map(PaneTree::selectable_pane_ids)
+                    .unwrap_or_default();
+                panes.into_iter().map(move |pane| PaneRef {
+                    window: window.id,
+                    pane,
+                })
+            })
+            .collect()
+    }
+
+    /// Move the focus to the pane `at`, raising its window when the focus
+    /// changes window.
+    ///
+    /// Returns whether the focus moved. The answer is `false` for the pane
+    /// that already holds the focus, for a window that is gone, and for a pane
+    /// its window's layout does not hold. A window laid out by its last frame
+    /// keeps its rects, so no layout pass runs here.
+    pub fn focus_pane(&mut self, at: PaneRef) -> bool {
+        let holds = self
+            .windows
+            .get(at.window)
+            .and_then(|window| self.window_tree(window))
+            .is_some_and(|tree| tree.selectable_pane_ids().contains(&at.pane));
+        // Outside `in_window` the seated layout is the focused window's.
+        let here = self.windows.focused == at.window
+            && self.active_workspace().focus == FocusTarget::SplitPane
+            && self.active_workspace().panes.focus() == at.pane;
+        if !holds || here {
+            return false;
+        }
+
+        let crossed = self.windows.focused != at.window;
+        if crossed {
+            self.focus_window(at.window);
+        }
+        let ws = self.active_workspace_mut();
+        ws.panes.set_focus(at.pane);
+        ws.focus = FocusTarget::SplitPane;
+
+        if crossed {
+            self.raise_window(at.window);
+        }
+        true
     }
 
     /// The grid cell's pixel size `[width, height]` while the terminal draws

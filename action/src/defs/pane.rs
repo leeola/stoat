@@ -180,7 +180,8 @@ const FOCUS_PANE_PARAMS: &[ParamDef] = &[ParamDef {
     kind: ParamKind::Number,
     value_source: ValueSource::None,
     required: true,
-    description: "1-based pane position in layout order. 10 addresses the pane displayed as 0.",
+    description: "1-based Pane Number, counted through the windows in Window order. 10 \
+                  addresses the pane displayed as 0.",
 }];
 
 define_action_def!(
@@ -188,7 +189,7 @@ define_action_def!(
     "FocusPane",
     ActionKind::FocusPane,
     "focus pane by number",
-    "Move focus to the pane at the given 1-based position in layout order, the same order pane-ID badges number panes. Out-of-range indices leave focus unchanged.",
+    "Move focus to the pane with the given 1-based Pane Number, the number its Pane Picker badge shows. Numbers run through the windows in Window order: each window's split panes in layout order and then its floats, and the main window's active tab only. Focusing a pane in another window raises that window. A number no pane has leaves focus unchanged and reports it.",
     ActionPriority::Rare,
     params = FOCUS_PANE_PARAMS
 );

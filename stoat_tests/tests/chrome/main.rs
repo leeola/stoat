@@ -9,6 +9,7 @@ mod keymap_state;
 mod mouse;
 mod mouse_float;
 mod pane;
+mod pane_picker_windows;
 mod render;
 mod render_badges;
 mod render_banner;

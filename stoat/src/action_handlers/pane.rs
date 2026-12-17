@@ -864,18 +864,19 @@ pub(super) fn move_pane_rotate(stoat: &mut Stoat, forward: bool) {
     }
 }
 
-/// Focus the pane at 1-based `index` in [`crate::pane::PaneTree::split_panes`]
-/// layout order, the same order pane-ID badges number panes.
+/// Focus the pane with 1-based Pane Number `index`, in [`Stoat::pane_numbers`]
+/// order, the order the Pane Picker's badges number panes.
 ///
-/// An out-of-range index leaves focus unchanged and sets a status message, so a
-/// mistyped pane number is visible rather than a silent no-op.
+/// A pane in a window without the focus raises that window. A number no pane
+/// has leaves the focus unchanged and sets a status message, so a mistyped
+/// number is visible rather than a silent no-op.
 pub(super) fn focus_pane_by_index(stoat: &mut Stoat, index: usize) {
-    let ids = stoat.active_workspace().panes.selectable_pane_ids();
-    let Some(id) = index.checked_sub(1).and_then(|i| ids.get(i).copied()) else {
+    let numbers = stoat.pane_numbers();
+    let Some(at) = index.checked_sub(1).and_then(|i| numbers.get(i).copied()) else {
         stoat.set_status(format!("no pane {index}"));
         return;
     };
-    stoat.active_workspace_mut().panes.set_focus(id);
+    stoat.focus_pane(at);
 }
 
 pub(super) fn toggle_dock(stoat: &mut Stoat, side: DockSide) -> UpdateEffect {

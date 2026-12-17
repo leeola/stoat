@@ -3,7 +3,7 @@
 //! The main window is the terminal stoat runs in. Every other window is an
 //! Extended Window with a layout of its own.
 
-use crate::{surface::Surface, workspace::LayoutSlot};
+use crate::{pane::PaneId, surface::Surface, workspace::LayoutSlot};
 use std::mem;
 
 /// The id a window carries on the wire.
@@ -38,6 +38,16 @@ impl Window {
             false => LayoutSlot::Window(self.name.clone()),
         }
     }
+}
+
+/// A pane of one window's layout.
+///
+/// A [`PaneId`] is a key of one layout's own map, so two windows hold equal
+/// ids, and only the pair says which pane is meant.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PaneRef {
+    pub window: WindowId,
+    pub pane: PaneId,
 }
 
 /// The registry of the process's windows, in Window order.
