@@ -10,6 +10,7 @@ use stoat::{
     test_harness::TestHarness,
     theme::{PanelRole, scope},
     theme_colors::style_rgb,
+    window::MAIN_WINDOW,
 };
 use stoat_action::{OpenCommandPalette, OpenFile};
 use stoatty_protocol::{
@@ -402,6 +403,46 @@ fn a_narrow_float_drops_its_keys_before_its_name() {
         .map(|(width, words, flush)| {
             (width, words.into_iter().map(String::from).collect(), flush)
         }),
+    );
+}
+
+/// A float's chip continues the Pane Numbers of the windows ahead of its
+/// own. In the main window the split panes are 1 and 2 and the float 3. In
+/// `left`, main's two panes are 1 and 2, the window's scratch pane 3 and
+/// its float 4. A plain terminal paints the header in cells.
+#[test]
+fn a_float_in_a_second_window_reads_its_number_after_the_first_window_s_panes() {
+    let first_word = |extended: bool| -> Option<String> {
+        let mut h = TestHarness::with_size(160, 50);
+        h.type_action("SplitRight()");
+        let window = match extended {
+            true => h.open_window("left", 160, 50),
+            false => MAIN_WINDOW,
+        };
+        h.stoat.stoatty = false;
+        h.stoat.stoatty_protocol = 0;
+        h.stoat.minimap_override = Some(false);
+
+        h.stoat.in_window(window, |stoat| {
+            let float = stoat
+                .active_workspace_mut()
+                .panes
+                .open_float(FloatSize::Medium);
+            let buf = stoat.render();
+            let outer = stoat
+                .active_workspace()
+                .panes
+                .float_outer(float)
+                .expect("the float's box");
+            row_words(&buf, float_rects(outer).header)
+                .into_iter()
+                .next()
+        })
+    };
+
+    assert_eq!(
+        (first_word(false), first_word(true)),
+        (Some("3".to_string()), Some("4".to_string()))
     );
 }
 

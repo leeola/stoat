@@ -1310,6 +1310,10 @@ pub fn frame(
         true => stoat.frame_mode == PANE_PICKER_MODE,
         false => stoat.pane_picker_up(),
     };
+    // A float's chip continues the Pane Numbers of the windows ahead of this
+    // one. The count reads the whole app, so it is taken before the
+    // workspace borrow below.
+    let number_base = stoat.pane_number_base();
 
     if let Some(deadline) = stoat.pending_message_deadline
         && stoat.executor.now() >= deadline
@@ -2003,8 +2007,7 @@ pub fn frame(
             .selectable_pane_ids()
             .iter()
             .position(|&selectable| selectable == id)
-            .filter(|&position| position < 10)
-            .and_then(|position| char::from_digit(((position + 1) % 10) as u32, 10));
+            .and_then(|position| pane_digit(number_base + position));
         let title = ws.view_title(&pane.view);
         float::render_float(
             pane,
