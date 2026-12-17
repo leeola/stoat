@@ -7,11 +7,13 @@ use stoat::{
     EventLoop, apc_emit,
     app::{UpdateEffect, WindowIpc},
     host::{FakeFs, FsHost},
+    pane::Axis,
     test_fixture,
     test_harness::TestHarness,
     ui::{ApcBatch, StoattyPeer},
     window::{MAIN_WINDOW, WindowId},
     window_state::{self, RememberedWindow, WindowMemory, WindowsStateV1},
+    workspace::{WorkspaceId, persist::WorkspaceStateV1},
 };
 use stoatty_protocol::{
     PROTOCOL_VERSION,
@@ -263,6 +265,92 @@ fn a_disabled_persistence_loads_nothing() {
     );
 }
 
+#[test]
+fn window_layouts_restored_before_the_reopen_keep_their_windows() {
+    let (mut h, active) = restored(main_and_left());
+    let waiting = layouts(&h, active);
+    start_under_stoatty(&mut h);
+
+    assert_eq!(
+        (waiting, names(&h), layouts(&h, active)),
+        (
+            (vec!["left".into()], 1),
+            vec!["main", "left"],
+            (vec!["left".into()], 1),
+        ),
+        "a layout restored before the reopen should stay its window's",
+    );
+}
+
+#[test]
+fn a_plain_terminal_merges_restored_window_layouts_into_main() {
+    let (mut h, active) = restored(main_and_left());
+    h.stoat.stoatty = false;
+    h.stoat.handle_window_ipc(WindowIpc::Connected);
+    h.stoat.handle_stoatty_present(None);
+
+    assert_eq!(
+        layouts(&h, active),
+        (vec![], 3),
+        "a plain terminal should merge the restored window layouts into main",
+    );
+}
+
+#[test]
+fn a_socket_that_fails_merges_restored_window_layouts_into_main() {
+    let (mut h, active) = restored(main_and_left());
+    h.stoat.handle_window_ipc(WindowIpc::Disconnected);
+
+    assert_eq!(
+        layouts(&h, active),
+        (vec![], 3),
+        "a failed socket should merge the restored window layouts into main",
+    );
+}
+
+#[test]
+fn a_layout_whose_window_was_not_remembered_merges_after_the_reopen() {
+    let (mut h, active) = restored(main_alone());
+    start_under_stoatty(&mut h);
+
+    assert_eq!(
+        (names(&h), layouts(&h, active)),
+        (vec!["main"], (vec![], 3)),
+        "a layout whose window did not reopen should merge into main",
+    );
+}
+
+#[test]
+fn a_restore_after_the_reopen_merges_at_once() {
+    let (mut h, _rx) = harness(seed(main_alone()));
+    start_under_stoatty(&mut h);
+    let active = h.stoat.active_workspace;
+    install(&mut h, active, session_with_a_left_layout());
+
+    assert_eq!(
+        layouts(&h, active),
+        (vec![], 3),
+        "a restore after the reopen should merge at once",
+    );
+}
+
+/// A session restored into a background workspace waits for the reopen as
+/// one in the active workspace does, and merges when the reopen settles.
+#[test]
+fn a_background_restore_merges_when_the_reopen_settles() {
+    let (mut h, _rx) = harness(seed(main_alone()));
+    let background = h.create_workspace();
+    install(&mut h, background, session_with_a_left_layout());
+    let waiting = layouts(&h, background);
+    start_under_stoatty(&mut h);
+
+    assert_eq!(
+        (waiting, layouts(&h, background)),
+        ((vec!["left".into()], 1), (vec![], 3)),
+        "a background session's window layouts should merge when the reopen settles",
+    );
+}
+
 /// A windows file of `rows`, each a name, whether it is the main window, and
 /// a size in cells.
 fn remembered(rows: &[(&str, bool, u16, u16)]) -> WindowsStateV1 {
@@ -285,6 +373,54 @@ fn board_windows() -> WindowsStateV1 {
         ("left", false, 100, 50),
         ("dash", false, 60, 20),
     ])
+}
+
+fn main_alone() -> WindowsStateV1 {
+    remembered(&[("main", true, 80, 24)])
+}
+
+fn main_and_left() -> WindowsStateV1 {
+    remembered(&[("main", true, 80, 24), ("left", false, 40, 10)])
+}
+
+/// A session saved with the main window seated, whose layout for the window
+/// `left` holds two panes.
+///
+/// The second pane keeps the layout from being one untouched scratch pane,
+/// which a merge drops rather than moves.
+fn session_with_a_left_layout() -> WorkspaceStateV1 {
+    let mut h = TestHarness::with_size(80, 24);
+    let left = h.open_window("left", 40, 10);
+    h.stoat.focus_window(left);
+    h.stoat.active_workspace_mut().panes.split(Axis::Vertical);
+    h.stoat.focus_window(MAIN_WINDOW);
+    h.stoat.active_workspace().to_state()
+}
+
+/// A harness that loaded a windows file of `rows`, with the session of
+/// [`session_with_a_left_layout`] installed into its active workspace.
+fn restored(rows: WindowsStateV1) -> (TestHarness, WorkspaceId) {
+    let (mut h, _rx) = harness(seed(rows));
+    let active = h.stoat.active_workspace;
+    install(&mut h, active, session_with_a_left_layout());
+    (h, active)
+}
+
+/// Install `state` into `workspace` as a session restore installs one.
+fn install(h: &mut TestHarness, workspace: WorkspaceId, state: WorkspaceStateV1) {
+    h.stoat.spawn_state_restore(workspace, state);
+    h.settle();
+    h.stoat.drive_background();
+}
+
+/// The window layouts `workspace` keeps, by name, with the number of split
+/// panes in its main layout.
+fn layouts(h: &TestHarness, workspace: WorkspaceId) -> (Vec<String>, usize) {
+    let ws = &h.stoat.workspaces[workspace];
+    (
+        ws.window_layouts.keys().cloned().collect(),
+        ws.panes.split_panes().count(),
+    )
 }
 
 /// A seed that writes `state` to the windows file.

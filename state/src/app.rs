@@ -3832,6 +3832,8 @@ impl Stoat {
     ///
     /// See also:
     /// - [`Workspace::merge_window_layout`] for where the merged panes land.
+    /// - [`Self::window_layouts_settled`], which a restore checks first, since the start's reopen
+    ///   may be about to open a window.
     pub fn merge_unopened_window_layouts(&mut self, workspace: WorkspaceId) {
         let executor = self.executor.clone();
         let Some(ws) = self.workspaces.get_mut(workspace) else {
@@ -5050,6 +5052,11 @@ impl Stoat {
     /// window it opened last, so it is asked to raise the main window after
     /// the opens, which keeps the focus there.
     ///
+    /// Settling the reopen, whether or not it opened anything, merges each
+    /// loaded workspace's layouts for windows that are not open into its main
+    /// layout. A session restored while the reopen waited keeps those layouts
+    /// parked until then, since their windows may be about to open.
+    ///
     /// See also:
     /// - [`Self::load_windows_state`], which loads what this reopens.
     /// - [`Self::abandon_window_memory`] for a window socket that never connects.
@@ -5063,6 +5070,7 @@ impl Stoat {
                 return false;
             }
             self.window_memory = WindowMemory::Off;
+            self.merge_unopened_layouts_everywhere();
             return true;
         }
 
@@ -5102,19 +5110,47 @@ impl Stoat {
         if opened > 0 {
             self.raise_window(MAIN_WINDOW);
         }
+        self.merge_unopened_layouts_everywhere();
         true
     }
 
     /// Turn the window memory off while the start's reopen still waits.
     ///
     /// A window socket that fails to connect never will, so nothing could
-    /// reopen after it. Returns whether this call settled the reopen.
+    /// reopen after it. Returns whether this call settled the reopen. Settling
+    /// it merges the window layouts that waited for it, as a reopen that opens
+    /// nothing does.
     pub fn abandon_window_memory(&mut self) -> bool {
         if !matches!(self.window_memory, WindowMemory::Pending { .. }) {
             return false;
         }
         self.window_memory = WindowMemory::Off;
+        self.merge_unopened_layouts_everywhere();
         true
+    }
+
+    /// Whether this process knows which windows it shows.
+    ///
+    /// A restored layout for a window that is not open waits on this, since
+    /// the start's reopen of the remembered windows may be about to open that
+    /// window. A process that loaded no windows file knows from the start.
+    ///
+    /// See also:
+    /// - [`Self::reopen_remembered_windows`], which settles it and merges the layouts that waited.
+    pub fn window_layouts_settled(&self) -> bool {
+        !matches!(self.window_memory, WindowMemory::Pending { .. })
+    }
+
+    /// Merge each loaded workspace's layouts for windows that are not open
+    /// into that workspace's main layout.
+    ///
+    /// A restore that lands while the start's reopen waits leaves its layouts
+    /// parked, so settling the reopen runs this for every workspace.
+    fn merge_unopened_layouts_everywhere(&mut self) {
+        let ids: Vec<WorkspaceId> = self.workspaces.keys().collect();
+        for id in ids {
+            self.merge_unopened_window_layouts(id);
+        }
     }
 
     /// Rehydrate the active workspace from its most-recently-modified
