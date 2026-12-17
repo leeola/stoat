@@ -9,6 +9,7 @@ use ratatui::{
 };
 use serde_json::{Value, json};
 use std::{
+    collections::BTreeSet,
     io,
     ops::Range,
     path::{Path, PathBuf},
@@ -2806,7 +2807,7 @@ fn row_colors(h: &stoat::test_harness::TestHarness, cols: Range<u16>, text: &str
     let row = row_holding(buf, cols.clone(), text);
     cols.filter(|&x| !buf[(x, row)].symbol().trim().is_empty())
         .map(|x| format!("{:?}", buf[(x, row)].style().fg))
-        .collect::<std::collections::BTreeSet<_>>()
+        .collect::<BTreeSet<_>>()
         .len()
 }
 
@@ -6049,6 +6050,114 @@ fn a_restored_list_keeps_the_readers_place() {
         "the list returns to the commit and the row it stood on, and closing it \
          returns to the file it covered"
     );
+}
+
+/// A restore that lands with no Extended Window open merges each saved window
+/// layout into the main layout on either restore path, so no restored pane is
+/// out of reach.
+#[test]
+fn a_restored_layout_of_a_window_that_is_not_open_merges_into_main() {
+    let merged = (2, window_session_files(), 0);
+    assert_eq!(
+        [
+            restored_main_layout("left", false),
+            restored_main_layout("left", true),
+        ],
+        [merged.clone(), merged],
+        "the main layout should take the window's pane on either restore path",
+    );
+}
+
+/// The main window shows only the main layout, so a layout that a hand-edited
+/// session file keeps under the main window's name merges into it.
+#[test]
+fn a_restored_layout_under_the_main_windows_name_merges_into_main() {
+    assert_eq!(
+        restored_main_layout(MAIN_WINDOW_NAME, false),
+        (2, window_session_files(), 0),
+        "a layout under the main window's name should merge into the main layout",
+    );
+}
+
+#[test]
+fn a_restored_layout_of_an_open_window_stays_that_windows() {
+    let mut h = stoat::test_harness::TestHarness::default();
+    let state_path = save_a_session_with_a_window_layout(&mut h, "left");
+    h.open_window("left", 40, 10);
+    restore_into_a_fresh_workspace(&mut h, state_path);
+
+    let ws = h.stoat.active_workspace();
+    assert_eq!(
+        (
+            ws.panes.pane_count(),
+            ws.window_layouts.keys().cloned().collect::<Vec<_>>(),
+            ws.window_layouts["left"].pane_count(),
+        ),
+        (1, vec!["left".to_owned()], 1),
+        "an open window's restored layout should stay parked under its name",
+    );
+}
+
+/// Restores the session [`save_a_session_with_a_window_layout`] saves for
+/// `window` into a fresh workspace, made active first or left in the
+/// background.
+///
+/// Returns that workspace's main layout pane count, the files its editors
+/// show, and how many window layouts it parks.
+fn restored_main_layout(window: &str, background: bool) -> (usize, BTreeSet<PathBuf>, usize) {
+    let mut h = stoat::test_harness::TestHarness::default();
+    let state_path = save_a_session_with_a_window_layout(&mut h, window);
+    let target = match background {
+        true => restore_into_a_background_workspace(&mut h, state_path),
+        false => {
+            restore_into_a_fresh_workspace(&mut h, state_path);
+            h.stoat.active_workspace
+        },
+    };
+
+    let ws = &h.stoat.workspaces[target];
+    let files = ws
+        .panes
+        .split_panes()
+        .filter_map(|(_, pane)| match pane.view {
+            View::Editor(id) => ws.buffers.path_for(ws.editors.get(id)?.buffer_id),
+            _ => None,
+        })
+        .map(Path::to_path_buf)
+        .collect();
+    (ws.panes.pane_count(), files, ws.window_layouts.len())
+}
+
+/// Saves a session whose main pane shows `/test/a.txt` and whose layout for
+/// `window` shows `/test/b.txt`, with no Extended Window open, and returns the
+/// session file.
+fn save_a_session_with_a_window_layout(
+    h: &mut stoat::test_harness::TestHarness,
+    window: &str,
+) -> PathBuf {
+    let [a, b] = ["a.txt", "b.txt"].map(|name| h.write_file(name, "text\n"));
+    h.open_file(&a);
+
+    let executor = h.stoat.executor.clone();
+    h.stoat
+        .active_workspace_mut()
+        .seat_layout(LayoutSlot::Window(window.into()), &executor);
+    h.stoat.open_file(&b);
+    h.stoat
+        .active_workspace_mut()
+        .seat_layout(LayoutSlot::Main, &executor);
+
+    let state_path = PathBuf::from("/state/session.ron");
+    h.stoat
+        .active_workspace()
+        .save_state(&state_path, &*h.stoat.fs_host)
+        .expect("save state");
+    state_path
+}
+
+/// The files of [`save_a_session_with_a_window_layout`].
+fn window_session_files() -> BTreeSet<PathBuf> {
+    BTreeSet::from(["/test/a.txt", "/test/b.txt"].map(PathBuf::from))
 }
 
 /// Saves a session whose parked tab 1 shows a commits list over `/repo`, and

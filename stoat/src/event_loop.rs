@@ -2736,8 +2736,9 @@ fn handle_side_buttons(stoat: &mut Stoat, kind: MouseKind, mods: u8) -> Option<U
 /// read or parse error logs and leaves the fresh workspace in place. A
 /// target the user edited while the restore ran, no longer
 /// [`Workspace::is_fresh`], is left untouched so live state is never
-/// clobbered. Otherwise the buffers and panes install. When the target is
-/// still active, the restored files open with their language servers, and
+/// clobbered. Otherwise the buffers and panes install, and a restored layout
+/// for a window that is not open merges into the main layout. When the target
+/// is still active, the restored files open with their language servers, and
 /// terminals and commits lists respawn. A target the reader switched away
 /// from waits for [`start_background_restore`] instead.
 ///
@@ -2806,6 +2807,7 @@ fn install_pending_workspace_restore(stoat: &mut Stoat) {
             "session restored"
         );
     }
+    stoat.merge_unopened_window_layouts(workspace);
     stoat.log_session_snapshot("restore");
     if stoat.active_workspace != workspace {
         if let Some(ws) = stoat.workspaces.get_mut(workspace) {

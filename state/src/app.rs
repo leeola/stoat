@@ -3800,6 +3800,37 @@ impl Stoat {
             .map_or(LayoutSlot::Main, Window::slot)
     }
 
+    /// Merges into the main layout of `workspace` every window layout whose
+    /// window is not open.
+    ///
+    /// A restore calls this because a session file can hold a layout for a
+    /// window that was closed or renamed while the session was not loaded, and
+    /// no window would show it. A layout saved under the main window's name
+    /// merges too, because the main window shows only the main layout.
+    ///
+    /// See also:
+    /// - [`Workspace::merge_window_layout`] for where the merged panes land.
+    pub fn merge_unopened_window_layouts(&mut self, workspace: WorkspaceId) {
+        let executor = self.executor.clone();
+        let Some(ws) = self.workspaces.get_mut(workspace) else {
+            return;
+        };
+
+        let unopened: Vec<String> = ws
+            .window_layouts
+            .keys()
+            .filter(|name| {
+                self.windows
+                    .by_name(name)
+                    .is_none_or(|id| id == MAIN_WINDOW)
+            })
+            .cloned()
+            .collect();
+        for name in unopened {
+            ws.merge_window_layout(&name, &executor);
+        }
+    }
+
     /// The layout `window` shows in the active workspace, seated or parked.
     ///
     /// Serves [`Self::pane_numbers`] and [`Self::focus_pane`], which reach
