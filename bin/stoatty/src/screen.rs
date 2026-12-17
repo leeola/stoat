@@ -34,8 +34,8 @@ pub(crate) struct Screen {
     /// Size this screen's surface has yet to be fitted to. See [`PendingResize`].
     pub(crate) pending_resize: PendingResize,
     /// Whether this screen's window holds OS focus, tracked from
-    /// `WindowEvent::Focused`. Combined with each aux window's focus into the
-    /// app-wide DECSET 1004 report via
+    /// `WindowEvent::Focused`. Combined with every other window's focus into
+    /// the app-wide DECSET 1004 report via
     /// [`reconcile_app_focus`](crate::app::reconcile_app_focus). It also selects
     /// the cursor fill, so a window without focus draws its cursor hollow.
     pub(crate) focused: bool,

@@ -11,8 +11,8 @@
 
 /// A window-lifecycle event stoatty reports upstream for one OS window.
 ///
-/// `window` is the aux-window id, matching a pool region's window binding, and
-/// `0` is the primary window.
+/// `window` is the id an Extended Window's `window_open` frame gave it, and `0`
+/// is the primary window.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum WindowIpcEvent {
     /// The window gained OS focus.
@@ -34,8 +34,9 @@ pub enum WindowIpcEvent {
     /// The window was closed via its OS close control.
     Closed { window: u32 },
     /// A pointer event at cell `col`, `row` (window-relative) with keyboard
-    /// modifiers `mods` as a bitmask. Aux windows report pointer input here
-    /// rather than as PTY mouse escapes, whose coordinates are primary-grid.
+    /// modifiers `mods` as a bitmask. Extended Windows report pointer input
+    /// here rather than as PTY mouse escapes, whose coordinates are
+    /// primary-grid.
     Mouse {
         window: u32,
         kind: MouseKind,

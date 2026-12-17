@@ -160,7 +160,7 @@ session control. "Head" is the fixed prefix of the first argument.
 | `minimap_runs` | P | 16 B header + lines | As `minimap_lines`, runs of 4 B carrying glyph weight |
 | `minimap_view` | P | 12 B | Moves the viewport thumb, its height in 1/256 lines |
 | `minimap_drop` | P | 4 B | Retires a content store |
-| `window_open` | P | 8 B + title | Aux OS window as a second render target |
+| `window_open` | P | 8 B + title | Extended Window: an OS window with a screen and a stream of its own |
 | `window_close` | P | 4 B | |
 | `window_focus` | P | 4 B | |
 | `window_stream` | C | 8 B | Routes the next bytes to one window's own screen |

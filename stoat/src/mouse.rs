@@ -72,9 +72,9 @@ use stoatty_protocol::window_ipc::{MouseButton as IpcMouseButton, MouseKind};
 /// run pane's scrollback takes.
 const TERM_WHEEL_ROWS: usize = 3;
 
-/// Map an aux window's pointer gesture onto the crossterm event kind the pane
-/// mouse handlers dispatch on. A wheel becomes a scroll. A button gesture keeps
-/// its button.
+/// Map an Extended Window's pointer gesture onto the crossterm event kind the
+/// pane mouse handlers dispatch on. A wheel becomes a scroll. A button gesture
+/// keeps its button.
 ///
 /// [`None`] for the side buttons, which crossterm does not model.
 /// [`crate::event_loop::handle_side_buttons`] takes every gesture of those before this
@@ -1275,9 +1275,9 @@ fn take(stoat: &mut Stoat, edit: impl FnOnce(&mut Stoat)) -> ConflictPress {
 /// Route a pane-relative pointer event to whichever focused pane kind owns
 /// it, returning [`UpdateEffect::Redraw`] when one consumes it.
 ///
-/// The shared tail of the grid mouse path and a detached pane's pointer
-/// events. The caller resolves and focuses the target pane first, by the grid
-/// hit-test or by a detached pane's binding, so `col`/`row` are relative to the
+/// The shared tail of the grid mouse path, in the main window and in an
+/// Extended Window alike. The caller resolves and focuses the pane under the
+/// pointer in that window's layout first, so `col`/`row` are relative to the
 /// focused pane's content area.
 ///
 /// A left press with Alt in `modifiers` opens the Value Menu on the value
@@ -2232,10 +2232,10 @@ fn scroll_panel_at(stoat: &mut Stoat, mouse: MouseEvent, lines: f32) -> UpdateEf
 /// travel, positive scrolling the content down.
 ///
 /// The pane-resolved half of the wheel path, shared by the primary hit-test
-/// and an aux window's wheel events. An editor takes the travel whole and only
-/// moves its glide target, so it reports no redraw -- the frame tick eases and
-/// renders, and a trackpad flick of ~100 events must not repaint per event. A
-/// run pane scrolls by whole notches, so its share accrues on the session.
+/// and an Extended Window's wheel events. An editor takes the travel whole and
+/// only moves its glide target, so it reports no redraw -- the frame tick eases
+/// and renders, and a trackpad flick of ~100 events must not repaint per event.
+/// A run pane scrolls by whole notches, so its share accrues on the session.
 ///
 /// A table pane steps its rows a row per notch, and keeps its cursor among the
 /// rows it shows.

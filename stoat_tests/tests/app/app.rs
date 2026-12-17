@@ -263,8 +263,8 @@ fn window_ipc_wheel_lands_where_the_same_notches_land() {
     );
 }
 
-/// A pane detached into a window of its own and a window opened in the
-/// registry take their ids from one sequence.
+/// The window a detach opens and a window opened by name take their ids from
+/// one sequence.
 #[test]
 fn a_detached_pane_and_a_registry_window_share_one_id_sequence() {
     let (mut stoat, _) = stoat_rooted("/repo");
@@ -1299,8 +1299,8 @@ fn a_pool_press_focuses_its_window_and_the_pane_under_it() {
     );
 }
 
-/// A detached pane's window draws no pool, so a pool report from a window
-/// the registry does not hold is dropped rather than read in another window.
+/// A pool report from a window the registry does not hold is dropped rather
+/// than read in another window.
 #[test]
 fn a_pool_report_for_an_unknown_window_is_dropped() {
     let (mut h, w, _, _) = a_terminal_in_each_window();
@@ -8664,8 +8664,7 @@ fn a_pool_sized_report_fits_the_terminal_to_the_reported_grid() {
     );
 }
 
-/// A pool report from a window the registry does not hold changes nothing,
-/// since a detached pane's window draws no pool.
+/// A pool report from a window the registry does not hold changes nothing.
 #[test]
 fn a_pool_report_from_a_window_outside_the_registry_changes_nothing() {
     let mut h = stoat::test_harness::TestHarness::default();

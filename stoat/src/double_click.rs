@@ -30,8 +30,8 @@ use stoatty_protocol::window_ipc::{MouseButton as IpcMouseButton, MouseKind};
 
 pub const DEFAULT_INTERVAL: Duration = Duration::from_millis(500);
 
-/// The aux window a gesture arrived in, `None` for the terminal's own grid,
-/// and the cell it landed on there.
+/// The Extended Window a gesture arrived in, `None` for the terminal's own
+/// grid, and the cell it landed on there.
 type PressCell = (Option<u32>, u16, u16);
 
 /// What a pointer gesture does to a pending pair.

@@ -296,7 +296,7 @@ fn panes_and_window_ipc_read_the_layout_and_the_window_link() {
             [number(1.0), flag(true)],
         ],
         "one pane, a split, the window link with no stoatty behind it, then the focused pane \
-         moved to a window of its own",
+         moved into the window a detach opened",
     );
 }
 

@@ -79,7 +79,7 @@ pub struct PaneRow {
 
 /// Where a listed view shows.
 pub enum PanePlace {
-    /// A split or detached pane of the tab at this 0-based index.
+    /// A split or floating pane of the tab at this 0-based index.
     Tab(usize),
     Dock,
     /// A buffer that no pane shows, or a terminal behind the pane that covers
@@ -114,8 +114,8 @@ pub enum PaneTarget {
 /// The buffers come first, in path order, under the buffer picker's rule for
 /// which buffers to list, so a buffer that no pane shows still has a row. The
 /// views follow in tab order from the first tab, with each tab's split panes,
-/// then its floats, then its detached panes. The docks come next, and the
-/// terminals that panes cover come last.
+/// then its floats. The docks come next, and the terminals that panes cover
+/// come last.
 ///
 /// An editor lists through its buffer, so a scratch buffer with no path has
 /// no row. A label has no row either. A view that shows in two places lists
@@ -211,8 +211,7 @@ fn pane_haystack(row: &PaneRow) -> String {
     format!("{} {}", row.kind, row.title)
 }
 
-/// The panes of `tree`, its split panes in layout order, then its floats, then
-/// its detached panes.
+/// The panes of `tree`, its split panes in layout order, then its floats.
 fn tree_panes(tree: &PaneTree) -> impl Iterator<Item = &Pane> {
     tree.selectable_pane_ids()
         .into_iter()

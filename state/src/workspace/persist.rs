@@ -603,8 +603,8 @@ impl Workspace {
         let mut panes = state.panes;
         rehydrate_tree(&mut panes, &editor_id_map);
 
-        // A parked tree carries the same stale editor ids and detached panes as
-        // the active one, so it needs the identical treatment. Skipping it would
+        // A parked tree carries the same stale editor ids and floats as the
+        // active one, so it needs the identical treatment. Skipping it would
         // leave the tab pointing at editors that no longer exist.
         let mut parked: Vec<Option<PaneTree>> = state.tabs;
         for tree in parked.iter_mut().flatten() {
@@ -2817,7 +2817,7 @@ mod tests {
     }
 
     /// A float's place in the stack is not saved, so a restore docks it in the
-    /// split tree as it reattaches a windowed pane.
+    /// split tree.
     #[test]
     fn a_float_docks_on_restore() {
         let fake = FakeFs::new();

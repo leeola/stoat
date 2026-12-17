@@ -667,9 +667,7 @@ pub fn cursor_display_row(editor: &mut EditorState) -> u32 {
 
 /// The display row and column the primary cursor's caret sits on.
 ///
-/// Like [`cursor_display_row`] but also returns the column, for callers placing
-/// a pool cursor in a detached pane's window where no live paint recorded the
-/// screen cell.
+/// Like [`cursor_display_row`] but also returns the column.
 pub fn cursor_display_cell(editor: &mut EditorState) -> (u32, u32) {
     let snapshot = editor.display_map.snapshot();
     let buffer_snapshot = snapshot.buffer_snapshot();

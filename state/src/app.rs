@@ -660,7 +660,7 @@ pub struct ButtonRepeat {
 /// The last left press, held so the next one can be told as the second press
 /// of a double click.
 pub struct Click {
-    /// The aux window the press arrived in, `None` for the terminal's own
+    /// The Extended Window the press arrived in, `None` for the terminal's own
     /// grid, and the cell it landed on there.
     pub cell: (Option<u32>, u16, u16),
     /// When the press arrived, on the scheduler clock.
@@ -1332,8 +1332,10 @@ pub struct Stoat {
     /// Carries [`Surface::cell_pixels`] from the ui thread, which owns the tty this
     /// is read from.
     pub cell_pixels_rx: UnboundedReceiver<Option<(u16, u16)>>,
-    /// Whether the window-event socket is currently connected. Gates pane
-    /// detach, which needs stoatty to host the aux window and report its events.
+    /// Whether stoatty's window socket is connected.
+    ///
+    /// Extended Windows and the pointer reports of pools both come back over
+    /// that socket, so neither is asked for without it.
     pub window_ipc_connected: bool,
     /// Whether the zoom combo is currently claimed from the hosting terminal.
     ///
@@ -3301,12 +3303,13 @@ impl Stoat {
         self.cell_pixels_rx = cell_pixels_rx;
     }
 
-    /// Connect to stoatty's window-event socket at `socket`, if set, so detached
-    /// panes receive their windows' focus, resize, and close events.
+    /// Connect to stoatty's window-event socket at `socket`, if set, so the
+    /// focus, resize, close, and pointer events of the Extended Windows reach
+    /// this process.
     ///
     /// A detached reader task forwards decoded events over the channel
     /// [`Self::run`] drains. A `None` path (not launched from stoatty, or over
-    /// ssh) leaves the connection closed and detach reporting unavailable.
+    /// ssh) leaves the connection closed and the Extended Windows unavailable.
     pub fn set_window_ipc(&mut self, socket: Option<PathBuf>) {
         let Some(path) = socket else {
             return;
@@ -7974,8 +7977,8 @@ pub fn is_printable_key(key: &KeyEvent) -> bool {
 ///
 /// Sends [`WindowIpc::Connected`] once the stream opens, then a
 /// [`WindowIpc::Event`] per decoded line, and [`WindowIpc::Disconnected`] when
-/// the stream ends or errors (stoatty exited, so detach reports unavailable
-/// again). Unparseable lines are skipped so the format can grow.
+/// the stream ends or errors (stoatty exited, so the Extended Windows are
+/// unavailable again). Unparseable lines are skipped so the format can grow.
 async fn connect_window_ipc(path: PathBuf, tx: UnboundedSender<WindowIpc>) {
     let stream = match tokio::net::UnixStream::connect(&path).await {
         Ok(stream) => stream,

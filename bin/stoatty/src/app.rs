@@ -125,8 +125,8 @@ const CHILD_OUTPUT_TAIL_CAP: usize = 2048;
 /// is driven entirely by wire frames a writer chooses to send. One 64KB APC
 /// chunk carries roughly two thousand `window_open` frames, so without a
 /// ceiling a single crafted file catted to the terminal buries the desktop.
-/// Detached panes are a handful in practice, so the limit costs a real session
-/// nothing.
+/// Extended Windows are a handful in practice, so the limit costs a real
+/// session nothing.
 pub(crate) const MAX_EXTENDED_WINDOWS: usize = 8;
 
 /// Open the stoatty window running the launch command, or the resolved stoat
@@ -339,9 +339,10 @@ pub(crate) enum PtyEvent {
     /// event closes the window only when no end of file came first, as when a
     /// background job still holds the pty open.
     Exited { last_output: String },
-    /// An aux window's [`GpuContext`] finished building on a background thread.
-    /// The main thread installs it into the matching [`ExtendedWindow`], which then
-    /// requests its first redraw. Boxed so the enum stays small.
+    /// An Extended Window's [`GpuContext`] finished building on a background
+    /// thread. The main thread installs it into the matching
+    /// [`ExtendedWindow`], which then requests its first redraw. Boxed so the
+    /// enum stays small.
     AuxGpuReady { window: u32, gpu: Box<GpuContext> },
     /// The system-font scan a launch drew its first frames without has finished.
     /// Every window merges it, and the next frame repaints whole, so a glyph the
@@ -417,9 +418,10 @@ struct App {
     pending_events: Vec<PtyEvent>,
     /// What the system-font scan found, once it has landed.
     ///
-    /// Held past the merge for the windows that miss it: an aux window whose
-    /// context is still building on its own thread when the scan lands installs
-    /// afterward, and would otherwise keep the bundled faces for the session.
+    /// Held past the merge for the windows that miss it. An Extended Window
+    /// whose context is still building on its own thread when the scan lands
+    /// installs afterward, and would otherwise keep the bundled faces for the
+    /// session.
     /// `None` while the scan runs, and for a launch that waited for it.
     scanned_fonts: Option<Box<FontDatabase>>,
 }
@@ -558,9 +560,9 @@ pub(crate) struct ExtendedWindow {
     pub(crate) last_title: Option<String>,
 }
 
-/// The renderer-construction inputs an aux window needs, read from [`App`]
-/// alongside the live [`State`] so opening one mirrors the primary's setup in
-/// [`App::resumed`].
+/// The renderer-construction inputs an Extended Window needs, read from
+/// [`App`] alongside the live [`State`] so opening one mirrors the primary's
+/// setup in [`App::resumed`].
 struct AuxWindowConfig<'a> {
     proxy: &'a EventLoopProxy<PtyEvent>,
     theme: Theme,
@@ -573,12 +575,12 @@ pub(crate) struct State {
     /// The primary window's screen, the one that shows the PTY's own terminal.
     pub(crate) primary: Screen,
     /// The GPU handles and font database the primary window's context was built
-    /// on, for the aux windows to build on rather than each asking the driver
-    /// and the font directories the same questions again.
+    /// on, for the Extended Windows to build on rather than each asking the
+    /// driver and the font directories the same questions again.
     ///
-    /// `None` until the primary context lands, which is before any aux window
-    /// can be opened, since opening one is driven by the child over the window
-    /// socket the primary serves.
+    /// `None` until the primary context lands, which is before any Extended
+    /// Window can be opened, since opening one is driven by the child over the
+    /// window socket the primary serves.
     shared_gpu: Option<(SharedGpu, SharedFonts)>,
     /// The title last pushed to the primary's [`Screen::window`], so a repeated one
     /// costs no platform write. `None` until the first title lands, which leaves the
@@ -654,9 +656,9 @@ pub(crate) struct State {
     /// together and a release names no delivery.
     pub(crate) zoom_inband: bool,
     /// The last app-wide focus state reported to the child (true when the
-    /// primary or any aux window is focused). A DECSET 1004 report fires only
-    /// when this flips, so a switch between stoatty windows sends nothing while
-    /// a click to a foreign app reports the app lost focus.
+    /// primary or any Extended Window is focused). A DECSET 1004 report fires
+    /// only when this flips, so a switch between stoatty windows sends nothing
+    /// while a click to a foreign app reports the app lost focus.
     app_focused: bool,
     /// Instant of the last bell that rang, so a burst of BELs from a catted
     /// binary makes one beep and attention request rather than a storm. `None`
@@ -669,7 +671,7 @@ pub(crate) struct State {
     /// Cursor motion style, copied from [`App`] at construction. Selects which
     /// animation [`Self::step_cursor`] advances each frame.
     cursor_animation: CursorAnimation,
-    /// Live Extended Windows, each hosting a detached pane's window-bound pools.
+    /// Live Extended Windows, each drawing the terminal its own stream feeds.
     /// Empty until a [`TermEvent::WindowOpen`] opens the first one.
     pub(crate) extended: Vec<ExtendedWindow>,
     /// Whether a refused `window_open` has already been reported.
@@ -683,8 +685,8 @@ pub(crate) struct State {
     _window_socket: Option<WindowSocket>,
     /// Channel to the thread serving the window-event socket, carrying encoded
     /// [`WindowIpcEvent`] lines to forward to the connected child. `None` when
-    /// the socket could not be bound, in which case aux windows still render but
-    /// report nothing upstream.
+    /// the socket could not be bound, in which case Extended Windows still
+    /// render but report nothing upstream.
     window_event_tx: Option<Sender<String>>,
     /// Whether a child is connected to the window-event socket and reading it.
     ///
@@ -716,7 +718,8 @@ impl State {
     /// terminal, and child it built.
     ///
     /// Every field the arguments do not name starts at rest, with no input
-    /// held, no animation in flight, no aux window, and focus on the window.
+    /// held, no animation in flight, no Extended Window, and focus on the
+    /// window.
     /// A window launch and a driver with no event loop both start here, so a
     /// fresh session holds the same state on both paths. `start` is the
     /// process-start instant the first frame logs its cold-start time from.
@@ -939,9 +942,10 @@ impl ApplicationHandler<PtyEvent> for App {
         let ingest_at = Arc::new(AtomicU64::new(0));
         let ingest_epoch = Instant::now();
 
-        // Bind the socket aux windows report focus, resize, and close over, and
-        // export its path so the child editor can connect. A bind failure is
-        // non-fatal. Aux windows still render, they just report nothing upstream.
+        // Bind the socket Extended Windows report focus, resize, and close
+        // over, and export its path so the child editor can connect. A bind
+        // failure is non-fatal. Extended Windows still render and report
+        // nothing upstream.
         let (window_socket, window_event_tx, window_client_connected) = open_window_event_socket();
 
         let (pixel_width, pixel_height) =
@@ -1087,8 +1091,8 @@ impl ApplicationHandler<PtyEvent> for App {
                 request_dirty_redraws(state);
             },
             PtyEvent::Term(mut events) => {
-                // The reload runs before the rest, so an aux window opened in
-                // the same batch is built against the new config rather than
+                // The reload runs before the rest, so an Extended Window opened
+                // in the same batch is built against the new config rather than
                 // the one being replaced.
                 if events.contains(&TermEvent::ConfigReload) {
                     events.retain(|event| *event != TermEvent::ConfigReload);
@@ -1226,12 +1230,13 @@ impl ApplicationHandler<PtyEvent> for App {
             return;
         };
 
-        // Aux windows are second render targets for detached panes. Their
-        // lifecycle and pointer events are handled here and consumed, the
-        // pointer ones translated to window-relative cells and reported over the
-        // socket so they never reach the primary arms with aux coordinates.
-        // Keyboard and modifier events fall through to the primary handling
-        // below so an aux keypress drives the one PTY like a primary keypress.
+        // Extended Windows are second render targets, each drawing its own
+        // terminal. Their lifecycle and pointer events are handled here and
+        // consumed, the pointer ones translated to window-relative cells and
+        // reported over the socket so they never reach the primary arms with an
+        // Extended Window's coordinates. Keyboard and modifier events fall
+        // through to the primary handling below so an Extended Window's keypress
+        // drives the one PTY like a primary keypress.
         let primary = state.primary.window.window_id() == Some(id);
         let keyboard = matches!(
             event,
@@ -1986,8 +1991,8 @@ pub(crate) fn extended_button(state: &mut State, window: u32, button: MouseButto
 pub(crate) fn extended_wheel(state: &mut State, window: u32, delta: MouseScrollDelta) {
     let mods = modifier_bits(state.modifiers);
 
-    // An aux window always has the upstream channel, so its travel goes as one
-    // fractional event rather than a burst of whole-notch reports.
+    // An Extended Window always has the upstream channel, so its travel goes
+    // as one fractional event rather than a burst of whole-notch reports.
     let at = state
         .extended
         .iter()
@@ -2568,8 +2573,9 @@ impl<W: PtyWrite> Input<'_, W> {
     }
 }
 
-/// The drag an aux window reports when the pointer goes from cell `previous` to
-/// `cell` with `button` held, or `None` when there is nothing to say.
+/// The drag an Extended Window reports when the pointer goes from cell
+/// `previous` to `cell` with `button` held, or `None` when there is nothing to
+/// say.
 ///
 /// A drag names a cell, so a pointer travelling inside one carries nothing the
 /// last report did not. Winit delivers a move per pointer poll, and each report
@@ -2977,10 +2983,10 @@ fn apply_config_reload(
 /// system clipboard. Bell rings the terminal bell. Notification raises a desktop
 /// notification.
 ///
-/// The window-lifecycle events drive the aux OS windows detached panes render
-/// into. Open creates one, building its GPU off-thread per `config`. Close,
-/// focus, and dirty act on the matching live window, closing it, OS-focusing
-/// it, or requesting its redraw.
+/// The window-lifecycle events drive the Extended Windows. Open creates one,
+/// building its GPU off-thread per `config`. Close, focus, and a window title
+/// act on the matching live window, closing it, OS-focusing it, or setting its
+/// title.
 fn handle_term_events(
     state: &mut State,
     event_loop: &ActiveEventLoop,
@@ -3189,8 +3195,8 @@ fn warn_window_open_refused(state: &mut State, window_id: u32, reason: &str) {
     tracing::warn!(window = window_id, reason, "refused a window_open");
 }
 
-/// Create the aux OS window a [`WindowOpenCommand`] asks for and start building
-/// its renderer off the main thread.
+/// Create the Extended Window a [`WindowOpenCommand`] asks for and start
+/// building its renderer off the main thread.
 ///
 /// The winit window is made on the main thread (winit requires it) sized to the
 /// command's cell grid at the primary's current cell metrics, and pushed with no
@@ -4040,7 +4046,7 @@ impl ForceFull {
 /// for the frame that acts on it.
 ///
 /// Takes the latch and the window rather than either whole window state, since
-/// the primary and an aux window run the same repair over their own two.
+/// the primary and an Extended Window run the same repair over their own two.
 ///
 /// An occluded window returns before any of this, so the retry cannot spin.
 fn latch_skipped(force_full: &mut ForceFull, window: &dyn Host, outcome: FrameOutcome) {
@@ -4328,13 +4334,13 @@ fn fit_screen(screen: &mut Screen, streams: &FairMutex<WindowStreams>) -> Option
 
 /// Report an app-wide DECSET 1004 focus change to the child when it flips.
 ///
-/// The app counts as focused while the primary or any aux window holds focus, so
-/// a switch between stoatty windows nets no report and only a move to or from a
-/// foreign app crosses the boundary. Gated on the child having requested focus
-/// reporting.
+/// The app counts as focused while the primary or any Extended Window holds
+/// focus, so a switch between stoatty windows nets no report and only a move to
+/// or from a foreign app crosses the boundary. Gated on the child having
+/// requested focus reporting.
 ///
-/// An aux window whose screen has not arrived answers from its host, since a
-/// window can take the focus before its screen exists.
+/// An Extended Window whose screen has not arrived answers from its host, since
+/// a window can take the focus before its screen exists.
 pub(crate) fn reconcile_app_focus(state: &mut State) {
     let focused = app_has_focus(
         state.primary.focused,
@@ -4355,7 +4361,7 @@ pub(crate) fn reconcile_app_focus(state: &mut State) {
 }
 
 /// Whether the app as a whole holds focus, true when the primary window or any
-/// aux window is focused.
+/// Extended Window is focused.
 fn app_has_focus(primary: bool, aux: impl IntoIterator<Item = bool>) -> bool {
     primary || aux.into_iter().any(|focused| focused)
 }
@@ -4381,10 +4387,10 @@ impl Drop for WindowSocket {
 /// socket is available.
 ///
 /// Returns the bound socket, whose path the child gets as
-/// `STOATTY_WINDOW_SOCKET`, the channel aux windows report on, and the flag
-/// saying whether a child is connected to read them. The first two are `None`
-/// on a bind failure or a non-unix build, where aux windows render but report
-/// nothing upstream, and the flag stays false.
+/// `STOATTY_WINDOW_SOCKET`, the channel Extended Windows report on, and the
+/// flag saying whether a child is connected to read them. The first two are
+/// `None` on a bind failure or a non-unix build, where Extended Windows render
+/// but report nothing upstream, and the flag stays false.
 fn open_window_event_socket() -> (
     Option<WindowSocket>,
     Option<Sender<String>>,
@@ -4927,8 +4933,8 @@ mod tests {
             "the earliest of the three wins, whichever one it is",
         );
 
-        // Every aux window folds into the same wait, so one window's delayed
-        // stroke is not left waiting on another's.
+        // Every Extended Window folds into the same wait, so one window's
+        // delayed stroke is not left waiting on another's.
         let across = |windows: &[Option<Instant>]| {
             windows
                 .iter()

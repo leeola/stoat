@@ -1677,9 +1677,9 @@ mod lsp_filter_tests {
                 (false, [true, false, false, true, false, false]),
             ],
             "close, close others, widen, focus, detach, and reattach rows on one pane, \
-             a split, a split with the window link, a detached pane, a float in its \
-             window, a float over one split pane, and a float over two with the window \
-             link",
+             a split, a split with the window link, the lone pane of the window a \
+             detach opened, a float in that window, a float over one split pane, and a \
+             float over two with the window link",
         );
     }
 

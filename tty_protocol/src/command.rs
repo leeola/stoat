@@ -280,11 +280,11 @@ pub enum Command {
     /// the terminal need not hold summaries for a minimap that will never render
     /// again.
     MinimapDrop(MinimapDropCommand),
-    /// Open an aux OS window that draws its own screen.
+    /// Open an Extended Window that draws its own screen.
     WindowOpen(WindowOpenCommand),
-    /// Close an aux OS window and free its render target.
+    /// Close an Extended Window and free its render target.
     WindowClose(WindowCloseCommand),
-    /// Raise and OS-focus an aux window.
+    /// Raise and OS-focus an Extended Window.
     WindowFocus(WindowFocusCommand),
     /// Hand the bytes that follow the frame to one window's own screen.
     WindowStream(WindowStreamCommand),

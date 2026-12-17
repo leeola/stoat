@@ -955,11 +955,11 @@ pub enum TermEvent {
     /// A program identified itself with a [`Command::Hello`]. The host logs it so
     /// a remote editor is attributable to this terminal's log.
     Hello(HelloCommand),
-    /// A program asked to open an aux OS window as a second render target.
+    /// A program asked to open an Extended Window as a second render target.
     WindowOpen(WindowOpenCommand),
-    /// A program asked to close the aux OS window with this id.
+    /// A program asked to close the Extended Window with this id.
     WindowClose(u32),
-    /// A program asked to raise and OS-focus the aux window with this id.
+    /// A program asked to raise and OS-focus the Extended Window with this id.
     WindowFocus(u32),
     /// A program set the title of the Extended Window with this id from inside
     /// that window's stream, or reset it with `None`.
@@ -2281,7 +2281,7 @@ impl Terminal {
                 self.pending_events.push(TermEvent::Hello(hello));
             },
             // Window lifecycle commands surface as events for the host's
-            // windowing path, which owns the actual aux OS windows.
+            // windowing path, which owns the Extended Windows themselves.
             Command::WindowOpen(open) => self.pending_events.push(TermEvent::WindowOpen(open)),
             Command::WindowClose(close) => self
                 .pending_events

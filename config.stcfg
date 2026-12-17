@@ -1289,8 +1289,8 @@ on key {
         #
         # A wheel dispatch acts on the focused pane, exactly as a key press
         # does, rather than on the pane under the pointer. An unbound modifier
-        # falls through to plain scrolling. Aux windows and macro recording both
-        # ignore wheel modifiers.
+        # falls through to plain scrolling. A window without the focus and
+        # macro recording both ignore wheel modifiers.
         #
         # Under a foreign terminal the gesture reaches only as far as that
         # terminal forwards the modifier with its wheel report. Alt is widely

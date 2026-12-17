@@ -37,8 +37,8 @@ pub struct Window {
 /// position through [`Self::set_order`], so the main window is found by its
 /// id and never by its position.
 ///
-/// Every window id comes from the registry, including the id of a pane
-/// detached into a window of its own, so one id never identifies two windows.
+/// Every window id comes from the registry, so one id never identifies two
+/// windows.
 pub struct Windows {
     list: Vec<Window>,
     /// The window that holds the process's one focused pane.

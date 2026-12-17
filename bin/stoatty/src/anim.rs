@@ -1304,10 +1304,9 @@ impl PoolAnim {
 /// Advance `anim`'s ease one frame toward `pool`'s scroll target and compose the
 /// pool's rows at the eased offset into `anim.document_grid`.
 ///
-/// Both render paths share this step-and-compose. The primary composites the
-/// result over the live grid, an aux window over its target-projected base. The
-/// caller passes any pending `reposition` (it consumes it from the terminal) and
-/// handles the cursor and z-ordered blit around this.
+/// Every window's frame runs this step-and-compose and composites the result
+/// over its live grid. The caller passes any pending `reposition` (it consumes
+/// it from the terminal) and handles the cursor and z-ordered blit around this.
 ///
 /// A [`PoolStep::Settled`] result means the region hands off to the base, so the
 /// caller drops the pool from its composite set. That is the arrival on a whole

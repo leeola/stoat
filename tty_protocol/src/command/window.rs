@@ -1,4 +1,4 @@
-//! The window commands open, close, and focus the aux OS windows.
+//! The window commands open, close, and focus the Extended Windows.
 //!
 //! Each window draws a screen of its own, which the spans of a
 //! [`WindowStreamCommand`] feed, so a program renders to a second native window
@@ -6,7 +6,7 @@
 
 use crate::frame;
 
-/// Open an aux OS window `cols` by `rows` cells with an initial `title`.
+/// Open an Extended Window `cols` by `rows` cells with an initial `title`.
 ///
 /// The terminal creates a native window as a second render target, which draws
 /// the screen that each [`WindowStreamCommand`] for its id feeds. The primary
@@ -19,7 +19,7 @@ pub struct WindowOpenCommand {
     pub title: String,
 }
 
-/// Close the aux OS window named by [`WindowCloseCommand::window`].
+/// Close the Extended Window whose id is [`WindowCloseCommand::window`].
 ///
 /// The terminal destroys the native window and frees its render target.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -27,7 +27,8 @@ pub struct WindowCloseCommand {
     pub window: u32,
 }
 
-/// Raise and OS-focus the aux window named by [`WindowFocusCommand::window`].
+/// Raise and OS-focus the Extended Window whose id is
+/// [`WindowFocusCommand::window`].
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct WindowFocusCommand {
     pub window: u32,

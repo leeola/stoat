@@ -3361,8 +3361,9 @@ mod tests {
         );
     }
 
-    /// A detached pane's badge paints in the focused bar's style on either bar,
-    /// so its digit reads only while that style sets two different colors.
+    /// The focused status row draws its text in this style over the style's
+    /// own fill, so the text reads only while that style sets two different
+    /// colors.
     #[test]
     fn the_focused_status_bar_style_sets_two_distinct_colors() {
         for theme in shipped_themes() {
@@ -3373,7 +3374,7 @@ mod tests {
             );
             assert_ne!(
                 fg, bg,
-                "{}: the badge digit reads against its box",
+                "{}: the focused row's text should read against its fill",
                 theme.name
             );
         }

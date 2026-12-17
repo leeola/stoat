@@ -375,7 +375,7 @@ pub struct Pane {
     #[serde(default)]
     pub buffer_history: Vec<BufferId>,
     /// The pane this one was split from, which takes focus back when this one
-    /// closes or moves to a window.
+    /// closes or is taken by another layout.
     ///
     /// A pane that nothing was split from, or whose opener has left the tree,
     /// hands focus to the next pane in traversal order instead. The opener
@@ -661,8 +661,8 @@ impl PaneTree {
     /// Succeeds only when `id` is a live split pane whose row band contains
     /// every other split pane fully-inside or fully-outside. A partial vertical
     /// overlap would leave a covered region that is not a clean rectangle, so it
-    /// is refused and the layout is left unwidened. A pane outside the tree, a
-    /// float or a windowed pane, is refused with the layout's widen left alone.
+    /// is refused and the layout is left unwidened. A float, or any other pane
+    /// outside the tree, is refused with the layout's widen left alone.
     pub fn widen(&mut self, id: PaneId) -> bool {
         if self.widened == Some(id) {
             return true;
@@ -767,7 +767,7 @@ impl PaneTree {
     /// Inserts `pane_id` as a new leaf beside the focused split pane along
     /// `axis`, reusing the focused pane's parent split when its axis matches or
     /// nesting a fresh split otherwise. Anchors through [`Self::focus_anchor`] so
-    /// it holds even when focus sits on a windowed pane. Neither moves focus nor
+    /// it holds even when focus sits on a float. Neither moves focus nor
     /// recalculates, both of which the caller does.
     fn insert_pane_leaf(&mut self, pane_id: PaneId, axis: Axis) {
         let focused_node = self.node_for_pane(self.focus_anchor());
@@ -1030,8 +1030,8 @@ impl PaneTree {
     /// and focuses it.
     ///
     /// The pane keeps its view and its navigation state, and takes the next
-    /// number of this layout. A floating or windowed pane docks as a split
-    /// pane, where [`Self::attach`] docks one.
+    /// number of this layout. A floating pane docks as a split pane, where
+    /// [`Self::attach`] docks one.
     ///
     /// Its opener becomes the pane it docked beside, because the opener it
     /// arrived with belongs to the layout it left. A close of the adopted pane
@@ -1116,7 +1116,7 @@ impl PaneTree {
     }
 
     /// Focus the pane after the focus in [`Self::shown_pane_ids`], wrapping
-    /// past the last, or the first one when the focus is a windowed pane.
+    /// past the last.
     pub fn focus_next(&mut self) {
         let ids = self.shown_pane_ids();
         let Some(&first) = ids.first() else {
@@ -1130,7 +1130,7 @@ impl PaneTree {
     }
 
     /// Focus the pane before the focus in [`Self::shown_pane_ids`], wrapping
-    /// past the first, or the last one when the focus is a windowed pane.
+    /// past the first.
     pub fn focus_prev(&mut self) {
         let ids = self.shown_pane_ids();
         let Some(&last) = ids.last() else {
@@ -1232,11 +1232,11 @@ impl PaneTree {
         self.split_panes().map(|(id, _)| id).collect()
     }
 
-    /// Every pane with its id, split or windowed.
+    /// Every pane with its id, split or floating.
     ///
     /// For a caller that must reach the state of each pane, such as the save
     /// path re-anchoring each jumplist, where [`Self::split_panes`] misses a
-    /// detached pane.
+    /// float.
     pub(crate) fn all_panes(&self) -> impl Iterator<Item = (PaneId, &Pane)> {
         self.panes.iter()
     }
@@ -1489,7 +1489,7 @@ impl PaneTree {
     /// [`MIN_PANE_EXTENT`], so a resize cannot collapse a neighbor.
     ///
     /// A no-op for a pane with no split above it, which covers both a lone pane
-    /// and a windowed one. The resulting weights persist across restart.
+    /// and a float. The resulting weights persist across restart.
     ///
     /// Under a widen, the resize reads the natural layout, so it moves the
     /// split the same way it does without the widen.

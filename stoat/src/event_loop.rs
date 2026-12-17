@@ -2398,7 +2398,7 @@ impl EventLoop for Stoat {
     }
 }
 
-/// Deliver one window-IPC event, for a test driving an aux window.
+/// Deliver one window-IPC event, for a test driving an Extended Window.
 ///
 /// Takes the event rather than the private [`WindowIpc`] wrapper, so neither the
 /// enum nor [`Stoat::handle_window_ipc`] widens for a test elsewhere.

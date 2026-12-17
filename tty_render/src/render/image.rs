@@ -15,8 +15,9 @@
 //! the glyphs and the rest over them, which is the whole of what a z-index means
 //! to a terminal that draws all its text in one pass.
 //!
-//! Pools and aux windows draw no images. A client places against the live grid,
-//! and an aux window owns a separate device whose textures are not these.
+//! Pools draw no images, since a client places against the live grid. Every
+//! window's renderer holds a pass and textures of its own, so an Extended
+//! Window draws the images placed in its own stream.
 
 use crate::render::{CellMetrics, GridLayout};
 use bytemuck::{Pod, Zeroable};
