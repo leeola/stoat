@@ -1955,6 +1955,10 @@ pub struct Stoat {
     /// drained by [`debounce::drain_pending_workspace_autosave`].
     pub workspace_autosave_tx: Sender<()>,
     pub(crate) workspace_autosave_rx: Receiver<()>,
+    /// Channel the windows-file debounce task pushes onto once its timer
+    /// fires, drained by [`debounce::drain_pending_windows_save`].
+    pub(crate) windows_save_tx: Sender<()>,
+    pub(crate) windows_save_rx: Receiver<()>,
     /// Large files reading on the blocking pool, awaiting install by
     /// [`crate::buffer_lifecycle::install_pending_opens`] in
     /// [`Self::drive_background`]. Holding the task here keeps the read alive;
@@ -2186,6 +2190,12 @@ pub struct Stoat {
     /// [`debounce::arm_workspace_autosave`] reads to leave the window alone
     /// rather than pushing it back.
     pub pending_workspace_autosave: Option<stoat_scheduler::Task<()>>,
+    /// Single-slot debounce for writing the windows file once an Extended
+    /// Window's resize settles.
+    ///
+    /// Re-arming replaces the task, cancelling the prior timer, so a drag is
+    /// one write. Armed by [`debounce::arm_windows_save`].
+    pub pending_windows_save: Option<stoat_scheduler::Task<()>>,
     /// When the last `stoat::session` snapshot line logged, on the scheduler
     /// clock, so a save logs one at most every [`SESSION_SNAPSHOT_MIN_GAP`].
     last_session_snapshot: Option<std::time::Instant>,
@@ -2786,6 +2796,7 @@ impl Stoat {
         let (diff_refresh_tx, diff_refresh_rx) = tokio::sync::mpsc::channel(256);
         let (signature_help_tx, signature_help_rx) = tokio::sync::mpsc::channel(256);
         let (workspace_autosave_tx, workspace_autosave_rx) = tokio::sync::mpsc::channel(256);
+        let (windows_save_tx, windows_save_rx) = tokio::sync::mpsc::channel(256);
         let (code_search_query_tx, code_search_query_rx) = tokio::sync::mpsc::channel(256);
         let (index_external_edit_tx, index_external_edit_rx) = tokio::sync::mpsc::channel(256);
         let (follow_tx, follow_rx) = tokio::sync::mpsc::channel(256);
@@ -2999,6 +3010,8 @@ impl Stoat {
             diff_refresh_rx,
             workspace_autosave_tx,
             workspace_autosave_rx,
+            windows_save_tx,
+            windows_save_rx,
             pending_file_opens: Vec::new(),
             pending_auto_reloads: Vec::new(),
             index_pending_external_edits: std::collections::HashSet::new(),
@@ -3040,6 +3053,7 @@ impl Stoat {
             pending_workspace_saves: std::collections::HashMap::new(),
             windows_save_gate: Arc::default(),
             pending_workspace_autosave: None,
+            pending_windows_save: None,
             last_session_snapshot: None,
             pool_settle: None,
             clipboard_host: Arc::new(crate::host::NoopClipboard),
@@ -5469,10 +5483,11 @@ impl Stoat {
 
     /// Save the registry to the windows file, writing on the blocking pool.
     ///
-    /// Every open, close, rename and reorder of a window saves through here.
-    /// The snapshot is taken at this call, so what lands is the registry as it
-    /// stood then. Each save takes a sequence number with its snapshot, so a
-    /// write that lands after a newer one writes nothing.
+    /// Every open, close, rename and reorder of a window saves through here,
+    /// and so does a window's resize once it settles. The snapshot is taken at
+    /// this call, so what lands is the registry as it stood then. Each save
+    /// takes a sequence number with its snapshot, so a write that lands after
+    /// a newer one writes nothing.
     ///
     /// Saves only after the start's reopen ran under a terminal that shows
     /// Extended Windows, and never with persistence disabled. A process on a
@@ -5480,6 +5495,7 @@ impl Stoat {
     ///
     /// See also:
     /// - [`Self::save_windows_state_now`] for the save of a quit.
+    /// - [`debounce::arm_windows_save`] for the wait a resize takes.
     pub fn save_windows_state(&self) {
         let Some((path, state)) = self.windows_state_snapshot() else {
             return;
@@ -5589,6 +5605,7 @@ impl Stoat {
         let code_search = debounce::drain_pending_code_search(self);
         let index_edits = debounce::drain_pending_index_edits(self);
         let autosave = debounce::drain_pending_workspace_autosave(self);
+        let windows_save = debounce::drain_pending_windows_save(self);
         let signature_help = debounce::drain_pending_signature_help(self);
         let watched_file_walks = debounce::drain_watched_file_walks(self);
 
@@ -5596,6 +5613,7 @@ impl Stoat {
             || code_search
             || index_edits
             || autosave
+            || windows_save
             || signature_help
             || watched_file_walks
     }

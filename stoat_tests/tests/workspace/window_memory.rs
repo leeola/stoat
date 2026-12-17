@@ -8,6 +8,8 @@ use std::{
 use stoat::{
     EventLoop, action_handlers, apc_emit,
     app::{UpdateEffect, WindowIpc},
+    debounce::WINDOWS_SAVE_DEBOUNCE,
+    event_loop,
     host::{FakeFs, FsHost},
     pane::Axis,
     ssh_session, test_fixture,
@@ -21,6 +23,7 @@ use stoat_action::{Action, CloseWindow, NewWindow, RenameWindow, SetWindowOrder}
 use stoatty_protocol::{
     PROTOCOL_VERSION,
     command::{Command, WindowFocusCommand, WindowOpenCommand},
+    window_ipc::WindowIpcEvent,
 };
 use tokio::{
     runtime::Builder,
@@ -581,6 +584,63 @@ fn a_quit_from_the_run_loop_writes_the_windows_file() {
     );
 }
 
+/// Each report of a drag pushes the save back, so the file waits for the
+/// size the drag ends on.
+#[test]
+fn a_window_s_size_is_written_once_its_resize_settles() {
+    let mut h = started(seed(board_windows()));
+    let half = WINDOWS_SAVE_DEBOUNCE / 2;
+    report_resized(&mut h, "left", 90, 30);
+    h.advance_clock(half);
+    report_resized(&mut h, "left", 96, 32);
+    h.advance_clock(half);
+    let pushed_back = file(&h);
+    h.advance_clock(half);
+
+    assert_eq!(
+        (pushed_back, file(&h)),
+        (
+            Some(board_windows()),
+            Some(remembered(&[
+                ("main", true, 80, 24),
+                ("left", false, 96, 32),
+                ("dash", false, 60, 20),
+            ])),
+        ),
+        "a window's size should be written once its resize settles",
+    );
+}
+
+/// The main window's size is the terminal's, and the file's sizes apply to
+/// Extended Windows only.
+#[test]
+fn a_main_window_resize_arms_no_save() {
+    let mut h = started(seed(board_windows()));
+    h.resize(100, 30);
+
+    assert_eq!(
+        (h.stoat.pending_windows_save.is_some(), file(&h)),
+        (false, Some(board_windows())),
+        "a main window resize should arm no save",
+    );
+}
+
+#[test]
+fn a_resize_without_window_memory_arms_no_timer() {
+    let mut h = TestHarness::with_size(80, 24);
+    h.open_window("w2", 40, 10);
+    report_resized(&mut h, "w2", 50, 20);
+
+    assert_eq!(
+        (
+            h.stoat.pending_windows_save.is_none(),
+            h.stoat.window_memory.clone()
+        ),
+        (true, WindowMemory::Off),
+        "a resize without window memory should arm no timer",
+    );
+}
+
 /// A windows file of `rows`, each a name, whether it is the main window, and
 /// a size in cells.
 fn remembered(rows: &[(&str, bool, u16, u16)]) -> WindowsStateV1 {
@@ -719,6 +779,22 @@ fn resize(h: &mut TestHarness, name: &str, cols: u16, rows: u16) {
     let id = h.stoat.windows.by_name(name).expect("the window is open");
     let window = h.stoat.windows.get_mut(id).expect("the window is open");
     window.surface.size = Rect::new(0, 0, cols, rows);
+}
+
+/// Deliver the report stoatty sends when the window `name` is resized to
+/// `cols` by `rows` cells.
+fn report_resized(h: &mut TestHarness, name: &str, cols: u16, rows: u16) {
+    let window = h.stoat.windows.by_name(name).expect("the window is open");
+    event_loop::deliver_window_event(
+        &mut h.stoat,
+        WindowIpcEvent::Resized {
+            window: window.0,
+            cols,
+            rows,
+            cell: (8, 16),
+            scale: 1000,
+        },
+    );
 }
 
 /// Run the loop until it quits.

@@ -527,6 +527,7 @@ impl EventLoop for Stoat {
                     let size = stoat.layout_size();
                     stoat.active_workspace_mut().layout(size);
                 });
+                debounce::arm_windows_save(self);
                 UpdateEffect::Redraw
             },
         }

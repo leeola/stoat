@@ -16,6 +16,7 @@ use crate::{
     auto_reload,
     host::{FsEventKind, FsMetadata, GitRepo},
     lsp::util,
+    window_state::WindowMemory,
 };
 use lsp_types::{DidChangeWatchedFilesParams, FileChangeType, FileEvent};
 use std::{
@@ -104,6 +105,14 @@ pub const CODE_SEARCH_AST_DEBOUNCE: std::time::Duration = std::time::Duration::f
 /// out rather than rendering a page per event. The window outlasts the gap
 /// between a drag's events and still reads as immediate once the drag stops.
 pub const POOL_SETTLE_DEBOUNCE: std::time::Duration = std::time::Duration::from_millis(100);
+
+/// Quiet window after an Extended Window's last resize report before the
+/// windows file records its size.
+///
+/// A drag reports once per column or row it crosses, and each report would
+/// otherwise be a file write. The window is long enough that a drag is one
+/// write, and what a crash inside it loses is one size.
+pub const WINDOWS_SAVE_DEBOUNCE: std::time::Duration = std::time::Duration::from_millis(500);
 
 /// One drain turn's edit of the cached finder paths.
 struct PathEdit {
@@ -931,6 +940,34 @@ pub fn arm_pool_settle(stoat: &mut Stoat) {
     stoat.pool_settle = Some((at, task));
 }
 
+/// Push the windows file's save out to [`WINDOWS_SAVE_DEBOUNCE`] from now.
+///
+/// The size worth keeping is the one a drag ends on, and a drag always ends,
+/// so the save waits the drag out. Replacing the task cancels the prior timer,
+/// which is what makes this a debounce.
+///
+/// Arms nothing unless the windows file is live, so a stoat that saves no
+/// windows schedules no timer.
+///
+/// The main loop does the save via [`drain_pending_windows_save`], since async
+/// tasks cannot mutate `Stoat`.
+pub fn arm_windows_save(stoat: &mut Stoat) {
+    if !matches!(stoat.window_memory, WindowMemory::Live { .. }) {
+        return;
+    }
+
+    let executor = stoat.executor.clone();
+    let tx = stoat.windows_save_tx.clone();
+    // The drain wake rather than the redraw one, since the expiry has a file to
+    // write and no cell to move.
+    let drain = stoat.drain_notify.clone();
+    let task = stoat.executor.spawn_with_redraw(drain, async move {
+        executor.timer(WINDOWS_SAVE_DEBOUNCE).await;
+        let _ = tx.send(()).await;
+    });
+    stoat.pending_windows_save = Some(task);
+}
+
 /// Drain the diff-refresh debounce marker, staling every diff the moved HEAD
 /// left describing a base that no longer exists.
 ///
@@ -990,6 +1027,19 @@ pub fn drain_pending_workspace_autosave(stoat: &mut Stoat) -> bool {
     while stoat.workspace_autosave_rx.try_recv().is_ok() {
         stoat.pending_workspace_autosave = None;
         stoat.save_workspace(stoat.active_workspace);
+    }
+    false
+}
+
+/// Drain the windows-file debounce marker, saving the registry with the size
+/// each window settled on.
+///
+/// Always returns `false`, since the write lands on the blocking pool and
+/// produces nothing a settle loop waits on.
+pub(crate) fn drain_pending_windows_save(stoat: &mut Stoat) -> bool {
+    while stoat.windows_save_rx.try_recv().is_ok() {
+        stoat.pending_windows_save = None;
+        stoat.save_windows_state();
     }
     false
 }
