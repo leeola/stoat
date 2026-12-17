@@ -315,6 +315,27 @@ fn bare_launch(start: &TuiStart, common: &CommonArgs, working_dir: Option<&Path>
         && common.fixture.is_none()
 }
 
+/// Whether this launch reopens the windows of the last one and records its
+/// own.
+///
+/// Only a session a person drives, in a terminal that opens windows, does. A
+/// scripted `--inputs`, `--timeout` or `--fixture` run opens exactly the
+/// windows its script opens and leaves the person's own untouched. An
+/// `--attach-serve` session starts with the main window alone, whichever
+/// client attaches. The restore flags have no say, since windows belong to
+/// stoat and not to a session.
+fn remembers_windows(
+    common: &CommonArgs,
+    attach_serve: Option<&str>,
+    window_socket: Option<&Path>,
+) -> bool {
+    window_socket.is_some()
+        && attach_serve.is_none()
+        && common.inputs.is_none()
+        && common.timeout.is_none()
+        && common.fixture.is_none()
+}
+
 fn run_tui(
     text_proto_log: Option<bool>,
     common: CommonArgs,
@@ -323,9 +344,12 @@ fn run_tui(
     attach_serve: Option<String>,
     session_log: Option<PathBuf>,
 ) -> Result<(), Whatever> {
-    // Read before `common` is spent, since the answer depends on flags the
+    // Read before `common` is spent, since the answers depend on flags the
     // destructure moves out.
     let bare = bare_launch(&start, &common, working_dir.as_deref());
+    let window_socket = window_socket_path();
+    let remember_windows =
+        remembers_windows(&common, attach_serve.as_deref(), window_socket.as_deref());
 
     let CommonArgs {
         files,
@@ -555,7 +579,7 @@ fn run_tui(
             stoat.set_attached_rx(attached_rx);
         }
         stoat.set_cell_pixels_rx(cell_pixels_rx);
-        stoat.set_window_ipc(window_socket_path());
+        stoat.set_window_ipc(window_socket);
         stoat.set_version_info(VERSION_INFO);
         if let Some(path) = session_log {
             stoat.set_session_log(path);
@@ -572,6 +596,18 @@ fn run_tui(
         } else {
             None
         };
+        if remember_windows {
+            match stoat::log::state_dir() {
+                Ok(dir) => {
+                    stoat.load_windows_state(stoat::window_state::windows_state_path(&dir));
+                },
+                Err(err) => tracing::warn!(
+                    target: "stoat::bin",
+                    %err,
+                    "state directory unresolved, so windows are not remembered this session",
+                ),
+            }
+        }
 
         // Bind the active session's agent hook socket so an owned agent's hooks
         // and runtime queries reach this process. A workspace opened later
@@ -1096,6 +1132,41 @@ mod tests {
             },
             None
         ));
+    }
+
+    /// A scripted run and an attach server leave the person's windows alone,
+    /// and a restore flag has no say.
+    #[test]
+    fn windows_are_remembered_only_by_an_interactive_launch_with_a_window_socket() {
+        let socket = Some(Path::new("/run/w.sock"));
+        let with_socket = |common: CommonArgs| remembers_windows(&common, None, socket);
+        let answers = [
+            with_socket(bare_files()),
+            remembers_windows(&bare_files(), None, None),
+            remembers_windows(&bare_files(), Some("main"), socket),
+            with_socket(CommonArgs {
+                inputs: Some("ifoo<Esc>".into()),
+                ..bare_files()
+            }),
+            with_socket(CommonArgs {
+                timeout: Some(1.0),
+                ..bare_files()
+            }),
+            with_socket(CommonArgs {
+                fixture: Some("basic".into()),
+                ..bare_files()
+            }),
+            with_socket(CommonArgs {
+                continue_: true,
+                ..bare_files()
+            }),
+        ];
+
+        assert_eq!(
+            answers,
+            [true, false, false, false, false, false, true],
+            "only an interactive launch with a window socket should remember windows",
+        );
     }
 
     #[test]
