@@ -498,6 +498,75 @@ fn new_tab_parks_the_old_tree_and_opens_a_scratch_pane() {
     );
 }
 
+/// The scratch layout a window gets the first time it shows a session
+/// leaves the session fresh, seated or parked.
+#[test]
+fn a_scratch_window_layout_leaves_the_session_fresh() {
+    let mut h = TestHarness::with_size(80, 24);
+    let executor = h.stoat.executor.clone();
+    let ws = h.stoat.active_workspace_mut();
+    ws.seat_layout(LayoutSlot::Window("w2".into()), &executor);
+    let seated = ws.is_fresh();
+    ws.seat_layout(LayoutSlot::Main, &executor);
+
+    assert_eq!(
+        (
+            seated,
+            ws.is_fresh(),
+            ws.window_trees().keys().copied().collect::<Vec<_>>()
+        ),
+        (true, true, vec!["w2"])
+    );
+}
+
+/// A window layout that is more than one scratch pane makes the session not
+/// fresh, seated or parked.
+#[test]
+fn a_split_window_layout_makes_the_session_not_fresh() {
+    let mut h = TestHarness::with_size(80, 24);
+    let executor = h.stoat.executor.clone();
+    let ws = h.stoat.active_workspace_mut();
+    ws.seat_layout(LayoutSlot::Window("w2".into()), &executor);
+    ws.panes.split(Axis::Vertical);
+    let seated = ws.is_fresh();
+    ws.seat_layout(LayoutSlot::Main, &executor);
+
+    assert_eq!(
+        (
+            seated,
+            ws.is_fresh(),
+            ws.untouched_scratch_view(&ws.window_layouts["w2"])
+        ),
+        (false, false, None)
+    );
+}
+
+/// Freshness reads the main layout while a window's layout is seated, so a
+/// split in main or text in main's scratch buffer keeps the session not
+/// fresh.
+#[test]
+fn freshness_reads_the_main_layout_under_a_window_seat() {
+    let fresh_under_w2 = |touch_main: fn(&mut TestHarness)| {
+        let mut h = TestHarness::with_size(80, 24);
+        touch_main(&mut h);
+        let executor = h.stoat.executor.clone();
+        let ws = h.stoat.active_workspace_mut();
+        ws.seat_layout(LayoutSlot::Window("w2".into()), &executor);
+        (ws.seat.clone(), ws.is_fresh())
+    };
+
+    let w2 = LayoutSlot::Window("w2".into());
+    assert_eq!(
+        [
+            fresh_under_w2(|h| {
+                h.stoat.active_workspace_mut().panes.split(Axis::Vertical);
+            }),
+            fresh_under_w2(|h| h.edit_focused(0..0, "x")),
+        ],
+        [(w2.clone(), false), (w2, false)]
+    );
+}
+
 #[test]
 fn switch_tab_round_trips_the_editor_and_its_cursor() {
     let mut h = TestHarness::with_size(80, 24);

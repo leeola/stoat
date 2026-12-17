@@ -1468,6 +1468,23 @@ impl Workspace {
             .chain(self.window_layouts.values_mut())
     }
 
+    /// Every Extended Window layout of the workspace, by window name.
+    ///
+    /// The seated window's layout is included. While a window is seated, its
+    /// layout is [`Self::panes`] and its name has no entry in
+    /// [`Self::window_layouts`].
+    pub fn window_trees(&self) -> BTreeMap<&str, &PaneTree> {
+        let mut trees: BTreeMap<&str, &PaneTree> = self
+            .window_layouts
+            .iter()
+            .map(|(name, tree)| (name.as_str(), tree))
+            .collect();
+        if let LayoutSlot::Window(name) = &self.seat {
+            trees.insert(name, &self.panes);
+        }
+        trees
+    }
+
     /// The view of `tree` when it is one pane on a scratch buffer nobody used.
     ///
     /// That is the layout a window shows for a session that never used it.
@@ -1707,11 +1724,18 @@ impl Workspace {
     /// rebase, runs, terminals). [`crate::app::Stoat::save_workspace`] skips
     /// it, so the state directory does not fill with empty session files.
     ///
+    /// A window layout that is one empty scratch pane does not count, because
+    /// showing a session in a window makes one. Any other window layout makes
+    /// the workspace not fresh.
+    ///
     /// An open transient input, such as a picker, the palette, or a prompt,
     /// does not count. It owns an editor and a scratch buffer outside the pane
     /// tree, so a quit while one is open writes no session file.
     pub fn is_fresh(&self) -> bool {
-        let Some((_, pane)) = self.panes.split_panes().next() else {
+        let Some(main) = self.tab_tree(self.active_tab) else {
+            return false;
+        };
+        let Some((_, pane)) = main.split_panes().next() else {
             return false;
         };
         let View::Editor(eid) = pane.view else {
@@ -1728,8 +1752,12 @@ impl Workspace {
             && self.terms.is_empty()
             && self.docks.is_empty()
             && self.tabs.len() == 1
-            && self.panes.shown_panes().count() == 1
+            && main.shown_panes().count() == 1
             && self.buffers.is_untouched_scratch(editor.buffer_id)
+            && self
+                .window_trees()
+                .values()
+                .all(|tree| self.untouched_scratch_view(tree).is_some())
     }
 
     /// Clear the preview buffer's syntax and cancel any in-flight parse for it.
