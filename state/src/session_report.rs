@@ -25,7 +25,7 @@ use stoat_text::{Bias, Point};
 /// hex form that `STOAT_SESSION` carries. An unknown `uid` reports an error
 /// object.
 pub fn session_info(stoat: &Stoat, uid: WorkspaceUid) -> Value {
-    let Some((id, ws)) = stoat.workspaces.iter().find(|(_, ws)| ws.uid == uid) else {
+    let Some((id, ws)) = stoat.sessions().find(|(_, ws)| ws.uid == uid) else {
         return json!({ "error": "unknown session" });
     };
 
@@ -47,7 +47,7 @@ pub fn session_info(stoat: &Stoat, uid: WorkspaceUid) -> Value {
         "last_active_ms": last_active_ms,
         "tab": ws.active_tab,
         "tabs": ws.tabs.len(),
-        "workspaces": stoat.workspaces.len(),
+        "workspaces": stoat.session_count(),
         "focus": focus,
     })
 }
@@ -484,11 +484,10 @@ fn view_path<'a>(ws: &'a Workspace, view: &'a View) -> Option<&'a Path> {
     }
 }
 
-/// The id of the open workspace that `uid` names.
+/// The id of the open session whose uid is `uid`.
 fn workspace_id(stoat: &Stoat, uid: WorkspaceUid) -> Option<WorkspaceId> {
     stoat
-        .workspaces
-        .iter()
+        .sessions()
         .find(|(_, ws)| ws.uid == uid)
         .map(|(id, _)| id)
 }

@@ -147,7 +147,8 @@ impl WorkspacePicker {
     /// list as [`WorkspaceStatus::Inactive`], so an open workspace wins over its
     /// own on-disk sidecar. The active row leads, and every other row follows
     /// newest first, an open row by its last focus and a saved one by its state
-    /// file. The selection starts on the first row after the active one.
+    /// file. The selection starts on the first row after the active one. The
+    /// holder of Global Panes is no session and takes no row.
     ///
     /// The `input` is built by the caller because listing borrows every
     /// workspace immutably, while creating the input needs the active workspace
@@ -160,6 +161,7 @@ impl WorkspacePicker {
     ) -> Self {
         let mut entries: Vec<PickerEntry> = workspaces
             .iter()
+            .filter(|(_, ws)| !ws.global_holder)
             .map(|(id, ws)| PickerEntry {
                 id: Some(id),
                 basename: display_name(&ws.name, &ws.git_root),
@@ -679,6 +681,26 @@ mod tests {
             picker.selected(),
             1,
             "the selection starts on the row after the active one"
+        );
+    }
+
+    #[test]
+    fn the_picker_lists_no_global_holder() {
+        let exec = executor();
+        let (mut workspaces, first) = slotmap_with_two(&exec);
+        for (id, ws) in workspaces.iter_mut() {
+            ws.global_holder = id != first;
+        }
+        let picker = WorkspacePicker::new(&workspaces, first, Vec::new(), dummy_input());
+
+        assert_eq!(
+            picker
+                .entries()
+                .iter()
+                .map(|entry| entry.id)
+                .collect::<Vec<_>>(),
+            [Some(first)],
+            "the picker should list the sessions alone",
         );
     }
 

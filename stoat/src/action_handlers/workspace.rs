@@ -89,7 +89,7 @@ fn log_created(ws: &Workspace) {
 }
 
 pub fn close_workspace(stoat: &mut Stoat) -> UpdateEffect {
-    if stoat.workspaces.len() <= 1 {
+    if stoat.session_count() <= 1 {
         // FIXME: surface a user-visible error once we have a status surface
         // for non-badge errors; tracing-only feedback is invisible in the TUI.
         tracing::warn!(target: "stoat::workspace", "refusing to close last workspace");
@@ -105,9 +105,9 @@ pub fn close_workspace(stoat: &mut Stoat) -> UpdateEffect {
     remove_open_session(stoat, active_id);
 
     let replacement: WorkspaceId = stoat
-        .workspaces
-        .keys()
-        .find(|k| *k != active_id)
+        .sessions()
+        .map(|(id, _)| id)
+        .find(|id| *id != active_id)
         .expect("non-last workspace has at least one sibling");
 
     crate::lsp::session::release_documents(stoat);

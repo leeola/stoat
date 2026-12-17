@@ -53,6 +53,7 @@ pub mod file_tag;
 pub mod fuzzy;
 pub mod git_jobs;
 pub mod git_status;
+pub mod global_pane;
 pub mod goto_word;
 pub mod help;
 pub mod host;

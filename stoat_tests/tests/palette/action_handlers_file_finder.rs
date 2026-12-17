@@ -35,3 +35,23 @@ fn the_all_workspaces_walk_skips_a_launch_workspace_a_session_replaced() {
         [PathBuf::from("/proj")]
     );
 }
+
+/// A session that moves to another root leaves the holder of Global Panes on
+/// the root it was created under, and the cross-workspace walk covers the
+/// session's root alone.
+#[test]
+fn the_all_workspaces_walk_skips_the_global_holder() {
+    let mut harness = TestHarness::default();
+    harness.stoat.active_workspace_mut().git_root = PathBuf::from("/held");
+    let holder = harness.stoat.ensure_global_holder();
+    harness.stoat.active_workspace_mut().git_root = PathBuf::from("/proj");
+
+    assert_eq!(
+        (
+            stoat::action_handlers::file_finder::collect_workspace_roots(&harness.stoat),
+            harness.stoat.workspaces[holder].git_root.clone(),
+        ),
+        (vec![PathBuf::from("/proj")], PathBuf::from("/held")),
+        "the walk should cover the session's root alone",
+    );
+}

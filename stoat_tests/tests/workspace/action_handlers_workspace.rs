@@ -1037,6 +1037,49 @@ fn closing_a_session_ends_a_shell_in_its_parked_window_layout_and_keeps_the_wind
     );
 }
 
+/// The holder of Global Panes is no session, so the one session beside it is
+/// the last one and stays open.
+#[test]
+fn the_last_session_does_not_close_beside_the_holder() {
+    let mut harness = TestHarness::default();
+    let active = harness.stoat.active_workspace;
+    harness.stoat.ensure_global_holder();
+
+    stoat::action_handlers::dispatch(&mut harness.stoat, &stoat_action::CloseWorkspace);
+
+    assert_eq!(
+        (
+            harness.stoat.workspaces.len(),
+            harness.stoat.active_workspace
+        ),
+        (2, active),
+        "the last session should stay open",
+    );
+}
+
+/// A close lands on another session, even with the holder of Global Panes
+/// ahead of that session in slot order.
+#[test]
+fn closing_a_session_never_lands_on_the_holder() {
+    let mut harness = TestHarness::default();
+    let first = harness.stoat.active_workspace;
+    harness.stoat.ensure_global_holder();
+    stoat::action_handlers::dispatch(&mut harness.stoat, &stoat_action::NewWorkspace);
+    let second = harness.stoat.active_workspace;
+    switch_active_workspace(&mut harness.stoat, first);
+
+    stoat::action_handlers::dispatch(&mut harness.stoat, &stoat_action::CloseWorkspace);
+
+    assert_eq!(
+        (
+            harness.stoat.active_workspace,
+            harness.stoat.session_count()
+        ),
+        (second, 1),
+        "the close should land on the other session",
+    );
+}
+
 /// An untouched launch workspace that the picker drops stops its hook
 /// server. A shell that exited leaves the workspace untouched but served.
 #[test]

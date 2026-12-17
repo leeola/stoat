@@ -21838,3 +21838,72 @@ fn the_tab_bar_paints_over_the_pane_hold_it_displaces() {
         "row 0 cells off the bar's background"
     );
 }
+
+/// The holder of Global Panes sits in the slotmap, but no count, list or save
+/// of the sessions reaches it, and a second call returns the same holder.
+///
+/// Persistence is on and the holder's scratch buffer is edited, so only the
+/// holder's marker keeps it from a save path.
+#[test]
+fn the_global_holder_is_no_session() {
+    let mut h = stoat::test_harness::TestHarness::with_size(80, 24);
+    let active = h.stoat.active_workspace;
+    let holder = h.stoat.ensure_global_holder();
+    let again = h.stoat.ensure_global_holder();
+    h.stoat.persistence_disabled = false;
+    h.stoat
+        .in_workspace(holder, |stoat| {
+            stoat::test_harness::editor::seed_focused_buffer(stoat, "kept\n");
+        })
+        .expect("the holder is open");
+
+    let stoat = &h.stoat;
+    assert_eq!(
+        (
+            stoat.workspaces.len(),
+            stoat.session_count(),
+            stoat.sessions().map(|(id, _)| id).collect::<Vec<_>>(),
+            StoatKeymapState::from_stoat(stoat)
+                .get("workspaces")
+                .cloned(),
+            [again, stoat.workspaces[holder].id],
+            stoat.workspace_save_path(&stoat.workspaces[holder]),
+            stoat.active_workspace,
+        ),
+        (
+            2,
+            1,
+            vec![active],
+            Some(StateValue::Number(1.0)),
+            [holder, holder],
+            None,
+            active,
+        ),
+        "the holder should be no session",
+    );
+}
+
+/// The session report counts the sessions alone and knows no session by the
+/// holder's uid.
+///
+/// A uid comes from the clock, which stands still in a test, so the clock
+/// moves first to set the holder's uid apart from the session's.
+#[test]
+fn the_session_report_counts_sessions_and_does_not_know_the_holder() {
+    let mut h = stoat::test_harness::TestHarness::with_size(80, 24);
+    let active = h.stoat.active_workspace().uid;
+    h.advance_clock(std::time::Duration::from_secs(1));
+    let holder = h.stoat.ensure_global_holder();
+    let holder = h.stoat.workspaces[holder].uid;
+
+    let unknown = json!({ "error": "unknown session" });
+    assert_eq!(
+        (
+            stoat::session_report::session_info(&h.stoat, active)["workspaces"].clone(),
+            stoat::session_report::session_info(&h.stoat, holder),
+            stoat::session_report::selection(&h.stoat, holder, false),
+        ),
+        (json!(1), unknown.clone(), unknown),
+        "the report should know the sessions alone",
+    );
+}

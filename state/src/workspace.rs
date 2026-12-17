@@ -193,6 +193,12 @@ pub struct Workspace {
     /// takes that sub-session's root, never the sub-session itself. The picker's
     /// family scope and its delete cascade read it.
     pub parent: Option<WorkspaceUid>,
+    /// Whether this workspace is the process's holder of Global Panes and not
+    /// a session.
+    ///
+    /// The holder is never listed, counted, saved, closed or switched to,
+    /// because its panes belong to windows and outlive every session.
+    pub global_holder: bool,
     pub git_root: PathBuf,
     /// The instant the workspace was last focused.
     ///
@@ -660,6 +666,7 @@ impl Workspace {
             uid,
             name,
             parent: None,
+            global_holder: false,
             git_root,
             last_active: executor.system_now(),
             repo_root: None,

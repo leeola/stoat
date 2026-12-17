@@ -467,7 +467,7 @@ pub(super) fn spawn_modified_query(
 
 /// The distinct roots a cross-workspace walk covers.
 ///
-/// Every open workspace's `git_root` comes first, then every persisted
+/// Every open session's `git_root` comes first, then every persisted
 /// workspace's root from the on-disk registry, deduped by path. Empty roots (an
 /// unrooted scratch workspace) are skipped so the walk never falls back to the
 /// process working directory.
@@ -480,7 +480,7 @@ pub fn collect_workspace_roots(stoat: &Stoat) -> Vec<PathBuf> {
         }
     };
 
-    for ws in stoat.workspaces.values() {
+    for (_, ws) in stoat.sessions() {
         push(ws.git_root.clone(), &mut roots);
     }
     for entry in crate::workspace::registry::list_all(&*stoat.fs_host).unwrap_or_default() {

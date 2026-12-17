@@ -1286,6 +1286,9 @@ pub struct Stoat {
     pub syntax_styles: SyntaxStyles,
     pub workspaces: SlotMap<WorkspaceId, Workspace>,
     pub active_workspace: WorkspaceId,
+    /// The hidden workspace that owns every Global Pane, created by
+    /// [`Self::ensure_global_holder`].
+    pub global_holder: Option<WorkspaceId>,
     /// App-level badge tray for cross-workspace notifications. Badges here
     /// render regardless of which workspace is active, complementing each
     /// workspace's own [`Workspace::badges`]. The tray the badge lives in
@@ -2870,6 +2873,7 @@ impl Stoat {
             syntax_styles,
             workspaces,
             active_workspace,
+            global_holder: None,
             badges: BadgeTray::new(),
             pty_tx,
             pty_rx,
@@ -5384,7 +5388,8 @@ impl Stoat {
     /// harness to keep the real `$XDG_STATE_HOME` pristine) or when the
     /// workspace is still in its freshly-created state per
     /// [`Workspace::is_fresh`], so launches without `--continue` do not
-    /// write a throwaway session file.
+    /// write a throwaway session file. The holder of Global Panes is never
+    /// saved, since it is no session.
     pub fn save_workspace(&mut self, workspace: WorkspaceId) {
         let Some(ws) = self.workspaces.get(workspace) else {
             return;
@@ -5436,8 +5441,10 @@ impl Stoat {
     }
 
     /// Where `ws` persists, or `None` when it is not persisted at all.
+    ///
+    /// The holder of Global Panes is never persisted, since it is no session.
     pub fn workspace_save_path(&self, ws: &Workspace) -> Option<PathBuf> {
-        if self.persistence_disabled || ws.is_fresh() {
+        if self.persistence_disabled || ws.global_holder || ws.is_fresh() {
             return None;
         }
         match crate::workspace::state_path_for(&ws.git_root, ws.uid, &*self.fs_host) {

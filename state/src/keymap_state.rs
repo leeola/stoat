@@ -275,7 +275,7 @@ impl AppFlags {
     pub fn from_stoat(stoat: &Stoat) -> Self {
         Self {
             window_ipc: stoat.extended_windows_on(),
-            workspaces: u32::try_from(stoat.workspaces.len()).unwrap_or(u32::MAX),
+            workspaces: u32::try_from(stoat.session_count()).unwrap_or(u32::MAX),
             window: stoat
                 .windows
                 .order_of(stoat.windows.focused)
