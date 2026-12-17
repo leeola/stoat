@@ -87,6 +87,9 @@ pub trait EventLoop {
     /// Apply one window-event socket message.
     ///
     /// `Connected` and `Disconnected` track the socket, which gates detach.
+    /// A connect after the stoatty's report reopens the remembered windows,
+    /// and a disconnect before the reopen ran turns the window memory off,
+    /// since a socket that failed to connect never will.
     ///
     /// A report for a window of the registry acts on that window. A
     /// focus report focuses it through [`Stoat::focus_window`], a size report
@@ -333,6 +336,14 @@ pub trait EventLoop {
     ///
     /// The display scale is the main window's, whichever window is seated,
     /// because the reply describes the terminal the process runs in.
+    ///
+    /// The first report also settles the start's reopen of the remembered
+    /// windows when the window socket is already connected, or when the
+    /// terminal cannot show Extended Windows. The theme's colors go out after
+    /// the reopen, so a reopened window takes them too.
+    ///
+    /// See also:
+    /// - [`Stoat::reopen_remembered_windows`] for what the reopen does.
     fn handle_stoatty_present(&mut self, peer: Option<StoattyPeer>) -> UpdateEffect;
 
     /// Paint the current state into a fresh [`Buffer`] and return it.
@@ -373,13 +384,20 @@ impl EventLoop for Stoat {
         let event = match message {
             WindowIpc::Connected => {
                 self.window_ipc_connected = true;
+                if self.reopen_remembered_windows() {
+                    apc_emit::emit_theme_default_colors(self);
+                    return UpdateEffect::Redraw;
+                }
                 return UpdateEffect::None;
             },
             WindowIpc::Disconnected => {
                 self.window_ipc_connected = false;
                 // No release arrives after a disconnect, so the repeat ends here.
                 self.button_repeat = None;
-                return UpdateEffect::None;
+                return match self.abandon_window_memory() {
+                    true => UpdateEffect::Redraw,
+                    false => UpdateEffect::None,
+                };
             },
             WindowIpc::Event(event) => event,
         };
@@ -2320,7 +2338,10 @@ impl EventLoop for Stoat {
         self.main_surface_mut().display_scale = display_scale;
 
         let Some(peer) = peer else {
-            return UpdateEffect::None;
+            return match self.reopen_remembered_windows() {
+                true => UpdateEffect::Redraw,
+                false => UpdateEffect::None,
+            };
         };
         if self.stoatty {
             return UpdateEffect::Redraw;
@@ -2328,6 +2349,7 @@ impl EventLoop for Stoat {
 
         self.stoatty = true;
         self.stoatty_protocol = peer.protocol;
+        self.reopen_remembered_windows();
         apc_emit::emit_theme_default_colors(self);
         apc_emit::sync_zoom_claim(self);
 

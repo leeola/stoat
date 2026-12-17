@@ -39,6 +39,28 @@ pub struct RememberedWindow {
     pub rows: u16,
 }
 
+/// Where the start's one reopen of the remembered windows stands.
+///
+/// The terminal says only after the start whether it can show Extended
+/// Windows, so the reopen waits on that answer, and it runs once.
+///
+/// See also:
+/// - [`crate::app::Stoat::reopen_remembered_windows`], which settles a pending reopen.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum WindowMemory {
+    /// This process neither reopens windows nor writes the file.
+    #[default]
+    Off,
+    /// What the file at `path` held, while the terminal has not yet said
+    /// whether it can show Extended Windows.
+    Pending {
+        path: PathBuf,
+        remembered: WindowsStateV1,
+    },
+    /// The registry is what the file at `path` should hold.
+    Live { path: PathBuf },
+}
+
 /// The path of the windows file in `state_dir`.
 ///
 /// The caller resolves the state directory, so a test can point it at a

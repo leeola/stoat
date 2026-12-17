@@ -74,6 +74,7 @@ use crate::{
     theme_pool::{ThemePool, VscodeSource},
     ui::{ApcBatch, ApcSender, FrameBatchesHold, StoattyPeer},
     window::{MAIN_WINDOW, PaneRef, Window, WindowId, Windows},
+    window_state::{self, WindowMemory, WindowsStateV1},
     workspace::{
         LayoutSlot, ParseRestyle, Workspace, WorkspaceId, WorkspaceUid,
         diff::PendingChangedFileJump,
@@ -1015,6 +1016,12 @@ pub struct Stoat {
     /// The seated window's surface lives in [`Self::surface`], and every other
     /// window's lives in its entry here.
     pub windows: Windows,
+    /// Where the start's reopen of the remembered windows stands, and the
+    /// windows file the registry belongs in once it ran.
+    ///
+    /// Born [`WindowMemory::Off`], so a process that never calls
+    /// [`Self::load_windows_state`] neither reopens windows nor writes the file.
+    pub window_memory: WindowMemory,
     /// Fallback mode store, read and written only when the focused target has
     /// no mode of its own -- no focused editor, run, or terminal pane, and no
     /// open input modal. The live mode for those targets lives on the target
@@ -2864,6 +2871,7 @@ impl Stoat {
             remote_pending: false,
             cell_pixels_rx,
             window_ipc_connected: false,
+            window_memory: WindowMemory::Off,
             zoom_claimed: false,
             _index_build_task: None,
             redraw_notify,
@@ -3672,6 +3680,20 @@ impl Stoat {
     }
 
     /// The main window's surface, whether it is seated or parked.
+    fn main_surface(&self) -> &Surface {
+        match self.windows.seated == MAIN_WINDOW {
+            true => &self.surface,
+            false => {
+                &self
+                    .windows
+                    .get(MAIN_WINDOW)
+                    .expect("the registry always holds the main window")
+                    .surface
+            },
+        }
+    }
+
+    /// The main window's surface, whether it is seated or parked.
     ///
     /// A report that describes the terminal the process runs in writes here,
     /// since that terminal is the main window whichever window is seated.
@@ -3971,28 +3993,35 @@ impl Stoat {
         self.stoatty && self.stoatty_protocol >= WINDOW_STREAM_PROTOCOL && self.window_ipc_connected
     }
 
-    /// Open an Extended Window named `name` and ask the terminal for its
-    /// screen.
+    /// Open an Extended Window named `name` at the main window's size.
     ///
-    /// The window takes the main window's size, cell pixels and display scale
-    /// until the window's own reports correct them. The focus stays where it
-    /// is. The open goes out on the main window's stream ahead of the next
-    /// frame, so the terminal hears of the window before any span of it.
+    /// See also:
+    /// - [`Self::open_window_sized`] for what an open does.
+    /// - [`Self::extended_windows_on`], the gate a caller checks first.
+    pub fn open_window(&mut self, name: String) -> WindowId {
+        let size = self.main_surface().size;
+        self.open_window_sized(name, size.width, size.height)
+    }
+
+    /// Open an Extended Window named `name` of `cols` by `rows` cells and ask
+    /// the terminal for its screen.
+    ///
+    /// The window takes the main window's cell pixels and display scale until
+    /// the window's own reports correct them. The focus stays where it is. The
+    /// open goes out on the main window's stream ahead of the next frame, so
+    /// the terminal hears of the window before any span of it.
     ///
     /// See also:
     /// - [`Self::extended_windows_on`], the gate a caller checks first.
-    pub fn open_window(&mut self, name: String) -> WindowId {
-        let main = match self.windows.seated == MAIN_WINDOW {
-            true => Some(&self.surface),
-            false => self.windows.get(MAIN_WINDOW).map(|window| &window.surface),
+    pub fn open_window_sized(&mut self, name: String, cols: u16, rows: u16) -> WindowId {
+        let (cell_pixels, display_scale) = {
+            let main = self.main_surface();
+            (main.cell_pixels, main.display_scale)
         };
-        let (size, cell_pixels, display_scale) = main
-            .map(|surface| (surface.size, surface.cell_pixels, surface.display_scale))
-            .unwrap_or_default();
 
         let id = self.windows.open(name.clone());
         if let Some(window) = self.windows.get_mut(id) {
-            window.surface.size = size;
+            window.surface.size = Rect::new(0, 0, cols, rows);
             window.surface.cell_pixels = cell_pixels;
             window.surface.display_scale = display_scale;
         }
@@ -4003,8 +4032,8 @@ impl Stoat {
                 &mut out,
                 &WindowOpenCommand {
                     window: id.0,
-                    cols: size.width,
-                    rows: size.height,
+                    cols,
+                    rows,
                     title: format!("stoat {name}"),
                 },
             );
@@ -4966,6 +4995,126 @@ impl Stoat {
                 "index update drain exceeded the slow threshold",
             );
         }
+    }
+
+    /// Load the windows file at `path` for the start's reopen of the
+    /// remembered windows.
+    ///
+    /// The reopen waits until the terminal says whether it can show Extended
+    /// Windows. A missing file reopens nothing. An unreadable or malformed file
+    /// reopens nothing, logs a warning, and stays as it is until the registry is
+    /// saved over it. With persistence disabled this does nothing.
+    ///
+    /// The read blocks. The file is a few short rows read once before the run
+    /// loop, and a read on the pool would let a frame run before the reopen has
+    /// anything to decide.
+    ///
+    /// See also:
+    /// - [`Self::reopen_remembered_windows`], which reopens what this loads.
+    pub fn load_windows_state(&mut self, path: PathBuf) {
+        if self.persistence_disabled {
+            return;
+        }
+
+        let remembered = match window_state::read_windows_state(&path, &*self.fs_host) {
+            Ok(state) => state,
+            Err(err) if err.kind() == io::ErrorKind::NotFound => WindowsStateV1::default(),
+            Err(err) => {
+                tracing::warn!(
+                    target: "stoat::app",
+                    ?path,
+                    %err,
+                    "remembered windows unreadable, starting with the main window",
+                );
+                WindowsStateV1::default()
+            },
+        };
+        self.window_memory = WindowMemory::Pending { path, remembered };
+    }
+
+    /// Reopen the windows the loaded windows file remembers, once the terminal
+    /// can show them.
+    ///
+    /// Returns whether this call settled the start's reopen. The reopen waits
+    /// until a stoatty at [`WINDOW_STREAM_PROTOCOL`] or later and its window
+    /// socket are both there. A terminal that answers that it cannot show
+    /// Extended Windows settles it with nothing reopened and turns the memory
+    /// off, so this process never writes over the file.
+    ///
+    /// Each Extended Window opens by name at its remembered size, in the file's
+    /// order, and the main window returns to its remembered place in Window
+    /// order. The main window's row gives that place alone, since the main
+    /// window keeps its name. A row with a blank name, or with a name a window
+    /// already has, opens nothing and takes no place. A row missing either
+    /// dimension opens at the main window's size. The terminal focuses the
+    /// window it opened last, so it is asked to raise the main window after
+    /// the opens, which keeps the focus there.
+    ///
+    /// See also:
+    /// - [`Self::load_windows_state`], which loads what this reopens.
+    /// - [`Self::abandon_window_memory`] for a window socket that never connects.
+    pub fn reopen_remembered_windows(&mut self) -> bool {
+        if !matches!(self.window_memory, WindowMemory::Pending { .. }) {
+            return false;
+        }
+        if !self.extended_windows_on() {
+            let capable = self.stoatty && self.stoatty_protocol >= WINDOW_STREAM_PROTOCOL;
+            if !self.terminal_reported || capable {
+                return false;
+            }
+            self.window_memory = WindowMemory::Off;
+            return true;
+        }
+
+        let WindowMemory::Pending { path, remembered } =
+            std::mem::replace(&mut self.window_memory, WindowMemory::Off)
+        else {
+            return false;
+        };
+        self.window_memory = WindowMemory::Live { path };
+
+        let main_at = remembered.windows.iter().position(|row| row.main);
+        let mut opened = 0;
+        let mut before_main = 0;
+        for (index, row) in remembered.windows.iter().enumerate() {
+            let name = row.name.trim();
+            if row.main || name.is_empty() || self.windows.by_name(name).is_some() {
+                continue;
+            }
+
+            let (cols, rows) = match (row.cols, row.rows) {
+                (0, _) | (_, 0) => {
+                    let main = self.main_surface().size;
+                    (main.width, main.height)
+                },
+                size => size,
+            };
+            self.open_window_sized(name.to_owned(), cols, rows);
+            opened += 1;
+            if main_at.is_some_and(|at| index < at) {
+                before_main += 1;
+            }
+        }
+
+        if before_main > 0 {
+            self.windows.set_order(MAIN_WINDOW, before_main + 1);
+        }
+        if opened > 0 {
+            self.raise_window(MAIN_WINDOW);
+        }
+        true
+    }
+
+    /// Turn the window memory off while the start's reopen still waits.
+    ///
+    /// A window socket that fails to connect never will, so nothing could
+    /// reopen after it. Returns whether this call settled the reopen.
+    pub fn abandon_window_memory(&mut self) -> bool {
+        if !matches!(self.window_memory, WindowMemory::Pending { .. }) {
+            return false;
+        }
+        self.window_memory = WindowMemory::Off;
+        true
     }
 
     /// Rehydrate the active workspace from its most-recently-modified
