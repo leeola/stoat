@@ -116,6 +116,7 @@ pub mod vt_input;
 pub mod walkthrough;
 pub mod walkthrough_picker;
 pub mod window;
+pub mod window_state;
 pub mod workspace;
 pub mod workspace_picker;
 
