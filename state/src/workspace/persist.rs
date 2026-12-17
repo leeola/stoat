@@ -997,14 +997,14 @@ fn pending_reanchors(
 /// built editor slotmap.
 ///
 /// A float's place in the stack is not saved, and a file from a version that
-/// bound a pane to a window holds such a pane with no leaf, so every one of
-/// them joins the split tree first, in [`Pane::index`](crate::pane::Pane::index)
-/// order. The remap and sweep passes walk the split tree, so a pane left
-/// outside it would be skipped and orphaned in the slotmap.
+/// bound a pane to a window loads such a pane as a float, so every float joins
+/// the split tree first, in [`Pane::index`](crate::pane::Pane::index) order.
+/// The remap and sweep passes walk the split tree, so a pane left outside it
+/// would be skipped and orphaned in the slotmap.
 fn rehydrate_tree(tree: &mut PaneTree, editor_id_map: &HashMap<EditorId, EditorId>) {
     let mut leafless: Vec<(PaneId, u32)> = tree
         .all_panes()
-        .filter(|(_, pane)| matches!(pane.placement, Placement::Float | Placement::Window(_)))
+        .filter(|(_, pane)| pane.placement == Placement::Float)
         .map(|(id, pane)| (id, pane.index))
         .collect();
     leafless.sort_by_key(|&(_, index)| index);
@@ -2791,11 +2791,17 @@ mod tests {
         let mut ws = new_laid_out_workspace(ws_dir.clone(), &exec);
         let id = ws.panes.split(Axis::Vertical);
         assert!(ws.panes.float(id, FloatSize::Medium));
-        ws.panes.pane_mut(id).placement = Placement::Window(1);
         let count_before = ws.panes.pane_count();
 
         let state_path = ws_dir.join("state.ron");
-        ws.save_state(&state_path, &fake).unwrap();
+        let body = ron::ser::to_string(&ws.to_state())
+            .unwrap()
+            .replace("placement:Float", "placement:Window(1)");
+        assert!(
+            body.contains("placement:Window(1)"),
+            "the file should hold a window placement"
+        );
+        fake.write(&state_path, body.as_bytes()).unwrap();
 
         let mut fresh = Workspace::new(ws_dir.clone(), &exec, crate::test_notify());
         fresh.restore_state(&state_path, &fake, &exec).unwrap();

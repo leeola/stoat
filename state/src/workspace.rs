@@ -1865,10 +1865,9 @@ impl Workspace {
         let View::Editor(editor) = pane.view else {
             return false;
         };
-        !matches!(pane.placement, Placement::Window(_))
-            && self.editors.get(editor).is_some_and(|editor| {
-                editor.buffer_id == buffer && !editor.diff_view && editor.conflict_view.is_none()
-            })
+        self.editors.get(editor).is_some_and(|editor| {
+            editor.buffer_id == buffer && !editor.diff_view && editor.conflict_view.is_none()
+        })
     }
 
     /// Give the first command parked on `buffer` under the label `from` the

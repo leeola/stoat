@@ -5590,11 +5590,6 @@ impl Stoat {
             return None;
         };
         let focused_pane = ws.panes.pane(ws.panes.focus());
-        // A detached pane draws its cursor in its own aux window via a pool
-        // cursor, so the primary frame parks no terminal cursor over its cells.
-        if matches!(focused_pane.placement, Placement::Window(_)) {
-            return None;
-        }
         let pane_editor = match focused_pane.view {
             View::Editor(id) => ws.pane_editor(id),
             View::DiffChanges(id) => ws.diff_changes_views.get(id)?.focused_excerpt()?.editor_id,

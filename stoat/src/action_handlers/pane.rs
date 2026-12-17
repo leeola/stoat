@@ -5,9 +5,7 @@ use crate::{
     buffer_lifecycle,
     editor_state::EditorId,
     jumplist,
-    pane::{
-        Axis, Direction, DockSide, DockVisibility, FloatSize, FocusTarget, PaneId, Placement, View,
-    },
+    pane::{Axis, Direction, DockSide, DockVisibility, FloatSize, FocusTarget, PaneId, View},
     table::{self, TableSource},
     view_lifecycle::{
         EditorDisposal, dispose_view, restore_covered_terminal, scratch_editor_view, view_is_live,
@@ -53,9 +51,9 @@ pub(super) fn detach_focused_pane(stoat: &mut Stoat) {
 /// Floats the focused split pane over the layout on a Medium plate, or docks
 /// the focused float back into the split layout beside the split focus.
 ///
-/// The pane keeps its view and its number either way. A dock focus, a pane
-/// detached into a window, and the last split pane report instead, since none
-/// of them has a place in the split layout to leave.
+/// The pane keeps its view and its number either way. A dock focus and the last
+/// split pane report instead, since neither has a place in the split layout to
+/// leave.
 pub(super) fn toggle_float(stoat: &mut Stoat) {
     let ws = stoat.active_workspace_mut();
     let refused = match ws.focus {
@@ -65,8 +63,6 @@ pub(super) fn toggle_float(stoat: &mut Stoat) {
             if ws.panes.is_floating(focused) {
                 ws.panes.attach(focused);
                 None
-            } else if matches!(ws.panes.pane(focused).placement, Placement::Window(_)) {
-                Some("reattach the pane first")
             } else {
                 (!ws.panes.float(focused, FloatSize::Medium))
                     .then_some("the last pane does not float")

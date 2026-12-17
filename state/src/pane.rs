@@ -10,7 +10,7 @@ use crate::{
     window::MAIN_WINDOW_NAME,
 };
 use ratatui::layout::Rect;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, de::IgnoredAny};
 use slotmap::{SlotMap, new_key_type};
 use std::{collections::HashMap, path::PathBuf};
 use stoat_text::BufferId;
@@ -137,9 +137,10 @@ pub enum View {
 
 /// How a pane is presented on screen.
 ///
-/// [`Placement::Split`], [`Placement::Float`], and [`Placement::Window`] are in
-/// use. The other variants hold places for modal and docked panes.
+/// [`Placement::Split`] and [`Placement::Float`] are in use. The other variants
+/// hold places for modal and docked panes.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "PlacementRepr")]
 pub enum Placement {
     /// Managed by the split tree layout.
     Split,
@@ -153,10 +154,34 @@ pub enum Placement {
     Dock,
     /// Exists but not rendered.
     Hidden,
-    /// Detached into stoatty aux window `N`, outside the split tree. The pane
-    /// stays in the slotmap and paints into its own OS window. Its `area` holds
-    /// window-relative coordinates rather than a slot in the split layout.
-    Window(u32),
+}
+
+/// The placements a state file may hold.
+///
+/// `Window` is one a version that bound a pane to an OS window wrote.
+#[derive(Deserialize)]
+enum PlacementRepr {
+    Split,
+    Modal,
+    Float,
+    Dock,
+    Hidden,
+    Window(IgnoredAny),
+}
+
+impl From<PlacementRepr> for Placement {
+    fn from(repr: PlacementRepr) -> Self {
+        match repr {
+            PlacementRepr::Split => Placement::Split,
+            PlacementRepr::Modal => Placement::Modal,
+            PlacementRepr::Float => Placement::Float,
+            PlacementRepr::Dock => Placement::Dock,
+            PlacementRepr::Hidden => Placement::Hidden,
+            // A pane saved in a window has no leaf, as a saved float has none,
+            // and the restore docks every float.
+            PlacementRepr::Window(_) => Placement::Float,
+        }
+    }
 }
 
 /// The box a floating pane asks for, which a window too small for it
@@ -2081,6 +2106,21 @@ mod tests {
         )
         .expect("a dock without a window parses");
         assert_eq!(dock.window, "main");
+    }
+
+    /// A state file from a version that bound a pane to a window holds a
+    /// `Window` placement, which reads as a float.
+    #[test]
+    fn a_window_placement_from_an_older_file_reads_as_a_float() {
+        assert_eq!(
+            ["Split", "Float", "Window(3)"].map(|text| ron::from_str::<Placement>(text).ok()),
+            [
+                Some(Placement::Split),
+                Some(Placement::Float),
+                Some(Placement::Float)
+            ],
+            "a window placement should read as a float",
+        );
     }
 
     #[test]
