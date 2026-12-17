@@ -1,25 +1,35 @@
+use crossterm::event::Event;
 use ratatui::layout::Rect;
 use std::{
     iter,
     path::{Path, PathBuf},
+    time::Duration,
 };
 use stoat::{
-    EventLoop, apc_emit,
+    EventLoop, action_handlers, apc_emit,
     app::{UpdateEffect, WindowIpc},
     host::{FakeFs, FsHost},
     pane::Axis,
-    test_fixture,
+    ssh_session, test_fixture,
     test_harness::TestHarness,
     ui::{ApcBatch, StoattyPeer},
     window::{MAIN_WINDOW, WindowId},
     window_state::{self, RememberedWindow, WindowMemory, WindowsStateV1},
     workspace::{WorkspaceId, persist::WorkspaceStateV1},
 };
+use stoat_action::{Action, CloseWindow, NewWindow, RenameWindow, SetWindowOrder};
 use stoatty_protocol::{
     PROTOCOL_VERSION,
     command::{Command, WindowFocusCommand, WindowOpenCommand},
 };
-use tokio::sync::mpsc::{self, UnboundedReceiver};
+use tokio::{
+    runtime::Builder,
+    sync::{
+        mpsc::{self, UnboundedReceiver},
+        watch,
+    },
+    time,
+};
 
 const FILE: &str = "/state/stoat/windows.ron";
 
@@ -188,13 +198,9 @@ fn a_socket_that_fails_reopens_nothing() {
 fn a_malformed_file_starts_with_the_main_window_and_is_left_alone() {
     let (mut h, _rx) = harness(|fs| fs.insert_file(FILE, "not ron ("));
     start_under_stoatty(&mut h);
-    let mut raw = Vec::new();
-    h.fake_fs()
-        .read(Path::new(FILE), &mut raw)
-        .expect("the file stays");
 
     assert_eq!(
-        (names(&h), h.stoat.window_memory.clone(), raw),
+        (names(&h), h.stoat.window_memory.clone(), raw(&h)),
         (vec!["main"], live(), b"not ron (".to_vec()),
         "a malformed file should open the main window alone and stay as it was",
     );
@@ -351,6 +357,230 @@ fn a_background_restore_merges_when_the_reopen_settles() {
     );
 }
 
+#[test]
+fn window_new_writes_the_registry() {
+    let mut h = started(|_| {});
+    act(
+        &mut h,
+        &NewWindow {
+            name: Some("left".into()),
+        },
+    );
+
+    assert_eq!(
+        file(&h),
+        Some(remembered(&[
+            ("main", true, 80, 24),
+            ("left", false, 80, 24)
+        ])),
+        "a new window should write the registry",
+    );
+}
+
+#[test]
+fn window_close_writes_the_registry_without_the_window() {
+    let mut h = started(seed(board_windows()));
+    focus(&mut h, "dash");
+    act(&mut h, &CloseWindow);
+
+    assert_eq!(
+        file(&h),
+        Some(remembered(&[
+            ("main", true, 80, 24),
+            ("left", false, 100, 50)
+        ])),
+        "a close should write the registry without the window",
+    );
+}
+
+/// The order a window already has moves nothing, and a move writes the order
+/// it makes.
+#[test]
+fn window_order_writes_the_new_order() {
+    let mut h = started(seed(board_windows()));
+    focus(&mut h, "dash");
+    act(&mut h, &SetWindowOrder { order: 3 });
+    let unmoved = file(&h);
+    act(&mut h, &SetWindowOrder { order: 1 });
+
+    assert_eq!(
+        (unmoved, file(&h)),
+        (
+            Some(board_windows()),
+            Some(remembered(&[
+                ("dash", false, 60, 20),
+                ("main", true, 80, 24),
+                ("left", false, 100, 50),
+            ])),
+        ),
+        "a reorder should write the order it makes",
+    );
+}
+
+#[test]
+fn window_name_writes_the_new_name() {
+    let mut h = started(seed(board_windows()));
+    focus(&mut h, "left");
+    act(
+        &mut h,
+        &RenameWindow {
+            name: "side".into(),
+        },
+    );
+
+    assert_eq!(
+        file(&h),
+        Some(remembered(&[
+            ("main", true, 80, 24),
+            ("side", false, 100, 50),
+            ("dash", false, 60, 20),
+        ])),
+        "a rename should write the new name",
+    );
+}
+
+#[test]
+fn a_malformed_file_is_replaced_by_the_first_change() {
+    let mut h = started(|fs| fs.insert_file(FILE, "not ron ("));
+    act(&mut h, &NewWindow { name: None });
+
+    assert_eq!(
+        file(&h),
+        Some(remembered(&[("main", true, 80, 24), ("w2", false, 80, 24)])),
+        "the first change should replace a malformed file",
+    );
+}
+
+/// The file holds text no write produces, so a write of the reopened registry
+/// would change its bytes.
+#[test]
+fn a_reopen_writes_nothing() {
+    let hand_written = r#"(windows:[(name:"main",main:true,cols:80,rows:24),(name:"left",main:false,cols:100,rows:50)])"#;
+    let mut h = started(|fs| fs.insert_file(FILE, hand_written));
+    h.run_until_parked();
+
+    assert_eq!(
+        (names(&h), raw(&h)),
+        (vec!["main", "left"], hand_written.as_bytes().to_vec()),
+        "a reopen should write nothing",
+    );
+}
+
+/// The windows that went with a replaced terminal are still the ones the next
+/// start reopens.
+#[test]
+fn a_replaced_terminal_keeps_the_remembered_windows_on_disk() {
+    let mut h = started(seed(board_windows()));
+    ssh_session::terminal_replaced(&mut h.stoat);
+    h.run_until_parked();
+
+    assert_eq!(
+        (h.stoat.windows.len(), file(&h)),
+        (1, Some(board_windows())),
+        "a replaced terminal should keep the remembered windows on disk",
+    );
+}
+
+#[test]
+fn a_plain_terminal_writes_nothing_at_quit() {
+    let (mut h, _rx) = harness(seed(board_windows()));
+    h.stoat.stoatty = false;
+    h.stoat.handle_stoatty_present(None);
+    h.stoat.save_windows_state_now();
+
+    assert_eq!(
+        (file(&h), h.stoat.windows_state()),
+        (Some(board_windows()), remembered(&[("main", true, 80, 24)])),
+        "a plain terminal should write nothing at quit",
+    );
+}
+
+/// The terminal has not reported yet, so the remembered windows have not
+/// reopened, and a write would drop them.
+#[test]
+fn a_quit_before_the_reopen_writes_nothing() {
+    let (h, _rx) = harness(seed(board_windows()));
+    h.stoat.save_windows_state_now();
+
+    assert_eq!(
+        file(&h),
+        Some(board_windows()),
+        "a quit before the reopen should write nothing",
+    );
+}
+
+#[test]
+fn a_disabled_persistence_writes_nothing() {
+    let mut h = started(seed(board_windows()));
+    h.stoat.persistence_disabled = true;
+    act(&mut h, &NewWindow { name: None });
+    h.stoat.save_windows_state_now();
+
+    assert_eq!(
+        file(&h),
+        Some(board_windows()),
+        "a disabled persistence should write nothing",
+    );
+}
+
+/// A change's save waits on the pool, and the runtime's shutdown runs a save
+/// the pool still holds after the quit's own save landed.
+#[test]
+fn a_save_queued_at_quit_lands_nothing_after_the_quit_save() {
+    let mut h = started(seed(board_windows()));
+    h.hold_blocking();
+    action_handlers::dispatch(&mut h.stoat, &NewWindow { name: None });
+    let queued = file(&h);
+    resize(&mut h, "left", 90, 30);
+    h.stoat.save_windows_state_now();
+    h.run_held_blocking();
+
+    assert_eq!(
+        (queued, file(&h)),
+        (
+            Some(board_windows()),
+            Some(remembered(&[
+                ("main", true, 80, 24),
+                ("left", false, 90, 30),
+                ("dash", false, 60, 20),
+                ("w2", false, 80, 24),
+            ])),
+        ),
+        "a change's save should wait on the pool and land nothing after the quit save",
+    );
+}
+
+#[test]
+fn the_quit_save_records_each_window_s_size() {
+    let mut h = started(seed(board_windows()));
+    resize(&mut h, "left", 90, 30);
+    h.stoat.save_windows_state_now();
+
+    assert_eq!(
+        file(&h),
+        Some(resized_board()),
+        "the quit save should record each window's size",
+    );
+}
+
+/// The run loop quits on a quit answer and on a quit deferred behind a write,
+/// and both save the windows file.
+#[test]
+fn a_quit_from_the_run_loop_writes_the_windows_file() {
+    let quit = |deferred: bool| {
+        let mut h = started(seed(board_windows()));
+        resize(&mut h, "left", 90, 30);
+        run_to_quit(&mut h, deferred);
+        file(&h)
+    };
+
+    assert_eq!(
+        [quit(false), quit(true)],
+        [Some(resized_board()), Some(resized_board())],
+        "either quit should write each window's last size",
+    );
+}
+
 /// A windows file of `rows`, each a name, whether it is the main window, and
 /// a size in cells.
 fn remembered(rows: &[(&str, bool, u16, u16)]) -> WindowsStateV1 {
@@ -381,6 +611,15 @@ fn main_alone() -> WindowsStateV1 {
 
 fn main_and_left() -> WindowsStateV1 {
     remembered(&[("main", true, 80, 24), ("left", false, 40, 10)])
+}
+
+/// [`board_windows`] with `left` at 90 by 30.
+fn resized_board() -> WindowsStateV1 {
+    remembered(&[
+        ("main", true, 80, 24),
+        ("left", false, 90, 30),
+        ("dash", false, 60, 20),
+    ])
 }
 
 /// A session saved with the main window seated, whose layout for the window
@@ -456,6 +695,61 @@ fn start_under_stoatty(h: &mut TestHarness) {
     }));
 }
 
+/// A [`harness`] started under stoatty, without the receiver of the main
+/// window's APC channel.
+fn started(seed: impl FnOnce(&FakeFs)) -> TestHarness {
+    let (mut h, _) = harness(seed);
+    start_under_stoatty(&mut h);
+    h
+}
+
+/// Dispatch `action` and run the work it left, so its save lands.
+fn act(h: &mut TestHarness, action: &dyn Action) {
+    action_handlers::dispatch(&mut h.stoat, action);
+    h.run_until_parked();
+}
+
+fn focus(h: &mut TestHarness, name: &str) {
+    let window = h.stoat.windows.by_name(name).expect("the window is open");
+    h.stoat.focus_window(window);
+}
+
+/// Give the parked window `name` a size of `cols` by `rows` cells.
+fn resize(h: &mut TestHarness, name: &str, cols: u16, rows: u16) {
+    let id = h.stoat.windows.by_name(name).expect("the window is open");
+    let window = h.stoat.windows.get_mut(id).expect("the window is open");
+    window.surface.size = Rect::new(0, 0, cols, rows);
+}
+
+/// Run the loop until it quits.
+///
+/// With `deferred`, the quit is a `:wq` deferred behind a write, which the
+/// loop takes on its next frame. Otherwise it is the shutdown notify's.
+fn run_to_quit(h: &mut TestHarness, deferred: bool) {
+    let rt = Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("runtime");
+    rt.block_on(async {
+        match deferred {
+            true => {
+                h.stoat.quit_requested = true;
+                h.stoat.redraw_notify.notify_one();
+            },
+            false => h.stoat.shutdown_handle().notify_one(),
+        }
+
+        let (event_tx, events) = mpsc::unbounded_channel::<Event>();
+        let (render, render_rx) = watch::channel(None);
+        // A closed channel ends the loop without the quit's saves.
+        let _open = (event_tx, render_rx);
+        time::timeout(Duration::from_secs(5), h.stoat.run(events, render))
+            .await
+            .expect("run should quit")
+            .expect("run ok");
+    });
+}
+
 /// Give the harness an APC channel for its Extended Windows and return the
 /// channel's receiver.
 fn window_streams(h: &mut TestHarness) -> UnboundedReceiver<ApcBatch> {
@@ -503,6 +797,14 @@ fn names(h: &TestHarness) -> Vec<&str> {
 
 fn file(h: &TestHarness) -> Option<WindowsStateV1> {
     window_state::read_windows_state(Path::new(FILE), &*h.stoat.fs_host).ok()
+}
+
+fn raw(h: &TestHarness) -> Vec<u8> {
+    let mut raw = Vec::new();
+    h.fake_fs()
+        .read(Path::new(FILE), &mut raw)
+        .expect("the windows file is on disk");
+    raw
 }
 
 fn live() -> WindowMemory {

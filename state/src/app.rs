@@ -74,9 +74,9 @@ use crate::{
     theme_pool::{ThemePool, VscodeSource},
     ui::{ApcBatch, ApcSender, FrameBatchesHold, StoattyPeer},
     window::{MAIN_WINDOW, PaneRef, Window, WindowId, Windows},
-    window_state::{self, WindowMemory, WindowsStateV1},
+    window_state::{self, RememberedWindow, WindowMemory, WindowsStateV1},
     workspace::{
-        LayoutSlot, ParseRestyle, Workspace, WorkspaceId, WorkspaceUid,
+        LayoutSlot, ParseRestyle, SaveGate, Workspace, WorkspaceId, WorkspaceUid,
         diff::PendingChangedFileJump,
     },
     workspace_picker::WorkspacePicker,
@@ -2176,6 +2176,11 @@ pub struct Stoat {
     /// makes a second save of the same workspace replace the first, so a run of
     /// switches leaves one write per workspace rather than a queue of them.
     pub pending_workspace_saves: std::collections::HashMap<WorkspaceId, stoat_scheduler::Task<()>>,
+    /// The gate that keeps the windows file's writes in the order their saves
+    /// were taken.
+    ///
+    /// Never retired, since the file belongs to no workspace.
+    windows_save_gate: Arc<SaveGate>,
     /// The open autosave window, armed by user input and cleared when its
     /// drain saves. `Some` means a save is already scheduled, which is what
     /// [`debounce::arm_workspace_autosave`] reads to leave the window alone
@@ -3033,6 +3038,7 @@ impl Stoat {
             cli_specs: std::collections::HashMap::new(),
             pending_workspace_restore: Arc::new(std::sync::Mutex::new(None)),
             pending_workspace_saves: std::collections::HashMap::new(),
+            windows_save_gate: Arc::default(),
             pending_workspace_autosave: None,
             last_session_snapshot: None,
             pool_settle: None,
@@ -3995,14 +4001,18 @@ impl Stoat {
         self.stoatty && self.stoatty_protocol >= WINDOW_STREAM_PROTOCOL && self.window_ipc_connected
     }
 
-    /// Open an Extended Window named `name` at the main window's size.
+    /// Open an Extended Window named `name` at the main window's size, and
+    /// save the registry.
     ///
     /// See also:
     /// - [`Self::open_window_sized`] for what an open does.
     /// - [`Self::extended_windows_on`], the gate a caller checks first.
+    /// - [`Self::save_windows_state`] for when the save writes.
     pub fn open_window(&mut self, name: String) -> WindowId {
         let size = self.main_surface().size;
-        self.open_window_sized(name, size.width, size.height)
+        let id = self.open_window_sized(name, size.width, size.height);
+        self.save_windows_state();
+        id
     }
 
     /// Open an Extended Window named `name` of `cols` by `rows` cells and ask
@@ -4012,6 +4022,9 @@ impl Stoat {
     /// the window's own reports correct them. The focus stays where it is. The
     /// open goes out on the main window's stream ahead of the next frame, so
     /// the terminal hears of the window before any span of it.
+    ///
+    /// The registry is not saved, so the start's reopen of the remembered
+    /// windows writes nothing back.
     ///
     /// See also:
     /// - [`Self::extended_windows_on`], the gate a caller checks first.
@@ -4058,6 +4071,9 @@ impl Stoat {
     /// replaced holds no window to close, so its windows are forgotten this
     /// way and nothing reaches the wire.
     ///
+    /// The registry is not saved, since the windows of a replaced terminal are
+    /// still the ones the next start reopens.
+    ///
     /// See also:
     /// - [`Self::close_window`], which also tells the terminal.
     /// - [`Workspace::merge_window_layout`] for how a layout merges.
@@ -4091,7 +4107,8 @@ impl Stoat {
     ///
     /// The window is forgotten as [`Self::forget_window`] forgets it, with the
     /// same answer. Only a window that was forgotten sends the terminal a
-    /// close, which goes out on the main window's stream.
+    /// close, which goes out on the main window's stream, and saves the
+    /// registry.
     pub fn close_window(&mut self, id: WindowId) -> bool {
         if !self.forget_window(id) {
             return false;
@@ -4102,6 +4119,7 @@ impl Stoat {
             command::encode_window_close_into(&mut out, &WindowCloseCommand { window: id.0 });
             let _ = apc_tx.to(MAIN_WINDOW).send(out);
         }
+        self.save_windows_state();
         true
     }
 
@@ -5422,6 +5440,101 @@ impl Stoat {
     pub fn save_all_workspaces(&self) {
         for ws in self.workspaces.values() {
             self.save_workspace_now(ws);
+        }
+    }
+
+    /// The registry as the windows file remembers it, in Window order.
+    ///
+    /// Each window's size is its surface's, so the seated window's comes from
+    /// [`Self::surface`].
+    pub fn windows_state(&self) -> WindowsStateV1 {
+        let windows = self
+            .windows
+            .iter()
+            .map(|window| {
+                let size = match window.id == self.windows.seated {
+                    true => self.surface.size,
+                    false => window.surface.size,
+                };
+                RememberedWindow {
+                    name: window.name.clone(),
+                    main: window.id == MAIN_WINDOW,
+                    cols: size.width,
+                    rows: size.height,
+                }
+            })
+            .collect();
+        WindowsStateV1 { windows }
+    }
+
+    /// Save the registry to the windows file, writing on the blocking pool.
+    ///
+    /// Every open, close, rename and reorder of a window saves through here.
+    /// The snapshot is taken at this call, so what lands is the registry as it
+    /// stood then. Each save takes a sequence number with its snapshot, so a
+    /// write that lands after a newer one writes nothing.
+    ///
+    /// Saves only after the start's reopen ran under a terminal that shows
+    /// Extended Windows, and never with persistence disabled. A process on a
+    /// plain terminal leaves the file for the next start under stoatty.
+    ///
+    /// See also:
+    /// - [`Self::save_windows_state_now`] for the save of a quit.
+    pub fn save_windows_state(&self) {
+        let Some((path, state)) = self.windows_state_snapshot() else {
+            return;
+        };
+        let gate = Arc::clone(&self.windows_save_gate);
+        let seq = gate.issue();
+
+        // The pool holds the write from this call on, so the task that reports
+        // its end keeps nothing alive.
+        let fs = self.fs_host.clone();
+        self.executor
+            .spawn_blocking(move || {
+                Self::write_windows_in_order(&gate, seq, &path, &state, fs.as_ref());
+            })
+            .detach();
+    }
+
+    /// Save the registry to the windows file before returning.
+    ///
+    /// The save of a quit, which breaks out of the run loop before a write on
+    /// the pool is sure to land. It records the last size of every window, and
+    /// a save still queued on the pool lands nothing after it.
+    pub fn save_windows_state_now(&self) {
+        let Some((path, state)) = self.windows_state_snapshot() else {
+            return;
+        };
+        let seq = self.windows_save_gate.issue();
+        Self::write_windows_in_order(&self.windows_save_gate, seq, &path, &state, &*self.fs_host);
+    }
+
+    /// Where the windows file is and what it should hold, or `None` while this
+    /// process does not save it.
+    fn windows_state_snapshot(&self) -> Option<(PathBuf, WindowsStateV1)> {
+        if self.persistence_disabled {
+            return None;
+        }
+        let WindowMemory::Live { path } = &self.window_memory else {
+            return None;
+        };
+        Some((path.clone(), self.windows_state()))
+    }
+
+    /// Write `state` to the windows file at `path` as the save numbered `seq`
+    /// of `gate`, and log a failure.
+    fn write_windows_in_order(
+        gate: &SaveGate,
+        seq: u64,
+        path: &Path,
+        state: &WindowsStateV1,
+        fs: &dyn FsHost,
+    ) {
+        let written =
+            gate.write_in_order(seq, || window_state::write_windows_state(path, state, fs));
+        if let Err(err) = written {
+            tracing::warn!(?path, ?err, "failed to save the remembered windows");
         }
     }
 

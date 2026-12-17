@@ -803,6 +803,7 @@ impl EventLoop for Stoat {
                     if std::mem::take(&mut self.quit_requested) {
                         self.log_session_snapshot("exit");
                         self.save_all_workspaces();
+                        self.save_windows_state_now();
                         break;
                     }
                     // Between frames the window that holds the focus stays
@@ -913,6 +914,7 @@ impl EventLoop for Stoat {
                 UpdateEffect::Quit => {
                     self.log_session_snapshot("exit");
                     self.save_all_workspaces();
+                    self.save_windows_state_now();
                     break;
                 },
                 UpdateEffect::None => {},

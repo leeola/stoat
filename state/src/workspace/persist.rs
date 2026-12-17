@@ -865,8 +865,12 @@ pub fn rename_saved_session(state_path: &Path, name: &str, fs: &dyn FsHost) -> i
 /// retire, and the supersede in one order. The pool takes it, and so does the
 /// synchronous save of a quit, which must land before the process exits.
 ///
+/// The writes of the windows file go through a gate of their own in the same
+/// order. That gate is never retired, since the file belongs to no workspace.
+///
 /// See also:
 /// - [`write_state_gated`] for the write that reads the gate.
+/// - [`crate::app::Stoat::save_windows_state`] for the windows file's saves.
 #[derive(Default)]
 pub struct SaveGate {
     issued: AtomicU64,
@@ -912,6 +916,25 @@ impl SaveGate {
         let mut state = self.state.lock().expect("save gate poisoned");
         state.written = state.written.max(seq);
     }
+
+    /// Run `write` as the save numbered `seq`, unless a newer save already
+    /// landed, a move superseded the save, or the gate is retired.
+    ///
+    /// Holds the gate's state for the whole write, so two writes through one
+    /// gate never overlap. Returns whether `write` ran.
+    pub fn write_in_order(
+        &self,
+        seq: u64,
+        write: impl FnOnce() -> io::Result<()>,
+    ) -> io::Result<bool> {
+        let mut state = self.state.lock().expect("save gate poisoned");
+        if state.retired || seq <= state.written {
+            return Ok(false);
+        }
+        write()?;
+        state.written = seq;
+        Ok(true)
+    }
 }
 
 /// [`write_state`] for the save numbered `seq`, unless a newer save of the
@@ -928,13 +951,7 @@ pub fn write_state_gated(
     path: &Path,
     fs: &dyn FsHost,
 ) -> io::Result<bool> {
-    let mut gate = gate.state.lock().expect("save gate poisoned");
-    if gate.retired || seq <= gate.written {
-        return Ok(false);
-    }
-    write_state(state, meta, path, fs)?;
-    gate.written = seq;
-    Ok(true)
+    gate.write_in_order(seq, || write_state(state, meta, path, fs))
 }
 
 /// The selection endpoints of one editor or one jump, resolved against the
@@ -1475,6 +1492,26 @@ mod tests {
         assert_eq!(
             (newer_landed, gated_write_lands(&gate, older)),
             (true, false)
+        );
+    }
+
+    #[test]
+    fn write_in_order_skips_a_save_older_than_the_last_one_written() {
+        let gate = SaveGate::default();
+        let (first, second) = (gate.issue(), gate.issue());
+        let mut ran = Vec::new();
+        let results = [second, first].map(|seq| {
+            gate.write_in_order(seq, || {
+                ran.push(seq);
+                Ok(())
+            })
+            .ok()
+        });
+
+        assert_eq!(
+            (results, ran),
+            ([Some(true), Some(false)], vec![2]),
+            "a save older than the last one written should not run",
         );
     }
 

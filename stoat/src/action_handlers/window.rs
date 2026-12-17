@@ -88,6 +88,7 @@ pub(super) fn rename_window(stoat: &mut Stoat, name: &str) -> UpdateEffect {
     }
 
     stoat.rename_window(focused, name.to_owned());
+    stoat.save_windows_state();
     UpdateEffect::Redraw
 }
 
@@ -113,5 +114,6 @@ pub(super) fn set_window_order(stoat: &mut Stoat, order: usize) -> UpdateEffect 
     }
 
     stoat.windows.set_order(focused, order);
+    stoat.save_windows_state();
     UpdateEffect::Redraw
 }
