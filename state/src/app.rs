@@ -33,7 +33,9 @@ use crate::{
     },
     input_view::InputView,
     keymap::{Keymap, ResolvedAction, StateValue},
-    keymap_state::{self, ActiveModal, PRIMARY_MODES, StoatKeymapState, active_modal},
+    keymap_state::{
+        self, ActiveModal, PANE_PICKER_MODE, PRIMARY_MODES, StoatKeymapState, active_modal,
+    },
     lsp::{
         pending::{LabeledPending, Pending, StampedPending},
         requests::{
@@ -3826,6 +3828,29 @@ impl Stoat {
                 })
             })
             .collect()
+    }
+
+    /// How many Pane Numbers the windows ahead of the seated one take.
+    ///
+    /// The seated window's panes continue the count, so its first pane is
+    /// number one past the answer.
+    pub fn pane_number_base(&self) -> usize {
+        let seated = self.windows.seated;
+        self.pane_numbers()
+            .iter()
+            .take_while(|at| at.window != seated)
+            .count()
+    }
+
+    /// Whether the Pane Picker is up.
+    ///
+    /// The answer is the same whichever window is seated. The picker numbers
+    /// every window, and its mode lives on the view of the pane that holds the
+    /// focus, so the read seats the window that holds the focus and then seats
+    /// the window seated before.
+    pub fn pane_picker_up(&mut self) -> bool {
+        let focused = self.windows.focused;
+        self.in_window(focused, |stoat| stoat.focused_mode() == PANE_PICKER_MODE)
     }
 
     /// Move the focus to the pane `at`, raising its window when the focus

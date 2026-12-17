@@ -1,12 +1,14 @@
 use stoat::{
+    EventLoop,
     action_handlers::dispatch,
     pane::{DockPanel, DockSide, DockVisibility, FocusTarget, PaneId, View},
+    render::pane_badges,
     test_fixture::drain_apc,
     test_harness::TestHarness,
     window::{MAIN_WINDOW, MAIN_WINDOW_NAME, PaneRef, WindowId},
 };
 use stoat_action::{FocusPane, NewTab};
-use stoatty_protocol::command::{Command, WindowFocusCommand};
+use stoatty_protocol::command::{self, Command, WindowFocusCommand};
 use tokio::sync::mpsc::{self, UnboundedReceiver};
 
 /// The Pane Numbers read the same under either window's seat, main's three
@@ -192,6 +194,99 @@ fn a_digit_for_the_layout_s_focused_pane_takes_the_focus_off_a_dock() {
     );
 }
 
+/// The picker numbers main's panes, then `left`'s, then `dash`'s, and the
+/// focused pane in main leaves its number 1 unused.
+#[test]
+fn the_picker_numbers_main_then_left_then_dash_and_skips_the_focused_pane() {
+    let (mut h, main, [left, dash]) = three_windows();
+    h.stoat.set_focused_mode("space_pane_display".into());
+
+    assert_eq!(
+        badge_sets(&mut h, [MAIN_WINDOW, left.window, dash.window]),
+        [
+            vec![('2', main[1]), ('3', main[2])],
+            vec![('4', left.pane)],
+            vec![('5', dash.pane)],
+        ]
+    );
+}
+
+/// With the focus in `left`, main's first pane is a pane like any other and
+/// takes its number, and the focused pane leaves its number 4 unused.
+#[test]
+fn with_the_focus_in_another_window_main_shows_one_to_three() {
+    let (mut h, main, [left, dash]) = three_windows();
+    h.stoat.focus_pane(left);
+    h.stoat.set_focused_mode("space_pane_display".into());
+
+    assert_eq!(
+        badge_sets(&mut h, [MAIN_WINDOW, left.window, dash.window]),
+        [
+            vec![('1', main[0]), ('2', main[1]), ('3', main[2])],
+            vec![],
+            vec![('5', dash.pane)],
+        ]
+    );
+}
+
+/// Each window sends its own badges while the picker is up in main, and
+/// none once Escape closes it.
+#[test]
+fn the_picker_paints_its_badges_in_every_window_until_escape() {
+    let (mut h, _, [left, dash]) = three_windows();
+    let windows = [MAIN_WINDOW, left.window, dash.window];
+
+    h.type_keys("space a e");
+    let up = painted_digits(&mut h, windows);
+    h.type_keys("escape");
+    let closed = painted_digits(&mut h, windows);
+
+    assert_eq!(
+        [up, closed],
+        [
+            [vec!["2", "3"], vec!["4"], vec!["5"]],
+            [vec![], vec![], vec![]]
+        ]
+    );
+}
+
+/// The tenth Pane Number reads 0, and the eleventh and twelfth panes get no
+/// badge. `left` is 1000 columns wide, so each of its eight panes keeps room
+/// for a badge however a split shares the width.
+#[test]
+fn the_tenth_pane_reads_zero_and_later_panes_get_no_badge() {
+    let mut h = TestHarness::with_size(120, 30);
+    h.type_action("SplitRight()");
+    h.type_action("SplitRight()");
+    let left = h.open_window("left", 1000, 20);
+    let dash = h.open_window("dash", 60, 20);
+    h.stoat.in_window(dash, |_| ());
+
+    h.stoat.focus_window(left);
+    for _ in 0..7 {
+        h.type_action("SplitRight()");
+    }
+    h.stoat.focus_window(MAIN_WINDOW);
+    let first = h.stoat.active_workspace().panes.split_pane_ids()[0];
+    h.stoat.active_workspace_mut().panes.set_focus(first);
+    h.stoat.set_focused_mode("space_pane_display".into());
+
+    let digits = badge_sets(&mut h, [MAIN_WINDOW, left, dash]).map(|badges| {
+        badges
+            .into_iter()
+            .map(|(digit, _)| digit)
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(
+        digits,
+        [
+            vec!['2', '3'],
+            vec!['4', '5', '6', '7', '8', '9', '0'],
+            vec![]
+        ]
+    );
+}
+
 /// The main window with three split panes, then the Extended Windows `left`
 /// and `dash` with one pane each, and the focus on main's first pane.
 ///
@@ -239,4 +334,38 @@ fn raises(rx: &mut UnboundedReceiver<Vec<u8>>) -> Vec<WindowFocusCommand> {
             _ => None,
         })
         .collect()
+}
+
+/// The digit and pane of each badge [`pane_badges`] places in each of
+/// `windows`, read from that window's seat.
+///
+/// Each window paints first, so every pane has its rect.
+fn badge_sets(h: &mut TestHarness, windows: [WindowId; 3]) -> [Vec<(char, PaneId)>; 3] {
+    for window in windows {
+        h.snapshot_window(window);
+    }
+    windows.map(|window| {
+        h.stoat.in_window(window, |stoat| {
+            pane_badges(stoat)
+                .iter()
+                .map(|badge| (badge.digit, badge.pane))
+                .collect()
+        })
+    })
+}
+
+/// The text of each popover that each of `windows` sends when it paints.
+fn painted_digits(h: &mut TestHarness, windows: [WindowId; 3]) -> [Vec<String>; 3] {
+    windows.map(|window| {
+        h.stoat.in_window(window, |stoat| {
+            stoat.render();
+            command::decode_stream(&stoat.surface.apc_scene.all_bytes())
+                .into_iter()
+                .filter_map(|sent| match sent {
+                    Command::Popover(popover) => Some(popover.content),
+                    _ => None,
+                })
+                .collect()
+        })
+    })
 }

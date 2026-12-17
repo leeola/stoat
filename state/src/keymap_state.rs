@@ -178,6 +178,9 @@ pub struct Flags {
 
 pub const PRIMARY_MODES: &[&str] = &["normal", "insert", "select"];
 
+/// The chord mode the Pane Picker stays in until a digit or Escape.
+pub const PANE_PICKER_MODE: &str = "space_pane_display";
+
 impl Flags {
     pub fn from_workspace(ws: &Workspace) -> Self {
         let focused = ws.panes.pane(ws.panes.focus());

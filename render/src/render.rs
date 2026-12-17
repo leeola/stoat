@@ -111,9 +111,9 @@ use stoat_state::{
     key_hints,
     keymap::KeymapState,
     keymap_state::{
-        ActiveModal, AppFlags, Flags, FocusFlags, PRIMARY_MODES, StoatKeymapState, active_modal,
-        binding_display_desc, cursor_token, focus_flags, focused_pane_pinned,
-        only_enters_primary_mode, pane_predicate,
+        ActiveModal, AppFlags, Flags, FocusFlags, PANE_PICKER_MODE, PRIMARY_MODES,
+        StoatKeymapState, active_modal, binding_display_desc, cursor_token, focus_flags,
+        focused_pane_pinned, only_enters_primary_mode, pane_predicate,
     },
     lsp::status_servers::StatusServer,
     minimap::{
@@ -1302,6 +1302,14 @@ pub fn frame(
     // since every pane reads these and only a theme change moves them.
     editor::refresh_chrome(stoat);
     stoat.refresh_frame_mode();
+
+    // The Pane Picker numbers every window, so its badges paint in each one.
+    // The focused window reads the mode settled above, and any other window
+    // asks the window that holds the focus.
+    let picker = match overlays {
+        true => stoat.frame_mode == PANE_PICKER_MODE,
+        false => stoat.pane_picker_up(),
+    };
 
     if let Some(deadline) = stoat.pending_message_deadline
         && stoat.executor.now() >= deadline
@@ -2873,7 +2881,7 @@ pub fn frame(
 
     if overlays
         && !painted_modal.is_some_and(ActiveModal::paints_own_box)
-        && mode != "space_pane_display"
+        && mode != PANE_PICKER_MODE
         && (auto_shown || toggled)
     {
         // The space_pane_display chord paints its own digit badges below, and
@@ -2970,8 +2978,8 @@ pub fn frame(
         overlaid = true;
     }
 
-    if mode == "space_pane_display" {
-        render_pane_id_badges(&stoat.theme, ws, buf, scene);
+    if picker {
+        render_pane_id_badges(stoat, buf, scene);
         overlaid = true;
     }
     scene.end_lane();
@@ -3526,6 +3534,8 @@ fn cached_modal_hints(
 /// A digit badge on a split pane or a float that the `space_pane_display`
 /// chord reaches.
 pub struct PaneBadge {
+    /// The pane the digit focuses, an id of the seated window's layout.
+    pub pane: PaneId,
     pub rect: Rect,
     pub digit: char,
     /// The size stoatty floats the digit at, in cells per glyph side, 6 in a
@@ -3533,13 +3543,15 @@ pub struct PaneBadge {
     pub scale: u8,
 }
 
-/// The badges the `space_pane_display` chord paints on `ws`'s split panes and
+/// The badges the Pane Picker paints on the seated window's split panes and
 /// floats.
 ///
-/// Panes are numbered 1-9 then 0 for the tenth, the split panes in layout
-/// order and then the floats, the order [`stoat_action::FocusPane`] counts in.
-/// Panes past the tenth get no badge. The focused pane gets no badge, and its
-/// number goes unused, so a digit names the same pane wherever the focus sits.
+/// Panes are numbered through the windows in Window order, the order
+/// [`Stoat::pane_numbers`] gives and [`stoat_action::FocusPane`] counts in, so
+/// a window's first badge continues the count of the windows ahead of it. The
+/// tenth pane reads 0 and panes past it get no badge. The one focused pane of
+/// the process gets no badge and its number goes unused, so a digit reaches
+/// the same pane wherever the focus sits.
 ///
 /// A badge sits in the center of the largest free rect of its pane. A split
 /// pane's free rects are its area less every float's box. A float's are its
@@ -3552,8 +3564,10 @@ pub struct PaneBadge {
 /// wide, so the box keeps the board's 3:4 shape. A small free rect takes the
 /// largest scale whose box fits, and a pane whose free rect has room for no
 /// box gets no badge.
-pub fn pane_badges(ws: &Workspace) -> Vec<PaneBadge> {
-    let focused = ws.panes.focus();
+pub fn pane_badges(stoat: &Stoat) -> Vec<PaneBadge> {
+    let ws = stoat.active_workspace();
+    let base = stoat.pane_number_base();
+    let focused = stoat.seat_has_focus().then(|| ws.panes.focus());
     let boxes: Vec<(PaneId, Rect)> = ws
         .panes
         .float_stack()
@@ -3563,10 +3577,9 @@ pub fn pane_badges(ws: &Workspace) -> Vec<PaneBadge> {
     ws.panes
         .shown_panes()
         .enumerate()
-        .take(10)
-        .filter(|&(_, (pane_id, _))| pane_id != focused)
+        .filter(|&(_, (pane_id, _))| Some(pane_id) != focused)
         .filter_map(|(i, (pane_id, pane))| {
-            let digit = char::from_digit((i as u32 + 1) % 10, 10)?;
+            let digit = pane_digit(base + i)?;
             let (home, holes) = match boxes.iter().position(|&(id, _)| id == pane_id) {
                 Some(at) => (boxes[at].1, &boxes[at + 1..]),
                 None => (pane.area, &boxes[..]),
@@ -3584,12 +3597,21 @@ pub fn pane_badges(ws: &Workspace) -> Vec<PaneBadge> {
                 scale,
             );
             Some(PaneBadge {
+                pane: pane_id,
                 rect,
                 digit,
                 scale: scale as u8,
             })
         })
         .collect()
+}
+
+/// The digit of the pane at 0-based `position` in Pane Number order, 1 to 9
+/// and then 0 for the tenth, and none past it.
+fn pane_digit(position: usize) -> Option<char> {
+    (position < 10)
+        .then(|| char::from_digit(((position + 1) % 10) as u32, 10))
+        .flatten()
 }
 
 /// The largest part of `home` that no rect of `holes` covers, or `None` when
@@ -3627,15 +3649,10 @@ fn largest_free_rect(home: Rect, holes: impl Iterator<Item = Rect>) -> Option<Re
 ///
 /// [`pane_badges`] places each badge clear of the floats over its pane, and
 /// the badges paint above the floats, so a float's badge stands on its plate.
-fn render_pane_id_badges(
-    theme: &stoat_state::theme::Theme,
-    ws: &Workspace,
-    buf: &mut Buffer,
-    scene: &mut ApcScene,
-) {
-    let (fill, ink) = pane_badge_colors(theme);
+fn render_pane_id_badges(stoat: &Stoat, buf: &mut Buffer, scene: &mut ApcScene) {
+    let (fill, ink) = pane_badge_colors(&stoat.theme);
 
-    for badge in pane_badges(ws) {
+    for badge in pane_badges(stoat) {
         let digit = badge.digit.to_string();
         let popover = Popover {
             fill,

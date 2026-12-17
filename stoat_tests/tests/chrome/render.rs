@@ -56,7 +56,7 @@ mod pane_badge_tests {
             let ws = h.stoat.active_workspace_mut();
             let pane = ws.panes.split_pane_ids()[place];
             ws.panes.set_focus(pane);
-            pane_badges(ws)
+            pane_badges(&h.stoat)
                 .iter()
                 .map(|badge| badge.digit)
                 .collect::<Vec<_>>()
@@ -80,7 +80,7 @@ mod pane_badge_tests {
 
         let accent = accent_bg(&h);
         let ws = h.stoat.active_workspace();
-        let badges = pane_badges(ws);
+        let badges = pane_badges(&h.stoat);
         let [badge] = badges.as_slice() else {
             panic!("one badge, on the pane without the focus");
         };
@@ -109,7 +109,7 @@ mod pane_badge_tests {
         let buf = h.stoat.render();
 
         let accent = accent_bg(&h);
-        let badges = pane_badges(h.stoat.active_workspace());
+        let badges = pane_badges(&h.stoat);
         let [badge] = badges.as_slice() else {
             panic!("one badge, on the pane without the focus");
         };
@@ -152,7 +152,7 @@ mod pane_badge_tests {
                 .find(|&pane| pane != focused)
                 .expect("a pane without the focus");
             ws.panes.pane_mut(unfocused).area = Rect::new(2, 3, width, height);
-            pane_badges(ws)
+            pane_badges(&h.stoat)
                 .first()
                 .map(|badge| (badge.rect, badge.scale))
         };
@@ -180,7 +180,7 @@ mod pane_badge_tests {
         let buf = h.stoat.render();
 
         let accent = accent_bg(&h);
-        let badges = pane_badges(h.stoat.active_workspace());
+        let badges = pane_badges(&h.stoat);
         let [badge] = badges.as_slice() else {
             panic!("one badge, on the pane without the focus");
         };
@@ -297,7 +297,7 @@ mod pane_badge_tests {
 
     /// Each badge's digit, scale, and box.
     fn badge_parts(h: &TestHarness) -> Vec<(char, u8, Rect)> {
-        pane_badges(h.stoat.active_workspace())
+        pane_badges(&h.stoat)
             .into_iter()
             .map(|badge| (badge.digit, badge.scale, badge.rect))
             .collect()
