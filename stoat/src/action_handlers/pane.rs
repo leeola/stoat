@@ -5,7 +5,9 @@ use crate::{
     buffer_lifecycle,
     editor_state::EditorId,
     jumplist,
-    pane::{Axis, Direction, DockSide, DockVisibility, FloatSize, FocusTarget, PaneId, View},
+    pane::{
+        Axis, Direction, DockSide, DockVisibility, FloatSize, FocusTarget, PaneId, PaneTree, View,
+    },
     table::{self, TableSource},
     view_lifecycle::{
         EditorDisposal, dispose_view, restore_covered_terminal, scratch_editor_view, view_is_live,
@@ -594,20 +596,61 @@ pub(crate) fn retire_parked_pane(
     let Some(mut tree) = ws.tabs.get_mut(tab).and_then(|slot| slot.parked.take()) else {
         return;
     };
-    let covered = tree.pane_mut(pane).prev_view.take();
-    let closed = tree.close(pane);
-    if !closed {
-        let view = covered
-            .clone()
-            .filter(|view| view_is_live(ws, Some(view)))
-            .unwrap_or_else(|| scratch_editor_view(ws, executor.clone()));
-        tree.pane_mut(pane).view = view;
-    }
+    let covered = retire_in_tree(ws, executor, &mut tree, pane);
     ws.tabs[tab].parked = Some(tree);
+    dispose_covered(ws, executor, covered);
+}
 
-    if !closed {
+/// Close pane `pane` of the parked layout of window `window` after its terminal
+/// exited, or point it at its pre-terminal view when it is that layout's last
+/// pane.
+///
+/// Only the focused window's layout is seated, so a shell that ends in another
+/// window ends in a parked layout. This does for a pane there what
+/// [`retire_parked_pane`] does for a pane of a parked tab.
+pub(crate) fn retire_window_layout_pane(
+    ws: &mut Workspace,
+    executor: &Executor,
+    window: &str,
+    pane: PaneId,
+) {
+    let Some(mut tree) = ws.window_layouts.remove(window) else {
         return;
+    };
+    let covered = retire_in_tree(ws, executor, &mut tree, pane);
+    ws.window_layouts.insert(window.to_owned(), tree);
+    dispose_covered(ws, executor, covered);
+}
+
+/// Close `pane` of `tree`, a layout taken out of the workspace, or point it at
+/// its live pre-terminal view or a fresh scratch editor when it is the tree's
+/// last pane.
+///
+/// Returns the view a closed pane covered. The caller disposes it with
+/// [`dispose_covered`] once the tree is back, since [`Workspace::term_shown`]
+/// reads every tree.
+fn retire_in_tree(
+    ws: &mut Workspace,
+    executor: &Executor,
+    tree: &mut PaneTree,
+    pane: PaneId,
+) -> Option<View> {
+    let covered = tree.pane_mut(pane).prev_view.take();
+    if tree.close(pane) {
+        return covered;
     }
+
+    let view = covered
+        .filter(|view| view_is_live(ws, Some(view)))
+        .unwrap_or_else(|| scratch_editor_view(ws, executor.clone()));
+    tree.pane_mut(pane).view = view;
+    None
+}
+
+/// Dispose the shell, commits list or changes view that a closed pane covered.
+///
+/// A shell that another pane or dock shows stays.
+fn dispose_covered(ws: &mut Workspace, executor: &Executor, covered: Option<View>) {
     match covered {
         Some(View::Terminal(term_id)) if !ws.term_shown(term_id) => dispose_view(
             ws,

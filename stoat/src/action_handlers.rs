@@ -87,7 +87,9 @@ pub(crate) use palette::{
     close_palette, open_run_block, run_block_width, sync_palette_picker, sync_pick_preview,
 };
 pub use pane::close_pane_by_id;
-pub(crate) use pane::{restore_pane_after_term_exit, retire_parked_pane};
+pub(crate) use pane::{
+    restore_pane_after_term_exit, retire_parked_pane, retire_window_layout_pane,
+};
 use std::sync::Arc;
 use stoat_action::{
     Action, ActionKind, AutoReload, AutoReloadConfig, DiffFiles, Dump, FocusPane, GitAdd,

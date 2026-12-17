@@ -3331,9 +3331,9 @@ fn handle_session_notification(
                     matches!(dock.view, View::Terminal(t) if t == term_id).then_some(id)
                 })
                 .collect::<Vec<_>>();
-            // A pane in a parked tab names the session too, and it paints
-            // blank and swallows every key once its tab comes back unless it
-            // retires with the rest.
+            // A pane in a parked tab or a parked window layout shows the
+            // session too, and it paints blank and swallows every key once
+            // its tab or window comes back unless it retires with the rest.
             let mut parked = Vec::new();
             for (tab, slot) in ws.tabs.iter().enumerate() {
                 let Some(tree) = &slot.parked else {
@@ -3342,6 +3342,14 @@ fn handle_session_notification(
                 for id in tree.shown_pane_ids() {
                     if matches!(tree.pane(id).view, View::Terminal(t) if t == term_id) {
                         parked.push((tab, id));
+                    }
+                }
+            }
+            let mut windowed = Vec::new();
+            for (window, tree) in &ws.window_layouts {
+                for id in tree.shown_pane_ids() {
+                    if matches!(tree.pane(id).view, View::Terminal(t) if t == term_id) {
+                        windowed.push((window.clone(), id));
                     }
                 }
             }
@@ -3354,7 +3362,11 @@ fn handle_session_notification(
             // terminal hidden behind a buffer, which retires like any other.
             // Its records go with it, since the Terminal action has nothing
             // to return to once the shell is gone.
-            if pane_ids.is_empty() && dock_ids.is_empty() && parked.is_empty() {
+            if pane_ids.is_empty()
+                && dock_ids.is_empty()
+                && parked.is_empty()
+                && windowed.is_empty()
+            {
                 let agent_displayed = ws.pane_trees().any(|tree| {
                     tree.shown_panes()
                         .any(|(_, pane)| matches!(pane.view, View::Agent(t) if t == term_id))
@@ -3404,6 +3416,9 @@ fn handle_session_notification(
             }
             for (tab, pane) in parked {
                 action_handlers::retire_parked_pane(ws, &executor, tab, pane);
+            }
+            for (window, pane) in windowed {
+                action_handlers::retire_window_layout_pane(ws, &executor, &window, pane);
             }
 
             for pane_id in pane_ids {

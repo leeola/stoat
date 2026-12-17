@@ -6841,6 +6841,136 @@ fn a_parked_agent_keeps_its_session_and_shows_the_exit() {
     );
 }
 
+/// Only the focused window's layout is seated, so a shell that exits in
+/// another window ends in a parked layout, where its pane retires as one in
+/// a parked tab does.
+#[test]
+fn a_terminal_that_exits_in_a_parked_window_layout_closes_its_pane() {
+    let mut h = stoat::test_harness::TestHarness::default();
+    let (term_id, kept) = park_a_terminal_in_the_w2_layout(&mut h, true);
+    let workspace = h.stoat.active_workspace;
+
+    let effect = h
+        .stoat
+        .handle_pty_notification(PtyNotification::TermExited { workspace, term_id });
+
+    let ws = h.stoat.active_workspace();
+    assert_eq!(
+        (
+            effect,
+            ws.terms.contains_key(term_id),
+            ws.window_layouts["w2"].split_pane_ids(),
+        ),
+        (UpdateEffect::Redraw, false, vec![kept]),
+        "the terminal pane should close in the parked window layout",
+    );
+}
+
+/// A pane that closes takes the shell it covered only when no view shows it,
+/// and another pane of its own parked layout counts.
+#[test]
+fn a_closed_window_layout_pane_keeps_a_covered_shell_its_layout_shows() {
+    let mut h = stoat::test_harness::TestHarness::default();
+    let (term_id, kept) = park_a_terminal_in_the_w2_layout(&mut h, true);
+    let workspace = h.stoat.active_workspace;
+    let ws = h.stoat.active_workspace_mut();
+    let shared = insert_term_session(ws);
+    let layout = ws
+        .window_layouts
+        .get_mut("w2")
+        .expect("the w2 layout is parked");
+    let term_pane = layout.split_pane_ids()[1];
+    layout.pane_mut(kept).view = View::Terminal(shared);
+    layout.pane_mut(term_pane).prev_view = Some(View::Terminal(shared));
+
+    h.stoat
+        .handle_pty_notification(PtyNotification::TermExited { workspace, term_id });
+
+    let ws = h.stoat.active_workspace();
+    assert_eq!(
+        (
+            ws.terms.contains_key(term_id),
+            ws.terms.contains_key(shared),
+            ws.window_layouts["w2"].split_pane_ids(),
+        ),
+        (false, true, vec![kept]),
+        "the covered shell should stay while its layout's other pane shows it",
+    );
+}
+
+/// A last pane falls back to a scratch editor, which leaves a layout that a
+/// save leaves out.
+#[test]
+fn the_last_pane_of_a_parked_window_layout_shows_a_scratch_editor_after_its_terminal_exits() {
+    let mut h = stoat::test_harness::TestHarness::default();
+    let (term_id, _) = park_a_terminal_in_the_w2_layout(&mut h, false);
+    let workspace = h.stoat.active_workspace;
+
+    h.stoat
+        .handle_pty_notification(PtyNotification::TermExited { workspace, term_id });
+
+    let ws = h.stoat.active_workspace();
+    let layout = &ws.window_layouts["w2"];
+    assert_eq!(
+        (
+            ws.terms.contains_key(term_id),
+            layout.pane_count(),
+            ws.untouched_scratch_view(layout).is_some(),
+        ),
+        (false, 1, true),
+        "the last pane should show an untouched scratch editor",
+    );
+}
+
+/// A background session holds every window layout parked, so a shell that
+/// exits in one retires its pane there.
+#[test]
+fn a_terminal_that_exits_in_a_background_sessions_window_layout_closes_its_pane() {
+    let mut h = stoat::test_harness::TestHarness::default();
+    let (term_id, kept) = park_a_terminal_in_the_w2_layout(&mut h, true);
+    let first = h.stoat.active_workspace;
+    let other = h.create_workspace();
+    action_handlers::workspace::switch_active_workspace(&mut h.stoat, other);
+
+    let effect = h
+        .stoat
+        .handle_pty_notification(PtyNotification::TermExited {
+            workspace: first,
+            term_id,
+        });
+
+    assert_eq!(
+        (
+            effect,
+            h.stoat.workspaces[first].window_layouts["w2"].split_pane_ids(),
+        ),
+        (UpdateEffect::None, vec![kept]),
+        "the terminal pane should close in the background session's window layout",
+    );
+}
+
+/// Seats the active workspace's layout for window `w2`, shows a fresh session
+/// in its pane or, when `split`, in a split beside it, and parks the layout
+/// again. Answers the session and the layout's first pane.
+fn park_a_terminal_in_the_w2_layout(
+    h: &mut stoat::test_harness::TestHarness,
+    split: bool,
+) -> (TermId, PaneId) {
+    let executor = h.stoat.executor.clone();
+    let ws = h.stoat.active_workspace_mut();
+    ws.seat_layout(LayoutSlot::Window("w2".into()), &executor);
+    let kept = ws.panes.focus();
+    let term_pane = match split {
+        true => ws.panes.split(stoat::pane::Axis::Vertical),
+        false => kept,
+    };
+
+    let term_id = insert_term_session(ws);
+    ws.panes.pane_mut(term_pane).view = View::Terminal(term_id);
+    ws.seat_layout(LayoutSlot::Main, &executor);
+    (term_id, kept)
+}
+
 // The server task needs a live reactor, so these never settle the
 // scheduler. They count what was enqueued rather than run any of it, and
 // the directory is a path nothing binds either way.
