@@ -891,7 +891,6 @@ mod tests {
             left: 2,
             width: 76,
             height,
-            window: 0,
             kind: PoolKind::Grid,
             dim: 0,
             resident: false,

@@ -20775,7 +20775,6 @@ fn pool_region(pool: u32) -> PoolRegionCommand {
         left: 0,
         width: 40,
         height: 10,
-        window: 0,
         kind: PoolKind::Grid,
         dim: 0,
         resident: false,

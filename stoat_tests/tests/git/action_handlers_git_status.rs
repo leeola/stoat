@@ -1922,7 +1922,6 @@ fn the_status_stack_is_pooled_and_retired() {
                 left: preview.x,
                 width: preview.width,
                 height: preview.height,
-                window: 0,
                 kind: PoolKind::Grid,
                 dim: 0,
                 resident: false,

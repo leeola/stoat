@@ -1382,8 +1382,8 @@ mod tests {
 
     /// A window that no span has reached draws its own empty screen.
     ///
-    /// The primary binds a pool to the window and fills it red, and the window
-    /// shows none of it.
+    /// The primary declares a pool over the cells the window's probe reads and
+    /// fills it red, and the window shows none of it.
     #[test]
     fn a_window_with_no_span_draws_its_own_empty_screen() {
         let dir = tempfile::tempdir().expect("a scratch working directory");
@@ -1403,7 +1403,6 @@ mod tests {
                 left: 0,
                 width: 4,
                 height: 2,
-                window: 2,
                 kind: PoolKind::Grid,
                 dim: 0,
                 resident: false,
@@ -1914,7 +1913,6 @@ mod tests {
             left: 0,
             width: 6,
             height: 2,
-            window: 0,
             kind: PoolKind::Terminal,
             dim: 0,
             resident: false,

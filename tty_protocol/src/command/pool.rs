@@ -31,6 +31,9 @@ const POOL_KIND_SCALED: u8 = 2;
 /// regions at once (split panes side by side, a modal stacked over an editor).
 /// Re-declaring an existing id updates that pool's rectangle;
 /// [`Command::PoolDrop`] retires it.
+///
+/// Bytes 12 to 15 of the head are reserved. An encoder writes zero there and a
+/// decoder ignores them.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct PoolRegionCommand {
     pub pool: u32,
@@ -38,12 +41,6 @@ pub struct PoolRegionCommand {
     pub left: u16,
     pub width: u16,
     pub height: u16,
-    /// Which OS window the pool belongs to. `0` is the primary grid, where the
-    /// region's coordinates are grid-absolute.
-    ///
-    /// The terminal stores a pool with a nonzero window and draws it nowhere,
-    /// since an aux window draws only the screen its own stream feeds.
-    pub window: u32,
     /// How the terminal draws the pool, which rides the frame as the byte
     /// after the placement.
     ///
@@ -320,7 +317,8 @@ pub fn encode_pool_region_into(out: &mut Vec<u8>, command: &PoolRegionCommand) {
         w.write_all(&command.left.to_be_bytes())?;
         w.write_all(&command.width.to_be_bytes())?;
         w.write_all(&command.height.to_be_bytes())?;
-        w.write_all(&command.window.to_be_bytes())?;
+        // Reserved. A terminal ignores these four bytes.
+        w.write_all(&[0; 4])?;
         let (kind, scale, rows, cols) = match command.kind {
             PoolKind::Grid => (POOL_KIND_GRID, 0, 0, 0),
             PoolKind::Terminal => (POOL_KIND_TERMINAL, 0, 0, 0),
@@ -658,7 +656,6 @@ pub(super) fn decode_pool_region(args: &[Vec<u8>]) -> Option<PoolRegionCommand> 
         left: u16::from_be_bytes([arg[6], arg[7]]),
         width: u16::from_be_bytes([arg[8], arg[9]]),
         height: u16::from_be_bytes([arg[10], arg[11]]),
-        window: u32::from_be_bytes([arg[12], arg[13], arg[14], arg[15]]),
         kind,
         dim: arg[17],
         resident: arg[18] != 0,
@@ -774,7 +771,6 @@ mod tests {
         left: 2,
         width: 76,
         height: 22,
-        window: 2,
         kind: PoolKind::Grid,
         dim: 0,
         resident: true,
@@ -799,6 +795,35 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_pool_region_frame_keeps_zero_in_its_reserved_bytes() {
+        assert_eq!(encode_pool_region(&REGION), region_frame([0; 4]));
+    }
+
+    /// A program that writes the reserved bytes anyway still declares the
+    /// pool its other bytes describe.
+    #[test]
+    fn a_pool_region_ignores_its_reserved_bytes() {
+        assert_eq!(
+            decode(&region_frame([0, 0, 0, 2])),
+            Some(Command::PoolRegion(REGION)),
+        );
+    }
+
+    /// The frame of [`REGION`] built byte by byte, with `reserved` in bytes 12
+    /// to 15 of its head.
+    fn region_frame(reserved: [u8; 4]) -> Vec<u8> {
+        let mut out = Vec::new();
+        frame::begin(&mut out, "pool_region");
+        frame::push_arg(&mut out, |w| {
+            w.write_all(&[0, 0, 0, 4, 0, 1, 0, 2, 0, 76, 0, 22])?;
+            w.write_all(&reserved)?;
+            w.write_all(&[POOL_KIND_GRID, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0])
+        });
+        frame::end(&mut out);
+        out
+    }
+
     /// Every pool's frame is the 27-byte head whose last eleven bytes are its
     /// kind, dim, resident byte, a scaled pool's scale and grid, and its left
     /// and top inset, and decodes to what was declared.
@@ -810,7 +835,6 @@ mod tests {
             left: 2,
             width: 76,
             height: 22,
-            window: 2,
             kind: PoolKind::Grid,
             dim: 0,
             resident: false,
@@ -969,7 +993,6 @@ mod tests {
             left: 2,
             width: 76,
             height: 22,
-            window: 2,
             kind: PoolKind::Terminal,
             dim: 0,
             resident: true,

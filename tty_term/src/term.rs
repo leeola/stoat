@@ -553,8 +553,8 @@ pub struct Terminal {
     /// `(0, 0)` until the app calls [`Self::set_terminal_cell_pixels`], and a
     /// terminal pool sizes its pages in grid cells while either size is unset.
     terminal_cell_pixels: (u16, u16),
-    /// The pixel y the primary window's last row hangs from, and that row's
-    /// index, which the app records from the renderer's `GridLayout`.
+    /// The pixel y the last row of this terminal's surface hangs from, and that
+    /// row's index, which the app records from the renderer's `GridLayout`.
     ///
     /// A surface whose height is not a whole number of cells hangs its last row
     /// above the uniform pitch, over the bottom of the row above it. A terminal
@@ -1115,11 +1115,11 @@ impl Pool {
 /// takes the grid answer, because the ratio of the two cells is unknown until
 /// the app sets both.
 ///
-/// In the primary window, `row_anchor` places the rows as the renderer does,
-/// with the last row hung from its recorded pixel y. A region that ends at the
-/// last row then spans only the pixels above where that row hangs, which is
-/// where the renderer clips the pool. A region in an aux window, or any region
-/// before the app records the anchor, spans its rows at the uniform pitch.
+/// `row_anchor` places the rows as the renderer does, with the last row hung
+/// from its recorded pixel y. A region that ends at the last row then spans
+/// only the pixels above where that row hangs, which is where the renderer
+/// clips the pool. A region before the app records the anchor spans its rows at
+/// the uniform pitch.
 fn pool_grid(
     region: &PoolRegion,
     cell_pixels: (u16, u16),
@@ -1148,7 +1148,7 @@ fn pool_grid(
         usize::from(terminal_cell_pixels.1),
     );
     let span = match row_anchor {
-        Some((bottom_row_y, last_row)) if region.window == 0 => {
+        Some((bottom_row_y, last_row)) => {
             let row_y = |row: usize| {
                 if row < last_row {
                     return row * cell_h;
@@ -2868,12 +2868,7 @@ impl Terminal {
     /// and contents.
     pub fn pools_into(&self, out: &mut Vec<PoolView>) {
         out.clear();
-        out.extend(
-            self.pools
-                .values()
-                .filter(|pool| pool.region.window == 0)
-                .map(Self::pool_view),
-        );
+        out.extend(self.pools.values().map(Self::pool_view));
     }
 
     fn pool_view(pool: &Pool) -> PoolView {
@@ -3685,21 +3680,20 @@ impl Terminal {
         for pool in self
             .pools
             .values_mut()
-            .filter(|pool| pool.region.window == 0 && pool.region.kind == PoolKind::Grid)
+            .filter(|pool| pool.region.kind == PoolKind::Grid)
         {
             pool.page_pool.invalidate();
             pool.content_version = pool.content_version.wrapping_add(1);
         }
-        // Doomed rather than closed. A primary grid pool's page in flight has
-        // nowhere to land now, but the context has to stay open to swallow the
-        // rest of it, since the bytes would otherwise route to the live parser
-        // and paint the screen. This viewport does not set the size of an aux
-        // window's pool, so its page in flight still lands.
+        // Doomed rather than closed. A grid pool's page in flight has nowhere
+        // to land, but the context has to stay open to swallow the rest of it,
+        // since the bytes would otherwise route to the live parser and paint
+        // the screen.
         if let Some(fill) = &mut self.fill
             && self
                 .pools
                 .get(&fill.pool)
-                .is_none_or(|pool| pool.region.window == 0 && pool.region.kind == PoolKind::Grid)
+                .is_none_or(|pool| pool.region.kind == PoolKind::Grid)
         {
             fill.discard = true;
         }

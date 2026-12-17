@@ -3315,7 +3315,7 @@ fn editor_pool_pages_fill_asynchronously() {
 
 /// A detached editor's pool goes out on the stream of the window it moved
 /// to, as a pool of that window's layout, and the main window's stream
-/// carries no pool bound to a window.
+/// declares no pool for it.
 #[test]
 fn a_detached_editor_s_pool_goes_to_its_window_s_stream() {
     use stoatty_protocol::command::Command;
@@ -3351,18 +3351,22 @@ fn a_detached_editor_s_pool_goes_to_its_window_s_stream() {
     h.stoat.in_window(MAIN_WINDOW, emit_smooth_scroll);
     h.stoat.in_window(w, emit_smooth_scroll);
 
-    let window_pools = drain_apc_window(&mut window_rx, w)
-        .into_iter()
-        .filter_map(|command| match command {
-            Command::PoolRegion(region) => Some((region.pool, region.window)),
-            _ => None,
-        })
-        .collect::<Vec<_>>();
-    let bound_on_main = drain_apc(&mut rx)
-        .into_iter()
-        .filter(|command| matches!(command, Command::PoolRegion(region) if region.window != 0))
-        .collect::<Vec<_>>();
-    assert_eq!((window_pools, bound_on_main), (vec![(moved, 0)], vec![]));
+    let pool_ids = |commands: Vec<Command>| {
+        commands
+            .into_iter()
+            .filter_map(|command| match command {
+                Command::PoolRegion(region) => Some(region.pool),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    let window_pools = pool_ids(drain_apc_window(&mut window_rx, w));
+    let main_pools = pool_ids(drain_apc(&mut rx));
+    assert_eq!(
+        (window_pools, main_pools.contains(&moved)),
+        (vec![moved], false),
+        "the moved editor's pool should go out on its window's stream alone",
+    );
 }
 
 /// A fresh terminal in the focused split pane, fit to that pane by a render and
@@ -3502,7 +3506,6 @@ fn a_terminal_pane_pools_as_a_terminal_kind_under_protocol_nine() {
                 left: content.x,
                 width: content.width,
                 height: content.height,
-                window: 0,
                 kind: PoolKind::Terminal,
                 dim: 0,
                 resident: true,
@@ -4421,7 +4424,6 @@ fn a_changes_view_declares_a_resident_pool_over_its_stack() {
             left: content.x,
             width: content.width - strip.width,
             height: content.height,
-            window: 0,
             kind: PoolKind::Grid,
             dim: 0,
             resident: true,
@@ -5919,7 +5921,6 @@ fn the_modal_preview_is_pooled_and_retired() {
         left: preview.x,
         width: preview.width,
         height: preview.height,
-        window: 0,
         kind: PoolKind::Grid,
         dim: 0,
         resident: false,
@@ -6089,7 +6090,6 @@ fn file_finder_list_is_pooled_and_retired() {
         left: list.x,
         width: list.width,
         height: list.height,
-        window: 0,
         kind: PoolKind::Grid,
         dim: 0,
         resident: false,
@@ -6251,7 +6251,6 @@ fn a_pixel_finder_list_fills_a_resident_pool_with_nudged_runs() {
                 left: list.x,
                 width: list.width,
                 height: list.height,
-                window: 0,
                 kind: PoolKind::Grid,
                 dim: 0,
                 resident: true,
@@ -6339,7 +6338,6 @@ fn a_pixel_palette_list_fills_a_resident_pool() {
                 left: list.x,
                 width: list.width,
                 height: list.height,
-                window: 0,
                 kind: PoolKind::Grid,
                 dim: 0,
                 resident: true,
@@ -6695,7 +6693,6 @@ fn a_modal_preview_declares_a_scaled_resident_pool() {
         left: preview.x,
         width: preview.width,
         height: preview.height,
-        window: 0,
         kind: PoolKind::Scaled {
             scale: 154,
             rows,
@@ -6736,7 +6733,6 @@ fn an_older_terminal_keeps_the_grid_preview_pool() {
             left: preview.x,
             width: preview.width,
             height: preview.height,
-            window: 0,
             kind: PoolKind::Grid,
             dim: 0,
             resident: false,
@@ -7010,7 +7006,6 @@ fn code_search_list_is_pooled_and_retired() {
         left: list.x,
         width: list.width,
         height: list.height,
-        window: 0,
         kind: PoolKind::Grid,
         dim: 0,
         resident: false,
@@ -7143,7 +7138,6 @@ fn symbol_finder_list_is_pooled_and_retired() {
         left: list.x,
         width: list.width,
         height: list.height,
-        window: 0,
         kind: PoolKind::Grid,
         dim: 0,
         resident: false,
@@ -7349,7 +7343,6 @@ fn finder_pool_region_spans_the_full_window_over_the_band() {
         left: list.x,
         width: list.width,
         height: list.height,
-        window: 0,
         kind: PoolKind::Grid,
         dim: 0,
         resident: false,
@@ -7392,7 +7385,6 @@ fn palette_list_is_pooled_and_retired() {
         left: list.x,
         width: list.width,
         height: list.height,
-        window: 0,
         kind: PoolKind::Grid,
         dim: 0,
         resident: false,
@@ -7442,7 +7434,6 @@ fn palette_arg_list_is_pooled_and_retired() {
         left: list.x,
         width: list.width,
         height: list.height,
-        window: 0,
         kind: PoolKind::Grid,
         dim: 0,
         resident: false,
@@ -7623,7 +7614,6 @@ fn palette_filter_to_arg_flip_repools() {
         left: arg_list.x,
         width: arg_list.width,
         height: arg_list.height,
-        window: 0,
         kind: PoolKind::Grid,
         dim: 0,
         resident: false,
@@ -7789,7 +7779,6 @@ fn a_pixel_history_declares_a_pointer_region_with_no_page() {
         left: body.x,
         width: body.width,
         height: body.height,
-        window: 0,
         kind: PoolKind::Grid,
         dim: 0,
         resident: false,
@@ -7947,7 +7936,6 @@ fn declared_pointer(pool: u32, area: Rect) -> [Vec<command::Command>; 2] {
         left: area.x,
         width: area.width,
         height: area.height,
-        window: 0,
         kind: PoolKind::Grid,
         dim: 0,
         resident: false,
@@ -8007,7 +7995,6 @@ fn the_tray_declares_its_pointer_region() {
         left: 47,
         width: 33,
         height: 2,
-        window: 0,
         kind: PoolKind::Grid,
         dim: 0,
         resident: false,
@@ -8080,7 +8067,6 @@ fn the_job_list_declares_its_pointer_region() {
         left: 3,
         width: 74,
         height: 1,
-        window: 0,
         kind: PoolKind::Grid,
         dim: 0,
         resident: false,
@@ -8185,7 +8171,6 @@ fn arg_list_pointer(
         left: list.x,
         width: list.width,
         height: list.height,
-        window: 0,
         kind: PoolKind::Grid,
         dim: 0,
         resident: false,
@@ -8237,7 +8222,6 @@ fn completion_popup_is_pooled_and_retired() {
         left: layout.inner.x,
         width: layout.inner.width,
         height: layout.inner.height,
-        window: 0,
         kind: PoolKind::Grid,
         dim: 0,
         resident: false,
@@ -8280,7 +8264,6 @@ fn help_list_and_detail_are_pooled_and_retired() {
         left: layout.list.x,
         width: layout.list.width,
         height: layout.list.height,
-        window: 0,
         kind: PoolKind::Grid,
         dim: 0,
         resident: false,
@@ -8292,7 +8275,6 @@ fn help_list_and_detail_are_pooled_and_retired() {
         left: layout.detail.x,
         width: layout.detail.width,
         height: layout.detail.height,
-        window: 0,
         kind: PoolKind::Grid,
         dim: 0,
         resident: false,
@@ -8391,7 +8373,6 @@ fn commits_list_is_pooled_and_retired() {
         left: list.x,
         width: list.width,
         height: list.height,
-        window: 0,
         kind: PoolKind::Grid,
         dim: 0,
         resident: false,

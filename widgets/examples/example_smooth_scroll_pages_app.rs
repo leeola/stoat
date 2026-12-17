@@ -136,7 +136,6 @@ impl Pool {
                 left,
                 width,
                 height,
-                window: 0,
                 kind: PoolKind::Grid,
                 dim: 0,
                 resident: false,

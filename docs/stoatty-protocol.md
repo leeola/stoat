@@ -288,6 +288,10 @@ first 25 bytes and places the page on the region's first cell, so state an
 inset only to a terminal at version 42 or later. A terminal at version 42 or
 later drops a shorter head.
 
+Bytes 12 to 15 of the `pool_region` head are reserved. A program writes zero
+there and a terminal ignores them. A pool draws on the screen whose stream
+declares it, the primary's or an Extended Window's.
+
 From protocol version 43, a `scrim` frame carries an 8-byte argument: an rgb
 color, an alpha out of 255, a u16 top row, and an i16 top px, each big-endian.
 The terminal lays the color at that alpha over the surface from `top_px`

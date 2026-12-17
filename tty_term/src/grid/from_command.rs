@@ -151,7 +151,6 @@ pub(crate) fn fill_polyline(slot: &mut Polyline, command: &PolylineCommand, seq:
 pub(crate) fn pool_region_from_command(command: PoolRegionCommand) -> PoolRegion {
     PoolRegion {
         pool: command.pool,
-        window: command.window,
         top: command.top,
         left: command.left,
         width: command.width,

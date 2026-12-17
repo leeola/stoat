@@ -1750,7 +1750,6 @@ mod tests {
             left: 0,
             width: 4,
             height: 8,
-            window: 0,
             kind: PoolKind::Grid,
             dim: 0,
             resident,
@@ -1760,7 +1759,6 @@ mod tests {
             id: 1,
             region: PoolRegion {
                 pool: 1,
-                window: 0,
                 top: 0,
                 left: 0,
                 width: 4,
@@ -2155,7 +2153,6 @@ mod tests {
             left: 0,
             width: 20,
             height: 10,
-            window: 0,
             kind: PoolKind::Scaled {
                 scale: 154,
                 rows: 16,
@@ -2205,7 +2202,6 @@ mod tests {
             left: 3,
             width: 4,
             height: 5,
-            window: 0,
             kind: PoolKind::Grid,
             dim: 0,
             resident: false,
@@ -2284,7 +2280,6 @@ mod tests {
             id,
             region: PoolRegion {
                 pool: id,
-                window: 0,
                 top: 0,
                 left,
                 width: 20,
@@ -2497,7 +2492,6 @@ mod tests {
             in_region,
             region: PoolRegion {
                 pool: 1,
-                window: 0,
                 top: 0,
                 left: 0,
                 width: 80,

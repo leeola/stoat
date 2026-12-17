@@ -2180,18 +2180,15 @@ impl GridInset {
     }
 }
 
-/// One smooth-scroll surface's declared rectangle, and which pool and window
-/// it belongs to.
+/// One smooth-scroll surface's declared rectangle, and which pool it belongs
+/// to.
 ///
 /// The pool's content lives in a [`PagePool`] rather than in the grid cells, so
-/// this is where the renderer places and clips that content. [`Self::window`]
-/// is `0` for the primary grid, where the coordinates are grid-absolute, and a
-/// nonzero `N` binds the pool to aux window `N`, where they are relative to
-/// that window's own grid.
+/// this is where the renderer places and clips that content. The coordinates
+/// are absolute on the grid of the terminal whose stream declared the pool.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct PoolRegion {
     pub pool: u32,
-    pub window: u32,
     pub top: u16,
     pub left: u16,
     pub width: u16,

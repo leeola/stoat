@@ -2168,7 +2168,8 @@ pub(crate) fn update_cell_pixels(
     terminal.set_display_scale((scale_factor * 1000.0).round() as u32);
 }
 
-/// Record where `layout` hangs the primary window's last row in the terminal.
+/// Record where `layout` hangs its surface's last row in the terminal that
+/// draws there.
 ///
 /// A surface whose height is not a whole number of cells hangs its last row
 /// from the bottom edge, over the row above it. A terminal pane's region ends
@@ -4995,7 +4996,6 @@ mod tests {
 
         let host_region = PoolRegion {
             pool: 1,
-            window: 0,
             top: 0,
             left: 0,
             width: 4,
@@ -5067,7 +5067,6 @@ mod tests {
             left: 0,
             width: 4,
             height: 4,
-            window: 0,
             kind: PoolKind::Grid,
             dim: 0,
             resident: false,
@@ -5389,7 +5388,6 @@ mod tests {
                 id: 1,
                 region: PoolRegion {
                     pool: 1,
-                    window: 0,
                     top: 1,
                     left: 2,
                     width: 4,
@@ -5436,7 +5434,6 @@ mod tests {
             id: 1,
             region: PoolRegion {
                 pool: 1,
-                window: 0,
                 top: 1,
                 left: 2,
                 width: 4,
@@ -5490,7 +5487,6 @@ mod tests {
                 id: 1,
                 region: PoolRegion {
                     pool: 1,
-                    window: 0,
                     top: 4,
                     left: 10,
                     width: 20,
@@ -5543,7 +5539,6 @@ mod tests {
         let started = |inset, [cw, ch]: [f32; 2], scale| {
             let region = PoolRegion {
                 pool: 1,
-                window: 0,
                 top: 4,
                 left: 10,
                 width: 20,
@@ -5610,7 +5605,6 @@ mod tests {
             left: 0,
             width: 4,
             height: 4,
-            window: 0,
             kind: PoolKind::Terminal,
             dim: 0,
             resident: true,
@@ -5645,7 +5639,6 @@ mod tests {
             left: 0,
             width: 4,
             height: 2,
-            window: 0,
             kind: PoolKind::Terminal,
             dim,
             resident: true,
@@ -5681,7 +5674,6 @@ mod tests {
                 left: 0,
                 width: 4,
                 height,
-                window: 0,
                 kind: PoolKind::Grid,
                 dim: 0,
                 resident: false,
@@ -6626,7 +6618,6 @@ mod tests {
             id,
             region: PoolRegion {
                 pool: id,
-                window: 0,
                 top: 2,
                 left: 10,
                 width: 40,
@@ -6674,7 +6665,6 @@ mod tests {
             id,
             region: PoolRegion {
                 pool: id,
-                window: 0,
                 top,
                 left,
                 width,

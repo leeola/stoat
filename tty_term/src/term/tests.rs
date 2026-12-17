@@ -2902,26 +2902,6 @@ fn a_resize_mid_fill_discards_the_page_instead_of_painting_it_live() {
     );
 }
 
-/// The main viewport does not set the size of an aux window's pool, so its
-/// page in flight lands whole across a resize.
-#[test]
-fn a_resize_mid_fill_keeps_a_window_pools_page() {
-    let mut terminal = Terminal::new(4, 8, Theme::default());
-    declare_window_pool(&mut terminal, 2, 3);
-
-    terminal.advance(&encode_fill(&FillCommand { pool: 2, index: 0 }));
-    terminal.advance(b"pa");
-    terminal.resize(4, 10);
-    terminal.advance(b"ge");
-    terminal.advance(&encode_fill_end());
-
-    assert_eq!(
-        row_texts(pool_page(&terminal, 2, 0)),
-        vec!["page".to_owned(), String::new()],
-        "the page in flight lands whole on the window's pool",
-    );
-}
-
 /// A bar frame sets a grid bar with its corner radius and mask, an occluding
 /// one keeps its flag, and a hatched one keeps its hatch color.
 #[test]
@@ -4221,7 +4201,6 @@ fn declare_pool(terminal: &mut Terminal, id: u32, rows: u16, cols: u16) {
         left: 0,
         width: cols,
         height: rows,
-        window: 0,
         kind: PoolKind::Grid,
         dim: 0,
         resident: false,
@@ -4237,33 +4216,19 @@ fn pool_page(terminal: &Terminal, id: u32, index: u64) -> &Grid {
         .expect("page buffered")
 }
 
-fn declare_window_pool(terminal: &mut Terminal, id: u32, window: u32) {
+/// Declare grid pool `id` over a 2 by 4 region at the origin.
+fn declare_grid_pool(terminal: &mut Terminal, id: u32) {
     terminal.advance(&encode_pool_region(&PoolRegionCommand {
         pool: id,
         top: 0,
         left: 0,
         width: 4,
         height: 2,
-        window,
         kind: PoolKind::Grid,
         dim: 0,
         resident: false,
         inset: [0, 0],
     }));
-}
-
-#[test]
-fn window_bound_pool_is_excluded_from_the_primary_composite() {
-    let mut terminal = Terminal::new(4, 8, Theme::default());
-    declare_pool(&mut terminal, 1, 2, 4);
-    declare_window_pool(&mut terminal, 2, 3);
-
-    let primary: Vec<u32> = terminal.pools().iter().map(|view| view.id).collect();
-    assert_eq!(
-        primary,
-        vec![1],
-        "the aux pool stays out of the primary list"
-    );
 }
 
 /// Declare terminal-kind pool `id` over a `rows` by `cols` region at the origin,
@@ -4275,7 +4240,6 @@ fn declare_terminal_pool(terminal: &mut Terminal, id: u32, rows: u16, cols: u16,
         left: 0,
         width: cols,
         height: rows,
-        window: 0,
         kind: PoolKind::Terminal,
         dim,
         resident: true,
@@ -4322,8 +4286,7 @@ fn a_terminal_pool_sizes_its_pages_at_the_terminal_cell_size() {
 /// so its 24th row hangs from y 447. A terminal pool over the 23 rows above it
 /// spans 447 pixels, which hold 27 terminal rows of 16 where the uniform pitch
 /// fits 28. An anchor that arrives after the declare re-sizes the pool in place,
-/// and the pool reads as changed. The anchor places the primary window's rows
-/// only, so the same pool in an aux window keeps the uniform pitch.
+/// and the pool reads as changed.
 #[test]
 fn a_terminal_pool_fits_above_the_anchored_last_row() {
     let cell_sized = || {
@@ -4336,19 +4299,6 @@ fn a_terminal_pool_fits_above_the_anchored_last_row() {
     let mut anchored_first = cell_sized();
     anchored_first.set_row_anchor(447, 23);
     declare_terminal_pool(&mut anchored_first, 1, 23, 40, 0);
-    anchored_first.advance(&encode_pool_region(&PoolRegionCommand {
-        pool: 2,
-        top: 0,
-        left: 0,
-        width: 40,
-        height: 23,
-        window: 1,
-        kind: PoolKind::Terminal,
-        dim: 0,
-        resident: true,
-        inset: [0, 0],
-    }));
-    let aux = anchored_first.pools.get(&2).map(|pool| pool.grid);
 
     let mut declared_first = cell_sized();
     declare_terminal_pool(&mut declared_first, 1, 23, 40, 0);
@@ -4360,20 +4310,17 @@ fn a_terminal_pool_fits_above_the_anchored_last_row() {
     assert_eq!(
         (
             pool_grids(&mut anchored_first, 1),
-            aux,
             uniform,
             pool_grids(&mut declared_first, 1),
             after == before,
         ),
         (
             ((27, 50), (27, 50), [50, 0]),
-            Some((28, 50)),
             ((28, 50), (28, 50), [50, 0]),
             ((27, 50), (27, 50), [50, 0]),
             false,
         ),
-        "the primary pool holds the rows above the last row, whichever arrives first, \
-         and the aux pool keeps the uniform pitch",
+        "the pool should hold the rows above the last row, whichever arrives first",
     );
 }
 
@@ -4640,7 +4587,6 @@ fn declare_scaled_pool(terminal: &mut Terminal, id: u32, rows: u16, cols: u16, g
         left: 0,
         width: cols,
         height: rows,
-        window: 0,
         kind: PoolKind::Scaled {
             scale: 154,
             rows: grid.0,
@@ -5052,7 +4998,6 @@ fn a_pool_region_keeps_its_inset() {
         left: 0,
         width: 8,
         height: 2,
-        window: 0,
         kind: PoolKind::Grid,
         dim: 0,
         resident: false,
@@ -5212,8 +5157,8 @@ fn a_row_patch_paints_its_page_and_spares_the_live_grid() {
     );
 }
 
-/// Paint `text` into page `index` of pool 2, which is declared against
-/// window 3, and report the pool version it produced.
+/// Paint `text` into page `index` of pool 2 and report the pool version it
+/// produced.
 fn refill(terminal: &mut Terminal, index: u64, text: &[u8]) -> u64 {
     let mut stream = encode_fill(&FillCommand { pool: 2, index });
     stream.extend_from_slice(text);
@@ -5228,7 +5173,7 @@ fn refill(terminal: &mut Terminal, index: u64, text: &[u8]) -> u64 {
 #[test]
 fn an_identical_refill_keeps_the_version() {
     let mut terminal = Terminal::new(4, 8, Theme::default());
-    declare_window_pool(&mut terminal, 2, 3);
+    declare_grid_pool(&mut terminal, 2);
 
     let first = refill(&mut terminal, 0, b"hi");
     let again = refill(&mut terminal, 0, b"hi");
@@ -5278,7 +5223,7 @@ fn page_run_texts(terminal: &Terminal, index: u64) -> Vec<String> {
 #[test]
 fn a_decorations_only_fill_keeps_the_cells_and_replaces_the_runs() {
     let mut terminal = Terminal::new(4, 8, Theme::default());
-    declare_window_pool(&mut terminal, 2, 3);
+    declare_grid_pool(&mut terminal, 2);
     let mut stream = encode_fill(&FillCommand { pool: 2, index: 0 });
     stream.extend_from_slice(b"hi");
     stream.extend(encode_text_run(&page_run("1")));
@@ -5297,7 +5242,7 @@ fn a_decorations_only_fill_keeps_the_cells_and_replaces_the_runs() {
 #[test]
 fn an_identical_decorations_only_fill_keeps_the_version() {
     let mut terminal = Terminal::new(4, 8, Theme::default());
-    declare_window_pool(&mut terminal, 2, 3);
+    declare_grid_pool(&mut terminal, 2);
     refill(&mut terminal, 0, b"hi");
 
     let first = redecorate(&mut terminal, 0, &["2"], b"");
@@ -5309,7 +5254,7 @@ fn an_identical_decorations_only_fill_keeps_the_version() {
 #[test]
 fn a_decorations_only_fill_for_an_unbuffered_page_is_dropped() {
     let mut terminal = Terminal::new(4, 8, Theme::default());
-    declare_window_pool(&mut terminal, 2, 3);
+    declare_grid_pool(&mut terminal, 2);
     let filled = refill(&mut terminal, 0, b"hi");
 
     let version = redecorate(&mut terminal, 3, &["2"], b"");
@@ -5323,7 +5268,7 @@ fn a_decorations_only_fill_for_an_unbuffered_page_is_dropped() {
 #[test]
 fn a_decorations_only_fill_replaces_the_page_icons() {
     let mut terminal = Terminal::new(4, 8, Theme::default());
-    declare_window_pool(&mut terminal, 2, 3);
+    declare_grid_pool(&mut terminal, 2);
     let filled = refill(&mut terminal, 0, b"hi");
 
     let mut stream = Vec::new();
@@ -5348,7 +5293,7 @@ fn a_decorations_only_fill_replaces_the_page_icons() {
 #[test]
 fn a_window_stamp_moves_only_when_its_page_draws_something_else() {
     let mut terminal = Terminal::new(4, 8, Theme::default());
-    declare_window_pool(&mut terminal, 2, 3);
+    declare_grid_pool(&mut terminal, 2);
     let stamp = |terminal: &Terminal| terminal.pool_window_stamp(2, 0, 1);
     assert_eq!(stamp(&terminal), None, "page 0 unbuffered");
 
@@ -5373,7 +5318,7 @@ fn a_window_stamp_moves_only_when_its_page_draws_something_else() {
 fn vt_inside_a_decorations_only_fill_paints_nothing() {
     let mut terminal = Terminal::new(4, 8, Theme::default());
     let mut grid = Grid::new(4, 8);
-    declare_window_pool(&mut terminal, 2, 3);
+    declare_grid_pool(&mut terminal, 2);
     refill(&mut terminal, 0, b"hi");
 
     redecorate(&mut terminal, 0, &[], b"xy");
@@ -5396,7 +5341,7 @@ fn vt_inside_a_decorations_only_fill_paints_nothing() {
 #[test]
 fn a_refill_that_paints_something_else_moves_the_version() {
     let mut terminal = Terminal::new(4, 8, Theme::default());
-    declare_window_pool(&mut terminal, 2, 3);
+    declare_grid_pool(&mut terminal, 2);
 
     let first = refill(&mut terminal, 0, b"hi");
     let second = refill(&mut terminal, 0, b"ho");
@@ -5407,7 +5352,7 @@ fn a_refill_that_paints_something_else_moves_the_version() {
 #[test]
 fn a_slot_taking_another_page_moves_the_version_however_it_looks() {
     let mut terminal = Terminal::new(4, 8, Theme::default());
-    declare_window_pool(&mut terminal, 2, 3);
+    declare_grid_pool(&mut terminal, 2);
 
     let first = refill(&mut terminal, 0, b"hi");
     // A page a whole capacity along shares page 0's slot, so this lands the
@@ -6359,7 +6304,6 @@ fn a_pool_declared_after_its_drop_takes_a_new_serial() {
         left: 0,
         width: 8,
         height: 4,
-        window: 0,
         kind: PoolKind::Grid,
         dim: 0,
         resident: false,
@@ -6570,7 +6514,6 @@ fn a_pool_region_past_the_viewport_is_clamped() {
         left: 0,
         width: u16::MAX,
         height: u16::MAX,
-        window: 0,
         kind: PoolKind::Grid,
         dim: 0,
         resident: false,
@@ -6598,9 +6541,9 @@ fn a_pool_region_past_the_viewport_is_clamped() {
 /// A slot outlives the geometry its last page was painted at, so a fill
 /// clamped smaller than the slot leaves the rest of it holding that page.
 ///
-/// A pool on a detached window keeps its pages across a viewport resize,
-/// which is what makes the two sizes disagree. The fill that lands next is
-/// clamped to the shrunken viewport and paints a corner of the slot.
+/// A terminal pool keeps its pages across a viewport resize, which is what
+/// makes the two sizes disagree. The fill that lands next is clamped to the
+/// shrunken viewport and paints a corner of the slot.
 #[test]
 fn a_page_smaller_than_its_slot_shows_none_of_the_page_before_it() {
     let mut terminal = Terminal::new(16, 16, Theme::default());
@@ -6610,8 +6553,7 @@ fn a_page_smaller_than_its_slot_shows_none_of_the_page_before_it() {
         left: 0,
         width: 16,
         height: 16,
-        window: 1,
-        kind: PoolKind::Grid,
+        kind: PoolKind::Terminal,
         dim: 0,
         resident: false,
         inset: [0, 0],
@@ -6661,7 +6603,6 @@ fn a_fill_is_clamped_when_a_resize_shrinks_the_viewport_under_it() {
         left: 0,
         width: 64,
         height: 64,
-        window: 0,
         kind: PoolKind::Grid,
         dim: 0,
         resident: false,
@@ -6691,7 +6632,6 @@ fn project_pool_composes_into_the_declared_pool_region() {
         left: 0,
         width: 3,
         height: 2,
-        window: 0,
         kind: PoolKind::Grid,
         dim: 0,
         resident: false,
@@ -8032,7 +7972,6 @@ fn a_graphics_frame_applies_during_a_page_fill() {
     let mut terminal = Terminal::new(4, 8, Theme::default());
     terminal.advance(&encode_pool_region(&PoolRegionCommand {
         pool: 1,
-        window: 0,
         left: 0,
         top: 0,
         width: 8,
