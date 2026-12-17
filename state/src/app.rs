@@ -5917,14 +5917,14 @@ impl Stoat {
         }
     }
 
-    /// Move focus to `at`, and switch to its tab when the tab is parked.
-    /// Returns whether focus moved.
+    /// Move focus to `at` in the window that shows it.
     ///
-    /// A pane of an Extended Window's layout takes the focus in that window,
-    /// and the window comes to the front.
+    /// A place in a parked tab switches to that tab first. A move that
+    /// changes window raises the window that takes the focus.
     ///
-    /// Returns `false` for the place focus already sits, a closed pane, a
-    /// dropped dock, or a tab or a window that is gone.
+    /// Returns whether focus moved. The answer is `false` for the place focus
+    /// already sits, a closed pane, a dropped dock, a tab that is gone, or a
+    /// window that is gone.
     pub(crate) fn focus_location(&mut self, at: ViewLocation) -> bool {
         match at {
             ViewLocation::Dock(id) => {
@@ -5935,25 +5935,27 @@ impl Stoat {
                 ws.focus = FocusTarget::Dock(id);
                 true
             },
-            ViewLocation::Pane { tab, pane } if tab == self.active_workspace().active_tab => {
-                let ws = self.active_workspace_mut();
-                if pane == ws.panes.focus() || !ws.panes.selectable_pane_ids().contains(&pane) {
-                    return false;
-                }
-                ws.panes.set_focus(pane);
-                ws.focus = FocusTarget::SplitPane;
-                true
-            },
             ViewLocation::Pane { tab, pane } => {
-                let parked_holds_pane = self
-                    .active_workspace()
-                    .tabs
-                    .get(tab)
-                    .and_then(|t| t.parked.as_ref())
+                let ws = self.active_workspace();
+                let holds = ws
+                    .tab_tree(tab)
                     .is_some_and(|tree| tree.selectable_pane_ids().contains(&pane));
-                if !parked_holds_pane || !self.active_workspace_mut().switch_tab(tab) {
+                if !holds {
                     return false;
                 }
+                if tab == ws.active_tab {
+                    return self.focus_pane(PaneRef {
+                        window: MAIN_WINDOW,
+                        pane,
+                    });
+                }
+
+                // The main layout is seated first, so the tab switch and the
+                // layout pass act on main's trees.
+                let crossed = self.windows.focused != MAIN_WINDOW;
+                self.focus_window(MAIN_WINDOW);
+                self.active_workspace_mut().switch_tab(tab);
+
                 // A parked tree keeps zero-sized rects, so a layout pass fits it
                 // to the screen before focus moves into it.
                 let size = self.layout_size();
@@ -5961,6 +5963,10 @@ impl Stoat {
                 ws.layout(size);
                 ws.panes.set_focus(pane);
                 ws.focus = FocusTarget::SplitPane;
+
+                if crossed {
+                    self.raise_window(MAIN_WINDOW);
+                }
                 true
             },
             ViewLocation::Window { window, pane } => {

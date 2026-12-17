@@ -30,6 +30,12 @@ use stoat_scheduler::Executor;
 use stoatty_protocol::command::Command;
 use tokio::sync::mpsc::{self, UnboundedReceiver};
 
+/// Where a reveal leaves the focus.
+///
+/// The fields are whether the focus moved, the focused window, the active
+/// tab, the seat, the seated layout's focus, and the windows raised.
+type Landing = (bool, WindowId, usize, LayoutSlot, PaneId, Vec<u32>);
+
 /// A closed buffer's parses ran on the pool, so its release asks the run
 /// loop to return the pages their trees held.
 #[test]
@@ -186,6 +192,89 @@ fn revealing_a_window_pane_from_its_dock_hands_the_pane_the_keys() {
     );
 }
 
+/// A place in a parked tab of the main window is reached from an Extended
+/// Window. The focus moves to main, main switches to the tab, and main is
+/// raised.
+#[test]
+fn a_place_in_a_parked_tab_is_reached_from_another_window() {
+    let (mut h, left, pane) = tab_zero_and_left(true);
+    h.stoat.focus_window(left);
+
+    assert_eq!(
+        reveal_in_tab_zero(&mut h, pane),
+        (
+            true,
+            MAIN_WINDOW,
+            0,
+            LayoutSlot::Main,
+            pane,
+            vec![MAIN_WINDOW.0]
+        )
+    );
+}
+
+/// A place in the main window's active tab is reached from an Extended
+/// Window, whose layout is the seated one while it holds the focus.
+#[test]
+fn a_place_in_the_active_tab_is_reached_from_another_window() {
+    let (mut h, left, pane) = tab_zero_and_left(false);
+    h.stoat.focus_window(left);
+
+    assert_eq!(
+        reveal_in_tab_zero(&mut h, pane),
+        (
+            true,
+            MAIN_WINDOW,
+            0,
+            LayoutSlot::Main,
+            pane,
+            vec![MAIN_WINDOW.0]
+        )
+    );
+}
+
+/// A place in a parked tab reached from the main window switches the tab
+/// and raises no window, since the focus stays in main.
+#[test]
+fn a_place_in_a_parked_tab_reached_from_main_raises_nothing() {
+    let (mut h, _, pane) = tab_zero_and_left(true);
+
+    assert_eq!(
+        reveal_in_tab_zero(&mut h, pane),
+        (true, MAIN_WINDOW, 0, LayoutSlot::Main, pane, vec![])
+    );
+}
+
+/// A pane of a tab that is gone, a pane no tab holds, and the pane the focus
+/// already sits on are not revealed, and the focus stays where it is.
+#[test]
+fn a_tab_place_that_is_gone_or_holds_the_focus_is_not_revealed() {
+    let (mut h, _, pane) = tab_zero_and_left(false);
+    let focused = h.stoat.active_workspace().panes.focus();
+
+    let refused = [
+        ViewLocation::Pane { tab: 5, pane },
+        ViewLocation::Pane {
+            tab: 0,
+            pane: PaneId::default(),
+        },
+        ViewLocation::Pane {
+            tab: 0,
+            pane: focused,
+        },
+    ]
+    .map(|at| h.stoat.reveal_location(at));
+
+    assert_eq!(
+        (
+            refused,
+            h.stoat.windows.focused,
+            h.stoat.active_workspace().panes.focus()
+        ),
+        ([false; 3], MAIN_WINDOW, focused)
+    );
+}
+
 /// Open window `w2` at 80 by 24, show a run in its one pane, and give the
 /// focus back to the main window. Returns `w2`, the run's view and its pane.
 fn a_run_in_w2(h: &mut TestHarness) -> (WindowId, View, PaneId) {
@@ -209,6 +298,47 @@ fn window_raises(rx: &mut UnboundedReceiver<Vec<u8>>) -> Vec<u32> {
             _ => None,
         })
         .collect()
+}
+
+/// An 80 by 24 harness whose main tab 0 holds two split panes, with window
+/// `left` open and the focus in main.
+///
+/// When `parked`, a second tab opens first, so tab 0 is parked. Answers the
+/// harness, `left`, and the tab 0 pane without the focus, so a reveal of it
+/// moves the tab's focus.
+fn tab_zero_and_left(parked: bool) -> (TestHarness, WindowId, PaneId) {
+    let mut h = TestHarness::with_size(80, 24);
+    h.type_action("SplitRight()");
+    let pane = {
+        let panes = &h.stoat.active_workspace().panes;
+        panes
+            .split_pane_ids()
+            .into_iter()
+            .find(|&id| id != panes.focus())
+            .expect("a pane without the focus")
+    };
+    if parked {
+        dispatch(&mut h.stoat, &NewTab);
+    }
+    let left = h.open_window("left", 40, 10);
+    (h, left, pane)
+}
+
+/// Reveal tab 0's `pane` and read where the focus lands.
+fn reveal_in_tab_zero(h: &mut TestHarness, pane: PaneId) -> Landing {
+    let (tx, mut rx) = mpsc::unbounded_channel::<Vec<u8>>();
+    h.stoat.set_apc_tx(tx);
+    let moved = h.stoat.reveal_location(ViewLocation::Pane { tab: 0, pane });
+
+    let ws = h.stoat.active_workspace();
+    (
+        moved,
+        h.stoat.windows.focused,
+        ws.active_tab,
+        ws.seat.clone(),
+        ws.panes.focus(),
+        window_raises(&mut rx),
+    )
 }
 
 /// Insert a session with a fake PTY into `ws`, newer than every session
