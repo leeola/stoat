@@ -6,7 +6,7 @@ use stoat::{
     pane::{DockVisibility, View},
     term_session::TermId,
     test_fixture::{action_handlers_terminal::args, fake_term_session, with_extended_windows},
-    window::MAIN_WINDOW_NAME,
+    window::{MAIN_WINDOW, MAIN_WINDOW_NAME},
 };
 use stoat_action::SplitNewRight;
 
@@ -308,13 +308,12 @@ fn a_shell_another_tab_shows_spawns_a_fresh_one() {
 #[test]
 fn a_shell_a_window_shows_spawns_a_fresh_one() {
     refuses_a_shell_shown_elsewhere(|stoat, hidden| {
+        let w = stoat.windows.open("w2".to_owned());
+        stoat.focus_window(w);
         let ws = stoat.active_workspace_mut();
-        let side = ws.panes.split(stoat::pane::Axis::Vertical);
-        ws.panes.pane_mut(side).view = View::Terminal(hidden);
-        assert!(
-            ws.panes.detach(side, 1),
-            "the side pane leaves for a window"
-        );
+        let pane = ws.panes.focus();
+        ws.panes.pane_mut(pane).view = View::Terminal(hidden);
+        stoat.focus_window(MAIN_WINDOW);
     });
 }
 

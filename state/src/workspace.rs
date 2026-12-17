@@ -1584,18 +1584,12 @@ impl Workspace {
                 .any(|state| state.covered == Some(View::Editor(editor_id)))
     }
 
-    /// Whether a pane in any tab, split, floating, or detached into a window, or
-    /// a dock shows `term_id`.
+    /// Whether a split or floating pane of any tab or window layout, or a dock,
+    /// shows `term_id`.
     pub fn term_shown(&self, term_id: TermId) -> bool {
         let shows =
             |view: &View| matches!(view, View::Terminal(t) | View::Agent(t) if *t == term_id);
-        let in_tree = |tree: &PaneTree| {
-            tree.shown_panes().any(|(_, pane)| shows(&pane.view))
-                || tree
-                    .windowed_panes()
-                    .into_iter()
-                    .any(|(id, _)| shows(&tree.pane(id).view))
-        };
+        let in_tree = |tree: &PaneTree| tree.shown_panes().any(|(_, pane)| shows(&pane.view));
         self.pane_trees().any(in_tree) || self.docks.values().any(|dock| shows(&dock.view))
     }
 
@@ -1616,18 +1610,12 @@ impl Workspace {
     /// The search reads the seated layout first, then each parked tab's tree
     /// with the active tab's first, then the parked layouts of Extended
     /// Windows in name order, then the docks. A tree's split panes come first,
-    /// then its floats, then its detached panes.
+    /// then its floats.
     fn locate(&self, shows: impl Fn(&View) -> bool) -> Option<ViewLocation> {
         let in_tree = |tree: &PaneTree| {
             tree.shown_panes()
                 .find(|(_, pane)| shows(&pane.view))
                 .map(|(id, _)| id)
-                .or_else(|| {
-                    tree.windowed_panes()
-                        .into_iter()
-                        .map(|(id, _)| id)
-                        .find(|id| shows(&tree.pane(*id).view))
-                })
         };
         if let Some(pane) = in_tree(&self.panes) {
             return Some(match &self.seat {

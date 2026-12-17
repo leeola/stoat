@@ -426,8 +426,8 @@ pub struct PaneTree {
     next_index: u32,
     #[serde(skip)]
     stack: Vec<(NodeId, Rect)>,
-    /// The most recent split pane to hold focus, so focus can return to the split
-    /// layout after leaving a detached pane's window. Transient, resolved through
+    /// The most recent split pane to hold focus, the split pane focus returns
+    /// to when a float closes. Transient, resolved through
     /// [`Self::last_split_focus`] which falls back when it goes stale.
     #[serde(skip)]
     last_split_focus: PaneId,
@@ -606,17 +606,16 @@ impl PaneTree {
                 let entry = self.floats.remove(at);
                 self.floats.push(entry);
             }
-            // Remember the split-layout focus so it can be restored after focus
-            // leaves a detached pane. A windowed pane is not a valid return point.
+            // A float holds no leaf, so it is not a place the split focus returns to.
             if self.leaf_node(id).is_some() {
                 self.last_split_focus = id;
             }
         }
     }
 
-    /// The split pane focus should return to when it leaves a detached pane's
-    /// window, the last split pane focused when it is still live, otherwise the
-    /// first split pane. `None` only when no split pane exists.
+    /// The split pane focus returns to when a float closes, the last split pane
+    /// focused when it is still live, otherwise the first split pane. `None`
+    /// only when no split pane exists.
     pub fn last_split_focus(&self) -> Option<PaneId> {
         if self.leaf_node(self.last_split_focus).is_some() {
             Some(self.last_split_focus)
@@ -925,34 +924,6 @@ impl PaneTree {
         Some(vacated)
     }
 
-    /// Detaches the pane into stoatty aux window `window`, keeping it in the
-    /// slotmap outside the split tree. Returns `false` when it is the last split
-    /// pane or has no tree node.
-    ///
-    /// Only the pane's placement and its standing in the tree change. Its backing
-    /// view state is untouched, so a later [`Self::attach`] restores it. Focus
-    /// moves as [`Self::close`] moves it, so the tree keeps a valid focus. The
-    /// caller may then refocus the detached pane.
-    pub fn detach(&mut self, id: PaneId, window: u32) -> bool {
-        if self.split_pane_count() <= 1 {
-            return false;
-        }
-
-        let Some(node_id) = self.leaf_node(id) else {
-            return false;
-        };
-
-        if self.focus == id {
-            let next = self.focus_after(id);
-            self.set_focus(next);
-        }
-
-        self.detach_node(node_id);
-        self.panes[id].placement = Placement::Window(window);
-        self.recalculate();
-        true
-    }
-
     /// Lifts split pane `id` out of the tree onto a Float Plate of `size` at
     /// the top of the stack, focused. Returns `false` when it is the last split
     /// pane or has no tree node.
@@ -1014,7 +985,7 @@ impl PaneTree {
         id
     }
 
-    /// Reattaches windowed or floating pane `id` into the split tree as a leaf
+    /// Reattaches floating pane `id` into the split tree as a leaf
     /// beside the current split focus, resetting its placement to
     /// [`Placement::Split`] and focusing it.
     ///
@@ -1229,17 +1200,6 @@ impl PaneTree {
         }
     }
 
-    /// Whether any pane is detached into its own window.
-    ///
-    /// [`Self::windowed_panes`] answers this too, but it sorts the matches into
-    /// two vectors on the way, which a caller only asking whether the set is
-    /// empty pays on every frame for an answer that is almost always no.
-    pub fn has_windowed_panes(&self) -> bool {
-        self.panes
-            .iter()
-            .any(|(_, pane)| matches!(pane.placement, Placement::Window(_)))
-    }
-
     /// Collect the ids of every leaf pane. Convenience for iteration that needs
     /// mutable access to panes (via [`Self::pane_mut`]) without holding a
     /// borrow of `self` across the loop.
@@ -1260,23 +1220,6 @@ impl PaneTree {
     /// the restore that filters each jumplist.
     pub(crate) fn all_panes_mut(&mut self) -> impl Iterator<Item = (PaneId, &mut Pane)> {
         self.panes.iter_mut()
-    }
-
-    /// Every detached pane paired with the aux window it renders into, ordered by
-    /// [`Pane::index`] so window assignment is stable across calls.
-    pub fn windowed_panes(&self) -> Vec<(PaneId, u32)> {
-        let mut out: Vec<(PaneId, u32, u32)> = self
-            .panes
-            .iter()
-            .filter_map(|(id, pane)| match pane.placement {
-                Placement::Window(window) => Some((id, window, pane.index)),
-                _ => None,
-            })
-            .collect();
-        out.sort_by_key(|&(_, _, index)| index);
-        out.into_iter()
-            .map(|(id, window, _)| (id, window))
-            .collect()
     }
 
     /// Whether `id` is a floating pane.
@@ -1324,13 +1267,11 @@ impl PaneTree {
     }
 
     /// The panes numeric selection and pane-ID badges address, split panes in
-    /// traversal order first, then floats in [`Self::float_ids`] order, then
-    /// detached panes in [`Self::windowed_panes`] order. This ordering is the
-    /// badge digit sequence.
+    /// traversal order first, then floats in [`Self::float_ids`] order. This
+    /// ordering is the badge digit sequence.
     pub fn selectable_pane_ids(&self) -> Vec<PaneId> {
         let mut ids = self.split_pane_ids();
         ids.extend(self.float_ids());
-        ids.extend(self.windowed_panes().into_iter().map(|(id, _)| id));
         ids
     }
 
@@ -1603,7 +1544,7 @@ impl PaneTree {
     }
 
     /// The tree node holding leaf pane `id`, or `None` when the pane has no node
-    /// (a windowed pane, or an unknown id).
+    /// (a float, or an unknown id).
     fn leaf_node(&self, id: PaneId) -> Option<NodeId> {
         self.nodes
             .iter()
@@ -1615,10 +1556,10 @@ impl PaneTree {
 
     /// The focused pane when it is a live split leaf, otherwise any split pane.
     ///
-    /// Detaching leaves focus on a windowed pane that has no tree node, so
-    /// operations anchored on the focus resolve through this to act on a real
-    /// leaf rather than panicking. There is always at least one split pane, since
-    /// [`Self::detach`] refuses to windowize the last one.
+    /// A float holds the focus with no tree node, so operations anchored on the
+    /// focus resolve through this to act on a real leaf. There is always at
+    /// least one split pane, since [`Self::float`] and [`Self::take`] refuse
+    /// the last one.
     pub(crate) fn focus_anchor(&self) -> PaneId {
         if self.leaf_node(self.focus).is_some() {
             self.focus
@@ -2237,7 +2178,7 @@ mod tests {
         assert_eq!(tree.pane(a).area, area());
     }
 
-    /// A closed or detached split hands focus back to the pane it was split
+    /// A closed or taken split hands focus back to the pane it was split
     /// from, and to the next pane once that pane is gone. The split of the
     /// last pane lands last, so the next pane would wrap to the first.
     #[test]
@@ -2252,15 +2193,15 @@ mod tests {
 
         let (mut closed, [_, closed_opener, closed_last]) = three();
         closed.close(closed_last);
-        let (mut detached, [_, detached_opener, detached_last]) = three();
-        detached.detach(detached_last, 1);
+        let (mut taken, [_, taken_opener, taken_last]) = three();
+        taken.take(taken_last);
         let (mut orphaned, [first, gone, orphan]) = three();
         orphaned.close(gone);
         orphaned.close(orphan);
 
         assert_eq!(
-            [closed.focus(), detached.focus(), orphaned.focus()],
-            [closed_opener, detached_opener, first],
+            [closed.focus(), taken.focus(), orphaned.focus()],
+            [closed_opener, taken_opener, first],
         );
     }
 
@@ -2447,53 +2388,18 @@ mod tests {
         );
     }
 
+    /// The selection order takes the split panes, then the floats, whatever
+    /// their numbers.
     #[test]
-    fn detach_removes_leaf_keeps_pane() {
+    fn selectable_pane_ids_orders_split_then_floats() {
         let mut tree = PaneTree::new(area());
         let a = tree.focus();
         let b = tree.split(Axis::Vertical);
-
-        assert!(tree.detach(b, 1));
-        assert_eq!(tree.pane_count(), 2, "detached pane stays in the slotmap");
-        assert_eq!(tree.split_pane_ids(), vec![a], "its leaf leaves the tree");
-        assert_eq!(tree.pane(b).placement, Placement::Window(1));
-        assert_eq!(tree.focus(), a, "focus moves to the remaining split pane");
-    }
-
-    #[test]
-    fn attach_restores_at_focused_node() {
-        let mut tree = PaneTree::new(area());
-        let a = tree.focus();
-        let b = tree.split(Axis::Vertical);
-        tree.detach(b, 1);
-
-        tree.attach(b);
-        assert_eq!(tree.split_pane_ids().len(), 2);
-        assert_eq!(tree.pane(b).placement, Placement::Split);
-        assert!(tree.split_pane_ids().contains(&a));
-        assert_eq!(tree.focus(), b, "attach focuses the reattached pane");
-    }
-
-    #[test]
-    fn detach_last_split_pane_refuses() {
-        let mut tree = PaneTree::new(area());
-        let a = tree.focus();
-        assert!(!tree.detach(a, 1));
-        assert_eq!(tree.pane(a).placement, Placement::Split);
-    }
-
-    /// The selection order takes the split panes, then the floats, then the
-    /// windowed panes, whatever their numbers.
-    #[test]
-    fn selectable_pane_ids_orders_split_then_floats_then_windowed() {
-        let mut tree = PaneTree::new(area());
-        let a = tree.focus();
-        let b = tree.split(Axis::Vertical);
+        let float = tree.open_float(FloatSize::Medium);
+        tree.set_focus(b);
         let c = tree.split(Axis::Vertical);
 
-        assert!(tree.detach(c, 1));
-        let float = tree.open_float(FloatSize::Medium);
-        assert_eq!(tree.selectable_pane_ids(), vec![a, b, float, c]);
+        assert_eq!(tree.selectable_pane_ids(), vec![a, b, c, float]);
     }
 
     /// A floated pane leaves the split tree for the top of the stack, keeps the
