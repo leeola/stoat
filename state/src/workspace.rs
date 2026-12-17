@@ -1502,6 +1502,20 @@ impl Workspace {
         trees
     }
 
+    /// The pane trees a frame of this workspace paints.
+    ///
+    /// Every open window paints each frame, the main window its active tab's
+    /// tree and each Extended Window its layout, so this holds both whichever
+    /// layout is seated. A parked tab's tree stays hidden and is left out.
+    ///
+    /// A window layout counts whether or not its window is open, since a
+    /// workspace does not know which windows are.
+    pub fn on_screen_trees(&self) -> impl Iterator<Item = &PaneTree> {
+        self.tab_tree(self.active_tab)
+            .into_iter()
+            .chain(self.window_trees().into_values())
+    }
+
     /// The view of `tree` when it is one pane on a scratch buffer nobody used.
     ///
     /// That is the layout a window shows for a session that never used it.

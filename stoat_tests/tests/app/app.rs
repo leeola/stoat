@@ -5621,6 +5621,55 @@ fn a_retitle_on_a_hidden_terminal_marks_the_frame_dirty() {
     );
 }
 
+/// Every open window paints each frame, so output of a terminal that another
+/// window's layout shows marks the frame dirty.
+#[test]
+fn output_of_a_terminal_in_another_windows_layout_marks_the_frame_dirty() {
+    let mut h = stoat::test_harness::TestHarness::default();
+    let (agent_id, _) = park_a_terminal_in_the_w2_layout(&mut h, false);
+
+    let effect = h
+        .stoat
+        .handle_pty_notification(PtyNotification::TermOutput {
+            workspace: h.stoat.active_workspace,
+            agent_id,
+            data: b"hello".to_vec(),
+        });
+
+    assert_eq!(
+        (effect, h.stoat.pty_dirty),
+        (UpdateEffect::None, true),
+        "output that another window shows should mark the frame dirty",
+    );
+}
+
+/// The main window paints only the active tab's tree, so a run in a parked
+/// tab stays hidden while one in a window layout is on screen.
+#[test]
+fn a_run_in_a_window_layout_counts_as_visible_and_one_in_a_parked_tab_does_not() {
+    let mut h = stoat::test_harness::TestHarness::default();
+    let executor = h.stoat.executor.clone();
+    let parked_run = h.open_run();
+    h.stoat.active_workspace_mut().new_tab(&executor);
+    h.stoat
+        .active_workspace_mut()
+        .seat_layout(LayoutSlot::Window("w2".into()), &executor);
+    let window_run = h.open_run();
+    h.stoat
+        .active_workspace_mut()
+        .seat_layout(LayoutSlot::Main, &executor);
+
+    let ws = h.stoat.active_workspace();
+    assert_eq!(
+        [
+            Stoat::run_visible(ws, window_run),
+            Stoat::run_visible(ws, parked_run),
+        ],
+        [true, false],
+        "a window layout's run should be visible and a parked tab's should not",
+    );
+}
+
 /// Fills the pty channel the way the reader thread does, from a thread and
 /// against a visible pane.
 ///
