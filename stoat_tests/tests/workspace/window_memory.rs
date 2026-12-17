@@ -11,7 +11,7 @@ use stoat::{
     debounce::WINDOWS_SAVE_DEBOUNCE,
     event_loop,
     host::{FakeFs, FsHost},
-    pane::Axis,
+    pane::{Axis, View},
     ssh_session, test_fixture,
     test_harness::TestHarness,
     ui::{ApcBatch, StoattyPeer},
@@ -326,6 +326,25 @@ fn a_layout_whose_window_was_not_remembered_merges_after_the_reopen() {
         (names(&h), layouts(&h, active)),
         (vec!["main"], (vec![], 3)),
         "a layout whose window did not reopen should merge into main",
+    );
+}
+
+/// The reopen's settle merges a session's layouts for unopened windows and
+/// leaves the holder's global columns where they are, though the main
+/// window's column is kept under the main window's name.
+#[test]
+fn the_reopen_s_settle_leaves_the_global_columns() {
+    let (mut h, active) = restored(main_alone());
+    h.stoat
+        .add_global_pane(MAIN_WINDOW, View::Label("m".into()))
+        .expect("the main window is open");
+    let holder = h.stoat.global_holder.expect("a Global Pane has a holder");
+    start_under_stoatty(&mut h);
+
+    assert_eq!(
+        (layouts(&h, active), layouts(&h, holder)),
+        ((vec![], 3), (vec!["main".into()], 1)),
+        "the settle should merge the session's layouts and leave the global column",
     );
 }
 

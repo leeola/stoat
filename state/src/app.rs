@@ -3854,11 +3854,19 @@ impl Stoat {
     /// no window would show it. A layout saved under the main window's name
     /// merges too, because the main window shows only the main layout.
     ///
+    /// A call for the holder of Global Panes changes nothing.
+    ///
     /// See also:
     /// - [`Workspace::merge_window_layout`] for where the merged panes land.
     /// - [`Self::window_layouts_settled`], which a restore checks first, since the start's reopen
     ///   may be about to open a window.
     pub fn merge_unopened_window_layouts(&mut self, workspace: WorkspaceId) {
+        // The holder's layouts are global columns, which never merge into a
+        // session layout.
+        if Some(workspace) == self.global_holder {
+            return;
+        }
+
         let executor = self.executor.clone();
         let Some(ws) = self.workspaces.get_mut(workspace) else {
             return;
@@ -4084,6 +4092,9 @@ impl Stoat {
     /// in the closed window. The main window is seated when `id` was, and the
     /// window's surface goes with it.
     ///
+    /// The window's Global Panes move to the bottom of the main window's
+    /// column in their order, and no session layout takes them.
+    ///
     /// Returns `false` and changes nothing for the main window, which never
     /// closes, and for an id the registry does not hold. A terminal that was
     /// replaced holds no window to close, so its windows are forgotten this
@@ -4106,9 +4117,10 @@ impl Stoat {
         // The merge reads each workspace's seat to tell whether the closing
         // layout held the focus, so it runs before the focus move seats main.
         let executor = self.executor.clone();
-        for ws in self.workspaces.values_mut() {
+        for ws in self.workspaces.values_mut().filter(|ws| !ws.global_holder) {
             ws.merge_window_layout(&name, &executor);
         }
+        self.move_global_column_to_main(&name);
 
         if self.windows.focused == id {
             self.focus_window(MAIN_WINDOW);

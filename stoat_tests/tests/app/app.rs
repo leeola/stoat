@@ -22023,3 +22023,100 @@ fn a_global_pane_of_an_unknown_window_is_refused() {
         "an unknown window should be refused",
     );
 }
+
+/// A closing window's Global Panes move to the bottom of the main window's
+/// column in their order, and no session layout takes them.
+///
+/// Each moved pane takes a fresh index from the main window's column, so its
+/// pool id never meets one that column already paints. A window with no Global
+/// Pane closes without creating the holder.
+#[test]
+fn closing_a_window_moves_its_global_panes_to_the_main_column() {
+    let mut h = stoat::test_harness::TestHarness::with_size(80, 24);
+    let plain = h.open_window("plain", 40, 10);
+    let w = h.open_window("dash", 80, 24);
+    h.stoat.close_window(plain);
+    let holder_after_plain = h.stoat.global_holder;
+    for (window, label) in [(MAIN_WINDOW, "m"), (w, "a"), (w, "b")] {
+        h.stoat
+            .add_global_pane(window, View::Label(label.into()))
+            .expect("the window is open");
+    }
+
+    let closed = h.stoat.close_window(w);
+
+    let base = stoat::pool_state::GLOBAL_PANE_INDEX_BASE;
+    assert_eq!(
+        (
+            holder_after_plain,
+            closed,
+            global_column_panes(&h.stoat, MAIN_WINDOW),
+            global_column_names(&h.stoat),
+        ),
+        (
+            None,
+            true,
+            vec![
+                (View::Label("m".into()), base),
+                (View::Label("a".into()), base + 1),
+                (View::Label("b".into()), base + 2),
+            ],
+            vec![MAIN_WINDOW_NAME.to_owned()],
+        ),
+        "the closed window's Global Panes should move to the main window's column",
+    );
+}
+
+/// A rename rekeys the window's global column, so the column follows its
+/// window.
+#[test]
+fn renaming_a_window_keeps_its_global_column() {
+    let mut h = stoat::test_harness::TestHarness::with_size(80, 24);
+    let w = h.open_window("w2", 40, 10);
+    h.stoat
+        .add_global_pane(w, View::Label("a".into()))
+        .expect("w2 is open");
+    h.stoat.focus_window(w);
+
+    let message = window_name_outcome(&mut h, "dash");
+
+    assert_eq!(
+        (
+            message,
+            global_column_names(&h.stoat),
+            global_column_panes(&h.stoat, w),
+        ),
+        (
+            None,
+            vec!["dash".to_owned()],
+            vec![(
+                View::Label("a".into()),
+                stoat::pool_state::GLOBAL_PANE_INDEX_BASE
+            )],
+        ),
+        "the global column should follow its window's name",
+    );
+}
+
+/// The view and index of each pane in `window`'s global column, top to
+/// bottom, and none for a window with no column.
+fn global_column_panes(stoat: &Stoat, window: WindowId) -> Vec<(View, u32)> {
+    let Some(column) = stoat.global_column(window) else {
+        return Vec::new();
+    };
+    column
+        .split_pane_ids()
+        .into_iter()
+        .map(|id| (column.pane(id).view.clone(), column.pane(id).index))
+        .collect()
+}
+
+/// The window names the holder of Global Panes keeps a column under.
+fn global_column_names(stoat: &Stoat) -> Vec<String> {
+    let holder = stoat.global_holder.expect("a Global Pane has a holder");
+    stoat.workspaces[holder]
+        .window_layouts
+        .keys()
+        .cloned()
+        .collect()
+}

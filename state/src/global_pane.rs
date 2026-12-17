@@ -11,7 +11,7 @@ use crate::{
     app::Stoat,
     pane::{Axis, PaneId, PaneTree, View},
     pool_state::GLOBAL_PANE_INDEX_BASE,
-    window::WindowId,
+    window::{MAIN_WINDOW, WindowId},
     workspace::{LayoutSlot, Workspace, WorkspaceId},
 };
 
@@ -109,5 +109,27 @@ impl Stoat {
             layouts.remove(&name);
         }
         Some(view)
+    }
+
+    /// Move the column of the window `name` to the bottom of the main window's
+    /// column, keeping its order.
+    ///
+    /// A closing window's Global Panes go there, since a pane the user pinned
+    /// to a window outlives the window and the main window never closes. Each
+    /// pane takes a fresh index from the main window's column, so its pool id
+    /// never meets one that column already paints. A name that holds no column
+    /// moves nothing.
+    pub(crate) fn move_global_column_to_main(&mut self, name: &str) {
+        let Some(holder) = self.global_holder else {
+            return;
+        };
+        let Some(tree) = self.workspaces[holder].window_layouts.remove(name) else {
+            return;
+        };
+
+        let (panes, _) = tree.into_panes();
+        for pane in panes {
+            self.add_global_pane(MAIN_WINDOW, pane.view);
+        }
     }
 }
