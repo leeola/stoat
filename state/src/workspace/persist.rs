@@ -32,7 +32,7 @@ use crate::{
     search_state::{LastSearch, SearchDirection},
     ssh::RemoteTarget,
     table::{TABLE_CLOSED, TableSource},
-    workspace::{Tab, Workspace, WorkspaceUid, diff::DiffBase},
+    workspace::{LayoutSlot, Tab, Workspace, WorkspaceUid, diff::DiffBase},
 };
 use serde::{Deserialize, Serialize};
 use slotmap::SlotMap;
@@ -610,8 +610,12 @@ impl Workspace {
     /// Rehydrate editors against the already-restored buffers, remap pane and
     /// dock editor views to the fresh editor ids, and set the workspace fields.
     ///
+    /// Each saved window layout installs under its window name, and the slot
+    /// seated before the install is seated again with its restored layout.
+    ///
     /// Requires `self.buffers` to already hold the restored registry.
     fn install_restored_parts(&mut self, state: WorkspaceStateV1, executor: &Executor) {
+        let seat = self.seat.clone();
         let redraw = self.redraw_notify.clone();
         let mut editors: SlotMap<EditorId, EditorState> = SlotMap::with_key();
         let mut editor_id_map: HashMap<EditorId, EditorId> = HashMap::new();
@@ -642,13 +646,20 @@ impl Workspace {
         for tree in parked.iter_mut().flatten() {
             rehydrate_tree(tree, &editor_id_map);
         }
+        let mut windows = state.windows;
+        for tree in windows.values_mut() {
+            rehydrate_tree(tree, &editor_id_map);
+        }
 
         // A save keeps only the buffers a pane holds or the user dirtied, so a
         // jump into any other buffer names one this restore did not bring back.
         // A history entry for one rides into every later save unless it goes
         // here, since no id is ever issued again. A jump into a drifted buffer
         // names an offset in text that is gone.
-        for tree in std::iter::once(&mut panes).chain(parked.iter_mut().flatten()) {
+        for tree in std::iter::once(&mut panes)
+            .chain(parked.iter_mut().flatten())
+            .chain(windows.values_mut())
+        {
             for (_, pane) in tree.all_panes_mut() {
                 pane.jumplist.retain_buffers(|buffer_id| {
                     self.buffers.get(buffer_id).is_some() && !drifted.contains(&buffer_id)
@@ -670,6 +681,8 @@ impl Workspace {
         };
 
         self.panes = panes;
+        self.window_layouts = windows;
+        self.seat = LayoutSlot::Main;
         self.docks = docks;
         self.focus = focus;
         self.editors = editors;
@@ -778,6 +791,11 @@ impl Workspace {
             self.active_tab = 0;
             self.last_tab = None;
         }
+
+        // The restored workspace is built seated on main. A window whose layout
+        // was seated when the restore landed takes its restored layout, or one
+        // scratch pane.
+        self.seat_layout(seat, executor);
     }
 }
 
@@ -1298,6 +1316,21 @@ mod tests {
         id
     }
 
+    /// Points the focused pane of the seated layout at an editor over the file
+    /// at `path`, opening it with placeholder text when no buffer holds it.
+    fn show_file(ws: &mut Workspace, path: &str, exec: &Executor) -> BufferId {
+        let (id, buffer) = ws.buffers.open(Path::new(path), "text\n");
+        let editor = ws.editors.insert(EditorState::new(
+            id,
+            buffer,
+            exec.clone(),
+            crate::test_notify(),
+        ));
+        let focus = ws.panes.focus();
+        ws.panes.pane_mut(focus).view = View::Editor(editor);
+        id
+    }
+
     /// A save that serializes later must still record the workspace as it was
     /// when the snapshot was taken.
     ///
@@ -1463,6 +1496,21 @@ mod tests {
             View::Editor(id) => Some(id),
             _ => None,
         }
+    }
+
+    /// The path of the file each split pane of `tree` shows in an editor, in
+    /// traversal order, or `None` for a pane that shows no such editor.
+    fn layout_paths(ws: &Workspace, tree: &PaneTree) -> Vec<Option<PathBuf>> {
+        tree.split_panes()
+            .map(|(_, pane)| match pane.view {
+                View::Editor(id) => ws
+                    .editors
+                    .get(id)
+                    .and_then(|editor| ws.buffers.path_for(editor.buffer_id))
+                    .map(Path::to_path_buf),
+                _ => None,
+            })
+            .collect()
     }
 
     /// Asserting the tab count alone would pass against a restore that dropped
@@ -2105,6 +2153,17 @@ mod tests {
         );
     }
 
+    /// Opens `path` with a history long enough that a save writes it compacted.
+    fn open_compacted(ws: &mut Workspace, path: &Path) -> BufferId {
+        let (id, buffer) = ws.buffers.open(path, "abcdefghij\n");
+        let mut guard = buffer.write().expect("buffer poisoned");
+        for _ in 0..crate::buffer::OPS_COMPACT_THRESHOLD {
+            let end = guard.rope().len();
+            guard.edit(end..end, "x");
+        }
+        id
+    }
+
     /// A single-cursor jump at `offset` in buffer `id`, anchored the way a live
     /// jump is.
     fn jump_at(buffers: &BufferRegistry, id: BufferId, offset: usize) -> JumpEntry {
@@ -2283,14 +2342,7 @@ mod tests {
         let exec = executor();
 
         let mut ws = new_laid_out_workspace(ws_dir.clone(), &exec);
-        let (id, buffer) = ws.buffers.open(&ws_dir.join("long.txt"), "abcdefghij\n");
-        {
-            let mut guard = buffer.write().expect("buffer poisoned");
-            for _ in 0..OPS_COMPACT_THRESHOLD {
-                let end = guard.rope().len();
-                guard.edit(end..end, "x");
-            }
-        }
+        let id = open_compacted(&mut ws, &ws_dir.join("long.txt"));
 
         let first = ws.panes.focus();
         let entry = jump_at(&ws.buffers, id, 3);
@@ -2313,6 +2365,35 @@ mod tests {
             ),
             (vec![3], vec![OPS_COMPACT_THRESHOLD]),
             "each jump resolves where it stood live",
+        );
+    }
+
+    /// A jump in a window layout into a buffer saved compacted is re-anchored
+    /// as a tab's jump is. The window's pane shows the file, since a layout
+    /// that is one untouched scratch pane is not saved.
+    #[test]
+    fn a_compacted_buffer_keeps_a_jump_in_a_window_layout() {
+        use crate::buffer::OPS_COMPACT_THRESHOLD;
+
+        let fake = FakeFs::new();
+        let exec = executor();
+        let mut ws = new_laid_out_workspace(PathBuf::from("/test"), &exec);
+        let id = open_compacted(&mut ws, Path::new("/test/long.txt"));
+        ws.seat_layout(LayoutSlot::Window("left".into()), &exec);
+        show_file(&mut ws, "/test/long.txt", &exec);
+        let pane = ws.panes.focus();
+        let entry = jump_at(&ws.buffers, id, OPS_COMPACT_THRESHOLD);
+        ws.panes.pane_mut(pane).jumplist.push(entry, &ws.buffers);
+
+        let state_path = PathBuf::from("/test/state.ron");
+        ws.save_state(&state_path, &fake).unwrap();
+        let mut fresh = Workspace::new(PathBuf::from("/elsewhere"), &exec, crate::test_notify());
+        fresh.restore_state(&state_path, &fake, &exec).unwrap();
+
+        assert_eq!(
+            jump_offsets(&fresh, &fresh.window_layouts["left"].pane(pane).jumplist),
+            vec![OPS_COMPACT_THRESHOLD],
+            "a window layout's jump should resolve where it stood live",
         );
     }
 
@@ -2352,25 +2433,14 @@ mod tests {
     fn a_save_writes_each_window_layout_under_its_name_from_any_seat() {
         let exec = executor();
         let mut ws = new_laid_out_workspace(PathBuf::from("/win"), &exec);
-        let show = |ws: &mut Workspace, path: &str| {
-            let (id, buffer) = ws.buffers.open(Path::new(path), "text\n");
-            let editor = ws.editors.insert(EditorState::new(
-                id,
-                buffer,
-                exec.clone(),
-                crate::test_notify(),
-            ));
-            let focus = ws.panes.focus();
-            ws.panes.pane_mut(focus).view = View::Editor(editor);
-        };
         let shape = |state: &WorkspaceStateV1| {
             ron::ser::to_string(&(&state.panes, &state.tabs, &state.windows))
                 .expect("the layouts serialize")
         };
 
-        show(&mut ws, "/win/a.txt");
+        show_file(&mut ws, "/win/a.txt", &exec);
         ws.seat_layout(LayoutSlot::Window("left".into()), &exec);
-        show(&mut ws, "/win/b.txt");
+        show_file(&mut ws, "/win/b.txt", &exec);
         let under_left = ws.to_state();
         ws.seat_layout(LayoutSlot::Window("dash".into()), &exec);
         let under_dash = ws.to_state();
@@ -2410,6 +2480,125 @@ mod tests {
             ),
             (0, before.editors.len(), before.buffers.entries.len(), 1),
             "a save should leave out an untouched window layout with its editor and buffer",
+        );
+    }
+
+    /// Saves a workspace whose main layout shows `a.txt`, whose `left` layout
+    /// shows `b.txt` split beside `c.txt`, and whose untouched `dash` layout is
+    /// seated at the save, and returns the state file.
+    ///
+    /// `dash` is first seated before `left` is, so its unsaved editor leaves a
+    /// gap in the slotmap. The restored editors of `left` then take other ids,
+    /// and a layout that skipped the remap would point at the wrong files.
+    fn save_window_layouts(fake: &FakeFs, exec: &Executor) -> PathBuf {
+        let mut ws = new_laid_out_workspace(PathBuf::from("/win"), exec);
+        show_file(&mut ws, "/win/a.txt", exec);
+        ws.seat_layout(LayoutSlot::Window("dash".into()), exec);
+        ws.seat_layout(LayoutSlot::Window("left".into()), exec);
+        show_file(&mut ws, "/win/b.txt", exec);
+        ws.panes.split(Axis::Vertical);
+        show_file(&mut ws, "/win/c.txt", exec);
+        ws.seat_layout(LayoutSlot::Window("dash".into()), exec);
+
+        let state_path = PathBuf::from("/win/state.ron");
+        ws.save_state(&state_path, fake).expect("the state saves");
+        state_path
+    }
+
+    /// The files `a.txt`, `b.txt` and `c.txt` of [`save_window_layouts`], as
+    /// [`layout_paths`] reports them.
+    fn window_layout_files() -> [Option<PathBuf>; 3] {
+        ["a", "b", "c"].map(|name| Some(PathBuf::from(format!("/win/{name}.txt"))))
+    }
+
+    /// A restore installs each saved window layout under its window name with
+    /// its editors remapped, and leaves the main layout seated.
+    #[test]
+    fn round_trip_restores_each_window_layout_under_its_name() {
+        let fake = FakeFs::new();
+        let exec = executor();
+        let state_path = save_window_layouts(&fake, &exec);
+
+        let mut fresh = Workspace::new(PathBuf::from("/elsewhere"), &exec, crate::test_notify());
+        fresh.restore_state(&state_path, &fake, &exec).unwrap();
+
+        let [a, b, c] = window_layout_files();
+        let windows: Vec<(String, Vec<Option<PathBuf>>)> = fresh
+            .window_layouts
+            .iter()
+            .map(|(name, tree)| (name.clone(), layout_paths(&fresh, tree)))
+            .collect();
+        assert_eq!(
+            (
+                fresh.seat.clone(),
+                layout_paths(&fresh, &fresh.panes),
+                windows
+            ),
+            (
+                LayoutSlot::Main,
+                vec![a],
+                vec![("left".to_owned(), vec![b, c])]
+            ),
+            "a restore should install each used window layout under its name",
+        );
+    }
+
+    /// A restore that lands while a window's layout is seated seats that
+    /// window's restored layout, and the restored main layout parks in its tab.
+    #[test]
+    fn a_restore_under_a_window_seat_seats_that_windows_restored_layout() {
+        let fake = FakeFs::new();
+        let exec = executor();
+        let state_path = save_window_layouts(&fake, &exec);
+
+        let mut fresh = Workspace::new(PathBuf::from("/elsewhere"), &exec, crate::test_notify());
+        fresh.seat_layout(LayoutSlot::Window("left".into()), &exec);
+        fresh.restore_state(&state_path, &fake, &exec).unwrap();
+
+        let [a, b, c] = window_layout_files();
+        assert_eq!(
+            (
+                fresh.seat.clone(),
+                layout_paths(&fresh, &fresh.panes),
+                fresh.tabs[0]
+                    .parked
+                    .as_ref()
+                    .map(|tree| layout_paths(&fresh, tree)),
+                fresh.window_layouts.len(),
+            ),
+            (
+                LayoutSlot::Window("left".into()),
+                vec![b, c],
+                Some(vec![a]),
+                0
+            ),
+            "a restore should seat the restored layout of the window that was seated",
+        );
+    }
+
+    /// A restore drops a window pane's history entry for a buffer that left
+    /// with its session, as it does for a tab's pane.
+    #[test]
+    fn a_restore_drops_a_window_panes_history_of_unsaved_buffers() {
+        let fake = FakeFs::new();
+        let exec = executor();
+        let mut ws = new_laid_out_workspace(PathBuf::from("/win"), &exec);
+        ws.seat_layout(LayoutSlot::Window("left".into()), &exec);
+        let held = show_file(&mut ws, "/win/held.txt", &exec);
+        let (clean, _) = ws.buffers.open(Path::new("/win/clean.txt"), "clean\n");
+        let pane = ws.panes.focus();
+        ws.panes.pane_mut(pane).record_shown(held);
+        ws.panes.pane_mut(pane).record_shown(clean);
+
+        let state_path = PathBuf::from("/win/state.ron");
+        ws.save_state(&state_path, &fake).unwrap();
+        let mut fresh = Workspace::new(PathBuf::from("/elsewhere"), &exec, crate::test_notify());
+        fresh.restore_state(&state_path, &fake, &exec).unwrap();
+
+        assert_eq!(
+            fresh.window_layouts["left"].pane(pane).buffer_history,
+            [held],
+            "a window pane's history should keep only the buffers the restore brought back",
         );
     }
 
@@ -2467,6 +2656,29 @@ mod tests {
         assert_eq!(fresh.active_tab, 0);
         assert!(fresh.tabs[0].parked.is_none());
         assert_eq!(fresh.last_tab, None);
+    }
+
+    /// A file from before window layouts were saved lacks the field, so it has
+    /// to default rather than fail the parse, and restores no window layout.
+    #[test]
+    fn a_state_file_without_window_layouts_restores_none() {
+        let fake = FakeFs::new();
+        let exec = executor();
+        let ws = new_laid_out_workspace(PathBuf::from("/legacy"), &exec);
+        let state_path = PathBuf::from("/legacy/state.ron");
+        let body = ron::ser::to_string(&LegacyState::from(ws.to_state())).unwrap();
+        fake.write(&state_path, body.as_bytes()).unwrap();
+
+        let mut fresh = Workspace::new(PathBuf::from("/elsewhere"), &exec, crate::test_notify());
+        fresh
+            .restore_state(&state_path, &fake, &exec)
+            .expect("a legacy file still parses");
+
+        assert_eq!(
+            (body.contains("windows"), fresh.window_layouts.len()),
+            (false, 0),
+            "a file without window layouts should restore none",
+        );
     }
 
     /// A rebase saved with no pause was out in the stepper, so the restore

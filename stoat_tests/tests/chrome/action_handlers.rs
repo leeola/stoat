@@ -9,7 +9,8 @@ use stoat::{
     host::FsHost,
     multi_buffer::MultiBuffer,
     pane::{
-        DockPanel, DockSide, DockVisibility, FloatSize, FocusTarget, Pane, PaneId, Placement, View,
+        Axis, DockPanel, DockSide, DockVisibility, FloatSize, FocusTarget, Pane, PaneId, Placement,
+        View,
     },
     review_walk::{ReturnRef, ReviewWalk},
     selection::SelectionsCollection,
@@ -2107,6 +2108,34 @@ fn copy_workspace_duplicates_pane_layout() {
     assert_eq!(h.stoat.workspaces.len(), 2);
     let new_ws = h.stoat.active_workspace();
     assert_eq!(new_ws.panes.pane_count(), before_pane_count);
+}
+
+/// A copy installs through a restore, so it carries its source's layout for
+/// each window that the source used.
+#[test]
+fn copy_workspace_carries_its_window_layouts() {
+    let mut h = stoat::test_harness::TestHarness::default();
+    let w = h.open_window("w2", 40, 10);
+    h.stoat.focus_window(w);
+    h.stoat.active_workspace_mut().panes.split(Axis::Vertical);
+    h.stoat.focus_window(MAIN_WINDOW);
+
+    dispatch(&mut h.stoat, &stoat_action::CopyWorkspace);
+    h.settle();
+    h.stoat.drive_background();
+
+    let windows: Vec<(String, usize)> = h
+        .stoat
+        .active_workspace()
+        .window_trees()
+        .iter()
+        .map(|(name, tree)| ((*name).to_owned(), tree.pane_count()))
+        .collect();
+    assert_eq!(
+        (h.stoat.workspaces.len(), windows),
+        (2, vec![("w2".to_owned(), 2)]),
+        "a copy should carry the window layout its source used",
+    );
 }
 
 #[test]

@@ -7,6 +7,7 @@ use stoat::{
     term_session::TermId,
     test_fixture::{action_handlers_terminal::args, fake_term_session, with_extended_windows},
     window::{MAIN_WINDOW, MAIN_WINDOW_NAME},
+    workspace::LayoutSlot,
 };
 use stoat_action::SplitNewRight;
 
@@ -526,5 +527,38 @@ fn respawn_reaches_a_terminal_in_a_parked_tab() {
         ),
         (true, true, 1),
         "the parked pane names a fresh live session, the only one",
+    );
+}
+
+/// A restore brings a window's layout back parked under its name, so a dead
+/// terminal there gets a fresh session as one in a parked tab does.
+#[test]
+fn respawn_reaches_a_terminal_in_a_parked_window_layout() {
+    let mut h = stoat::test_harness::TestHarness::default();
+    let fake = Arc::new(stoat::host::FakeTerminalSession::new());
+    h.stoat.terminal_host = Arc::new(stoat::host::FakeTerminalHost::new(fake));
+    h.allow_host_swap();
+
+    let executor = h.stoat.executor.clone();
+    let ws = h.stoat.active_workspace_mut();
+    ws.seat_layout(LayoutSlot::Window("w2".into()), &executor);
+    let pane = ws.panes.focus();
+    ws.panes.pane_mut(pane).view = View::Terminal(TermId::default());
+    ws.seat_layout(LayoutSlot::Main, &executor);
+
+    respawn_terminal_panes(&mut h.stoat);
+
+    let ws = h.stoat.active_workspace();
+    let View::Terminal(id) = ws.window_layouts["w2"].pane(pane).view else {
+        panic!("the parked window's terminal pane stays a terminal");
+    };
+    assert_eq!(
+        (
+            id != TermId::default(),
+            ws.terms.contains_key(id),
+            ws.terms.len()
+        ),
+        (true, true, 1),
+        "the parked window's pane should hold a fresh live session, the only one",
     );
 }
