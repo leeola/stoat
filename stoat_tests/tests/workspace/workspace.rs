@@ -14,7 +14,8 @@ use stoat::{
     diff_changes::DiffChangesId,
     editor_state::EditorId,
     pane::{
-        Axis, DockId, DockPanel, DockSide, DockVisibility, FloatSize, FocusTarget, PaneId, View,
+        Axis, DockId, DockPanel, DockSide, DockVisibility, FloatSize, FocusTarget, PaneId,
+        PaneTree, View,
     },
     run::RunId,
     term_session::{TermId, ViewLocation},
@@ -615,6 +616,29 @@ fn a_tab_title_reads_the_parked_main_tree_under_a_window_seat() {
     assert_eq!(
         (main_seated.0.clone(), tab(ws)),
         ("lib.rs".to_owned(), main_seated)
+    );
+}
+
+/// A layout reads the same through its slot whether it is seated or parked,
+/// and a window never seated has no layout.
+#[test]
+fn layout_tree_reaches_a_layout_seated_or_parked() {
+    let mut h = TestHarness::with_size(80, 24);
+    let executor = h.stoat.executor.clone();
+    let ws = h.stoat.active_workspace_mut();
+    ws.panes.split(Axis::Vertical);
+    let main_focus = ws.panes.focus();
+    let shape = |tree: &PaneTree| (tree.focus(), tree.shown_pane_ids().len());
+
+    ws.seat_layout(w2(), &executor);
+
+    assert_eq!(
+        [
+            ws.layout_tree(&LayoutSlot::Main).map(shape),
+            ws.layout_tree(&w2()).map(shape),
+            ws.layout_tree(&LayoutSlot::Window("w9".into())).map(shape),
+        ],
+        [Some((main_focus, 2)), Some((ws.panes.focus(), 1)), None]
     );
 }
 

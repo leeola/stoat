@@ -956,6 +956,34 @@ fn a_dock_the_focus_leaves_for_another_window_ends_its_chord_mode() {
     assert_eq!(h.stoat.active_workspace().editors[editor].mode, "normal");
 }
 
+/// A split pane the focus leaves for another window ends its chord mode, in
+/// the main window and in an Extended Window alike, though the first pane of
+/// each window's layout carries the same id.
+#[test]
+fn a_split_pane_the_focus_leaves_for_another_window_ends_its_chord_mode() {
+    let (mut h, _rx, w) = harness_with_w2_and_main_channel();
+    let mut leave_in_a_chord_for = |to: WindowId| {
+        let editor = h
+            .stoat
+            .active_workspace()
+            .focused_editor()
+            .map(|(id, _)| id)
+            .expect("the focused window shows an editor");
+
+        h.stoat.set_focused_mode("space_pane_display".into());
+        stoat::event_loop::deliver_window_event(
+            &mut h.stoat,
+            WindowIpcEvent::Focused { window: to.0 },
+        );
+        h.stoat.active_workspace().editors[editor].mode.clone()
+    };
+
+    assert_eq!(
+        [leave_in_a_chord_for(w), leave_in_a_chord_for(MAIN_WINDOW)],
+        ["normal", "normal"]
+    );
+}
+
 /// A pointer event of `kind` from socket window `window` at cell `col`, `row`.
 fn pointer_from(window: u32, kind: MouseKind, col: u16, row: u16) -> WindowIpc {
     WindowIpc::Event(WindowIpcEvent::Mouse {
@@ -7818,6 +7846,35 @@ fn a_digit_pick_rests_the_editor_pane_it_left() {
         h.stoat.focused_mode(),
         "normal",
         "the badges stay gone when focus returns",
+    );
+}
+
+/// A focus move to another window rests the pane it left, though the first
+/// pane of each window's layout carries the same id.
+#[test]
+fn a_focus_move_to_another_window_rests_the_pane_it_left() {
+    let mut h = stoat::test_harness::TestHarness::default();
+    let w = h.open_window("left", 40, 10);
+    h.stoat.focus_window(MAIN_WINDOW);
+    let workspace = h.stoat.active_workspace;
+    let pane = h.stoat.active_workspace().panes.focus();
+    let rest = |stoat: &mut Stoat| {
+        stoat.rest_left_pane(workspace, MAIN_WINDOW, FocusTarget::SplitPane, pane);
+    };
+
+    h.stoat.set_focused_mode("space_pane_display".into());
+    rest(&mut h.stoat);
+    let stayed = h.stoat.focused_mode().to_string();
+
+    h.stoat.focus_window(w);
+    rest(&mut h.stoat);
+    h.stoat.focus_window(MAIN_WINDOW);
+    let left = h.stoat.focused_mode().to_string();
+
+    assert_eq!(
+        (stayed, left),
+        ("space_pane_display".to_string(), "normal".to_string()),
+        "the pane should rest once the focus leaves its window",
     );
 }
 

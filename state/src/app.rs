@@ -71,7 +71,7 @@ use crate::{
     theme_colors::{self, ResolvedChrome},
     theme_pool::{ThemePool, VscodeSource},
     ui::{ApcBatch, ApcSender, FrameBatchesHold, StoattyPeer},
-    window::{MAIN_WINDOW, WindowId, Windows},
+    window::{MAIN_WINDOW, Window, WindowId, Windows},
     workspace::{
         LayoutSlot, ParseRestyle, Workspace, WorkspaceId, WorkspaceUid,
         diff::PendingChangedFileJump,
@@ -5940,24 +5940,37 @@ impl Stoat {
     /// view with no excerpt holds its chord on the fallback mode, which ends
     /// the same way.
     ///
-    /// `workspace`, `focus`, and `pane` are the active workspace, its focus
-    /// target, and its focused split pane, all read before the event.
-    pub fn rest_left_pane(&mut self, workspace: WorkspaceId, focus: FocusTarget, pane: PaneId) {
-        if self.active_workspace == workspace {
+    /// `workspace`, `window`, `focus`, and `pane` are the active workspace, the
+    /// window that held the focus, its focus target, and its focused split
+    /// pane, all read before the event.
+    pub fn rest_left_pane(
+        &mut self,
+        workspace: WorkspaceId,
+        window: WindowId,
+        focus: FocusTarget,
+        pane: PaneId,
+    ) {
+        if self.active_workspace == workspace && self.windows.focused == window {
             let ws = self.active_workspace();
             if ws.focus == focus && (focus != FocusTarget::SplitPane || ws.panes.focus() == pane) {
                 return;
             }
         }
+        let Some(slot) = self.windows.get(window).map(Window::slot) else {
+            return;
+        };
         let Some(ws) = self.workspaces.get_mut(workspace) else {
             return;
         };
 
         let left = match focus {
-            FocusTarget::SplitPane => ws.panes.contains(pane).then(|| &ws.panes.pane(pane).view),
-            FocusTarget::Dock(id) => ws.docks.get(id).map(|dock| &dock.view),
+            FocusTarget::SplitPane => ws
+                .layout_tree(&slot)
+                .filter(|tree| tree.contains(pane))
+                .map(|tree| tree.pane(pane).view.clone()),
+            FocusTarget::Dock(id) => ws.docks.get(id).map(|dock| dock.view.clone()),
         };
-        let editor = match left {
+        let editor = match left.as_ref() {
             Some(View::Editor(id)) => Some(*id),
             Some(View::Run(id)) => ws.runs.get(*id).map(|run| run.input.editor_id),
             Some(View::Commits(id)) => {

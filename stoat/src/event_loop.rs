@@ -1103,11 +1103,12 @@ impl EventLoop for Stoat {
 
                 let before = self.focused_cursor_pos();
                 let workspace_before = self.active_workspace;
+                let window_before = self.windows.focused;
                 let focus_before = self.active_workspace().focus;
                 let pane_before = self.active_workspace().panes.focus();
                 let popup_before = self.pending_completion.is_some();
                 let effect = self.handle_key(key);
-                self.rest_left_pane(workspace_before, focus_before, pane_before);
+                self.rest_left_pane(workspace_before, window_before, focus_before, pane_before);
                 let cursor_moved = self.focused_cursor_pos() != before;
 
                 // A key the completion popup does not own accepts the selected
@@ -2521,10 +2522,11 @@ fn route_mouse(stoat: &mut Stoat, window: WindowId, mouse: MouseEvent) -> Update
 /// runs in.
 fn route_seated_mouse(stoat: &mut Stoat, mouse: MouseEvent) -> UpdateEffect {
     let workspace_before = stoat.active_workspace;
+    let window_before = stoat.windows.focused;
     let focus_before = stoat.active_workspace().focus;
     let pane_before = stoat.active_workspace().panes.focus();
     let effect = mouse::handle_mouse(stoat, mouse);
-    stoat.rest_left_pane(workspace_before, focus_before, pane_before);
+    stoat.rest_left_pane(workspace_before, window_before, focus_before, pane_before);
     effect
 }
 
@@ -2564,15 +2566,13 @@ fn move_window_focus(stoat: &mut Stoat, window: WindowId) -> bool {
         return false;
     }
     let workspace = stoat.active_workspace;
+    let from = stoat.windows.focused;
     let focus = stoat.active_workspace().focus;
     let pane = stoat.active_workspace().panes.focus();
     let menu_closed = action_handlers::table::dismiss_value_menu(stoat);
 
     stoat.focus_window(window);
-    // FIXME: `rest_left_pane` looks the pane up in the layout seated after the
-    // move, which holds another window's panes, so the pane the focus left is
-    // not reliably the one it rests.
-    stoat.rest_left_pane(workspace, focus, pane);
+    stoat.rest_left_pane(workspace, from, focus, pane);
     menu_closed
 }
 

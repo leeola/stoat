@@ -970,6 +970,21 @@ impl Workspace {
         }
     }
 
+    /// The layout of `slot`, whether it is seated or parked.
+    ///
+    /// The main slot answers its active tab's tree. A window this session has
+    /// not shown answers `None`, since its layout is made the first time the
+    /// window is seated.
+    pub fn layout_tree(&self, slot: &LayoutSlot) -> Option<&PaneTree> {
+        if *slot == self.seat {
+            return Some(&self.panes);
+        }
+        match slot {
+            LayoutSlot::Main => self.tabs[self.active_tab].parked.as_ref(),
+            LayoutSlot::Window(name) => self.window_layouts.get(name),
+        }
+    }
+
     /// The list the focused split pane shows, or `None` when focus sits on a
     /// dock or the focused pane shows something else.
     pub fn focused_commits_id(&self) -> Option<CommitListId> {
