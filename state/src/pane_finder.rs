@@ -3,6 +3,7 @@ use crate::{
     input_view::InputView,
     pane::{Pane, PaneTree, View},
     picker::{Preview, PreviewSource, TargetPicker},
+    window::{MAIN_WINDOW, Windows},
     workspace::Workspace,
 };
 use std::{path::PathBuf, sync::Arc};
@@ -12,9 +13,9 @@ use tokio::sync::Notify;
 /// A modal that lists every view the workspace holds, so the reader brings one
 /// back on screen by name.
 ///
-/// A view drops out of sight in a parked tab, in a dock, or behind the pane
-/// that covers it. Each row says what the view is and where it shows, and
-/// Enter takes the reader there.
+/// A view drops out of sight in a parked tab, in another window, in a dock,
+/// or behind the pane that covers it. Each row says what the view is and
+/// where it shows, and Enter takes the reader there.
 ///
 /// The finder owns its rows rather than reading the workspace while it is
 /// open. A view that closes after the open keeps its row, and Enter on that
@@ -78,9 +79,12 @@ pub struct PaneRow {
 }
 
 /// Where a listed view shows.
+#[derive(Clone)]
 pub enum PanePlace {
     /// A split or floating pane of the tab at this 0-based index.
     Tab(usize),
+    /// A split or floating pane of the Extended Window with this name.
+    Window(String),
     Dock,
     /// A buffer that no pane shows, or a terminal behind the pane that covers
     /// it.
@@ -88,11 +92,14 @@ pub enum PanePlace {
 }
 
 impl PanePlace {
-    /// The place as the place column shows it. Tabs count from 1, as
-    /// `GotoTab` counts them.
+    /// The place as the place column shows it.
+    ///
+    /// Tabs count from 1, as `GotoTab` counts them. A window reads as its
+    /// name.
     pub fn label(&self) -> String {
         match self {
             Self::Tab(index) => format!("tab {}", index + 1),
+            Self::Window(name) => name.clone(),
             Self::Dock => "dock".to_string(),
             Self::Hidden => "hidden".to_string(),
         }
@@ -113,17 +120,27 @@ pub enum PaneTarget {
 ///
 /// The buffers come first, in path order, under the buffer picker's rule for
 /// which buffers to list, so a buffer that no pane shows still has a row. The
-/// views follow in tab order from the first tab, with each tab's split panes,
-/// then its floats. The docks come next, and the terminals that panes cover
-/// come last.
+/// views follow. The main window's tabs come first, in order from the first
+/// tab, and then the layout of each Extended Window of `windows`, in Window
+/// order. Each layout lists its split panes, then its floats. The docks come
+/// next, and the terminals that panes cover come last.
 ///
 /// An editor lists through its buffer, so a scratch buffer with no path has
 /// no row. A label has no row either. A view that shows in two places lists
 /// once, at the first, so a covered copy of a terminal never hides the pane
 /// that shows it.
-pub fn rows(ws: &Workspace) -> Vec<PaneRow> {
-    let trees: Vec<(usize, &PaneTree)> = (0..ws.tabs.len())
-        .filter_map(|index| ws.tab_tree(index).map(|tree| (index, tree)))
+pub fn rows(ws: &Workspace, windows: &Windows) -> Vec<PaneRow> {
+    let trees: Vec<(PanePlace, &PaneTree)> = (0..ws.tabs.len())
+        .filter_map(|index| ws.tab_tree(index).map(|tree| (PanePlace::Tab(index), tree)))
+        .chain(
+            windows
+                .iter()
+                .filter(|window| window.id != MAIN_WINDOW)
+                .filter_map(|window| {
+                    ws.layout_tree(&window.slot())
+                        .map(|tree| (PanePlace::Window(window.name.clone()), tree))
+                }),
+        )
         .collect();
 
     let mut rows: Vec<PaneRow> = ws
@@ -135,7 +152,7 @@ pub fn rows(ws: &Workspace) -> Vec<PaneRow> {
             let place = trees
                 .iter()
                 .find(|(_, tree)| shows_buffer(ws, tree, id))
-                .map_or(PanePlace::Hidden, |(index, _)| PanePlace::Tab(*index));
+                .map_or(PanePlace::Hidden, |(place, _)| place.clone());
             Some(PaneRow {
                 kind: "buffer",
                 title: crate::paths::display_path(&path, &ws.git_root, usize::MAX),
@@ -145,13 +162,13 @@ pub fn rows(ws: &Workspace) -> Vec<PaneRow> {
         })
         .collect();
 
-    let shown = trees.iter().flat_map(|&(index, tree)| {
-        tree_panes(tree).map(move |pane| (PanePlace::Tab(index), &pane.view))
-    });
+    let shown = trees
+        .iter()
+        .flat_map(|(place, tree)| tree_panes(tree).map(move |pane| (place.clone(), &pane.view)));
     let docked = ws.docks.values().map(|dock| (PanePlace::Dock, &dock.view));
     let covered = trees
         .iter()
-        .flat_map(|&(_, tree)| tree_panes(tree))
+        .flat_map(|(_, tree)| tree_panes(tree))
         .filter_map(|pane| pane.prev_view.as_ref())
         .filter(|view| matches!(view, View::Terminal(_) | View::Agent(_)))
         .map(|view| (PanePlace::Hidden, view));

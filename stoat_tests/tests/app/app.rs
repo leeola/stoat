@@ -18909,6 +18909,29 @@ fn the_pane_finder_rows_show_kind_title_and_place() {
     );
 }
 
+/// A view in an Extended Window reads the window's name in the place column,
+/// since only the main window has tabs.
+#[test]
+fn the_pane_finder_place_column_reads_a_window_s_name() {
+    let mut h = stoat::test_harness::TestHarness::with_size(160, 40);
+    open_scratch_file(&mut h, "");
+    let w = h.open_window("left", 80, 20);
+    h.stoat.focus_window(w);
+    action_handlers::dispatch(&mut h.stoat, &stoat_action::Terminal);
+    h.stoat.focus_window(MAIN_WINDOW);
+    action_handlers::dispatch(&mut h.stoat, &stoat_action::OpenPaneFinder);
+
+    // An open window puts the frame on the stoatty path, where the composite
+    // frame draws the list's boxes over the row text, so the rows read from
+    // the raw grid.
+    let grid = h.stoat.render();
+    let rows = target_picker_rows(&h, ModalKind::PaneFinder);
+    assert_eq!(
+        [rows.y, rows.y + 1].map(|row| grid_row_words(&grid, rows, row)),
+        ["buffer buf.txt tab 1", "term term left"].map(String::from),
+    );
+}
+
 /// The boxes a fresh live frame draws over the first row of `rows`, and the
 /// box of a rounded selected row in the theme's select fill.
 fn first_row_boxes(
@@ -18931,9 +18954,14 @@ fn first_row_boxes(
 /// The words painted on `row` across the list `rows`, joined by single
 /// spaces, so a row reads the same at any column width.
 fn row_words(h: &stoat::test_harness::TestHarness, rows: Rect, row: u16) -> String {
-    let buf = h.rendered_buffer();
+    grid_row_words(h.rendered_buffer(), rows, row)
+}
+
+/// The words `grid` holds on `row` across the list `rows`, joined by single
+/// spaces.
+fn grid_row_words(grid: &Buffer, rows: Rect, row: u16) -> String {
     let text: String = (rows.x..rows.x + rows.width)
-        .map(|col| buf[(col, row)].symbol())
+        .map(|col| grid[(col, row)].symbol())
         .collect();
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }

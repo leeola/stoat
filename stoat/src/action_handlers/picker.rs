@@ -671,7 +671,7 @@ pub(crate) fn sync_walkthrough_picker(stoat: &mut Stoat) {
 /// The editor under the finder resets to normal mode, as the jumplist
 /// picker's does.
 pub(super) fn open_pane_finder(stoat: &mut Stoat) -> UpdateEffect {
-    let rows = crate::pane_finder::rows(stoat.active_workspace());
+    let rows = crate::pane_finder::rows(stoat.active_workspace(), &stoat.windows);
     if rows.is_empty() {
         stoat.set_status("no panes to list");
         return UpdateEffect::Redraw;
@@ -759,8 +759,8 @@ pub(super) fn pane_finder_close(stoat: &mut Stoat) -> UpdateEffect {
 /// A buffer opens in the focused pane, as the buffer picker opens one. A
 /// terminal or an agent takes focus where it shows, or comes into the focused
 /// pane from behind the pane that covers it. Any other view takes focus at the
-/// pane, tab, or dock that shows it, and a view closed since the finder opened
-/// reports it in the status line.
+/// pane, tab, window, or dock that shows it, and a view closed since the
+/// finder opened reports it in the status line.
 pub(super) fn pane_finder_select(stoat: &mut Stoat) -> UpdateEffect {
     let Some(mut finder) = stoat.pane_finder.take() else {
         return UpdateEffect::None;

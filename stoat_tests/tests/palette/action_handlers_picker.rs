@@ -10,6 +10,7 @@ use stoat::{
     run::Cmd,
     test_fixture::{diag, open_scratch_file, store_two_tours},
     test_harness::{TestHarness, editor, keys, stoat},
+    window::MAIN_WINDOW,
 };
 use stoat_action::{Action, MoveDown, SaveSelection};
 use stoat_text::Point;
@@ -353,6 +354,36 @@ fn enter_on_a_run_or_terminal_row_switches_to_the_tab_that_shows_it() {
             lands_on_its_tab(&stoat_action::Terminal, "term"),
         ],
         [(true, 0, true); 2],
+    );
+}
+
+/// A run and a terminal that only an Extended Window shows take the focus in
+/// that window, picked from a finder the main window opened.
+#[test]
+fn enter_on_a_row_of_another_window_focuses_the_view_there() {
+    let lands_in_its_window = |open: &dyn Action, query: &str| {
+        let mut h = TestHarness::default();
+        let w = h.open_window("left", 40, 10);
+        h.stoat.focus_window(w);
+        dispatch(&mut h.stoat, open);
+        let shown = focused_view(&h);
+        h.stoat.focus_window(MAIN_WINDOW);
+        dispatch(&mut h.stoat, &stoat_action::OpenPaneFinder);
+
+        h.type_text(query);
+        h.type_keys("enter");
+        (
+            h.stoat.pane_finder.is_none(),
+            h.stoat.windows.focused == w,
+            focused_view(&h) == shown,
+        )
+    };
+    assert_eq!(
+        [
+            lands_in_its_window(&stoat_action::OpenRun, "run"),
+            lands_in_its_window(&stoat_action::Terminal, "term"),
+        ],
+        [(true, true, true); 2],
     );
 }
 

@@ -271,8 +271,9 @@ define_action!(
     "Open a modal that lists every view the workspace holds, with where each \
      shows. The views are the open buffers, run panes, terminals, agent panes, \
      commits lists, changes views, and image panes. Enter opens a buffer in the \
-     focused pane, or moves focus to the pane, tab, or dock that shows the \
-     picked view. A hidden terminal goes into the focused pane. Esc cancels.",
+     focused pane, or moves focus to the pane, tab, window, or dock that shows \
+     the picked view, raising its window. A hidden terminal goes into the \
+     focused pane. Esc cancels.",
     ActionPriority::Normal,
     command_name = "panes"
 );
