@@ -965,7 +965,6 @@ on init {
 #   checkout       a review walk holds HEAD at a commit
 #   trail          the call-graph trail's phase, armed or path, absent with none
 #   panes          the number of split panes in the active tab
-#   detached       the focused pane is detached into its own window
 #   floating       the focused pane floats over the split layout
 #   floats         the number of floating panes in the active tab
 #   commit_draft   the focused pane shows the open commit message
@@ -2887,7 +2886,7 @@ on key {
             F -> OpenFileFinderVSplit();
         }
 
-        window_ipc && panes > 1 && !detached && !floating {
+        window_ipc && panes > 1 && !floating {
             d -> [DetachPane(), SetMode(normal)];
         }
 
@@ -2900,7 +2899,7 @@ on key {
             < -> [SendPanePrevWindow(), SetMode(normal)];
         }
 
-        panes > 1 && !detached && !floating {
+        panes > 1 && !floating {
             t -> [FloatToggle(), SetMode(normal)] "float";
             o -> [CloseOtherPanes(), SetMode(normal)];
             z -> [TogglePaneWiden(), SetMode(normal)];
@@ -2918,11 +2917,11 @@ on key {
             t -> [FloatToggle(), SetMode(normal)] "dock";
         }
 
-        (panes > 1 && !detached) || floating {
+        panes > 1 || floating {
             q -> [ClosePane(), SetMode(normal)];
         }
 
-        (panes > 1 || floats > 0) && !detached {
+        panes > 1 || floats > 0 {
             w -> [FocusNext(), SetMode(normal)];
         }
     }
@@ -2963,10 +2962,10 @@ on key {
         # The focus moves of `space a`, for the same reason and under the same
         # conditions, with Ctrl-w for its w. The chord ends first, so the pane
         # focus leaves is at rest.
-        (panes > 1 || floats > 0) && !detached {
+        panes > 1 || floats > 0 {
             Ctrl-w -> [SetMode(normal), FocusNext()];
         }
-        panes > 1 && !detached && !floating {
+        panes > 1 && !floating {
             h -> [SetMode(normal), FocusLeft()];
             Left -> [SetMode(normal), FocusLeft()];
             j -> [SetMode(normal), FocusDown()];
@@ -2994,7 +2993,7 @@ on key {
 
         t -> SetMode(prefix_tab);
 
-        panes > 1 && !detached && !floating {
+        panes > 1 && !floating {
             m -> SetMode(prefix_move);
         }
 
@@ -3048,7 +3047,7 @@ on key {
         Escape -> SetMode(normal);
         Ctrl-a -> SetMode(normal);
 
-        panes > 1 && !detached && !floating {
+        panes > 1 && !floating {
             h -> MovePaneLeft();
             Left -> MovePaneLeft();
             j -> MovePaneDown();
@@ -3079,7 +3078,7 @@ on key {
             r -> [SetMode(normal), SplitRight()];
         }
 
-        panes > 1 && !detached && !floating {
+        panes > 1 && !floating {
             h -> [SetMode(normal), FocusLeft()];
             Left -> [SetMode(normal), FocusLeft()];
             j -> [SetMode(normal), FocusDown()];
@@ -3091,11 +3090,11 @@ on key {
             f -> [SetMode(normal), TogglePaneWiden()];
         }
 
-        (panes > 1 || floats > 0) && !detached {
+        panes > 1 || floats > 0 {
             Tab -> [SetMode(normal), FocusNext()];
         }
 
-        (panes > 1 && !detached) || floating {
+        panes > 1 || floating {
             x -> [SetMode(normal), ClosePane()];
         }
     }

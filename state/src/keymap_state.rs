@@ -7,7 +7,7 @@ use crate::{
     editor_state::EditorState,
     keymap::{self, KeymapState, ResolvedAction, ResolvedArg, StateValue},
     lsp::{LspSymbolKind, registry::LspRegistry},
-    pane::{FocusTarget, Placement, View},
+    pane::{FocusTarget, View},
     rebase::RebasePause,
     table::{self, GridSpot, TableFocus, TableLayout, TableState},
     workspace::{self, Workspace},
@@ -30,7 +30,6 @@ pub const BUILTIN_FIELDS: &[&str] = &[
     "checkout",
     "trail",
     "panes",
-    "detached",
     "floating",
     "floats",
     "commit_draft",
@@ -125,8 +124,6 @@ pub struct Flags {
     pub(crate) table_join: bool,
     /// The number of split panes in the active tab of [`Workspace::panes`].
     pub(crate) panes: u32,
-    /// Whether the focused pane is detached into its own window.
-    pub(crate) detached: bool,
     /// Whether the focused pane floats over the split layout, where the
     /// layout keys have no place to act on.
     pub(crate) floating: bool,
@@ -223,7 +220,6 @@ impl Flags {
                 .focused_table()
                 .is_some_and(|table| table.join().is_some()),
             panes: u32::try_from(ws.panes.split_pane_count()).unwrap_or(u32::MAX),
-            detached: matches!(focused.placement, Placement::Window(_)),
             floating: ws.panes.is_floating(ws.panes.focus()),
             floats: u32::try_from(ws.panes.float_ids().len()).unwrap_or(u32::MAX),
             commit_draft,
@@ -328,8 +324,6 @@ pub struct StoatKeymapState<'a> {
     table_join: StateValue,
     /// The number of split panes in the active tab.
     panes: StateValue,
-    /// Whether the focused pane is detached into its own window.
-    detached: StateValue,
     /// Whether the focused pane floats over the split layout.
     floating: StateValue,
     /// The number of floating panes in the active tab.
@@ -445,7 +439,6 @@ impl<'a> StoatKeymapState<'a> {
             table_catalog: StateValue::Bool(flags.table_catalog),
             table_join: StateValue::Bool(flags.table_join),
             panes: StateValue::Number(f64::from(flags.panes)),
-            detached: StateValue::Bool(flags.detached),
             floating: StateValue::Bool(flags.floating),
             floats: StateValue::Number(f64::from(flags.floats)),
             commit_draft: StateValue::Bool(flags.commit_draft),
@@ -604,7 +597,6 @@ impl KeymapState for StoatKeymapState<'_> {
             "table_catalog" => Some(&self.table_catalog),
             "table_join" => Some(&self.table_join),
             "panes" => Some(&self.panes),
-            "detached" => Some(&self.detached),
             "floating" => Some(&self.floating),
             "floats" => Some(&self.floats),
             "commit_draft" => Some(&self.commit_draft),
@@ -1764,7 +1756,7 @@ mod tests {
     /// field and for no other field.
     ///
     /// Only the field names that open an entry line count. A description that
-    /// mentions a field, as the `detached` entry mentions `window`, lists
+    /// mentions a field, as the `pair_diff` entry mentions `pair`, lists
     /// nothing.
     #[test]
     fn the_default_config_lists_exactly_the_builtin_fields() {

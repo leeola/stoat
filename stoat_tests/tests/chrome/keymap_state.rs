@@ -269,11 +269,11 @@ fn trail_reads_the_phase_of_the_trail() {
 }
 
 #[test]
-fn panes_detached_and_window_ipc_read_the_layout_and_the_window_link() {
+fn panes_and_window_ipc_read_the_layout_and_the_window_link() {
     let mut h = stoat::test_harness::TestHarness::default();
     let layout = |h: &stoat::test_harness::TestHarness| {
         let state = StoatKeymapState::from_stoat(&h.stoat);
-        ["panes", "detached", "window_ipc"].map(|field| state.get(field).cloned())
+        ["panes", "window_ipc"].map(|field| state.get(field).cloned())
     };
     let scratch = layout(&h);
 
@@ -290,13 +290,27 @@ fn panes_detached_and_window_ipc_read_the_layout_and_the_window_link() {
     assert_eq!(
         [scratch, split, link_alone, layout(&h)],
         [
-            [number(1.0), flag(false), flag(false)],
-            [number(2.0), flag(false), flag(false)],
-            [number(2.0), flag(false), flag(false)],
-            [number(1.0), flag(false), flag(true)],
+            [number(1.0), flag(false)],
+            [number(2.0), flag(false)],
+            [number(2.0), flag(false)],
+            [number(1.0), flag(true)],
         ],
         "one pane, a split, the window link with no stoatty behind it, then the focused pane \
          moved to a window of its own",
+    );
+}
+
+/// No pane is bound to a window of its own, so the keymap state reads no
+/// `detached` field.
+#[test]
+fn detached_is_not_a_keymap_field() {
+    let h = stoat::test_harness::TestHarness::default();
+    let state = StoatKeymapState::from_stoat(&h.stoat);
+
+    assert_eq!(
+        state.get("detached").cloned(),
+        None,
+        "the keymap state should read no detached field",
     );
 }
 
