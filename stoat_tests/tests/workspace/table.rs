@@ -21,6 +21,7 @@ use stoat::{
     buffer_registry::ReadOnly,
     data_view::{DataFormat, DataKind, Presentation},
     editor_state::EditorId,
+    event_loop,
     file_finder::FinderPathCache,
     host::{DuckError, DuckHost, FsHost, RelationInfo},
     input_view::InputView,
@@ -44,6 +45,7 @@ use stoat::{
         },
     },
     test_harness::{self, TestHarness, editor},
+    window::{MAIN_WINDOW, WindowId},
 };
 use stoat_action::{
     CycleDataView, GotoLastAccessed, NewTab, ShowDataView, ShowText, SplitRight, TableCatalogDrop,
@@ -54,6 +56,7 @@ use stoat_action::{
 use stoat_config::{DataOpen, LineNumbers};
 use stoat_kit::shape::{self, RowTag, TreeRoot};
 use stoat_text::Point;
+use stoatty_protocol::window_ipc::{MouseButton as IpcMouseButton, MouseKind, WindowIpcEvent};
 
 /// Opens `text` as the file `name` in the focused pane and returns the editor
 /// that shows it, the one under the table when the file shows as a table.
@@ -2326,6 +2329,161 @@ fn a_press_on_another_pane_closes_the_menu() {
         ),
         (left_pane, TableFocus::Menu, TableFocus::Grid, None),
     );
+}
+
+/// A press in another window closes the menu open in the window the focus
+/// leaves, and owes a repaint where the pressed pane takes no action on the
+/// press.
+#[test]
+fn a_press_in_another_window_closes_the_menu() {
+    let (mut h, editor, w2) = menu_beside_w2();
+    let opened = hosted_table(&h, editor).focus;
+    let effect = window_press(&mut h, w2, IpcMouseButton::Middle, (3, 2), 0);
+    let table = hosted_table(&h, editor);
+
+    assert_eq!(
+        (
+            opened,
+            effect,
+            h.stoat.windows.focused,
+            table.focus,
+            table.value_menu.clone()
+        ),
+        (
+            TableFocus::Menu,
+            UpdateEffect::Redraw,
+            w2,
+            TableFocus::Grid,
+            None
+        ),
+    );
+}
+
+/// A click into another window reports that window's focus ahead of the
+/// press, so the report alone closes the menu open in the window the focus
+/// leaves.
+#[test]
+fn a_focus_report_from_another_window_closes_the_menu() {
+    let (mut h, editor, w2) = menu_beside_w2();
+    let opened = hosted_table(&h, editor).focus;
+    event_loop::deliver_window_event(&mut h.stoat, WindowIpcEvent::Focused { window: w2.0 });
+    let table = hosted_table(&h, editor);
+
+    assert_eq!(
+        (
+            opened,
+            h.stoat.windows.focused,
+            table.focus,
+            table.value_menu.clone()
+        ),
+        (TableFocus::Menu, w2, TableFocus::Grid, None),
+    );
+}
+
+/// A press in the main window closes the menu open in an Extended Window
+/// that holds the focus, and owes a repaint where the main window's pane
+/// takes no action on the press.
+#[test]
+fn a_press_in_the_main_window_closes_a_menu_open_in_another() {
+    let mut h = TestHarness::default();
+    let w2 = h.open_window("w2", 80, 24);
+    h.stoat.focus_window(w2);
+    let editor = open(&mut h, "orders.json", ORDERS_JSON);
+    put_cursor(&mut h, orders_offset("\"gold\""));
+    h.type_keys("space v");
+    let opened = hosted_table(&h, editor).focus;
+    let effect = press(&mut h, MouseButton::Middle, KeyModifiers::NONE, (3, 2));
+    let table = hosted_table(&h, editor);
+
+    assert_eq!(
+        (
+            opened,
+            effect,
+            h.stoat.windows.focused,
+            table.focus,
+            table.value_menu.clone()
+        ),
+        (
+            TableFocus::Menu,
+            UpdateEffect::Redraw,
+            MAIN_WINDOW,
+            TableFocus::Grid,
+            None
+        ),
+    );
+}
+
+/// An Alt press on the first order's tier in an Extended Window without the
+/// focus opens its Value Menu there, as one in the main window does.
+#[test]
+fn an_alt_press_in_another_window_opens_its_menu() {
+    let mut h = TestHarness::with_size(160, 24);
+    let w2 = h.open_window("w2", 160, 24);
+    h.stoat.focus_window(w2);
+    let editor = open(&mut h, "orders.json", ORDERS_JSON);
+    h.stoat.focus_window(MAIN_WINDOW);
+    let gold = window_cell(&mut h, w2, "\"gold\"");
+    let effect = window_press(&mut h, w2, IpcMouseButton::Left, gold, IPC_ALT);
+
+    assert_eq!(
+        (effect, pressed(&mut h, editor)),
+        (
+            UpdateEffect::Redraw,
+            (
+                Some(orders_offset("\"gold\"")),
+                Some("$[0].customer.tier".to_string()),
+                Some(TableFocus::Menu),
+                "normal".to_string(),
+            ),
+        ),
+    );
+}
+
+/// The bit of a window socket pointer event's modifiers that holds Alt.
+const IPC_ALT: u8 = 0x4;
+
+/// A Value Menu open on the first order's tier in the main window, as
+/// [`value_menu_on`] opens it, with `w2` open beside it and the focus left
+/// on the main window.
+fn menu_beside_w2() -> (TestHarness, EditorId, WindowId) {
+    let (mut h, editor, _) = value_menu_on("\"gold\"");
+    let w2 = h.open_window("w2", 80, 24);
+    (h, editor, w2)
+}
+
+/// A press of `button` at cell `(col, row)` of `window`, with the window
+/// socket's modifier bits `mods`, and the effect the press answers.
+fn window_press(
+    h: &mut TestHarness,
+    window: WindowId,
+    button: IpcMouseButton,
+    (col, row): (u16, u16),
+    mods: u8,
+) -> UpdateEffect {
+    event_loop::deliver_window_event(
+        &mut h.stoat,
+        WindowIpcEvent::Mouse {
+            window: window.0,
+            kind: MouseKind::Press(button),
+            col,
+            row,
+            mods,
+        },
+    )
+}
+
+/// The cell where `window` draws the first char of the first `needle`, read
+/// from a fresh frame of that window.
+fn window_cell(h: &mut TestHarness, window: WindowId, needle: &str) -> (u16, u16) {
+    h.window_text(window)
+        .lines()
+        .enumerate()
+        .find_map(|(row, line)| {
+            let at = line.find(needle)?;
+            let col = u16::try_from(line[..at].chars().count()).expect("a column");
+            Some((col, u16::try_from(row).expect("a row")))
+        })
+        .expect("the needle in the window")
 }
 
 /// A press on the chip row of the head that the open menu's query shows, where

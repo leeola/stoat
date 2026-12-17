@@ -88,11 +88,15 @@ pub trait EventLoop {
     ///
     /// `Connected` and `Disconnected` track the socket, which gates detach.
     ///
-    /// A report that names a window of the registry acts on that window. A
+    /// A report for a window of the registry acts on that window. A
     /// focus report focuses it through [`Stoat::focus_window`], a size report
     /// sizes it and lays its layout out, and a close merges its panes into the
     /// main window through [`Stoat::close_window`]. A pointer or pool report
     /// is read in its coordinates, under its seat.
+    ///
+    /// A focus report, or a press in a window without the focus, closes the
+    /// Value Menu open in the window the focus leaves. The menu would otherwise
+    /// hold the keys of a pane the focus moved off.
     ///
     /// The main window's size, cell and scale, and its buttons other than the
     /// side buttons, arrive in the terminal's own stream, so those reports
@@ -424,16 +428,20 @@ impl EventLoop for Stoat {
                 // A press moves the focus before it is noted, so its double-click
                 // pair and its repeat start in the window it focused.
                 let id = WindowId(window);
-                if let MouseKind::Press(_) = kind
-                    && self.windows.get(id).is_some()
-                {
-                    move_window_focus(self, id);
-                }
+                let menu_closed = match kind {
+                    MouseKind::Press(_) if self.windows.get(id).is_some() => {
+                        move_window_focus(self, id)
+                    },
+                    _ => false,
+                };
                 button_repeat::note_press(self, source);
                 double_click::note_press(self, source);
                 let effect = self.handle_aux_mouse(window, kind, col, row, mods);
                 self.double_press = None;
-                effect
+                match menu_closed {
+                    true => effect.merge(UpdateEffect::Redraw),
+                    false => effect,
+                }
             },
             // A terminal predating the delivery mode reads the claim as the
             // socket-mode one it has always understood and forwards the press
@@ -2489,16 +2497,20 @@ fn handle_pool_mouse(
 /// A press moves the focus to `window` before anything reads it, so its
 /// double-click pair and its repeat start in that window.
 fn route_mouse(stoat: &mut Stoat, window: WindowId, mouse: MouseEvent) -> UpdateEffect {
-    if let MouseEventKind::Down(_) = mouse.kind {
-        move_window_focus(stoat, window);
-    }
+    let menu_closed = match mouse.kind {
+        MouseEventKind::Down(_) => move_window_focus(stoat, window),
+        _ => false,
+    };
     button_repeat::note_press(stoat, PressSource::Terminal(mouse));
     double_click::note_press(stoat, PressSource::Terminal(mouse));
     let effect = in_pointer_window(stoat, window, |stoat| route_seated_mouse(stoat, mouse));
     // A press that no handler took leaves the pair unread, and a repeat's
     // replay of it must find none.
     stoat.double_press = None;
-    effect
+    match menu_closed {
+        true => effect.merge(UpdateEffect::Redraw),
+        false => effect,
+    }
 }
 
 /// Route a pointer event through the pane mouse handlers of the seated
@@ -2536,23 +2548,32 @@ fn in_pointer_window(
     stoat.in_window(window, route)
 }
 
-/// Move the process's focus to `window` and rest the pane the focus left.
+/// Move the process's focus to `window`, close the Value Menu open in the
+/// window the focus leaves, and rest the pane the focus left.
+///
+/// Answers whether a menu closed, since the window it closed in owes a
+/// repaint even where the event that moved the focus takes no action. A click
+/// into another window reports that window's focus ahead of the press, and the
+/// press then finds the focus moved, so the menu closes here and not in the
+/// press's own path.
 ///
 /// It is never called inside [`Stoat::in_window`], so the seated window is
 /// the focused one when it returns.
-fn move_window_focus(stoat: &mut Stoat, window: WindowId) {
+fn move_window_focus(stoat: &mut Stoat, window: WindowId) -> bool {
     if stoat.windows.focused == window {
-        return;
+        return false;
     }
     let workspace = stoat.active_workspace;
     let focus = stoat.active_workspace().focus;
     let pane = stoat.active_workspace().panes.focus();
+    let menu_closed = action_handlers::table::dismiss_value_menu(stoat);
 
     stoat.focus_window(window);
     // FIXME: `rest_left_pane` looks the pane up in the layout seated after the
     // move, which holds another window's panes, so the pane the focus left is
     // not reliably the one it rests.
     stoat.rest_left_pane(workspace, focus, pane);
+    menu_closed
 }
 
 /// Route `lines` of precision wheel travel from `window` at cell `col`,
