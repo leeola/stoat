@@ -1647,7 +1647,7 @@ fn pane_global_hands_the_focused_global_pane_back() {
 }
 
 /// A hand back takes the column's focused pane, which is the newest after a
-/// lift, and leaves the rest in the column.
+/// lift, and leaves the rest in the column. The focus goes with the pane.
 #[test]
 fn a_hand_back_takes_the_column_s_focused_pane() {
     let mut h = stoat::test_harness::TestHarness::with_size(80, 24);
@@ -1660,8 +1660,12 @@ fn a_hand_back_takes_the_column_s_focused_pane() {
     dispatch(&mut h.stoat, &TogglePaneGlobal);
 
     assert_eq!(
-        (column_views(&h), focused_view(&h)),
-        (vec![View::Label("a".into())], View::Label("b".into())),
+        (column_views(&h), focused_view(&h), h.stoat.global_focus),
+        (
+            vec![View::Label("a".into())],
+            View::Label("b".into()),
+            false
+        ),
     );
 }
 

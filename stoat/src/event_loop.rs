@@ -34,7 +34,7 @@ use crate::{
     pane::{FocusTarget, View},
     pane_cache::Hold,
     pending_chord::SurroundReplaceStage,
-    render::BlankedBuffer,
+    render::{BlankedBuffer, modal_surfaces::boxed_modal_surfaces},
     run::PtyNotification,
     ssh_session, term_keys,
     term_session::TermId,
@@ -538,6 +538,7 @@ impl EventLoop for Stoat {
                     let size = stoat.layout_size();
                     stoat.active_workspace_mut().layout(size);
                 });
+                self.settle_global_focus();
                 debounce::arm_windows_save(self);
                 UpdateEffect::Redraw
             },
@@ -851,7 +852,7 @@ impl EventLoop for Stoat {
                             undercurl::build(&b, self.surface.pending_undercurls.spans());
                         (Arc::new(b), undercurl, captured)
                     };
-                    let cursor = self.primary_cursor_screen_pos();
+                    let cursor = self.focus_cursor_screen_pos();
                     let extended = paint_extended_windows(self);
                     let (hold, batches) = FrameBatches::start();
                     self.frame_batches = Some(hold);
@@ -1081,6 +1082,10 @@ impl EventLoop for Stoat {
     }
 
     fn update(&mut self, event: Event) -> UpdateEffect {
+        // A column that hid since the last event holds no focus, so the event
+        // reads the session's.
+        self.settle_global_focus();
+
         // A remote session owns the keyboard. These were already parsed out of
         // the byte stream before the switch, so they are the tail of what the
         // user typed at this editor and belong to nobody now. A resize still
@@ -1119,6 +1124,7 @@ impl EventLoop for Stoat {
                     let size = stoat.layout_size();
                     stoat.active_workspace_mut().layout(size);
                 });
+                self.settle_global_focus();
                 tracing::debug!(target: "stoat::app", cols = w, rows = h, "terminal resized");
                 // A drag reports a resize per column or row it crosses, and each
                 // one moves every pool's rectangle, so the pools hold their
@@ -2529,7 +2535,7 @@ pub fn paint_extended_windows(stoat: &mut Stoat) -> Vec<WindowFrame> {
             Some(WindowFrame {
                 window,
                 buffer: Arc::new(buffer),
-                cursor: stoat.primary_cursor_screen_pos(),
+                cursor: stoat.focus_cursor_screen_pos(),
                 undercurl,
                 resident: window_resident_rects(stoat),
                 captures: Vec::new(),
@@ -2616,9 +2622,14 @@ fn route_mouse(stoat: &mut Stoat, window: WindowId, mouse: MouseEvent) -> Update
 /// window, and reset the chord mode of a pane that the event took the focus
 /// from.
 ///
-/// The pane ids the reset compares are read under the one seat the event
-/// runs in.
+/// An event the window's global column takes goes to its Global Panes, as
+/// [`route_global_mouse`] decides. The pane ids the reset compares are read
+/// under the one seat the event runs in.
 fn route_seated_mouse(stoat: &mut Stoat, mouse: MouseEvent) -> UpdateEffect {
+    if let Some(effect) = route_global_mouse(stoat, mouse) {
+        return effect;
+    }
+
     let workspace_before = stoat.active_workspace;
     let window_before = stoat.windows.focused;
     let focus_before = stoat.active_workspace().focus;
@@ -2626,6 +2637,53 @@ fn route_seated_mouse(stoat: &mut Stoat, mouse: MouseEvent) -> UpdateEffect {
     let effect = mouse::handle_mouse(stoat, mouse);
     stoat.rest_left_pane(workspace_before, window_before, focus_before, pane_before);
     effect
+}
+
+/// Route `mouse` to the seated window's global column when the column takes
+/// it, moving the process's focus on a press, or answer `None` for an event
+/// the session takes.
+///
+/// A press goes by position, so one on the column gives the column the focus
+/// and one anywhere else takes it back. A drag and a release go to whichever
+/// of the two holds the focus, so a selection drag that leaves the column
+/// stays with its pane. A wheel and a move go by position.
+fn route_global_mouse(stoat: &mut Stoat, mouse: MouseEvent) -> Option<UpdateEffect> {
+    // An open boxed modal owns the pointer over the whole window, the column
+    // included, so a press while one is open leaves the focus where it is.
+    if boxed_modal_surfaces(stoat).is_some() {
+        return None;
+    }
+
+    let to_column = match mouse.kind {
+        MouseEventKind::Down(_) => match over_global_column(stoat, &mouse) {
+            true => stoat.enter_global_focus(),
+            false => {
+                stoat.leave_global_focus();
+                false
+            },
+        },
+        MouseEventKind::Drag(_) | MouseEventKind::Up(_) => stoat.global_focus,
+        _ => over_global_column(stoat, &mouse),
+    };
+    if !to_column {
+        return None;
+    }
+
+    // A Global Pane is hit-tested as the holder's seated layout, so the press,
+    // the drag and the wheel reach it through the handlers a session pane has.
+    Some(
+        stoat
+            .in_global(|stoat| mouse::handle_mouse(stoat, mouse))
+            .unwrap_or(UpdateEffect::Redraw),
+    )
+}
+
+/// Whether `mouse` lands on the seated window's global column, or on the
+/// column's status rows under it.
+fn over_global_column(stoat: &Stoat, mouse: &MouseEvent) -> bool {
+    stoat.global_column_rect().is_some_and(|rect| {
+        mouse.column >= rect.x && mouse.column < rect.right() && mouse.row >= rect.y
+    })
 }
 
 /// Run `route` for a pointer event from `window` under that window's seat.
@@ -2704,6 +2762,13 @@ fn handle_window_wheel(
         modifiers: ipc_modifiers(mods),
     };
     in_pointer_window(stoat, id, |stoat| {
+        // An open boxed modal owns the wheel over the whole window, the column
+        // included.
+        if boxed_modal_surfaces(stoat).is_none() && over_global_column(stoat, &mouse) {
+            return stoat
+                .in_global(|stoat| mouse::handle_mouse_scroll(stoat, mouse, lines))
+                .unwrap_or(UpdateEffect::Redraw);
+        }
         mouse::handle_mouse_scroll(stoat, mouse, lines)
     })
 }

@@ -28,8 +28,9 @@ use stoat::{
     render::modal_surfaces::boxed_modal_surfaces,
     review_walk::{ReturnRef, ReviewWalk},
     run::CmdId,
-    test_fixture::{mouse_event, open_scratch_file},
-    window::MAIN_WINDOW_NAME,
+    term_session::TermId,
+    test_fixture::{fake_term_session, mouse_event, open_scratch_file},
+    window::{MAIN_WINDOW, MAIN_WINDOW_NAME},
     workspace::{LayoutSlot, Workspace},
 };
 use stoat_action::{
@@ -3394,4 +3395,237 @@ fn a_press_on_the_command_list_lands_on_the_pixel_row_under_the_pointer() {
     };
 
     assert_eq!([press(22), press(20)], [1, 0]);
+}
+
+/// A press on a Global Pane gives the column the process's focus and focuses
+/// the pressed pane, while the session stays the active workspace.
+#[test]
+fn a_press_on_a_global_pane_focuses_it() {
+    let mut h = two_global_labels();
+    let session = h.stoat.active_workspace;
+
+    left_press(&mut h, 60, 18);
+
+    assert_eq!(
+        (
+            h.stoat.global_focus,
+            global_focused_view(&h),
+            h.stoat.active_workspace == session,
+            h.stoat.global_scope,
+        ),
+        (true, View::Label("b".into()), true, None),
+        "a press on a Global Pane should give it the focus",
+    );
+}
+
+/// A press in the session area takes the focus back from the column and
+/// leaves the session's focused pane where it was.
+///
+/// The column takes the cells right of the rule at x 40, down through the
+/// status row under it, and the rule is the session's.
+#[test]
+fn a_press_in_the_session_area_takes_the_focus_back() {
+    let mut h = two_global_labels();
+    let session_pane = h.stoat.active_workspace().panes.focus();
+
+    let focus: Vec<bool> = [(41, 0), (40, 0), (79, 23), (5, 5)]
+        .into_iter()
+        .map(|(column, row)| {
+            left_press(&mut h, column, row);
+            h.stoat.global_focus
+        })
+        .collect();
+
+    assert_eq!(
+        (focus, h.stoat.active_workspace().panes.focus()),
+        (vec![true, false, true, false], session_pane),
+        "a press in the session area should take the focus back",
+    );
+}
+
+/// An open boxed modal owns the pointer over the whole window, so a press
+/// outside the column leaves the focus in the column while one is open.
+#[test]
+fn a_press_under_an_open_modal_leaves_the_focus_in_the_column() {
+    let mut h = two_global_labels();
+    left_press(&mut h, 60, 18);
+    h.type_text(":");
+    h.snapshot();
+
+    left_press(&mut h, 1, 22);
+
+    assert_eq!(
+        (
+            boxed_modal_surfaces(&h.stoat).is_some(),
+            h.stoat.global_focus
+        ),
+        (true, true),
+        "a press under an open modal should leave the focus in the column",
+    );
+}
+
+/// A drag that leaves the column stays with the Global terminal it started
+/// on and extends the terminal's selection, and the session sees no drag.
+#[test]
+fn a_drag_that_leaves_the_column_stays_with_the_global_pane() {
+    let (mut h, term) = global_terminal();
+
+    left_press(&mut h, 60, 5);
+    left_drag(&mut h, 10, 5);
+
+    assert_eq!(
+        (
+            h.stoat.global_focus,
+            h.stoat.terminal_drag,
+            h.stoat.editor_drag
+        ),
+        (true, Some((term, true)), None),
+        "a drag that leaves the column should stay with the Global Pane",
+    );
+}
+
+/// A focus move to another window takes the focus back from the column of
+/// the window it leaves.
+#[test]
+fn focusing_another_window_leaves_the_global_pane() {
+    let mut h = two_global_labels();
+    let w = h.open_window("w2", 80, 24);
+    h.stoat.focus_window(MAIN_WINDOW);
+    h.stoat.render();
+    let column = h
+        .stoat
+        .global_column_rect()
+        .expect("the main window shows its column");
+    left_press(&mut h, column.x + 1, column.y + 1);
+    let pressed = h.stoat.global_focus;
+
+    h.stoat.focus_window(w);
+
+    assert_eq!(
+        (pressed, h.stoat.global_focus, h.stoat.windows.focused),
+        (true, false, w),
+        "a focus move to another window should leave the Global Pane",
+    );
+}
+
+/// The frame's cursor follows the focus. A terminal draws its own cursor, so
+/// none stands while the Global terminal holds the focus, and the session
+/// editor's stands again after a press back in the session.
+#[test]
+fn the_cursor_follows_the_focus_into_the_column() {
+    let (mut h, _) = global_terminal();
+    let mut cursors_after_press = |column, row| {
+        left_press(&mut h, column, row);
+        h.snapshot();
+        (
+            h.stoat.focus_cursor_screen_pos(),
+            h.stoat.primary_cursor_screen_pos(),
+        )
+    };
+
+    let (in_column, _) = cursors_after_press(60, 5);
+    let (back, session) = cursors_after_press(5, 5);
+
+    assert_eq!(
+        (in_column, back, session.map(|(x, _)| x < 40)),
+        (None, session, Some(true)),
+        "the frame's cursor should follow the focus into the column and back",
+    );
+}
+
+/// The Global terminal that the focus leaves rests in normal mode, as a
+/// session pane does, so a chord it began ends with the focus.
+#[test]
+fn leaving_a_global_terminal_rests_it_in_normal_mode() {
+    let (mut h, term) = global_terminal();
+    let holder = h.stoat.global_holder.expect("a Global Pane has a holder");
+    left_press(&mut h, 60, 5);
+    h.stoat.workspaces[holder].terms[term].mode = "space".into();
+
+    left_press(&mut h, 5, 5);
+
+    assert_eq!(
+        (
+            h.stoat.global_focus,
+            h.stoat.workspaces[holder].terms[term].mode.as_str(),
+        ),
+        (false, "normal"),
+        "the Global terminal the focus leaves should rest in normal mode",
+    );
+}
+
+/// A notch and a precision wheel line over the column each walk the Global
+/// terminal's history, though the session holds the focus.
+#[test]
+fn a_wheel_over_the_column_scrolls_the_global_terminal() {
+    let (mut h, term) = global_terminal();
+    let holder = h.stoat.global_holder.expect("a Global Pane has a holder");
+    let offset = |h: &stoat::test_harness::TestHarness| {
+        h.stoat.workspaces[holder].terms[term].term.display_offset()
+    };
+
+    h.stoat.update(mouse_event(MouseEventKind::ScrollUp, 60, 5));
+    let notched = offset(&h);
+    stoat::event_loop::deliver_window_event(
+        &mut h.stoat,
+        WindowIpcEvent::Wheel {
+            window: MAIN_WINDOW.0,
+            col: 60,
+            row: 5,
+            mods: 0,
+            lines: -1.0,
+        },
+    );
+
+    assert_eq!(
+        (notched, offset(&h), h.stoat.global_focus),
+        (3, 6, false),
+        "a wheel over the column should scroll the Global terminal",
+    );
+}
+
+/// An 80 by 24 harness with Global Labels `a` and `b` stacked in the main
+/// window's column at x 41..80, with the column's focus on `a`, painted once so
+/// the column's panes are laid out.
+fn two_global_labels() -> stoat::test_harness::TestHarness {
+    let mut h = stoat::test_harness::TestHarness::with_size(80, 24);
+    let [top, _] = ["a", "b"].map(|label| {
+        h.stoat
+            .add_global_pane(MAIN_WINDOW, View::Label(label.into()))
+            .expect("the main window is open")
+    });
+    let holder = h.stoat.global_holder.expect("a Global Pane has a holder");
+    h.stoat.workspaces[holder]
+        .window_layouts
+        .get_mut(MAIN_WINDOW_NAME)
+        .expect("the main window has a column")
+        .set_focus(top);
+    h.stoat.render();
+    h
+}
+
+/// An 80 by 24 harness with a Global terminal in the main window's column at
+/// x 41..80, holding 200 lines of history, painted once so the column's pane
+/// is laid out. Answers the terminal's id in the holder.
+fn global_terminal() -> (stoat::test_harness::TestHarness, TermId) {
+    let mut h = stoat::test_harness::TestHarness::with_size(80, 24);
+    let holder = h.stoat.ensure_global_holder();
+    let (mut session, _) = fake_term_session(10, 30);
+    let lines: Vec<String> = (0..200).map(|i| format!("l{i}")).collect();
+    session.term.feed(lines.join("\r\n").as_bytes());
+    let term = h.stoat.workspaces[holder].terms.insert(session);
+    h.stoat
+        .add_global_pane(MAIN_WINDOW, View::Terminal(term))
+        .expect("the main window is open");
+    h.stoat.render();
+    (h, term)
+}
+
+/// The view of the focused pane in the main window's global column.
+fn global_focused_view(h: &stoat::test_harness::TestHarness) -> View {
+    let column = h
+        .stoat
+        .global_column(MAIN_WINDOW)
+        .expect("the main window has a column");
+    column.pane(column.focus()).view.clone()
 }

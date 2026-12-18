@@ -101,9 +101,9 @@ impl Stoat {
     /// Remove Global Pane `pane` from `window`'s column and hand its view back.
     ///
     /// The caller owns the view's state from then on. A column that loses its
-    /// last pane is removed whole, so the window holds no Global Pane. Answers
-    /// `None`, with nothing removed, for a window that is not open or holds no
-    /// such pane.
+    /// last pane is removed whole, so the window holds no Global Pane, and a
+    /// focus the column held goes back to the session. Answers `None`, with
+    /// nothing removed, for a window that is not open or holds no such pane.
     ///
     /// It acts on the parked column, as [`Self::add_global_pane`] does.
     pub fn remove_global_pane(&mut self, window: WindowId, pane: PaneId) -> Option<View> {
@@ -119,6 +119,7 @@ impl Stoat {
         if !tree.close(pane) {
             layouts.remove(&name);
         }
+        self.settle_global_focus();
         Some(view)
     }
 
@@ -261,6 +262,72 @@ impl Stoat {
     /// session in two passes, so one focus mark needs both to read this.
     pub fn pane_focus_here(&self) -> bool {
         self.seat_has_focus() && self.global_focus == self.global_scope.is_some()
+    }
+
+    /// Give the process's focus to the seated window's global column, and
+    /// answer whether the column took it.
+    ///
+    /// A window that shows no column takes no focus there, so the call then
+    /// changes nothing.
+    pub fn enter_global_focus(&mut self) -> bool {
+        if self.global_column_rect().is_none() {
+            return false;
+        }
+        self.global_focus = true;
+        true
+    }
+
+    /// Take the focus back from the focused window's global column, and put
+    /// the Global Pane that held it back in normal mode.
+    ///
+    /// A chord mode ends with the focus, as it does on a session pane the focus
+    /// leaves. A no-op while the session holds the focus.
+    pub fn leave_global_focus(&mut self) {
+        if !self.global_focus {
+            return;
+        }
+        let focused = self.windows.focused;
+        self.in_window(focused, |stoat| {
+            stoat.in_global(|stoat| stoat.set_focused_mode("normal".to_owned()));
+        });
+        self.global_focus = false;
+    }
+
+    /// Give the focus back to the session when the focused window shows no
+    /// global column.
+    ///
+    /// The column goes with its last pane and hides in a window too narrow for
+    /// it, and a focus left there would mark no pane.
+    pub fn settle_global_focus(&mut self) {
+        if !self.global_focus {
+            return;
+        }
+        let focused = self.windows.focused;
+        if self
+            .in_window(focused, |stoat| stoat.global_column_rect())
+            .is_none()
+        {
+            self.global_focus = false;
+        }
+    }
+
+    /// Where the terminal cursor stands for the focused pane, or `None` to
+    /// hide it.
+    ///
+    /// While a Global Pane holds the focus, the cursor is that pane's, and no
+    /// session pane shows one. Answers `None` while the seated window does not
+    /// hold the focus, as [`Self::primary_cursor_screen_pos`] does, and must
+    /// likewise be called after a render.
+    pub fn focus_cursor_screen_pos(&mut self) -> Option<(u16, u16)> {
+        if !self.seat_has_focus() {
+            return None;
+        }
+        match self.global_focus {
+            true => self
+                .in_global(|stoat| stoat.primary_cursor_screen_pos())
+                .flatten(),
+            false => self.primary_cursor_screen_pos(),
+        }
     }
 
     /// Where the seated window's global column lays out, or `None` when the

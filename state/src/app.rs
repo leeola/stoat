@@ -3816,16 +3816,18 @@ impl Stoat {
     /// Outside [`Self::in_window`] the seated window is the focused one. A no-op
     /// for a window the registry does not hold.
     ///
-    /// A move to another window ends the pointer gestures and the hover of the
-    /// window left. The move also returns a dock focus to the split layout when
-    /// its dock is gone or stands in another window, since one focus target
-    /// serves every window of the workspace.
+    /// A move to another window takes the focus back from a Global Pane of the
+    /// window left, and ends that window's pointer gestures and hover. The move
+    /// also returns a dock focus to the split layout when its dock is gone or
+    /// stands in another window, since one focus target serves every window of
+    /// the workspace.
     pub fn focus_window(&mut self, window: WindowId) {
         if self.windows.get(window).is_none() {
             return;
         }
         let moved = window != self.windows.focused;
         if moved {
+            self.leave_global_focus();
             self.end_pointer_gestures();
         }
         self.windows.focused = window;
@@ -4141,6 +4143,13 @@ impl Stoat {
         let Some(name) = self.windows.get(id).map(|window| window.name.clone()) else {
             return false;
         };
+
+        // A Global Pane that holds the focus rests here, in the closing window's
+        // column. The column moves to the main window below, ahead of the focus
+        // move, which then finds no column to rest.
+        if self.windows.focused == id {
+            self.leave_global_focus();
+        }
 
         // The merge reads each workspace's seat to tell whether the closing
         // layout held the focus, so it runs before the focus move seats main.

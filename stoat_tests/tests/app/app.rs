@@ -4348,6 +4348,50 @@ fn wheel_over_finder_preview_scrolls_it_not_the_list() {
     assert!(scroll_row > 0, "the wheel scrolls the preview down");
 }
 
+/// A precision wheel over the finder's preview scrolls the preview where the
+/// preview covers a global column, since an open modal owns the wheel over the
+/// whole window.
+#[test]
+fn a_precision_wheel_over_a_preview_on_the_global_column_scrolls_it() {
+    let mut h = stoat::test_harness::TestHarness::with_size(100, 30);
+    pin_a_global_pane(&mut h);
+    open_finder_with_four(&mut h);
+    action_handlers::sync_file_finder_preview(&mut h.stoat);
+    h.settle();
+    let preview = finder_layout(&h)
+        .preview
+        .expect("the preview pane is present at this width");
+    let column = h
+        .stoat
+        .global_column_rect()
+        .expect("the main window shows its column");
+    let (col, row) = (preview.right() - 2, preview.y + preview.height / 2);
+
+    stoat::event_loop::deliver_window_event(
+        &mut h.stoat,
+        WindowIpcEvent::Wheel {
+            window: MAIN_WINDOW.0,
+            col,
+            row,
+            mods: 0,
+            lines: 1.0,
+        },
+    );
+
+    let scroll_row = h
+        .stoat
+        .active_workspace()
+        .editors
+        .get(finder_preview_id(&h))
+        .expect("preview editor")
+        .scroll_row;
+    assert_eq!(
+        (col >= column.x, scroll_row),
+        (true, 3),
+        "a precision wheel over a preview on the column should scroll the preview",
+    );
+}
+
 #[test]
 fn wheel_over_palette_arg_preview_scrolls_it_not_the_list() {
     let mut h = stoat::test_harness::TestHarness::with_size(100, 30);
@@ -22063,6 +22107,30 @@ fn removing_the_last_global_pane_removes_the_column() {
     );
 }
 
+/// The focus stays in a column that keeps a pane, and goes back to the
+/// session with the column's last pane.
+#[test]
+fn removing_the_focused_column_s_last_pane_gives_the_focus_back() {
+    let mut h = stoat::test_harness::TestHarness::with_size(80, 24);
+    let panes = ["a", "b"].map(|label| {
+        h.stoat
+            .add_global_pane(MAIN_WINDOW, View::Label(label.into()))
+            .expect("the main window is open")
+    });
+    h.stoat.global_focus = true;
+
+    let focus = panes.map(|pane| {
+        h.stoat.remove_global_pane(MAIN_WINDOW, pane);
+        h.stoat.global_focus
+    });
+
+    assert_eq!(
+        focus,
+        [true, false],
+        "the focus should go back with the column's last pane",
+    );
+}
+
 /// A Global Pane needs an open window. Neither a refused add nor a removal from
 /// a window with no column creates the holder.
 #[test]
@@ -22120,6 +22188,36 @@ fn closing_a_window_moves_its_global_panes_to_the_main_column() {
             vec![MAIN_WINDOW_NAME.to_owned()],
         ),
         "the closed window's Global Panes should move to the main window's column",
+    );
+}
+
+/// Closing the window whose Global terminal holds the focus gives the focus to
+/// the main window's session and rests the terminal in normal mode, though the
+/// terminal's pane moves to the main window's column.
+#[test]
+fn closing_a_window_rests_the_global_pane_that_held_the_focus() {
+    let mut h = stoat::test_harness::TestHarness::with_size(80, 24);
+    let w = h.open_window("dash", 80, 24);
+    let holder = h.stoat.ensure_global_holder();
+    let (session, _) = fake_term_session(24, 80);
+    let term = h.stoat.workspaces[holder].terms.insert(session);
+    h.stoat
+        .add_global_pane(w, View::Terminal(term))
+        .expect("the window is open");
+    h.stoat.focus_window(w);
+    h.stoat.global_focus = true;
+    h.stoat.workspaces[holder].terms[term].mode = "space".into();
+
+    h.stoat.close_window(w);
+
+    assert_eq!(
+        (
+            h.stoat.windows.focused,
+            h.stoat.global_focus,
+            h.stoat.workspaces[holder].terms[term].mode.as_str(),
+        ),
+        (MAIN_WINDOW, false, "normal"),
+        "closing the window should rest the Global Pane that held the focus",
     );
 }
 
@@ -22239,6 +22337,60 @@ fn a_narrow_window_shows_no_global_column() {
             ),
         ],
         "a window under 41 columns should show no global column",
+    );
+}
+
+/// The main window gives the focus back to its session on the resize that
+/// leaves no room for its column, and on the next event after a narrowing that
+/// no resize reports.
+#[test]
+fn a_main_window_too_narrow_for_its_column_gives_the_focus_back() {
+    let mut h = stoat::test_harness::TestHarness::with_size(80, 24);
+    pin_a_global_pane(&mut h);
+
+    h.stoat.global_focus = true;
+    h.stoat.update(Event::Resize(40, 24));
+    let resized = h.stoat.global_focus;
+
+    h.stoat.update(Event::Resize(80, 24));
+    h.stoat.global_focus = true;
+    h.stoat.surface.size = Rect::new(0, 0, 40, 24);
+    h.stoat.update(mouse_event(MouseEventKind::Moved, 0, 0));
+
+    assert_eq!(
+        (resized, h.stoat.global_focus),
+        (false, false),
+        "a window too narrow for its column should give the focus back",
+    );
+}
+
+/// An Extended Window gives the focus back to its session on the size report
+/// that leaves no room for its column.
+#[test]
+fn an_extended_window_too_narrow_for_its_column_gives_the_focus_back() {
+    let mut h = stoat::test_harness::TestHarness::with_size(80, 24);
+    let w = h.open_window("dash", 80, 24);
+    h.stoat
+        .add_global_pane(w, View::Label("a".into()))
+        .expect("the window is open");
+    h.stoat.focus_window(w);
+    h.stoat.global_focus = true;
+
+    stoat::event_loop::deliver_window_event(
+        &mut h.stoat,
+        WindowIpcEvent::Resized {
+            window: w.0,
+            cols: 40,
+            rows: 24,
+            cell: (9, 18),
+            scale: 1000,
+        },
+    );
+
+    assert_eq!(
+        (h.stoat.windows.focused, h.stoat.global_focus),
+        (w, false),
+        "a window too narrow for its column should give the focus back",
     );
 }
 

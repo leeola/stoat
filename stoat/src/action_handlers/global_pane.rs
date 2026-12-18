@@ -109,7 +109,7 @@ fn free_slot(stoat: &mut Stoat, id: PaneId) {
 fn hand_back(stoat: &mut Stoat) {
     let window = stoat.windows.focused;
     let Some((holder, pane, view)) = focused_global_pane(stoat, window) else {
-        stoat.global_focus = false;
+        stoat.settle_global_focus();
         return;
     };
 
@@ -122,6 +122,7 @@ fn hand_back(stoat: &mut Stoat) {
         other => other,
     };
     stoat.remove_global_pane(window, pane);
+    // The focus goes with the pane, even from a column that keeps another.
     stoat.global_focus = false;
 
     let placeholder = pane::lone_empty_scratch(stoat.active_workspace());
