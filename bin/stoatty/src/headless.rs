@@ -563,6 +563,22 @@ impl HeadlessSession {
         windows
     }
 
+    /// The ids of the pools the primary window's terminal holds after the last
+    /// pump, in ascending order.
+    ///
+    /// A pool is held from the `pool_region` frame that declares it until a
+    /// `pool_drop` frame retires it.
+    pub fn pools(&self) -> Vec<u32> {
+        self.state
+            .streams
+            .lock()
+            .primary
+            .pools()
+            .into_iter()
+            .map(|pool| pool.id)
+            .collect()
+    }
+
     /// Resize the session to `cols` by `rows` cells.
     ///
     /// The next frame fits the texture, the terminal, and the child to the new

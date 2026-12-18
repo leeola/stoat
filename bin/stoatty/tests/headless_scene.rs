@@ -1,4 +1,5 @@
-//! Renders a stoat fixture headlessly and checks what its frames show.
+//! Renders a stoat fixture headlessly and checks what its frames show and
+//! which pools its terminal holds.
 //!
 //! The scene runs the `stoat` binary beside this test executable, built with
 //! stoat's own fixture feature, over a scratch home on the software adapter.
@@ -13,6 +14,7 @@ use stoatty_bin::{
     config,
     headless::{HeadlessSession, Scene, Snapshot, script},
 };
+use stoatty_protocol::command::NON_PANE_POOL_BASE;
 use stoatty_render::render;
 
 #[path = "support/scene.rs"]
@@ -48,6 +50,14 @@ const CHANNEL_TOLERANCE: u8 = 8;
 /// too, and a reviewer then accepts its frames as the new goldens.
 const MISMATCH_LIMIT: f64 = 0.0005;
 
+/// The first pane index of a window's global column, as stoat's
+/// `pool_state::GLOBAL_PANE_INDEX_BASE` sets it, and so the id of the pool of
+/// the column's first pane.
+///
+/// stoatty does not build against stoat's state crate, so the scene keeps a
+/// copy of the id the wire carries.
+const GLOBAL_PANE_INDEX_BASE: u32 = 1 << 20;
+
 /// Two cursor moves in the basic-diff fixture change the frame, the first
 /// frame draws text over the background, and both frames match their goldens.
 ///
@@ -57,24 +67,10 @@ const MISMATCH_LIMIT: f64 = 0.0005;
 #[test]
 fn the_basic_diff_frame_changes_when_the_cursor_moves() {
     let home = support::scratch_home();
-    let mut session =
-        HeadlessSession::spawn(basic_diff_scene(home.path())).unwrap_or_else(|error| {
-            panic!(
-                "{error}. With no wgpu adapter, enter the devshell with `nix develop`, which \
-                 registers lavapipe"
-            )
-        });
+    let mut session = spawn_settled(basic_diff_scene(home.path()));
 
-    session
-        .wait_settled(support::SETTLE, support::STARTUP_TIMEOUT)
-        .expect("the first frame settles; a stoat built without its fixture feature exits at once");
     let before = session.snapshot().expect("a snapshot");
-    session
-        .type_keys(&script::parse("jj").expect("a key script"))
-        .expect("the keys type");
-    session
-        .wait_settled(support::SETTLE, STEP_TIMEOUT)
-        .expect("the frame settles after the keys");
+    play(&mut session, "jj");
     let after = session.snapshot().expect("a snapshot");
     // The child goes before its scratch home does.
     drop(session);
@@ -177,6 +173,54 @@ fn golden_mismatch(shot: &Snapshot, golden: &Path) -> Option<String> {
     ))
 }
 
+/// A terminal that `:pane-global` lifts into the window's global column holds
+/// a pool at the column's first pane index beside the session pane's pool, on
+/// the frames of the lift and of a cursor move after it.
+///
+/// Only stoat's event loop runs the column's emit after the session's, each
+/// against a ledger of its own. So only a scene shows that the two emits share
+/// the terminal and that neither retires the other's pool.
+#[test]
+fn a_lifted_terminal_pools_beside_the_session_pane_on_two_frames() {
+    let home = support::scratch_home();
+    let mut session = spawn_settled(basic_diff_scene(home.path()));
+
+    play(&mut session, ":terminal<Enter>");
+    let opened = pane_pools(&session);
+    play(&mut session, "<C-;>pane-global<Enter>");
+    let lifted = pane_pools(&session);
+
+    let before = session.snapshot().expect("a snapshot");
+    play(&mut session, "jj");
+    let after = session.snapshot().expect("a snapshot");
+    let moved = pane_pools(&session);
+    drop(session);
+
+    let held: Vec<u32> = opened
+        .iter()
+        .copied()
+        .chain([GLOBAL_PANE_INDEX_BASE])
+        .collect();
+    assert_eq!(
+        (opened.len(), lifted, moved, before.rgba != after.rgba),
+        (1, held.clone(), held, true),
+        "the terminal should hold the session pane's pool and the lifted terminal's on the \
+         lift's frame and the cursor move's",
+    );
+}
+
+/// The pools `session`'s terminal holds for panes, in ascending order.
+///
+/// The pools from [`NON_PANE_POOL_BASE`] up belong to overlays such as the
+/// palette, which come and go with them.
+fn pane_pools(session: &HeadlessSession) -> Vec<u32> {
+    session
+        .pools()
+        .into_iter()
+        .filter(|&pool| pool < NON_PANE_POOL_BASE)
+        .collect()
+}
+
 /// The basic-diff fixture with its unstaged file open, at 100 by 30 cells on the
 /// software adapter, with config, data, and state under `home`.
 ///
@@ -205,6 +249,32 @@ fn basic_diff_scene(home: &Path) -> Scene {
         software: true,
         extra_env: support::scratch_env(home),
     }
+}
+
+/// A session of `scene`, once its first frame settles.
+fn spawn_settled(scene: Scene) -> HeadlessSession {
+    let mut session = HeadlessSession::spawn(scene).unwrap_or_else(|error| {
+        panic!(
+            "{error}. With no wgpu adapter, enter the devshell with `nix develop`, which \
+             registers lavapipe"
+        )
+    });
+
+    session
+        .wait_settled(support::SETTLE, support::STARTUP_TIMEOUT)
+        .expect("the first frame settles; a stoat built without its fixture feature exits at once");
+    session
+}
+
+/// Type the key script `keys` into `session` and wait for the frame after
+/// them to settle.
+fn play(session: &mut HeadlessSession, keys: &str) {
+    session
+        .type_keys(&script::parse(keys).expect("a key script"))
+        .expect("the keys type");
+    session
+        .wait_settled(support::SETTLE, STEP_TIMEOUT)
+        .expect("the frame settles after the keys");
 }
 
 /// How many distinct RGB colors `shot`'s pixels hold.
