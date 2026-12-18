@@ -1687,17 +1687,18 @@ fn paint_regions(
                 let mut x = placed.at;
                 for run in shape::preview(value, room) {
                     let style = cells.preview(run.role);
-                    text::write_str_clipped(buf, x, y, &run.text, style, placed.end);
-                    x = x.saturating_add(cell_count(&run.text));
+                    paint::write_cells(&run.text, x..placed.end, y, style, buf);
+                    let width = u16::try_from(text::text_width(&run.text)).unwrap_or(u16::MAX);
+                    x = x.saturating_add(width);
                 }
                 continue;
             }
 
             let key = result.keys[placed.index];
             let (content, style) = cells.of(value.as_ref(), column, key);
-            let content = fitted(&content, room);
-            let at = aligned(placed, column, content.chars().count(), previews);
-            text::write_str_clipped(buf, at, y, &content, style, placed.end);
+            let content = paint::fitted_cells(&content, room);
+            let at = aligned(placed, column, text::text_width(&content), previews);
+            paint::write_cells(&content, at..placed.end, y, style, buf);
         }
     }
 
@@ -6133,21 +6134,21 @@ fn paint_header(
         };
         let column = &state.result.columns[placed.index];
         let room = usize::from(placed.end - placed.at);
-        let name = fitted(&column.name, room);
-        let name_chars = name.chars().count();
+        let name = paint::fitted_cells(&column.name, room);
+        let name_cells = text::text_width(&name);
         let marks = table::header_marks(&state.chips, &column.name);
-        let mark_chars = match name_chars + marks.cells() <= room {
+        let mark_cells = match name_cells + marks.cells() <= room {
             true => marks.cells(),
             false => 0,
         };
         let tag = table::type_tag(state, column)
-            .filter(|tag| name_chars + mark_chars + 1 + tag.chars().count() <= room);
-        let label_chars = name_chars + mark_chars + tag.map_or(0, |tag| 1 + tag.chars().count());
+            .filter(|tag| name_cells + mark_cells + 1 + tag.chars().count() <= room);
+        let label_cells = name_cells + mark_cells + tag.map_or(0, |tag| 1 + tag.chars().count());
 
-        let at = aligned(placed, column, label_chars, previews);
-        text::write_str_clipped(buf, at, header.y, &name, style, placed.end);
-        let mut x = at + u16::try_from(name_chars).unwrap_or(u16::MAX);
-        if mark_chars > 0 {
+        let at = aligned(placed, column, label_cells, previews);
+        paint::write_cells(&name, at..placed.end, header.y, style, buf);
+        let mut x = at + u16::try_from(name_cells).unwrap_or(u16::MAX);
+        if mark_cells > 0 {
             let mark_style = |scope| Style {
                 fg: theme.get(scope).fg.or(style.fg),
                 ..style
@@ -6253,14 +6254,14 @@ fn query_style(theme: &Theme) -> Style {
         .map_or(text, |bg| text.bg(bg))
 }
 
-/// Where text `chars` cells wide starts in `placed`, flush right for a column
+/// Where text `cells` cells wide starts in `placed`, flush right for a column
 /// [`flush_right`] picks and flush left otherwise.
-fn aligned(placed: &Placed, column: &Column, chars: usize, previews: bool) -> u16 {
+fn aligned(placed: &Placed, column: &Column, cells: usize, previews: bool) -> u16 {
     if !flush_right(column, previews) {
         return placed.at;
     }
-    let chars = u16::try_from(chars).unwrap_or(u16::MAX);
-    placed.end.saturating_sub(chars).max(placed.at)
+    let cells = u16::try_from(cells).unwrap_or(u16::MAX);
+    placed.end.saturating_sub(cells).max(placed.at)
 }
 
 /// Whether `column`'s name and cells stand flush right, as they do in a column

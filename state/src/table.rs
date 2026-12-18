@@ -919,7 +919,8 @@ pub struct TableResult {
     /// [`column_widths`].
     pub widths: Vec<u16>,
     /// The width of each of [`Self::columns`] in chars for the pixel grid,
-    /// from [`column_widths`].
+    /// sized as [`column_widths`] sizes a column but counting each char once,
+    /// since the pixel grid places one char an advance.
     ///
     /// The pixel header draws a column's [`engine_type`] but never a kind, so
     /// the engine type is the only Type Tag these widths hold room for.
@@ -3171,7 +3172,14 @@ impl TableState {
             let previews = self.previews();
             (
                 column_widths(columns, rows, &self.chips, &tags, previews),
-                column_widths(columns, rows, &self.chips, &engine_types, previews),
+                widths_by(
+                    columns,
+                    rows,
+                    &self.chips,
+                    &engine_types,
+                    previews,
+                    |text| text.chars().count(),
+                ),
             )
         };
         self.result.widths = widths;
@@ -5500,12 +5508,30 @@ fn guess(doc: &Doc) -> Option<String> {
 ///
 /// Where `previews` holds, a record or a list measures its [`shape::preview`],
 /// as a grid that [`TableState::previews`] shows it.
+///
+/// A name and a cell text count a wide char as two cells, as the cell grid
+/// draws it.
 pub fn column_widths(
     columns: &[Column],
     rows: &[Row],
     chips: &[Chip],
     tags: &[Option<&str>],
     previews: bool,
+) -> Vec<u16> {
+    widths_by(columns, rows, chips, tags, previews, cell_text::text_width)
+}
+
+/// [`column_widths`] with each name and cell text taking the width
+/// `width_of` gives it.
+///
+/// The pixel grid passes a char count, since it places one char an advance.
+fn widths_by(
+    columns: &[Column],
+    rows: &[Row],
+    chips: &[Chip],
+    tags: &[Option<&str>],
+    previews: bool,
+    width_of: fn(&str) -> usize,
 ) -> Vec<u16> {
     columns
         .iter()
@@ -5515,10 +5541,10 @@ pub fn column_widths(
                 .iter()
                 .take(WIDTH_SAMPLE)
                 .filter_map(|row| shape::cell(row, column))
-                .map(|value| cell_chars(&value, column, previews))
+                .map(|value| cell_width(&value, column, previews, width_of))
                 .max()
                 .unwrap_or(0);
-            let header = column.name.chars().count()
+            let header = width_of(&column.name)
                 + header_marks(chips, &column.name).cells()
                 + tag.map_or(0, |tag| 1 + tag.chars().count());
             u16::try_from(header.max(widest))
@@ -5528,21 +5554,26 @@ pub fn column_widths(
         .collect()
 }
 
-/// The chars the grid cell of `value` in `column` shows, for
-/// [`column_widths`].
+/// The width `width_of` gives the grid cell of `value` in `column`, for
+/// [`widths_by`].
 ///
 /// A record or a list shows its preview where `previews` holds. A preview
 /// longer than the widest column is cut to it, so measuring one costs no more
 /// than a column can show.
-fn cell_chars(value: &Value, column: &Column, previews: bool) -> usize {
+fn cell_width(
+    value: &Value,
+    column: &Column,
+    previews: bool,
+    width_of: fn(&str) -> usize,
+) -> usize {
     if previews && matches!(value.kind(), Kind::List | Kind::Record) {
         return shape::preview(value, usize::from(MAX_WIDTH))
             .iter()
-            .map(|run| run.text.chars().count())
+            .map(|run| width_of(&run.text))
             .sum();
     }
     let quote = shape::stray_string(value, column);
-    shape::cell_text(value, quote).chars().count()
+    width_of(&shape::cell_text(value, quote))
 }
 
 /// Whether each column is a key column, one whose dominant kind is

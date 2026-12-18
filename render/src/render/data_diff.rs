@@ -14,7 +14,7 @@
 
 use crate::render::{
     FrameCtx, TypeScale, editor,
-    paint::{dim_rgb, style_rgb},
+    paint::{self, dim_rgb, style_rgb},
     pane,
     pixel_rows::{self, Placer, RowMetrics},
     review, table_view, text,
@@ -1027,10 +1027,10 @@ fn paint_header(grid: &Grid<'_>, cells: Rect, buf: &mut Buffer) {
             true => slot.end - label,
             false => slot.start,
         };
-        write_cells(&column.name, at..slot.end, y, name_style, buf);
+        paint::write_cells(&column.name, at..slot.end, y, name_style, buf);
         at += text_cells(&column.name);
         for (_, mark, style) in marks.iter().filter(|(shown, ..)| *shown) {
-            write_cells(mark, at + 1..slot.end, y, *style, buf);
+            paint::write_cells(mark, at + 1..slot.end, y, *style, buf);
             at += text_cells(mark) + 1;
         }
     }
@@ -1118,62 +1118,12 @@ fn paint_lead(
 /// Write `text` into the cells `slot` of row `y`, fitted to them and flush
 /// right when `right` holds.
 fn paint_text(text: &str, slot: Range<u16>, right: bool, style: Style, y: u16, buf: &mut Buffer) {
-    let shown = fitted_cells(text, usize::from(slot.end - slot.start));
+    let shown = paint::fitted_cells(text, usize::from(slot.end - slot.start));
     let at = match right {
         true => slot.end.saturating_sub(text_cells(&shown)).max(slot.start),
         false => slot.start,
     };
-    write_cells(&shown, at..slot.end, y, style, buf);
-}
-
-/// `text` as it fits `room` cells, ending in U+2026 when it takes more.
-///
-/// A wide char takes two of the cells, where [`table_view::fitted`] counts it
-/// as one.
-fn fitted_cells(text: &str, room: usize) -> Cow<'_, str> {
-    if text::text_width(text) <= room {
-        return Cow::Borrowed(text);
-    }
-    match room {
-        0 => Cow::Borrowed(""),
-        _ => {
-            let mut cut = text::truncate_to_cols(text, room - 1);
-            cut.push('\u{2026}');
-            Cow::Owned(cut)
-        },
-    }
-}
-
-/// Write `text` into the cells `xs` of row `y` in `style`, each char in the
-/// cells it takes.
-///
-/// A wide char's second cell holds a blank in `style`, so nothing drawn there
-/// before shows beside the char. A char whose cells would cross the end of
-/// `xs` ends the text. A mark takes no cell and joins the cell of the char
-/// before it, so it draws nowhere when the text starts with it.
-fn write_cells(text: &str, xs: Range<u16>, y: u16, style: Style, buf: &mut Buffer) {
-    let mut x = xs.start;
-    let mut last = None;
-    for ch in text.chars() {
-        let width = u16::try_from(char_cells(ch)).unwrap_or(u16::MAX);
-        if width == 0 {
-            if let Some(cell) = last.and_then(|at| buf.cell_mut((at, y))) {
-                let joined = format!("{}{ch}", cell.symbol());
-                cell.set_symbol(&joined);
-            }
-            continue;
-        }
-
-        let Some(next) = x.checked_add(width).filter(|&next| next <= xs.end) else {
-            return;
-        };
-        text::write_cell(buf, x, y, ch, style);
-        for blank in x + 1..next {
-            text::write_cell(buf, blank, y, ' ', style);
-        }
-        last = Some(x);
-        x = next;
-    }
+    paint::write_cells(&shown, at..slot.end, y, style, buf);
 }
 
 /// The cells `ch` takes in a cell row, two for a wide char and none for a
@@ -1414,7 +1364,7 @@ fn paint_runs(
         let Some(x) = x else {
             return;
         };
-        write_cells(&run.text, x..xs.end, y, run_style(run, tints, tint), buf);
+        paint::write_cells(&run.text, x..xs.end, y, run_style(run, tints, tint), buf);
     }
 }
 
@@ -2105,8 +2055,8 @@ fn chars(text: &str) -> u16 {
     u16::try_from(text.chars().count()).unwrap_or(u16::MAX)
 }
 
-/// The cells `text` takes, a wide char counting two, as [`write_cells`]
-/// places it.
+/// The cells `text` takes, a wide char counting two, as
+/// [`paint::write_cells`] places it.
 fn text_cells(text: &str) -> u16 {
     u16::try_from(text::text_width(text)).unwrap_or(u16::MAX)
 }

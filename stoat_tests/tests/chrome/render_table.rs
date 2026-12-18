@@ -972,6 +972,65 @@ fn numbers_align_right_and_text_left() {
     );
 }
 
+/// A wide char takes two cells of its grid cell, so the char after it stands
+/// at its own column. A column is as wide as the cells its text takes, so a
+/// cell wider than its header pushes the next column right.
+#[test]
+fn a_wide_char_takes_two_cells_of_its_grid_cell() {
+    let first_row = |city: &str| {
+        let h = shown_in_cells("cities.csv", &format!("city,n\n{city},1\n"));
+        rows(&h, 5).pop()
+    };
+    let tokyo = "\u{6771} \u{4eac} ";
+
+    assert_eq!(
+        [
+            first_row("\u{6771}\u{4eac}x"),
+            first_row(&format!("{}x", "\u{6771}\u{4eac}".repeat(3))),
+        ],
+        [
+            Some(format!("   1  {tokyo}x            1")),
+            Some(format!("   1  {}x      1", tokyo.repeat(3))),
+        ],
+    );
+}
+
+/// A name and a cell too wide for the widest column end in U+2026 inside it,
+/// by the cells their wide chars take.
+#[test]
+fn a_wide_text_too_long_for_its_column_ends_in_an_ellipsis_inside_it() {
+    let long = "\u{6771}\u{4eac}".repeat(13);
+    let h = shown_in_cells("cities.csv", &format!("{long},n\n{long},1\n"));
+    let cut = format!("{}\u{6771} \u{2026}", "\u{6771} \u{4eac} ".repeat(9));
+
+    assert_eq!(
+        rows(&h, 5).split_off(3),
+        [
+            format!("      `{cut}  n int"),
+            format!("   1  {cut}       1")
+        ],
+    );
+}
+
+/// A column of numbers stands a wide char's cells flush right, its header's
+/// name and a stray string among its numbers alike. The name is no plain name,
+/// so it reads in backticks.
+#[test]
+fn a_number_column_stands_a_wide_char_flush_right() {
+    let tokyo = "\u{6771}\u{4eac}";
+    let numbers: String = (1..10).map(|n| format!("{n}\n")).collect();
+    let h = shown_in_cells("cities.csv", &format!("{tokyo}\n{numbers}{tokyo}\n"));
+
+    assert_eq!(
+        [3, 4, 13].map(|y| field(&h, y, 6..16)),
+        [
+            "`\u{6771} \u{4eac} ` int",
+            "         1",
+            "    \"\u{6771} \u{4eac} \"",
+        ],
+    );
+}
+
 /// An integer, a string, a date, and a decimal each take their own scope's
 /// color, under a theme whose decimals differ from its text, which
 /// ermine_night's do not.
@@ -4296,6 +4355,30 @@ fn a_list_column_of_a_relation_starts_at_the_left() {
             "tags VARCHAR[] ",
             "[\"gift\", \"vip\"]",
             "[\"gift\"]       "
+        ],
+    );
+}
+
+/// A relation's preview gives a wide char two cells, so the part after it
+/// stands past both, as the list's `]` stands after its string's quote. The
+/// column is as wide as the cells the preview takes.
+#[test]
+fn a_relation_preview_gives_a_wide_char_two_cells() {
+    let h = duck_in_cells(&format!(
+        "CREATE TABLE cities (tags VARCHAR[], n INTEGER); \
+         INSERT INTO cities VALUES (['{}'], 1);",
+        "\u{6771}\u{4eac}".repeat(4),
+    ));
+
+    assert_eq!(
+        [3, 4].map(|y| field(&h, y, 6..37)),
+        [
+            format!("tags VARCHAR[]{}n INTEGER", " ".repeat(8)),
+            format!(
+                "[\"{}\"]{}1",
+                "\u{6771} \u{4eac} ".repeat(4),
+                " ".repeat(10)
+            ),
         ],
     );
 }

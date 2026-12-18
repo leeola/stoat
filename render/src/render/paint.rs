@@ -8,11 +8,12 @@
 //! review-shaped ones another module legitimately borrows stay `pub(crate)` in
 //! [`super::review`].
 
+use crate::render::text;
 use ratatui::{
     buffer::Buffer,
     style::{Color, Style},
 };
-use std::fmt::Write;
+use std::{borrow::Cow, fmt::Write};
 use stoat_state::display_map::display_width;
 pub(crate) use stoat_state::theme_colors::{
     FAINT_CONTRAST_FLOOR, blend, brighten_style, dim_rgb, floor_rgb, floor_style, luma,
@@ -219,10 +220,66 @@ fn paint_run(buf: &mut Buffer, mut x: u16, y: u16, text: &str, end_x: u16, style
     x
 }
 
+/// `text` as it fits `room` cells, ending in U+2026 when it takes more.
+///
+/// A wide char takes two of the cells, where [`super::table_view::fitted`]
+/// counts it as one.
+pub(crate) fn fitted_cells(text: &str, room: usize) -> Cow<'_, str> {
+    if text::text_width(text) <= room {
+        return Cow::Borrowed(text);
+    }
+    match room {
+        0 => Cow::Borrowed(""),
+        _ => {
+            let mut cut = text::truncate_to_cols(text, room - 1);
+            cut.push('\u{2026}');
+            Cow::Owned(cut)
+        },
+    }
+}
+
+/// Write `text` into the cells `xs` of row `y` in `style`, each char in the
+/// cells it takes.
+///
+/// A wide char's second cell holds a blank in `style`, so nothing drawn there
+/// before shows beside the char. A char whose cells would cross the end of
+/// `xs` ends the text. A mark takes no cell and joins the cell of the char
+/// before it, so it draws nowhere when the text starts with it.
+pub(crate) fn write_cells(
+    text: &str,
+    xs: std::ops::Range<u16>,
+    y: u16,
+    style: Style,
+    buf: &mut Buffer,
+) {
+    let mut x = xs.start;
+    let mut last = None;
+    for ch in text.chars() {
+        let width = u16::try_from(display_width(ch)).unwrap_or(u16::MAX);
+        if width == 0 {
+            if let Some(cell) = last.and_then(|at| buf.cell_mut((at, y))) {
+                let joined = format!("{}{ch}", cell.symbol());
+                cell.set_symbol(&joined);
+            }
+            continue;
+        }
+
+        let Some(next) = x.checked_add(width).filter(|&next| next <= xs.end) else {
+            return;
+        };
+        text::write_cell(buf, x, y, ch, style);
+        for blank in x + 1..next {
+            text::write_cell(buf, blank, y, ' ', style);
+        }
+        last = Some(x);
+        x = next;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ratatui::layout::Rect;
+    use ratatui::{buffer::Cell, layout::Rect};
     use std::{ops::Range, slice};
 
     /// A wide glyph occupies the two columns its width claims, and a span over
@@ -384,5 +441,46 @@ mod tests {
             ],
             "the control character takes no cell",
         );
+    }
+
+    /// `text` as [`write_cells`] writes it into a row `width` cells wide, open
+    /// to it up to the cell `end`, as the symbol of each cell, every cell a `.`
+    /// until it is written.
+    fn written(text: &str, end: u16, width: u16) -> Vec<String> {
+        let mut buf = Buffer::filled(Rect::new(0, 0, width, 1), Cell::new("."));
+        write_cells(text, 0..end, 0, Style::default(), &mut buf);
+        buf.content
+            .iter()
+            .map(|cell| cell.symbol().to_string())
+            .collect()
+    }
+
+    #[test]
+    fn a_wide_char_takes_its_cell_and_blanks_the_next() {
+        assert_eq!(
+            written("\u{6771}\u{4eac}x", 5, 6),
+            ["\u{6771}", " ", "\u{4eac}", " ", "x", "."],
+        );
+    }
+
+    #[test]
+    fn a_char_whose_cells_cross_the_end_ends_the_text() {
+        assert_eq!(written("x\u{6771}y", 2, 3), ["x", ".", "."]);
+    }
+
+    #[test]
+    fn a_mark_joins_the_cell_of_the_char_before_it() {
+        assert_eq!(written("e\u{301}x", 3, 3), ["e\u{301}", "x", "."]);
+    }
+
+    #[test]
+    fn a_text_past_its_room_ends_in_an_ellipsis_inside_it() {
+        let fits = [
+            ("\u{6771}\u{4eac}", 4),
+            ("\u{6771}\u{4eac}\u{5927}", 4),
+            ("x", 0),
+        ]
+        .map(|(text, room)| fitted_cells(text, room).into_owned());
+        assert_eq!(fits, ["\u{6771}\u{4eac}", "\u{6771}\u{2026}", ""]);
     }
 }

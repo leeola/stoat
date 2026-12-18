@@ -286,6 +286,20 @@ fn a_table_loads_every_record_of_its_buffer() {
     );
 }
 
+/// A wide char counts two cells in the cell grid's column widths and one char
+/// in the pixel grid's, which places one char an advance.
+#[test]
+fn a_wide_char_counts_two_cells_in_a_cell_width_and_one_in_a_pixel_width() {
+    let city = format!("{}x", "\u{6771}\u{4eac}".repeat(3));
+    let h = shown_table("cities.csv", &format!("city\n{city}\n"), 24);
+    let result = &focused_table(&h).result;
+
+    assert_eq!(
+        (result.widths.clone(), result.pixel_widths.clone()),
+        (vec![13], vec![7]),
+    );
+}
+
 /// A column of whole numbers that never repeat, the sales table's `order_id`,
 /// is a key column, while `qty`, whose numbers repeat, and the columns of other
 /// kinds are not, even a column of words that never repeat.
