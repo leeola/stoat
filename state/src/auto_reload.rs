@@ -1282,7 +1282,8 @@ fn set_follow_changes(stoat: &mut Stoat, on: bool) {
 /// Flip the workspace live reload, backing the `LiveReload` action.
 ///
 /// Turning the mode off drops the writes still waiting on their window, so no
-/// buffer reloads after the reader stops it.
+/// buffer reloads after the reader stops it. An open changes view keeps them,
+/// since it re-reads its files with the mode off.
 pub fn toggle_live_reload(stoat: &mut Stoat) -> UpdateEffect {
     set_live_reload(stoat, !stoat.live_reload);
     stoat.set_status(if stoat.live_reload {
@@ -1297,11 +1298,14 @@ pub fn toggle_live_reload(stoat: &mut Stoat) -> UpdateEffect {
 ///
 /// Turning the mode on holds every open file that moved on disk since its last
 /// read, so a write that landed while the mode was off still reloads.
+///
+/// Turning it off keeps the held writes while a changes view is open, so a
+/// write waiting on its window still lands in the view.
 fn set_live_reload(stoat: &mut Stoat, on: bool) {
     stoat.live_reload = on;
     if on {
         catch_up_live_reload(stoat);
-    } else {
+    } else if stoat.active_workspace().diff_changes_views.is_empty() {
         stoat.live_reload_pending.clear();
         stoat.live_reload_timer = None;
     }

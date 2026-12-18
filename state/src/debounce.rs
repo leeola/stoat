@@ -188,6 +188,10 @@ impl<'a> DepartedPaths<'a> {
 /// [`auto_reload::note_live_reload`]. None of them does the work here. Each
 /// arms a timer whose drain lands on the main loop later.
 ///
+/// An open changes view takes the live reload's re-read with the mode off,
+/// since each excerpt diffs its buffer's text and a file's first change brings
+/// its open buffer onto the stack.
+///
 /// A write under the repository outside `.git` stales the repository tally once
 /// per drain. Another tool's write moves the counts that the changes view and
 /// the status bar read, also for a file with no open buffer.
@@ -311,7 +315,7 @@ pub fn drain_fs_watch_events(stoat: &mut Stoat) {
             auto_reload::note_followed_change(stoat, path.clone());
         }
 
-        if stoat.live_reload
+        if (stoat.live_reload || !stoat.active_workspace().diff_changes_views.is_empty())
             && matches!(
                 kind,
                 FsEventKind::Modified | FsEventKind::Created | FsEventKind::Renamed

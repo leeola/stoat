@@ -1363,6 +1363,24 @@ fn follow_reload_turns_both_modes_on_and_off_together() {
     );
 }
 
+/// With live reload off and no changes view open, a write to an open file
+/// leaves its buffer at the text of its last read.
+#[test]
+fn a_write_with_live_reload_off_leaves_the_buffer() {
+    let (mut h, a, _) = live_reload_harness();
+    h.stoat.live_reload = false;
+    h.fake_fs().insert_file("/repo/a.rs", b"a\nB\nC\n");
+    watched_write(&mut h, "/repo/a.rs", FsEventKind::Modified);
+    h.advance_clock(FS_WATCH_DEBOUNCE);
+    h.settle();
+
+    assert_eq!(
+        h.buffer_text(a),
+        "a\nB\nc\n",
+        "the buffer should keep the text of its last read",
+    );
+}
+
 #[test]
 fn turning_live_reload_on_reads_a_file_that_moved_while_it_was_off() {
     let (mut h, a, _) = live_reload_harness();

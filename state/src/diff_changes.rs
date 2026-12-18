@@ -2450,9 +2450,10 @@ pub fn listed_files(stoat: &Stoat) -> BTreeMap<String, PathBuf> {
         let Some(id) = ws.buffers.id_for_path(path) else {
             return false;
         };
-        // A clean buffer's content is the disk's, which the tally reads. Its map
-        // adds a file only while the map is current. An unsaved edit shows in
-        // the map alone.
+        // The open and the watcher drain keep a clean buffer at the disk's
+        // text while a changes view shows, and the tally reads the disk. Its
+        // map adds a file only while the map is current. An unsaved edit shows
+        // in the map alone.
         let current = ws.diff_map_current(id) || ws.hunks_installed(id);
         ws.buffers.get(id).is_some_and(|buffer| {
             let buffer = buffer.read().expect("buffer poisoned");

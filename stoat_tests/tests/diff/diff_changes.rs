@@ -10,16 +10,18 @@ use stoat::{
     auto_reload,
     buffer::BufferId,
     buffer_registry::AutoReloadMode,
+    debounce,
+    debounce::FS_WATCH_DEBOUNCE,
     diff_changes::{
-        DiffChangesState, Excerpt, ExpandDir, Landing, StackStamp, cursor_point, cursor_stack_row,
-        excerpt_rows, expand_from_cursor, follow_cursor, header_rows, hidden_lines, kept_rows,
-        layout_stack, listed_files, place_cursor, press_cell, pump_diff_changes_stack,
-        reveal_cursor, select_row, toggle_file,
+        DiffChangesState, Excerpt, ExcerptStats, ExpandDir, Landing, StackStamp, cursor_point,
+        cursor_stack_row, excerpt_rows, excerpt_stats, expand_from_cursor, follow_cursor,
+        header_rows, hidden_lines, kept_rows, layout_stack, listed_files, place_cursor, press_cell,
+        pump_diff_changes_stack, reveal_cursor, select_row, toggle_file,
     },
     diff_map::{DiffHunkStatus, DiffMap, DiffStatus},
     display_map::{DisplayPoint, InlayPoint},
     editor_state::{EditorId, EditorState},
-    host::{FakeRepoBuilder, git::FileKind},
+    host::{FakeRepoBuilder, FsEventKind, git::FileKind},
     test_fixture::diff_changes::{map_of, numbered, scope_text},
     test_harness::TestHarness,
     workspace::{
@@ -27,7 +29,7 @@ use stoat::{
         diff::{DiffBase, WorktreeBase},
     },
 };
-use stoat_action::{CloseDiffChanges, DeleteSelection, DiffChanges, Undo};
+use stoat_action::{CloseDiffChanges, DeleteSelection, DiffChanges, SplitRight, Undo};
 use stoat_config::MinimapMode;
 use stoat_text::Point;
 
@@ -2089,6 +2091,107 @@ fn a_poll_reload_holds_the_stack() {
     let _ = h.stoat.render();
 
     assert_eq!(stack_screen_text(&mut h), before);
+}
+
+/// With live reload off, another tool's write to a stacked file re-reads its
+/// buffer, so the excerpt diffs the written text.
+#[test]
+fn a_write_to_a_stacked_file_rereads_it_with_live_reload_off() {
+    let mut h = settled_stack(&[("a.txt", "a\n", "A\n")]);
+    h.stoat.live_reload = false;
+    h.fake_fs().insert_file("/repo/a.txt", "A\nB\n");
+    report_write(&mut h, "a.txt");
+    h.advance_clock(FS_WATCH_DEBOUNCE);
+    h.settle_diff_jobs();
+
+    assert_eq!(
+        excerpt_texts(&h),
+        [("a.txt", "A\nB\n".to_string(), one_hunk(2, 1))],
+        "the excerpt should diff the written text",
+    );
+}
+
+/// A clean file open in another pane joins the stack with its hunk on its
+/// first change, though live reload is off.
+#[test]
+fn a_clean_open_file_joins_the_stack_with_its_hunk_when_written() {
+    let mut h = TestHarness::with_size(100, 24);
+    h.stoat.live_reload = false;
+    h.stage_review_scenario("/repo", &[("a.txt", "a\n", "A\n")]);
+    repo(&mut h).head_file("c.txt", "c\n");
+    h.fake_fs().insert_file("/repo/c.txt", "c\n");
+    h.open_file(Path::new("/repo/c.txt"));
+    dispatch(&mut h.stoat, &SplitRight);
+    stacked(&mut h);
+    repo(&mut h).modified("c.txt", "c\n", "C\n");
+    report_write(&mut h, "c.txt");
+    h.advance_clock(FS_WATCH_DEBOUNCE);
+    h.settle_diff_jobs();
+
+    assert_eq!(
+        excerpt_texts(&h),
+        [
+            ("a.txt", "A\n".to_string(), one_hunk(1, 1)),
+            ("c.txt", "C\n".to_string(), one_hunk(1, 1)),
+        ],
+        "the written file should join with its hunk",
+    );
+}
+
+/// Turning live reload off keeps a write still in its window while a changes
+/// view is open, so the write lands in the view.
+#[test]
+fn turning_live_reload_off_keeps_a_held_write_for_the_changes_view() {
+    let mut h = settled_stack(&[("a.txt", "a\n", "A\n")]);
+    h.stoat.live_reload = true;
+    h.fake_fs().insert_file("/repo/a.txt", "A\nB\n");
+    report_write(&mut h, "a.txt");
+    auto_reload::toggle_live_reload(&mut h.stoat);
+    h.advance_clock(FS_WATCH_DEBOUNCE);
+    h.settle_diff_jobs();
+
+    assert_eq!(
+        excerpt_texts(&h),
+        [("a.txt", "A\nB\n".to_string(), one_hunk(2, 1))],
+        "the held write should land in the view",
+    );
+}
+
+/// Report a write to `/repo/<file>` to the watcher and drain it, as the run
+/// loop does when the watch wakes it.
+fn report_write(h: &mut TestHarness, file: &str) {
+    let path = Path::new("/repo").join(file);
+    h.fake_fs_watcher().inject(&path, FsEventKind::Modified);
+    debounce::drain_fs_watch_events(&mut h.stoat);
+}
+
+/// Each excerpt of the focused changes view as its file, its buffer's text,
+/// and the size of its diff.
+fn excerpt_texts(h: &TestHarness) -> Vec<(&str, String, ExcerptStats)> {
+    let ws = h.stoat.active_workspace();
+    ws.focused_diff_changes()
+        .expect("a focused changes view")
+        .excerpts
+        .iter()
+        .map(|excerpt| {
+            (
+                excerpt.rel_path.as_str(),
+                h.buffer_text(excerpt.buffer_id),
+                excerpt_stats(excerpt, &ws.buffers),
+            )
+        })
+        .collect()
+}
+
+/// The size of a diff of one hunk that marks `added` live rows and removes
+/// `removed` base lines.
+fn one_hunk(added: u32, removed: u32) -> ExcerptStats {
+    ExcerptStats {
+        added,
+        removed,
+        hunks: 1,
+        structural: 0,
+    }
 }
 
 /// A deliberate move after the hold's first paint ends the reload's hold.
