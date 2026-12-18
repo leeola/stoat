@@ -1050,6 +1050,30 @@ fn a_number_column_stands_a_wide_char_flush_right() {
     );
 }
 
+/// A line break in a grid cell draws as its picture in a cell of its own,
+/// which its column's width counts, so no control char reaches the terminal.
+#[test]
+fn a_control_char_in_a_grid_cell_draws_as_its_picture() {
+    let h = shown_in_cells("note.csv", "x,n\n\"ab\ncd\nef\ngh\",1\n");
+    let controls = h
+        .rendered_buffer()
+        .content
+        .iter()
+        .filter(|cell| cell.symbol().contains(char::is_control))
+        .count();
+
+    assert_eq!(
+        (rows(&h, 5).split_off(3), controls),
+        (
+            vec![
+                "      x string     n int".to_string(),
+                "   1  ab\u{240a}cd\u{240a}ef\u{240a}gh      1".to_string(),
+            ],
+            0,
+        ),
+    );
+}
+
 /// An integer, a string, a date, and a decimal each take their own scope's
 /// color, under a theme whose decimals differ from its text, which
 /// ermine_night's do not.

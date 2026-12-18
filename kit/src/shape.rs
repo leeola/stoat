@@ -715,12 +715,33 @@ pub fn cell(row: &Row, column: &Column) -> Option<Value> {
 ///
 /// A scalar and a tagged value show their display text, a list its length,
 /// such as `[2]`, and a record an ellipsis in braces.
+///
+/// A control char shows as its picture, so a line break or an escape that a
+/// value holds takes a visible cell of its own instead of reaching the
+/// terminal. A C0 control and DEL take their pictures from the Control
+/// Pictures block, as a line feed reads U+240A. A C1 control has no picture,
+/// so it reads U+FFFD.
 pub fn cell_text(value: &Value, quote: bool) -> String {
-    match value.kind() {
+    let text = match value.kind() {
         Kind::List => format!("[{}]", value.len().unwrap_or_default()),
         Kind::Record => "{\u{2026}}".to_string(),
         Kind::String if quote => format!("\"{value}\""),
         _ => value.to_string(),
+    };
+    match text.contains(char::is_control) {
+        true => text.chars().map(picture).collect(),
+        false => text,
+    }
+}
+
+/// The char a cell shows for `c`, a control char's picture and any other char
+/// as it is.
+fn picture(c: char) -> char {
+    match c {
+        '\0'..='\u{1f}' => char::from_u32(0x2400 + u32::from(c)).unwrap_or('\u{fffd}'),
+        '\u{7f}' => '\u{2421}',
+        '\u{80}'..='\u{9f}' => '\u{fffd}',
+        c => c,
     }
 }
 
@@ -2257,6 +2278,20 @@ mod tests {
         assert_eq!(
             others.map(|value| cell_text(&value, false)),
             ["Drop(8, 24)", "null", "[0]", "{\u{2026}}"],
+        );
+    }
+
+    /// A cell shows each control char of a string as its picture, quoted or
+    /// bare, and the chars beside each range as they are.
+    #[test]
+    fn cells_show_control_chars_as_pictures() {
+        let value = string("a\0\t\n\r\u{1b}\u{1f} ~\u{7f}\u{80}\u{9f}\u{a0}");
+        let shown =
+            "a\u{2400}\u{2409}\u{240a}\u{240d}\u{241b}\u{241f} ~\u{2421}\u{fffd}\u{fffd}\u{a0}";
+
+        assert_eq!(
+            [cell_text(&value, false), cell_text(&value, true)],
+            [shown.to_string(), format!("\"{shown}\"")],
         );
     }
 
