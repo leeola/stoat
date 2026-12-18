@@ -2196,6 +2196,16 @@ pub fn frame(
         overlaid |= table_name_input::render_table_name_input(stoat, buf, &mut *scene);
         overlaid |= symbol_picker::render_symbol_picker(stoat, buf, &mut *scene);
     }
+    // A Global Pane that holds the focus takes the next press inside the holder
+    // scope, unless a session modal takes it first. The hints box lists the keys
+    // that press reaches, so it reads the pane there, ahead of the borrows below.
+    let (global_mode, global_hints) =
+        match overlays && stoat.global_focus && painted_modal.is_none() {
+            true => stoat
+                .in_global(|stoat| (stoat.focused_mode().to_owned(), GlobalHints::read(stoat)))
+                .unzip(),
+            false => (None, None),
+        };
     // The modals below paint editors of their own, and this is the same set the
     // pane path already rides down FrameCtx. Bound here because the workspace
     // borrow on the next line rules out rebuilding a FrameCtx.
@@ -2926,14 +2936,18 @@ pub fn frame(
         | None => {},
     }
 
+    let mode = global_mode.as_deref().unwrap_or(mode);
+    let (screen, pinned, touring) = match &global_hints {
+        Some(global) => (global.screen, global.pinned, global.touring),
+        None => (screen, focused_pane_pinned(ws), ws.walkthrough.is_some()),
+    };
     // A pinned chord repeats until Escape, so the box it auto-shows would sit
     // over the text for the whole run rather than for the one press an unpinned
     // chord takes. The toggle read below still forces it on.
-    let pin_hidden = stoat.settings.ui_pin_hides_hints.unwrap_or(true)
-        && (focused_pane_pinned(ws) || app::is_pinned_mode(mode));
+    let pin_hidden =
+        stoat.settings.ui_pin_hides_hints.unwrap_or(true) && (pinned || app::is_pinned_mode(mode));
     // A screen that keeps its box up shows it until the toggle hides it, and the
     // toggle forces a box on anywhere else.
-    let touring = ws.walkthrough.is_some();
     let toggled = match keeps_hints_up(screen, touring) {
         true => !stoat.screen_hints_hidden,
         false => stoat.key_hints_visible,
@@ -2944,22 +2958,24 @@ pub fn frame(
         || screen == Some("review")
         || chord.is_some();
 
-    // FIXME: The Hint Box reads the session pane's mode, so it stays down while
-    // a Global Pane holds the focus.
     if overlays
         && !painted_modal.is_some_and(ActiveModal::paints_own_box)
         && mode != PANE_PICKER_MODE
-        && !stoat.global_focus
         && (auto_shown || toggled)
     {
         // The space_pane_display chord paints its own digit badges below, and
         // the auto-shown hint box would only stack an eleven-row overlay over
         // them. The guard above keeps it suppressed even when the `?` key-hints
         // toggle is on.
-        let flags = Flags::from_workspace(ws).with_app(app);
-        let pane = pane_predicate(ws);
-        let token = cursor_token(ws);
-        let focus = focus_flags(ws, &stoat.diagnostics, &stoat.lsp_registry);
+        let (flags, pane, token, focus) = match global_hints {
+            Some(global) => (global.flags, global.pane, global.token, global.focus),
+            None => (
+                Flags::from_workspace(ws).with_app(app),
+                pane_predicate(ws),
+                cursor_token(ws),
+                focus_flags(ws, &stoat.diagnostics, &stoat.lsp_registry),
+            ),
+        };
         let own_box = screen_own_box(screen, mode, touring);
         let key = hints_cache_key(
             mode,
@@ -3060,6 +3076,39 @@ pub fn frame(
             .collect(),
     };
     (frame_holds, captures)
+}
+
+/// The state the hints box reads from a Global Pane that holds the focus.
+///
+/// A press on that pane resolves inside [`Stoat::in_global`], against the
+/// holder with the window's column seated. The box reads the same state there,
+/// so it lists the keys that press reaches rather than the session's. Each
+/// field is one the box reads from the session's workspace for a session pane.
+struct GlobalHints {
+    screen: Option<&'static str>,
+    pinned: bool,
+    touring: bool,
+    pane: Option<&'static str>,
+    flags: Flags,
+    token: Option<Option<stoat_state::lsp::LspSymbolKind>>,
+    focus: FocusFlags,
+}
+
+impl GlobalHints {
+    /// Read the box's state from the active workspace, which is the holder
+    /// inside [`Stoat::in_global`].
+    fn read(stoat: &Stoat) -> Self {
+        let ws = stoat.active_workspace();
+        Self {
+            screen: stoat_state::keymap_state::view_predicate(ws),
+            pinned: focused_pane_pinned(ws),
+            touring: ws.walkthrough.is_some(),
+            pane: pane_predicate(ws),
+            flags: Flags::from_workspace(ws).with_app(AppFlags::from_stoat(stoat)),
+            token: cursor_token(ws),
+            focus: focus_flags(ws, &stoat.diagnostics, &stoat.lsp_registry),
+        }
+    }
 }
 
 /// The rows the hints box lists from `state`, its bindings grouped by action.
