@@ -6,6 +6,10 @@
 //! rows, which is how a gutter draws small line numbers.
 
 use crate::frame;
+use std::{
+    borrow::Cow,
+    io::{self, Write},
+};
 
 /// The bit of a run's flags byte that draws its glyphs in the bold face.
 const BOLD: u8 = 1;
@@ -88,11 +92,15 @@ pub fn encode_text_run<S: AsRef<str>>(command: &TextRunCommand<S>) -> Vec<u8> {
 /// slice of a reused buffer (a gutter formats line numbers into a stack buffer)
 /// rather than building an owned [`String`] per frame.
 ///
-/// The text must be plain. Riding outside the APC wrapper is what frees it from
-/// the size cap and is also what makes it indistinguishable from terminal
-/// control bytes, so the terminal cuts the capture at the first `ESC` and keeps
-/// only what came before. An emitter that wants a styled run sets `color` and
-/// `bg` rather than writing escape sequences into the text.
+/// The text goes out as plain text whatever it holds. Riding outside the APC
+/// wrapper frees it from the size cap and also makes it indistinguishable from
+/// terminal control bytes, so the terminal cuts the capture at the first `ESC`
+/// and keeps only what came before. Each control char goes out as its picture
+/// instead, a C0 control or DEL as its Control Pictures glyph and a C1 control
+/// as U+FFFD, the way a cell draws one. One char stands for one, so the run
+/// advances as far as its text measures. An emitter that wants a styled run
+/// sets `color` and `bg`, since an escape sequence in the text draws as
+/// pictures.
 pub fn encode_text_run_into<S: AsRef<str>>(out: &mut Vec<u8>, command: &TextRunCommand<S>) {
     let text = command.text.as_ref();
     encode_text_run_scope(out, command, |out| out.extend_from_slice(text.as_bytes()));
@@ -111,9 +119,10 @@ pub fn encode_text_run_into<S: AsRef<str>>(out: &mut Vec<u8>, command: &TextRunC
 /// unconstrained. Write `TextRunCommand<()>` with `text: ()` to say the closure
 /// supplies the text.
 ///
-/// The plain-text rule applies here too. The terminal cuts the capture at the
-/// first `ESC`, so `text` must write text and set its colors through
-/// `command.color` and `command.bg`.
+/// What `text` writes goes out as plain text too, each control char as its
+/// picture and any bytes that are not UTF-8 as U+FFFD, so the closure cannot
+/// cut the capture either. A text with neither goes out as written. One that
+/// holds one costs a copy of the text, which the encoder rewrites.
 pub fn encode_text_run_scope<S>(
     out: &mut Vec<u8>,
     command: &TextRunCommand<S>,
@@ -135,8 +144,37 @@ pub fn encode_text_run_scope<S>(
         w.write_all(&[flags(command.bold, command.italic)])
     });
     frame::end(out);
+    let start = out.len();
     text(out);
+    picture_tail(out, start);
     encode_text_run_end_into(out);
+}
+
+/// Rewrite the bytes of `out` from `start` on, a run's streamed text, so each
+/// control char reads as its picture and bytes that are not UTF-8 as U+FFFD.
+fn picture_tail(out: &mut Vec<u8>, start: usize) {
+    let pictured: String = match String::from_utf8_lossy(&out[start..]) {
+        Cow::Borrowed(text) if !text.contains(char::is_control) => return,
+        text => text.chars().map(picture).collect(),
+    };
+    out.truncate(start);
+    out.extend_from_slice(pictured.as_bytes());
+}
+
+/// The char a run's text shows for `c`, a control char's picture and any other
+/// char as it is.
+///
+/// A C0 control and DEL take theirs from the Control Pictures block. A C1
+/// control has none, so it takes U+FFFD. The cell writers draw with the same
+/// mapping, `stoat_kit::shape::picture`. Kit depends on nothing in the editor
+/// and this crate on nothing else in the workspace, so each holds a copy.
+fn picture(c: char) -> char {
+    match c {
+        '\0'..='\u{1f}' => char::from_u32(0x2400 + u32::from(c)).unwrap_or('\u{fffd}'),
+        '\u{7f}' => '\u{2421}',
+        '\u{80}'..='\u{9f}' => '\u{fffd}',
+        c => c,
+    }
 }
 
 /// The flags byte of a run, or of a batch's shared style, with the bit of each
@@ -247,11 +285,15 @@ pub fn encode_text_runs<S: AsRef<str>>(command: &TextRunsCommand<S>) -> Vec<u8> 
 /// frame stores. A batch with no runs emits nothing, and a run whose text
 /// alone overruns the cap goes out in a frame of its own, which the terminal
 /// drops.
+///
+/// Each control char of a run's text goes out as its picture, as
+/// [`encode_text_run_into`] writes one, so a run draws the same in a batch as
+/// on its own.
 pub fn encode_text_runs_into<S: AsRef<str>>(out: &mut Vec<u8>, command: &TextRunsCommand<S>) {
     let mut rest = &command.runs[..];
     while !rest.is_empty() {
         let take = frame::fitting(rest, frame::MAX_RAW_ARG - TEXT_RUNS_HEAD, |(_, _, text)| {
-            TEXT_RUNS_ENTRY + text.as_ref().len()
+            TEXT_RUNS_ENTRY + pictured_len(text.as_ref())
         });
         let (runs, tail) = rest.split_at(take);
         rest = tail;
@@ -270,16 +312,38 @@ pub fn encode_text_runs_into<S: AsRef<str>>(out: &mut Vec<u8>, command: &TextRun
             w.write_all(&[flags(command.bold, command.italic)])?;
             w.write_all(&(runs.len() as u16).to_be_bytes())?;
             for (col, row, text) in runs {
-                let text = text.as_ref().as_bytes();
+                let text = text.as_ref();
                 w.write_all(&col.to_be_bytes())?;
                 w.write_all(&row.to_be_bytes())?;
-                w.write_all(&(text.len() as u16).to_be_bytes())?;
-                w.write_all(text)?;
+                w.write_all(&(pictured_len(text) as u16).to_be_bytes())?;
+                write_pictured(w, text)?;
             }
             Ok(())
         });
         frame::end(out);
     }
+}
+
+/// The bytes `text` takes once [`write_pictured`] writes it.
+fn pictured_len(text: &str) -> usize {
+    let growth: usize = text
+        .chars()
+        .filter(|c| c.is_control())
+        .map(|c| picture(c).len_utf8() - c.len_utf8())
+        .sum();
+    text.len() + growth
+}
+
+/// Write `text` into `w` with each control char as its picture.
+fn write_pictured(w: &mut dyn Write, text: &str) -> io::Result<()> {
+    let bytes = text.as_bytes();
+    let mut clean = 0;
+    for (at, c) in text.char_indices().filter(|(_, c)| c.is_control()) {
+        w.write_all(&bytes[clean..at])?;
+        w.write_all(picture(c).encode_utf8(&mut [0; 4]).as_bytes())?;
+        clean = at + c.len_utf8();
+    }
+    w.write_all(&bytes[clean..])
 }
 
 /// Decode a `Gstoatty;text_runs` frame, or `None` when its runs do not fill the
@@ -354,6 +418,55 @@ mod tests {
             decode_stream(&encode_text_run(&command)),
             vec![Command::TextRun(command), Command::TextRunEnd],
         );
+    }
+
+    /// A control char streams as its picture, since a raw `ESC` would cut the
+    /// terminal's capture short.
+    #[test]
+    fn a_control_char_in_a_run_streams_as_its_picture() {
+        assert_eq!(
+            decode_stream(&encode_text_run(&run_of(
+                "a\u{1b}b\u{7}c\u{7f}d\u{9b}e".to_string()
+            ))),
+            vec![
+                Command::TextRun(run_of("a\u{241b}b\u{2407}c\u{2421}d\u{fffd}e".to_string())),
+                Command::TextRunEnd,
+            ],
+            "each control char should stream as its picture",
+        );
+    }
+
+    /// The text a streaming closure writes goes out as plain as a string's, a
+    /// byte that is not UTF-8 included.
+    #[test]
+    fn a_streamed_control_char_goes_out_as_its_picture() {
+        let mut streamed = Vec::new();
+        encode_text_run_scope(&mut streamed, &run_of(()), |out| {
+            out.extend_from_slice(b"a\x1bb\xffc")
+        });
+
+        assert_eq!(
+            streamed,
+            encode_text_run(&run_of("a\u{241b}b\u{fffd}c")),
+            "the closure's text should go out as the pictured string does",
+        );
+    }
+
+    /// A run of `text` at the grid's origin and size, for the tests of what
+    /// its text goes out as.
+    fn run_of<S>(text: S) -> TextRunCommand<S> {
+        TextRunCommand {
+            col: 0,
+            row: 0,
+            scale: 256,
+            color: [1, 2, 3],
+            bg: None,
+            bold: false,
+            italic: false,
+            follow: 0,
+            anchor: None,
+            text,
+        }
     }
 
     /// The head is fixed, so a head that stops short of its flags byte decodes
@@ -487,12 +600,7 @@ mod tests {
         let runs = batch((0..9000).map(|i| (i, 0, i.to_string())).collect());
         let encoded = encode_text_runs(&runs);
 
-        let mut payloads = Vec::new();
-        let mut rest = &encoded[..];
-        while let Some(span) = frame::apc_span(rest) {
-            payloads.push(frame::payload_len(span.len()));
-            rest = &rest[span.end..];
-        }
+        let payloads = payload_lens(&encoded);
         assert!(
             payloads.len() > 1 && payloads.iter().all(|&len| len <= frame::MAX_APC_PAYLOAD),
             "several frames under the cap, got {payloads:?}",
@@ -518,6 +626,53 @@ mod tests {
                 .all(|frame| batch(frame.runs.clone()) == *frame),
             "every frame carries the shared fields",
         );
+    }
+
+    /// A batched run's control char goes out as its picture, so a run draws
+    /// the same in a batch as on its own.
+    #[test]
+    fn a_control_char_in_a_batched_run_goes_out_as_its_picture() {
+        let encoded = encode_text_runs(&batch(vec![
+            (0, 0, "a\u{1b}b".to_string()),
+            (16, 0, "\u{85}".to_string()),
+        ]));
+
+        assert_eq!(
+            decode_stream(&encoded),
+            vec![Command::TextRuns(batch(vec![
+                (0, 0, "a\u{241b}b".to_string()),
+                (16, 0, "\u{fffd}".to_string()),
+            ]))],
+            "each control char should go out as its picture",
+        );
+    }
+
+    /// A batch splits by what its texts take once pictured, so control chars
+    /// whose raw bytes would fit one frame still split under the cap.
+    #[test]
+    fn a_batch_of_control_chars_splits_by_their_pictures() {
+        let runs = batch((0..3000).map(|i| (i, 0, "\u{1b}".repeat(10))).collect());
+        let payloads = payload_lens(&encode_text_runs(&runs));
+
+        assert_eq!(
+            (
+                payloads.len(),
+                payloads.iter().all(|&len| len <= frame::MAX_APC_PAYLOAD)
+            ),
+            (3, true),
+            "the batch should split into three frames under the cap",
+        );
+    }
+
+    /// The payload length of each frame of `encoded`, in order.
+    fn payload_lens(encoded: &[u8]) -> Vec<usize> {
+        let mut payloads = Vec::new();
+        let mut rest = encoded;
+        while let Some(span) = frame::apc_span(rest) {
+            payloads.push(frame::payload_len(span.len()));
+            rest = &rest[span.end..];
+        }
+        payloads
     }
 
     /// A payload whose runs stop short of their count, or one with bytes past

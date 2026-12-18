@@ -25,6 +25,7 @@ use stoat::{
 };
 use stoat_action::{OpenSymbolPicker, ToggleLspStatus};
 use stoat_language::structural_diff::{BufferRef, MoveMetadata, MoveSource, Side};
+use stoatty_protocol::command::{self, Command};
 
 /// A cursor popup's name, the picture it must show, and the setup that opens
 /// it over the focused editor.
@@ -202,6 +203,31 @@ fn a_control_char_in_a_diff_view_draws_as_its_picture() {
         painted(&mut h, "mo\u{241b}ved  <- b\u{241b}.rs:4"),
         (0, true),
         "the live side and the chip should draw each control char as its picture",
+    );
+}
+
+/// Under stoatty the status bar draws the focused file's name as a scene run,
+/// whose text streams to the terminal raw, so a control char in the name goes
+/// out as its picture.
+#[test]
+fn a_control_char_in_a_scene_run_draws_as_its_picture() {
+    let mut h = TestHarness::default();
+    open_seeded(&mut h, "a\u{1b}b.json", "{}\n");
+    h.render_composited();
+    let runs: Vec<String> = command::decode_stream(&h.stoat.surface.apc_scene.all_bytes())
+        .into_iter()
+        .flat_map(|cmd| match cmd {
+            Command::TextRun(run) => vec![run.text],
+            Command::TextRuns(batch) => batch.runs.into_iter().map(|(_, _, text)| text).collect(),
+            _ => Vec::new(),
+        })
+        .filter(|text| text.contains(['\u{1b}', '\u{241b}']))
+        .collect();
+
+    assert_eq!(
+        runs,
+        [" a\u{241b}b"],
+        "the status bar's run of the name should read its picture",
     );
 }
 
