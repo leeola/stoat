@@ -39,7 +39,7 @@ use crate::{
         diff_view::diff_view_window,
         emit::minimap_view_window,
     },
-    pane::{FocusTarget, PaneId, Placement, View},
+    pane::{DockId, FocusTarget, PaneId, Placement, View},
     rebase::RebasePause,
     render::{
         TypeScale,
@@ -938,18 +938,14 @@ pub(crate) fn handle_mouse(stoat: &mut Stoat, mouse: MouseEvent) -> UpdateEffect
     // The translation below is relative to the focused pane, so a middle or
     // right click elsewhere would otherwise land in the wrong buffer.
     if let MouseEventKind::Down(button) = mouse.kind {
-        // A press in a float's body gets this far, and the divider under the
-        // body takes no press.
+        // A press in a float's body or on a dock gets this far, and the
+        // divider under either takes no press.
+        let pos = Position::new(mouse.column, mouse.row);
+        let ws = stoat.active_workspace();
         if button == MouseButton::Left
-            && float_at(
-                stoat.active_workspace(),
-                Position::new(mouse.column, mouse.row),
-            )
-            .is_none()
-            && let Some(hit) = stoat
-                .active_workspace()
-                .panes
-                .divider_at(mouse.column, mouse.row)
+            && float_at(ws, pos).is_none()
+            && dock_at(ws, pos).is_none()
+            && let Some(hit) = ws.panes.divider_at(mouse.column, mouse.row)
         {
             stoat.divider_drag = Some(hit);
             return UpdateEffect::Redraw;
@@ -3106,17 +3102,20 @@ pub fn translate_mouse_to_focused(stoat: &Stoat, column: u16, row: u16) -> Optio
 /// Hit-tests a terminal-global `(column, row)` against the active
 /// workspace's focusable panels.
 ///
-/// Floats are tested first, the topmost first, over their whole box, since a
-/// float covers the split panes under it. Split panes are tested next, then
-/// the docks of the window whose layout is seated. A dock of another window
-/// keeps the area its own window gave it but paints only there, so it never
-/// matches. Returns `None` for a point in a divider gap or over no panel. A
-/// hidden dock has a zero-width `area`, so it never matches either. Unlike
+/// The panels are tested in the reverse of their paint order, so the one
+/// drawn on top at the point wins. The docks of the window whose layout is
+/// seated come first, since a dock paints over the floats and split panes
+/// under it. Floats come next, the topmost first, over their whole box, since
+/// a float covers the split panes under it. Split panes come last. Returns
+/// `None` for a point in a divider gap or over no panel. Unlike
 /// [`FocusTarget`], the pane hit carries the id of the pane actually under the
 /// cursor, which is not necessarily the focused one.
 fn target_at(stoat: &Stoat, column: u16, row: u16) -> Option<PanelHit> {
     let ws = stoat.active_workspace();
     let pos = Position::new(column, row);
+    if let Some(dock) = dock_at(ws, pos) {
+        return Some(PanelHit::Dock(dock));
+    }
     if let Some(float) = float_at(ws, pos) {
         return Some(PanelHit::Pane(float));
     }
@@ -3125,10 +3124,19 @@ fn target_at(stoat: &Stoat, column: u16, row: u16) -> Option<PanelHit> {
             return Some(PanelHit::Pane(id));
         }
     }
+    None
+}
+
+/// The dock of the seated window whose area holds `pos`.
+///
+/// A dock of another window keeps the area its own window gave it but paints
+/// only there, so it never matches. A hidden dock has a zero-width `area`, so
+/// it never matches either.
+fn dock_at(ws: &Workspace, pos: Position) -> Option<DockId> {
     ws.docks
         .iter()
         .find(|(_, dock)| dock.window == ws.seat.window_name() && dock.area.contains(pos))
-        .map(|(id, _)| PanelHit::Dock(id))
+        .map(|(id, _)| id)
 }
 
 /// The topmost float whose box holds `pos`.

@@ -23,7 +23,7 @@ use stoat::{
         editor_screen_to_offset, focus_at, handle_hover, handle_mouse_scroll,
         translate_mouse_to_focused,
     },
-    pane::{DockPanel, DockSide, DockVisibility, FocusTarget, View},
+    pane::{DockId, DockPanel, DockSide, DockVisibility, FloatSize, FocusTarget, View},
     rebase::RebasePause,
     render::modal_surfaces::boxed_modal_surfaces,
     review_walk::{ReturnRef, ReviewWalk},
@@ -406,6 +406,115 @@ fn a_press_skips_a_dock_of_another_window() {
     left_press(&mut h, area.x + 1, area.y + 1);
 
     assert_eq!(h.stoat.active_workspace().focus, FocusTarget::SplitPane);
+}
+
+/// Open a dock showing `view` on the main window's right edge, laid out by a
+/// paint at the harness size.
+fn open_right_dock(h: &mut stoat::test_harness::TestHarness, view: View, width: u16) -> DockId {
+    let dock = h.stoat.active_workspace_mut().docks.insert(DockPanel {
+        view,
+        side: DockSide::Right,
+        visibility: DockVisibility::Open { width },
+        default_width: width,
+        window: MAIN_WINDOW_NAME.to_owned(),
+        area: Rect::default(),
+    });
+    h.snapshot();
+    dock
+}
+
+/// A press inside an open dock focuses the dock, which paints over the split
+/// pane under it.
+#[test]
+fn a_press_inside_an_open_dock_focuses_the_dock() {
+    let mut h = stoat::test_harness::TestHarness::default();
+    let dock = open_right_dock(&mut h, View::Label("dock".into()), 30);
+    let area = h.stoat.active_workspace().docks[dock].area;
+
+    left_press(&mut h, area.x + 1, area.y + 1);
+
+    assert_eq!(h.stoat.active_workspace().focus, FocusTarget::Dock(dock));
+}
+
+#[test]
+fn a_press_on_a_divider_under_an_open_dock_focuses_the_dock() {
+    let mut h = stoat::test_harness::TestHarness::default();
+    action_handlers::dispatch(&mut h.stoat, &SplitRight);
+    let dock = open_right_dock(&mut h, View::Label("dock".into()), 60);
+    let (column, row) = {
+        let ws = h.stoat.active_workspace();
+        let left = ws
+            .panes
+            .split_panes()
+            .map(|(_, pane)| pane.area)
+            .min_by_key(|area| area.x)
+            .expect("the split shows two panes");
+        (left.right(), ws.docks[dock].area.y + 1)
+    };
+
+    left_press(&mut h, column, row);
+
+    assert_eq!(
+        (h.stoat.active_workspace().focus, h.stoat.divider_drag),
+        (FocusTarget::Dock(dock), None),
+        "the dock should take the press on the divider under it"
+    );
+}
+
+#[test]
+fn a_press_on_a_dock_over_a_float_focuses_the_dock() {
+    let mut h = stoat::test_harness::TestHarness::with_size(160, 50);
+    let ws = h.stoat.active_workspace_mut();
+    let split = ws.panes.focus();
+    let float = ws.panes.open_float(FloatSize::Medium);
+    ws.panes.set_focus(split);
+    let dock = open_right_dock(&mut h, View::Label("dock".into()), 120);
+    let both = {
+        let ws = h.stoat.active_workspace();
+        let outer = ws.panes.float_outer(float).expect("the float's box");
+        outer.intersection(ws.docks[dock].area)
+    };
+
+    left_press(&mut h, both.x + both.width / 2, both.y + both.height / 2);
+
+    let ws = h.stoat.active_workspace();
+    assert_eq!(
+        (ws.focus, ws.panes.focus()),
+        (FocusTarget::Dock(dock), split),
+        "the dock should take the press over the float under it"
+    );
+}
+
+#[test]
+fn a_wheel_over_an_open_dock_scrolls_the_dock() {
+    let mut h = stoat::test_harness::TestHarness::default();
+    h.seed_focused_buffer(&"line\n".repeat(100));
+    let executor = h.stoat.executor.clone();
+    let (pane_editor, dock_editor) = {
+        let ws = h.stoat.active_workspace_mut();
+        let (pane_editor, buffer) = ws.focused_editor().expect("the pane shows an editor");
+        let shared = ws.buffers.get(buffer).expect("the buffer is open");
+        let editor = EditorState::new(buffer, shared, executor, ws.redraw_notify.clone());
+        (pane_editor, ws.editors.insert(editor))
+    };
+    let dock = open_right_dock(&mut h, View::Editor(dock_editor), 30);
+    let area = h.stoat.active_workspace().docks[dock].area;
+
+    h.stoat.update(mouse_event(
+        MouseEventKind::ScrollDown,
+        area.x + 1,
+        area.y + 1,
+    ));
+
+    let ws = h.stoat.active_workspace();
+    assert_eq!(
+        [
+            ws.editors[dock_editor].scroll_row,
+            ws.editors[pane_editor].scroll_row,
+        ],
+        [3, 0],
+        "the wheel should scroll the dock's editor alone"
+    );
 }
 
 #[test]
