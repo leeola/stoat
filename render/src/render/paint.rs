@@ -244,7 +244,9 @@ pub(crate) fn fitted_cells(text: &str, room: usize) -> Cow<'_, str> {
 /// A wide char's second cell holds a blank in `style`, so nothing drawn there
 /// before shows beside the char. A char whose cells would cross the end of
 /// `xs` ends the text. A mark takes no cell and joins the cell of the char
-/// before it, so it draws nowhere when the text starts with it.
+/// before it, so it draws nowhere when the text starts with it. A control char
+/// draws as its picture in a cell of its own, as [`text::write_cell`] writes
+/// it.
 pub(crate) fn write_cells(
     text: &str,
     xs: std::ops::Range<u16>,
@@ -255,7 +257,7 @@ pub(crate) fn write_cells(
     let mut x = xs.start;
     let mut last = None;
     for ch in text.chars() {
-        let width = u16::try_from(display_width(ch)).unwrap_or(u16::MAX);
+        let width = u16::try_from(text::char_width(ch)).unwrap_or(u16::MAX);
         if width == 0 {
             if let Some(cell) = last.and_then(|at| buf.cell_mut((at, y))) {
                 let joined = format!("{}{ch}", cell.symbol());

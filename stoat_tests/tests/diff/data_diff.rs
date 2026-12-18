@@ -2845,6 +2845,27 @@ fn a_wide_char_takes_two_cells_of_a_structured_diff_line() {
     );
 }
 
+/// A control char in a Structured Diff's line draws as its picture in a cell
+/// of its own, so the token after it stands at its own column on each half.
+#[test]
+fn a_control_char_in_a_structured_diff_line_draws_as_its_picture() {
+    let file = (
+        "data/t.json",
+        "{\"k\": \"a\u{1b}b\", \"n\": 1}\n",
+        "{\"k\": \"a\u{1b}b\", \"n\": 2}\n",
+    );
+    let mut h = grid_in(TestHarness::with_size(160, 40), file);
+    toggle(&mut h);
+
+    assert_eq!(
+        tree_halves(&mut h, "\u{241b}"),
+        (
+            "\u{258c} 1\u{2502} {\"k\": \"a\u{241b}b\", \"n\": 1}".to_string(),
+            "\u{258c} 1\u{2502} {\"k\": \"a\u{241b}b\", \"n\": 2}".to_string(),
+        ),
+    );
+}
+
 /// A numeric column's wide name stands flush right, its touched mark in the
 /// column's last cell, where the column's values end.
 #[test]

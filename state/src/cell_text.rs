@@ -1,12 +1,17 @@
 use ratatui::{buffer::Buffer, style::Style};
 use std::ops::Range;
+use stoat_kit::shape;
 
+/// Write `ch` into the cell at `x`, `y`, a control char as its
+/// [`shape::picture`], or nothing when the cell is off the buffer.
 pub fn write_cell(buf: &mut Buffer, x: u16, y: u16, ch: char, style: Style) {
     if x < buf.area.x + buf.area.width && y < buf.area.y + buf.area.height {
-        buf[(x, y)].set_char(ch).set_style(style);
+        buf[(x, y)].set_char(shape::picture(ch)).set_style(style);
     }
 }
 
+/// Write `s` from `x` on row `y`, a char a cell and each control char as its
+/// [`shape::picture`], up to the buffer's right edge.
 pub fn write_str(buf: &mut Buffer, x: u16, y: u16, s: &str, style: Style) {
     for (i, ch) in s.chars().enumerate() {
         let col = x + i as u16;
@@ -16,10 +21,11 @@ pub fn write_str(buf: &mut Buffer, x: u16, y: u16, s: &str, style: Style) {
         if y >= buf.area.y + buf.area.height {
             break;
         }
-        buf[(col, y)].set_char(ch).set_style(style);
+        buf[(col, y)].set_char(shape::picture(ch)).set_style(style);
     }
 }
 
+/// [`write_str`] that also stops before `end_x`.
 pub fn write_str_clipped(buf: &mut Buffer, x: u16, y: u16, s: &str, style: Style, end_x: u16) {
     for (i, ch) in s.chars().enumerate() {
         let col = x + i as u16;
@@ -29,7 +35,7 @@ pub fn write_str_clipped(buf: &mut Buffer, x: u16, y: u16, s: &str, style: Style
         if y >= buf.area.y + buf.area.height {
             break;
         }
-        buf[(col, y)].set_char(ch).set_style(style);
+        buf[(col, y)].set_char(shape::picture(ch)).set_style(style);
     }
 }
 
@@ -44,8 +50,11 @@ pub fn text_width(text: &str) -> usize {
 }
 
 /// Cells `ch` draws in, counting a zero-width glyph as none.
-fn char_width(ch: char) -> usize {
-    unicode_width::UnicodeWidthChar::width(ch).unwrap_or(0)
+///
+/// A control char counts the one cell of the [`shape::picture`] the writers
+/// here draw it as, so a measure of the text agrees with where it lands.
+pub fn char_width(ch: char) -> usize {
+    unicode_width::UnicodeWidthChar::width(shape::picture(ch)).unwrap_or(0)
 }
 
 /// Wrap a line of styled spans to `width` columns, keeping each piece's style.
@@ -314,6 +323,8 @@ pub fn clip_to_width(line: &str, width: usize) -> &str {
     }
 }
 
+/// The start of `text` that fits in `max_cols` cells, each char taking the
+/// cells [`char_width`] counts.
 pub fn truncate_to_cols(text: &str, max_cols: usize) -> String {
     if max_cols == 0 {
         return String::new();
@@ -321,7 +332,7 @@ pub fn truncate_to_cols(text: &str, max_cols: usize) -> String {
     let mut out = String::new();
     let mut used = 0;
     for ch in text.chars() {
-        let w = unicode_width::UnicodeWidthChar::width(ch).unwrap_or(0);
+        let w = char_width(ch);
         if used + w > max_cols {
             break;
         }
@@ -346,8 +357,15 @@ pub fn grouped(count: usize) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{clip_to_width, pre_wrap_rows, text_width, wrap_styled};
-    use ratatui::style::Style;
+    use super::{
+        clip_to_width, pre_wrap_rows, text_width, truncate_to_cols, wrap_styled, write_cell,
+        write_str, write_str_clipped,
+    };
+    use ratatui::{
+        buffer::{Buffer, Cell},
+        layout::Rect,
+        style::Style,
+    };
 
     /// The rows that `text` wraps onto at `room`, with a caret cell past its end
     /// where `caret` holds, each as its first cell and the cell past its last.
@@ -533,6 +551,30 @@ mod tests {
         assert_eq!(
             wrap_styled(&[(String::new(), Style::default())], 20),
             vec![Vec::new()],
+        );
+    }
+
+    /// Each writer draws a control char as its picture in a cell of its own,
+    /// and the measures count that cell.
+    #[test]
+    fn a_control_char_takes_the_cell_of_its_picture() {
+        let mut buf = Buffer::empty(Rect::new(0, 0, 6, 1));
+        write_str(&mut buf, 0, 0, "a\u{1b}", Style::default());
+        write_str_clipped(&mut buf, 2, 0, "\tb", Style::default(), 6);
+        write_cell(&mut buf, 4, 0, '\u{7f}', Style::default());
+        let row: String = buf.content.iter().map(Cell::symbol).collect();
+
+        assert_eq!(
+            (
+                row,
+                text_width("a\u{1b}\u{85}"),
+                truncate_to_cols("a\u{1b}bc", 2)
+            ),
+            (
+                "a\u{241b}\u{2409}b\u{2421} ".to_string(),
+                3,
+                "a\u{1b}".to_string()
+            ),
         );
     }
 }

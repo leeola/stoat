@@ -32,7 +32,7 @@ use stoat_state::{
         DataDiffBody, DataDiffState, Fold, KEY_TAG, RowKind, Shown, Side, TOUCHED_MARK, TableSides,
         TreeRow, TreeSides,
     },
-    display_map::{self, DEFAULT_TAB_SIZE},
+    display_map::DEFAULT_TAB_SIZE,
     file_tag,
     kit::{
         diff::{
@@ -1126,12 +1126,6 @@ fn paint_text(text: &str, slot: Range<u16>, right: bool, style: Style, y: u16, b
     paint::write_cells(&shown, at..slot.end, y, style, buf);
 }
 
-/// The cells `ch` takes in a cell row, two for a wide char and none for a
-/// mark, which draws in the cell of the char before it.
-fn char_cells(ch: char) -> usize {
-    display_map::display_width(ch) as usize
-}
-
 /// Paint the half of `row`, at `index` among a Structured Diff's shown
 /// entries, that shows `side`, over `cells`.
 ///
@@ -1180,7 +1174,7 @@ fn paint_tree_half(
         return;
     };
     let tints = &row.tints[side.index()];
-    let runs = line_runs(doc, bytes, tints, &grid.styles, char_cells);
+    let runs = line_runs(doc, bytes, tints, &grid.styles, text::char_width);
     let tint = theme.get(changed_scope(side));
     paint_runs(&runs, tints, tint, rule.saturating_add(2)..end, y, buf);
 }

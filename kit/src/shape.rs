@@ -716,11 +716,8 @@ pub fn cell(row: &Row, column: &Column) -> Option<Value> {
 /// A scalar and a tagged value show their display text, a list its length,
 /// such as `[2]`, and a record an ellipsis in braces.
 ///
-/// A control char shows as its picture, so a line break or an escape that a
-/// value holds takes a visible cell of its own instead of reaching the
-/// terminal. A C0 control and DEL take their pictures from the Control
-/// Pictures block, as a line feed reads U+240A. A C1 control has no picture,
-/// so it reads U+FFFD.
+/// A control char shows as its [`picture`], so a line break or an escape that
+/// a value holds takes a visible cell of its own, as a line feed reads U+240A.
 pub fn cell_text(value: &Value, quote: bool) -> String {
     let text = match value.kind() {
         Kind::List => format!("[{}]", value.len().unwrap_or_default()),
@@ -736,7 +733,12 @@ pub fn cell_text(value: &Value, quote: bool) -> String {
 
 /// The char a cell shows for `c`, a control char's picture and any other char
 /// as it is.
-fn picture(c: char) -> char {
+///
+/// A control char in a cell reaches the terminal as a control, so a line feed
+/// moves the cursor and an escape starts a sequence mid-frame. Its picture
+/// takes one cell instead. A C0 control and DEL take theirs from the Control
+/// Pictures block. A C1 control has none, so it takes U+FFFD.
+pub fn picture(c: char) -> char {
     match c {
         '\0'..='\u{1f}' => char::from_u32(0x2400 + u32::from(c)).unwrap_or('\u{fffd}'),
         '\u{7f}' => '\u{2421}',

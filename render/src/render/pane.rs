@@ -4978,7 +4978,7 @@ fn paint_segment(
         if x >= end_x {
             break;
         }
-        buf[(x, y)].set_char(ch).set_style(style);
+        cell_text::write_cell(buf, x, y, ch, style);
         x += 1;
     }
     x
