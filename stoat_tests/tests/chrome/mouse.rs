@@ -3554,6 +3554,34 @@ fn leaving_a_global_terminal_rests_it_in_normal_mode() {
     );
 }
 
+/// A press that gives the column the focus rests the session editor the
+/// focus leaves, so a chord the editor began ends there, while a primary mode
+/// stays.
+#[test]
+fn a_press_on_the_column_rests_the_session_pane() {
+    let modes = ["space", "insert"].map(|mode| {
+        let mut h = two_global_labels();
+        let (editor, _) = h
+            .stoat
+            .focused_editor_ids()
+            .expect("the session focuses an editor");
+        h.stoat.active_workspace_mut().editors[editor].mode = mode.to_owned();
+
+        left_press(&mut h, 60, 18);
+
+        (
+            h.stoat.global_focus,
+            h.stoat.active_workspace().editors[editor].mode.clone(),
+        )
+    });
+
+    assert_eq!(
+        modes,
+        [(true, "normal".to_owned()), (true, "insert".to_owned())],
+        "a press on the column should rest the session pane it leaves",
+    );
+}
+
 /// A notch and a precision wheel line over the column each walk the Global
 /// terminal's history, though the session holds the focus.
 #[test]

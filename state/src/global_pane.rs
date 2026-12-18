@@ -267,11 +267,22 @@ impl Stoat {
     /// Give the process's focus to the seated window's global column, and
     /// answer whether the column took it.
     ///
-    /// A window that shows no column takes no focus there, so the call then
-    /// changes nothing.
+    /// The session pane the focus leaves rests in normal mode, as
+    /// [`Self::leave_global_focus`] rests the Global Pane on the way back, so a
+    /// chord it began does not come back with the focus. A window that shows no
+    /// column takes no focus there, so the call then changes nothing.
+    ///
+    /// See also:
+    /// - [`Self::rest_pane`] for which modes end.
     pub fn enter_global_focus(&mut self) -> bool {
         if self.global_column_rect().is_none() {
             return false;
+        }
+
+        if !self.global_focus {
+            let ws = self.active_workspace();
+            let (focus, pane) = (ws.focus, ws.panes.focus());
+            self.rest_pane(self.active_workspace, self.windows.seated, focus, pane);
         }
         self.global_focus = true;
         true

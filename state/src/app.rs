@@ -6451,17 +6451,12 @@ impl Stoat {
     /// focus with no switch at all. Without this reset, the view it left keeps
     /// the chord mode, and the chord comes back with focus.
     ///
-    /// An editor, a run pane, a changes view's focused excerpt, or a table's
-    /// query or cell editor while it holds the focus keeps a primary mode,
-    /// `insert` or `select`, and a pinned chord, which the reader holds on
-    /// purpose. A commits, terminal, agent, or data diff view, or a table's
-    /// grid, has no primary mode but normal, so any other mode ends. A changes
-    /// view with no excerpt holds its chord on the fallback mode, which ends
-    /// the same way.
-    ///
     /// `workspace`, `window`, `focus`, and `pane` are the active workspace, the
     /// window that held the focus, its focus target, and its focused split
     /// pane, all read before the event.
+    ///
+    /// See also:
+    /// - [`Self::rest_pane`] for which modes end.
     pub fn rest_left_pane(
         &mut self,
         workspace: WorkspaceId,
@@ -6475,6 +6470,29 @@ impl Stoat {
                 return;
             }
         }
+        self.rest_pane(workspace, window, focus, pane);
+    }
+
+    /// Put the view at `focus` in `window`'s layout of `workspace` back in
+    /// normal mode, as a view rests when the focus leaves it.
+    ///
+    /// An editor, a run pane, a changes view's focused excerpt, or a table's
+    /// query or cell editor while it holds the focus keeps a primary mode,
+    /// `insert` or `select`, and a pinned chord, which the reader holds on
+    /// purpose. A commits, terminal, agent, or data diff view, or a table's
+    /// grid, has no primary mode but normal, so any other mode ends. A changes
+    /// view with no excerpt holds its chord on the fallback mode, which ends
+    /// the same way.
+    ///
+    /// `pane` is that layout's focused split pane, read only when `focus` is
+    /// the split layout.
+    pub fn rest_pane(
+        &mut self,
+        workspace: WorkspaceId,
+        window: WindowId,
+        focus: FocusTarget,
+        pane: PaneId,
+    ) {
         let Some(slot) = self.windows.get(window).map(Window::slot) else {
             return;
         };
