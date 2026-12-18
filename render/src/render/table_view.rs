@@ -813,9 +813,9 @@ enum ChipFit {
 ///
 /// The ring is a backdrop panel, as the frame's ring is. stoatty hides a run or
 /// bar inside the box of a later panel unless that panel is a backdrop, so the
-/// word's text and strike, which go out first, show inside the ring. stoatty
-/// hides a panel inside the box of any later panel, a backdrop included, so the
-/// ring goes out after the frame's.
+/// word's text and strike, which go out first, show inside the ring. A
+/// backdrop's box hides no earlier panel's stroke either, so the frame's ring
+/// leaves this ring whole.
 struct WordRing {
     /// The px the word's box spans across the surface.
     x: Range<u32>,

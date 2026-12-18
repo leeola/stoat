@@ -548,10 +548,11 @@ pub(crate) fn plate(
         backdrop,
         anchor: None,
     };
-    // A backdrop hides no other pass's components, so a plain panel over the
-    // same box does that. The plain panel goes first, since a panel hides every
-    // earlier panel inside its box. Neither floats above pools, because a list
-    // modal's own pool glides inside the box.
+    // A backdrop hides no other pass's components and no earlier panel's
+    // stroke, so a plain panel over the same box does that. The plain panel
+    // goes first, since a plain panel hides every earlier panel inside its
+    // box. Neither floats above pools, because a list modal's own pool glides
+    // inside the box.
     panel(None, PanelShadow::None_, false).draw_components(cells, scene);
     panel(Some(plate.ground), shadow, true).draw_components(cells, scene);
 }
@@ -1129,9 +1130,10 @@ pub(crate) fn text(
 /// The ring is a backdrop panel, so the cells and the pools over `area` draw
 /// inside it. The label sits on a chip of the base color that ends
 /// `label_inset` cells before `area`'s right end, its text one cell into the
-/// chip at `scale`. The chip's panel follows the ring, because a later panel's
-/// box hides an earlier panel's stroke, and that is how the label cuts the
-/// ring's top edge. An area too narrow for the chip draws no label.
+/// chip at `scale`. The chip's panel follows the ring, because the box of a
+/// later panel that is no backdrop hides an earlier panel's stroke, and that
+/// is how the label cuts the ring's top edge. An area too narrow for the chip
+/// draws no label.
 pub(crate) fn labeled_ring(
     area: Rect,
     spec: &LabeledRing<'_>,

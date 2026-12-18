@@ -54,6 +54,9 @@ const FILLET_BOTTOM_RIGHT: u32 = 32u;
 // The bit of a panel that no pane pool takes as an occluder: a backdrop, or a
 // panel that rides a pool this frame. A pool's composite paints over its box.
 const PASSES_POOLS: u32 = 64u;
+// The bit of a backdrop, whose box the stroke stage passes in its occlusion
+// walk.
+const BACKDROP: u32 = 128u;
 
 // The hatch's line pitch in logical pixels, measured along x plus y.
 const HATCH_PITCH: f32 = 7.0;
@@ -422,17 +425,27 @@ fn line_coverage(style: u32, d: f32) -> f32 {
     return band(d, 0.0, 1.0);
 }
 
-/// Discard a fragment that falls inside the box rect of any later panel.
+/// Whether `frag` falls inside the box rect of any later panel whose shape
+/// carries none of the bits of `passes`.
 ///
 /// A higher index draws on top, so a lower box's shadow, fill, and stroke must
 /// not show through an upper box's body. A later panel's exterior shadow lies
 /// outside its box rect, so shadows past a box edge keep blending.
 ///
-/// Both fragment stages run this. A stroke hidden behind a later panel has to
-/// stay hidden whichever pass draws it.
-fn occluded(frag: vec2<f32>, instance: u32) -> bool {
+/// The stroke stage passes later backdrops, and the under and shadow stages
+/// pass no panel. A backdrop's own cells draw its body beneath the stroke
+/// pass, so a ring declared before a backdrop over the same box strokes its
+/// whole width over that body. A backdrop's box still hides an earlier
+/// panel's shadow and fill, which keeps a neighbor island's halo out of a
+/// pane's cells. An emitter that needs a backdrop to hide an earlier stroke
+/// lays a plain panel over the same box, as a modal's plate does.
+fn occluded(frag: vec2<f32>, instance: u32, passes: u32) -> bool {
     for (var j = instance + 1u; j < globals.count; j = j + 1u) {
         let base = j * INSTANCE_STRIDE;
+        let shape_j = bitcast<u32>(instances[base + 17u]);
+        if (shape_j & passes) != 0u {
+            continue;
+        }
         let cell_j = vec2<f32>(instances[base], instances[base + 1u]);
         let size_j = vec2<f32>(instances[base + 2u], instances[base + 3u]);
         let edge_px_j = vec4<f32>(
@@ -449,7 +462,7 @@ fn occluded(frag: vec2<f32>, instance: u32) -> bool {
             instances[base + 13u],
             edge_px_j,
             bitcast<u32>(instances[base + 26u]),
-            bitcast<u32>(instances[base + 17u]) & 15u
+            shape_j & 15u
         );
         if sdf < -0.5 {
             return true;
@@ -761,7 +774,7 @@ fn unpremultiply(acc: vec4<f32>) -> vec4<f32> {
 /// in fs_float_shadow instead, so this stage leaves it out.
 @fragment
 fn fs_under(in: VsOut) -> @location(0) vec4<f32> {
-    if occluded(in.clip.xy, in.instance) {
+    if occluded(in.clip.xy, in.instance, 0u) {
         discard;
     }
 
@@ -798,7 +811,7 @@ fn fs_under(in: VsOut) -> @location(0) vec4<f32> {
 /// that draws over the scrim takes no draw here.
 @fragment
 fn fs_shadow(in: VsOut) -> @location(0) vec4<f32> {
-    if shadow_over_scrim(in) || occluded(in.clip.xy, in.instance) || boxed(in.clip.xy) {
+    if shadow_over_scrim(in) || occluded(in.clip.xy, in.instance, 0u) || boxed(in.clip.xy) {
         discard;
     }
     let shadow = exterior_shadow(in);
@@ -867,12 +880,15 @@ fn fs_scrim(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
 /// ground_weight reads it. Above the text and the pool composites, the ground
 /// covers whatever its cells draw outside the rounded box.
 ///
+/// A later backdrop's box hides none of what this stage paints, since the
+/// occlusion walk here passes backdrops.
+///
 /// A frame with a scrim records the strokes after it. What a stroke paints
 /// outside the floating boxes reads as it would under the scrim, as
 /// under_scrim mixes it.
 @fragment
 fn fs_stroke(in: VsOut) -> @location(0) vec4<f32> {
-    if occluded(in.clip.xy, in.instance) {
+    if occluded(in.clip.xy, in.instance, BACKDROP) {
         discard;
     }
     let c = coverage_of(in, false);

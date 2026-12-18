@@ -3209,9 +3209,10 @@ pub(crate) fn offscreen_texture(
 mod tests {
     use super::{
         CommandEncoderDescriptor, CursorLayer, DisplayTransfer, FontConfig, FontSystem, Frame,
-        FrameOutcome, GpuContext, MAX_COVERED, PoolCell, PoolComposite, Renderer, SharedFonts,
-        SharedGpu, SurfaceColorSpace, SurfaceConfiguration, TextureFormat, build_font_system,
-        clamp_scissor, covered_rects, needs_configure, pool_cursor_cell, surface_formats,
+        FrameOutcome, GpuContext, HostRide, MAX_COVERED, PoolCell, PoolComposite, Renderer,
+        SharedFonts, SharedGpu, SurfaceColorSpace, SurfaceConfiguration, TextureFormat,
+        build_font_system, clamp_scissor, covered_rects, needs_configure, pool_cursor_cell,
+        surface_formats,
     };
     use crate::test_support::{
         self, pixel, read_back, require_headless_device, require_headless_gpu, still_frame,
@@ -4005,6 +4006,139 @@ mod tests {
             reads_near(&pixels, &[[200, 200, 200], ground_under_scrim]),
             "the top-left pixel of each backdrop's cells lies outside its rounded box, \
              in row 0 over the scrim and in row 2 under it, got {pixels:?}",
+        );
+    }
+
+    /// A ring declared before a backdrop over the same box strokes its whole
+    /// width over the backdrop's body, and the backdrop's fill keeps the strip
+    /// its side reaches across, as a Global Pane's ring and island draw.
+    ///
+    /// The island covers columns 1 to 5 of all three rows. Its sides reach to
+    /// 4 px short of the far side of the columns beside it, so its box runs
+    /// from x 4 to x 122. The Heavy ring strokes pixel rows 0 and 1 along the
+    /// box's top, and row 2 shows the island's cells. Pixels 8 to 17 across
+    /// the middle row lie in the left strip, inside the box and outside the
+    /// island's cells.
+    #[test]
+    fn a_ring_before_a_backdrop_over_its_box_strokes_its_whole_width() {
+        let (device, queue) = require_headless_device();
+        let (target, mut renderer) = readback_renderer(&device, GROUND);
+        let (rows, cols) = renderer.grid_size();
+        let surface = Rgb::new(0x28, 0x2c, 0x34);
+        let mut live = filled_grid(rows, cols, GROUND);
+        for row in 0..rows {
+            for col in 1..cols - 1 {
+                live.get_mut(row, col).bg = surface;
+            }
+        }
+        let island = Panel {
+            top: 0,
+            left: 1,
+            width: cols as u16 - 2,
+            height: rows as u16,
+            border: GROUND,
+            corner_radius: 6,
+            fill: Some(surface),
+            edges: [
+                Edge::Inset(0),
+                Edge::Margin(4),
+                Edge::Inset(0),
+                Edge::Margin(4),
+            ],
+            backdrop: true,
+            ..corner_box(PanelShadow::None_)
+        };
+        let ring = Panel {
+            style: BorderStyle::Heavy,
+            border: Rgb::new(0x6b, 0x4f, 0x8f),
+            fill: None,
+            ..island
+        };
+        live.set_panels(vec![ring, island]);
+
+        let shot = draw_covered(&device, &queue, &mut renderer, &target, &live, &[]);
+        let at = |x, y| pixel(&shot, TARGET_WIDTH, x, y);
+        let [ring_rgb, surface_rgb] = [ring.border, surface].map(|c| [c.r, c.g, c.b]);
+        assert_eq!(
+            (
+                [0, 1, 2].map(|y| at(60, y)),
+                (8..18).map(|x| at(x, 54)).collect::<Vec<_>>(),
+            ),
+            ([ring_rgb, ring_rgb, surface_rgb], vec![surface_rgb; 10]),
+            "the ring should stroke 2 px over the island, and the strip should keep the island's surface",
+        );
+    }
+
+    /// A later panel's box hides an earlier panel's fill, and hides its stroke
+    /// unless the later panel is a backdrop. A box riding a pool hides the
+    /// stroke too, though it passes the pools as a backdrop does.
+    ///
+    /// The earlier box covers columns 1 to 4, filled and stroked Heavy, so its
+    /// right stroke takes pixels 88 and 89 across. The later box covers
+    /// columns 3 to 6, which holds that stroke and pixel 70 of the fill. Pixel
+    /// 36 lies in the earlier box alone.
+    #[test]
+    fn a_later_box_hides_an_earlier_stroke_unless_it_is_a_backdrop() {
+        let (device, queue) = require_headless_device();
+        let (target, mut renderer) = readback_renderer(&device, GROUND);
+        let view = target.create_view(&TextureViewDescriptor::default());
+        let (rows, cols) = renderer.grid_size();
+        let stroke = Rgb::new(0x6b, 0x4f, 0x8f);
+        let earlier = Panel {
+            left: 1,
+            width: 4,
+            height: rows as u16,
+            style: BorderStyle::Heavy,
+            border: stroke,
+            ..corner_box(PanelShadow::None_)
+        };
+        let later = Panel {
+            left: 3,
+            style: BorderStyle::None_,
+            fill: None,
+            ..earlier
+        };
+        let ride = HostRide {
+            host: 7,
+            top_rows: 0.0,
+            scissor: WHOLE,
+        };
+
+        let (full, none) = (Damage::Full, Damage::Partial(Vec::new()));
+        let mut row_across = |later: Panel, anchored: &[HostRide]| {
+            let mut live = filled_grid(rows, cols, GROUND);
+            live.set_panels(vec![earlier, later]);
+            let frame = still_frame(&full, &none);
+            renderer.prepare_frame(&device, &queue, &live, &frame, anchored, &[]);
+            renderer.record_into(&device, &queue, &view);
+            let shot = read_back(&device, &queue, &target, TARGET_WIDTH, TARGET_HEIGHT);
+            [36, 70, 88, 89].map(|x| pixel(&shot, TARGET_WIDTH, x, 54))
+        };
+        let [fill, ground, stroke] = [BOX_FILL, GROUND, stroke].map(|c| [c.r, c.g, c.b]);
+        assert_eq!(
+            [
+                row_across(
+                    Panel {
+                        backdrop: true,
+                        ..later
+                    },
+                    &[],
+                ),
+                row_across(later, &[]),
+                row_across(
+                    Panel {
+                        anchor: Some((ride.host, 0.0)),
+                        ..later
+                    },
+                    &[ride],
+                ),
+            ],
+            [
+                [fill, ground, stroke, stroke],
+                [fill, ground, ground, ground],
+                [fill, ground, ground, ground],
+            ],
+            "a later box should hide an earlier fill, and an earlier stroke unless it is a backdrop",
         );
     }
 

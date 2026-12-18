@@ -240,6 +240,10 @@ pub struct PanelCommand {
     /// its own cells that lies outside its rounded box, above the text and the
     /// pool composites. A rounded corner inside the cells then shows the
     /// surface the panel stands on. A backdrop with no fill paints none.
+    ///
+    /// A backdrop's box hides no earlier panel's stroke, so a ring declared
+    /// before a backdrop over the same box draws whole. It still hides an
+    /// earlier panel's fill and shadow.
     pub backdrop: bool,
     /// The host pool this panel rides and the document top row its layout
     /// assumed, or `None` for a panel fixed to the screen.
