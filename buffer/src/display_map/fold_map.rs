@@ -298,6 +298,27 @@ impl<'a> Dimension<'a, FoldSummary> for FoldStart {
     }
 }
 
+/// The furthest end among the folds a cursor has passed, `None` before the
+/// first fold.
+///
+/// A placeholder region runs to the furthest end of its folds, so a walk
+/// backwards reads from here where the region before a position ends, and
+/// whether a fold starts inside the region its predecessors make.
+#[derive(Copy, Clone, Default, Debug)]
+struct FoldMaxEnd(Option<InlayPoint>);
+
+impl<'a> Dimension<'a, FoldSummary> for FoldMaxEnd {
+    fn zero(_cx: ()) -> Self {
+        Self(None)
+    }
+
+    fn add_summary(&mut self, s: &'a FoldSummary, _cx: ()) {
+        if s.count > 0 {
+            self.0 = Some(self.0.map_or(s.max_end, |end| end.max(s.max_end)));
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 struct Transform {
     summary: TransformSummary,
@@ -2085,13 +2106,15 @@ impl FoldSnapshot {
         let chars = rope.reversed_chars_at(buffer_offset);
 
         // Seek to the first fold at or after the position, then step back to the
-        // closest preceding fold. Its predecessors are reached lazily with
-        // `prev()`, sparing the up-front clone of every preceding fold.
-        let mut folds = self.folds.cursor::<FoldStart>(());
+        // closest preceding fold. The walk meets its first placeholder at the
+        // furthest end of the folds up to that one, where their region ends.
+        // Earlier folds are reached lazily with `prev()`, sparing the up-front
+        // clone of every preceding fold.
+        let mut folds = self.folds.cursor::<Dimensions<FoldStart, FoldMaxEnd>>(());
         folds.seek(&FoldStart(inlay_point), Bias::Left);
         folds.prev();
-        let next_fold_end_offset = folds.item().map_or(0, |f| {
-            rope.point_to_offset(self.inlay_snapshot.to_buffer_point(f.range.end))
+        let next_fold_end_offset = folds.end().1.0.map_or(0, |end| {
+            rope.point_to_offset(self.inlay_snapshot.to_buffer_point(end))
         });
 
         ReversedFoldChars {
@@ -2368,9 +2391,48 @@ pub struct ReversedFoldChars<'a> {
     rope: &'a Rope,
     chars: ReversedCharsAt<'a>,
     buffer_offset: usize,
-    folds: Cursor<'a, 'a, Fold, FoldStart>,
+    folds: Cursor<'a, 'a, Fold, Dimensions<FoldStart, FoldMaxEnd>>,
     next_fold_end_offset: usize,
     placeholder_iter: Option<std::vec::IntoIter<char>>,
+}
+
+impl<'a> ReversedFoldChars<'a> {
+    /// Step the cursor from a fold back to the first fold of its placeholder
+    /// region, the fold whose placeholder the region draws.
+    ///
+    /// A fold joins the region before it when it starts inside that region, or
+    /// starts at its end with both the fold and the region's first fold merging
+    /// adjacent folds. Read backwards, that second join depends on a first fold
+    /// the walk has not reached yet. So the walk goes back to the first fold
+    /// that joins nothing, the head, and settles the joins from there. A head
+    /// that merges adjacent folds takes in every adjoining fold after it. A
+    /// head that does not leaves the region to the earliest adjoining fold,
+    /// which takes in the rest.
+    fn step_to_region_start(&mut self) -> &'a Fold {
+        let mut steps_since_adjoining: Option<usize> = None;
+        while let Some(region_end) = self.folds.start().1.0 {
+            let fold = self.folds.item().expect("the walk stands on a fold");
+            let adjoins = fold.range.start == region_end && fold.placeholder.merge_adjacent;
+            if fold.range.start >= region_end && !adjoins {
+                break;
+            }
+            if adjoins {
+                steps_since_adjoining = Some(0);
+            }
+            self.folds.prev();
+            steps_since_adjoining = steps_since_adjoining.map(|steps| steps + 1);
+        }
+
+        let head = self.folds.item().expect("the walk stands on a fold");
+        if let Some(steps) = steps_since_adjoining
+            && !head.placeholder.merge_adjacent
+        {
+            for _ in 0..steps {
+                self.folds.next();
+            }
+        }
+        self.folds.item().expect("the walk stands on a fold")
+    }
 }
 
 impl Iterator for ReversedFoldChars<'_> {
@@ -2385,35 +2447,21 @@ impl Iterator for ReversedFoldChars<'_> {
         }
 
         if self.folds.item().is_some() && self.buffer_offset <= self.next_fold_end_offset {
-            let fold = self.folds.item().expect("fold present at its end offset");
+            // Folds covering the same text paint one placeholder, the region's
+            // first fold's, so taking the last fold's here would put one in
+            // this walk that the row never draws.
+            let first = self.step_to_region_start();
             let placeholder_chars: Vec<char> =
-                fold.placeholder.display_text().chars().rev().collect();
-            let merge_adjacent = fold.placeholder.merge_adjacent;
-            let mut region_start = fold.range.start;
+                first.placeholder.display_text().chars().rev().collect();
 
-            // The forward walk's merging rule, read backwards. Folds covering
-            // the same text paint one placeholder, so taking them one at a time
-            // would put one in this walk that the row never draws.
             self.folds.prev();
-            while let Some(previous) = self.folds.item() {
-                let merges = previous.range.end > region_start
-                    || (previous.range.end == region_start
-                        && merge_adjacent
-                        && previous.placeholder.merge_adjacent);
-                if !merges {
-                    break;
-                }
-                region_start = region_start.min(previous.range.start);
-                self.folds.prev();
-            }
-
-            self.next_fold_end_offset = self.folds.item().map_or(0, |f| {
+            self.next_fold_end_offset = self.folds.end().1.0.map_or(0, |end| {
                 self.rope
-                    .point_to_offset(self.inlay_snapshot.to_buffer_point(f.range.end))
+                    .point_to_offset(self.inlay_snapshot.to_buffer_point(end))
             });
             let start_off = self
                 .rope
-                .point_to_offset(self.inlay_snapshot.to_buffer_point(region_start));
+                .point_to_offset(self.inlay_snapshot.to_buffer_point(first.range.start));
             self.placeholder_iter = Some(placeholder_chars.into_iter());
             self.chars = self.rope.reversed_chars_at(start_off);
             self.buffer_offset = start_off;
@@ -2493,6 +2541,10 @@ mod tests {
     /// Rows with a tab, with three-byte characters, and with ASCII alone.
     const PLAIN_ROWS: &str = "a\tb\n\u{65e5}\u{672c}x\nfold\nlast";
 
+    /// A fold [`snapshot_with_placeholders`] installs: its byte range, its
+    /// placeholder text, and whether it merges adjacent folds.
+    type FoldSpec = (Range<usize>, &'static str, bool);
+
     fn make_snapshot(content: &str) -> Arc<super::FoldSnapshot> {
         let buffer = TextBuffer::with_text(BufferId::new(0), content);
         let shared = Arc::new(RwLock::new(buffer));
@@ -2570,6 +2622,32 @@ mod tests {
             })
             .collect();
         fold_map.fold(anchor_ranges, FoldPlaceholder::default(), &buffer_snapshot);
+        let (snapshot, _) = fold_map.sync(inlay_snapshot, &Patch::empty(), None);
+        snapshot
+    }
+
+    /// A snapshot of `content` with one fold per [`FoldSpec`], installed in
+    /// order.
+    ///
+    /// Each fold draws a placeholder of its own, so a walk shows which fold of
+    /// a region draws.
+    fn snapshot_with_placeholders(content: &str, folds: &[FoldSpec]) -> Arc<super::FoldSnapshot> {
+        let buffer = TextBuffer::with_text(BufferId::new(0), content);
+        let shared = Arc::new(RwLock::new(buffer));
+        let multi_buffer = MultiBuffer::singleton(shared);
+        let buffer_snapshot = multi_buffer.snapshot();
+        let (_, inlay_snapshot) = InlayMap::new(buffer_snapshot.clone());
+        let (mut fold_map, _) = FoldMap::new(inlay_snapshot.clone());
+        for (range, text, merge_adjacent) in folds {
+            let anchors = buffer_snapshot.anchor_at(range.start, Bias::Right)
+                ..buffer_snapshot.anchor_at(range.end, Bias::Left);
+            let placeholder = FoldPlaceholder {
+                text: Arc::from(*text),
+                merge_adjacent: *merge_adjacent,
+                ..FoldPlaceholder::default()
+            };
+            fold_map.fold(vec![anchors], placeholder, &buffer_snapshot);
+        }
         let (snapshot, _) = fold_map.sync(inlay_snapshot, &Patch::empty(), None);
         snapshot
     }
@@ -3759,6 +3837,48 @@ mod tests {
         );
         let s: String = snap.reversed_chars_at(snap.max_point()).collect();
         assert_eq!(s, "oof ...olleh");
+    }
+
+    /// A walk backwards reads the placeholders a walk forwards reads, however
+    /// the folds nest, share a start, stand apart or adjoin.
+    ///
+    /// A region draws its first fold, the widest of the folds at its start. An
+    /// adjoining fold joins a region only when it and the region's first fold
+    /// both merge adjacent folds.
+    #[test]
+    fn reversed_chars_read_nested_folds_as_chars_does() {
+        let layouts: [(&[FoldSpec], &str); 9] = [
+            (&[(1..9, "...", true), (3..5, "~", true)], "a...j"),
+            (&[(1..9, "...", true), (1..5, "~", true)], "a...j"),
+            (&[(1..3, "...", true), (5..7, "~", true)], "a...de~hij"),
+            (&[(1..3, "...", true), (3..5, "~", true)], "a...fghij"),
+            (&[(1..3, "...", false), (3..5, "~", true)], "a...~fghij"),
+            (&[(1..3, "...", true), (3..5, "~", false)], "a...~fghij"),
+            (
+                &[(1..3, "(", false), (3..5, "~", true), (5..7, ")", true)],
+                "a(~hij",
+            ),
+            (
+                &[(1..5, "[", false), (2..3, "~", true), (5..7, "]", true)],
+                "a[]hij",
+            ),
+            (
+                &[(1..5, "[", true), (2..3, "~", false), (5..7, "]", true)],
+                "a[hij",
+            ),
+        ];
+
+        let walks = layouts.map(|(folds, _)| {
+            let snap = snapshot_with_placeholders("abcdefghij", folds);
+            let forward: String = snap.chars_at(FoldPoint::new(0, 0)).collect();
+            let back: Vec<char> = snap.reversed_chars_at(snap.max_point()).collect();
+            [forward, back.into_iter().rev().collect()]
+        });
+        assert_eq!(
+            walks,
+            layouts.map(|(_, read)| [read.to_owned(), read.to_owned()]),
+            "both walks should read each layout as its row paints",
+        );
     }
 
     #[test]
