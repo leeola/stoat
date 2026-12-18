@@ -10,11 +10,18 @@ use unicode_width::UnicodeWidthChar;
 
 /// Display cells `ch` occupies on a terminal grid.
 ///
-/// Two for a wide character, zero for a combining mark and for anything with
-/// no width of its own, one otherwise. A tab is not positional here: it reports
-/// its own width, and a caller that expands tabs to stops answers for it.
+/// Two for a wide character, zero for a combining mark, one otherwise. A tab
+/// and a newline report none. A tab's width is positional, so a caller that
+/// expands tabs to stops answers for it, and a newline ends the row.
+///
+/// Any other control character takes one cell, so it can be seen and edited
+/// where it sits. A painter fills that cell with a picture of the character,
+/// since the character itself would reach the terminal as a control.
 pub fn display_width(ch: char) -> u32 {
-    ch.width().unwrap_or(0) as u32
+    match ch {
+        '\t' | '\n' => 0,
+        _ => ch.width().unwrap_or(1) as u32,
+    }
 }
 
 /// Cells `ch` contributes to a summed width, a tab counting one.
@@ -241,8 +248,8 @@ impl Chunk {
     /// A byte marked `single_width` is one cell on its own, a tab is one, and a
     /// newline is none, so those three between them answer for most text
     /// outright. What they leave is every character start none of them
-    /// decides: a multi-byte lead byte, or an ASCII control byte, which is
-    /// worth no cells but has to be asked rather than assumed.
+    /// decides, which is a multi-byte lead byte or an ASCII control byte. The
+    /// masks leave those to the character's own width.
     ///
     /// Three cases, by how much of the chunk that mask holds:
     ///

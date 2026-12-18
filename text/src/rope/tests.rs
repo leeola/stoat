@@ -19,7 +19,7 @@ fn cells_agree_with_the_walk_on_every_path() {
     // Mostly multi-byte: a quarter of the bytes or more start a character
     // needing its own width, so the walk answers.
     let wide = "\u{4f60}\u{597d}\u{4e16}\u{754c}\n".repeat(8);
-    // ASCII control bytes, which are undecided starts worth no cells.
+    // ASCII control bytes, which are undecided starts worth one cell each.
     let controls = "a\u{7}b\u{1b}c\u{0}d\u{7f}e\n".repeat(8);
     // A tab and a newline beside an undecided start, so the decided
     // popcount and the seek have to agree on the same chunk.
@@ -33,6 +33,18 @@ fn cells_agree_with_the_walk_on_every_path() {
             "the summed count differs from the walk on {text:?}",
         );
     }
+}
+
+#[test]
+fn a_control_char_takes_one_cell_and_a_tab_or_newline_none() {
+    assert_eq!(
+        [
+            'a', '\u{4e00}', '\u{301}', '\t', '\n', '\u{1b}', '\u{7f}', '\u{85}'
+        ]
+        .map(display_width),
+        [1, 2, 0, 0, 0, 1, 1, 1],
+        "display_width should give a control char one cell",
+    );
 }
 
 #[test]

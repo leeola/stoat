@@ -141,7 +141,9 @@ pub(crate) fn render_side_text(
 ///
 /// A zero-width character joins the cell of the character before it and never
 /// opens a run, so a span boundary between a base character and its mark never
-/// separates them. A control character takes no cell.
+/// separates them. A tab or newline takes no cell. Any other control character
+/// draws as its picture in a cell of its own, the cell the display map gives
+/// it.
 pub(crate) fn paint_style_runs(
     buf: &mut Buffer,
     start_x: u16,
@@ -191,9 +193,10 @@ fn paint_run(buf: &mut Buffer, mut x: u16, y: u16, text: &str, end_x: u16, style
     // its cell is kept rather than derived from `x`.
     let mut base_cell: Option<u16> = None;
     for ch in text.chars() {
-        // `display_width` gives a control char no width. In a cell's symbol it
-        // reaches the terminal as a control, so it takes no cell.
-        if ch.is_control() {
+        // `display_width` gives a tab or newline no width, so it would join
+        // the cell before it, where its symbol reaches the terminal as a
+        // control.
+        if matches!(ch, '\t' | '\n') {
             continue;
         }
         let width = display_width(ch) as u16;
@@ -210,7 +213,7 @@ fn paint_run(buf: &mut Buffer, mut x: u16, y: u16, text: &str, end_x: u16, style
             break;
         }
 
-        buf[(x, y)].set_char(ch).set_style(style);
+        text::write_cell(buf, x, y, ch, style);
         if width == 2 {
             buf[(x + 1, y)].set_char(' ').set_style(style);
         }
@@ -388,9 +391,10 @@ mod tests {
 
     /// A mark joins the cell of the glyph before it when a span ends between
     /// the two, and joins a wide glyph's first cell rather than the one it
-    /// continues into. A control character takes no cell.
+    /// continues into. A control character draws its picture in a cell of its
+    /// own, and a tab or newline takes no cell.
     #[test]
-    fn a_mark_joins_its_base_cell_and_a_control_character_takes_none() {
+    fn a_mark_joins_its_base_cell_and_a_control_character_draws_its_picture() {
         let lit = Color::Rgb(10, 20, 30);
         let cells = |text: &str, span: Range<usize>| {
             let mut buf = Buffer::empty(Rect::new(0, 0, 4, 1));
@@ -434,14 +438,14 @@ mod tests {
             "the mark joins the wide glyph's first cell",
         );
         assert_eq!(
-            cells("a\rb", 0..0),
+            cells("a\rb\tc\n", 0..0),
             [
                 cell("a", Color::Reset),
+                cell("\u{240d}", Color::Reset),
                 cell("b", Color::Reset),
-                blank.clone(),
-                blank
+                cell("c", Color::Reset)
             ],
-            "the control character takes no cell",
+            "the control character should draw its picture and a tab or newline no cell",
         );
     }
 

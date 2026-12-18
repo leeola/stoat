@@ -725,6 +725,36 @@ fn a_row_opening_with_a_combining_mark_drops_it() {
     );
 }
 
+#[test]
+fn a_control_char_draws_its_picture_in_the_cell_it_takes() {
+    let mut h = stoat::test_harness::TestHarness::default();
+    let buf = painted_row(&mut h, "/control-chars", "a\u{1b}b\tc\u{7}d\n");
+
+    assert_eq!(
+        row_text(&buf, 0, 7),
+        "a\u{241b}b c\u{2407}d",
+        "each control char should draw its picture and the tab should keep its stop",
+    );
+    let controls = buf
+        .content
+        .iter()
+        .filter(|cell| cell.symbol().chars().any(char::is_control))
+        .count();
+    assert_eq!(controls, 0, "no cell should hold a control char");
+
+    let columns: Vec<u32> = (0..2)
+        .map(|_| {
+            dispatch(&mut h.stoat, &MoveRight);
+            h.cursor_display_positions()[0].1
+        })
+        .collect();
+    assert_eq!(
+        columns,
+        [1, 2],
+        "the cursor should stand on the picture and then on the b",
+    );
+}
+
 /// Render `content` in `theme` with the whole first line selected, and hand
 /// back that row's cells.
 fn selected_first_row(

@@ -9,6 +9,7 @@ use crate::render::{
         self, BufferNumbering, DIFF_TWO_COLUMN_MIN, DiffColumns, DiffDials, DiffLayout,
         render_diff_view,
     },
+    text,
     undercurl::{UndercurlBatch, UnderlineKind},
 };
 use lsp_types::DiagnosticSeverity;
@@ -1361,7 +1362,7 @@ pub(crate) fn paint_chunk_rows(
                 continue;
             }
             if x + w as u16 <= right {
-                buf[(x, y)].set_char(ch).set_style(style);
+                text::write_cell(buf, x, y, ch, style);
                 // A double-width glyph occupies two cells. Clear the second
                 // so stale content under it does not show through.
                 if w == 2 {
