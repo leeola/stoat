@@ -16,10 +16,12 @@ use stoat::{
     test_harness::TestHarness,
     ui::{ApcBatch, StoattyPeer},
     window::{MAIN_WINDOW, WindowId},
-    window_state::{self, RememberedWindow, WindowMemory, WindowsStateV1},
+    window_state::{self, RememberedGlobalPane, RememberedWindow, WindowMemory, WindowsStateV1},
     workspace::{WorkspaceId, persist::WorkspaceStateV1},
 };
-use stoat_action::{Action, CloseWindow, NewWindow, RenameWindow, SetWindowOrder};
+use stoat_action::{
+    Action, CloseWindow, NewWindow, RenameWindow, SetWindowOrder, TogglePaneGlobal,
+};
 use stoatty_protocol::{
     PROTOCOL_VERSION,
     command::{Command, WindowFocusCommand, WindowOpenCommand},
@@ -660,6 +662,167 @@ fn a_resize_without_window_memory_arms_no_timer() {
     );
 }
 
+/// A lift writes the window's Global Panes, and handing the pane back writes
+/// the column without it.
+#[test]
+fn global_panes_are_written_with_their_window() {
+    let mut h = started(seed(board_windows()));
+    focus(&mut h, "dash");
+    let ws = h.stoat.active_workspace_mut();
+    let pane = ws.panes.focus();
+    ws.panes.pane_mut(pane).view = View::Label("x".into());
+    act(&mut h, &TogglePaneGlobal);
+    let lifted = file(&h);
+    h.stoat.global_focus = true;
+    act(&mut h, &TogglePaneGlobal);
+
+    let mut written = board_windows();
+    written.windows[2].global = vec![RememberedGlobalPane::Label("x".into())];
+    assert_eq!(
+        (lifted, file(&h)),
+        (Some(written), Some(board_windows())),
+        "a lift and a hand back should write the window's Global Panes",
+    );
+}
+
+/// Each remembered Global Pane returns to its window's column as it was
+/// written, and a remembered terminal shows a fresh shell of the holder.
+#[test]
+fn remembered_global_panes_reopen_in_their_windows_and_terminals_get_a_fresh_shell() {
+    let mut rows = board_windows();
+    rows.windows[0].global = vec![RememberedGlobalPane::Label("m".into())];
+    rows.windows[2].global = vec![
+        RememberedGlobalPane::Label("pinned".into()),
+        RememberedGlobalPane::Image {
+            path: "/w/a.png".into(),
+            px: (4, 2),
+        },
+        RememberedGlobalPane::Terminal,
+    ];
+    let mut h = started(seed(rows.clone()));
+    h.stoat.drive_background();
+
+    let dash = h
+        .stoat
+        .windows
+        .by_name("dash")
+        .expect("the window reopened");
+    let holder = h.stoat.global_holder.expect("the reopen makes the holder");
+    let shells: Vec<_> = h.stoat.workspaces[holder].terms.keys().collect();
+    let shown: Vec<_> = column(&h, dash)
+        .into_iter()
+        .filter_map(|view| match view {
+            View::Terminal(term) => Some(term),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        (
+            h.stoat.windows_state(),
+            shown,
+            shells.len(),
+            h.stoat.global_respawn_pending,
+            h.stoat.session_count(),
+        ),
+        (rows, shells, 1, false, 1),
+        "the Global Panes should reopen in their windows with a fresh shell",
+    );
+}
+
+/// A second row named `dash` reopens nothing, so its Global Panes go to the
+/// bottom of the main window's column, below the main window's own.
+#[test]
+fn a_remembered_window_that_does_not_reopen_gives_its_global_panes_to_main() {
+    let mut rows = remembered(&[
+        ("dash", false, 60, 20),
+        ("dash", false, 60, 20),
+        ("main", true, 80, 24),
+    ]);
+    for (row, text) in rows.windows.iter_mut().zip(["a", "b", "m"]) {
+        row.global = vec![RememberedGlobalPane::Label(text.into())];
+    }
+    let h = started(seed(rows));
+
+    let dash = h
+        .stoat
+        .windows
+        .by_name("dash")
+        .expect("the window reopened");
+    assert_eq!(
+        (column(&h, MAIN_WINDOW), column(&h, dash)),
+        (
+            vec![View::Label("m".into()), View::Label("b".into())],
+            vec![View::Label("a".into())],
+        ),
+        "a row that reopens nothing should give its Global Panes to main",
+    );
+}
+
+/// The holder is no session, so a shell started for a restored Global Pane
+/// serves no socket and learns of no session.
+#[test]
+fn a_global_shell_is_told_of_no_session() {
+    let mut h = TestHarness::with_size(80, 24);
+    h.stoat
+        .set_agent_socket_dir("/stoat-test-never-served".into());
+    h.stoat.set_serve_agent_sockets(true);
+    h.stoat
+        .restore_global(MAIN_WINDOW, vec![RememberedGlobalPane::Terminal]);
+    h.stoat.drive_background();
+
+    let envs: Vec<_> = h
+        .fake_terminal_host()
+        .spawns()
+        .into_iter()
+        .map(|spawn| spawn.env)
+        .collect();
+    assert_eq!(
+        (h.stoat.agent_servers.len(), envs),
+        (
+            0,
+            vec![vec![("TERM".to_owned(), "xterm-256color".to_owned())]]
+        ),
+        "a Global shell should serve no socket and learn of no session",
+    );
+}
+
+/// A Global Pane whose shell exits, and one that closes, each leave the
+/// windows file.
+#[test]
+fn a_global_pane_that_exits_or_closes_leaves_the_file() {
+    let mut h = started(seed(board_windows()));
+    let dash = h.stoat.windows.by_name("dash").expect("the window is open");
+    h.stoat.restore_global(
+        dash,
+        vec![
+            RememberedGlobalPane::Label("a".into()),
+            RememberedGlobalPane::Terminal,
+        ],
+    );
+    h.stoat.drive_background();
+    let holder = h.stoat.global_holder.expect("a restore makes the holder");
+    let shell = h.stoat.workspaces[holder]
+        .terms
+        .keys()
+        .next()
+        .expect("the respawn starts a shell");
+
+    h.stoat.retire_global_terminal(shell);
+    h.run_until_parked();
+    let exited = file(&h);
+    focus(&mut h, "dash");
+    h.stoat.close_global_pane();
+    h.run_until_parked();
+
+    let mut written = board_windows();
+    written.windows[2].global = vec![RememberedGlobalPane::Label("a".into())];
+    assert_eq!(
+        (exited, file(&h)),
+        (Some(written), Some(board_windows())),
+        "an exited or closed Global Pane should leave the windows file",
+    );
+}
+
 /// A windows file of `rows`, each a name, whether it is the main window, and
 /// a size in cells.
 fn remembered(rows: &[(&str, bool, u16, u16)]) -> WindowsStateV1 {
@@ -670,6 +833,7 @@ fn remembered(rows: &[(&str, bool, u16, u16)]) -> WindowsStateV1 {
             main,
             cols,
             rows,
+            global: Vec::new(),
         })
         .collect();
     WindowsStateV1 { windows }
@@ -880,6 +1044,19 @@ fn window_commands(rx: &mut UnboundedReceiver<Vec<u8>>) -> Vec<Command> {
             )
         })
         .collect()
+}
+
+/// The views of `window`'s Global Panes, top to bottom.
+fn column(h: &TestHarness, window: WindowId) -> Vec<View> {
+    h.stoat
+        .global_column(window)
+        .map_or_else(Vec::new, |column| {
+            column
+                .split_pane_ids()
+                .into_iter()
+                .map(|id| column.pane(id).view.clone())
+                .collect()
+        })
 }
 
 fn names(h: &TestHarness) -> Vec<&str> {

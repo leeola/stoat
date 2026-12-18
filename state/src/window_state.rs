@@ -37,6 +37,22 @@ pub struct RememberedWindow {
     pub main: bool,
     pub cols: u16,
     pub rows: u16,
+    /// The window's Global Panes, top to bottom.
+    ///
+    /// A row without the field reads as none.
+    #[serde(default)]
+    pub global: Vec<RememberedGlobalPane>,
+}
+
+/// A Global Pane as the windows file holds it.
+///
+/// It keeps what the pane shows and nothing of a running process, so a
+/// remembered terminal comes back as a fresh shell.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RememberedGlobalPane {
+    Terminal,
+    Image { path: PathBuf, px: (u32, u32) },
+    Label(String),
 }
 
 /// Where the start's one reopen of the remembered windows stands.
@@ -102,8 +118,8 @@ fn invalid_data(err: impl ToString) -> io::Error {
 #[cfg(test)]
 mod tests {
     use super::{
-        RememberedWindow, WindowsStateV1, read_windows_state, windows_state_path,
-        write_windows_state,
+        RememberedGlobalPane, RememberedWindow, WindowsStateV1, read_windows_state,
+        windows_state_path, write_windows_state,
     };
     use crate::host::{FakeFs, FakeFsOp, FsHost};
     use std::{
@@ -120,6 +136,44 @@ mod tests {
             read_windows_state(path(), &fs).ok(),
             Some(board_windows()),
             "a written state should read back whole",
+        );
+    }
+
+    #[test]
+    fn a_windows_file_without_global_panes_reads_as_none() {
+        let fs = FakeFs::new();
+        fs.insert_file(
+            path(),
+            b"(windows: [(name: \"main\", main: true, cols: 80, rows: 24)])",
+        );
+
+        assert_eq!(
+            read_windows_state(path(), &fs).ok(),
+            Some(WindowsStateV1 {
+                windows: vec![window("main", true, 80, 24)],
+            }),
+            "a row without the field should read as no global panes",
+        );
+    }
+
+    #[test]
+    fn global_panes_round_trip_through_the_file() {
+        let fs = FakeFs::new();
+        let mut state = board_windows();
+        state.windows[2].global = vec![
+            RememberedGlobalPane::Terminal,
+            RememberedGlobalPane::Image {
+                path: "/w/a.png".into(),
+                px: (4, 2),
+            },
+            RememberedGlobalPane::Label("x".into()),
+        ];
+        write_windows_state(path(), &state, &fs).expect("the write succeeds");
+
+        assert_eq!(
+            read_windows_state(path(), &fs).ok(),
+            Some(state),
+            "global panes should read back as they were written",
         );
     }
 
@@ -219,18 +273,22 @@ mod tests {
 
     /// A main window and two Extended Windows, each a different size.
     fn board_windows() -> WindowsStateV1 {
-        let window = |name: &str, main, cols, rows| RememberedWindow {
-            name: name.to_owned(),
-            main,
-            cols,
-            rows,
-        };
         WindowsStateV1 {
             windows: vec![
                 window("main", true, 80, 24),
                 window("left", false, 100, 50),
                 window("dash", false, 60, 20),
             ],
+        }
+    }
+
+    fn window(name: &str, main: bool, cols: u16, rows: u16) -> RememberedWindow {
+        RememberedWindow {
+            name: name.to_owned(),
+            main,
+            cols,
+            rows,
+            global: Vec::new(),
         }
     }
 }

@@ -2237,6 +2237,7 @@ impl EventLoop for Stoat {
         crate::project_env::install_pending(self);
         install_pending_workspace_restore(self);
         start_background_restore(self);
+        respawn_global_terminals(self);
         action_handlers::review_walk::check_restored_walk(self);
         crate::session_log::sync(self);
         crate::diff_warm::ensure_diff_warm(self);
@@ -3070,6 +3071,18 @@ fn start_background_restore(stoat: &mut Stoat) {
     action_handlers::respawn_terminal_panes(stoat);
     action_handlers::respawn_commits_panes(stoat);
     action_handlers::diff_changes::respawn_diff_changes_panes(stoat);
+}
+
+/// Start a shell for every restored Global Pane that shows a terminal, as
+/// [`start_background_restore`] does for a session's panes.
+fn respawn_global_terminals(stoat: &mut Stoat) {
+    if !std::mem::take(&mut stoat.global_respawn_pending) {
+        return;
+    }
+    let Some(holder) = stoat.global_holder else {
+        return;
+    };
+    stoat.in_workspace(holder, action_handlers::respawn_terminal_panes);
 }
 
 /// Encode `key` the way xterm does and send it to the PTY of `agent_id`.

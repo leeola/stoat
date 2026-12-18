@@ -1314,6 +1314,11 @@ pub struct Stoat {
     /// - [`Self::move_term`], which records each move here.
     /// - [`Self::term_route`] to resolve a reader's report.
     pub term_routes: std::collections::HashMap<(WorkspaceId, TermId), (WorkspaceId, TermId)>,
+    /// Whether restored Global Panes hold terminals that still need a shell.
+    ///
+    /// See also:
+    /// - [`Self::restore_global`], which sets it.
+    pub global_respawn_pending: bool,
     /// App-level badge tray for cross-workspace notifications. Badges here
     /// render regardless of which workspace is active, complementing each
     /// workspace's own [`Workspace::badges`]. The tray the badge lives in
@@ -2903,6 +2908,7 @@ impl Stoat {
             global_focus: false,
             global_deferred: Vec::new(),
             term_routes: std::collections::HashMap::new(),
+            global_respawn_pending: false,
             badges: BadgeTray::new(),
             pty_tx,
             pty_rx,
@@ -5171,6 +5177,12 @@ impl Stoat {
     /// window it opened last, so it is asked to raise the main window after
     /// the opens, which keeps the focus there.
     ///
+    /// Each row's Global Panes return to the column of the window the row
+    /// opened. A row that opened nothing gives them to the main window's
+    /// column, below the main window's own, as a closed window does. A
+    /// remembered terminal returns without a shell, and
+    /// [`Self::global_respawn_pending`] asks for a fresh one.
+    ///
     /// Settling the reopen, whether or not it opened anything, merges each
     /// loaded workspace's layouts for windows that are not open into its main
     /// layout. A session restored while the reopen waited keeps those layouts
@@ -5203,6 +5215,7 @@ impl Stoat {
         let main_at = remembered.windows.iter().position(|row| row.main);
         let mut opened = 0;
         let mut before_main = 0;
+        let mut homes = vec![MAIN_WINDOW; remembered.windows.len()];
         for (index, row) in remembered.windows.iter().enumerate() {
             let name = row.name.trim();
             if row.main || name.is_empty() || self.windows.by_name(name).is_some() {
@@ -5216,7 +5229,7 @@ impl Stoat {
                 },
                 size => size,
             };
-            self.open_window_sized(name.to_owned(), cols, rows);
+            homes[index] = self.open_window_sized(name.to_owned(), cols, rows);
             opened += 1;
             if main_at.is_some_and(|at| index < at) {
                 before_main += 1;
@@ -5229,6 +5242,15 @@ impl Stoat {
         if opened > 0 {
             self.raise_window(MAIN_WINDOW);
         }
+
+        // The main row restores first, so a row that opened nothing appends
+        // below the main window's own panes, wherever its row sits.
+        let mut placed: Vec<_> = remembered.windows.into_iter().zip(homes).collect();
+        placed.sort_by_key(|(row, _)| !row.main);
+        for (row, home) in placed {
+            self.restore_global(home, row.global);
+        }
+
         self.merge_unopened_layouts_everywhere();
         true
     }
@@ -5550,7 +5572,8 @@ impl Stoat {
     /// The registry as the windows file remembers it, in Window order.
     ///
     /// Each window's size is its surface's, so the seated window's comes from
-    /// [`Self::surface`].
+    /// [`Self::surface`]. Each row holds its window's Global Panes, as
+    /// [`Self::remembered_global`] gives them.
     pub fn windows_state(&self) -> WindowsStateV1 {
         let windows = self
             .windows
@@ -5565,6 +5588,7 @@ impl Stoat {
                     main: window.id == MAIN_WINDOW,
                     cols: size.width,
                     rows: size.height,
+                    global: self.remembered_global(window.id),
                 }
             })
             .collect();
@@ -5574,10 +5598,10 @@ impl Stoat {
     /// Save the registry to the windows file, writing on the blocking pool.
     ///
     /// Every open, close, rename and reorder of a window saves through here,
-    /// and so does a window's resize once it settles. The snapshot is taken at
-    /// this call, so what lands is the registry as it stood then. Each save
-    /// takes a sequence number with its snapshot, so a write that lands after
-    /// a newer one writes nothing.
+    /// and so do a change to a window's Global Panes and a window's resize
+    /// once it settles. The snapshot is taken at this call, so what lands is
+    /// the registry as it stood then. Each save takes a sequence number with
+    /// its snapshot, so a write that lands after a newer one writes nothing.
     ///
     /// Saves only after the start's reopen ran under a terminal that shows
     /// Extended Windows, and never with persistence disabled. A process on a

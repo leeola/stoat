@@ -14,6 +14,7 @@ use crate::{
     term_session::TermId,
     view_lifecycle::{self, EditorDisposal},
     window::{MAIN_WINDOW, WindowId},
+    window_state::RememberedGlobalPane,
     workspace::{LayoutSlot, Workspace, WorkspaceId},
 };
 use ratatui::layout::Rect;
@@ -123,6 +124,50 @@ impl Stoat {
         Some(view)
     }
 
+    /// The Global Panes of `window` as the windows file holds them, top to
+    /// bottom.
+    ///
+    /// A pane showing anything but a terminal, an image or a label is left
+    /// out, since no other view lifts. A window with no column holds none.
+    pub fn remembered_global(&self, window: WindowId) -> Vec<RememberedGlobalPane> {
+        let Some(column) = self.global_column(window) else {
+            return Vec::new();
+        };
+        column
+            .split_pane_ids()
+            .into_iter()
+            .filter_map(|id| match &column.pane(id).view {
+                View::Terminal(_) => Some(RememberedGlobalPane::Terminal),
+                View::Image { path, px } => Some(RememberedGlobalPane::Image {
+                    path: path.clone(),
+                    px: *px,
+                }),
+                View::Label(text) => Some(RememberedGlobalPane::Label(text.clone())),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Add the remembered `panes` at the bottom of `window`'s column, in
+    /// order.
+    ///
+    /// A remembered terminal returns as a terminal pane with no shell, and
+    /// sets [`Self::global_respawn_pending`] so the next frame starts one.
+    /// Nothing is saved, since a restore reads the windows file back.
+    pub fn restore_global(&mut self, window: WindowId, panes: Vec<RememberedGlobalPane>) {
+        for pane in panes {
+            let view = match pane {
+                RememberedGlobalPane::Terminal => {
+                    self.global_respawn_pending = true;
+                    View::Terminal(TermId::default())
+                },
+                RememberedGlobalPane::Image { path, px } => View::Image { path, px },
+                RememberedGlobalPane::Label(text) => View::Label(text),
+            };
+            self.add_global_pane(window, view);
+        }
+    }
+
     /// Move the running terminal `term` of workspace `from` into workspace
     /// `to`, and answer its id there.
     ///
@@ -180,7 +225,7 @@ impl Stoat {
     /// The pane that showed it goes, and with a window's last Global Pane the
     /// window's column, rather than showing a scratch buffer as a session's
     /// terminal pane does. The terminal's state goes whether or not a pane
-    /// showed it.
+    /// showed it, and the windows file is saved.
     pub fn retire_global_terminal(&mut self, term: TermId) -> bool {
         let Some(holder) = self.global_holder else {
             return false;
@@ -209,6 +254,7 @@ impl Stoat {
             View::Terminal(term),
             EditorDisposal::Remove,
         );
+        self.save_windows_state();
         removed
     }
 
@@ -218,7 +264,7 @@ impl Stoat {
     /// The focus stays in the column, on the pane that takes the closed one's
     /// place, and goes back to the session with the column's last pane. A
     /// terminal's child ends with its pane, as it ends with a session's
-    /// terminal pane on a close.
+    /// terminal pane on a close. A close saves the windows file.
     pub fn close_global_pane(&mut self) -> bool {
         let Some(holder) = self.global_holder else {
             return false;
@@ -241,6 +287,7 @@ impl Stoat {
             view,
             EditorDisposal::Remove,
         );
+        self.save_windows_state();
         true
     }
 

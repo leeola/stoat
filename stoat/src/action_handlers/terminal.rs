@@ -178,9 +178,10 @@ pub(super) fn spawn_terminal_view(stoat: &mut Stoat) -> View {
 /// fails.
 ///
 /// The session's environment names the workspace's hook socket, as a shell
-/// of the Terminal action's has it. The session goes into the workspace's
-/// terms with a fresh screen emulator and `label`, which names it until its
-/// child sets a title, and its reader starts.
+/// of the Terminal action's has it. A shell of the holder of Global Panes
+/// learns of no session and serves no socket. The session goes into the
+/// workspace's terms with a fresh screen emulator and `label`, which names it
+/// until its child sets a title, and its reader starts.
 pub(super) fn spawn_terminal_view_with(
     stoat: &mut Stoat,
     program: &str,
@@ -190,9 +191,10 @@ pub(super) fn spawn_terminal_view_with(
 ) -> View {
     // The shell's environment names this workspace's socket, so bind it before
     // handing over the path. Repeat calls for a workspace already served cost
-    // nothing.
+    // nothing. The holder is no session, and its uid never leaves the process.
     let uid = stoat.active_workspace().uid();
-    if let Err(err) = stoat.serve_term_session(uid) {
+    let holder = stoat.active_workspace().global_holder;
+    if !holder && let Err(err) = stoat.serve_term_session(uid) {
         tracing::warn!(target: "stoat::terminal", %err, "session hook socket bind failed");
     }
 
@@ -207,7 +209,7 @@ pub(super) fn spawn_terminal_view_with(
     // Minted before the spawn because the child's environment names it, and the
     // session it belongs to does not exist until the insert below.
     let token = TermSession::next_token();
-    let session_env = socket_dir.map(|dir| TermSpawnEnv {
+    let session_env = socket_dir.filter(|_| !holder).map(|dir| TermSpawnEnv {
         uid,
         socket_path: agent_socket_path_in(&dir, uid),
         token,

@@ -84,9 +84,13 @@ pub(crate) fn route(kind: ActionKind) -> Route {
 /// A lift leaves the focus in the session. The slot the pane leaves shows the
 /// view a terminal covered, or closes, or keeps a scratch editor when it is
 /// the layout's only split pane.
+///
+/// A lift and a hand back each save the windows file, which remembers every
+/// window's Global Panes.
 pub(super) fn toggle_pane_global(stoat: &mut Stoat) -> UpdateEffect {
     if stoat.global_focus {
         hand_back(stoat);
+        stoat.save_windows_state();
         return UpdateEffect::Redraw;
     }
 
@@ -140,6 +144,7 @@ pub(super) fn toggle_pane_global(stoat: &mut Stoat) -> UpdateEffect {
 
     let size = stoat.layout_size();
     stoat.active_workspace_mut().layout(size);
+    stoat.save_windows_state();
     UpdateEffect::Redraw
 }
 
