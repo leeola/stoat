@@ -775,6 +775,16 @@ impl TestHarness {
         buffer_to_text(self.rendered_buffer())
     }
 
+    /// How many cells of the last rendered frame hold a control char, which a
+    /// terminal reads as a control rather than draws.
+    pub fn control_cells(&self) -> usize {
+        self.rendered_buffer()
+            .content
+            .iter()
+            .filter(|cell| cell.symbol().contains(char::is_control))
+            .count()
+    }
+
     pub fn resize(&mut self, width: u16, height: u16) {
         self.step += 100;
         self.sub_frame = 0;

@@ -3406,6 +3406,9 @@ pub(crate) fn line_end_rows(
 
 /// Write `message` from the cell at `(x, y)` up to `right`, with an ellipsis in
 /// the last cell when the message does not fit.
+///
+/// A control char of the message, which a server's diagnostic can hold, draws
+/// as its picture.
 pub(crate) fn paint_clipped_message(
     buf: &mut Buffer,
     message: &str,
@@ -3423,7 +3426,7 @@ pub(crate) fn paint_clipped_message(
     let shown = if fits { room } else { room - 1 };
     let mut col = x;
     for ch in message.chars().take(shown) {
-        buf[(col as u16, y)].set_char(ch).set_style(style);
+        text::write_cell(buf, col as u16, y, ch, style);
         col += 1;
     }
     if !fits {

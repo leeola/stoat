@@ -1,7 +1,7 @@
 use crate::render::{
     cursor_popup,
     paint::style_rgb,
-    text::{clip_to_width, write_str, write_str_clipped},
+    text::{clip_to_width, write_cell, write_str, write_str_clipped},
 };
 use nucleo::Utf32Str;
 use ratatui::{
@@ -281,8 +281,9 @@ pub(crate) fn render_completion(
 /// item, highlighting the selected row and the characters matching `prefix`.
 ///
 /// A row leads with its kind badge from [`kind_glyph`] and sets its label from
-/// [`LABEL_COLUMN`], clipped to the area. Its [`kind_name`] ends the row in
-/// `ui.text.muted` when the label leaves room for it.
+/// [`LABEL_COLUMN`], clipped to the area, each control char of the label as its
+/// picture. Its [`kind_name`] ends the row in `ui.text.muted` when the label
+/// leaves room for it.
 ///
 /// Shared by the live popup, which derives `start_row` from the viewport, and
 /// the smooth-scroll pool, which paints absolute pages, so both render
@@ -387,7 +388,7 @@ pub(crate) fn paint_completion_rows(
                 } else {
                     row_style
                 };
-                buf[(col, row)].set_char(ch).set_style(style);
+                write_cell(buf, col, row, ch, style);
             }
 
             let name = kind_name(item);

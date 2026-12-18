@@ -14,7 +14,7 @@
 use crate::render::{
     chrome,
     pane::{self, OverlayRise},
-    screen,
+    screen, text,
 };
 use ratatui::{buffer::Buffer, layout::Rect, style::Style};
 use stoat_state::{
@@ -182,7 +182,8 @@ pub(crate) fn content_size(body: &[String], footer: Option<&String>) -> (u16, u1
 /// was clamped.
 ///
 /// The rows paint in `ui.modal.hints`, and the selected one in the list's
-/// selected style with its accent bar in `scene`.
+/// selected style with its accent bar in `scene`. A control char of a row,
+/// which a server's title or a file path can hold, draws as its picture.
 pub(crate) fn paint_numbered_rows(
     body: &[String],
     footer: Option<&String>,
@@ -224,7 +225,7 @@ fn paint_row(line: &str, inner: Rect, row: u16, style: Style, buf: &mut Buffer) 
         if col >= inner.x + inner.width {
             break;
         }
-        buf[(col, row)].set_char(ch).set_style(style);
+        text::write_cell(buf, col, row, ch, style);
     }
 }
 

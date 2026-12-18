@@ -1078,7 +1078,8 @@ pub(crate) fn toggle_mark(
 ///
 /// The fallback -- taken when `scene` is dead, `style`'s foreground does not
 /// resolve to RGB, or `bg` is `None` -- writes glyphs cell-by-cell styled with `style`, stopping
-/// before `end_x`, exactly as the text sites did before. Otherwise it emits one [`TextRun`] at
+/// before `end_x`, exactly as the text sites did before. A control char there draws as its
+/// picture. Otherwise it emits one [`TextRun`] at
 /// `scale` (256ths of a cell) anchored at the cell, with `bg` as its background box and no grid
 /// glyphs.
 ///
@@ -1119,7 +1120,7 @@ pub(crate) fn text(
                 if col >= end_x {
                     break;
                 }
-                buf[(col, y)].set_char(ch).set_style(style);
+                render::text::write_cell(buf, col, y, ch, style);
             }
         },
     }

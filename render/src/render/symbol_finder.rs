@@ -1,6 +1,6 @@
 use crate::render::{
     picker::{FILTER_PROMPT, FilterHeader, Footer, PICKER_HINTS},
-    text::write_str_clipped,
+    text::{write_cell, write_str_clipped},
 };
 use lsp_types::SymbolKind;
 use ratatui::{
@@ -285,7 +285,8 @@ pub(crate) fn paint_symbol_rows(
 
 /// Paint the hover doc `lines` into the top half of `area`, with an hline below
 /// them, and return the rect the source preview should fill in the lower rows.
-/// Lines beyond the pane width are clipped.
+/// Lines beyond the pane width are clipped, and a control char of the server's
+/// doc draws as its picture.
 ///
 /// Takes the lines already styled rather than the markdown behind them. This
 /// runs on every paint the modal is up for, and rendering markdown parses each
@@ -312,7 +313,7 @@ fn render_doc_pane(
                 if x >= end_x {
                     break;
                 }
-                buf[(x, y)].set_char(ch).set_style(*style);
+                write_cell(buf, x, y, ch, *style);
                 x += 1;
             }
         }

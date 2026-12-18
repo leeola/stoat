@@ -1,10 +1,14 @@
-use crate::render::{cursor_popup, text::truncate_to_width};
+use crate::render::{
+    cursor_popup,
+    text::{truncate_to_width, write_cell},
+};
 use ratatui::{buffer::Buffer, style::Modifier};
 use stoat_state::app::Stoat;
 
 /// Paint the signature-help popup anchored to the focused editor's primary
 /// cursor, emphasizing the active parameter within the signature line and
-/// showing the signature's documentation dimmed below it.
+/// showing the signature's documentation dimmed below it. A control char of
+/// either draws as its picture.
 ///
 /// No-op when there is no pending signature help, when the completion popup is
 /// open (it takes precedence so the two never overlap), when the focused pane
@@ -82,7 +86,7 @@ pub(crate) fn render_signature_help(
             Some(range) if range.contains(&col_idx) => modal_style.add_modifier(Modifier::BOLD),
             _ => modal_style,
         };
-        buf[(col, label_row)].set_char(ch).set_style(style);
+        write_cell(buf, col, label_row, ch, style);
     }
 
     if let Some(doc) = &doc {
@@ -94,7 +98,7 @@ pub(crate) fn render_signature_help(
                 if col >= inner.x + inner.width {
                     break;
                 }
-                buf[(col, doc_row)].set_char(ch).set_style(doc_style);
+                write_cell(buf, col, doc_row, ch, doc_style);
             }
         }
     }

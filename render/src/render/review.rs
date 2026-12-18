@@ -1,7 +1,7 @@
 use super::{
     editor::{self, GutterInk},
     paint::{brighten_style, dim_rgb, paint_style_runs, render_side_num, style_rgb},
-    text::write_str_clipped,
+    text::{write_cell, write_str_clipped},
 };
 use crate::render::TypeScale;
 use ratatui::{
@@ -3244,6 +3244,9 @@ fn mirror_window(
 /// Paint one display row's syntax-highlighted chunks into a column starting at
 /// `start_x`, clamped to `max_cols` and the buffer's right edge.
 ///
+/// A control char draws as its picture in the one cell the display map gives
+/// it, as the editor draws it.
+///
 /// `change_spans` mark the changed chars of a modified or moved row, as
 /// display-column ranges tagged by [`ChangeKind`]. On a theme that can blend
 /// (`blend_bg`) a cell inside one keeps its syntax color, and the softening of
@@ -3374,7 +3377,7 @@ pub(crate) fn paint_highlighted_row(
                 },
                 _ => gap_style,
             };
-            buf[(x, y)].set_char(ch).set_style(cell_style);
+            write_cell(buf, x, y, ch, cell_style);
             col += 1;
         }
     }
@@ -3730,12 +3733,12 @@ fn staged_mark_scope(status: DiffHunkStatus) -> &'static str {
 /// Paint a move-origin chip after the rendered side text to surface where
 /// the moved hunk's counterpart lives.
 ///
-/// A cross-file move (`path` is `Some`) paints `<- {path}:{line+1}`. An
-/// intra-file move (`path` is `None`) paints a path-less `<- {line+1}`, since
-/// repeating the row's own file name is noise. `text_cols` is the column count
-/// already consumed by the row's text; the chip starts two columns later (so the
-/// gap is visually obvious) and truncates if fewer columns remain. No-op when
-/// `text_cols + 2 >= max_cols`.
+/// A cross-file move (`path` is `Some`) paints `<- {path}:{line+1}`, a control
+/// char of the path as its picture. An intra-file move (`path` is `None`)
+/// paints a path-less `<- {line+1}`, since repeating the row's own file name is
+/// noise. `text_cols` is the column count already consumed by the row's text;
+/// the chip starts two columns later (so the gap is visually obvious) and
+/// truncates if fewer columns remain. No-op when `text_cols + 2 >= max_cols`.
 #[allow(clippy::too_many_arguments)]
 fn render_move_chip(
     buf: &mut Buffer,
@@ -3761,7 +3764,7 @@ fn render_move_chip(
         if x >= buf.area.x + buf.area.width {
             break;
         }
-        buf[(x, y)].set_char(ch).set_style(style);
+        write_cell(buf, x, y, ch, style);
     }
 }
 

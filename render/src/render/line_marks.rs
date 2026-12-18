@@ -25,6 +25,7 @@ use crate::render::{
     },
     paint::{dim_rgb, style_rgb},
     pixel_rows::{self, RowMetrics},
+    text::write_cell,
 };
 use ratatui::{
     buffer::Buffer,
@@ -712,7 +713,9 @@ fn note_run(
 ///
 /// The chip takes one blank cell after the note and then its label with a
 /// space each side. It cuts the note first, and a row with no room for the
-/// chip alone writes the note into the whole room with no chip.
+/// chip alone writes the note into the whole room with no chip. A control char
+/// of the note or the label, which a fix that quotes the document can hold,
+/// draws as its picture.
 fn note_cells(
     buf: &mut Buffer,
     text: &str,
@@ -735,7 +738,7 @@ fn note_cells(
     let shown = (text.chars().count() as u32).min(note_room);
     let cells = [' '].into_iter().chain(label.chars()).chain([' ']);
     for (col, ch) in (x + shown + 1..).zip(cells) {
-        buf[(col as u16, y)].set_char(ch).set_style(chip_style);
+        write_cell(buf, col as u16, y, ch, chip_style);
     }
 }
 

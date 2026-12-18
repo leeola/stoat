@@ -531,16 +531,6 @@ fn rows(h: &TestHarness, count: usize) -> Vec<String> {
         .collect()
 }
 
-/// How many cells of `h`'s frame hold a control char, which a terminal reads
-/// as a control.
-fn control_cells(h: &TestHarness) -> usize {
-    h.rendered_buffer()
-        .content
-        .iter()
-        .filter(|cell| cell.symbol().contains(char::is_control))
-        .count()
-}
-
 /// The texts of grid row `row` between its runs of two or more blanks, one per
 /// column whose text holds no such run.
 fn parts(row: &str) -> Vec<&str> {
@@ -902,7 +892,7 @@ fn a_control_char_in_a_file_name_draws_as_its_picture() {
     let h = shown_in_cells("a\u{1b}b.json", "[{]");
 
     assert_eq!(
-        (rows(&h, 5).swap_remove(4), control_cells(&h)),
+        (rows(&h, 5).swap_remove(4), h.control_cells()),
         (
             "  a\u{241b}b.json: line 1, column 3: missing } for the object on line 1".to_string(),
             0,
@@ -1083,7 +1073,7 @@ fn a_control_char_in_a_grid_cell_draws_as_its_picture() {
     let h = shown_in_cells("note.csv", "x,n\n\"ab\ncd\nef\ngh\",1\n");
 
     assert_eq!(
-        (rows(&h, 5).split_off(3), control_cells(&h)),
+        (rows(&h, 5).split_off(3), h.control_cells()),
         (
             vec![
                 "      x string     n int".to_string(),
