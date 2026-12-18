@@ -5182,16 +5182,16 @@ pub(crate) fn paint_chips(
     let free = limit.saturating_sub(view_end);
     if free >= HINT_MIN && matches!(right, StripEnd::Table { .. }) {
         let (key_chars, hint) = strip_hint(state);
-        let hint = fitted(&hint, usize::from(free));
+        let hint = paint::fitted_cells(&hint, usize::from(free));
         let (key, words) = split_at_char(&hint, key_chars);
         let disabled = theme.get(scope::UI_TEXT_DISABLED);
         let key_style = Style {
             fg: theme.get(scope::UI_DATA_STRIP_KEY).fg,
             ..disabled
         };
-        text::write_str(buf, view_end, area.y, key, key_style);
-        let words_at = view_end.saturating_add(cell_count(key));
-        text::write_str(buf, words_at, area.y, words, disabled);
+        paint::write_cells(key, view_end..limit, area.y, key_style, buf);
+        let words_at = view_end.saturating_add(text_cells(key));
+        paint::write_cells(words, words_at..limit, area.y, disabled, buf);
     }
     // Without a live scene the hairline falls back to a row of glyphs, which
     // would write over the strip.
@@ -6313,7 +6313,8 @@ pub(crate) fn fitted(text: &str, room: usize) -> Cow<'_, str> {
 }
 
 /// The chip strip's hint for `state`, as the count of its first chars that
-/// read as a key and the whole hint, before [`fitted`] cuts it to the strip.
+/// read as a key and the whole hint, before [`paint::fitted_cells`] cuts it to
+/// the strip.
 ///
 /// A table with a pending write reads [`table::sink_hint`], its apply key
 /// first. Any other reads [`STRIP_HINT`], which has no key.

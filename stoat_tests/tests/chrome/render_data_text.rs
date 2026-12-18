@@ -3002,6 +3002,24 @@ fn a_long_refusal_ends_short_of_its_row() {
     );
 }
 
+/// A cell terminal's refusal gives a wide char it quotes two cells, and one
+/// longer than its row is cut by the cells its chars take.
+///
+/// The 30-cell pane leaves the refusal 25 cells, which hold the quoted char's
+/// two and end in U+2026 a cell inside the row's right end.
+#[test]
+fn a_cell_refusal_gives_a_wide_char_two_cells() {
+    let row = |width| pane_rows(&hosted_in_cells(width, "filter \u{6771}"), 2).swap_remove(1);
+
+    assert_eq!(
+        [80, 30].map(row),
+        [
+            "    \u{25cf} E-syntax \u{b7} `\u{6771} ` cannot be read",
+            "    \u{25cf} E-syntax \u{b7} `\u{6771} ` cannot\u{2026}",
+        ],
+    );
+}
+
 /// An `E-multi` refusal draws the `many:true` that ends its message in the
 /// query's colors of a field, an operator, and a keyword, then the chord that
 /// adds it, as the StructQueryMutate board does. The rest of the row keeps

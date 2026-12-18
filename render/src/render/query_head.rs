@@ -435,37 +435,40 @@ fn refusal_runs(table: &TableState) -> Option<Vec<Run>> {
 /// Write `runs`, a refusal's row as [`refusal_runs`] gives it, into the cells
 /// of `row` from four cells in, over the query's surface.
 ///
-/// Each run takes its scope's foreground. The row ends a cell inside its right
-/// end, cut with U+2026 where it is longer.
+/// Each run takes its scope's foreground, and a wide char its two cells. The
+/// row ends a cell inside its right end, cut with U+2026 where it is longer.
 fn write_refusal(runs: Vec<Run>, row: Rect, theme: &Theme, buf: &mut Buffer) {
     let surface = theme.get(scope::UI_TABLE_QUERY).bg;
     table_view::fill(buf, row.left()..row.right(), row.y, surface);
 
     let mut x = row.x.saturating_add(REFUSAL_CELLS);
-    let room = row.right().saturating_sub(1).saturating_sub(x);
-    for (text, scope) in fitted_runs(runs, usize::from(room)) {
+    let end = row.right().saturating_sub(1);
+    let room = end.saturating_sub(x);
+    for (text, scope) in fitted_runs(runs, usize::from(room), paint::fitted_cells) {
         let ink = Style {
             fg: theme.get(scope).fg,
             ..Style::default()
         };
-        cell_text::write_str(buf, x, row.y, &text, ink);
-        x = x.saturating_add(u16::try_from(text.chars().count()).unwrap_or(u16::MAX));
+        paint::write_cells(&text, x..end, row.y, ink, buf);
+        x = x.saturating_add(u16::try_from(cell_text::text_width(&text)).unwrap_or(u16::MAX));
     }
 }
 
-/// `runs` as they fit `room` cells or chars in all, cut as
-/// [`table_view::fitted`] cuts one text.
+/// `runs` as `fit` cuts their joined text to `room`.
+///
+/// `fit` is the row's cutter. A row of cells passes [`paint::fitted_cells`],
+/// which gives a wide char two cells, and a pixel row passes
+/// [`table_view::fitted`], since it places one char an advance.
 ///
 /// The cut text hands its chars back to the runs in order, so the U+2026 that
 /// ends it takes the scope of the run it lands in, and the runs past it drop.
-fn fitted_runs(runs: Vec<Run>, room: usize) -> Vec<Run> {
-    let chars: usize = runs.iter().map(|(text, _)| text.chars().count()).sum();
-    if chars <= room {
+fn fitted_runs(runs: Vec<Run>, room: usize, fit: fn(&str, usize) -> Cow<'_, str>) -> Vec<Run> {
+    let whole: String = runs.iter().map(|(text, _)| text.as_ref()).collect();
+    let fitted = fit(&whole, room);
+    if fitted == whole.as_str() {
         return runs;
     }
 
-    let whole: String = runs.iter().map(|(text, _)| text.as_ref()).collect();
-    let fitted = table_view::fitted(&whole, room);
     let mut cut = fitted.chars();
     runs.into_iter()
         .map(|(text, scope)| -> Run {
@@ -604,7 +607,7 @@ fn paint_refusal_px(
 
     let faded = fader(frame, focused);
     let fallback = paint::style_rgb(Some(render::themed_fg(theme))).unwrap_or([0xff; 3]);
-    let spans: Vec<_> = fitted_runs(runs, room)
+    let spans: Vec<_> = fitted_runs(runs, room, table_view::fitted)
         .into_iter()
         .map(|(text, scope)| {
             let [r, g, b] = faded(paint::style_rgb(theme.get(scope).fg).unwrap_or(fallback));
@@ -713,6 +716,7 @@ fn fader(frame: FrameCtx<'_>, focused: bool) -> impl Fn([u8; 3]) -> [u8; 3] {
 #[cfg(test)]
 mod tests {
     use super::{Run, fitted_runs};
+    use crate::render::{paint, table_view};
     use std::borrow::Cow;
 
     fn runs(parts: &[(&'static str, &'static str)]) -> Vec<Run> {
@@ -724,18 +728,32 @@ mod tests {
 
     /// A row of runs that fits stays whole. A cut one ends in U+2026 in the
     /// run the cut lands in, and drops the runs past it.
+    ///
+    /// The cell cutter measures a wide char as two cells, so a row whose
+    /// chars fit its room can still be cut.
     #[test]
     fn a_cut_row_ends_in_the_run_it_lands_in() {
         let row = runs(&[("ab", "x"), ("cd", "y"), ("ef", "z")]);
+        let wide = runs(&[("ab", "x"), ("\u{6771}\u{4eac}", "y")]);
 
         assert_eq!(
-            [6, 4, 3, 0].map(|room| fitted_runs(row.clone(), room)),
-            [
-                row.clone(),
-                runs(&[("ab", "x"), ("c\u{2026}", "y")]),
-                runs(&[("ab", "x"), ("\u{2026}", "y")]),
-                Vec::new(),
-            ],
+            (
+                [6, 4, 3, 0].map(|room| fitted_runs(row.clone(), room, table_view::fitted)),
+                [6, 5, 4].map(|room| fitted_runs(wide.clone(), room, paint::fitted_cells)),
+            ),
+            (
+                [
+                    row.clone(),
+                    runs(&[("ab", "x"), ("c\u{2026}", "y")]),
+                    runs(&[("ab", "x"), ("\u{2026}", "y")]),
+                    Vec::new(),
+                ],
+                [
+                    wide.clone(),
+                    runs(&[("ab", "x"), ("\u{6771}\u{2026}", "y")]),
+                    runs(&[("ab", "x"), ("\u{2026}", "y")]),
+                ],
+            ),
         );
     }
 }
