@@ -8,6 +8,70 @@ use crate::{
     window::WindowId,
     workspace::{self, WorkspaceId},
 };
+use stoat_action::ActionKind;
+
+/// The subject an action takes while a Global Pane holds the focus.
+///
+/// A Global Pane lives in no session, so an action about the focused pane
+/// meets a pane that no split layout holds. Each variant is one answer to that.
+pub(crate) enum Route {
+    /// The Global Pane's own view, inside the holder scope.
+    Holder,
+    /// The Global Pane closes, and the terminal it shows ends.
+    Close,
+    /// Nothing runs and a status says why, since the action's subject is the
+    /// focused pane and a column is not a split layout.
+    Refused,
+    /// The focus goes back to the window's session pane, and nothing more runs.
+    Leave,
+    /// The focus goes back to the window's session pane, and then the action
+    /// runs in the session.
+    LeaveThenRun,
+    /// The shown session, with the focus left on the Global Pane.
+    Session,
+}
+
+/// Where an action runs while a Global Pane holds the focus.
+///
+/// Paging and scrolling act on the Global Pane and a close ends it. The splits
+/// and pane moves are refused, and a focus move leaves it. Every other action
+/// runs in the shown session.
+pub(crate) fn route(kind: ActionKind) -> Route {
+    match kind {
+        ActionKind::PageUp
+        | ActionKind::PageDown
+        | ActionKind::ScrollUp
+        | ActionKind::ScrollDown => Route::Holder,
+        ActionKind::ClosePane => Route::Close,
+        ActionKind::SplitRight
+        | ActionKind::SplitDown
+        | ActionKind::SplitNewRight
+        | ActionKind::SplitNewDown
+        | ActionKind::MovePaneLeft
+        | ActionKind::MovePaneDown
+        | ActionKind::MovePaneUp
+        | ActionKind::MovePaneRight
+        | ActionKind::MovePaneNext
+        | ActionKind::MovePanePrev
+        | ActionKind::CloseOtherPanes
+        | ActionKind::TogglePaneWiden
+        | ActionKind::FloatToggle
+        | ActionKind::DetachPane
+        | ActionKind::ReattachPane
+        | ActionKind::SendPaneNextWindow
+        | ActionKind::SendPanePrevWindow
+        | ActionKind::OpenFileFinderHSplit
+        | ActionKind::OpenFileFinderVSplit => Route::Refused,
+        ActionKind::FocusLeft
+        | ActionKind::FocusRight
+        | ActionKind::FocusUp
+        | ActionKind::FocusDown
+        | ActionKind::FocusNext
+        | ActionKind::FocusPrev => Route::Leave,
+        ActionKind::FocusPane => Route::LeaveThenRun,
+        _ => Route::Session,
+    }
+}
 
 /// Lift the focused pane into the focused window's global column, or hand the
 /// focused Global Pane back to the shown session.

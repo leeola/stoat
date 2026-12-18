@@ -19,7 +19,7 @@ pub(crate) mod git_commit;
 mod git_merge;
 mod git_stash;
 mod git_status;
-mod global_pane;
+pub(crate) mod global_pane;
 pub(crate) mod help;
 pub(crate) mod jobs;
 pub mod jump;
@@ -84,6 +84,7 @@ pub use commits::{pump_commits, respawn_commits_panes};
 use data::SortWhat;
 pub(crate) use file_finder::close_file_finder;
 pub use file_finder::{file_finder_move_selection, sync_file_finder_preview};
+use global_pane::Route;
 pub(crate) use palette::{
     close_palette, open_run_block, run_block_width, sync_palette_picker, sync_pick_preview,
 };
@@ -171,6 +172,36 @@ pub(crate) fn repeat_last_motion(stoat: &mut Stoat) -> UpdateEffect {
 }
 
 pub fn dispatch(stoat: &mut Stoat, action: &dyn Action) -> UpdateEffect {
+    // A Global Pane holds the focus, so the action's subject is decided here:
+    // the pane itself, the shown session, or nothing. An open modal belongs to
+    // the session and is the subject of what its keys run.
+    if stoat.global_focus
+        && stoat.global_scope.is_none()
+        && keymap_state::active_modal(stoat).is_none()
+    {
+        match global_pane::route(action.kind()) {
+            Route::Holder => {
+                return stoat
+                    .in_global(|stoat| dispatch(stoat, action))
+                    .unwrap_or(UpdateEffect::None);
+            },
+            Route::Close => {
+                stoat.close_global_pane();
+                return UpdateEffect::Redraw;
+            },
+            Route::Refused => {
+                stoat.set_status("hand the global pane back first");
+                return UpdateEffect::Redraw;
+            },
+            Route::Leave => {
+                stoat.leave_global_focus();
+                return UpdateEffect::Redraw;
+            },
+            Route::LeaveThenRun => stoat.leave_global_focus(),
+            Route::Session => {},
+        }
+    }
+
     // The command that runs is the command that spends the register selection,
     // whether or not it had any use for one. Otherwise a selection the reader
     // made and then moved on from waits to surprise a later yank.

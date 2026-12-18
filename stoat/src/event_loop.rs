@@ -6,7 +6,10 @@
 //! files call, and private free functions carry the rest.
 
 use crate::{
-    action_handlers,
+    action_handlers::{
+        self,
+        global_pane::{self, Route},
+    },
     agent_ipc::AgentControl,
     alloc_trim,
     apc_emit::{self},
@@ -1132,64 +1135,22 @@ impl EventLoop for Stoat {
                 debounce::arm_pool_settle(self);
                 UpdateEffect::Redraw
             },
-            Event::Key(key) if key.kind == KeyEventKind::Press => {
-                self.button_repeat = None;
-                self.click = None;
-                let scrolloff = self.settings.scrolloff.unwrap_or(3);
-
-                // A key pressed mid wheel-glide first clamps the anchored cursor
-                // into the landing scrolloff band, so the deferred follow cannot
-                // strand it off-screen and `ensure_cursor_in_view` cannot snap
-                // the view backward to where the cursor used to be.
-                if let Some(editor) = focused_editor_mut(self)
-                    && editor.scroll_glide == ScrollGlide::Wheel
-                {
-                    editor_view::clamp_cursor_to_view(editor, scrolloff);
-                }
-
-                let before = self.focused_cursor_pos();
-                let workspace_before = self.active_workspace;
-                let window_before = self.windows.focused;
-                let focus_before = self.active_workspace().focus;
-                let pane_before = self.active_workspace().panes.focus();
-                let popup_before = self.pending_completion.is_some();
-                let effect = self.handle_key(key);
-                self.rest_left_pane(workspace_before, window_before, focus_before, pane_before);
-                let cursor_moved = self.focused_cursor_pos() != before;
-
-                // A key the completion popup does not own accepts the selected
-                // row and then does its own work. An unbound key has no work of
-                // its own and reports no change, but the accept wrote the row
-                // and closed the popup, so the frame repaints.
-                let popup_closed = popup_before && self.pending_completion.is_none();
-
-                // Re-follow the cursor when a key moved it, pulling the view
-                // along so a count jump past the margin lands the view on the
-                // cursor rather than stranding it on the edge. A keyboard scroll
-                // (z j / z k) never moves the cursor, so its view stays put. A
-                // changes view scrolls its stack, since each excerpt paints at
-                // the stack rows the layout gives it. It first opens a fold
-                // that hides the cursor, which moves the rows the follow reads.
-                let scrolled = if self.active_workspace().focused_diff_changes_id().is_some() {
-                    let revealed = crate::diff_changes::reveal_cursor(self);
-                    let scrolled =
-                        cursor_moved && crate::diff_changes::follow_cursor(self, scrolloff);
-                    revealed || scrolled
-                } else {
-                    match focused_editor_mut(self) {
-                        Some(editor) => cursor_moved && editor_view::follow_jump(editor, scrolloff),
-                        None => false,
-                    }
-                };
-
-                if scrolled || popup_closed {
-                    effect.merge(UpdateEffect::Redraw)
-                } else {
-                    effect
-                }
+            Event::Key(key) if key.kind == KeyEventKind::Press => match global_takes_input(self) {
+                true => {
+                    let effect = self
+                        .in_global(|stoat| update_key(stoat, key))
+                        .unwrap_or(UpdateEffect::None);
+                    run_global_deferred(self, effect)
+                },
+                false => update_key(self, key),
             },
             Event::Mouse(mouse) => route_mouse(self, MAIN_WINDOW, mouse),
-            Event::Paste(text) => handle_paste(self, &text),
+            Event::Paste(text) => match global_takes_input(self) {
+                true => self
+                    .in_global(|stoat| handle_paste(stoat, &text))
+                    .unwrap_or(UpdateEffect::None),
+                false => handle_paste(self, &text),
+            },
             Event::FocusGained => {
                 self.window_focused = true;
                 UpdateEffect::Redraw
@@ -1922,6 +1883,16 @@ impl EventLoop for Stoat {
             }
             if let Some(action) = keymap::resolve_action(&ra.name, &ra.args, captured_digit) {
                 dispatched_action = true;
+                // A session action must not run with the holder as the active
+                // workspace, so it waits for the scope's caller to run it once
+                // the scope ends.
+                if self.global_scope.is_some()
+                    && !matches!(global_pane::route(action.kind()), Route::Holder)
+                {
+                    self.global_deferred.push(action);
+                    effect = UpdateEffect::Redraw;
+                    continue;
+                }
                 let e = action_handlers::dispatch(self, &*action);
                 match e {
                     UpdateEffect::Quit => return UpdateEffect::Quit,
@@ -2491,6 +2462,87 @@ impl EventLoop for Stoat {
     }
 }
 
+/// Handle one key press in the active workspace, then follow the cursor the
+/// key moved.
+///
+/// [`Stoat::update`] runs this inside [`Stoat::in_global`] while a Global Pane
+/// takes input, so the press reads that pane's keymap state.
+fn update_key(stoat: &mut Stoat, key: KeyEvent) -> UpdateEffect {
+    stoat.button_repeat = None;
+    stoat.click = None;
+    let scrolloff = stoat.settings.scrolloff.unwrap_or(3);
+
+    // A key pressed mid wheel-glide first clamps the anchored cursor
+    // into the landing scrolloff band, so the deferred follow cannot
+    // strand it off-screen and `ensure_cursor_in_view` cannot snap
+    // the view backward to where the cursor used to be.
+    if let Some(editor) = focused_editor_mut(stoat)
+        && editor.scroll_glide == ScrollGlide::Wheel
+    {
+        editor_view::clamp_cursor_to_view(editor, scrolloff);
+    }
+
+    let before = stoat.focused_cursor_pos();
+    let workspace_before = stoat.active_workspace;
+    let window_before = stoat.windows.focused;
+    let focus_before = stoat.active_workspace().focus;
+    let pane_before = stoat.active_workspace().panes.focus();
+    let popup_before = stoat.pending_completion.is_some();
+    let effect = stoat.handle_key(key);
+    stoat.rest_left_pane(workspace_before, window_before, focus_before, pane_before);
+    let cursor_moved = stoat.focused_cursor_pos() != before;
+
+    // A key the completion popup does not own accepts the selected
+    // row and then does its own work. An unbound key has no work of
+    // its own and reports no change, but the accept wrote the row
+    // and closed the popup, so the frame repaints.
+    let popup_closed = popup_before && stoat.pending_completion.is_none();
+
+    // Re-follow the cursor when a key moved it, pulling the view
+    // along so a count jump past the margin lands the view on the
+    // cursor rather than stranding it on the edge. A keyboard scroll
+    // (z j / z k) never moves the cursor, so its view stays put. A
+    // changes view scrolls its stack, since each excerpt paints at
+    // the stack rows the layout gives it. It first opens a fold
+    // that hides the cursor, which moves the rows the follow reads.
+    let scrolled = if stoat.active_workspace().focused_diff_changes_id().is_some() {
+        let revealed = crate::diff_changes::reveal_cursor(stoat);
+        let scrolled = cursor_moved && crate::diff_changes::follow_cursor(stoat, scrolloff);
+        revealed || scrolled
+    } else {
+        match focused_editor_mut(stoat) {
+            Some(editor) => cursor_moved && editor_view::follow_jump(editor, scrolloff),
+            None => false,
+        }
+    };
+
+    if scrolled || popup_closed {
+        effect.merge(UpdateEffect::Redraw)
+    } else {
+        effect
+    }
+}
+
+/// Run the actions an input bound inside the holder scope, now in the shown
+/// session, and fold their effects into `effect`.
+///
+/// They run in the order they were bound.
+fn run_global_deferred(stoat: &mut Stoat, mut effect: UpdateEffect) -> UpdateEffect {
+    for action in std::mem::take(&mut stoat.global_deferred) {
+        effect = effect.merge(action_handlers::dispatch(stoat, &*action));
+    }
+    effect
+}
+
+/// Whether a key or a paste goes to the Global Pane that holds the focus.
+///
+/// A modal belongs to the session, so with one open the input goes to it and
+/// the Global Pane keeps the focus underneath. Input fed back from inside the
+/// holder scope, as a macro replay feeds its keys, stays in that scope.
+fn global_takes_input(stoat: &Stoat) -> bool {
+    stoat.global_focus && stoat.global_scope.is_none() && active_modal(stoat).is_none()
+}
+
 /// Deliver one window-IPC event, for a test driving an Extended Window.
 ///
 /// Takes the event rather than the private [`WindowIpc`] wrapper, so neither the
@@ -2671,11 +2723,10 @@ fn route_global_mouse(stoat: &mut Stoat, mouse: MouseEvent) -> Option<UpdateEffe
 
     // A Global Pane is hit-tested as the holder's seated layout, so the press,
     // the drag and the wheel reach it through the handlers a session pane has.
-    Some(
-        stoat
-            .in_global(|stoat| mouse::handle_mouse(stoat, mouse))
-            .unwrap_or(UpdateEffect::Redraw),
-    )
+    let effect = stoat
+        .in_global(|stoat| mouse::handle_mouse(stoat, mouse))
+        .unwrap_or(UpdateEffect::Redraw);
+    Some(run_global_deferred(stoat, effect))
 }
 
 /// Whether `mouse` lands on the seated window's global column, or on the
@@ -2765,9 +2816,10 @@ fn handle_window_wheel(
         // An open boxed modal owns the wheel over the whole window, the column
         // included.
         if boxed_modal_surfaces(stoat).is_none() && over_global_column(stoat, &mouse) {
-            return stoat
+            let effect = stoat
                 .in_global(|stoat| mouse::handle_mouse_scroll(stoat, mouse, lines))
                 .unwrap_or(UpdateEffect::Redraw);
+            return run_global_deferred(stoat, effect);
         }
         mouse::handle_mouse_scroll(stoat, mouse, lines)
     })

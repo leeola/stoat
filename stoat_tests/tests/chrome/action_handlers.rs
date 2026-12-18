@@ -1,13 +1,15 @@
-use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
+use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers, MouseEvent, MouseEventKind};
 use std::{path::Path, sync::Arc, time::Duration};
 use stoat::{
     EventLoop,
-    action_handlers::{dispatch, workspace},
+    action_handlers::{close_topmost_modal, dispatch, workspace},
     app::{Stoat, UpdateEffect, focused_editor_mut},
     buffer::OPS_COMPACT_THRESHOLD,
+    event_loop,
     file_content::{OpenContent, read_open_content, read_text_via_host},
-    host::FsHost,
+    host::{FakeTerminalSession, FsHost},
     jumplist,
+    keymap_state::{ActiveModal, active_modal},
     multi_buffer::MultiBuffer,
     pane::{
         Axis, DockPanel, DockSide, DockVisibility, FloatSize, FocusTarget, Pane, PaneId, Placement,
@@ -15,6 +17,7 @@ use stoat::{
     },
     review_walk::{ReturnRef, ReviewWalk},
     selection::SelectionsCollection,
+    term_session::TermId,
     test_fixture::{fake_term_session, with_extended_windows},
     test_harness::{draw_type_at_full_cell, editor, keys, stoat},
     view_lifecycle::scratch_editor_view,
@@ -24,13 +27,15 @@ use stoat::{
 use stoat_action::{
     Action, CloseOtherPanes, ClosePane, DetachPane, FloatToggle, FocusLeft, FocusPane, FocusRight,
     ForceQuit, ForceQuitAll, JumpBackward, MoveDown, MovePaneLeft, MovePaneNext, MovePaneRight,
-    OpenFile, OpenFileFinderHSplit, OpenFileFinderVSplit, Quit, QuitAll, ReattachPane,
-    RenameWorkspace, SaveSelection, SendPaneNextWindow, SendPanePrevWindow, SetTheme,
-    SplitNewRight, SplitRight, TogglePaneGlobal, TogglePaneWiden,
+    NewTab, OpenFile, OpenFileFinderHSplit, OpenFileFinderVSplit, OpenSearchInput, PageUp, Quit,
+    QuitAll, ReattachPane, RecordMacro, RenameWorkspace, ReplayMacro, SaveSelection,
+    SendPaneNextWindow, SendPanePrevWindow, SetTheme, SplitNewRight, SplitRight, TogglePaneGlobal,
+    TogglePaneWiden,
 };
 use stoat_config::Settings;
 use stoat_scheduler::TestScheduler;
 use stoat_text::{Bias, BufferId, SelectionGoal};
+use stoatty_protocol::window_ipc::WindowIpcEvent;
 
 fn stoat_with_config(user: Option<String>) -> Stoat {
     draw_type_at_full_cell();
@@ -1767,6 +1772,310 @@ fn space_a_g_and_the_prefix_ctrl_g_lift_the_pane() {
     );
 }
 
+/// Keys typed while a Global terminal holds the focus reach its child, and the
+/// session editor beside it takes none of them.
+#[test]
+fn keys_reach_the_focused_global_terminal_and_not_the_session() {
+    let (mut h, _, fake) = focused_global_terminal();
+
+    h.type_keys("l s");
+
+    assert_eq!(
+        (
+            fake.sent_bytes().concat(),
+            h.buffer_text_at(Path::new("/w/a.txt"))
+        ),
+        (b"ls".to_vec(), "hello\n".to_owned()),
+        "keys should reach the global terminal and leave the session alone",
+    );
+}
+
+/// A split is refused on a Global Pane with a status, and the focus stays.
+#[test]
+fn a_split_is_refused_on_a_global_pane() {
+    let (mut h, ..) = focused_global_terminal();
+
+    dispatch(&mut h.stoat, &SplitRight);
+
+    assert_eq!(
+        (
+            h.stoat.pending_message.clone(),
+            h.stoat.active_workspace().panes.split_pane_ids().len(),
+            h.stoat.global_focus,
+        ),
+        (Some("hand the global pane back first".to_owned()), 1, true),
+    );
+}
+
+/// A focus move puts the focus back on the session pane and moves nothing,
+/// and a pick by number leaves the Global Pane and then focuses that pane.
+#[test]
+fn a_focus_move_leaves_the_global_pane() {
+    let (mut h, ..) = focused_global_terminal();
+    let first = h.stoat.active_workspace().panes.focus();
+
+    dispatch(&mut h.stoat, &FocusLeft);
+    let moved = (
+        h.stoat.global_focus,
+        h.stoat.active_workspace().panes.focus(),
+    );
+    dispatch(&mut h.stoat, &SplitRight);
+    h.stoat.enter_global_focus();
+    dispatch(&mut h.stoat, &FocusPane { index: 1 });
+
+    assert_eq!(
+        (
+            moved,
+            h.stoat.global_focus,
+            h.stoat.active_workspace().panes.focus()
+        ),
+        ((false, first), false, first),
+    );
+}
+
+/// An action whose subject is not the focused pane runs in the shown session,
+/// and the Global Pane keeps the focus.
+#[test]
+fn a_session_action_runs_in_the_shown_session_and_keeps_the_global_focus() {
+    let (mut h, ..) = focused_global_terminal();
+
+    dispatch(&mut h.stoat, &NewTab);
+
+    let holder = h.stoat.global_holder.expect("the column made the holder");
+    assert_eq!(
+        (
+            h.stoat.active_workspace().tabs.len(),
+            h.stoat.workspaces[holder].tabs.len(),
+            h.stoat.global_focus,
+        ),
+        (2, 1, true),
+    );
+}
+
+/// The palette opens over the session while the Global Pane keeps the focus
+/// underneath, and the toggle run from there hands the pane back.
+#[test]
+fn the_palette_opens_over_the_session_and_hands_the_pane_back() {
+    let (mut h, term, _) = focused_global_terminal();
+    let holder = h.stoat.global_holder.expect("the column made the holder");
+    let editors = h.stoat.workspaces[holder].editors.len();
+    let token = h.stoat.workspaces[holder].terms[term].token;
+
+    dispatch(&mut h.stoat, &stoat_action::OpenCommandPalette);
+    let opened = (
+        active_modal(&h.stoat).is_some(),
+        h.stoat.global_focus,
+        h.stoat.workspaces[holder].editors.len() == editors,
+    );
+    close_topmost_modal(&mut h.stoat);
+    dispatch(&mut h.stoat, &TogglePaneGlobal);
+
+    assert_eq!(
+        (
+            opened,
+            h.stoat.global_column(MAIN_WINDOW).is_none(),
+            term_tokens(h.stoat.active_workspace()),
+        ),
+        ((true, true, true), true, vec![token]),
+    );
+}
+
+/// A session action a Global terminal's prefix chord binds runs in the session
+/// once the holder scope ends, and the chord leaves the terminal at rest.
+#[test]
+fn a_bound_session_action_runs_after_the_scope() {
+    let (mut h, term, _) = focused_global_terminal();
+
+    h.type_keys("ctrl-a c");
+
+    let holder = h.stoat.global_holder.expect("the column made the holder");
+    assert_eq!(
+        (
+            h.stoat.active_workspace().tabs.len(),
+            h.stoat.global_deferred.len(),
+            h.stoat.global_scope,
+            h.stoat.workspaces[holder].terms[term].mode.clone(),
+        ),
+        (2, 0, None, "normal".to_owned()),
+    );
+}
+
+/// A close on a Global Pane closes it and ends its terminal, and the column's
+/// last pane takes the column and the focus with it.
+#[test]
+fn close_pane_closes_the_global_pane_and_ends_its_terminal() {
+    let (mut h, ..) = focused_global_terminal();
+
+    dispatch(&mut h.stoat, &ClosePane);
+
+    let holder = h.stoat.global_holder.expect("the column made the holder");
+    assert_eq!(
+        (
+            h.stoat.global_column(MAIN_WINDOW).is_none(),
+            h.stoat.workspaces[holder].terms.len(),
+            h.stoat.global_focus,
+            h.stoat.active_workspace().panes.split_pane_ids().len(),
+            h.stoat.term_routes.is_empty(),
+        ),
+        (true, 0, false, 1, true),
+    );
+}
+
+/// A paste while a Global terminal holds the focus goes to its child, and the
+/// session editor takes none of it.
+#[test]
+fn a_paste_goes_to_the_focused_global_terminal() {
+    let (mut h, _, fake) = focused_global_terminal();
+
+    h.stoat.update(Event::Paste("x".into()));
+
+    assert_eq!(
+        (
+            fake.sent_bytes().concat(),
+            h.buffer_text_at(Path::new("/w/a.txt"))
+        ),
+        (b"x".to_vec(), "hello\n".to_owned()),
+        "a paste should reach the global terminal and leave the session alone",
+    );
+}
+
+/// The terminal's history key and a page command each page the focused Global
+/// terminal, and the session editor keeps its scroll.
+#[test]
+fn history_keys_and_page_commands_page_the_focused_global_terminal() {
+    let (mut h, term, _) = focused_global_terminal();
+    let holder = h.stoat.global_holder.expect("the column made the holder");
+    let lines: Vec<String> = (0..200).map(|i| format!("l{i}")).collect();
+    h.stoat.workspaces[holder].terms[term]
+        .term
+        .feed(lines.join("\r\n").as_bytes());
+    h.stoat.render();
+    let rows = h.stoat.workspaces[holder].terms[term].term.rows();
+    let offset = |h: &stoat::test_harness::TestHarness| {
+        h.stoat.workspaces[holder].terms[term].term.display_offset()
+    };
+
+    h.type_keys("shift-pageup");
+    let keyed = offset(&h);
+    dispatch(&mut h.stoat, &PageUp);
+
+    assert_eq!(
+        (keyed, offset(&h), h.editor_scroll_rows()),
+        (rows, 2 * rows, vec![0, 0]),
+        "the page keys should page the global terminal",
+    );
+}
+
+/// Keys go to the palette that a Global terminal's `Ctrl-:` opens over the
+/// session, and its `pane-global` hands the terminal back.
+#[test]
+fn keys_go_to_a_palette_opened_from_a_global_terminal() {
+    let (mut h, term, fake) = focused_global_terminal();
+    let holder = h.stoat.global_holder.expect("the column made the holder");
+    let token = h.stoat.workspaces[holder].terms[term].token;
+
+    h.stoat.update(Event::Key(KeyEvent::new(
+        KeyCode::Char(':'),
+        KeyModifiers::CONTROL,
+    )));
+    h.type_text("pane-global");
+    h.type_keys("enter");
+
+    assert_eq!(
+        (
+            fake.sent_bytes().concat(),
+            h.stoat.global_column(MAIN_WINDOW).is_none(),
+            term_tokens(h.stoat.active_workspace()),
+            h.stoat.global_focus,
+        ),
+        (Vec::new(), true, vec![token], false),
+    );
+}
+
+/// A wheel binding over the column resolves in the holder scope, and the
+/// session action it binds runs once the scope ends, over either delivery.
+#[test]
+fn a_wheel_binding_over_the_column_runs_once_its_scope_ends() {
+    let waiting = [false, true].map(|socket| {
+        let (mut h, ..) = focused_global_terminal();
+        h.stoat.render();
+        match socket {
+            false => {
+                h.stoat.update(Event::Mouse(MouseEvent {
+                    kind: MouseEventKind::ScrollDown,
+                    column: 60,
+                    row: 5,
+                    modifiers: KeyModifiers::ALT,
+                }));
+            },
+            true => {
+                event_loop::deliver_window_event(
+                    &mut h.stoat,
+                    WindowIpcEvent::Wheel {
+                        window: MAIN_WINDOW.0,
+                        col: 60,
+                        row: 5,
+                        mods: 0x4,
+                        lines: 1.0,
+                    },
+                );
+            },
+        }
+        h.stoat.global_deferred.len()
+    });
+
+    assert_eq!(
+        waiting,
+        [0, 0],
+        "no bound action should wait past its scope"
+    );
+}
+
+/// A macro replayed while a Global terminal holds the focus types its keys
+/// into that terminal.
+#[test]
+fn a_macro_replayed_on_a_global_terminal_types_into_it() {
+    let (mut h, _, fake) = focused_global_terminal();
+    h.stoat.leave_global_focus();
+    dispatch(&mut h.stoat, &RecordMacro);
+    h.type_keys("l l");
+    dispatch(&mut h.stoat, &RecordMacro);
+    h.stoat.enter_global_focus();
+
+    dispatch(&mut h.stoat, &ReplayMacro);
+    h.stoat.update(Event::Key(keys::key(KeyCode::Char('@'))));
+
+    assert_eq!(
+        fake.sent_bytes().concat(),
+        b"ll".to_vec(),
+        "the replayed keys should reach the global terminal",
+    );
+}
+
+/// A page key typed into a search prompt over a focused Global terminal stays
+/// with the prompt, and the terminal keeps its view.
+#[test]
+fn a_prompt_over_a_global_terminal_keeps_its_page_keys() {
+    let (mut h, term, _) = focused_global_terminal();
+    let holder = h.stoat.global_holder.expect("the column made the holder");
+    let lines: Vec<String> = (0..200).map(|i| format!("l{i}")).collect();
+    h.stoat.workspaces[holder].terms[term]
+        .term
+        .feed(lines.join("\r\n").as_bytes());
+
+    dispatch(&mut h.stoat, &OpenSearchInput);
+    h.type_keys("pageup");
+
+    assert_eq!(
+        (
+            active_modal(&h.stoat),
+            h.stoat.workspaces[holder].terms[term].term.display_offset(),
+        ),
+        (Some(ActiveModal::Search), 0),
+        "a page key in the prompt should leave the global terminal alone",
+    );
+}
+
 /// An 80 by 24 harness under a stoatty that gives each window a screen,
 /// with `/w/a.txt` open and split right, so the focused pane shows the file
 /// beside a pane that shows it too.
@@ -1824,6 +2133,34 @@ fn show_a_terminal(h: &mut stoat::test_harness::TestHarness) -> u64 {
     let term = h.stoat.active_workspace_mut().terms.insert(session);
     show_view(h, View::Terminal(term));
     token
+}
+
+/// An 80 by 24 harness with `/w/a.txt` open in its one session pane and a
+/// terminal lifted from that pane into the main window's column, which holds
+/// the focus.
+///
+/// Returns the harness, the terminal's id in the holder, and the fake session
+/// behind the terminal.
+fn focused_global_terminal() -> (
+    stoat::test_harness::TestHarness,
+    TermId,
+    Arc<FakeTerminalSession>,
+) {
+    let mut h = stoat::test_harness::TestHarness::with_size(80, 24);
+    open_a_txt(&mut h);
+    let (session, fake) = fake_term_session(24, 80);
+    let term = h.stoat.active_workspace_mut().terms.insert(session);
+    show_view(&mut h, View::Terminal(term));
+    dispatch(&mut h.stoat, &TogglePaneGlobal);
+    let term = match column_views(&h).as_slice() {
+        [View::Terminal(term)] => *term,
+        views => panic!("the column should show the lifted terminal, not {views:?}"),
+    };
+    assert!(
+        h.stoat.enter_global_focus(),
+        "the column should take the focus"
+    );
+    (h, term, fake)
 }
 
 /// The tokens of the terminals `ws` holds.

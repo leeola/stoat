@@ -1,5 +1,5 @@
 use crossterm::event::{KeyCode, KeyModifiers};
-use stoat::{app, keymap::CompiledKey, test_harness::TestHarness};
+use stoat::{app, keymap::CompiledKey, pane::View, test_harness::TestHarness, window::MAIN_WINDOW};
 
 /// A dial binding names a view, so the box lists the three chords beside
 /// the other context keys of a diff surface, and none of them on a plain
@@ -49,5 +49,27 @@ fn the_hints_box_lists_the_diff_chords_on_a_diff_surface() {
             Vec::new(),
         ),
         "the diff view lists each dial under its chord, and a plain pane lists none"
+    );
+}
+
+/// The toggled box shows over the session, and stays down while a Global
+/// Pane holds the focus.
+#[test]
+fn the_hints_box_stays_down_while_a_global_pane_holds_the_focus() {
+    let shown = [false, true].map(|global| {
+        let mut h = TestHarness::with_size(80, 24);
+        h.stoat.key_hints_visible = true;
+        h.stoat
+            .add_global_pane(MAIN_WINDOW, View::Label("x".into()))
+            .expect("the main window is open");
+        h.stoat.global_focus = global;
+        h.snapshot();
+        h.stoat.hints_cache.is_some()
+    });
+
+    assert_eq!(
+        shown,
+        [true, false],
+        "the hints box should stay down while a global pane holds the focus",
     );
 }

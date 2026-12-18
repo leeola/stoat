@@ -212,6 +212,38 @@ impl Stoat {
         removed
     }
 
+    /// Close the focused window's focused Global Pane and end the terminal it
+    /// shows, and answer whether a pane closed.
+    ///
+    /// The focus stays in the column, on the pane that takes the closed one's
+    /// place, and goes back to the session with the column's last pane. A
+    /// terminal's child ends with its pane, as it ends with a session's
+    /// terminal pane on a close.
+    pub fn close_global_pane(&mut self) -> bool {
+        let Some(holder) = self.global_holder else {
+            return false;
+        };
+        let window = self.windows.focused;
+        let Some(pane) = self.global_column(window).map(PaneTree::focus) else {
+            return false;
+        };
+        let Some(view) = self.remove_global_pane(window, pane) else {
+            return false;
+        };
+
+        if let View::Terminal(term) = view {
+            self.term_routes.retain(|_, at| *at != (holder, term));
+        }
+        let executor = self.executor.clone();
+        view_lifecycle::dispose_view(
+            &mut self.workspaces[holder],
+            &executor,
+            view,
+            EditorDisposal::Remove,
+        );
+        true
+    }
+
     /// Runs `f` with the holder as the active workspace and the seated
     /// window's global column as its seated layout.
     ///

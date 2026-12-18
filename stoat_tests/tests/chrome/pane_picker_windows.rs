@@ -3,7 +3,7 @@ use stoat::{
     action_handlers::dispatch,
     pane::{DockPanel, DockSide, DockVisibility, FocusTarget, PaneId, View},
     render::pane_badges,
-    test_fixture::drain_apc,
+    test_fixture::{drain_apc, fake_term_session, with_extended_windows},
     test_harness::TestHarness,
     window::{MAIN_WINDOW, MAIN_WINDOW_NAME, PaneRef, WindowId},
 };
@@ -250,6 +250,26 @@ fn the_picker_paints_its_badges_in_every_window_until_escape() {
     );
 }
 
+/// The picker opened from a Global terminal paints a badge on every session
+/// pane, the one the focus left included, and none on the Global Pane.
+#[test]
+fn the_picker_opened_from_a_global_pane_badges_every_session_pane() {
+    let mut h = TestHarness::with_size(120, 30);
+    with_extended_windows(&mut h.stoat);
+    h.type_action("SplitRight()");
+    let holder = h.stoat.ensure_global_holder();
+    let (session, _) = fake_term_session(24, 80);
+    let term = h.stoat.workspaces[holder].terms.insert(session);
+    h.stoat
+        .add_global_pane(MAIN_WINDOW, View::Terminal(term))
+        .expect("the main window is open");
+    h.stoat.enter_global_focus();
+
+    h.type_keys("ctrl-a ctrl-e");
+
+    assert_eq!(painted_digits(&mut h, [MAIN_WINDOW]), [vec!["1", "2"]]);
+}
+
 /// The tenth Pane Number reads 0, and the eleventh and twelfth panes get no
 /// badge. `left` is 1000 columns wide, so each of its eight panes keeps room
 /// for a badge however a split shares the width.
@@ -355,7 +375,7 @@ fn badge_sets(h: &mut TestHarness, windows: [WindowId; 3]) -> [Vec<(char, PaneId
 }
 
 /// The text of each popover that each of `windows` sends when it paints.
-fn painted_digits(h: &mut TestHarness, windows: [WindowId; 3]) -> [Vec<String>; 3] {
+fn painted_digits<const N: usize>(h: &mut TestHarness, windows: [WindowId; N]) -> [Vec<String>; N] {
     windows.map(|window| {
         h.stoat.in_window(window, |stoat| {
             stoat.render();

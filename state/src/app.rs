@@ -95,6 +95,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{Arc, OnceLock},
 };
+use stoat_action::Action;
 use stoat_config::{LineNumbers, MinimapMode, Settings, TabBarMode, WrapMode};
 use stoat_language::{self as language, LanguageRegistry};
 use stoat_scheduler::Executor;
@@ -1299,6 +1300,13 @@ pub struct Stoat {
     /// See also:
     /// - [`Self::pane_focus_here`] for which paint pass marks a pane focused.
     pub global_focus: bool,
+    /// Actions an input bound inside [`Self::in_global`], waiting to run in the
+    /// shown session once the holder scope ends.
+    ///
+    /// A session action must not run with the holder as the active workspace.
+    /// Only an action whose subject is the Global Pane's own view runs inside
+    /// the scope.
+    pub global_deferred: Vec<Box<dyn Action>>,
     /// Where a terminal that moved between workspaces is now, keyed by the
     /// workspace and id its reader task reports with.
     ///
@@ -2893,6 +2901,7 @@ impl Stoat {
             global_holder: None,
             global_scope: None,
             global_focus: false,
+            global_deferred: Vec::new(),
             term_routes: std::collections::HashMap::new(),
             badges: BadgeTray::new(),
             pty_tx,
@@ -3966,10 +3975,16 @@ impl Stoat {
     /// The answer is the same whichever window is seated. The picker numbers
     /// every window, and its mode lives on the view of the pane that holds the
     /// focus, so the read seats the window that holds the focus and then seats
-    /// the window seated before.
+    /// the window seated before. While a Global Pane holds the focus, the mode
+    /// is that pane's.
     pub fn pane_picker_up(&mut self) -> bool {
         let focused = self.windows.focused;
-        self.in_window(focused, |stoat| stoat.focused_mode() == PANE_PICKER_MODE)
+        self.in_window(focused, |stoat| match stoat.global_focus {
+            true => stoat
+                .in_global(|stoat| stoat.focused_mode() == PANE_PICKER_MODE)
+                .unwrap_or(false),
+            false => stoat.focused_mode() == PANE_PICKER_MODE,
+        })
     }
 
     /// Move the focus to the pane `at`, raising its window when the focus

@@ -1316,11 +1316,13 @@ pub fn frame(
 
     // The Pane Picker numbers every window, so its badges paint in each one.
     // The focused window reads the mode settled above, and any other window
-    // asks the window that holds the focus. A Global Pane takes no badge, and
-    // the column never asks, since the ask seats the focused window and the
-    // scope's holder would seat a layout of its own.
+    // asks the window that holds the focus. So does the focused window while a
+    // Global Pane holds the focus, since the mode settled above is the session
+    // pane's. A Global Pane takes no badge, and the column never asks, since
+    // the ask seats the focused window and the scope's holder would seat a
+    // layout of its own.
     let picker = !column
-        && match overlays {
+        && match overlays && !stoat.global_focus {
             true => stoat.frame_mode == PANE_PICKER_MODE,
             false => stoat.pane_picker_up(),
         };
@@ -2942,9 +2944,12 @@ pub fn frame(
         || screen == Some("review")
         || chord.is_some();
 
+    // FIXME: The Hint Box reads the session pane's mode, so it stays down while
+    // a Global Pane holds the focus.
     if overlays
         && !painted_modal.is_some_and(ActiveModal::paints_own_box)
         && mode != PANE_PICKER_MODE
+        && !stoat.global_focus
         && (auto_shown || toggled)
     {
         // The space_pane_display chord paints its own digit badges below, and
@@ -3630,7 +3635,7 @@ pub struct PaneBadge {
 pub fn pane_badges(stoat: &Stoat) -> Vec<PaneBadge> {
     let ws = stoat.active_workspace();
     let base = stoat.pane_number_base();
-    let focused = stoat.seat_has_focus().then(|| ws.panes.focus());
+    let focused = stoat.pane_focus_here().then(|| ws.panes.focus());
     let boxes: Vec<(PaneId, Rect)> = ws
         .panes
         .float_stack()

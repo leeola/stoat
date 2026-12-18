@@ -3612,6 +3612,32 @@ fn a_wheel_over_the_column_scrolls_the_global_terminal() {
     );
 }
 
+/// A wheel binding over the column whose action pages a history pages the
+/// Global terminal under the pointer, though the session holds the focus.
+#[test]
+fn a_wheel_bound_page_over_the_column_pages_the_global_terminal() {
+    let (mut h, term) = global_terminal();
+    let holder = h.stoat.global_holder.expect("a Global Pane has a holder");
+    let (config, errors) =
+        stoat_config::parse("on key { mode == normal { Alt-WheelUp -> PageUp(); } }");
+    assert!(errors.is_empty(), "parse errors: {errors:?}");
+    h.stoat.keymap = stoat::keymap::Keymap::compile(&config.expect("config"));
+
+    h.stoat.update(Event::Mouse(MouseEvent {
+        kind: MouseEventKind::ScrollUp,
+        column: 60,
+        row: 5,
+        modifiers: KeyModifiers::ALT,
+    }));
+
+    let paged = &h.stoat.workspaces[holder].terms[term].term;
+    assert_eq!(
+        (paged.display_offset(), h.stoat.global_focus),
+        (paged.rows(), false),
+        "a bound page over the column should page the Global terminal",
+    );
+}
+
 /// An 80 by 24 harness with Global Labels `a` and `b` stacked in the main
 /// window's column at x 41..80, with the column's focus on `a`, painted once so
 /// the column's panes are laid out.
