@@ -5006,6 +5006,40 @@ fn a_region_redeclare_at_the_same_size_still_commits_the_page() {
     );
 }
 
+/// A cell-size or row-anchor change that moves a terminal pool's grid discards
+/// the page painting for that pool at the old grid.
+///
+/// The pool's 23 rows and 40 columns of 10 by 20 pixel cells span 400 by 460
+/// pixels, which hold 28 by 50 terminal cells of 8 by 16. Terminal cells of 10
+/// by 20 make the grid 23 by 40, and an anchor that hangs the last row from y
+/// 447 makes it 27 by 50. A change that leaves the grid in place costs the
+/// page nothing.
+#[test]
+fn a_cell_size_or_anchor_change_mid_fill_leaves_the_page_uncommitted() {
+    let fill_across = |change: fn(&mut Terminal)| {
+        let mut terminal = Terminal::new(24, 80, Theme::default());
+        terminal.set_cell_pixels(10, 20);
+        terminal.set_terminal_cell_pixels(8, 16);
+        declare_terminal_pool(&mut terminal, 1, 23, 40, 0);
+
+        terminal.advance(&encode_fill(&FillCommand { pool: 1, index: 0 }));
+        terminal.advance(b"page");
+        change(&mut terminal);
+        terminal.advance(&encode_fill_end());
+        page_committed(&terminal, 1, 0)
+    };
+
+    assert_eq!(
+        [
+            fill_across(|terminal| terminal.set_terminal_cell_pixels(8, 16)),
+            fill_across(|terminal| terminal.set_terminal_cell_pixels(10, 20)),
+            fill_across(|terminal| terminal.set_row_anchor(447, 23)),
+        ],
+        [true, false, false],
+        "only a change that moves the pool's grid should discard the page"
+    );
+}
+
 /// A program fades an unfocused terminal pane through its region's dim, so a
 /// re-declare that changes only the dim keeps the pool's pages, and a page
 /// painting across it still lands.
