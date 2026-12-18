@@ -9,15 +9,18 @@ use stoat::{
         emit_theme_default_colors, emit_zoom_capture, osc_default_colors, render_terminal_page,
         resident_pool_rects, subtract_rect, terminal_pool_panes,
     },
-    app::{ModalKind, Stoat, modal_split_share, modal_zoom_steps},
+    app::{ModalKind, Stoat, UpdateEffect, modal_split_share, modal_zoom_steps},
     badge::{Anchor as BadgeAnchor, Badge, BadgeSource, BadgeState},
     cursor_motion, debounce, diff_changes,
     display_map::{GutterNumbering, InlayKind},
     editor_state::{EditorId, ScrollGlide},
     editor_view,
+    jobs::TraySpan,
     lsp::hover::HoverFrame,
     pane::{FloatSize, View},
+    pool_state::GLOBAL_PANE_INDEX_BASE,
     render::TypeScale,
+    run::CmdId,
     term_session::TermId,
     test_fixture::fake_term_session,
     ui::ApcBatch,
@@ -10617,4 +10620,297 @@ fn a_reload_below_the_view_keeps_the_pool() {
     emit_smooth_scroll(&mut h.stoat);
 
     assert_eq!(pane_pool_moves(drain_apc(&mut rx)), Vec::new());
+}
+
+/// An 80 by 24 harness under the current stoatty with the APC channel
+/// installed, whose main window's global column holds a terminal, and that
+/// terminal's id in the holder.
+fn global_terminal() -> (
+    stoat::test_harness::TestHarness,
+    tokio::sync::mpsc::UnboundedReceiver<Vec<u8>>,
+    TermId,
+) {
+    let mut h = stoat::test_harness::TestHarness::with_size(80, 24);
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
+    h.stoat.set_apc_tx(tx);
+    h.stoat.stoatty = true;
+    h.stoat.stoatty_protocol = stoatty_protocol::PROTOCOL_VERSION;
+
+    let holder = h.stoat.ensure_global_holder();
+    let (session, _) = fake_term_session(24, 80);
+    let term = h.stoat.workspaces[holder].terms.insert(session);
+    h.stoat
+        .add_global_pane(MAIN_WINDOW, View::Terminal(term))
+        .expect("the main window is open");
+    (h, rx, term)
+}
+
+/// Run the session emit and then the global emit, as a frame runs them, and
+/// settle what they spawned.
+fn emit_both(h: &mut stoat::test_harness::TestHarness) {
+    emit_smooth_scroll(&mut h.stoat);
+    h.stoat.in_global(emit_smooth_scroll);
+    h.settle();
+}
+
+/// The pane index of the session's focused pane, which is its pool id.
+fn focused_session_pool(h: &stoat::test_harness::TestHarness) -> u32 {
+    let ws = h.stoat.active_workspace();
+    ws.panes.pane(ws.panes.focus()).index
+}
+
+/// The pools that `commands` declares, sorted, each once.
+fn declared_pools(commands: &[command::Command]) -> Vec<u32> {
+    use stoatty_protocol::command::Command;
+
+    let mut pools: Vec<u32> = commands
+        .iter()
+        .filter_map(|command| match command {
+            Command::PoolRegion(region) => Some(region.pool),
+            _ => None,
+        })
+        .collect();
+    pools.sort_unstable();
+    pools.dedup();
+    pools
+}
+
+/// The dims that `commands` declares the region of pool `pool` at, in wire
+/// order.
+fn region_dims(commands: &[command::Command], pool: u32) -> Vec<u8> {
+    use stoatty_protocol::command::Command;
+
+    commands
+        .iter()
+        .filter_map(|command| match command {
+            Command::PoolRegion(region) if region.pool == pool => Some(region.dim),
+            _ => None,
+        })
+        .collect()
+}
+
+/// A Global terminal pools at the first index of its column, clear of the
+/// session pane beside it.
+#[test]
+fn a_global_terminal_pools_at_the_global_index_base() {
+    let (mut h, mut rx, _) = global_terminal();
+    let _ = h.stoat.render();
+    emit_both(&mut h);
+
+    assert_eq!(
+        declared_pools(&drain_apc(&mut rx)),
+        [focused_session_pool(&h), GLOBAL_PANE_INDEX_BASE],
+        "the global terminal should pool at the global index base",
+    );
+}
+
+/// The session emit and the global emit diff against ledgers of their own, so
+/// a second frame of both retires no pool that either declared.
+#[test]
+fn the_session_emit_and_the_global_emit_retire_nothing_of_each_other() {
+    use stoatty_protocol::command::Command;
+
+    let (mut h, mut rx, _) = global_terminal();
+    let _ = h.stoat.render();
+    emit_both(&mut h);
+    emit_both(&mut h);
+
+    let dropped: Vec<u32> = drain_apc(&mut rx)
+        .into_iter()
+        .filter_map(|command| match command {
+            Command::PoolDrop(drop) => Some(drop.pool),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        dropped,
+        Vec::<u32>::new(),
+        "neither pass should drop a pool of the other",
+    );
+}
+
+/// A grid report for a pool in the Global Pane range sizes the terminal the
+/// holder keeps, and no session terminal.
+#[test]
+fn a_pool_size_report_for_a_global_pool_lands_in_the_holder() {
+    let (mut h, _rx, term) = global_terminal();
+    let effect = h.stoat.handle_pool_sized(GLOBAL_PANE_INDEX_BASE, 30, 10);
+
+    let holder = h.stoat.global_holder.expect("a Global Pane has a holder");
+    assert_eq!(
+        (
+            effect,
+            h.stoat.workspaces[holder]
+                .term_pool_grids
+                .get(&term)
+                .copied(),
+            h.stoat.active_workspace().term_pool_grids.len(),
+        ),
+        (UpdateEffect::Redraw, Some((10, 30)), 0),
+        "the report should size the holder's terminal",
+    );
+}
+
+/// A boxed modal fades a Global terminal's region with the session's panes, at
+/// the deeper of the pane's two fades.
+#[test]
+fn a_boxed_modal_fades_a_global_terminal_region() {
+    let (mut h, mut rx, _) = global_terminal();
+    h.stoat.theme = Arc::new(rgb_review_theme());
+    h.stoat.settings.ui_inactive_dim = Some(0.2);
+    h.stoat.settings.ui_modal_dim = Some(0.65);
+    let mut dims = |h: &mut stoat::test_harness::TestHarness| {
+        let _ = h.stoat.render();
+        while rx.try_recv().is_ok() {}
+        h.stoat.in_global(emit_smooth_scroll);
+        region_dims(&drain_apc(&mut rx), GLOBAL_PANE_INDEX_BASE)
+    };
+
+    let unfocused = dims(&mut h);
+    h.type_action("SwitchWorkspace()");
+    assert_eq!(
+        (unfocused, dims(&mut h)),
+        (vec![51], vec![166]),
+        "a modal should fade the global terminal's region",
+    );
+}
+
+/// The terminal that holds the focus pools unfaded, in the session or in the
+/// global column, and the other terminal fades.
+#[test]
+fn the_terminal_focus_mark_follows_the_global_focus() {
+    let (mut h, mut rx, _) = global_terminal();
+    h.stoat.theme = Arc::new(rgb_review_theme());
+    h.stoat.settings.ui_inactive_dim = Some(0.2);
+    let (_, session_pool) = terminal_in_focused_pane(&mut h, b"");
+    let mut dims = |h: &mut stoat::test_harness::TestHarness| {
+        let _ = h.stoat.render();
+        while rx.try_recv().is_ok() {}
+        emit_both(h);
+        let commands = drain_apc(&mut rx);
+        (
+            region_dims(&commands, session_pool),
+            region_dims(&commands, GLOBAL_PANE_INDEX_BASE),
+        )
+    };
+
+    let session_focused = dims(&mut h);
+    h.stoat.global_focus = true;
+    assert_eq!(
+        (session_focused, dims(&mut h)),
+        ((vec![0], vec![51]), (vec![51], vec![0])),
+        "only the terminal that holds the focus should pool unfaded",
+    );
+}
+
+/// A session editor's glide gives its cursor anchor up while a Global Pane
+/// holds the focus, since the cursor is the Global Pane's then.
+#[test]
+fn the_session_editor_gives_up_its_anchor_to_a_focused_global_pane() {
+    let (mut h, mut rx) = split_pool_harness();
+    h.stoat
+        .add_global_pane(MAIN_WINDOW, View::Label("pinned".into()))
+        .expect("the main window is open");
+    let _ = h.stoat.render();
+    let pool = focused_session_pool(&h);
+    arm_focused_glide(&mut h);
+    while rx.try_recv().is_ok() {}
+
+    emit_smooth_scroll(&mut h.stoat);
+    let held = cursor_frames(&mut rx);
+    h.stoat.global_focus = true;
+    emit_smooth_scroll(&mut h.stoat);
+    assert_eq!(
+        (held, cursor_frames(&mut rx)),
+        ((vec![pool], vec![]), (vec![], vec![pool])),
+        "the session editor should release its anchor",
+    );
+}
+
+/// The global pass pools the column's panes alone. A modal's surfaces and the
+/// Job Tray belong to the session pass, which is the pass that paints them.
+#[test]
+fn the_global_pass_pools_the_column_s_panes_alone() {
+    let (mut h, mut rx, _) = global_terminal();
+    h.stoat.window_ipc_connected = true;
+    let root = PathBuf::from("/column");
+    h.fake_fs().insert_file(root.join("a.rs"), b"one\n");
+    h.stoat.active_workspace_mut().git_root = root;
+    action_handlers::dispatch(&mut h.stoat, &stoat_action::OpenFileFinder);
+    h.settle();
+    let _ = h.stoat.render();
+    h.stoat.surface.tray_spans = vec![TraySpan {
+        cmd: CmdId::default(),
+        cells: 2..6,
+        px: Some(20..48),
+    }];
+    while rx.try_recv().is_ok() {}
+
+    emit_smooth_scroll(&mut h.stoat);
+    let session = declared_pools(&drain_apc(&mut rx));
+    h.stoat.in_global(emit_smooth_scroll);
+    assert_eq!(
+        (session, declared_pools(&drain_apc(&mut rx))),
+        (
+            vec![
+                focused_session_pool(&h),
+                stoat::pool_state::non_pane_pool::FINDER,
+                stoat::pool_state::non_pane_pool::JOB_TRAY,
+            ],
+            vec![GLOBAL_PANE_INDEX_BASE],
+        ),
+        "only the session pass should pool the finder and the tray",
+    );
+}
+
+/// A changes view's stack page shows what the live paint shows while a Global
+/// Pane holds the focus, which is the stack painted unfocused.
+#[test]
+fn a_stack_page_paints_unfocused_while_a_global_pane_holds_the_focus() {
+    let mut h = stoat::test_harness::TestHarness::with_size(120, 24);
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
+    h.stoat.set_apc_tx(tx);
+    h.stoat.stoatty_protocol = RESIDENT_POOL_PROTOCOL;
+    h.stoat.theme = Arc::new(rgb_diff_gutter_theme());
+    h.stoat.settings.ui_inactive_dim = Some(0.2);
+    h.stoat.settings.editor_minimap = Some(MinimapMode::Off);
+    // The hints box of the focused changes view is a panel over the stack,
+    // which the live grid paints and no page holds.
+    h.stoat.screen_hints_hidden = true;
+    h.stage_review_scenario("/repo", TWO_FILES);
+    h.open_file(&PathBuf::from("/repo/a.txt"));
+    h.cover_with_diff_changes(false);
+    h.stoat
+        .add_global_pane(MAIN_WINDOW, View::Label("pinned".into()))
+        .expect("the main window is open");
+    h.stoat.global_focus = true;
+    h.settle();
+
+    let live = h.stoat.render();
+    let (pool, _, region) = diff_changes_pool_panes(&h.stoat, None)[0];
+    let bytes = emit_raw(&mut h, &mut rx);
+    let rect = Rect::new(region.left, region.top, region.width, region.height);
+    assert_eq!(
+        page_cells(fill_payload(&bytes, pool, 0), region.width, region.height),
+        buffer_cells(&live, rect),
+        "the stack page should paint as the live grid does",
+    );
+}
+
+/// A terminal that comes back holds none of the column's pools, so the global
+/// emit after a retire declares them again.
+#[test]
+fn a_returned_terminal_declares_the_global_pools_again() {
+    let (mut h, mut rx, _) = global_terminal();
+    let _ = h.stoat.render();
+    emit_both(&mut h);
+    stoat::ssh_session::retire_terminal_state(&mut h.stoat);
+    while rx.try_recv().is_ok() {}
+
+    h.stoat.in_global(emit_smooth_scroll);
+    assert_eq!(
+        declared_pools(&drain_apc(&mut rx)),
+        [GLOBAL_PANE_INDEX_BASE],
+        "the global terminal's pool should be declared again",
+    );
 }

@@ -108,7 +108,8 @@ pub const GLOBAL_PANE_INDEX_BASE: u32 = 1 << 20;
 pub mod non_pane_pool {
     use stoatty_protocol::command::NON_PANE_POOL_BASE;
 
-    /// First id reserved for non-pane surfaces. Panes occupy `[1, BASE)`.
+    /// First id reserved for non-pane surfaces. Session panes count from 1 and
+    /// Global Panes from [`super::GLOBAL_PANE_INDEX_BASE`], all under `BASE`.
     ///
     /// The compositor keys the same split off
     /// [`NON_PANE_POOL_BASE`](stoatty_protocol::command::NON_PANE_POOL_BASE) to

@@ -853,7 +853,7 @@ impl EventLoop for Stoat {
                         buffer,
                         cursor,
                         undercurl,
-                        resident: apc_emit::resident_pool_rects(self),
+                        resident: window_resident_rects(self),
                         holds,
                         captures,
                         extended,
@@ -894,6 +894,10 @@ impl EventLoop for Stoat {
                     crate::image_emit::emit_images(self);
                     apc_emit::emit_smooth_scroll(self);
                     emit::emit_minimap(self);
+                    self.in_global(|stoat| {
+                        crate::image_emit::emit_images(stoat);
+                        apc_emit::emit_smooth_scroll(stoat);
+                    });
                     // `emit_minimap` clears the pending flag before it syncs,
                     // so the flag gathers every window's pending build and
                     // keeps the frame timer firing for each.
@@ -904,6 +908,10 @@ impl EventLoop for Stoat {
                             crate::image_emit::emit_images(stoat);
                             apc_emit::emit_smooth_scroll(stoat);
                             emit::emit_minimap(stoat);
+                            stoat.in_global(|stoat| {
+                                crate::image_emit::emit_images(stoat);
+                                apc_emit::emit_smooth_scroll(stoat);
+                            });
                         });
                         minimap_pending |= self.minimap_build_pending;
                     }
@@ -2484,13 +2492,25 @@ pub fn paint_extended_windows(stoat: &mut Stoat) -> Vec<WindowFrame> {
                 buffer: Arc::new(buffer),
                 cursor: stoat.primary_cursor_screen_pos(),
                 undercurl,
-                resident: apc_emit::resident_pool_rects(stoat),
+                resident: window_resident_rects(stoat),
                 captures: Vec::new(),
             })
         });
         frames.extend(frame);
     }
     frames
+}
+
+/// The rects where resident pools composite over the seated window's live
+/// grid, its session layout's and then its global column's.
+fn window_resident_rects(stoat: &mut Stoat) -> Vec<Rect> {
+    let mut rects = apc_emit::resident_pool_rects(stoat);
+    rects.extend(
+        stoat
+            .in_global(|stoat| apc_emit::resident_pool_rects(stoat))
+            .unwrap_or_default(),
+    );
+    rects
 }
 
 /// Route a gesture that stoatty reported in pool `pool` of `window`, a

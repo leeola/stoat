@@ -23,6 +23,14 @@ use std::{
 use stoat_scheduler::Task;
 use stoatty_protocol::kitty::{self, Action, ControlData, Format};
 
+/// The base that a global column's image ids count up from, clear of the ids
+/// its session's images count from one.
+///
+/// An image id belongs to the terminal, and a window paints its session layout
+/// and its global column into one terminal, so two counts from one would hand
+/// the same id to two files.
+pub const GLOBAL_IMAGE_ID_BASE: u32 = 1 << 20;
+
 /// Where one image sits on screen, as the terminal needs to be told.
 ///
 /// Compared frame to frame to decide whether anything must be re-sent, so it
@@ -77,8 +85,11 @@ pub struct ImageRuntime {
     /// pane wants any more leaves this set, so a pane opened on it later reads
     /// it once more.
     pub failed: HashSet<PathBuf>,
-    /// Ids handed out to files, counting up from one. Zero means unset on the
-    /// wire, so it is never assigned.
+    /// How many ids this record has handed out to files.
+    ///
+    /// A session's images take the count as their id, counting up from one,
+    /// since zero means unset on the wire. A global column's take it past
+    /// [`GLOBAL_IMAGE_ID_BASE`].
     next_id: u32,
 }
 
@@ -178,12 +189,14 @@ pub fn emit_drop_all_images(stoat: &Stoat) {
     let Some(apc_tx) = stoat.apc_tx.clone().filter(|_| stoat.stoatty) else {
         return;
     };
-    if stoat.surface.ledger.images.sent.is_empty() {
+    let session = &stoat.surface.ledger.images.sent;
+    let column = &stoat.surface.global_ledger.images.sent;
+    if session.is_empty() && column.is_empty() {
         return;
     }
 
     let mut batch = Vec::new();
-    for sent in stoat.surface.ledger.images.sent.values() {
+    for sent in session.values().chain(column.values()) {
         delete_image_into(&mut batch, sent.id);
     }
     let _ = apc_tx.send(batch);
@@ -299,7 +312,11 @@ fn drain_transmits(stoat: &mut Stoat) -> Vec<u8> {
         // old id with its pixels and places the new one. No frame between the
         // two shows nothing.
         stoat.surface.ledger.images.next_id += 1;
-        let id = stoat.surface.ledger.images.next_id;
+        let next = stoat.surface.ledger.images.next_id;
+        let id = match stoat.global_scope {
+            Some(_) => GLOBAL_IMAGE_ID_BASE + next,
+            None => next,
+        };
         stoat
             .surface
             .ledger

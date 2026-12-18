@@ -1971,9 +1971,12 @@ pub fn page_buffer(area: Rect, theme: &stoat_state::theme::Theme) -> Buffer {
 #[cfg(test)]
 mod tests {
 
-    use crate::render::review::DiffDials;
+    use super::non_pane_pool;
+    use crate::render::{STATUS_LANE, content_lane, review::DiffDials};
     use std::sync::Arc;
-    use stoat_state::test_fixture::smooth_scroll::page_endpoints;
+    use stoat_state::{
+        pool_state::GLOBAL_PANE_INDEX_BASE, test_fixture::smooth_scroll::page_endpoints,
+    };
 
     /// A diff-view page must paint the same two columns as the live grid, so
     /// stoatty diff scrolling rides the pool path without a settle-handoff shift.
@@ -2188,6 +2191,18 @@ mod tests {
             unique.len(),
             ids.len(),
             "non-pane pool ids must be pairwise distinct: {ids:?}"
+        );
+    }
+
+    #[test]
+    fn global_pane_pool_ids_stay_under_the_non_pane_base() {
+        assert_eq!(
+            (
+                GLOBAL_PANE_INDEX_BASE < non_pane_pool::BASE,
+                content_lane(GLOBAL_PANE_INDEX_BASE) < STATUS_LANE,
+            ),
+            (true, true),
+            "a global pane pool should sit under every non-pane id, and its lane under the status lane",
         );
     }
 

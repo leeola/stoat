@@ -51,6 +51,7 @@ use crate::{
     pane::{DockId, DockVisibility, FocusTarget, NodeId, PaneId, PaneTree, Placement, View},
     pending_chord::{FindKind, LastMotion, MarkRequest, SurroundReplaceStage, TextobjectMode},
     picker::{DisplayCache, RowMetrics},
+    pool_state::{GLOBAL_PANE_INDEX_BASE, non_pane_pool},
     quit_all_confirm::QuitAllConfirm,
     rebase::RebasePause,
     register,
@@ -3366,13 +3367,21 @@ impl Stoat {
     /// Record the `rows` by `cols` grid stoatty reported for terminal pool
     /// `pool`, which sizes that pane's emulator from the next frame on.
     ///
-    /// The pool id is the index of the split pane it draws. A report that names
-    /// no split pane showing a terminal or an agent raced a close or a view
-    /// change, and does nothing. So does a grid with no cells, since an emulator
-    /// holds at least one.
+    /// The pool id is the index of the split pane it draws. An id from
+    /// [`GLOBAL_PANE_INDEX_BASE`] up sizes a pane of the seated window's global
+    /// column. A report that names no split pane showing a terminal or an agent
+    /// raced a close or a view change, and does nothing. So does a grid with no
+    /// cells, since an emulator holds at least one.
     pub fn handle_pool_sized(&mut self, pool: u32, cols: u16, rows: u16) -> UpdateEffect {
         if rows == 0 || cols == 0 {
             return UpdateEffect::None;
+        }
+        if self.global_scope.is_none()
+            && (GLOBAL_PANE_INDEX_BASE..non_pane_pool::BASE).contains(&pool)
+        {
+            return self
+                .in_global(|stoat| stoat.handle_pool_sized(pool, cols, rows))
+                .unwrap_or(UpdateEffect::None);
         }
 
         let ws = self.active_workspace_mut();

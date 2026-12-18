@@ -124,10 +124,12 @@ impl Stoat {
     /// window's global column as its seated layout.
     ///
     /// Inside `f`, [`Self::layout_size`] answers the column's rect and
-    /// [`Self::shown_workspace`] the session the windows show. Returns `None`,
-    /// without running `f`, for a window that shows no column and inside
-    /// another call. `f` must not seat another window and must not add or
-    /// remove a Global Pane.
+    /// [`Self::shown_workspace`] the session the windows show. The window's
+    /// [`Surface::global_ledger`](crate::surface::Surface::global_ledger) stands
+    /// in for its ledger for the length of the call. Returns `None`, without
+    /// running `f`, for a window that shows no column and inside another call.
+    /// `f` must not seat another window and must not add or remove a Global
+    /// Pane.
     pub fn in_global<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> Option<R> {
         let holder = self.global_holder?;
         if self.global_scope.is_some() {
@@ -141,9 +143,11 @@ impl Stoat {
         let executor = self.executor.clone();
         self.workspaces[holder].seat_layout(LayoutSlot::Window(name), &executor);
         self.global_scope = Some(mem::replace(&mut self.active_workspace, holder));
+        mem::swap(&mut self.surface.ledger, &mut self.surface.global_ledger);
 
         let result = f(self);
 
+        mem::swap(&mut self.surface.ledger, &mut self.surface.global_ledger);
         if let Some(shown) = self.global_scope.take() {
             self.active_workspace = shown;
         }

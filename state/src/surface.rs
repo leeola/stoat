@@ -87,6 +87,15 @@ pub struct Surface {
     pub display_scale: Option<f32>,
     /// The record of this window's terminal that each emit diffs against.
     pub ledger: EmitLedger,
+    /// What this window's terminal was told about the pools and images of its
+    /// global column.
+    ///
+    /// Kept apart from [`Self::ledger`] because each emit pass retires what its
+    /// ledger declared and the pass did not, and the column and the session
+    /// layout are two passes over one terminal. [`crate::Stoat::in_global`]
+    /// swaps it into [`Self::ledger`] for the length of its call, so a paint or
+    /// an emit inside the call reads the column's record there.
+    pub global_ledger: EmitLedger,
 }
 
 /// What one window's terminal was last told.

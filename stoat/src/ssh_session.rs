@@ -30,27 +30,29 @@ use stoatty_protocol::command::{MinimapDropCommand, encode_minimap_drop_into, en
 /// this session sent. Every drop is a no-op against a terminal that was never
 /// declared to, so an attach calls this without checking.
 ///
-/// The main window is seated first, so the ledger and scene retired are the main
-/// window's, whichever window was seated before. No other window is open when
-/// either caller runs this. A handoff refuses while one is open, and an attach
-/// forgets them all first.
+/// The main window is seated first, so the ledgers and the scene retired are the
+/// main window's, whichever window was seated before. No other window is open
+/// when either caller runs this. A handoff refuses while one is open, and an
+/// attach forgets them all first.
 pub fn retire_terminal_state(stoat: &mut Stoat) {
     stoat.seat_window(MAIN_WINDOW);
     crate::image_emit::emit_drop_all_images(stoat);
-    stoat.surface.ledger.images.forget();
 
     let mut out = Vec::new();
-    stoat.surface.ledger.smooth_scroll.drop_all(&mut out);
+    for ledger in [&mut stoat.surface.ledger, &mut stoat.surface.global_ledger] {
+        ledger.images.forget();
+        ledger.smooth_scroll.drop_all(&mut out);
+        // The next terminal holds none of the pages these pools sent.
+        ledger.terminal_pages.clear();
+        ledger.diff_changes_pages.clear();
+        // Nor the cursor anchor that the changes view's pool took.
+        ledger.stack_cursor = None;
+    }
     // The terminal that drew these pools reported their grids. The next one
     // reports its own, or none, so every term goes back to its pane's cells.
     for (_, ws) in &mut stoat.workspaces {
         ws.term_pool_grids.clear();
     }
-    // The next terminal holds none of the pages these pools sent.
-    stoat.surface.ledger.terminal_pages.clear();
-    stoat.surface.ledger.diff_changes_pages.clear();
-    // Nor the cursor anchor that the changes view's pool took.
-    stoat.surface.ledger.stack_cursor = None;
     for (_, content) in std::mem::take(&mut stoat.surface.ledger.minimap_content) {
         encode_minimap_drop_into(
             &mut out,

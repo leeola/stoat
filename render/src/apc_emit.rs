@@ -357,6 +357,10 @@ pub fn emit_font_step(stoat: &Stoat, delta: i32) {
 /// A pool that took the cursor anchor is released with `pool_cursor_release` in
 /// the first pass after its pane stops being the focused editor.
 ///
+/// Run inside [`Stoat::in_global`], it emits the seated window's global column
+/// against the column's own ledger and pools the column's panes alone, since
+/// every other surface belongs to the session pass.
+///
 /// Runs at the frame seam after the live frame is published, so the pane
 /// layout (and thus each editor rectangle) reflects the frame just drawn and
 /// the APC bytes are written to stdout right after the grid frame.
@@ -364,7 +368,8 @@ pub fn emit_smooth_scroll(stoat: &mut Stoat) {
     let Some(apc_tx) = stoat.apc_tx.clone().filter(|_| stoat.stoatty) else {
         return;
     };
-    let focus = stoat.seat_has_focus();
+    let focus = stoat.seat_has_focus() && stoat.global_scope.is_none();
+    let pane_focus = stoat.pane_focus_here();
     crate::render::editor::refresh_chrome(stoat);
     // Every window is painted before any window emits, so the mode a paint
     // settled is the last painted window's.
@@ -505,7 +510,10 @@ pub fn emit_smooth_scroll(stoat: &mut Stoat) {
     // A Tray Chip at the board's pixels ends inside a cell, and two chips can
     // share the cell between them, so the tray's pool takes a region with no
     // page over its cells, where a press reports its pixel over the socket.
-    let tray_pointer = (stoat.window_ipc_connected
+    // The tab bar paints in the session pass alone, so the global pass pools
+    // no tray.
+    let tray_pointer = (stoat.global_scope.is_none()
+        && stoat.window_ipc_connected
         && stoat.stoatty_protocol >= POOL_POINTER_PROTOCOL)
         .then(|| tray_pointer_region(stoat))
         .flatten();
@@ -685,9 +693,9 @@ pub fn emit_smooth_scroll(stoat: &mut Stoat) {
         .then(|| hover_frozen.or_else(|| crate::render::hover::hover_popup_layout(stoat)))
         .flatten();
 
-    // A window without the focus pools its panes and no surface of a modal,
-    // since a modal paints only in the window that holds the focus. One this
-    // window pooled before the focus left is absent here, so `drop_absent`
+    // A modal paints only in the session pass of the window that holds the
+    // focus, so any other pass pools its panes and no surface of a modal. One
+    // this window pooled before the focus left is absent here, so `drop_absent`
     // retires it.
     let finder_list = finder_list.filter(|_| focus);
     let modal_preview = modal_preview.filter(|_| focus);
@@ -706,8 +714,10 @@ pub fn emit_smooth_scroll(stoat: &mut Stoat) {
 
     let inactive_dim = stoat.painted_inactive_dim();
     // A window without the focus paints no modal fade, and its pooled pages
-    // carry the fade its live grid paints.
-    let modal_dim = match focus {
+    // carry the fade its live grid paints. A modal dims every pane of the
+    // window behind its box, so the global column's pages fade with the
+    // session's.
+    let modal_dim = match stoat.seat_has_focus() {
         true => stoat.modal_dim(),
         false => 0.0,
     };
@@ -865,7 +875,7 @@ pub fn emit_smooth_scroll(stoat: &mut Stoat) {
     let focused_editor = stoat
         .focused_editor_ids()
         .map(|(id, _)| id)
-        .filter(|_| focus);
+        .filter(|_| pane_focus);
     let band_editor = stoat.active_workspace().band_editor_id();
     let focused_pool = panes
         .iter()
@@ -1384,7 +1394,7 @@ pub fn emit_smooth_scroll(stoat: &mut Stoat) {
     let mut stack_anchor: Option<(u32, u64, u16)> = None;
     let mut stack_patches: Vec<Vec<u8>> = Vec::new();
     if !stack_panes.is_empty() {
-        let focused_index = (focus && matches!(ws.focus, FocusTarget::SplitPane))
+        let focused_index = (pane_focus && matches!(ws.focus, FocusTarget::SplitPane))
             .then(|| ws.panes.pane(ws.panes.focus()).index);
         // A page's diff gutter lays its numbers as runs when the diff colors
         // resolve, so a terminal that reads decorations-only fills takes a
@@ -3424,7 +3434,7 @@ pub fn terminal_pool_panes(
     covered: Option<PaneId>,
 ) -> Vec<TerminalPoolPane> {
     let ws = stoat.active_workspace();
-    let focused = (stoat.seat_has_focus() && matches!(ws.focus, FocusTarget::SplitPane))
+    let focused = (stoat.pane_focus_here() && matches!(ws.focus, FocusTarget::SplitPane))
         .then(|| ws.panes.focus());
     // The live grid fades an unfocused pane only toward an RGB theme
     // background, which is the one stoatty's clear color follows.
