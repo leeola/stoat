@@ -4396,13 +4396,16 @@ fn fit_columns_px(state: &mut TableState, look: &TableBox, scale: u16) -> Vec<Px
 
 /// Write why `result` holds no rows on the first row of `body`, muted, the
 /// message of [`no_rows_message`].
+///
+/// A wide char takes its two cells, and the message stops at the body's right
+/// end.
 fn paint_no_rows(result: &TableResult, body: Rect, theme: &Theme, buf: &mut Buffer) {
     if body.height == 0 {
         return;
     }
     let muted = theme.get(scope::UI_TEXT_MUTED);
     let message = no_rows_message(result);
-    text::write_str_clipped(buf, body.x + 1, body.y, message, muted, body.right());
+    paint::write_cells(message, body.x + 1..body.right(), body.y, muted, buf);
 }
 
 /// Why `result` holds no rows, the first diagnostic's message when its run
@@ -5022,10 +5025,11 @@ fn clause_rows(
 /// in the head of a terminal that draws no pixel rows.
 ///
 /// The row fills in `ui.table.query`'s background. The text stands where the
-/// query's text does, italic in `ui.text.disabled`'s foreground, and stops at
-/// the row's right end. The number ends two cells before the text in
-/// `ui.text.muted`'s foreground, where the editor's gutter ends a line's
-/// number, and goes down only where the row holds it.
+/// query's text does, italic in `ui.text.disabled`'s foreground, each wide
+/// char in its two cells, and stops at the row's right end. The number ends
+/// two cells before the text in `ui.text.muted`'s foreground, where the
+/// editor's gutter ends a line's number, and goes down only where the row
+/// holds it.
 ///
 /// `query` is where the query's editor painted its lines. Where it painted
 /// none, the text stands past the gutter the editor keeps for a line of the
@@ -5068,7 +5072,7 @@ pub(crate) fn write_ghost(
         add_modifier: Modifier::ITALIC,
         ..Style::default()
     };
-    text::write_str_clipped(buf, start, row.y, &ghost.text, ink, row.right());
+    paint::write_cells(&ghost.text, start..row.right(), row.y, ink, buf);
 
     if let Some(words) = corner {
         let painted = painted_end(buf, row.y, row.left()..row.right());

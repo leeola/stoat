@@ -865,6 +865,25 @@ fn an_empty_result_says_why_on_its_first_row() {
     );
 }
 
+/// A result with no rows writes each wide char of its message in two cells,
+/// as the parse error of a file of a wide name reads it. A message longer
+/// than its row ends short of a wide char that would cross the row's end.
+#[test]
+fn an_empty_result_gives_a_wide_char_two_cells() {
+    let message =
+        |name: &str| rows(&shown_as_table(TestHarness::default(), name, "[{]"), 5).swap_remove(4);
+    let long = format!("ab{}.json", "\u{6771}".repeat(40));
+    let clipped = format!("  ab{}", "\u{6771} ".repeat(37));
+
+    assert_eq!(
+        ["\u{6771}\u{4eac}.json", long.as_str()].map(message),
+        [
+            "  \u{6771} \u{4eac} .json: line 1, column 3: missing } for the object on line 1",
+            clipped.trim_end(),
+        ],
+    );
+}
+
 /// The date column ends at cell 31, past the frame's column at 30 in a
 /// 31-column window, and inside the frame at 32 columns.
 #[test]

@@ -3603,6 +3603,34 @@ fn a_cell_ghost_line_starts_where_the_query_text_does() {
     );
 }
 
+/// A terminal that draws no pixel rows writes each wide char of the Ghost
+/// Line's clause in two cells. A clause longer than its row ends short of a
+/// wide char that would cross the row's right end.
+#[test]
+fn a_cell_ghost_line_gives_a_wide_char_two_cells() {
+    let text = format!("[{{\"city\": \"{}\"}}]", "\u{6771}\u{4eac}".repeat(3));
+    let ghost = |width| {
+        let mut h = shown("orders.json", &text);
+        h.resize(width, 12);
+        open_value_menu(&mut h, text.find("\"\u{6771}").expect("the value"));
+        pane_rows(&h, 1).swap_remove(0)
+    };
+    let row = |pairs| {
+        format!(
+            "  1  filter city == \"{}",
+            "\u{6771} \u{4eac} ".repeat(pairs)
+        )
+    };
+
+    assert_eq!(
+        [80, 30].map(ghost),
+        [
+            ends_row(80, &format!("{}\"", row(3)), RAW_CORNER),
+            row(2).trim_end().to_string(),
+        ],
+    );
+}
+
 /// A value a `set` previews draws as the value it will become, in its token
 /// colors on the written ground. A string's quotes take a color apart from its
 /// text, and a number and a literal take their own. The rest of each line
