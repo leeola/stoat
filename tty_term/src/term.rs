@@ -394,7 +394,8 @@ pub struct Terminal {
     /// of them every frame.
     decorations_dirty: DecorationDirty,
     /// Output has arrived since the last projection. Set from [`Terminal::advance`]
-    /// when it reports a redraw, and taken by [`Terminal::take_damage_flag`] for a
+    /// when it reports a redraw and from [`Terminal::flush_synchronized_update`]
+    /// when it ends an update, and taken by [`Terminal::take_damage_flag`] for a
     /// frame that renders something other than the projected grid.
     output_since_project: bool,
     /// Something has damaged the terminal since the last projection, so
@@ -411,8 +412,8 @@ pub struct Terminal {
     /// reproject and re-upload that row.
     ///
     /// Set wherever the terminal's own damage is marked. That is output arriving,
-    /// a resize, and a scrollback move, which fully damages the screen on any
-    /// change of display offset.
+    /// the timeout flush of a synchronized update, a resize, and a scrollback
+    /// move, which fully damages the screen on any change of display offset.
     damage_pending: bool,
     /// The grid rows the cell-stamped decorations (borders, scales) occupied when one
     /// of them last changed, so a moved or cleared decoration can damage the rows it
@@ -1734,10 +1735,18 @@ impl Terminal {
 
     /// Apply the buffered synchronized-update bytes and end the update.
     ///
-    /// Called by the host loop when [`Self::sync_deadline`] passes; a no-op when
-    /// no update is buffering. ESU within the stream flushes on its own.
+    /// The host loop calls this when [`Self::sync_deadline`] passes, and it does
+    /// nothing when no update is buffering. ESU within the stream flushes on its
+    /// own.
+    ///
+    /// The flushed bytes count as output, as an advance's do, so the next
+    /// [`Self::project`] paints them and [`Self::take_damage_flag`] reports
+    /// them.
     pub fn flush_synchronized_update(&mut self) {
+        let was_syncing = self.syncing();
         self.parser.stop_sync(&mut self.term);
+        self.output_since_project |= was_syncing;
+        self.damage_pending |= was_syncing;
         self.drain_listener_events();
         self.drain_staged();
         self.flatten_lanes();

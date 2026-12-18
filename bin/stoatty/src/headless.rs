@@ -1095,7 +1095,7 @@ mod tests {
     }
 
     /// A synchronized update the child never ends is flushed once its timeout
-    /// passes, and the screen comes to rest after it.
+    /// passes, and the screen comes to rest showing what the update held back.
     ///
     /// The reader holds the update's bytes back and wakes nothing, so only the
     /// session's own flush at the deadline ends the update. The `a` ahead of it
@@ -1108,10 +1108,18 @@ mod tests {
         session
             .wait_settled(Duration::from_millis(100), Duration::from_secs(10))
             .expect("the screen comes to rest");
+        let row: String = session
+            .state
+            .primary
+            .grid
+            .row(0)
+            .iter()
+            .map(|cell| cell.ch)
+            .collect();
         assert_eq!(
-            session.state.streams.lock().sync_deadline(),
-            None,
-            "no update still buffers",
+            (session.state.streams.lock().sync_deadline(), row.trim_end()),
+            (None, "ax"),
+            "no update should still buffer, and its x should reach the screen",
         );
     }
 

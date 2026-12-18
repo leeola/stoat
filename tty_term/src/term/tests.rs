@@ -3198,6 +3198,55 @@ fn flush_synchronized_update_applies_buffered_bytes() {
     assert_eq!(grid.get(0, 1).ch, 'B');
 }
 
+/// The projection after a timeout flush paints what the update held back,
+/// though a projection read the screen while it held.
+#[test]
+fn a_flushed_update_reaches_the_projection_after_a_held_one() {
+    let mut terminal = Terminal::new(2, 3, Theme::default());
+    let mut grid = Grid::new(2, 3);
+
+    terminal.advance(b"\x1b[?2026hx");
+    terminal.project(&mut grid);
+    let held = grid.get(0, 0).ch;
+    terminal.flush_synchronized_update();
+    terminal.project(&mut grid);
+
+    assert_eq!(
+        (held, grid.get(0, 0).ch),
+        (' ', 'x'),
+        "the update should show once flushed and not before",
+    );
+}
+
+/// A flush that ends an update reports output once to a frame that skips the
+/// projection. A flush with no update buffering reports none and leaves the
+/// next projection nothing to collect.
+#[test]
+fn only_a_flush_that_ends_an_update_counts_as_output() {
+    let mut terminal = Terminal::new(2, 3, Theme::default());
+    let mut grid = Grid::new(2, 3);
+
+    terminal.advance(b"\x1b[?2026hx");
+    terminal.project(&mut grid);
+    terminal.flush_synchronized_update();
+    let ended = [terminal.take_damage_flag(), terminal.take_damage_flag()];
+    terminal.project(&mut grid);
+
+    terminal.flush_synchronized_update();
+    let idle = terminal.take_damage_flag();
+    let (_cursor, _scroll, damage) = terminal.project(&mut grid);
+
+    assert_eq!(
+        (
+            ended,
+            idle,
+            matches!(&damage, Damage::Partial(rows) if rows.is_empty()),
+        ),
+        ([true, false], false, true),
+        "only a flush that ends an update should count as output",
+    );
+}
+
 #[test]
 fn advance_reports_no_redraw_while_buffering() {
     let mut terminal = Terminal::new(2, 3, Theme::default());
