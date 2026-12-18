@@ -2686,6 +2686,19 @@ fn the_strip_reads_chips_then_count_then_capabilities() {
     assert_eq!(rows(&h, 4).pop(), Some(strip.to_string()));
 }
 
+/// A chip gives each wide char of its label two cells, so its close mark and
+/// the chip after it stand past both cells of the label's last char.
+#[test]
+fn a_chip_gives_a_wide_char_two_cells() {
+    let mut h = shown_in_cells("cities.csv", "city,n\n\u{6771}\u{4eac},1\n");
+    ran_query(&mut h, "filter city == \"\u{6771}\u{4eac}\"\nsort {n}");
+
+    assert_eq!(
+        field(&h, 3, 0..39),
+        "  filter  city == \"\u{6771} \u{4eac} \" \u{d7}  sort  \u{2191} n \u{d7}",
+    );
+}
+
 /// The strip of a RON file whose root is a struct counts it as one struct,
 /// after the view switch and the hint.
 #[test]
@@ -3719,6 +3732,36 @@ fn the_join_box_reads_the_held_pick() {
                 fg(scope::UI_TEXT_DIM),
                 fg(scope::UI_TEXT_MUTED),
             ],
+        ),
+    );
+}
+
+/// A join line gives each wide char two cells, and a run too long for the
+/// room ends in U+2026 inside it.
+///
+/// The column's cut ends a cell short of the room, which no wide char fits,
+/// and the line ends at the cut, so that cell stays blank.
+#[test]
+fn a_join_line_gives_a_wide_char_two_cells() {
+    let (tokyo, long) = ("\u{6771}\u{4eac}", format!("x{}", "\u{6771}".repeat(45)));
+    let mut h = TestHarness::with_size(120, 24);
+    h.stoat.stoatty = false;
+    let mut h = shown_catalog(
+        h,
+        &format!(
+            "CREATE TABLE \"{tokyo}\" (\"{long}\" INTEGER); \
+             INSERT INTO \"{tokyo}\" VALUES (1);"
+        ),
+    );
+    h.type_keys("End J");
+    h.snapshot();
+    let area = focused_area(&h);
+
+    assert_eq!(
+        field(&h, area.bottom() - 3, area.x + 29..area.right() - 2),
+        format!(
+            "\u{6771} \u{4eac}  \u{b7} `x{}\u{2026} ",
+            "\u{6771} ".repeat(39)
         ),
     );
 }

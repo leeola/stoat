@@ -1896,12 +1896,12 @@ fn paint_notice(
         .map(|line| (line, bold))
         .chain(body.iter().map(|line| (line, dim)))
     {
-        text::write_str_clipped(buf, x, y, line, style, end);
+        paint::write_cells(line, x..end, y, style, buf);
         y += 1;
     }
     for (keys, words) in table::NOTICE_KEYS {
-        text::write_str_clipped(buf, x, y, keys, key, end);
-        text::write_str_clipped(buf, x + cell_count(keys) + 1, y, words, dim, end);
+        paint::write_cells(keys, x..end, y, key, buf);
+        paint::write_cells(words, x + text_cells(keys) + 1..end, y, dim, buf);
         y += 1;
     }
 }
@@ -5346,7 +5346,7 @@ fn paint_strip_chips(
 
     for (index, (word, chip)) in worded(chips).enumerate() {
         let word_width = word.map_or(0, |word| cell_count(word) + 1);
-        let label_width = cell_count(&chip.label);
+        let label_width = text_cells(&chip.label);
         let chip_width = label_width + 4;
         if x.saturating_add(word_width).saturating_add(chip_width) > limit {
             let more = format!("+{}", chips.len() - index);
@@ -5362,8 +5362,8 @@ fn paint_strip_chips(
         let cells = Rect::new(x, y, chip_width, 1);
         let style = text_style.patch(theme.get(chip_scope(chip.kind, pending)));
         let style = chrome::chip_cells(cells, style, scene);
-        text::write_str(buf, x, y, &format!(" {} ", chip.label), style);
         let mark = x + label_width + 2;
+        paint::write_cells(&format!(" {} ", chip.label), x..mark, y, style, buf);
         text::write_str(buf, mark, y, "\u{d7} ", style.patch(close));
         hits.push((
             StripHit::CloseChip(index),
@@ -5947,7 +5947,7 @@ fn paint_join(state: &TableState, area: Rect, theme: &Theme, buf: &mut Buffer) {
             if run.apart {
                 at = at.saturating_add(JOIN_REPORT_GAP_CELLS);
             }
-            let text = fitted(&run.text, usize::from(end.saturating_sub(at)));
+            let text = paint::fitted_cells(&run.text, usize::from(end.saturating_sub(at)));
             if text.is_empty() {
                 break;
             }
@@ -5955,8 +5955,14 @@ fn paint_join(state: &TableState, area: Rect, theme: &Theme, buf: &mut Buffer) {
                 true => fg_only(theme.get(run.scope).fg).add_modifier(Modifier::BOLD),
                 false => fg_only(theme.get(run.scope).fg),
             };
-            text::write_str_clipped(buf, at, y, &text, style, end);
-            at = at.saturating_add(cell_count(&text));
+            paint::write_cells(&text, at..end, y, style, buf);
+            at = at.saturating_add(text_cells(&text));
+
+            // A run cut short of the room by a wide char leaves a cell over,
+            // which the next run would fill with a second U+2026.
+            if text != run.text.as_str() {
+                break;
+            }
         }
     }
 }
