@@ -7,6 +7,7 @@ use stoat::{
     buffer::OPS_COMPACT_THRESHOLD,
     file_content::{OpenContent, read_open_content, read_text_via_host},
     host::FsHost,
+    jumplist,
     multi_buffer::MultiBuffer,
     pane::{
         Axis, DockPanel, DockSide, DockVisibility, FloatSize, FocusTarget, Pane, PaneId, Placement,
@@ -14,17 +15,18 @@ use stoat::{
     },
     review_walk::{ReturnRef, ReviewWalk},
     selection::SelectionsCollection,
-    test_fixture::with_extended_windows,
+    test_fixture::{fake_term_session, with_extended_windows},
     test_harness::{draw_type_at_full_cell, editor, keys, stoat},
     view_lifecycle::scratch_editor_view,
     window::{MAIN_WINDOW, MAIN_WINDOW_NAME, WindowId},
+    workspace::Workspace,
 };
 use stoat_action::{
     Action, CloseOtherPanes, ClosePane, DetachPane, FloatToggle, FocusLeft, FocusPane, FocusRight,
     ForceQuit, ForceQuitAll, JumpBackward, MoveDown, MovePaneLeft, MovePaneNext, MovePaneRight,
     OpenFile, OpenFileFinderHSplit, OpenFileFinderVSplit, Quit, QuitAll, ReattachPane,
     RenameWorkspace, SaveSelection, SendPaneNextWindow, SendPanePrevWindow, SetTheme,
-    SplitNewRight, SplitRight, TogglePaneWiden,
+    SplitNewRight, SplitRight, TogglePaneGlobal, TogglePaneWiden,
 };
 use stoat_config::Settings;
 use stoat_scheduler::TestScheduler;
@@ -1455,6 +1457,312 @@ fn space_a_angle_brackets_send_the_pane_both_ways() {
     assert_eq!((sent, h.stoat.windows.focused), (w2, MAIN_WINDOW));
 }
 
+/// A running terminal lifted out of one of two split panes leaves its session
+/// for the holder with its process, and the slot it leaves closes. The
+/// session lays out again beside the column the lift starts.
+#[test]
+fn pane_global_lifts_a_running_terminal_out_of_its_session() {
+    let mut h = stoat::test_harness::TestHarness::with_size(80, 24);
+    dispatch(&mut h.stoat, &SplitRight);
+    let token = show_a_terminal(&mut h);
+
+    dispatch(&mut h.stoat, &TogglePaneGlobal);
+
+    let current = laid_out(&mut h);
+    let holder = h.stoat.global_holder.expect("the lift creates the holder");
+    assert_eq!(
+        (
+            h.stoat.active_workspace().terms.len(),
+            h.stoat.active_workspace().panes.split_pane_ids().len(),
+            term_tokens(&h.stoat.workspaces[holder]),
+            matches!(column_views(&h).as_slice(), [View::Terminal(_)]),
+            h.stoat.global_focus,
+            current,
+        ),
+        (0, 1, vec![token], true, false, true),
+    );
+}
+
+/// A window's only pane keeps its slot with a scratch editor when it goes
+/// global.
+#[test]
+fn lifting_a_window_s_only_pane_leaves_a_scratch_pane() {
+    let mut h = stoat::test_harness::TestHarness::with_size(80, 24);
+    show_view(&mut h, View::Label("x".into()));
+
+    dispatch(&mut h.stoat, &TogglePaneGlobal);
+
+    assert_eq!(
+        (
+            h.stoat.active_workspace().panes.split_pane_ids().len(),
+            lone_scratch(&mut h.stoat),
+            column_views(&h),
+        ),
+        (1, true, vec![View::Label("x".into())]),
+    );
+}
+
+/// A lifted terminal that covered a view shows that view again in its slot,
+/// so the layout keeps its panes.
+#[test]
+fn lifting_a_terminal_shows_the_view_it_covered() {
+    let mut h = stoat::test_harness::TestHarness::with_size(80, 24);
+    dispatch(&mut h.stoat, &SplitRight);
+    show_a_terminal(&mut h);
+    let slot = {
+        let ws = h.stoat.active_workspace_mut();
+        let slot = ws.panes.focus();
+        ws.panes.pane_mut(slot).prev_view = Some(View::Label("under".into()));
+        slot
+    };
+
+    dispatch(&mut h.stoat, &TogglePaneGlobal);
+
+    let panes = &h.stoat.active_workspace().panes;
+    assert_eq!(
+        (panes.pane(slot).view.clone(), panes.split_pane_ids().len()),
+        (View::Label("under".into()), 2),
+    );
+}
+
+/// An editor, a float, a dock and a window too narrow for a column each refuse
+/// the lift with a status, before any holder exists.
+#[test]
+fn pane_global_refuses_what_cannot_leave_its_session() {
+    let refuse = |mut h: stoat::test_harness::TestHarness| {
+        dispatch(&mut h.stoat, &TogglePaneGlobal);
+        (h.stoat.pending_message.clone(), h.stoat.global_holder)
+    };
+    let editor = stoat::test_harness::TestHarness::with_size(80, 24);
+    let mut float = stoat::test_harness::TestHarness::with_size(80, 24);
+    dispatch(&mut float.stoat, &SplitRight);
+    dispatch(&mut float.stoat, &FloatToggle);
+    let mut dock = stoat::test_harness::TestHarness::with_size(80, 24);
+    show_view(&mut dock, View::Label("x".into()));
+    focus_a_dock(&mut dock.stoat);
+    let mut narrow = stoat::test_harness::TestHarness::with_size(40, 24);
+    show_view(&mut narrow, View::Label("x".into()));
+
+    assert_eq!(
+        [refuse(editor), refuse(float), refuse(dock), refuse(narrow)],
+        [
+            "editor panes stay in their session",
+            "a floating pane does not go global",
+            "a dock does not go global",
+            "the window is too narrow for a global pane",
+        ]
+        .map(|status| (Some(status.to_owned()), None)),
+    );
+}
+
+/// A window that holds a column takes another pane, here an image, however
+/// narrow it is.
+#[test]
+fn a_window_with_a_column_takes_a_pane_at_any_width() {
+    let mut h = stoat::test_harness::TestHarness::with_size(40, 24);
+    h.stoat
+        .add_global_pane(MAIN_WINDOW, View::Label("a".into()));
+    let image = View::Image {
+        path: "/w/a.png".into(),
+        px: (4, 4),
+    };
+    show_view(&mut h, image.clone());
+
+    dispatch(&mut h.stoat, &TogglePaneGlobal);
+
+    assert_eq!(column_views(&h), [View::Label("a".into()), image]);
+}
+
+/// The lift refuses exactly the widths at which the window could not show the
+/// column the lift would start, with and without the island margins.
+#[test]
+fn the_narrowest_window_a_pane_lifts_in_shows_its_column() {
+    let lift = |width, stoatty| {
+        let mut h = stoat::test_harness::TestHarness::with_size(width, 24);
+        if stoatty {
+            with_extended_windows(&mut h.stoat);
+        }
+        show_view(&mut h, View::Label("x".into()));
+        dispatch(&mut h.stoat, &TogglePaneGlobal);
+        (
+            h.stoat.island_margin(),
+            h.stoat.global_holder.is_some(),
+            h.stoat.global_column_cols() > 0,
+        )
+    };
+    assert_eq!(
+        [
+            lift(40, false),
+            lift(41, false),
+            lift(42, true),
+            lift(43, true)
+        ],
+        [
+            (0, false, false),
+            (0, true, true),
+            (1, false, false),
+            (1, true, true)
+        ],
+    );
+}
+
+/// The focused Global Pane goes back to the shown session with its terminal.
+/// It splits in to the right of the session's focused pane, which holds text
+/// and so stays, takes the focus, and the session lays out again at the full
+/// width the column gave back.
+#[test]
+fn pane_global_hands_the_focused_global_pane_back() {
+    let mut h = stoat::test_harness::TestHarness::with_size(80, 24);
+    h.seed_focused_buffer("text\n");
+    dispatch(&mut h.stoat, &SplitRight);
+    let token = show_a_terminal(&mut h);
+    dispatch(&mut h.stoat, &TogglePaneGlobal);
+    let anchor = h.stoat.active_workspace().panes.focus();
+    h.stoat.global_focus = true;
+
+    dispatch(&mut h.stoat, &TogglePaneGlobal);
+
+    let current = laid_out(&mut h);
+    let ws = h.stoat.active_workspace();
+    let focused_token = match focused_view(&h) {
+        View::Terminal(term) => ws.terms.get(term).map(|session| session.token),
+        _ => None,
+    };
+    let (left, right) = (
+        ws.panes.pane(anchor).area,
+        ws.panes.pane(ws.panes.focus()).area,
+    );
+    assert_eq!(
+        (
+            h.stoat.global_column(MAIN_WINDOW).is_none(),
+            term_tokens(ws),
+            focused_token,
+            h.stoat.global_focus,
+            ws.panes.split_pane_ids().len(),
+            (right.x > left.x, right.y == left.y),
+            current,
+        ),
+        (true, vec![token], Some(token), false, 2, (true, true), true),
+    );
+}
+
+/// A hand back takes the column's focused pane, which is the newest after a
+/// lift, and leaves the rest in the column.
+#[test]
+fn a_hand_back_takes_the_column_s_focused_pane() {
+    let mut h = stoat::test_harness::TestHarness::with_size(80, 24);
+    for name in ["a", "b"] {
+        h.stoat
+            .add_global_pane(MAIN_WINDOW, View::Label(name.into()));
+    }
+    h.stoat.global_focus = true;
+
+    dispatch(&mut h.stoat, &TogglePaneGlobal);
+
+    assert_eq!(
+        (column_views(&h), focused_view(&h)),
+        (vec![View::Label("a".into())], View::Label("b".into())),
+    );
+}
+
+/// A toggle while the focus reads global in a window that holds no Global
+/// Pane gives the focus back to the session and changes nothing else.
+#[test]
+fn a_toggle_with_no_global_pane_gives_the_focus_back() {
+    let mut h = stoat::test_harness::TestHarness::with_size(80, 24);
+    h.stoat.global_focus = true;
+
+    dispatch(&mut h.stoat, &TogglePaneGlobal);
+
+    assert_eq!(
+        (
+            h.stoat.global_focus,
+            h.stoat.global_holder,
+            lone_scratch(&mut h.stoat)
+        ),
+        (false, None, true),
+    );
+}
+
+/// A pane handed back to a session that shows one empty scratch pane takes
+/// that pane's place.
+#[test]
+fn a_pane_handed_back_takes_a_lone_scratch_pane_s_place() {
+    let mut h = stoat::test_harness::TestHarness::with_size(80, 24);
+    show_view(&mut h, View::Label("x".into()));
+    dispatch(&mut h.stoat, &TogglePaneGlobal);
+    h.stoat.global_focus = true;
+
+    dispatch(&mut h.stoat, &TogglePaneGlobal);
+
+    assert_eq!(
+        (
+            h.stoat.active_workspace().panes.split_pane_ids().len(),
+            focused_view(&h),
+        ),
+        (1, View::Label("x".into())),
+    );
+}
+
+/// A pane handed back starts with no history, though the split it arrives by
+/// copies its anchor's, and takes the focus from a dock.
+#[test]
+fn a_pane_handed_back_starts_with_no_history_and_takes_the_focus() {
+    let mut h = stoat::test_harness::TestHarness::with_size(80, 24);
+    dispatch(&mut h.stoat, &SplitRight);
+    show_view(&mut h, View::Label("x".into()));
+    dispatch(&mut h.stoat, &TogglePaneGlobal);
+    jumplist::push_jump(&mut h.stoat);
+    jumplist::record_change_landing(&mut h.stoat);
+    {
+        let ws = h.stoat.active_workspace_mut();
+        let focus = ws.panes.focus();
+        ws.panes
+            .pane_mut(focus)
+            .buffer_history
+            .push(BufferId::new(7));
+    }
+    let anchor = focused_history(&h);
+    focus_a_dock(&mut h.stoat);
+    h.stoat.global_focus = true;
+
+    dispatch(&mut h.stoat, &TogglePaneGlobal);
+
+    assert_eq!(
+        (
+            anchor,
+            focused_history(&h),
+            matches!(h.stoat.active_workspace().focus, FocusTarget::SplitPane),
+            focused_view(&h),
+        ),
+        ((1, 1, true), (0, 0, false), true, View::Label("x".into())),
+    );
+}
+
+/// `space a g` lifts the focused pane, and the prefix chord's `Ctrl-g` lifts
+/// a terminal, which leaves the chord first.
+#[test]
+fn space_a_g_and_the_prefix_ctrl_g_lift_the_pane() {
+    let mut h = stoat::test_harness::TestHarness::with_size(80, 24);
+    show_view(&mut h, View::Label("x".into()));
+    h.type_keys("space a g");
+    let label = column_views(&h);
+
+    show_a_terminal(&mut h);
+    h.type_keys("ctrl-a ctrl-g");
+
+    let holder = h.stoat.global_holder.expect("the lift creates the holder");
+    let modes: Vec<String> = h.stoat.workspaces[holder]
+        .terms
+        .values()
+        .map(|session| session.mode.clone())
+        .collect();
+    assert_eq!(
+        (label, column_views(&h).len(), modes),
+        (vec![View::Label("x".into())], 2, vec!["normal".to_owned()]),
+    );
+}
+
 /// An 80 by 24 harness under a stoatty that gives each window a screen,
 /// with `/w/a.txt` open and split right, so the focused pane shows the file
 /// beside a pane that shows it too.
@@ -1495,6 +1803,84 @@ fn focused_view(h: &stoat::test_harness::TestHarness) -> View {
 fn lone_scratch(stoat: &mut Stoat) -> bool {
     let ws = stoat.active_workspace();
     ws.untouched_scratch_view(&ws.panes).is_some()
+}
+
+/// Shows `view` in the seated layout's focused pane.
+fn show_view(h: &mut stoat::test_harness::TestHarness, view: View) {
+    let ws = h.stoat.active_workspace_mut();
+    let focus = ws.panes.focus();
+    ws.panes.pane_mut(focus).view = view;
+}
+
+/// Shows a running terminal of the active session in the focused pane, and
+/// returns the terminal's token.
+fn show_a_terminal(h: &mut stoat::test_harness::TestHarness) -> u64 {
+    let (session, _) = fake_term_session(24, 80);
+    let token = session.token;
+    let term = h.stoat.active_workspace_mut().terms.insert(session);
+    show_view(h, View::Terminal(term));
+    token
+}
+
+/// The tokens of the terminals `ws` holds.
+fn term_tokens(ws: &Workspace) -> Vec<u64> {
+    ws.terms.values().map(|session| session.token).collect()
+}
+
+/// The views of the main window's global column, top to bottom.
+fn column_views(h: &stoat::test_harness::TestHarness) -> Vec<View> {
+    h.stoat
+        .global_column(MAIN_WINDOW)
+        .map_or_else(Vec::new, |column| {
+            column
+                .split_pane_ids()
+                .into_iter()
+                .map(|id| column.pane(id).view.clone())
+                .collect()
+        })
+}
+
+/// The focused pane's jumplist length, buffer history length, and whether it
+/// holds a change landing.
+fn focused_history(h: &stoat::test_harness::TestHarness) -> (usize, usize, bool) {
+    let panes = &h.stoat.active_workspace().panes;
+    let pane = panes.pane(panes.focus());
+    (
+        pane.jumplist.entries().len(),
+        pane.buffer_history.len(),
+        pane.change_landing.is_some(),
+    )
+}
+
+/// Focuses a left dock of the main window, open beside the split layout.
+fn focus_a_dock(stoat: &mut Stoat) {
+    let ws = stoat.active_workspace_mut();
+    let dock = ws.docks.insert(DockPanel {
+        view: View::Label("dock".into()),
+        side: DockSide::Left,
+        visibility: DockVisibility::Open { width: 20 },
+        default_width: 20,
+        window: MAIN_WINDOW_NAME.to_owned(),
+        area: Default::default(),
+    });
+    ws.focus = FocusTarget::Dock(dock);
+}
+
+/// Whether the seated layout's split panes stand where a fresh layout at
+/// [`Stoat::layout_size`] puts them.
+fn laid_out(h: &mut stoat::test_harness::TestHarness) -> bool {
+    let areas = |stoat: &Stoat| {
+        let panes = &stoat.active_workspace().panes;
+        panes
+            .split_pane_ids()
+            .into_iter()
+            .map(|id| panes.pane(id).area)
+            .collect::<Vec<_>>()
+    };
+    let before = areas(&h.stoat);
+    let size = h.stoat.layout_size();
+    h.stoat.active_workspace_mut().layout(size);
+    before == areas(&h.stoat)
 }
 
 /// The name of the window that holds the focus.

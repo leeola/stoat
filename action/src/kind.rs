@@ -68,6 +68,7 @@ action_kinds! {
     SetWindowOrder,
     SendPaneNextWindow,
     SendPanePrevWindow,
+    TogglePaneGlobal,
     OpenFile,
     OpenConfig,
     ToggleMinimap,

@@ -972,3 +972,20 @@ fn a_kit_buffer_binds_the_lsp_keys_on_every_token() {
         ],
     );
 }
+
+/// `global` reads whether a Global Pane holds the focus.
+#[test]
+fn the_global_predicate_follows_the_global_focus() {
+    let mut h = stoat::test_harness::TestHarness::default();
+    let read = |h: &stoat::test_harness::TestHarness| {
+        StoatKeymapState::from_stoat(&h.stoat)
+            .get("global")
+            .cloned()
+    };
+    let before = read(&h);
+    h.stoat.global_focus = true;
+    assert_eq!(
+        [before, read(&h)],
+        [false, true].map(|on| Some(StateValue::Bool(on))),
+    );
+}

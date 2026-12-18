@@ -32,6 +32,7 @@ pub const BUILTIN_FIELDS: &[&str] = &[
     "panes",
     "floating",
     "floats",
+    "global",
     "commit_draft",
     "window_ipc",
     "tabs",
@@ -130,6 +131,9 @@ pub struct Flags {
     /// The number of floating panes in the active tab, which give the focus
     /// walk somewhere to go over a single split pane.
     pub(crate) floats: u32,
+    /// Whether a Global Pane holds the focus, which the global toggle hands
+    /// back. An app value that [`Self::with_app`] copies in.
+    pub(crate) global: bool,
     /// Whether the focused pane shows the open commit message, whose Tab gives
     /// its tray the keys. See [`commit_focus`].
     pub(crate) commit_draft: bool,
@@ -225,6 +229,7 @@ impl Flags {
             panes: u32::try_from(ws.panes.split_pane_count()).unwrap_or(u32::MAX),
             floating: ws.panes.is_floating(ws.panes.focus()),
             floats: u32::try_from(ws.panes.float_ids().len()).unwrap_or(u32::MAX),
+            global: false,
             commit_draft,
             commit_tray,
             window_ipc: false,
@@ -251,6 +256,7 @@ impl Flags {
         self.last_picker = app.last_picker;
         self.any_diags = app.any_diags;
         self.blame_card = app.blame_card;
+        self.global = app.global;
         self
     }
 }
@@ -269,6 +275,7 @@ pub struct AppFlags {
     pub(crate) last_picker: bool,
     pub(crate) any_diags: bool,
     pub(crate) blame_card: bool,
+    pub(crate) global: bool,
 }
 
 impl AppFlags {
@@ -285,6 +292,7 @@ impl AppFlags {
             last_picker: stoat.last_picker_action.is_some(),
             any_diags: stoat.diagnostics.iter().next().is_some(),
             blame_card: stoat.blame_card.is_some(),
+            global: stoat.global_focus,
         }
     }
 }
@@ -331,6 +339,8 @@ pub struct StoatKeymapState<'a> {
     floating: StateValue,
     /// The number of floating panes in the active tab.
     floats: StateValue,
+    /// Whether a Global Pane holds the focus.
+    global: StateValue,
     /// Whether the focused pane shows the open commit message.
     commit_draft: StateValue,
     /// Whether stoatty gives each window a screen of its own.
@@ -444,6 +454,7 @@ impl<'a> StoatKeymapState<'a> {
             panes: StateValue::Number(f64::from(flags.panes)),
             floating: StateValue::Bool(flags.floating),
             floats: StateValue::Number(f64::from(flags.floats)),
+            global: StateValue::Bool(flags.global),
             commit_draft: StateValue::Bool(flags.commit_draft),
             window_ipc: StateValue::Bool(flags.window_ipc),
             tabs: StateValue::Number(f64::from(flags.tabs)),
@@ -602,6 +613,7 @@ impl KeymapState for StoatKeymapState<'_> {
             "panes" => Some(&self.panes),
             "floating" => Some(&self.floating),
             "floats" => Some(&self.floats),
+            "global" => Some(&self.global),
             "commit_draft" => Some(&self.commit_draft),
             "window_ipc" => Some(&self.window_ipc),
             "tabs" => Some(&self.tabs),

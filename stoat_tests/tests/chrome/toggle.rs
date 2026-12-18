@@ -149,3 +149,19 @@ fn the_conflict_view_toggle_reads_the_session() {
         (Some(Toggle::ConflictView), false, true),
     );
 }
+
+/// The `space a g` row reads as the global toggle, which is on while a Global
+/// Pane holds the focus.
+#[test]
+fn the_global_toggle_reads_the_global_focus() {
+    let mut h = TestHarness::default();
+    let before = Toggle::PaneGlobal.is_on(&h.stoat);
+    h.stoat.global_focus = true;
+    assert_eq!(
+        (
+            binding_toggle(&[action("TogglePaneGlobal"), action("SetMode")]),
+            [before, Toggle::PaneGlobal.is_on(&h.stoat)],
+        ),
+        (Some(Toggle::PaneGlobal), [false, true]),
+    );
+}

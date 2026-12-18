@@ -169,7 +169,7 @@ pub(super) fn move_focused_pane(stoat: &mut Stoat, target: WindowId) {
 
 /// The id of the seated layout's one pane when that layout is one unused
 /// scratch pane.
-fn lone_empty_scratch(ws: &Workspace) -> Option<PaneId> {
+pub(super) fn lone_empty_scratch(ws: &Workspace) -> Option<PaneId> {
     ws.untouched_scratch_view(&ws.panes)?;
     ws.panes.shown_panes().next().map(|(id, _)| id)
 }

@@ -37,11 +37,12 @@ pub enum Toggle {
     PaneFade,
     RelativeNumbers,
     Blame,
+    PaneGlobal,
 }
 
 impl Toggle {
     /// Every toggle, in declaration order.
-    pub const ALL: [Toggle; 22] = [
+    pub const ALL: [Toggle; 23] = [
         Toggle::FollowChanges,
         Toggle::LiveReload,
         Toggle::FollowReload,
@@ -64,6 +65,7 @@ impl Toggle {
         Toggle::PaneFade,
         Toggle::RelativeNumbers,
         Toggle::Blame,
+        Toggle::PaneGlobal,
     ];
 
     /// The toggle an action of `kind` flips, or `None` for an action that flips
@@ -92,6 +94,7 @@ impl Toggle {
             ActionKind::TogglePaneFade => Toggle::PaneFade,
             ActionKind::ToggleRelativeNumbers => Toggle::RelativeNumbers,
             ActionKind::ToggleBlame => Toggle::Blame,
+            ActionKind::TogglePaneGlobal => Toggle::PaneGlobal,
             _ => return None,
         })
     }
@@ -134,6 +137,7 @@ impl Toggle {
             Toggle::PaneFade => stoat.pane_fade_enabled(),
             Toggle::RelativeNumbers => stoat.relative_numbers_enabled(),
             Toggle::Blame => ws.panes.pane(ws.panes.focus()).blame,
+            Toggle::PaneGlobal => stoat.global_focus,
         }
     }
 }

@@ -1,0 +1,153 @@
+use super::pane;
+use crate::{
+    app::{Stoat, UpdateEffect},
+    global_pane::GLOBAL_COLUMN_MIN_COLS,
+    jumplist::JumpList,
+    pane::{Axis, FocusTarget, PaneId, View},
+    view_lifecycle::scratch_editor_view,
+    window::WindowId,
+    workspace::{self, WorkspaceId},
+};
+
+/// Lift the focused pane into the focused window's global column, or hand the
+/// focused Global Pane back to the shown session.
+///
+/// Only a terminal, an image or a label lifts, since a terminal's session can
+/// move and the other two carry their whole state in the view. Every other
+/// kind, a floating pane, a dock and a window too narrow for a column are
+/// refused with a status, and a refusal changes nothing.
+///
+/// A lift leaves the focus in the session. The slot the pane leaves shows the
+/// view a terminal covered, or closes, or keeps a scratch editor when it is
+/// the layout's only split pane.
+pub(super) fn toggle_pane_global(stoat: &mut Stoat) -> UpdateEffect {
+    if stoat.global_focus {
+        hand_back(stoat);
+        return UpdateEffect::Redraw;
+    }
+
+    if pane::refuses_on_float(stoat, "go global") {
+        return UpdateEffect::Redraw;
+    }
+
+    if !matches!(stoat.active_workspace().focus, FocusTarget::SplitPane) {
+        stoat.set_status("a dock does not go global");
+        return UpdateEffect::Redraw;
+    }
+
+    let window = stoat.windows.focused;
+    // A window that holds a column takes another pane at any width. The pane
+    // waits in the column, which shows again once the window is wide enough.
+    let usable = stoat.size().width.saturating_sub(2 * stoat.island_margin());
+    if stoat.global_column(window).is_none() && usable < 2 * GLOBAL_COLUMN_MIN_COLS + 1 {
+        stoat.set_status("the window is too narrow for a global pane");
+        return UpdateEffect::Redraw;
+    }
+
+    let id = stoat.active_workspace().panes.focus();
+    let view = stoat.active_workspace().panes.pane(id).view.clone();
+    if !matches!(
+        view,
+        View::Terminal(_) | View::Image { .. } | View::Label(_)
+    ) {
+        stoat.set_status(format!(
+            "{} panes stay in their session",
+            workspace::view_kind(&view)
+        ));
+        return UpdateEffect::Redraw;
+    }
+
+    // The terminal moves before the slot changes, so a terminal the session
+    // does not hold leaves the layout as it was.
+    let view = match view {
+        View::Terminal(term) => {
+            let holder = stoat.ensure_global_holder();
+            let session = stoat.active_workspace;
+            match stoat.move_term(session, term, holder) {
+                Some(moved) => View::Terminal(moved),
+                None => return UpdateEffect::Redraw,
+            }
+        },
+        other => other,
+    };
+
+    free_slot(stoat, id);
+    stoat.add_global_pane(window, view);
+
+    let size = stoat.layout_size();
+    stoat.active_workspace_mut().layout(size);
+    UpdateEffect::Redraw
+}
+
+/// Show the view the lifted pane `id` covered, or close the pane, or give it a
+/// scratch editor when it is the layout's only split pane.
+///
+/// The pane's own view is left to the caller, which has moved it out, so
+/// nothing here disposes it.
+fn free_slot(stoat: &mut Stoat, id: PaneId) {
+    let executor = stoat.executor.clone();
+    let ws = stoat.active_workspace_mut();
+    match ws.panes.pane_mut(id).prev_view.take() {
+        Some(covered) => ws.panes.pane_mut(id).view = covered,
+        None if ws.panes.split_pane_ids().len() > 1 => {
+            ws.panes.close(id);
+        },
+        None => {
+            let scratch = scratch_editor_view(ws, executor);
+            ws.panes.pane_mut(id).view = scratch;
+        },
+    }
+}
+
+/// Hand the focused Global Pane of the focused window back to the shown
+/// session, split in to the right of the session's focused pane.
+///
+/// The arriving pane takes the focus and the place of a lone empty scratch
+/// pane, and starts with no history, since what a split copies from its
+/// anchor is the anchor's. A window with no Global Pane gives the focus back
+/// to its session.
+fn hand_back(stoat: &mut Stoat) {
+    let window = stoat.windows.focused;
+    let Some((holder, pane, view)) = focused_global_pane(stoat, window) else {
+        stoat.global_focus = false;
+        return;
+    };
+
+    // As on a lift, the terminal moves before the column changes.
+    let view = match view {
+        View::Terminal(term) => match stoat.move_term(holder, term, stoat.active_workspace) {
+            Some(moved) => View::Terminal(moved),
+            None => return,
+        },
+        other => other,
+    };
+    stoat.remove_global_pane(window, pane);
+    stoat.global_focus = false;
+
+    let placeholder = pane::lone_empty_scratch(stoat.active_workspace());
+
+    let ws = stoat.active_workspace_mut();
+    let id = ws.panes.split(Axis::Vertical);
+    let slot = ws.panes.pane_mut(id);
+    slot.view = view;
+    slot.jumplist = JumpList::default();
+    slot.buffer_history.clear();
+    slot.change_landing = None;
+    ws.focus = FocusTarget::SplitPane;
+
+    if let Some(placeholder) = placeholder {
+        pane::close_pane_by_id(stoat, placeholder);
+    }
+
+    let size = stoat.layout_size();
+    stoat.active_workspace_mut().layout(size);
+}
+
+/// The holder, with the focused pane of `window`'s global column and its view,
+/// or `None` when the window holds no Global Pane.
+fn focused_global_pane(stoat: &Stoat, window: WindowId) -> Option<(WorkspaceId, PaneId, View)> {
+    let holder = stoat.global_holder?;
+    let column = stoat.global_column(window)?;
+    let pane = column.focus();
+    Some((holder, pane, column.pane(pane).view.clone()))
+}

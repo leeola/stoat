@@ -41,7 +41,9 @@ pub use stoat_state::{
     toggle, tty, ui, undercurl, user_command, user_config_path, user_themes_dir, view_lifecycle,
     walkthrough, window, window_state, workspace, workspace_picker,
 };
-pub(crate) use stoat_state::{agent_goto, cell_text, goto_word, kit, markdown, walkthrough_picker};
+pub(crate) use stoat_state::{
+    agent_goto, cell_text, global_pane, goto_word, kit, markdown, walkthrough_picker,
+};
 use stoat_state::{checkout_confirm, edit_landing, review_apply, term_keys};
 
 #[cfg(any(test, feature = "test-support"))]

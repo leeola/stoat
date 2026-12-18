@@ -972,6 +972,7 @@ on init {
 #   panes          the number of split panes in the active tab
 #   floating       the focused pane floats over the split layout
 #   floats         the number of floating panes in the active tab
+#   global         a Global Pane holds the focus
 #   commit_draft   the focused pane shows the open commit message
 #   window_ipc     stoatty gives each window a screen of its own
 #   tabs           the number of tabs in the active workspace
@@ -2889,6 +2890,7 @@ on key {
             n -> SetMode(space_pane_nav_new);
             f -> OpenFileFinderHSplit();
             F -> OpenFileFinderVSplit();
+            g -> [TogglePaneGlobal(), SetMode(normal)];
         }
 
         window_ipc && panes > 1 && !floating {
@@ -2958,6 +2960,9 @@ on key {
         # The pane picker, for a pane where `space a e` is out of reach, since a
         # terminal sends space to its child.
         Ctrl-e -> SetMode(space_pane_display);
+        # The global toggle of `space a g`, for a terminal, which is the pane this
+        # key hands back.
+        Ctrl-g -> [SetMode(normal), TogglePaneGlobal()];
         # The splits of `space a v` and `space a s`, below and to the right, for
         # the same reason. A floating pane takes no split, as under `space a`.
         !floating {

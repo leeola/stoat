@@ -165,6 +165,20 @@ define_action!(
     command_name = "pane-send-prev"
 );
 
+define_action!(
+    TogglePaneGlobalDef,
+    TogglePaneGlobal,
+    "TogglePaneGlobal",
+    ActionKind::TogglePaneGlobal,
+    "make pane global or hand it back",
+    "Lift the focused terminal, image or label pane out of its session into \
+     the window's global column, where it stays while sessions switch, or \
+     hand the focused Global Pane back to the session on screen. Other pane \
+     kinds and floating panes stay in their session.",
+    ActionPriority::Common,
+    command_name = "pane-global"
+);
+
 #[cfg(test)]
 mod tests {
     use super::*;

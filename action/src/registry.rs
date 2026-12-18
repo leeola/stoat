@@ -182,7 +182,7 @@ use crate::{
         },
         window::{
             CloseWindow, NewWindow, RenameWindow, SendPaneNextWindow, SendPanePrevWindow,
-            SetWindowOrder,
+            SetWindowOrder, TogglePaneGlobal,
         },
         workspace::{
             CloseWorkspace, CopyWorkspace, Mosh, NewWorkspace, ReloadEnv, RenameWorkspace, SetCwd,
@@ -436,6 +436,7 @@ fn init() -> HashMap<&'static str, RegistryEntry> {
     add(SendPanePrevWindow::DEF, |_| {
         Ok(Box::new(SendPanePrevWindow))
     });
+    add(TogglePaneGlobal::DEF, |_| Ok(Box::new(TogglePaneGlobal)));
     add(OpenCommandPalette::DEF, |_| {
         Ok(Box::new(OpenCommandPalette))
     });
@@ -2945,7 +2946,8 @@ mod tests {
         // + 1 RenameWindow.
         // + 1 SetWindowOrder.
         // + 2 SendPaneNextWindow, SendPanePrevWindow.
-        assert_eq!(all().count(), 626);
+        // + 1 TogglePaneGlobal.
+        assert_eq!(all().count(), 627);
     }
 
     #[test]

@@ -19,6 +19,7 @@ pub(crate) mod git_commit;
 mod git_merge;
 mod git_stash;
 mod git_status;
+mod global_pane;
 pub(crate) mod help;
 pub(crate) mod jobs;
 pub mod jump;
@@ -338,6 +339,7 @@ pub fn dispatch(stoat: &mut Stoat, action: &dyn Action) -> UpdateEffect {
             pane::send_focused_pane(stoat, false);
             UpdateEffect::Redraw
         },
+        ActionKind::TogglePaneGlobal => global_pane::toggle_pane_global(stoat),
         ActionKind::FloatToggle => {
             pane::toggle_float(stoat);
             UpdateEffect::Redraw
