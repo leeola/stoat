@@ -1,0 +1,28 @@
+---
+source: stoat/src/test_harness.rs
+expression: second
+---
+ kit spec   W2 dash
+  1                                     │                pinned
+                                        │
+                                        │
+                                        │
+                                        │
+                                        │
+                                        │
+                                        │
+                                        │
+                                        │
+                                        │
+                                        │
+                                        │
+                                        │
+                                        │
+                                        │
+                                        │
+                                        │
+                                        │
+                                        │
+                                        │
+                                        │
+ scratch                            1:1   ◈ global  pinned

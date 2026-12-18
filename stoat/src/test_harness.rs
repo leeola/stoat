@@ -2131,6 +2131,40 @@ mod tests {
         assert_eq!(back, before);
     }
 
+    /// A Global Pane stays in its window's column across a session switch,
+    /// beside the entered session's layout for that window.
+    #[test]
+    fn a_global_pane_stays_put_across_a_session_switch() {
+        let mut h = TestHarness::with_size(80, 24);
+        h.stoat.active_workspace_mut().name = "kit".to_owned();
+        let dash = h.open_window("dash", 80, 24);
+        h.stoat.stoatty = false;
+        let orders = h.write_file("orders.json", "{\"order_id\": 1}\n");
+        h.stoat.focus_window(dash);
+        h.open_file(&orders);
+        h.stoat.focus_window(MAIN_WINDOW);
+        h.stoat
+            .add_global_pane(dash, View::Label("pinned".into()))
+            .expect("dash is open");
+
+        let first = h.window_text(dash);
+        crate::action_handlers::dispatch(&mut h.stoat, &stoat_action::NewWorkspace);
+        h.stoat.active_workspace_mut().name = "kit spec".to_owned();
+        let second = h.window_text(dash);
+
+        insta::assert_snapshot!("session_switch_global_first_dash", first);
+        insta::assert_snapshot!("session_switch_global_second_dash", second);
+        assert_eq!(
+            (
+                h.stoat
+                    .global_column(dash)
+                    .map(|tree| tree.split_pane_ids().len()),
+                h.stoat.session_count(),
+            ),
+            (Some(1), 2),
+        );
+    }
+
     #[test]
     fn open_window_sizes_the_window_by_its_report() {
         let mut h = TestHarness::with_size(80, 24);

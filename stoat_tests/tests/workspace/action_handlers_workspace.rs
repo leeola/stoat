@@ -18,6 +18,8 @@ use stoat::{
     host::{FakeTerminalHost, FakeTerminalSession, FsHost},
     input_view::{InputView, SubmitTarget},
     pane::{DockPanel, DockSide, DockVisibility, FocusTarget, View},
+    run::PtyNotification,
+    term_session::TermId,
     test_fixture::fake_term_session,
     test_harness::TestHarness,
     window::{MAIN_WINDOW, MAIN_WINDOW_NAME},
@@ -1078,6 +1080,97 @@ fn closing_a_session_never_lands_on_the_holder() {
         (second, 1),
         "the close should land on the other session",
     );
+}
+
+/// Closing the session a terminal was lifted from leaves the terminal running
+/// in the holder, and a report its reader sends under the closed session
+/// still reaches it.
+#[test]
+fn closing_the_origin_session_leaves_its_lifted_terminal_running() {
+    let (mut harness, closed, term, token) = lifted_terminal_with_its_session_closed();
+
+    harness
+        .stoat
+        .pty_tx
+        .try_send(PtyNotification::TermOutput {
+            workspace: closed,
+            agent_id: term,
+            data: b"ok".to_vec(),
+        })
+        .expect("the channel should have room");
+    harness.settle();
+
+    let holder = harness
+        .stoat
+        .global_holder
+        .expect("the lift made the holder");
+    let terms = &harness.stoat.workspaces[holder].terms;
+    let starts: Vec<String> = terms
+        .values()
+        .map(|session| {
+            session
+                .term
+                .row(0)
+                .iter()
+                .take(2)
+                .map(|cell| cell.ch)
+                .collect()
+        })
+        .collect();
+    assert_eq!(
+        (
+            harness.stoat.session_count(),
+            terms
+                .values()
+                .map(|session| session.token)
+                .collect::<Vec<_>>(),
+            starts,
+            harness.stoat.global_column(MAIN_WINDOW).is_some(),
+        ),
+        (1, vec![token], vec!["ok".to_owned()], true),
+    );
+}
+
+/// The route a lifted terminal's reports take outlives the session it was
+/// lifted from, and goes when the Global Pane that shows the terminal closes.
+#[test]
+fn a_route_goes_with_its_terminal() {
+    let (mut harness, ..) = lifted_terminal_with_its_session_closed();
+    let routed = harness.stoat.term_routes.len();
+
+    assert!(
+        harness.stoat.enter_global_focus(),
+        "the column should take the focus"
+    );
+    stoat::action_handlers::dispatch(&mut harness.stoat, &stoat_action::ClosePane);
+
+    assert_eq!(
+        (routed, harness.stoat.term_routes.len()),
+        (1, 0),
+        "the close should drop the route its terminal kept",
+    );
+}
+
+/// Two sessions, with a terminal lifted from the first into the main window's
+/// column and the first then closed.
+///
+/// Returns the harness, the closed session's id, the id the terminal had
+/// there, which its reader still reports with, and the terminal's token.
+fn lifted_terminal_with_its_session_closed() -> (TestHarness, WorkspaceId, TermId, u64) {
+    let mut harness = TestHarness::with_size(80, 24);
+    let first = harness.stoat.active_workspace;
+    stoat::action_handlers::dispatch(&mut harness.stoat, &stoat_action::NewWorkspace);
+    switch_active_workspace(&mut harness.stoat, first);
+
+    let (session, _) = fake_term_session(24, 80);
+    let token = session.token;
+    let ws = harness.stoat.active_workspace_mut();
+    let term = ws.terms.insert(session);
+    let focus = ws.panes.focus();
+    ws.panes.pane_mut(focus).view = View::Terminal(term);
+    stoat::action_handlers::dispatch(&mut harness.stoat, &stoat_action::TogglePaneGlobal);
+    stoat::action_handlers::dispatch(&mut harness.stoat, &stoat_action::CloseWorkspace);
+    (harness, first, term, token)
 }
 
 /// An untouched launch workspace that the picker drops stops its hook

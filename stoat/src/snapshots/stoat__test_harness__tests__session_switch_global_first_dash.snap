@@ -1,0 +1,28 @@
+---
+source: stoat/src/test_harness.rs
+expression: first
+---
+ kit   W2 dash
+ json view  text  tree table            │                pinned
+    1:1▾  {   object · 1 key            │
+    1:2   ▏ "order_id": 1               │
+   1:15   }                             │
+    2:1                                 │
+                                        │
+                                        │
+                                        │
+                                        │
+                                        │
+                                        │
+                                        │
+                                        │
+                                        │
+                                        │
+                                        │
+                                        │
+                                        │
+                                        │
+                                        │
+                                        │
+                                        │
+ /test/orders.json  json         $  1:1   ◈ global  pinned

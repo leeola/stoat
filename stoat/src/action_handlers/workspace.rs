@@ -128,7 +128,8 @@ pub fn close_workspace(stoat: &mut Stoat) -> UpdateEffect {
 /// Every window stays open across the switch. The entered workspace seats its
 /// layout for the window that holds the focus, and its layout for each window
 /// is laid out at that window's size. A window it has no layout for takes one
-/// scratch pane. The workspace left is seated on its main layout.
+/// scratch pane. The workspace left is seated on its main layout. The global
+/// columns belong to the windows and are untouched.
 ///
 /// A dock focus in the entered workspace returns to the split layout when its
 /// dock is gone or stands in a window other than the one that holds the focus.
