@@ -278,6 +278,9 @@ pub(crate) fn screen_surfaces(stoat: &mut Stoat) -> Option<ScreenSurfaces> {
 /// divider drag and the other split panes working while a screen is up.
 /// [`Some`] claims the event, so nothing reaches the editor the screen covers.
 ///
+/// A dock or a float over the pane hides the screen where it lies, so an event
+/// there goes to that routing too.
+///
 /// A left press on the screen's minimap strip, and every event while a strip
 /// scrub is armed, also go to that routing. A scrub owns its gesture wherever
 /// the pointer goes.
@@ -302,7 +305,12 @@ fn handle_screen_mouse(stoat: &mut Stoat, mouse: MouseEvent) -> Option<UpdateEff
     {
         return Some(effect);
     }
-    if !surfaces.holds(mouse) {
+    if !surfaces.holds(mouse)
+        || panel_over_focus(
+            stoat.active_workspace(),
+            Position::new(mouse.column, mouse.row),
+        )
+    {
         return None;
     }
     if stoat.minimap_drag.is_some() || surfaces.presses_strip(mouse) {
@@ -863,10 +871,11 @@ pub(crate) fn handle_mouse(stoat: &mut Stoat, mouse: MouseEvent) -> UpdateEffect
 
     // The separator is the commits screen's own chrome, so it arms ahead of
     // the screen gate below. That gate claims the whole pane, and a press
-    // swallowed there never reaches this. A float over the separator hides it.
+    // swallowed there never reaches this. A float or a dock over the separator
+    // hides it.
     if let MouseEventKind::Down(MouseButton::Left) = mouse.kind
         && open_commits_separator(stoat).is_some_and(|sep| sep.hit(&mouse))
-        && !float_over_focus(
+        && !panel_over_focus(
             stoat.active_workspace(),
             Position::new(mouse.column, mouse.row),
         )
@@ -1038,9 +1047,15 @@ fn press_value_menu(stoat: &mut Stoat, col: u16, row: u16) -> Option<UpdateEffec
 /// in focuses the float, then goes on, so it also places the float's cursor.
 /// Every other event in the box is claimed and does nothing, unless it lands
 /// in the body of the focused float, which takes it as any focused pane does.
+///
+/// A dock paints over the floats, so an event at a point a dock holds goes to
+/// the routing after this, whatever float's box lies under the dock.
 fn handle_float_mouse(stoat: &mut Stoat, mouse: MouseEvent) -> Option<UpdateEffect> {
     let pos = Position::new(mouse.column, mouse.row);
     let ws = stoat.active_workspace();
+    if dock_at(ws, pos).is_some() {
+        return None;
+    }
     let float = float_at(ws, pos)?;
     let in_body = ws.panes.pane(float).area.contains(pos);
     let focused = matches!(ws.focus, FocusTarget::SplitPane) && ws.panes.focus() == float;
@@ -1062,6 +1077,8 @@ fn handle_float_mouse(stoat: &mut Stoat, mouse: MouseEvent) -> Option<UpdateEffe
 
 /// Whether `mouse` stands on the rows the focused pane's editor keeps at its
 /// foot, which [`EditorState::foot_rows`] counts.
+///
+/// A dock over those rows hides them, so a point a dock holds stands on none.
 fn on_foot_rows(stoat: &Stoat, mouse: &MouseEvent) -> bool {
     let ws = stoat.active_workspace();
     let pane = ws.panes.pane(ws.panes.focus());
@@ -1071,13 +1088,17 @@ fn on_foot_rows(stoat: &Stoat, mouse: &MouseEvent) -> bool {
     let Some(editor) = ws.editors.get(id) else {
         return false;
     };
+    let pos = Position::new(mouse.column, mouse.row);
     editor.foot_rows > 0
-        && pane.area.contains(Position::new(mouse.column, mouse.row))
+        && pane.area.contains(pos)
         && mouse.row >= pane.area.bottom().saturating_sub(editor.foot_rows)
+        && dock_at(ws, pos).is_none()
 }
 
 /// Whether `mouse` stands on the rows the focused pane's editor keeps at its
 /// head, which [`EditorState::head_rows`] counts.
+///
+/// A dock over those rows hides them, so a point a dock holds stands on none.
 fn on_head_rows(stoat: &Stoat, mouse: &MouseEvent) -> bool {
     let ws = stoat.active_workspace();
     let pane = ws.panes.pane(ws.panes.focus());
@@ -1087,9 +1108,11 @@ fn on_head_rows(stoat: &Stoat, mouse: &MouseEvent) -> bool {
     let Some(editor) = ws.editors.get(id) else {
         return false;
     };
+    let pos = Position::new(mouse.column, mouse.row);
     editor.head_rows > 0
-        && pane.area.contains(Position::new(mouse.column, mouse.row))
+        && pane.area.contains(pos)
         && mouse.row < pane.area.y + editor.head_rows
+        && dock_at(ws, pos).is_none()
 }
 
 /// The layout of the summary table that the word of the view switch under
@@ -2101,9 +2124,9 @@ pub fn handle_mouse_scroll(stoat: &mut Stoat, mouse: MouseEvent, lines: f32) -> 
     // boxed modal owns it everywhere. Over the list the notches step the
     // selection, and over the changes view they scroll its stack. Anywhere
     // else in the pane they are spent and dropped, so the wheel never reaches
-    // the editor the screen covers. A float over the pane covers the screen,
-    // so the wheel there goes to the float.
-    let covered = float_over_focus(
+    // the editor the screen covers. A float or a dock over the pane covers the
+    // screen, so the wheel there goes to that panel.
+    let covered = panel_over_focus(
         stoat.active_workspace(),
         Position::new(mouse.column, mouse.row),
     );
@@ -2641,17 +2664,17 @@ fn resolve_hover_diagnostic(stoat: &mut Stoat, column: u16, row: u16) -> Option<
 /// `modifiers` decides whether it names one line, and Alt changes inside one
 /// cell.
 ///
-/// A cell where a float covers the focused pane is no hovered cell, since the
-/// float hides the pane there, so it raises neither hover.
+/// A cell where a float or a dock covers the focused pane is no hovered cell,
+/// since that panel hides the pane there, so it raises neither hover.
 pub fn handle_hover(
     stoat: &mut Stoat,
     column: u16,
     row: u16,
     modifiers: KeyModifiers,
 ) -> UpdateEffect {
-    // A float over the focused pane hides the cells under it, so the pointer
-    // there rests on no cell of that pane, and its paint reads none.
-    let covered = float_over_focus(stoat.active_workspace(), Position::new(column, row));
+    // A float or a dock over the focused pane hides the cells under it, so the
+    // pointer there rests on no cell of that pane, and its paint reads none.
+    let covered = panel_over_focus(stoat.active_workspace(), Position::new(column, row));
     let cell = (!covered).then_some((column, row));
     let moved = stoat.hover_cell != cell;
     stoat.hover_cell = cell;
@@ -3156,12 +3179,18 @@ fn float_at(ws: &Workspace, pos: Position) -> Option<PaneId> {
         })
 }
 
-/// Whether a float other than the pane tree's focused pane covers `pos`.
+/// Whether a dock or a float covers the focused panel at `pos`.
 ///
 /// A screen, the commits separator, and the hover all read the focused pane,
-/// so a float over that pane hides them where it lies.
-fn float_over_focus(ws: &Workspace, pos: Position) -> bool {
-    float_at(ws, pos).is_some_and(|float| float != ws.panes.focus())
+/// so a panel painted over that pane hides them where it lies. The topmost
+/// panel at the point decides. A dock of the seated window covers the point
+/// unless it holds the focus, and it hides any float under it there. Where no
+/// dock lies, a float other than the pane tree's focused pane covers it.
+fn panel_over_focus(ws: &Workspace, pos: Position) -> bool {
+    match dock_at(ws, pos) {
+        Some(dock) => ws.focus != FocusTarget::Dock(dock),
+        None => float_at(ws, pos).is_some_and(|float| float != ws.panes.focus()),
+    }
 }
 
 /// Moves focus to the panel under a terminal-global `(column, row)`. A

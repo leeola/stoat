@@ -23,9 +23,11 @@ use stoat::{
         editor_screen_to_offset, focus_at, handle_hover, handle_mouse_scroll,
         translate_mouse_to_focused,
     },
-    pane::{DockId, DockPanel, DockSide, DockVisibility, FloatSize, FocusTarget, View},
+    pane::{
+        DockId, DockPanel, DockSide, DockVisibility, FloatSize, FocusTarget, View, float_rects,
+    },
     rebase::RebasePause,
-    render::modal_surfaces::boxed_modal_surfaces,
+    render::{commits::commits_separator, modal_surfaces::boxed_modal_surfaces},
     review_walk::{ReturnRef, ReviewWalk},
     run::CmdId,
     term_session::TermId,
@@ -485,18 +487,33 @@ fn a_press_on_a_dock_over_a_float_focuses_the_dock() {
     );
 }
 
+/// The focused pane's editor and a second editor over its buffer, for a dock
+/// to show with its own scroll and cursor.
+fn editor_pair(h: &mut stoat::test_harness::TestHarness) -> (EditorId, EditorId) {
+    let executor = h.stoat.executor.clone();
+    let ws = h.stoat.active_workspace_mut();
+    let (pane_editor, buffer) = ws.focused_editor().expect("the pane shows an editor");
+    let shared = ws.buffers.get(buffer).expect("the buffer is open");
+    let editor = EditorState::new(buffer, shared, executor, ws.redraw_notify.clone());
+    (pane_editor, ws.editors.insert(editor))
+}
+
+/// Sixty lines of a hundred columns, so every cell a dock shows holds text.
+fn wide_lines() -> String {
+    format!("{}\n", "x".repeat(100)).repeat(60)
+}
+
+/// The byte offset of `col` on `line` of [`wide_lines`], whose lines take a
+/// hundred and one bytes with their line break.
+fn wide_offset(line: u16, col: u16) -> usize {
+    usize::from(line) * 101 + usize::from(col)
+}
+
 #[test]
 fn a_wheel_over_an_open_dock_scrolls_the_dock() {
     let mut h = stoat::test_harness::TestHarness::default();
     h.seed_focused_buffer(&"line\n".repeat(100));
-    let executor = h.stoat.executor.clone();
-    let (pane_editor, dock_editor) = {
-        let ws = h.stoat.active_workspace_mut();
-        let (pane_editor, buffer) = ws.focused_editor().expect("the pane shows an editor");
-        let shared = ws.buffers.get(buffer).expect("the buffer is open");
-        let editor = EditorState::new(buffer, shared, executor, ws.redraw_notify.clone());
-        (pane_editor, ws.editors.insert(editor))
-    };
+    let (pane_editor, dock_editor) = editor_pair(&mut h);
     let dock = open_right_dock(&mut h, View::Editor(dock_editor), 30);
     let area = h.stoat.active_workspace().docks[dock].area;
 
@@ -514,6 +531,158 @@ fn a_wheel_over_an_open_dock_scrolls_the_dock() {
         ],
         [3, 0],
         "the wheel should scroll the dock's editor alone"
+    );
+}
+
+/// [`commits_harness`] under an open right dock over the screen's separator
+/// and the right end of its list. Returns the separator's column and a row of
+/// the list that holds a commit.
+fn commits_under_a_dock() -> (stoat::test_harness::TestHarness, DockId, u16, u16) {
+    let (mut h, list) = commits_harness(8);
+    let dock = open_right_dock(&mut h, View::Label("dock".into()), 70);
+    let pane = {
+        let ws = h.stoat.active_workspace();
+        ws.panes.pane(ws.panes.focus()).area
+    };
+    let separator =
+        commits_separator(pane, h.stoat.commits_split).expect("the commits screen has two sides");
+    (h, dock, separator.line, list.y + 3)
+}
+
+/// The commits list under a dock reads neither a wheel nor a press on the
+/// dock, and the press focuses the dock.
+#[test]
+fn a_commits_list_under_a_dock_reads_no_wheel_or_press_on_it() {
+    let (mut h, dock, separator, row) = commits_under_a_dock();
+    let list = h
+        .stoat
+        .active_workspace()
+        .focused_commits_id()
+        .expect("the commits screen is open");
+    let selected = |h: &stoat::test_harness::TestHarness| {
+        h.stoat.active_workspace().commit_lists[list].selected
+    };
+    let before = selected(&h);
+    h.stoat
+        .update(mouse_event(MouseEventKind::ScrollDown, separator - 3, row));
+    let wheeled = selected(&h);
+    left_press(&mut h, separator - 3, row);
+
+    assert_eq!(
+        (wheeled, selected(&h), h.stoat.active_workspace().focus),
+        (before, before, FocusTarget::Dock(dock)),
+    );
+}
+
+#[test]
+fn a_press_on_the_commits_separator_under_a_dock_arms_no_drag() {
+    let (mut h, dock, separator, row) = commits_under_a_dock();
+    left_press(&mut h, separator, row);
+
+    assert_eq!(
+        (
+            h.stoat.commits_separator_drag,
+            h.stoat.active_workspace().focus
+        ),
+        (false, FocusTarget::Dock(dock)),
+    );
+}
+
+/// The pointer on a dock raises no hover in the focused pane under it, where
+/// the pane's diagnostic above the dock raises its hover. Once the dock holds
+/// the focus, a diagnostic in its own editor raises the hover, and a float
+/// under the dock hides nothing there.
+#[test]
+fn a_pointer_over_a_dock_raises_no_hover_in_the_pane_under_it() {
+    let (mut h, _) = hover_diagnostics_harness(2);
+    let (pane_editor, dock_editor) = editor_pair(&mut h);
+    let dock = open_right_dock(&mut h, View::Editor(dock_editor), 79);
+    let (pane, area) = {
+        let ws = h.stoat.active_workspace();
+        (ws.panes.pane(ws.panes.focus()).area, ws.docks[dock].area)
+    };
+    let gutter = |h: &stoat::test_harness::TestHarness, id: EditorId| {
+        h.stoat.active_workspace().editors[id].gutter_width
+    };
+    let pane_column = pane.x + gutter(&h, pane_editor) + 2;
+    let dock_column = area.x + gutter(&h, dock_editor) + 1;
+    let hover = |h: &mut stoat::test_harness::TestHarness, column: u16, row: u16| {
+        h.stoat
+            .update(mouse_event(MouseEventKind::Moved, column, row));
+        (h.stoat.hover_cell.is_some(), h.stoat.hover_diag)
+    };
+    let above = hover(&mut h, pane_column, area.y - 1);
+    let under = hover(&mut h, pane_column, area.y);
+    h.stoat.active_workspace_mut().focus = FocusTarget::Dock(dock);
+    let inside = hover(&mut h, dock_column, area.y);
+    let ws = h.stoat.active_workspace_mut();
+    let split = ws.panes.focus();
+    ws.panes.open_float(FloatSize::Largest);
+    ws.panes.set_focus(split);
+    let over_float = hover(&mut h, dock_column, area.y);
+
+    assert_eq!(
+        [above, under, inside, over_float],
+        [
+            (true, Some(0)),
+            (false, None),
+            (true, Some(0)),
+            (true, Some(0))
+        ],
+    );
+}
+
+/// A press on a dock over a float's header places the dock editor's cursor,
+/// since the dock paints over the float there.
+#[test]
+fn a_press_on_a_dock_over_a_floats_header_reaches_the_dock() {
+    let mut h = stoat::test_harness::TestHarness::with_size(160, 50);
+    h.seed_focused_buffer(&wide_lines());
+    let (_, dock_editor) = editor_pair(&mut h);
+    let ws = h.stoat.active_workspace_mut();
+    let split = ws.panes.focus();
+    let float = ws.panes.open_float(FloatSize::Medium);
+    ws.panes.set_focus(split);
+    let dock = open_right_dock(&mut h, View::Editor(dock_editor), 120);
+    let (area, header, gutter) = {
+        let ws = h.stoat.active_workspace();
+        let outer = ws.panes.float_outer(float).expect("the float's box");
+        let gutter = ws.editors[dock_editor].gutter_width;
+        (ws.docks[dock].area, float_rects(outer).header, gutter)
+    };
+    let column = area.x.max(header.x) + gutter + 2;
+    left_press(&mut h, column, header.y);
+
+    assert_eq!(
+        cursor_offset(&mut h),
+        Some(wide_offset(header.y - area.y, column - area.x - gutter)),
+        "the press should place the dock editor's cursor"
+    );
+}
+
+/// A press on a dock over the rows the focused editor keeps at its head and
+/// its foot places the dock editor's cursor, since the dock hides those rows.
+#[test]
+fn a_press_on_a_dock_over_the_editors_head_and_foot_rows_reaches_the_dock() {
+    let mut h = stoat::test_harness::TestHarness::default();
+    h.seed_focused_buffer(&wide_lines());
+    let (pane_editor, dock_editor) = editor_pair(&mut h);
+    let dock = open_right_dock(&mut h, View::Editor(dock_editor), 30);
+    let ws = h.stoat.active_workspace_mut();
+    let (pane, area) = (ws.panes.pane(ws.panes.focus()).area, ws.docks[dock].area);
+    let column = area.x + ws.editors[dock_editor].gutter_width + 2;
+    let editor = &mut ws.editors[pane_editor];
+    (editor.head_rows, editor.foot_rows) = (3, 3);
+    let foot = pane.bottom() - 2;
+    let press = |h: &mut stoat::test_harness::TestHarness, row: u16| {
+        left_press(h, column, row);
+        cursor_offset(h)
+    };
+
+    assert_eq!(
+        [press(&mut h, area.y), press(&mut h, foot)],
+        [Some(wide_offset(0, 2)), Some(wide_offset(foot - area.y, 2))],
+        "each press should place the dock editor's cursor"
     );
 }
 
