@@ -1489,6 +1489,21 @@ pub fn frame(
             .is_some_and(|confirm| confirm.behind.is_some()),
         _ => false,
     };
+    // Resolved here for the same reason. The sweep below keeps the holder's
+    // entries of the Global Panes in this window's column, and `ws` borrows
+    // every workspace from the next line on. The global pass runs no sweep.
+    //
+    // Only the column tells which Global Panes live. Each pane tree counts its
+    // ids from one, so the holder's scratch layout and another window's column
+    // can hold the id of a pane this column closed.
+    let global_live = (!column)
+        .then(|| {
+            stoat
+                .global_holder
+                .zip(stoat.global_column(stoat.windows.seated))
+        })
+        .flatten()
+        .map(|(holder, tree)| (holder, tree.split_pane_ids()));
 
     let ws = &mut stoat.workspaces[stoat.active_workspace];
 
@@ -1896,9 +1911,10 @@ pub fn frame(
     // why none of them removes an entry itself. The live set is a handful of
     // ids, so the walk costs less than a cell blend.
     //
-    // The sweep keeps the active workspace's entries alone, and the global
-    // pass runs with the holder active, so it leaves the sweep to the session
-    // pass.
+    // The global pass runs with the holder active and captures its panes under
+    // the holder, so the session pass sweeps for both. It keeps the active
+    // workspace's entries of its live panes and the holder's entries of the
+    // live panes of this window's column.
     if !column {
         let live: Vec<PaneId> = ws
             .pane_trees()
@@ -1907,7 +1923,10 @@ pub fn frame(
         stoat
             .surface
             .pane_cache
-            .retain(|(ws_id, pane_id), _| *ws_id == workspace && live.contains(pane_id));
+            .retain(|(ws_id, pane_id), _| match &global_live {
+                Some((holder, global)) if ws_id == holder => global.contains(pane_id),
+                _ => *ws_id == workspace && live.contains(pane_id),
+            });
     }
 
     // The band shows a buffer's minimap, which sits on the editor surface as a

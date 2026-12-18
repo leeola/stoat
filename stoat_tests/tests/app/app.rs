@@ -9813,6 +9813,56 @@ fn a_terminal_pane_paints_whole_after_a_scroll_a_selection_or_a_focus_move() {
     );
 }
 
+/// A Global terminal pane keeps its cache entry while it lives, so a steady
+/// frame replays it as it replays a session terminal pane. The entry goes with
+/// the pane, as a closed session pane's does, while the column stays.
+#[test]
+fn a_global_terminal_pane_keeps_its_cache_entry_while_it_lives() {
+    let mut h = stoat::test_harness::TestHarness::with_size(80, 24);
+    let holder = h.stoat.ensure_global_holder();
+    let mut fakes = Vec::new();
+    let mut global_terminal = |h: &mut stoat::test_harness::TestHarness| {
+        let (session, fake) = fake_term_session(24, 80);
+        fakes.push(fake);
+        let term = h.stoat.workspaces[holder].terms.insert(session);
+        h.stoat
+            .add_global_pane(MAIN_WINDOW, View::Terminal(term))
+            .expect("the main window is open")
+    };
+    let (kept, closed) = (global_terminal(&mut h), global_terminal(&mut h));
+    let focused = (
+        h.stoat.active_workspace,
+        h.stoat.active_workspace().panes.focus(),
+    );
+    let cached = |h: &stoat::test_harness::TestHarness| -> BTreeSet<(WorkspaceId, PaneId)> {
+        h.stoat.surface.pane_cache.keys().copied().collect()
+    };
+    // The column's first frame narrows the session's pane, and the editor's
+    // wrap follows on that frame, so the second frame paints the editor again.
+    let _ = h.stoat.render();
+    let _ = h.stoat.render();
+
+    let painted_before = h.stoat.pane_paints;
+    let _ = h.stoat.render();
+    let steady = (h.stoat.pane_paints - painted_before, cached(&h));
+    h.stoat
+        .remove_global_pane(MAIN_WINDOW, closed)
+        .expect("the column holds the pane");
+    let _ = h.stoat.render();
+
+    assert_eq!(
+        (steady, cached(&h)),
+        (
+            (
+                0,
+                BTreeSet::from([focused, (holder, kept), (holder, closed)])
+            ),
+            BTreeSet::from([focused, (holder, kept)]),
+        ),
+        "a global pane's entry should last as long as the pane",
+    );
+}
+
 /// A pane that moved since its buffer's frame paints over a blank rect, so
 /// the cells held under its old rect never reach the frame. The split runs
 /// with no frame between, so the pane's entry still holds that capture.
