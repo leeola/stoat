@@ -5558,8 +5558,8 @@ fn widths_by(
 /// [`widths_by`].
 ///
 /// A record or a list shows its preview where `previews` holds. A preview
-/// longer than the widest column is cut to it, so measuring one costs no more
-/// than a column can show.
+/// wider than the widest column is cut to it by `width_of`, so measuring one
+/// costs no more than a column can show.
 fn cell_width(
     value: &Value,
     column: &Column,
@@ -5567,7 +5567,7 @@ fn cell_width(
     width_of: fn(&str) -> usize,
 ) -> usize {
     if previews && matches!(value.kind(), Kind::List | Kind::Record) {
-        return shape::preview(value, usize::from(MAX_WIDTH))
+        return shape::preview(value, usize::from(MAX_WIDTH), width_of)
             .iter()
             .map(|run| width_of(&run.text))
             .sum();

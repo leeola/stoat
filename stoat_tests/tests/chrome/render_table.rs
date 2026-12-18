@@ -1446,6 +1446,69 @@ fn commented_pair(first: &str, second: &str) -> String {
     format!("[{{\"a\": {first}, // c\n  \"b\": 1}},\n {{\"a\": {second}, // c\n  \"b\": 1}}]\n")
 }
 
+/// A tree row gives each wide char of its key, its value, and its comment two
+/// cells, so the char after one stands at its own column. A key's tag stands a
+/// blank cell past both cells of its last char.
+#[test]
+fn a_tree_row_gives_a_wide_char_two_cells() {
+    let tokyo = "\u{6771}\u{4eac}";
+    let jsonc = shown_in_cells(
+        "list.jsonc",
+        &format!("[{{\"{tokyo}\": \"{tokyo}x\", // {tokyo}x\n  \"b\": 1}}]\n"),
+    );
+    let yaml = shown_in_cells("city.yaml", &format!("{tokyo}: &a 1\n"));
+    let wide = "\u{6771} \u{4eac}";
+
+    assert_eq!(
+        (tree_cells(&jsonc, 6), tree_cells(&yaml, 5)[0].clone()),
+        (
+            [
+                format!("      {wide}"),
+                "string".to_string(),
+                format!("\"{wide} x\" // {wide} x"),
+                String::new(),
+            ],
+            format!("    {wide}  &anchor"),
+        ),
+    );
+}
+
+/// A row's format note stands two blank cells past both cells of its
+/// comment's last wide char.
+#[test]
+fn a_note_stands_past_a_wide_comment() {
+    let h = shown_in_cells(
+        "theme.ron",
+        "Theme(shadow: Tucked, // \u{6771}\u{4eac}\n)\n",
+    );
+
+    assert_eq!(
+        field(&h, 5, 54..119).trim_end(),
+        "Tucked // \u{6771} \u{4eac}   unit variant",
+    );
+}
+
+/// A tree's key, value, and comment wider than their room by the cells their
+/// wide chars take end in U+2026 inside it.
+#[test]
+fn a_wide_tree_text_past_its_room_ends_in_an_ellipsis_inside_it() {
+    let long = "\u{6771}".repeat(12);
+    let h = shown_in_cells(
+        "list.jsonc",
+        &format!("[{{\"{long}\": \"{long}\",\n  \"b\": 1 // {long}\n}}]\n"),
+    );
+    let wide = |count: usize| "\u{6771} ".repeat(count);
+
+    assert_eq!(
+        [(6, 0), (6, 2), (7, 2)].map(|(y, column)| tree_cells(&h, y)[column].clone()),
+        [
+            format!("      {}\u{2026}", wide(10)),
+            format!("\"{}\u{2026}", wide(10)),
+            format!("1 // {}\u{2026}", wide(8)),
+        ],
+    );
+}
+
 /// A row ends in its format's note two blank cells after its value, in
 /// `ui.text.muted`, and an open row, which reads no value, starts the note
 /// two blank cells into its value column.
@@ -2987,6 +3050,32 @@ fn the_catalog_panel_lists_the_database_in_cells() {
     );
 }
 
+/// A catalog row gives each wide char of its name two cells, so its label
+/// stands a blank cell past both cells of the name's last char. A name wider
+/// than the panel by its cells ends in U+2026 inside it.
+#[test]
+fn a_catalog_row_gives_a_wide_char_two_cells() {
+    let (tokyo, long) = ("\u{6771}\u{4eac}", "\u{6771}".repeat(12));
+    let mut h = TestHarness::with_size(120, 24);
+    h.stoat.stoatty = false;
+    let h = shown_catalog(
+        h,
+        &format!(
+            "CREATE TABLE \"{tokyo}\" (n INTEGER); INSERT INTO \"{tokyo}\" VALUES (1); \
+             CREATE TABLE \"{long}\" (n INTEGER); INSERT INTO \"{long}\" VALUES (1);"
+        ),
+    );
+    let area = focused_area(&h);
+
+    assert_eq!(
+        [2, 3].map(|row| field(&h, area.y + row, area.x..area.x + 26)),
+        [
+            format!("{:<26}", "    \u{6771} \u{4eac}  table \u{b7} 1"),
+            format!("    {}\u{2026} ", "\u{6771} ".repeat(10)),
+        ],
+    );
+}
+
 /// A theme that sets no `ui.text.disabled`, as default_dark, draws a catalog
 /// row's label in `ui.text.muted`, not in the `ui.text` its parent scope gives.
 #[test]
@@ -4340,6 +4429,53 @@ fn the_cursors_detail_row_offers_plus_column() {
     );
 }
 
+/// A detail row gives each wide char of its field's name and value two cells,
+/// so the char after one stands at its own column, and `+ column` stands two
+/// cells past both cells of the value's last.
+#[test]
+fn a_detail_row_gives_a_wide_char_two_cells() {
+    let tokyo = "\u{6771}\u{4eac}";
+    let mut h = duck_in_cells(&format!(
+        "CREATE TABLE cities (city STRUCT(\"{tokyo}\" VARCHAR)); \
+         INSERT INTO cities VALUES ({{'{tokyo}': '{tokyo}x'}});"
+    ));
+    h.type_keys("h l j j");
+    h.snapshot();
+    let wide = "\u{6771} \u{4eac} ";
+
+    assert_eq!(
+        field(&h, 6, 8..49),
+        format!(
+            "{wide}{}VARCHAR{}\"{wide}x\"  + column",
+            " ".repeat(7),
+            " ".repeat(6)
+        ),
+    );
+}
+
+/// A detail row's field name, type, and value wider than their room by the
+/// cells their wide chars take end in U+2026 inside it, and a type gives a
+/// wide char two cells.
+#[test]
+fn a_wide_detail_text_past_its_room_ends_in_an_ellipsis_inside_it() {
+    let (long, value) = ("\u{6771}".repeat(6), "\u{6771}".repeat(44));
+    let mut h = duck_in_cells(&format!(
+        "CREATE TABLE t (s STRUCT(\"{long}\" VARCHAR), l STRUCT(\"{long}\" INTEGER)[]); \
+         INSERT INTO t VALUES ({{'{long}': '{value}'}}, [{{'{long}': 1}}]);"
+    ));
+    h.type_keys("h l");
+    h.snapshot();
+    let wide = |count: usize| "\u{6771} ".repeat(count);
+
+    assert_eq!(
+        [field(&h, 6, 8..119), field(&h, 8, 19..49)],
+        [
+            format!("{}\u{2026}  VARCHAR      \"{}\u{2026} ", wide(4), wide(42)),
+            format!("{{{}\u{2026} {{{}: 1}}", wide(5), wide(6)),
+        ],
+    );
+}
+
 /// A relation's list column stands its name and its previews at its left, as a
 /// column of text does.
 ///
@@ -4380,6 +4516,27 @@ fn a_relation_preview_gives_a_wide_char_two_cells() {
                 " ".repeat(10)
             ),
         ],
+    );
+}
+
+/// A relation's preview whose wide chars take more cells than the widest
+/// column ends in U+2026 inside the column, which is as wide as the cut
+/// preview's cells.
+#[test]
+fn a_wide_preview_too_long_for_its_column_ends_in_an_ellipsis_inside_it() {
+    let h = duck_in_cells(&format!(
+        "CREATE TABLE cities (tags VARCHAR[], n INTEGER); \
+         INSERT INTO cities VALUES (['{}'], 1);",
+        "\u{6771}\u{4eac}".repeat(13),
+    ));
+
+    assert_eq!(
+        field(&h, 4, 6..56),
+        format!(
+            "[\"{}\u{2026}{}1",
+            "\u{6771} \u{4eac} ".repeat(9),
+            " ".repeat(10)
+        ),
     );
 }
 
@@ -4728,6 +4885,67 @@ fn the_menu_draws_over_a_result_with_no_rows() {
             rule,
             line("adds filter missing order_id"),
             edge("", ['\u{2514}', '\u{2518}']),
+        ],
+    );
+}
+
+/// The Column Menu is as wide as its widest line's cells, a wide char counting
+/// two, and writes each wide char on two cells. A pane too narrow for the box
+/// cuts each line by its cells and ends it in U+2026 inside the box.
+#[test]
+fn the_menu_measures_and_cuts_its_lines_by_cells() {
+    let csv = format!("\u{6771}\u{4eac}\n{}\n", "\u{6771}".repeat(16));
+    let menu = |width: u16| {
+        let mut h = TestHarness::with_size(width, 24);
+        h.stoat.stoatty = false;
+        let mut h = shown_as_table(h, "cities.csv", &csv);
+        h.type_keys("m");
+        h.snapshot();
+        let text = h.rendered_text();
+        let lines: Vec<String> = text
+            .lines()
+            .map(|line| line.trim_end().to_string())
+            .collect();
+        [4, 5, 6, 16].map(|y| lines[y].clone())
+    };
+    let bar = |cells: usize| "\u{2500}".repeat(cells);
+    let line =
+        |lead: &str, text: &str, cells: usize| format!("{lead}\u{2502} {text:<cells$}\u{2502}");
+    let (name, wide) = ("`\u{6771} \u{4eac} `", |count: usize| {
+        "\u{6771} ".repeat(count)
+    });
+
+    assert_eq!(
+        [menu(120), menu(31)],
+        [
+            [
+                format!("   1  \u{250c}{}\u{2510}", bar(58)),
+                line(
+                    "      ",
+                    &format!("{name} \u{b7} string \u{b7} 1 distinct"),
+                    57
+                ),
+                line("      ", &format!("=  \"{}\"", wide(16)), 57),
+                line(
+                    "      ",
+                    &format!("adds filter {name} == \"{}\"", wide(16)),
+                    57
+                ),
+            ],
+            [
+                format!("\u{250c}{}\u{2510}", bar(29)),
+                line(
+                    "",
+                    &format!("{name} \u{b7} string \u{b7} 1 distin\u{2026}"),
+                    28
+                ),
+                line("", &format!("=  \"{}\u{2026}", wide(11)), 28),
+                line(
+                    "",
+                    &format!("adds filter {name} == \"{}\u{2026}", wide(1)),
+                    28
+                ),
+            ],
         ],
     );
 }

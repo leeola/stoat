@@ -3314,6 +3314,30 @@ fn a_cell_terminal_draws_the_menu_as_a_48_column_box() {
     );
 }
 
+/// A Kit wider than its room by the cells its wide chars take ends in U+2026
+/// inside the box, each wide char on two cells.
+#[test]
+fn a_wide_kit_past_its_room_ends_in_an_ellipsis_inside_the_box() {
+    let text = format!("[{{\"c\": \"{}\"}}]\n", "\u{6771}".repeat(10));
+    let mut h = shown("cities.json", &text);
+    h.resize(160, 24);
+    open_value_menu(&mut h, text.find("\"\u{6771}").expect("the value"));
+    let filter_row = grid_rows(&mut h, Rect::new(0, 0, 160, 24))
+        .into_iter()
+        .find_map(|row| {
+            let at = row.find("\u{2502}f  ")?;
+            Some(row[at..].chars().take(48).collect::<String>())
+        });
+
+    assert_eq!(
+        filter_row,
+        Some(format!(
+            "\u{2502}f  filter == filter c == \"{}\u{2026} \u{2502}",
+            "\u{6771} ".repeat(9)
+        )),
+    );
+}
+
 /// A value too near the foot of the text for the menu to fit under its row
 /// hangs the menu over the row, with the bottom left corner square where the
 /// box meets the value.

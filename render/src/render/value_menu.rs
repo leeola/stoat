@@ -9,10 +9,10 @@
 
 use crate::render::{
     self, FrameCtx, TypeScale, chrome, cursor_popup,
-    paint::style_rgb,
+    paint::{self, style_rgb},
     pane::{self, OverlayRise},
     pixel_rows::{self, PixelBar, Placer, RowMetrics},
-    screen, table_view, text,
+    screen, table_view,
 };
 use ratatui::{
     buffer::Buffer,
@@ -382,7 +382,7 @@ fn paint_cells(
                 fg: theme.get(scope).fg,
                 ..row_style
             };
-            text::write_str_clipped(buf, x, y, &table_view::fitted(&part, room), style, end);
+            paint::write_cells(&paint::fitted_cells(&part, room), x..end, y, style, buf);
         }
     }
 }

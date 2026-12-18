@@ -517,15 +517,25 @@ impl Walk<'_> {
 /// whole.
 struct Runs {
     runs: Vec<PreviewRun>,
-    /// The chars the runs may still take.
+    /// The width the runs may still take, as [`Self::width_of`] measures it.
     room: usize,
+    /// Whether a char met too little room, after which the runs take no more,
+    /// so they stay a prefix of the preview.
+    ///
+    /// A wide char can miss the last of the room and leave some over, so the
+    /// room alone does not tell a cut preview from a whole one.
+    cut: bool,
+    /// The width of one char, given as the text of that char alone.
+    width_of: fn(&str) -> usize,
 }
 
 impl Runs {
-    fn with_room(room: usize) -> Runs {
+    fn with_room(room: usize, width_of: fn(&str) -> usize) -> Runs {
         Runs {
             runs: Vec::new(),
             room,
+            cut: false,
+            width_of,
         }
     }
 
@@ -613,13 +623,20 @@ impl Runs {
 
     /// Adds as much of `text` in `role` as the room takes.
     fn push(&mut self, role: PreviewRole, text: &str) {
-        let end = text
-            .char_indices()
-            .nth(self.room)
-            .map_or(text.len(), |(at, _)| at);
-        let kept = &text[..end];
-        self.room -= kept.chars().count();
-        append(&mut self.runs, role, kept);
+        if self.cut {
+            return;
+        }
+
+        let mut end = text.len();
+        for (at, ch) in text.char_indices() {
+            let width = (self.width_of)(&text[at..at + ch.len_utf8()]);
+            if width > self.room {
+                (end, self.cut) = (at, true);
+                break;
+            }
+            self.room -= width;
+        }
+        append(&mut self.runs, role, &text[..end]);
     }
 }
 
@@ -714,8 +731,12 @@ pub fn stray_string(value: &Value, column: &Column) -> bool {
     value.kind() == Kind::String && column.kinds.dominant() != Some(Kind::String)
 }
 
-/// The one-line reading of `value` in at most `width` chars, as runs that each
-/// draw in the color of their role.
+/// The one-line reading of `value` that fits `width`, as runs that each draw in
+/// the color of their role.
+///
+/// `width_of` gives the width of one char, from the text of that char alone.
+/// A cell grid passes the cells a char takes, and a pixel grid, which places
+/// one char an advance, a char count.
 ///
 /// A record shows its first two fields, then an ellipsis before its closing
 /// brace when more follow. A list shows its first three elements, then a count
@@ -724,20 +745,20 @@ pub fn stray_string(value: &Value, column: &Column) -> bool {
 /// document is the document's own text for it, so a JSON cell reads as stored,
 /// unless a YAML alias copied it in, since the text there is the alias.
 ///
-/// A preview wider than `width` keeps its first `width - 1` chars and ends in
-/// an ellipsis, and a `width` of 0 gives no run. Touching runs of one role are
-/// one run.
-pub fn preview(value: &Value, width: usize) -> Vec<PreviewRun> {
+/// A preview wider than `width` keeps the chars that fit `width - 1` and ends
+/// in an ellipsis, and a `width` of 0 gives no run. Touching runs of one role
+/// are one run.
+pub fn preview(value: &Value, width: usize, width_of: fn(&str) -> usize) -> Vec<PreviewRun> {
     if width == 0 {
         return Vec::new();
     }
-    let mut full = Runs::with_room(width.saturating_add(1));
+    let mut full = Runs::with_room(width, width_of);
     full.value(value);
-    if full.room > 0 {
+    if !full.cut {
         return full.runs;
     }
 
-    let mut cut = Runs::with_room(width - 1);
+    let mut cut = Runs::with_room(width - 1, width_of);
     for run in &full.runs {
         cut.push(run.role, &run.text);
     }
@@ -1979,6 +2000,24 @@ mod tests {
             .collect()
     }
 
+    /// The width of `text` as a pixel grid measures it, one char an advance.
+    fn chars(text: &str) -> usize {
+        text.chars().count()
+    }
+
+    /// The width of `text` as a cell grid measures the chars these tests hold,
+    /// a cell for an ASCII char, none for the combining acute U+0301, and two
+    /// for a CJK one.
+    fn cells(text: &str) -> usize {
+        text.chars()
+            .map(|ch| match ch {
+                '\u{301}' => 0,
+                ch if ch.is_ascii() => 1,
+                _ => 2,
+            })
+            .sum()
+    }
+
     #[test]
     fn a_table_keeps_its_header_order() {
         assert_eq!(
@@ -3059,7 +3098,7 @@ mod tests {
     #[test]
     fn a_record_previews_its_first_two_fields() {
         assert_eq!(
-            preview(&rue(), 40),
+            preview(&rue(), 40, chars),
             runs(&[
                 (Mark, "{"),
                 (Key, "name"),
@@ -3080,7 +3119,7 @@ mod tests {
         let item = record(vec![("sku", string("mat")), ("qty", Value::Int(1))]);
 
         assert_eq!(
-            preview(&item, 40),
+            preview(&item, 40, chars),
             runs(&[
                 (Mark, "{"),
                 (Key, "sku"),
@@ -3112,7 +3151,7 @@ mod tests {
         let ending = |mark| [shown.clone(), runs(&[(Mark, mark)])].concat();
 
         assert_eq!(
-            (preview(&five, 40), preview(&three, 40)),
+            (preview(&five, 40, chars), preview(&three, 40, chars)),
             (ending(", +2]"), ending("]")),
         );
     }
@@ -3122,7 +3161,7 @@ mod tests {
     #[test]
     fn a_list_of_records_previews_each_as_braces() {
         assert_eq!(
-            preview(&list(vec![rue(), rue()]), 40),
+            preview(&list(vec![rue(), rue()]), 40, chars),
             runs(&[(Mark, "[{\u{2026}}, {\u{2026}}]")]),
         );
     }
@@ -3135,14 +3174,15 @@ mod tests {
         let meta = rows[0].value.field("meta").expect("the row holds meta");
 
         assert_eq!(
-            preview(&meta, 40),
+            preview(&meta, 40, chars),
             runs(&[(Stored, r#"{"source":"web","coupon":null}"#)]),
         );
     }
 
-    /// A preview wider than its width keeps one char less than the width, the
-    /// cut run keeping its role, and ends in an ellipsis. A preview exactly
-    /// its width stays whole, and a width of 0 gives no run.
+    /// A preview wider than its width, by as little as one char, keeps one
+    /// char less than the width, the cut run keeping its role, and ends in an
+    /// ellipsis. A preview exactly its width stays whole, and a width of 0
+    /// gives no run.
     #[test]
     fn a_preview_past_its_width_ends_in_an_ellipsis() {
         let cut = runs(&[
@@ -3152,11 +3192,50 @@ mod tests {
             (Str, "\"Rue"),
             (Mark, "\u{2026}"),
         ]);
-        let exact = preview(&string("abc"), 5);
+        let exact = preview(&string("abc"), 5, chars);
+        let past = preview(&string("abcd"), 5, chars);
 
         assert_eq!(
-            (preview(&rue(), 12), exact, preview(&rue(), 0)),
-            (cut, runs(&[(Str, "\"abc\"")]), Vec::new()),
+            (
+                preview(&rue(), 12, chars),
+                exact,
+                past,
+                preview(&rue(), 0, chars)
+            ),
+            (
+                cut,
+                runs(&[(Str, "\"abc\"")]),
+                runs(&[(Str, "\"abc"), (Mark, "\u{2026}")]),
+                Vec::new()
+            ),
+        );
+    }
+
+    /// A wide char that misses the last cell of the width leaves a cell over,
+    /// and the preview still ends in an ellipsis inside the width.
+    #[test]
+    fn a_wide_char_past_the_width_ends_the_preview_in_an_ellipsis() {
+        assert_eq!(
+            preview(&string("\u{6771}\u{4eac}\u{6771}"), 6, cells),
+            runs(&[(Str, "\"\u{6771}\u{4eac}"), (Mark, "\u{2026}")]),
+        );
+    }
+
+    /// A cut preview takes no char past its cut, not even a zero-width one
+    /// that the room left over would hold.
+    #[test]
+    fn a_cut_preview_takes_no_zero_width_char_past_its_cut() {
+        let fields = record(vec![("a", Value::Int(1)), ("\u{301}b", Value::Int(2))]);
+
+        assert_eq!(
+            preview(&fields, 7, cells),
+            runs(&[
+                (Mark, "{"),
+                (Key, "a"),
+                (Mark, ": "),
+                (Number, "1"),
+                (Mark, ",\u{2026}")
+            ]),
         );
     }
 
@@ -3174,7 +3253,7 @@ mod tests {
         ];
 
         assert_eq!(
-            scalars.map(|value| preview(&value, 20)),
+            scalars.map(|value| preview(&value, 20, chars)),
             [
                 runs(&[(Null, "null")]),
                 runs(&[(Bool, "true")]),

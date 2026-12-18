@@ -1340,11 +1340,11 @@ fn paint_catalog(
         }
         let (indent, _) = catalog_indent(row.kind);
         let x = area.x.saturating_add(indent).min(end);
-        let name = fitted(&row.name, usize::from(end - x));
+        let name = paint::fitted_cells(&row.name, usize::from(end - x));
         let name_style = fg_only(colors.name(row.kind));
-        text::write_str_clipped(buf, x, y, &name, name_style, end);
-        let label_x = x.saturating_add(cell_count(&name)).saturating_add(1);
-        text::write_str_clipped(buf, label_x, y, &row.label, fg_only(colors.label), end);
+        paint::write_cells(&name, x..end, y, name_style, buf);
+        let label_x = x.saturating_add(text_cells(&name)).saturating_add(1);
+        paint::write_cells(&row.label, label_x..end, y, fg_only(colors.label), buf);
     }
 
     let inner = area.width.saturating_sub(2);
@@ -1685,11 +1685,10 @@ fn paint_regions(
             let room = usize::from(placed.end - placed.at);
             if let Some(value) = previewed(value.as_ref(), previews) {
                 let mut x = placed.at;
-                for run in shape::preview(value, room) {
+                for run in shape::preview(value, room, text::text_width) {
                     let style = cells.preview(run.role);
                     paint::write_cells(&run.text, x..placed.end, y, style, buf);
-                    let width = u16::try_from(text::text_width(&run.text)).unwrap_or(u16::MAX);
-                    x = x.saturating_add(width);
+                    x = x.saturating_add(text_cells(&run.text));
                 }
                 continue;
             }
@@ -1754,20 +1753,19 @@ fn paint_detail_row(
         _ => DETAIL_PART_CELLS,
     };
     let label_end = at(DETAIL_KIND_CELLS - 1);
-    let label = fitted(
+    let label = paint::fitted_cells(
         &row.label,
         usize::from(label_end.saturating_sub(at(label_at))),
     );
-    text::write_str_clipped(buf, at(label_at), y, &label, styles.field, label_end);
-    let kind = fitted(&row.kind, DETAIL_KIND_WIDTH);
+    paint::write_cells(&label, at(label_at)..label_end, y, styles.field, buf);
+    let kind = paint::fitted_cells(&row.kind, DETAIL_KIND_WIDTH);
     let kind_style = header_type_style(theme);
-    text::write_str_clipped(
-        buf,
-        at(DETAIL_KIND_CELLS),
-        y,
+    paint::write_cells(
         &kind,
+        at(DETAIL_KIND_CELLS)..body.right(),
+        y,
         kind_style,
-        body.right(),
+        buf,
     );
 
     let Some(value) = &row.value else {
@@ -1775,9 +1773,10 @@ fn paint_detail_row(
     };
     let end = body.right().saturating_sub(1);
     let mut x = at(DETAIL_VALUE_CELLS);
-    for run in shape::preview(value, usize::from(end.saturating_sub(x))) {
-        text::write_str_clipped(buf, x, y, &run.text, styles.preview(run.role), end);
-        x = x.saturating_add(cell_count(&run.text));
+    let room = usize::from(end.saturating_sub(x));
+    for run in shape::preview(value, room, text::text_width) {
+        paint::write_cells(&run.text, x..end, y, styles.preview(run.role), buf);
+        x = x.saturating_add(text_cells(&run.text));
     }
 
     let add_at = x.saturating_add(DETAIL_ADD_CELLS);
@@ -3205,7 +3204,8 @@ fn paint_grid_px(
             let value = shape::cell(row, column);
             if let Some(value) = previewed(value.as_ref(), previews) {
                 let mut col = px.text_span(m).start;
-                for run in shape::preview(value, usize::from(px.chars)) {
+                let room = usize::from(px.chars);
+                for run in shape::preview(value, room, |text| text.chars().count()) {
                     let style = cells.preview(run.role);
                     grid_run(col, &run.text, fg(style), style, scale).render(anchor, buf, scene);
                     let advance = text_run::advance_sixteenths(run.text.chars().count(), scale);
@@ -3354,7 +3354,7 @@ fn draw_detail_px(
     let mut col = m.px_cols(at(DETAIL_VALUE_PX));
     let end = m.px_cols((left + width).saturating_sub(m.px(TableBox::CELL_PAD_PX)));
     let room = pixel_rows::chars_within(end.saturating_sub(col), ui);
-    for run in shape::preview(value, room) {
+    for run in shape::preview(value, room, |text| text.chars().count()) {
         let style = styles.preview(run.role);
         let color = scratch.faded(paint::style_rgb(style.fg).unwrap_or(scratch.fallback));
         grid_run(col, &run.text, color, style, ui).render(anchor, buf, scene);
@@ -4060,7 +4060,7 @@ fn draw_tree_value_px(
     };
 
     let room = pixel_rows::chars_within(cols.end.saturating_sub(cols.start), scale);
-    let pieces: Vec<_> = value_pieces(row, room, styles)
+    let pieces: Vec<_> = value_pieces(row, room, styles, fitted)
         .into_iter()
         .map(|(piece, style)| (piece, faded(style)))
         .collect();
@@ -4079,7 +4079,7 @@ fn draw_tree_value_px(
     };
     let start = end.saturating_add(m.px_cols(m.px(TREE_COMMENT_GAP_PX)));
     let room = pixel_rows::chars_within(cols.end.saturating_sub(start), scale);
-    let Some(comment) = fitted_comment(comment, room) else {
+    let Some(comment) = fitted_comment(comment, room, fitted) else {
         return end;
     };
     let run = [(comment, faded(styles.comment))];
@@ -4292,7 +4292,7 @@ fn paint_menu_box(
         .iter()
         .chain(adds.iter().flatten())
         .chain([&heading])
-        .map(|line| cell_count(line))
+        .map(|line| text_cells(line))
         .max()
         .unwrap_or(0);
     let size = (
@@ -4320,7 +4320,7 @@ fn paint_menu_box(
 
     let mut rows = inner.top()..inner.bottom();
     if let Some(y) = rows.next() {
-        text::write_str_clipped(buf, x, y, &fitted(&heading, room), muted, end);
+        paint::write_cells(&paint::fitted_cells(&heading, room), x..end, y, muted, buf);
     }
     for (index, (&entry, label)) in menu.entries.iter().zip(&labels).enumerate() {
         let Some(y) = rows.next() else {
@@ -4333,7 +4333,7 @@ fn paint_menu_box(
             },
             false => surface,
         };
-        text::write_str_clipped(buf, x, y, &fitted(label, room), style, end);
+        paint::write_cells(&paint::fitted_cells(label, room), x..end, y, style, buf);
 
         if entry == MenuEntry::In || index + 1 == menu.entries.len() {
             let Some(y) = rows.next() else {
@@ -4343,7 +4343,7 @@ fn paint_menu_box(
         }
     }
     if let (Some(y), Some(adds)) = (rows.next(), &adds[menu.selected]) {
-        text::write_str_clipped(buf, x, y, &fitted(adds, room), disabled, end);
+        paint::write_cells(&paint::fitted_cells(adds, room), x..end, y, disabled, buf);
     }
     Some(rect)
 }
@@ -4474,8 +4474,8 @@ fn paint_tree(
     if header.height > 0 {
         let style = header_row(header, theme, buf, scene);
         for (column, name) in TREE_HEADERS.into_iter().enumerate() {
-            let name = fitted(name, room(column));
-            text::write_str_clipped(buf, at(column), header.y, &name, style, ends[column]);
+            let name = paint::fitted_cells(name, room(column));
+            paint::write_cells(&name, at(column)..ends[column], header.y, style, buf);
         }
     }
 
@@ -4507,8 +4507,8 @@ fn paint_tree(
 
     if let Some(root) = &state.tree_head {
         let label = format!("{TREE_OPEN}{}", root.label);
-        let label = fitted(&label, path_room);
-        text::write_str_clipped(buf, path_at, body.y, &label, styles.text, ends[0]);
+        let label = paint::fitted_cells(&label, path_room);
+        paint::write_cells(&label, path_at..ends[0], body.y, styles.text, buf);
         if let Some(tag) = root.tag {
             write_tag(buf, (path_at, body.y), &label, path_room, tag, theme);
         }
@@ -4549,8 +4549,8 @@ fn paint_tree(
         let indent = "  ".repeat(usize::from(row.depth.saturating_add(head)));
         let label = format!("{indent}{}{}", tree_mark(row), row.label);
         let key = styles.label(state.tree_root, row);
-        let label = fitted(&label, path_room);
-        text::write_str_clipped(buf, path_at, y, &label, key, ends[0]);
+        let label = paint::fitted_cells(&label, path_room);
+        paint::write_cells(&label, path_at..ends[0], y, key, buf);
         if let Some(tag) = row.tag {
             write_tag(buf, (path_at, y), &label, path_room, tag, theme);
         }
@@ -4567,24 +4567,23 @@ fn paint_tree(
             scene,
         );
         let mut x = at(2);
-        for (piece, style) in value_pieces(row, room(2), &styles) {
-            text::write_str_clipped(buf, x, y, &piece, style, ends[2]);
-            x = x.saturating_add(u16::try_from(piece.chars().count()).unwrap_or(u16::MAX));
+        for (piece, style) in value_pieces(row, room(2), &styles, paint::fitted_cells) {
+            paint::write_cells(&piece, x..ends[2], y, style, buf);
+            x = x.saturating_add(text_cells(&piece));
         }
         if let Some(comment) = &row.comment {
             let start = x.saturating_add(1);
             let room = usize::from(ends[2].saturating_sub(start));
-            if let Some(comment) = fitted_comment(comment, room) {
-                text::write_str_clipped(buf, start, y, &comment, styles.comment, ends[2]);
-                let cells = u16::try_from(comment.chars().count()).unwrap_or(u16::MAX);
-                x = start.saturating_add(cells);
+            if let Some(comment) = fitted_comment(comment, room, paint::fitted_cells) {
+                paint::write_cells(&comment, start..ends[2], y, styles.comment, buf);
+                x = start.saturating_add(text_cells(&comment));
             }
         }
 
         let schema_note = tree_note(result, row);
         if let Some(note) = &schema_note {
-            let note = fitted(note, room(3));
-            text::write_str_clipped(buf, at(3), y, &note, styles.note, ends[3]);
+            let note = paint::fitted_cells(note, room(3));
+            paint::write_cells(&note, at(3)..ends[3], y, styles.note, buf);
         }
         let place = match state.tree_root {
             TreeRoot::List => schema_note.is_none().then_some((at(3), ends[3])),
@@ -4622,7 +4621,7 @@ fn write_tag(
     theme: &Theme,
 ) {
     let word = tag.label();
-    let start = label.chars().count() + 1;
+    let start = text::text_width(label) + 1;
     let end = start + word.chars().count();
     if end > room {
         return;
@@ -4634,21 +4633,26 @@ fn write_tag(
     text::write_str_clipped(buf, column(start), y, word, style, column(end));
 }
 
-/// The pieces of `row`'s value that fit `room` chars, each in the style it
-/// reads in.
+/// The pieces of `row`'s value that fit `room` as `fit` cuts a text, each in
+/// the style it reads in.
+///
+/// The cell tree passes [`paint::fitted_cells`], which counts the cells a char
+/// takes, and the pixel tree passes [`fitted`], since it places one char an
+/// advance.
 ///
 /// A value with no [`TreeRow::spans`] is one piece in the style of its kind,
 /// and any other a piece per span in the style of the span's ink. A value
-/// longer than `room` keeps its first `room - 1` chars, as [`fitted`] cuts
-/// it, so the U+2026 that ends it takes the style of the piece it lands in,
-/// and the pieces past that one drop.
+/// wider than `room` keeps what `fit` keeps of it, so the U+2026 that ends it
+/// takes the style of the piece it lands in, and the pieces past that one
+/// drop.
 fn value_pieces<'a>(
     row: &'a TreeRow,
     room: usize,
     styles: &TreeStyles,
+    fit: fn(&str, usize) -> Cow<'_, str>,
 ) -> Vec<(Cow<'a, str>, Style)> {
     if row.spans.is_empty() {
-        return vec![(fitted(&row.value, room), styles.value(row.value_kind))];
+        return vec![(fit(&row.value, room), styles.value(row.value_kind))];
     }
 
     let mut start = 0;
@@ -4657,13 +4661,13 @@ fn value_pieces<'a>(
         start = span.end;
         Some((piece, styles.ink(span.ink)))
     });
-    if row.value.chars().count() <= room {
+    let fitted = fit(&row.value, room);
+    if fitted == row.value.as_str() {
         return pieces
             .map(|(piece, style)| (Cow::Borrowed(piece), style))
             .collect();
     }
 
-    let fitted = fitted(&row.value, room);
     let mut cut = fitted.chars();
     pieces
         .filter_map(|(piece, style)| {
@@ -4673,11 +4677,16 @@ fn value_pieces<'a>(
         .collect()
 }
 
-/// `comment` cut to `room` chars as [`fitted`] cuts a text, or `None` when
-/// fewer than two chars fit, since a lone U+2026 would tell nothing of the
-/// comment.
-fn fitted_comment(comment: &str, room: usize) -> Option<Cow<'_, str>> {
-    (room >= 2).then(|| fitted(comment, room))
+/// `comment` cut to `room` as `fit` cuts a text, or `None` when `room` is
+/// under two, since a lone U+2026 would tell nothing of the comment.
+///
+/// `fit` is the cell or pixel tree's fitter, as [`value_pieces`] takes it.
+fn fitted_comment(
+    comment: &str,
+    room: usize,
+    fit: fn(&str, usize) -> Cow<'_, str>,
+) -> Option<Cow<'_, str>> {
+    (room >= 2).then(|| fit(comment, room))
 }
 
 /// Where each of the four columns of a tree whose root holds `root` starts,
@@ -5456,6 +5465,12 @@ fn view_scope(shown: bool) -> &'static str {
 /// The cells `text` takes, one per character.
 fn cell_count(text: &str) -> u16 {
     u16::try_from(text.chars().count()).unwrap_or(u16::MAX)
+}
+
+/// The cells `text` takes, a wide char counting two, as
+/// [`paint::write_cells`] places it.
+fn text_cells(text: &str) -> u16 {
+    u16::try_from(text::text_width(text)).unwrap_or(u16::MAX)
 }
 
 /// Declare the Table Frame of table `state` over the pane's `area`, a ring set
@@ -6316,9 +6331,10 @@ fn split_at_char(text: &str, chars: usize) -> (&str, &str) {
 #[cfg(test)]
 mod tests {
     use super::{
-        ROW_NUMBER_PAD_PX, TREE_CLOSED, TreeStyles, foot_lines, frame_edges, placed_px,
+        ROW_NUMBER_PAD_PX, TREE_CLOSED, TreeStyles, fitted, foot_lines, frame_edges, placed_px,
         value_pieces, write_lead_number,
     };
+    use crate::render::paint;
     use ratatui::{layout::Rect, style::Style};
     use std::borrow::Cow;
     use stoat_state::{
@@ -6463,18 +6479,19 @@ mod tests {
     /// one with no span reads whole in the style of its kind. A value cut
     /// short keeps its first chars in the styles of their pieces, and the
     /// U+2026 that ends it takes the style of the piece it lands in, so the
-    /// pieces past that one drop.
+    /// pieces past that one drop. A value whose chars fit but whose cells do
+    /// not is cut by a fitter that counts cells.
     #[test]
     fn a_value_reads_a_piece_per_ink_and_a_cut_ends_in_its_piece_s_style() {
         let (config, _) = stoat_config::parse(DEFAULT_KEYMAP);
         let theme = Theme::from_config(&config.expect("the shipped config parses"), "ermine_night")
             .expect("ermine_night loads");
         let styles = TreeStyles::new(&theme);
-        let pieces = |row: TreeRow, room| -> Vec<(String, Style)> {
-            value_pieces(&row, room, &styles)
+        let pieces = |row: TreeRow, room, fit: fn(&str, usize) -> Cow<'_, str>| {
+            value_pieces(&row, room, &styles, fit)
                 .into_iter()
                 .map(|(piece, style)| (piece.into_owned(), style))
-                .collect()
+                .collect::<Vec<(String, Style)>>()
         };
         let every = tree_row(
             "Some(\"a\", 1, true)",
@@ -6503,11 +6520,26 @@ mod tests {
             ],
         );
         let string = tree_row("\"abcdef\"", Kind::String, &[]);
+        let wide = tree_row(
+            "Some(\"\u{6771}\u{4eac}\")",
+            Kind::Tagged,
+            &[
+                (4, Ink::Name),
+                (5, Ink::Punct),
+                (13, Ink::String),
+                (14, Ink::Punct),
+            ],
+        );
         let piece = |text: &str, style| (text.to_string(), style);
         let (name, punct, number) = (styles.variant, styles.null, styles.number);
 
         assert_eq!(
-            [pieces(every, 18), pieces(drop, 7), pieces(string, 4)],
+            [
+                pieces(every, 18, fitted),
+                pieces(drop, 7, fitted),
+                pieces(string, 4, fitted),
+                pieces(wide, 10, paint::fitted_cells),
+            ],
             [
                 vec![
                     piece("Some", name),
@@ -6525,6 +6557,11 @@ mod tests {
                     piece("1\u{2026}", number)
                 ],
                 vec![piece("\"ab\u{2026}", styles.string)],
+                vec![
+                    piece("Some", name),
+                    piece("(", punct),
+                    piece("\"\u{6771}\u{2026}", styles.string),
+                ],
             ],
         );
     }
