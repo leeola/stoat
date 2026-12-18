@@ -18,7 +18,7 @@ use stoat::{
     app::{UpdateEffect, focused_editor_mut},
     buffer::BufferId,
     buffer_lifecycle, diff_changes,
-    diff_changes::{DiffChangesId, DiffChangesState, RevealFlash, StackStamp},
+    diff_changes::{DiffChangesId, DiffChangesState, ExcerptStats, RevealFlash, StackStamp},
     diff_map::{DiffHunk, DiffHunkStatus, DiffMap, TokenDetail},
     display_map::{DisplayPoint, InlayPoint},
     editor_state::{EditorId, PendingLanding},
@@ -38,6 +38,17 @@ use stoat_action::Action;
 use stoat_config::MinimapMode;
 use stoat_text::{Point, cursor_offset};
 use tokio::sync::mpsc;
+
+/// The size of a diff that rewrites one line.
+const ONE_LINE: ExcerptStats = ExcerptStats {
+    added: 1,
+    removed: 1,
+    hunks: 1,
+    structural: 0,
+};
+
+/// A way to take a changes view down, named, and a way to open it again.
+type AwayAndBack = (&'static str, fn(&mut TestHarness), fn(&mut TestHarness));
 
 /// Two changed files, with `a.txt` open in the focused pane.
 fn two_files() -> TestHarness {
@@ -699,6 +710,137 @@ fn a_parked_stack_keeps_its_folds_through_a_file_open() {
         (collapsed, shown_rows(&mut h)),
         (vec![false, true], rows_of(&[0..=0, 37..=60])),
     );
+}
+
+/// Opening a changes view re-reads an open file that another tool wrote, so
+/// its excerpt diffs the text on disk.
+#[test]
+fn opening_a_changes_view_rereads_a_file_written_since_it_opened() {
+    let mut h = TestHarness::with_size(100, 24);
+    h.stoat.active_workspace_mut().git_root = PathBuf::from("/repo");
+    h.fake_git().add_repo("/repo").head_file("a.txt", "a\n");
+    h.fake_fs().insert_file("/repo/a.txt", "a\n");
+    h.open_file(Path::new("/repo/a.txt"));
+    h.fake_git()
+        .add_repo("/repo")
+        .with_fs(h.fake_fs())
+        .modified("a.txt", "a\n", "A\n");
+    toggle_changes(&mut h);
+    h.settle();
+
+    assert_eq!(
+        stacked(&h),
+        [("a.txt", "A\n".to_string(), ONE_LINE)],
+        "the excerpt should diff the text on disk",
+    );
+}
+
+/// A changes view opened again re-reads a file written while it was away,
+/// whether a close took it down or a file opened over it parked its stack.
+///
+/// A jump back opens a parked stack again without the toggle, through the open
+/// every caller shares.
+#[test]
+fn a_reopened_changes_view_rereads_a_file_written_while_it_was_away() {
+    let ways: [AwayAndBack; 3] = [
+        ("a close", toggle_changes, toggle_changes),
+        ("a park", open_notes, toggle_changes),
+        (
+            "a jump back",
+            |h| {
+                jumplist::push_jump(&mut h.stoat);
+                open_notes(h);
+            },
+            |h| h.type_keys("ctrl-o"),
+        ),
+    ];
+
+    for (way, away, back) in ways {
+        let mut h = two_files();
+        toggle_changes(&mut h);
+        h.settle();
+        away(&mut h);
+        h.settle();
+        h.fake_fs().insert_file("/repo/a.txt", "AA\n");
+        back(&mut h);
+        h.settle();
+
+        assert_eq!(
+            stacked(&h),
+            [
+                ("a.txt", "AA\n".to_string(), ONE_LINE),
+                ("b.txt", "B\n".to_string(), ONE_LINE),
+            ],
+            "the stack should show the text on disk after {way}",
+        );
+    }
+}
+
+/// A changes view opened over a file another tool wrote lands on the line the
+/// cursor sat on, at that line's row in the text on disk.
+#[test]
+fn opening_a_changes_view_lands_on_the_cursor_line_in_the_text_on_disk() {
+    let mut h = TestHarness::with_size(100, 24);
+    h.stage_review_scenario("/repo", &[("a.txt", "a\nb\nc\n", "a\nb\nC\n")]);
+    h.open_file(Path::new("/repo/a.txt"));
+    h.type_keys("j j");
+    h.fake_fs().insert_file("/repo/a.txt", "x\na\nb\nC\n");
+    toggle_changes(&mut h);
+    h.settle();
+
+    assert_eq!(
+        place(&mut h),
+        at("a.txt", 3),
+        "the landing should keep the cursor's line",
+    );
+}
+
+/// Opening a changes view leaves a buffer with unsaved edits as it is, though
+/// its file moved on disk.
+#[test]
+fn opening_a_changes_view_keeps_an_unsaved_edit() {
+    let mut h = two_files();
+    h.type_keys("i x escape");
+    h.fake_fs().insert_file("/repo/a.txt", "AA\n");
+    toggle_changes(&mut h);
+    h.settle();
+
+    assert_eq!(
+        stacked(&h),
+        [
+            ("a.txt", "xA\n".to_string(), ONE_LINE),
+            ("b.txt", "B\n".to_string(), ONE_LINE),
+        ],
+        "the unsaved edit should stay in its buffer",
+    );
+}
+
+fn toggle_changes(h: &mut TestHarness) {
+    dispatch(&mut h.stoat, &stoat_action::DiffChanges);
+}
+
+/// Open /notes.txt over the focused view, which parks a changes view's stack.
+fn open_notes(h: &mut TestHarness) {
+    h.fake_fs().insert_file("/notes.txt", "notes\n");
+    h.open_file(Path::new("/notes.txt"));
+}
+
+/// Each excerpt of the focused changes view as its file, its buffer's text,
+/// and the size of its diff.
+fn stacked(h: &TestHarness) -> Vec<(&str, String, ExcerptStats)> {
+    let ws = h.stoat.active_workspace();
+    ws.focused_diff_changes()
+        .expect("a focused changes view")
+        .excerpts
+        .iter()
+        .map(|excerpt| {
+            (
+                excerpt.rel_path.as_str(),
+                h.buffer_text(excerpt.buffer_id),
+                diff_changes::excerpt_stats(excerpt, &ws.buffers),
+            )
+        })
+        .collect()
 }
 
 /// A file opened over a second changes view parks that view's stack in place

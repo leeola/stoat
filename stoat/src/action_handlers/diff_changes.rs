@@ -12,7 +12,7 @@ use super::{
 };
 use crate::{
     app::{Stoat, UpdateEffect},
-    buffer_lifecycle,
+    auto_reload, buffer_lifecycle,
     buffer_registry::{BufferRegistry, OpenOrigin},
     cursor_motion,
     diff_changes::{self, DiffChangesState, ExpandDir, Landing, ScopeParse, take_down},
@@ -704,6 +704,9 @@ pub fn respawn_diff_changes_panes(stoat: &mut Stoat) {
 /// See also:
 /// - [`open_changes_view`], which opens on a landing the caller gives.
 pub(super) fn open_diff_changes(stoat: &mut Stoat) -> UpdateEffect {
+    // Before the landing reads the cursor, so its row is a row of the text the
+    // stack shows. The open's own re-read then finds no file moved.
+    auto_reload::reload_clean_buffers(stoat);
     let landing = editor_landing(stoat);
     open_changes_view(stoat, landing)
 }
@@ -721,12 +724,17 @@ pub(super) fn open_diff_changes(stoat: &mut Stoat) -> UpdateEffect {
 /// An open re-reads the git state. It stales every diff map and the repository
 /// tally, since a commit or a write that no watcher event reported otherwise
 /// leaves the stack on the tree before it.
+///
+/// An open also re-reads each open buffer with no unsaved edits whose file
+/// moved on disk, since an excerpt diffs its buffer's text and not the file's.
+/// A buffer with unsaved edits keeps them.
 pub(super) fn open_changes_view(stoat: &mut Stoat, landing: Option<Landing>) -> UpdateEffect {
     // Before the landing's map is wanted below, so that want reads fresh blobs
-    // rather than landing superseded and diffing a second time.
+    // and fresh text rather than landing superseded and diffing a second time.
     let ws = stoat.active_workspace_mut();
     ws.invalidate_all_diffs();
     ws.diff_warmed = false;
+    auto_reload::reload_clean_buffers(stoat);
 
     let (covered, covered_diff) = {
         let ws = stoat.active_workspace();
