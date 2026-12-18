@@ -3926,12 +3926,14 @@ impl Stoat {
         }
     }
 
-    /// The layout `window` shows in the active workspace, seated or parked.
+    /// The layout `window` shows in the shown session, seated or parked.
     ///
     /// Serves [`Self::pane_numbers`] and [`Self::focus_pane`], which reach
-    /// every window without seating one.
+    /// every window without seating one. Inside [`Self::in_global`] the shown
+    /// session is not the active workspace, and the holder's columns are no
+    /// session layouts.
     fn window_tree(&self, window: &Window) -> Option<&PaneTree> {
-        self.active_workspace().layout_tree(&window.slot())
+        self.workspaces[self.shown_workspace()].layout_tree(&window.slot())
     }
 
     /// Every session pane a Pane Number reaches, in number order, so position
@@ -3940,8 +3942,9 @@ impl Stoat {
     /// The windows come in Window order, each with its split panes in layout
     /// order and then its floats. The main window counts its active tab only,
     /// as a digit reaches only what is on screen. The answer is the same
-    /// whichever window is seated. A window never seated in the active
-    /// workspace has no layout there and adds nothing.
+    /// whichever window is seated, and inside [`Self::in_global`]. A window
+    /// never seated in the shown session has no layout there and adds nothing.
+    /// A Global Pane is no session pane and takes no number.
     pub fn pane_numbers(&self) -> Vec<PaneRef> {
         self.windows
             .iter()

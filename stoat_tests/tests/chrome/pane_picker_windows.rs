@@ -8,7 +8,7 @@ use stoat::{
     window::{MAIN_WINDOW, MAIN_WINDOW_NAME, PaneRef, WindowId},
 };
 use stoat_action::{FocusPane, NewTab};
-use stoatty_protocol::command::{self, Command, WindowFocusCommand};
+use stoatty_protocol::command::{self, Command, PopoverCommand, WindowFocusCommand};
 use tokio::sync::mpsc::{self, UnboundedReceiver};
 
 /// The Pane Numbers read the same under either window's seat, main's three
@@ -270,6 +270,85 @@ fn the_picker_opened_from_a_global_pane_badges_every_session_pane() {
     assert_eq!(painted_digits(&mut h, [MAIN_WINDOW]), [vec!["1", "2"]]);
 }
 
+/// A Global Pane in `dash` leaves the Pane Numbers as they were, and they read
+/// the same inside the holder scope.
+#[test]
+fn a_global_pane_takes_no_pane_number() {
+    let (mut h, _, [_, dash]) = three_windows();
+    let recorded = h.stoat.pane_numbers();
+    pin_a_global_label(&mut h, dash.window);
+
+    let numbers = h.stoat.pane_numbers();
+    let in_scope = h.stoat.in_window(dash.window, |stoat| {
+        stoat.in_global(|stoat| stoat.pane_numbers().len())
+    });
+    assert_eq!(
+        (
+            numbers == recorded,
+            numbers.len(),
+            numbers.get(4).copied(),
+            in_scope
+        ),
+        (true, 5, Some(dash), Some(5)),
+    );
+}
+
+/// The picker badges `dash`'s session pane with its number 5 and paints no
+/// badge over `dash`'s global column.
+#[test]
+fn the_pane_picker_badges_the_third_window_s_session_pane_and_not_its_global_pane() {
+    let (mut h, _, [_, dash]) = three_windows();
+    pin_a_global_label(&mut h, dash.window);
+    let column = h
+        .stoat
+        .in_window(dash.window, |stoat| stoat.global_column_rect())
+        .expect("dash shows its column");
+
+    h.type_keys("space a e");
+    let badges = painted_popovers(&mut h, dash.window);
+
+    assert_eq!(
+        (
+            badges
+                .iter()
+                .map(|badge| badge.content.as_str())
+                .collect::<Vec<_>>(),
+            badges
+                .iter()
+                .any(|badge| badge.left < column.right() && badge.left + badge.width > column.x),
+        ),
+        (vec!["5"], false),
+    );
+}
+
+/// The number of `dash`'s session pane focuses it with a Global Pane beside
+/// it, and the number after it reaches no pane.
+#[test]
+fn focus_pane_never_lands_on_a_global_pane() {
+    let (mut h, _, [_, dash]) = three_windows();
+    pin_a_global_label(&mut h, dash.window);
+    let focus = |h: &TestHarness| {
+        (
+            h.stoat.windows.focused,
+            h.stoat.active_workspace().panes.focus(),
+            h.stoat.global_focus,
+        )
+    };
+
+    dispatch(&mut h.stoat, &FocusPane { index: 5 });
+    let fifth = focus(&h);
+    dispatch(&mut h.stoat, &FocusPane { index: 6 });
+
+    assert_eq!(
+        (fifth, focus(&h), h.stoat.pending_message.as_deref()),
+        (
+            (dash.window, dash.pane, false),
+            (dash.window, dash.pane, false),
+            Some("no pane 6"),
+        ),
+    );
+}
+
 /// The tenth Pane Number reads 0, and the eleventh and twelfth panes get no
 /// badge. `left` is 1000 columns wide, so each of its eight panes keeps room
 /// for a badge however a split shares the width.
@@ -377,15 +456,30 @@ fn badge_sets(h: &mut TestHarness, windows: [WindowId; 3]) -> [Vec<(char, PaneId
 /// The text of each popover that each of `windows` sends when it paints.
 fn painted_digits<const N: usize>(h: &mut TestHarness, windows: [WindowId; N]) -> [Vec<String>; N] {
     windows.map(|window| {
-        h.stoat.in_window(window, |stoat| {
-            stoat.render();
-            command::decode_stream(&stoat.surface.apc_scene.all_bytes())
-                .into_iter()
-                .filter_map(|sent| match sent {
-                    Command::Popover(popover) => Some(popover.content),
-                    _ => None,
-                })
-                .collect()
-        })
+        painted_popovers(h, window)
+            .into_iter()
+            .map(|popover| popover.content)
+            .collect()
     })
+}
+
+/// The popovers `window` sends when it paints.
+fn painted_popovers(h: &mut TestHarness, window: WindowId) -> Vec<PopoverCommand> {
+    h.stoat.in_window(window, |stoat| {
+        stoat.render();
+        command::decode_stream(&stoat.surface.apc_scene.all_bytes())
+            .into_iter()
+            .filter_map(|sent| match sent {
+                Command::Popover(popover) => Some(popover),
+                _ => None,
+            })
+            .collect()
+    })
+}
+
+/// Pin a Global Label in `window`'s column.
+fn pin_a_global_label(h: &mut TestHarness, window: WindowId) {
+    h.stoat
+        .add_global_pane(window, View::Label("pinned".into()))
+        .expect("the window is open");
 }
