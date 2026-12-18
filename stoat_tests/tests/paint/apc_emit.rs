@@ -2117,6 +2117,24 @@ fn the_diagnostic_popover_heads_its_message_with_its_name_and_severity() {
     );
 }
 
+/// A language server's message rides in the popover's streamed content, so a
+/// control char in it goes out as its picture.
+#[test]
+fn a_control_char_in_a_diagnostic_message_draws_as_its_picture() {
+    let (popover, _) = warning_popover(
+        None,
+        lsp_types::Diagnostic {
+            message: "a\u{1b}b".into(),
+            ..Default::default()
+        },
+    );
+
+    assert_eq!(
+        popover.content, "    warning\n  a\u{241b}b",
+        "the message should read its picture",
+    );
+}
+
 /// A theme without `ui.popover` keeps the box a shade darker than the editor
 /// with a border in the severity color. A line past the popover's width clips
 /// there, and a diagnostic with no source or code heads with its severity

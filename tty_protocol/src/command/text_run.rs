@@ -5,11 +5,8 @@
 //! does. The run can be smaller than the grid yet still line up with full-size
 //! rows, which is how a gutter draws small line numbers.
 
-use crate::frame;
-use std::{
-    borrow::Cow,
-    io::{self, Write},
-};
+use crate::{frame, plain};
+use std::io::{self, Write};
 
 /// The bit of a run's flags byte that draws its glyphs in the bold face.
 const BOLD: u8 = 1;
@@ -146,35 +143,8 @@ pub fn encode_text_run_scope<S>(
     frame::end(out);
     let start = out.len();
     text(out);
-    picture_tail(out, start);
+    plain::picture_tail(out, start, None);
     encode_text_run_end_into(out);
-}
-
-/// Rewrite the bytes of `out` from `start` on, a run's streamed text, so each
-/// control char reads as its picture and bytes that are not UTF-8 as U+FFFD.
-fn picture_tail(out: &mut Vec<u8>, start: usize) {
-    let pictured: String = match String::from_utf8_lossy(&out[start..]) {
-        Cow::Borrowed(text) if !text.contains(char::is_control) => return,
-        text => text.chars().map(picture).collect(),
-    };
-    out.truncate(start);
-    out.extend_from_slice(pictured.as_bytes());
-}
-
-/// The char a run's text shows for `c`, a control char's picture and any other
-/// char as it is.
-///
-/// A C0 control and DEL take theirs from the Control Pictures block. A C1
-/// control has none, so it takes U+FFFD. The cell writers draw with the same
-/// mapping, `stoat_kit::shape::picture`. Kit depends on nothing in the editor
-/// and this crate on nothing else in the workspace, so each holds a copy.
-fn picture(c: char) -> char {
-    match c {
-        '\0'..='\u{1f}' => char::from_u32(0x2400 + u32::from(c)).unwrap_or('\u{fffd}'),
-        '\u{7f}' => '\u{2421}',
-        '\u{80}'..='\u{9f}' => '\u{fffd}',
-        c => c,
-    }
 }
 
 /// The flags byte of a run, or of a batch's shared style, with the bit of each
@@ -329,7 +299,7 @@ fn pictured_len(text: &str) -> usize {
     let growth: usize = text
         .chars()
         .filter(|c| c.is_control())
-        .map(|c| picture(c).len_utf8() - c.len_utf8())
+        .map(|c| plain::picture(c).len_utf8() - c.len_utf8())
         .sum();
     text.len() + growth
 }
@@ -340,7 +310,7 @@ fn write_pictured(w: &mut dyn Write, text: &str) -> io::Result<()> {
     let mut clean = 0;
     for (at, c) in text.char_indices().filter(|(_, c)| c.is_control()) {
         w.write_all(&bytes[clean..at])?;
-        w.write_all(picture(c).encode_utf8(&mut [0; 4]).as_bytes())?;
+        w.write_all(plain::picture(c).encode_utf8(&mut [0; 4]).as_bytes())?;
         clean = at + c.len_utf8();
     }
     w.write_all(&bytes[clean..])
@@ -421,15 +391,17 @@ mod tests {
     }
 
     /// A control char streams as its picture, since a raw `ESC` would cut the
-    /// terminal's capture short.
+    /// terminal's capture short. A run is one line, so its line feed does too.
     #[test]
     fn a_control_char_in_a_run_streams_as_its_picture() {
         assert_eq!(
             decode_stream(&encode_text_run(&run_of(
-                "a\u{1b}b\u{7}c\u{7f}d\u{9b}e".to_string()
+                "a\u{1b}b\u{7}c\u{7f}d\u{9b}e\nf".to_string()
             ))),
             vec![
-                Command::TextRun(run_of("a\u{241b}b\u{2407}c\u{2421}d\u{fffd}e".to_string())),
+                Command::TextRun(run_of(
+                    "a\u{241b}b\u{2407}c\u{2421}d\u{fffd}e\u{240a}f".to_string()
+                )),
                 Command::TextRunEnd,
             ],
             "each control char should stream as its picture",

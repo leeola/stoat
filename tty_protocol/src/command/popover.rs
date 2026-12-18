@@ -3,7 +3,7 @@
 //! Its content streams between the open and close markers rather than riding in
 //! the head, so a line of text longer than one argument still arrives whole.
 
-use crate::frame;
+use crate::{frame, plain};
 
 /// Draw a floating popover region above the grid.
 ///
@@ -145,11 +145,14 @@ pub fn encode_popover<S: AsRef<str>, P: AsRef<[PopoverSpan]>>(
 /// an emitter passes a slice of its own buffer rather than building an owned
 /// [`String`] per frame.
 ///
-/// The content must be plain text. Riding outside the APC wrapper is what frees
-/// it from the size cap and is also what makes it indistinguishable from
+/// The content goes out as plain text whatever it holds. Riding outside the APC
+/// wrapper frees it from the size cap and also makes it indistinguishable from
 /// terminal control bytes, so the terminal cuts the capture at the first `ESC`
-/// and keeps only what came before. An emitter that wants styled content sets
-/// the colors in the head fields rather than with escape sequences in the text.
+/// and keeps only what came before. Each control char but the `\n` between
+/// lines goes out as its picture instead, as a text run's does. One char stands
+/// for one, so each span covers the chars its emitter counted. An emitter that
+/// wants styled content sets the head's colors or the spans, since an escape
+/// sequence in the text draws as pictures.
 pub fn encode_popover_into<S: AsRef<str>, P: AsRef<[PopoverSpan]>>(
     out: &mut Vec<u8>,
     command: &PopoverCommand<S, P>,
@@ -173,9 +176,9 @@ pub fn encode_popover_into<S: AsRef<str>, P: AsRef<[PopoverSpan]>>(
 /// is unconstrained. Write `PopoverCommand<()>` with `content: ()` to say the
 /// closure supplies the text.
 ///
-/// The plain-text rule applies here too. The terminal cuts the capture at the
-/// first `ESC`, so `content` must write text and set its colors through the
-/// head fields.
+/// What `content` writes goes out as plain text too, each control char but `\n`
+/// as its picture and any bytes that are not UTF-8 as U+FFFD, so the closure
+/// cannot cut the capture either.
 pub fn encode_popover_scope<S, P: AsRef<[PopoverSpan]>>(
     out: &mut Vec<u8>,
     command: &PopoverCommand<S, P>,
@@ -221,7 +224,9 @@ pub fn encode_popover_scope<S, P: AsRef<[PopoverSpan]>>(
         Ok(())
     });
     frame::end(out);
+    let start = out.len();
     content(out);
+    plain::picture_tail(out, start, Some('\n'));
     encode_popover_end_into(out);
 }
 
@@ -301,7 +306,7 @@ fn decode_spans(tail: &[u8]) -> Vec<PopoverSpan> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::command::{Command, decode};
+    use crate::command::{Command, decode, decode_stream};
 
     #[test]
     fn popover_end_round_trips() {
@@ -461,5 +466,41 @@ mod tests {
 
         assert_eq!(decode_spans(&tail(1, &span)), [decoded], "a count of one");
         assert_eq!(decode_spans(&tail(3, &[7, 7])), [decoded], "a short tail");
+    }
+
+    /// A control char in the content streams as its picture, since a raw `ESC`
+    /// would cut the terminal's capture short. The line feed between two lines
+    /// streams as itself.
+    #[test]
+    fn a_control_char_in_the_content_streams_as_its_picture() {
+        assert_eq!(
+            decode_stream(&encode_popover(&popover_of("a\u{1b}b\nc\u{7f}\u{85}"))),
+            vec![
+                Command::Popover(popover_of("a\u{241b}b\nc\u{2421}\u{fffd}")),
+                Command::PopoverEnd,
+            ],
+            "each control char but the line feed should stream as its picture",
+        );
+    }
+
+    /// A popover holding `content`, for the tests of what its content goes out
+    /// as.
+    fn popover_of(content: &str) -> PopoverCommand {
+        PopoverCommand {
+            top: 0,
+            left: 0,
+            width: 8,
+            height: 4,
+            fill: [1, 2, 3],
+            border: [4, 5, 6],
+            content_fg: [7, 8, 9],
+            scale: 1,
+            offset: [0, 0],
+            bold: false,
+            chrome: PopoverChrome::CARD,
+            center: false,
+            content: content.to_owned(),
+            spans: Vec::new(),
+        }
     }
 }
