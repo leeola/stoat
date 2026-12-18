@@ -11,6 +11,8 @@ use crate::{
     app::Stoat,
     pane::{Axis, PaneId, PaneTree, View},
     pool_state::GLOBAL_PANE_INDEX_BASE,
+    term_session::TermId,
+    view_lifecycle::{self, EditorDisposal},
     window::{MAIN_WINDOW, WindowId},
     workspace::{LayoutSlot, Workspace, WorkspaceId},
 };
@@ -118,6 +120,95 @@ impl Stoat {
             layouts.remove(&name);
         }
         Some(view)
+    }
+
+    /// Move the running terminal `term` of workspace `from` into workspace
+    /// `to`, and answer its id there.
+    ///
+    /// The child and its PTY keep running, and what its reader reports reaches
+    /// the terminal where it lands, through [`Self::term_route`]. No pane is
+    /// touched, so the caller shows the answered id in a view. Answers `None`,
+    /// with nothing moved, when either workspace is gone or `from` holds no
+    /// such terminal.
+    ///
+    /// The child keeps the environment it was spawned with. Its
+    /// `STOAT_SESSION` and `STOAT_AGENT_SOCK` still name the session it was
+    /// spawned in, so a `stoat api` verb run in the shell acts on that session,
+    /// and fails once that session closes and its socket goes. Its
+    /// `STOAT_TERM_ID` stays right, since that token moves with the terminal.
+    pub fn move_term(
+        &mut self,
+        from: WorkspaceId,
+        term: TermId,
+        to: WorkspaceId,
+    ) -> Option<TermId> {
+        if !self.workspaces.contains_key(to) {
+            return None;
+        }
+        let origin = self.workspaces.get_mut(from)?;
+        let session = origin.terms.remove(term)?;
+        // The grid was reported for the pane the terminal leaves.
+        origin.term_pool_grids.remove(&term);
+
+        let moved = self.workspaces[to].terms.insert(session);
+        // A reader reports with the pair it was spawned with for as long as
+        // it runs, so a terminal that moved before keeps its first key.
+        let source = self
+            .term_routes
+            .iter()
+            .find(|(_, at)| **at == (from, term))
+            .map_or((from, term), |(source, _)| *source);
+        self.term_routes.insert(source, (to, moved));
+        Some(moved)
+    }
+
+    /// Where the terminal that a reader reports as `term` of `workspace` is
+    /// now.
+    ///
+    /// A terminal that never moved is where its reader says.
+    pub fn term_route(&self, workspace: WorkspaceId, term: TermId) -> (WorkspaceId, TermId) {
+        self.term_routes
+            .get(&(workspace, term))
+            .copied()
+            .unwrap_or((workspace, term))
+    }
+
+    /// Retire the Global terminal `term`, whose child exited, and answer
+    /// whether a Global Pane showed it.
+    ///
+    /// The pane that showed it goes, and with a window's last Global Pane the
+    /// window's column, rather than showing a scratch buffer as a session's
+    /// terminal pane does. The terminal's state goes whether or not a pane
+    /// showed it.
+    pub fn retire_global_terminal(&mut self, term: TermId) -> bool {
+        let Some(holder) = self.global_holder else {
+            return false;
+        };
+
+        let shown = self.workspaces[holder]
+            .window_layouts
+            .iter()
+            .find_map(|(name, tree)| {
+                tree.shown_pane_ids()
+                    .into_iter()
+                    .find(|&id| matches!(tree.pane(id).view, View::Terminal(t) if t == term))
+                    .map(|pane| (name.clone(), pane))
+            });
+        let removed = shown.is_some_and(|(name, pane)| {
+            self.windows
+                .by_name(&name)
+                .and_then(|window| self.remove_global_pane(window, pane))
+                .is_some()
+        });
+
+        let executor = self.executor.clone();
+        view_lifecycle::dispose_view(
+            &mut self.workspaces[holder],
+            &executor,
+            View::Terminal(term),
+            EditorDisposal::Remove,
+        );
+        removed
     }
 
     /// Runs `f` with the holder as the active workspace and the seated

@@ -1299,6 +1299,13 @@ pub struct Stoat {
     /// See also:
     /// - [`Self::pane_focus_here`] for which paint pass marks a pane focused.
     pub global_focus: bool,
+    /// Where a terminal that moved between workspaces is now, keyed by the
+    /// workspace and id its reader task reports with.
+    ///
+    /// See also:
+    /// - [`Self::move_term`], which records each move here.
+    /// - [`Self::term_route`] to resolve a reader's report.
+    pub term_routes: std::collections::HashMap<(WorkspaceId, TermId), (WorkspaceId, TermId)>,
     /// App-level badge tray for cross-workspace notifications. Badges here
     /// render regardless of which workspace is active, complementing each
     /// workspace's own [`Workspace::badges`]. The tray the badge lives in
@@ -2886,6 +2893,7 @@ impl Stoat {
             global_holder: None,
             global_scope: None,
             global_focus: false,
+            term_routes: std::collections::HashMap::new(),
             badges: BadgeTray::new(),
             pty_tx,
             pty_rx,

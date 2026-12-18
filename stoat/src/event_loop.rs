@@ -282,6 +282,12 @@ pub trait EventLoop {
     #[cfg(any(test, feature = "test-support"))]
     fn handle_queued_pty(&mut self) -> bool;
 
+    /// Apply a PTY reader's notification to the workspace that holds its
+    /// session.
+    ///
+    /// A terminal's report goes through [`Stoat::term_route`] first, since a
+    /// terminal that moved between workspaces keeps the reader it was spawned
+    /// with. The exit of a Global terminal takes its Global Pane.
     fn handle_pty_notification(&mut self, notif: PtyNotification) -> UpdateEffect;
 
     /// Drive the background work whose results feed the next paint: parse-job
@@ -2200,14 +2206,47 @@ impl EventLoop for Stoat {
     }
 
     fn handle_pty_notification(&mut self, notif: PtyNotification) -> UpdateEffect {
+        let notif = match notif {
+            PtyNotification::TermOutput {
+                workspace,
+                agent_id,
+                data,
+            } => {
+                let (workspace, agent_id) = self.term_route(workspace, agent_id);
+                PtyNotification::TermOutput {
+                    workspace,
+                    agent_id,
+                    data,
+                }
+            },
+            PtyNotification::TermExited { workspace, term_id } => {
+                let (workspace, term_id) = self.term_route(workspace, term_id);
+                self.term_routes.retain(|_, at| *at != (workspace, term_id));
+                PtyNotification::TermExited { workspace, term_id }
+            },
+            other => other,
+        };
+
         match notif {
             PtyNotification::SshOutput { data } => ssh_session::forward_output(self, data),
             PtyNotification::SshExited { exit_status } => ssh_session::finish(self, exit_status),
+            // The session arm closes or restores a pane of a session layout,
+            // and a Global Pane lives in no session.
+            PtyNotification::TermExited { workspace, term_id }
+                if Some(workspace) == self.global_holder =>
+            {
+                match self.retire_global_terminal(term_id) {
+                    true => UpdateEffect::Redraw,
+                    false => UpdateEffect::None,
+                }
+            },
             PtyNotification::CmdOutput { workspace, .. }
             | PtyNotification::CmdExited { workspace, .. }
             | PtyNotification::TermOutput { workspace, .. }
             | PtyNotification::TermExited { workspace, .. } => {
-                let on_screen = workspace == self.active_workspace;
+                // The holder's panes show in whichever session is shown.
+                let on_screen =
+                    workspace == self.active_workspace || Some(workspace) == self.global_holder;
                 self.in_workspace(workspace, |stoat| {
                     handle_session_notification(stoat, notif, on_screen)
                 })

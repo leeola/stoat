@@ -1,13 +1,15 @@
-use std::sync::Arc;
+use std::{collections::HashMap, sync::Arc};
 use stoat::{
+    EventLoop,
     action_handlers::terminal::{respawn_terminal_panes, show_terminal},
     app::{Stoat, UpdateEffect},
     file_finder::OpenIntent,
     pane::{DockVisibility, View},
+    run::PtyNotification,
     term_session::TermId,
     test_fixture::{action_handlers_terminal::args, fake_term_session, with_extended_windows},
     window::{MAIN_WINDOW, MAIN_WINDOW_NAME},
-    workspace::LayoutSlot,
+    workspace::{LayoutSlot, WorkspaceId},
 };
 use stoat_action::SplitNewRight;
 
@@ -362,6 +364,197 @@ fn a_moved_terminal_is_fitted_to_its_window() {
         ),
         (None, (usize::from(area.height), usize::from(area.width))),
     );
+}
+
+/// A terminal moved to another workspace keeps its session and drops the pool
+/// grid its pane reported, and what its reader reports under the workspace it
+/// left lands where it went.
+#[test]
+fn a_moved_terminal_keeps_its_session_and_its_output_follows_it() {
+    let mut h = stoat::test_harness::TestHarness::with_size(80, 24);
+    let (session_id, term, token) = a_session_terminal(&mut h);
+    h.stoat.workspaces[session_id]
+        .term_pool_grids
+        .insert(term, (5, 9));
+    let holder = h.stoat.ensure_global_holder();
+    let moved = h
+        .stoat
+        .move_term(session_id, term, holder)
+        .expect("the terminal should move");
+
+    h.stoat
+        .pty_tx
+        .try_send(PtyNotification::TermOutput {
+            workspace: session_id,
+            agent_id: term,
+            data: b"hi".to_vec(),
+        })
+        .expect("the channel should have room");
+    h.settle();
+
+    let origin = &h.stoat.workspaces[session_id];
+    let landed = &h.stoat.workspaces[holder].terms[moved];
+    let start: String = landed
+        .term
+        .row(0)
+        .iter()
+        .take(2)
+        .map(|cell| cell.ch)
+        .collect();
+    assert_eq!(
+        (
+            (origin.terms.len(), origin.term_pool_grids.len()),
+            landed.token == token,
+            start,
+            h.stoat.term_route(session_id, term),
+        ),
+        ((0, 0), true, "hi".to_owned(), (holder, moved)),
+        "the terminal should keep its session and take its reader's output where it went",
+    );
+}
+
+/// The holder's panes show in whichever session is shown, so output of a
+/// terminal that a Global Pane shows marks the frame dirty.
+#[test]
+fn output_of_a_global_terminal_marks_the_frame_dirty() {
+    let mut h = stoat::test_harness::TestHarness::with_size(80, 24);
+    let (session_id, term, _, moved) = a_terminal_in_the_holder(&mut h);
+    h.stoat
+        .add_global_pane(MAIN_WINDOW, View::Terminal(moved))
+        .expect("the main window should be open");
+
+    let effect = h
+        .stoat
+        .handle_pty_notification(PtyNotification::TermOutput {
+            workspace: session_id,
+            agent_id: term,
+            data: b"hi".to_vec(),
+        });
+
+    assert_eq!(
+        (effect, h.stoat.pty_dirty),
+        (UpdateEffect::None, true),
+        "output that a Global Pane shows should mark the frame dirty",
+    );
+}
+
+/// A terminal moved away and back keeps one route, from the pair its reader
+/// was spawned with to where the terminal is now.
+#[test]
+fn a_terminal_moved_twice_is_still_routed_from_its_first_home() {
+    let mut h = stoat::test_harness::TestHarness::with_size(80, 24);
+    let (session_id, term, _) = a_session_terminal(&mut h);
+    let holder = h.stoat.ensure_global_holder();
+    let moved = h
+        .stoat
+        .move_term(session_id, term, holder)
+        .expect("the terminal should move");
+    let back = h
+        .stoat
+        .move_term(holder, moved, session_id)
+        .expect("the terminal should move back");
+
+    assert_eq!(
+        h.stoat.term_routes,
+        HashMap::from([((session_id, term), (session_id, back))]),
+        "the route should run from the reader's pair to where the terminal is",
+    );
+}
+
+/// A move to a workspace that is gone moves nothing.
+#[test]
+fn a_terminal_moved_to_a_closed_workspace_stays_put() {
+    let mut h = stoat::test_harness::TestHarness::with_size(80, 24);
+    let (session_id, term, _) = a_session_terminal(&mut h);
+
+    let moved = h.stoat.move_term(session_id, term, WorkspaceId::default());
+
+    assert_eq!(
+        (
+            moved,
+            h.stoat.workspaces[session_id].terms.contains_key(term),
+            h.stoat.term_routes.len(),
+        ),
+        (None, true, 0),
+        "a move to a closed workspace should leave the terminal where it is",
+    );
+}
+
+/// A Global terminal whose child exits takes its Global Pane, and with the
+/// window's last one the window's column, and leaves the session's panes.
+#[test]
+fn a_global_terminal_that_exits_takes_its_pane_and_its_column() {
+    let mut h = stoat::test_harness::TestHarness::with_size(80, 24);
+    let (session_id, term, holder, moved) = a_terminal_in_the_holder(&mut h);
+    h.stoat
+        .add_global_pane(MAIN_WINDOW, View::Terminal(moved))
+        .expect("the main window should be open");
+    let panes = h.stoat.workspaces[session_id].panes.split_pane_ids().len();
+
+    let effect = h
+        .stoat
+        .handle_pty_notification(PtyNotification::TermExited {
+            workspace: session_id,
+            term_id: term,
+        });
+
+    assert_eq!(
+        (
+            effect,
+            h.stoat.global_column(MAIN_WINDOW).is_none(),
+            h.stoat.workspaces[holder].terms.len(),
+            h.stoat.term_routes.len(),
+            h.stoat.workspaces[session_id].panes.split_pane_ids().len(),
+        ),
+        (UpdateEffect::Redraw, true, 0, 0, panes),
+        "the exit should repaint without the Global Pane, its column and the terminal, and leave the session's panes",
+    );
+}
+
+/// A Global terminal that no Global Pane shows goes when its child exits,
+/// and nothing on screen changes.
+#[test]
+fn a_global_terminal_no_pane_shows_goes_without_a_repaint_when_it_exits() {
+    let mut h = stoat::test_harness::TestHarness::with_size(80, 24);
+    let (session_id, term, holder, _) = a_terminal_in_the_holder(&mut h);
+
+    let effect = h
+        .stoat
+        .handle_pty_notification(PtyNotification::TermExited {
+            workspace: session_id,
+            term_id: term,
+        });
+
+    assert_eq!(
+        (effect, h.stoat.workspaces[holder].terms.len()),
+        (UpdateEffect::None, 0),
+        "the exit of a terminal no pane shows should drop it without a repaint",
+    );
+}
+
+/// A live terminal of the active session that no pane shows, with the
+/// session's id and the token its child was spawned with.
+fn a_session_terminal(h: &mut stoat::test_harness::TestHarness) -> (WorkspaceId, TermId, u64) {
+    let (session, _) = fake_term_session(24, 80);
+    let token = session.token;
+    let workspace = h.stoat.active_workspace;
+    let term = h.stoat.workspaces[workspace].terms.insert(session);
+    (workspace, term, token)
+}
+
+/// A live terminal spawned in the active session and held by the holder of
+/// Global Panes, as the session's id, the id its reader reports with, the
+/// holder's id, and the terminal's id in the holder.
+fn a_terminal_in_the_holder(
+    h: &mut stoat::test_harness::TestHarness,
+) -> (WorkspaceId, TermId, WorkspaceId, TermId) {
+    let (session_id, term, _) = a_session_terminal(h);
+    let holder = h.stoat.ensure_global_holder();
+    let moved = h
+        .stoat
+        .move_term(session_id, term, holder)
+        .expect("the terminal should move");
+    (session_id, term, holder, moved)
 }
 
 #[test]
