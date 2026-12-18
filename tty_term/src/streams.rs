@@ -323,11 +323,9 @@ fn forwarded(window: u32, event: TermEvent) -> Option<TermEvent> {
         | TermEvent::ClipboardStore(_)
         | TermEvent::Notification { .. }
         | TermEvent::FontStep(_) => Some(event),
-        // An empty title leaves the window with no name, so it returns the
-        // window to its default as a reset does.
         TermEvent::Title(title) => Some(TermEvent::WindowTitle {
             window,
-            title: Some(title).filter(|title| !title.is_empty()),
+            title: Some(title),
         }),
         TermEvent::ResetTitle => Some(TermEvent::WindowTitle {
             window,

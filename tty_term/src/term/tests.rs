@@ -686,6 +686,23 @@ fn surfaces_title_event() {
     );
 }
 
+/// An empty title raises a reset, for OSC 0 and OSC 2 alike, as a pop of an
+/// entry pushed before any title was set does.
+#[test]
+fn an_empty_title_surfaces_a_reset() {
+    let mut terminal = Terminal::new(4, 8, Theme::default());
+
+    terminal.advance(b"\x1b]0;t\x07\x1b]0;\x07\x1b]2;\x07");
+    assert_eq!(
+        terminal.take_events(),
+        vec![
+            TermEvent::Title("t".into()),
+            TermEvent::ResetTitle,
+            TermEvent::ResetTitle,
+        ],
+    );
+}
+
 #[test]
 fn surfaces_bell_event() {
     let mut terminal = Terminal::new(4, 8, Theme::default());
@@ -708,7 +725,8 @@ fn surfaces_clipboard_store_event() {
 
 /// The parser's OSC buffer keeps its capacity for the session, so a title no
 /// program would send must not reach it. The code and its `;` still do,
-/// which the parser reads as one empty argument.
+/// which the parser reads as one empty argument, so the title reads as a
+/// reset.
 #[test]
 fn an_oversize_title_reaches_the_parser_empty() {
     let mut terminal = Terminal::new(4, 8, Theme::default());
@@ -718,14 +736,12 @@ fn an_oversize_title_reaches_the_parser_empty() {
     seq.push(0x07);
     terminal.advance(&seq);
 
-    assert_eq!(
-        terminal.take_events(),
-        vec![TermEvent::Title(String::new())]
-    );
+    assert_eq!(terminal.take_events(), vec![TermEvent::ResetTitle]);
 }
 
 /// An `ESC` right after a CSI introducer starts a new escape for the parser,
-/// so the title behind it is an OSC there and has to meet the same cap.
+/// so the title behind it is an OSC there and has to meet the same cap, and
+/// reads as a reset when cut.
 #[test]
 fn an_oversize_title_after_a_csi_introducer_reaches_the_parser_empty() {
     let mut terminal = Terminal::new(4, 8, Theme::default());
@@ -735,14 +751,12 @@ fn an_oversize_title_after_a_csi_introducer_reaches_the_parser_empty() {
     seq.push(0x07);
     terminal.advance(&seq);
 
-    assert_eq!(
-        terminal.take_events(),
-        vec![TermEvent::Title(String::new())]
-    );
+    assert_eq!(terminal.take_events(), vec![TermEvent::ResetTitle]);
 }
 
 /// The parser ends an OSC on a cancel as well, then prints what follows. A
-/// cut past the cancel takes that text with it.
+/// cut past the cancel takes that text with it. The cut title reads as a
+/// reset.
 #[test]
 fn a_cancel_ends_an_oversize_titles_cut_and_the_text_after_prints() {
     let mut terminal = Terminal::new(4, 8, Theme::default());
@@ -750,10 +764,7 @@ fn a_cancel_ends_an_oversize_titles_cut_and_the_text_after_prints() {
 
     terminal.advance(b"\x1b]0;oversized\x18printed");
 
-    assert_eq!(
-        terminal.take_events(),
-        vec![TermEvent::Title(String::new())]
-    );
+    assert_eq!(terminal.take_events(), vec![TermEvent::ResetTitle]);
     let mut grid = Grid::new(4, 8);
     terminal.project(&mut grid);
     let row: String = grid.row(0).iter().map(|cell| cell.ch).collect();

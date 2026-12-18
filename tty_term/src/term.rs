@@ -941,9 +941,13 @@ pub enum CursorShape {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TermEvent {
     /// Set the window title (OSC 0 / OSC 2, or a restored entry from the title
-    /// stack).
+    /// stack). The title is never empty, since an empty one raises
+    /// [`TermEvent::ResetTitle`].
     Title(String),
-    /// Reset the window title to its default (OSC with an empty title).
+    /// Reset the window title to its default.
+    ///
+    /// An empty OSC 0 or OSC 2 title raises it, as does a pop of a title-stack
+    /// entry pushed before any title was set.
     ResetTitle,
     /// Ring the bell (BEL).
     Bell,
@@ -1887,11 +1891,15 @@ impl Terminal {
     /// [`TermEvent`]s, appending them to [`Self::pending_events`].
     ///
     /// Title, reset-title, bell, and clipboard-store events become
-    /// [`TermEvent`]s. Color and text-area-size queries are answered in place
-    /// by pushing the formatter's reply into the response bytes.
+    /// [`TermEvent`]s, an empty title a reset. Color and text-area-size queries
+    /// are answered in place by pushing the formatter's reply into the response
+    /// bytes.
     fn drain_listener_events(&mut self) {
         for event in self.responses.take_events() {
             match event {
+                Event::Title(title) if title.is_empty() => {
+                    self.pending_events.push(TermEvent::ResetTitle)
+                },
                 Event::Title(title) => self.pending_events.push(TermEvent::Title(title)),
                 Event::ResetTitle => self.pending_events.push(TermEvent::ResetTitle),
                 Event::Bell => self.pending_events.push(TermEvent::Bell),

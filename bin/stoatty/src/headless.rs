@@ -1368,6 +1368,23 @@ mod tests {
         assert_eq!(session.window_title(2), Some("second".to_owned()));
     }
 
+    /// An empty title returns the primary to the default title, as an empty
+    /// title inside a span returns its window to the title its `window_open`
+    /// gave.
+    #[test]
+    fn an_empty_title_returns_the_primary_to_the_default() {
+        let dir = tempfile::tempdir().expect("a scratch working directory");
+        let mut session = spawn(shell_scene(
+            "printf '\\033]0;outer\\007\\033]0;\\007x'; sleep 60",
+            dir.path(),
+        ));
+
+        session
+            .wait_settled(Duration::from_millis(100), Duration::from_secs(10))
+            .expect("the screen comes to rest");
+        assert_eq!(session.title(), "stoatty");
+    }
+
     /// A span paints the window it is for, and the bytes after it paint the
     /// primary.
     ///
