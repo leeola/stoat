@@ -4719,10 +4719,14 @@ pub fn engine_type<'a>(table: &'a TableState, column: &Column) -> Option<&'a str
 /// whose name only starts the path's first name, such as `cust`, takes no
 /// mark.
 pub fn header_marks(chips: &[Chip], name: &str) -> HeaderMarks {
+    // A column of one key, such as text, takes backticks in a path whose next key
+    // would make the two spell a function, as in `text`.lower.
+    let quoted = (!name.contains('.')).then(|| format!("`{name}`"));
     let runs_through = |column: &str| {
-        column
-            .strip_prefix(name)
-            .is_some_and(|rest| rest.is_empty() || rest.starts_with(['.', '[']))
+        iter::once(name)
+            .chain(quoted.as_deref())
+            .filter_map(|name| column.strip_prefix(name))
+            .any(|rest| rest.is_empty() || rest.starts_with(['.', '[']))
     };
     let marks =
         |chip: &&Chip, kind| chip.kind == kind && chip.column.as_deref().is_some_and(runs_through);
@@ -7476,19 +7480,32 @@ mod tests {
 
     /// A chip on a path inside a column marks the column the path runs
     /// through, and a column whose name only starts the path's first name
-    /// takes no mark.
+    /// takes no mark. The key after a column's can put it in backticks, as
+    /// `lower` does `text`, and a flat key that holds a `.` is another column.
     #[test]
     fn a_chip_on_a_path_marks_the_column_it_runs_through() {
-        let text =
-            "filter customer.tier == \"gold\" | sort {-meta.total} | filter customer_id == 1";
+        let text = "filter customer.tier == \"gold\" | sort {-meta.total} \
+                    | filter customer_id == 1 && `text`.lower == \"a\" && `a.b` == 1";
         let chips = chip::chips(text, &parser::parse(text).node);
         let marks = |filtered, sorted| HeaderMarks { filtered, sorted };
 
         assert_eq!(
-            ["customer", "meta", "customer_id", "cust"].map(|name| header_marks(&chips, name)),
+            [
+                "customer",
+                "meta",
+                "customer_id",
+                "cust",
+                "text",
+                "`a.b`",
+                "a.b"
+            ]
+            .map(|name| header_marks(&chips, name)),
             [
                 marks(true, None),
                 marks(false, Some('\u{25bc}')),
+                marks(true, None),
+                marks(false, None),
+                marks(true, None),
                 marks(true, None),
                 marks(false, None),
             ],

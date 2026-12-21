@@ -1479,8 +1479,8 @@ mod tests {
     /// of keys, once however many chips test it. The grounds come in the order
     /// of the text, though the sort shows `$[2]` first. A value that spans
     /// lines grounds its part of each line. A key that Kit reads only in
-    /// backticks, such as a function's name, grounds as any other does, and a
-    /// path through a list's element grounds nothing.
+    /// backticks or through `this`, such as a function's name, grounds as any
+    /// other does, and a path through a list's element grounds nothing.
     #[test]
     fn a_filter_chip_grounds_the_value_it_tests() {
         let grounds = |text, query, records: &[usize]| layer(text, query, records).1;
@@ -1502,6 +1502,7 @@ mod tests {
                 grounds(ORDERS_JSON, "filter customer.tier == \"gold\"", &[2]),
                 grounds(tags, "filter has tags \"a\"", &[0]),
                 grounds(odd, quoted, &[0]),
+                grounds(odd, "filter this.count == 1", &[0]),
                 grounds(tags, "filter tags[0] == \"a\"", &[0]),
             ],
             [
@@ -1512,6 +1513,7 @@ mod tests {
                 [14..15, 31..32, 52..53]
                     .map(|value| (value, NoteKind::Tested))
                     .to_vec(),
+                vec![(14..15, NoteKind::Tested)],
                 Vec::new(),
             ],
         );

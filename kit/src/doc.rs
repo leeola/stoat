@@ -18,7 +18,7 @@ use crate::{
         problem::{Level, Problem},
         token::{Token, TokenKind},
     },
-    shape::{self, RESERVED},
+    shape,
     temporal::Temporal,
     value::{Kind, Scalar},
 };
@@ -1405,7 +1405,6 @@ impl NodeRef {
         }
 
         let second = steps.get(1).and_then(|&id| self.key_of(id));
-        let reserved = |key| RESERVED.contains(&key) || shape::spells_function(key, second);
 
         let mut path = String::new();
         for (at, &id) in steps.iter().enumerate() {
@@ -1414,7 +1413,7 @@ impl NodeRef {
                     if at > 0 {
                         path.push('.');
                     }
-                    if is_name(key) && !(at == 0 && reserved(key)) {
+                    if is_name(key) && !(at == 0 && shape::is_reserved(key, second)) {
                         path.push_str(key);
                     } else {
                         path.push('`');

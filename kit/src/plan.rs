@@ -11,6 +11,7 @@ use crate::syntax::parser;
 use crate::{
     diag::{Code, Diagnostic, Severity},
     edit::TextEdit,
+    shape,
     source::{Catalog, Relation, SourceError, SourceName, SourceOption},
     span::Span,
     syntax::ast::{
@@ -1653,6 +1654,7 @@ fn take_bounds(expr: &ast::Expr) -> Option<(u64, u64)> {
 /// The name of the field that `item` gives, which is its own name, or its value
 /// as written when it has none.
 ///
+/// A path has the name of the column it reads, so `this.count` gives `count`.
 /// Backticks spell a key and are no part of it, so a path of one name gives the
 /// bare key, such as `unit price`. A longer path keeps its text.
 fn field_name(item: &Item) -> Arc<str> {
@@ -1662,7 +1664,8 @@ fn field_name(item: &Item) -> Arc<str> {
         (None, _) => return Arc::from(item.value.to_string()),
     };
 
-    lone_key(path).map_or_else(|| Arc::from(path.to_string()), Arc::from)
+    let path = shape::column_path(path);
+    lone_key(&path).map_or_else(|| Arc::from(path.to_string()), Arc::from)
 }
 
 /// Sets the bound `option` gives an `at` step, or says why it gives none.
@@ -2743,7 +2746,7 @@ mod tests {
 
     /// A select's fields replace a row's and a derive's follow them, an `at`
     /// leaves none, and every other step keeps them. A nested source gives its
-    /// fields first.
+    /// fields first. A field read through `this` has its bare name.
     #[test]
     fn a_plan_gives_its_rows_fields() {
         let source: Vec<Arc<str>> = ["a", "b"].map(Arc::from).to_vec();
@@ -2762,6 +2765,7 @@ mod tests {
                 fields("derive {c = qty}"),
                 fields("select {b, n = qty}\nderive {m = n}"),
                 fields("select {`odd key`, `net price` = qty, `odd key`.x}"),
+                fields("select {this.a, this.`odd key`, m = this.b}"),
                 fields("at items\nderive {c = qty}"),
                 fields("flatten items"),
                 fields("aggregate {n = count this}"),
@@ -2777,6 +2781,7 @@ mod tests {
                 vec!["a", "b", "c"],
                 vec!["b", "n", "m"],
                 vec!["odd key", "net price", "`odd key`.x"],
+                vec!["a", "odd key", "m"],
                 vec!["c"],
                 vec!["a", "b"],
                 vec!["n"],

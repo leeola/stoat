@@ -10,6 +10,7 @@ use crate::{
     doc::{Doc, Form, Format, NodeId, NodeRef},
     reference,
     source::{DocRelation, Relation, Row},
+    syntax::ast::{self, SegmentKind},
     value::{Kind, Scalar, Value},
 };
 use std::{
@@ -53,7 +54,7 @@ const KINDS: [Kind; 10] = [
 /// The words that read as something other than a field at the start of a
 /// path, which a column name or a record path therefore puts in backticks
 /// there, as it does the built-in functions that [`spells_function`] finds.
-pub(crate) const RESERVED: [&str; 5] = ["true", "false", "null", "this", "in"];
+const RESERVED: [&str; 5] = ["true", "false", "null", "this", "in"];
 
 /// 2^53, past which a double cannot hold every integer, so a reader that
 /// keeps numbers as doubles rounds some of them.
@@ -1150,8 +1151,7 @@ pub fn name(path: &[Arc<str>]) -> String {
         return "this".to_string();
     }
 
-    let reserved = RESERVED.contains(&&*path[0])
-        || spells_function(&path[0], path.get(1).map(|segment| &**segment));
+    let reserved = is_reserved(&path[0], path.get(1).map(|segment| &**segment));
 
     let mut name = String::new();
     for (index, segment) in path.iter().enumerate() {
@@ -1169,6 +1169,55 @@ pub fn name(path: &[Arc<str>]) -> String {
     name
 }
 
+/// `path` as the [`name`] of the column it reads spells it, so a column has one
+/// text however a query writes it.
+///
+/// A `this` before a field drops out, and a key stands in backticks only where
+/// the name needs them. A path to an element of a list record keeps its `this`,
+/// since a Kit path cannot start with a `[`.
+pub(crate) fn column_path(path: &ast::Path) -> ast::Path {
+    let all = path.segments.as_slice();
+    let segments = match all {
+        [this, field, ..] if this.kind == SegmentKind::This && key(field).is_some() => &all[1..],
+        _ => all,
+    };
+    let second = segments.get(1).and_then(key);
+
+    let segments = segments
+        .iter()
+        .enumerate()
+        .map(|(index, segment)| {
+            let mut segment = segment.clone();
+            if let SegmentKind::Field(ident) = &mut segment.kind {
+                ident.quoted =
+                    !is_plain(&ident.name) || (index == 0 && is_reserved(&ident.name, second));
+            }
+            segment
+        })
+        .collect();
+    ast::Path {
+        segments,
+        span: path.span,
+    }
+}
+
+/// The key of the field that `segment` selects, or `None` when it selects
+/// anything else.
+fn key(segment: &ast::Segment) -> Option<&str> {
+    match &segment.kind {
+        SegmentKind::Field(ident) => Some(&ident.name),
+        _ => None,
+    }
+}
+
+/// Whether a path that starts with the key `first`, then `second`, reads as
+/// something other than a field there, which puts `first` in backticks.
+///
+/// A literal, `this`, `in`, and a built-in function read so.
+pub(crate) fn is_reserved(first: &str, second: Option<&str>) -> bool {
+    RESERVED.contains(&first) || spells_function(first, second)
+}
+
 /// Whether Kit reads `segment` as a name without backticks, as it does
 /// `[A-Za-z_][A-Za-z0-9_]*`.
 pub(crate) fn is_plain(segment: &str) -> bool {
@@ -1184,7 +1233,7 @@ pub(crate) fn is_plain(segment: &str) -> bool {
 ///
 /// A name that spells a function always reads as the function, so the path of a
 /// field there puts `first` in backticks.
-pub(crate) fn spells_function(first: &str, second: Option<&str>) -> bool {
+fn spells_function(first: &str, second: Option<&str>) -> bool {
     reference::function(first).is_some()
         || second.is_some_and(|second| reference::function(&format!("{first}.{second}")).is_some())
 }
@@ -1804,9 +1853,9 @@ mod tests {
     use super::{
         Column, Ink, KINDS, KindCounts,
         PreviewRole::{self, Bool, Date, Key, Mark, Null, Number, Stored, Str},
-        PreviewRun, Profile, RowTag, TreeRoot, TreeRow, cell, cell_text, columns, columns_under,
-        doc_notes, header_columns, number_note, preview, profile, root_row, schema_note, size_note,
-        tree_child, tree_root, tree_rows, type_note,
+        PreviewRun, Profile, RowTag, TreeRoot, TreeRow, cell, cell_text, column_path, columns,
+        columns_under, doc_notes, header_columns, name, number_note, preview, profile, root_row,
+        schema_note, size_note, tree_child, tree_root, tree_rows, type_note,
     };
     use crate::{
         doc::{
@@ -2192,6 +2241,61 @@ mod tests {
             ],
         );
         assert_eq!(read, paths);
+    }
+
+    /// A field has one text however a query spells it, the name of its column. A
+    /// path to an element of a list record keeps its `this`, since no path starts
+    /// with a `[`.
+    #[test]
+    fn a_column_path_has_one_spelling() {
+        let spelled = |text: &str| match parser::parse_expr(text).node.kind {
+            ExprKind::Path(path) => column_path(&path).to_string(),
+            other => panic!("{text:?} reads as {other:?}"),
+        };
+
+        assert_eq!(
+            [
+                "this.qty",
+                "`qty`",
+                "this.count",
+                "this.text.lower",
+                "this.text.len",
+                "a.`in`",
+                "this[0]",
+                "this.items[0].`sku`",
+                "@key",
+            ]
+            .map(spelled),
+            [
+                "qty",
+                "qty",
+                "`count`",
+                "`text`.lower",
+                "text.len",
+                "a.in",
+                "this[0]",
+                "items[0].sku",
+                "@key",
+            ],
+        );
+
+        for keys in [
+            &["odd key"][..],
+            &["null"],
+            &["this"],
+            &["in"],
+            &[""],
+            &["9lives"],
+            &["count", "x"],
+            &["text", "lower"],
+            &["a", "null", "b-c"],
+        ] {
+            let name = name(&keys.iter().copied().map(Arc::from).collect::<Vec<_>>());
+            assert_eq!(
+                [spelled(&name), spelled(&format!("this.{name}"))],
+                [name.as_str(), name.as_str()],
+            );
+        }
     }
 
     #[test]

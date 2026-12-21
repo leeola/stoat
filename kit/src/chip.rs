@@ -6,6 +6,7 @@
 //! or removed on its own.
 
 use crate::{
+    shape,
     span::Span,
     syntax::ast::{
         BinaryOp, Expr, ExprKind, Item, Path, Query, SegmentKind, Step, StepKind, UnaryOp,
@@ -50,6 +51,9 @@ pub struct Chip {
     pub step: usize,
     /// The column a filter condition tests or a sort key orders by, when the
     /// condition tests one path against a literal or the key is a bare path.
+    ///
+    /// It is the column's own name as [`shape::name`] spells it, so a condition
+    /// on `this.qty` has the column `qty`.
     pub column: Option<String>,
 }
 
@@ -228,10 +232,10 @@ fn cut(label: String) -> String {
     cut
 }
 
-/// The printed path of `expr`, when it is a bare path.
+/// The name of the column that `expr` reads, when it is a bare path.
 fn path_text(expr: &Expr) -> Option<String> {
     match &expr.kind {
-        ExprKind::Path(path) => Some(path.to_string()),
+        ExprKind::Path(path) => Some(shape::column_path(path).to_string()),
         _ => None,
     }
 }
@@ -406,6 +410,26 @@ mod tests {
             ("(f || g)", None),
         ]
         .map(|(label, column)| (label.to_string(), column.map(str::to_string)));
+
+        assert_eq!(read, expected);
+    }
+
+    /// A chip's column has the column's own name however the query spells the
+    /// field, and its label keeps the query's spelling.
+    #[test]
+    fn a_chips_column_has_one_spelling() {
+        let text = "filter this.qty > 3 && `qty` > 3 && this.count == 1 | sort {-this.qty}";
+        let read: Vec<(String, Option<String>)> = chips_of(text)
+            .into_iter()
+            .map(|chip| (chip.label, chip.column))
+            .collect();
+        let expected = [
+            ("this.qty > 3", "qty"),
+            ("`qty` > 3", "qty"),
+            ("this.count == 1", "`count`"),
+            ("\u{2193} this.qty", "qty"),
+        ]
+        .map(|(label, column)| (label.to_string(), Some(column.to_string())));
 
         assert_eq!(read, expected);
     }

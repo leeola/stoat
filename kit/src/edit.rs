@@ -265,8 +265,8 @@ fn find_key<'q>(query: &'q Query, column: &str) -> Option<(&'q Step, &'q Tuple, 
     })
 }
 
-/// The column a sort key orders by, for a key that is a bare path or a `-`
-/// before one.
+/// The name of the column a sort key orders by, for a key that is a bare path
+/// or a `-` before one.
 fn sort_column(item: &Item) -> Option<String> {
     let value = match &item.value.kind {
         ExprKind::Unary {
@@ -276,7 +276,7 @@ fn sort_column(item: &Item) -> Option<String> {
         _ => &item.value,
     };
     match &value.kind {
-        ExprKind::Path(path) => Some(path.to_string()),
+        ExprKind::Path(path) => Some(shape::column_path(path).to_string()),
         _ => None,
     }
 }
@@ -678,7 +678,8 @@ mod tests {
     }
 
     /// Turning the sort on one column steps it from no key to ascending, to
-    /// descending, and back to no key, which takes the step it added.
+    /// descending, and back to no key, which takes the step it added. A key that
+    /// spells the column another way turns where it stands.
     #[test]
     fn sort_cycles_through_ascending_descending_and_off() {
         let ascending = toggled("filter a", "b");
@@ -688,6 +689,13 @@ mod tests {
         assert_eq!(
             [ascending, descending, off],
             ["filter a\nsort {b}", "filter a\nsort {-b}", "filter a"],
+        );
+        assert_eq!(
+            [
+                toggled("sort {this.qty}", "qty"),
+                toggled("sort {-`qty`}", "qty"),
+            ],
+            ["sort {-this.qty}", ""],
         );
     }
 
