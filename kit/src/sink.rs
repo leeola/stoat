@@ -9,7 +9,9 @@
 //!
 //! Numbers join only where no value changes. An int and a decimal meet in the
 //! `DECIMAL` that holds both, and an int and a float meet in a `DOUBLE` while
-//! every int is one a `DOUBLE` holds exactly. A record is a `STRUCT` while
+//! every int is one a `DOUBLE` holds exactly. A decimal and a float meet in a
+//! `DOUBLE` too while every decimal has at most 15 digits, since such a
+//! decimal reads back from its nearest double. A record is a `STRUCT` while
 //! every record of its column has one key set, and `JSON` otherwise. Every
 //! other mix is `VARCHAR`, which holds any value as its text.
 //!
@@ -43,6 +45,10 @@ const DECIMAL_DIGITS: u8 = 38;
 
 /// The largest size of an int that a `DOUBLE` holds exactly, 2^53.
 const EXACT_DOUBLE: u64 = 1 << 53;
+
+/// The most digits a decimal can have and always read back from its nearest
+/// `DOUBLE`.
+const DOUBLE_DIGITS: u8 = 15;
 
 /// A column of the table a query result is written to.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -370,8 +376,9 @@ pub fn comment(table: &TableName, text: &str) -> String {
 /// What the cells of a column have shown so far, joined across them.
 ///
 /// It keeps more than a [`ColumnType`] does, because a later cell may still
-/// widen the column. A number keeps the digits it holds, and an int keeps
-/// whether a `DOUBLE` holds it without a change.
+/// widen the column. An int and a decimal keep the digits they hold and
+/// whether a `DOUBLE` gives them back, which decides whether a float may join
+/// them.
 #[derive(PartialEq, Eq)]
 enum Seen {
     /// Nulls and missing cells alone, which say nothing of a type.
@@ -384,11 +391,13 @@ enum Seen {
         narrow: bool,
     },
     Float,
-    /// Decimals and ints, with the most digits one has before its point and
-    /// the largest scale.
+    /// Decimals and ints, with the most digits one has before its point, the
+    /// largest scale, and whether every decimal has at most 15 digits and
+    /// every int is at most 2^53 in size.
     Decimal {
         whole: u8,
         scale: u8,
+        narrow: bool,
     },
     Str,
     Date,
@@ -420,10 +429,12 @@ fn seen(value: &Value) -> Seen {
             },
             Scalar::Float(_) => Seen::Float,
             Scalar::Decimal(decimal) => {
+                let digits = digits(decimal.mantissa().unsigned_abs());
                 let scale = decimal.scale() as u8;
                 Seen::Decimal {
-                    whole: digits(decimal.mantissa().unsigned_abs()).saturating_sub(scale),
+                    whole: digits.saturating_sub(scale),
                     scale,
+                    narrow: digits <= DOUBLE_DIGITS,
                 }
             },
             Scalar::Str(_) => Seen::Str,
@@ -469,23 +480,46 @@ fn join(left: Seen, right: Seen) -> Seen {
             digits: digits.max(other_digits),
             narrow: narrow && other_narrow,
         },
-        (Seen::Int { digits, .. }, Seen::Decimal { whole, scale })
-        | (Seen::Decimal { whole, scale }, Seen::Int { digits, .. }) => Seen::Decimal {
+        (
+            Seen::Int { digits, narrow },
+            Seen::Decimal {
+                whole,
+                scale,
+                narrow: other_narrow,
+            },
+        )
+        | (
+            Seen::Decimal {
+                whole,
+                scale,
+                narrow: other_narrow,
+            },
+            Seen::Int { digits, narrow },
+        ) => Seen::Decimal {
             whole: whole.max(digits),
             scale,
+            narrow: narrow && other_narrow,
         },
         (
-            Seen::Decimal { whole, scale },
+            Seen::Decimal {
+                whole,
+                scale,
+                narrow,
+            },
             Seen::Decimal {
                 whole: other_whole,
                 scale: other_scale,
+                narrow: other_narrow,
             },
         ) => Seen::Decimal {
             whole: whole.max(other_whole),
             scale: scale.max(other_scale),
+            narrow: narrow && other_narrow,
         },
-        (Seen::Float, Seen::Int { narrow: true, .. })
-        | (Seen::Int { narrow: true, .. }, Seen::Float) => Seen::Float,
+        (Seen::Float, Seen::Int { narrow: true, .. } | Seen::Decimal { narrow: true, .. })
+        | (Seen::Int { narrow: true, .. } | Seen::Decimal { narrow: true, .. }, Seen::Float) => {
+            Seen::Float
+        },
         (Seen::List(left), Seen::List(right)) => Seen::List(Box::new(join(*left, *right))),
         (Seen::Struct(left), Seen::Struct(right)) => join_structs(left, right),
         (Seen::Struct(_) | Seen::Json, Seen::Struct(_) | Seen::Json) => Seen::Json,
@@ -521,7 +555,7 @@ fn column_type(seen: Seen) -> ColumnType {
         Seen::Bool => ColumnType::Boolean,
         Seen::Int { .. } => ColumnType::BigInt,
         Seen::Float => ColumnType::Double,
-        Seen::Decimal { whole, scale } => {
+        Seen::Decimal { whole, scale, .. } => {
             let width = whole.saturating_add(scale).max(1);
             if width > DECIMAL_DIGITS {
                 ColumnType::Double
@@ -800,6 +834,8 @@ mod tests {
                 vec![Value::Int(3), Value::Float(0.5)],
                 vec![Value::Int(9_007_199_254_740_993), Value::Float(0.5)],
                 vec![decimal(1, 1), Value::Float(0.5)],
+                vec![decimal(999_999_999_999_999, 4), Value::Float(0.5)],
+                vec![decimal(1_000_000_000_000_001, 4), Value::Float(0.5)],
                 vec![Value::Int(1), text("x")],
                 vec![Value::Bool(true), Value::Int(1)],
                 vec![temporal("2026-10-31"), temporal("2026-10-31T10:30")],
@@ -815,6 +851,8 @@ mod tests {
                 "DECIMAL(3,2)",
                 "DOUBLE",
                 "VARCHAR",
+                "DOUBLE",
+                "DOUBLE",
                 "VARCHAR",
                 "VARCHAR",
                 "VARCHAR",
@@ -826,6 +864,37 @@ mod tests {
                 "DECIMAL(1,0)",
                 "DOUBLE",
             ],
+        );
+    }
+
+    /// A column of three numbers is a `DOUBLE` only when a `DOUBLE` holds each
+    /// of them, whichever row comes first.
+    #[test]
+    fn numbers_join_alike_in_any_row_order() {
+        let typed_in_each_order = |[a, b, c]: [Value; 3]| {
+            [
+                [&a, &b, &c],
+                [&a, &c, &b],
+                [&b, &a, &c],
+                [&b, &c, &a],
+                [&c, &a, &b],
+                [&c, &b, &a],
+            ]
+            .map(|order| typed(order.map(Value::clone).to_vec()))
+        };
+        let wide_int = Value::Int(9_007_199_254_740_993);
+        let wide_decimal = decimal(1_000_000_000_000_001, 4);
+
+        assert_eq!(
+            [
+                [Value::Int(3), decimal(1, 1)],
+                [decimal(25, 1), decimal(1, 1)],
+                [wide_int, decimal(1, 1)],
+                [wide_decimal.clone(), decimal(1, 1)],
+                [wide_decimal, Value::Int(3)],
+            ]
+            .map(|[a, b]| typed_in_each_order([a, b, Value::Float(0.5)])),
+            ["DOUBLE", "DOUBLE", "VARCHAR", "VARCHAR", "VARCHAR"].map(|ty| [ty; 6]),
         );
     }
 

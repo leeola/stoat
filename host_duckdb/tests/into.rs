@@ -364,6 +364,21 @@ fn ndjson_rows_land_as_struct_list_and_json_columns() {
     );
 }
 
+/// A JSON writer may spell one number of a column with a point and the next
+/// with an exponent, so one column holds a decimal and a float.
+#[test]
+fn decimals_and_floats_land_as_one_double_column() {
+    let database = database("SELECT 1");
+    let rows = ndjson("{\"p\":0.0001}\n{\"p\":1e-05}\n");
+
+    assert_eq!(write(&database, "rates", IntoMode::Create, &rows), Ok(2));
+    assert_eq!(types(&database, "rates"), ["p DOUBLE"]);
+    assert_eq!(
+        read(&database, "SELECT * FROM rates"),
+        ["float:0.0001", "float:0.00001"],
+    );
+}
+
 /// A run over the written table reads the cells a run over the CSV reads,
 /// each of the same kind and equal by kit's equality, which holds `10` equal
 /// to `10.00`.
