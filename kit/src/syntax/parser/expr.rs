@@ -262,13 +262,14 @@ impl Parser<'_> {
     /// step's name needs backticks there.
     fn misplaced_query(&mut self) -> Expr {
         let open = self.bump();
-        let mut diagnostic = Diagnostic::new(
-            Code::Syntax,
-            open.span,
-            "a `(` before a step word opens a query, which cannot stand in an expression",
+        self.diagnose(
+            Diagnostic::new(
+                Code::Syntax,
+                open.span,
+                "a `(` before a step word opens a query, which cannot stand in an expression",
+            )
+            .with_fix("quote the name in backticks", None),
         );
-        diagnostic.fix = Some("quote the name in backticks".to_string());
-        self.diagnose(diagnostic);
 
         self.quiet += 1;
         self.skip_to(TokenKind::RParen);

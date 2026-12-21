@@ -851,13 +851,14 @@ impl Lowerer {
         };
         let right_name = side_name(source).unwrap_or_else(|| Arc::from("right"));
         if left == right_name {
-            let mut diagnostic = Diagnostic::new(
-                Code::Name,
-                span,
-                format!("both sides of the join are named `{left}`"),
+            self.diagnostics.push(
+                Diagnostic::new(
+                    Code::Name,
+                    span,
+                    format!("both sides of the join are named `{left}`"),
+                )
+                .with_fix("give one side an alias", None),
             );
-            diagnostic.fix = Some("give one side an alias".to_string());
-            self.diagnostics.push(diagnostic);
         }
 
         let right = self.named_source(source, catalog);
@@ -1238,10 +1239,10 @@ impl Lowerer {
     fn call(&mut self, func: &ast::Path, args: &[ast::Expr], span: Span) -> Expr {
         let name = func.to_string();
         let Some(shape) = shape(&name) else {
-            let mut diagnostic =
-                Diagnostic::new(Code::Name, span, format!("`{name}` is no function"));
-            diagnostic.fix = Some("write a comparison such as `a == b`".to_string());
-            self.diagnostics.push(diagnostic);
+            self.diagnostics.push(
+                Diagnostic::new(Code::Name, span, format!("`{name}` is no function"))
+                    .with_fix("write a comparison such as `a == b`", None),
+            );
             return Expr::Const(Value::Null);
         };
 
@@ -2059,7 +2060,8 @@ mod tests {
         let fix = planned("filter frob x", &shelf())
             .err()
             .and_then(|diagnostics| diagnostics.into_iter().next())
-            .and_then(|diagnostic| diagnostic.fix);
+            .and_then(|diagnostic| diagnostic.fix)
+            .map(|fix| fix.label);
         assert_eq!(fix.as_deref(), Some("write a comparison such as `a == b`"));
     }
 
@@ -2662,7 +2664,7 @@ mod tests {
                 .err()
                 .unwrap_or_default()
                 .into_iter()
-                .map(|diagnostic| (diagnostic.code, diagnostic.fix))
+                .map(|diagnostic| (diagnostic.code, diagnostic.fix.map(|fix| fix.label)))
                 .collect()
         };
         let named = vec![(Code::Name, Some("give one side an alias".to_string()))];

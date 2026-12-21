@@ -62,15 +62,15 @@ impl WriteError {
     /// [`Code::Source`].
     pub fn diagnostic(&self, step: Span) -> Diagnostic {
         match self {
-            WriteError::Exists { table } => Diagnostic {
-                code: Code::Source,
-                span: step,
-                message: format!(
+            WriteError::Exists { table } => Diagnostic::new(
+                Code::Source,
+                step,
+                format!(
                     "`{table}` exists \u{b7} add mode:replace to overwrite it, or mode:append to \
                      add to it"
                 ),
-                fix: Some("add mode:replace".to_owned()),
-            },
+            )
+            .with_fix("add mode:replace", None),
             WriteError::NoTable { table } => Diagnostic::new(
                 Code::Source,
                 step,

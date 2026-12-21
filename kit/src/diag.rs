@@ -1,4 +1,4 @@
-use crate::span::Span;
+use crate::{edit::TextEdit, span::Span};
 
 /// Whether a diagnostic refuses the query or only flags it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -144,14 +144,14 @@ impl Code {
 
 /// A problem found in a query, pinned to the text it concerns.
 ///
-/// The editor marks `span` and shows `message`. `fix`, when present, suggests
-/// how to resolve the problem, such as adding `depth:` to a descent.
+/// The editor marks `span` and shows `message`. `fix` is the repair, present
+/// when one is obvious.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Diagnostic {
     pub code: Code,
     pub span: Span,
     pub message: String,
-    pub fix: Option<String>,
+    pub fix: Option<Fix>,
 }
 
 impl Diagnostic {
@@ -164,4 +164,25 @@ impl Diagnostic {
             fix: None,
         }
     }
+
+    /// The diagnostic with a fix, worded as `label` and made by `edit`.
+    pub fn with_fix(mut self, label: impl Into<String>, edit: Option<TextEdit>) -> Diagnostic {
+        self.fix = Some(Fix {
+            label: label.into(),
+            edit,
+        });
+        self
+    }
+}
+
+/// The one obvious repair of a [`Diagnostic`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Fix {
+    /// The words a reader sees after the message, such as `add many:true`.
+    pub label: String,
+    /// The replacement in the query's text that makes the repair.
+    ///
+    /// It is absent when the repair needs a choice the text cannot make, such
+    /// as a name for an alias.
+    pub edit: Option<TextEdit>,
 }

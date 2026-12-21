@@ -7,6 +7,7 @@
 
 use crate::{
     diag::{Code, Diagnostic},
+    edit,
     eval::{self, Fold, Notes},
     mutate::{self, WriteSet},
     plan::{
@@ -252,15 +253,17 @@ impl Iterator for Run<'_> {
                     return Some(Event::Error(fault));
                 }
                 if rows.len() > 1 && !many {
-                    return Some(Event::Error(Diagnostic {
-                        code: Code::Multi,
-                        span: step,
-                        message: format!(
-                            "{} records match \u{b7} narrow the filter or add many:true",
-                            shape::thousands(rows.len() as u64)
-                        ),
-                        fix: Some("add many:true".to_string()),
-                    }));
+                    return Some(Event::Error(
+                        Diagnostic::new(
+                            Code::Multi,
+                            step,
+                            format!(
+                                "{} records match \u{b7} narrow the filter or add many:true",
+                                shape::thousands(rows.len() as u64)
+                            ),
+                        )
+                        .with_fix("add many:true", Some(edit::many_after(step, "set"))),
+                    ));
                 }
 
                 let source = self.plan.relation().name();
@@ -2669,16 +2672,38 @@ mod tests {
 
         assert_eq!(
             refused(text, json_doc(ORDERS)),
-            Diagnostic {
-                code: Code::Multi,
-                span: Span::new(24, 48),
-                message: "2 records match \u{b7} narrow the filter or add many:true".to_string(),
-                fix: Some("add many:true".to_string()),
-            }
+            Diagnostic::new(
+                Code::Multi,
+                Span::new(24, 48),
+                "2 records match \u{b7} narrow the filter or add many:true",
+            )
+            .with_fix(
+                "add many:true",
+                Some(TextEdit {
+                    range: 27..27,
+                    text: " many:true".to_string(),
+                }),
+            )
         );
         assert_eq!(
             refused("set {n = 1}", numbers(1200)).message,
             "1,200 records match \u{b7} narrow the filter or add many:true"
+        );
+    }
+
+    #[test]
+    fn the_multi_fix_writes_many_after_the_keyword() {
+        let text = "filter status == \"paid\"\nset {status = \"shipped\"}";
+        let edit = refused(text, json_doc(ORDERS))
+            .fix
+            .and_then(|fix| fix.edit)
+            .expect("the refusal offers an edit");
+        let mut fixed = text.to_string();
+        fixed.replace_range(edit.range, &edit.text);
+
+        assert_eq!(
+            fixed, "filter status == \"paid\"\nset many:true {status = \"shipped\"}",
+            "the multi fix should add many:true after set"
         );
     }
 

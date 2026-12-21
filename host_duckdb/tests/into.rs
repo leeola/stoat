@@ -12,7 +12,7 @@ use stoat_host_duckdb::{
     TableWrite, WriteError, write_rows, write_select,
 };
 use stoat_kit::{
-    diag::{Code, Diagnostic},
+    diag::{Code, Diagnostic, Fix},
     doc::{
         csv::{self, CsvOptions},
         json::{self, Dialect},
@@ -499,7 +499,10 @@ fn create_refuses_a_name_that_exists() {
             message: "`main.items` exists \u{b7} add mode:replace to overwrite it, or \
                       mode:append to add to it"
                 .to_owned(),
-            fix: Some("add mode:replace".to_owned()),
+            fix: Some(Fix {
+                label: "add mode:replace".to_owned(),
+                edit: None,
+            }),
         }),
     );
     assert_eq!(read(&database, "SELECT count(*) FROM items"), ["int:3"]);

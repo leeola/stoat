@@ -206,6 +206,12 @@ pub fn add_many(query: &Query, step: Span) -> TextEdit {
     {
         return TextEdit::default();
     }
+    many_after(step, keyword)
+}
+
+/// The edit that writes ` many:true` right after the `keyword` of the step at
+/// `step`, where a step's options stand.
+pub(crate) fn many_after(step: Span, keyword: &str) -> TextEdit {
     insert(
         step.start as usize + keyword.len(),
         " many:true".to_string(),

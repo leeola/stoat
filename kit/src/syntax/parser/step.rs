@@ -765,7 +765,7 @@ mod tests {
                 (
                     diagnostic.code,
                     diagnostic.span.range(),
-                    diagnostic.fix.clone(),
+                    diagnostic.fix.as_ref().map(|fix| fix.label.clone()),
                 )
             })
             .collect();

@@ -264,11 +264,11 @@ fn completion_kind(kind: ItemKind) -> CompletionItemKind {
 ///
 /// A `.kit` buffer and a table's Query Editor both show their diagnostics
 /// through it, so the two word a problem one way. The severity follows the
-/// code, the code goes as its string, the source is [`KIT_SOURCE`], and a fix
-/// follows the message.
+/// code, the code goes as its string, the source is [`KIT_SOURCE`], and a
+/// fix's label follows the message.
 pub(crate) fn lsp_diagnostic(diagnostic: &KitDiagnostic, range: Range) -> Diagnostic {
     let message = match &diagnostic.fix {
-        Some(fix) => format!("{} \u{2014} {fix}", diagnostic.message),
+        Some(fix) => format!("{} \u{2014} {}", diagnostic.message, fix.label),
         None => diagnostic.message.clone(),
     };
     let severity = match diagnostic.code.severity() {
