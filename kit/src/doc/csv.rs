@@ -4,11 +4,10 @@
 //! cells parse as, so a stray cell such as `n/a` in a number column stays a
 //! string, which a numeric comparison then skips and counts.
 //!
-//! One number with a leading zero or a sign makes its whole column text, so
-//! an identifier such as the postal code `00123` or the phone number
-//! `+15550100` keeps each of its characters. A column of negative amounts
-//! reads as text by the same rule, since a cell does not say whether it holds
-//! an amount or an identifier.
+//! One number with a leading zero or a leading `+` makes its whole column
+//! text, so an identifier such as the postal code `00123` or the phone number
+//! `+15550100` keeps each of its characters. A minus sign marks nothing, so a
+//! column of negative amounts stays numeric.
 
 use crate::{
     doc::{Doc, DocBuilder, DocColumn, DocError, Format, check_size},
@@ -465,17 +464,17 @@ fn is_null(cell: &Cell<'_>) -> bool {
     !cell.quoted && cell.content.is_empty()
 }
 
-/// Whether `text` is a number with a sign or a leading zero, such as `-5`,
-/// `+1.50`, or `00123`.
+/// Whether `text` is a number with a leading `+` or a leading zero, such as
+/// `+1.50`, `00123`, or `-007`.
 ///
 /// A zero leads only where another digit follows it, so `0` and `0.50` have no
 /// leading zero.
 fn marked(text: &str) -> bool {
     let unsigned = text.strip_prefix(['+', '-']).unwrap_or(text);
-    let signed = unsigned.len() < text.len();
+    let plus = text.starts_with('+');
     let zero_led = matches!(unsigned.as_bytes(), [b'0', b'0'..=b'9', ..]);
 
-    (signed || zero_led)
+    (plus || zero_led)
         && match unsigned.split_once('.') {
             Some((whole, fraction)) => is_digits(whole) && is_digits(fraction),
             None => is_digits(unsigned),
@@ -587,14 +586,14 @@ mod tests {
     }
 
     #[test]
-    fn a_sign_or_a_leading_zero_makes_a_column_text() {
+    fn a_plus_sign_or_a_leading_zero_makes_a_column_text() {
         let doc = read(
             "a,b,c,d,e\n007,-5,+5,0.5,0\n1,6,7,0.50,10\n",
             CsvOptions::default(),
         );
         let expected = [
             ("a", Kind::String),
-            ("b", Kind::String),
+            ("b", Kind::Int),
             ("c", Kind::String),
             ("d", Kind::Decimal),
             ("e", Kind::Int),
@@ -608,21 +607,22 @@ mod tests {
     }
 
     /// The nine cells below it give the column their kind, unless the first
-    /// cell is a number with a sign or a leading zero.
+    /// cell is a number with a leading `+` or a leading zero.
     #[test]
     fn one_marked_number_in_ten_makes_a_column_text() {
         let kind = |first: &str, below: &str| {
             let rows = format!("a\n{first}\n{}", format!("{below}\n").repeat(9));
             columns(&read(&rows, CsvOptions::default()))[0].1
         };
-        let marked = ["+5", "-5", "-0.5", "007", "00.5", "\"007\""];
+        let marked = ["+5", "+0.5", "007", "-007", "00.5", "\"007\""];
         let plain = [
-            "0", "0.5", "-", "+x", "-1.x", "-x.1", "00.1.2", "0x1F", "00:30",
+            "0", "0.5", "-5", "-0.5", "-", "+x", "-1.x", "-x.1", "+1.x", "+x.1", "00.1.2", "0x1F",
+            "00:30",
         ];
 
         assert_eq!(marked.map(|first| kind(first, "1")), [Kind::String; 6]);
-        assert_eq!(plain.map(|first| kind(first, "1")), [Kind::Int; 9]);
-        assert_eq!(kind("-5", "2026-01-02"), Kind::String);
+        assert_eq!(plain.map(|first| kind(first, "1")), [Kind::Int; 13]);
+        assert_eq!(kind("+5", "2026-01-02"), Kind::String);
     }
 
     #[test]
@@ -797,15 +797,15 @@ mod tests {
         );
     }
 
-    /// An integer too long for a decimal stays a string, as one with a sign
-    /// does.
+    /// An integer too long for a decimal stays a string.
     #[test]
     fn an_integer_past_64_bits_is_a_decimal() {
-        let [wide, low] = ["99999999999999999999", "-99999999999999999999"];
+        let wide = ["99999999999999999999", "-99999999999999999999"];
         let long = "9".repeat(30);
-        let rows = format!("n,low,long\n1,-1,1\n{wide},{low},{long}\n");
+        let rows = format!("n,low,long\n1,-1,1\n{},{},{long}\n", wide[0], wide[1]);
         let doc = read(&rows, CsvOptions::default());
-        let n = Value::Decimal(Decimal::from_str(wide).expect("a decimal"));
+        let [n, low] =
+            wide.map(|digits| Value::Decimal(Decimal::from_str(digits).expect("a decimal")));
 
         assert_eq!(
             (
@@ -815,10 +815,10 @@ mod tests {
             (
                 vec![
                     ("n".to_string(), Kind::Decimal),
-                    ("low".to_string(), Kind::String),
+                    ("low".to_string(), Kind::Decimal),
                     ("long".to_string(), Kind::String),
                 ],
-                [Some(n), Some(text(low)), Some(text(&long))],
+                [Some(n), Some(low), Some(text(&long))],
             ),
         );
     }

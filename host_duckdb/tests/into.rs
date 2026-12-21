@@ -34,7 +34,7 @@ const DB: &str = "/w/stoat.duckdb";
 /// first row but `id`.
 const ITEMS_CSV: &str = "id,name,price,paid,day,note\n\
     1,ada,1.50,true,2026-01-02,x\n\
-    2,\"it's\",3.5,false,,7\n\
+    2,\"it's\",-3.5,false,,7\n\
     3,,10,,2026-03-01,\n";
 
 /// The board's three orders, each with a customer record, a list of item
@@ -302,7 +302,7 @@ fn csv_rows_land_as_typed_columns() {
         read(&database, "SELECT * FROM items"),
         [
             "int:1 | string:ada | decimal:1.50 | bool:true | date:2026-01-02 | string:x",
-            "int:2 | string:it's | decimal:3.50 | bool:false | null:null | string:7",
+            "int:2 | string:it's | decimal:-3.50 | bool:false | null:null | string:7",
             "int:3 | null:null | decimal:10.00 | null:null | date:2026-03-01 | null:null",
         ],
     );
