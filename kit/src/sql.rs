@@ -971,14 +971,14 @@ impl Leaf {
         }
         let compared = self.compared();
         match op {
-            BinaryOp::Eq => Some(format!(
+            BinaryOp::Eq => Some(self.unless_text(format!(
                 "{compared} IS NOT DISTINCT FROM {}",
                 operand(&self.ty, value, false)?
-            )),
-            BinaryOp::NotEq => Some(format!(
+            ))),
+            BinaryOp::NotEq => Some(self.unless_text(format!(
                 "{compared} IS DISTINCT FROM {}",
                 operand(&self.ty, value, false)?
-            )),
+            ))),
             _ => {
                 let symbol = order_symbol(op)?;
                 let literal = operand(&self.ty, value, true)?;
@@ -992,6 +992,25 @@ impl Leaf {
                 Some(format!("{compared} {symbol} {literal}"))
             },
         }
+    }
+
+    /// `condition`, a test of this value against a literal of its type, made
+    /// NULL where the host reads the value as a string.
+    ///
+    /// The host reads an infinite date or timestamp, a date past the years Kit
+    /// holds, and the time 24:00:00 as strings. None of them reads as a date or
+    /// a time, so Kit leaves the test undetermined.
+    fn unless_text(&self, condition: String) -> String {
+        let value = &self.sql;
+        let text = match self.ty {
+            SqlType::Date => {
+                format!("{value} NOT BETWEEN DATE '1000000-01-01 (BC)' AND DATE '999999-12-31'")
+            },
+            SqlType::Time => format!("{value} = TIME '24:00:00'"),
+            SqlType::Timestamp | SqlType::TimestampTz => format!("NOT isfinite({value})"),
+            _ => return condition,
+        };
+        format!("CASE WHEN {text} THEN NULL ELSE {condition} END")
     }
 
     /// The condition of this value `==` or `!=` null.
@@ -1184,9 +1203,9 @@ fn order_symbol(op: BinaryOp) -> Option<&'static str> {
 ///
 /// `ordered` is true for `<`, `<=`, `>`, and `>=`, which a bool or a temporal
 /// never takes, nor a decimal with a float. The host reads an infinite date, a
-/// date past the years Kit holds, and the time 24:00:00 as strings. Kit orders
-/// a string against no temporal, which leaves the row undetermined, while the
-/// engine orders all three.
+/// date past the years Kit holds, and the time 24:00:00 as strings. None of
+/// them reads as a temporal, which leaves the row undetermined in Kit, while
+/// the engine orders all three.
 fn operand(ty: &SqlType, value: &Value, ordered: bool) -> Option<String> {
     match (ty, value) {
         (SqlType::Bool, Value::Bool(flag)) if !ordered => {
@@ -1718,19 +1737,23 @@ mod tests {
             ),
             (
                 "day != @2026-01-02",
-                "t0.\"day\" IS DISTINCT FROM DATE '2026-01-02'",
+                "CASE WHEN t0.\"day\" NOT BETWEEN DATE '1000000-01-01 (BC)' AND DATE \
+                 '999999-12-31' THEN NULL ELSE t0.\"day\" IS DISTINCT FROM DATE '2026-01-02' END",
             ),
             (
                 "at == @10:30:15.5",
-                "t0.\"at\" IS NOT DISTINCT FROM TIME '10:30:15.5'",
+                "CASE WHEN t0.\"at\" = TIME '24:00:00' THEN NULL ELSE t0.\"at\" IS NOT DISTINCT \
+                 FROM TIME '10:30:15.5' END",
             ),
             (
                 "ts == @2026-10-31T10:30",
-                "t0.\"ts\" IS NOT DISTINCT FROM TIMESTAMP '2026-10-31T10:30:00'",
+                "CASE WHEN NOT isfinite(t0.\"ts\") THEN NULL ELSE t0.\"ts\" IS NOT DISTINCT FROM \
+                 TIMESTAMP '2026-10-31T10:30:00' END",
             ),
             (
                 "tz == @2026-10-31T10:30+02:00",
-                "t0.\"tz\" IS NOT DISTINCT FROM TIMESTAMPTZ '2026-10-31T10:30:00+02:00'",
+                "CASE WHEN NOT isfinite(t0.\"tz\") THEN NULL ELSE t0.\"tz\" IS NOT DISTINCT FROM \
+                 TIMESTAMPTZ '2026-10-31T10:30:00+02:00' END",
             ),
             ("day == null", "(t0.\"day\" IS NULL)"),
             ("at != null", "(NOT (t0.\"at\" IS NULL))"),
@@ -1794,6 +1817,7 @@ mod tests {
             "price == 1.000000000000001",
             "big > 1",
             "name == 10seconds",
+            "name != @2026-01-02",
             "at == @10:30:15.0000005",
             "day == @0000-01-01",
             "day > @2026-01-01",

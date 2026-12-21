@@ -1774,6 +1774,27 @@ mod tests {
     }
 
     #[test]
+    fn a_date_literal_skips_a_string_that_is_no_date() {
+        let text = "filter shipped_at >= @2026-12-01";
+        let orders = r#"[
+  {"id": 1, "shipped_at": "2026-12-02"},
+  {"id": 2, "shipped_at": "2026-11-27"},
+  {"id": 3, "shipped_at": "soon"},
+  {"id": 4, "shipped_at": null}
+]"#;
+        let (rows, summary) = ran(text, json_doc(orders));
+
+        assert_eq!(column(&rows, "id"), ["1"]);
+        assert_eq!(
+            summary.notes,
+            [
+                note(text, text, "skipped: shipped_at is not a date", 1),
+                note(text, text, "skipped: shipped_at is null", 1),
+            ],
+        );
+    }
+
+    #[test]
     fn a_filter_counts_a_skipped_row_once_and_a_kept_row_never() {
         let stray = SALES.replace(",stoat tee,6,", ",stoat tee,n/a,");
         let twice = "filter qty > 100 || qty < 0";

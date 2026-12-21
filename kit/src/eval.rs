@@ -7,6 +7,11 @@
 //! footer can say "1 skipped: total is a string", and a value reads as null.
 //! Arithmetic on null or missing gives null.
 //!
+//! JSON has no type for a date, so a date, time, timestamp or duration literal
+//! reads a string it is compared with as its own type. This is the only
+//! conversion Kit makes unasked. A string that does not read leaves the
+//! comparison undetermined, the one case in which `==` is.
+//!
 //! A decimal is exact and a float is not, so the two meet in arithmetic or an
 //! order comparison only once a cast says which kind to read both as. Without
 //! one the value is null here, and the run ends with `E-number-mix`.
@@ -19,7 +24,7 @@ use crate::{
     source::Row,
     span::Span,
     syntax::ast::{BinaryOp, MetaField},
-    temporal::Temporal,
+    temporal::{Duration, Temporal},
     value::{self, Kind, Record, Scalar, Tagged, Value},
 };
 use regex::Regex;
@@ -27,7 +32,9 @@ use rust_decimal::{
     Decimal,
     prelude::{FromPrimitive, ToPrimitive},
 };
-use std::{cmp::Ordering, collections::HashMap, mem, ops::Not, str::FromStr, sync::Arc};
+use std::{
+    borrow::Cow, cmp::Ordering, collections::HashMap, mem, ops::Not, str::FromStr, sync::Arc,
+};
 
 /// The notes a run collects, each a reason rows were skipped or a value
 /// came out null, with how often it happened.
@@ -512,8 +519,8 @@ impl<'a> Frame<'a> {
                 Truth::True => Truth::True,
                 first => first.or(self.truth(right)),
             },
-            BinaryOp::Eq => Truth::from(self.equal(left, right)),
-            BinaryOp::NotEq => Truth::from(!self.equal(left, right)),
+            BinaryOp::Eq => self.equal(left, right),
+            BinaryOp::NotEq => !self.equal(left, right),
             BinaryOp::Lt | BinaryOp::LtEq | BinaryOp::Gt | BinaryOp::GtEq => {
                 self.order(op, left, right)
             },
@@ -530,8 +537,20 @@ impl<'a> Frame<'a> {
 
     /// Whether both sides are present and equal. A missing side equals
     /// nothing, not even another missing side.
-    fn equal(&mut self, left: &Expr, right: &Expr) -> bool {
-        matches!((self.value(left), self.value(right)), (Some(a), Some(b)) if a == b)
+    ///
+    /// The answer is undetermined, with a note, when a string does not read as
+    /// the type of the literal beside it.
+    fn equal(&mut self, left: &Expr, right: &Expr) -> Truth {
+        let (Some(a), Some(b)) = (self.value(left), self.value(right)) else {
+            return Truth::False;
+        };
+        match typed_sides((left, &a), (right, &b)) {
+            Ok((a, b)) => Truth::from(a == b),
+            Err(reason) => {
+                self.notes.add(reason.text.clone());
+                Truth::Undetermined(reason)
+            },
+        }
     }
 
     /// The value of one side of a comparison, or why a null or a missing one
@@ -839,7 +858,8 @@ fn truthy(value: Option<&Value>) -> bool {
 }
 
 /// Whether the two sides stand in the order `op` tests for, undetermined when
-/// their values have none. A decimal and a float have none, and mark `notes` as
+/// their values have none, or when a string does not read as the type of the
+/// literal beside it. A decimal and a float have none, and mark `notes` as
 /// mixed.
 fn ordered(
     op: BinaryOp,
@@ -856,8 +876,12 @@ fn ordered(
         });
     }
 
-    let Some(ordering) = left.1.compare(right.1) else {
-        return Truth::Undetermined(unlike(left, right, "compare"));
+    let (a, b) = match typed_sides(left, right) {
+        Ok(sides) => sides,
+        Err(reason) => return Truth::Undetermined(reason),
+    };
+    let Some(ordering) = a.compare(&b) else {
+        return Truth::Undetermined(unlike((left.0, &a), (right.0, &b), "compare"));
     };
     Truth::from(match op {
         BinaryOp::Lt => ordering.is_lt(),
@@ -865,6 +889,46 @@ fn ordered(
         BinaryOp::Gt => ordering.is_gt(),
         _ => ordering.is_ge(),
     })
+}
+
+/// The values of the two sides of a comparison, each as [`typed`] reads it
+/// beside the other, or why one does not read.
+fn typed_sides<'v>(
+    left: (&Expr, &'v Value),
+    right: (&Expr, &'v Value),
+) -> Result<(Cow<'v, Value>, Cow<'v, Value>), Reason> {
+    Ok((typed(left, right.0)?, typed(right, left.0)?))
+}
+
+/// The value of `side`, where a string beside a date, time, timestamp or
+/// duration literal `other` is read as the literal's type.
+///
+/// The string must have the literal's own form. A date does not read beside a
+/// timestamp, nor a timestamp with an offset beside one without.
+fn typed<'v>(side: (&Expr, &'v Value), other: &Expr) -> Result<Cow<'v, Value>, Reason> {
+    let (Expr::Const(Value::Temporal(literal)), Some(Scalar::Str(text))) = (other, side.1.scalar())
+    else {
+        return Ok(Cow::Borrowed(side.1));
+    };
+
+    let read = match literal {
+        Temporal::Duration(_) => Duration::parse(text).map(Temporal::Duration),
+        _ => Temporal::parse(text),
+    };
+    match read {
+        Some(read) if mem::discriminant(&read) == mem::discriminant(literal) => {
+            Ok(Cow::Owned(Value::Temporal(read)))
+        },
+        _ => Err(Reason {
+            text: format!(
+                "{} is not {}",
+                path_text(side.0).unwrap_or("a string"),
+                a_temporal(literal)
+            ),
+            wanted: None,
+            at: side.1.origin().cloned(),
+        }),
+    }
 }
 
 /// Why the values of two sides could not meet.
@@ -1220,6 +1284,16 @@ fn a_kind(kind: Kind) -> &'static str {
     }
 }
 
+/// What a string must read as beside `literal`, such as `a date`.
+fn a_temporal(literal: &Temporal) -> &'static str {
+    match literal {
+        Temporal::Date(_) => "a date",
+        Temporal::Time(_) => "a time",
+        Temporal::Timestamp(_) | Temporal::Zoned(_) => "a timestamp",
+        Temporal::Duration(_) => "a duration",
+    }
+}
+
 /// What a value of `kind` compares with, such as `a string`, where every kind
 /// of number is `a number`.
 fn a_match_for(kind: Kind) -> &'static str {
@@ -1259,6 +1333,14 @@ mod tests {
   {"id": 3, "status": "paid", "shipped_at": null}
 ]"#;
 
+    /// Three records of a date and a wait, both strings since JSON has no type
+    /// for either. The strings of the first read, and the third has no wait.
+    const DATED: &str = r#"[
+  {"at": "2026-03-02", "wait": "90seconds"},
+  {"at": "soon", "wait": "long"},
+  {"at": null}
+]"#;
+
     /// What [`judged`] writes for the total of the second order of
     /// [`ORDERS`], a string, against a number.
     const STRAY: &str = "undetermined total is a string, not a number at $[1].total";
@@ -1268,7 +1350,12 @@ mod tests {
 
     /// The rows of the three orders of [`ORDERS`].
     fn orders() -> Vec<Row> {
-        let doc = json::read("orders.json", Arc::from(ORDERS), Dialect::Json);
+        rows_of(ORDERS)
+    }
+
+    /// The records of the JSON `text` as rows.
+    fn rows_of(text: &str) -> Vec<Row> {
+        let doc = json::read("orders.json", Arc::from(text), Dialect::Json);
         Arc::new(DocRelation(doc)).scan().collect()
     }
 
@@ -1416,6 +1503,109 @@ mod tests {
                 "bool true",
                 "bool true",
                 "null null",
+            ],
+        );
+    }
+
+    /// A string beside a date or a duration literal compares as what it reads
+    /// as, on either side and at each end of a range. One that does not read
+    /// leaves `==` and `!=` undetermined too, while a null equals no date.
+    #[test]
+    fn a_typed_literal_reads_a_string_as_its_kind() {
+        let rows = rows_of(DATED);
+        let found = [
+            "at >= @2026-03-01",
+            "at == @2026-03-02",
+            "at != @2026-03-02",
+            "@2026-03-01 > at",
+            "at in @2026-03-01..@2026-03-31",
+            "wait > 1minutes",
+        ]
+        .map(|text| {
+            let truths: Vec<String> = rows.iter().map(|row| judged(text, row)).collect();
+            truths
+        });
+
+        let unread = "undetermined at is not a date at $[1].at";
+        let null = "undetermined at is null at $[2].at";
+        assert_eq!(
+            found,
+            [
+                ["true", unread, null],
+                ["true", unread, "false"],
+                ["false", unread, "true"],
+                ["false", unread, null],
+                ["true", unread, null],
+                [
+                    "true",
+                    "undetermined wait is not a duration at $[1].wait",
+                    "undetermined wait is missing at -",
+                ],
+            ],
+        );
+    }
+
+    /// A string reads only as the form of the literal beside it, so a date is
+    /// no timestamp, and a timestamp with an offset is none without one.
+    #[test]
+    fn a_typed_literal_reads_no_other_form() {
+        let first = &orders()[0];
+        for text in [
+            "\"2026-03-02\" == @2026-03-02",
+            "\"10:30\" == @10:30:00",
+            "\"2026-03-02T10:30\" < @2026-03-02T10:31",
+            "\"2026-03-02T12:30+02:00\" == @2026-03-02T10:30Z",
+            "\"-90seconds\" < 0seconds",
+            "\"30days\" != 1months",
+        ] {
+            assert_eq!(judged(text, first), "true", "{text}");
+        }
+        for (text, reason) in [
+            (
+                "\"2026-03-02T10:30\" == @2026-03-02",
+                "a string is not a date",
+            ),
+            ("\"24:00\" == @10:30", "a string is not a time"),
+            (
+                "\"2026-03-02\" == @2026-03-02T00:00",
+                "a string is not a timestamp",
+            ),
+            (
+                "\"2026-03-02T10:30Z\" == @2026-03-02T10:30",
+                "a string is not a timestamp",
+            ),
+            (
+                "\"2026-03-02T10:30\" == @2026-03-02T10:30Z",
+                "a string is not a timestamp",
+            ),
+            ("\"10:30\" == 10minutes", "a string is not a duration"),
+            ("\"30days\" < 1months", "date and date do not compare"),
+        ] {
+            let undetermined = format!("undetermined {reason} at -");
+            assert_eq!(judged(text, first), undetermined, "{text}");
+        }
+    }
+
+    /// Each side is read once, so what it notes on the way counts once.
+    #[test]
+    fn an_unread_string_is_null_and_noted_once() {
+        let soon = &rows_of(DATED)[1];
+        let null = |notes: &[&str]| -> Ran {
+            let notes = notes.iter().map(|text| (text.to_string(), 1)).collect();
+            (Some(Value::Null), notes)
+        };
+
+        assert_eq!(
+            [
+                "at > @2026-01-01",
+                "at == @2026-01-01",
+                "(as int at ?? at) != @2026-01-01",
+            ]
+            .map(|text| run(text, soon)),
+            [
+                null(&["at is not a date"]),
+                null(&["at is not a date"]),
+                null(&["cannot read \"soon\" as int", "a string is not a date"]),
             ],
         );
     }

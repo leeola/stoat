@@ -107,6 +107,11 @@ const TEMPORALS: &str = "CREATE TABLE temporals (id INTEGER, day DATE, tod TIME,
     '2026-01-02 12:00:00+02'), \
     (7, '5881580-07-10', '24:00:00', 'infinity', '12000-01-01 10:00:00+00')";
 
+/// The first and last dates Kit holds, and the date past each.
+const EDGES: &str = "CREATE TABLE edges (id INTEGER, day DATE); INSERT INTO edges VALUES \
+    (1, '1000000-01-01 (BC)'), (2, '1000001-12-31 (BC)'), (3, '999999-12-31'), \
+    (4, '1000000-01-01')";
+
 /// People with a NULL STRUCT, a STRUCT of NULL fields, and a LIST that is
 /// NULL or empty.
 const PEOPLE: &str = "CREATE TABLE people (id INTEGER, \
@@ -703,6 +708,31 @@ fn temporal_null_tests_and_groups_agree() {
     ] {
         assert_eq!(pushed(query), (0, false), "{query}");
     }
+}
+
+/// The host reads an infinite date, a far date, and the time 24:00:00 as
+/// strings, none of which reads as the literal beside it. Both engines skip
+/// such a row for `==`, for `!=`, and for the negation of either.
+#[test]
+fn temporal_equality_agrees_over_what_the_host_reads_as_text() {
+    let agree = |sql: &str, table: &str, query: &str| {
+        let pushed = agree_typed(sql, table, query);
+        assert_eq!((pushed.steps, pushed.whole), (1, true), "{query}");
+    };
+    for query in [
+        "filter day == @2026-01-02",
+        "filter day != @2026-01-02",
+        "filter !(day == @2026-01-02)",
+        "filter tod == @10:30",
+        "filter tod != @10:30",
+        "filter ts != @2026-01-02T10:00",
+        "filter tz == @2026-01-02T10:00Z",
+        "filter !(tz == @2026-01-02T10:00Z)",
+    ] {
+        agree(TEMPORALS, "temporals", query);
+    }
+    agree(EDGES, "edges", "filter day != @2026-01-02");
+    agree(KINDS, "kinds", "filter k.tod != @10:30");
 }
 
 /// A field of a NULL STRUCT is missing in Kit and NULL in SQL, and every
