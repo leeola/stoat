@@ -557,6 +557,7 @@ fn each_pushed_filter_agrees_with_the_native_engine() {
         "filter qty != 3",
         "filter qty > 2",
         "filter !(qty > 2)",
+        "filter !(revenue >= 1.50) || paid",
         "filter qty >= -7 && qty < 9",
         "filter qty == null",
         "filter qty != null",
@@ -602,7 +603,7 @@ fn a_filter_writes_its_where_clause() {
         agree("filter region == \"west\" && qty > 2 | filter paid").sql,
         format!(
             "{READ_SALES} WHERE ((t0.\"region\" COLLATE \"C\" IS NOT DISTINCT FROM 'west' AND \
-             COALESCE(t0.\"qty\" > 2, FALSE))) AND (COALESCE(t0.\"paid\", FALSE))"
+             t0.\"qty\" > 2)) AND (COALESCE(t0.\"paid\", FALSE))"
         ),
     );
 }
@@ -1076,6 +1077,7 @@ fn each_pushed_join_agrees_with_the_native_engine() {
         ("join r = reps (qty == r.id)", 1),
         ("join r = reps (==id)", 1),
         ("join r = reps (qty == r.id && r.team != \"west\")", 1),
+        ("join r = reps (!(qty > 2))", 1),
         ("filter qty > 2 | join r = reps (==id)", 2),
         (
             "from s = sales | join r = reps (s.qty == r.id) | filter r.team == \"west\" | sort \

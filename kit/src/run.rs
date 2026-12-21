@@ -8,7 +8,7 @@
 use crate::{
     diag::{Code, Diagnostic},
     edit,
-    eval::{self, Fold, Notes},
+    eval::{self, Fold, Notes, Reason, Truth},
     mutate::{self, WriteSet},
     plan::{
         Bounds, Builtin, Expr, Field, IntoMode, JoinCond, JoinSide, Op, PathExpr, Plan, PlanSource,
@@ -99,8 +99,9 @@ pub struct Summary {
 /// A reason a step skipped a row or gave a null, with the count of rows it
 /// happened to.
 ///
-/// A filter's note reads `skipped: ` and the reason, such as
-/// `skipped: qty is a string`.
+/// A filter's note counts the records it skipped because its condition was
+/// undetermined. It reads `skipped: ` and the reason, such as `skipped: qty is
+/// a string`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Note {
     /// The span of the step that recorded the note, which marks its chip.
@@ -313,6 +314,12 @@ impl StepNotes {
         eval::eval(expr, row, &mut self.row)
     }
 
+    /// The truth of `expr` as a condition over `row`, holding the notes it
+    /// records until the row ends.
+    fn truth(&mut self, expr: &Expr, row: &Row) -> Truth {
+        eval::truth(expr, row, &mut self.row)
+    }
+
     /// Each field with its value over `row`, a missing one left out, which
     /// ends the row.
     fn fields(&mut self, fields: &[Field], row: &Row) -> Vec<(Arc<str>, Value)> {
@@ -320,16 +327,14 @@ impl StepNotes {
             .iter()
             .filter_map(|field| Some((Arc::clone(&field.name), self.eval(&field.expr, row)?)))
             .collect();
-        self.count_row("");
+        self.count_row();
         values
     }
 
-    /// Ends a row, counting each note it recorded once under the step, with
-    /// `prefix` before the note's text.
-    fn count_row(&mut self, prefix: &str) {
+    /// Ends a row, counting each note it recorded once under the step.
+    fn count_row(&mut self) {
         let mut all = self.all.borrow_mut();
-        for (mut text, _) in self.row.drain() {
-            text.insert_str(0, prefix);
+        for (text, _) in self.row.drain() {
             all[self.step].1.add(text);
         }
     }
@@ -337,6 +342,14 @@ impl StepNotes {
     /// Ends a row, dropping the notes it recorded.
     fn forget_row(&mut self) {
         self.row.drain();
+    }
+
+    /// Ends a row that a filter could not judge, counting it once under the
+    /// step for `reason` and dropping the notes it recorded.
+    fn skip(&mut self, reason: &Reason) {
+        self.forget_row();
+        let mut all = self.all.borrow_mut();
+        all[self.step].1.add(format!("skipped: {}", reason.text));
     }
 
     /// Notes for another stage of the same step, such as a step a `group`
@@ -404,9 +417,9 @@ impl JoinState<'_> {
             JoinCond::Expr(cond) => {
                 for (at, right) in self.rights.iter().enumerate() {
                     let joined = pair(self.names, Some(&row), Some(right));
-                    let keep = eval::truthy(self.notes.eval(cond, &joined).as_ref());
-                    self.notes.count_row("");
-                    if keep {
+                    let truth = self.notes.truth(cond, &joined);
+                    self.notes.count_row();
+                    if matches!(truth, Truth::True) {
                         self.matched[at] = true;
                         pairs.push(joined);
                     }
@@ -810,13 +823,12 @@ fn stage<'a>(rows: Rows<'a>, op: &'a Op, mut notes: StepNotes) -> Rows<'a> {
     match op {
         Op::At { path, bounds } => Box::new(rows.flat_map(move |row| at(&row, path, *bounds))),
         Op::Filter(expr) => Box::new(rows.filter(move |row| {
-            let keep = eval::truthy(notes.eval(expr, row).as_ref());
-            if keep {
-                notes.forget_row();
-            } else {
-                notes.count_row("skipped: ");
+            let truth = notes.truth(expr, row);
+            match &truth {
+                Truth::Undetermined(reason) => notes.skip(reason),
+                Truth::True | Truth::False => notes.forget_row(),
             }
-            keep
+            matches!(truth, Truth::True)
         })),
         Op::Sort(keys) => sorted(rows, keys, notes),
         Op::Take { skip, count } => Box::new(rows.skip(whole(*skip)).take(whole(*count))),
@@ -910,7 +922,7 @@ fn sort(rows: impl Iterator<Item = Row>, keys: &[SortKey], notes: &mut StepNotes
     let mut keyed: Vec<(Vec<Option<Value>>, Row)> = rows
         .map(|row| {
             let values = keys.iter().map(|key| notes.eval(&key.expr, &row)).collect();
-            notes.count_row("");
+            notes.count_row();
             (values, row)
         })
         .collect();
@@ -1056,7 +1068,7 @@ fn key_of<'e>(
                 .filter(|value| value.kind() != Kind::Null)
         })
         .collect();
-    notes.count_row("");
+    notes.count_row();
     key
 }
 
@@ -1114,7 +1126,7 @@ fn gather(
             .iter()
             .map(|field| notes.eval(&field.expr, &row))
             .collect();
-        notes.count_row("");
+        notes.count_row();
 
         match index.entry(key) {
             Entry::Occupied(slot) => groups[*slot.get()].1.push(row),
@@ -1179,7 +1191,7 @@ fn aggregate(rows: impl Iterator<Item = Row>, fields: &[Field], notes: &mut Step
                 notes.row.add(format!("skipped: {reason}"));
             }
         }
-        notes.count_row("");
+        notes.count_row();
     }
 
     let mut values = folds.into_iter().map(|(_, fold)| fold.finish());
@@ -1195,7 +1207,7 @@ fn aggregate(rows: impl Iterator<Item = Row>, fields: &[Field], notes: &mut Step
                 values.next().unwrap_or(Value::Null)
             });
             let value = notes.eval(&expr, &no_record);
-            notes.count_row("");
+            notes.count_row();
             Some((Arc::clone(&field.name), value?))
         })
         .collect();
@@ -1702,15 +1714,43 @@ mod tests {
     }
 
     #[test]
-    fn a_typed_comparison_skips_and_counts_a_stray_cell() {
+    fn a_false_side_decides_an_and_over_a_stray_cell() {
         let text = "filter qty >= 3 && date >= @2026-10-15";
         let stray = SALES.replace(",stoat tee,6,", ",stoat tee,n/a,");
         let (rows, summary) = ran(text, csv_doc(&stray));
 
         assert_eq!(column(&rows, "order_id"), ["10245", "10246", "10249"]);
+        assert_eq!(summary.notes, []);
+    }
+
+    #[test]
+    fn a_negated_filter_skips_what_the_filter_skips() {
+        let filtered = |text: &str| {
+            let (rows, summary) = ran(text, json_doc(ORDERS));
+            (column(&rows, "order_id"), summary.notes)
+        };
+        let kept = vec!["10241".to_string()];
+        let total = |text: &str| vec![note(text, text, "skipped: total is a string", 1)];
+
+        let (negated, turned) = ("filter !(total > 60)", "filter total <= 60");
         assert_eq!(
-            summary.notes,
-            [note(text, text, "skipped: qty is a string", 1)]
+            [negated, turned].map(filtered),
+            [
+                (kept.clone(), total(negated)),
+                (kept.clone(), total(turned))
+            ],
+        );
+
+        let coupon = "filter coupon > \"A\"";
+        assert_eq!(
+            filtered(coupon),
+            (
+                kept,
+                vec![
+                    note(coupon, coupon, "skipped: coupon is missing", 1),
+                    note(coupon, coupon, "skipped: coupon is null", 1),
+                ]
+            ),
         );
     }
 
@@ -2449,6 +2489,38 @@ mod tests {
                     "- {s.order_id = 10243, r.team = south}",
                     "- {s.order_id = 10246, r.team = west}",
                 ],
+            ],
+        );
+    }
+
+    /// A join pairs two rows only where its condition is true, so a condition
+    /// and its negation both pass over a row that leaves them undetermined.
+    #[test]
+    fn a_join_makes_no_pair_of_an_undetermined_condition() {
+        let docs = Docs(vec![
+            (
+                "sales",
+                json_doc(r#"[{"id": 1, "qty": 2}, {"id": 2, "qty": "n/a"}, {"id": 3, "qty": 9}]"#),
+            ),
+            ("reps", csv_doc("name\nada\n")),
+        ]);
+        let paired = |condition: &str| {
+            let text = format!("from s = sales | join r = reps ({condition}) | select {{s.id}}");
+            let (rows, summary) = ran_in(&text, &docs);
+            let notes: Vec<(String, u64)> = summary
+                .notes
+                .into_iter()
+                .map(|note| (note.text, note.count))
+                .collect();
+            (column(&rows, "s.id"), notes)
+        };
+
+        let stray = vec![("s.qty is a string".to_string(), 1)];
+        assert_eq!(
+            [paired("s.qty > 3"), paired("!(s.qty > 3)")],
+            [
+                (vec!["3".to_string()], stray.clone()),
+                (vec!["1".to_string()], stray),
             ],
         );
     }

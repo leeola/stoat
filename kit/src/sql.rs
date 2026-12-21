@@ -281,6 +281,9 @@ impl Select {
                 self.plain = false;
                 true
             },
+            // FIXME: A pushed filter returns the rows Kit keeps but reports no
+            // skipped count, since the engine does not say which rows were
+            // undetermined.
             Op::Filter(expr) if self.limit.is_none() && self.reads_rows() => {
                 let Some(condition) = self.condition(expr) else {
                     return false;
@@ -498,10 +501,10 @@ impl Select {
     /// The SQL condition that holds for exactly the rows a `filter` of `expr`
     /// keeps, or `None` when no condition is known to.
     ///
-    /// Every condition is TRUE or FALSE and never NULL. A filter keeps a row
-    /// only for `true` and Kit has no unknown, so `!(qty > 2)` keeps a row
-    /// whose `qty` is null, and a comparison is closed before a `NOT` can see
-    /// a NULL.
+    /// A condition is TRUE, FALSE, or NULL where Kit's truth is true, false, or
+    /// undetermined. `WHERE` keeps only TRUE as a filter keeps only true, and
+    /// SQL's `NOT`, `AND`, and `OR` read a NULL as Kit's `!`, `&&`, and `||`
+    /// read undetermined.
     fn condition(&self, expr: &Expr) -> Option<String> {
         match expr {
             Expr::Binary {
@@ -977,14 +980,13 @@ impl Leaf {
                 let symbol = order_symbol(op)?;
                 let literal = operand(&self.ty, value, true)?;
                 // DuckDB orders NaN above every number, while Kit orders it
-                // against none.
-                let not_nan = match self.ty {
-                    SqlType::Float => format!(" AND NOT isnan({})", self.sql),
-                    _ => String::new(),
+                // against none. NULLIF turns it into the NULL that stands for
+                // undetermined.
+                let compared = match self.ty {
+                    SqlType::Float => format!("NULLIF({compared}, 'NaN'::DOUBLE)"),
+                    _ => compared,
                 };
-                Some(format!(
-                    "COALESCE({compared} {symbol} {literal}{not_nan}, FALSE)"
-                ))
+                Some(format!("{compared} {symbol} {literal}"))
             },
         }
     }
@@ -1179,8 +1181,9 @@ fn order_symbol(op: BinaryOp) -> Option<&'static str> {
 ///
 /// `ordered` is true for `<`, `<=`, `>`, and `>=`, which a bool or a temporal
 /// never takes. The host reads an infinite date, a date past the years Kit
-/// holds, and the time 24:00:00 as strings, and Kit orders a string against
-/// no temporal and notes the row, which no SQL condition does.
+/// holds, and the time 24:00:00 as strings. Kit orders a string against no
+/// temporal, which leaves the row undetermined, while the engine orders all
+/// three.
 fn operand(ty: &SqlType, value: &Value, ordered: bool) -> Option<String> {
     match (ty, value) {
         (SqlType::Bool, Value::Bool(flag)) if !ordered => {
@@ -1628,15 +1631,12 @@ mod tests {
         for (condition, sql) in [
             ("flag", "COALESCE(t0.\"flag\", FALSE)"),
             ("flag != true", "t0.\"flag\" IS DISTINCT FROM TRUE"),
-            ("qty > 2", "COALESCE(t0.\"qty\" > 2, FALSE)"),
-            ("2 >= qty", "COALESCE(t0.\"qty\" <= 2, FALSE)"),
+            ("qty > 2", "t0.\"qty\" > 2"),
+            ("2 >= qty", "t0.\"qty\" <= 2"),
             ("qty == -7", "t0.\"qty\" IS NOT DISTINCT FROM -7"),
             ("qty == 3.00", "t0.\"qty\" IS NOT DISTINCT FROM 3"),
             ("qty != 3.0f", "t0.\"qty\" IS DISTINCT FROM 3"),
-            (
-                "qty < 2.5f",
-                "COALESCE(t0.\"qty\" < CAST('2.5' AS DOUBLE), FALSE)",
-            ),
+            ("qty < 2.5f", "t0.\"qty\" < CAST('2.5' AS DOUBLE)"),
             ("qty in [3, -9]", "COALESCE(t0.\"qty\" IN (3, -9), FALSE)"),
             (
                 "name in [\"a\", \"b\"]",
@@ -1650,15 +1650,15 @@ mod tests {
             ),
             (
                 "d > 1.5f",
-                "COALESCE(t0.\"d\" > CAST('1.5' AS DOUBLE) AND NOT isnan(t0.\"d\"), FALSE)",
+                "NULLIF(t0.\"d\", 'NaN'::DOUBLE) > CAST('1.5' AS DOUBLE)",
             ),
             (
                 "d == 2",
                 "t0.\"d\" IS NOT DISTINCT FROM CAST('2' AS DOUBLE)",
             ),
             ("price == 100.5f", "t0.\"price\" IS NOT DISTINCT FROM 100.5"),
-            ("price >= 1.50", "COALESCE(t0.\"price\" >= 1.50, FALSE)"),
-            ("price < -3", "COALESCE(t0.\"price\" < -3, FALSE)"),
+            ("price >= 1.50", "t0.\"price\" >= 1.50"),
+            ("price < -3", "t0.\"price\" < -3"),
             (
                 "price == 999999999999999",
                 "t0.\"price\" IS NOT DISTINCT FROM 999999999999999",
@@ -1667,17 +1667,14 @@ mod tests {
                 "price == 1234567890.12345",
                 "t0.\"price\" IS NOT DISTINCT FROM 1234567890.12345",
             ),
-            (
-                "price > 0.000000001f",
-                "COALESCE(t0.\"price\" > 0.000000001, FALSE)",
-            ),
+            ("price > 0.000000001f", "t0.\"price\" > 0.000000001"),
             (
                 "price < 1000000000000000.0f",
-                "COALESCE(t0.\"price\" < 1000000000000000, FALSE)",
+                "t0.\"price\" < 1000000000000000",
             ),
             ("cents == 1", "t0.\"cents\" IS NOT DISTINCT FROM 1"),
             ("price == 0.0f", "t0.\"price\" IS NOT DISTINCT FROM 0"),
-            ("price > -1.25", "COALESCE(t0.\"price\" > -1.25, FALSE)"),
+            ("price > -1.25", "t0.\"price\" > -1.25"),
             (
                 "price != cents",
                 "t0.\"price\" IS DISTINCT FROM t0.\"cents\"",
@@ -1689,7 +1686,7 @@ mod tests {
             ("big != null", "(NOT (t0.\"big\" IS NULL))"),
             (
                 "d <= -0.5f",
-                "COALESCE(t0.\"d\" <= CAST('-0.5' AS DOUBLE) AND NOT isnan(t0.\"d\"), FALSE)",
+                "NULLIF(t0.\"d\", 'NaN'::DOUBLE) <= CAST('-0.5' AS DOUBLE)",
             ),
             (
                 "d == 9007199254740992",
@@ -1699,10 +1696,7 @@ mod tests {
                 "name == \"it's\"",
                 "t0.\"name\" COLLATE \"C\" IS NOT DISTINCT FROM 'it''s'",
             ),
-            (
-                "name < \"b\"",
-                "COALESCE(t0.\"name\" COLLATE \"C\" < 'b', FALSE)",
-            ),
+            ("name < \"b\"", "t0.\"name\" COLLATE \"C\" < 'b'"),
             (
                 "name != label",
                 "t0.\"name\" COLLATE \"C\" IS DISTINCT FROM t0.\"label\" COLLATE \"C\"",
@@ -1736,10 +1730,7 @@ mod tests {
                 "s.tier == \"gold\"",
                 "struct_extract(t0.\"s\", 'tier') COLLATE \"C\" IS NOT DISTINCT FROM 'gold'",
             ),
-            (
-                "s.pts > 3",
-                "COALESCE(struct_extract(t0.\"s\", 'pts') > 3, FALSE)",
-            ),
+            ("s.pts > 3", "struct_extract(t0.\"s\", 'pts') > 3"),
             (
                 "s.inner.x != null",
                 "(NOT (t0.\"s\" IS NOT NULL AND struct_extract(t0.\"s\", 'inner') IS NOT NULL \
@@ -1747,8 +1738,8 @@ mod tests {
             ),
             (
                 "!(qty > 2) || flag && name == \"a\"",
-                "((NOT COALESCE(t0.\"qty\" > 2, FALSE)) OR (COALESCE(t0.\"flag\", FALSE) AND \
-                 t0.\"name\" COLLATE \"C\" IS NOT DISTINCT FROM 'a'))",
+                "((NOT t0.\"qty\" > 2) OR (COALESCE(t0.\"flag\", FALSE) AND t0.\"name\" COLLATE \
+                 \"C\" IS NOT DISTINCT FROM 'a'))",
             ),
         ] {
             assert_eq!(
@@ -2645,10 +2636,7 @@ mod tests {
                 ),
                 (
                     3,
-                    format!(
-                        "SELECT t1.\"lead\" AS c0 {on_id} WHERE (COALESCE(t0.\"qty\" > 0, FALSE)) \
-                         {PAIRED}"
-                    )
+                    format!("SELECT t1.\"lead\" AS c0 {on_id} WHERE (t0.\"qty\" > 0) {PAIRED}")
                 ),
                 (2, format!("SELECT count(*) AS c0 {on_id}")),
             ],

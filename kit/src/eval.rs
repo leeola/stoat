@@ -1,11 +1,14 @@
 //! Evaluates a lowered expression over one row.
 //!
 //! A path that does not resolve is missing, which is no value at all, and
-//! `None` here. `==` is total. An order comparison between unlike kinds is
-//! false, and a note counts the rows it skipped, so the grid footer can say
-//! "1 skipped: total is a string". Arithmetic on null or missing gives null.
+//! `None` here. `==` is total. An order comparison that cannot be made, such
+//! as one between unlike kinds, is undetermined, which is neither true nor
+//! false. A filter skips the row and counts it with the reason, so the grid
+//! footer can say "1 skipped: total is a string", and a value reads as null.
+//! Arithmetic on null or missing gives null.
 
 use crate::{
+    doc::NodeRef,
     edit,
     plan::{Bounds, Builtin, CastType, Expr, Op, PathExpr, Plan, PlanSource, Root, Seg, SegKind},
     source::Row,
@@ -18,7 +21,7 @@ use rust_decimal::{
     Decimal,
     prelude::{FromPrimitive, ToPrimitive},
 };
-use std::{cmp::Ordering, collections::HashMap, mem, str::FromStr, sync::Arc};
+use std::{cmp::Ordering, collections::HashMap, mem, ops::Not, str::FromStr, sync::Arc};
 
 /// The notes a run collects, each a reason rows were skipped or a value
 /// came out null, with how often it happened.
@@ -26,6 +29,33 @@ use std::{cmp::Ordering, collections::HashMap, mem, str::FromStr, sync::Arc};
 pub struct Notes {
     counts: Vec<(String, u64)>,
     index: HashMap<String, usize>,
+}
+
+/// Whether a condition holds over a row, which a comparison that cannot be
+/// made leaves undetermined.
+///
+/// `!` of undetermined is undetermined, so `filter !(total > 50)` skips the
+/// rows that `filter total > 50` skips. A false side still decides `&&`, and a
+/// true side `||`.
+#[derive(Clone, Debug)]
+pub enum Truth {
+    True,
+    False,
+    Undetermined(Reason),
+}
+
+/// Why a comparison could not be made.
+#[derive(Clone, Debug)]
+pub struct Reason {
+    /// What stood in the way, such as `total is a string`, which the count of
+    /// the rows skipped for it goes by.
+    pub text: String,
+    /// The kind the comparison needed, such as `a number`, where `text` says
+    /// which kind it found at a path.
+    pub wanted: Option<&'static str>,
+    /// The node of the value that could not be compared, or `None` for a
+    /// value that is missing or that no file holds.
+    pub at: Option<NodeRef>,
 }
 
 /// The running state of a fold such as `sum revenue`, which takes its
@@ -51,6 +81,9 @@ struct Frame<'a> {
     row: &'a Row,
     params: Vec<Value>,
     notes: &'a mut Notes,
+    /// Why the last value to come out null for a known reason did, which a
+    /// comparison of that value gives as its own reason.
+    why_null: Option<Reason>,
 }
 
 /// A number read for arithmetic, in its own kind.
@@ -77,6 +110,61 @@ impl Notes {
     pub fn drain(&mut self) -> Vec<(String, u64)> {
         self.index.clear();
         mem::take(&mut self.counts)
+    }
+}
+
+impl Truth {
+    /// The truth of `self && other`, where `self` gives the reason when
+    /// neither side can be determined.
+    fn and(self, other: Truth) -> Truth {
+        match (self, other) {
+            (Truth::False, _) | (_, Truth::False) => Truth::False,
+            (Truth::Undetermined(reason), _) | (_, Truth::Undetermined(reason)) => {
+                Truth::Undetermined(reason)
+            },
+            (Truth::True, Truth::True) => Truth::True,
+        }
+    }
+
+    /// The truth of `self || other`, where `self` gives the reason when
+    /// neither side can be determined.
+    fn or(self, other: Truth) -> Truth {
+        match (self, other) {
+            (Truth::True, _) | (_, Truth::True) => Truth::True,
+            (Truth::Undetermined(reason), _) | (_, Truth::Undetermined(reason)) => {
+                Truth::Undetermined(reason)
+            },
+            (Truth::False, Truth::False) => Truth::False,
+        }
+    }
+}
+
+impl From<bool> for Truth {
+    fn from(holds: bool) -> Truth {
+        if holds { Truth::True } else { Truth::False }
+    }
+}
+
+impl Not for Truth {
+    type Output = Truth;
+
+    fn not(self) -> Truth {
+        match self {
+            Truth::True => Truth::False,
+            Truth::False => Truth::True,
+            Truth::Undetermined(reason) => Truth::Undetermined(reason),
+        }
+    }
+}
+
+impl Reason {
+    /// The reason with the kind the comparison needed, such as `total is a
+    /// string, not a number`.
+    pub fn long(&self) -> String {
+        match self.wanted {
+            Some(wanted) => format!("{}, not {wanted}", self.text),
+            None => self.text.clone(),
+        }
     }
 }
 
@@ -159,16 +247,21 @@ impl Fold {
 }
 
 /// Evaluates `expr` over `row`, adding a note to `notes` for each comparison
-/// that could not be made and each value that came out null for a reason.
+/// of unlike kinds and each other value that came out null for a reason.
 ///
-/// `None` is missing, a path that does not resolve, which equals nothing.
+/// `None` is missing, a path that does not resolve, which equals nothing. A
+/// condition that is undetermined reads as null.
 pub fn eval(expr: &Expr, row: &Row, notes: &mut Notes) -> Option<Value> {
-    Frame {
-        row,
-        params: Vec::new(),
-        notes,
-    }
-    .value(expr)
+    Frame::new(row, notes).value(expr)
+}
+
+/// The truth of `expr` as a condition over `row`, adding the notes to `notes`
+/// that [`eval`] adds.
+///
+/// An expression that compares nothing, such as a bare field, is true only
+/// when its value is the boolean `true`, and false otherwise.
+pub fn truth(expr: &Expr, row: &Row, notes: &mut Notes) -> Truth {
+    Frame::new(row, notes).truth(expr)
 }
 
 /// The root of the document `row` came from, which `$` reads, or `None` for a
@@ -247,7 +340,29 @@ fn conjuncts(expr: &Expr) -> Vec<&Expr> {
     operands
 }
 
-impl Frame<'_> {
+impl<'a> Frame<'a> {
+    fn new(row: &'a Row, notes: &'a mut Notes) -> Frame<'a> {
+        Frame {
+            row,
+            params: Vec::new(),
+            notes,
+            why_null: None,
+        }
+    }
+
+    /// The truth of `expr` as a condition, which is that of its value for an
+    /// expression that is no test of its own.
+    fn truth(&mut self, expr: &Expr) -> Truth {
+        let truth = match expr {
+            Expr::Not(inner) => return !self.truth(inner),
+            Expr::Match { subject, pattern } => return self.matches(subject, pattern),
+            Expr::Binary { op, left, right } => self.binary_truth(*op, left, right),
+            Expr::Call { func, args } => self.call_truth(*func, args),
+            _ => None,
+        };
+        truth.unwrap_or_else(|| Truth::from(truthy(self.value(expr).as_ref())))
+    }
+
     fn value(&mut self, expr: &Expr) -> Option<Value> {
         match expr {
             Expr::Const(value) => Some(value.clone()),
@@ -257,10 +372,12 @@ impl Frame<'_> {
             // A fold reads every record, so the aggregate stage replaces it
             // with its value before an evaluation over one record.
             Expr::Aggregate { .. } => None,
-            Expr::Not(inner) => Some(Value::Bool(!truthy(self.value(inner).as_ref()))),
+            Expr::Not(_) | Expr::Match { .. } => {
+                let truth = self.truth(expr);
+                Some(self.as_value(truth))
+            },
             Expr::Neg(inner) => Some(self.negate(inner)),
             Expr::Binary { op, left, right } => self.binary(*op, left, right),
-            Expr::Match { subject, pattern } => Some(Value::Bool(self.matches(subject, pattern))),
             Expr::List(elements) => Some(Value::List(
                 elements
                     .iter()
@@ -313,30 +430,68 @@ impl Frame<'_> {
         }
     }
 
+    /// `truth` as a value, which is null when it is undetermined.
+    fn as_value(&mut self, truth: Truth) -> Value {
+        match truth {
+            Truth::True => Value::Bool(true),
+            Truth::False => Value::Bool(false),
+            Truth::Undetermined(reason) => {
+                self.why_null = Some(reason);
+                Value::Null
+            },
+        }
+    }
+
+    /// The null that a value comes out as for `reason`, which a note records.
+    fn null_for(&mut self, reason: Reason) -> Value {
+        self.notes.add(reason.text.clone());
+        self.why_null = Some(reason);
+        Value::Null
+    }
+
     fn binary(&mut self, op: BinaryOp, left: &Expr, right: &Expr) -> Option<Value> {
+        if let Some(truth) = self.binary_truth(op, left, right) {
+            return Some(self.as_value(truth));
+        }
         match op {
             BinaryOp::Coalesce => match self.value(left) {
                 Some(value) if value.kind() != Kind::Null => Some(value),
                 _ => self.value(right),
             },
-            BinaryOp::Or => Some(Value::Bool(
-                truthy(self.value(left).as_ref()) || truthy(self.value(right).as_ref()),
-            )),
-            BinaryOp::And => Some(Value::Bool(
-                truthy(self.value(left).as_ref()) && truthy(self.value(right).as_ref()),
-            )),
-            BinaryOp::Eq => Some(Value::Bool(self.equal(left, right))),
-            BinaryOp::NotEq => Some(Value::Bool(!self.equal(left, right))),
-            BinaryOp::Lt | BinaryOp::LtEq | BinaryOp::Gt | BinaryOp::GtEq => {
-                Some(Value::Bool(self.order(op, left, right)))
-            },
-            BinaryOp::In => Some(Value::Bool(self.within(left, right))),
             BinaryOp::Concat => Some(self.concat(left, right)),
             BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div => {
                 Some(self.arithmetic(op, left, right))
             },
-            BinaryOp::Match => None,
+            _ => None,
         }
+    }
+
+    /// The truth of `left op right`, or `None` for an operator that tests
+    /// nothing.
+    fn binary_truth(&mut self, op: BinaryOp, left: &Expr, right: &Expr) -> Option<Truth> {
+        Some(match op {
+            BinaryOp::And => match self.truth(left) {
+                Truth::False => Truth::False,
+                first => first.and(self.truth(right)),
+            },
+            BinaryOp::Or => match self.truth(left) {
+                Truth::True => Truth::True,
+                first => first.or(self.truth(right)),
+            },
+            BinaryOp::Eq => Truth::from(self.equal(left, right)),
+            BinaryOp::NotEq => Truth::from(!self.equal(left, right)),
+            BinaryOp::Lt | BinaryOp::LtEq | BinaryOp::Gt | BinaryOp::GtEq => {
+                self.order(op, left, right)
+            },
+            BinaryOp::In => self.within(left, right),
+            BinaryOp::Coalesce
+            | BinaryOp::Match
+            | BinaryOp::Concat
+            | BinaryOp::Add
+            | BinaryOp::Sub
+            | BinaryOp::Mul
+            | BinaryOp::Div => return None,
+        })
     }
 
     /// Whether both sides are present and equal. A missing side equals
@@ -345,54 +500,91 @@ impl Frame<'_> {
         matches!((self.value(left), self.value(right)), (Some(a), Some(b)) if a == b)
     }
 
-    /// An order comparison, false when either side is missing or the two have
-    /// no order, and then noted unless a side is null.
-    fn order(&mut self, op: BinaryOp, left: &Expr, right: &Expr) -> bool {
-        let (Some(a), Some(b)) = (self.value(left), self.value(right)) else {
-            return false;
+    /// The value of one side of a comparison, or why a null or a missing one
+    /// has nothing to compare.
+    fn side(&mut self, expr: &Expr) -> Result<Value, Reason> {
+        self.why_null = None;
+        let (state, at) = match self.value(expr) {
+            Some(value) if value.kind() != Kind::Null => return Ok(value),
+            Some(null) => ("null", null.origin().cloned()),
+            None => ("missing", None),
         };
-        let Some(ordering) = a.compare(&b) else {
-            self.note_unlike((left, &a), Some((right, &b)), "compare");
-            return false;
-        };
-        match op {
-            BinaryOp::Lt => ordering.is_lt(),
-            BinaryOp::LtEq => ordering.is_le(),
-            BinaryOp::Gt => ordering.is_gt(),
-            _ => ordering.is_ge(),
+        Err(self.why_null.take().unwrap_or_else(|| Reason {
+            text: match path_text(expr) {
+                Some(path) => format!("{path} is {state}"),
+                None => format!("a {state} value"),
+            },
+            wanted: None,
+            at,
+        }))
+    }
+
+    /// The elements of the list that `expr` reads, or why it reads none.
+    fn elements(&mut self, expr: &Expr) -> Result<Vec<Value>, Reason> {
+        let value = self.side(expr)?;
+        if value.kind() == Kind::List {
+            Ok(value.children())
+        } else {
+            Err(wrong_kind((expr, &value), "a list", "hold elements"))
         }
+    }
+
+    /// An order comparison, undetermined when a side is null or missing, and
+    /// with a note when the two have no order.
+    fn order(&mut self, op: BinaryOp, left: &Expr, right: &Expr) -> Truth {
+        let (a, b) = match (self.side(left), self.side(right)) {
+            (Ok(a), Ok(b)) => (a, b),
+            (Err(reason), _) | (_, Err(reason)) => return Truth::Undetermined(reason),
+        };
+
+        let truth = ordered(op, (left, &a), (right, &b));
+        if let Truth::Undetermined(reason) = &truth {
+            self.notes.add(reason.text.clone());
+        }
+        truth
     }
 
     /// Whether the left side is in the right side's list, or within its range
     /// with both ends included.
-    fn within(&mut self, left: &Expr, right: &Expr) -> bool {
-        let Some(value) = self.value(left) else {
-            return false;
-        };
+    ///
+    /// A null or missing left side is in no list. A range compares it with
+    /// each end as [`Self::order`] would, and leaves no note.
+    fn within(&mut self, left: &Expr, right: &Expr) -> Truth {
         if let Expr::Range { low, high } = right {
-            let (Some(low), Some(high)) = (self.value(low), self.value(high)) else {
-                return false;
+            let (value, least, most) = match (self.side(left), self.side(low), self.side(high)) {
+                (Ok(value), Ok(least), Ok(most)) => (value, least, most),
+                (Err(reason), ..) | (_, Err(reason), _) | (.., Err(reason)) => {
+                    return Truth::Undetermined(reason);
+                },
             };
-            return low.compare(&value).is_some_and(|order| order.is_le())
-                && value.compare(&high).is_some_and(|order| order.is_le());
+            return ordered(BinaryOp::GtEq, (left, &value), (low, &least)).and(ordered(
+                BinaryOp::LtEq,
+                (left, &value),
+                (high, &most),
+            ));
         }
-        match self.value(right) {
-            Some(list) if list.kind() == Kind::List => list.children().contains(&value),
-            _ => false,
+
+        let value = self.value(left).filter(|value| value.kind() != Kind::Null);
+        match self.elements(right) {
+            Ok(elements) => Truth::from(value.is_some_and(|value| elements.contains(&value))),
+            Err(reason) => Truth::Undetermined(reason),
         }
     }
 
-    /// Whether the subject is a string that `pattern` matches, noting a
-    /// subject of another kind.
-    fn matches(&mut self, subject: &Expr, pattern: &Regex) -> bool {
-        let Some(value) = self.value(subject) else {
-            return false;
+    /// Whether the subject is a string that `pattern` matches, undetermined
+    /// when it is null or missing, and with a note when it is of another kind.
+    fn matches(&mut self, subject: &Expr, pattern: &Regex) -> Truth {
+        let value = match self.side(subject) {
+            Ok(value) => value,
+            Err(reason) => return Truth::Undetermined(reason),
         };
         if let Some(Scalar::Str(text)) = value.scalar() {
-            return pattern.is_match(text);
+            return Truth::from(pattern.is_match(text));
         }
-        self.note_unlike((subject, &value), None, "match");
-        false
+
+        let reason = wrong_kind((subject, &value), "a string", "match");
+        self.notes.add(reason.text.clone());
+        Truth::Undetermined(reason)
     }
 
     /// Joins two lists or two strings, and gives null for anything else.
@@ -429,11 +621,11 @@ impl Frame<'_> {
         let (Some(a), Some(b)) = (self.value(left), self.value(right)) else {
             return Value::Null;
         };
-        let (Some(x), Some(y)) = (number(&a), number(&b)) else {
-            self.note_unlike((left, &a), Some((right, &b)), "compute");
-            return Value::Null;
-        };
-        compute(op, x, y).unwrap_or(Value::Null)
+        match (number(&a), number(&b)) {
+            (Some(x), Some(y)) => compute(op, x, y).unwrap_or(Value::Null),
+            _ if a.kind() == Kind::Null || b.kind() == Kind::Null => Value::Null,
+            _ => self.null_for(unlike((left, &a), (right, &b), "compute")),
+        }
     }
 
     fn negate(&mut self, inner: &Expr) -> Value {
@@ -444,32 +636,31 @@ impl Frame<'_> {
             Some(Num::Int(int)) => int.checked_neg().map_or(Value::Null, Value::Int),
             Some(Num::Decimal(decimal)) => Value::Decimal(-decimal),
             Some(Num::Float(float)) => Value::Float(-float),
-            None => {
-                self.note_unlike((inner, &value), None, "negate");
-                Value::Null
+            None if value.kind() == Kind::Null => Value::Null,
+            None => self.null_for(wrong_kind((inner, &value), "a number", "negate")),
+        }
+    }
+
+    /// The truth of a call of a function that tests a list, or `None` for any
+    /// other call.
+    fn call_truth(&mut self, func: Builtin, args: &[Expr]) -> Option<Truth> {
+        match (func, args) {
+            (Builtin::Has, [list, item]) => Some(self.has(list, item)),
+            (Builtin::Any | Builtin::All, [list, Expr::Lambda(body)]) => {
+                Some(self.quantify(func == Builtin::All, list, body))
             },
+            _ => None,
         }
     }
 
     fn call(&mut self, func: Builtin, args: &[Expr]) -> Option<Value> {
+        if let Some(truth) = self.call_truth(func, args) {
+            return Some(self.as_value(truth));
+        }
         match func {
             Builtin::Exists | Builtin::Missing => {
                 let resolved = self.value(args.first()?).is_some();
                 Some(Value::Bool(resolved == (func == Builtin::Exists)))
-            },
-            Builtin::Has => {
-                let (list, item) = (self.value(args.first()?), self.value(args.get(1)?));
-                let has = matches!(
-                    (list, item),
-                    (Some(list), Some(item)) if list.kind() == Kind::List && list.children().contains(&item)
-                );
-                Some(Value::Bool(has))
-            },
-            Builtin::Any | Builtin::All => match args {
-                [list, Expr::Lambda(body)] => {
-                    Some(Value::Bool(self.quantify(func == Builtin::All, list, body)))
-                },
-                _ => None,
             },
             Builtin::Len => Some(
                 self.value(args.first()?)
@@ -491,27 +682,52 @@ impl Frame<'_> {
             | Builtin::TextLength
             | Builtin::TextReplace
             | Builtin::TextExtract => Some(self.text(func, args)),
-            Builtin::Sum | Builtin::Count | Builtin::Min | Builtin::Max | Builtin::Average => None,
+            Builtin::Has
+            | Builtin::Any
+            | Builtin::All
+            | Builtin::Sum
+            | Builtin::Count
+            | Builtin::Min
+            | Builtin::Max
+            | Builtin::Average => None,
+        }
+    }
+
+    /// Whether the list holds the item, undetermined when the list side is no
+    /// list.
+    fn has(&mut self, list: &Expr, item: &Expr) -> Truth {
+        match (self.elements(list), self.value(item)) {
+            (Ok(elements), Some(item)) => Truth::from(elements.contains(&item)),
+            (Ok(_), None) => Truth::False,
+            (Err(reason), _) => Truth::Undetermined(reason),
         }
     }
 
     /// Whether the lambda holds for any, or for all, of the list's elements,
     /// each bound as the lambda's parameter in turn.
     ///
-    /// A side that is no list holds for none. `all` holds over an empty list.
-    fn quantify(&mut self, all: bool, list: &Expr, body: &Expr) -> bool {
-        let Some(list) = self.value(list).filter(|list| list.kind() == Kind::List) else {
-            return false;
+    /// One element decides when `any` finds it true or `all` finds it false.
+    /// Otherwise the first undetermined element leaves the answer
+    /// undetermined, as does a side that is no list. `all` holds over an empty
+    /// list, and `any` does not.
+    fn quantify(&mut self, all: bool, list: &Expr, body: &Expr) -> Truth {
+        let elements = match self.elements(list) {
+            Ok(elements) => elements,
+            Err(reason) => return Truth::Undetermined(reason),
         };
-        for element in list.children() {
+
+        let mut held = Truth::from(all);
+        for element in elements {
             self.params.push(element);
-            let holds = truthy(self.value(body).as_ref());
+            let holds = self.truth(body);
             self.params.pop();
-            if holds != all {
-                return !all;
+
+            held = if all { held.and(holds) } else { held.or(holds) };
+            if matches!((all, &held), (true, Truth::False) | (false, Truth::True)) {
+                break;
             }
         }
-        all
+        held
     }
 
     /// Casts a value to `cast`, keeping null and missing as they are, and
@@ -522,9 +738,11 @@ impl Frame<'_> {
             return Some(Value::Null);
         }
         Some(convert(cast, &value).unwrap_or_else(|| {
-            self.notes
-                .add(format!("cannot read \"{value}\" as {}", cast_name(cast)));
-            Value::Null
+            self.null_for(Reason {
+                text: format!("cannot read \"{value}\" as {}", cast_name(cast)),
+                wanted: None,
+                at: value.origin().cloned(),
+            })
         }))
     }
 
@@ -575,41 +793,67 @@ impl Frame<'_> {
             _ => Value::Null,
         }
     }
-
-    /// Notes why a value could not meet another, or could not be computed on
-    /// its own.
-    ///
-    /// The note names the path's kind when exactly one side is a path, such as
-    /// "total is a string", and both kinds otherwise. A null side adds no
-    /// note, since null is a value that is present and empty.
-    fn note_unlike(&mut self, left: (&Expr, &Value), right: Option<(&Expr, &Value)>, verb: &str) {
-        let null = |value: &Value| value.kind() == Kind::Null;
-        if null(left.1) || right.is_some_and(|(_, value)| null(value)) {
-            return;
-        }
-        let paths = (
-            path_text(left.0),
-            right.and_then(|(expr, _)| path_text(expr)),
-        );
-        let note = match (paths, right) {
-            ((Some(path), None), _) => format!("{path} is {}", a_kind(left.1.kind())),
-            ((None, Some(path)), Some((_, value))) => {
-                format!("{path} is {}", a_kind(value.kind()))
-            },
-            (_, Some((_, value))) => format!(
-                "{} and {} do not {verb}",
-                left.1.kind().name(),
-                value.kind().name()
-            ),
-            (_, None) => format!("{} does not {verb}", left.1.kind().name()),
-        };
-        self.notes.add(note);
-    }
 }
 
 /// Whether a value reads as true, which only `true` does.
-pub(crate) fn truthy(value: Option<&Value>) -> bool {
+fn truthy(value: Option<&Value>) -> bool {
     matches!(value.and_then(Value::scalar), Some(Scalar::Bool(true)))
+}
+
+/// Whether the two sides stand in the order `op` tests for, undetermined when
+/// their values have none.
+fn ordered(op: BinaryOp, left: (&Expr, &Value), right: (&Expr, &Value)) -> Truth {
+    let Some(ordering) = left.1.compare(right.1) else {
+        return Truth::Undetermined(unlike(left, right, "compare"));
+    };
+    Truth::from(match op {
+        BinaryOp::Lt => ordering.is_lt(),
+        BinaryOp::LtEq => ordering.is_le(),
+        BinaryOp::Gt => ordering.is_gt(),
+        _ => ordering.is_ge(),
+    })
+}
+
+/// Why the values of two sides could not meet.
+///
+/// The text gives the kind at the path when exactly one side is a path, such
+/// as `total is a string`, and both kinds otherwise.
+fn unlike(left: (&Expr, &Value), right: (&Expr, &Value), verb: &str) -> Reason {
+    match (path_text(left.0), path_text(right.0)) {
+        (Some(_), None) => wrong_kind(left, a_match_for(right.1.kind()), verb),
+        (None, Some(_)) => wrong_kind(right, a_match_for(left.1.kind()), verb),
+        _ => Reason {
+            text: format!(
+                "{} and {} do not {verb}",
+                left.1.kind().name(),
+                right.1.kind().name()
+            ),
+            wanted: None,
+            at: left.1.origin().cloned(),
+        },
+    }
+}
+
+/// Why the value of one side is of no use where `wanted` is needed.
+///
+/// The text gives the kind at the side's path, such as `total is a string`,
+/// or says of a side that is no path that its kind does not `verb`. Two dates
+/// can have no order, and `not a date` says nothing about a date, so the
+/// reason then leaves `wanted` out.
+fn wrong_kind(side: (&Expr, &Value), wanted: &'static str, verb: &str) -> Reason {
+    let kind = side.1.kind();
+    let (text, wanted) = match path_text(side.0) {
+        Some(path) => (
+            format!("{path} is {}", a_kind(kind)),
+            (wanted != a_kind(kind)).then_some(wanted),
+        ),
+        None => (format!("{} does not {verb}", kind.name()), None),
+    };
+    Reason {
+        text,
+        wanted,
+        at: side.1.origin().cloned(),
+    }
 }
 
 /// The record a path that starts with no side's name reads from a joined
@@ -905,14 +1149,29 @@ fn path_text(expr: &Expr) -> Option<&str> {
 }
 
 /// A kind's name after its article, such as `an int` or `a string`.
-fn a_kind(kind: Kind) -> String {
-    let name = kind.name();
-    let article = if name.starts_with(['a', 'e', 'i', 'o', 'u']) {
-        "an"
+fn a_kind(kind: Kind) -> &'static str {
+    match kind {
+        Kind::Null => "a null",
+        Kind::Bool => "a bool",
+        Kind::Int => "an int",
+        Kind::Float => "a float",
+        Kind::Decimal => "a decimal",
+        Kind::String => "a string",
+        Kind::Date => "a date",
+        Kind::List => "a list",
+        Kind::Record => "a record",
+        Kind::Tagged => "a tagged",
+    }
+}
+
+/// What a value of `kind` compares with, such as `a string`, where every kind
+/// of number is `a number`.
+fn a_match_for(kind: Kind) -> &'static str {
+    if kind.is_number() {
+        "a number"
     } else {
-        "a"
-    };
-    format!("{article} {name}")
+        a_kind(kind)
+    }
 }
 
 fn text_value(text: impl AsRef<str>) -> Value {
@@ -921,9 +1180,10 @@ fn text_value(text: impl AsRef<str>) -> Value {
 
 #[cfg(test)]
 mod tests {
-    use super::{Notes, eval, unmet};
+    use super::{Notes, Reason, Truth, eval, truth, unmet};
     use crate::{
         doc::{
+            NodeRef,
             json::{self, Dialect},
             ron,
         },
@@ -943,6 +1203,10 @@ mod tests {
   {"id": 3, "status": "paid", "shipped_at": null}
 ]"#;
 
+    /// What [`judged`] writes for the total of the second order of
+    /// [`ORDERS`], a string, against a number.
+    const STRAY: &str = "undetermined total is a string, not a number at $[1].total";
+
     /// What a run gives, its value or missing, and the notes it left.
     type Ran = (Option<Value>, Vec<(String, u64)>);
 
@@ -957,6 +1221,31 @@ mod tests {
         let mut notes = Notes::default();
         let value = eval(&lower_text(text), row, &mut notes);
         (value, notes.drain())
+    }
+
+    /// The truth of `text` over `row`, with the long form of the reason that
+    /// left it undetermined and the path of the value it could not compare.
+    fn judged(text: &str, row: &Row) -> String {
+        match truth(&lower_text(text), row, &mut Notes::default()) {
+            Truth::True => "true".to_string(),
+            Truth::False => "false".to_string(),
+            Truth::Undetermined(reason) => {
+                let at = reason
+                    .at
+                    .as_ref()
+                    .map_or_else(|| "-".to_string(), NodeRef::path);
+                format!("undetermined {} at {at}", reason.long())
+            },
+        }
+    }
+
+    /// Asserts what [`judged`] writes for each text over the order at the
+    /// index before it.
+    fn assert_judged(cases: &[(usize, &str, &str)]) {
+        let orders = orders();
+        for &(order, text, truth) in cases {
+            assert_eq!(judged(text, &orders[order]), truth, "{text}");
+        }
     }
 
     /// The kind and the text of `text`'s value over `row`, or `missing`.
@@ -1052,13 +1341,234 @@ mod tests {
     }
 
     #[test]
-    fn an_unlike_order_comparison_is_false_and_noted() {
+    fn an_unlike_order_comparison_is_null_and_noted() {
         assert_eq!(
             run("total > 16", &orders()[1]),
             (
-                Some(Value::Bool(false)),
+                Some(Value::Null),
                 vec![("total is a string".to_string(), 1)]
             ),
+        );
+    }
+
+    #[test]
+    fn undetermined_carries_through_logic() {
+        assert_judged(&[
+            (1, "total > 50", STRAY),
+            (1, "!(total > 50)", STRAY),
+            (1, "total > 50 && false", "false"),
+            (1, "total > 50 || true", "true"),
+            (1, "total > 50 || false", STRAY),
+            (1, "coupon > 1", "undetermined coupon is missing at -"),
+            (
+                1,
+                "has status \"x\"",
+                "undetermined status is a string, not a list at $[1].status",
+            ),
+            (
+                1,
+                "order_id ~= \"1\"",
+                "undetermined order_id is an int, not a string at $[1].order_id",
+            ),
+        ]);
+    }
+
+    /// The left side gives the reason when neither side can be determined. A
+    /// left side that decides leaves the right side unread, and its note out.
+    #[test]
+    fn a_definite_side_decides_from_either_place() {
+        assert_judged(&[
+            (1, "false && total > 50", "false"),
+            (1, "true && total > 50", STRAY),
+            (1, "true || total > 50", "true"),
+            (1, "false || total > 50", STRAY),
+            (1, "total > 50 && true", STRAY),
+            (1, "total > 50 && coupon > 1", STRAY),
+            (
+                1,
+                "coupon > 1 || total > 50",
+                "undetermined coupon is missing at -",
+            ),
+            (1, "!(total > 50 && false)", "true"),
+        ]);
+        assert_eq!(
+            ["false && total > 50", "true || total > 50"].map(|text| run(text, &orders()[1])),
+            [false, true].map(|holds| (Some(Value::Bool(holds)), vec![])),
+        );
+    }
+
+    /// The kind a comparison needed is left out where the text gives no path
+    /// to say it of, and where both sides are of one kind.
+    #[test]
+    fn a_reason_says_what_stood_in_the_way() {
+        assert_judged(&[
+            (
+                2,
+                "coupon > \"A\"",
+                "undetermined coupon is null at $[2].coupon",
+            ),
+            (
+                2,
+                "\"A\" < coupon",
+                "undetermined coupon is null at $[2].coupon",
+            ),
+            (1, "50 < total", STRAY),
+            (
+                0,
+                "total < \"a\"",
+                "undetermined total is a float, not a string at $[0].total",
+            ),
+            (
+                1,
+                "customer <= 3",
+                "undetermined customer is a record, not a number at $[1].customer",
+            ),
+            (
+                1,
+                "status > order_id",
+                "undetermined string and int do not compare at $[1].status",
+            ),
+            (
+                1,
+                "items > [1]",
+                "undetermined items is a list at $[1].items",
+            ),
+            (
+                1,
+                "1 > \"a\"",
+                "undetermined int and string do not compare at -",
+            ),
+            (1, "3 ~= \"3\"", "undetermined int does not match at -"),
+            (2, "nope > coupon", "undetermined nope is missing at -"),
+            (1, "coupon ~= \"E\"", "undetermined coupon is missing at -"),
+            (
+                2,
+                "coupon ~= \"E\"",
+                "undetermined coupon is null at $[2].coupon",
+            ),
+        ]);
+    }
+
+    /// A side that is no path gives why it came out null, when that is known.
+    #[test]
+    fn a_computed_side_gives_the_reason_it_is_null() {
+        let unread = "undetermined cannot read \"refunded\" as int at $[1].status";
+        assert_judged(&[
+            (1, "total * 2 > 5", STRAY),
+            (1, "5 < -(total)", STRAY),
+            (1, "(total > 50) >= false", STRAY),
+            (1, "as int status > 3", unread),
+            (1, "f\"{as int status}\" ~= \"3\"", unread),
+            (
+                1,
+                "(as int status ?? 3) > 2 && coupon > 1",
+                "undetermined coupon is missing at -",
+            ),
+            (1, "1 / 0 > 2", "undetermined a null value at -"),
+            (1, "(nope ?? nada) > 1", "undetermined a missing value at -"),
+        ]);
+    }
+
+    /// A value that is null or missing is in no list, while a side that is no
+    /// list leaves the test undetermined.
+    #[test]
+    fn membership_needs_a_list_to_look_in() {
+        let record = "undetermined customer is a record, not a list at $[1].customer";
+        let missing = "undetermined coupon is missing at -";
+        assert_judged(&[
+            (1, "status in [\"paid\", \"refunded\"]", "true"),
+            (1, "coupon in [\"x\"]", "false"),
+            (1, "null in [null]", "false"),
+            (1, "\"a\" in customer", record),
+            (1, "coupon in customer", record),
+            (1, "\"a\" in coupon", missing),
+            (1, "has items[*].sku \"lamp\"", "true"),
+            (1, "has items[*].sku nope", "false"),
+            (1, "has coupon \"x\"", missing),
+            (1, "has null 1", "undetermined a null value at -"),
+            (1, "has 3 3", "undetermined int does not hold elements at -"),
+        ]);
+    }
+
+    /// A range reads as an order comparison with each of its ends, and leaves
+    /// no note.
+    #[test]
+    fn a_range_needs_a_value_its_ends_order() {
+        assert_judged(&[
+            (0, "total in 50..60", "true"),
+            (0, "total in 53..60", "false"),
+            (1, "total in 50..60", STRAY),
+            (1, "coupon in 50..60", "undetermined coupon is missing at -"),
+            (
+                2,
+                "coupon in 50..60",
+                "undetermined coupon is null at $[2].coupon",
+            ),
+            (
+                0,
+                "\"a\" in 50..60",
+                "undetermined string and int do not compare at -",
+            ),
+            (
+                0,
+                "5 in 1..@2026-10-31",
+                "undetermined int and date do not compare at -",
+            ),
+            (0, "0 in 1..@2026-10-31", "false"),
+        ]);
+        assert_eq!(
+            run("total in 50..60", &orders()[1]),
+            (Some(Value::Null), vec![])
+        );
+    }
+
+    /// The first element that decides leaves the rest unread.
+    #[test]
+    fn a_quantifier_is_undetermined_until_an_element_decides_it() {
+        let stray = "undetermined i is a string, not a number at -";
+        assert_judged(&[
+            (1, "any [\"a\", 9] (i -> i > 5)", "true"),
+            (1, "any [\"a\", 1] (i -> i > 5)", stray),
+            (1, "any [\"a\", true] (i -> i > 5)", stray),
+            (1, "any [1, 2] (i -> i > 5)", "false"),
+            (1, "any [] (i -> i > 5)", "false"),
+            (1, "all [\"a\", 1] (i -> i > 5)", "false"),
+            (1, "all [\"a\", 9] (i -> i > 5)", stray),
+            (1, "all [\"a\", true] (i -> i > 5)", stray),
+            (1, "all [8, 9] (i -> i > 5)", "true"),
+            (1, "all [] (i -> i > 5)", "true"),
+            (
+                1,
+                "any status (i -> true)",
+                "undetermined status is a string, not a list at $[1].status",
+            ),
+            (
+                1,
+                "all coupon (i -> true)",
+                "undetermined coupon is missing at -",
+            ),
+        ]);
+        assert_eq!(
+            ["any [9, \"a\"] (i -> i > 5)", "all [1, \"a\"] (i -> i > 5)"]
+                .map(|text| run(text, &orders()[1])),
+            [true, false].map(|holds| (Some(Value::Bool(holds)), vec![])),
+        );
+    }
+
+    #[test]
+    fn a_reason_s_long_form_names_the_wanted_kind() {
+        let long = |wanted| {
+            Reason {
+                text: "total is a string".to_string(),
+                wanted,
+                at: None,
+            }
+            .long()
+        };
+
+        assert_eq!(
+            [long(Some("a number")), long(None)],
+            ["total is a string, not a number", "total is a string"],
         );
     }
 
@@ -1313,11 +1823,11 @@ mod tests {
             [
                 "bool true",
                 "bool false",
-                "bool false",
+                "null null",
                 "bool true",
                 "bool true",
                 "bool false",
-                "bool false"
+                "null null"
             ],
         );
     }
@@ -1431,14 +1941,14 @@ mod tests {
         assert_eq!(
             noted,
             [
-                (Some(Value::Bool(false)), "total is a string"),
-                (Some(Value::Bool(false)), "string and int do not compare"),
-                (Some(Value::Bool(false)), "total is a float"),
-                (Some(Value::Null), "status is a string"),
-                (Some(Value::Null), "string does not negate"),
-                (Some(Value::Bool(false)), "order_id is an int"),
+                "total is a string",
+                "string and int do not compare",
+                "total is a float",
+                "status is a string",
+                "string does not negate",
+                "order_id is an int",
             ]
-            .map(|(value, note)| (value, vec![(note.to_string(), 1)])),
+            .map(|note| (Some(Value::Null), vec![(note.to_string(), 1)])),
         );
     }
 
@@ -1467,8 +1977,8 @@ mod tests {
                 "as int nope",
             ]),
             [
-                "bool false",
-                "bool false",
+                "null null",
+                "null null",
                 "null null",
                 "tagged Drop(8, 24)",
                 "null null",
@@ -1507,14 +2017,15 @@ mod tests {
     fn nulls_leave_no_note() {
         let first = &orders()[0];
 
-        assert_eq!(
-            ["total > null", "as int null", "-null"].map(|text| run(text, first)),
-            [
-                (Some(Value::Bool(false)), vec![]),
-                (Some(Value::Null), vec![]),
-                (Some(Value::Null), vec![]),
-            ],
-        );
+        for text in [
+            "total > null",
+            "as int null",
+            "-null",
+            "1 + null",
+            "null * 2",
+        ] {
+            assert_eq!(run(text, first), (Some(Value::Null), vec![]), "{text}");
+        }
     }
 
     #[test]

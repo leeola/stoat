@@ -1,8 +1,8 @@
 //! The values a query reads from its sources and computes in its steps.
 //!
-//! Kit has no three-valued logic. Equality is total, so `null == null` holds
-//! and a value can key a group, and an order between values of different
-//! kinds does not exist, so `<` across them is false rather than unknown.
+//! Equality is total, so `null == null` holds and a value can key a group. An
+//! order between values of different kinds does not exist, so `<` across them
+//! is undetermined, which is neither true nor false.
 
 use crate::{
     doc::{NodeRef, csv},
@@ -270,8 +270,8 @@ impl Value {
     ///
     /// Two numbers order by value across their kinds, as do two strings, two
     /// bools, and two temporals of one variant. Any other pair, a null
-    /// included, has no order, so a comparison of it is false. A NaN orders
-    /// against nothing.
+    /// included, has no order, so a comparison of it is undetermined. A NaN
+    /// orders against nothing.
     pub fn compare(&self, other: &Value) -> Option<Ordering> {
         match (self.scalar()?, other.scalar()?) {
             (Scalar::Bool(a), Scalar::Bool(b)) => Some(a.cmp(&b)),
