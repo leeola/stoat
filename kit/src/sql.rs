@@ -18,7 +18,7 @@ use crate::{
     temporal::Temporal,
     value::{Record, Value},
 };
-use std::{fmt::Display, sync::Arc};
+use std::{fmt::Display, mem, sync::Arc};
 
 /// The most digits a DECIMAL column or literal holds for a comparison of it
 /// to keep Kit's meaning.
@@ -245,9 +245,9 @@ impl Select {
     /// also needs the table's row numbers, which break its ties in the order
     /// the native stable sort keeps.
     ///
-    /// A `select` or a `derive` changes neither the rows nor their order, so
-    /// it joins at any point. Its fields become the cells that later steps
-    /// read.
+    /// A `select`, a `select !` or a `derive` changes neither the rows nor
+    /// their order, so it joins at any point. The fields it gives a row are the
+    /// cells that later steps read.
     ///
     /// A `group` or an `aggregate` folds the table's rows, so it joins once,
     /// before any sort or `take`. A group also needs the row numbers, whose
@@ -270,6 +270,17 @@ impl Select {
         match op {
             Op::Select(fields) => {
                 let Some(cells) = self.cells_of(fields) else {
+                    return false;
+                };
+                self.cells = cells;
+                self.plain = false;
+                true
+            },
+            Op::Exclude(paths) => {
+                let Some(cells) = paths
+                    .iter()
+                    .try_fold(self.cells.clone(), |cells, path| excluded(cells, path))
+                else {
                     return false;
                 };
                 self.cells = cells;
@@ -1341,6 +1352,27 @@ fn named<'c>(cells: &'c [(Arc<str>, Cell)], name: &str) -> Option<&'c Cell> {
     Some(cell)
 }
 
+/// `cells` without the field at `path`, or `None` when the path leads into a
+/// value that the statement selects whole, such as a STRUCT column.
+///
+/// A path of one name drops every cell of the name. A longer one drops from the
+/// last cell of its first name, the one a path reads. A name that no cell has
+/// leaves the cells as they are.
+fn excluded(mut cells: Cells, path: &[Arc<str>]) -> Option<Cells> {
+    let (name, rest) = path.split_first()?;
+    if rest.is_empty() {
+        cells.retain(|(field, _)| field != name);
+        return Some(cells);
+    }
+
+    match cells.iter_mut().rfind(|(field, _)| field == name) {
+        Some((_, Cell::Record(fields))) => *fields = excluded(mem::take(fields), rest)?,
+        Some((_, Cell::Value(_))) => return None,
+        None => {},
+    }
+    Some(cells)
+}
+
 /// Whether the engine holds a value of type `a` equal to one of type `b`
 /// exactly when Kit holds the two equal.
 fn alike(a: &SqlType, b: &SqlType) -> bool {
@@ -2285,6 +2317,83 @@ mod tests {
         );
     }
 
+    /// A `select !` compiles as the select that lists the other columns does. A
+    /// STRUCT column is read whole, so a field of one is left out natively.
+    #[test]
+    fn select_without_leaves_its_columns_out() {
+        let listed = "select {flag, qty, units, d, price, cents, big, name, label, day, ts, tz}";
+        let read = compiled("").1;
+
+        assert_eq!(
+            [
+                "select !{blob, s, at}",
+                "select !{s.tier}",
+                "select !{nope}",
+                "select !{nope.x}",
+            ]
+            .map(compiled),
+            [
+                compiled(listed),
+                (0, read.clone()),
+                (1, read.clone()),
+                (1, read)
+            ],
+        );
+        assert_eq!(shape_of("select !{blob, s, at}"), shape_of(listed));
+    }
+
+    /// A name drops every cell that has it, and a longer path drops from the
+    /// last of them, which must be a record that every row holds. The rows of a
+    /// take, a join, a group and a fold lose a field alike.
+    #[test]
+    fn select_without_drops_the_cells_a_path_reads() {
+        for (without, listed) in [
+            (
+                "derive {qty = id} | select !{qty}",
+                "select {id, region, who}",
+            ),
+            (
+                "derive {id = who.tier} | select !{id}",
+                "select {qty, region, who}",
+            ),
+            (
+                "derive {who = {id, qty}} | select !{who.qty}",
+                "derive {who = {id}}",
+            ),
+            ("select !{id, qty, region, who}", "select {}"),
+            (
+                "sort {qty} | take 3 | select !{qty, who}",
+                "sort {qty} | take 3 | select {id, region}",
+            ),
+            (
+                "join r = reps (==id) | select !{left, r.id}",
+                "join r = reps (==id) | select {r.team, r.lead}",
+            ),
+            (
+                "group {region} (aggregate {n = count this}) | select !{region}",
+                "group {region} (aggregate {n = count this}) | select {n}",
+            ),
+            ("aggregate {n = count this} | select !{n}", "aggregate {}"),
+        ] {
+            let [without, listed] = [without, listed].map(|query| {
+                let compiled = compile(&sales(), &steps(query));
+                assert_eq!(compiled.steps, query.split(" | ").count(), "{query}");
+                (compiled.sql, compiled.shape)
+            });
+            assert_eq!(without, listed);
+        }
+
+        assert_eq!(
+            [
+                "join r = reps (==id) | select !{left.who.tier}",
+                "derive {r = {id}} | derive {r = who.tier} | select !{r.id}",
+                "select !{qty} | filter qty > 1",
+            ]
+            .map(|query| from_sales(query).0),
+            [1, 2, 1],
+        );
+    }
+
     /// The keys lead each group row, a text key groups by its bytes, a
     /// temporal key by its value, and each group's least row number orders the
     /// groups and breaks the ties of a sort of them.
@@ -2766,6 +2875,7 @@ mod tests {
         assert_eq!(
             [
                 "select {id, qty} | join r = reps (==id)",
+                "select !{qty} | join r = reps (==id)",
                 "derive {n = qty} | join r = reps (==id)",
                 "sort {qty} | join r = reps (==id)",
                 "take 2 | join r = reps (==id)",
@@ -2775,7 +2885,7 @@ mod tests {
                 "join r = reps (==id) | group {team = r.team} (aggregate {n = count this})",
             ]
             .map(|query| from_sales(query).0),
-            [1; 8],
+            [1; 9],
         );
     }
 

@@ -909,6 +909,10 @@ fn each_pushed_projection_agrees_with_the_native_engine() {
         "select {region} | filter region == \"west\"",
         "derive {q = qty} | sort {-q} | take 2",
         "take 3 | select {id}",
+        "select !{qty, revenue}",
+        "select {r = {qty, units}, id} | select !{r.qty}",
+        "derive {qty = units} | select !{qty} | sort {units}",
+        "take 3 | select !{id, region, product, qty, units, revenue, paid, day}",
     ] {
         let pushed = agree(query);
         assert_eq!(
@@ -932,7 +936,8 @@ fn each_pushed_projection_agrees_with_the_native_engine() {
 /// A field of a NULL STRUCT is missing from its record, while a NULL field
 /// of a STRUCT is a null. Where the field is missing, a name it shares with a
 /// column reads the column, so a step that reads the name stays native. So
-/// does a select that keeps the STRUCT around its field.
+/// does a select that keeps the STRUCT around its field, or leaves the field
+/// out of it.
 #[test]
 fn struct_projections_agree() {
     let pushed = |query: &str| {
@@ -943,11 +948,14 @@ fn struct_projections_agree() {
         "select {id, tier = who.tier, who}",
         "derive {name = who.name} | filter name != null",
         "select {tags, id}",
+        "select !{who}",
+        "derive {id = who.pts} | select !{id}",
     ] {
         assert_eq!(pushed(query), (query.split(" | ").count(), true), "{query}");
     }
     assert_eq!(pushed("derive {id = who.pts} | filter id == 2"), (1, false));
     assert_eq!(pushed("select {id, who.tier}"), (0, false));
+    assert_eq!(pushed("select !{who.tier}"), (0, false));
 
     let people = Tables::new([("people", relation(&database(PEOPLE), "people"))]);
     assert_eq!(
@@ -1017,6 +1025,7 @@ fn each_pushed_group_agrees_with_the_native_engine() {
         "filter qty != null | group {region} (aggregate {n = count this}) | sort {-n, region} | \
          take 2",
         "group {region} (aggregate {n = count this}) | select {n}",
+        "group {region} (aggregate {n = count this}) | select !{region}",
         "group {region} (aggregate {s = sum units}) | sort {-s}",
         "group {region} (aggregate {m = average units}) | sort {m}",
         "group {product} (aggregate {low = min revenue, high = max region}) | sort {low, -high}",
@@ -1157,6 +1166,7 @@ fn each_pushed_join_agrees_with_the_native_engine() {
             "join r = reps (qty == r.id) | select {id, r.team, r.lead}",
             2,
         ),
+        ("join r = reps (qty == r.id) | select !{left.day, r.id}", 2),
         (
             "join r = reps (region == r.team) | aggregate {n = count this}",
             2,
