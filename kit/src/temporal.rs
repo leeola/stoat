@@ -1,13 +1,27 @@
+use crate::syntax::ast::DurationUnit;
 use std::{
     cmp::Ordering,
     fmt::{self, Display, Formatter},
 };
 use time::{Date, Month, OffsetDateTime, PrimitiveDateTime, Time, UtcOffset};
 
-/// A date, a time of day, or a moment, the values an `@` literal names.
+/// The units of fixed time longer than a microsecond, the longest first.
+const FIXED_UNITS: [DurationUnit; 6] = [
+    DurationUnit::Weeks,
+    DurationUnit::Days,
+    DurationUnit::Hours,
+    DurationUnit::Minutes,
+    DurationUnit::Seconds,
+    DurationUnit::Milliseconds,
+];
+
+/// A date, a time of day, a moment, or a length of time.
 ///
 /// Kit reads only the ISO 8601 forms that [`Temporal::parse`] lists, so a
 /// date in a query or a cell has one spelling and compares by value.
+///
+/// A duration is the one temporal that [`Temporal::parse`] does not read, so
+/// no CSV cell and no YAML scalar infers one. [`Duration::parse`] reads it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Temporal {
     /// A calendar date, such as `2026-10-31`.
@@ -19,6 +33,8 @@ pub enum Temporal {
     /// A date and a time at an offset from UTC, such as `2026-10-31T10:30Z`
     /// or `2026-10-31T10:30+02:00`.
     Zoned(OffsetDateTime),
+    /// A length of time, such as `10seconds`.
+    Duration(Duration),
 }
 
 impl Temporal {
@@ -50,20 +66,22 @@ impl Temporal {
     ///
     /// A date and a timestamp name different things, so neither comes before
     /// the other. Zoned timestamps order by the moment they name, whatever
-    /// their offsets.
+    /// their offsets. Two durations have an order only when both are in months
+    /// and years or both in microseconds to weeks.
     pub fn compare(&self, other: &Temporal) -> Option<Ordering> {
         match (self, other) {
             (Temporal::Date(a), Temporal::Date(b)) => Some(a.cmp(b)),
             (Temporal::Time(a), Temporal::Time(b)) => Some(a.cmp(b)),
             (Temporal::Timestamp(a), Temporal::Timestamp(b)) => Some(a.cmp(b)),
             (Temporal::Zoned(a), Temporal::Zoned(b)) => Some(a.cmp(b)),
+            (Temporal::Duration(a), Temporal::Duration(b)) => a.compare(b),
             _ => None,
         }
     }
 }
 
 /// Writes the ISO 8601 form, with the seconds always and a fraction only when
-/// it is not zero. A zero offset is `Z`.
+/// it is not zero. A zero offset is `Z`, and a duration is its Kit literal.
 impl Display for Temporal {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         match self {
@@ -80,7 +98,106 @@ impl Display for Temporal {
                 write_time(f, zoned.time())?;
                 write_offset(f, zoned.offset())
             },
+            Temporal::Duration(duration) => duration.fmt(f),
         }
+    }
+}
+
+/// A length of time, such as `10seconds`, in months or in fixed time.
+///
+/// A month has no fixed number of days, so a length in months and years has no
+/// order against one in microseconds to weeks. A day is 86,400 seconds, since a
+/// duration stands in no time zone that could make a day longer or shorter.
+///
+/// A duration is held in the smallest unit of its family, so `60seconds` equals
+/// `1minutes`. A length of zero is in both families.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Duration {
+    /// The length in months, which is 0 for fixed time.
+    months: i64,
+    /// The length in microseconds, which is 0 for a length in months.
+    micros: i64,
+}
+
+impl Duration {
+    /// The length of `amount` of `unit`, or `None` when it is too long to hold.
+    ///
+    /// The longest are 2^63 months and 2^63 microseconds, the second about
+    /// 292,000 years.
+    pub fn of(amount: i64, unit: DurationUnit) -> Option<Duration> {
+        let length = amount.checked_mul(size(unit))?;
+        let (months, micros) = match unit {
+            DurationUnit::Months | DurationUnit::Years => (length, 0),
+            _ => (0, length),
+        };
+        Some(Duration { months, micros })
+    }
+
+    /// Reads a duration in Kit's spelling, refusing every other form.
+    ///
+    /// The text is a whole number and the plural word of a unit with nothing
+    /// between them, such as `10seconds`, with a `-` before it when the length
+    /// is negative.
+    pub fn parse(text: &str) -> Option<Duration> {
+        let (amount, unit) = text.split_at(text.find(|c: char| c.is_ascii_alphabetic())?);
+        if amount.starts_with('+') {
+            return None;
+        }
+        Duration::of(amount.parse().ok()?, DurationUnit::parse(unit)?)
+    }
+
+    /// The order of two durations of one family, or `None` across the two.
+    fn compare(&self, other: &Duration) -> Option<Ordering> {
+        let in_micros = self.months == 0 && other.months == 0;
+        let in_months = self.micros == 0 && other.micros == 0;
+        (in_micros || in_months).then(|| self.sort_cmp(other))
+    }
+
+    /// A total order, which is that of [`Self::compare`] within a family.
+    ///
+    /// A length in months sorts after every length of fixed time, or before
+    /// them all when it is negative. One place for all of them would tie
+    /// `1months` with both `30days` and `31days`, which no total order can.
+    pub(crate) fn sort_cmp(&self, other: &Duration) -> Ordering {
+        (self.months, self.micros).cmp(&(other.months, other.micros))
+    }
+}
+
+/// Writes the literal in the longest unit that divides the duration, so
+/// `120seconds` writes `2minutes`. A length of zero is `0seconds`.
+impl Display for Duration {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        let (length, unit) = match *self {
+            Duration {
+                months: 0,
+                micros: 0,
+            } => (0, DurationUnit::Seconds),
+            Duration { months: 0, micros } => {
+                let whole = |unit: &DurationUnit| micros % size(*unit) == 0;
+                let unit = FIXED_UNITS.into_iter().find(whole);
+                (micros, unit.unwrap_or(DurationUnit::Microseconds))
+            },
+            Duration { months, .. } if months % size(DurationUnit::Years) == 0 => {
+                (months, DurationUnit::Years)
+            },
+            Duration { months, .. } => (months, DurationUnit::Months),
+        };
+        write!(f, "{}{}", length / size(unit), unit.as_str())
+    }
+}
+
+/// How many of its family's smallest unit one `unit` is, a month or a
+/// microsecond.
+fn size(unit: DurationUnit) -> i64 {
+    match unit {
+        DurationUnit::Microseconds | DurationUnit::Months => 1,
+        DurationUnit::Milliseconds => 1_000,
+        DurationUnit::Seconds => 1_000_000,
+        DurationUnit::Minutes => 60_000_000,
+        DurationUnit::Hours => 3_600_000_000,
+        DurationUnit::Days => 86_400_000_000,
+        DurationUnit::Weeks => 604_800_000_000,
+        DurationUnit::Years => 12,
     }
 }
 
@@ -209,7 +326,12 @@ fn write_offset(f: &mut Formatter<'_>, offset: UtcOffset) -> fmt::Result {
 
 #[cfg(test)]
 mod tests {
-    use super::Temporal;
+    use super::{Duration, Temporal};
+    use std::cmp::Ordering;
+
+    fn duration(text: &str) -> Duration {
+        Duration::parse(text).expect("a duration")
+    }
 
     #[test]
     fn each_form_reads_and_writes_back_as_iso_8601() {
@@ -245,8 +367,80 @@ mod tests {
             "2026-10-31T10:30+2",
             "2026-10-31T10:30Z+02:00",
             "2026-10-31 10:30",
+            "10seconds",
         ] {
             assert_eq!(Temporal::parse(text), None, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn durations_compare_within_their_family() {
+        assert_eq!(
+            [
+                ("60seconds", "1minutes"),
+                ("2years", "24months"),
+                ("0months", "0seconds"),
+                ("1months", "30days"),
+            ]
+            .map(|(a, b)| duration(a) == duration(b)),
+            [true, true, true, false],
+        );
+        assert_eq!(
+            [
+                ("1days", "23hours"),
+                ("11months", "1years"),
+                ("-5minutes", "0seconds"),
+                ("1months", "0seconds"),
+                ("1months", "30days"),
+            ]
+            .map(|(a, b)| duration(a).compare(&duration(b))),
+            [
+                Some(Ordering::Greater),
+                Some(Ordering::Less),
+                Some(Ordering::Less),
+                Some(Ordering::Greater),
+                None,
+            ],
+        );
+    }
+
+    #[test]
+    fn a_duration_writes_in_its_longest_whole_unit() {
+        for (text, written) in [
+            ("1000microseconds", "1milliseconds"),
+            ("1500microseconds", "1500microseconds"),
+            ("1000milliseconds", "1seconds"),
+            ("1500milliseconds", "1500milliseconds"),
+            ("10seconds", "10seconds"),
+            ("120seconds", "2minutes"),
+            ("60minutes", "1hours"),
+            ("-90minutes", "-90minutes"),
+            ("24hours", "1days"),
+            ("7days", "1weeks"),
+            ("13months", "13months"),
+            ("36months", "3years"),
+            ("0days", "0seconds"),
+        ] {
+            assert_eq!(duration(text).to_string(), written, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn other_spellings_of_a_duration_are_refused() {
+        for text in [
+            "",
+            "10",
+            "seconds",
+            "ten seconds",
+            "5 seconds",
+            "5fortnights",
+            "+5seconds",
+            "1.5seconds",
+            "9223372036854775808microseconds",
+            "9223372036854775807seconds",
+            "9223372036854775807years",
+        ] {
+            assert_eq!(Duration::parse(text), None, "{text:?}");
         }
     }
 }

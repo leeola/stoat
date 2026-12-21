@@ -18,6 +18,7 @@ use crate::{
         self, BinaryOp, ExprKind, FormatPart, Item, JoinOn, Lit, MetaField, Opt, Query,
         SegmentKind, Source, SourceKind, Step, StepKind, Target, UnaryOp,
     },
+    temporal::{Duration, Temporal},
     value::{Kind, Value},
 };
 use regex::Regex;
@@ -1126,13 +1127,7 @@ impl Lowerer {
 
     fn expr(&mut self, expr: &ast::Expr) -> Expr {
         match &expr.kind {
-            ExprKind::Lit(lit) => match constant(lit) {
-                Some(value) => Expr::Const(value),
-                None => self.refuse(
-                    expr.span,
-                    "a duration stands only as an option, such as `timeout:10seconds`",
-                ),
-            },
+            ExprKind::Lit(lit) => self.literal(lit, expr.span),
             ExprKind::Path(path) if self.spells_builtin(path) => self.bare_builtin(path),
             ExprKind::Path(path) => {
                 let path = self.read_path(path);
@@ -1162,8 +1157,16 @@ impl Lowerer {
             } => Expr::Not(Box::new(self.expr(expr))),
             ExprKind::Unary {
                 op: UnaryOp::Neg,
-                expr,
-            } => Expr::Neg(Box::new(self.expr(expr))),
+                expr: operand,
+            } => match operand.kind {
+                // The engine negates numbers alone, so the `-` goes into the
+                // literal.
+                ExprKind::Lit(Lit::Duration { amount, unit }) => {
+                    let amount = -amount;
+                    self.literal(&Lit::Duration { amount, unit }, expr.span)
+                },
+                _ => Expr::Neg(Box::new(self.expr(operand))),
+            },
             ExprKind::Binary {
                 op: BinaryOp::Match,
                 left,
@@ -1206,6 +1209,14 @@ impl Lowerer {
                 self.error(Code::Syntax, expr.span, "this expression does not parse");
                 Expr::Const(Value::Null)
             },
+        }
+    }
+
+    /// The constant `lit` stands for, reporting a duration too long to hold.
+    fn literal(&mut self, lit: &Lit, span: Span) -> Expr {
+        match constant(lit) {
+            Some(value) => Expr::Const(value),
+            None => self.refuse(span, "this duration is too long to hold"),
         }
     }
 
@@ -1815,8 +1826,7 @@ fn option_value(expr: &ast::Expr) -> Option<Value> {
     }
 }
 
-/// The value of a literal, or `None` for a duration, which stands only as an
-/// option.
+/// The value of a literal, or `None` for a duration too long to hold.
 fn constant(lit: &Lit) -> Option<Value> {
     Some(match lit {
         Lit::Null => Value::Null,
@@ -1826,7 +1836,9 @@ fn constant(lit: &Lit) -> Option<Value> {
         Lit::Decimal(value) => Value::Decimal(*value),
         Lit::Str(value) => Value::Str(Arc::from(value.as_str())),
         Lit::Date { value, .. } => Value::Temporal(*value),
-        Lit::Duration { .. } => return None,
+        Lit::Duration { amount, unit } => {
+            Value::Temporal(Temporal::Duration(Duration::of(*amount, *unit)?))
+        },
     })
 }
 
@@ -2223,7 +2235,8 @@ mod tests {
             ("filter as money total == 1", Code::Arg),
             ("filter sum qty > 3", Code::Order),
             ("filter name ~= \"(\"", Code::Arg),
-            ("filter x == 10seconds", Code::Arg),
+            ("filter x == 9223372036854775807seconds", Code::Arg),
+            ("filter x == -9223372036854775807seconds", Code::Arg),
             ("take -1", Code::Arg),
             ("take 0..3", Code::Arg),
             ("take 7..3", Code::Arg),

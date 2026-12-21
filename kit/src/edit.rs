@@ -15,6 +15,7 @@ use crate::{
         ast::{ExprKind, Item, Lit, Query, Step, StepKind, Tuple, UnaryOp},
         parser,
     },
+    temporal::Temporal,
     value::{Kind, Scalar, Value},
 };
 use rust_decimal::Decimal;
@@ -70,10 +71,10 @@ pub fn add_step(text: &str, query: &Query, step: &str) -> TextEdit {
 /// its `-` apart and the digits alone fit no int. A NaN and an infinity have no
 /// literal, and each writes a word that Kit reads as a field.
 ///
-/// A string writes in double quotes with its escapes, and a temporal behind
-/// `@`. A list, a record, and a tagged value write their elements the same way.
-/// A tagged value writes its tag before its payload, which no Kit literal reads
-/// back.
+/// A string writes in double quotes with its escapes, a duration bare, such as
+/// `10seconds`, and any other temporal behind `@`. A list, a record, and a
+/// tagged value write their elements the same way. A tagged value writes its
+/// tag before its payload, which no Kit literal reads back.
 pub fn literal(value: &Value) -> String {
     if let Some(node) = value.origin()
         && node.kind().is_number()
@@ -94,6 +95,7 @@ pub fn literal(value: &Value) -> String {
             Scalar::Float(value) => float(value),
             Scalar::Decimal(value) => decimal(value),
             Scalar::Str(text) => Lit::Str(text.to_string()).to_string(),
+            Scalar::Temporal(Temporal::Duration(value)) => value.to_string(),
             Scalar::Temporal(value) => format!("@{value}"),
         };
     }
@@ -455,7 +457,7 @@ mod tests {
         source::{DocRelation, Relation},
         span::Span,
         syntax::{lexer, parser, token::TokenKind},
-        temporal::Temporal,
+        temporal::{Duration, Temporal},
         value::{Record, Value},
     };
     use rust_decimal::Decimal;
@@ -532,9 +534,10 @@ mod tests {
     /// A null, a bool, a negative int, a float with its `f`, a decimal at its
     /// scale, a string with its escapes, a date, a list, a record with a key in
     /// backticks, a number read from a file as the file spells it, a quoted CSV
-    /// cell's number without its quotes, and a whole decimal with its decimal
-    /// point each read back without a diagnostic. The cell's number, the float
-    /// and the whole decimal each lex as one token of their own kind.
+    /// cell's number without its quotes, a whole decimal with its decimal
+    /// point, and a duration with no `@` each read back without a diagnostic.
+    /// The cell's number, the float and the whole decimal each lex as one token
+    /// of their own kind.
     #[test]
     fn literals_read_back_as_the_value() {
         let doc = json::read("n.json", Arc::from("[52.00]"), Dialect::Json);
@@ -567,6 +570,9 @@ mod tests {
             file,
             cell,
             Value::Decimal(Decimal::from(5)),
+            Value::Temporal(Temporal::Duration(
+                Duration::parse("-90seconds").expect("the duration reads"),
+            )),
         ];
         let texts = values.each_ref().map(literal);
         let read = texts
@@ -595,9 +601,10 @@ mod tests {
                     "52.00",
                     "5",
                     "5.0",
+                    "-90seconds",
                 ]
                 .map(String::from),
-                [true; 12],
+                [true; 13],
                 [TokenKind::Int, TokenKind::Float, TokenKind::Decimal]
                     .map(|kind| vec![kind, TokenKind::Eof]),
             ),

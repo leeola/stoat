@@ -414,6 +414,9 @@ enum Seen {
         scale: u8,
         narrow: bool,
     },
+    /// Strings, and durations, which a table holds as their text. DuckDB gives
+    /// an `INTERVAL` of ten seconds back as `00:00:10`, which is no duration
+    /// in Kit's spelling.
     Str,
     Date,
     Time,
@@ -452,7 +455,7 @@ fn seen(value: &Value) -> Seen {
                     narrow: digits <= DOUBLE_DIGITS,
                 }
             },
-            Scalar::Str(_) => Seen::Str,
+            Scalar::Str(_) | Scalar::Temporal(Temporal::Duration(_)) => Seen::Str,
             Scalar::Temporal(Temporal::Date(_)) => Seen::Date,
             Scalar::Temporal(Temporal::Time(_)) => Seen::Time,
             Scalar::Temporal(Temporal::Timestamp(_)) => Seen::Timestamp,
@@ -710,7 +713,7 @@ mod tests {
         },
         plan::TableName,
         span::Span,
-        temporal::Temporal,
+        temporal::{Duration, Temporal},
         value::{Record, Tagged, Value},
     };
     use rust_decimal::Decimal;
@@ -726,6 +729,12 @@ mod tests {
 
     fn temporal(text: &str) -> Value {
         Value::Temporal(Temporal::parse(text).expect("the temporal parses"))
+    }
+
+    fn duration(text: &str) -> Value {
+        Value::Temporal(Temporal::Duration(
+            Duration::parse(text).expect("the duration parses"),
+        ))
     }
 
     fn list(elements: Vec<Value>) -> Value {
@@ -839,8 +848,8 @@ mod tests {
         );
     }
 
-    /// Numbers join only where no value changes, and every other mix of
-    /// kinds, as a tagged value, is text.
+    /// Numbers join only where no value changes. Every other mix of kinds is
+    /// text, as are a tagged value and a duration alone.
     #[test]
     fn number_kinds_join_and_other_mixes_are_text() {
         assert_eq!(
@@ -857,6 +866,7 @@ mod tests {
                 vec![list(vec![Value::Int(1)]), Value::Int(1)],
                 vec![record(vec![("a", Value::Int(1))]), text("x")],
                 vec![tagged("Tucked", None)],
+                vec![duration("10seconds")],
                 vec![decimal(5, 2)],
                 vec![Value::Decimal(Decimal::ZERO)],
                 vec![Value::Decimal(Decimal::MAX), decimal(1, 28)],
@@ -868,6 +878,7 @@ mod tests {
                 "VARCHAR",
                 "DOUBLE",
                 "DOUBLE",
+                "VARCHAR",
                 "VARCHAR",
                 "VARCHAR",
                 "VARCHAR",
@@ -1135,6 +1146,7 @@ mod tests {
             rows[0].field("n"),
             Some(Value::Bool(true)),
             Some(temporal("2026-10-31")),
+            Some(duration("90seconds")),
             Some(list(vec![Value::Int(1), Value::Int(2)])),
             Some(record(vec![("a", Value::Int(1))])),
         ];
@@ -1146,6 +1158,7 @@ mod tests {
                 "'007'",
                 "'true'",
                 "'2026-10-31'",
+                "'90seconds'",
                 "'[1, 2]'",
                 "'{a = 1}'"
             ],

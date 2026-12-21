@@ -1396,6 +1396,30 @@ mod tests {
         );
     }
 
+    /// A duration compares with every one of its family, and one in months has
+    /// no order against one in days.
+    #[test]
+    fn durations_are_values() {
+        assert_eq!(
+            shown_all(&[
+                "10seconds",
+                "-90minutes",
+                "1minutes == 60seconds",
+                "2hours > 90minutes",
+                "-5minutes < 0seconds",
+                "1months > 30days",
+            ]),
+            [
+                "date 10seconds",
+                "date -90minutes",
+                "bool true",
+                "bool true",
+                "bool true",
+                "null null",
+            ],
+        );
+    }
+
     #[test]
     fn an_unlike_order_comparison_is_null_and_noted() {
         assert_eq!(

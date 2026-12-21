@@ -26,8 +26,8 @@ pub enum Kind {
     Float,
     Decimal,
     String,
-    /// A date, a time of day, or a timestamp, all of which `@type` names
-    /// `date`.
+    /// A date, a time of day, a timestamp, or a duration, for all of which
+    /// `@type` answers `date`.
     Date,
     List,
     Record,
@@ -278,7 +278,8 @@ impl Value {
     /// Two numbers order by value across their kinds, as do two strings, two
     /// bools, and two temporals of one variant. Any other pair, a null
     /// included, has no order, so a comparison of it is undetermined. A NaN
-    /// orders against nothing.
+    /// orders against nothing, and a duration in months has no order against
+    /// one in days.
     ///
     /// Ints and decimals order exactly. A decimal orders against a float with
     /// a fraction by the decimal's nearest double.
@@ -297,7 +298,9 @@ impl Value {
     /// Kinds rank bool, number, string, temporal, list, record, tagged, and
     /// null last. Within a kind, values order as [`Value::compare`] orders
     /// them, with a NaN after every other number and temporals of different
-    /// variants by variant. Lists and records order element by element.
+    /// variants by variant. A duration in months stands after every one in
+    /// fixed time, or before them all when it is negative. Lists and records
+    /// order element by element.
     ///
     /// A float that equals several decimals ties only with the one its own
     /// shortest digits spell, and orders against the others as that one does.
@@ -375,13 +378,15 @@ impl Hash for Value {
 
 /// Writes the plain text a grid cell shows.
 ///
-/// A string writes without quotes, a temporal in its ISO 8601 form, and a
-/// decimal with its scale, so `1.50 + 1` shows `2.50`. A number read from a
-/// file writes as the file spells it, less the quotes of a quoted CSV cell,
-/// so the cell `"12"` shows `12`. A number its reader had to respell writes
-/// as the number it means, so `2_000` in a JSON file shows `2000`, and so
-/// does a number a YAML alias copied in. A tagged value writes its tag before
-/// its payload, as `Drop(14, 32)`.
+/// A string writes without quotes, a date, a time, or a timestamp in its ISO
+/// 8601 form, a duration as its literal, such as `10seconds`, and a decimal
+/// with its scale, so `1.50 + 1` shows `2.50`. A tagged value writes its tag
+/// before its payload, as `Drop(14, 32)`.
+///
+/// A number read from a file writes as the file spells it, less the quotes of a
+/// quoted CSV cell, so the cell `"12"` shows `12`. A number its reader had to
+/// respell writes as the number it means, so `2_000` in a JSON file shows
+/// `2000`, and so does a number a YAML alias copied in.
 impl Display for Value {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         if let Value::Node(node) = self
@@ -580,6 +585,9 @@ fn scalar_sort_cmp(a: Scalar<'_>, b: Scalar<'_>) -> Ordering {
     match (a, b) {
         (Scalar::Bool(a), Scalar::Bool(b)) => a.cmp(&b),
         (Scalar::Str(a), Scalar::Str(b)) => a.cmp(b),
+        (Scalar::Temporal(Temporal::Duration(a)), Scalar::Temporal(Temporal::Duration(b))) => {
+            a.sort_cmp(&b)
+        },
         (Scalar::Temporal(a), Scalar::Temporal(b)) => a
             .compare(&b)
             .unwrap_or_else(|| variant(&a).cmp(&variant(&b))),
@@ -617,6 +625,7 @@ fn variant(value: &Temporal) -> u8 {
         Temporal::Time(_) => 1,
         Temporal::Timestamp(_) => 2,
         Temporal::Zoned(_) => 3,
+        Temporal::Duration(_) => 4,
     }
 }
 
@@ -694,7 +703,7 @@ fn write_tagged(f: &mut Formatter<'_>, tag: &str, payload: Option<Value>) -> fmt
 #[cfg(test)]
 mod tests {
     use super::{Kind, Record, Tagged, Value};
-    use crate::temporal::Temporal;
+    use crate::temporal::{Duration, Temporal};
     use rust_decimal::Decimal;
     use std::{
         cmp::Ordering,
@@ -720,6 +729,12 @@ mod tests {
 
     fn temporal(value: &str) -> Value {
         Value::Temporal(Temporal::parse(value).expect("a temporal"))
+    }
+
+    fn duration(value: &str) -> Value {
+        Value::Temporal(Temporal::Duration(
+            Duration::parse(value).expect("a duration"),
+        ))
     }
 
     fn list(elements: &[Value]) -> Value {
@@ -849,6 +864,21 @@ mod tests {
         }
     }
 
+    /// A month has no order against `30days` or `31days`, which differ, so no
+    /// total order ties it with either.
+    #[test]
+    fn durations_of_both_families_sort_in_one_order() {
+        let sorted = [
+            "-1years", "-1months", "-1days", "0seconds", "30days", "31days", "1months", "1years",
+        ]
+        .map(duration);
+        for (a_rank, a) in sorted.iter().enumerate() {
+            for (b_rank, b) in sorted.iter().enumerate() {
+                assert_eq!(a.sort_cmp(b), a_rank.cmp(&b_rank), "{a} against {b}");
+            }
+        }
+    }
+
     #[test]
     fn null_and_nan_equal_themselves() {
         let nan = Value::Float(f64::NAN);
@@ -912,6 +942,8 @@ mod tests {
         let mut values = vec![
             Value::Null,
             text("b"),
+            duration("10seconds"),
+            temporal("2026-10-31T10:00Z"),
             temporal("2026-10-31T10:00"),
             Value::Int(2),
             list(&[Value::Int(1), Value::Int(2)]),
@@ -940,6 +972,8 @@ mod tests {
                 "b",
                 "2026-10-31",
                 "2026-10-31T10:00:00",
+                "2026-10-31T10:00:00Z",
+                "10seconds",
                 "[1]",
                 "[1, 2]",
                 "{a = 1}",
