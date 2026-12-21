@@ -672,10 +672,11 @@ pub(crate) fn walk(
 /// document order with a parent before its children, where the children of
 /// `value` stand at `level`.
 ///
-/// A field name matches the values of keys by that name, and `*` matches every
-/// node. A meta field matches nothing. The walk visits no level past the last
-/// of `bounds.depth` and pushes no match shallower than the first. It looks
-/// inside a match it pushes only when `bounds.nested` is set.
+/// A field name matches the values of keys by that name, an index matches the
+/// element at that position of each list, `[*]` matches every list element, and
+/// `*` matches every node. A meta field matches nothing. The walk visits no
+/// level past the last of `bounds.depth` and pushes no match shallower than the
+/// first. It looks inside a match it pushes only when `bounds.nested` is set.
 fn descend(value: &Value, kind: &SegKind, bounds: Bounds, level: u32, out: &mut Vec<(Value, u32)>) {
     let entries = value.entries();
     let children: Vec<(Option<Arc<str>>, Value)> = if entries.is_empty() {
@@ -691,13 +692,18 @@ fn descend(value: &Value, kind: &SegKind, bounds: Bounds, level: u32, out: &mut 
             .collect()
     };
 
+    // An index reads through a tag, so the elements of a payload match too.
+    let list = value.index(0).is_some();
+    let count = children.len();
     let (first, last) = bounds.depth;
-    for (key, child) in children {
+    for (at, (key, child)) in children.into_iter().enumerate() {
         let matched = level >= first
             && match kind {
                 SegKind::Field(name) => key.as_deref() == Some(&**name),
+                SegKind::Index(index) => list && position(*index, count) == Some(at),
+                SegKind::Spread => list,
                 SegKind::Wildcard => true,
-                _ => false,
+                SegKind::Meta(_) => false,
             };
         if matched {
             out.push((child.clone(), level));
@@ -705,6 +711,17 @@ fn descend(value: &Value, kind: &SegKind, bounds: Bounds, level: u32, out: &mut 
         if level < last && (bounds.nested || !matched) {
             descend(&child, kind, bounds, level + 1, out);
         }
+    }
+}
+
+/// The place that `index` reads in a list of `count` elements, or `None` when
+/// a negative index counts back past the first of them.
+fn position(index: i64, count: usize) -> Option<usize> {
+    let places = usize::try_from(index.unsigned_abs()).ok()?;
+    if index < 0 {
+        count.checked_sub(places)
+    } else {
+        Some(places)
     }
 }
 
@@ -880,7 +897,10 @@ fn text_value(text: impl AsRef<str>) -> Value {
 mod tests {
     use super::{Notes, eval, unmet};
     use crate::{
-        doc::json::{self, Dialect},
+        doc::{
+            json::{self, Dialect},
+            ron,
+        },
         fixtures::{ORDERS, OneDoc},
         plan::{self, lower_text},
         source::{DocRelation, Relation, Row},
@@ -1008,6 +1028,10 @@ mod tests {
                 shown("customer[*]", &orders[0]),
                 shown("len ..*", &orders[0]),
                 shown("..*", &orders[0]),
+                shown("**[1]", &orders[0]),
+                shown("**[-1].sku", &orders[2]),
+                shown("**[*].sku", &orders[2]),
+                shown("customer.**", &orders[0]),
             ],
             [
                 "string mug",
@@ -1022,6 +1046,28 @@ mod tests {
                 "missing",
                 "int 14",
                 "list [10241, paid, {name = Ada, tier = gold}, Ada, gold, [{sku = mug, qty = 2}, {sku = tee, qty = 1}], {sku = mug, qty = 2}, mug, 2, {sku = tee, qty = 1}, tee, 1, ERM10, 52.00]",
+                "list [{sku = tee, qty = 1}]",
+                "list [mug]",
+                "list [mat, pen, mug]",
+                "list [Ada, gold]",
+            ],
+        );
+    }
+
+    #[test]
+    fn a_descent_reaches_the_elements_of_a_payload() {
+        let text = "(shadow: Drop(8, 24), pair: (3, 4))";
+        let row = Arc::new(DocRelation(ron::read("theme.ron", Arc::from(text))))
+            .scan()
+            .next()
+            .expect("the struct is one record");
+
+        assert_eq!(
+            ["**[0]", "**[0].@path", "**[*]"].map(|path| shown(path, &row)),
+            [
+                "list [8, 3]",
+                "list [$.shadow[0], $.pair[0]]",
+                "list [8, 24, 3, 4]",
             ],
         );
     }
