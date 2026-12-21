@@ -3145,6 +3145,21 @@ mod tests {
     }
 
     #[test]
+    fn a_set_rewrites_a_list_of_plain_values() {
+        let tagged =
+            r#"[{"id": 1, "tags": ["gift", "rush", "gift"]}, {"id": 2, "tags": ["gift"]}]"#;
+        let text = "filter id == 1\nset {tags = (remove tags \"gift\") ++ [\"wrapped\"]}";
+        let write = ran(text, json_doc(tagged)).1.write.expect("the set writes");
+
+        let edits: Vec<String> = write
+            .text_edits()
+            .into_iter()
+            .map(|edit| edit.text)
+            .collect();
+        assert_eq!(edits, [r#"["rush", "wrapped"]"#]);
+    }
+
+    #[test]
     fn a_set_that_matches_nothing_writes_nothing() {
         let (rows, summary) = ran(
             "filter status == \"lost\"\nset {status = \"found\"}",

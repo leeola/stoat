@@ -734,6 +734,7 @@ impl<'a> Frame<'a> {
                 [list, Expr::Lambda(body)] => self.mapped(func == Builtin::Keep, list, body),
                 _ => None,
             },
+            Builtin::Remove => self.removed(args.first()?, args.get(1)?),
             Builtin::Len => Some(
                 self.value(args.first()?)
                     .and_then(|value| value.len())
@@ -833,6 +834,37 @@ impl<'a> Frame<'a> {
             })
             .collect();
         Some(Value::List(made))
+    }
+
+    /// The list without the elements that equal the item.
+    ///
+    /// The item compares with each element as [`Self::equal`] would, but leaves
+    /// no note. A string that does not read as the type of the literal beside it
+    /// is not known to be equal, so it stays.
+    ///
+    /// Nothing equals a missing item, so it leaves the list as it is. A missing
+    /// list stays missing, and a value that is no list gives null.
+    fn removed(&mut self, list: &Expr, item: &Expr) -> Option<Value> {
+        let whole = self.value(list)?;
+        if whole.kind() != Kind::List {
+            return Some(Value::Null);
+        }
+        let Some(value) = self.value(item) else {
+            return Some(whole);
+        };
+
+        let equals = |at: usize, element: &Value| {
+            typed_sides((element_side(list, at), element), (item, &value))
+                .is_ok_and(|(a, b)| a == b)
+        };
+        let rest = whole
+            .children()
+            .into_iter()
+            .enumerate()
+            .filter(|(at, element)| !equals(*at, element))
+            .map(|(_, element)| element)
+            .collect();
+        Some(Value::List(rest))
     }
 
     /// The value of the first arm whose condition is true, or null when none
@@ -994,7 +1026,7 @@ fn holds(list: &Expr, elements: &[Value], item: (&Expr, &Value)) -> Truth {
 
     let mut reason = None;
     for (at, element) in elements.iter().enumerate() {
-        let side = written.get(at).unwrap_or(list);
+        let side = element_side(list, at);
         match (typed(element, item.0), typed(item.1, side)) {
             (Ok(a), Ok(b)) if a == b => return Truth::True,
             (Ok(_), Ok(_)) => {},
@@ -1007,6 +1039,15 @@ fn holds(list: &Expr, elements: &[Value], item: (&Expr, &Value)) -> Truth {
         }
     }
     reason.map_or(Truth::False, Truth::Undetermined)
+}
+
+/// The expression that reads the element at `at` of `list`, its own in a list
+/// literal and `list` itself for any other.
+fn element_side(list: &Expr, at: usize) -> &Expr {
+    match list {
+        Expr::List(written) => written.get(at).unwrap_or(list),
+        _ => list,
+    }
 }
 
 /// The values of the two sides of a comparison, each as [`typed`] reads it
@@ -1913,6 +1954,28 @@ mod tests {
         );
     }
 
+    /// `remove` takes out each element that `has` would find. A string that
+    /// does not read as a date stays, and leaves no note.
+    #[test]
+    fn remove_reads_strings_beside_a_typed_literal() {
+        let row = &rows_of(r#"[{"days": ["2026-03-02", "soon"]}]"#)[0];
+        let left = [
+            "remove days @2026-03-02",
+            "remove days @2026-03-03",
+            "remove [@2026-03-01, @2026-03-02] days[0]",
+        ]
+        .map(|text| {
+            let (value, notes) = run(text, row);
+            (value.map(|value| value.to_string()), notes)
+        });
+
+        assert_eq!(
+            left,
+            ["[soon]", "[2026-03-02, soon]", "[2026-03-01]"]
+                .map(|list| (Some(list.to_string()), vec![])),
+        );
+    }
+
     /// Each side is read once, so what it notes on the way counts once.
     #[test]
     fn an_unread_string_is_null_and_noted_once() {
@@ -2413,6 +2476,29 @@ mod tests {
                 "list [null, null]",
                 "list [{sku = mug, qty = 2}]",
                 "list []",
+                "null null",
+                "missing",
+            ],
+        );
+    }
+
+    /// Nothing equals a missing value, so it takes no element out.
+    #[test]
+    fn remove_drops_every_equal_element() {
+        assert_eq!(
+            shown_all(&[
+                "remove items[*].sku \"mug\"",
+                "remove [1, 2, 1, 3] 1",
+                "remove [1, null, 1.0] 1",
+                "remove items[*].sku nope",
+                "remove status \"paid\"",
+                "remove nope 1",
+            ]),
+            [
+                "list [tee]",
+                "list [2, 3]",
+                "list [null]",
+                "list [mug, tee]",
                 "null null",
                 "missing",
             ],

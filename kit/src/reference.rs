@@ -282,6 +282,12 @@ pub const FUNCTIONS: &[FunctionDoc] = &[
         aggregate: false,
     },
     FunctionDoc {
+        name: "remove",
+        usage: "remove xs v",
+        summary: "a list without every element equal to the value",
+        aggregate: false,
+    },
+    FunctionDoc {
         name: "len",
         usage: "len x",
         summary: "the length of a list, a record, or a string",
@@ -582,7 +588,7 @@ mod tests {
             .map(|doc| doc.name)
             .collect();
 
-        assert_eq!((failing, FUNCTIONS.len()), (Vec::<&str>::new(), 27));
+        assert_eq!((failing, FUNCTIONS.len()), (Vec::<&str>::new(), 28));
     }
 
     /// The editor writes a column with the name of a function in backticks, so
