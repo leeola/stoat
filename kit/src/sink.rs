@@ -240,12 +240,21 @@ impl Schema {
 /// bare `0.30000000000000004` as a `DECIMAL` first. The cast also spells
 /// `NaN` and `inf`, which have no bare literal.
 ///
+/// A float in a `DECIMAL` column is a cast of its digits, with no exponent, to
+/// the column's type. DuckDB turns a double into a `DECIMAL` by scaling it in
+/// floating point, so `1234.57` becomes `1234.569999999999934464` at a scale of
+/// 18, and it reads the text `6e-06` as `0.0001` at a scale of 4.
+///
 /// A list writes each element under the element type, and a record writes
 /// each field of the struct type, `NULL` for a field it lacks. A `JSON` cell
 /// is the value's compact JSON text, with a number read from a file kept as
-/// the file spells it. A value of a kind `ty` does not take, which only
-/// columns derived from other rows allow, is spelled as a `VARCHAR` cell is,
-/// in the text the grid shows, and DuckDB casts or refuses it.
+/// the file spells it.
+///
+/// A value of a kind `ty` does not take, which a column typed from other rows
+/// or from a table allows, is spelled as a `VARCHAR` cell is, in the text the
+/// grid shows, and DuckDB casts or refuses it. In a `DECIMAL` column that text
+/// is a cast to the column's type, since bare text in a list takes the scale of
+/// the numbers beside it.
 ///
 /// DuckDB keeps a time or a timestamp to the microsecond, so it cuts a finer
 /// fraction. It keeps a zoned timestamp as its UTC moment, so the timestamp
@@ -265,6 +274,12 @@ pub fn literal(value: Option<&Value>, ty: &ColumnType) -> String {
         },
         (ColumnType::Decimal { .. }, Some(Scalar::Int(int))) => int.to_string(),
         (ColumnType::Decimal { .. }, Some(Scalar::Decimal(decimal))) => decimal.to_string(),
+        (ColumnType::Decimal { .. }, Some(Scalar::Float(float))) => {
+            format!("CAST('{float}' AS {ty})")
+        },
+        (ColumnType::Decimal { .. }, _) => {
+            format!("CAST({} AS {ty})", sql::quote_text(&value.to_string()))
+        },
         (ColumnType::Date, Some(Scalar::Temporal(date @ Temporal::Date(_)))) => {
             format!("DATE '{date}'")
         },
@@ -1050,7 +1065,13 @@ mod tests {
                 "CAST('2.50' AS DOUBLE)",
             ),
             (decimal(5900, 2), cents.clone(), "59.00"),
-            (Value::Int(10), cents, "10"),
+            (Value::Int(10), cents.clone(), "10"),
+            (
+                Value::Float(6e-6),
+                cents.clone(),
+                "CAST('0.000006' AS DECIMAL(4,2))",
+            ),
+            (text("0.25"), cents, "CAST('0.25' AS DECIMAL(4,2))"),
             (text("it's"), ColumnType::Varchar, "'it''s'"),
             (
                 temporal("2026-10-31"),

@@ -576,6 +576,41 @@ fn append_adds_rows_under_the_tables_types() {
     );
 }
 
+/// DuckDB turns a double into a `DECIMAL` by scaling it in floating point,
+/// reads an exponent wrong when it casts text to one, and gives bare text in a
+/// list the scale of the numbers beside it. An append writes each number by
+/// its digits, so none of these changes it.
+#[test]
+fn append_keeps_the_digits_of_a_decimal_column() {
+    let appended = [
+        ("DECIMAL(38,18)", r#"{"v":1234.57e0}"#),
+        ("DECIMAL(38,18)", "{\"v\":1234.57}\n{\"v\":1e-05}"),
+        ("DECIMAL(18,4)", "{\"v\":6e-06}\n{\"v\":10000000000000.125}"),
+        ("DECIMAL(38,18)[]", r#"{"v":[1234.57e0,3]}"#),
+        ("DECIMAL(38,18)[2]", r#"{"v":[1234.57e0,3]}"#),
+        ("DECIMAL(38,18)[]", r#"{"v":["0.25",1234.5]}"#),
+        ("STRUCT(a DECIMAL(38,18))", r#"{"V":{"A":1234.57e0}}"#),
+    ]
+    .map(|(ty, rows)| {
+        let database = database(&format!("CREATE TABLE t (v {ty})"));
+        write(&database, "t", IntoMode::Append, &ndjson(rows)).expect("the append lands");
+        read(&database, "SELECT v FROM t").join(" ")
+    });
+
+    assert_eq!(
+        appended,
+        [
+            "decimal:1234.570000000000000000",
+            "decimal:1234.570000000000000000 decimal:0.000010000000000000",
+            "decimal:0.0000 decimal:10000000000000.1250",
+            "[decimal:1234.570000000000000000, decimal:3.000000000000000000]",
+            "[decimal:1234.570000000000000000, decimal:3.000000000000000000]",
+            "[decimal:0.250000000000000000, decimal:1234.500000000000000000]",
+            "{a: decimal:1234.570000000000000000}",
+        ],
+    );
+}
+
 /// An append refuses a missing table and a column or field the table lacks,
 /// at any depth through lists, before any statement, and a value its column
 /// cannot hold rolls the write back.

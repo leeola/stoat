@@ -11,7 +11,10 @@
 //! keeps DuckDB's type.
 
 use crate::{BATCH_ROWS, Database, DuckError, RelationInfo, types::DuckType};
-use std::{borrow::Borrow, sync::atomic::AtomicBool};
+use std::{
+    borrow::{Borrow, Cow},
+    sync::{Arc, atomic::AtomicBool},
+};
 use stoat_kit::{
     diag::{Code, Diagnostic},
     plan::{IntoMode, TableName},
@@ -110,7 +113,8 @@ impl WriteError {
 /// table, and refuses a written column or STRUCT field the table lacks, at any
 /// depth through lists, since DuckDB drops such a field with no error.
 /// Whether each value fits its column is DuckDB's insert cast, which refuses
-/// the whole write.
+/// the whole write. An append writes a number to a `DECIMAL` column by its
+/// digits, since DuckDB's cast of a double to a `DECIMAL` can change them.
 ///
 /// The call blocks until the transaction ends. `rows` is pulled once, so a
 /// caller passes the rows it holds by reference or the owned rows of a run.
@@ -124,14 +128,16 @@ pub fn write_rows<V: Borrow<Value>>(
 ) -> Result<u64, WriteError> {
     let table = write.table;
     let found = admit(database, write)?;
+    let mut columns = Cow::Borrowed(columns);
     if let (IntoMode::Append, Some(held)) = (write.mode, &found) {
-        let unknown = unknown_columns(columns, held);
+        let unknown = unknown_columns(&columns, held);
         if !unknown.is_empty() {
             return Err(WriteError::UnknownColumns {
                 table: table.to_string(),
                 columns: unknown,
             });
         }
+        columns = Cow::Owned(appended(&columns, held));
     }
 
     // FIXME: A write holds every statement's text until the transaction
@@ -140,7 +146,7 @@ pub fn write_rows<V: Borrow<Value>>(
     let mut statements: Vec<String> = Vec::new();
     if write.mode != IntoMode::Append {
         let replace = write.mode == IntoMode::Replace;
-        statements.push(sink::create_table(table, replace, columns));
+        statements.push(sink::create_table(table, replace, &columns));
     }
 
     let mut written = 0;
@@ -150,7 +156,7 @@ pub fn write_rows<V: Borrow<Value>>(
             break;
         }
         written += batch.len() as u64;
-        statements.push(sink::insert(table, columns, &batch));
+        statements.push(sink::insert(table, &columns, &batch));
     }
 
     commit(database, write, statements)?;
@@ -291,5 +297,61 @@ fn strangers(ty: &ColumnType, held: &DuckType, path: &str, out: &mut Vec<String>
             strangers(element, held, path, out);
         },
         _ => {},
+    }
+}
+
+/// `columns`, each a column of the table `held`, with the types an append
+/// writes their cells under.
+fn appended(columns: &[TableColumn], held: &RelationInfo) -> Vec<TableColumn> {
+    columns
+        .iter()
+        .map(|column| {
+            let own = held
+                .columns
+                .iter()
+                .find(|own| own.name.eq_ignore_ascii_case(&column.name));
+            let ty = own.map_or_else(
+                || column.ty.clone(),
+                |own| appended_type(&column.ty, &DuckType::parse(&own.type_text)),
+            );
+            TableColumn {
+                name: Arc::clone(&column.name),
+                ty,
+            }
+        })
+        .collect()
+}
+
+/// The type an append writes a cell of `ty` under, for a column of type `held`.
+///
+/// DuckDB can change the digits of a double, and of text with an exponent, as
+/// it casts either to a `DECIMAL`. A cell that would go as one of the two is
+/// written under the `DECIMAL` itself, so its numbers go by their digits. A
+/// list and a record take the types of the parts they go into.
+fn appended_type(ty: &ColumnType, held: &DuckType) -> ColumnType {
+    match (ty, held) {
+        (ColumnType::Double | ColumnType::Varchar, DuckType::Decimal { width, scale }) => {
+            ColumnType::Decimal {
+                width: *width,
+                scale: *scale,
+            }
+        },
+        (ColumnType::List(element), DuckType::List(held) | DuckType::Array(held, _)) => {
+            ColumnType::List(Box::new(appended_type(element, held)))
+        },
+        (ColumnType::Struct(fields), DuckType::Struct(held_fields)) => {
+            let fields = fields.iter().map(|(name, field)| {
+                let held_field = held_fields
+                    .iter()
+                    .find(|(held_name, _)| held_name.eq_ignore_ascii_case(name));
+                let field = held_field.map_or_else(
+                    || field.clone(),
+                    |(_, held_field)| appended_type(field, held_field),
+                );
+                (Arc::clone(name), field)
+            });
+            ColumnType::Struct(fields.collect())
+        },
+        _ => ty.clone(),
     }
 }
