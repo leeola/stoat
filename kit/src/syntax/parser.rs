@@ -71,8 +71,9 @@ pub fn parse_expr(text: &str) -> Parse<Expr> {
 /// expression may span lines. A line that starts with a step word starts a
 /// step even inside brackets, so a bracket left open never swallows the steps
 /// after it. `nested` counts the parenthesized queries around the read, whose
-/// `)` ends a query. The tokens end in an `Eof` that reads never move past, so
-/// every index a read takes is in bounds.
+/// `)` ends a query. `compare_eq` is set while a `filter` reads its test
+/// outside `{ }`, where a `=` can only mean `==`. The tokens end in an `Eof`
+/// that reads never move past, so every index a read takes is in bounds.
 struct Parser<'a> {
     text: &'a str,
     tokens: Vec<Token>,
@@ -80,6 +81,7 @@ struct Parser<'a> {
     quiet: u32,
     depth: u32,
     nested: u32,
+    compare_eq: bool,
     diagnostics: Vec<Diagnostic>,
 }
 
@@ -92,6 +94,7 @@ impl<'a> Parser<'a> {
             quiet: 0,
             depth: 0,
             nested: 0,
+            compare_eq: false,
             diagnostics: Vec::new(),
         }
     }

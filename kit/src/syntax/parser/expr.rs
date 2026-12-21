@@ -1,5 +1,6 @@
 use crate::{
     diag::{Code, Diagnostic},
+    edit::TextEdit,
     span::Span,
     syntax::{
         ast::{
@@ -12,7 +13,7 @@ use crate::{
     temporal::Temporal,
 };
 use rust_decimal::Decimal;
-use std::{ops::Range, str::CharIndices};
+use std::{mem, ops::Range, str::CharIndices};
 
 /// The deepest nesting the parser reads, past which an expression or a query
 /// becomes an `Error`, so deep text cannot overflow the stack of the thread
@@ -51,7 +52,8 @@ impl Parser<'_> {
     /// operand holds only tighter ones.
     ///
     /// Comparisons, `in`, and `~=` do not chain. A second one at the same level
-    /// gets a diagnostic, and the two then group left to right.
+    /// gets a diagnostic, and the two then group left to right. A `=` read as
+    /// `==` gets one too, whose fix writes the `==`.
     fn climb(&mut self, min: u8) -> Expr {
         let mut left = self.prefix(min);
         let mut last = None;
@@ -62,6 +64,9 @@ impl Parser<'_> {
                 break;
             }
             let token = self.bump();
+            if token.kind == TokenKind::Eq {
+                self.diagnose(misplaced_assignment(token.span));
+            }
             if !chains(op) && last == Some(power) {
                 let message = format!(
                     "`{}` does not chain, so group the two with parentheses",
@@ -83,7 +88,8 @@ impl Parser<'_> {
         left
     }
 
-    /// The infix operator at the next token, with the word `in` read as one.
+    /// The infix operator at the next token, with the word `in` read as one,
+    /// and a `=` read as `==` where only a comparison can stand.
     fn infix(&self) -> Option<BinaryOp> {
         let token = self.peek();
         Some(match token.kind {
@@ -103,6 +109,7 @@ impl Parser<'_> {
             TokenKind::Minus => BinaryOp::Sub,
             TokenKind::Star => BinaryOp::Mul,
             TokenKind::Slash => BinaryOp::Div,
+            TokenKind::Eq if self.compare_eq => BinaryOp::Eq,
             _ => return None,
         })
     }
@@ -582,7 +589,10 @@ impl Parser<'_> {
 
     fn record(&mut self) -> Expr {
         let open = self.bump();
+        let compare_eq = mem::replace(&mut self.compare_eq, false);
         let (items, close) = self.delimited(open, Self::item);
+        self.compare_eq = compare_eq;
+
         Expr {
             span: open.span.to(close),
             kind: ExprKind::Record(items),
@@ -677,6 +687,23 @@ fn binary(op: BinaryOp, left: Expr, right: Expr) -> Expr {
             right: Box::new(right),
         },
     }
+}
+
+/// The diagnostic of the `=` at `span`, which stands where only a comparison
+/// can, with the fix that writes `==`.
+fn misplaced_assignment(span: Span) -> Diagnostic {
+    Diagnostic::new(
+        Code::Syntax,
+        span,
+        "= only assigns inside { }; compare with ==",
+    )
+    .with_fix(
+        "use ==",
+        Some(TextEdit {
+            range: span.range(),
+            text: "==".to_string(),
+        }),
+    )
 }
 
 /// An `Error` node of empty span, for an expression missing at `offset`.

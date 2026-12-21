@@ -106,7 +106,12 @@ impl Parser<'_> {
         let kind = match word {
             "at" => self.path_arg().map_or(StepKind::Error, StepKind::At),
             "flatten" => self.path_arg().map_or(StepKind::Error, StepKind::Flatten),
-            "filter" => StepKind::Filter(self.expr()),
+            "filter" => {
+                let compare_eq = mem::replace(&mut self.compare_eq, true);
+                let test = self.expr();
+                self.compare_eq = compare_eq;
+                StepKind::Filter(test)
+            },
             "take" => StepKind::Take(self.primary()),
             "sort" => StepKind::Sort(self.tuple()),
             "select" => StepKind::Select(self.tuple()),
@@ -332,6 +337,7 @@ impl Parser<'_> {
         }
 
         let quiet = mem::replace(&mut self.quiet, 0);
+        let compare_eq = mem::replace(&mut self.compare_eq, false);
         self.depth += 1;
         self.nested += 1;
         let query = self.query();
@@ -339,6 +345,7 @@ impl Parser<'_> {
         self.depth -= 1;
         self.close(open);
         self.quiet = quiet;
+        self.compare_eq = compare_eq;
         query
     }
 
@@ -518,12 +525,15 @@ fn empty_query(offset: u32) -> Query {
 #[cfg(test)]
 mod tests {
     use crate::{
-        diag::Code,
+        diag::{Code, Diagnostic},
+        edit::TextEdit,
+        span::Span,
         syntax::{
             ast::{Query, Rows, StepKind},
             parser::parse,
         },
     };
+    use std::ops::Range;
 
     /// Parses a text that must parse clean.
     fn clean(text: &str) -> Query {
@@ -534,6 +544,14 @@ mod tests {
             parse.diagnostics
         );
         parse.node
+    }
+
+    /// The code and the range of each of `diagnostics`.
+    fn places(diagnostics: &[Diagnostic]) -> Vec<(Code, Range<usize>)> {
+        diagnostics
+            .iter()
+            .map(|diagnostic| (diagnostic.code, diagnostic.span.range()))
+            .collect()
     }
 
     /// The keyword of each step of `query`, `None` for an `Error` step.
@@ -754,6 +772,63 @@ mod tests {
                 "{text:?}"
             );
         }
+    }
+
+    #[test]
+    fn an_assignment_in_a_filter_reads_as_a_comparison() {
+        let read = parse("from \"orders.json\"\nfilter status = \"paid\"");
+        let misplaced = Diagnostic::new(
+            Code::Syntax,
+            Span::new(33, 34),
+            "= only assigns inside { }; compare with ==",
+        )
+        .with_fix(
+            "use ==",
+            Some(TextEdit {
+                range: 33..34,
+                text: "==".to_string(),
+            }),
+        );
+        assert_eq!(
+            (read.node.to_string(), read.diagnostics),
+            (
+                "from \"orders.json\"\nfilter status == \"paid\"".to_string(),
+                vec![misplaced],
+            ),
+        );
+
+        for (text, tree, range) in [
+            ("filter (a = 1)", "filter (a == 1)", 10..11),
+            (
+                "filter any items (i -> i.qty = 2)",
+                "filter any items (i -> i.qty == 2)",
+                29..30,
+            ),
+            ("filter a in [b = 1]", "filter a in [b == 1]", 15..16),
+            (
+                "filter a == {b = 1} && c = 2",
+                "filter a == {b = 1} && c == 2",
+                25..26,
+            ),
+        ] {
+            let read = parse(text);
+            assert_eq!(
+                (read.node.to_string(), places(&read.diagnostics)),
+                (tree.to_string(), vec![(Code::Syntax, range)]),
+                "{text:?}"
+            );
+        }
+
+        assert_eq!(
+            [
+                "filter x == {a = 1}",
+                "set {a = 1}",
+                "filter x in (from t | set {a = 1})",
+            ]
+            .map(|text| places(&parse(text).diagnostics)),
+            [vec![], vec![], vec![(Code::Syntax, 12..13)]],
+            "a = inside braces should name a field"
+        );
     }
 
     #[test]
