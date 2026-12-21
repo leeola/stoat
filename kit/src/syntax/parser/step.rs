@@ -2,8 +2,8 @@ use crate::{
     span::Span,
     syntax::{
         ast::{
-            ExprKind, Ident, JoinOn, Let, Lit, Opt, Path, Query, Rows, Source, SourceKind, Step,
-            StepKind, Target, Tuple,
+            Expr, ExprKind, Ident, JoinOn, Let, Lit, Opt, Path, Query, Rows, Segment, SegmentKind,
+            Source, SourceKind, Step, StepKind, Target, Tuple,
         },
         parser::{
             Parser,
@@ -376,14 +376,15 @@ impl Parser<'_> {
 
     /// Reads the `name:value` options at the next tokens.
     ///
-    /// Each value is one primary, so the read stops at the gap before the
-    /// argument that follows, as in `at depth:1..5 **.timeout`.
+    /// A value is a literal, a range, or a bare word, so it never takes in the
+    /// argument that follows it, as in `at depth:1..5 **.timeout`, nor a
+    /// join's condition in parentheses.
     fn options(&mut self) -> Vec<Opt> {
         let mut options = Vec::new();
         while self.at(TokenKind::Ident) && self.nth(1).kind == TokenKind::Colon {
             let name = self.bump();
             self.bump();
-            let value = self.primary();
+            let value = self.option_value();
             options.push(Opt {
                 name: expr::ident(self.text(name), false, name.span),
                 value,
@@ -391,6 +392,33 @@ impl Parser<'_> {
             });
         }
         options
+    }
+
+    /// Reads an option's value, with a diagnostic over one that is no literal,
+    /// range, or bare word.
+    fn option_value(&mut self) -> Expr {
+        let value = self.primary();
+        let stands = match &value.kind {
+            ExprKind::Lit(_) | ExprKind::Range { .. } | ExprKind::Error => true,
+            ExprKind::Path(path) => matches!(
+                path.segments.as_slice(),
+                [Segment { kind: SegmentKind::Field(word), .. }] if !word.quoted
+            ),
+            _ => false,
+        };
+        if stands {
+            return value;
+        }
+
+        self.error(
+            value.span,
+            "an option's value is a literal, a range, or a bare word, never a call or an \
+             operator expression",
+        );
+        Expr {
+            kind: ExprKind::Error,
+            span: value.span,
+        }
     }
 
     /// Reads a path, or records that none stands at the next token.
@@ -602,6 +630,47 @@ mod tests {
         ] {
             assert_eq!(clean(text).to_string(), text);
         }
+    }
+
+    #[test]
+    fn an_option_value_is_a_literal_a_range_or_a_bare_word() {
+        for (text, range) in [
+            ("set many:(true) {a = 1}", 9..15),
+            ("upsert key:customer.id (from \"f.csv\")", 11..22),
+            ("upsert key:@key (from \"f.csv\")", 11..15),
+            ("insert at:[1] {a = 1}", 10..13),
+            ("delete many:(x -> x)", 12..20),
+            ("join side:`left` r = reps (==id)", 10..16),
+            ("into mode:{replace} \"items.csv\"", 10..19),
+            ("from \"sales.csv\" delimiter:f\"{x}\"", 27..33),
+        ] {
+            let read = parse(text);
+            let tree = format!("{}<error>{}", &text[..range.start], &text[range.end..]);
+            assert_eq!(
+                (places(&read.diagnostics), read.node.to_string()),
+                (vec![(Code::Syntax, range)], tree),
+                "{text:?}"
+            );
+        }
+
+        assert_eq!(
+            [
+                "at depth:1..5 nested:false **.timeout",
+                "from crm.shipments timeout:10seconds",
+                "into mode:replace \"items.csv\"",
+                "join side:left r = reps (==id)",
+                "join r = crm.reps page:next (==id)",
+            ]
+            .map(|text| parse(text).diagnostics),
+            [(); 5].map(|()| vec![]),
+            "a literal, range or bare word should stand as an option value"
+        );
+
+        assert_eq!(
+            places(&parse("from \"sales.csv\" delimiter:\"\\q\"").diagnostics),
+            [(Code::Syntax, 28..30)],
+            "a value that does not read should give its own error alone"
+        );
     }
 
     #[test]

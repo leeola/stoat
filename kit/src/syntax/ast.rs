@@ -56,6 +56,8 @@ pub enum SourceKind {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Opt {
     pub name: Ident,
+    /// A literal, a range, or a path of one bare word. Any other value reads
+    /// as an [`ExprKind::Error`] node.
     pub value: Expr,
     pub span: Span,
 }
