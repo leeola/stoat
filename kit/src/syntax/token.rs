@@ -85,13 +85,17 @@ pub enum TokenKind {
     Minus,
     /// `*`
     Star,
+    /// `**`, a descent, which is every node at any depth below the path before
+    /// it.
+    StarStar,
     /// `/`
     Slash,
     /// `->`
     Arrow,
     /// `.`
     Dot,
-    /// `..`
+    /// `..`, which spells a range, as in `5..10`. The descent `..name` lexes
+    /// here too, and the parser reads it as `**.name`.
     DotDot,
     /// `|`
     Pipe,

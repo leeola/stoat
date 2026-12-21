@@ -612,10 +612,10 @@ fn side_holding(joined: &Value, left: &str, right: &str, segments: &[Seg]) -> Op
 /// Pushes each value `segments` reach from `value` onto `out`, and returns
 /// whether the path fanned out.
 ///
-/// A path fans out through a spread, a wildcard, a `..`, or a field read over
-/// a list. Each value goes with the level of the match of the last `..` the
+/// A path fans out through a spread, a wildcard, a `**`, or a field read over
+/// a list. Each value goes with the level of the match of the last `**` the
 /// walk passed through, or with `reached` when it passed through none. Each
-/// `..` walks as far as `bounds` lets it.
+/// `**` walks as far as `bounds` lets it.
 pub(crate) fn walk(
     value: Value,
     segments: &[Seg],

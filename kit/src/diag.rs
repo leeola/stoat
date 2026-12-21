@@ -69,7 +69,7 @@ pub enum Code {
     UnknownSource,
     /// `E-option`: an adapter rejects an option's name or value.
     Option,
-    /// `W-descent-scan`: an unbounded `..` runs over a large source or JSON
+    /// `W-descent-scan`: an unbounded `**` runs over a large source or JSON
     /// column.
     DescentScan,
     /// `W-descent-fanout`: a descent produced far more records than its input.

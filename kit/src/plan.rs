@@ -133,7 +133,7 @@ pub struct PlanStep {
 pub enum Op {
     /// Moves to the records `path` reaches.
     ///
-    /// A path with a `..` reaches its matches, and any other path the
+    /// A path with a `**` reaches its matches, and any other path the
     /// children of the value it reads.
     At {
         path: PathExpr,
@@ -245,7 +245,7 @@ pub enum IntoMode {
     Append,
 }
 
-/// How far each `..` of an `at` path walks, as its `depth:` and `nested:`
+/// How far each `**` of an `at` path walks, as its `depth:` and `nested:`
 /// options set it.
 ///
 /// A bound prunes the walk. A `filter` on `@depth` after the step gives the
@@ -382,7 +382,7 @@ pub enum Root {
 }
 
 /// One segment of a [`PathExpr`], which `descent` marks as reached through
-/// `..`.
+/// `**`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Seg {
     pub kind: SegKind,
@@ -778,7 +778,10 @@ impl Lowerer {
     /// Lowers `at` with the bounds its options give, reporting each option
     /// that gives none.
     fn at(&mut self, path: &ast::Path, options: &[Opt]) -> Op {
-        let descends = path.segments.iter().any(|segment| segment.descent);
+        let descends = path
+            .segments
+            .iter()
+            .any(|segment| segment.kind == SegmentKind::Descent);
         let mut bounds = Bounds::UNBOUNDED;
         for option in options {
             if let Err(message) = bound(&mut bounds, option, descends) {
@@ -1192,7 +1195,7 @@ impl Lowerer {
     fn path(&self, path: &ast::Path) -> PathExpr {
         let all = &path.segments[..];
         let (root, rest) = match all.split_first() {
-            Some((first, rest)) if !first.descent => match &first.kind {
+            Some((first, rest)) => match &first.kind {
                 SegmentKind::Field(ident) if !ident.quoted => match self.param(&ident.name) {
                     Some(depth) => (Root::Param(depth), rest),
                     None if self.alias.as_deref() == Some(ident.name.as_str()) => (Root::Row, rest),
@@ -1201,11 +1204,11 @@ impl Lowerer {
                 SegmentKind::Field(ident) => (self.field_root(&ident.name), all),
                 _ => (Root::Row, all),
             },
-            _ => (Root::Row, all),
+            None => (Root::Row, all),
         };
         PathExpr {
             root,
-            segments: rest.iter().filter_map(seg).collect(),
+            segments: segs(rest),
             text: Arc::from(path.to_string()),
         }
     }
@@ -1567,7 +1570,7 @@ fn take_bounds(expr: &ast::Expr) -> Option<(u64, u64)> {
 /// Sets the bound `option` gives an `at` step, or says why it gives none.
 ///
 /// `depth` takes a count n, for levels 1 through n, or a range of levels, both
-/// ends at least 1. `nested` takes a bool. Each bounds a `..`, so a path with
+/// ends at least 1. `nested` takes a bool. Each bounds a `**`, so a path with
 /// none refuses both.
 fn bound(bounds: &mut Bounds, option: &Opt, descends: bool) -> Result<(), String> {
     let name = option.name.name.as_str();
@@ -1589,7 +1592,7 @@ fn bound(bounds: &mut Bounds, option: &Opt, descends: bool) -> Result<(), String
     if descends {
         Ok(())
     } else {
-        Err(format!("`{name}` bounds a `..`, and this path has none"))
+        Err(format!("`{name}` bounds a `**`, and this path has none"))
     }
 }
 
@@ -1673,8 +1676,7 @@ fn under(path: &ast::Path, name: &str) -> bool {
     let [first, _, ..] = path.segments.as_slice() else {
         return false;
     };
-    !first.descent
-        && matches!(&first.kind, SegmentKind::Field(ident) if !ident.quoted && ident.name == name)
+    matches!(&first.kind, SegmentKind::Field(ident) if !ident.quoted && ident.name == name)
 }
 
 /// `path` without its first segment, the name of the side it reads.
@@ -1726,7 +1728,6 @@ fn bare_word(expr: &ast::Expr) -> Option<&str> {
         [
             ast::Segment {
                 kind: SegmentKind::Field(ident),
-                descent: false,
                 ..
             },
         ] => Some(&ident.name),
@@ -1794,19 +1795,38 @@ fn shape(name: &str) -> Option<Shape> {
     })
 }
 
-fn seg(segment: &ast::Segment) -> Option<Seg> {
-    let kind = match &segment.kind {
-        SegmentKind::Field(ident) => SegKind::Field(Arc::from(ident.name.as_str())),
-        SegmentKind::Index(index) => SegKind::Index(*index),
-        SegmentKind::Spread => SegKind::Spread,
-        SegmentKind::Wildcard => SegKind::Wildcard,
-        SegmentKind::Meta(field) => SegKind::Meta(*field),
-        SegmentKind::This => return None,
-    };
-    Some(Seg {
-        kind,
-        descent: segment.descent,
-    })
+/// The segments that `segments` lower to.
+///
+/// `this` reads the record itself, so it lowers to none.
+fn segs(segments: &[ast::Segment]) -> Vec<Seg> {
+    let mut lowered = Vec::with_capacity(segments.len());
+    let mut segments = segments.iter().peekable();
+    while let Some(segment) = segments.next() {
+        let descent = segment.kind == SegmentKind::Descent;
+        // `eval::walk` tests each node below a value as it reaches it, so a
+        // descent and the segment that narrows it are one step of the walk.
+        let narrowed = segments.next_if(|next| {
+            descent
+                && matches!(
+                    next.kind,
+                    SegmentKind::Field(_)
+                        | SegmentKind::Index(_)
+                        | SegmentKind::Spread
+                        | SegmentKind::Wildcard
+                )
+        });
+
+        let kind = match &narrowed.unwrap_or(segment).kind {
+            SegmentKind::Field(ident) => SegKind::Field(Arc::from(ident.name.as_str())),
+            SegmentKind::Index(index) => SegKind::Index(*index),
+            SegmentKind::Spread => SegKind::Spread,
+            SegmentKind::Wildcard | SegmentKind::Descent => SegKind::Wildcard,
+            SegmentKind::Meta(field) => SegKind::Meta(*field),
+            SegmentKind::This => continue,
+        };
+        lowered.push(Seg { kind, descent });
+    }
+    lowered
 }
 
 /// `expr` with its parentheses taken off.
@@ -1824,7 +1844,7 @@ mod tests {
         diag::{Code, Diagnostic},
         doc::csv::{self, CsvOptions},
         source::{Catalog, DocRelation, Relation, SourceError, SourceName, SourceOption},
-        syntax::parser::parse,
+        syntax::{ast::MetaField, parser::parse},
         value::Value,
     };
     use std::{cell::RefCell, iter, sync::Arc};
@@ -2173,6 +2193,54 @@ mod tests {
         );
     }
 
+    /// A `**` and the name, index, or wildcard after it lower to one segment.
+    /// One that ends its path or stands before a meta field lowers to a
+    /// segment of its own, which reaches every node.
+    #[test]
+    fn a_descent_lowers_with_the_segment_it_narrows() {
+        let descent = |kind| Seg {
+            kind,
+            descent: true,
+        };
+        let mut found = Vec::new();
+        for op in ops("filter **.sku == x\n\
+             filter jobs.** == x\n\
+             filter **[1] == x\n\
+             filter **[*] == x\n\
+             filter **.* == x\n\
+             filter **.this == x\n\
+             filter **.@type == x")
+        {
+            if let Op::Filter(expr) = op {
+                paths_in(&expr, &mut found);
+            }
+        }
+        let left: Vec<Vec<Seg>> = found
+            .into_iter()
+            .step_by(2)
+            .map(|(_, segments)| segments)
+            .collect();
+
+        assert_eq!(
+            left,
+            [
+                vec![descent(SegKind::Field(Arc::from("sku")))],
+                vec![field("jobs"), descent(SegKind::Wildcard)],
+                vec![descent(SegKind::Index(1))],
+                vec![descent(SegKind::Spread)],
+                vec![descent(SegKind::Wildcard)],
+                vec![descent(SegKind::Field(Arc::from("this")))],
+                vec![
+                    descent(SegKind::Wildcard),
+                    Seg {
+                        kind: SegKind::Meta(MetaField::Type),
+                        descent: false,
+                    },
+                ],
+            ],
+        );
+    }
+
     #[test]
     fn order_refusals_carry_their_codes() {
         for (text, expected) in [
@@ -2401,6 +2469,10 @@ mod tests {
         ] {
             assert_eq!(codes(text), [Code::Arg], "{text:?}");
         }
+        assert_eq!(
+            refusals("at depth:2 items"),
+            ["E-arg: `depth` bounds a `**`, and this path has none"],
+        );
     }
 
     /// A bare name leaves the schema to the database, and an `into` with no

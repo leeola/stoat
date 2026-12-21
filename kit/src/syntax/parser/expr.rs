@@ -197,6 +197,7 @@ impl Parser<'_> {
             | TokenKind::Duration
             | TokenKind::Date
             | TokenKind::Str
+            | TokenKind::StarStar
             | TokenKind::DotDot
             | TokenKind::LBrace => true,
             _ => false,
@@ -216,6 +217,7 @@ impl Parser<'_> {
                 | TokenKind::Duration
                 | TokenKind::Date
                 | TokenKind::Str
+                | TokenKind::StarStar
                 | TokenKind::DotDot
                 | TokenKind::LParen
                 | TokenKind::LBracket
@@ -237,7 +239,9 @@ impl Parser<'_> {
                 _ if self.nth(1).kind == TokenKind::Arrow => self.lambda(),
                 _ => self.path(),
             },
-            TokenKind::Quoted | TokenKind::Meta | TokenKind::DotDot => self.path(),
+            TokenKind::Quoted | TokenKind::Meta | TokenKind::StarStar | TokenKind::DotDot => {
+                self.path()
+            },
             TokenKind::Int | TokenKind::Float | TokenKind::Decimal | TokenKind::Date => {
                 self.scalar_or_range()
             },
@@ -394,34 +398,34 @@ impl Parser<'_> {
     }
 
     /// Reads a path, its first segment and then each `.`, `..`, or `[` that
-    /// touches the token before it.
+    /// touches the token before it. A `..` opens a descent, as a `**` does.
     ///
     /// A segment that cannot be read makes the whole path an `Error` node, since
     /// the path without it would name another field.
     pub(super) fn path(&mut self) -> Expr {
         let start = self.peek().span;
-        let descent = self.eat(TokenKind::DotDot);
-        let first = self.segment(true, descent);
+        let mut segments = Vec::new();
+        let first = if self.at(TokenKind::DotDot) {
+            self.dotted_descent()
+                .map(|descent| segments.extend(descent))
+        } else {
+            self.segment(true).map(|segment| segments.push(segment))
+        };
         let mut readable = first.is_some();
-        let mut segments: Vec<Segment> = first.into_iter().collect();
 
         while self.touching() {
-            let segment = match self.peek().kind {
+            let read = match self.peek().kind {
                 TokenKind::Dot => {
                     self.bump();
-                    self.segment(false, false)
+                    self.segment(false).map(|segment| segments.push(segment))
                 },
-                TokenKind::DotDot => {
-                    self.bump();
-                    self.segment(false, true)
-                },
-                TokenKind::LBracket => self.index_segment(),
+                TokenKind::DotDot => self
+                    .dotted_descent()
+                    .map(|descent| segments.extend(descent)),
+                TokenKind::LBracket => self.index_segment().map(|segment| segments.push(segment)),
                 _ => break,
             };
-            match segment {
-                Some(segment) => segments.push(segment),
-                None => readable = false,
-            }
+            readable &= read.is_some();
         }
 
         let span = start.to(self.last());
@@ -437,15 +441,34 @@ impl Parser<'_> {
         }
     }
 
-    /// Reads one segment, which is a name, a backtick name, or a meta field.
+    /// Reads a descent spelled `..name` or `..*` as the segments that `**.name`
+    /// or `**` holds.
+    fn dotted_descent(&mut self) -> Option<Vec<Segment>> {
+        let dots = self.bump().span;
+        if self.touching() && self.at(TokenKind::Star) {
+            let star = self.bump().span;
+            return Some(vec![Segment {
+                kind: SegmentKind::Descent,
+                span: dots.to(star),
+            }]);
+        }
+
+        let descent = Segment {
+            kind: SegmentKind::Descent,
+            span: dots,
+        };
+        Some(vec![descent, self.segment(false)?])
+    }
+
+    /// Reads one segment, which is a name, a backtick name, a meta field, or a
+    /// `**`.
     ///
-    /// A `*` is a segment after `.` or `..`, and `this` only at the start of a
-    /// path.
-    fn segment(&mut self, first: bool, descent: bool) -> Option<Segment> {
+    /// A `*` is a segment after a `.`, and `this` only at the start of a path.
+    fn segment(&mut self, first: bool) -> Option<Segment> {
         let token = self.peek();
         let text = self.text(token);
         let kind = match token.kind {
-            TokenKind::Ident if first && !descent && text == "this" => SegmentKind::This,
+            TokenKind::Ident if first && text == "this" => SegmentKind::This,
             TokenKind::Ident => SegmentKind::Field(ident(text, false, token.span)),
             TokenKind::Quoted => {
                 SegmentKind::Field(ident(&text[1..text.len() - 1], true, token.span))
@@ -458,7 +481,8 @@ impl Parser<'_> {
                     return None;
                 },
             },
-            TokenKind::Star if !first || descent => SegmentKind::Wildcard,
+            TokenKind::StarStar => SegmentKind::Descent,
+            TokenKind::Star if !first => SegmentKind::Wildcard,
             _ => {
                 self.error(token.span, "expected a field name");
                 return None;
@@ -468,7 +492,6 @@ impl Parser<'_> {
         self.bump();
         Some(Segment {
             kind,
-            descent,
             span: token.span,
         })
     }
@@ -500,7 +523,6 @@ impl Parser<'_> {
         let close = self.close(open);
         Some(Segment {
             kind: kind?,
-            descent: false,
             span: open.span.to(close),
         })
     }
@@ -717,12 +739,11 @@ fn error_at(offset: u32) -> Expr {
     }
 }
 
-/// Whether a path can name a function, which takes named fields only, none
-/// reached through `..`.
+/// Whether a path can name a function, which takes named fields only.
 fn is_plain(path: &Path) -> bool {
     path.segments
         .iter()
-        .all(|segment| !segment.descent && matches!(segment.kind, SegmentKind::Field(_)))
+        .all(|segment| matches!(segment.kind, SegmentKind::Field(_)))
 }
 
 /// Whether a token can end a range, as `10` ends `3..10`.
@@ -904,9 +925,12 @@ mod tests {
             "items[*].sku",
             "meta.`odd key`",
             "this",
-            "..timeout",
-            "jobs..timeout",
-            "..*",
+            "**.timeout",
+            "jobs.**.timeout",
+            "**",
+            "**[1]",
+            "items.**",
+            "**.@type",
             "items[-1]",
             "shadow.@tag",
             "@doc",
@@ -920,9 +944,21 @@ mod tests {
     }
 
     #[test]
+    fn a_dotted_descent_prints_as_star_star() {
+        for (text, expected) in [
+            ("..timeout", "**.timeout"),
+            ("jobs..timeout", "jobs.**.timeout"),
+            ("..*", "**"),
+            ("jobs..*", "jobs.**"),
+        ] {
+            assert_eq!(printed(text), expected, "{text:?}");
+        }
+    }
+
+    #[test]
     fn a_gap_ends_a_path() {
         for (text, expected) in [
-            ("has ..sku \"lamp\"", "(has ..sku \"lamp\")"),
+            ("has **.sku \"lamp\"", "(has **.sku \"lamp\")"),
             ("tag \"Drop\" [8, 24]", "(tag \"Drop\" [8, 24])"),
             ("items[0]", "items[0]"),
             ("items [0]", "(items [0])"),

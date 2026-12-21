@@ -171,6 +171,7 @@ impl Lexer<'_> {
             ('~', Some('=')) => Some(TokenKind::Match),
             ('+', Some('+')) => Some(TokenKind::Concat),
             ('-', Some('>')) => Some(TokenKind::Arrow),
+            ('*', Some('*')) => Some(TokenKind::StarStar),
             ('.', Some('.')) => Some(TokenKind::DotDot),
             _ => None,
         };
@@ -263,7 +264,7 @@ mod tests {
         self, AndAnd, Arrow, Bang, Coalesce, Colon, Comma, Comment, Concat, Date, Decimal, Dot,
         DotDot, Duration, Eof, Eq, EqEq, Error, Float, Gt, GtEq, Ident, Int, LBrace, LBracket,
         LParen, Lt, LtEq, Match, Meta, Minus, Newline, NotEq, OrOr, Pipe, Plus, Quoted, RBrace,
-        RBracket, RParen, Slash, Star, Str,
+        RBracket, RParen, Slash, Star, StarStar, Str,
     };
 
     const FORMS: &[(&str, &[TokenKind])] = &[
@@ -281,6 +282,13 @@ mod tests {
             &[
                 Ident, DotDot, Ident, DotDot, Star, Ident, LBracket, Minus, Int, RBracket, Ident,
                 Dot, Quoted, Ident, Dot, Meta,
+            ],
+        ),
+        (
+            "**.sku a.**.b **[1] **",
+            &[
+                StarStar, Dot, Ident, Ident, Dot, StarStar, Dot, Ident, StarStar, LBracket, Int,
+                RBracket, StarStar,
             ],
         ),
         (r#""a\"b" 'c'"#, &[Str, Str]),

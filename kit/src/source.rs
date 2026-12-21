@@ -12,7 +12,7 @@ use std::{iter, sync::Arc};
 ///
 /// `origin` survives the steps that keep a record's provenance, so a
 /// mutation can write back to the file. `depth` counts the levels below the
-/// start of the `..` descent that reached the record, which `@depth` answers.
+/// start of the `**` descent that reached the record, which `@depth` answers.
 #[derive(Clone, Debug)]
 pub struct Row {
     pub value: Value,

@@ -853,7 +853,7 @@ fn stage<'a>(rows: Rows<'a>, op: &'a Op, mut notes: StepNotes) -> Rows<'a> {
 
 /// The rows `at` moves `row` to.
 ///
-/// A path that fans out, as every path with a `..` does, gives each value it
+/// A path that fans out, as every path with a `**` does, gives each value it
 /// reaches, with the level of the match it came through. A path that reaches
 /// one value gives that value's children, a list's elements or a record's
 /// values, so a scalar, a null, or a path that reaches nothing gives no row.

@@ -42,7 +42,7 @@ pub enum TokenClass {
     Operator,
     /// A bracket, a brace, or a parenthesis.
     Bracket,
-    /// A separator, which is `,`, `:`, `.`, `..`, or `|`.
+    /// A separator, which is `,`, `:`, `.`, `..`, `**`, or `|`.
     Delimiter,
 }
 
@@ -277,6 +277,7 @@ fn kind_class(kind: TokenKind) -> Option<TokenClass> {
         | TokenKind::Colon
         | TokenKind::Dot
         | TokenKind::DotDot
+        | TokenKind::StarStar
         | TokenKind::Pipe => TokenClass::Delimiter,
         TokenKind::Eq
         | TokenKind::EqEq
@@ -426,7 +427,7 @@ mod tests {
     #[test]
     fn literals_names_and_separators_take_their_kinds_class() {
         assert_eq!(
-            classes("take 1 | sort {@2026-10-31, 10seconds, 1.5d, 0.5, `odd key`.x, ..n}"),
+            classes("take 1 | sort {@2026-10-31, 10seconds, 1.5d, 0.5, `odd key`.x, ..n, **}"),
             [
                 ("take", TokenClass::Keyword),
                 ("1", TokenClass::Number),
@@ -447,6 +448,8 @@ mod tests {
                 (",", TokenClass::Delimiter),
                 ("..", TokenClass::Delimiter),
                 ("n", TokenClass::Field),
+                (",", TokenClass::Delimiter),
+                ("**", TokenClass::Delimiter),
                 ("}", TokenClass::Bracket),
             ],
         );

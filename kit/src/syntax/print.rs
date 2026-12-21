@@ -141,7 +141,6 @@ impl Display for Path {
         for (i, segment) in self.segments.iter().enumerate() {
             let lead = match segment.kind {
                 SegmentKind::Index(_) | SegmentKind::Spread => "",
-                _ if segment.descent => "..",
                 _ if i == 0 => "",
                 _ => ".",
             };
@@ -152,6 +151,7 @@ impl Display for Path {
                 SegmentKind::Index(index) => write!(f, "[{index}]")?,
                 SegmentKind::Spread => f.write_str("[*]")?,
                 SegmentKind::Wildcard => f.write_char('*')?,
+                SegmentKind::Descent => f.write_str("**")?,
                 SegmentKind::Meta(field) => write!(f, "@{}", field.as_str())?,
                 SegmentKind::This => f.write_str("this")?,
             }

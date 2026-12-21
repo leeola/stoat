@@ -277,7 +277,7 @@ pub struct Item {
     pub span: Span,
 }
 
-/// A path into a record, such as `items[*].sku` or `..timeout`.
+/// A path into a record, such as `items[*].sku` or `**.timeout`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Path {
     pub segments: Vec<Segment>,
@@ -285,13 +285,9 @@ pub struct Path {
 }
 
 /// One segment of a [`Path`].
-///
-/// `descent` marks a segment reached through `..`, which matches at any depth
-/// below the segment before it rather than one level down.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Segment {
     pub kind: SegmentKind,
-    pub descent: bool,
     pub span: Span,
 }
 
@@ -305,8 +301,13 @@ pub enum SegmentKind {
     Index(i64),
     /// `[*]`, every element of a list.
     Spread,
-    /// `*`, every child, as in `..*`.
+    /// `*`, every child, as in `customer.*`.
     Wildcard,
+    /// `**`, every node at any depth below the segment before it.
+    ///
+    /// The segment after it narrows those nodes to the ones that a name, an
+    /// index, or a `[*]` selects, as in `**.sku`.
+    Descent,
     /// A read-only meta field, such as `@key`.
     Meta(MetaField),
     /// `this`, the current record.
@@ -322,7 +323,7 @@ pub enum MetaField {
     Index,
     /// `@path`, the absolute origin path, such as `$.panels.Overlay`.
     Path,
-    /// `@depth`, the levels below the start of a `..` descent, from 1.
+    /// `@depth`, the levels below the start of a `**` descent, from 1.
     Depth,
     /// `@type`, the kind of the value, such as `int` or `record`.
     Type,

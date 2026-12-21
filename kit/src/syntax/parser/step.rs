@@ -377,7 +377,7 @@ impl Parser<'_> {
     /// Reads the `name:value` options at the next tokens.
     ///
     /// Each value is one primary, so the read stops at the gap before the
-    /// argument that follows, as in `at depth:1..5 ..timeout`.
+    /// argument that follows, as in `at depth:1..5 **.timeout`.
     fn options(&mut self) -> Vec<Opt> {
         let mut options = Vec::new();
         while self.at(TokenKind::Ident) && self.nth(1).kind == TokenKind::Colon {
@@ -398,7 +398,11 @@ impl Parser<'_> {
         let token = self.peek();
         let starts = matches!(
             token.kind,
-            TokenKind::Ident | TokenKind::Quoted | TokenKind::Meta | TokenKind::DotDot
+            TokenKind::Ident
+                | TokenKind::Quoted
+                | TokenKind::Meta
+                | TokenKind::StarStar
+                | TokenKind::DotDot
         );
         if !starts {
             self.error(token.span, "expected a path");
@@ -563,14 +567,15 @@ mod tests {
     fn each_step_prints_as_written() {
         for text in [
             "at jobs",
-            "at depth:1..5 ..timeout",
-            "at nested:false ..meta",
+            "at depth:1..5 **.timeout",
+            "at nested:false **.meta",
             "filter qty >= 3",
             "sort {-revenue, date}",
             "sort -revenue",
             "take 50",
             "take 5..10",
             "select {a, b.c}",
+            "select {**.a, b}",
             "derive {x = a + 1}",
             "flatten items",
             "group {rep} (aggregate {total = sum revenue})",

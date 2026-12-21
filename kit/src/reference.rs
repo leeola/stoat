@@ -401,7 +401,7 @@ pub const META_FIELDS: &[MetaDoc] = &[
     },
     MetaDoc {
         name: "depth",
-        summary: "levels below the start of a `..` descent, from 1",
+        summary: "levels below the start of a `**` descent, from 1",
     },
     MetaDoc {
         name: "type",

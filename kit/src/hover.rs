@@ -191,7 +191,7 @@ mod tests {
                 shown(
                     "@depth",
                     "@depth",
-                    "levels below the start of a `..` descent, from 1"
+                    "levels below the start of a `**` descent, from 1"
                 ),
             ],
         );
