@@ -23,7 +23,7 @@ use crate::{
 use std::{
     cell::{Cell, RefCell},
     cmp::Ordering,
-    collections::{HashMap, hash_map::Entry},
+    collections::{HashMap, HashSet, hash_map::Entry},
     iter, mem,
     rc::Rc,
     sync::Arc,
@@ -44,8 +44,8 @@ type GroupKey = Vec<Option<Value>>;
 /// steps before the steps they feed.
 type Ledger = Rc<RefCell<Vec<(Span, Notes)>>>;
 
-/// The first failure of a run, a statement that did not read or a decimal that
-/// met a float, which ends the run.
+/// The first failure of a run, a statement that did not read, a decimal that
+/// met a float, or the failure of a query after `in`, which ends the run.
 type Fault = Rc<RefCell<Option<Diagnostic>>>;
 
 /// What the run handed a SQL engine, which the statement of the plan's own
@@ -307,8 +307,9 @@ struct StepNotes {
     all: Ledger,
     step: usize,
     row: Notes,
-    /// The run's fault, where the step stores a decimal that met a float, and a
-    /// statement that a join's right side reads through stores its failure.
+    /// The run's fault, where the step stores a decimal that met a float and the
+    /// failure of a query after `in`, and a statement that a join's right side
+    /// reads through stores its failure.
     fault: Fault,
 }
 
@@ -338,7 +339,7 @@ impl StepNotes {
 
     /// Ends a row, counting each note it recorded once under the step.
     fn count_row(&mut self) {
-        self.refuse_mix();
+        self.refuse_faults();
         let mut all = self.all.borrow_mut();
         for (text, _) in self.row.drain() {
             all[self.step].1.add(text);
@@ -347,13 +348,16 @@ impl StepNotes {
 
     /// Ends a row, dropping the notes it recorded.
     fn forget_row(&mut self) {
-        self.refuse_mix();
+        self.refuse_faults();
         self.row.drain();
     }
 
-    /// Ends the run at the step when a decimal met a float in the row, unless
-    /// an earlier failure ends it.
-    fn refuse_mix(&mut self) {
+    /// Ends the run when a query after `in` failed in the row, or at the step
+    /// when a decimal met a float there, unless an earlier failure ends it.
+    fn refuse_faults(&mut self) {
+        if let Some(failure) = self.row.take_failure() {
+            self.fault.borrow_mut().get_or_insert(failure);
+        }
         if self.row.take_mixed() {
             let step = self.all.borrow()[self.step].0;
             self.fault
@@ -490,6 +494,11 @@ impl JoinState<'_> {
 /// stream the same way, with an error of [`Code::NumberMix`] at the step where
 /// they met.
 ///
+/// A query after `in` runs whole at the first value tested against it, and one
+/// that fails ends the stream with its own error. The values it gives serve
+/// every row, and every other run of `plan` too, so a run that is to read the
+/// query's sources afresh takes a plan of its own.
+///
 /// A query that ends in `into` a table runs as a preview of its write. It
 /// sends the rows the steps before the `into` give and writes nothing, and
 /// its [`Summary::into`] holds the write for the caller to apply. An `into`
@@ -552,6 +561,27 @@ pub fn run(plan: &Plan) -> Run<'_> {
         into: pending(plan),
         write: None,
     }
+}
+
+/// The values at `field` of the rows that `plan` gives, or the failure that
+/// ends its run.
+///
+/// It reads every row before it answers. A row whose value has no such field
+/// adds none.
+pub(crate) fn values(plan: &Plan, field: &[Arc<str>]) -> Result<HashSet<Value>, Diagnostic> {
+    let mut values = HashSet::new();
+    for event in run(plan) {
+        match event {
+            Event::Rows(rows) => values.extend(rows.into_iter().filter_map(|row| {
+                field
+                    .iter()
+                    .try_fold(row.value, |value, name| value.field(name))
+            })),
+            Event::Error(error) => return Err(error),
+            Event::Pushed(_) | Event::Done(_) => {},
+        }
+    }
+    Ok(values)
 }
 
 /// The write `plan` asks for when its last step is an `into` a table.
@@ -1317,6 +1347,10 @@ fn folded<'e>(expr: &'e Expr, fold: &mut impl FnMut(Builtin, &'e Expr) -> Value)
             subject: Box::new(folded(subject, fold)),
             pattern: pattern.clone(),
         },
+        Expr::Member { value, members } => Expr::Member {
+            value: Box::new(folded(value, fold)),
+            members: Arc::clone(members),
+        },
         Expr::Range { low, high } => Expr::Range {
             low: Box::new(folded(low, fold)),
             high: Box::new(folded(high, fold)),
@@ -1394,6 +1428,9 @@ mod tests {
     /// The statement of no step over [`canned`]'s table.
     const READ_T: &str = "SELECT t0.\"id\" AS c0, t0.\"name\" AS c1 FROM \"main\".\"t\" AS t0";
 
+    /// The refunds of two of [`ORDERS`], and one that holds no order's id.
+    const REFUNDS: &str = r#"[{"order_id": 10242}, {"order_id": 10243}, {"order_id": null}]"#;
+
     /// A catalog of documents by the name or the path a source writes, the
     /// first one implied.
     struct Docs(Vec<(&'static str, Arc<Doc>)>);
@@ -1425,6 +1462,14 @@ mod tests {
     /// [`SALES`] as `sales` and [`REPS`] as `reps`.
     fn sales_and_reps() -> Docs {
         Docs(vec![("sales", csv_doc(SALES)), ("reps", csv_doc(REPS))])
+    }
+
+    /// [`ORDERS`] as `orders` and [`REFUNDS`] as `refunds.json`.
+    fn refunds() -> Docs {
+        Docs(vec![
+            ("orders", json_doc(ORDERS)),
+            ("refunds.json", json_doc(REFUNDS)),
+        ])
     }
 
     /// Orders 10241 through 10245 of [`SALES`] as `a`, and orders 10244
@@ -3190,6 +3235,155 @@ mod tests {
                 }
             ),
         );
+    }
+
+    /// A null or a missing value is no member, also of values that hold a null.
+    /// The run counts none of the rows the query reads and none of its notes.
+    #[test]
+    fn membership_in_a_query_keeps_matching_records() {
+        let kept = |test: &str| {
+            let (rows, summary) = ran_in(&format!("filter {test}"), &refunds());
+            (column(&rows, "order_id"), summary.scanned, summary.notes)
+        };
+        let ids = |ids: &[&str]| (ids.iter().map(|id| id.to_string()).collect(), 3, vec![]);
+
+        assert_eq!(
+            [
+                kept("order_id in (from \"refunds.json\" | select order_id)"),
+                kept(
+                    "order_id in (from \"refunds.json\" | select order_id | filter order_id > 10242)"
+                ),
+                kept("coupon in (from orders | select coupon)"),
+                kept("!(coupon in (from orders | select coupon))"),
+                kept("(coupon in (from orders | select coupon)) == false"),
+            ],
+            [
+                ids(&["10242", "10243"]),
+                ids(&["10243"]),
+                ids(&["10241"]),
+                ids(&["10242", "10243"]),
+                ids(&["10242", "10243"]),
+            ],
+        );
+    }
+
+    #[test]
+    fn membership_in_a_query_precedes_a_set() {
+        let text = "filter order_id in (from \"refunds.json\" | select order_id)\n\
+                    set many:true {status = \"refunded\"}";
+        let (_, summary) = ran_in(text, &refunds());
+
+        assert_eq!(
+            applied(ORDERS, &summary.write.expect("the set writes")),
+            ORDERS.replacen(
+                "\"order_id\": 10243, \"status\": \"paid\"",
+                "\"order_id\": 10243, \"status\": \"refunded\"",
+                1,
+            ),
+        );
+    }
+
+    #[test]
+    fn membership_reads_a_nested_field() {
+        let text = "filter customer.tier in \
+                    (from orders | filter status == \"refunded\" | select customer.tier)";
+        let (rows, _) = ran_in(text, &refunds());
+
+        assert_eq!(column(&rows, "order_id"), ["10242"]);
+    }
+
+    /// A date literal reads the strings the query gives as dates, and one that
+    /// does not read is no member.
+    #[test]
+    fn membership_reads_a_string_beside_a_date_literal() {
+        let days = json_doc(r#"[{"day": "2026-10-12"}, {"day": "soon"}]"#);
+        let docs = Docs(vec![("orders", json_doc(ORDERS)), ("days.json", days)]);
+
+        assert_eq!(
+            ["@2026-10-12", "@2026-10-13", "\"2026-10-12\""].map(|day| {
+                let text = format!("filter {day} in (from \"days.json\" | select day)");
+                let (rows, summary) = ran_in(&text, &docs);
+                (rows.len(), summary.notes)
+            }),
+            [(3, vec![]), (0, vec![]), (3, vec![])],
+        );
+    }
+
+    /// The query is a scope of its own, so `v` in it is a field, and the
+    /// lambda's `v` around it reads on after it.
+    #[test]
+    fn a_member_query_reads_no_parameter_around_it() {
+        let text = "filter any [n] \
+                    (v -> v in (from nums | select {v = n} | filter v > 1) && v < 3)";
+        let (rows, _) = ran_in(text, &Docs(vec![("nums", numbers(5))]));
+
+        assert_eq!(column(&rows, "n"), ["2"]);
+    }
+
+    /// The query reads no row around it, so its one run serves every row and
+    /// every group.
+    #[test]
+    fn a_member_query_runs_once() {
+        let read = "SELECT t0.\"id\" AS c0 FROM \"main\".\"t\" AS t0";
+        let run = |text: &str| {
+            let nums: Arc<dyn Relation> = Arc::new(DocRelation(numbers(4)));
+            let [asked, _, rows] = read_through(text, two_rows(), vec![("nums", nums)]);
+            (asked, rows)
+        };
+        let shown = |rows: &[&str]| {
+            let rows = rows.iter().map(|row| row.to_string()).collect();
+            (vec![read.to_string()], rows)
+        };
+
+        assert_eq!(
+            [
+                run("from nums\nfilter n in (from t | select id)"),
+                run("from nums\ngroup {k = n > 1} (filter n in (from t | select id))"),
+                run(
+                    "from nums\ngroup {n} (aggregate {hit = (max n) in (from t | select id)})\n\
+                     filter hit"
+                ),
+            ],
+            [
+                shown(&["$[1] {n = 1}", "$[2] {n = 2}"]),
+                shown(&["- {k = false, n = 1}", "- {k = true, n = 2}"]),
+                shown(&["- {n = 1, hit = true}", "- {n = 2, hit = true}"]),
+            ],
+        );
+    }
+
+    /// The first failure is the run's only event wherever the test stands, a
+    /// `set`'s value included.
+    #[test]
+    fn a_failing_member_query_ends_the_run() {
+        let failing = |error: &str| canned(Err(SqlError::Failed(error.to_string())));
+        let sources = Named(vec![
+            ("o", Arc::new(DocRelation(json_doc(ORDERS)))),
+            ("t", failing("Binder Error: x")),
+            ("u", failing("Binder Error: y")),
+        ]);
+        let expected = Diagnostic::new(
+            Code::Source,
+            Span::new(0, 0),
+            "db \u{203a} main.t: Binder Error: x",
+        );
+
+        for text in [
+            "filter order_id in (from t | select id)",
+            "derive {hit = order_id in (from t | select id) || order_id in (from u | select id)}\n\
+             filter order_id in (from u | select id)",
+            "sort {order_id in (from t | select id)}",
+            "group {hit = order_id in (from t | select id)} (take 1)",
+            "aggregate {hit = (max order_id) in (from t | select id)}",
+            "join o = o (order_id in (from t | select id))",
+            "filter order_id == 10241\nset {status = order_id in (from t | select id)}",
+        ] {
+            let events = events_in(text, &sources);
+            let [Event::Error(error)] = events.as_slice() else {
+                panic!("{text:?} sends {events:?}");
+            };
+            assert_eq!(*error, expected, "{text:?}");
+        }
     }
 
     #[test]

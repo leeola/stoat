@@ -442,6 +442,10 @@ mod tests {
                 "upsert key:id (from x | filter ! a)",
                 Some("upsert key:id (from x | filter !a)"),
             ),
+            (
+                "filter a  in( from  r|filter - b<2 )&&c",
+                Some("filter a in (from r | filter -b < 2) && c"),
+            ),
         ];
 
         assert_eq!(
@@ -509,6 +513,10 @@ mod tests {
             (
                 "upsert key:id (from x\nfilter ! a)",
                 "upsert key:id (from x\n  filter !a)",
+            ),
+            (
+                "filter a in (from x\nselect b)\ntake 1",
+                "filter a in (from x\n  select b)\ntake 1",
             ),
             (
                 "join s = (from a\njoin t = (from b\ntake 1) (t.k == a.k)) (s.k == o.k)",

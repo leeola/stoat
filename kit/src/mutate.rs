@@ -177,6 +177,9 @@ pub fn spell(value: &Value, format: Format) -> String {
 /// is `E-alias`, since the text spells that value only at its anchor. A value
 /// that computes with a decimal and a float, or orders them, is
 /// `E-number-mix`. Each refusal marks `step`.
+///
+/// A value that tests membership in a query that failed gives that failure, as
+/// the query's own run words it.
 pub(crate) fn write_set(
     source: &str,
     rows: &[Row],
@@ -265,6 +268,9 @@ pub(crate) fn write_set(
         }
     }
 
+    if let Some(failure) = notes.take_failure() {
+        return Err(failure);
+    }
     if notes.take_mixed() {
         return Err(eval::number_mix(step));
     }

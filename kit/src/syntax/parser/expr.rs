@@ -54,6 +54,11 @@ impl Parser<'_> {
     /// Comparisons, `in`, and `~=` do not chain. A second one at the same level
     /// gets a diagnostic, and the two then group left to right. A `=` read as
     /// `==` gets one too, whose fix writes the `==`.
+    ///
+    /// A query after `in` is the whole right side, since no other operator takes
+    /// a query as an operand. An operator that binds tighter than `in` and
+    /// follows the query gets a diagnostic, where it would join the right side
+    /// of any other test.
     fn climb(&mut self, min: u8) -> Expr {
         let mut left = self.prefix(min);
         let mut last = None;
@@ -74,6 +79,13 @@ impl Parser<'_> {
                 );
                 self.error(token.span, message);
             }
+            if tests_query(&left) && last < Some(power) {
+                let message = format!(
+                    "a query after `in` stands alone, so `{}` cannot follow it",
+                    self.text(token)
+                );
+                self.error(token.span, message);
+            }
 
             // `??` groups to the right, so its right side may hold another `??`.
             let right_min = if op == BinaryOp::Coalesce {
@@ -81,11 +93,25 @@ impl Parser<'_> {
             } else {
                 power + 1
             };
-            let right = self.expr_at(right_min);
+            let right = if op == BinaryOp::In && self.opens_query() {
+                self.query_operand()
+            } else {
+                self.expr_at(right_min)
+            };
             left = binary(op, left, right);
             last = Some(power);
         }
         left
+    }
+
+    /// Reads the query in parentheses that is the right side of an `in`.
+    fn query_operand(&mut self) -> Expr {
+        let open = self.peek().span;
+        let query = self.nested_query();
+        Expr {
+            kind: ExprKind::Query(Box::new(query)),
+            span: open.to(self.last()),
+        }
     }
 
     /// The infix operator at the next token, with the word `in` read as one,
@@ -280,8 +306,8 @@ impl Parser<'_> {
         }
     }
 
-    /// Reads a `(` that opens a query where an expression belongs, as an
-    /// `Error` node that reaches its `)`.
+    /// Reads a `(` that opens a query anywhere in an expression but after `in`,
+    /// as an `Error` node that reaches its `)`.
     ///
     /// A step word after `(` always opens a query, so a field that carries a
     /// step's name needs backticks there.
@@ -291,7 +317,8 @@ impl Parser<'_> {
             Diagnostic::new(
                 Code::Syntax,
                 open.span,
-                "a `(` before a step word opens a query, which cannot stand in an expression",
+                "a `(` before a step word opens a query, which stands in an expression only after \
+                 `in`",
             )
             .with_fix("quote the name in backticks", None),
         );
@@ -810,6 +837,14 @@ fn chains(op: BinaryOp) -> bool {
     )
 }
 
+/// Whether `expr` is a test of `in` over a query, with no parentheses around it.
+fn tests_query(expr: &Expr) -> bool {
+    matches!(
+        &expr.kind,
+        ExprKind::Binary { right, .. } if matches!(right.kind, ExprKind::Query(_))
+    )
+}
+
 /// `op` over `operand`, with a span from `sign`, the operator's token.
 fn unary(op: UnaryOp, sign: Token, operand: Expr) -> Expr {
     Expr {
@@ -1052,6 +1087,7 @@ mod tests {
         },
     };
     use rust_decimal::Decimal;
+    use std::ops::Range;
 
     /// Prints the tree of a text that parses clean, with every operator and
     /// call in parentheses.
@@ -1086,6 +1122,10 @@ mod tests {
             ("a == b < c", "(a == (b < c))"),
             ("a < b in c", "(a < (b in c))"),
             ("x in a ++ b", "(x in (a ++ b))"),
+            (
+                "a in (from r | select id) && b",
+                "((a in (from r | select id)) && b)",
+            ),
             ("a ~= b ++ c", "(a ~= (b ++ c))"),
             ("a ++ b + c", "(a ++ (b + c))"),
             ("a + b * c", "(a + (b * c))"),
@@ -1433,6 +1473,51 @@ mod tests {
             assert_eq!(print::grouped(&parse.node), tree, "{text:?}");
             assert_eq!(diagnostics, expected, "{text:?}");
         }
+    }
+
+    /// An operator that binds tighter than `in` reads its operands first, and a
+    /// query is no operand of it.
+    #[test]
+    fn a_query_stands_alone_right_of_in() {
+        let read = |text: &str| {
+            let parse = parse_expr(text);
+            let refused: Vec<_> = parse
+                .diagnostics
+                .into_iter()
+                .map(|diagnostic| (diagnostic.code, diagnostic.span.range(), diagnostic.message))
+                .collect();
+            (print::grouped(&parse.node), refused)
+        };
+        let alone = |range: Range<usize>, op: &str| {
+            let message = format!("a query after `in` stands alone, so `{op}` cannot follow it");
+            vec![(Code::Syntax, range, message)]
+        };
+        let elsewhere = |range: Range<usize>| {
+            let message = "a `(` before a step word opens a query, which stands in an expression \
+                           only after `in`";
+            vec![(Code::Syntax, range, message.to_string())]
+        };
+
+        assert_eq!(
+            [
+                "a == (take 1)",
+                "(take 1) in a",
+                "a in (take 1) ++ b",
+                "!a in (take 1) * 2 + b",
+                "(a in (take 1)) ++ b",
+                "a in (take 1) ?? b",
+            ]
+            .map(read),
+            [
+                ("(a == <error>)", elsewhere(5..6)),
+                ("(<error> in a)", elsewhere(0..1)),
+                ("((a in (take 1)) ++ b)", alone(14..16, "++")),
+                ("(!(((a in (take 1)) * 2) + b))", alone(15..16, "*")),
+                ("(((a in (take 1))) ++ b)", vec![]),
+                ("((a in (take 1)) ?? b)", vec![]),
+            ]
+            .map(|(tree, refused)| (tree.to_string(), refused)),
+        );
     }
 
     #[test]

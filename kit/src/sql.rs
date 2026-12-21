@@ -1856,6 +1856,7 @@ mod tests {
             "qty in [3, null]",
             "qty in []",
             "qty in 1..3",
+            "qty in (from reps | select id)",
             "qty > 2.5",
             "qty == 9223372036854775808.0f",
             "d > 1.5",

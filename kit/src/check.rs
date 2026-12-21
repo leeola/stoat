@@ -53,9 +53,10 @@ mod tests {
             "filter qty >= 3",
             "from crm.orders timeout:10seconds\njoin side:left r = \"reps.csv\" (rep == r.id)",
             "let top = (from sales | take 3)\nfrom top",
+            "filter id in (from \"ids.csv\")",
         ];
 
-        assert_eq!(texts.map(codes), [(); 5].map(|()| Vec::<&str>::new()));
+        assert_eq!(texts.map(codes), [(); 6].map(|()| Vec::<&str>::new()));
     }
 
     #[test]

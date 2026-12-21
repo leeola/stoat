@@ -13,6 +13,10 @@
 //! comparison undetermined, the one case in which `==` is. A test of `in` over
 //! a list, or of `has`, compares with each element as `==` does.
 //!
+//! A test of `in` over a query looks for an equal value among those the query
+//! gives. It is true or false and never undetermined, so a string that does not
+//! read as such a literal's type is no match.
+//!
 //! A decimal is exact and a float is not, so the two meet in arithmetic or an
 //! order comparison only once a cast says which kind to read both as. Without
 //! one the value is null here, and the run ends with `E-number-mix`.
@@ -21,7 +25,10 @@ use crate::{
     diag::{Code, Diagnostic},
     doc::NodeRef,
     edit,
-    plan::{Bounds, Builtin, CastType, Expr, Op, PathExpr, Plan, PlanSource, Root, Seg, SegKind},
+    plan::{
+        Bounds, Builtin, CastType, Expr, Members, Op, PathExpr, Plan, PlanSource, Root, Seg,
+        SegKind,
+    },
     source::Row,
     span::Span,
     syntax::ast::{BinaryOp, MetaField},
@@ -45,6 +52,9 @@ pub struct Notes {
     index: HashMap<String, usize>,
     /// Whether a decimal met a float where only a cast lets them meet.
     mixed: bool,
+    /// Why a query after `in` gave no values to test against, which the run
+    /// that tests them ends with.
+    failure: Option<Diagnostic>,
 }
 
 /// Whether a condition holds over a row, which a comparison that cannot be
@@ -135,6 +145,13 @@ impl Notes {
     /// the last call, which the caller reports as [`number_mix`].
     pub(crate) fn take_mixed(&mut self) -> bool {
         mem::take(&mut self.mixed)
+    }
+
+    /// Takes the failure of the first query after `in` that failed since the
+    /// last call. The tests against its values were false, which says nothing of
+    /// the values they tested.
+    pub(crate) fn take_failure(&mut self) -> Option<Diagnostic> {
+        self.failure.take()
     }
 }
 
@@ -280,6 +297,9 @@ impl Fold {
 ///
 /// `None` is missing, a path that does not resolve, which equals nothing. A
 /// condition that is undetermined reads as null.
+///
+/// The first test of `in` over a query runs the query and waits for its last
+/// row. The values it gives serve every later test.
 pub fn eval(expr: &Expr, row: &Row, notes: &mut Notes) -> Option<Value> {
     Frame::new(row, notes).value(expr)
 }
@@ -373,7 +393,7 @@ pub fn unmet(plan: &Plan, row: &Row) -> Option<String> {
         .flatten()
         .find(|condition| !truthy(eval(condition, row, &mut Notes::default()).as_ref()))?;
 
-    if let Expr::Binary { left, .. } = failed
+    if let Expr::Binary { left, .. } | Expr::Member { value: left, .. } = failed
         && let Expr::Path(path) = left.as_ref()
     {
         return Some(match eval(left, row, &mut Notes::default()) {
@@ -445,6 +465,7 @@ impl<'a> Frame<'a> {
             },
             Expr::Neg(inner) => Some(self.negate(inner)),
             Expr::Binary { op, left, right } => self.binary(*op, left, right),
+            Expr::Member { value, members } => Some(Value::Bool(self.member(value, members))),
             Expr::List(elements) => Some(Value::List(
                 elements
                     .iter()
@@ -668,6 +689,29 @@ impl<'a> Frame<'a> {
             (Ok(elements), Some(value)) => holds(right, &elements, (left, &value)),
             (Ok(_), None) => Truth::False,
             (Err(reason), _) => Truth::Undetermined(reason),
+        }
+    }
+
+    /// Whether `members` gives a value equal to that of `value`, which a null or
+    /// a missing one is to none.
+    ///
+    /// A date, time, timestamp or duration literal reads each string the query
+    /// gives as its own type, as [`Self::equal`] would, and a string that does
+    /// not read equals nothing. The test is false when the query failed, and the
+    /// notes keep the failure.
+    fn member(&mut self, value: &Expr, members: &Members) -> bool {
+        let Some(found) = self.value(value).filter(|found| found.kind() != Kind::Null) else {
+            return false;
+        };
+        match members.values() {
+            Ok(values) if typed_literal(value).is_some() => values
+                .iter()
+                .any(|member| typed(member, value).is_ok_and(|member| *member == found)),
+            Ok(values) => values.contains(&found),
+            Err(failure) => {
+                self.notes.failure.get_or_insert_with(|| failure.clone());
+                false
+            },
         }
     }
 
@@ -2972,6 +3016,14 @@ mod tests {
                 vec![Some("carrier is missing".to_string()); 3],
                 vec![Some(String::new()); 3],
             ],
+        );
+    }
+
+    #[test]
+    fn unmet_says_the_value_a_query_after_in_lacks() {
+        assert_eq!(
+            unmet_each("filter id in (from orders | filter status == \"paid\" | select id)"),
+            [None, Some("id is 2".to_string()), None],
         );
     }
 

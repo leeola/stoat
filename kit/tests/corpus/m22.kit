@@ -1,0 +1,3 @@
+from "orders.json"
+filter order_id in (from "refunds.csv" | select order_id)
+set many:true {status = "refunded"}

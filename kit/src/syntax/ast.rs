@@ -228,6 +228,9 @@ pub enum ExprKind {
     /// `case [c1 => v1, c2 => v2]`, whose value is the value of the first arm
     /// whose condition holds.
     Case(Vec<Arm>),
+    /// `(query)` after `in`, whose one field holds the values the left side is
+    /// tested against.
+    Query(Box<Query>),
     /// An expression in parentheses, kept so the text prints back as written.
     Paren(Box<Expr>),
     /// An f-string, such as `f"{a}-{b}"`, its parts in order, with its text as
@@ -270,7 +273,7 @@ pub enum BinaryOp {
     Gt,
     /// `>=`
     GtEq,
-    /// `in`, membership in a list or a range.
+    /// `in`, membership in a list, a range, or the values a query gives.
     In,
     /// `~=`, a regex match.
     Match,

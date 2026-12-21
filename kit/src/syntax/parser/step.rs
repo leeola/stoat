@@ -328,7 +328,7 @@ impl Parser<'_> {
 
     /// Reads `(query)`, where line breaks separate steps as they do at the top
     /// level.
-    fn nested_query(&mut self) -> Query {
+    pub(super) fn nested_query(&mut self) -> Query {
         let open = self.bump();
         if self.depth >= MAX_DEPTH {
             self.error(open.span, "this query nests too deeply");
@@ -601,6 +601,7 @@ mod tests {
             "at depth:1..5 **.timeout",
             "at nested:false **.meta",
             "filter qty >= 3",
+            "filter order_id in (from \"refunds.csv\" | select order_id)",
             "sort {-revenue, date}",
             "sort -revenue",
             "take 50",
@@ -940,6 +941,11 @@ mod tests {
                 "filter a == {b = 1} && c == 2",
                 25..26,
             ),
+            (
+                "filter x in (from t) && c = 2",
+                "filter x in (from t) && c == 2",
+                26..27,
+            ),
         ] {
             let read = parse(text);
             assert_eq!(
@@ -956,7 +962,7 @@ mod tests {
                 "filter x in (from t | set {a = 1})",
             ]
             .map(|text| places(&parse(text).diagnostics)),
-            [vec![], vec![], vec![(Code::Syntax, 12..13)]],
+            [vec![], vec![], vec![]],
             "a = inside braces should name a field"
         );
     }

@@ -10,7 +10,7 @@ use crate::{
     reference,
     span::Span,
     syntax::{
-        ast::{Query, Rows, Source, SourceKind, StepKind},
+        ast::{Expr, ExprKind, Item, JoinOn, Query, Rows, Source, SourceKind, StepKind},
         lexer, parser,
         token::{Token, TokenKind},
     },
@@ -345,10 +345,27 @@ fn step_at(query: &Query, at: u32, grouped: bool) -> Option<bool> {
             return Some(index == 0 && query.from.is_none() && !grouped);
         }
         let found = match &step.kind {
-            StepKind::Group { pipeline, .. } => step_at(pipeline, at, true),
-            StepKind::Join { source, .. }
-            | StepKind::Insert(Rows::Source(source))
-            | StepKind::Upsert(Rows::Source(source)) => source_step_at(source, at),
+            StepKind::Filter(expr)
+            | StepKind::Take(expr)
+            | StepKind::Insert(Rows::Record(expr) | Rows::List(expr))
+            | StepKind::Upsert(Rows::Record(expr) | Rows::List(expr)) => expr_step_at(expr, at),
+            StepKind::Sort(tuple)
+            | StepKind::Select(tuple)
+            | StepKind::Exclude(tuple)
+            | StepKind::Derive(tuple)
+            | StepKind::Distinct(Some(tuple))
+            | StepKind::Aggregate(tuple)
+            | StepKind::Set(tuple) => items_step_at(&tuple.items, at),
+            StepKind::Group { by, pipeline } => {
+                step_at(pipeline, at, true).or_else(|| items_step_at(&by.items, at))
+            },
+            StepKind::Join { source, on } => source_step_at(source, at).or_else(|| match on {
+                JoinOn::Expr(expr) => expr_step_at(expr, at),
+                JoinOn::Same(_) => None,
+            }),
+            StepKind::Insert(Rows::Source(source)) | StepKind::Upsert(Rows::Source(source)) => {
+                source_step_at(source, at)
+            },
             _ => None,
         };
         if found.is_some() {
@@ -364,6 +381,36 @@ fn source_step_at(source: &Source, at: u32) -> Option<bool> {
         SourceKind::Query(query) => step_at(query, at, false),
         _ => None,
     }
+}
+
+/// [`step_at`] in the queries `expr` holds, each the right side of an `in`.
+fn expr_step_at(expr: &Expr, at: u32) -> Option<bool> {
+    match &expr.kind {
+        ExprKind::Query(query) => step_at(query, at, false),
+        ExprKind::Binary { left, right, .. } => {
+            expr_step_at(left, at).or_else(|| expr_step_at(right, at))
+        },
+        ExprKind::Unary { expr: inner, .. }
+        | ExprKind::Lambda { body: inner, .. }
+        | ExprKind::Paren(inner) => expr_step_at(inner, at),
+        ExprKind::Call { args, .. } | ExprKind::List(args) => {
+            args.iter().find_map(|arg| expr_step_at(arg, at))
+        },
+        ExprKind::Record(items) => items_step_at(items, at),
+        ExprKind::Case(arms) => arms
+            .iter()
+            .find_map(|arm| expr_step_at(&arm.when, at).or_else(|| expr_step_at(&arm.then, at))),
+        ExprKind::Lit(_)
+        | ExprKind::Path(_)
+        | ExprKind::Range { .. }
+        | ExprKind::Format { .. }
+        | ExprKind::Error => None,
+    }
+}
+
+/// [`expr_step_at`] in the values of `items`.
+fn items_step_at(items: &[Item], at: u32) -> Option<bool> {
+    items.iter().find_map(|item| expr_step_at(&item.value, at))
 }
 
 #[cfg(test)]
@@ -479,6 +526,24 @@ mod tests {
             ("filter x[0].a.^", member(None), ""),
             ("filter (a).^", member(None), ""),
             ("filter x .a.^", member(None), ""),
+            ("filter x in (^", step(true), ""),
+            ("filter x in (from r | se^", step(false), "se"),
+            ("join r = reps (r.id in (from x | se^", step(false), "se"),
+            ("filter a || !(b in (from r | ^))", step(false), ""),
+            ("take (a in (from r | ^))", step(false), ""),
+            ("sort a in (from r | ^) == b", step(false), ""),
+            ("select [a in (from r | ^)]", step(false), ""),
+            ("select !{a in (from r | ^)}", step(false), ""),
+            ("derive {a = {b = c in (from r | ^)}}", step(false), ""),
+            ("distinct {any a (b -> b in (from r | ^))}", step(false), ""),
+            ("aggregate case [a => b in (from r | ^)]", step(false), ""),
+            ("set {a = case [b in (from r | ^) => 1]}", step(false), ""),
+            ("group {a in (from r | ^)} (take 1)", step(false), ""),
+            ("group a (filter b in (from r | ^))", step(false), ""),
+            ("insert {a = b in (from r | ^)}", step(false), ""),
+            ("insert [{a = b in (from r | ^)}]", step(false), ""),
+            ("upsert {a = b in (from r | ^)}", step(false), ""),
+            ("upsert [{a = b in (from r | ^)}]", step(false), ""),
         ]
     }
 

@@ -10,7 +10,7 @@ use crate::{
     diag::{Code, Diagnostic, Severity},
     doc::json::MAX_DEPTH,
     edit::TextEdit,
-    eval, shape,
+    eval, run, shape,
     source::{Catalog, Relation, SourceError, SourceName, SourceOption},
     span::Span,
     syntax::ast::{
@@ -27,7 +27,7 @@ use std::{
     collections::{HashMap, HashSet},
     fmt::{self, Debug, Display, Formatter},
     mem,
-    sync::Arc,
+    sync::{Arc, OnceLock},
 };
 
 /// The schema a table name with no schema stands in, DuckDB's default.
@@ -44,7 +44,7 @@ pub struct Plan {
     /// sources stand.
     ///
     /// The status line shows what each name became. A plan nested in another
-    /// as its source leaves this empty, since the outermost plan lists all.
+    /// leaves this empty, since the outermost plan lists all.
     pub resolved: Vec<(String, String)>,
 }
 
@@ -349,11 +349,17 @@ pub enum Expr {
     Lambda(Box<Expr>),
     Not(Box<Expr>),
     Neg(Box<Expr>),
-    /// An infix operator other than `~=`, which lowers to [`Expr::Match`].
+    /// An infix operator other than `~=`, which lowers to [`Expr::Match`], and
+    /// an `in` over a query, which lowers to [`Expr::Member`].
     Binary {
         op: BinaryOp,
         left: Box<Expr>,
         right: Box<Expr>,
+    },
+    /// A test of whether a query gives the value of `value`.
+    Member {
+        value: Box<Expr>,
+        members: Arc<Members>,
     },
     /// A `~=` test against a pattern compiled once, at lowering.
     Match {
@@ -378,6 +384,38 @@ pub enum Expr {
     Nested(Vec<Field>),
     /// An f-string's parts in order, a run of its text as a string constant.
     Format(Vec<Expr>),
+}
+
+/// The query after an `in`, whose one field holds the values the left side is
+/// tested against.
+pub struct Members {
+    plan: Plan,
+    /// The path of the query's one column, since a `select customer.tier` gives
+    /// a `customer` that holds the `tier`.
+    ///
+    /// It is empty where the query names no column over a source that holds no
+    /// record, and so gives no value.
+    field: Vec<Arc<str>>,
+    values: OnceLock<Result<HashSet<Value>, Diagnostic>>,
+}
+
+/// Writes the query by the path of its one field.
+impl Debug for Members {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        f.debug_tuple("Members").field(&self.field).finish()
+    }
+}
+
+impl Members {
+    /// The values the query gives, or the failure that ended its run.
+    ///
+    /// The first call runs the query and waits for its last row. Later calls
+    /// answer what the first did, also through a clone of the plan that holds
+    /// the test.
+    pub(crate) fn values(&self) -> &Result<HashSet<Value>, Diagnostic> {
+        self.values
+            .get_or_init(|| run::values(&self.plan, &self.field))
+    }
 }
 
 /// A path with its first segment resolved.
@@ -594,7 +632,7 @@ impl Lowerer<'_> {
     /// The plan of `query`, or `None` when its source does not resolve.
     ///
     /// Each `let` body lowers with the lets before it in scope, and they stay
-    /// in scope for the query's source, a query nested in it included.
+    /// in scope for each source the query reads, a query nested in it included.
     fn query(&mut self, query: &Query) -> Option<Plan> {
         let scope = self.lets.len();
         for binding in &query.lets {
@@ -1383,6 +1421,11 @@ impl Lowerer<'_> {
                 left,
                 right,
             } => self.regex_match(left, right),
+            ExprKind::Binary {
+                op: BinaryOp::In,
+                left,
+                right,
+            } if let ExprKind::Query(query) = &right.kind => self.member(left, query, right.span),
             ExprKind::Binary { op, left, right } => {
                 self.diagnostics
                     .extend(spread_compare(*op, left, right, expr.span));
@@ -1415,6 +1458,14 @@ impl Lowerer<'_> {
                     .collect(),
             ),
             ExprKind::Paren(inner) => self.expr(inner),
+            ExprKind::Query(_) => {
+                self.error(
+                    Code::Syntax,
+                    expr.span,
+                    "a query stands in an expression only after `in`",
+                );
+                Expr::Const(Value::Null)
+            },
             ExprKind::Format { parts, .. } => Expr::Format(
                 parts
                     .iter()
@@ -1694,6 +1745,71 @@ impl Lowerer<'_> {
                 pattern: regex,
             },
             Err(_) => self.refuse(pattern.span, "this pattern does not compile"),
+        }
+    }
+
+    /// Lowers a test of whether `query`, whose parentheses stand at `span`,
+    /// gives the value of `value`.
+    ///
+    /// The query reads no row around it, so it lowers as one of its own, with
+    /// only the `let` bindings before it in scope. It must read and give one
+    /// field.
+    fn member(&mut self, value: &ast::Expr, query: &Query, span: Span) -> Expr {
+        let value = self.expr(value);
+        let outer = (
+            mem::take(&mut self.params),
+            mem::replace(&mut self.place, Place::Record),
+        );
+        self.refuse_sinks(query, "a query after `in`");
+        let plan = self.query(query);
+        (self.params, self.place) = outer;
+
+        if let Some(step) = query.steps.iter().find(|step| is_mutation(&step.kind)) {
+            let keyword = step.kind.keyword().unwrap_or_default();
+            self.error(
+                Code::Order,
+                step.span,
+                format!("a query after `in` reads, so it holds no `{keyword}`"),
+            );
+            return Expr::Const(Value::Null);
+        }
+        let Some(plan) = plan else {
+            return Expr::Const(Value::Null);
+        };
+
+        // A `derive` over a column of its name lists the name twice.
+        let mut fields = plan.fields(&plan.relation().columns());
+        fields.sort();
+        fields.dedup();
+        let field = match fields.as_slice() {
+            [field] => field.clone(),
+            // A source that holds no record gives no value to read a field of,
+            // and a check of the text alone stands one in for every source.
+            [] if plan.relation().count() == Some(0) => Vec::new(),
+            [] => {
+                return self.refuse(
+                    span,
+                    "the query after `in` names no field, and membership reads one \u{b7} end it \
+                     with a `select`, such as `(from \"refunds.csv\" | select order_id)`",
+                );
+            },
+            fields => {
+                let message = format!(
+                    "the query after `in` gives {} fields, and membership reads one, such as \
+                     `(from \"refunds.csv\" | select order_id)`",
+                    fields.len()
+                );
+                return self.refuse(span, message);
+            },
+        };
+
+        Expr::Member {
+            value: Box::new(value),
+            members: Arc::new(Members {
+                plan,
+                field,
+                values: OnceLock::new(),
+            }),
         }
     }
 
@@ -2478,7 +2594,10 @@ mod tests {
         eval,
         source::{Catalog, DocRelation, Relation, SourceError, SourceName, SourceOption},
         span::Span,
-        syntax::{ast::MetaField, parser::parse},
+        syntax::{
+            ast::{BinaryOp, ExprKind, MetaField, StepKind},
+            parser::parse,
+        },
         value::Value,
     };
     use std::{cell::RefCell, iter, sync::Arc};
@@ -2625,7 +2744,9 @@ mod tests {
                 paths_in(left, found);
                 paths_in(right, found);
             },
-            Expr::Match { subject, .. } => paths_in(subject, found),
+            Expr::Match { subject: value, .. } | Expr::Member { value, .. } => {
+                paths_in(value, found)
+            },
             Expr::Record(fields) | Expr::Nested(fields) => {
                 fields.iter().for_each(|field| paths_in(&field.expr, found))
             },
@@ -3172,11 +3293,13 @@ mod tests {
                 refusals("let a = (from sales | into x)\nfrom a"),
                 refusals("from (from sales | into x)"),
                 refusals("group {rep} (into x)"),
+                refusals("filter qty in (from sales | into x)"),
             ],
             [
                 refused("a `let` binding"),
                 refused("a query in parentheses"),
                 refused("a `group`"),
+                refused("a query after `in`"),
             ],
         );
     }
@@ -3611,6 +3734,118 @@ mod tests {
         );
     }
 
+    /// The one field may stand in a record or take the place of a column of its
+    /// name. A mutation after the test is no step of the query, and it writes
+    /// rows that keep their origins.
+    #[test]
+    fn a_query_after_in_reads_one_field() {
+        assert_eq!(
+            [
+                codes("filter qty in (from sales | select qty)"),
+                codes("filter qty in (from sales | derive {b = 1})"),
+                codes("filter qty in (from sales | select qty | set {qty = 1})"),
+                codes("filter qty in (from sales | select qty)\nset many:true {qty = 0}"),
+                codes("filter qty in (from sales | select {a.b})"),
+                codes("filter qty in (from sales | select {a.b, a.c})"),
+                codes("filter qty in (from sales | derive {qty = 2})"),
+            ],
+            [
+                vec![],
+                vec![Code::Arg],
+                vec![Code::Order],
+                vec![],
+                vec![],
+                vec![Code::Arg],
+                vec![],
+            ],
+        );
+    }
+
+    #[test]
+    fn a_refused_query_after_in_is_marked() {
+        let refused = |text: &'static str| -> Vec<(&str, String)> {
+            planned(text, &shelf())
+                .err()
+                .into_iter()
+                .flatten()
+                .map(|diagnostic| (&text[diagnostic.span.range()], diagnostic.message))
+                .collect()
+        };
+        let hint = "such as `(from \"refunds.csv\" | select order_id)`";
+
+        assert_eq!(
+            [
+                refused("filter qty in (from sales | derive {b = 1, qty = 2}) && qty > 0"),
+                refused("filter qty in (from sales | at items)"),
+                refused("filter qty in (from sales | select qty | delete many:true)"),
+            ],
+            [
+                vec![(
+                    "(from sales | derive {b = 1, qty = 2})",
+                    format!(
+                        "the query after `in` gives 2 fields, and membership reads one, {hint}"
+                    ),
+                )],
+                vec![(
+                    "(from sales | at items)",
+                    format!(
+                        "the query after `in` names no field, and membership reads one \u{b7} end \
+                         it with a `select`, {hint}"
+                    ),
+                )],
+                vec![(
+                    "delete many:true",
+                    "a query after `in` reads, so it holds no `delete`".to_string(),
+                )],
+            ],
+        );
+    }
+
+    /// The query lowers as one of its own, with the bindings around it and none
+    /// of the rules of the place it stands in, which hold again after it.
+    #[test]
+    fn a_query_after_in_leaves_the_place_around_it() {
+        assert_eq!(
+            [
+                codes("aggregate {b = (max qty) in (from sales | filter qty > 1)}"),
+                codes("aggregate {b = (max qty) in (from sales) || qty > 1}"),
+                codes("aggregate {b = max (qty in (from sales) || qty > 1)}"),
+                codes("let ids = (from sales)\nfilter qty in (from ids)"),
+                codes("filter qty in (let ids = (from sales)\nfrom ids)\nfilter qty in (from ids)"),
+            ],
+            [
+                vec![],
+                vec![Code::Order],
+                vec![],
+                vec![],
+                vec![Code::UnknownSource],
+            ],
+        );
+    }
+
+    /// The parser reads a query only after `in`, so only a tree built by hand
+    /// holds one beside another operator.
+    #[test]
+    fn a_query_beside_another_operator_is_refused() {
+        let mut query = parse("filter qty in (from sales)").node;
+        let StepKind::Filter(test) = &mut query.steps[0].kind else {
+            panic!("the step should be a filter");
+        };
+        let ExprKind::Binary { op, .. } = &mut test.kind else {
+            panic!("the filter should hold a test");
+        };
+        *op = BinaryOp::Eq;
+
+        assert_eq!(
+            plan(&query, &shelf()).err(),
+            Some(vec![Diagnostic::new(
+                Code::Syntax,
+                Span::new(14, 26),
+                "a query stands in an expression only after `in`",
+            )]),
+        );
+    }
+
     /// A fold stands only in an `aggregate` item outside any other fold, with
     /// one argument, and a path there that reads the row stands only in a
     /// fold. A group's query runs over its group's records, so it takes no
@@ -3672,6 +3907,7 @@ mod tests {
             [
                 resolution("let a = (from csv)\nlet b = (from \"sales\")\nfrom (from crm.orders)"),
                 resolution("filter qty > 0"),
+                resolution("from sales\nfilter qty in (from csv)"),
             ],
             [
                 vec![
@@ -3681,6 +3917,7 @@ mod tests {
                     "crm.orders -> crm.orders"
                 ],
                 vec!["grid"],
+                vec!["sales", "sales -> sales", "csv -> sales.csv"],
             ],
         );
     }

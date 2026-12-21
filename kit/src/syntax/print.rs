@@ -304,6 +304,7 @@ fn write_expr(f: &mut Formatter<'_>, expr: &Expr, grouped: bool) -> fmt::Result 
             }
             f.write_char(']')?;
         },
+        ExprKind::Query(query) => write_nested(f, query)?,
         ExprKind::Paren(inner) => {
             f.write_char('(')?;
             write_expr(f, inner, grouped)?;

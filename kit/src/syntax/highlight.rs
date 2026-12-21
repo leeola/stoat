@@ -203,6 +203,7 @@ impl Walk<'_> {
                     self.expr(&arm.then);
                 }
             },
+            ExprKind::Query(query) => self.query(query),
             ExprKind::Lit(_) | ExprKind::Path(_) | ExprKind::Format { .. } | ExprKind::Error => {},
         }
     }
@@ -505,6 +506,14 @@ mod tests {
                 ("$", TokenClass::Field),
                 ("}", TokenClass::Bracket),
             ],
+        );
+    }
+
+    #[test]
+    fn a_query_after_in_marks_its_steps() {
+        assert_eq!(
+            placed("filter a in (from r | select id)"),
+            ["filter", "in", "from", "select"].map(|word| (word, TokenClass::Keyword)),
         );
     }
 

@@ -652,6 +652,36 @@ fn a_filter_outside_the_exact_set_stays_native() {
     );
 }
 
+/// A filter that tests membership in a query stays native, over the rows that
+/// the steps before it leave in DuckDB. The query reads its own table through a
+/// statement, whose leading steps run in DuckDB too.
+#[test]
+fn membership_in_a_query_agrees() {
+    for (query, steps) in [
+        ("filter qty in (from reps | select id)", 0),
+        (
+            "filter qty > 0 | filter !(id in (from reps | filter team == \"west\" | select id))",
+            1,
+        ),
+        (
+            "filter region in (from sales | filter paid | select region)",
+            0,
+        ),
+        (
+            "derive {hit = day in (from sales | sort {-id} | take 3 | select day)}",
+            0,
+        ),
+        (
+            "filter revenue in (from sales | group {region} (aggregate {top = max revenue}) \
+             | select top)",
+            0,
+        ),
+    ] {
+        let pushed = agree(query);
+        assert_eq!((pushed.steps, pushed.whole), (steps, false), "{query}");
+    }
+}
+
 #[test]
 fn negative_numbers_agree() {
     for query in [
