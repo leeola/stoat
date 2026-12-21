@@ -207,18 +207,14 @@ impl Fold {
     ///
     /// A missing value and a null are passed over with no reason. `sum` and
     /// `average` skip any other value that is no number, for a reason such as
-    /// `revenue is a string`.
+    /// `revenue is a string`. `min` and `max` skip a value of another kind than
+    /// the first they took, where every kind of number is one kind.
     pub(crate) fn take(&mut self, arg: &Expr, value: Option<Value>) -> Option<String> {
         let value = value.filter(|value| value.kind() != Kind::Null)?;
-        self.count += 1;
         match self.func {
             Builtin::Sum | Builtin::Average => {
                 let Some(added) = number(&value) else {
-                    let found = a_value(&value);
-                    return Some(match path_text(arg) {
-                        Some(path) => format!("{path} is {found}"),
-                        None => format!("{} does not add", bare(found)),
-                    });
+                    return Some(untaken(arg, &value, "add"));
                 };
                 self.numbers += 1;
                 self.decimal &= matches!(added, Num::Decimal(_));
@@ -229,6 +225,12 @@ impl Fold {
                     .and_then(number);
             },
             Builtin::Min | Builtin::Max => {
+                let kind = value.kind();
+                let alike = |taken: Kind| taken == kind || (taken.is_number() && kind.is_number());
+                if self.best.as_ref().is_some_and(|best| !alike(best.kind())) {
+                    return Some(untaken(arg, &value, "order"));
+                }
+
                 let wanted = if self.func == Builtin::Min {
                     Ordering::Less
                 } else {
@@ -244,6 +246,7 @@ impl Fold {
             },
             _ => {},
         }
+        self.count += 1;
         None
     }
 
@@ -1369,6 +1372,19 @@ fn path_text(expr: &Expr) -> Option<&str> {
 /// What a reason calls the string that `expr` reads, its path when it is one.
 fn side_text(expr: &Expr) -> &str {
     path_text(expr).unwrap_or("a string")
+}
+
+/// Why a fold skips `value`, which its argument `arg` read.
+///
+/// A path stands in the reason itself, as in `revenue is a string`. Any other
+/// argument has no name, so the reason says what the fold could not do with the
+/// value, its `verb`, as in `string does not add`.
+fn untaken(arg: &Expr, value: &Value, verb: &str) -> String {
+    let found = a_value(value);
+    match path_text(arg) {
+        Some(path) => format!("{path} is {found}"),
+        None => format!("{} does not {verb}", bare(found)),
+    }
 }
 
 /// What a reason calls a string of `list`, an element that `written` reads.

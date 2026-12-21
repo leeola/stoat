@@ -2397,6 +2397,34 @@ mod tests {
         );
     }
 
+    /// The first value that `min` or `max` takes decides the kind of every
+    /// other, with each kind of number the same, and a value of another kind is
+    /// skipped for a reason. A row that both skip counts once.
+    #[test]
+    fn min_and_max_skip_a_value_of_another_kind() {
+        let both = "aggregate {lo = min v, hi = max v}";
+        let least = "aggregate {lo = min v}";
+        let computed = "aggregate {hi = max (v ?? 0)}";
+        let folded = |text: &str, records: &str| {
+            let (rows, summary) = ran(text, json_doc(records));
+            (shown(&rows).concat(), summary.notes)
+        };
+
+        assert_eq!(
+            [
+                folded(both, r#"[{"v": 3}, {"v": "x"}, {"v": 1.5}, {"v": null}]"#),
+                folded(least, r#"[{"v": "b"}, {"v": 2}, {"v": "a"}]"#),
+                folded(computed, r#"[{"v": 1.5}, {"v": 2e0}, {"v": "x"}]"#),
+            ],
+            [
+                (both, "- {lo = 1.5, hi = 3}", "skipped: v is a string"),
+                (least, "- {lo = a}", "skipped: v is an int"),
+                (computed, "- {hi = 2e0}", "skipped: string does not order"),
+            ]
+            .map(|(text, row, reason)| (row.to_string(), vec![note(text, text, reason, 1)])),
+        );
+    }
+
     #[test]
     fn a_fold_notes_which_temporal_it_cannot_add() {
         let notes = |text: &str| ran(text, csv_doc("seen\n2026-12-05T10:00:00\n")).1.notes;
