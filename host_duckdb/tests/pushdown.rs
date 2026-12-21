@@ -578,9 +578,11 @@ fn each_pushed_filter_agrees_with_the_native_engine() {
         "filter units <= 3",
         "filter qty == units",
         "filter revenue > 1.5",
+        "filter revenue > 1.5f",
         "filter revenue == 1.50",
         "filter revenue >= 2",
         "filter revenue < -0.5",
+        "filter revenue < -0.5f",
         "filter revenue != null",
         "filter region == \"west\"",
         "filter region != \"west\"",
@@ -698,8 +700,8 @@ fn negative_numbers_agree() {
 
 /// A DOUBLE's NaN, infinities, and zeros compare in DuckDB as Kit compares
 /// them, while a FLOAT, a wide DECIMAL, a HUGEINT, and an order of
-/// timestamps stay native. An order of a DOUBLE against a decimal does too,
-/// where it is an error.
+/// timestamps stay native. An order of a DOUBLE against a decimal stays native
+/// too.
 #[test]
 fn float_and_wide_number_filters_agree() {
     let pushed = |query: &str| {
@@ -724,12 +726,27 @@ fn float_and_wide_number_filters_agree() {
         "filter big > 1",
         "filter h == 1",
         "filter t > @2026-01-01T00:00:00",
+        "filter d > 1.5",
     ] {
         assert_eq!(pushed(query), (0, false), "{query}");
     }
+}
 
-    let numbers = Tables::new([("numbers", relation(&database(NUMBERS), "numbers"))]);
-    assert_eq!(only_error("filter d > 1.5", &numbers).code, Code::NumberMix);
+/// DuckDB compares two DECIMALs in a common type of at most 38 digits, and a
+/// value too wide for that type fails the statement. Beside a float of 24 places
+/// the type has room for 14 integer digits, one fewer than the first id has.
+#[test]
+fn a_float_of_many_places_against_a_decimal_stays_native() {
+    let sql = "CREATE TABLE wide (id DECIMAL(15,0)); \
+        INSERT INTO wide VALUES (123456789012345), (0), (NULL)";
+
+    for (query, steps) in [
+        ("filter id > 0.000000012345678901234567f", 0),
+        ("filter id == 0.000000012345678901234567f", 0),
+        ("filter id > 0.000000001f", 1),
+    ] {
+        assert_eq!(agree_typed(sql, "wide", query).steps, steps, "{query}");
+    }
 }
 
 /// A null test and a group of a temporal column run in DuckDB, since the

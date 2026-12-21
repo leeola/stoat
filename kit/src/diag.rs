@@ -71,8 +71,7 @@ pub enum Code {
     UnknownSource,
     /// `E-option`: an adapter rejects an option's name or value.
     Option,
-    /// `E-number-mix`: a decimal and a float meet in arithmetic or an order
-    /// comparison.
+    /// `E-number-mix`: a decimal and a float meet in arithmetic.
     NumberMix,
     /// `E-spread-compare`: a path that reads a list is compared with one value.
     SpreadCompare,

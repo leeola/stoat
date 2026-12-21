@@ -17,9 +17,10 @@
 //! gives. It is true or false and never undetermined, so a string that does not
 //! read as such a literal's type is no match.
 //!
-//! A decimal is exact and a float is not, so the two meet in arithmetic or an
-//! order comparison only once a cast says which kind to read both as. Without
-//! one the value is null here, and the run ends with `E-number-mix`.
+//! A decimal is exact and a float is not, so the two meet in arithmetic only
+//! once a cast says which kind to read both as. Without one the value is null
+//! here, and the run ends with `E-number-mix`. A comparison reads the two by
+//! value, the decimal as its nearest double.
 
 use crate::{
     diag::{Code, Diagnostic},
@@ -141,8 +142,8 @@ impl Notes {
         mem::take(&mut self.counts)
     }
 
-    /// Whether a decimal met a float in arithmetic or an order comparison since
-    /// the last call, which the caller reports as [`number_mix`].
+    /// Whether a decimal met a float in arithmetic since the last call, which
+    /// the caller reports as [`number_mix`].
     pub(crate) fn take_mixed(&mut self) -> bool {
         mem::take(&mut self.mixed)
     }
@@ -331,7 +332,7 @@ pub(crate) fn pair_truth(
 }
 
 /// Whether one of the two kinds is a decimal and the other a float, which meet
-/// in arithmetic and an order comparison only through a cast.
+/// in arithmetic only through a cast.
 pub(crate) fn mixes(a: Kind, b: Kind) -> bool {
     matches!(
         (a, b),
@@ -339,8 +340,7 @@ pub(crate) fn mixes(a: Kind, b: Kind) -> bool {
     )
 }
 
-/// The `E-number-mix` at `span`, for a decimal that met a float in arithmetic
-/// or an order comparison.
+/// The `E-number-mix` at `span`, for a decimal that met a float in arithmetic.
 pub(crate) fn number_mix(span: Span) -> Diagnostic {
     Diagnostic::new(
         Code::NumberMix,
@@ -658,7 +658,7 @@ impl<'a> Frame<'a> {
             (Err(reason), _) | (_, Err(reason)) => return Truth::Undetermined(reason),
         };
 
-        let truth = ordered(op, (left, &a), (right, &b), self.notes);
+        let truth = ordered(op, (left, &a), (right, &b));
         if let Truth::Undetermined(reason) = &truth {
             self.notes.add(reason.text.clone());
         }
@@ -679,8 +679,8 @@ impl<'a> Frame<'a> {
                     return Truth::Undetermined(reason);
                 },
             };
-            let above = ordered(BinaryOp::GtEq, (left, &value), (low, &least), self.notes);
-            let below = ordered(BinaryOp::LtEq, (left, &value), (high, &most), self.notes);
+            let above = ordered(BinaryOp::GtEq, (left, &value), (low, &least));
+            let below = ordered(BinaryOp::LtEq, (left, &value), (high, &most));
             return above.and(below);
         }
 
@@ -1047,23 +1047,8 @@ fn truthy(value: Option<&Value>) -> bool {
 
 /// Whether the two sides stand in the order `op` tests for, undetermined when
 /// their values have none, or when a string does not read as the type of the
-/// literal beside it. A decimal and a float have none, and mark `notes` as
-/// mixed.
-fn ordered(
-    op: BinaryOp,
-    left: (&Expr, &Value),
-    right: (&Expr, &Value),
-    notes: &mut Notes,
-) -> Truth {
-    if mixes(left.1.kind(), right.1.kind()) {
-        notes.mixed = true;
-        return Truth::Undetermined(Reason {
-            text: "a decimal and a float do not compare".to_string(),
-            wanted: None,
-            at: None,
-        });
-    }
-
+/// literal beside it.
+fn ordered(op: BinaryOp, left: (&Expr, &Value), right: (&Expr, &Value)) -> Truth {
     let (a, b) = match typed_sides(left, right) {
         Ok(sides) => sides,
         Err(reason) => return Truth::Undetermined(reason),
@@ -2320,16 +2305,17 @@ mod tests {
         );
     }
 
-    /// Equality compares a decimal with a float by value, and an int orders
-    /// against either.
+    /// A decimal compares with a float by value, in an order as in an equality.
     #[test]
-    fn a_decimal_and_a_float_have_no_order() {
-        let apart = "undetermined a decimal and a float do not compare at -";
+    fn a_decimal_orders_against_a_float_by_value() {
         assert_judged(&[
-            (0, "total > 2e0", apart),
-            (0, "6e1 >= total", apart),
-            (0, "total in 5e1..60", apart),
-            (0, "total in 50..6e1", apart),
+            (0, "total > 2e0", "true"),
+            (0, "6e1 >= total", "true"),
+            (0, "total < 52e0", "false"),
+            (0, "total >= 52e0", "true"),
+            (0, "total in 5e1..60", "true"),
+            (0, "total in 50..6e1", "true"),
+            (0, "total in 52.5e0..60", "false"),
             (0, "total == 52e0", "true"),
             (0, "order_id > 2e0", "true"),
         ]);

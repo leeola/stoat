@@ -39,6 +39,9 @@ const EXACT_DECIMAL_DIGITS: usize = 15;
 /// hold.
 const SUMMED_DECIMAL_DIGITS: u8 = 18;
 
+/// The most digits a DECIMAL holds in DuckDB.
+const WIDEST_DECIMAL_DIGITS: usize = 38;
+
 /// The fields of a result row in order, each by name with how the statement
 /// computes it.
 type Cells = Vec<(Arc<str>, Cell)>;
@@ -1226,10 +1229,9 @@ fn order_symbol(op: BinaryOp) -> Option<&'static str> {
 /// does.
 ///
 /// `ordered` is true for `<`, `<=`, `>`, and `>=`, which a bool or a temporal
-/// never takes, nor a decimal with a float. The host reads an infinite date, a
-/// date past the years Kit holds, and the time 24:00:00 as strings. None of
-/// them reads as a temporal, which leaves the row undetermined in Kit, while
-/// the engine orders all three.
+/// never takes. The host reads an infinite date, a date past the years Kit
+/// holds, and the time 24:00:00 as strings. None of them reads as a temporal,
+/// which leaves the row undetermined in Kit, while the engine orders all three.
 fn operand(ty: &SqlType, value: &Value, ordered: bool) -> Option<String> {
     match (ty, value) {
         (SqlType::Bool, Value::Bool(flag)) if !ordered => {
@@ -1237,9 +1239,7 @@ fn operand(ty: &SqlType, value: &Value, ordered: bool) -> Option<String> {
         },
         (SqlType::Int { .. }, _) => int_operand(value),
         (SqlType::Float, _) => float_operand(value),
-        (SqlType::Decimal { width, .. }, _) if exact_width(*width) => {
-            decimal_operand(value, ordered)
-        },
+        (SqlType::Decimal { width, .. }, _) if exact_width(*width) => decimal_operand(value),
         // DuckDB takes a statement as C text, which holds no NUL byte.
         (SqlType::Text, Value::Str(text)) if !text.contains('\0') => Some(quote_text(text)),
         (_, Value::Temporal(temporal)) if !ordered => temporal_operand(ty, temporal),
@@ -1284,21 +1284,24 @@ fn float_operand(value: &Value) -> Option<String> {
 /// A number as a DECIMAL column of [`EXACT_DECIMAL_DIGITS`] digits or fewer
 /// compares with it, as the decimal its text reads as.
 ///
-/// Kit compares the column's values exactly with an int or a decimal, and tests
-/// them for equality with a float by their nearest doubles. A float's shortest
-/// text is the one short decimal nearest it whenever one is, so the engine's
-/// exact decimal comparison gives the same answer. An order with a float is
-/// refused, since it is the `E-number-mix` that the native engine reports.
-fn decimal_operand(value: &Value, ordered: bool) -> Option<String> {
+/// Kit compares the column's values exactly with an int or a decimal, and by
+/// their nearest doubles with a float. Those doubles order as the decimals do,
+/// and a float's shortest text is the one short decimal nearest it whenever one
+/// is, so the engine's exact decimal comparison gives the same answer.
+///
+/// The engine compares two DECIMALs in a common type with the integer digits
+/// and the places of both, cut to [`WIDEST_DECIMAL_DIGITS`], and a value too
+/// wide for that type fails the statement. A float whose digits and the
+/// column's together pass that width is refused.
+fn decimal_operand(value: &Value) -> Option<String> {
     match value {
         Value::Int(_) | Value::Decimal(_) => {
             let text = value.to_string();
             (digits(&text) <= EXACT_DECIMAL_DIGITS).then_some(text)
         },
-        Value::Float(float)
-            if !ordered && (*float == 0.0 || (1e-9..=1e15).contains(&float.abs())) =>
-        {
-            Some(float.to_string())
+        Value::Float(float) if *float == 0.0 || (1e-9..=1e15).contains(&float.abs()) => {
+            let text = float.to_string();
+            (digits(&text) + EXACT_DECIMAL_DIGITS <= WIDEST_DECIMAL_DIGITS).then_some(text)
         },
         _ => None,
     }
@@ -1751,6 +1754,15 @@ mod tests {
                 "price == 1000000000000000.0f",
                 "t0.\"price\" IS NOT DISTINCT FROM 1000000000000000",
             ),
+            ("price > 0.000000001f", "t0.\"price\" > 0.000000001"),
+            (
+                "price < 1000000000000000.0f",
+                "t0.\"price\" < 1000000000000000",
+            ),
+            (
+                "price > 0.0000001234567890123456f",
+                "t0.\"price\" > 0.0000001234567890123456",
+            ),
             ("cents == 1", "t0.\"cents\" IS NOT DISTINCT FROM 1"),
             ("price == 0.0f", "t0.\"price\" IS NOT DISTINCT FROM 0"),
             ("price > -1.25", "t0.\"price\" > -1.25"),
@@ -1865,6 +1877,7 @@ mod tests {
             "qty == price",
             "price == 1000000000000000",
             "price == 0.0000000001f",
+            "price > 0.00000012345678901234568f",
             "price < 10000000000000000.0f",
             "price == 1.000000000000001",
             "big > 1",
@@ -1902,12 +1915,6 @@ mod tests {
                 "{condition}"
             );
         }
-    }
-
-    /// The native engine refuses the comparison that DuckDB would make.
-    #[test]
-    fn a_decimal_column_against_a_float_stays_native() {
-        assert_eq!(compiled("filter price > 1.5e0"), (0, compiled("").1));
     }
 
     /// Kit text spells an offset to the minute, so only a zoned value made

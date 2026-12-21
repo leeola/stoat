@@ -1431,7 +1431,7 @@ impl Lowerer<'_> {
                     .extend(spread_compare(*op, left, right, expr.span));
 
                 let (left, right) = (self.expr(left), self.expr(right));
-                if computes_or_orders(*op)
+                if computes(*op)
                     && let (Some(a), Some(b)) = (static_number(&left), static_number(&right))
                     && eval::mixes(a, b)
                 {
@@ -2337,19 +2337,11 @@ fn constant(lit: &Lit) -> Option<Value> {
     })
 }
 
-/// Whether `op` is arithmetic or an order comparison, which take no decimal
-/// with a float.
-fn computes_or_orders(op: BinaryOp) -> bool {
+/// Whether `op` is arithmetic, which takes no decimal with a float.
+fn computes(op: BinaryOp) -> bool {
     matches!(
         op,
-        BinaryOp::Add
-            | BinaryOp::Sub
-            | BinaryOp::Mul
-            | BinaryOp::Div
-            | BinaryOp::Lt
-            | BinaryOp::LtEq
-            | BinaryOp::Gt
-            | BinaryOp::GtEq
+        BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div
     )
 }
 
@@ -2995,7 +2987,8 @@ mod tests {
     }
 
     /// A literal and a cast are of one kind over every row, and so is the
-    /// arithmetic of two sides of that kind. Equality compares by value.
+    /// arithmetic of two sides of that kind. A comparison reads the two by
+    /// value.
     #[test]
     fn a_decimal_meets_a_float_at_plan_time() {
         for text in [
@@ -3004,10 +2997,6 @@ mod tests {
             "derive {x = (2e0 / 3e0) - 1.5}",
             "derive {x = (1.5 + 2.5) / 2e0}",
             "derive {x = (1.5 + 2e0) * 2e0}",
-            "filter 1.5 < as float 2",
-            "filter as decimal 2 <= 2e0",
-            "filter 1.5 > 2e0",
-            "filter 1.5 >= 2e0",
         ] {
             assert_eq!(codes(text), [Code::NumberMix], "{text}");
         }
@@ -3015,6 +3004,10 @@ mod tests {
             "derive {x = 1.5 + 2}",
             "derive {x = as decimal 2e0 + 1.5}",
             "filter 2e0 == 2.0",
+            "filter 1.5 < as float 2",
+            "filter as decimal 2 <= 2e0",
+            "filter 1.5 > 2e0",
+            "filter 1.5 >= 2e0",
         ] {
             assert_eq!(codes(text), [], "{text}");
         }

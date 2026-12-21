@@ -175,8 +175,8 @@ pub fn spell(value: &Value, format: Format) -> String {
 /// included, and a new key counts as a value its record holds. A write to a
 /// value a YAML alias or merge key copied in, or a new key of such a record,
 /// is `E-alias`, since the text spells that value only at its anchor. A value
-/// that computes with a decimal and a float, or orders them, is
-/// `E-number-mix`. Each refusal marks `step`.
+/// that computes with a decimal and a float is `E-number-mix`. Each refusal
+/// marks `step`.
 ///
 /// A value that tests membership in a query that failed gives that failure, as
 /// the query's own run words it.

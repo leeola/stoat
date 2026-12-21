@@ -490,9 +490,8 @@ impl JoinState<'_> {
 /// the stream with an [`Event::Error`] of [`Code::Source`] in place of the
 /// batch it failed in.
 ///
-/// A decimal that meets a float in arithmetic or an order comparison ends the
-/// stream the same way, with an error of [`Code::NumberMix`] at the step where
-/// they met.
+/// A decimal that meets a float in arithmetic ends the stream the same way,
+/// with an error of [`Code::NumberMix`] at the step where they met.
 ///
 /// A query after `in` runs whole at the first value tested against it, and one
 /// that fails ends the stream with its own error. The values it gives serve
@@ -3479,11 +3478,8 @@ mod tests {
         let message = "a decimal and a float do not mix \u{b7} cast one side with as decimal or \
                        as float";
         for text in [
-            "filter p > 2e0",
             "derive {q = p * 2e0}",
-            "take 2\nfilter p > 2e0 || p == 1.5\ntake 1",
-            "filter p in 1e0..3",
-            "filter p in 1..2e0",
+            "take 2\nfilter p + 1e0 > 2 || p == 1.5\ntake 1",
             "derive {q = p - 1e0}\nfilter p < 2e0",
             "group {p} (derive {q = p / 2e0})",
             "set many:true {p = p + 1e0}",
@@ -3508,8 +3504,24 @@ mod tests {
 
         let last = json_doc(&format!("[{}{{\"p\": 1.5}}]", "{\"p\": 1}, ".repeat(512)));
         assert_eq!(
-            outline(&events("filter p > 0e0", last)),
+            outline(&events("filter p + 0e0 > 0", last)),
             ["rows 512".to_string(), format!("error {message}")],
+        );
+    }
+
+    #[test]
+    fn a_decimal_field_orders_against_a_float() {
+        let doc = json_doc(r#"[{"p": 1.5}, {"p": 2.5}]"#);
+
+        assert_eq!(
+            [
+                "filter p > 2e0",
+                "filter p <= 1.5e0",
+                "filter p in 1e0..2",
+                "filter 2e0 < p",
+            ]
+            .map(|text| column(&ran(text, Arc::clone(&doc)).0, "p")),
+            [vec!["2.5"], vec!["1.5"], vec!["1.5"], vec!["2.5"]],
         );
     }
 
