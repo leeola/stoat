@@ -1,0 +1,8 @@
+from "orders.json"
+set many:true {
+  shipping = case [
+    total >= 100 => "free",
+    customer.tier == "gold" => "reduced",
+    true => "standard"
+  ]
+}

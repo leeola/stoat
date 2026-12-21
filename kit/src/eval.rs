@@ -440,6 +440,7 @@ impl<'a> Frame<'a> {
                 }
                 Some(Value::Record(Arc::new(Record::new(fields))))
             },
+            Expr::Case(arms) => self.case(arms),
             Expr::Format(parts) => Some(self.format(parts)),
         }
     }
@@ -798,6 +799,32 @@ impl<'a> Frame<'a> {
             }
         }
         held
+    }
+
+    /// The value of the first arm whose condition is true, or null when none
+    /// is.
+    ///
+    /// An undetermined condition is not true, and the first one is why a case
+    /// with no true arm is null. A null that a condition computes on the way
+    /// says nothing of the case's value, so its reason is dropped.
+    fn case(&mut self, arms: &[(Expr, Expr)]) -> Option<Value> {
+        let before = self.why_null.take();
+        let mut undetermined = None;
+        for (when, then) in arms {
+            match self.truth(when) {
+                Truth::True => {
+                    self.why_null = before;
+                    return self.value(then);
+                },
+                Truth::Undetermined(reason) => {
+                    undetermined.get_or_insert(reason);
+                },
+                Truth::False => {},
+            }
+        }
+
+        self.why_null = undetermined.or(before);
+        Some(Value::Null)
     }
 
     /// Casts a value to `cast`, keeping null and missing as they are, and
@@ -2010,6 +2037,23 @@ mod tests {
         ]);
     }
 
+    /// The first undetermined condition is why a case with no true arm is null.
+    /// A null that a condition computes is no reason for the value of an arm,
+    /// and the null beside a case keeps its own.
+    #[test]
+    fn a_null_case_gives_the_reason_of_its_condition() {
+        let unknown = "undetermined a null value at -";
+        assert_judged(&[
+            (1, "case [total > 50 => 1, coupon > 1 => 2] > 0", STRAY),
+            (1, "case [false => 1] > 0", unknown),
+            (1, "case [total + 1 == 3 => 1, true => null] > 0", unknown),
+            (1, "case [total + 1 == 3 => 1] > 0", unknown),
+            (1, "case [true => total + 1] > 0", STRAY),
+            (1, "(total > 50) + case [true => 1] > 0", STRAY),
+            (1, "(total > 50) + case [false => 1] > 0", STRAY),
+        ]);
+    }
+
     /// Arithmetic takes only numbers, so its reason is the side that is none,
     /// and a path before a computed value. Two computed sides give both kinds.
     #[test]
@@ -2458,6 +2502,22 @@ mod tests {
                 "null null",
                 "null null",
             ],
+        );
+    }
+
+    /// An undetermined condition passes to the next arm, and an arm with a
+    /// missing value gives no value.
+    #[test]
+    fn case_takes_its_first_true_arm() {
+        assert_eq!(
+            shown_all(&[
+                "case [order_id > 20000 => \"big\", status == \"paid\" => \"paid\", \
+                 true => \"other\"]",
+                "case [status == \"refunded\" => 1]",
+                "case [nope > 1 => 1, true => 2]",
+                "case [true => nope]",
+            ]),
+            ["string paid", "null null", "int 2", "missing"],
         );
     }
 

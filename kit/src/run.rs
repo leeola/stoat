@@ -1280,6 +1280,11 @@ fn folded<'e>(expr: &'e Expr, fold: &mut impl FnMut(Builtin, &'e Expr) -> Value)
                 })
                 .collect(),
         ),
+        Expr::Case(arms) => Expr::Case(
+            arms.iter()
+                .map(|(when, then)| (folded(when, fold), folded(then, fold)))
+                .collect(),
+        ),
         Expr::Format(parts) => Expr::Format(parts.iter().map(|part| folded(part, fold)).collect()),
     }
 }
@@ -1853,7 +1858,11 @@ mod tests {
             r#"[{"ok": true}, {"ok": false}, {"ok": "true"}, {"ok": null}, {}, {"ok": 1}]"#,
         );
 
-        assert_eq!(shown(&ran("filter ok", flags).0), ["$[0] {ok = true}"]);
+        assert_eq!(
+            ["filter ok", "filter case [true => ok]"]
+                .map(|text| shown(&ran(text, Arc::clone(&flags)).0)),
+            [["$[0] {ok = true}"], ["$[0] {ok = true}"]],
+        );
     }
 
     #[test]
@@ -2368,7 +2377,8 @@ mod tests {
     fn average_and_arithmetic_combine() {
         let text = "aggregate {avg = sum revenue / count this, mean = average revenue, \
                     qty = average qty, big = max qty > 10, top = text.upper (max rep), \
-                    line = f\"{count this} to {max rep}\", bad = max rep + 1}";
+                    line = f\"{count this} to {max rep}\", bad = max rep + 1, \
+                    size = case [sum qty > 100 => min qty, count this > 3 => max qty]}";
         let (rows, summary) = ran(text, csv_doc(SALES));
         let mixed = "aggregate {m = average ((as decimal d) ?? v), n = average (as decimal d)}\n\
                      derive {t = m.@type, u = n.@type}";
@@ -2381,7 +2391,7 @@ mod tests {
             [
                 [
                     "- {avg = 183.15, mean = 183.15, qty = 8.1, big = true, top = SOL, \
-                     line = 10 to sol, bad = null}",
+                     line = 10 to sol, bad = null, size = 11}",
                 ],
                 ["- {m = 1.75, n = 2.50, t = float, u = decimal}"],
             ],

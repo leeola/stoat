@@ -176,6 +176,18 @@ mod tests {
     }
 
     #[test]
+    fn a_case_hovers_as_a_function() {
+        assert_eq!(
+            at("derive {x = ca^se [true => 1]}"),
+            shown(
+                "case",
+                "case [qty > 1 => \"many\", true => \"one\"]",
+                "the value of the first condition that is true, and null when none is"
+            ),
+        );
+    }
+
+    #[test]
     fn an_option_and_a_meta_field_explain_themselves() {
         assert_eq!(
             [

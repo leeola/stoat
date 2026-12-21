@@ -315,6 +315,7 @@ impl<'a> Emitter<'a> {
                     | TokenKind::Star
                     | TokenKind::Slash
                     | TokenKind::Arrow
+                    | TokenKind::FatArrow
                     | TokenKind::Eq
                     | TokenKind::Colon
                     | TokenKind::Pipe
@@ -432,6 +433,10 @@ mod tests {
                 Some("filter t in -10..-5 && len a - 1 > 0"),
             ),
             ("filter in - 3 < a.in - 1", Some("filter in - 3 < a.in - 1")),
+            (
+                "derive {s = case [a=>-1 , true=>b]}",
+                Some("derive {s = case [a => -1, true => b]}"),
+            ),
             (
                 "upsert key:id (from x | filter ! a)",
                 Some("upsert key:id (from x | filter !a)"),

@@ -193,6 +193,13 @@ impl Walk<'_> {
                     self.expr(&item.value);
                 }
             },
+            ExprKind::Case(arms) => {
+                self.mark(expr.span.start, TokenClass::Function);
+                for arm in arms {
+                    self.expr(&arm.when);
+                    self.expr(&arm.then);
+                }
+            },
             ExprKind::Lit(_) | ExprKind::Path(_) | ExprKind::Format { .. } | ExprKind::Error => {},
         }
     }
@@ -410,6 +417,17 @@ mod tests {
     }
 
     #[test]
+    fn a_case_word_is_a_function() {
+        assert_eq!(
+            placed("derive {s = case [a => 1]}"),
+            [
+                ("derive", TokenClass::Keyword),
+                ("case", TokenClass::Function),
+            ],
+        );
+    }
+
+    #[test]
     fn bindings_and_sources_start_with_keywords() {
         assert_eq!(
             classes("let w = (from sales)\nfrom w\nfilter @key != null && ok == true"),
@@ -495,7 +513,7 @@ mod tests {
              insert {w = true}\n\
              upsert [null]\n\
              insert (from y)\n\
-             set many:true {c = d}";
+             set many:true {c = case [has a b => true]}";
 
         assert_eq!(
             placed(text),
@@ -522,6 +540,9 @@ mod tests {
                 ("from", TokenClass::Keyword),
                 ("set", TokenClass::Keyword),
                 ("many", TokenClass::Option),
+                ("true", TokenClass::Constant),
+                ("case", TokenClass::Function),
+                ("has", TokenClass::Function),
                 ("true", TokenClass::Constant),
             ],
         );

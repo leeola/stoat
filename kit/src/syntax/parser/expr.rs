@@ -4,8 +4,8 @@ use crate::{
     span::Span,
     syntax::{
         ast::{
-            BinaryOp, DurationUnit, Expr, ExprKind, Ident, Item, Lit, MetaField, Path, Segment,
-            SegmentKind, UnaryOp,
+            Arm, BinaryOp, DurationUnit, Expr, ExprKind, Ident, Item, Lit, MetaField, Path,
+            Segment, SegmentKind, UnaryOp,
         },
         parser::Parser,
         token::{Token, TokenKind},
@@ -230,7 +230,8 @@ impl Parser<'_> {
         )
     }
 
-    /// Reads a literal, a range, a path, a lambda, or a bracketed expression.
+    /// Reads a literal, a range, a path, a lambda, a `case`, or a bracketed
+    /// expression.
     pub(super) fn primary(&mut self) -> Expr {
         let token = self.peek();
         match token.kind {
@@ -238,6 +239,7 @@ impl Parser<'_> {
                 "true" => self.literal(Lit::Bool(true)),
                 "false" => self.literal(Lit::Bool(false)),
                 "null" => self.literal(Lit::Null),
+                "case" if self.opens_arms() => self.case(),
                 _ if self.nth(1).kind == TokenKind::Arrow => self.lambda(),
                 _ => self.path(),
             },
@@ -683,6 +685,52 @@ impl Parser<'_> {
         }
     }
 
+    /// Whether the word `case` at the next token opens the arms of a `case`.
+    ///
+    /// Its `[` stands apart from the word, since a `[` that touches a name is
+    /// an index, as in `case[0]`.
+    fn opens_arms(&self) -> bool {
+        let open = self.nth(1);
+        open.kind == TokenKind::LBracket && !self.peek().span.touches(open.span)
+    }
+
+    fn case(&mut self) -> Expr {
+        let word = self.bump();
+        let open = self.bump();
+        let (arms, close) = self.delimited(open, Self::arm);
+        if arms.is_empty() {
+            self.error(
+                open.span,
+                "`case` takes one or more arms, such as \
+                 `case [qty > 1 => \"many\", true => \"one\"]`",
+            );
+        }
+
+        Expr {
+            span: word.span.to(close),
+            kind: ExprKind::Case(arms),
+        }
+    }
+
+    /// Reads one arm of a `case`, whose value is an [`ExprKind::Error`] where
+    /// its `=>` is missing.
+    fn arm(&mut self) -> Arm {
+        let when = self.expr();
+        let then = if self.eat(TokenKind::FatArrow) {
+            self.expr()
+        } else {
+            let found = self.peek().span;
+            self.error(found, "expected `=>` and the arm's value");
+            error_at(found.start)
+        };
+
+        Arm {
+            span: when.span.to(then.span),
+            when,
+            then,
+        }
+    }
+
     /// Reads the comma-separated elements of the bracket `open` started, a
     /// trailing comma allowed, and returns them with the span of the closer.
     pub(super) fn delimited<T>(
@@ -886,6 +934,7 @@ fn argument(value: Expr) -> Expr {
             | ExprKind::Range { .. }
             | ExprKind::List(_)
             | ExprKind::Record(_)
+            | ExprKind::Case(_)
             | ExprKind::Paren(_)
             | ExprKind::Format { .. }
             | ExprKind::Error
@@ -1292,6 +1341,7 @@ mod tests {
     fn a_pipe_feeds_the_last_argument() {
         assert_eq!(printed("(total | as decimal)"), "(as decimal total)");
         assert_eq!(printed("(a + b | f | g x)"), "(g x (f (a + b)))");
+        assert_eq!(printed("(case [a => b] | f)"), "(f case [a => b])");
     }
 
     #[test]
@@ -1299,6 +1349,43 @@ mod tests {
         assert_eq!(
             grouped("any items (i -> i.sku == \"lamp\" && i.qty >= 2)"),
             "(any items (i -> ((i.sku == \"lamp\") && (i.qty >= 2))))"
+        );
+    }
+
+    /// A `[` that touches the word is an index into a field of that name.
+    #[test]
+    fn case_reads_its_arms() {
+        assert_eq!(
+            [
+                printed("case [qty > 1 => \"many\", true => \"one\"]"),
+                grouped("case [a == 1 => b + 1]"),
+                printed("case[0]"),
+            ],
+            [
+                "case [qty > 1 => \"many\", true => \"one\"]",
+                "case [(a == 1) => (b + 1)]",
+                "case[0]",
+            ],
+        );
+
+        let faults = ["case [a, true => 1]", "case []"].map(|text| {
+            parse_expr(text)
+                .diagnostics
+                .into_iter()
+                .map(|fault| (fault.code, fault.span.range(), fault.message))
+                .collect::<Vec<_>>()
+        });
+        assert_eq!(
+            faults,
+            [
+                (7..8, "expected `=>` and the arm's value"),
+                (
+                    5..6,
+                    "`case` takes one or more arms, such as \
+                     `case [qty > 1 => \"many\", true => \"one\"]`",
+                ),
+            ]
+            .map(|(range, message)| vec![(Code::Syntax, range, message.to_string())]),
         );
     }
 
@@ -1384,6 +1471,11 @@ mod tests {
         let closed = "f\"{".repeat(1000) + "a" + &"}\"".repeat(1000);
         for (text, start, message) in [
             (closed, 192, "this expression nests too deeply"),
+            (
+                "case [".repeat(1000),
+                768,
+                "this expression nests too deeply",
+            ),
             ("f\"{".repeat(100_000), 0, "this string is never closed"),
         ] {
             let first = &parse_expr(&text).diagnostics[0];

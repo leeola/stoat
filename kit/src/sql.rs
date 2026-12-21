@@ -1861,6 +1861,7 @@ mod tests {
             "$.qty == 1",
             "name == \"a\\0b\"",
             "name == f\"{qty}\"",
+            "case [qty > 1 => true]",
         ] {
             assert_eq!(
                 compiled(&format!("filter {condition}")),
@@ -2248,6 +2249,7 @@ mod tests {
             "select {one = 1}",
             "select {neg = -qty}",
             "derive {big = qty > 3}",
+            "derive {size = case [qty > 3 => 1]}",
             "select {r = {s.tier}}",
             "select {s.tier}",
             "select {qty, s.inner.x}",

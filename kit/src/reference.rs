@@ -288,6 +288,12 @@ pub const FUNCTIONS: &[FunctionDoc] = &[
         aggregate: false,
     },
     FunctionDoc {
+        name: "case",
+        usage: "case [qty > 1 => \"many\", true => \"one\"]",
+        summary: "the value of the first condition that is true, and null when none is",
+        aggregate: false,
+    },
+    FunctionDoc {
         name: "text.contains",
         usage: "text.contains sub s",
         summary: "whether `s` holds `sub`",
@@ -564,7 +570,23 @@ mod tests {
             .map(|doc| doc.name)
             .collect();
 
-        assert_eq!((failing, FUNCTIONS.len()), (Vec::<&str>::new(), 24));
+        assert_eq!((failing, FUNCTIONS.len()), (Vec::<&str>::new(), 25));
+    }
+
+    /// The editor writes a column with the name of a function in backticks, so
+    /// the bare name has to be the function's alone.
+    #[test]
+    fn no_function_leaves_its_bare_name_to_a_field() {
+        let read: Vec<&str> = FUNCTIONS
+            .iter()
+            .map(|doc| doc.name)
+            .filter(|name| {
+                let parsed = parser::parse(&format!("derive {{v = {name}}}"));
+                plan::plan(&parsed.node, &EmptyCatalog).is_ok()
+            })
+            .collect();
+
+        assert_eq!(read, Vec::<&str>::new());
     }
 
     #[test]

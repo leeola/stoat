@@ -219,6 +219,9 @@ pub enum ExprKind {
     List(Vec<Expr>),
     /// A record, such as `{sku = "mug", qty = 1}`.
     Record(Vec<Item>),
+    /// `case [c1 => v1, c2 => v2]`, whose value is the value of the first arm
+    /// whose condition holds.
+    Case(Vec<Arm>),
     /// An expression in parentheses, kept so the text prints back as written.
     Paren(Box<Expr>),
     /// An f-string, such as `f"{a}-{b}"`, its parts in order, with its text as
@@ -285,6 +288,14 @@ pub enum BinaryOp {
 pub struct Item {
     pub name: Option<Path>,
     pub value: Expr,
+    pub span: Span,
+}
+
+/// One `condition => value` arm of a `case`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Arm {
+    pub when: Expr,
+    pub then: Expr,
     pub span: Span,
 }
 

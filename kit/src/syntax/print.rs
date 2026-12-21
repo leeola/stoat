@@ -290,6 +290,18 @@ fn write_expr(f: &mut Formatter<'_>, expr: &Expr, grouped: bool) -> fmt::Result 
             }
             f.write_char('}')?;
         },
+        ExprKind::Case(arms) => {
+            f.write_str("case [")?;
+            for (i, arm) in arms.iter().enumerate() {
+                if i > 0 {
+                    f.write_str(", ")?;
+                }
+                write_expr(f, &arm.when, grouped)?;
+                f.write_str(" => ")?;
+                write_expr(f, &arm.then, grouped)?;
+            }
+            f.write_char(']')?;
+        },
         ExprKind::Paren(inner) => {
             f.write_char('(')?;
             write_expr(f, inner, grouped)?;

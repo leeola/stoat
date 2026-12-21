@@ -359,6 +359,8 @@ pub enum Expr {
     /// A record the query writes, which is empty where all of its fields are
     /// missing.
     Record(Vec<Field>),
+    /// A `case`'s arms in order, each a condition and the value it gives.
+    Case(Vec<(Expr, Expr)>),
     /// The record that a `select` keeps around the fields it reads through one,
     /// as `customer` stands around the `tier` of `customer.tier`.
     ///
@@ -507,6 +509,8 @@ enum Shape {
     Cast,
     /// `tag`, a name and an optional payload.
     Tag,
+    /// `case`, whose arms stand in brackets and are no arguments of a call.
+    Case,
     /// A function that folds rows, which only `aggregate` allows.
     Aggregate(Builtin),
 }
@@ -1306,6 +1310,11 @@ impl Lowerer {
                 Expr::List(elements.iter().map(|element| self.expr(element)).collect())
             },
             ExprKind::Record(items) => Expr::Record(self.fields(items)),
+            ExprKind::Case(arms) => Expr::Case(
+                arms.iter()
+                    .map(|arm| (self.expr(&arm.when), self.expr(&arm.then)))
+                    .collect(),
+            ),
             ExprKind::Paren(inner) => self.expr(inner),
             ExprKind::Format { parts, .. } => Expr::Format(
                 parts
@@ -1437,6 +1446,11 @@ impl Lowerer {
             },
             Shape::Tag if (1..=2).contains(&args.len()) => self.bind(Builtin::Tag, args),
             Shape::Tag => self.refuse(span, "`tag` takes a name and an optional payload"),
+            Shape::Case => self.refuse(
+                span,
+                "`case` takes its arms in brackets, such as \
+                 `case [qty > 1 => \"many\", true => \"one\"]`",
+            ),
             Shape::Fixed(_, count) if args.len() != count => {
                 let noun = if count == 1 { "argument" } else { "arguments" };
                 self.refuse(span, format!("`{name}` takes {count} {noun}"))
@@ -2237,6 +2251,7 @@ fn shape(name: &str) -> Option<Shape> {
         "all" => Shape::Fixed(Builtin::All, 2),
         "as" => Shape::Cast,
         "tag" => Shape::Tag,
+        "case" => Shape::Case,
         "text.contains" => Shape::Fixed(Builtin::TextContains, 2),
         "text.starts_with" => Shape::Fixed(Builtin::TextStartsWith, 2),
         "text.ends_with" => Shape::Fixed(Builtin::TextEndsWith, 2),
@@ -2464,6 +2479,12 @@ mod tests {
             Expr::Record(fields) | Expr::Nested(fields) => {
                 fields.iter().for_each(|field| paths_in(&field.expr, found))
             },
+            Expr::Case(arms) => {
+                for (when, then) in arms {
+                    paths_in(when, found);
+                    paths_in(then, found);
+                }
+            },
             Expr::Const(_) => {},
         }
     }
@@ -2526,6 +2547,7 @@ mod tests {
             ("filter frob x", Code::Name),
             ("filter has tags", Code::Arg),
             ("filter exists 3", Code::Arg),
+            ("filter case qty", Code::Arg),
             ("filter as money total == 1", Code::Arg),
             ("filter sum qty > 3", Code::Order),
             ("filter name ~= \"(\"", Code::Arg),
@@ -2671,6 +2693,7 @@ mod tests {
                 "filter text.lower == \"a\"",
                 "filter `len` > 3",
                 "filter this.len > 3",
+                "filter case[0] > 3",
                 "filter any items (count -> count > 1)",
                 "from text = sales\nfilter text.lower == \"a\"",
                 "from text = sales\njoin r = grid (==qty)\nfilter text.lower == \"a\"",
@@ -2679,6 +2702,7 @@ mod tests {
             .map(codes),
             [
                 vec![Code::Arg],
+                vec![],
                 vec![],
                 vec![],
                 vec![],
