@@ -1272,9 +1272,10 @@ fn ron_kind(value: &Value, node: &NodeRef) -> String {
 
 /// The YAML word a tree row reads for the type of `node`, a YAML node.
 ///
-/// A merge key reads `merge`, whatever its entry holds. The core schema
-/// reads no timestamp, decimal, or tag, so the words of those kinds stand
-/// for a reader of another schema.
+/// A merge key reads `merge`, whatever its entry holds. YAML has no word for a
+/// decimal, so an integer past 64 bits, a decimal with no places, reads `int`
+/// and any other decimal `float`. The core schema reads no timestamp or tag, so
+/// the words of those kinds stand for a reader of another schema.
 fn yaml_kind(node: &NodeRef) -> String {
     match node.kind() {
         _ if node.form() == Form::Merge => "merge".to_string(),
@@ -1283,6 +1284,9 @@ fn yaml_kind(node: &NodeRef) -> String {
         Kind::Tagged => node.tag().unwrap_or_default().to_string(),
         Kind::String => "string".to_string(),
         Kind::Int => "int".to_string(),
+        Kind::Decimal if matches!(node.scalar(), Some(Scalar::Decimal(value)) if value.scale() == 0) => {
+            "int".to_string()
+        },
         Kind::Float | Kind::Decimal => "float".to_string(),
         Kind::Bool => "bool".to_string(),
         Kind::Null => "null".to_string(),

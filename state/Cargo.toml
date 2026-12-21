@@ -100,3 +100,4 @@ stoat_host_terminal = { path = "../host_terminal", features = ["test-support"] }
 stoat_scheduler = { path = "../scheduler", features = ["test-support"] }
 stoat_selection = { path = "../selection", features = ["test-support"] }
 stoat_theme = { path = "../theme", features = ["test-support"] }
+rust_decimal.workspace = true

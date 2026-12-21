@@ -14,7 +14,7 @@
 use std::{borrow::Cow, iter, ops::Range, sync::Arc};
 use stoat_kit::{
     doc::{
-        Doc, DocBuilder, Form, Format, NodeId,
+        Doc, DocBuilder, Form, Format, NodeId, json,
         problem::{Level, Problem, ProblemKind},
         token::TokenKind,
     },
@@ -70,13 +70,16 @@ enum Role {
 /// [`Form::Documents`] whose elements, the documents' values, are the
 /// records. A file of no document reads as a null root with no record.
 ///
-/// By the core schema, a plain scalar reads as an int in decimal, `0x`, or
-/// `0o` that fits an `i64`, a float with `.inf` and `.nan`, a bool, or a null,
+/// By the core schema, a plain scalar reads as a number, a bool, or a null,
 /// and else as a string, so `2026-10-31` is a string. A quoted string reads its
 /// escapes, and a string over several lines folds its line breaks as YAML
 /// does. A block scalar keeps its line breaks after `|` and folds them after
 /// `>`, chomped as its header says. A tag is skipped, so `!!str 12` reads as
 /// 12.
+///
+/// [`json::number_value`] says which numbers are ints, decimals, and floats,
+/// and `.inf` and `.nan` are floats. A number in `0x` or `0o` is an int when
+/// it fits an `i64` and else a string.
 ///
 /// The document holds a token for each leaf of the tree, so an editor colors
 /// the file as it colors JSON and RON. A key's text and quotes color as a
@@ -751,43 +754,47 @@ fn named_children(node: Node<'_>) -> Vec<Node<'_>> {
 /// The value a plain scalar of the grammar's `kind` reads as by the core
 /// schema, or `None` for one that reads as a string.
 ///
-/// An int past an `i64` reads as a string.
+/// An int past an `i64` and a float with no exponent read as decimals, by
+/// [`json::number_value`]. An int past an `i64` in `0x` or `0o` reads as a
+/// string.
 fn core(kind: &str, text: &str) -> Option<Scalar<'static>> {
+    // `json::number_value` takes a number as JSON spells it, with no leading `+`.
+    let number = text.strip_prefix('+').unwrap_or(text);
     match kind {
         "null_scalar" => Some(Scalar::Null),
         "boolean_scalar" => Some(Scalar::Bool(text.eq_ignore_ascii_case("true"))),
-        "integer_scalar" => int(text).map(Scalar::Int),
-        "float_scalar" => float(text).map(Scalar::Float),
+        "integer_scalar" => int(number),
+        "float_scalar" => Some(float(number)),
         "timestamp_scalar" => Temporal::parse(text).map(Scalar::Temporal),
         _ => None,
     }
 }
 
-/// An int in decimal with an optional sign, or in `0x` or `0o`.
-fn int(text: &str) -> Option<i64> {
+/// An int in decimal, or one in `0x` or `0o` that fits an `i64`.
+fn int(text: &str) -> Option<Scalar<'static>> {
     if let Some(hex) = text.strip_prefix("0x") {
-        return i64::from_str_radix(hex, 16).ok();
+        return i64::from_str_radix(hex, 16).ok().map(Scalar::Int);
     }
     if let Some(octal) = text.strip_prefix("0o") {
-        return i64::from_str_radix(octal, 8).ok();
+        return i64::from_str_radix(octal, 8).ok().map(Scalar::Int);
     }
-    text.parse().ok()
+    Some(json::number_value(text))
 }
 
-/// A float, `.inf` with an optional sign and `.nan` among them, in each case
-/// YAML spells them.
-fn float(text: &str) -> Option<f64> {
+/// A number the core schema calls a float, `.inf` and `.nan` among them, in
+/// each case YAML spells them.
+fn float(text: &str) -> Scalar<'static> {
     let (sign, unsigned) = match text.strip_prefix('-') {
         Some(unsigned) => (-1.0, unsigned),
-        None => (1.0, text.strip_prefix('+').unwrap_or(text)),
+        None => (1.0, text),
     };
     if unsigned.eq_ignore_ascii_case(".inf") {
-        return Some(sign * f64::INFINITY);
+        return Scalar::Float(sign * f64::INFINITY);
     }
     if unsigned.eq_ignore_ascii_case(".nan") {
-        return Some(f64::NAN);
+        return Scalar::Float(f64::NAN);
     }
-    text.parse().ok()
+    json::number_value(text)
 }
 
 /// The text between a quoted scalar's quotes, or after the opening quote of
@@ -1025,6 +1032,7 @@ fn trimmed(text: &str, range: Range<usize>) -> Range<usize> {
 mod tests {
     use super::{grammar, read};
     use crate::test_fixture::table::FORMATS_YAML;
+    use rust_decimal::Decimal;
     use std::{collections::HashSet, iter, sync::Arc};
     use stoat_kit::{
         doc::{Doc, Form, NodeRef, problem::ProblemKind, token::TokenKind},
@@ -1165,14 +1173,18 @@ x: 1
     }
 
     /// A plain scalar reads by the core schema, so a date is a string, and a
-    /// quoted one reads its escapes.
+    /// quoted one reads its escapes. A number with a point or past 64 bits is a
+    /// decimal, one with an exponent a float, and a hex number past 64 bits a
+    /// string.
     #[test]
     fn scalars_read_their_core_schema_kinds() {
         let doc = doc(concat!(
             r#"[1, 0x1F, 0o17, 1.5, -.inf, true, ~, 2026-10-31, "a\tb", 'it''s', plain, "#,
-            "99999999999999999999]",
+            "99999999999999999999, 1e3, +.5, -1.5, +5, -99999999999999999999, +.inf, ",
+            "0xFFFFFFFFFFFFFFFF]",
         ));
         let items = doc.root().children();
+        let wide = Decimal::from(99_999_999_999_999_999_999_u128);
 
         assert_eq!(
             items.iter().map(NodeRef::scalar).collect::<Vec<_>>(),
@@ -1180,7 +1192,7 @@ x: 1
                 Some(Scalar::Int(1)),
                 Some(Scalar::Int(31)),
                 Some(Scalar::Int(15)),
-                Some(Scalar::Float(1.5)),
+                Some(Scalar::Decimal(Decimal::new(15, 1))),
                 Some(Scalar::Float(f64::NEG_INFINITY)),
                 Some(Scalar::Bool(true)),
                 Some(Scalar::Null),
@@ -1188,7 +1200,14 @@ x: 1
                 Some(Scalar::Str("a\tb")),
                 Some(Scalar::Str("it's")),
                 Some(Scalar::Str("plain")),
-                Some(Scalar::Str("99999999999999999999")),
+                Some(Scalar::Decimal(wide)),
+                Some(Scalar::Float(1000.0)),
+                Some(Scalar::Decimal(Decimal::new(5, 1))),
+                Some(Scalar::Decimal(Decimal::new(-15, 1))),
+                Some(Scalar::Int(5)),
+                Some(Scalar::Decimal(-wide)),
+                Some(Scalar::Float(f64::INFINITY)),
+                Some(Scalar::Str("0xFFFFFFFFFFFFFFFF")),
             ],
         );
     }
@@ -1755,12 +1774,15 @@ x: 1
         );
     }
 
-    /// A sequence reads its count, and a float, a bool, and a null read the
-    /// core schema's words. The core schema has no timestamp, so a date reads
-    /// `string`.
+    /// A sequence reads its count, and a number, a bool, and a null read the
+    /// core schema's words, `int` for an integer past 64 bits too. The core
+    /// schema has no timestamp, so a date reads `string`.
     #[test]
     fn yaml_rows_read_sequence_and_core_schema_words() {
-        let text = "a: [1, 2]\nb: 1.5\nc: true\nd: null\ne: 2026-12-14\n";
+        let text = concat!(
+            "a: [1, 2]\nb: 1.5\nc: true\nd: null\ne: 2026-12-14\n",
+            "f: 99999999999999999999\ng: 2.\n",
+        );
         let rows: Vec<Row> = Arc::new(DocRelation(doc(text))).scan().collect();
         let collapsed = HashSet::from([".a".to_string()]);
         let read: Vec<(String, String)> =
@@ -1778,6 +1800,8 @@ x: 1
                 row("c", "bool"),
                 row("d", "null"),
                 row("e", "string"),
+                row("f", "int"),
+                row("g", "float"),
             ],
         );
     }
