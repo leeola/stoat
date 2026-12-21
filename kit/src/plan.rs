@@ -6,8 +6,6 @@
 //! refused before any row is read, by diagnostics that each name a step and
 //! a code.
 
-#[cfg(test)]
-use crate::syntax::parser;
 use crate::{
     diag::{Code, Diagnostic, Severity},
     doc::json::MAX_DEPTH,
@@ -22,6 +20,8 @@ use crate::{
     temporal::{Duration, Temporal},
     value::{Kind, Value},
 };
+#[cfg(test)]
+use crate::{source::EmptyCatalog, syntax::parser};
 use regex::Regex;
 use std::{
     collections::{HashMap, HashSet},
@@ -497,7 +497,10 @@ pub enum CastType {
 }
 
 /// The state of one lowering, the names in scope and the problems found.
-struct Lowerer {
+struct Lowerer<'c> {
+    /// What the query's names resolve against, a query nested anywhere in it
+    /// included.
+    catalog: &'c dyn Catalog,
     /// The source's alias, which the first segment of a path may name.
     alias: Option<String>,
     /// The parameters of the lambdas around the expression being lowered,
@@ -562,6 +565,7 @@ enum Shape {
 /// run reports it.
 pub fn plan(query: &Query, catalog: &dyn Catalog) -> Result<Plan, Vec<Diagnostic>> {
     let mut lowerer = Lowerer {
+        catalog,
         alias: None,
         params: Vec::new(),
         place: Place::Record,
@@ -571,7 +575,7 @@ pub fn plan(query: &Query, catalog: &dyn Catalog) -> Result<Plan, Vec<Diagnostic
         sides: None,
         diagnostics: Vec::new(),
     };
-    let plan = lowerer.query(query, catalog);
+    let plan = lowerer.query(query);
 
     let refused = lowerer
         .diagnostics
@@ -586,16 +590,16 @@ pub fn plan(query: &Query, catalog: &dyn Catalog) -> Result<Plan, Vec<Diagnostic
     }
 }
 
-impl Lowerer {
+impl Lowerer<'_> {
     /// The plan of `query`, or `None` when its source does not resolve.
     ///
     /// Each `let` body lowers with the lets before it in scope, and they stay
     /// in scope for the query's source, a query nested in it included.
-    fn query(&mut self, query: &Query, catalog: &dyn Catalog) -> Option<Plan> {
+    fn query(&mut self, query: &Query) -> Option<Plan> {
         let scope = self.lets.len();
         for binding in &query.lets {
             self.refuse_sinks(&binding.query, "a `let` binding");
-            let bound = self.query(&binding.query, catalog);
+            let bound = self.query(&binding.query);
             self.lets.push((binding.name.name.clone(), bound));
         }
 
@@ -611,11 +615,11 @@ impl Lowerer {
             mem::replace(&mut self.records, records),
             self.sides.take(),
         );
-        let source = self.source(query, catalog);
+        let source = self.source(query);
         let steps = query
             .steps
             .iter()
-            .filter_map(|step| self.step(step, catalog))
+            .filter_map(|step| self.step(step))
             .collect();
         let source_regrouping = match &source {
             Some(PlanSource::Plan(inner)) => inner.regrouping(),
@@ -634,9 +638,9 @@ impl Lowerer {
 
     /// Where the query reads from, the source of its `from` or the one the
     /// catalog implies.
-    fn source(&mut self, query: &Query, catalog: &dyn Catalog) -> Option<PlanSource> {
+    fn source(&mut self, query: &Query) -> Option<PlanSource> {
         let Some(source) = &query.from else {
-            let relation = catalog.implied();
+            let relation = self.catalog.implied();
             if relation.is_none() {
                 let start = Span {
                     start: query.span.start,
@@ -650,12 +654,12 @@ impl Lowerer {
             }
             return relation.map(PlanSource::Relation);
         };
-        self.named_source(source, catalog)
+        self.named_source(source)
     }
 
     /// Where `source` reads from, a `let` binding's plan, a query in
     /// parentheses, or a relation the catalog answers.
-    fn named_source(&mut self, source: &Source, catalog: &dyn Catalog) -> Option<PlanSource> {
+    fn named_source(&mut self, source: &Source) -> Option<PlanSource> {
         let options = self.source_options(&source.options);
         let parts: Vec<String>;
         let (name, spelled) = match &source.kind {
@@ -681,12 +685,12 @@ impl Lowerer {
                 self.refuse_options(&options, "a query in parentheses");
                 self.refuse_sinks(inner, "a query in parentheses");
                 return self
-                    .query(inner, catalog)
+                    .query(inner)
                     .map(|plan| PlanSource::Plan(Box::new(plan)));
             },
         };
 
-        let error = match catalog.resolve(name, &options) {
+        let error = match self.catalog.resolve(name, &options) {
             Ok(relation) => {
                 self.resolved.push((spelled, relation.name().to_string()));
                 return Some(PlanSource::Relation(relation));
@@ -752,7 +756,7 @@ impl Lowerer {
     ///
     /// A step that gives the records a new shape ends the side names of the
     /// join before it.
-    fn step(&mut self, step: &Step, catalog: &dyn Catalog) -> Option<PlanStep> {
+    fn step(&mut self, step: &Step) -> Option<PlanStep> {
         let Some(keyword) = step.kind.keyword() else {
             self.error(Code::Syntax, step.span, "this step does not parse");
             return None;
@@ -768,7 +772,7 @@ impl Lowerer {
             },
             StepKind::Join { source, on } => {
                 return Some(PlanStep {
-                    op: self.join(source, on, &step.options, step.span, catalog)?,
+                    op: self.join(source, on, &step.options, step.span)?,
                     span: step.span,
                 });
             },
@@ -781,7 +785,7 @@ impl Lowerer {
             StepKind::Exclude(tuple) => self.exclude(&tuple.items),
             StepKind::Derive(tuple) => Op::Derive(self.fields(&tuple.items)),
             StepKind::Flatten(path) => self.flatten(path),
-            StepKind::Group { by, pipeline } => self.group(&by.items, pipeline, catalog),
+            StepKind::Group { by, pipeline } => self.group(&by.items, pipeline),
             StepKind::Aggregate(tuple) => {
                 let fields = self.aggregate(&tuple.items);
                 self.distinct_names(named(&tuple.items, &fields));
@@ -922,14 +926,7 @@ impl Lowerer {
     /// The records the steps read are the left side and `source` the right,
     /// each under its name, which must differ. The steps after it read the
     /// joined records through those names.
-    fn join(
-        &mut self,
-        source: &Source,
-        on: &JoinOn,
-        options: &[Opt],
-        span: Span,
-        catalog: &dyn Catalog,
-    ) -> Option<Op> {
+    fn join(&mut self, source: &Source, on: &JoinOn, options: &[Opt], span: Span) -> Option<Op> {
         let side = self.join_side(options);
         let left = match self.sides {
             Some(_) => Arc::from("left"),
@@ -947,7 +944,7 @@ impl Lowerer {
             );
         }
 
-        let right = self.named_source(source, catalog);
+        let right = self.named_source(source);
         let on = self.join_cond(on, &left, &right_name);
         self.alias = None;
         self.sides = Some((Arc::clone(&left), Arc::clone(&right_name)));
@@ -1154,9 +1151,9 @@ impl Lowerer {
     /// give, where a key hides a field of its name. The query writes out the
     /// fields of an `aggregate` that ends the steps, so one that a key would
     /// hide is refused.
-    fn group(&mut self, by: &[Item], query: &Query, catalog: &dyn Catalog) -> Op {
+    fn group(&mut self, by: &[Item], query: &Query) -> Op {
         let keys = self.key_fields(by);
-        let steps = self.group_steps(query, catalog);
+        let steps = self.group_steps(query);
 
         let folded = match (query.steps.last(), steps.last()) {
             (
@@ -1177,7 +1174,7 @@ impl Lowerer {
 
     /// The steps of a `group`, which run over each group's records, so its
     /// query takes no `from` and no `let`.
-    fn group_steps(&mut self, query: &Query, catalog: &dyn Catalog) -> Vec<PlanStep> {
+    fn group_steps(&mut self, query: &Query) -> Vec<PlanStep> {
         self.refuse_sinks(query, "a `group`");
         for binding in &query.lets {
             self.error(
@@ -1197,7 +1194,7 @@ impl Lowerer {
         let steps = query
             .steps
             .iter()
-            .filter_map(|step| self.step(step, catalog))
+            .filter_map(|step| self.step(step))
             .collect();
         check_order(query, None, &mut self.diagnostics);
         steps
@@ -1764,6 +1761,7 @@ pub(crate) fn lower_text(text: &str) -> Expr {
         parse.diagnostics
     );
     let mut lowerer = Lowerer {
+        catalog: &EmptyCatalog,
         alias: None,
         params: Vec::new(),
         place: Place::Record,
