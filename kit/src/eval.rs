@@ -171,6 +171,13 @@ pub fn eval(expr: &Expr, row: &Row, notes: &mut Notes) -> Option<Value> {
     .value(expr)
 }
 
+/// The root of the document `row` came from, which `$` reads, or `None` for a
+/// row that no document holds, such as one that stands for a group.
+pub(crate) fn source_root(row: &Row) -> Option<Value> {
+    let node = row.origin.as_ref()?;
+    Some(Value::from(node.doc().root()))
+}
+
 /// The first condition of `plan`'s filters that `row` fails, said as the
 /// value the condition read, or `None` when `row` meets every condition.
 ///
@@ -270,17 +277,19 @@ impl Frame<'_> {
         }
     }
 
-    /// Reads `path` from the row or from a lambda's parameter.
+    /// Reads `path` from the row, from a lambda's parameter, or from the root of
+    /// the row's document.
     ///
     /// A path that fans out, through a spread, a wildcard, a descent, or a
     /// field read over a list, reads as the list of what it reached.
     fn path(&self, path: &PathExpr) -> Option<Value> {
-        if let [
-            Seg {
-                kind: SegKind::Meta(MetaField::Depth),
-                descent: false,
-            },
-        ] = path.segments.as_slice()
+        if path.root != Root::Document
+            && let [
+                Seg {
+                    kind: SegKind::Meta(MetaField::Depth),
+                    descent: false,
+                },
+            ] = path.segments.as_slice()
         {
             return self.row.depth.map(|depth| Value::Int(i64::from(depth)));
         }
@@ -291,6 +300,7 @@ impl Frame<'_> {
             Root::Sides { left, right } => {
                 side_holding(&self.row.value, left, right, &path.segments)?
             },
+            Root::Document => source_root(self.row)?,
         };
         let mut out = Vec::new();
         if walk(start, &path.segments, Bounds::UNBOUNDED, None, &mut out) {
@@ -1070,6 +1080,53 @@ mod tests {
                 "list [8, 24, 3, 4]",
             ],
         );
+    }
+
+    /// `$` reads the document the row came from, which a row of no document
+    /// misses. The root stands below no `**`, so it has no `@depth`.
+    #[test]
+    fn the_document_root_reads_from_the_rows_source() {
+        let orders = orders();
+        let matched = Row {
+            depth: Some(2),
+            ..orders[0].clone()
+        };
+        let unheld = Row {
+            origin: None,
+            ..orders[0].clone()
+        };
+
+        assert_eq!(
+            [
+                shown("$[1].customer.name", &orders[0]),
+                shown("len $", &orders[2]),
+                shown("$.@depth", &matched),
+                shown("$[0].total", &unheld),
+            ],
+            ["string Lin", "int 3", "missing", "missing"],
+        );
+    }
+
+    /// The `@path` of each node of a document reads that node over a row of
+    /// the document, also through keys that no path can start with.
+    #[test]
+    fn a_nodes_path_reads_back_as_the_node() {
+        let text = r#"[{"in": {"this": [1, {"odd key": 2}]}, "null": 3}]"#;
+        let doc = json::read("odd.json", Arc::from(text), Dialect::Json);
+        let row = Arc::new(DocRelation(Arc::clone(&doc)))
+            .scan()
+            .next()
+            .expect("the document has a record");
+
+        let mut unread = vec![doc.root()];
+        while let Some(node) = unread.pop() {
+            let path = node.path();
+            assert_eq!(
+                shown(&format!("{path}.@path"), &row),
+                format!("string {path}")
+            );
+            unread.extend(node.children());
+        }
     }
 
     #[test]

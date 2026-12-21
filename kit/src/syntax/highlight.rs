@@ -258,7 +258,7 @@ impl Walk<'_> {
 /// for a token nothing colors.
 fn kind_class(kind: TokenKind) -> Option<TokenClass> {
     Some(match kind {
-        TokenKind::Ident | TokenKind::Quoted => TokenClass::Field,
+        TokenKind::Ident | TokenKind::Quoted | TokenKind::Dollar => TokenClass::Field,
         TokenKind::Meta => TokenClass::Meta,
         TokenKind::Str => TokenClass::String,
         TokenKind::Int
@@ -426,8 +426,9 @@ mod tests {
 
     #[test]
     fn literals_names_and_separators_take_their_kinds_class() {
+        let text = "take 1..2 | sort {@2026-10-31, 10seconds, 1.5d, 0.5, `odd key`.x, **.n, **, $}";
         assert_eq!(
-            classes("take 1..2 | sort {@2026-10-31, 10seconds, 1.5d, 0.5, `odd key`.x, **.n, **}"),
+            classes(text),
             [
                 ("take", TokenClass::Keyword),
                 ("1", TokenClass::Number),
@@ -453,6 +454,8 @@ mod tests {
                 ("n", TokenClass::Field),
                 (",", TokenClass::Delimiter),
                 ("**", TokenClass::Delimiter),
+                (",", TokenClass::Delimiter),
+                ("$", TokenClass::Field),
                 ("}", TokenClass::Bracket),
             ],
         );

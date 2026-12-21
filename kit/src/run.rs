@@ -12,7 +12,7 @@ use crate::{
     mutate::{self, WriteSet},
     plan::{
         Bounds, Builtin, Expr, Field, IntoMode, JoinCond, JoinSide, Op, PathExpr, Plan, PlanSource,
-        PlanStep, Seg, SegKind, SetField, Sink, SortKey, TableName,
+        PlanStep, Root, Seg, SegKind, SetField, Sink, SortKey, TableName,
     },
     shape,
     source::{Relation, Row, SqlError, SqlRelation, SqlResult},
@@ -857,15 +857,20 @@ fn stage<'a>(rows: Rows<'a>, op: &'a Op, mut notes: StepNotes) -> Rows<'a> {
 /// reaches, with the level of the match it came through. A path that reaches
 /// one value gives that value's children, a list's elements or a record's
 /// values, so a scalar, a null, or a path that reaches nothing gives no row.
+///
+/// A path from `$` starts at the root of the row's document, so every row of
+/// one document moves to the same rows, and a row no document holds to none.
 fn at(row: &Row, path: &PathExpr, bounds: Bounds) -> Vec<Row> {
+    let start = match path.root {
+        Root::Document => match eval::source_root(row) {
+            Some(root) => root,
+            None => return Vec::new(),
+        },
+        _ => row.value.clone(),
+    };
+
     let mut reached = Vec::new();
-    let fanned = eval::walk(
-        row.value.clone(),
-        &path.segments,
-        bounds,
-        None,
-        &mut reached,
-    );
+    let fanned = eval::walk(start, &path.segments, bounds, None, &mut reached);
     if !fanned {
         reached = reached.pop().map_or_else(Vec::new, |(value, _)| {
             value
@@ -1902,6 +1907,21 @@ mod tests {
         assert_eq!(
             column(&ran("at jobs\nselect {@key}", json_doc(CI)).0, "@key"),
             ["test", "lint"],
+        );
+    }
+
+    /// `at` from `$` walks the document each row came from, so both jobs move
+    /// to its one `defaults`. A group's row came from none and moves to none.
+    #[test]
+    fn at_reads_from_the_document_root() {
+        let keys = |text: &str| column(&ran(text, json_doc(CI)).0, "@key");
+
+        assert_eq!(
+            [
+                keys("at jobs\nat $.defaults\nselect {@key}"),
+                keys("group jobs (aggregate {n = count this})\nat $.jobs\nselect {@key}"),
+            ],
+            [vec!["timeout", "timeout"], vec![]],
         );
     }
 

@@ -198,6 +198,7 @@ impl Parser<'_> {
             | TokenKind::Date
             | TokenKind::Str
             | TokenKind::StarStar
+            | TokenKind::Dollar
             | TokenKind::DotDot
             | TokenKind::LBrace => true,
             _ => false,
@@ -218,6 +219,7 @@ impl Parser<'_> {
                 | TokenKind::Date
                 | TokenKind::Str
                 | TokenKind::StarStar
+                | TokenKind::Dollar
                 | TokenKind::DotDot
                 | TokenKind::LParen
                 | TokenKind::LBracket
@@ -239,9 +241,11 @@ impl Parser<'_> {
                 _ if self.nth(1).kind == TokenKind::Arrow => self.lambda(),
                 _ => self.path(),
             },
-            TokenKind::Quoted | TokenKind::Meta | TokenKind::StarStar | TokenKind::DotDot => {
-                self.path()
-            },
+            TokenKind::Quoted
+            | TokenKind::Meta
+            | TokenKind::StarStar
+            | TokenKind::Dollar
+            | TokenKind::DotDot => self.path(),
             TokenKind::Int | TokenKind::Float | TokenKind::Decimal | TokenKind::Date => {
                 self.scalar_or_range()
             },
@@ -472,7 +476,8 @@ impl Parser<'_> {
     /// Reads one segment, which is a name, a backtick name, a meta field, or a
     /// `**`.
     ///
-    /// A `*` is a segment after a `.`, and `this` only at the start of a path.
+    /// A `*` is a segment after a `.`, and `this` and `$` only at the start of a
+    /// path.
     fn segment(&mut self, first: bool) -> Option<Segment> {
         let token = self.peek();
         let text = self.text(token);
@@ -491,6 +496,7 @@ impl Parser<'_> {
                 },
             },
             TokenKind::StarStar => SegmentKind::Descent,
+            TokenKind::Dollar if first => SegmentKind::Root,
             TokenKind::Star if !first => SegmentKind::Wildcard,
             _ => {
                 self.error(token.span, "expected a field name");
@@ -966,6 +972,9 @@ mod tests {
             "**[1]",
             "items.**",
             "**.@type",
+            "$",
+            "$[0].customer.tier",
+            "$.panels.`odd key`",
             "items[-1]",
             "shadow.@tag",
             "@doc",
@@ -1080,6 +1089,7 @@ mod tests {
             ("@2026-13-45", "<error>", [(Code::Syntax, 0..11)]),
             ("x.@nope", "<error>", [(Code::Syntax, 2..7)]),
             ("x..5", "<error>", [(Code::Syntax, 3..4)]),
+            ("a.$", "<error>", [(Code::Syntax, 2..3)]),
             ("[a, (b]", "[a, (b)]", [(Code::Syntax, 4..5)]),
             ("a\n+ b", "a", [(Code::Syntax, 2..3)]),
         ] {

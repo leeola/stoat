@@ -402,6 +402,7 @@ impl Parser<'_> {
                 | TokenKind::Quoted
                 | TokenKind::Meta
                 | TokenKind::StarStar
+                | TokenKind::Dollar
                 | TokenKind::DotDot
         );
         if !starts {
@@ -576,6 +577,7 @@ mod tests {
             "take 5..10",
             "select {a, b.c}",
             "select {**.a, b}",
+            "select {$.a, b}",
             "derive {x = a + 1}",
             "flatten items",
             "group {rep} (aggregate {total = sum revenue})",

@@ -312,6 +312,9 @@ pub enum SegmentKind {
     Meta(MetaField),
     /// `this`, the current record.
     This,
+    /// `$`, the root of the document the record came from, only ever a path's
+    /// first segment.
+    Root,
 }
 
 /// A meta field, which tells where a value sits rather than what it holds.
@@ -321,7 +324,8 @@ pub enum MetaField {
     Key,
     /// `@index`, the position in an ordered collection, from 0.
     Index,
-    /// `@path`, the absolute origin path, such as `$.panels.Overlay`.
+    /// `@path`, the absolute origin path, such as `$.panels.Overlay`, which
+    /// reads back as a Kit path.
     Path,
     /// `@depth`, the levels below the start of a `**` descent, from 1.
     Depth,

@@ -397,7 +397,7 @@ pub const META_FIELDS: &[MetaDoc] = &[
     },
     MetaDoc {
         name: "path",
-        summary: "absolute origin path, e.g. `$.panels.Overlay`",
+        summary: "absolute origin path, e.g. `$.panels.Overlay`; valid as a Kit path",
     },
     MetaDoc {
         name: "depth",

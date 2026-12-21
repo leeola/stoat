@@ -88,6 +88,9 @@ pub enum TokenKind {
     /// `**`, a descent, which is every node at any depth below the path before
     /// it.
     StarStar,
+    /// `$`, the root of the document a record came from, which only starts a
+    /// path.
+    Dollar,
     /// `/`
     Slash,
     /// `->`

@@ -379,6 +379,9 @@ pub enum Root {
     /// field a later step added comes first and the left side wins a name
     /// both sides hold.
     Sides { left: Arc<str>, right: Arc<str> },
+    /// The root of the document the row came from, which `$` reads and which a
+    /// row no document holds lacks.
+    Document,
 }
 
 /// One segment of a [`PathExpr`], which `descent` marks as reached through
@@ -796,12 +799,13 @@ impl Lowerer {
         }
     }
 
-    /// Lowers `flatten`, whose path must be fields, such as `items` or
-    /// `order.items`, for each element to take the place of the list.
+    /// Lowers `flatten`, whose path must be fields of the row, such as `items`
+    /// or `order.items`, for each element to take the place of the list.
     fn flatten(&mut self, path: &ast::Path) -> Op {
         let lowered = self.path(path);
         self.refuse_sides("flatten", &lowered, path.span);
-        let fields = !lowered.segments.is_empty()
+        let fields = lowered.root != Root::Document
+            && !lowered.segments.is_empty()
             && lowered
                 .segments
                 .iter()
@@ -1186,12 +1190,12 @@ impl Lowerer {
         }
     }
 
-    /// Resolves the first segment of `path` to the row or to a lambda's
-    /// parameter.
+    /// Resolves the first segment of `path` to the row, to a lambda's
+    /// parameter, or to the root of the row's document.
     ///
-    /// `this` and the source's alias read the row and drop out of the path. A
-    /// lambda's parameter shadows the alias, and a quoted first segment is
-    /// always a field.
+    /// `this` and the source's alias read the row and drop out of the path, as
+    /// `$` does, which reads the root. A lambda's parameter shadows the alias,
+    /// and a quoted first segment is always a field.
     fn path(&self, path: &ast::Path) -> PathExpr {
         let all = &path.segments[..];
         let (root, rest) = match all.split_first() {
@@ -1202,6 +1206,7 @@ impl Lowerer {
                     None => (self.field_root(&ident.name), all),
                 },
                 SegmentKind::Field(ident) => (self.field_root(&ident.name), all),
+                SegmentKind::Root => (Root::Document, rest),
                 _ => (Root::Row, all),
             },
             None => (Root::Row, all),
@@ -1797,7 +1802,8 @@ fn shape(name: &str) -> Option<Shape> {
 
 /// The segments that `segments` lower to.
 ///
-/// `this` reads the record itself, so it lowers to none.
+/// `this` reads the record itself and `$` the root a path starts from, so each
+/// lowers to none.
 fn segs(segments: &[ast::Segment]) -> Vec<Seg> {
     let mut lowered = Vec::with_capacity(segments.len());
     let mut segments = segments.iter().peekable();
@@ -1822,7 +1828,7 @@ fn segs(segments: &[ast::Segment]) -> Vec<Seg> {
             SegmentKind::Spread => SegKind::Spread,
             SegmentKind::Wildcard | SegmentKind::Descent => SegKind::Wildcard,
             SegmentKind::Meta(field) => SegKind::Meta(*field),
-            SegmentKind::This => continue,
+            SegmentKind::This | SegmentKind::Root => continue,
         };
         lowered.push(Seg { kind, descent });
     }
@@ -2067,6 +2073,7 @@ mod tests {
             ("sort many:true x", Code::Arg),
             ("flatten items[0]", Code::Arg),
             ("flatten **.items", Code::Arg),
+            ("flatten $.items", Code::Arg),
             ("flatten this", Code::Arg),
             ("flatten depth:1 items", Code::Arg),
             ("join side:inner r = sales (==qty)", Code::Arg),
@@ -2314,11 +2321,13 @@ mod tests {
                 "set {1}",
                 "set {a[0] = 1}",
                 "set {**.a = 1}",
+                "set {$.total = 1}",
             ]
             .map(refusals),
             [
                 vec!["E-arg: `many` takes `true` or `false`".to_string()],
                 vec!["E-arg: `set` takes no option `at`".to_string()],
+                vec![path.to_string()],
                 vec![path.to_string()],
                 vec![path.to_string()],
                 vec![path.to_string()],

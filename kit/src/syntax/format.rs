@@ -272,6 +272,7 @@ impl<'a> Emitter<'a> {
                 | TokenKind::Meta
                 | TokenKind::Star
                 | TokenKind::StarStar
+                | TokenKind::Dollar
                 | TokenKind::RBracket,
                 TokenKind::LBracket,
             ) => !touched,
@@ -402,6 +403,7 @@ mod tests {
                 "filter has  **[ 1 ].sku  'x'",
                 Some("filter has **[1].sku \"x\""),
             ),
+            ("filter  $[ 0 ].a==1", Some("filter $[0].a == 1")),
             ("take 1\nfilter ! a", Some("take 1\nfilter !a")),
             ("sort {date, - revenue}", Some("sort {date, -revenue}")),
             (

@@ -154,6 +154,7 @@ impl Display for Path {
                 SegmentKind::Descent => f.write_str("**")?,
                 SegmentKind::Meta(field) => write!(f, "@{}", field.as_str())?,
                 SegmentKind::This => f.write_str("this")?,
+                SegmentKind::Root => f.write_char('$')?,
             }
         }
         Ok(())

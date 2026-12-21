@@ -835,7 +835,7 @@ impl Select {
         let cells = match &path.root {
             Root::Row => &self.cells,
             Root::Sides { left, right } => self.sides_holding(left, right, first)?,
-            Root::Param(_) => return None,
+            Root::Param(_) | Root::Document => return None,
         };
         names.try_fold(named(cells, first)?.clone(), |cell, name| match cell {
             Cell::Record(fields) => named(&fields, name?).cloned(),
@@ -1808,6 +1808,7 @@ mod tests {
             "s.tier.x == 1",
             "s.pts == qty",
             "qty[0] == 1",
+            "$.qty == 1",
             "name == \"a\\0b\"",
         ] {
             assert_eq!(

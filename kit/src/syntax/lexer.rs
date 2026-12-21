@@ -188,6 +188,7 @@ impl Lexer<'_> {
             '+' => TokenKind::Plus,
             '-' => TokenKind::Minus,
             '*' => TokenKind::Star,
+            '$' => TokenKind::Dollar,
             '/' => TokenKind::Slash,
             '.' => TokenKind::Dot,
             ',' => TokenKind::Comma,
@@ -261,8 +262,8 @@ fn is_date_char(c: char) -> bool {
 mod tests {
     use super::lex;
     use crate::syntax::token::TokenKind::{
-        self, AndAnd, Arrow, Bang, Coalesce, Colon, Comma, Comment, Concat, Date, Decimal, Dot,
-        DotDot, Duration, Eof, Eq, EqEq, Error, Float, Gt, GtEq, Ident, Int, LBrace, LBracket,
+        self, AndAnd, Arrow, Bang, Coalesce, Colon, Comma, Comment, Concat, Date, Decimal, Dollar,
+        Dot, DotDot, Duration, Eof, Eq, EqEq, Error, Float, Gt, GtEq, Ident, Int, LBrace, LBracket,
         LParen, Lt, LtEq, Match, Meta, Minus, Newline, NotEq, OrOr, Pipe, Plus, Quoted, RBrace,
         RBracket, RParen, Slash, Star, StarStar, Str,
     };
@@ -289,6 +290,12 @@ mod tests {
             &[
                 StarStar, Dot, Ident, Ident, Dot, StarStar, Dot, Ident, StarStar, LBracket, Int,
                 RBracket, StarStar,
+            ],
+        ),
+        (
+            "$[0].customer.tier $",
+            &[
+                Dollar, LBracket, Int, RBracket, Dot, Ident, Dot, Ident, Dollar,
             ],
         ),
         (r#""a\"b" 'c'"#, &[Str, Str]),
