@@ -360,6 +360,9 @@ pub enum MetaField {
     Path,
     /// `@depth`, the levels below the start of a `**` descent, from 1.
     Depth,
+    /// `@parent`, the record that the last `at` or `flatten` read, which no
+    /// mutation writes.
+    Parent,
     /// `@type`, the kind of the value, such as `int` or `record`.
     Type,
     /// `@tag`, the variant or struct name of a tagged value.
@@ -380,6 +383,7 @@ impl MetaField {
             "index" => MetaField::Index,
             "path" => MetaField::Path,
             "depth" => MetaField::Depth,
+            "parent" => MetaField::Parent,
             "type" => MetaField::Type,
             "tag" => MetaField::Tag,
             "doc" => MetaField::Doc,
@@ -396,6 +400,7 @@ impl MetaField {
             MetaField::Index => "index",
             MetaField::Path => "path",
             MetaField::Depth => "depth",
+            MetaField::Parent => "parent",
             MetaField::Type => "type",
             MetaField::Tag => "tag",
             MetaField::Doc => "doc",

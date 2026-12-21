@@ -428,6 +428,10 @@ pub const META_FIELDS: &[MetaDoc] = &[
         summary: "levels below the start of a `**` descent, from 1",
     },
     MetaDoc {
+        name: "parent",
+        summary: "the record that the last `at` or `flatten` read; read only",
+    },
+    MetaDoc {
         name: "type",
         summary: "kind of the value, one of `null` `bool` `int` `float` `decimal` `string` \
                   `date` `list` `record` `tagged`",
@@ -615,7 +619,7 @@ mod tests {
             .filter(|name| MetaField::parse(name).is_none())
             .collect();
 
-        assert_eq!((unparsed, META_FIELDS.len()), (Vec::<&str>::new(), 9));
+        assert_eq!((unparsed, META_FIELDS.len()), (Vec::<&str>::new(), 10));
     }
 
     /// Each lookup answers its row by name, an option of a step and one of a

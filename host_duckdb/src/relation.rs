@@ -149,6 +149,7 @@ impl Relation for DuckRelation {
             value: shape.read(&cells).unwrap_or(Value::Null),
             origin: None,
             depth: None,
+            parent: None,
         }))
     }
 

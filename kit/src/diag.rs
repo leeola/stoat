@@ -39,7 +39,8 @@ pub enum Code {
     Conflict,
     /// `E-provenance`: a mutation follows `group`, `aggregate`, or `join`.
     Provenance,
-    /// `E-derived`: a write targets a field that `derive` made.
+    /// `E-derived`: a write targets a field that `derive` made, or one that
+    /// `@parent` reads.
     Derived,
     /// `E-shape`: a table would lose its uniform columns, through a filtered
     /// `unset` or `rename`, or an `insert` with an unknown column.

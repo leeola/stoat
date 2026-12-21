@@ -445,8 +445,8 @@ impl<'a> Frame<'a> {
         }
     }
 
-    /// Reads `path` from the row, from a lambda's parameter, or from the root of
-    /// the row's document.
+    /// Reads `path` from the row, from the row's parent, from a lambda's
+    /// parameter, or from the root of the row's document.
     ///
     /// A path that fans out, through a spread, a wildcard, a descent, or a
     /// field read over a list, reads as the list of what it reached.
@@ -462,16 +462,22 @@ impl<'a> Frame<'a> {
             return self.row.depth.map(|depth| Value::Int(i64::from(depth)));
         }
 
-        let start = match &path.root {
-            Root::Row => self.row.value.clone(),
-            Root::Param(depth) => self.params.get(usize::try_from(*depth).ok()?)?.clone(),
-            Root::Sides { left, right } => {
-                side_holding(&self.row.value, left, right, &path.segments)?
-            },
-            Root::Document => source_root(self.row)?,
+        let (start, segments) = if let Some(segments) = path.after_parent() {
+            (self.row.parent.clone()?, segments)
+        } else {
+            let start = match &path.root {
+                Root::Row => self.row.value.clone(),
+                Root::Param(depth) => self.params.get(usize::try_from(*depth).ok()?)?.clone(),
+                Root::Sides { left, right } => {
+                    side_holding(&self.row.value, left, right, &path.segments)?
+                },
+                Root::Document => source_root(self.row)?,
+            };
+            (start, path.segments.as_slice())
         };
+
         let mut out = Vec::new();
-        if walk(start, &path.segments, Bounds::UNBOUNDED, None, &mut out) {
+        if walk(start, segments, Bounds::UNBOUNDED, None, &mut out) {
             Some(Value::List(
                 out.into_iter().map(|(value, _)| value).collect(),
             ))
@@ -1319,7 +1325,8 @@ fn position(index: i64, count: usize) -> Option<usize> {
 /// `@key`, `@index`, `@path`, `@line`, and `@file` read the value's origin, so
 /// a value no file holds has none. `@depth` reads `reached`, the level of the
 /// match of the last `**` the path passed through, and is missing when it
-/// passed through none. `@doc` is missing for the formats Kit reads.
+/// passed through none. `@doc` is missing for the formats Kit reads. `@parent`
+/// is missing too, since a row has one and a value inside it has none.
 fn meta(value: &Value, field: MetaField, reached: Option<u32>) -> Option<Value> {
     match field {
         MetaField::Type => Some(text_value(value.kind().name())),
@@ -1330,7 +1337,7 @@ fn meta(value: &Value, field: MetaField, reached: Option<u32>) -> Option<Value> 
         MetaField::Line => Some(Value::Int(i64::from(value.origin()?.line()))),
         MetaField::File => Some(text_value(value.origin()?.doc().name())),
         MetaField::Depth => reached.map(|level| Value::Int(i64::from(level))),
-        MetaField::Doc => None,
+        MetaField::Parent | MetaField::Doc => None,
     }
 }
 
@@ -2411,6 +2418,43 @@ mod tests {
         }
     }
 
+    /// A row has a parent, which a lambda's body reads too. An element of its
+    /// list, a value inside it, the parent itself, and the document have none.
+    #[test]
+    fn a_parent_reads_from_the_row_alone() {
+        let orders = orders();
+        let row = Row {
+            parent: Some(orders[1].value.clone()),
+            ..orders[0].clone()
+        };
+
+        assert_eq!(
+            [
+                "@parent.order_id",
+                "this.@parent.customer.tier",
+                "@parent.items.sku",
+                "@parent.@path",
+                "map items (i -> @parent.order_id)",
+                "map items (i -> i.@parent.order_id)",
+                "customer.@parent",
+                "@parent.@parent",
+                "$.@parent",
+            ]
+            .map(|text| shown(text, &row)),
+            [
+                "int 10242",
+                "string silver",
+                "list [lamp]",
+                "string $[1]",
+                "list [10242, 10242]",
+                "list [null, null]",
+                "missing",
+                "missing",
+                "missing",
+            ],
+        );
+    }
+
     #[test]
     fn meta_fields_read_the_origin() {
         assert_eq!(
@@ -2423,6 +2467,7 @@ mod tests {
                 "customer.@key",
                 "@file",
                 "@depth",
+                "@parent",
             ]),
             [
                 "string $[0]",
@@ -2432,6 +2477,7 @@ mod tests {
                 "int 2",
                 "string customer",
                 "string orders.json",
+                "missing",
                 "missing",
             ],
         );

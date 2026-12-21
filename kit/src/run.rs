@@ -711,6 +711,7 @@ fn sql_rows<'a>(
                     value,
                     origin: None,
                     depth: None,
+                    parent: None,
                 }
             })
         })
@@ -891,6 +892,9 @@ fn stage<'a>(rows: Rows<'a>, op: &'a Op, mut notes: StepNotes) -> Rows<'a> {
 ///
 /// A path from `$` starts at the root of the row's document, so every row of
 /// one document moves to the same rows, and a row no document holds to none.
+///
+/// Every row has the record of `row` as its parent, also one that a path from
+/// `$` or a `**` reaches.
 fn at(row: &Row, path: &PathExpr, bounds: Bounds) -> Vec<Row> {
     let start = match path.root {
         Root::Document => match eval::source_root(row) {
@@ -918,6 +922,7 @@ fn at(row: &Row, path: &PathExpr, bounds: Bounds) -> Vec<Row> {
             origin: value.origin().cloned(),
             value,
             depth,
+            parent: Some(row.value.clone()),
         })
         .collect()
 }
@@ -978,6 +983,7 @@ fn derive(row: Row, derived: Vec<(Arc<str>, Value)>) -> Row {
         value,
         origin,
         depth,
+        parent,
     } = row;
     let mut fields = fields_of(value);
     fields.extend(derived);
@@ -986,6 +992,7 @@ fn derive(row: Row, derived: Vec<(Arc<str>, Value)>) -> Row {
         value: record(fields),
         origin,
         depth,
+        parent,
     }
 }
 
@@ -993,7 +1000,8 @@ fn derive(row: Row, derived: Vec<(Arc<str>, Value)>) -> Row {
 /// each with its element in the list's place.
 ///
 /// An empty list, a null, or a path that reaches nothing gives no row, and
-/// any other value passes the row through.
+/// any other value passes the row through. Each row has the record of `row` as
+/// its parent, also one that passes through.
 fn flatten(row: Row, path: &PathExpr) -> Vec<Row> {
     let found = path
         .segments
@@ -1014,10 +1022,14 @@ fn flatten(row: Row, path: &PathExpr) -> Vec<Row> {
                 value: replace(&row.value, &path.segments, element),
                 origin: row.origin.clone(),
                 depth: row.depth,
+                parent: Some(row.value.clone()),
             })
             .collect(),
         Kind::Null => Vec::new(),
-        _ => vec![row],
+        _ => vec![Row {
+            parent: Some(row.value.clone()),
+            ..row
+        }],
     }
 }
 
@@ -1102,6 +1114,7 @@ fn pair(names: (&Arc<str>, &Arc<str>), left: Option<&Row>, right: Option<&Row>) 
         value: record(fields),
         origin: None,
         depth: None,
+        parent: None,
     }
 }
 
@@ -1178,6 +1191,7 @@ fn keyed(keys: &[Field], key: &[Option<Value>], row: Row) -> Row {
         value: record(fields),
         origin: None,
         depth: None,
+        parent: None,
     }
 }
 
@@ -1218,6 +1232,7 @@ fn aggregate(rows: impl Iterator<Item = Row>, fields: &[Field], notes: &mut Step
         value: Value::Null,
         origin: None,
         depth: None,
+        parent: None,
     };
     let fields = fields
         .iter()
@@ -1235,6 +1250,7 @@ fn aggregate(rows: impl Iterator<Item = Row>, fields: &[Field], notes: &mut Step
         value: record(fields),
         origin: None,
         depth: None,
+        parent: None,
     }
 }
 
@@ -2243,6 +2259,54 @@ mod tests {
         );
     }
 
+    /// The parent is the record that the last `at` or `flatten` read, also for
+    /// a row that `flatten` passes through. It stays with a row through the
+    /// steps that keep one. A source's row has none, nor has a group's or a
+    /// join's.
+    #[test]
+    fn rows_of_at_and_flatten_read_their_parent() {
+        let ids = |text: &str| column(&ran(text, json_doc(ORDERS)).0, "id");
+        let mixed =
+            json_doc(r#"{"orders": [{"no": 7, "tags": ["a", "b"]}, {"no": 8, "tags": "c"}]}"#);
+        let passed = "at orders\nflatten tags\nselect {no = @parent.no}";
+
+        assert_eq!(
+            [
+                ids("at items\n\
+                     filter sku == \"mug\" && @parent.customer.tier == \"gold\"\n\
+                     select {id = @parent.order_id}"),
+                ids("flatten items\nselect {id = @parent.order_id}"),
+                ids("filter order_id == 10242\n\
+                     flatten items\n\
+                     at items\n\
+                     select {id = @parent.items.sku}"),
+                ids("at items\n\
+                     derive {many = qty > 1}\n\
+                     select {many}\n\
+                     sort {-@parent.order_id}\n\
+                     take 1\n\
+                     select {id = @parent.order_id}"),
+                column(&ran(passed, mixed).0, "no"),
+                ids("filter exists @parent\nselect {id = order_id}"),
+                ids("at items\ngroup {sku} (take 1)\nfilter exists @parent"),
+                ids("from i = orders\n\
+                     at items\n\
+                     join side:left o = orders (i.sku == o.status)\n\
+                     filter exists @parent"),
+            ],
+            [
+                vec!["10241", "10243"],
+                vec!["10241", "10241", "10242", "10243", "10243", "10243"],
+                vec!["lamp", "lamp"],
+                vec!["10243"],
+                vec!["7", "7", "8"],
+                vec![],
+                vec![],
+                vec![],
+            ],
+        );
+    }
+
     /// A record whose list is empty, null, or missing has no element to give
     /// a row, and one whose field holds no list passes through as it is.
     #[test]
@@ -3141,6 +3205,14 @@ mod tests {
         assert_eq!(
             texts("filter order_id == 10241\nset {status = coupon, coupon = status}"),
             ["\"ERM10\"", "\"paid\""]
+        );
+    }
+
+    #[test]
+    fn a_set_reads_its_parent() {
+        assert_eq!(
+            set_applied("at items\nfilter sku == \"lamp\"\nset {sku = @parent.status}"),
+            ORDERS.replacen("\"sku\": \"lamp\"", "\"sku\": \"refunded\"", 1),
         );
     }
 

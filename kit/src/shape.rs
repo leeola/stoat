@@ -2583,6 +2583,7 @@ mod tests {
             value,
             origin: None,
             depth: None,
+            parent: None,
         };
         let read: Vec<String> = tree_rows(&[row], &[], &HashSet::new(), &HashSet::new(), 1)
             .iter()
@@ -3085,6 +3086,7 @@ mod tests {
             value: Value::Node(doc.root()),
             origin: Some(doc.root()),
             depth: None,
+            parent: None,
         }];
 
         assert_eq!(

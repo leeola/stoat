@@ -13,11 +13,14 @@ use std::{iter, sync::Arc};
 /// `origin` survives the steps that keep a record's provenance, so a
 /// mutation can write back to the file. `depth` counts the levels below the
 /// start of the `**` descent that reached the record, which `@depth` answers.
+/// `parent` is the record that the last `at` or `flatten` read to make the row,
+/// which `@parent` answers. A row that no such step made has none.
 #[derive(Clone, Debug)]
 pub struct Row {
     pub value: Value,
     pub origin: Option<NodeRef>,
     pub depth: Option<u32>,
+    pub parent: Option<Value>,
 }
 
 /// A set of rows a source names, such as a parsed file.
@@ -218,6 +221,7 @@ impl Relation for DocRelation {
                     value: Value::Node(node.clone()),
                     origin: Some(node),
                     depth: None,
+                    parent: None,
                 }),
         )
     }

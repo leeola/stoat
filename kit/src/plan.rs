@@ -382,6 +382,24 @@ pub struct PathExpr {
     pub text: Arc<str>,
 }
 
+impl PathExpr {
+    /// The segments after the `@parent` that the path starts with, or `None`
+    /// for a path that starts anywhere else.
+    ///
+    /// Only the row has a parent, so an `@parent` after a lambda's parameter or
+    /// after `$` starts no such path.
+    pub(crate) fn after_parent(&self) -> Option<&[Seg]> {
+        match self.segments.split_first() {
+            Some((first, rest))
+                if self.root == Root::Row && first.kind == SegKind::Meta(MetaField::Parent) =>
+            {
+                Some(rest)
+            },
+            _ => None,
+        }
+    }
+}
+
 /// Where a path starts reading.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Root {
@@ -805,6 +823,9 @@ impl Lowerer {
 
     /// Lowers `at` with the bounds its options give, reporting each option
     /// that gives none.
+    ///
+    /// A path from `@parent` is refused. The records an `at` moves to are the
+    /// ones a mutation after it writes, and `@parent` is read only.
     fn at(&mut self, path: &ast::Path, options: &[Opt]) -> Op {
         let descends = path
             .segments
@@ -818,6 +839,13 @@ impl Lowerer {
         }
         let lowered = self.path(path);
         self.refuse_sides("at", &lowered, path.span);
+        if lowered.after_parent().is_some() {
+            self.error(
+                Code::Arg,
+                path.span,
+                "`at` moves into the record, so its path cannot start with `@parent`",
+            );
+        }
         Op::At {
             path: lowered,
             bounds,
@@ -988,7 +1016,8 @@ impl Lowerer {
     }
 
     /// Lowers a `set` to its fields and its `many:` option, reporting any
-    /// other option and any field that is not a path of plain keys.
+    /// other option and any field that is not a path of plain keys, such as
+    /// one that reads through `@parent`.
     fn set(&mut self, items: &[Item], options: &[Opt]) -> Op {
         let mut many = false;
         for option in options {
@@ -1010,11 +1039,22 @@ impl Lowerer {
         let mut fields = Vec::with_capacity(items.len());
         for item in items {
             let expr = self.expr(&item.value);
-            let written = item
-                .name
-                .as_ref()
-                .map(|name| self.path(name))
-                .and_then(|path| Some((written_keys(&path)?, path.text)));
+            let target = item.name.as_ref().map(|name| self.path(name));
+            if let Some(path) = &target
+                && path.after_parent().is_some()
+            {
+                self.error(
+                    Code::Derived,
+                    item.span,
+                    format!(
+                        "`{}` reads through `@parent`, which is read only",
+                        path.text
+                    ),
+                );
+                continue;
+            }
+
+            let written = target.and_then(|path| Some((written_keys(&path)?, path.text)));
             let Some((path, text)) = written else {
                 self.error(
                     Code::Arg,
@@ -2972,6 +3012,7 @@ mod tests {
                 "set {a[0] = 1}",
                 "set {**.a = 1}",
                 "set {$.total = 1}",
+                "at items\nset {@parent.tier = 1}",
             ]
             .map(refusals),
             [
@@ -2981,6 +3022,10 @@ mod tests {
                 vec![path.to_string()],
                 vec![path.to_string()],
                 vec![path.to_string()],
+                vec![
+                    "E-derived: `@parent.tier` reads through `@parent`, which is read only"
+                        .to_string()
+                ],
             ]
         );
         assert_eq!(
@@ -3132,6 +3177,20 @@ mod tests {
         assert_eq!(
             refusals("at depth:2 items"),
             ["E-arg: `depth` bounds a `**`, and this path has none"],
+        );
+    }
+
+    #[test]
+    fn at_refuses_a_path_from_the_parent() {
+        let refused =
+            ["E-arg: `at` moves into the record, so its path cannot start with `@parent`"];
+
+        assert_eq!(
+            [
+                refusals("at items\nat @parent.tags"),
+                refusals("at items\nat this.@parent.**.sku"),
+            ],
+            [refused, refused],
         );
     }
 

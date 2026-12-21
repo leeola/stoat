@@ -6513,6 +6513,7 @@ mod tests {
             value: record(vec![("c", rue)]),
             origin: None,
             depth: None,
+            parent: None,
         }];
         let columns = shape::header_columns(&[vec![Arc::from("c")]]);
 
@@ -8087,6 +8088,7 @@ mod tests {
             value: Value::Int(1),
             origin: None,
             depth: None,
+            parent: None,
         };
         table.result.rows = vec![row; TREE_RECORD_LIMIT + 2];
         table.result.columns = shape::columns(&table.result.rows);

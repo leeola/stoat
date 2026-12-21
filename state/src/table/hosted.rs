@@ -233,6 +233,7 @@ pub(crate) fn gaps(doc: &Arc<Doc>, write: &WriteSet, plan: &Plan) -> Vec<(NodeId
                     value: Value::Node(node.clone()),
                     origin: Some(node),
                     depth: None,
+                    parent: None,
                 };
                 if let Some(reason) = eval::unmet(plan, &row) {
                     gaps.push((id, reason));
@@ -1019,6 +1020,7 @@ mod tests {
                 value: Value::Null,
                 origin: doc.record(at),
                 depth: None,
+                parent: None,
             })
             .collect()
     }
@@ -1347,6 +1349,7 @@ mod tests {
             value: Value::Null,
             origin: None,
             depth: None,
+            parent: None,
         });
         let foreign = rows(&read(ORDERS_JSON), &[1]);
 
@@ -1414,6 +1417,7 @@ mod tests {
                 value: Value::Null,
                 origin: Some(item),
                 depth: None,
+                parent: None,
             })
             .collect();
 
