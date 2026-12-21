@@ -1168,11 +1168,13 @@ fn a_missing_cell_draws_a_dash() {
 
 /// A string in a column of numbers keeps its quotes and draws in the mixed
 /// color, so its stray type reads at a glance, where the column's numbers
-/// read bare in the number color. The `total` column ends at 117, its
-/// numbers flush right.
+/// read bare in the number color. The `total` column ends at 119, its
+/// numbers flush right, on a screen wide enough to show it whole.
 #[test]
 fn a_stray_string_keeps_its_quotes() {
-    let mut h = shown_in_cells("orders.json", ORDERS_JSON);
+    let mut h = TestHarness::with_size(130, 24);
+    h.stoat.stoatty = false;
+    let mut h = shown_as_table(h, "orders.json", ORDERS_JSON);
     h.type_keys("t");
     h.snapshot();
     let number = scope_fg(&h, scope::UI_TABLE_CELL_NUMBER);
@@ -1180,10 +1182,10 @@ fn a_stray_string_keeps_its_quotes() {
 
     assert_eq!(
         (
-            field(&h, 4, 110..117),
-            ink(&h, 112, 4),
-            field(&h, 5, 110..117),
-            ink(&h, 110, 5),
+            field(&h, 4, 112..119),
+            ink(&h, 114, 4),
+            field(&h, 5, 112..119),
+            ink(&h, 112, 5),
         ),
         (
             "  52.00".to_string(),

@@ -567,11 +567,11 @@ mod tests {
 
         assert_eq!(
             spelled(&json, JSON),
-            ["59.00", r#""a\tb""#, r#"{"a":1,  "b":[1,2]}"#, "0.5"]
+            ["59.00", r#""a\tb""#, r#"{"a":1,  "b":[1,2]}"#, "0.50"]
         );
         assert_eq!(
             spelled(&json, Format::Json(Dialect::Ndjson)),
-            ["59.00", r#""a\tb""#, r#"{"a": 1, "b": [1, 2]}"#, "0.5"]
+            ["59.00", r#""a\tb""#, r#"{"a": 1, "b": [1, 2]}"#, "0.50"]
         );
         assert_eq!(spelled(&json5, Format::Json(Dialect::Json5)), ["0x1F"]);
         assert_eq!(spelled(&json5, JSON), ["31"]);

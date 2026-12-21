@@ -452,13 +452,17 @@ fn is_null(cell: &Cell<'_>) -> bool {
 
 /// What `text` reads as, or `None` when it reads as no kind but a string.
 ///
-/// An int is `-?[0-9]+` that fits an `i64`, and a decimal is
-/// `-?[0-9]+.[0-9]+`. A date, a time, or a timestamp reads as
-/// [`Temporal::parse`] reads it, and a bool is `true` or `false`.
+/// An int is `-?[0-9]+` that fits an `i64`. A decimal is `-?[0-9]+.[0-9]+`, or
+/// an integer past 64 bits that a decimal's 28 digits hold. A date, a time, or
+/// a timestamp reads as [`Temporal::parse`] reads it, and a bool is `true` or
+/// `false`.
 fn read(text: &str) -> Option<Read> {
     let unsigned = text.strip_prefix('-').unwrap_or(text);
     if is_digits(unsigned) {
-        return text.parse().ok().map(Read::Int);
+        return match text.parse() {
+            Ok(value) => Some(Read::Int(value)),
+            Err(_) => Decimal::from_str(text).ok().map(Read::Decimal),
+        };
     }
     if let Some((whole, fraction)) = unsigned.split_once('.')
         && is_digits(whole)
@@ -488,7 +492,8 @@ mod tests {
         fixtures::SALES,
         value::{Kind, Value},
     };
-    use std::{ops::Range, sync::Arc};
+    use rust_decimal::Decimal;
+    use std::{ops::Range, str::FromStr, sync::Arc};
 
     fn read(text: &str, options: CsvOptions) -> Arc<Doc> {
         parse("test.csv", Arc::from(text), options).expect("the text parses")
@@ -717,6 +722,32 @@ mod tests {
                 Some(Kind::Decimal),
                 Some(Value::Int(1)),
                 Some(Value::Bool(true)),
+            ),
+        );
+    }
+
+    /// An integer too long for a decimal stays a string.
+    #[test]
+    fn an_integer_past_64_bits_is_a_decimal() {
+        let wide = ["99999999999999999999", "-99999999999999999999"];
+        let long = "9".repeat(30);
+        let rows = format!("n,low,long\n1,-1,1\n{},{},{long}\n", wide[0], wide[1]);
+        let doc = read(&rows, CsvOptions::default());
+        let [n, low] =
+            wide.map(|digits| Value::Decimal(Decimal::from_str(digits).expect("a decimal")));
+
+        assert_eq!(
+            (
+                columns(&doc),
+                ["n", "low", "long"].map(|name| cell(&doc, 1, name))
+            ),
+            (
+                vec![
+                    ("n".to_string(), Kind::Decimal),
+                    ("low".to_string(), Kind::Decimal),
+                    ("long".to_string(), Kind::String),
+                ],
+                [Some(n), Some(low), Some(text(&long))],
             ),
         );
     }

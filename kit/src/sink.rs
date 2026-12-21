@@ -754,8 +754,8 @@ mod tests {
     #[test]
     fn each_kind_takes_its_column_type() {
         let rows = (
-            r#"{"b":true,"i":7,"f":1.5,"s":"x","l":[1,2],"st":{"a":1,"b":"x"},"n":null}"#,
-            r#"{"b":false,"i":-3,"f":2.0,"s":"","l":[],"st":{"b":null,"a":2},"n":null}"#,
+            r#"{"b":true,"i":7,"f":1.5e0,"s":"x","l":[1,2],"st":{"a":1,"b":"x"},"n":null}"#,
+            r#"{"b":false,"i":-3,"f":2e0,"s":"","l":[],"st":{"b":null,"a":2},"n":null}"#,
         );
 
         assert_eq!(
@@ -833,7 +833,7 @@ mod tests {
     fn lists_join_their_elements() {
         assert_eq!(
             [
-                (r#"{"l":[1,2]}"#, r#"{"l":[3.5]}"#),
+                (r#"{"l":[1,2]}"#, r#"{"l":[3.5e0]}"#),
                 (r#"{"l":[1,"a"]}"#, ""),
                 (r#"{"l":[]}"#, r#"{"l":[null]}"#),
                 (r#"{"l":[[1],[2,3]]}"#, ""),

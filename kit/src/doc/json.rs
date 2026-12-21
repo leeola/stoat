@@ -39,7 +39,6 @@ use std::{
     borrow::Cow,
     fmt::{self, Write},
     ops::Range,
-    str::FromStr,
     sync::{Arc, LazyLock},
 };
 
@@ -172,8 +171,8 @@ enum End {
 /// [`Problem`] for each error.
 ///
 /// The elements of a root array are the default records, and any other root
-/// is the one record. A number with no fraction or exponent is an int when it
-/// fits an `i64` and else a decimal, and any other number is a float.
+/// is the one record. [`number_value`] says which numbers are ints, decimals,
+/// and floats.
 ///
 /// Every text reads. A caller that needs a clean parse checks
 /// [`Doc::error_count`], and one that shows the values refuses a document for
@@ -941,7 +940,7 @@ impl<'a> Reader<'a> {
     }
 
     /// Reads a number into an int, a decimal, or a float, by the rules of
-    /// [`read`].
+    /// [`number_value`].
     ///
     /// A number spelled outside JSON, as JSON5 and hand-written files spell
     /// one, reads as the number it means, marked respelled. Each rule of
@@ -1346,18 +1345,30 @@ fn respell(run: &str) -> Option<Respelled> {
     })
 }
 
-/// The value of `json`, a number as JSON spells it, by the rules of
-/// [`read`].
-pub(crate) fn number_value(json: &str) -> Scalar<'static> {
-    if json.contains(['.', 'e', 'E']) {
-        return Scalar::Float(float(json));
+/// The value of a file's number in Kit, from its decimal digits.
+///
+/// An exponent makes a float. A point with no exponent makes a decimal, which
+/// keeps every digit as written. A number with neither is an int when it fits
+/// an `i64` and else a decimal. A decimal holds any 28 digits, and a number too
+/// long for one reads as the nearest float.
+///
+/// `text` is a number as JSON spells it, and its point may also come first or
+/// last, as in `.5` and `2.`.
+pub fn number_value(text: &str) -> Scalar<'static> {
+    if text.contains(['e', 'E']) {
+        return Scalar::Float(float(text));
     }
-    match json.parse::<i64>() {
-        Ok(value) => Scalar::Int(value),
-        Err(_) => {
-            Decimal::from_str(json).map_or_else(|_| Scalar::Float(float(json)), Scalar::Decimal)
-        },
+    if let Ok(value) = text.parse() {
+        return Scalar::Int(value);
     }
+
+    // `2.` alone parses at scale zero, which stands for an integer, so its point
+    // takes a digit after it.
+    let decimal = match text.ends_with('.') {
+        true => Decimal::from_str_exact(&format!("{text}0")),
+        false => Decimal::from_str_exact(text),
+    };
+    decimal.map_or_else(|_| Scalar::Float(float(text)), Scalar::Decimal)
 }
 
 /// The float a JSON number spells, which every number the reader accepts
@@ -1425,6 +1436,7 @@ mod tests {
         fixtures::{ORDERS, SETTINGS_JSONC, STOAT_JSON},
         value::{Kind, Scalar, Value},
     };
+    use rust_decimal::Decimal;
     use std::{ops::Range, sync::Arc};
 
     /// The orders of [`ORDERS`], one per line, with a blank line and a
@@ -1917,26 +1929,49 @@ mod tests {
     fn numbers_keep_their_spelling() {
         let orders = records(&read(ORDERS));
         let total = orders[0].field("total").expect("a total");
-        let kinds: Vec<Kind> = records(&read(
-            "[-7, 1e3, 99999999999999999999, 1234567890123456789012345678901234567890]",
-        ))
-        .iter()
-        .map(Value::kind)
-        .collect();
+        let kinds =
+            |text: &str| -> Vec<Kind> { records(&read(text)).iter().map(Value::kind).collect() };
 
         assert_eq!(
             (
                 total.scalar(),
                 total.origin().map(NodeRef::text),
                 orders[1].field("total").map(|total| total.kind()),
-                kinds,
+                kinds("[-7, 1e3, 99999999999999999999, 1234567890123456789012345678901234567890]"),
+                kinds("[0.5, 5e-1, 12345678901234567890]"),
             ),
             (
-                Some(Scalar::Float(52.0)),
+                Some(Scalar::Decimal(Decimal::new(5200, 2))),
                 Some("52.00"),
                 Some(Kind::String),
                 vec![Kind::Int, Kind::Float, Kind::Decimal, Kind::Float],
+                vec![Kind::Decimal, Kind::Float, Kind::Decimal],
             ),
+        );
+    }
+
+    /// A decimal holds 28 places, so a longer fraction takes the nearest float
+    /// and no decimal rounds the text.
+    #[test]
+    fn a_fraction_no_decimal_holds_is_a_float() {
+        let held = "0.1234567890123456789012345678";
+        let values = records(&read(&format!("[{held}, {held}9]")));
+        let shown: Vec<_> = values
+            .iter()
+            .map(|value| (value.kind(), value.scalar()))
+            .collect();
+
+        assert_eq!(
+            shown,
+            [
+                (
+                    Kind::Decimal,
+                    Some(Scalar::Decimal(
+                        Decimal::from_str_exact(held).expect("a decimal")
+                    ))
+                ),
+                (Kind::Float, Some(Scalar::Float(0.12345678901234568))),
+            ],
         );
     }
 
@@ -2338,7 +2373,7 @@ mod tests {
             [shown("max_files"), shown("timeout")],
             [
                 ("2000".to_string(), "2000".to_string()),
-                ("0.5".to_string(), "0.5f".to_string()),
+                ("0.5".to_string(), "0.5".to_string()),
             ],
         );
     }
@@ -2634,7 +2669,7 @@ mod tests {
             (
                 vec![safe(ProblemKind::DigitSeparator, "0.50")],
                 vec!["$[5]".to_string()],
-                [("31", "31"), ("1", "1"), ("0.5", "0.5f"), ("5", "5.0f")]
+                [("31", "31"), ("1", "1"), ("0.5", "0.5"), ("5.0", "5.0")]
                     .map(|(cell, literal)| (cell.to_string(), literal.to_string()))
                     .to_vec(),
             ),

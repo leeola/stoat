@@ -311,7 +311,7 @@ fn csv_rows_land_as_typed_columns() {
 
 /// A record column of one key set is a STRUCT, a list a LIST, a record
 /// column whose keys differ is JSON, and a number with a fraction, which
-/// kit's JSON reader reads as a float, is a DOUBLE.
+/// kit's JSON reader reads as a decimal, is a DECIMAL.
 #[test]
 fn ndjson_rows_land_as_struct_list_and_json_columns() {
     let database = database("SELECT 1");
@@ -333,7 +333,7 @@ fn ndjson_rows_land_as_struct_list_and_json_columns() {
             "items STRUCT(sku VARCHAR, qty BIGINT)[]",
             "tags VARCHAR[]",
             "meta JSON",
-            "total DOUBLE",
+            "total DECIMAL(5,2)",
         ],
     );
     assert_eq!(
@@ -346,19 +346,19 @@ fn ndjson_rows_land_as_struct_list_and_json_columns() {
             concat!(
                 "int:10245 | {name: string:Rue, tier: string:gold, since: string:2021} | ",
                 "[{sku: string:lamp, qty: int:2}] | [string:gift, string:vip] | ",
-                r#"string:{"source":"web","coupon":null} | float:118"#,
+                r#"string:{"source":"web","coupon":null} | decimal:118.00"#,
             ),
             concat!(
                 "int:10243 | {name: string:Kai, tier: string:gold, since: string:2019} | ",
                 "[{sku: string:mat, qty: int:1}, {sku: string:pen, qty: int:4}, ",
                 "{sku: string:mug, qty: int:1}] | [string:gift] | ",
-                r#"string:{"source":"web","note":"wrap it"} | float:77.5"#,
+                r#"string:{"source":"web","note":"wrap it"} | decimal:77.50"#,
             ),
             concat!(
                 "int:10241 | {name: string:Ada, tier: string:gold, since: string:2020} | ",
                 "[{sku: string:mug, qty: int:2}, {sku: string:tee, qty: int:1}] | ",
                 "[string:gift, string:eu] | ",
-                r#"string:{"source":"web","coupon":"ERM10"} | float:52"#,
+                r#"string:{"source":"web","coupon":"ERM10"} | decimal:52.00"#,
             ),
         ],
     );

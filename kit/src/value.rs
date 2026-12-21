@@ -501,8 +501,7 @@ impl Hash for Number {
     }
 }
 
-/// The `f64` nearest `decimal`, which is the one a file's reader makes of the
-/// same digits.
+/// The `f64` nearest `decimal`, which is the one its digits parse as.
 ///
 /// `Decimal::to_f64` rounds more than once, so for some decimals of 16 digits or
 /// more it answers the `f64` beside that one. Such a decimal would equal no float

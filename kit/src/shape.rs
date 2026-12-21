@@ -11,7 +11,7 @@ use crate::{
     reference,
     source::{DocRelation, Relation, Row},
     syntax::ast::{self, SegmentKind},
-    value::{Kind, Scalar, Value},
+    value::{self, Kind, Scalar, Value},
 };
 use std::{
     cmp::{Ordering, Reverse},
@@ -1056,9 +1056,10 @@ pub fn number_note(node: &NodeRef) -> Option<&'static str> {
 ///
 /// A tuple reads its elements' types, as in `tuple (u8, f32)`. An integer
 /// takes the first of `u8`, `u16`, `u32`, and `u64` that holds it, or of the
-/// signed types for a negative one. A float takes `f32` when an `f32` prints
-/// with the same digits, and else `f64`. A bool and a string take `bool` and
-/// `String`, and any other element reads `_`.
+/// signed types for a negative one. A number with a fraction or an exponent
+/// takes `f32` when an `f32` prints with the same digits, and else `f64`. A
+/// bool and a string take `bool` and `String`, and any other element reads
+/// `_`, an integer past 64 bits among them.
 ///
 /// The fields or values of a named struct or variant read no note, since the
 /// note on its name covers them. A node of a document read from any other
@@ -1784,11 +1785,15 @@ fn element_types(tuple: &NodeRef) -> String {
 }
 
 /// The Rust type of `node` as a tuple element, the type of its number, its
-/// bool, or its string, and `_` for any other value.
+/// bool, or its string, and `_` for any other value, an integer past 64 bits
+/// among them.
 fn scalar_type(node: &NodeRef) -> &'static str {
     match node.scalar() {
         Some(Scalar::Int(value)) => int_type(value),
         Some(Scalar::Float(value)) => float_type(value),
+        Some(Scalar::Decimal(value)) if value.scale() > 0 => {
+            float_type(value::nearest_double(value))
+        },
         Some(Scalar::Bool(_)) => "bool",
         Some(Scalar::Str(_)) => "String",
         _ => "_",
@@ -2303,7 +2308,7 @@ mod tests {
         let orders = columns(&json_rows(ORDERS));
         let qty = columns(&csv_rows(SALES)).remove(4);
         let mixed = columns(&json_rows(
-            r#"[{"n": null, "x": 1, "v": 1}, {"x": 1.5, "v": null}, {"v": null}]"#,
+            r#"[{"n": null, "x": 1, "v": 1}, {"x": 1.5e0, "v": null}, {"v": null}]"#,
         ));
 
         assert_eq!(
@@ -2320,7 +2325,7 @@ mod tests {
                 "customer.tier: string 3, missing 0 | string mixed=false numeric=false",
                 "items: list 3, missing 0 | list mixed=false numeric=false",
                 "coupon: null 1, string 1, missing 1 | string mixed=false numeric=false",
-                "total: float 2, string 1, missing 0 | float mixed=true numeric=true",
+                "total: decimal 2, string 1, missing 0 | decimal mixed=true numeric=true",
                 "qty: int 10, missing 0 | int mixed=false numeric=true",
                 "n: null 1, missing 2 | null mixed=false numeric=false",
                 "x: int 1, float 1, missing 1 | int mixed=true numeric=true",
@@ -2899,8 +2904,8 @@ mod tests {
     }
 
     /// `None` reads `Option` and `()` itself, a list its count with its
-    /// thousands grouped, an int the first type that holds it, a float `f64`
-    /// where an `f32` would print other digits, and a unit variant and a
+    /// thousands grouped, an int the first type that holds it, a fraction
+    /// `f64` where an `f32` would print other digits, and a unit variant and a
     /// struct with no name nothing.
     #[test]
     fn ron_rows_read_options_units_lists_and_widths() {
@@ -3144,13 +3149,14 @@ mod tests {
 
     /// A key some rows lack notes how many hold it, and a value of another type
     /// than its column's usual one notes both types, with counts grouped by
-    /// thousands. A null and an int among floats note no type.
+    /// thousands. A null notes no type, and neither does an int in a column of
+    /// a decimal and a float.
     #[test]
     fn schema_notes_name_partial_keys_and_stray_types() {
         let rows = json_rows(ORDERS);
         let orders = columns(&rows);
         let mixed =
-            json_rows(r#"[{"x": 1.5, "v": "a"}, {"x": 2, "v": null}, {"x": 2.5, "v": "b"}]"#);
+            json_rows(r#"[{"x": 1.5, "v": "a"}, {"x": 2, "v": null}, {"x": 25e-1, "v": "b"}]"#);
         let mixed_columns = columns(&mixed);
         let note = |rows: &[Row], columns: &[Column], row: usize, column: usize| {
             let value = cell(&rows[row], &columns[column]).expect("a present cell");
@@ -3208,11 +3214,12 @@ mod tests {
 
     /// The profile counts a key per Path Column and warns of each column that
     /// some rows lack, though not all, or whose values are of more than one
-    /// type, where nulls count as no type and an int among floats is one type.
+    /// type, where nulls count as no type and the kinds of a number as one.
     #[test]
     fn the_profile_counts_keys_and_warnings() {
         let orders = json_rows(ORDERS);
-        let numbers = json_rows(r#"[{"x": 1, "n": null}, {"x": 1.5, "n": 2}]"#);
+        let numbers =
+            json_rows(r#"[{"x": 1, "n": null}, {"x": 1.5, "n": 2}, {"x": 5e-1, "n": 3}]"#);
         let mut absent = header_columns(&[Arc::from("gone")]);
         (0..2).for_each(|_| absent[0].kinds.add(None));
 
@@ -3560,7 +3567,7 @@ mod tests {
     }
 
     /// The nodes of the board's theme read the notes of their Rust types, and
-    /// a float reads none.
+    /// a plain number reads none.
     #[test]
     fn ron_nodes_read_their_type_notes() {
         assert_eq!(
@@ -3597,8 +3604,8 @@ mod tests {
     fn ron_type_notes_follow_the_values() {
         let text = "(named: Panel(a: 1), drop: Drop(1, 2), some: Some((b: 2)), bare: Some, \
                     none: None, list: [1, 2, 3], ints: (255, 256, 65536, 4294967296, -128, \
-                    -129, -32769, -2147483649), rest: (0.5, 0.123456789, true, 'c', None, \
-                    9223372036854775808))";
+                    -129, -32769, -2147483649), rest: (0.5, 0.123456789, 5e-1, 2., true, 'c', \
+                    None, 9223372036854775808))";
         let at = |path: &str| ron_node(text, path);
         let payload = |path: &str| at(path).payload().expect("a payload");
         let long = format!("[{}]", vec!["1"; 1000].join(", "));
@@ -3629,7 +3636,7 @@ mod tests {
                 Some("Option::None"),
                 Some("list \u{b7} 3"),
                 Some("tuple (u8, u16, u32, u64, i8, i16, i32, i64)"),
-                Some("tuple (f32, f64, bool, String, _, _)"),
+                Some("tuple (f32, f64, f32, f32, bool, String, _, _)"),
                 Some("list \u{b7} 1,000"),
                 None,
             ]
@@ -3677,7 +3684,7 @@ mod tests {
             [
                 r#"{"mixed": [1, "two", null, true]}"#,
                 "[1, null, 2]",
-                "[1, 2.5]"
+                "[1, 2.5, 5e-1]"
             ]
             .map(notes_of),
             [pairs(&[("$.mixed", "mixed types")]), Vec::new(), Vec::new()],

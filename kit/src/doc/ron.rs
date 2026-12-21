@@ -118,9 +118,9 @@ enum End {
 /// Reads `text`, the file `name`, into a document, with a [`Problem`] for
 /// each error and a note for each trailing comma.
 ///
-/// The root is the one record. A number with no fraction, exponent, or float
-/// suffix is an int when it fits an `i64` and else a decimal, and any other
-/// number is a float.
+/// The root is the one record. A number with a float suffix is a float, and
+/// [`json::number_value`] says which other numbers are ints, decimals, and
+/// floats.
 ///
 /// Every text reads. A caller that needs a clean parse checks
 /// [`Doc::error_count`], which counts no note, and one that shows the values
@@ -1196,9 +1196,9 @@ impl<'a> Reader<'a> {
 ///
 /// A sign may lead, and `_`s may separate digits. A hex, octal, or binary
 /// number, and one with an integer suffix such as `u8`, is an integer. A
-/// number with a fraction, an exponent, or a float suffix such as `f32` is a
-/// float, as are `inf` and `NaN`. The value of every other number follows
-/// JSON's rule over its digits.
+/// number with a float suffix such as `f32` is a float, as are `inf` and
+/// `NaN`. The value of every other number follows [`json::number_value`] over
+/// its digits.
 fn number_of(run: &str) -> Option<Scalar<'static>> {
     let (sign, unsigned) = match run.as_bytes().first() {
         Some(b'-') => ("-", &run[1..]),
@@ -1232,15 +1232,16 @@ fn number_of(run: &str) -> Option<Scalar<'static>> {
 
     let (body, suffix) =
         unsigned.split_at(unsigned.find(['i', 'u', 'f']).unwrap_or(unsigned.len()));
-    let fraction = body.contains(['.', 'e', 'E']);
+    let exponent = body.contains(['e', 'E']);
+    let whole = !exponent && !body.contains('.');
     let float_suffix = matches!(suffix, "f32" | "f64");
-    let typed = suffix.is_empty() || float_suffix || (!fraction && INT_SUFFIXES.contains(&suffix));
+    let typed = suffix.is_empty() || float_suffix || (whole && INT_SUFFIXES.contains(&suffix));
     if !typed || !is_decimal(body) {
         return None;
     }
     let mut digits = format!("{sign}{}", body.replace('_', ""));
-    if float_suffix && !fraction {
-        digits.push_str(".0");
+    if float_suffix && !exponent {
+        digits.push_str("e0");
     }
     Some(json::number_value(&digits))
 }
@@ -1302,6 +1303,7 @@ mod tests {
         fixtures::THEME_RON,
         value::{Kind, Scalar, Value},
     };
+    use rust_decimal::Decimal;
     use std::{ops::Range, sync::Arc};
 
     /// A problem as its kind, its message, and its fix's label and safety.
@@ -1438,7 +1440,10 @@ mod tests {
             (gutter.form(), Value::from(gutter).to_string()),
             (Form::Tuple, "[3, 3]".to_string())
         );
-        assert_eq!(node(&doc, "$.dim").scalar(), Some(Scalar::Float(0.36)));
+        assert_eq!(
+            node(&doc, "$.dim").scalar(),
+            Some(Scalar::Decimal(Decimal::new(36, 2)))
+        );
         let banner = node(&doc, "$.banner");
         assert_eq!(
             (banner.form(), banner.scalar()),
@@ -1496,8 +1501,8 @@ mod tests {
     #[test]
     fn ron_numbers_read_their_spellings() {
         let doc = read(
-            "[0xFF, 1_000, -3, 2u8, 1.5e3, +5, 0b101, 0o17, -0x1_0, .5, 2., 1f32, 1e5f64, 007, \
-             0xABf32, -inf]",
+            "[0xFF, 1_000, -3, 2u8, 1.5e3, +5, 0b101, 0o17, -0x1_0, .5, 2., 1f32, 1.5f32, 1e5f64, \
+             007, 0xABf32, -inf]",
         );
         let elements = doc.root().children();
         let numbers: Vec<_> = elements
@@ -1516,9 +1521,10 @@ mod tests {
                 (Some(Scalar::Int(5)), true),
                 (Some(Scalar::Int(15)), true),
                 (Some(Scalar::Int(-16)), true),
-                (Some(Scalar::Float(0.5)), true),
-                (Some(Scalar::Float(2.0)), true),
+                (Some(Scalar::Decimal(Decimal::new(5, 1))), true),
+                (Some(Scalar::Decimal(Decimal::new(20, 1))), true),
                 (Some(Scalar::Float(1.0)), true),
+                (Some(Scalar::Float(1.5)), true),
                 (Some(Scalar::Float(100_000.0)), true),
                 (Some(Scalar::Int(7)), true),
                 (Some(Scalar::Int(0xABF32)), true),
@@ -1527,7 +1533,7 @@ mod tests {
         );
         assert_eq!(doc.problems(), []);
 
-        let bad = read("[1..5, 0x, 1.5u8, 1e, 0b2, 1u7, -, 0x_1, 0x1u7, .]");
+        let bad = read("[1..5, 0x, 1.5u8, 1e5u8, 1e, 0b2, 1u7, -, 0x_1, 0x1u7, .]");
         let read_as: Vec<_> = bad
             .root()
             .children()
@@ -1536,7 +1542,7 @@ mod tests {
             .collect();
         assert_eq!(
             (kinds(&bad), read_as),
-            (vec![ProblemKind::UnexpectedText; 10], vec![Kind::Null; 10])
+            (vec![ProblemKind::UnexpectedText; 11], vec![Kind::Null; 11])
         );
     }
 

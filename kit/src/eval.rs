@@ -1416,7 +1416,7 @@ mod tests {
             (
                 0,
                 "total < \"a\"",
-                "undetermined total is a float, not a string at $[0].total",
+                "undetermined total is a decimal, not a string at $[0].total",
             ),
             (
                 1,
@@ -1697,7 +1697,7 @@ mod tests {
             [
                 "string $[0]",
                 "string $[0].customer.tier",
-                "string float",
+                "string decimal",
                 "int 0",
                 "int 2",
                 "string customer",
@@ -1943,7 +1943,7 @@ mod tests {
             [
                 "total is a string",
                 "string and int do not compare",
-                "total is a float",
+                "total is a decimal",
                 "status is a string",
                 "string does not negate",
                 "order_id is an int",
