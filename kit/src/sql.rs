@@ -628,19 +628,38 @@ impl Select {
     }
 
     /// The cells of a `select` or a `derive` of `fields`, or `None` when a
-    /// field is no path the statement resolves.
+    /// field is neither a path the statement resolves nor a record of such
+    /// fields.
     ///
     /// Every field reads the cells as they stand before the step, as each of
     /// Kit's fields reads the step's input row. A field may keep a whole
     /// record, such as a side of a join.
+    ///
+    /// A record with a field that a row may miss is refused. Kit leaves such a
+    /// field out of the record, while a [`Cell::Record`] holds every field in
+    /// every row.
     fn cells_of(&self, fields: &[Field]) -> Option<Cells> {
         fields
             .iter()
             .map(|field| {
-                let Expr::Path(path) = &field.expr else {
-                    return None;
+                let cell = match &field.expr {
+                    Expr::Path(path) => self.cell(path)?,
+                    Expr::Record(inner) | Expr::Nested(inner) => {
+                        let cells = self.cells_of(inner)?;
+                        let missable = cells.iter().any(
+                            |(_, cell)| matches!(cell, Cell::Value(leaf) if leaf.present.is_some()),
+                        );
+                        // FIXME: A `select` of a field of a STRUCT column, such as `who.tier`,
+                        // runs natively over whole rows, where a statement could read the
+                        // field alone.
+                        if missable {
+                            return None;
+                        }
+                        Cell::Record(cells)
+                    },
+                    _ => return None,
                 };
-                Some((Arc::clone(&field.name), self.cell(path)?))
+                Some((Arc::clone(&field.name), cell))
             })
             .collect()
     }
@@ -2013,6 +2032,73 @@ mod tests {
         );
     }
 
+    /// A record of fields that every row holds gives its values in its place,
+    /// and the steps after it read them through the record. A record that a
+    /// select keeps around its paths compiles alike.
+    #[test]
+    fn a_record_of_fields_projects_as_a_nested_record() {
+        assert_eq!(
+            compiled("select {r = {qty}}"),
+            (1, format!("SELECT t0.\"qty\" AS c0 {FROM_T}"))
+        );
+
+        let read = "SELECT t0.\"qty\" AS c0, t0.\"units\" AS c1, t0.\"name\" AS c2";
+        assert_eq!(
+            [
+                "select {r = {qty, u = {units}}, name} | sort {r.u.units}",
+                "select {r = {}, name}",
+            ]
+            .map(|query| (compiled(query), shape_of(query))),
+            [
+                (
+                    (
+                        2,
+                        format!("{read} {FROM_T} ORDER BY t0.\"units\" ASC NULLS LAST, t0.rowid")
+                    ),
+                    record(&[
+                        (
+                            "r",
+                            record(&[
+                                ("qty", Shape::Column(0)),
+                                ("u", record(&[("units", Shape::Column(1))])),
+                            ])
+                        ),
+                        ("name", Shape::Column(2)),
+                    ]),
+                ),
+                (
+                    (1, format!("SELECT t0.\"name\" AS c0 {FROM_T}")),
+                    record(&[("r", record(&[])), ("name", Shape::Column(0))]),
+                ),
+            ],
+        );
+
+        let joined = compile(
+            &sales(),
+            &steps(
+                "join r = reps (==id) | select {r.team, left.id, r.lead} | filter r.lead == \"a\"",
+            ),
+        );
+        assert_eq!(
+            (joined.steps, joined.sql, joined.shape),
+            (
+                3,
+                format!(
+                    "SELECT t1.\"team\" AS c0, t1.\"lead\" AS c1, t0.\"id\" AS c2 \
+                     {SALES_JOIN_REPS} t0.\"id\" = t1.\"id\" WHERE (t1.\"lead\" COLLATE \"C\" IS \
+                     NOT DISTINCT FROM 'a') {PAIRED}"
+                ),
+                record(&[
+                    (
+                        "r",
+                        record(&[("team", Shape::Column(0)), ("lead", Shape::Column(1))])
+                    ),
+                    ("left", record(&[("id", Shape::Column(2))])),
+                ]),
+            ),
+        );
+    }
+
     /// Each guarded field's test follows every value item, in the order of
     /// the fields.
     #[test]
@@ -2162,7 +2248,9 @@ mod tests {
             "select {one = 1}",
             "select {neg = -qty}",
             "derive {big = qty > 3}",
-            "select {r = {qty}}",
+            "select {r = {s.tier}}",
+            "select {s.tier}",
+            "select {qty, s.inner.x}",
             "select {l = [qty]}",
             "select {r = this}",
             "select {n = s.nope}",

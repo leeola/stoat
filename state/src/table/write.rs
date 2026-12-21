@@ -598,11 +598,9 @@ fn file_text(
 /// The fields the written columns start from before the rows add theirs, so
 /// a result of no row still writes its columns.
 ///
-/// A column's name is Kit text, such as `customer.tier` or `` `unit price` ``,
-/// so a shown column gives the outermost field of its path. A hidden column
-/// keeps only its name. Rows carry their hidden fields, so the names count
-/// only when no row came, and then each is a lone field of the run's header,
-/// whose name loses its backticks here.
+/// A Path Column such as `customer.tier` gives its outermost field, since a
+/// written row holds each field whole. A hidden column keeps only its name.
+/// Rows carry their hidden fields, so the names count only when no row came.
 fn seed_fields(table: &TableState) -> Vec<Arc<str>> {
     let hidden: &[String] = match table.result.rows.is_empty() {
         true => &table.hidden,
@@ -613,14 +611,20 @@ fn seed_fields(table: &TableState) -> Vec<Arc<str>> {
         .columns
         .iter()
         .filter_map(|column| column.path.first().cloned());
-    let hidden = hidden.iter().map(|name| {
-        let field = name
-            .strip_prefix('`')
-            .and_then(|name| name.strip_suffix('`'))
-            .unwrap_or(name);
-        Arc::from(field)
-    });
+    let hidden = hidden.iter().map(|name| Arc::from(outermost(name)));
     shown.chain(hidden).collect()
+}
+
+/// The outermost field of the column `name`, which is Kit text that puts some
+/// keys in backticks, such as `` `unit price`.low ``.
+fn outermost(name: &str) -> &str {
+    let Some(quoted) = name.strip_prefix('`') else {
+        return name.split_once('.').map_or(name, |(field, _)| field);
+    };
+    match quoted.split_once("`.") {
+        Some((field, _)) => field,
+        None => quoted.strip_suffix('`').unwrap_or(quoted),
+    }
 }
 
 /// Take out of `ws`'s tables each write whose job has ended, with how it

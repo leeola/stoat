@@ -8605,7 +8605,7 @@ fn an_apply_reruns_the_other_tables_over_the_database() {
 
 /// Each field of the result writes one column under its own name, also a name
 /// Kit puts in backticks. A hidden column of a result with no row writes one
-/// too, after the shown ones.
+/// too, after the shown ones, and a Path Column writes its outermost field.
 #[test]
 fn apply_writes_each_field_under_its_own_name() {
     let written = |query: &str, hidden: &[&str]| {
@@ -8634,8 +8634,16 @@ fn apply_writes_each_field_under_its_own_name() {
         [
             written("into out", &[]),
             written("filter qty > 5 | into out", &["`unit price`"]),
+            written(
+                "filter qty > 5 | select {sku, `odd key`.b, a.c, a.d} | into out",
+                &["`odd key`.b", "a.c", "a.d"],
+            ),
         ],
-        [["sku", "unit price", "qty"], ["sku", "qty", "unit price"]],
+        [
+            ["sku", "unit price", "qty"],
+            ["sku", "qty", "unit price"],
+            ["sku", "odd key", "a"],
+        ],
     );
 }
 

@@ -430,11 +430,14 @@ impl<'a> Frame<'a> {
                     .map(|element| self.value(element).unwrap_or(Value::Null))
                     .collect(),
             )),
-            Expr::Record(fields) => {
-                let fields = fields
+            Expr::Record(fields) | Expr::Nested(fields) => {
+                let fields: Vec<_> = fields
                     .iter()
                     .filter_map(|field| Some((Arc::clone(&field.name), self.value(&field.expr)?)))
                     .collect();
+                if fields.is_empty() && matches!(expr, Expr::Nested(_)) {
+                    return None;
+                }
                 Some(Value::Record(Arc::new(Record::new(fields))))
             },
             Expr::Format(parts) => Some(self.format(parts)),

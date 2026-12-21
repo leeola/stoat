@@ -876,6 +876,7 @@ fn each_pushed_projection_agrees_with_the_native_engine() {
     for query in [
         "select {id, place = region, qty}",
         "select {}",
+        "select {r = {qty, u = {units}}, id} | filter r.qty > 1 | sort {-r.u.units}",
         "derive {area = region}",
         "derive {qty = units}",
         "select {region} | filter region == \"west\"",
@@ -903,7 +904,8 @@ fn each_pushed_projection_agrees_with_the_native_engine() {
 
 /// A field of a NULL STRUCT is missing from its record, while a NULL field
 /// of a STRUCT is a null. Where the field is missing, a name it shares with a
-/// column reads the column, so a step that reads the name stays native.
+/// column reads the column, so a step that reads the name stays native. So
+/// does a select that keeps the STRUCT around its field.
 #[test]
 fn struct_projections_agree() {
     let pushed = |query: &str| {
@@ -918,6 +920,7 @@ fn struct_projections_agree() {
         assert_eq!(pushed(query), (query.split(" | ").count(), true), "{query}");
     }
     assert_eq!(pushed("derive {id = who.pts} | filter id == 2"), (1, false));
+    assert_eq!(pushed("select {id, who.tier}"), (0, false));
 
     let people = Tables::new([("people", relation(&database(PEOPLE), "people"))]);
     assert_eq!(
@@ -1121,6 +1124,10 @@ fn each_pushed_join_agrees_with_the_native_engine() {
         ),
         (
             "join r = reps (qty == r.id) | select {id, team = r.team, lead = r.lead}",
+            2,
+        ),
+        (
+            "join r = reps (qty == r.id) | select {id, r.team, r.lead}",
             2,
         ),
         (

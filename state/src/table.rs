@@ -6514,7 +6514,7 @@ mod tests {
             origin: None,
             depth: None,
         }];
-        let columns = shape::header_columns(&[Arc::from("c")]);
+        let columns = shape::header_columns(&[vec![Arc::from("c")]]);
 
         assert_eq!(
             [true, false].map(|previews| column_widths(&columns, &rows, &[], &[None], previews)),
@@ -6973,10 +6973,11 @@ mod tests {
 
     /// A run that keeps no rows sends the columns its rows would have had
     /// before its end, the header through the query's steps, and a source with
-    /// no header sends none.
+    /// no header sends none. A nested path heads its Path Column.
     #[test]
     fn a_run_that_keeps_no_rows_sends_its_header() {
         let kept = "filter qty > 100\nselect {qty, n = qty}";
+        let nested = "select {id, customer.tier, items, customer.name}";
 
         assert_eq!(
             [
@@ -6984,12 +6985,19 @@ mod tests {
                 sent(job(SALES, SourceFormat::Csv, "filter qty > 100"), false),
                 sent(job(SALES, SourceFormat::Csv, kept), false),
                 sent(job("[]", SourceFormat::Json, ""), false),
+                sent(job("[]", SourceFormat::Json, nested), false),
             ],
             [
                 vec!["loaded 0", "planned raw", "header order_id qty", "done 0"],
                 vec!["loaded 2", "planned raw", "header order_id qty", "done 0"],
                 vec!["loaded 2", "planned raw", "header qty n", "done 0"],
                 vec!["loaded 0", "planned raw", "header ", "done 0"],
+                vec![
+                    "loaded 0",
+                    "planned raw",
+                    "header id customer.tier customer.name items",
+                    "done 0",
+                ],
             ],
         );
     }

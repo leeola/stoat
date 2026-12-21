@@ -1243,7 +1243,8 @@ fn aggregate(rows: impl Iterator<Item = Row>, fields: &[Field], notes: &mut Step
 fn folded<'e>(expr: &'e Expr, fold: &mut impl FnMut(Builtin, &'e Expr) -> Value) -> Expr {
     match expr {
         Expr::Aggregate { func, arg } => Expr::Const(fold(*func, arg)),
-        Expr::Const(_) | Expr::Path(_) => expr.clone(),
+        // Only a `select` holds a nested record, and a `select` folds nothing.
+        Expr::Const(_) | Expr::Path(_) | Expr::Nested(_) => expr.clone(),
         Expr::Call { func, args } => Expr::Call {
             func: *func,
             args: args.iter().map(|arg| folded(arg, fold)).collect(),
@@ -1915,14 +1916,50 @@ mod tests {
             found,
             [
                 [
-                    "$[0] {order_id = 10241, customer.tier = gold, n = 2}",
-                    "$[1] {order_id = 10242, customer.tier = silver, n = 2}",
-                    "$[2] {order_id = 10243, customer.tier = gold, n = 1}",
+                    "$[0] {order_id = 10241, customer = {tier = gold}, n = 2}",
+                    "$[1] {order_id = 10242, customer = {tier = silver}, n = 2}",
+                    "$[2] {order_id = 10243, customer = {tier = gold}, n = 1}",
                 ],
                 [
-                    "$[0] {order_id = 10241, customer.tier = gold}",
-                    "$[1] {order_id = 10242, customer.tier = silver}",
-                    "$[2] {order_id = 10243, customer.tier = gold}",
+                    "$[0] {order_id = 10241, customer = {tier = gold}}",
+                    "$[1] {order_id = 10242, customer = {tier = silver}}",
+                    "$[2] {order_id = 10243, customer = {tier = gold}}",
+                ],
+            ],
+        );
+    }
+
+    /// The paths through one record share it at the place of the first, the
+    /// source's alias stands in none of them, and later steps read the fields
+    /// by their paths. A row with none of the fields has no such record, where
+    /// a record that the query writes is empty.
+    #[test]
+    fn a_select_keeps_the_records_its_paths_read_through() {
+        let doc = json_doc(
+            r#"[{"id": 1, "who": {"name": "Ada", "at": {"zip": 9}}}, {"id": 2, "who": 5}, {"id": 3}]"#,
+        );
+        let found = [
+            "select {who.name, id, who.at.zip}",
+            "from o = orders\nselect {o.id, o.who.name}\nsort {-o.id}\nfilter exists o.who.name",
+            "select {who.at.zip, z = {who.nope}, this.who.name}\nfilter who.at.zip == 9",
+            "select {who.name, r = {n = who.name}}",
+        ]
+        .map(|text| shown(&ran(text, Arc::clone(&doc)).0));
+
+        assert_eq!(
+            found,
+            [
+                vec![
+                    "$[0] {who = {name = Ada, at = {zip = 9}}, id = 1}",
+                    "$[1] {id = 2}",
+                    "$[2] {id = 3}",
+                ],
+                vec!["$[0] {id = 1, who = {name = Ada}}"],
+                vec!["$[0] {who = {at = {zip = 9}, name = Ada}, z = {}}"],
+                vec![
+                    "$[0] {who = {name = Ada}, r = {n = Ada}}",
+                    "$[1] {r = {}}",
+                    "$[2] {r = {}}",
                 ],
             ],
         );
@@ -2180,19 +2217,19 @@ mod tests {
             .map(|(rows, _)| shown(&rows)),
             [
                 vec![
-                    "$[0] {order_id = 10241, items.sku = mug, items.qty = 2, customer.name = Ada}",
-                    "$[0] {order_id = 10241, items.sku = tee, items.qty = 1, customer.name = Ada}",
-                    "$[1] {order_id = 10242, items.sku = lamp, items.qty = 2, customer.name = Lin}",
-                    "$[2] {order_id = 10243, items.sku = mat, items.qty = 1, customer.name = Kai}",
-                    "$[2] {order_id = 10243, items.sku = pen, items.qty = 4, customer.name = Kai}",
-                    "$[2] {order_id = 10243, items.sku = mug, items.qty = 1, customer.name = Kai}",
+                    "$[0] {order_id = 10241, items = {sku = mug, qty = 2}, customer = {name = Ada}}",
+                    "$[0] {order_id = 10241, items = {sku = tee, qty = 1}, customer = {name = Ada}}",
+                    "$[1] {order_id = 10242, items = {sku = lamp, qty = 2}, customer = {name = Lin}}",
+                    "$[2] {order_id = 10243, items = {sku = mat, qty = 1}, customer = {name = Kai}}",
+                    "$[2] {order_id = 10243, items = {sku = pen, qty = 4}, customer = {name = Kai}}",
+                    "$[2] {order_id = 10243, items = {sku = mug, qty = 1}, customer = {name = Kai}}",
                 ],
                 vec![
                     "$[0] {id = 1, order = {no = 7, lines = 1}}",
                     "$[0] {id = 1, order = {no = 7, lines = 2}}",
                 ],
                 vec!["$[0] {t = [9], t = 1}", "$[0] {t = [9], t = 2}"],
-                vec!["$.jobs.test {@depth = 2, steps.meta.timeout = 5}"],
+                vec!["$.jobs.test {@depth = 2, steps = {meta = {timeout = 5}}}"],
             ],
         );
     }
@@ -2572,21 +2609,21 @@ mod tests {
             found,
             [
                 vec![
-                    "- {s.order_id = 10241, r.team = north}",
-                    "- {s.order_id = 10242, r.team = west}",
-                    "- {s.order_id = 10243, r.team = south}",
-                    "- {s.order_id = 10244, r.team = north}",
-                    "- {s.order_id = 10245, r.team = west}",
-                    "- {s.order_id = 10246, r.team = west}",
-                    "- {s.order_id = 10247, r.team = north}",
-                    "- {s.order_id = 10248, r.team = north}",
-                    "- {s.order_id = 10249, r.team = west}",
-                    "- {s.order_id = 10250, r.team = south}",
+                    "- {s = {order_id = 10241}, r = {team = north}}",
+                    "- {s = {order_id = 10242}, r = {team = west}}",
+                    "- {s = {order_id = 10243}, r = {team = south}}",
+                    "- {s = {order_id = 10244}, r = {team = north}}",
+                    "- {s = {order_id = 10245}, r = {team = west}}",
+                    "- {s = {order_id = 10246}, r = {team = west}}",
+                    "- {s = {order_id = 10247}, r = {team = north}}",
+                    "- {s = {order_id = 10248}, r = {team = north}}",
+                    "- {s = {order_id = 10249}, r = {team = west}}",
+                    "- {s = {order_id = 10250}, r = {team = south}}",
                 ],
                 vec![
-                    "- {s.order_id = 10242, r.team = west}",
-                    "- {s.order_id = 10243, r.team = south}",
-                    "- {s.order_id = 10246, r.team = west}",
+                    "- {s = {order_id = 10242}, r = {team = west}}",
+                    "- {s = {order_id = 10243}, r = {team = south}}",
+                    "- {s = {order_id = 10246}, r = {team = west}}",
                 ],
             ],
         );
@@ -2604,14 +2641,15 @@ mod tests {
             ("reps", csv_doc("name\nada\n")),
         ]);
         let paired = |condition: &str| {
-            let text = format!("from s = sales | join r = reps ({condition}) | select {{s.id}}");
+            let text =
+                format!("from s = sales | join r = reps ({condition}) | select {{id = s.id}}");
             let (rows, summary) = ran_in(&text, &docs);
             let notes: Vec<(String, u64)> = summary
                 .notes
                 .into_iter()
                 .map(|note| (note.text, note.count))
                 .collect();
-            (column(&rows, "s.id"), notes)
+            (column(&rows, "id"), notes)
         };
 
         let stray = vec![("s.qty is a string".to_string(), 1)];
@@ -2632,10 +2670,10 @@ mod tests {
             ("sales", csv_doc(SALES)),
             ("reps", csv_doc(&REPS.replacen("id,", "rep,", 1))),
         ]);
-        let text = "from sales | join reps (==rep) | select {sales.order_id, reps.name}";
+        let text = "from sales | join reps (==rep) | select {sales.order_id, name = reps.name}";
 
         assert_eq!(
-            column(&ran_in(text, &docs).0, "reps.name"),
+            column(&ran_in(text, &docs).0, "name"),
             [
                 "Ada", "Rue", "Mo", "Ada", "Sol", "Rue", "Ada", "Lin", "Rue", "Kai"
             ],
@@ -2686,9 +2724,9 @@ mod tests {
         assert_eq!(
             shown(&ran_in(text, &docs).0),
             [
-                "- {s.order_id = 10248}",
-                "- {s.order_id = 10249}",
-                "- {s.order_id = 10250}",
+                "- {s = {order_id = 10248}}",
+                "- {s = {order_id = 10249}}",
+                "- {s = {order_id = 10250}}",
             ],
         );
     }
@@ -2752,7 +2790,7 @@ mod tests {
             shown(&ran_in(&text, &docs).0)
         });
 
-        assert_eq!(found, [["- {s.order_id = 10248}"]; 3]);
+        assert_eq!(found, [["- {s = {order_id = 10248}}"]; 3]);
     }
 
     /// A condition that is no equality of keys runs on every pair, over the
@@ -2769,10 +2807,10 @@ mod tests {
             shown(&ran_in(&text, &sales_and_reps()).0)
         });
         let pairs = [
-            "- {s.order_id = 10246, r.id = rue}",
-            "- {s.order_id = 10246, r.id = sol}",
-            "- {s.order_id = 10250, r.id = rue}",
-            "- {s.order_id = 10250, r.id = sol}",
+            "- {s = {order_id = 10246}, r = {id = rue}}",
+            "- {s = {order_id = 10246}, r = {id = sol}}",
+            "- {s = {order_id = 10250}, r = {id = rue}}",
+            "- {s = {order_id = 10250}, r = {id = sol}}",
         ];
 
         assert_eq!(found, [pairs, pairs]);
@@ -3809,7 +3847,10 @@ mod tests {
             [
                 vec![READ_T],
                 vec!["rows 2", "done 2 of 3"],
-                vec!["- {s.qty = 5, t.name = b}", "- {s.qty = 7, t.name = a}"],
+                vec![
+                    "- {s = {qty = 5}, t = {name = b}}",
+                    "- {s = {qty = 7}, t = {name = a}}",
+                ],
             ],
         );
     }

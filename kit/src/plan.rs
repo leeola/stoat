@@ -10,6 +10,7 @@
 use crate::syntax::parser;
 use crate::{
     diag::{Code, Diagnostic, Severity},
+    doc::json::MAX_DEPTH,
     edit::TextEdit,
     eval, shape,
     source::{Catalog, Relation, SourceError, SourceName, SourceOption},
@@ -70,21 +71,24 @@ impl Debug for PlanSource {
 }
 
 impl Plan {
-    /// The fields each row of the plan's result holds, for a relation whose
-    /// rows each hold `source`.
+    /// The columns of the plan's result, each as the path that a Path Column
+    /// heads, for a relation whose rows each hold the fields `source`.
     ///
     /// A `select` or an `aggregate` keeps its own fields, and a `derive` adds
-    /// its own after the row's. A `group` gives its keys, then the fields its
-    /// steps give, less those named as keys. An `at` keeps none, since its
-    /// rows are what its path reaches, which `source` does not describe. Every
-    /// other step keeps a row's fields as they are, and a query nested as the
-    /// plan's source gives its fields first. A result that keeps no rows still
-    /// has these as its columns.
-    pub fn fields(&self, source: &[Arc<str>]) -> Vec<Arc<str>> {
-        match &self.source {
-            PlanSource::Plan(inner) => fields_after(&self.steps, &inner.fields(source)),
-            PlanSource::Relation(_) => fields_after(&self.steps, source),
-        }
+    /// its own after the row's. A field that holds a record the query makes
+    /// gives a column for each field of that record. A `group` gives its keys,
+    /// then the fields its steps give, less those named as keys. An `at` keeps
+    /// none, since its rows are what its path reaches, which `source` does not
+    /// describe. Every other step keeps a row's fields as they are, and a query
+    /// nested as the plan's source gives its fields first.
+    ///
+    /// A result that keeps no rows still has these as its columns.
+    pub fn fields(&self, source: &[Arc<str>]) -> Vec<Vec<Arc<str>>> {
+        let read = match &self.source {
+            PlanSource::Plan(inner) => inner.fields(source),
+            PlanSource::Relation(_) => source.iter().map(|name| vec![Arc::clone(name)]).collect(),
+        };
+        fields_after(&self.steps, read)
     }
 
     /// Whether each row of the plan's result maps to one record of its source.
@@ -352,7 +356,15 @@ pub enum Expr {
         high: Box<Expr>,
     },
     List(Vec<Expr>),
+    /// A record the query writes, which is empty where all of its fields are
+    /// missing.
     Record(Vec<Field>),
+    /// The record that a `select` keeps around the fields it reads through one,
+    /// as `customer` stands around the `tier` of `customer.tier`.
+    ///
+    /// It is missing where all of its fields are, so a row with no customer
+    /// gains none.
+    Nested(Vec<Field>),
     /// An f-string's parts in order, a run of its text as a string constant.
     Format(Vec<Expr>),
 }
@@ -722,11 +734,7 @@ impl Lowerer {
                 Op::Sort(tuple.items.iter().map(|item| self.sort_key(item)).collect())
             },
             StepKind::Take(expr) => self.take(expr, step.span),
-            StepKind::Select(tuple) => {
-                let fields = self.fields(&tuple.items);
-                self.distinct_names(named(&tuple.items, &fields));
-                Op::Select(fields)
-            },
+            StepKind::Select(tuple) => Op::Select(self.selected(&tuple.items)),
             StepKind::Derive(tuple) => Op::Derive(self.fields(&tuple.items)),
             StepKind::Flatten(path) => self.flatten(path),
             StepKind::Group { by, pipeline } => self.group(&by.items, pipeline, catalog),
@@ -1147,6 +1155,52 @@ impl Lowerer {
         Op::Take { skip, count }
     }
 
+    /// The fields of a `select` of `items`, where a path of plain names keeps
+    /// the records it reads through, so `customer.tier` gives a `customer` that
+    /// holds `tier`.
+    ///
+    /// The paths through one record share it, at the place of the first. An
+    /// item is refused when it gives a field that an earlier one gives, or one
+    /// inside such a field, or the record around one.
+    ///
+    /// A path of more names than a document nests values is refused too, since
+    /// the record it makes could overflow the stack of the thread reading it.
+    fn selected(&mut self, items: &[Item]) -> Vec<Field> {
+        let (paths, exprs): (Vec<_>, Vec<_>) = items
+            .iter()
+            .map(|item| {
+                let expr = self.expr(&item.value);
+                (selected_path(item, &expr), expr)
+            })
+            .unzip();
+
+        let mut fields = Vec::new();
+        let mut leaves: HashMap<&[Arc<str>], &Item> = HashMap::new();
+        let mut records: HashMap<&[Arc<str>], &Item> = HashMap::new();
+        for ((item, path), expr) in items.iter().zip(&paths).zip(exprs) {
+            if path.len() > MAX_DEPTH {
+                self.error(Code::Syntax, item.span, "this path nests too deeply");
+                continue;
+            }
+
+            let collision = (1..=path.len())
+                .map(|names| &path[..names])
+                .find_map(|field| Some((field, *leaves.get(field)?)))
+                .or_else(|| Some((&path[..], *records.get(&path[..])?)));
+            if let Some((field, earlier)) = collision {
+                self.name_collision(&field.join("."), earlier, item);
+                continue;
+            }
+
+            for names in 1..path.len() {
+                records.entry(&path[..names]).or_insert(item);
+            }
+            leaves.insert(path, item);
+            nest(&mut fields, path, expr);
+        }
+        fields
+    }
+
     /// The fields of `items`, each with the name that [`field_name`] gives it.
     fn fields(&mut self, items: &[Item]) -> Vec<Field> {
         items
@@ -1509,31 +1563,38 @@ impl Lowerer {
     /// A record reads one value under a name, so the other of the two fields
     /// would be lost. A `derive` is not checked, since its field replaces the
     /// record's field of that name by design.
-    ///
-    /// An item is reported once, though a `group` checks the fields of its
-    /// `aggregate` a second time beside its keys.
     fn distinct_names<'a>(&mut self, named: impl IntoIterator<Item = (&'a str, &'a Item)>) {
         let mut first: HashMap<&str, &Item> = HashMap::new();
         for (name, item) in named {
-            let Some(earlier) = first.get(name) else {
-                first.insert(name, item);
-                continue;
-            };
-
-            let reported = self.diagnostics.iter().any(|diagnostic| {
-                diagnostic.code == Code::NameCollision && diagnostic.span == item.span
-            });
-            if !reported {
-                self.error(
-                    Code::NameCollision,
-                    item.span,
-                    format!(
-                        "`{earlier}` and `{item}` both give the field `{name}` \u{b7} rename one \
-                         with `name = ...`"
-                    ),
-                );
+            match first.get(name) {
+                Some(earlier) => self.name_collision(name, earlier, item),
+                None => {
+                    first.insert(name, item);
+                },
             }
         }
+    }
+
+    /// Reports `item` for the field `name`, which the `earlier` item gives too.
+    ///
+    /// An item is reported once, though a `group` checks the fields of its
+    /// `aggregate` a second time beside its keys.
+    fn name_collision(&mut self, name: &str, earlier: &Item, item: &Item) {
+        let reported = self.diagnostics.iter().any(|diagnostic| {
+            diagnostic.code == Code::NameCollision && diagnostic.span == item.span
+        });
+        if reported {
+            return;
+        }
+
+        self.error(
+            Code::NameCollision,
+            item.span,
+            format!(
+                "`{earlier}` and `{item}` both give the field `{name}` \u{b7} rename one with \
+                 `name = ...`"
+            ),
+        );
     }
 }
 
@@ -1574,27 +1635,24 @@ fn named<'a>(items: &'a [Item], fields: &'a [Field]) -> impl Iterator<Item = (&'
     fields.iter().map(|field| &*field.name).zip(items)
 }
 
-/// The fields of each row after `steps`, for rows that each hold `source`.
-fn fields_after(steps: &[PlanStep], source: &[Arc<str>]) -> Vec<Arc<str>> {
-    let names = |fields: &[Field]| -> Vec<Arc<str>> {
-        fields.iter().map(|field| Arc::clone(&field.name)).collect()
-    };
-
-    let mut fields = source.to_vec();
+/// The path of each column of a row after `steps`, for rows whose columns
+/// stand at the paths `source`.
+fn fields_after(steps: &[PlanStep], source: Vec<Vec<Arc<str>>>) -> Vec<Vec<Arc<str>>> {
+    let mut fields = source;
     for step in steps {
         match &step.op {
             Op::At { .. } => fields.clear(),
-            Op::Select(selected) | Op::Aggregate(selected) => fields = names(selected),
+            Op::Select(selected) | Op::Aggregate(selected) => fields = column_paths(selected),
             Op::Join {
                 left, right_name, ..
-            } => fields = vec![Arc::clone(left), Arc::clone(right_name)],
-            Op::Derive(derived) => fields.extend(names(derived)),
+            } => fields = vec![vec![Arc::clone(left)], vec![Arc::clone(right_name)]],
+            Op::Derive(derived) => fields.extend(column_paths(derived)),
             Op::Group { keys, steps } => {
-                let own = fields_after(steps, &fields);
-                fields = names(keys);
+                let own = fields_after(steps, fields);
+                fields = column_paths(keys);
                 fields.extend(
                     own.into_iter()
-                        .filter(|name| !keys.iter().any(|key| key.name == *name)),
+                        .filter(|path| !keys.iter().any(|key| path.first() == Some(&key.name))),
                 );
             },
             Op::Filter(_)
@@ -1607,6 +1665,23 @@ fn fields_after(steps: &[PlanStep], source: &[Arc<str>]) -> Vec<Arc<str>> {
         }
     }
     fields
+}
+
+/// The path of each column that `fields` give, where a record that has fields
+/// gives a column for each of them.
+fn column_paths(fields: &[Field]) -> Vec<Vec<Arc<str>>> {
+    let mut paths = Vec::with_capacity(fields.len());
+    for field in fields {
+        let inner = match &field.expr {
+            Expr::Record(inner) | Expr::Nested(inner) if !inner.is_empty() => column_paths(inner),
+            _ => vec![Vec::new()],
+        };
+        paths.extend(inner.into_iter().map(|mut path| {
+            path.insert(0, Arc::clone(&field.name));
+            path
+        }));
+    }
+    paths
 }
 
 /// Reports each step that stands where its kind cannot run.
@@ -1783,6 +1858,53 @@ fn field_name(item: &Item) -> Arc<str> {
 
     let path = shape::column_path(path);
     lone_key(&path).map_or_else(|| Arc::from(path.to_string()), Arc::from)
+}
+
+/// The names, outermost first, under which a `select` puts the field of `item`,
+/// whose value lowers to `expr`.
+///
+/// An item with no name of its own that reads a path of plain names keeps the
+/// names. Neither `$` nor a source's alias is among them, so under
+/// `from o = orders` the item `o.id` gives `id`. Any other item gives one
+/// field, of the name that [`field_name`] gives it.
+fn selected_path(item: &Item, expr: &Expr) -> Vec<Arc<str>> {
+    let read = match expr {
+        Expr::Path(path) if item.name.is_none() => plain_keys(path),
+        _ => None,
+    };
+    read.filter(|keys| !keys.is_empty())
+        .unwrap_or_else(|| vec![field_name(item)])
+}
+
+/// Adds the value `expr` to `fields` at `path`, inside an [`Expr::Nested`] for
+/// each name before the last.
+///
+/// An earlier path through the same names shares its records. The caller keeps
+/// out a `path` through any other field.
+fn nest(mut fields: &mut Vec<Field>, path: &[Arc<str>], expr: Expr) {
+    let Some((name, records)) = path.split_last() else {
+        return;
+    };
+
+    for record in records {
+        let shared = fields.iter().position(|field| field.name == *record);
+        let at = shared.unwrap_or_else(|| {
+            fields.push(Field {
+                name: Arc::clone(record),
+                expr: Expr::Nested(Vec::new()),
+            });
+            fields.len() - 1
+        });
+        let Expr::Nested(inner) = &mut fields[at].expr else {
+            return;
+        };
+        fields = inner;
+    }
+
+    fields.push(Field {
+        name: Arc::clone(name),
+        expr,
+    });
 }
 
 /// Sets the bound `option` gives an `at` step, or says why it gives none.
@@ -2072,9 +2194,15 @@ fn literal_argument(expr: &ast::Expr) -> Option<String> {
 /// The keys of `path` when it reads down from the row through plain fields
 /// alone, the only path a `set` writes.
 fn written_keys(path: &PathExpr) -> Option<Vec<Arc<str>>> {
-    if !matches!(path.root, Root::Row) {
-        return None;
+    match path.root {
+        Root::Row => plain_keys(path),
+        _ => None,
     }
+}
+
+/// The keys of `path` when it reads through plain fields alone, wherever it
+/// starts.
+fn plain_keys(path: &PathExpr) -> Option<Vec<Arc<str>>> {
     path.segments
         .iter()
         .map(|seg| match &seg.kind {
@@ -2177,7 +2305,10 @@ mod tests {
     use super::{Bounds, Builtin, CastType, Expr, Op, Plan, Root, Seg, SegKind, TableName, plan};
     use crate::{
         diag::{Code, Diagnostic, Fix},
-        doc::csv::{self, CsvOptions},
+        doc::{
+            csv::{self, CsvOptions},
+            json::MAX_DEPTH,
+        },
         edit::TextEdit,
         eval,
         source::{Catalog, DocRelation, Relation, SourceError, SourceName, SourceOption},
@@ -2330,7 +2461,9 @@ mod tests {
                 paths_in(right, found);
             },
             Expr::Match { subject, .. } => paths_in(subject, found),
-            Expr::Record(fields) => fields.iter().for_each(|field| paths_in(&field.expr, found)),
+            Expr::Record(fields) | Expr::Nested(fields) => {
+                fields.iter().for_each(|field| paths_in(&field.expr, found))
+            },
             Expr::Const(_) => {},
         }
     }
@@ -3043,12 +3176,13 @@ mod tests {
             })
             .collect();
 
-        assert_eq!(read, ["true false", "order_id b.c", "x"]);
+        assert_eq!(read, ["true false", "order_id b", "x"]);
     }
 
-    /// Each later item is refused with the first of its name. The keys of a
-    /// group and the fields of the `aggregate` that ends it stand in one
-    /// record, and a `derive` replaces a field of the record.
+    /// Each later item is refused with the first of its name, and so is a path
+    /// through a field that another item gives whole. The keys of a group and
+    /// the fields of the `aggregate` that ends it stand in one record, and a
+    /// `derive` replaces a field of the record.
     #[test]
     fn two_outputs_of_one_name_are_refused() {
         let refusal = |first: &str, later: &str, name: &str| {
@@ -3061,6 +3195,7 @@ mod tests {
             [
                 "select {qty, qty}",
                 "select {a = qty, a = rep, a = id}",
+                "select {a.b.c, a.d, a.b, a.b.c, a}",
                 "group {r.name} (aggregate {name = count this})",
             ]
             .map(refusals),
@@ -3070,12 +3205,21 @@ mod tests {
                     refusal("a = qty", "a = rep", "a"),
                     refusal("a = qty", "a = id", "a"),
                 ],
+                vec![
+                    refusal("a.b.c", "a.b", "a.b"),
+                    refusal("a.b.c", "a.b.c", "a.b.c"),
+                    refusal("a.b.c", "a", "a"),
+                ],
                 vec![refusal("r.name", "name = count this", "name")],
             ],
         );
 
         for (text, later) in [
             ("select {a = qty, a = rep}", "a = rep"),
+            ("select {customer, customer.name}", "customer.name"),
+            ("select {a.b, a.c, this.a}", "this.a"),
+            ("select {a.b, c, a.b.d}", "a.b.d"),
+            ("from s = sales | select {qty, s.qty}", "s.qty"),
             ("aggregate {n = count this, n = sum qty}", "n = sum qty"),
             ("group {r.name, name} (take 1)", "name"),
             ("group {k} (aggregate {k = count this})", "k = count this"),
@@ -3097,9 +3241,28 @@ mod tests {
             "group {r.name, r.team} (take 1)",
             "derive {qty = qty * 2}",
             "select {a = qty, b = qty}",
+            "select {customer.name, customer.tier}",
+            "select {a.b, b, a.c.b, `a.b` = a.b, items[0].b, items[1].b}",
         ] {
             assert_eq!(codes(text), [], "{text}");
         }
+    }
+
+    /// A path that a select nests by has as many names at most as a document
+    /// nests values, while an item with its own name nests nothing.
+    #[test]
+    fn a_select_nests_no_deeper_than_a_document() {
+        let path = |names: usize| vec!["a"; names].join(".");
+        let (deepest, deeper) = (path(MAX_DEPTH), path(MAX_DEPTH + 1));
+
+        assert_eq!(
+            [
+                format!("select {{{deepest}, b = {deeper}}}"),
+                format!("select {{b, {deeper}, c}}"),
+            ]
+            .map(|text| refusals(&text)),
+            [vec![], vec!["E-syntax: this path nests too deeply"]],
+        );
     }
 
     #[test]
@@ -3133,7 +3296,8 @@ mod tests {
     /// A select's fields replace a row's and a derive's follow them, an `at`
     /// leaves none, and every other step keeps them. A nested source gives its
     /// fields first. A field read through `this` has its bare name, and a
-    /// group's key the last name of its path.
+    /// group's key the last name of its path. A record gives a column for each
+    /// of its own fields, and one with none is a column.
     #[test]
     fn a_plan_gives_its_rows_fields() {
         let source: Vec<Arc<str>> = ["a", "b"].map(Arc::from).to_vec();
@@ -3141,7 +3305,7 @@ mod tests {
             let plan = planned(text, &shelf()).expect("the text plans");
             plan.fields(&source)
                 .iter()
-                .map(ToString::to_string)
+                .map(|path| path.join("."))
                 .collect()
         };
 
@@ -3151,7 +3315,10 @@ mod tests {
                 fields("filter qty > 1\nsort {-qty}\ntake 2"),
                 fields("derive {c = qty}"),
                 fields("select {b, n = qty}\nderive {m = n}"),
-                fields("select {`odd key`, `net price` = qty, `odd key`.x}"),
+                fields("select {b, c.d, c.e}"),
+                fields("select {$.meta.version, $.b, c}"),
+                fields("select {`odd key`.x, `net price` = qty, `odd key`.y.z, `odd key`.y.w}"),
+                fields("from s = sales\nselect {s.qty, s.c.d}\nderive {r = {n = qty, t = {}}}"),
                 fields("select {this.a, this.`odd key`, m = this.b}"),
                 fields("at items\nderive {c = qty}"),
                 fields("flatten items"),
@@ -3159,6 +3326,7 @@ mod tests {
                 fields("group {k = a} (aggregate {n = count this})"),
                 fields("group {a} (take 1)"),
                 fields("group {a.x.`odd key`, this.b, m = a.c, a[0]} (take 1)"),
+                fields("group {k = {a, b}} (select {k.c, k.d, m.k})"),
                 fields("from (from grid | select {b})\nderive {c = qty}"),
                 fields("join r = sales (==qty)"),
                 fields("into out"),
@@ -3168,7 +3336,10 @@ mod tests {
                 vec!["a", "b"],
                 vec!["a", "b", "c"],
                 vec!["b", "n", "m"],
-                vec!["odd key", "net price", "`odd key`.x"],
+                vec!["b", "c.d", "c.e"],
+                vec!["meta.version", "b", "c"],
+                vec!["odd key.x", "odd key.y.z", "odd key.y.w", "net price"],
+                vec!["qty", "c.d", "r.n", "r.t"],
                 vec!["a", "odd key", "m"],
                 vec!["c"],
                 vec!["a", "b"],
@@ -3176,6 +3347,7 @@ mod tests {
                 vec!["k", "n"],
                 vec!["a", "b"],
                 vec!["odd key", "b", "m", "a[0]", "a"],
+                vec!["k.a", "k.b", "m.k"],
                 vec!["b", "c"],
                 vec!["left", "r"],
                 vec!["a", "b"],

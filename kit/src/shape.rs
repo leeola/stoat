@@ -16,7 +16,7 @@ use crate::{
 use std::{
     cmp::{Ordering, Reverse},
     collections::{HashMap, HashSet},
-    iter, slice,
+    iter,
     sync::Arc,
 };
 
@@ -689,15 +689,17 @@ pub fn columns_under(rows: &[Row], whole: &[Vec<Arc<str>>]) -> Vec<Column> {
 }
 
 /// The columns of a result that holds no rows, whose rows would each be a
-/// record of `fields`, in the fields' order and with no cell counted.
+/// record with a value at each of `paths`, in the paths' order and with no
+/// cell counted.
 ///
-/// Each column takes the name [`columns`] gives a field of a row, and a field
-/// that repeats an earlier one adds no column, as a repeated field of a row
-/// adds none there.
-pub fn header_columns(fields: &[Arc<str>]) -> Vec<Column> {
+/// Each column stands where [`columns`] puts it for such a row and takes the
+/// name it gives. So a path that repeats an earlier one adds no column, and one
+/// of more names than a record spreads over gives the column of the record it
+/// passes through there.
+pub fn header_columns(paths: &[Vec<Arc<str>>]) -> Vec<Column> {
     let mut found = Found::default();
-    for field in fields {
-        found.add(slice::from_ref(field));
+    for path in paths {
+        found.add(&path[..path.len().min(MAX_DEPTH)]);
     }
     found.columns
 }
@@ -2429,25 +2431,58 @@ mod tests {
         );
     }
 
-    /// A header's fields give their columns the names a row's fields give theirs,
-    /// a repeated field adds no column, and no cell is counted.
+    /// A header's paths give the columns that a row with a value at each of them
+    /// gives, a repeated path adds no column, and no cell is counted. A path
+    /// past the level where a record is one column stops there.
     #[test]
-    fn header_columns_spell_names_as_rows_do() {
-        let fields = ["order_id", "odd key", "null", "b.c", "order_id"].map(Arc::from);
-        let column = |name: &str, field: &str| Column {
+    fn header_columns_stand_where_rows_put_them() {
+        let paths = [
+            &["order_id"][..],
+            &["odd key"],
+            &["null"],
+            &["b.c"],
+            &["order_id"],
+            &["b", "c"],
+            &["b", "odd key", "d", "e"],
+            &["f", "g", "h", "i", "j"],
+            &["f", "g", "h", "i", "k"],
+        ]
+        .map(|path| {
+            path.iter()
+                .copied()
+                .map(Arc::from)
+                .collect::<Vec<Arc<str>>>()
+        });
+        let column = |name: &str, path: &[&str]| Column {
             name: name.to_string(),
-            path: vec![Arc::from(field)],
+            path: path.iter().copied().map(Arc::from).collect(),
             kinds: KindCounts::default(),
         };
+        let columns = [
+            column("order_id", &["order_id"]),
+            column("`odd key`", &["odd key"]),
+            column("`null`", &["null"]),
+            column("`b.c`", &["b.c"]),
+            column("b.c", &["b", "c"]),
+            column("b.`odd key`.d.e", &["b", "odd key", "d", "e"]),
+            column("f.g.h.i", &["f", "g", "h", "i"]),
+        ];
+        let row = json_rows(
+            r#"[{"order_id": 1, "odd key": 1, "null": 1, "b.c": 1,
+                 "b": {"c": 1, "odd key": {"d": {"e": 1}}},
+                 "f": {"g": {"h": {"i": {"j": 1, "k": 1}}}}}]"#,
+        );
 
+        assert_eq!(header_columns(&paths), columns);
         assert_eq!(
-            header_columns(&fields),
-            [
-                column("order_id", "order_id"),
-                column("`odd key`", "odd key"),
-                column("`null`", "null"),
-                column("`b.c`", "b.c"),
-            ],
+            super::columns(&row)
+                .iter()
+                .map(|column| &column.name)
+                .collect::<Vec<_>>(),
+            columns
+                .iter()
+                .map(|column| &column.name)
+                .collect::<Vec<_>>(),
         );
     }
 
@@ -3224,7 +3259,7 @@ mod tests {
         let orders = json_rows(ORDERS);
         let numbers =
             json_rows(r#"[{"x": 1, "n": null}, {"x": 1.5, "n": 2}, {"x": 5e-1, "n": 3}]"#);
-        let mut absent = header_columns(&[Arc::from("gone")]);
+        let mut absent = header_columns(&[vec![Arc::from("gone")]]);
         (0..2).for_each(|_| absent[0].kinds.add(None));
 
         assert_eq!(
