@@ -199,7 +199,7 @@ pub enum ExprKind {
     /// `has tags "gift"`.
     Call { func: Path, args: Vec<Expr> },
     /// A function of one parameter, such as `i -> i.qty >= 2`, which a
-    /// quantifier such as `any` applies to each element of a list.
+    /// function such as `any` applies to each element of a list.
     Lambda { param: Ident, body: Box<Expr> },
     /// A prefix operator and its operand.
     Unary { op: UnaryOp, expr: Box<Expr> },

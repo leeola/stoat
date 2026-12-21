@@ -429,6 +429,8 @@ pub enum Builtin {
     Has,
     Any,
     All,
+    Map,
+    Keep,
     Len,
     As(CastType),
     Tag,
@@ -1460,7 +1462,7 @@ impl Lowerer {
             {
                 self.refuse(span, format!("`{name}` takes a path"))
             },
-            Shape::Fixed(Builtin::Any | Builtin::All, _)
+            Shape::Fixed(Builtin::Any | Builtin::All | Builtin::Map | Builtin::Keep, _)
                 if !matches!(unparen(&args[1]).kind, ExprKind::Lambda { .. }) =>
             {
                 self.refuse(
@@ -2249,6 +2251,8 @@ fn shape(name: &str) -> Option<Shape> {
         "has" => Shape::Fixed(Builtin::Has, 2),
         "any" => Shape::Fixed(Builtin::Any, 2),
         "all" => Shape::Fixed(Builtin::All, 2),
+        "map" => Shape::Fixed(Builtin::Map, 2),
+        "keep" => Shape::Fixed(Builtin::Keep, 2),
         "as" => Shape::Cast,
         "tag" => Shape::Tag,
         "case" => Shape::Case,
@@ -2560,6 +2564,8 @@ mod tests {
             ("take 1days..2days", Code::Arg),
             ("filter name ~= pattern", Code::Arg),
             ("filter any items qty", Code::Arg),
+            ("filter len (map items qty) > 1", Code::Arg),
+            ("filter len (keep items qty) > 1", Code::Arg),
             ("sort many:true x", Code::Arg),
             ("flatten items[0]", Code::Arg),
             ("flatten **.items", Code::Arg),
@@ -2591,6 +2597,8 @@ mod tests {
             "has a 1",
             "any a (x -> x)",
             "all a (x -> x)",
+            "map a (x -> x)",
+            "keep a (x -> x)",
             "as decimal a",
             "tag \"Drop\" [1]",
             "tag \"Tucked\"",
@@ -2622,6 +2630,8 @@ mod tests {
                 (Builtin::Has, 2),
                 (Builtin::Any, 2),
                 (Builtin::All, 2),
+                (Builtin::Map, 2),
+                (Builtin::Keep, 2),
                 (Builtin::As(CastType::Decimal), 1),
                 (Builtin::Tag, 2),
                 (Builtin::Tag, 1),

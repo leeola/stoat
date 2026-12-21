@@ -270,6 +270,18 @@ pub const FUNCTIONS: &[FunctionDoc] = &[
         aggregate: false,
     },
     FunctionDoc {
+        name: "map",
+        usage: "map xs (x -> x.sku)",
+        summary: "a list of each element through the lambda",
+        aggregate: false,
+    },
+    FunctionDoc {
+        name: "keep",
+        usage: "keep xs (x -> cond)",
+        summary: "a list of the elements the condition holds for",
+        aggregate: false,
+    },
+    FunctionDoc {
         name: "len",
         usage: "len x",
         summary: "the length of a list, a record, or a string",
@@ -570,7 +582,7 @@ mod tests {
             .map(|doc| doc.name)
             .collect();
 
-        assert_eq!((failing, FUNCTIONS.len()), (Vec::<&str>::new(), 25));
+        assert_eq!((failing, FUNCTIONS.len()), (Vec::<&str>::new(), 27));
     }
 
     /// The editor writes a column with the name of a function in backticks, so

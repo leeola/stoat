@@ -730,6 +730,10 @@ impl<'a> Frame<'a> {
                 let resolved = self.value(args.first()?).is_some();
                 Some(Value::Bool(resolved == (func == Builtin::Exists)))
             },
+            Builtin::Map | Builtin::Keep => match args {
+                [list, Expr::Lambda(body)] => self.mapped(func == Builtin::Keep, list, body),
+                _ => None,
+            },
             Builtin::Len => Some(
                 self.value(args.first()?)
                     .and_then(|value| value.len())
@@ -799,6 +803,36 @@ impl<'a> Frame<'a> {
             }
         }
         held
+    }
+
+    /// The list that `map` or `keep` makes of a list's elements, each bound as
+    /// the lambda's parameter in turn.
+    ///
+    /// `map` takes the lambda's value for each element, null where it is
+    /// missing. `keep` takes the elements that the lambda holds for, so none
+    /// that leaves it undetermined. A missing list stays missing, and a value
+    /// that is no list gives null.
+    fn mapped(&mut self, keep: bool, list: &Expr, body: &Expr) -> Option<Value> {
+        let list = self.value(list)?;
+        if list.kind() != Kind::List {
+            return Some(Value::Null);
+        }
+
+        let made = list
+            .children()
+            .into_iter()
+            .filter_map(|element| {
+                self.params.push(element.clone());
+                let value = if keep {
+                    matches!(self.truth(body), Truth::True).then_some(element)
+                } else {
+                    Some(self.value(body).unwrap_or(Value::Null))
+                };
+                self.params.pop();
+                value
+            })
+            .collect();
+        Some(Value::List(made))
     }
 
     /// The value of the first arm whose condition is true, or null when none
@@ -2359,6 +2393,30 @@ mod tests {
             ],
         );
         assert_eq!(shown("all [] (i -> false)", &orders[0]), "bool true");
+    }
+
+    /// An element that leaves the lambda undetermined is not kept, and one that
+    /// the lambda gives a missing value for maps to null.
+    #[test]
+    fn map_and_keep_make_new_lists() {
+        assert_eq!(
+            shown_all(&[
+                "map items (i -> i.sku)",
+                "map items (i -> i.nope)",
+                "keep items (i -> i.qty >= 2)",
+                "keep items (i -> i.nope > 1)",
+                "map status (s -> s)",
+                "map nope (s -> s)",
+            ]),
+            [
+                "list [mug, tee]",
+                "list [null, null]",
+                "list [{sku = mug, qty = 2}]",
+                "list []",
+                "null null",
+                "missing",
+            ],
+        );
     }
 
     #[test]
