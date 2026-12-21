@@ -40,20 +40,23 @@ use stoat_kit::{
 const DB: &str = "/w/stoat.duckdb";
 
 /// Sales with a null in every nullable column, a quoted empty string, ties in
-/// `qty`, `revenue`, `region`, and `day`, negatives, mixed case, and letters
-/// outside ASCII.
+/// `qty`, `revenue`, `region`, and `day`, mixed case, and letters outside
+/// ASCII.
+///
+/// It has no negative number, since one would make its column text in Kit's
+/// CSV reader and leave it a number in DuckDB. [`LOSSES`] holds those.
 const SALES_CSV: &str = "\
     id,region,product,qty,units,revenue,paid,day\n\
     1,west,banana,3,3,1.50,true,2026-01-02\n\
-    2,West,Apple,,,-3.50,false,\n\
+    2,West,Apple,,,3.50,false,\n\
     3,west,apple,3,3,,,2026-01-01\n\
-    4,,zebra,-7,-7,10.00,true,2026-01-02\n\
+    4,,zebra,7,7,10.00,true,2026-01-02\n\
     5,east,Zebra,9,9,1.50,false,2026-03-01\n\
     6,\u{e9}lan,\u{e9}lan,0,0,0.25,true,2025-12-31\n\
     7,east,zebra,9,9,2.00,,\n\
     8,\"\",\u{c9}lan,1,1,1.50,true,2026-01-02\n\
     9,\u{c9}lan,banana,2,2,99.99,false,2026-03-01\n\
-    10,west,\"\",12,12,-0.75,true,2026-01-02\n";
+    10,west,\"\",12,12,0.75,true,2026-01-02\n";
 
 const SALES_DDL: &str = "CREATE TABLE sales (id INTEGER, region VARCHAR, product VARCHAR, \
     qty BIGINT, units INTEGER, revenue DECIMAL(9,2), paid BOOLEAN, day DATE)";
@@ -71,6 +74,12 @@ const SALES_COLUMNS: [&str; 8] = [
 const READ_SALES: &str = "SELECT t0.\"id\" AS c0, t0.\"region\" AS c1, t0.\"product\" AS c2, \
     t0.\"qty\" AS c3, t0.\"units\" AS c4, t0.\"revenue\" AS c5, t0.\"paid\" AS c6, \
     t0.\"day\" AS c7 FROM \"main\".\"sales\" AS t0";
+
+/// Sales with negative numbers in each numeric column, which a CSV holds as
+/// text.
+const LOSSES: &str = "CREATE TABLE losses (id INTEGER, qty BIGINT, units INTEGER, \
+    revenue DECIMAL(9,2)); INSERT INTO losses VALUES (1, 3, 3, 1.50), (2, NULL, NULL, -3.50), \
+    (3, -7, -7, 10.00), (4, 0, 2, -0.75), (5, -7, -1, -3.50)";
 
 /// A table of numbers and times that a CSV cannot type.
 ///
@@ -641,6 +650,24 @@ fn a_filter_outside_the_exact_set_stays_native() {
         (after_take.sql, after_take.steps, after_take.whole),
         (format!("{READ_SALES} LIMIT 5 OFFSET 0"), 1, false),
     );
+}
+
+#[test]
+fn negative_numbers_agree() {
+    for query in [
+        "filter qty >= -7 && qty < 3",
+        "filter qty in [-7, 3]",
+        "filter qty == units",
+        "filter revenue < -0.5",
+        "filter !(revenue > -3.50)",
+        "sort {qty}",
+        "sort {-revenue, units}",
+        "group {qty} (aggregate {n = count this, units = sum units, low = min revenue})",
+        "aggregate {units = sum units, mean = average units, low = min qty, high = max revenue}",
+    ] {
+        let pushed = agree_typed(LOSSES, "losses", query);
+        assert_eq!((pushed.steps, pushed.whole), (1, true), "{query}");
+    }
 }
 
 /// A DOUBLE's NaN, infinities, and zeros compare in DuckDB as Kit compares

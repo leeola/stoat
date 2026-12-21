@@ -834,7 +834,7 @@ mod tests {
     fn temporals_and_decimals_take_their_types() {
         let rows = csv("d,t,ts,z,p\n\
              2026-10-31,10:30,2026-10-31T10:30,2026-10-31T10:30Z,1.50\n\
-             2026-11-01,11:00:01,2026-11-01T00:00,2026-11-01T00:00+02:00,-12\n");
+             2026-11-01,11:00:01,2026-11-01T00:00,2026-11-01T00:00+02:00,12\n");
 
         assert_eq!(
             derived(&rows),
@@ -855,6 +855,7 @@ mod tests {
         assert_eq!(
             [
                 vec![Value::Int(1), decimal(250, 2)],
+                vec![Value::Int(-12), decimal(-150, 2)],
                 vec![Value::Int(3), Value::Float(0.5)],
                 vec![Value::Int(9_007_199_254_740_993), Value::Float(0.5)],
                 vec![decimal(1, 1), Value::Float(0.5)],
@@ -874,6 +875,7 @@ mod tests {
             .map(typed),
             [
                 "DECIMAL(3,2)",
+                "DECIMAL(4,2)",
                 "DOUBLE",
                 "VARCHAR",
                 "DOUBLE",
@@ -1141,9 +1143,11 @@ mod tests {
     #[test]
     fn a_mixed_column_spells_each_cell_as_the_grid_shows_it() {
         let rows = csv("p,n\n59.00,007\n");
+        let power = ndjson(r#"{"n": 1E2}"#);
         let cells = [
             rows[0].field("p"),
             rows[0].field("n"),
+            power[0].field("n"),
             Some(Value::Bool(true)),
             Some(temporal("2026-10-31")),
             Some(duration("90seconds")),
@@ -1156,6 +1160,7 @@ mod tests {
             [
                 "'59.00'",
                 "'007'",
+                "'1E2'",
                 "'true'",
                 "'2026-10-31'",
                 "'90seconds'",
@@ -1193,6 +1198,7 @@ mod tests {
             ("unit", tagged("Tucked", None)),
         ]);
         let cells = csv("n\n007\n");
+        let broken = ndjson(r#"{"n": 007}"#);
         let built_text = concat!(
             r#"'{"note":"it''s \"x\"\n","esc":"\t\r\\<u>0001","f":118.0,"n":null,"d":1.50,"#,
             r#""day":"2026-10-31","l":[1,"a",true,null],"drop":[14,32],"unit":"Tucked"}'"#,
@@ -1200,11 +1206,17 @@ mod tests {
         .replace("<u>", r"\u");
 
         assert_eq!(
-            [read.first().cloned(), Some(built), cells[0].field("n")]
-                .map(|value| literal(value.as_ref(), &ColumnType::Json)),
+            [
+                read.first().cloned(),
+                Some(built),
+                cells[0].field("n"),
+                broken[0].field("n"),
+            ]
+            .map(|value| literal(value.as_ref(), &ColumnType::Json)),
             [
                 r#"'{"source":"web","coupon":null,"total":118.00}'"#.to_owned(),
                 built_text,
+                r#"'"007"'"#.to_owned(),
                 "'7'".to_owned(),
             ],
         );
