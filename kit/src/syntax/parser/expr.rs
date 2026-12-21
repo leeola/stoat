@@ -534,6 +534,7 @@ impl Parser<'_> {
     /// Reads an index segment, `[n]`, `[-n]`, or `[*]`.
     fn index_segment(&mut self) -> Option<Segment> {
         let open = self.bump();
+        self.quiet += 1;
         let token = self.peek();
         let kind = match token.kind {
             TokenKind::Star => {
@@ -556,6 +557,7 @@ impl Parser<'_> {
         };
 
         let close = self.close(open);
+        self.quiet -= 1;
         Some(Segment {
             kind: kind?,
             span: open.span.to(close),
@@ -1233,11 +1235,15 @@ mod tests {
 
     #[test]
     fn line_breaks_and_comments_inside_brackets_are_blank() {
-        assert_eq!(grouped("(a # note\n  + b)"), "((a + b))");
-        assert_eq!(
-            grouped("{sku = \"mug\",\n qty = 1}"),
-            "{sku = \"mug\", qty = 1}"
-        );
+        for (text, expected) in [
+            ("(a # note\n  + b)", "((a + b))"),
+            ("{sku = \"mug\",\n qty = 1}", "{sku = \"mug\", qty = 1}"),
+            ("(a ||\n  sort)", "((a || sort))"),
+            ("[a,\n  take]", "[a, take]"),
+            ("a[\n  0\n].b", "a[0].b"),
+        ] {
+            assert_eq!(grouped(text), expected, "{text:?}");
+        }
     }
 
     #[test]
@@ -1266,6 +1272,29 @@ mod tests {
                 .collect();
             assert_eq!(print::grouped(&parse.node), tree, "{text:?}");
             assert_eq!(diagnostics, expected, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn a_stray_token_in_a_bracket_is_skipped_to_the_closer() {
+        for (text, tree, message) in [
+            ("(1 2)", "(1)", "expected `)`"),
+            ("[1 2]", "[1]", "expected `]`"),
+            ("{1 2}", "{1}", "expected `}`"),
+            ("a[0 2]", "a[0]", "expected `]`"),
+        ] {
+            let read = parse_expr(text);
+            let stray = text.find('2').expect("a stray token");
+            let expected = Diagnostic::new(Code::Syntax, Span::new(stray, stray + 1), message);
+            assert_eq!(
+                (
+                    print::grouped(&read.node).as_str(),
+                    read.node.span.range(),
+                    read.diagnostics
+                ),
+                (tree, 0..text.len(), vec![expected]),
+                "{text:?}"
+            );
         }
     }
 

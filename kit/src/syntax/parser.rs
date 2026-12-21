@@ -29,6 +29,9 @@ pub struct Parse<T> {
 /// A line break or a `|` separates the steps. A step that cannot be read
 /// becomes an `Error` step, and the steps after it still read, so each chip of
 /// a half-typed query keeps its own text.
+///
+/// Inside brackets that hold no query a line break is blank space, so a
+/// bracket left open takes in every line after it.
 pub fn parse(text: &str) -> Parse<Query> {
     parse_tokens(text).0
 }
@@ -68,11 +71,10 @@ pub fn parse_expr(text: &str) -> Parse<Expr> {
 /// A cursor over the tokens of a text that collects diagnostics as it reads.
 ///
 /// Comments are invisible to every read. A line break ends a step, so reads
-/// see it, except inside brackets, where `quiet` counts the open ones and an
-/// expression may span lines. A line that starts with a step word starts a
-/// step even inside brackets, so a bracket left open never swallows the steps
-/// after it. `nested` counts the parenthesized queries around the read, whose
-/// `)` ends a query. `compare_eq` is set while a `filter` reads its test
+/// see it, except inside brackets, where `quiet` counts the open ones and a
+/// line break is blank space. A parenthesized query reads its own steps, with
+/// `quiet` at zero. `nested` counts the parenthesized queries around the read,
+/// whose `)` ends a query. `compare_eq` is set while a `filter` reads its test
 /// outside `{ }`, where a `=` can only mean `==`. The tokens end in an `Eof`
 /// that reads never move past, so every index a read takes is in bounds.
 struct Parser<'a> {
@@ -177,9 +179,9 @@ impl<'a> Parser<'a> {
     /// span.
     ///
     /// A stray token in its place gets one diagnostic, and the read skips to
-    /// the closer, so the closer still pairs with its opener. When the text or
-    /// the line ends first, or an outer bracket closes, the diagnostic points
-    /// at the opener, and the span is an empty one after the last token read.
+    /// the closer, so the closer still pairs with its opener. When the text
+    /// ends first, or an outer bracket closes, the one diagnostic points at the
+    /// opener, and the span is an empty one after the last token read.
     fn close(&mut self, open: Token) -> Span {
         let (close, spelling) = closer(open.kind);
         let token = self.peek();
@@ -187,11 +189,9 @@ impl<'a> Parser<'a> {
             return self.bump().span;
         }
 
-        if !ends_bracket(token.kind) {
+        if self.skip_to(close) {
             self.error(token.span, format!("expected `{spelling}`"));
-            if self.skip_to(close) {
-                return self.last();
-            }
+            return self.last();
         }
         self.error(open.span, "this bracket is never closed");
         let end = self.last().end;
@@ -201,8 +201,8 @@ impl<'a> Parser<'a> {
     /// Skips to and past the next `close` outside nested brackets, and returns
     /// whether it found one.
     ///
-    /// The skip stops short at the end of the text or the line, and at the
-    /// closer of an outer bracket, which that bracket still needs.
+    /// The skip stops short at the end of the text and at the closer of an
+    /// outer bracket, which that bracket still needs.
     fn skip_to(&mut self, close: TokenKind) -> bool {
         let mut depth = 0u32;
         loop {
@@ -229,8 +229,8 @@ impl<'a> Parser<'a> {
         let mut index = self.pos;
         loop {
             let kind = self.tokens[index].kind;
-            let trivia = kind == TokenKind::Comment
-                || (kind == TokenKind::Newline && self.quiet > 0 && !self.breaks_step(index));
+            let trivia =
+                kind == TokenKind::Comment || (kind == TokenKind::Newline && self.quiet > 0);
             if kind == TokenKind::Eof || (!trivia && left == 0) {
                 return index;
             }
@@ -239,12 +239,6 @@ impl<'a> Parser<'a> {
             }
             index += 1;
         }
-    }
-
-    /// Whether the line break at `index` comes before a line that starts with
-    /// a step word.
-    fn breaks_step(&self, index: usize) -> bool {
-        self.next_word(index).is_some_and(step::spells_step)
     }
 
     /// The word of the first token after `index` that is no comment or line
@@ -261,11 +255,7 @@ impl<'a> Parser<'a> {
 fn ends_bracket(kind: TokenKind) -> bool {
     matches!(
         kind,
-        TokenKind::Eof
-            | TokenKind::Newline
-            | TokenKind::RParen
-            | TokenKind::RBracket
-            | TokenKind::RBrace
+        TokenKind::Eof | TokenKind::RParen | TokenKind::RBracket | TokenKind::RBrace
     )
 }
 

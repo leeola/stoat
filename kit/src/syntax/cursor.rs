@@ -259,10 +259,10 @@ fn option_run(prior: &[Token], end: usize) -> Option<usize> {
 /// Whether the caret at `at` stands inside a `{}` or a `[]` that closes after
 /// it, where only fields and values go.
 ///
-/// The parser starts a step on a line that starts with a step word even
-/// inside brackets, so a bracket left open never swallows the steps after it.
-/// A bracket that does close holds no step, so the brackets answer before the
-/// step head and the parser are asked.
+/// The parser reads a line break inside these brackets as blank space, so no
+/// step starts there. The step head looks no further back than the line break
+/// before its keyword, so a bracket that closes after the caret answers before
+/// the step head and the probe are asked.
 fn in_fields(tokens: &[Token], at: u32) -> bool {
     let mut open = Vec::new();
     let mut index = 0;
@@ -442,15 +442,15 @@ mod tests {
             ("upsert key:id ^", Expect::Source { step: "upsert" }, ""),
             ("into ^", Expect::Nothing, ""),
             ("filter a in [\n^\n]", Expect::Value, ""),
-            ("select {a,\nfil^", step(false), "fil"),
+            ("select {a,\nfil^", Expect::Value, "fil"),
             ("take 5\nso^", step(false), "so"),
             ("from (from a | ^)", step(false), ""),
             ("join r = (from b\n^) (r.id == id)", step(false), ""),
             ("upsert key:id (from c | ^)", step(false), ""),
             ("insert (from d | ^)", step(false), ""),
             ("from (let t = (from a)\n^)", step(true), ""),
-            ("select {a,\n^b", step(false), ""),
-            ("select {a,\n^\nfilter (b)", step(false), ""),
+            ("select {a,\n^b", Expect::Value, ""),
+            ("select {a,\n^\nfilter (b)", Expect::Value, ""),
             ("select {\na,\nfilter ^\n}", Expect::Value, ""),
             ("select {filter ^", Expect::Value, ""),
             ("derive x = ^", Expect::Value, ""),

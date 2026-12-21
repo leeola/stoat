@@ -185,9 +185,9 @@ impl Parser<'_> {
     /// Skips the rest of a step that cannot be read, and returns the span of
     /// the last token skipped.
     ///
-    /// The skip stops before a separator outside the step's brackets, before a
-    /// line that starts with a step word at any depth, and before the `)` that
-    /// closes a parenthesized query, so the steps after it still read.
+    /// The skip stops before a separator outside the step's brackets and before
+    /// the `)` that closes a parenthesized query, so the steps after it still
+    /// read.
     fn recover(&mut self) -> Option<Span> {
         let mut depth = 0u32;
         let mut skipped = None;
@@ -195,8 +195,7 @@ impl Parser<'_> {
             let token = self.tokens[self.pos];
             let stop = match token.kind {
                 TokenKind::Eof => true,
-                TokenKind::Newline => depth == 0 || self.breaks_step(self.pos),
-                TokenKind::Pipe => depth == 0,
+                TokenKind::Newline | TokenKind::Pipe => depth == 0,
                 TokenKind::RParen => depth == 0 && self.nested > 0,
                 _ => false,
             };
@@ -723,6 +722,41 @@ mod tests {
             keywords(&clean("group rep (\n  aggregate {n = count this}\n)")),
             [Some("group")]
         );
+        assert_eq!(
+            keywords(&clean("join r = reps (r.team ==\n  group)\ntake 3")),
+            [Some("join"), Some("take")]
+        );
+    }
+
+    #[test]
+    fn a_step_word_inside_braces_is_a_field() {
+        assert_eq!(
+            clean("select {\n  a,\n  filter\n}").to_string(),
+            "select {a, filter}"
+        );
+    }
+
+    #[test]
+    fn an_unclosed_bracket_reads_the_lines_after_it_as_blank() {
+        for (text, keyword, open) in [
+            ("filter (a ==\nsort {-b}\nfrobnicate x\ntake 3", "filter", 7),
+            ("filter (qty > 3\nsort {-qty}", "filter", 7),
+            ("select {a = 1\ntake 3", "select", 7),
+            ("filter a in [1, 2\ntake 3", "filter", 12),
+            ("filter a[0\nsort b", "filter", 8),
+        ] {
+            let read = parse(text);
+            let unclosed = Diagnostic::new(
+                Code::Syntax,
+                Span::new(open, open + 1),
+                "this bracket is never closed",
+            );
+            assert_eq!(
+                (keywords(&read.node), read.diagnostics),
+                (vec![Some(keyword)], vec![unclosed]),
+                "{text:?}"
+            );
+        }
     }
 
     #[test]
@@ -730,14 +764,18 @@ mod tests {
         for (text, steps) in [
             (
                 "frobnicate x y # note\ntake 3",
-                ["frobnicate x y", "take 3"],
+                vec!["frobnicate x y", "take 3"],
             ),
-            ("frobnicate x | take 3", ["frobnicate x", "take 3"]),
-            ("frobnicate (x\ntake 3", ["frobnicate (x", "take 3"]),
-            ("take 3 4\nsort a", ["take 3", "sort a"]),
+            ("frobnicate x | take 3", vec!["frobnicate x", "take 3"]),
+            (
+                "frobnicate (x | y) | take 3",
+                vec!["frobnicate (x | y)", "take 3"],
+            ),
+            ("frobnicate (x\ntake 3", vec!["frobnicate (x\ntake 3"]),
+            ("take 3 4\nsort a", vec!["take 3", "sort a"]),
             (
                 "group {a} (frobnicate x) | take 3",
-                ["group {a} (frobnicate x)", "take 3"],
+                vec!["group {a} (frobnicate x)", "take 3"],
             ),
         ] {
             let spans: Vec<&str> = parse(text)
@@ -780,7 +818,7 @@ mod tests {
 
     #[test]
     fn a_broken_step_leaves_the_next_ones_readable() {
-        let text = "filter (a ==\nsort {-b}\nfrobnicate x\ntake 3";
+        let text = "filter a ==\nsort {-b}\nfrobnicate x\ntake 3";
         let parse = parse(text);
         let mut lines: Vec<usize> = parse
             .diagnostics
