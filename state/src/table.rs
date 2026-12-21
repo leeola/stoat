@@ -2592,6 +2592,9 @@ impl TableState {
     ///
     /// A `contains` and an `in` step leave their text and their list empty for
     /// the user to type.
+    ///
+    /// The tally of a group step is called `count`, or `count2` on a column
+    /// whose last key is `count`, so the key and the tally never share a name.
     pub fn menu_step(&self, entry: MenuEntry) -> Option<String> {
         let (column, value) = self.menu_subject()?;
         let name = &column.name;
@@ -2602,7 +2605,11 @@ impl TableState {
             MenuEntry::In => format!("filter {name} in []"),
             MenuEntry::SortUp => format!("sort {{{name}}}"),
             MenuEntry::SortDown => format!("sort {{-{name}}}"),
-            MenuEntry::GroupBy => format!("group {{{name}}} (aggregate {{count = count this}})"),
+            MenuEntry::GroupBy => {
+                let taken = column.path.last().is_some_and(|key| &**key == "count");
+                let tally = if taken { "count2" } else { "count" };
+                format!("group {{{name}}} (aggregate {{{tally} = count this}})")
+            },
             MenuEntry::Hide | MenuEntry::ShowHidden => return None,
         };
         Some(step)

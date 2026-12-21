@@ -7395,6 +7395,51 @@ fn the_menu_groups_by_its_column() {
     );
 }
 
+/// The tally of a group takes a name the key does not have, so a column named
+/// `count` stands beside its own counts.
+#[test]
+fn the_menu_counts_a_column_named_count_beside_it() {
+    let records = "[{\"count\": 3}, {\"count\": 5}, {\"count\": 3}]";
+    let mut h = shown_table("tallies.json", records, 24);
+    h.type_keys("t");
+    cursor_on(&mut h, 0, "`count`");
+    write(&mut h, "m j j j j j j Enter");
+
+    assert_eq!(
+        (query_text(&h), cells(&h, "count"), cells(&h, "count2")),
+        (
+            "group {`count`} (aggregate {count2 = count this})".to_string(),
+            "3 5".to_string(),
+            "2 1".to_string(),
+        ),
+    );
+}
+
+/// A Path Column that ends in `count` gets the tally `count2` too, and one that
+/// only starts with it gets `count`.
+#[test]
+fn the_tally_avoids_the_last_key_of_a_path_column() {
+    let records = "[{\"stats\": {\"count\": 3}, \"count\": {\"total\": 5}}]";
+    let mut h = shown_table("tallies.json", records, 24);
+    h.type_keys("t");
+    let steps = ["stats.count", "`count`.total"].map(|name| {
+        cursor_on(&mut h, 0, name);
+        h.type_keys("m");
+        let step = focused_table(&h).menu_step(MenuEntry::GroupBy);
+        h.type_keys("Escape");
+        step
+    });
+
+    assert_eq!(
+        steps,
+        [
+            "group {stats.count} (aggregate {count2 = count this})",
+            "group {`count`.total} (aggregate {count = count this})",
+        ]
+        .map(|step| Some(step.to_string())),
+    );
+}
+
 /// The contains and the in entries leave the query to type into, between the
 /// quotes and between the brackets they wrote, also past a step the query
 /// already holds.
