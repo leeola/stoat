@@ -561,8 +561,9 @@ impl Select {
     /// The condition of `left in right`, a path in a list of at least one
     /// literal that the path's type takes.
     ///
-    /// Kit's `in` is membership by `==`, and a missing or null value is in no
-    /// list of literals.
+    /// Kit's `in` is membership by `==`, so a value that the host reads as a
+    /// string leaves it NULL as [`Leaf::unless_text`] says. A missing or null
+    /// value is in no list of literals.
     fn membership(&self, left: &Expr, right: &Expr) -> Option<String> {
         let (Expr::Path(path), Expr::List(elements)) = (left, right) else {
             return None;
@@ -575,11 +576,11 @@ impl Select {
             .iter()
             .map(|element| operand(&leaf.ty, &literal(element)?, false))
             .collect::<Option<Vec<String>>>()?;
-        Some(format!(
+        Some(leaf.unless_text(format!(
             "COALESCE({} IN ({}), FALSE)",
             leaf.compared(),
             literals.join(", ")
-        ))
+        )))
     }
 
     /// The condition of `==` or `!=` between two columns whose values Kit
@@ -994,7 +995,7 @@ impl Leaf {
         }
     }
 
-    /// `condition`, a test of this value against a literal of its type, made
+    /// `condition`, a test of this value against literals of its type, made
     /// NULL where the host reads the value as a string.
     ///
     /// The host reads an infinite date or timestamp, a date past the years Kit
@@ -1739,6 +1740,12 @@ mod tests {
                 "day != @2026-01-02",
                 "CASE WHEN t0.\"day\" NOT BETWEEN DATE '1000000-01-01 (BC)' AND DATE \
                  '999999-12-31' THEN NULL ELSE t0.\"day\" IS DISTINCT FROM DATE '2026-01-02' END",
+            ),
+            (
+                "day in [@2026-01-02]",
+                "CASE WHEN t0.\"day\" NOT BETWEEN DATE '1000000-01-01 (BC)' AND DATE \
+                 '999999-12-31' THEN NULL ELSE COALESCE(t0.\"day\" IN (DATE '2026-01-02'), FALSE) \
+                 END",
             ),
             (
                 "at == @10:30:15.5",

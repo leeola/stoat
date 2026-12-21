@@ -10,7 +10,8 @@
 //! JSON has no type for a date, so a date, time, timestamp or duration literal
 //! reads a string it is compared with as its own type. This is the only
 //! conversion Kit makes unasked. A string that does not read leaves the
-//! comparison undetermined, the one case in which `==` is.
+//! comparison undetermined, the one case in which `==` is. A test of `in` over
+//! a list, or of `has`, compares with each element as `==` does.
 //!
 //! A decimal is exact and a float is not, so the two meet in arithmetic or an
 //! order comparison only once a cast says which kind to read both as. Without
@@ -33,7 +34,7 @@ use rust_decimal::{
     prelude::{FromPrimitive, ToPrimitive},
 };
 use std::{
-    borrow::Cow, cmp::Ordering, collections::HashMap, mem, ops::Not, str::FromStr, sync::Arc,
+    borrow::Cow, cmp::Ordering, collections::HashMap, mem, ops::Not, slice, str::FromStr, sync::Arc,
 };
 
 /// The notes a run collects, each a reason rows were skipped or a value
@@ -600,8 +601,9 @@ impl<'a> Frame<'a> {
     /// Whether the left side is in the right side's list, or within its range
     /// with both ends included.
     ///
-    /// A null or missing left side is in no list. A range compares it with
-    /// each end as [`Self::order`] would, and leaves no note.
+    /// A null or missing left side is in no list, and any other compares with
+    /// each element as [`Self::equal`] would. A range compares it with each end
+    /// as [`Self::order`] would. No comparison leaves a note.
     fn within(&mut self, left: &Expr, right: &Expr) -> Truth {
         if let Expr::Range { low, high } = right {
             let (value, least, most) = match (self.side(left), self.side(low), self.side(high)) {
@@ -616,9 +618,10 @@ impl<'a> Frame<'a> {
         }
 
         let value = self.value(left).filter(|value| value.kind() != Kind::Null);
-        match self.elements(right) {
-            Ok(elements) => Truth::from(value.is_some_and(|value| elements.contains(&value))),
-            Err(reason) => Truth::Undetermined(reason),
+        match (self.elements(right), value) {
+            (Ok(elements), Some(value)) => holds(right, &elements, (left, &value)),
+            (Ok(_), None) => Truth::False,
+            (Err(reason), _) => Truth::Undetermined(reason),
         }
     }
 
@@ -752,9 +755,12 @@ impl<'a> Frame<'a> {
 
     /// Whether the list holds the item, undetermined when the list side is no
     /// list.
+    ///
+    /// The item compares with each element as [`Self::equal`] would, but leaves
+    /// no note.
     fn has(&mut self, list: &Expr, item: &Expr) -> Truth {
         match (self.elements(list), self.value(item)) {
-            (Ok(elements), Some(item)) => Truth::from(elements.contains(&item)),
+            (Ok(elements), Some(value)) => holds(list, &elements, (item, &value)),
             (Ok(_), None) => Truth::False,
             (Err(reason), _) => Truth::Undetermined(reason),
         }
@@ -891,24 +897,66 @@ fn ordered(
     })
 }
 
+/// Whether one of the `elements` that `list` reads equals the value of `item`.
+///
+/// An equal element decides. Without one, the test is undetermined when a
+/// string on either side does not read as the type of the literal beside it.
+fn holds(list: &Expr, elements: &[Value], item: (&Expr, &Value)) -> Truth {
+    let written = match list {
+        Expr::List(written) => written.as_slice(),
+        _ => slice::from_ref(list),
+    };
+    // Only a typed literal reads a string. Without one a plain search gives the
+    // same answer, in two thirds of the time over a long list of ids.
+    let reads = written
+        .iter()
+        .chain([item.0])
+        .any(|expr| typed_literal(expr).is_some());
+    if !reads {
+        return Truth::from(elements.contains(item.1));
+    }
+
+    let mut reason = None;
+    for (at, element) in elements.iter().enumerate() {
+        let side = written.get(at).unwrap_or(list);
+        match (typed(element, item.0), typed(item.1, side)) {
+            (Ok(a), Ok(b)) if a == b => return Truth::True,
+            (Ok(_), Ok(_)) => {},
+            (Err(wanted), _) => {
+                reason.get_or_insert_with(|| unread(&element_text(list, side), wanted, element));
+            },
+            (_, Err(wanted)) => {
+                reason.get_or_insert_with(|| unread(side_text(item.0), wanted, item.1));
+            },
+        }
+    }
+    reason.map_or(Truth::False, Truth::Undetermined)
+}
+
 /// The values of the two sides of a comparison, each as [`typed`] reads it
 /// beside the other, or why one does not read.
 fn typed_sides<'v>(
     left: (&Expr, &'v Value),
     right: (&Expr, &'v Value),
 ) -> Result<(Cow<'v, Value>, Cow<'v, Value>), Reason> {
-    Ok((typed(left, right.0)?, typed(right, left.0)?))
+    let read = |side: (&Expr, &'v Value), other: &Expr| {
+        typed(side.1, other).map_err(|wanted| unread(side_text(side.0), wanted, side.1))
+    };
+    Ok((read(left, right.0)?, read(right, left.0)?))
 }
 
-/// The value of `side`, where a string beside a date, time, timestamp or
-/// duration literal `other` is read as the literal's type.
+/// `value` as it compares with the side `other`, where a string beside a
+/// [`typed_literal`] is read as the literal's type, or what the string had to
+/// read as, such as `a date`.
 ///
 /// The string must have the literal's own form. A date does not read beside a
 /// timestamp, nor a timestamp with an offset beside one without.
-fn typed<'v>(side: (&Expr, &'v Value), other: &Expr) -> Result<Cow<'v, Value>, Reason> {
-    let (Expr::Const(Value::Temporal(literal)), Some(Scalar::Str(text))) = (other, side.1.scalar())
-    else {
-        return Ok(Cow::Borrowed(side.1));
+fn typed<'v>(value: &'v Value, other: &Expr) -> Result<Cow<'v, Value>, &'static str> {
+    let Some(literal) = typed_literal(other) else {
+        return Ok(Cow::Borrowed(value));
+    };
+    let Some(Scalar::Str(text)) = value.scalar() else {
+        return Ok(Cow::Borrowed(value));
     };
 
     let read = match literal {
@@ -919,15 +967,25 @@ fn typed<'v>(side: (&Expr, &'v Value), other: &Expr) -> Result<Cow<'v, Value>, R
         Some(read) if mem::discriminant(&read) == mem::discriminant(literal) => {
             Ok(Cow::Owned(Value::Temporal(read)))
         },
-        _ => Err(Reason {
-            text: format!(
-                "{} is not {}",
-                path_text(side.0).unwrap_or("a string"),
-                a_temporal(literal)
-            ),
-            wanted: None,
-            at: side.1.origin().cloned(),
-        }),
+        _ => Err(a_temporal(literal)),
+    }
+}
+
+/// The date, time, timestamp or duration that `expr` is a literal of.
+fn typed_literal(expr: &Expr) -> Option<&Temporal> {
+    match expr {
+        Expr::Const(Value::Temporal(literal)) => Some(literal),
+        _ => None,
+    }
+}
+
+/// Why the string `value`, called `side`, does not compare with a literal for
+/// which it had to read as `wanted`.
+fn unread(side: &str, wanted: &str, value: &Value) -> Reason {
+    Reason {
+        text: format!("{side} is not {wanted}"),
+        wanted: None,
+        at: value.origin().cloned(),
     }
 }
 
@@ -1268,6 +1326,29 @@ fn path_text(expr: &Expr) -> Option<&str> {
     }
 }
 
+/// What a reason calls the string that `expr` reads, its path when it is one.
+fn side_text(expr: &Expr) -> &str {
+    path_text(expr).unwrap_or("a string")
+}
+
+/// What a reason calls a string of `list`, an element that `written` reads.
+///
+/// A path that reads one list, such as `days`, reaches its elements as
+/// `days[*]`. One that fans out, such as `items[*].at`, reaches them itself.
+fn element_text<'a>(list: &'a Expr, written: &'a Expr) -> Cow<'a, str> {
+    match list {
+        Expr::Path(path) if !fans_out(path) => Cow::Owned(format!("{}[*]", path.text)),
+        _ => Cow::Borrowed(side_text(written)),
+    }
+}
+
+/// Whether a segment of `path` makes it read as a list of what it reaches.
+fn fans_out(path: &PathExpr) -> bool {
+    path.segments
+        .iter()
+        .any(|seg| seg.descent || matches!(seg.kind, SegKind::Spread | SegKind::Wildcard))
+}
+
 /// A kind's name after its article, such as `an int` or `a string`.
 fn a_kind(kind: Kind) -> &'static str {
     match kind {
@@ -1519,6 +1600,7 @@ mod tests {
             "at != @2026-03-02",
             "@2026-03-01 > at",
             "at in @2026-03-01..@2026-03-31",
+            "at in [@2026-03-01, @2026-03-02]",
             "wait > 1minutes",
         ]
         .map(|text| {
@@ -1536,6 +1618,7 @@ mod tests {
                 ["false", unread, "true"],
                 ["false", unread, null],
                 ["true", unread, null],
+                ["true", unread, "false"],
                 [
                     "true",
                     "undetermined wait is not a duration at $[1].wait",
@@ -1584,6 +1667,43 @@ mod tests {
             let undetermined = format!("undetermined {reason} at -");
             assert_eq!(judged(text, first), undetermined, "{text}");
         }
+    }
+
+    /// `in` and `has` compare a value with each element as `==` does, and an
+    /// equal element decides. Without one, a string that does not read leaves
+    /// the test undetermined, for a reason that gives the path to the string.
+    #[test]
+    fn a_list_reads_its_strings_beside_a_typed_literal() {
+        let row = &rows_of(r#"[{"days": ["2026-03-02", "soon"], "items": [{"at": "soon"}]}]"#)[0];
+        for text in [
+            "has days @2026-03-02",
+            "@2026-03-02 in days",
+            "has [@2026-03-01, @2026-03-02] days[0]",
+            "\"soon\" in [@2026-03-02, \"soon\"]",
+        ] {
+            assert_eq!(judged(text, row), "true", "{text}");
+        }
+
+        let item = "$[0].items[0].at";
+        for (text, unread, at) in [
+            ("has days @2026-03-03", "days[*]", "$[0].days[1]"),
+            ("@2026-03-03 in days", "days[*]", "$[0].days[1]"),
+            ("@2026-03-03 in [1, days[1]]", "days[1]", "$[0].days[1]"),
+            ("has (days ++ []) @2026-03-03", "a string", "$[0].days[1]"),
+            ("has items[*].at @2026-03-03", "items[*].at", item),
+            ("has items[0].* @2026-03-03", "items[0].*", item),
+            ("has **.at @2026-03-03", "**.at", item),
+            ("items[0].at in [@2026-03-03]", "items[0].at", item),
+            ("\"soon\" in [@2026-03-03, @10:30]", "a string", "-"),
+        ] {
+            let undetermined = format!("undetermined {unread} is not a date at {at}");
+            assert_eq!(judged(text, row), undetermined, "{text}");
+        }
+        assert_eq!(
+            run("has days @2026-03-03", row),
+            (Some(Value::Null), vec![]),
+            "an unread element should leave a null and no note"
+        );
     }
 
     /// Each side is read once, so what it notes on the way counts once.

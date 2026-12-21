@@ -723,6 +723,8 @@ fn temporal_equality_agrees_over_what_the_host_reads_as_text() {
         "filter day == @2026-01-02",
         "filter day != @2026-01-02",
         "filter !(day == @2026-01-02)",
+        "filter day in [@2026-01-02]",
+        "filter !(day in [@2026-01-02])",
         "filter tod == @10:30",
         "filter tod != @10:30",
         "filter ts != @2026-01-02T10:00",
@@ -733,6 +735,7 @@ fn temporal_equality_agrees_over_what_the_host_reads_as_text() {
     }
     agree(EDGES, "edges", "filter day != @2026-01-02");
     agree(KINDS, "kinds", "filter k.tod != @10:30");
+    agree(KINDS, "kinds", "filter !(k.tod in [@10:30])");
 }
 
 /// A field of a NULL STRUCT is missing in Kit and NULL in SQL, and every
