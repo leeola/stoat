@@ -13,6 +13,7 @@ use std::{
     cmp::Ordering,
     fmt::{self, Display, Formatter, Write},
     hash::{Hash, Hasher},
+    str::FromStr,
     sync::Arc,
 };
 
@@ -63,6 +64,10 @@ impl Kind {
 /// `3`, `3.00`, and `3e0` are one value. `null` equals `null`, and NaN
 /// equals NaN. A string never equals a number, since Kit reads no number out
 /// of a string. Equal values hash alike.
+///
+/// A float with a fraction equals every decimal whose nearest double it is, so
+/// `1e-1` equals `0.1`. Two such decimals can differ from each other, so
+/// equality does not carry over from one pair to the next among them.
 ///
 /// A value read from a file is a [`Value::Node`]. It reads, compares, and
 /// hashes as an owned value of the same content does, and it remembers where
@@ -115,15 +120,17 @@ pub enum Scalar<'a> {
     Temporal(Temporal),
 }
 
-/// A number read for comparison, as its integer when it has no fraction and
-/// as its `f64` otherwise.
+/// A number read for comparison, as its integer when it has no fraction, as
+/// itself when it is a decimal with one, and as its `f64` otherwise.
 ///
-/// A `Real` has a fraction, is not finite, or lies past `i128`, so it never
-/// equals an `Integer`. The two forms therefore hash apart without breaking
-/// the rule that equal values hash alike.
+/// A `Real` is a float that has a fraction, is not finite, or lies past
+/// `i128`. So no `Exact` and no `Real` equals an `Integer`, which therefore
+/// hashes apart from both without breaking the rule that equal values hash
+/// alike. An `Exact` can equal a `Real`, so those two hash as one form.
 #[derive(Clone, Copy)]
 enum Number {
     Integer(i128),
+    Exact(Decimal),
     Real(f64),
 }
 
@@ -272,6 +279,9 @@ impl Value {
     /// bools, and two temporals of one variant. Any other pair, a null
     /// included, has no order, so a comparison of it is undetermined. A NaN
     /// orders against nothing.
+    ///
+    /// Ints and decimals order exactly. A decimal orders against a float with
+    /// a fraction by the decimal's nearest double.
     pub fn compare(&self, other: &Value) -> Option<Ordering> {
         match (self.scalar()?, other.scalar()?) {
             (Scalar::Bool(a), Scalar::Bool(b)) => Some(a.cmp(&b)),
@@ -288,6 +298,9 @@ impl Value {
     /// null last. Within a kind, values order as [`Value::compare`] orders
     /// them, with a NaN after every other number and temporals of different
     /// variants by variant. Lists and records order element by element.
+    ///
+    /// A float that equals several decimals ties only with the one its own
+    /// shortest digits spell, and orders against the others as that one does.
     pub fn sort_cmp(&self, other: &Value) -> Ordering {
         rank(self.kind()).cmp(&rank(other.kind())).then_with(|| {
             match (self.scalar(), other.scalar()) {
@@ -398,7 +411,7 @@ impl Number {
             Scalar::Decimal(value) if value.is_integer() => Some(Number::Integer(
                 value.mantissa() / 10i128.pow(value.scale()),
             )),
-            Scalar::Decimal(value) => Some(Number::Real(nearest_double(value))),
+            Scalar::Decimal(value) => Some(Number::Exact(value)),
             _ => None,
         }
     }
@@ -414,39 +427,63 @@ impl Number {
         }
     }
 
+    /// The `f64` nearest the number.
     fn real(self) -> f64 {
         match self {
             Number::Integer(value) => value as f64,
+            Number::Exact(value) => nearest_double(value),
             Number::Real(value) => value,
         }
     }
 
-    /// Whether two numbers are equal, by integer when both are integral and by
-    /// `f64` otherwise, with every NaN equal to every NaN.
+    /// Whether two numbers are equal, by exact value when neither is a `Real`
+    /// and by `f64` otherwise, with every NaN equal to every NaN.
     fn equals(self, other: Number) -> bool {
-        match (self, other) {
-            (Number::Integer(a), Number::Integer(b)) => a == b,
-            _ => {
-                let (a, b) = (self.real(), other.real());
-                a == b || (a.is_nan() && b.is_nan())
-            },
+        if let Some(order) = self.exact_cmp(other) {
+            return order.is_eq();
         }
+        let (a, b) = (self.real(), other.real());
+        a == b || (a.is_nan() && b.is_nan())
     }
 
     fn compare(self, other: Number) -> Option<Ordering> {
-        match (self, other) {
-            (Number::Integer(a), Number::Integer(b)) => Some(a.cmp(&b)),
-            _ => self.real().partial_cmp(&other.real()),
-        }
+        self.exact_cmp(other)
+            .or_else(|| self.real().partial_cmp(&other.real()))
     }
 
     /// The total order [`Value::sort_cmp`] reads, which puts every NaN after
     /// every other number.
     fn total_cmp(self, other: Number) -> Ordering {
-        match (self, other) {
-            (Number::Integer(a), Number::Integer(b)) => a.cmp(&b),
-            _ => canonical(self.real()).total_cmp(&canonical(other.real())),
+        if let Some(order) = self.exact_cmp(other) {
+            return order;
         }
+        let order = canonical(self.real()).total_cmp(&canonical(other.real()));
+
+        // Two decimals can differ and both equal the float they round to. A sort
+        // may panic on an order where one value ties with two that do not tie,
+        // so the float ties only with the decimal its own digits spell.
+        match (self, other) {
+            (Number::Exact(a), Number::Real(b)) => order.then_with(|| a.cmp(&shortest_decimal(b))),
+            (Number::Real(a), Number::Exact(b)) => order.then_with(|| shortest_decimal(a).cmp(&b)),
+            _ => order,
+        }
+    }
+
+    /// The order of two numbers by exact value, or `None` when either is a
+    /// `Real`, which stands for every decimal that rounds to it.
+    fn exact_cmp(self, other: Number) -> Option<Ordering> {
+        Some(match (self, other) {
+            (Number::Integer(a), Number::Integer(b)) => a.cmp(&b),
+            (Number::Exact(a), Number::Exact(b)) => a.cmp(&b),
+            // An `Exact` lies between its floor and the integer after it.
+            (Number::Exact(a), Number::Integer(b)) => {
+                a.floor().mantissa().cmp(&b).then(Ordering::Greater)
+            },
+            (Number::Integer(a), Number::Exact(b)) => {
+                a.cmp(&b.floor().mantissa()).then(Ordering::Less)
+            },
+            (Number::Real(_), _) | (_, Number::Real(_)) => return None,
+        })
     }
 }
 
@@ -454,7 +491,12 @@ impl Hash for Number {
     fn hash<H: Hasher>(&self, state: &mut H) {
         match self {
             Number::Integer(value) => (0u8, value).hash(state),
-            Number::Real(value) => (1u8, canonical(*value).to_bits()).hash(state),
+            // An `Exact` equals the `Real` that is its nearest double, so both
+            // hash as that double. Two decimals that share it differ, so a group
+            // takes the float under whichever of them it meets first.
+            Number::Exact(_) | Number::Real(_) => {
+                (1u8, canonical(self.real()).to_bits()).hash(state)
+            },
         }
     }
 }
@@ -475,6 +517,12 @@ pub(crate) fn nearest_double(decimal: Decimal) -> f64 {
         return mantissa as f64 / 10i128.pow(scale) as f64;
     }
     decimal.to_string().parse().unwrap_or(f64::NAN)
+}
+
+/// The decimal of `float`'s shortest digits, the text a cell shows for it, or
+/// zero when no decimal holds them.
+fn shortest_decimal(float: f64) -> Decimal {
+    Decimal::from_str(&float.to_string()).unwrap_or_default()
 }
 
 fn scalar_eq(a: Scalar<'_>, b: Scalar<'_>) -> bool {
@@ -726,6 +774,79 @@ mod tests {
                 (equal, equal),
                 "{a:?} and {b:?}"
             );
+        }
+    }
+
+    #[test]
+    fn decimals_compare_exactly_with_ints_and_decimals() {
+        for (a, b, order) in [
+            (
+                decimal("9007199254740993.5"),
+                Value::Int(9007199254740993),
+                Ordering::Greater,
+            ),
+            (
+                decimal("9007199254740992.5"),
+                Value::Int(9007199254740992),
+                Ordering::Greater,
+            ),
+            (
+                decimal("9007199254740992.5"),
+                Value::Float(9007199254740992.0),
+                Ordering::Greater,
+            ),
+            (
+                decimal("0.30000000000000001"),
+                decimal("0.3"),
+                Ordering::Greater,
+            ),
+            (decimal("0.50"), decimal("0.5"), Ordering::Equal),
+            (decimal("0.5"), Value::Float(0.5), Ordering::Equal),
+            (decimal("2.5"), Value::Int(2), Ordering::Greater),
+            (decimal("2.5"), Value::Int(3), Ordering::Less),
+            (decimal("-2.5"), Value::Int(-2), Ordering::Less),
+            (decimal("-2.5"), Value::Int(-3), Ordering::Greater),
+            (decimal("2.5"), Value::Int(i64::MAX), Ordering::Less),
+            (decimal("2.5"), Value::Float(1e30), Ordering::Less),
+            (decimal("-2.5"), Value::Float(-1e30), Ordering::Greater),
+        ] {
+            assert_eq!(
+                (a.compare(&b), b.compare(&a), a == b),
+                (Some(order), Some(order.reverse()), order.is_eq()),
+                "{a:?} against {b:?}"
+            );
+        }
+    }
+
+    /// A float equals every decimal it is the nearest double of, and those
+    /// decimals differ from each other, so no order ties all of them.
+    #[test]
+    fn a_float_sorts_among_the_decimals_it_equals() {
+        let ranked = [
+            (0, Value::Float(f64::NEG_INFINITY)),
+            (1, Value::Float(-1e30)),
+            (2, decimal("-0.30000000000000001")),
+            (3, decimal("-0.3")),
+            (3, Value::Float(-0.3)),
+            (4, Value::Int(0)),
+            (5, decimal("0.29999999999999999")),
+            (6, decimal("0.3")),
+            (6, Value::Float(0.3)),
+            (6, decimal("0.300")),
+            (7, decimal("0.30000000000000001")),
+            (8, Value::Float(0.30000000000000004)),
+            (8, decimal("0.30000000000000004")),
+            (9, Value::Int(9007199254740992)),
+            (10, decimal("9007199254740992.5")),
+            (11, Value::Int(9007199254740993)),
+            (12, Value::Float(f64::INFINITY)),
+            (13, Value::Float(f64::NAN)),
+            (13, Value::Float(-f64::NAN)),
+        ];
+        for (a_rank, a) in &ranked {
+            for (b_rank, b) in &ranked {
+                assert_eq!(a.sort_cmp(b), a_rank.cmp(b_rank), "{a:?} against {b:?}");
+            }
         }
     }
 

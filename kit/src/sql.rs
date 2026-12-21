@@ -23,9 +23,12 @@ use std::{fmt::Display, sync::Arc};
 /// The most digits a DECIMAL column or literal holds for a comparison of it
 /// to keep Kit's meaning.
 ///
-/// Kit compares a decimal with a fraction as its `f64`. Two decimals of this
-/// many digits or fewer convert to distinct doubles in their order, so the
-/// doubles compare as the engine compares the decimals.
+/// Kit compares a decimal with a float by the decimal's nearest double. Two
+/// decimals of this many digits or fewer convert to distinct doubles in their
+/// order, so the doubles compare as the engine compares the decimals.
+// FIXME: A wider DECIMAL runs in the native engine against an int or a decimal
+// too, and as a sort or group key, though both engines compare those exactly
+// while a DECIMAL of 38 digits holds both sides.
 const EXACT_DECIMAL_DIGITS: usize = 15;
 
 /// The most digits a DECIMAL column holds for DuckDB's sum of it to be Kit's.
@@ -1204,8 +1207,11 @@ fn operand(ty: &SqlType, value: &Value, ordered: bool) -> Option<String> {
 /// An integral number is its integer digits, since Kit compares it as an
 /// integer. A float with a fraction is that double, and both engines compare
 /// it with each integer's nearest double. A decimal with a fraction is
-/// refused, since its conversion to a double is not the engine's.
+/// refused.
 fn int_operand(value: &Value) -> Option<String> {
+    // FIXME: A filter of an integer column by a decimal with a fraction runs in
+    // the native engine, though both engines compare the two exactly while a
+    // DECIMAL of 38 digits holds both.
     match value {
         Value::Int(int) => Some(int.to_string()),
         Value::Decimal(decimal) if decimal.is_integer() => {
@@ -1233,10 +1239,10 @@ fn float_operand(value: &Value) -> Option<String> {
 /// A number as a DECIMAL column of [`EXACT_DECIMAL_DIGITS`] digits or fewer
 /// compares with it, as the decimal its text reads as.
 ///
-/// Kit compares the column's values and such a literal by their nearest
-/// doubles, which order as the decimals do. A float's shortest text is the
-/// one short decimal nearest it whenever one is, so the engine's exact
-/// decimal comparison gives the same answer.
+/// Kit compares the column's values exactly with an int or a decimal, and by
+/// their nearest doubles with a float. Those doubles order as the decimals do,
+/// and a float's shortest text is the one short decimal nearest it whenever
+/// one is, so the engine's exact decimal comparison gives the same answer.
 fn decimal_operand(value: &Value) -> Option<String> {
     match value {
         Value::Int(_) | Value::Decimal(_) => {
@@ -1312,7 +1318,8 @@ fn alike(a: &SqlType, b: &SqlType) -> bool {
     }
 }
 
-/// Whether a DECIMAL of `width` digits compares as Kit compares decimals.
+/// Whether a DECIMAL of `width` digits compares with any number as Kit
+/// compares it.
 fn exact_width(width: u8) -> bool {
     usize::from(width) <= EXACT_DECIMAL_DIGITS
 }
