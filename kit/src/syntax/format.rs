@@ -85,6 +85,9 @@ struct Emitter<'a> {
     step_start: bool,
     /// Whether the last token written is a step's keyword.
     keyword: bool,
+    /// Whether the last token written is the `in` of a membership test, and
+    /// not a field of that name.
+    membership: bool,
 }
 
 impl<'a> Emitter<'a> {
@@ -102,6 +105,7 @@ impl<'a> Emitter<'a> {
             sign: false,
             step_start: true,
             keyword: false,
+            membership: false,
         }
     }
 
@@ -133,8 +137,9 @@ impl<'a> Emitter<'a> {
             self.out.push(' ');
         }
 
-        let sign =
-            matches!(token.kind, TokenKind::Minus | TokenKind::Bang) && self.before_operand();
+        let operand = self.before_operand();
+        let sign = operand && matches!(token.kind, TokenKind::Minus | TokenKind::Bang);
+        let membership = !operand && self.spells_in(at);
         self.write(token);
         match token.kind {
             TokenKind::LParen => self.open(self.opens_query(at)),
@@ -149,6 +154,7 @@ impl<'a> Emitter<'a> {
         self.keyword = self.step_start && token.kind == TokenKind::Ident;
         self.step_start = matches!(token.kind, TokenKind::LParen | TokenKind::Pipe) && in_query;
         self.sign = sign;
+        self.membership = membership;
         self.prev = Some(at);
     }
 
@@ -281,14 +287,15 @@ impl<'a> Emitter<'a> {
         }
     }
 
-    /// Whether a `-` or a `!` written next stands before its operand, as it
-    /// does at the start, after an operator, an opening bracket, or a comma,
-    /// and after its step's keyword.
+    /// Whether the token written next starts an operand, as it does at the
+    /// start, after an operator, an opening bracket, a comma, or a range's
+    /// `..`, and after a step's keyword. A `-` or a `!` there is a sign.
     fn before_operand(&self) -> bool {
         let Some(prev) = self.prev else {
             return true;
         };
         self.keyword
+            || self.membership
             || matches!(
                 self.tokens[prev].kind,
                 TokenKind::EqEq
@@ -312,10 +319,20 @@ impl<'a> Emitter<'a> {
                     | TokenKind::Colon
                     | TokenKind::Pipe
                     | TokenKind::Comma
+                    | TokenKind::DotDot
                     | TokenKind::LParen
                     | TokenKind::LBracket
                     | TokenKind::LBrace
             )
+    }
+
+    /// Whether the token at `at` is the word `in`, and not a segment of a path
+    /// as in `a.in`.
+    fn spells_in(&self, at: usize) -> bool {
+        let segment = self
+            .prev
+            .is_some_and(|prev| self.tokens[prev].kind == TokenKind::Dot);
+        !segment && &self.text[self.tokens[at].span.range()] == "in"
     }
 
     /// Whether the token at `at` touches the token before it in the source.
@@ -410,6 +427,11 @@ mod tests {
             ("filter  $[ 0 ].a==1", Some("filter $[0].a == 1")),
             ("take 1\nfilter ! a", Some("take 1\nfilter !a")),
             ("sort {date, - revenue}", Some("sort {date, -revenue}")),
+            (
+                "filter t in - 10 .. - 5 && len a - 1 > 0",
+                Some("filter t in -10..-5 && len a - 1 > 0"),
+            ),
+            ("filter in - 3 < a.in - 1", Some("filter in - 3 < a.in - 1")),
             (
                 "upsert key:id (from x | filter ! a)",
                 Some("upsert key:id (from x | filter !a)"),

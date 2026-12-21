@@ -209,8 +209,11 @@ pub enum ExprKind {
         left: Box<Expr>,
         right: Box<Expr>,
     },
-    /// A range between two literals, such as `3..10`, which `in` and `take`
-    /// read.
+    /// A range between two literals, such as `3..10` or `1minutes..2minutes`,
+    /// which `in` and `take` read.
+    ///
+    /// Each end is a number, a date or a duration, or an [`ExprKind::Unary`]
+    /// negation of one, as in `-10..5`.
     Range { low: Box<Expr>, high: Box<Expr> },
     /// A list, such as `[1, 2]`.
     List(Vec<Expr>),

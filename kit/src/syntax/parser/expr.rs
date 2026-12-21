@@ -118,9 +118,13 @@ impl Parser<'_> {
     ///
     /// `!` binds looser than the comparisons. Where only a tighter operand
     /// fits, as in `a == !b`, it gets a diagnostic and negates that operand.
+    ///
+    /// A `-` that starts a range is the sign of its low end, since a range has
+    /// no negation.
     fn prefix(&mut self, min: u8) -> Expr {
         let op = match self.peek().kind {
             TokenKind::Bang => UnaryOp::Not,
+            TokenKind::Minus if self.starts_range() => return self.range(),
             TokenKind::Minus => UnaryOp::Neg,
             _ => return self.application(),
         };
@@ -138,13 +142,7 @@ impl Parser<'_> {
         };
 
         let operand = self.expr_at(power);
-        Expr {
-            span: token.span.to(operand.span),
-            kind: ExprKind::Unary {
-                op,
-                expr: Box::new(operand),
-            },
-        }
+        unary(op, token, operand)
     }
 
     /// Reads a primary, and the call that applies it when it is a plain path
@@ -248,10 +246,17 @@ impl Parser<'_> {
             | TokenKind::StarStar
             | TokenKind::Dollar
             | TokenKind::DotDot => self.path(),
-            TokenKind::Int | TokenKind::Float | TokenKind::Decimal | TokenKind::Date => {
-                self.scalar_or_range()
+            TokenKind::Int
+            | TokenKind::Float
+            | TokenKind::Decimal
+            | TokenKind::Duration
+            | TokenKind::Date => {
+                if self.starts_range() {
+                    self.range()
+                } else {
+                    self.scalar()
+                }
             },
-            TokenKind::Duration => self.scalar(),
             TokenKind::Str => self.string(),
             TokenKind::FStr => self.fstring(),
             TokenKind::LParen if self.opens_query() => self.misplaced_query(),
@@ -306,16 +311,25 @@ impl Parser<'_> {
         }
     }
 
-    /// Reads a number or a date, and the range it starts when `..` and another
-    /// one follow.
-    fn scalar_or_range(&mut self) -> Expr {
-        let low = self.scalar();
-        if !self.at(TokenKind::DotDot) || !is_bound(self.nth(1).kind) {
-            return low;
-        }
+    /// Whether the next tokens are the two ends of a range around its `..`.
+    fn starts_range(&self) -> bool {
+        self.bound_len(0).is_some_and(|low| {
+            self.nth(low).kind == TokenKind::DotDot && self.bound_len(low + 1).is_some()
+        })
+    }
 
+    /// The number of tokens in the end of a range that starts `at` tokens
+    /// ahead, or `None` when none starts there.
+    fn bound_len(&self, at: usize) -> Option<usize> {
+        let sign = usize::from(self.nth(at).kind == TokenKind::Minus);
+        is_bound(self.nth(at + sign).kind).then_some(sign + 1)
+    }
+
+    /// Reads the range that [`Self::starts_range`] found.
+    fn range(&mut self) -> Expr {
+        let low = self.bound();
         self.bump();
-        let high = self.scalar();
+        let high = self.bound();
         Expr {
             span: low.span.to(high.span),
             kind: ExprKind::Range {
@@ -323,6 +337,17 @@ impl Parser<'_> {
                 high: Box::new(high),
             },
         }
+    }
+
+    /// Reads one end of a range, a number, a date or a duration with the `-`
+    /// before it when it has one.
+    fn bound(&mut self) -> Expr {
+        if !self.at(TokenKind::Minus) {
+            return self.scalar();
+        }
+        let sign = self.bump();
+        let literal = self.scalar();
+        unary(UnaryOp::Neg, sign, literal)
     }
 
     /// Reads a number, a date, or a duration into its value.
@@ -737,6 +762,17 @@ fn chains(op: BinaryOp) -> bool {
     )
 }
 
+/// `op` over `operand`, with a span from `sign`, the operator's token.
+fn unary(op: UnaryOp, sign: Token, operand: Expr) -> Expr {
+    Expr {
+        span: sign.span.to(operand.span),
+        kind: ExprKind::Unary {
+            op,
+            expr: Box::new(operand),
+        },
+    }
+}
+
 fn binary(op: BinaryOp, left: Expr, right: Expr) -> Expr {
     Expr {
         span: left.span.to(right.span),
@@ -828,11 +864,15 @@ fn is_plain(path: &Path) -> bool {
         .all(|segment| matches!(&segment.kind, SegmentKind::Field(ident) if !ident.quoted))
 }
 
-/// Whether a token can end a range, as `10` ends `3..10`.
+/// Whether a token is a literal that can end a range, as `10` ends `3..10`.
 fn is_bound(kind: TokenKind) -> bool {
     matches!(
         kind,
-        TokenKind::Int | TokenKind::Float | TokenKind::Decimal | TokenKind::Date
+        TokenKind::Int
+            | TokenKind::Float
+            | TokenKind::Decimal
+            | TokenKind::Duration
+            | TokenKind::Date
     )
 }
 
@@ -1007,6 +1047,31 @@ mod tests {
         }
     }
 
+    /// Any other `-` negates or subtracts, and a signed end starts at its sign.
+    #[test]
+    fn a_minus_before_a_range_belongs_to_its_low_end() {
+        for (text, expected) in [
+            ("t in -10..5", "(t in (-10)..5)"),
+            ("t in 1..-3 && a", "((t in 1..(-3)) && a)"),
+            ("-1days..-2hours", "(-1days)..(-2hours)"),
+            ("f 3..-5", "(f 3..(-5))"),
+            ("t in -3", "(t in (-3))"),
+            ("--3..5", "(-(-3)..5)"),
+            ("a - 3..5", "(a - 3..5)"),
+        ] {
+            assert_eq!(grouped(text), expected, "{text:?}");
+        }
+
+        let range = parse_expr("-10 .. - 5").node;
+        let ExprKind::Range { low, high } = &range.kind else {
+            panic!("{range:?} should be a range");
+        };
+        assert_eq!(
+            [range.span, low.span, high.span],
+            [Span::new(0, 10), Span::new(0, 3), Span::new(7, 10)],
+        );
+    }
+
     #[test]
     fn paths_print_as_written() {
         for text in [
@@ -1101,6 +1166,9 @@ mod tests {
             "[1, 2]",
             "{sku = \"mug\", qty = 1}",
             "3..10",
+            "1minutes..2minutes",
+            "-10..-5",
+            "-1.5..0.36f",
         ] {
             assert_eq!(printed(text), text);
         }
@@ -1258,6 +1326,8 @@ mod tests {
             ("@2026-13-45", "<error>", [(Code::Syntax, 0..11)]),
             ("x.@nope", "<error>", [(Code::Syntax, 2..7)]),
             ("x..5", "<error>", [(Code::Syntax, 3..4)]),
+            ("-3..a", "(-3)", [(Code::Syntax, 2..4)]),
+            ("3..-a", "3", [(Code::Syntax, 1..3)]),
             ("a.$", "<error>", [(Code::Syntax, 2..3)]),
             ("[a, (b]", "[a, (b)]", [(Code::Syntax, 4..5)]),
             ("a\n+ b", "a", [(Code::Syntax, 2..3)]),

@@ -2220,6 +2220,10 @@ mod tests {
                 "10 in 3..10",
                 "11 in 3..10",
                 "\"a\" in 3..10",
+                "-3 in -10..5",
+                "6 in -10..5",
+                "90seconds in 1minutes..2minutes",
+                "3days in -1days..1days",
             ]),
             [
                 "bool true",
@@ -2228,7 +2232,11 @@ mod tests {
                 "bool true",
                 "bool true",
                 "bool false",
-                "null null"
+                "null null",
+                "bool true",
+                "bool false",
+                "bool true",
+                "bool false",
             ],
         );
     }
