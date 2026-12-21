@@ -2609,27 +2609,47 @@ mod tests {
 
     /// A path that starts with no side's name reads a field the joined record
     /// holds itself first, such as one a `derive` added, then the left side's
-    /// field, then the right side's.
+    /// field, then the right side's, with a `this` before the field or without.
     #[test]
     fn unqualified_paths_read_the_left_side_first() {
-        let derived = "from s = sales | join r = reps (s.rep == r.id) \
-                       | derive {rep = text.upper rep} | select {order_id, team, rep} | take 2";
+        let derived = |fields: &str| {
+            let text = format!(
+                "from s = sales | join r = reps (s.rep == r.id) \
+                 | derive {{rep = text.upper rep}} | select {{{fields}}} | take 2"
+            );
+            shown(&ran_in(&text, &sales_and_reps()).0)
+        };
         let full = "from a | join side:full b (==order_id) | select {order_id, rep}";
+        let first_two = vec![
+            "- {order_id = 10241, team = north, rep = ADA}",
+            "- {order_id = 10242, team = west, rep = RUE}",
+        ];
 
         assert_eq!(
             [
-                shown(&ran_in(derived, &sales_and_reps()).0),
+                derived("order_id, team, rep"),
+                derived("order_id = this.order_id, team = this.team, rep = this.rep"),
                 column(&ran_in(full, &overlapping_sales()).0, "rep"),
             ],
             [
-                vec![
-                    "- {order_id = 10241, team = north, rep = ADA}",
-                    "- {order_id = 10242, team = west, rep = RUE}",
-                ],
+                first_two.clone(),
+                first_two,
                 vec![
                     "ada", "sol", "ada", "rue", "mo", "RUE", "ADA", "LIN", "RUE", "KAI"
                 ],
             ],
+        );
+    }
+
+    /// An `at` reads the joined record itself, so `this` reaches a list that a
+    /// `derive` added to it.
+    #[test]
+    fn a_step_after_a_join_moves_to_a_list_of_the_joined_record() {
+        let text = "from s = sales | join r = reps (s.rep == r.id) | take 1 \
+                    | derive {ids = [order_id, team]} | at this.ids";
+        assert_eq!(
+            shown(&ran_in(text, &sales_and_reps()).0),
+            ["$[0].order_id 10241", "$[0].team north"]
         );
     }
 

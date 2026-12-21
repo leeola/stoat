@@ -1132,7 +1132,7 @@ impl Lowerer {
                 ),
             },
             ExprKind::Path(path) => {
-                let path = self.path(path);
+                let path = self.read_path(path);
                 if self.place == Place::Aggregate && !matches!(path.root, Root::Param(_)) {
                     self.error(
                         Code::Order,
@@ -1193,6 +1193,33 @@ impl Lowerer {
                 self.error(Code::Syntax, expr.span, "this expression does not parse");
                 Expr::Const(Value::Null)
             },
+        }
+    }
+
+    /// The path that an expression reads, where `this.qty` reads what `qty`
+    /// does.
+    ///
+    /// After a join, `qty` reads the side that holds it. An `at` or a `flatten`
+    /// reads the joined record alone, so its `this.items` stays a field of that
+    /// record.
+    fn read_path(&self, path: &ast::Path) -> PathExpr {
+        let lowered = self.path(path);
+        match path.segments.as_slice() {
+            [
+                ast::Segment {
+                    kind: SegmentKind::This,
+                    ..
+                },
+                ast::Segment {
+                    kind: SegmentKind::Field(ident),
+                    ..
+                },
+                ..,
+            ] => PathExpr {
+                root: self.field_root(&ident.name),
+                ..lowered
+            },
+            _ => lowered,
         }
     }
 
