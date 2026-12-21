@@ -854,7 +854,7 @@ impl Select {
         let cells = match &path.root {
             Root::Row => &self.cells,
             Root::Sides { left, right } => self.sides_holding(left, right, first)?,
-            Root::Param(_) | Root::Document => return None,
+            Root::Param(_) | Root::Document | Root::Left | Root::Right => return None,
         };
         names.try_fold(named(cells, first)?.clone(), |cell, name| match cell {
             Cell::Record(fields) => named(&fields, name?).cloned(),

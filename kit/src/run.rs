@@ -432,7 +432,7 @@ impl JoinState<'_> {
             JoinCond::Expr(cond) => {
                 for (at, right) in self.rights.iter().enumerate() {
                     let joined = pair(self.names, Some(&row), Some(right));
-                    let truth = self.notes.truth(cond, &joined);
+                    let truth = eval::pair_truth(cond, &joined, (&row, right), &mut self.notes.row);
                     self.notes.count_row();
                     if matches!(truth, Truth::True) {
                         self.matched[at] = true;
@@ -2888,6 +2888,69 @@ mod tests {
         ];
 
         assert_eq!(found, [pairs, pairs]);
+    }
+
+    /// A condition of any form reads the rows of both sides for what the joined
+    /// record leaves out, such as a side's parent. A meta field or `$` with no
+    /// side's name reads the left side's, and a lambda's parameter hides a side
+    /// of its name. The joined row has no parent.
+    #[test]
+    fn a_join_condition_reads_the_rows_of_its_sides() {
+        let skus = |text: &str| column(&ran(text, json_doc(ORDERS)).0, "sku");
+        let paired = |on: &str| {
+            skus(&format!(
+                "from i = orders\nat items\njoin o = orders ({on})\nselect {{sku = i.sku}}"
+            ))
+        };
+        let several = vec!["mug", "lamp", "pen"];
+
+        assert_eq!(
+            [
+                paired("i.@parent.order_id == o.order_id && i.qty > 1"),
+                paired("@parent.order_id == o.order_id && i.qty > 1"),
+                paired("this.i.@parent.order_id == o.order_id && i.qty > 1"),
+                skus(
+                    "from o = orders\n\
+                     join i = (from orders | at items) \
+                     (i.@parent.order_id == o.order_id && i.qty > 1)\n\
+                     select {sku = i.sku}"
+                ),
+                paired("$[1].order_id == o.order_id && i.qty > 1"),
+                paired("@index == 0 && o.order_id == 10242"),
+                paired("any o.items (i -> i.@index == 2) && i.@index == 1"),
+                skus(
+                    "from s = orders\n\
+                     at **.sku\n\
+                     join o = orders (s.@depth == 3 && o.order_id == 10242)\n\
+                     select {sku = s}"
+                ),
+                skus(
+                    "from i = orders\n\
+                     at items\n\
+                     join o = orders (i.@parent.order_id == o.order_id && i.qty > 1)\n\
+                     filter exists i.@parent || i.@index == 0\n\
+                     select {sku = i.sku}"
+                ),
+                skus(
+                    "from i = orders\n\
+                     at items\n\
+                     join o = orders (i.@parent.order_id == o.order_id)\n\
+                     filter exists i.@parent"
+                ),
+            ],
+            [
+                several.clone(),
+                several.clone(),
+                several.clone(),
+                several.clone(),
+                several,
+                vec!["mug", "lamp", "mat"],
+                vec!["tee", "pen"],
+                vec!["mug", "tee", "lamp", "mat", "pen", "mug"],
+                vec!["mug", "lamp"],
+                vec![],
+            ],
+        );
     }
 
     /// A path that starts with no side's name reads a field the joined record

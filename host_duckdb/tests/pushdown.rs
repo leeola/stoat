@@ -1188,13 +1188,14 @@ fn each_pushed_join_agrees_with_the_native_engine() {
 
 /// A join stays native when it keeps rows that match nothing, when its
 /// right side is no table of the left side's database that numbers its
-/// rows, and when a sort comes before it. A group after a join stays native
-/// too.
+/// rows, when its condition reads a meta field, and when a sort comes before
+/// it. A group after a join stays native too.
 #[test]
 fn a_join_outside_the_exact_set_stays_native() {
     for query in [
         "join side:left r = reps (qty == r.id)",
         "join r = (from reps | filter id > 0) (==id)",
+        "join r = reps (@depth == 1 || qty == r.id)",
     ] {
         let pushed = agree(query);
         assert_eq!(

@@ -95,6 +95,9 @@ pub(crate) struct Fold {
 /// scope, outermost first.
 struct Frame<'a> {
     row: &'a Row,
+    /// The rows that `row` joins, the left side's first, while the condition of
+    /// their join reads them.
+    sides: Option<(&'a Row, &'a Row)>,
     params: Vec<Value>,
     notes: &'a mut Notes,
     /// Why the last value to come out null for a known reason did, which a
@@ -290,6 +293,23 @@ pub fn truth(expr: &Expr, row: &Row, notes: &mut Notes) -> Truth {
     Frame::new(row, notes).truth(expr)
 }
 
+/// The truth of `expr` as the condition of a join, over the row `joined` that
+/// it makes of the rows `sides`, the left side's first.
+///
+/// It adds the notes to `notes` that [`truth`] adds.
+pub(crate) fn pair_truth(
+    expr: &Expr,
+    joined: &Row,
+    sides: (&Row, &Row),
+    notes: &mut Notes,
+) -> Truth {
+    Frame {
+        sides: Some(sides),
+        ..Frame::new(joined, notes)
+    }
+    .truth(expr)
+}
+
 /// Whether one of the two kinds is a decimal and the other a float, which meet
 /// in arithmetic and an order comparison only through a cast.
 pub(crate) fn mixes(a: Kind, b: Kind) -> bool {
@@ -390,6 +410,7 @@ impl<'a> Frame<'a> {
     fn new(row: &'a Row, notes: &'a mut Notes) -> Frame<'a> {
         Frame {
             row,
+            sides: None,
             params: Vec::new(),
             notes,
             why_null: None,
@@ -445,12 +466,13 @@ impl<'a> Frame<'a> {
         }
     }
 
-    /// Reads `path` from the row, from the row's parent, from a lambda's
-    /// parameter, or from the root of the row's document.
+    /// Reads `path` from the row that its root picks, from that row's parent,
+    /// from a lambda's parameter, or from the root of the row's document.
     ///
     /// A path that fans out, through a spread, a wildcard, a descent, or a
     /// field read over a list, reads as the list of what it reached.
     fn path(&self, path: &PathExpr) -> Option<Value> {
+        let row = self.row_of(&path.root);
         if path.root != Root::Document
             && let [
                 Seg {
@@ -459,19 +481,19 @@ impl<'a> Frame<'a> {
                 },
             ] = path.segments.as_slice()
         {
-            return self.row.depth.map(|depth| Value::Int(i64::from(depth)));
+            return row.depth.map(|depth| Value::Int(i64::from(depth)));
         }
 
         let (start, segments) = if let Some(segments) = path.after_parent() {
-            (self.row.parent.clone()?, segments)
+            (row.parent.clone()?, segments)
         } else {
             let start = match &path.root {
-                Root::Row => self.row.value.clone(),
+                Root::Row | Root::Left | Root::Right => row.value.clone(),
                 Root::Param(depth) => self.params.get(usize::try_from(*depth).ok()?)?.clone(),
                 Root::Sides { left, right } => {
                     side_holding(&self.row.value, left, right, &path.segments)?
                 },
-                Root::Document => source_root(self.row)?,
+                Root::Document => source_root(row)?,
             };
             (start, path.segments.as_slice())
         };
@@ -483,6 +505,16 @@ impl<'a> Frame<'a> {
             ))
         } else {
             out.pop().map(|(value, _)| value)
+        }
+    }
+
+    /// The row that a path from `root` reads, which in a join's condition is a
+    /// side's for what the joined row lacks.
+    fn row_of(&self, root: &Root) -> &'a Row {
+        match (root, self.sides) {
+            (Root::Left | Root::Document, Some((left, _))) => left,
+            (Root::Right, Some((_, right))) => right,
+            _ => self.row,
         }
     }
 

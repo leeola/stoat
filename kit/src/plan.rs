@@ -295,7 +295,8 @@ pub enum JoinCond {
     /// Equal values of each pair of expressions, the first over the left
     /// record and the second over the right, which the run hashes.
     Keys(Vec<(Expr, Expr)>),
-    /// A condition over the joined record, which the run tests on every pair.
+    /// A condition over the joined record and the two rows it joins, which the
+    /// run tests on every pair.
     Expr(Expr),
 }
 
@@ -386,13 +387,12 @@ impl PathExpr {
     /// The segments after the `@parent` that the path starts with, or `None`
     /// for a path that starts anywhere else.
     ///
-    /// Only the row has a parent, so an `@parent` after a lambda's parameter or
+    /// Only a row has a parent, so an `@parent` after a lambda's parameter or
     /// after `$` starts no such path.
     pub(crate) fn after_parent(&self) -> Option<&[Seg]> {
+        let of_row = matches!(self.root, Root::Row | Root::Left | Root::Right);
         match self.segments.split_first() {
-            Some((first, rest))
-                if self.root == Root::Row && first.kind == SegKind::Meta(MetaField::Parent) =>
-            {
+            Some((first, rest)) if of_row && first.kind == SegKind::Meta(MetaField::Parent) => {
                 Some(rest)
             },
             _ => None,
@@ -417,8 +417,14 @@ pub enum Root {
     /// both sides hold.
     Sides { left: Arc<str>, right: Arc<str> },
     /// The root of the document the row came from, which `$` reads and which a
-    /// row no document holds lacks.
+    /// row no document holds lacks. In a join's condition the row is the left
+    /// side's.
     Document,
+    /// The left side's row of a join whose condition reads the path, for what
+    /// the joined record leaves out, such as `@parent`.
+    Left,
+    /// The right side's row, as [`Root::Left`] is the left side's.
+    Right,
 }
 
 /// One segment of a [`PathExpr`], which `descent` marks as reached through
@@ -490,7 +496,8 @@ struct Lowerer {
     /// outermost first.
     params: Vec<String>,
     /// Where the expression being lowered stands, which decides whether a
-    /// fold or a path that reads the row may stand there.
+    /// fold or a path that reads the row may stand there, and whose row a meta
+    /// field reads.
     place: Place,
     /// The `let` bindings in scope, the innermost last, each with its query's
     /// plan, or `None` when that query did not lower.
@@ -519,6 +526,9 @@ enum Place {
     /// A fold's argument, an expression over one record that no other fold
     /// can stand in.
     Fold,
+    /// A join's condition, which reads the record the join makes and the row
+    /// of each side. No fold can stand in it.
+    Join,
 }
 
 /// How a built-in takes its arguments.
@@ -1097,9 +1107,10 @@ impl Lowerer {
         let outer = (
             self.alias.take(),
             self.sides.replace((Arc::clone(left), Arc::clone(right))),
+            mem::replace(&mut self.place, Place::Join),
         );
         let cond = self.expr(expr);
-        (self.alias, self.sides) = outer;
+        (self.alias, self.sides, self.place) = outer;
         JoinCond::Expr(cond)
     }
 
@@ -1391,7 +1402,7 @@ impl Lowerer {
     /// record.
     fn read_path(&self, path: &ast::Path) -> PathExpr {
         let lowered = self.path(path);
-        match path.segments.as_slice() {
+        let lowered = match path.segments.as_slice() {
             [
                 ast::Segment {
                     kind: SegmentKind::This,
@@ -1407,7 +1418,42 @@ impl Lowerer {
                 ..lowered
             },
             _ => lowered,
+        };
+
+        match self.place {
+            Place::Join => self.side_path(lowered),
+            _ => lowered,
         }
+    }
+
+    /// `path` of a join's condition, which reads one side's row when it starts
+    /// with a meta field or with a side's name and a meta field.
+    ///
+    /// The joined record holds the value of each side's row and nothing else
+    /// that the row has. A meta field with no side's name reads the left side's
+    /// row, as a field that both sides hold does.
+    fn side_path(&self, mut path: PathExpr) -> PathExpr {
+        let is_meta = |seg: &Seg| matches!(seg.kind, SegKind::Meta(_));
+        let (Root::Row, Some((left, right)), Some(at)) = (
+            &path.root,
+            &self.sides,
+            path.segments.iter().position(is_meta),
+        ) else {
+            return path;
+        };
+        let side = |name: &Arc<str>| Seg {
+            kind: SegKind::Field(Arc::clone(name)),
+            descent: false,
+        };
+
+        path.root = match &path.segments[..at] {
+            [] => Root::Left,
+            [first] if *first == side(left) => Root::Left,
+            [first] if *first == side(right) => Root::Right,
+            _ => return path,
+        };
+        path.segments.drain(..at);
+        path
     }
 
     /// Resolves the first segment of `path` to the row, to a lambda's
@@ -1575,7 +1621,9 @@ impl Lowerer {
                 return self.refuse(span, format!("`{name}` takes 1 argument"));
             },
             (Place::Fold, _) => format!("`{name}` folds rows, so it cannot stand in another fold"),
-            (Place::Record, _) => format!("`{name}` folds rows, so it stands only in `aggregate`"),
+            (Place::Record | Place::Join, _) => {
+                format!("`{name}` folds rows, so it stands only in `aggregate`")
+            },
         };
         self.error(Code::Order, span, refusal);
         Expr::Const(Value::Null)
@@ -3465,6 +3513,7 @@ mod tests {
             ("aggregate {s = sum (count qty)}", &[Code::Order]),
             ("aggregate {s = sum qty qty}", &[Code::Arg]),
             ("aggregate {r = region}", &[Code::Order]),
+            ("join r = sales (r.id < count this)", &[Code::Order]),
             (
                 "aggregate {r = max region, n = any [1] (v -> v == count this)}",
                 &[],
