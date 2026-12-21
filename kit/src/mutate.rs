@@ -174,8 +174,9 @@ pub fn spell(value: &Value, format: Format) -> String {
 /// value, or to a value and one it holds, are `E-conflict`, unchanged values
 /// included, and a new key counts as a value its record holds. A write to a
 /// value a YAML alias or merge key copied in, or a new key of such a record,
-/// is `E-alias`, since the text spells that value only at its anchor. Each
-/// refusal marks `step`.
+/// is `E-alias`, since the text spells that value only at its anchor. A value
+/// that computes with a decimal and a float, or orders them, is
+/// `E-number-mix`. Each refusal marks `step`.
 pub(crate) fn write_set(
     source: &str,
     rows: &[Row],
@@ -264,6 +265,9 @@ pub(crate) fn write_set(
         }
     }
 
+    if notes.take_mixed() {
+        return Err(eval::number_mix(step));
+    }
     if let Some(hit) = overlap(&mut hits) {
         return Err(conflict(step, &hit.path()));
     }

@@ -11,14 +11,14 @@ use crate::syntax::parser;
 use crate::{
     diag::{Code, Diagnostic, Severity},
     edit::TextEdit,
-    shape,
+    eval, shape,
     source::{Catalog, Relation, SourceError, SourceName, SourceOption},
     span::Span,
     syntax::ast::{
         self, BinaryOp, ExprKind, FormatPart, Item, JoinOn, Lit, MetaField, Opt, Query,
         SegmentKind, Source, SourceKind, Step, StepKind, Target, UnaryOp,
     },
-    value::Value,
+    value::{Kind, Value},
 };
 use regex::Regex;
 use std::{
@@ -1169,10 +1169,20 @@ impl Lowerer {
                 left,
                 right,
             } => self.regex_match(left, right),
-            ExprKind::Binary { op, left, right } => Expr::Binary {
-                op: *op,
-                left: Box::new(self.expr(left)),
-                right: Box::new(self.expr(right)),
+            ExprKind::Binary { op, left, right } => {
+                let (left, right) = (self.expr(left), self.expr(right));
+                if computes_or_orders(*op)
+                    && let (Some(a), Some(b)) = (static_number(&left), static_number(&right))
+                    && eval::mixes(a, b)
+                {
+                    self.diagnostics.push(eval::number_mix(expr.span));
+                }
+
+                Expr::Binary {
+                    op: *op,
+                    left: Box::new(left),
+                    right: Box::new(right),
+                }
             },
             ExprKind::Range { low, high } => Expr::Range {
                 low: Box::new(self.expr(low)),
@@ -1820,6 +1830,51 @@ fn constant(lit: &Lit) -> Option<Value> {
     })
 }
 
+/// Whether `op` is arithmetic or an order comparison, which take no decimal
+/// with a float.
+fn computes_or_orders(op: BinaryOp) -> bool {
+    matches!(
+        op,
+        BinaryOp::Add
+            | BinaryOp::Sub
+            | BinaryOp::Mul
+            | BinaryOp::Div
+            | BinaryOp::Lt
+            | BinaryOp::LtEq
+            | BinaryOp::Gt
+            | BinaryOp::GtEq
+    )
+}
+
+/// The kind of `expr` when it is a decimal or a float over every row, as a
+/// literal and a cast are, or `None`.
+fn static_number(expr: &Expr) -> Option<Kind> {
+    match expr {
+        Expr::Const(value) => {
+            let kind = value.kind();
+            matches!(kind, Kind::Decimal | Kind::Float).then_some(kind)
+        },
+        Expr::Call {
+            func: Builtin::As(CastType::Decimal),
+            ..
+        } => Some(Kind::Decimal),
+        Expr::Call {
+            func: Builtin::As(CastType::Float),
+            ..
+        } => Some(Kind::Float),
+        Expr::Neg(inner) => static_number(inner),
+        Expr::Binary {
+            op: BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div,
+            left,
+            right,
+        } => {
+            let kind = static_number(left)?;
+            (static_number(right) == Some(kind)).then_some(kind)
+        },
+        _ => None,
+    }
+}
+
 /// The word of an expression that is one plain name, such as `left`.
 fn bare_word(expr: &ast::Expr) -> Option<&str> {
     match &expr.kind {
@@ -1951,7 +2006,9 @@ mod tests {
         diag::{Code, Diagnostic, Fix},
         doc::csv::{self, CsvOptions},
         edit::TextEdit,
+        eval,
         source::{Catalog, DocRelation, Relation, SourceError, SourceName, SourceOption},
+        span::Span,
         syntax::{ast::MetaField, parser::parse},
         value::Value,
     };
@@ -2320,6 +2377,36 @@ mod tests {
                 vec![],
                 vec![]
             ],
+        );
+    }
+
+    /// A literal and a cast are of one kind over every row, and so is the
+    /// arithmetic of two sides of that kind. Equality compares by value.
+    #[test]
+    fn a_decimal_meets_a_float_at_plan_time() {
+        for text in [
+            "derive {x = 1.5 + 2e0}",
+            "derive {x = -(2e0) * 1.25}",
+            "derive {x = (2e0 / 3e0) - 1.5}",
+            "derive {x = (1.5 + 2.5) / 2e0}",
+            "derive {x = (1.5 + 2e0) * 2e0}",
+            "filter 1.5 < as float 2",
+            "filter as decimal 2 <= 2e0",
+            "filter 1.5 > 2e0",
+            "filter 1.5 >= 2e0",
+        ] {
+            assert_eq!(codes(text), [Code::NumberMix], "{text}");
+        }
+        for text in [
+            "derive {x = 1.5 + 2}",
+            "derive {x = as decimal 2e0 + 1.5}",
+            "filter 2e0 == 2.0",
+        ] {
+            assert_eq!(codes(text), [], "{text}");
+        }
+        assert_eq!(
+            planned("filter p\nderive {x = 1.5 + 2e0}", &shelf()).err(),
+            Some(vec![eval::number_mix(Span::new(21, 30))]),
         );
     }
 

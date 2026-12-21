@@ -6,12 +6,18 @@
 //! false. A filter skips the row and counts it with the reason, so the grid
 //! footer can say "1 skipped: total is a string", and a value reads as null.
 //! Arithmetic on null or missing gives null.
+//!
+//! A decimal is exact and a float is not, so the two meet in arithmetic or an
+//! order comparison only once a cast says which kind to read both as. Without
+//! one the value is null here, and the run ends with `E-number-mix`.
 
 use crate::{
+    diag::{Code, Diagnostic},
     doc::NodeRef,
     edit,
     plan::{Bounds, Builtin, CastType, Expr, Op, PathExpr, Plan, PlanSource, Root, Seg, SegKind},
     source::Row,
+    span::Span,
     syntax::ast::{BinaryOp, MetaField},
     temporal::Temporal,
     value::{self, Kind, Record, Scalar, Tagged, Value},
@@ -29,6 +35,8 @@ use std::{cmp::Ordering, collections::HashMap, mem, ops::Not, str::FromStr, sync
 pub struct Notes {
     counts: Vec<(String, u64)>,
     index: HashMap<String, usize>,
+    /// Whether a decimal met a float where only a cast lets them meet.
+    mixed: bool,
 }
 
 /// Whether a condition holds over a row, which a comparison that cannot be
@@ -110,6 +118,12 @@ impl Notes {
     pub fn drain(&mut self) -> Vec<(String, u64)> {
         self.index.clear();
         mem::take(&mut self.counts)
+    }
+
+    /// Whether a decimal met a float in arithmetic or an order comparison since
+    /// the last call, which the caller reports as [`number_mix`].
+    pub(crate) fn take_mixed(&mut self) -> bool {
+        mem::take(&mut self.mixed)
     }
 }
 
@@ -262,6 +276,26 @@ pub fn eval(expr: &Expr, row: &Row, notes: &mut Notes) -> Option<Value> {
 /// when its value is the boolean `true`, and false otherwise.
 pub fn truth(expr: &Expr, row: &Row, notes: &mut Notes) -> Truth {
     Frame::new(row, notes).truth(expr)
+}
+
+/// Whether one of the two kinds is a decimal and the other a float, which meet
+/// in arithmetic and an order comparison only through a cast.
+pub(crate) fn mixes(a: Kind, b: Kind) -> bool {
+    matches!(
+        (a, b),
+        (Kind::Decimal, Kind::Float) | (Kind::Float, Kind::Decimal)
+    )
+}
+
+/// The `E-number-mix` at `span`, for a decimal that met a float in arithmetic
+/// or an order comparison.
+pub(crate) fn number_mix(span: Span) -> Diagnostic {
+    Diagnostic::new(
+        Code::NumberMix,
+        span,
+        "a decimal and a float do not mix \u{b7} cast one side with as decimal or as float",
+    )
+    .with_fix("cast one side", None)
 }
 
 /// The root of the document `row` came from, which `$` reads, or `None` for a
@@ -537,7 +571,7 @@ impl<'a> Frame<'a> {
             (Err(reason), _) | (_, Err(reason)) => return Truth::Undetermined(reason),
         };
 
-        let truth = ordered(op, (left, &a), (right, &b));
+        let truth = ordered(op, (left, &a), (right, &b), self.notes);
         if let Truth::Undetermined(reason) = &truth {
             self.notes.add(reason.text.clone());
         }
@@ -557,11 +591,9 @@ impl<'a> Frame<'a> {
                     return Truth::Undetermined(reason);
                 },
             };
-            return ordered(BinaryOp::GtEq, (left, &value), (low, &least)).and(ordered(
-                BinaryOp::LtEq,
-                (left, &value),
-                (high, &most),
-            ));
+            let above = ordered(BinaryOp::GtEq, (left, &value), (low, &least), self.notes);
+            let below = ordered(BinaryOp::LtEq, (left, &value), (high, &most), self.notes);
+            return above.and(below);
         }
 
         let value = self.value(left).filter(|value| value.kind() != Kind::Null);
@@ -616,11 +648,17 @@ impl<'a> Frame<'a> {
 
     /// Arithmetic in the widest kind of the two operands, null on a null or
     /// missing operand, an overflow, or a division by zero, and null with a
-    /// note on an operand that is no number.
+    /// note on an operand that is no number. A decimal and a float are null too,
+    /// and mark the notes as mixed.
     fn arithmetic(&mut self, op: BinaryOp, left: &Expr, right: &Expr) -> Value {
         let (Some(a), Some(b)) = (self.value(left), self.value(right)) else {
             return Value::Null;
         };
+        if mixes(a.kind(), b.kind()) {
+            self.notes.mixed = true;
+            return Value::Null;
+        }
+
         match (number(&a), number(&b)) {
             (Some(x), Some(y)) => compute(op, x, y).unwrap_or(Value::Null),
             _ if a.kind() == Kind::Null || b.kind() == Kind::Null => Value::Null,
@@ -801,8 +839,23 @@ fn truthy(value: Option<&Value>) -> bool {
 }
 
 /// Whether the two sides stand in the order `op` tests for, undetermined when
-/// their values have none.
-fn ordered(op: BinaryOp, left: (&Expr, &Value), right: (&Expr, &Value)) -> Truth {
+/// their values have none. A decimal and a float have none, and mark `notes` as
+/// mixed.
+fn ordered(
+    op: BinaryOp,
+    left: (&Expr, &Value),
+    right: (&Expr, &Value),
+    notes: &mut Notes,
+) -> Truth {
+    if mixes(left.1.kind(), right.1.kind()) {
+        notes.mixed = true;
+        return Truth::Undetermined(Reason {
+            text: "a decimal and a float do not compare".to_string(),
+            wanted: None,
+            at: None,
+        });
+    }
+
     let Some(ordering) = left.1.compare(right.1) else {
         return Truth::Undetermined(unlike(left, right, "compare"));
     };
@@ -1022,6 +1075,9 @@ fn number(value: &Value) -> Option<Num> {
 
 /// `x op y` in the widest kind of the two, `/` on two ints giving a float, or
 /// `None` on an overflow or a division by zero.
+///
+/// A decimal comes with a float only from a [`Fold`] over a column that holds
+/// both, and the two compute as floats.
 fn compute(op: BinaryOp, x: Num, y: Num) -> Option<Value> {
     match (x, y) {
         (Num::Int(a), Num::Int(b)) => match op {
@@ -1522,6 +1578,21 @@ mod tests {
         );
     }
 
+    /// Equality compares a decimal with a float by value, and an int orders
+    /// against either.
+    #[test]
+    fn a_decimal_and_a_float_have_no_order() {
+        let apart = "undetermined a decimal and a float do not compare at -";
+        assert_judged(&[
+            (0, "total > 2e0", apart),
+            (0, "6e1 >= total", apart),
+            (0, "total in 5e1..60", apart),
+            (0, "total in 50..6e1", apart),
+            (0, "total == 52e0", "true"),
+            (0, "order_id > 2e0", "true"),
+        ]);
+    }
+
     /// The first element that decides leaves the rest unread.
     #[test]
     fn a_quantifier_is_undetermined_until_an_element_decides_it() {
@@ -1735,7 +1806,6 @@ mod tests {
                 "1 + 2",
                 "7 / 2",
                 "1.50 + 1",
-                "0.5f + 1.00",
                 "1 + null",
                 "1 + nope",
                 "9223372036854775807 + 1",
@@ -1753,13 +1823,11 @@ mod tests {
                 "2.00 / 4",
                 "-(2.5f)",
                 "-(2.50)",
-                "1e0 * (as decimal \"0.4348462731271244\")",
             ]),
             [
                 "int 3",
                 "float 3.5",
                 "decimal 2.50",
-                "float 1.5",
                 "null null",
                 "null null",
                 "null null",
@@ -1777,7 +1845,6 @@ mod tests {
                 "decimal 0.50",
                 "float -2.5",
                 "decimal -2.50",
-                "float 0.4348462731271244",
             ],
         );
         assert_eq!(

@@ -69,6 +69,9 @@ pub enum Code {
     UnknownSource,
     /// `E-option`: an adapter rejects an option's name or value.
     Option,
+    /// `E-number-mix`: a decimal and a float meet in arithmetic or an order
+    /// comparison.
+    NumberMix,
     /// `W-descent-scan`: an unbounded `**` runs over a large source or JSON
     /// column.
     DescentScan,
@@ -120,6 +123,7 @@ impl Code {
             Code::AmbiguousSource => "E-ambiguous-source",
             Code::UnknownSource => "E-unknown-source",
             Code::Option => "E-option",
+            Code::NumberMix => "E-number-mix",
             Code::DescentScan => "W-descent-scan",
             Code::DescentFanout => "W-descent-fanout",
             Code::Buffer => "W-buffer",

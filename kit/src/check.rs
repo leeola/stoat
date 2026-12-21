@@ -65,6 +65,7 @@ mod tests {
             ("filter frob x", "E-name"),
             ("take 0..3", "E-arg"),
             ("derive {s = sum qty}", "E-order"),
+            ("derive {x = 1.5 + 2e0}", "E-number-mix"),
             ("filter a\ninsert {a = 1}", "E-insert-filter"),
         ];
 

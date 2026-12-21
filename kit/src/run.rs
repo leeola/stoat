@@ -42,8 +42,8 @@ type GroupKey = Vec<Option<Value>>;
 /// steps before the steps they feed.
 type Ledger = Rc<RefCell<Vec<(Span, Notes)>>>;
 
-/// The failure of the first statement of a run that did not read, which ends
-/// the run.
+/// The first failure of a run, a statement that did not read or a decimal that
+/// met a float, which ends the run.
 type Fault = Rc<RefCell<Option<Diagnostic>>>;
 
 /// What the run handed a SQL engine, which the statement of the plan's own
@@ -63,7 +63,8 @@ pub enum Event {
     /// write its query's `into` or `set` asks for.
     Done(Summary),
     /// Why the plan cannot run, sent as the stream's only event, or why a
-    /// statement did not read, which ends the stream.
+    /// statement did not read or a step could not compute, which ends the
+    /// stream.
     Error(Diagnostic),
 }
 
@@ -228,8 +229,9 @@ impl Iterator for Run<'_> {
             Stream::Refused(refusal) => Some(Event::Error(refusal)),
             Stream::Flowing(mut rows) => {
                 let batch: Vec<Row> = rows.by_ref().take(BATCH).collect();
-                // A failed read ends the run in place of the batch it failed
-                // in, so a step that buffered the short input sends nothing.
+                // A fault ends the run in place of the batch it came in, so a
+                // step that buffered the short input of a failed read sends
+                // nothing.
                 if let Some(fault) = self.fault.take() {
                     return Some(Event::Error(fault));
                 }
@@ -302,8 +304,8 @@ struct StepNotes {
     all: Ledger,
     step: usize,
     row: Notes,
-    /// The run's fault, which a statement that a join's right side reads
-    /// through stores its failure in.
+    /// The run's fault, where the step stores a decimal that met a float, and a
+    /// statement that a join's right side reads through stores its failure.
     fault: Fault,
 }
 
@@ -333,6 +335,7 @@ impl StepNotes {
 
     /// Ends a row, counting each note it recorded once under the step.
     fn count_row(&mut self) {
+        self.refuse_mix();
         let mut all = self.all.borrow_mut();
         for (text, _) in self.row.drain() {
             all[self.step].1.add(text);
@@ -341,7 +344,19 @@ impl StepNotes {
 
     /// Ends a row, dropping the notes it recorded.
     fn forget_row(&mut self) {
+        self.refuse_mix();
         self.row.drain();
+    }
+
+    /// Ends the run at the step when a decimal met a float in the row, unless
+    /// an earlier failure ends it.
+    fn refuse_mix(&mut self) {
+        if self.row.take_mixed() {
+            let step = self.all.borrow()[self.step].0;
+            self.fault
+                .borrow_mut()
+                .get_or_insert_with(|| eval::number_mix(step));
+        }
     }
 
     /// Ends a row that a filter could not judge, counting it once under the
@@ -467,6 +482,10 @@ impl JoinState<'_> {
 /// [`Event::Pushed`] comes before the first rows. A statement that fails ends
 /// the stream with an [`Event::Error`] of [`Code::Source`] in place of the
 /// batch it failed in.
+///
+/// A decimal that meets a float in arithmetic or an order comparison ends the
+/// stream the same way, with an error of [`Code::NumberMix`] at the step where
+/// they met.
 ///
 /// A query that ends in `into` a table runs as a preview of its write. It
 /// sends the rows the steps before the `into` give and writes nothing, and
@@ -2315,6 +2334,17 @@ mod tests {
         );
     }
 
+    /// A fold over both kinds adds each decimal as its nearest double.
+    #[test]
+    fn a_fold_of_decimals_and_floats_is_a_float() {
+        let both = json_doc(r#"[{"v": 0e0}, {"v": 0.4348462731271244}]"#);
+
+        assert_eq!(
+            shown(&ran("aggregate {s = sum v, m = average v}", both).0),
+            ["- {s = 0.4348462731271244, m = 0.2174231365635622}"],
+        );
+    }
+
     /// A fold skips a value that is no number, and a row counts once under
     /// its step however many folds skip it. A group's folds count under the
     /// `group`.
@@ -2845,6 +2875,48 @@ mod tests {
                 refusal(18),
                 refusal(19),
             ]
+        );
+    }
+
+    /// The error marks the first step where the two met, whatever the rest of
+    /// its condition decides. The batches sent before it stay sent.
+    #[test]
+    fn a_decimal_field_against_a_float_ends_the_run() {
+        let doc = json_doc(r#"[{"p": 1.5}, {"p": 2.5}]"#);
+        let message = "a decimal and a float do not mix \u{b7} cast one side with as decimal or \
+                       as float";
+        for text in [
+            "filter p > 2e0",
+            "derive {q = p * 2e0}",
+            "take 2\nfilter p > 2e0 || p == 1.5\ntake 1",
+            "filter p in 1e0..3",
+            "filter p in 1..2e0",
+            "derive {q = p - 1e0}\nfilter p < 2e0",
+            "group {p} (derive {q = p / 2e0})",
+            "set many:true {p = p + 1e0}",
+        ] {
+            let step = text
+                .lines()
+                .find(|line| line.contains("e0"))
+                .expect("a step has a float");
+            let start = text.find(step).expect("the step is in the text");
+
+            assert_eq!(
+                refused(text, Arc::clone(&doc)),
+                Diagnostic::new(
+                    Code::NumberMix,
+                    Span::new(start, start + step.len()),
+                    message
+                )
+                .with_fix("cast one side", None),
+                "{text}"
+            );
+        }
+
+        let last = json_doc(&format!("[{}{{\"p\": 1.5}}]", "{\"p\": 1}, ".repeat(512)));
+        assert_eq!(
+            outline(&events("filter p > 0e0", last)),
+            ["rows 512".to_string(), format!("error {message}")],
         );
     }
 
