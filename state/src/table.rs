@@ -71,7 +71,7 @@ use stoat_kit::{
         json::{self, Dialect},
         ron,
     },
-    edit,
+    edit::{self, TextEdit},
     mutate::WriteSet,
     plan::{self, IntoMode},
     run::{self, Event, PendingInto, Summary},
@@ -2285,6 +2285,19 @@ impl TableState {
     /// so the answer is the first of the others.
     pub fn refusal(&self) -> Option<&Diagnostic> {
         run_marks(&self.result.diagnostics).next()
+    }
+
+    /// The edit of the query's text that repairs [`Self::refusal`], for a
+    /// query buffer at `query_version`.
+    ///
+    /// An edit holds the offsets of the text its run read, so it is `None` for
+    /// a query typed since. It is `None` too while a run reads, which keeps the
+    /// refusal of the run before, and for a refusal that carries no edit.
+    pub fn query_fix(&self, query_version: u64) -> Option<TextEdit> {
+        if self.result.running || self.ran.map(|(_, read)| read) != Some(query_version) {
+            return None;
+        }
+        self.refusal()?.fix.as_ref()?.edit.clone()
     }
 
     /// Refuse the table's last run with `diagnostic`, as a run that sends it
@@ -5639,6 +5652,7 @@ mod tests {
         chip,
         diag::{Code, Diagnostic},
         doc::Doc,
+        edit::TextEdit,
         plan::{IntoMode, TableName},
         run::{Event, Note, PendingInto, Pushed, Summary},
         shape::{self, TreeRoot},
@@ -5940,6 +5954,31 @@ mod tests {
             [finished, reading, failed, waiting, ran],
             [Some(into.clone()), None, None, None, Some(into)],
         );
+    }
+
+    /// A refusal's edit is offered for the query text its run read. Text typed
+    /// since takes none, and neither does the run of that text while it reads,
+    /// though the table keeps the refusal of the run before.
+    #[test]
+    fn a_fix_is_offered_for_the_text_its_run_read() {
+        let edit = TextEdit {
+            range: 14..15,
+            text: "==".to_string(),
+        };
+        let refusal = Diagnostic::new(Code::Syntax, Span::new(14, 15), "compare with ==")
+            .with_fix("use ==", Some(edit.clone()));
+        let (mut table, tx) = fed();
+        tx.send(TableMsg::Refused(vec![refusal]))
+            .expect("the table listens");
+        table.drain(None);
+        let refused = table.query_fix(0);
+        let typed_since = table.query_fix(1);
+
+        table.ran = Some((7, 1));
+        table.result.running = true;
+        let reading = table.query_fix(1);
+
+        assert_eq!([refused, typed_since, reading], [Some(edit), None, None]);
     }
 
     /// The sink hint reads the apply key, what the write does, and the table

@@ -31,10 +31,8 @@ use crate::{
     editor_state::EditorId,
     host::{self, ClipboardKind},
     kit::{
-        diag::Code,
         doc::{Doc, problem},
-        edit::{self, TextEdit},
-        span::Span,
+        edit::TextEdit,
         style::{self, CommaChange, Reorder},
         value::Kind,
     },
@@ -143,36 +141,36 @@ impl SortWhat {
 /// first, so the fixes read the file and the text's cursor rather than the
 /// query.
 ///
-/// The line's key fixes the hosted query instead when the query's last run
-/// was refused with `E-multi`, while the query holds the keys, which stay
-/// there, or when the cursor's line has no fix. It adds `many:true` to the
-/// step the refusal marks as one edit of the query, whose next run previews
-/// the step's writes, and sets no status.
+/// The line's key fixes the hosted query instead when the refusal of the
+/// query's last run carries a fix edit, while the query holds the keys, which
+/// stay there, or when the cursor's line has no fix. It writes that edit as one
+/// edit of the query, which the next run reads, and sets no status.
 pub(super) fn fix(stoat: &mut Stoat, all: bool) -> UpdateEffect {
-    let multi = multi_step(stoat).filter(|_| !all);
-    if let Some((step, true)) = multi {
-        return add_many_to_query(stoat, step);
+    let query_fix = query_fix(stoat).filter(|_| !all);
+    if let Some((edit, true)) = query_fix {
+        return apply_query_fix(stoat, edit);
     }
 
     super::table::leave_query(stoat);
-    let status = match (fixes(stoat, all), multi) {
+    let status = match (fixes(stoat, all), query_fix) {
         (Ok((buffer, edits)), _) => {
             apply(stoat, buffer, &edits);
             format!("fixed {}", edits.len())
         },
-        (Err(NO_LINE_FIX), Some((step, _))) => return add_many_to_query(stoat, step),
+        (Err(NO_LINE_FIX), Some((edit, _))) => return apply_query_fix(stoat, edit),
         (Err(refusal), _) => refusal.to_string(),
     };
     stoat.set_status(status);
     UpdateEffect::Redraw
 }
 
-/// The span of the step that an `E-multi` refusal of the query hosted behind
-/// the focused Structured Text marks, with whether the query holds the keys.
+/// The edit that repairs the refusal of the query hosted behind the focused
+/// Structured Text, with whether the query holds the keys.
 ///
-/// Answers `None` for a focus that hosts no query, and for a query whose last
-/// run was refused for any other reason or not at all.
-fn multi_step(stoat: &Stoat) -> Option<(Span, bool)> {
+/// Answers `None` for a focus that hosts no query, for a query whose last run
+/// was not refused or whose refusal carries no edit, and for a query typed
+/// since that run.
+fn query_fix(stoat: &Stoat) -> Option<(TextEdit, bool)> {
     let ws = stoat.active_workspace();
     let FocusTarget::SplitPane = ws.focus else {
         return None;
@@ -181,18 +179,21 @@ fn multi_step(stoat: &Stoat) -> Option<(Span, bool)> {
         return None;
     };
     let table = table::hosted(ws, editor).and_then(|id| ws.tables.get(id))?;
-    let refusal = table
-        .refusal()
-        .filter(|refusal| refusal.code == Code::Multi)?;
-    Some((refusal.span, table.focus == TableFocus::Query))
+    let version = ws
+        .buffers
+        .get(table.query_buffer)?
+        .read()
+        .expect("buffer poisoned")
+        .version();
+
+    let edit = table.query_fix(version)?;
+    Some((edit, table.focus == TableFocus::Query))
 }
 
-/// Add `many:true` to the step at `step` of the focused pane's hosted query,
-/// the fix of the `E-multi` that refused the query's last run.
-///
-/// A query typed since that run, which holds no step at `step`, takes no edit.
-fn add_many_to_query(stoat: &mut Stoat, step: Span) -> UpdateEffect {
-    super::table::write_query(stoat, |_, query| Ok(edit::add_many(query, step)))
+/// Write `fix`, an edit [`query_fix`] answers, into the focused pane's hosted
+/// query.
+fn apply_query_fix(stoat: &mut Stoat, fix: TextEdit) -> UpdateEffect {
+    super::table::write_query(stoat, |_, _| Ok(fix))
 }
 
 /// The focused buffer and the edits [`fix`] writes into it, disjoint and

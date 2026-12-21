@@ -82,9 +82,9 @@ define_action!(
      status then reads how many edits it made. A read-only file, a parse of \
      the latest edit still out, a line with no fix, and a focus that shows \
      no such file in Data View each set a status that says so. A query \
-     hosted over the file whose last run was refused with E-multi takes its \
-     fix instead, many:true added to its step, while the query holds the \
-     keys or when the cursor's line has no fix.",
+     hosted over the file whose last run was refused takes the edit its \
+     refusal offers instead, such as many:true added to a step, while the \
+     query holds the keys or when the cursor's line has no fix.",
     ActionPriority::Common
 );
 

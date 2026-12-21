@@ -1959,6 +1959,39 @@ fn the_fix_chord_adds_many_true_from_the_query() {
     );
 }
 
+/// The fix chord in a hosted query whose test assigns with `=` writes the `==`
+/// that the refusal of its parse offers, and keeps the keys in the query.
+#[test]
+fn the_fix_chord_writes_the_comparison_a_parse_refusal_offers() {
+    let (mut h, editor, buffer) = reshaped("filter status = \"paid\"");
+
+    assert_eq!(
+        after_keys(&mut h, editor, buffer, "space T a"),
+        left_as(ORDERS_JSON, PAID, TableFocus::Query, None),
+    );
+}
+
+/// The fix chord in a query typed since its last run writes nothing there,
+/// since that run found the fix in other text. The chord reads the cursor's
+/// line of the file instead, which has no fix, and gives the file the keys.
+#[test]
+fn a_query_typed_after_its_refusal_takes_no_fix() {
+    let (mut h, editor, buffer) = reshaped(MULTI);
+    h.type_keys("A");
+    h.type_text(" ");
+    h.type_keys("Escape");
+
+    assert_eq!(
+        after_keys(&mut h, editor, buffer, "space T a"),
+        left_as(
+            ORDERS_JSON,
+            &format!("{MULTI} "),
+            TableFocus::Grid,
+            Some("no fix on this line"),
+        ),
+    );
+}
+
 /// The fix chord on a line of the text with no fix adds `many:true` to the
 /// hosted query refused with `E-multi`, and the keys stay in the text.
 #[test]
