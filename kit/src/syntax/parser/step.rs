@@ -837,6 +837,28 @@ mod tests {
     }
 
     #[test]
+    fn a_step_reads_a_dotted_descent_as_its_path() {
+        let read = parse("at ..timeout\ntake 3");
+        let refusal = Diagnostic::new(
+            Code::Syntax,
+            Span::new(3, 5),
+            "a descent is written `**`, and `..` is only a range",
+        )
+        .with_fix(
+            "write **",
+            Some(TextEdit {
+                range: 3..5,
+                text: "**.".to_string(),
+            }),
+        );
+
+        assert_eq!(
+            (read.node.to_string(), read.diagnostics),
+            ("at **.timeout\ntake 3".to_string(), vec![refusal]),
+        );
+    }
+
+    #[test]
     fn a_paren_before_a_step_word_opens_no_expression() {
         let found: Vec<_> = parse("filter (take > 3)")
             .diagnostics

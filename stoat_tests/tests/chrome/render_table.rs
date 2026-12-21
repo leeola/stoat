@@ -1624,7 +1624,7 @@ fn a_note_short_of_room_ends_in_an_ellipsis_or_is_left_out() {
 #[test]
 fn a_list_tree_reads_a_note_in_its_schema_column() {
     let mut h = shown_in_cells("ci.yaml", MERGED_TS);
-    ran_query(&mut h, "at ..t");
+    ran_query(&mut h, "at **.t");
     let [muted, note] =
         [scope::UI_TEXT_MUTED, scope::UI_TABLE_TREE_NOTE].map(|id| scope_fg(&h, id));
 
@@ -8559,7 +8559,7 @@ fn a_pixel_note_short_of_room_ends_in_an_ellipsis_or_is_left_out() {
 #[test]
 fn a_pixel_list_tree_draws_a_note_in_its_schema_column() {
     let mut h = shown_in_pixels("ci.yaml", MERGED_TS);
-    ran_query(&mut h, "at ..t");
+    ran_query(&mut h, "at **.t");
     let [.., left] = frame_inner(&h);
     let small = TypeRole::Small;
     let schema = format!("\u{25b2} {MERGED_T_NOTE}");

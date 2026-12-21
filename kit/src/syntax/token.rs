@@ -94,8 +94,8 @@ pub enum TokenKind {
     Arrow,
     /// `.`
     Dot,
-    /// `..`, which spells a range, as in `5..10`. The descent `..name` lexes
-    /// here too, and the parser reads it as `**.name`.
+    /// `..`, which spells a range, as in `5..10`. A descent misspelled `..name`
+    /// lexes here too, and the parser reports it.
     DotDot,
     /// `|`
     Pipe,

@@ -2066,7 +2066,7 @@ mod tests {
             ("filter any items qty", Code::Arg),
             ("sort many:true x", Code::Arg),
             ("flatten items[0]", Code::Arg),
-            ("flatten ..items", Code::Arg),
+            ("flatten **.items", Code::Arg),
             ("flatten this", Code::Arg),
             ("flatten depth:1 items", Code::Arg),
             ("join side:inner r = sales (==qty)", Code::Arg),
@@ -2313,7 +2313,7 @@ mod tests {
                 "set at:0 {a = 1}",
                 "set {1}",
                 "set {a[0] = 1}",
-                "set {..a = 1}",
+                "set {**.a = 1}",
             ]
             .map(refusals),
             [
@@ -2428,7 +2428,7 @@ mod tests {
         );
     }
 
-    /// `depth` and `nested` bound a path's `..`, and `at` refuses them on a
+    /// `depth` and `nested` bound a path's `**`, and `at` refuses them on a
     /// path with none, refuses a malformed one, and refuses any other option.
     #[test]
     fn at_options_are_checked() {
@@ -2440,8 +2440,8 @@ mod tests {
         assert_eq!(
             [
                 "at items",
-                "at depth:3 ..x",
-                "at depth:2..4 nested:false ..x"
+                "at depth:3 **.x",
+                "at depth:2..4 nested:false **.x"
             ]
             .map(bounds),
             [
@@ -2457,15 +2457,15 @@ mod tests {
             ],
         );
         for text in [
-            "at depth:0 ..x",
-            "at depth:0..3 ..x",
-            "at depth:3..2 ..x",
-            "at depth:\"2\" ..x",
-            "at nested:1 ..x",
+            "at depth:0 **.x",
+            "at depth:0..3 **.x",
+            "at depth:3..2 **.x",
+            "at depth:\"2\" **.x",
+            "at nested:1 **.x",
             "at depth:2 items",
             "at nested:false items",
             "at wide:true items",
-            "at wide:true ..x",
+            "at wide:true **.x",
         ] {
             assert_eq!(codes(text), [Code::Arg], "{text:?}");
         }

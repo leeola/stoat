@@ -427,10 +427,12 @@ mod tests {
     #[test]
     fn literals_names_and_separators_take_their_kinds_class() {
         assert_eq!(
-            classes("take 1 | sort {@2026-10-31, 10seconds, 1.5d, 0.5, `odd key`.x, ..n, **}"),
+            classes("take 1..2 | sort {@2026-10-31, 10seconds, 1.5d, 0.5, `odd key`.x, **.n, **}"),
             [
                 ("take", TokenClass::Keyword),
                 ("1", TokenClass::Number),
+                ("..", TokenClass::Delimiter),
+                ("2", TokenClass::Number),
                 ("|", TokenClass::Delimiter),
                 ("sort", TokenClass::Keyword),
                 ("{", TokenClass::Bracket),
@@ -446,7 +448,8 @@ mod tests {
                 (".", TokenClass::Delimiter),
                 ("x", TokenClass::Field),
                 (",", TokenClass::Delimiter),
-                ("..", TokenClass::Delimiter),
+                ("**", TokenClass::Delimiter),
+                (".", TokenClass::Delimiter),
                 ("n", TokenClass::Field),
                 (",", TokenClass::Delimiter),
                 ("**", TokenClass::Delimiter),

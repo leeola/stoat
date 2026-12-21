@@ -6972,7 +6972,7 @@ mod tests {
     #[test]
     fn a_query_warning_keeps_its_severity() {
         let mut table = unloaded("sales.csv", SourceFormat::Csv);
-        let query = TextBuffer::with_text(BufferId::new(2), "at ..* qty");
+        let query = TextBuffer::with_text(BufferId::new(2), "at **.qty");
         let warning = Diagnostic::new(Code::DescentScan, Span::new(0, 6), "every level is read");
         publish(&mut table, &query.snapshot, &[warning]);
         let severities: Vec<_> = table

@@ -1905,11 +1905,11 @@ mod tests {
         );
     }
 
-    /// A path with a `..` gives the matches themselves, in document order,
+    /// A path with a `**` gives the matches themselves, in document order,
     /// each with its path and the levels below the record it stands at.
     #[test]
     fn at_descent_yields_the_matches_with_depth() {
-        let (rows, _) = ran("at ..timeout\nselect {@path, this, @depth}", json_doc(CI));
+        let (rows, _) = ran("at **.timeout\nselect {@path, this, @depth}", json_doc(CI));
 
         assert_eq!(
             ["@path", "this", "@depth"].map(|name| column(&rows, name)),
@@ -1925,17 +1925,17 @@ mod tests {
         );
     }
 
-    /// `depth:` keeps the matches within its levels, and each `..` of a path
+    /// `depth:` keeps the matches within its levels, and each `**` of a path
     /// takes the bound from its own start.
     #[test]
     fn depth_bounds_the_walk() {
         assert_eq!(
             [
-                "at depth:2 ..timeout",
-                "at depth:1..3 ..timeout",
-                "at depth:3..6 ..timeout",
-                "at depth:2 ..test..timeout",
-                "at depth:2 ..meta..timeout",
+                "at depth:2 **.timeout",
+                "at depth:1..3 **.timeout",
+                "at depth:3..6 **.timeout",
+                "at depth:2 **.test.**.timeout",
+                "at depth:2 **.meta.**.timeout",
             ]
             .map(|text| shown(&ran(text, json_doc(CI)).0)),
             [
@@ -1959,9 +1959,9 @@ mod tests {
 
         assert_eq!(
             [
-                "at ..meta",
-                "at nested:false ..meta",
-                "at depth:2..3 nested:false ..meta",
+                "at **.meta",
+                "at nested:false **.meta",
+                "at depth:2..3 nested:false **.meta",
             ]
             .map(|text| shown(&ran(text, json_doc(doc)).0)),
             [
@@ -2001,7 +2001,7 @@ mod tests {
                     select {order_id, items.sku, items.qty, customer.name}";
         let nested = json_doc(r#"[{"id": 1, "order": {"no": 7, "lines": [1, 2]}}]"#);
         let repeated = json_doc(r#"[{"t": [9], "t": [1, 2]}]"#);
-        let deep = "at ..test\nflatten steps\nselect {@depth, steps.meta.timeout}";
+        let deep = "at **.test\nflatten steps\nselect {@depth, steps.meta.timeout}";
 
         assert_eq!(
             [

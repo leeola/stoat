@@ -398,15 +398,16 @@ impl Parser<'_> {
     }
 
     /// Reads a path, its first segment and then each `.`, `..`, or `[` that
-    /// touches the token before it. A `..` opens a descent, as a `**` does.
+    /// touches the token before it.
     ///
-    /// A segment that cannot be read makes the whole path an `Error` node, since
-    /// the path without it would name another field.
+    /// A `..` misspells the descent `**`, and the path reads on past it with a
+    /// diagnostic. A segment that cannot be read makes the whole path an `Error`
+    /// node, since the path without it would name another field.
     pub(super) fn path(&mut self) -> Expr {
         let start = self.peek().span;
         let mut segments = Vec::new();
         let first = if self.at(TokenKind::DotDot) {
-            self.dotted_descent()
+            self.dotted_descent(true)
                 .map(|descent| segments.extend(descent))
         } else {
             self.segment(true).map(|segment| segments.push(segment))
@@ -420,7 +421,7 @@ impl Parser<'_> {
                     self.segment(false).map(|segment| segments.push(segment))
                 },
                 TokenKind::DotDot => self
-                    .dotted_descent()
+                    .dotted_descent(false)
                     .map(|descent| segments.extend(descent)),
                 TokenKind::LBracket => self.index_segment().map(|segment| segments.push(segment)),
                 _ => break,
@@ -441,23 +442,31 @@ impl Parser<'_> {
         }
     }
 
-    /// Reads a descent spelled `..name` or `..*` as the segments that `**.name`
-    /// or `**` holds.
-    fn dotted_descent(&mut self) -> Option<Vec<Segment>> {
+    /// Reads a descent misspelled `..name` or `..*` as the segments that
+    /// `**.name` or `**` holds, and reports it with a fix that writes the `**`.
+    ///
+    /// `lead` says that the `..` opens its path, where the `**` needs no `.`
+    /// before it. A `..` with no segment after it is no descent, so it earns the
+    /// error of the missing segment and no fix.
+    fn dotted_descent(&mut self, lead: bool) -> Option<Vec<Segment>> {
         let dots = self.bump().span;
-        if self.touching() && self.at(TokenKind::Star) {
-            let star = self.bump().span;
-            return Some(vec![Segment {
-                kind: SegmentKind::Descent,
-                span: dots.to(star),
-            }]);
+        let star = self.touching() && self.at(TokenKind::Star);
+        let span = if star {
+            dots.to(self.bump().span)
+        } else {
+            dots
+        };
+
+        let mut segments = vec![Segment {
+            kind: SegmentKind::Descent,
+            span,
+        }];
+        if !star {
+            segments.push(self.segment(false)?);
         }
 
-        let descent = Segment {
-            kind: SegmentKind::Descent,
-            span: dots,
-        };
-        Some(vec![descent, self.segment(false)?])
+        self.diagnose(misspelled_descent(span, lead, star));
+        Some(segments)
     }
 
     /// Reads one segment, which is a name, a backtick name, a meta field, or a
@@ -728,6 +737,32 @@ fn misplaced_assignment(span: Span) -> Diagnostic {
     )
 }
 
+/// The diagnostic of the `..` at `span`, which stands where only a `**` can,
+/// with the fix that writes it.
+///
+/// `lead` says that no segment stands before the `..` in its path, and `star`
+/// that `span` holds the `*` of a `..*`, which ends the descent.
+fn misspelled_descent(span: Span, lead: bool, star: bool) -> Diagnostic {
+    let text = match (lead, star) {
+        (true, false) => "**.",
+        (true, true) => "**",
+        (false, false) => ".**.",
+        (false, true) => ".**",
+    };
+    Diagnostic::new(
+        Code::Syntax,
+        span,
+        "a descent is written `**`, and `..` is only a range",
+    )
+    .with_fix(
+        "write **",
+        Some(TextEdit {
+            range: span.range(),
+            text: text.to_string(),
+        }),
+    )
+}
+
 /// An `Error` node of empty span, for an expression missing at `offset`.
 fn error_at(offset: u32) -> Expr {
     Expr {
@@ -747,7 +782,7 @@ fn is_plain(path: &Path) -> bool {
 }
 
 /// Whether a token can end a range, as `10` ends `3..10`.
-pub(crate) fn is_bound(kind: TokenKind) -> bool {
+fn is_bound(kind: TokenKind) -> bool {
     matches!(
         kind,
         TokenKind::Int | TokenKind::Float | TokenKind::Decimal | TokenKind::Date
@@ -943,15 +978,38 @@ mod tests {
         }
     }
 
+    /// The fix writes the text that the tree prints as, so applying it leaves
+    /// the rest of the query as it was read.
     #[test]
-    fn a_dotted_descent_prints_as_star_star() {
-        for (text, expected) in [
-            ("..timeout", "**.timeout"),
-            ("jobs..timeout", "jobs.**.timeout"),
-            ("..*", "**"),
-            ("jobs..*", "jobs.**"),
+    fn a_dotted_descent_is_refused_with_its_star_star_spelling() {
+        for (text, range, spelled) in [
+            ("..timeout", 0..2, "**.timeout"),
+            ("jobs..timeout", 4..6, "jobs.**.timeout"),
+            ("..*", 0..3, "**"),
+            ("jobs..*", 4..7, "jobs.**"),
+            ("has ..sku \"lamp\"", 4..6, "has **.sku \"lamp\""),
+            ("[..a]", 1..3, "[**.a]"),
         ] {
-            assert_eq!(printed(text), expected, "{text:?}");
+            let parse = parse_expr(text);
+            let [diagnostic] = parse.diagnostics.as_slice() else {
+                panic!("{text:?}: {:?}", parse.diagnostics);
+            };
+            let fix = diagnostic.fix.as_ref().expect("the refusal has a fix");
+            let edit = fix.edit.as_ref().expect("the fix has an edit");
+            let mut fixed = text.to_string();
+            fixed.replace_range(edit.range.clone(), &edit.text);
+
+            assert_eq!(
+                (
+                    diagnostic.code,
+                    diagnostic.span.range(),
+                    fix.label.as_str(),
+                    fixed.as_str(),
+                    parse.node.to_string().as_str(),
+                ),
+                (Code::Syntax, range, "write **", spelled, spelled),
+                "{text:?}"
+            );
         }
     }
 
@@ -1021,6 +1079,7 @@ mod tests {
             ("99999999999999999999", "<error>", [(Code::Syntax, 0..20)]),
             ("@2026-13-45", "<error>", [(Code::Syntax, 0..11)]),
             ("x.@nope", "<error>", [(Code::Syntax, 2..7)]),
+            ("x..5", "<error>", [(Code::Syntax, 3..4)]),
             ("[a, (b]", "[a, (b)]", [(Code::Syntax, 4..5)]),
             ("a\n+ b", "a", [(Code::Syntax, 2..3)]),
         ] {

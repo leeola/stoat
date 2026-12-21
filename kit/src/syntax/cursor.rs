@@ -37,7 +37,7 @@ pub enum Expect {
     /// `parent` is the plain dotted name that ends at the dot, which ends
     /// where the word starts, such as `text` in `text.lo`. A dotted function's
     /// name starts with it. A dot after an index, a call, a quoted name, or a
-    /// `..` descent has none.
+    /// `**` descent has none.
     Member { parent: Option<String> },
     /// The value of the option `option`, after its colon.
     OptionValue { option: String },
@@ -153,7 +153,6 @@ fn after(text: &str, prior: &[Token], word: Span) -> Option<Expect> {
         TokenKind::Dot if touching => Some(Expect::Member {
             parent: parent(text, rest, prev),
         }),
-        TokenKind::DotDot if touching => Some(Expect::Member { parent: None }),
         TokenKind::Colon if touching => {
             let name = rest
                 .last()
@@ -172,7 +171,7 @@ fn after(text: &str, prior: &[Token], word: Span) -> Option<Expect> {
 ///
 /// The name must start with a name. One that follows an index, a call, or a
 /// quoted name, such as `a` in `x[0].a.`, is the tail of a longer path, and
-/// so is one after a `..` descent. A sign or an opening bracket touching the
+/// so is one after a `**` descent. A sign or an opening bracket touching the
 /// first name ends the name instead, as in `sort {-text.lo}`.
 fn parent(text: &str, before: &[Token], dot: Token) -> Option<String> {
     let mut start = dot.span.start;
@@ -186,7 +185,6 @@ fn parent(text: &str, before: &[Token], dot: Token) -> Option<String> {
                 start = token.span.start;
                 wants_name = !wants_name;
             },
-            (false, TokenKind::DotDot) => return None,
             _ => break,
         }
     }
@@ -415,7 +413,7 @@ mod tests {
             ("filter customer.ti^", member(Some("customer")), "ti"),
             ("filter customer.^", member(Some("customer")), ""),
             ("filter items[0].^", member(None), ""),
-            ("at ..^", member(None), ""),
+            ("at **.^", member(None), ""),
             ("join side:^", option("side"), ""),
             ("into mode:re^ x", option("mode"), "re"),
             ("derive {x = as ^}", Expect::CastType, ""),
@@ -473,7 +471,7 @@ mod tests {
             ("group rep (\nselect {a}\n^\n)", step(false), ""),
             ("filter a.b.^", member(Some("a.b")), ""),
             ("sort {-text.^}", member(Some("text")), ""),
-            ("filter jobs..text.^", member(None), ""),
+            ("filter jobs.**.text.^", member(None), ""),
             ("filter x[0].a.^", member(None), ""),
             ("filter (a).^", member(None), ""),
             ("filter x .a.^", member(None), ""),

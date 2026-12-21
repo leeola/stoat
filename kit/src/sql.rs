@@ -1801,7 +1801,7 @@ mod tests {
             "qty == 9223372036854775808d",
             "d > 1e400",
             "qty < 1e400",
-            "s..tier == \"gold\"",
+            "s.**.tier == \"gold\"",
             "blob == 1",
             "blob == null",
             "s.nope == 1",
@@ -2140,7 +2140,7 @@ mod tests {
             "select {x = qty[*]}",
             "select {x = s.*}",
             "select {x = s.@key}",
-            "select {t = s..tier}",
+            "select {t = s.**.tier}",
             "select {nope}",
             "select {qty, day = nope}",
         ] {

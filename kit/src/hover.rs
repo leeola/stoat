@@ -152,7 +152,7 @@ mod tests {
                        the bound\n\
                        - `nested:false` `false` stops the walk inside a node once it matches";
 
-        assert_eq!(at("^at ..timeout"), shown("at", "at path", summary));
+        assert_eq!(at("^at **.timeout"), shown("at", "at path", summary));
     }
 
     /// A dotted name reads whole from either segment, and a function whose

@@ -9,7 +9,7 @@
 use crate::{
     diag::Diagnostic,
     syntax::{
-        parser::{self, expr, step},
+        parser::{self, step},
         token::{Token, TokenKind},
     },
 };
@@ -31,9 +31,9 @@ const QUERY_INDENT: usize = 2;
 ///
 /// The tokens of a line take one space between them. None follows an opening
 /// bracket or a sign, and none comes before a closing bracket or a comma.
-/// None stands around a `:`, a range's `..`, or a `.` or `..` that touches
-/// the token before it, nor after a `..` that begins a path, nor before an
-/// index `[` that touches its path, nor after the `==` of a `(==field)` join.
+/// None stands around a `:`, a range's `..`, or a `.` that touches the token
+/// before it, nor before an index `[` that touches its path, nor after the
+/// `==` of a `(==field)` join.
 ///
 /// A single-quoted string takes double quotes. A comment keeps its text, and
 /// a comment after code keeps the blank before it, or takes one space. The
@@ -245,8 +245,6 @@ impl<'a> Emitter<'a> {
         };
         let (prev, token) = (self.tokens[prev_at], self.tokens[at]);
         let touched = prev.span.end == token.span.start;
-        // Every `..` binds to the token after it, a range's, a touching one's,
-        // and one that begins a path alike.
         match (prev.kind, token.kind) {
             (
                 TokenKind::LParen
@@ -262,10 +260,10 @@ impl<'a> Emitter<'a> {
                 | TokenKind::RBracket
                 | TokenKind::RBrace
                 | TokenKind::Comma
-                | TokenKind::Colon,
+                | TokenKind::Colon
+                | TokenKind::DotDot,
             ) => false,
             _ if self.sign => false,
-            (_, TokenKind::DotDot) => !touched && !self.range(at),
             (TokenKind::Dot, _) => !self.touched_left(prev_at),
             (_, TokenKind::Dot) => !touched,
             (
@@ -317,17 +315,6 @@ impl<'a> Emitter<'a> {
                     | TokenKind::LBracket
                     | TokenKind::LBrace
             )
-    }
-
-    /// Whether the `..` at `at` is a range's, between two of the scalars the
-    /// parser reads as a range's bounds.
-    fn range(&self, at: usize) -> bool {
-        let bound = |at: usize| {
-            self.tokens
-                .get(at)
-                .is_some_and(|token| expr::is_bound(token.kind))
-        };
-        at.checked_sub(1).is_some_and(bound) && bound(at + 1)
     }
 
     /// Whether the token at `at` touches the token before it in the source.
@@ -404,7 +391,7 @@ mod tests {
                 "filter name == 'it\\'s \"so\"'",
                 Some("filter name == \"it's \\\"so\\\"\""),
             ),
-            ("at depth : 1 .. 2  ..*", Some("at depth:1..2 ..*")),
+            ("at depth : 1 .. 2  **", Some("at depth:1..2 **")),
             ("join reps ( == rep_id )", Some("join reps (==rep_id)")),
             ("filter ! a  &&  b != - 1", Some("filter !a && b != -1")),
             (
