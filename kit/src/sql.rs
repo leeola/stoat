@@ -2484,6 +2484,25 @@ mod tests {
         }
     }
 
+    /// SQL's own DISTINCT gives its rows in no order of first appearance, so the
+    /// statement ends before the step.
+    #[test]
+    fn distinct_runs_past_the_statement() {
+        assert_eq!(
+            [
+                "distinct {name}",
+                "distinct",
+                "sort {qty} | distinct {name}"
+            ]
+            .map(compiled),
+            [
+                (0, compiled("").1),
+                (0, compiled("").1),
+                (1, compiled("sort {qty}").1),
+            ],
+        );
+    }
+
     /// A fold reads the table's rows in their own order, so it joins no
     /// statement that orders or limits them. A group needs the row numbers
     /// that order its groups. After a group only a filter ends the statement,

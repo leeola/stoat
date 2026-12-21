@@ -15,7 +15,7 @@ use crate::{
 use std::mem;
 
 /// The words that start a step, one for each kind of chip.
-pub(crate) const STEP_WORDS: [&str; 17] = [
+pub(crate) const STEP_WORDS: [&str; 18] = [
     "at",
     "filter",
     "sort",
@@ -23,6 +23,7 @@ pub(crate) const STEP_WORDS: [&str; 17] = [
     "select",
     "derive",
     "flatten",
+    "distinct",
     "group",
     "aggregate",
     "join",
@@ -117,6 +118,7 @@ impl Parser<'_> {
             "select" if self.eat(TokenKind::Bang) => StepKind::Exclude(self.tuple()),
             "select" => StepKind::Select(self.tuple()),
             "derive" => StepKind::Derive(self.tuple()),
+            "distinct" => StepKind::Distinct(self.starts_expr().then(|| self.tuple())),
             "aggregate" => StepKind::Aggregate(self.tuple()),
             "set" => StepKind::Set(self.tuple()),
             "unset" => StepKind::Unset(self.tuple()),
@@ -610,6 +612,9 @@ mod tests {
             "select !meta",
             "derive {x = a + 1}",
             "flatten items",
+            "distinct {customer.tier}",
+            "distinct tier",
+            "distinct",
             "group {rep} (aggregate {total = sum revenue})",
             "group rep (aggregate {total = sum revenue})",
             "aggregate {n = count this}",
@@ -617,6 +622,7 @@ mod tests {
             "join side:left old = \"x.csv\" (s.id == old.id)",
             "join reps (==rep_id)",
             "join s = (from crm.shipments | filter state == \"delivered\") (s.order == o.order_id)",
+            "join s = (from crm.shipments | distinct | distinct) (s.order == o.order_id)",
             "set {qty = 4}",
             "set many:true {a = b, b = a}",
             "unset {coupon}",

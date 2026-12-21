@@ -90,6 +90,9 @@ pub enum StepKind {
     Derive(Tuple),
     /// `flatten`, which turns each element of a list into a record of its own.
     Flatten(Path),
+    /// `distinct`, which keeps one record per distinct value of its items, or
+    /// of the whole record when it has none.
+    Distinct(Option<Tuple>),
     /// `group`, which runs `pipeline` over each group of records that agree on
     /// `by`.
     Group { by: Tuple, pipeline: Box<Query> },
@@ -128,6 +131,7 @@ impl StepKind {
             StepKind::Select(_) | StepKind::Exclude(_) => "select",
             StepKind::Derive(_) => "derive",
             StepKind::Flatten(_) => "flatten",
+            StepKind::Distinct(_) => "distinct",
             StepKind::Group { .. } => "group",
             StepKind::Aggregate(_) => "aggregate",
             StepKind::Join { .. } => "join",

@@ -88,6 +88,7 @@ pub fn chips(text: &str, query: &Query) -> Vec<Chip> {
             | StepKind::Exclude(_)
             | StepKind::Derive(_)
             | StepKind::Take(_)
+            | StepKind::Distinct(_)
             | StepKind::Group { .. }
             | StepKind::Aggregate(_)
             | StepKind::Join { .. } => {
@@ -294,6 +295,7 @@ mod tests {
                     )\n\
                     select !{name, orders}\n\
                     sort {-revenue}\n\
+                    distinct {revenue}\n\
                     into rev_by_rep";
         let chips = chips_of(text);
 
@@ -330,7 +332,14 @@ mod tests {
                     "-revenue",
                     Some("revenue")
                 ),
-                (ChipKind::Sink, 4, "rev_by_rep", "into rev_by_rep", None),
+                (
+                    ChipKind::Step,
+                    4,
+                    "distinct {revenue}",
+                    "distinct {revenue}",
+                    None
+                ),
+                (ChipKind::Sink, 5, "rev_by_rep", "into rev_by_rep", None),
             ],
         );
     }

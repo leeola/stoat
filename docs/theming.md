@@ -338,12 +338,12 @@ The typed UI scopes, by group (syntax scopes are open-ended):
   theme that sets only the ring colors the label too. default_dark leaves both
   unset, so its table views draw neither.
 - `ui.table.frame.query`, `ui.table.frame.query.label` -- the light ring a
-  table view draws inside stoatty around rows a `group`, an `aggregate`, or a
-  `join` derived, and the Frame Label cut into its top edge, which reads
-  `query`, the count of rows once the run ends, and `read only`. The status
-  row draws the `query` kind in the label's color. A theme that sets only the
-  ring colors the label too. default_dark leaves both unset, so its table
-  views draw neither.
+  table view draws inside stoatty around rows a `distinct`, a `group`, an
+  `aggregate`, or a `join` derived, and the Frame Label cut into its top edge,
+  which reads `query`, the count of rows once the run ends, and `read only`.
+  The status row draws the `query` kind in the label's color. A theme that sets
+  only the ring colors the label too. default_dark leaves both unset, so its
+  table views draw neither.
 - `ui.table.frame.duck`, `ui.table.frame.duck.label` -- the light ring a
   table view draws inside stoatty around rows that each map to one row of a
   DuckDB relation, and the Frame Label cut into its top edge, which reads

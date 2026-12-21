@@ -37,7 +37,8 @@ pub enum Code {
     /// `E-conflict`: two writes hit one path, or a write lands under a deleted
     /// record.
     Conflict,
-    /// `E-provenance`: a mutation follows `group`, `aggregate`, or `join`.
+    /// `E-provenance`: a mutation follows `distinct`, `group`, `aggregate`, or
+    /// `join`.
     Provenance,
     /// `E-derived`: a write targets a field that `derive` made, or one that
     /// `@parent` reads.

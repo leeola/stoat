@@ -80,8 +80,9 @@ impl Plan {
     /// then the fields its steps give, less those named as keys. An `at` keeps
     /// none, since its rows are what its path reaches, which `source` does not
     /// describe. A `select !` drops the fields it lists, each with every column
-    /// inside it. Every other step keeps a row's fields as they are, and a query
-    /// nested as the plan's source gives its fields first.
+    /// inside it. A `distinct` that lists fields keeps those alone. Every other
+    /// step keeps a row's fields as they are, and a query nested as the plan's
+    /// source gives its fields first.
     ///
     /// A result that keeps no rows still has these as its columns.
     pub fn fields(&self, source: &[Arc<str>]) -> Vec<Vec<Arc<str>>> {
@@ -94,9 +95,9 @@ impl Plan {
 
     /// Whether each row of the plan's result maps to one record of its source.
     ///
-    /// A `group`, an `aggregate`, or a `join`, at any step of the plan or of a
-    /// query nested as its source, makes rows that stand for many records or
-    /// for none, which no edit can write back to.
+    /// A `distinct`, a `group`, an `aggregate`, or a `join`, at any step of the
+    /// plan or of a query nested as its source, makes rows that stand for many
+    /// records or for none, which no edit can write back to.
     pub fn keeps_provenance(&self) -> bool {
         self.regrouping().is_none()
     }
@@ -110,12 +111,13 @@ impl Plan {
         }
     }
 
-    /// The keyword of the last `group`, `aggregate`, or `join` among the
-    /// plan's steps, or else among a nested source's, at any depth.
+    /// The keyword of the last `distinct`, `group`, `aggregate`, or `join` among
+    /// the plan's steps, or else among a nested source's, at any depth.
     ///
     /// A mutation after the plan's rows finds them regrouped by that step.
     fn regrouping(&self) -> Option<&'static str> {
         let own = self.steps.iter().rev().find_map(|step| match step.op {
+            Op::Distinct(_) => Some("distinct"),
             Op::Group { .. } => Some("group"),
             Op::Aggregate(_) => Some("aggregate"),
             Op::Join { .. } => Some("join"),
@@ -169,6 +171,9 @@ pub enum Op {
     },
     /// Folds every record into one record of these fields.
     Aggregate(Vec<Field>),
+    /// Keeps the first record of each distinct value of the fields, as a record
+    /// of the fields alone. With no fields, the whole record is the value.
+    Distinct(Vec<Field>),
     /// Pairs each record with the records of `right` that `on` matches, each
     /// pair one record of the two sides under their names.
     ///
@@ -782,6 +787,12 @@ impl Lowerer {
                 self.distinct_names(named(&tuple.items, &fields));
                 Op::Aggregate(fields)
             },
+            StepKind::Distinct(tuple) => {
+                let items = tuple.as_ref().map_or(&[][..], |tuple| &tuple.items);
+                let keys = self.key_fields(items);
+                self.distinct_names(named(items, &keys));
+                Op::Distinct(keys)
+            },
             StepKind::Set(tuple) => {
                 return Some(PlanStep {
                     op: self.set(&tuple.items, &step.options),
@@ -801,7 +812,9 @@ impl Lowerer {
                 });
             },
         };
-        if matches!(op, Op::Select(_) | Op::Group { .. } | Op::Aggregate(_)) {
+        if matches!(op, Op::Select(_) | Op::Group { .. } | Op::Aggregate(_))
+            || matches!(&op, Op::Distinct(keys) if !keys.is_empty())
+        {
             self.sides = None;
         }
 
@@ -1783,6 +1796,7 @@ fn fields_after(steps: &[PlanStep], source: Vec<Vec<Arc<str>>>) -> Vec<Vec<Arc<s
         match &step.op {
             Op::At { .. } => fields.clear(),
             Op::Select(selected) | Op::Aggregate(selected) => fields = column_paths(selected),
+            Op::Distinct(keys) if !keys.is_empty() => fields = column_paths(keys),
             Op::Exclude(paths) => {
                 fields.retain(|field| !paths.iter().any(|path| field.starts_with(path)))
             },
@@ -1802,6 +1816,7 @@ fn fields_after(steps: &[PlanStep], source: Vec<Vec<Arc<str>>>) -> Vec<Vec<Arc<s
             | Op::Sort(_)
             | Op::Take { .. }
             | Op::Flatten(_)
+            | Op::Distinct(_)
             | Op::Set { .. }
             | Op::Into { .. }
             | Op::Unsupported(_) => {},
@@ -1833,12 +1848,12 @@ fn column_paths(fields: &[Field]) -> Vec<Vec<Arc<str>>> {
 /// step after `into`, which ends the query. A step that does not parse is
 /// left to its own diagnostic.
 ///
-/// A mutation after `group`, `aggregate`, or `join`, which leave rows with no
-/// single origin to write to, is `E-provenance`, and so is any mutation over
-/// a source whose rows such a step regrouped, `source_regrouping` the step's
-/// keyword. An `insert` right after a `filter` is `E-insert-filter`, since
-/// the filter would do nothing. A `set`, `unset`, or `rename` of a field an
-/// earlier `derive` made is `E-derived`.
+/// A mutation after `distinct`, `group`, `aggregate`, or `join`, which leave
+/// rows with no single origin to write to, is `E-provenance`, and so is any
+/// mutation over a source whose rows such a step regrouped,
+/// `source_regrouping` the step's keyword. An `insert` right after a `filter`
+/// is `E-insert-filter`, since the filter would do nothing. A `set`, `unset`,
+/// or `rename` of a field an earlier `derive` made is `E-derived`.
 fn check_order(query: &Query, source_regrouping: Option<&str>, diagnostics: &mut Vec<Diagnostic>) {
     let mut writer: Option<&str> = None;
     let mut sunk = false;
@@ -1896,7 +1911,10 @@ fn check_order(query: &Query, source_regrouping: Option<&str>, diagnostics: &mut
         }
 
         match &step.kind {
-            StepKind::Group { .. } | StepKind::Aggregate(_) | StepKind::Join { .. } => {
+            StepKind::Distinct(_)
+            | StepKind::Group { .. }
+            | StepKind::Aggregate(_)
+            | StepKind::Join { .. } => {
                 regrouped = Some(("", keyword));
             },
             StepKind::Into(_) => {
@@ -1926,6 +1944,7 @@ fn is_read(kind: &StepKind) -> bool {
             | StepKind::Exclude(_)
             | StepKind::Derive(_)
             | StepKind::Flatten(_)
+            | StepKind::Distinct(_)
             | StepKind::Group { .. }
             | StepKind::Aggregate(_)
             | StepKind::Join { .. }
@@ -2706,6 +2725,7 @@ mod tests {
             ("join wide:true r = sales (==qty)", Code::Arg),
             ("join r = sales (==qty)\nat items", Code::Arg),
             ("join r = sales (==qty)\nflatten items", Code::Arg),
+            ("join r = sales (==qty)\ndistinct\nflatten items", Code::Arg),
         ] {
             assert_eq!(codes(text), [code], "{text:?}");
         }
@@ -3037,6 +3057,8 @@ mod tests {
                 "join r = sales (r.id == id)\nset {a = 1}",
                 &[Code::Arg, Code::Provenance],
             ),
+            ("distinct {qty}\nset {qty = 0}", &[Code::Provenance]),
+            ("distinct\nset {qty = 0}", &[Code::Provenance]),
             (
                 "from (from sales | group {rep} (aggregate {n = count this}))\nset {n = 0}",
                 &[Code::Provenance],
@@ -3056,6 +3078,7 @@ mod tests {
             ),
             ("set {a = 1}\nfilter a", &[Code::Order]),
             ("set {a = 1}\nselect !{a}", &[Code::Order]),
+            ("set {a = 1}\ndistinct", &[Code::Order]),
             ("into out\nfilter a", &[Code::Order]),
             ("into a\ninto b", &[Code::Order]),
             ("into a\ndelete", &[Code::Order]),
@@ -3192,13 +3215,16 @@ mod tests {
                    to";
         let theirs = "`set` follows the source's `aggregate`, which leaves rows with no single \
                       origin to write to";
+        let nested = "`set` follows the source's `distinct`, which leaves rows with no single \
+                      origin to write to";
 
         assert_eq!(
             [
                 messages("aggregate {n = count this}\nset {n = 0}"),
-                messages(source)
+                messages(source),
+                messages("from (from sales | distinct)\nset {n = 0}"),
             ],
-            [[own], [theirs]],
+            [[own], [theirs], [nested]],
         );
     }
 
@@ -3446,6 +3472,7 @@ mod tests {
             ("from s = sales | select {qty, s.qty}", "s.qty"),
             ("aggregate {n = count this, n = sum qty}", "n = sum qty"),
             ("group {r.name, name} (take 1)", "name"),
+            ("distinct {r.name, name}", "name"),
             ("group {k} (aggregate {k = count this})", "k = count this"),
             (
                 "group {k} (aggregate {n = count this, n = sum qty})",
@@ -3520,9 +3547,9 @@ mod tests {
     /// A select's fields replace a row's and a derive's follow them, a
     /// `select !` drops each field it lists with the columns inside it, an `at`
     /// leaves none, and every other step keeps them. A nested source gives its
-    /// fields first. A field read through `this` has its bare name, and a
-    /// group's key the last name of its path. A record gives a column for each
-    /// of its own fields, and one with none is a column.
+    /// fields first. A field read through `this` has its bare name, and a key
+    /// of a `distinct` or a `group` the last name of its path. A record gives a
+    /// column for each of its own fields, and one with none is a column.
     #[test]
     fn a_plan_gives_its_rows_fields() {
         let source: Vec<Arc<str>> = ["a", "b"].map(Arc::from).to_vec();
@@ -3548,6 +3575,8 @@ mod tests {
                 fields("select {this.a, this.`odd key`, m = this.b}"),
                 fields("at items\nderive {c = qty}"),
                 fields("flatten items"),
+                fields("distinct"),
+                fields("distinct {customer.tier, r = {b, n = qty}}"),
                 fields("aggregate {n = count this}"),
                 fields("group {k = a} (aggregate {n = count this})"),
                 fields("group {a} (take 1)"),
@@ -3570,6 +3599,8 @@ mod tests {
                 vec!["a", "odd key", "m"],
                 vec!["c"],
                 vec!["a", "b"],
+                vec!["a", "b"],
+                vec!["tier", "r.b", "r.n"],
                 vec!["n"],
                 vec!["k", "n"],
                 vec!["a", "b"],
@@ -3723,14 +3754,15 @@ mod tests {
                 codes("join r = sales (==qty)\nselect {items = r.items}\nflatten items"),
                 codes("join r = sales (==qty)\naggregate {n = count this}\nat n"),
                 codes("join r = sales (==qty)\ngroup {k = r.qty} (take 1)\nflatten items"),
+                codes("join r = sales (==qty)\ndistinct {items = r.items}\nflatten items"),
             ],
-            [[] as [Code; 0]; 5],
+            [[] as [Code; 0]; 6],
         );
     }
 
     /// A step that keeps each record's origin keeps the plan's provenance,
-    /// and a `group`, an `aggregate`, or a `join` ends it, at any depth of the
-    /// plan's sources.
+    /// and a `distinct`, a `group`, an `aggregate`, or a `join` ends it, at any
+    /// depth of the plan's sources.
     #[test]
     fn a_plan_keeps_provenance_until_a_step_derives_its_rows() {
         let keeps = |text: &str| {
@@ -3744,13 +3776,14 @@ mod tests {
                 "",
                 "filter qty > 1\nsort {qty}\ntake 1\nselect {qty}\nderive {n = qty}",
                 "at items\nflatten tags",
+                "distinct {qty}",
                 "group {qty} (take 1)",
                 "aggregate {n = count this}",
                 "join r = sales (==qty)",
                 "from (from sales | aggregate {n = count this})\ntake 1",
             ]
             .map(keeps),
-            [true, true, true, false, false, false, false],
+            [true, true, true, false, false, false, false, false],
         );
     }
 }

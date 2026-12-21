@@ -128,6 +128,12 @@ pub const STEPS: &[StepDoc] = &[
         options: &[],
     },
     StepDoc {
+        keyword: "distinct",
+        usage: "distinct {customer.tier}",
+        summary: "one record per distinct value of the fields, or of the whole record",
+        options: &[],
+    },
+    StepDoc {
         keyword: "group",
         usage: "group {k} (aggregate {n = count this})",
         summary: "one record per group, each made by the pipeline in parentheses",
@@ -535,7 +541,7 @@ mod tests {
             .filter(|keyword| step(keyword).is_none())
             .collect();
 
-        assert_eq!((undocumented, STEPS.len()), (Vec::<&str>::new(), 19));
+        assert_eq!((undocumented, STEPS.len()), (Vec::<&str>::new(), 20));
     }
 
     /// Each option's usage parses clean on its step, between the keyword and

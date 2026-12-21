@@ -29,6 +29,8 @@ use std::{
     sync::Arc,
 };
 
+mod distinct;
+
 /// The most rows one [`Event::Rows`] carries.
 const BATCH: usize = 512;
 
@@ -80,8 +82,9 @@ pub struct Summary {
     /// The source's row count, which the result's rows are a part of, when
     /// the source knows it without a scan.
     ///
-    /// A run with an `at`, a `flatten`, a `group`, or an `aggregate` has none,
-    /// since those steps make rows of their own that the count does not hold.
+    /// A run with an `at`, a `flatten`, a `distinct`, a `group`, an `aggregate`,
+    /// or a `join` has none, since those steps make rows of their own that the
+    /// count does not hold.
     pub total: Option<u64>,
     /// Why steps skipped rows or computed nulls, in step order.
     pub notes: Vec<Note>,
@@ -830,6 +833,7 @@ fn remakes(plan: &Plan) -> bool {
                 step.op,
                 Op::At { .. }
                     | Op::Flatten(_)
+                    | Op::Distinct(_)
                     | Op::Group { .. }
                     | Op::Aggregate(_)
                     | Op::Join { .. }
@@ -867,6 +871,7 @@ fn stage<'a>(rows: Rows<'a>, op: &'a Op, mut notes: StepNotes) -> Rows<'a> {
             derive(row, derived)
         })),
         Op::Flatten(path) => Box::new(rows.flat_map(move |row| flatten(row, path))),
+        Op::Distinct(keys) => distinct::distinct(rows, keys, notes),
         Op::Group { keys, steps } => grouped(rows, keys, steps, notes),
         Op::Aggregate(fields) => aggregated(rows, fields, notes),
         Op::Join {
@@ -2421,6 +2426,68 @@ mod tests {
                 scanned: 5,
                 total: None,
                 notes: vec![],
+                into: None,
+                write: None
+            },
+        );
+    }
+
+    /// Each distinct combination of the listed fields gives a record of those
+    /// fields alone, in the order the combinations first came, and a `distinct`
+    /// with no field gives each distinct record once. A missing field differs
+    /// from a null one. A record that stands for many has no origin, no depth,
+    /// and no parent.
+    #[test]
+    fn distinct_keeps_the_first_record_of_each_value() {
+        assert_eq!(
+            [
+                "distinct {customer.tier}",
+                "distinct {coupon}",
+                "at items\ndistinct\nselect {sku}",
+                "at items\nselect {qty}\ndistinct",
+                "at **.qty\ndistinct\nselect {n = this, @depth, id = @parent.order_id}",
+            ]
+            .map(|text| shown(&ran(text, json_doc(ORDERS)).0)),
+            [
+                vec!["- {tier = gold}", "- {tier = silver}"],
+                vec!["- {coupon = ERM10}", "- {}", "- {coupon = null}"],
+                vec![
+                    "- {sku = mug}",
+                    "- {sku = tee}",
+                    "- {sku = lamp}",
+                    "- {sku = mat}",
+                    "- {sku = pen}",
+                    "- {sku = mug}",
+                ],
+                vec!["- {qty = 2}", "- {qty = 1}", "- {qty = 4}"],
+                vec!["- {n = 2}", "- {n = 1}", "- {n = 4}"],
+            ],
+        );
+
+        let spellings = json_doc(r#"[{"v": 2.50}, {"v": 2.5}]"#);
+        assert_eq!(
+            ["distinct {v}", "distinct"].map(|text| shown(&ran(text, Arc::clone(&spellings)).0)),
+            [["- {v = 2.50}"], ["- {v = 2.50}"]],
+            "equal values should keep the first spelling"
+        );
+    }
+
+    /// A later record may repeat the first, so a `take` after a `distinct` stops
+    /// no scan. Each record read counts the notes of its fields once.
+    #[test]
+    fn distinct_reads_its_whole_input() {
+        let step = "distinct {k = as int \"x\"}";
+        let text = format!("{step}\ntake 1");
+        let (rows, summary) = ran(&text, csv_doc(SALES));
+
+        assert_eq!(shown(&rows), ["- {k = null}"]);
+        assert_eq!(
+            summary,
+            Summary {
+                rows: 1,
+                scanned: 10,
+                total: None,
+                notes: vec![note(&text, step, "cannot read \"x\" as int", 10)],
                 into: None,
                 write: None
             },

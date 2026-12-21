@@ -31,6 +31,7 @@ impl Display for Step {
             StepKind::Sort(tuple)
             | StepKind::Select(tuple)
             | StepKind::Derive(tuple)
+            | StepKind::Distinct(Some(tuple))
             | StepKind::Aggregate(tuple)
             | StepKind::Set(tuple)
             | StepKind::Unset(tuple)
@@ -43,7 +44,7 @@ impl Display for Step {
             StepKind::Join { source, on } => write!(f, " {source} ({on})"),
             StepKind::Insert(rows) | StepKind::Upsert(rows) => write!(f, " {rows}"),
             StepKind::Into(target) => write!(f, " {target}"),
-            StepKind::Delete | StepKind::Error => Ok(()),
+            StepKind::Distinct(None) | StepKind::Delete | StepKind::Error => Ok(()),
         }
     }
 }

@@ -205,7 +205,7 @@ impl Parser<'_> {
     }
 
     /// Whether the next token can start an expression.
-    fn starts_expr(&self) -> bool {
+    pub(super) fn starts_expr(&self) -> bool {
         matches!(
             self.peek().kind,
             TokenKind::Ident

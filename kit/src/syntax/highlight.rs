@@ -123,6 +123,7 @@ impl Walk<'_> {
             | StepKind::Select(tuple)
             | StepKind::Exclude(tuple)
             | StepKind::Derive(tuple)
+            | StepKind::Distinct(Some(tuple))
             | StepKind::Aggregate(tuple)
             | StepKind::Set(tuple)
             | StepKind::Unset(tuple)
@@ -143,6 +144,7 @@ impl Walk<'_> {
             },
             StepKind::At(_)
             | StepKind::Flatten(_)
+            | StepKind::Distinct(None)
             | StepKind::Delete
             | StepKind::Into(_)
             | StepKind::Error => {},
@@ -515,7 +517,9 @@ mod tests {
              upsert [null]\n\
              insert (from y)\n\
              set many:true {c = case [has a b => true]}\n\
-             select !{len a}";
+             select !{len a}\n\
+             distinct {len a}\n\
+             distinct";
 
         assert_eq!(
             placed(text),
@@ -548,6 +552,9 @@ mod tests {
                 ("true", TokenClass::Constant),
                 ("select", TokenClass::Keyword),
                 ("len", TokenClass::Function),
+                ("distinct", TokenClass::Keyword),
+                ("len", TokenClass::Function),
+                ("distinct", TokenClass::Keyword),
             ],
         );
     }

@@ -1011,10 +1011,10 @@ pub struct QueryFacts {
     /// Whether each row the run kept is one record of the table's own
     /// document, so the count reads as records of the file.
     ///
-    /// A `group`, an `aggregate`, or a `join` makes rows that stand for many
-    /// records or for none, and an `at` or a `flatten` moves the rows to the
-    /// values inside the records. A query that reads another file keeps none
-    /// of this one's records.
+    /// A `distinct`, a `group`, an `aggregate`, or a `join` makes rows that
+    /// stand for many records or for none, and an `at` or a `flatten` moves the
+    /// rows to the values inside the records. A query that reads another file
+    /// keeps none of this one's records.
     pub sourced: bool,
     /// The writes of a query that ends in `set`, each one value it changes or
     /// one record it adds keys to, or `None` for a query with no `set`.
@@ -1071,8 +1071,8 @@ pub enum CellRefusal {
     /// The source is JSON, NDJSON, RON, or YAML, in this format, whose values
     /// a cell edit does not write.
     Structured(SourceFormat),
-    /// The rows came from a `group`, an `aggregate`, or a `join`, so a cell
-    /// maps to no one field of the source.
+    /// The rows came from a `distinct`, a `group`, an `aggregate`, or a `join`,
+    /// so a cell maps to no one field of the source.
     QueryResult,
     /// The rows were read from an older version of the source than its buffer
     /// holds, so a cell's bytes may have moved.
@@ -1337,8 +1337,9 @@ pub enum FrameKind {
     /// Rows that each map to one record of a file, as read.
     #[default]
     Raw,
-    /// Rows a `group`, an `aggregate`, or a `join` derived, which stand for
-    /// many records of the source or for none, so the grid only shows them.
+    /// Rows a `distinct`, a `group`, an `aggregate`, or a `join` derived, which
+    /// stand for many records of the source or for none, so the grid only shows
+    /// them.
     Query,
     /// Rows that each map to one row of a DuckDB relation, as the database
     /// holds them, which sit inside a solid ring.

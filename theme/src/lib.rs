@@ -1046,8 +1046,8 @@ pub mod scope {
     /// ring both, since a lookup broadens a scope to its parent.
     pub const UI_TABLE_FRAME_RAW_LABEL: &str = "ui.table.frame.raw.label";
     /// The light ring a table view draws inside stoatty, set in from its pane's
-    /// island, around rows a `group`, an `aggregate`, or a `join` derived, which
-    /// map to no one record of the source.
+    /// island, around rows a `distinct`, a `group`, an `aggregate`, or a `join`
+    /// derived, which map to no one record of the source.
     ///
     /// A theme that leaves it unset draws no ring and no label around them.
     pub const UI_TABLE_FRAME_QUERY: &str = "ui.table.frame.query";
