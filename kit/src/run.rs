@@ -1279,7 +1279,7 @@ mod tests {
             csv::{self, CsvOptions},
             json::{self, Dialect},
         },
-        edit::TextEdit,
+        edit::{self, TextEdit},
         fixtures::{CI, ORDERS, OneDoc, REPS, SALES},
         mutate::{Write, WriteSet},
         plan::{self, IntoMode, Op, Plan, PlanSource, PlanStep, Sink, TableName},
@@ -1738,6 +1738,30 @@ mod tests {
         ] {
             let (rows, _) = ran("filter x == 0.4348462731271244", doc);
             assert_eq!(column(&rows, "x"), ["0.4348462731271244"]);
+        }
+    }
+
+    /// The filter the editor writes for a file's number keeps the number's own
+    /// row, also where Kit cannot read the digits the file spells it with.
+    #[test]
+    fn a_written_filter_keeps_a_numbers_own_row() {
+        for digits in [
+            "0.4348462731271244",
+            "0.12345678901234567890123456789",
+            "9223372036854775808",
+            "-9223372036854775808",
+            "10000000000000000000000000000",
+        ] {
+            for doc in [
+                csv_doc(&format!("x\n{digits}\n")),
+                json_doc(&format!("[{{\"x\": {digits}}}]")),
+            ] {
+                let (rows, _) = ran("take 1", Arc::clone(&doc));
+                let step = edit::filter_step("x", false, rows[0].value.field("x").as_ref());
+
+                let (kept, _) = ran(&step, doc);
+                assert_eq!(column(&kept, "x"), [digits], "{step}");
+            }
         }
     }
 

@@ -1028,9 +1028,10 @@ mod tests {
     use std::{collections::HashSet, iter, sync::Arc};
     use stoat_kit::{
         doc::{Doc, Form, NodeRef, problem::ProblemKind, token::TokenKind},
+        edit,
         shape::{self, Ink, RowTag, TreeRoot, ValueSpan},
         source::{DocRelation, Relation, Row},
-        value::Scalar,
+        value::{Scalar, Value},
     };
     use stoat_language::LanguageRegistry;
 
@@ -1190,6 +1191,19 @@ x: 1
                 Some(Scalar::Str("99999999999999999999")),
             ],
         );
+    }
+
+    /// Kit reads no hex and no octal number and no leading `+`, so a query takes
+    /// the number each of them means.
+    #[test]
+    fn a_number_writes_into_a_query_as_kit_reads_it() {
+        let literals: Vec<_> = doc("[0x1F, 0o17, +5, +.5e1, 1.5e3]")
+            .root()
+            .children()
+            .into_iter()
+            .map(|node| edit::literal(&Value::Node(node)))
+            .collect();
+        assert_eq!(literals, ["31", "15", "5", "5.0f", "1.5e3"]);
     }
 
     /// A quoted or plain scalar over several lines folds its line breaks, and

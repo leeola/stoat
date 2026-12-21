@@ -11,9 +11,13 @@ use crate::{
     doc::csv,
     shape,
     span::Span,
-    syntax::ast::{ExprKind, Item, Lit, Query, Step, StepKind, Tuple, UnaryOp},
+    syntax::{
+        ast::{ExprKind, Item, Lit, Query, Step, StepKind, Tuple, UnaryOp},
+        parser,
+    },
     value::{Kind, Scalar, Value},
 };
+use rust_decimal::Decimal;
 use std::{ops::Range, sync::Arc};
 
 /// A replacement of `range` of a query's text by `text`, which an editor
@@ -56,11 +60,19 @@ pub fn add_step(text: &str, query: &Query, step: &str) -> TextEdit {
 /// of a quoted CSV cell, so the cell `"5"` writes `5` and not a string. A
 /// number its reader had to respell writes as the number it means, so `2_000`
 /// in a JSON file writes `2000`, and so does a number a YAML alias copied in.
+/// So does a number Kit cannot read as the file spells it, such as `0x1F` in a
+/// YAML file or an integer past 64 bits in a JSON file.
+///
 /// A computed int writes bare, a float with an exponent or the suffix `f`, and
 /// a decimal with its decimal point, so each reads back as its own kind. A
-/// string writes in double quotes with its escapes, and a temporal behind `@`.
-/// A list, a record, and a tagged value write their elements the same way. A
-/// tagged value writes its tag before its payload, which no Kit literal reads
+/// whole decimal whose digits leave no room for the point writes as a cast,
+/// `as decimal "..."`. The smallest int writes as a decimal, since Kit reads
+/// its `-` apart and the digits alone fit no int. A NaN and an infinity have no
+/// literal, and each writes a word that Kit reads as a field.
+///
+/// A string writes in double quotes with its escapes, and a temporal behind
+/// `@`. A list, a record, and a tagged value write their elements the same way.
+/// A tagged value writes its tag before its payload, which no Kit literal reads
 /// back.
 pub fn literal(value: &Value) -> String {
     if let Some(node) = value.origin()
@@ -68,15 +80,19 @@ pub fn literal(value: &Value) -> String {
         && !node.respelled()
         && !node.aliased()
     {
-        return csv::content(node.text()).into_owned();
+        let text = csv::content(node.text());
+        if reads(&text) {
+            return text.into_owned();
+        }
     }
     if let Some(scalar) = value.scalar() {
         return match scalar {
             Scalar::Null => "null".to_string(),
             Scalar::Bool(value) => value.to_string(),
+            Scalar::Int(i64::MIN) => decimal(Decimal::from(i64::MIN)),
             Scalar::Int(value) => value.to_string(),
             Scalar::Float(value) => float(value),
-            Scalar::Decimal(value) => Lit::Decimal(value).to_string(),
+            Scalar::Decimal(value) => decimal(value),
             Scalar::Str(text) => Lit::Str(text.to_string()).to_string(),
             Scalar::Temporal(value) => format!("@{value}"),
         };
@@ -370,6 +386,21 @@ fn float(value: f64) -> String {
         true => digits + "f",
         false => digits,
     }
+}
+
+/// The digits of `value` with a decimal point, or a cast of them where a point
+/// would take more digits than a decimal holds.
+fn decimal(value: Decimal) -> String {
+    let digits = Lit::Decimal(value).to_string();
+    match reads(&digits) {
+        true => digits,
+        false => format!("as decimal \"{value}\""),
+    }
+}
+
+/// Whether Kit reads `text` as an expression with no diagnostic.
+fn reads(text: &str) -> bool {
+    parser::parse_expr(text).diagnostics.is_empty()
 }
 
 /// The literal of `elements` between `open` and `close`, a comma apart.
