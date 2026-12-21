@@ -349,8 +349,8 @@ pub const FUNCTIONS: &[FunctionDoc] = &[
     },
     FunctionDoc {
         name: "text.extract",
-        usage: "text.extract start len s",
-        summary: "`len` characters of `s` from position `start`",
+        usage: "text.extract start length s",
+        summary: "`length` characters of `s` from position `start`",
         aggregate: false,
     },
     FunctionDoc {
@@ -593,7 +593,7 @@ mod tests {
             ),
             (
                 Some("upsert key:id (from \"fix.csv\")"),
-                Some("text.extract start len s"),
+                Some("text.extract start length s"),
                 Some("depth"),
                 Some("many:true"),
                 Some("delimiter:\";\""),

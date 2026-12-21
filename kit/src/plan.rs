@@ -10,6 +10,7 @@
 use crate::syntax::parser;
 use crate::{
     diag::{Code, Diagnostic, Severity},
+    edit::TextEdit,
     source::{Catalog, Relation, SourceError, SourceName, SourceOption},
     span::Span,
     syntax::ast::{
@@ -1131,6 +1132,7 @@ impl Lowerer {
                     "a duration stands only as an option, such as `timeout:10seconds`",
                 ),
             },
+            ExprKind::Path(path) if self.spells_builtin(path) => self.bare_builtin(path),
             ExprKind::Path(path) => {
                 let path = self.read_path(path);
                 if self.place == Place::Aggregate && !matches!(path.root, Root::Param(_)) {
@@ -1321,6 +1323,49 @@ impl Lowerer {
             },
             Shape::Fixed(builtin, _) => self.bind(builtin, args),
         }
+    }
+
+    /// Whether `path` is the bare name of a built-in function, such as `count`
+    /// or `text.lower`.
+    ///
+    /// A name in backticks is a field's, and one that the query binds reads
+    /// what it binds.
+    fn spells_builtin(&self, path: &ast::Path) -> bool {
+        shape(&path.to_string()).is_some()
+            && !first_field(path).is_some_and(|name| self.binds(name))
+    }
+
+    /// Whether the query gives `name` a meaning, as a lambda's parameter, the
+    /// source's alias, or a join's side.
+    fn binds(&self, name: &str) -> bool {
+        self.param(name).is_some()
+            || self.alias.as_deref() == Some(name)
+            || self
+                .sides
+                .as_ref()
+                .is_some_and(|(left, right)| **left == *name || **right == *name)
+    }
+
+    /// Refuses the bare name of a built-in function at `path`, with the fix that
+    /// reads the field of that name, and stands a null in for the expression.
+    fn bare_builtin(&mut self, path: &ast::Path) -> Expr {
+        let field = format!("this.{path}");
+        let refusal = Diagnostic::new(
+            Code::Arg,
+            path.span,
+            format!(
+                "`{path}` is a built-in function, so a field of that name is written `{field}` \
+                 or in backticks"
+            ),
+        );
+        self.diagnostics.push(refusal.with_fix(
+            format!("write {field}"),
+            Some(TextEdit {
+                range: path.span.range(),
+                text: field,
+            }),
+        ));
+        Expr::Const(Value::Null)
     }
 
     /// Binds a fold such as `sum revenue`, which stands only in an `aggregate`
@@ -1900,8 +1945,9 @@ fn unparen(expr: &ast::Expr) -> &ast::Expr {
 mod tests {
     use super::{Bounds, Builtin, CastType, Expr, Op, Plan, Root, Seg, SegKind, TableName, plan};
     use crate::{
-        diag::{Code, Diagnostic},
+        diag::{Code, Diagnostic, Fix},
         doc::csv::{self, CsvOptions},
+        edit::TextEdit,
         source::{Catalog, DocRelation, Relation, SourceError, SourceName, SourceOption},
         syntax::{ast::MetaField, parser::parse},
         value::Value,
@@ -2223,6 +2269,53 @@ mod tests {
                 (Root::Row, vec![field("qty")]),
                 (Root::Row, vec![field("s"), field("qty")]),
                 (Root::Row, vec![field("s"), field("qty")]),
+            ],
+        );
+    }
+
+    /// A field whose name spells a built-in function reads through `this` or in
+    /// backticks. A name that the query binds, as a lambda's parameter, the
+    /// source's alias, or a join's side, reads what it binds.
+    #[test]
+    fn a_bare_builtin_name_is_refused_as_the_function() {
+        assert_eq!(
+            refusals("filter len > 3"),
+            [
+                "E-arg: `len` is a built-in function, so a field of that name is written \
+                 `this.len` or in backticks"
+            ],
+        );
+        assert_eq!(
+            planned("filter count > 3", &shelf())
+                .err()
+                .and_then(|diagnostics| diagnostics.into_iter().next()?.fix),
+            Some(Fix {
+                label: "write this.count".to_string(),
+                edit: Some(TextEdit {
+                    range: 7..12,
+                    text: "this.count".to_string(),
+                }),
+            }),
+        );
+        assert_eq!(
+            [
+                "filter text.lower == \"a\"",
+                "filter `len` > 3",
+                "filter this.len > 3",
+                "filter any items (count -> count > 1)",
+                "from text = sales\nfilter text.lower == \"a\"",
+                "from text = sales\njoin r = grid (==qty)\nfilter text.lower == \"a\"",
+                "join text = sales (==qty)\nfilter text.lower == \"a\"",
+            ]
+            .map(codes),
+            [
+                vec![Code::Arg],
+                vec![],
+                vec![],
+                vec![],
+                vec![],
+                vec![],
+                vec![]
             ],
         );
     }

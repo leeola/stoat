@@ -820,11 +820,12 @@ fn error_at(offset: u32) -> Expr {
     }
 }
 
-/// Whether a path can name a function, which takes named fields only.
+/// Whether a path can name a function, which takes named fields only and none
+/// in backticks, since a backticked name is always a field.
 fn is_plain(path: &Path) -> bool {
     path.segments
         .iter()
-        .all(|segment| matches!(segment.kind, SegmentKind::Field(_)))
+        .all(|segment| matches!(&segment.kind, SegmentKind::Field(ident) if !ident.quoted))
 }
 
 /// Whether a token can end a range, as `10` ends `3..10`.
@@ -1263,6 +1264,8 @@ mod tests {
             ("f\"a}b\"", "<error>", [(Code::Syntax, 3..4)]),
             ("f\"{}\"", "<error>", [(Code::Syntax, 2..4)]),
             ("f\"{a +}\"", "<error>", [(Code::Syntax, 6..6)]),
+            ("`len` x", "`len`", [(Code::Syntax, 6..7)]),
+            ("(x | `len`)", "(x)", [(Code::Syntax, 5..10)]),
         ] {
             let parse = parse_expr(text);
             let diagnostics: Vec<_> = parse
