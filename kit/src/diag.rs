@@ -74,6 +74,8 @@ pub enum Code {
     NumberMix,
     /// `E-spread-compare`: a path that reads a list is compared with one value.
     SpreadCompare,
+    /// `E-name-collision`: two output fields of a step have the same name.
+    NameCollision,
     /// `W-descent-scan`: an unbounded `**` runs over a large source or JSON
     /// column.
     DescentScan,
@@ -127,6 +129,7 @@ impl Code {
             Code::Option => "E-option",
             Code::NumberMix => "E-number-mix",
             Code::SpreadCompare => "E-spread-compare",
+            Code::NameCollision => "E-name-collision",
             Code::DescentScan => "W-descent-scan",
             Code::DescentFanout => "W-descent-fanout",
             Code::Buffer => "W-buffer",

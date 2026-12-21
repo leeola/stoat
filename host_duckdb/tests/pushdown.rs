@@ -875,7 +875,6 @@ fn a_text_sort_ignores_the_column_collation() {
 fn each_pushed_projection_agrees_with_the_native_engine() {
     for query in [
         "select {id, place = region, qty}",
-        "select {id, id}",
         "select {}",
         "derive {area = region}",
         "derive {qty = units}",
@@ -973,8 +972,8 @@ fn a_computed_field_stays_native() {
 }
 
 /// The group rows are proved on the fixture's null keys, keys that differ
-/// only in case, a group whose one revenue is null, a field a key hides, and
-/// groups that tie on a sum or a min.
+/// only in case, a group whose one revenue is null, and groups that tie on a
+/// sum or a min.
 #[test]
 fn each_pushed_group_agrees_with_the_native_engine() {
     for query in [
@@ -984,7 +983,7 @@ fn each_pushed_group_agrees_with_the_native_engine() {
         "group {product} (aggregate {total = sum revenue})",
         "group {paid, region} (aggregate {n = count this})",
         "group {k = units} (aggregate {n = count this})",
-        "group {region} (aggregate {region = count this, n = count qty})",
+        "group {region} (aggregate {c = count this, n = count qty})",
         "filter qty != null | group {region} (aggregate {n = count this}) | sort {-n, region} | \
          take 2",
         "group {region} (aggregate {n = count this}) | select {n}",

@@ -649,9 +649,7 @@ impl Select {
     /// `steps` over each group, or `None` when the statement cannot run it.
     ///
     /// The group's steps must be one `aggregate`. A group row holds its keys,
-    /// then the aggregate's fields that share no key's name, as Kit's group
-    /// rows do. A field a key hides must still fold in the engine, since Kit
-    /// folds it all the same and notes each value it skips.
+    /// then the aggregate's fields, as Kit's group rows do.
     fn grouped(&self, keys: &[Field], steps: &[PlanStep]) -> Option<(Vec<String>, Cells)> {
         let [
             PlanStep {
@@ -679,12 +677,7 @@ impl Select {
             .map(|(key, leaf)| (Arc::clone(&key.name), Cell::Value(leaf)))
             .collect();
 
-        let folds = self.folds(fields)?;
-        cells.extend(
-            folds
-                .into_iter()
-                .filter(|(name, _)| !keys.iter().any(|key| key.name == *name)),
-        );
+        cells.extend(self.folds(fields)?);
         Some((terms, cells))
     }
 
@@ -2006,8 +1999,7 @@ mod tests {
     #[test]
     fn a_select_renames_and_reorders_the_items() {
         assert_eq!(
-            ["select {n = name, qty}", "select {qty, qty}", "select {}"]
-                .map(|query| (compiled(query), shape_of(query))),
+            ["select {n = name, qty}", "select {}"].map(|query| (compiled(query), shape_of(query))),
             [
                 (
                     (
@@ -2015,13 +2007,6 @@ mod tests {
                         format!("SELECT t0.\"name\" AS c0, t0.\"qty\" AS c1 {FROM_T}")
                     ),
                     record(&[("n", Shape::Column(0)), ("qty", Shape::Column(1))]),
-                ),
-                (
-                    (
-                        1,
-                        format!("SELECT t0.\"qty\" AS c0, t0.\"qty\" AS c1 {FROM_T}")
-                    ),
-                    record(&[("qty", Shape::Column(0)), ("qty", Shape::Column(1))]),
                 ),
                 ((1, format!("SELECT 1 AS c0 {FROM_T}")), record(&[])),
             ],
@@ -2200,33 +2185,19 @@ mod tests {
     #[test]
     fn a_name_shared_with_a_guarded_field_stays_native() {
         let derived = compiled("derive {qty = s.pts}").1;
-        let crossed = compiled("select {a = qty, a = s.pts}").1;
         assert_eq!(
             [
                 "derive {qty = s.pts} | filter qty > 1",
                 "derive {qty = s.pts} | select {qty}",
-                "select {a = qty, a = s.pts} | sort {a}",
             ]
             .map(compiled),
-            [(1, derived.clone()), (1, derived), (1, crossed)],
-        );
-
-        assert_eq!(
-            compiled("select {a = s.pts, a = qty} | sort {a}"),
-            (
-                2,
-                format!(
-                    "SELECT struct_extract(t0.\"s\", 'pts') AS c0, t0.\"qty\" AS c1, (t0.\"s\" IS \
-                     NOT NULL) AS c2 {FROM_T} ORDER BY t0.\"qty\" ASC NULLS LAST, t0.rowid"
-                )
-            ),
+            [(1, derived.clone()), (1, derived)],
         );
     }
 
-    /// The keys lead each group row and hide a field of their name, a text
-    /// key groups by its bytes, a temporal key by its value, and each group's
-    /// least row number orders the groups and breaks the ties of a sort of
-    /// them.
+    /// The keys lead each group row, a text key groups by its bytes, a
+    /// temporal key by its value, and each group's least row number orders the
+    /// groups and breaks the ties of a sort of them.
     #[test]
     fn a_group_compiles_to_group_by_in_first_seen_order() {
         let name = "t0.\"name\" COLLATE \"C\"";
@@ -2236,7 +2207,7 @@ mod tests {
             [
                 "filter qty != null | group {name} (aggregate {n = count this}) | sort {-n, name} \
                  | take 2",
-                "group {k = units, flag} (aggregate {flag = count this, n = count qty})",
+                "group {k = units, flag} (aggregate {c = count this, n = count qty})",
                 "group {name} (aggregate {n = count this}) | select {m = n, name}",
                 "group {price} (aggregate {}) | take 1",
                 "group {name} (aggregate {m = average units, low = min name}) | sort {m, -low}",
@@ -2255,8 +2226,9 @@ mod tests {
                 (
                     1,
                     format!(
-                        "SELECT t0.\"units\" AS c0, t0.\"flag\" AS c1, count(t0.\"qty\") AS c2 \
-                         {FROM_T} GROUP BY t0.\"units\", t0.\"flag\" ORDER BY min(t0.rowid)"
+                        "SELECT t0.\"units\" AS c0, t0.\"flag\" AS c1, count(*) AS c2, \
+                         count(t0.\"qty\") AS c3 {FROM_T} GROUP BY t0.\"units\", t0.\"flag\" ORDER \
+                         BY min(t0.rowid)"
                     )
                 ),
                 (
@@ -2307,7 +2279,7 @@ mod tests {
             "group {name} (sort {qty} | aggregate {n = count this})",
             "group {name} (aggregate {n = count this} | take 1)",
             "group {name} (take 1)",
-            "group {name} (aggregate {name = sum qty, n = count this})",
+            "group {name} (aggregate {t = sum qty, n = count this})",
         ] {
             assert_eq!(compiled(query), (0, read.clone()), "{query}");
         }

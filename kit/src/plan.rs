@@ -23,7 +23,7 @@ use crate::{
 };
 use regex::Regex;
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     fmt::{self, Debug, Display, Formatter},
     mem,
     sync::Arc,
@@ -722,14 +722,19 @@ impl Lowerer {
                 Op::Sort(tuple.items.iter().map(|item| self.sort_key(item)).collect())
             },
             StepKind::Take(expr) => self.take(expr, step.span),
-            StepKind::Select(tuple) => Op::Select(self.fields(&tuple.items)),
+            StepKind::Select(tuple) => {
+                let fields = self.fields(&tuple.items);
+                self.distinct_names(named(&tuple.items, &fields));
+                Op::Select(fields)
+            },
             StepKind::Derive(tuple) => Op::Derive(self.fields(&tuple.items)),
             StepKind::Flatten(path) => self.flatten(path),
-            StepKind::Group { by, pipeline } => Op::Group {
-                keys: self.fields(&by.items),
-                steps: self.group_steps(pipeline, catalog),
+            StepKind::Group { by, pipeline } => self.group(&by.items, pipeline, catalog),
+            StepKind::Aggregate(tuple) => {
+                let fields = self.aggregate(&tuple.items);
+                self.distinct_names(named(&tuple.items, &fields));
+                Op::Aggregate(fields)
             },
-            StepKind::Aggregate(tuple) => Op::Aggregate(self.aggregate(&tuple.items)),
             StepKind::Set(tuple) => {
                 return Some(PlanStep {
                     op: self.set(&tuple.items, &step.options),
@@ -1060,6 +1065,34 @@ impl Lowerer {
         fields
     }
 
+    /// Lowers a `group` by the keys `by` that runs the steps of `query` over
+    /// each group.
+    ///
+    /// A record of the result holds the keys and then the fields the steps
+    /// give, where a key hides a field of its name. The query writes out the
+    /// fields of an `aggregate` that ends the steps, so one that a key would
+    /// hide is refused.
+    fn group(&mut self, by: &[Item], query: &Query, catalog: &dyn Catalog) -> Op {
+        let keys = self.key_fields(by);
+        let steps = self.group_steps(query, catalog);
+
+        let folded = match (query.steps.last(), steps.last()) {
+            (
+                Some(Step {
+                    kind: StepKind::Aggregate(tuple),
+                    ..
+                }),
+                Some(PlanStep {
+                    op: Op::Aggregate(fields),
+                    ..
+                }),
+            ) => named(&tuple.items, fields),
+            _ => named(&[], &[]),
+        };
+        self.distinct_names(named(by, &keys).chain(folded));
+        Op::Group { keys, steps }
+    }
+
     /// The steps of a `group`, which run over each group's records, so its
     /// query takes no `from` and no `let`.
     fn group_steps(&mut self, query: &Query, catalog: &dyn Catalog) -> Vec<PlanStep> {
@@ -1123,6 +1156,27 @@ impl Lowerer {
                 expr: self.expr(&item.value),
             })
             .collect()
+    }
+
+    /// The fields of the keys `items`, each with its own name, or with the last
+    /// name of the path it reads, so `customer.tier` gives `tier`.
+    ///
+    /// A key with neither, such as `tags[0]`, has the name that [`field_name`]
+    /// gives it.
+    fn key_fields(&mut self, items: &[Item]) -> Vec<Field> {
+        let mut keys = self.fields(items);
+        for (key, item) in keys.iter_mut().zip(items) {
+            if item.name.is_none()
+                && let Expr::Path(path) = &key.expr
+                && let Some(Seg {
+                    kind: SegKind::Field(name),
+                    ..
+                }) = path.segments.last()
+            {
+                key.name = Arc::clone(name);
+            }
+        }
+        keys
     }
 
     fn expr(&mut self, expr: &ast::Expr) -> Expr {
@@ -1448,6 +1502,39 @@ impl Lowerer {
     fn error(&mut self, code: Code, span: Span, message: impl Into<String>) {
         self.diagnostics.push(Diagnostic::new(code, span, message));
     }
+
+    /// Reports each item of `named` that gives a field of an earlier item's
+    /// name.
+    ///
+    /// A record reads one value under a name, so the other of the two fields
+    /// would be lost. A `derive` is not checked, since its field replaces the
+    /// record's field of that name by design.
+    ///
+    /// An item is reported once, though a `group` checks the fields of its
+    /// `aggregate` a second time beside its keys.
+    fn distinct_names<'a>(&mut self, named: impl IntoIterator<Item = (&'a str, &'a Item)>) {
+        let mut first: HashMap<&str, &Item> = HashMap::new();
+        for (name, item) in named {
+            let Some(earlier) = first.get(name) else {
+                first.insert(name, item);
+                continue;
+            };
+
+            let reported = self.diagnostics.iter().any(|diagnostic| {
+                diagnostic.code == Code::NameCollision && diagnostic.span == item.span
+            });
+            if !reported {
+                self.error(
+                    Code::NameCollision,
+                    item.span,
+                    format!(
+                        "`{earlier}` and `{item}` both give the field `{name}` \u{b7} rename one \
+                         with `name = ...`"
+                    ),
+                );
+            }
+        }
+    }
 }
 
 /// Parses `text` as one expression and lowers it with no alias in scope.
@@ -1479,6 +1566,12 @@ pub(crate) fn lower_text(text: &str) -> Expr {
         lowerer.diagnostics
     );
     expr
+}
+
+/// Each of `items` with the name of the field it gives, which stands at the
+/// item's place in `fields`.
+fn named<'a>(items: &'a [Item], fields: &'a [Field]) -> impl Iterator<Item = (&'a str, &'a Item)> {
+    fields.iter().map(|field| &*field.name).zip(items)
 }
 
 /// The fields of each row after `steps`, for rows that each hold `source`.
@@ -2953,6 +3046,62 @@ mod tests {
         assert_eq!(read, ["true false", "order_id b.c", "x"]);
     }
 
+    /// Each later item is refused with the first of its name. The keys of a
+    /// group and the fields of the `aggregate` that ends it stand in one
+    /// record, and a `derive` replaces a field of the record.
+    #[test]
+    fn two_outputs_of_one_name_are_refused() {
+        let refusal = |first: &str, later: &str, name: &str| {
+            format!(
+                "E-name-collision: `{first}` and `{later}` both give the field `{name}` \u{b7} \
+                 rename one with `name = ...`"
+            )
+        };
+        assert_eq!(
+            [
+                "select {qty, qty}",
+                "select {a = qty, a = rep, a = id}",
+                "group {r.name} (aggregate {name = count this})",
+            ]
+            .map(refusals),
+            [
+                vec![refusal("qty", "qty", "qty")],
+                vec![
+                    refusal("a = qty", "a = rep", "a"),
+                    refusal("a = qty", "a = id", "a"),
+                ],
+                vec![refusal("r.name", "name = count this", "name")],
+            ],
+        );
+
+        for (text, later) in [
+            ("select {a = qty, a = rep}", "a = rep"),
+            ("aggregate {n = count this, n = sum qty}", "n = sum qty"),
+            ("group {r.name, name} (take 1)", "name"),
+            ("group {k} (aggregate {k = count this})", "k = count this"),
+            (
+                "group {k} (aggregate {n = count this, n = sum qty})",
+                "n = sum qty",
+            ),
+        ] {
+            let refused: Vec<(Code, &str)> = planned(text, &shelf())
+                .err()
+                .into_iter()
+                .flatten()
+                .map(|refused| (refused.code, &text[refused.span.range()]))
+                .collect();
+            assert_eq!(refused, [(Code::NameCollision, later)], "{text}");
+        }
+
+        for text in [
+            "group {r.name, r.team} (take 1)",
+            "derive {qty = qty * 2}",
+            "select {a = qty, b = qty}",
+        ] {
+            assert_eq!(codes(text), [], "{text}");
+        }
+    }
+
     #[test]
     fn sources_refuse_what_cannot_run_yet() {
         let bare = Shelf::new(&[]);
@@ -2983,7 +3132,8 @@ mod tests {
 
     /// A select's fields replace a row's and a derive's follow them, an `at`
     /// leaves none, and every other step keeps them. A nested source gives its
-    /// fields first. A field read through `this` has its bare name.
+    /// fields first. A field read through `this` has its bare name, and a
+    /// group's key the last name of its path.
     #[test]
     fn a_plan_gives_its_rows_fields() {
         let source: Vec<Arc<str>> = ["a", "b"].map(Arc::from).to_vec();
@@ -3008,6 +3158,7 @@ mod tests {
                 fields("aggregate {n = count this}"),
                 fields("group {k = a} (aggregate {n = count this})"),
                 fields("group {a} (take 1)"),
+                fields("group {a.x.`odd key`, this.b, m = a.c, a[0]} (take 1)"),
                 fields("from (from grid | select {b})\nderive {c = qty}"),
                 fields("join r = sales (==qty)"),
                 fields("into out"),
@@ -3024,6 +3175,7 @@ mod tests {
                 vec!["n"],
                 vec!["k", "n"],
                 vec!["a", "b"],
+                vec!["odd key", "b", "m", "a[0]", "a"],
                 vec!["b", "c"],
                 vec!["left", "r"],
                 vec!["a", "b"],

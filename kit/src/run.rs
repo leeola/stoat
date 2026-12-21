@@ -2654,12 +2654,12 @@ mod tests {
         assert_eq!(
             shown(&ran_in(text, &sales_and_reps()).0),
             [
-                "- {r.name = Rue, r.team = west, revenue = 901.00, orders = 3}",
-                "- {r.name = Kai, r.team = south, revenue = 264.00, orders = 1}",
-                "- {r.name = Ada, r.team = north, revenue = 254.50, orders = 3}",
-                "- {r.name = Lin, r.team = north, revenue = 216.00, orders = 1}",
-                "- {r.name = Sol, r.team = west, revenue = 140.00, orders = 1}",
-                "- {r.name = Mo, r.team = south, revenue = 56.00, orders = 1}",
+                "- {name = Rue, team = west, revenue = 901.00, orders = 3}",
+                "- {name = Kai, team = south, revenue = 264.00, orders = 1}",
+                "- {name = Ada, team = north, revenue = 254.50, orders = 3}",
+                "- {name = Lin, team = north, revenue = 216.00, orders = 1}",
+                "- {name = Sol, team = west, revenue = 140.00, orders = 1}",
+                "- {name = Mo, team = south, revenue = 56.00, orders = 1}",
             ],
         );
     }
