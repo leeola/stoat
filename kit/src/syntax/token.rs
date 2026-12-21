@@ -98,6 +98,8 @@ pub enum TokenKind {
     Slash,
     /// `->`
     Arrow,
+    /// `=>`
+    FatArrow,
     /// `.`
     Dot,
     /// `..`, which spells a range, as in `5..10`. A descent misspelled `..name`

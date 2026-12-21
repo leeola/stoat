@@ -254,6 +254,7 @@ impl<'a> Lexer<'a> {
             ('?', Some('?')) => Some(TokenKind::Coalesce),
             ('~', Some('=')) => Some(TokenKind::Match),
             ('+', Some('+')) => Some(TokenKind::Concat),
+            ('=', Some('>')) => Some(TokenKind::FatArrow),
             ('-', Some('>')) => Some(TokenKind::Arrow),
             ('*', Some('*')) => Some(TokenKind::StarStar),
             ('.', Some('.')) => Some(TokenKind::DotDot),
@@ -351,9 +352,9 @@ mod tests {
     use super::lex;
     use crate::syntax::token::TokenKind::{
         self, AndAnd, Arrow, Bang, Coalesce, Colon, Comma, Comment, Concat, Date, Decimal, Dollar,
-        Dot, DotDot, Duration, Eof, Eq, EqEq, Error, FStr, Float, Gt, GtEq, Ident, Int, LBrace,
-        LBracket, LParen, Lt, LtEq, Match, Meta, Minus, Newline, NotEq, OrOr, Pipe, Plus, Quoted,
-        RBrace, RBracket, RParen, Slash, Star, StarStar, Str,
+        Dot, DotDot, Duration, Eof, Eq, EqEq, Error, FStr, FatArrow, Float, Gt, GtEq, Ident, Int,
+        LBrace, LBracket, LParen, Lt, LtEq, Match, Meta, Minus, Newline, NotEq, OrOr, Pipe, Plus,
+        Quoted, RBrace, RBracket, RParen, Slash, Star, StarStar, Str,
     };
 
     const FORMS: &[(&str, &[TokenKind])] = &[
@@ -401,13 +402,14 @@ mod tests {
         ),
         ("a # note\nb", &[Ident, Comment, Newline, Ident]),
         (
-            "== != <= >= && || ?? ~= ++ -> .. = < > ! + - * / . , : | ( ) { } [ ]",
+            "== != <= >= && || ?? ~= ++ -> => .. = < > ! + - * / . , : | ( ) { } [ ]",
             &[
-                EqEq, NotEq, LtEq, GtEq, AndAnd, OrOr, Coalesce, Match, Concat, Arrow, DotDot, Eq,
-                Lt, Gt, Bang, Plus, Minus, Star, Slash, Dot, Comma, Colon, Pipe, LParen, RParen,
-                LBrace, RBrace, LBracket, RBracket,
+                EqEq, NotEq, LtEq, GtEq, AndAnd, OrOr, Coalesce, Match, Concat, Arrow, FatArrow,
+                DotDot, Eq, Lt, Gt, Bang, Plus, Minus, Star, Slash, Dot, Comma, Colon, Pipe,
+                LParen, RParen, LBrace, RBrace, LBracket, RBracket,
             ],
         ),
+        ("a=>b => c", &[Ident, FatArrow, Ident, FatArrow, Ident]),
         (
             "@2026-10-01..@2026-10-31 @2026-10-15T10:30:00.5Z",
             &[Date, DotDot, Date, Date],

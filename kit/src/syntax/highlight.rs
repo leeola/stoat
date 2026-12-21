@@ -296,7 +296,8 @@ fn kind_class(kind: TokenKind) -> Option<TokenClass> {
         | TokenKind::Minus
         | TokenKind::Star
         | TokenKind::Slash
-        | TokenKind::Arrow => TokenClass::Operator,
+        | TokenKind::Arrow
+        | TokenKind::FatArrow => TokenClass::Operator,
         TokenKind::Newline | TokenKind::Error | TokenKind::Eof => return None,
     })
 }
@@ -392,6 +393,18 @@ mod tests {
                 ("(", TokenClass::Bracket),
                 ("a", TokenClass::Field),
                 ("==", TokenClass::Operator),
+            ],
+        );
+    }
+
+    #[test]
+    fn a_fat_arrow_is_an_operator() {
+        assert_eq!(
+            classes("a => 1"),
+            [
+                ("a", TokenClass::Field),
+                ("=>", TokenClass::Operator),
+                ("1", TokenClass::Number),
             ],
         );
     }
