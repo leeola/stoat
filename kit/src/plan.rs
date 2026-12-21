@@ -13,8 +13,8 @@ use crate::{
     source::{Catalog, Relation, SourceError, SourceName, SourceOption},
     span::Span,
     syntax::ast::{
-        self, BinaryOp, ExprKind, Item, JoinOn, Lit, MetaField, Opt, Query, SegmentKind, Source,
-        SourceKind, Step, StepKind, Target, UnaryOp,
+        self, BinaryOp, ExprKind, FormatPart, Item, JoinOn, Lit, MetaField, Opt, Query,
+        SegmentKind, Source, SourceKind, Step, StepKind, Target, UnaryOp,
     },
     value::Value,
 };
@@ -350,6 +350,8 @@ pub enum Expr {
     },
     List(Vec<Expr>),
     Record(Vec<Field>),
+    /// An f-string's parts in order, a run of its text as a string constant.
+    Format(Vec<Expr>),
 }
 
 /// A path with its first segment resolved.
@@ -1183,6 +1185,15 @@ impl Lowerer {
             },
             ExprKind::Record(items) => Expr::Record(self.fields(items)),
             ExprKind::Paren(inner) => self.expr(inner),
+            ExprKind::Format { parts, .. } => Expr::Format(
+                parts
+                    .iter()
+                    .map(|part| match part {
+                        FormatPart::Text(text) => Expr::Const(Value::Str(Arc::from(text.as_str()))),
+                        FormatPart::Expr(expr) => self.expr(expr),
+                    })
+                    .collect(),
+            ),
             ExprKind::Error => {
                 self.error(Code::Syntax, expr.span, "this expression does not parse");
                 Expr::Const(Value::Null)
@@ -1982,7 +1993,7 @@ mod tests {
     fn paths_in(expr: &Expr, found: &mut Vec<(Root, Vec<Seg>)>) {
         match expr {
             Expr::Path(path) => found.push((path.root.clone(), path.segments.clone())),
-            Expr::Call { args, .. } | Expr::List(args) => {
+            Expr::Call { args, .. } | Expr::List(args) | Expr::Format(args) => {
                 args.iter().for_each(|arg| paths_in(arg, found))
             },
             Expr::Lambda(inner)

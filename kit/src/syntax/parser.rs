@@ -9,6 +9,7 @@ use crate::{
 };
 
 pub(crate) mod expr;
+mod fstring;
 pub(crate) mod step;
 
 /// What the parser read from a text, and what it could not read.

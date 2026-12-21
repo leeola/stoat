@@ -389,6 +389,10 @@ mod tests {
             ("filter name == 'it''s'", None),
             ("filter name == 'west'", Some("filter name == \"west\"")),
             (
+                "filter name==f\"{ a }  'b'\"",
+                Some("filter name == f\"{ a }  'b'\""),
+            ),
+            (
                 "filter name == 'it\\'s \"so\"'",
                 Some("filter name == \"it's \\\"so\\\"\""),
             ),

@@ -216,6 +216,12 @@ pub enum ExprKind {
     Record(Vec<Item>),
     /// An expression in parentheses, kept so the text prints back as written.
     Paren(Box<Expr>),
+    /// An f-string, such as `f"{a}-{b}"`, its parts in order, with its text as
+    /// written so it prints back unchanged.
+    Format {
+        parts: Vec<FormatPart>,
+        text: String,
+    },
     /// Text the parser could not read, which a diagnostic explains.
     Error,
 }
@@ -275,6 +281,15 @@ pub struct Item {
     pub name: Option<Path>,
     pub value: Expr,
     pub span: Span,
+}
+
+/// One part of an f-string.
+#[derive(Clone, Debug, PartialEq)]
+pub enum FormatPart {
+    /// A run of the f-string's text, with its escapes and doubled braces read.
+    Text(String),
+    /// The expression between a `{` and its `}`.
+    Expr(Expr),
 }
 
 /// A path into a record, such as `items[*].sku` or `**.timeout`.

@@ -193,7 +193,7 @@ impl Walk<'_> {
                     self.expr(&item.value);
                 }
             },
-            ExprKind::Lit(_) | ExprKind::Path(_) | ExprKind::Error => {},
+            ExprKind::Lit(_) | ExprKind::Path(_) | ExprKind::Format { .. } | ExprKind::Error => {},
         }
     }
 
@@ -260,7 +260,7 @@ fn kind_class(kind: TokenKind) -> Option<TokenClass> {
     Some(match kind {
         TokenKind::Ident | TokenKind::Quoted | TokenKind::Dollar => TokenClass::Field,
         TokenKind::Meta => TokenClass::Meta,
-        TokenKind::Str => TokenClass::String,
+        TokenKind::Str | TokenKind::FStr => TokenClass::String,
         TokenKind::Int
         | TokenKind::Float
         | TokenKind::Decimal
@@ -346,6 +346,19 @@ mod tests {
                 ("tags", TokenClass::Field),
                 ("\"x\"", TokenClass::String),
                 ("# c", TokenClass::Comment),
+            ],
+        );
+    }
+
+    #[test]
+    fn an_f_string_classes_as_one_string() {
+        assert_eq!(
+            classes("filter x == f\"{a}-{b}\""),
+            [
+                ("filter", TokenClass::Keyword),
+                ("x", TokenClass::Field),
+                ("==", TokenClass::Operator),
+                ("f\"{a}-{b}\"", TokenClass::String),
             ],
         );
     }

@@ -5,7 +5,13 @@ use crate::{
         token::{Token, TokenKind},
     },
 };
-use std::str::CharIndices;
+use std::{ops::Range, str::CharIndices};
+
+/// The most f-string parts the lexer reads inside one another.
+///
+/// An f-string inside that many lexes as a name and a string, so deep text
+/// cannot overflow the stack. The parser refuses parts nested that deep.
+const MAX_PARTS: u32 = 64;
 
 /// Splits a query text into tokens, ending in one [`TokenKind::Eof`] of empty
 /// span.
@@ -18,10 +24,7 @@ use std::str::CharIndices;
 /// A string or a backtick name still open at the end of its line becomes one
 /// `Error` up to that end, so the lines after it lex as usual.
 pub fn lex(text: &str) -> Vec<Token> {
-    let mut lexer = Lexer {
-        text,
-        chars: text.char_indices(),
-    };
+    let mut lexer = Lexer::new(text);
     let mut tokens = Vec::new();
 
     while let Some((start, kind)) = lexer.token() {
@@ -38,6 +41,16 @@ pub fn lex(text: &str) -> Vec<Token> {
     tokens
 }
 
+/// The byte range in `text` of each part of the f-string that `text` spells,
+/// which is the text between the part's `{` and its `}`.
+pub(super) fn fstring_parts(text: &str) -> Vec<Range<usize>> {
+    let mut lexer = Lexer::new(text);
+    let mut parts = Vec::new();
+    lexer.bump();
+    lexer.fstring(&mut parts);
+    parts
+}
+
 /// A cursor over the query text that [`lex`] drives one token at a time.
 ///
 /// It steps whole chars through [`CharIndices`], so a token edge never splits
@@ -45,13 +58,23 @@ pub fn lex(text: &str) -> Vec<Token> {
 struct Lexer<'a> {
     text: &'a str,
     chars: CharIndices<'a>,
+    /// The f-string parts open around the cursor, each inside the last.
+    open_parts: u32,
 }
 
-impl Lexer<'_> {
+impl<'a> Lexer<'a> {
+    fn new(text: &'a str) -> Lexer<'a> {
+        Lexer {
+            text,
+            chars: text.char_indices(),
+            open_parts: 0,
+        }
+    }
+
     /// Moves past the next token and returns its start and kind, or `None` at
     /// the end of the text.
     fn token(&mut self) -> Option<(usize, TokenKind)> {
-        self.eat_while(|c| matches!(c, ' ' | '\t' | '\r'));
+        self.eat_while(is_blank);
         let (start, first) = self.chars.next()?;
 
         let kind = match first {
@@ -59,6 +82,9 @@ impl Lexer<'_> {
             '#' => {
                 self.eat_while(|c| c != '\n');
                 TokenKind::Comment
+            },
+            'f' if self.peek(0) == Some('"') && self.open_parts < MAX_PARTS => {
+                self.fstring(&mut Vec::new())
             },
             c if is_ident_start(c) => {
                 self.eat_while(is_ident_char);
@@ -161,6 +187,60 @@ impl Lexer<'_> {
         TokenKind::Error
     }
 
+    /// Moves past an f-string from its opening quote up to its closing one, or
+    /// up to the end of its line when it never closes there, and adds the range
+    /// of each of its parts to `parts`.
+    ///
+    /// Outside a part a `\` takes the character after it, as it does in a
+    /// string, and a `{{` is a brace of the text.
+    fn fstring(&mut self, parts: &mut Vec<Range<usize>>) -> TokenKind {
+        self.bump();
+        while let Some(c) = self.peek(0).filter(|&c| c != '\n') {
+            self.bump();
+            match (c, self.peek(0)) {
+                ('"', _) => return TokenKind::FStr,
+                // The braces of a `\u{...}` escape open no part.
+                ('\\', Some('u')) if self.peek(1) == Some('{') => {
+                    self.eat_while(|c| !matches!(c, '}' | '"' | '\n'))
+                },
+                ('\\', Some(next)) if next != '\n' => self.bump(),
+                ('{', Some('{')) => self.bump(),
+                ('{', _) => {
+                    let start = self.pos();
+                    self.open_parts += 1;
+                    if self.part() {
+                        parts.push(start..self.pos() - 1);
+                    }
+                    self.open_parts -= 1;
+                },
+                _ => {},
+            }
+        }
+        TokenKind::Error
+    }
+
+    /// Moves past the tokens of an f-string's part and the `}` that closes it,
+    /// and returns whether one closes it on its line.
+    ///
+    /// A string, a name in backticks, or another f-string inside the part is a
+    /// token of its own, so it may hold any quote or brace.
+    fn part(&mut self) -> bool {
+        let mut depth = 0u32;
+        loop {
+            self.eat_while(is_blank);
+            if self.peek(0) == Some('\n') {
+                return false;
+            }
+            match self.token() {
+                Some((_, TokenKind::LBrace)) => depth += 1,
+                Some((_, TokenKind::RBrace)) if depth == 0 => return true,
+                Some((_, TokenKind::RBrace)) => depth -= 1,
+                Some(_) => {},
+                None => return false,
+            }
+        }
+    }
+
     /// Moves past an operator or a bracket, taking the next char too when the
     /// two spell a two-char operator.
     fn symbol(&mut self, first: char) -> TokenKind {
@@ -246,6 +326,10 @@ impl Lexer<'_> {
     }
 }
 
+fn is_blank(c: char) -> bool {
+    matches!(c, ' ' | '\t' | '\r')
+}
+
 fn is_ident_start(c: char) -> bool {
     c.is_ascii_alphabetic() || c == '_'
 }
@@ -267,9 +351,9 @@ mod tests {
     use super::lex;
     use crate::syntax::token::TokenKind::{
         self, AndAnd, Arrow, Bang, Coalesce, Colon, Comma, Comment, Concat, Date, Decimal, Dollar,
-        Dot, DotDot, Duration, Eof, Eq, EqEq, Error, Float, Gt, GtEq, Ident, Int, LBrace, LBracket,
-        LParen, Lt, LtEq, Match, Meta, Minus, Newline, NotEq, OrOr, Pipe, Plus, Quoted, RBrace,
-        RBracket, RParen, Slash, Star, StarStar, Str,
+        Dot, DotDot, Duration, Eof, Eq, EqEq, Error, FStr, Float, Gt, GtEq, Ident, Int, LBrace,
+        LBracket, LParen, Lt, LtEq, Match, Meta, Minus, Newline, NotEq, OrOr, Pipe, Plus, Quoted,
+        RBrace, RBracket, RParen, Slash, Star, StarStar, Str,
     };
 
     const FORMS: &[(&str, &[TokenKind])] = &[
@@ -303,6 +387,18 @@ mod tests {
             ],
         ),
         (r#""a\"b" 'c'"#, &[Str, Str]),
+        (
+            r#"f"{a}-{b}" f"{{x}}" f"{x ?? "none"}" f"{a""#,
+            &[FStr, FStr, FStr, Error],
+        ),
+        (
+            r#"f"{`it's }`}" f"{f"{x ?? "}"}"}" f"{ {a = 1} }" f"\u{e9}\"" f'x'"#,
+            &[FStr, FStr, FStr, FStr, Ident, Str],
+        ),
+        (
+            "f\"{a\nf\"\\u{\nf\"\\\nb",
+            &[Error, Newline, Error, Newline, Error, Newline, Ident],
+        ),
         ("a # note\nb", &[Ident, Comment, Newline, Ident]),
         (
             "== != <= >= && || ?? ~= ++ -> .. = < > ! + - * / . , : | ( ) { } [ ]",

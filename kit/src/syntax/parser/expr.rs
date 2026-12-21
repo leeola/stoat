@@ -197,6 +197,7 @@ impl Parser<'_> {
             | TokenKind::Duration
             | TokenKind::Date
             | TokenKind::Str
+            | TokenKind::FStr
             | TokenKind::StarStar
             | TokenKind::Dollar
             | TokenKind::DotDot
@@ -218,6 +219,7 @@ impl Parser<'_> {
                 | TokenKind::Duration
                 | TokenKind::Date
                 | TokenKind::Str
+                | TokenKind::FStr
                 | TokenKind::StarStar
                 | TokenKind::Dollar
                 | TokenKind::DotDot
@@ -251,6 +253,7 @@ impl Parser<'_> {
             },
             TokenKind::Duration => self.scalar(),
             TokenKind::Str => self.string(),
+            TokenKind::FStr => self.fstring(),
             TokenKind::LParen if self.opens_query() => self.misplaced_query(),
             TokenKind::LParen => self.paren(),
             TokenKind::LBracket => self.list(),
@@ -384,29 +387,38 @@ impl Parser<'_> {
     /// the escape.
     pub(super) fn string(&mut self) -> Expr {
         let token = self.bump();
-        let text = self.text(token);
-        let body = &text[1..text.len() - 1];
-        match unescape(body) {
-            Ok(value) => Expr {
-                kind: ExprKind::Lit(Lit::Str(value)),
-                span: token.span,
-            },
-            Err(bad) => {
-                let message = match &body[bad.clone()] {
-                    "\\u" => {
-                        "a `\\u{...}` escape takes one to six hex digits that name a character"
-                            .to_string()
-                    },
-                    escape => format!("`{escape}` is not an escape"),
-                };
-                let start = token.span.range().start + 1;
-                self.error(Span::new(start + bad.start, start + bad.end), message);
-                Expr {
-                    kind: ExprKind::Error,
-                    span: token.span,
-                }
-            },
+        let quoted = token.span.range();
+        let value = self.unescaped(quoted.start + 1..quoted.end - 1, false);
+        Expr {
+            kind: value.map_or(ExprKind::Error, |value| ExprKind::Lit(Lit::Str(value))),
+            span: token.span,
         }
+    }
+
+    /// The text at `range` with its escapes read, or `None` with a diagnostic
+    /// on the first one that does not read.
+    ///
+    /// `braced` says that the text is an f-string's, where a brace is written
+    /// twice.
+    pub(super) fn unescaped(&mut self, range: Range<usize>, braced: bool) -> Option<String> {
+        let body = &self.text[range.clone()];
+        let bad = match unescape(body, braced) {
+            Ok(value) => return Some(value),
+            Err(bad) => bad,
+        };
+
+        let message = match &body[bad.clone()] {
+            "\\u" => {
+                "a `\\u{...}` escape takes one to six hex digits that name a character".to_string()
+            },
+            "}" => "a `}` in an f-string is written `}}`".to_string(),
+            escape => format!("`{escape}` is not an escape"),
+        };
+        self.error(
+            Span::new(range.start + bad.start, range.start + bad.end),
+            message,
+        );
+        None
     }
 
     /// Reads a path, its first segment and then each `.`, `..`, or `[` that
@@ -832,6 +844,7 @@ fn argument(value: Expr) -> Expr {
             | ExprKind::List(_)
             | ExprKind::Record(_)
             | ExprKind::Paren(_)
+            | ExprKind::Format { .. }
             | ExprKind::Error
     );
     if alone {
@@ -853,7 +866,7 @@ pub(super) fn ident(name: &str, quoted: bool, span: Span) -> Ident {
 
 /// The message for a token the lexer could not read.
 fn unreadable(text: &str) -> String {
-    match text.chars().next() {
+    match text.strip_prefix('f').unwrap_or(text).chars().next() {
         Some('"' | '\'') => "this string is never closed".to_string(),
         Some('`') => "this name is never closed".to_string(),
         _ => format!("`{text}` cannot be read"),
@@ -889,14 +902,18 @@ fn duration(text: &str) -> Option<Lit> {
     })
 }
 
-/// Reads the escapes of a string's body.
+/// Reads the escapes of a string's body, and its doubled braces as one brace
+/// each when `braced` is set.
 ///
-/// An escape that names no character is an error, given as its byte range in
-/// `body`.
-fn unescape(body: &str) -> Result<String, Range<usize>> {
+/// An escape that names no character, or a brace that stands alone where they
+/// double, is an error, given as its byte range in `body`.
+fn unescape(body: &str, braced: bool) -> Result<String, Range<usize>> {
     let mut value = String::with_capacity(body.len());
     let mut chars = body.char_indices();
     while let Some((start, c)) = chars.next() {
+        if braced && matches!(c, '{' | '}') && chars.next().is_none_or(|(_, second)| second != c) {
+            return Err(start..start + 1);
+        }
         if c != '\\' {
             value.push(c);
             continue;
@@ -1087,6 +1104,56 @@ mod tests {
     }
 
     #[test]
+    fn an_f_string_prints_as_written() {
+        for (text, count) in [
+            (r#"f"{a}-{b}""#, 3),
+            (r#"f"{{x}} {customer.name}""#, 2),
+            (r#"f"{x ?? "none"}""#, 1),
+        ] {
+            assert_eq!(printed(text), text);
+            assert!(
+                matches!(
+                    parse_expr(text).node.kind,
+                    ExprKind::Format { parts, .. } if parts.len() == count
+                ),
+                "{text}"
+            );
+        }
+
+        assert_eq!(
+            printed(r#"(f"{a}" | tag f"{b}" [f"c", "{d}"])"#),
+            r#"(tag f"{b}" [f"c", "{d}"] f"{a}")"#,
+        );
+    }
+
+    #[test]
+    fn a_broken_f_string_names_its_fault() {
+        for (text, range, message) in [
+            ("f\"a}b\"", 3..4, "a `}` in an f-string is written `}}`"),
+            (
+                "f\"{ }\"",
+                2..5,
+                "an f-string part holds an expression between `{` and `}`",
+            ),
+            ("f\"{a: b}\"", 4..5, "expected `}` after the expression"),
+            ("f\"{a}\\q\"", 5..7, "`\\q` is not an escape"),
+            (
+                "f\"\\u{12\"",
+                2..4,
+                "a `\\u{...}` escape takes one to six hex digits that name a character",
+            ),
+            ("f\"{a\"", 0..5, "this string is never closed"),
+        ] {
+            let found: Vec<_> = parse_expr(text)
+                .diagnostics
+                .into_iter()
+                .map(|diagnostic| (diagnostic.span.range(), diagnostic.message))
+                .collect();
+            assert_eq!(found, [(range, message.to_string())], "{text}");
+        }
+    }
+
+    #[test]
     fn a_number_takes_its_kind_from_its_spelling() {
         let float = |value: f64, text: &str| Lit::Float {
             value,
@@ -1187,6 +1254,9 @@ mod tests {
             ("a.$", "<error>", [(Code::Syntax, 2..3)]),
             ("[a, (b]", "[a, (b)]", [(Code::Syntax, 4..5)]),
             ("a\n+ b", "a", [(Code::Syntax, 2..3)]),
+            ("f\"a}b\"", "<error>", [(Code::Syntax, 3..4)]),
+            ("f\"{}\"", "<error>", [(Code::Syntax, 2..4)]),
+            ("f\"{a +}\"", "<error>", [(Code::Syntax, 6..6)]),
         ] {
             let parse = parse_expr(text);
             let diagnostics: Vec<_> = parse
@@ -1208,5 +1278,22 @@ mod tests {
                 .map(|diagnostic| (diagnostic.code, diagnostic.span.range()));
             assert_eq!(first, Some((Code::Syntax, 128..129)), "{:?}", &text[..1]);
         }
+
+        let closed = "f\"{".repeat(1000) + "a" + &"}\"".repeat(1000);
+        for (text, start, message) in [
+            (closed, 192, "this expression nests too deeply"),
+            ("f\"{".repeat(100_000), 0, "this string is never closed"),
+        ] {
+            let first = &parse_expr(&text).diagnostics[0];
+            assert_eq!((first.span.start, first.message.as_str()), (start, message));
+        }
+
+        let deepest = "f\"{".repeat(63) + "\"}\"" + &"}\"".repeat(63);
+        let wide = format!("f\"{}\"", r#"{f"{"}"}"}"#.repeat(100));
+        assert_eq!(
+            [printed(&deepest), printed(&wide)],
+            [deepest, wide],
+            "parts within the limit and parts side by side should read"
+        );
     }
 }

@@ -784,24 +784,31 @@ mod tests {
     #[test]
     fn an_assignment_in_a_filter_reads_as_a_comparison() {
         let read = parse("from \"orders.json\"\nfilter status = \"paid\"");
-        let misplaced = Diagnostic::new(
-            Code::Syntax,
-            Span::new(33, 34),
-            "= only assigns inside { }; compare with ==",
-        )
-        .with_fix(
-            "use ==",
-            Some(TextEdit {
-                range: 33..34,
-                text: "==".to_string(),
-            }),
-        );
+        let misplaced = |at: usize| {
+            Diagnostic::new(
+                Code::Syntax,
+                Span::new(at, at + 1),
+                "= only assigns inside { }; compare with ==",
+            )
+            .with_fix(
+                "use ==",
+                Some(TextEdit {
+                    range: at..at + 1,
+                    text: "==".to_string(),
+                }),
+            )
+        };
         assert_eq!(
             (read.node.to_string(), read.diagnostics),
             (
                 "from \"orders.json\"\nfilter status == \"paid\"".to_string(),
-                vec![misplaced],
+                vec![misplaced(33)],
             ),
+        );
+        assert_eq!(
+            parse("filter a == f\"{b = 1}\"").diagnostics,
+            [misplaced(17)],
+            "a part of an f-string should read as its filter does"
         );
 
         for (text, tree, range) in [

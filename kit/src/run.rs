@@ -1248,6 +1248,7 @@ fn folded<'e>(expr: &'e Expr, fold: &mut impl FnMut(Builtin, &'e Expr) -> Value)
                 })
                 .collect(),
         ),
+        Expr::Format(parts) => Expr::Format(parts.iter().map(|part| folded(part, fold)).collect()),
     }
 }
 
@@ -2221,7 +2222,7 @@ mod tests {
     fn average_and_arithmetic_combine() {
         let text = "aggregate {avg = sum revenue / count this, mean = average revenue, \
                     qty = average qty, big = max qty > 10, top = text.upper (max rep), \
-                    bad = max rep + 1}";
+                    line = f\"{count this} to {max rep}\", bad = max rep + 1}";
         let (rows, summary) = ran(text, csv_doc(SALES));
         let mixed = "aggregate {m = average ((as decimal d) ?? v), n = average (as decimal d)}\n\
                      derive {t = m.@type, u = n.@type}";
@@ -2232,7 +2233,10 @@ mod tests {
                 shown(&ran(mixed, json_doc(r#"[{"v": 1}, {"d": "2.50"}]"#)).0),
             ],
             [
-                ["- {avg = 183.15, mean = 183.15, qty = 8.1, big = true, top = SOL, bad = null}"],
+                [
+                    "- {avg = 183.15, mean = 183.15, qty = 8.1, big = true, top = SOL, \
+                     line = 10 to sol, bad = null}",
+                ],
                 ["- {m = 1.75, n = 2.50, t = float, u = decimal}"],
             ],
         );

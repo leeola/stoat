@@ -78,13 +78,15 @@ pub fn cursor(text: &str, offset: usize) -> Cursor {
         let shut = match token.kind {
             TokenKind::Comment
             | TokenKind::Str
+            | TokenKind::FStr
             | TokenKind::Quoted
             | TokenKind::Int
             | TokenKind::Float
             | TokenKind::Decimal
             | TokenKind::Duration
             | TokenKind::Date => true,
-            TokenKind::Error => spelled.starts_with(['"', '\'', '`']),
+            // Only an f-string left open is an error that starts with an `f`.
+            TokenKind::Error => spelled.starts_with(['"', '\'', '`', 'f']),
             _ => false,
         };
         if shut {
@@ -466,6 +468,8 @@ mod tests {
             ("filter a > 10sec^onds", Expect::Nothing, ""),
             ("filter a > @2026-1^0-15", Expect::Nothing, ""),
             ("filter name == 'we^", Expect::Nothing, ""),
+            ("filter x == f\"{a^}\"", Expect::Nothing, ""),
+            ("filter x == f\"{a^", Expect::Nothing, ""),
             ("select {`ru^ns", Expect::Nothing, ""),
             ("select {\na = (b),\n^\n}", Expect::Value, ""),
             ("group rep (\nselect {a}\n^\n)", step(false), ""),

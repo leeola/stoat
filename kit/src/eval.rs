@@ -274,6 +274,7 @@ impl Frame<'_> {
                     .collect();
                 Some(Value::Record(Arc::new(Record::new(fields))))
             },
+            Expr::Format(parts) => Some(self.format(parts)),
         }
     }
 
@@ -406,6 +407,19 @@ impl Frame<'_> {
             (Some(Scalar::Str(a)), Some(Scalar::Str(b))) => text_value(format!("{a}{b}")),
             _ => Value::Null,
         }
+    }
+
+    /// Joins the parts of an f-string, each as `as string` writes it, and gives
+    /// null when one of them is null or missing.
+    fn format(&mut self, parts: &[Expr]) -> Value {
+        let mut text = String::new();
+        for part in parts {
+            match self.value(part) {
+                Some(value) if value.kind() != Kind::Null => text.push_str(&value.to_string()),
+                _ => return Value::Null,
+            }
+        }
+        text_value(text)
     }
 
     /// Arithmetic in the widest kind of the two operands, null on a null or
@@ -985,6 +999,32 @@ mod tests {
                 ["bool true", "bool false", "bool true"],
                 ["bool false", "bool false", "bool true"],
                 ["bool false", "bool true", "bool false"],
+            ],
+        );
+    }
+
+    #[test]
+    fn an_f_string_joins_its_parts_as_strings() {
+        let mut found = shown_all(&[
+            r#"f"{order_id}-{customer.tier}""#,
+            r#"f"{total} {{x}}""#,
+            r#"f"{items[0]}""#,
+            r#"f"\u{e9}\"{{{order_id}}}""#,
+            r#"any items (i -> f"{i.sku}s" == "mugs")"#,
+            r#"f"{coupon}{nope}""#,
+        ]);
+        found.push(shown(r#"f"{coupon}""#, &orders()[2]));
+
+        assert_eq!(
+            found,
+            [
+                "string 10241-gold",
+                "string 52.00 {x}",
+                "string {sku = mug, qty = 2}",
+                "string \u{e9}\"{10241}",
+                "bool true",
+                "null null",
+                "null null",
             ],
         );
     }

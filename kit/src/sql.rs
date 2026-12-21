@@ -1810,6 +1810,7 @@ mod tests {
             "qty[0] == 1",
             "$.qty == 1",
             "name == \"a\\0b\"",
+            "name == f\"{qty}\"",
         ] {
             assert_eq!(
                 compiled(&format!("filter {condition}")),

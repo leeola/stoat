@@ -38,6 +38,8 @@ pub enum TokenKind {
     /// A string in double or single quotes, such as `"west"`, where `\`
     /// escapes the character after it.
     Str,
+    /// An f-string, such as `f"{a}-{b}"`, its parts left to the parser.
+    FStr,
     /// `{`
     LBrace,
     /// `}`

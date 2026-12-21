@@ -272,6 +272,7 @@ fn write_expr(f: &mut Formatter<'_>, expr: &Expr, grouped: bool) -> fmt::Result 
             write_expr(f, inner, grouped)?;
             f.write_char(')')?;
         },
+        ExprKind::Format { text, .. } => f.write_str(text)?,
         ExprKind::Error => f.write_str("<error>")?,
     }
 
