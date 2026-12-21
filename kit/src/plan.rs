@@ -1111,17 +1111,12 @@ impl Lowerer {
         Op::Take { skip, count }
     }
 
-    /// The fields of `items`, each named by its name, or by its value as
-    /// written when it has none.
+    /// The fields of `items`, each with the name that [`field_name`] gives it.
     fn fields(&mut self, items: &[Item]) -> Vec<Field> {
         items
             .iter()
             .map(|item| Field {
-                name: Arc::from(
-                    item.name
-                        .as_ref()
-                        .map_or_else(|| item.value.to_string(), ToString::to_string),
-                ),
+                name: field_name(item),
                 expr: self.expr(&item.value),
             })
             .collect()
@@ -1583,6 +1578,21 @@ fn take_bounds(expr: &ast::Expr) -> Option<(u64, u64)> {
     }
 }
 
+/// The name of the field that `item` gives, which is its own name, or its value
+/// as written when it has none.
+///
+/// Backticks spell a key and are no part of it, so a path of one name gives the
+/// bare key, such as `unit price`. A longer path keeps its text.
+fn field_name(item: &Item) -> Arc<str> {
+    let path = match (&item.name, &item.value.kind) {
+        (Some(name), _) => name,
+        (None, ExprKind::Path(path)) => path,
+        (None, _) => return Arc::from(item.value.to_string()),
+    };
+
+    lone_key(path).map_or_else(|| Arc::from(path.to_string()), Arc::from)
+}
+
 /// Sets the bound `option` gives an `at` step, or says why it gives none.
 ///
 /// `depth` takes a count n, for levels 1 through n, or a range of levels, both
@@ -1737,9 +1747,14 @@ fn constant(lit: &Lit) -> Option<Value> {
 
 /// The word of an expression that is one plain name, such as `left`.
 fn bare_word(expr: &ast::Expr) -> Option<&str> {
-    let ExprKind::Path(path) = &expr.kind else {
-        return None;
-    };
+    match &expr.kind {
+        ExprKind::Path(path) => lone_key(path),
+        _ => None,
+    }
+}
+
+/// The key of a path that is one name, with no backticks around it.
+fn lone_key(path: &ast::Path) -> Option<&str> {
     match path.segments.as_slice() {
         [
             ast::Segment {
@@ -2626,6 +2641,7 @@ mod tests {
                 fields("filter qty > 1\nsort {-qty}\ntake 2"),
                 fields("derive {c = qty}"),
                 fields("select {b, n = qty}\nderive {m = n}"),
+                fields("select {`odd key`, `net price` = qty, `odd key`.x}"),
                 fields("at items\nderive {c = qty}"),
                 fields("flatten items"),
                 fields("aggregate {n = count this}"),
@@ -2640,6 +2656,7 @@ mod tests {
                 vec!["a", "b"],
                 vec!["a", "b", "c"],
                 vec!["b", "n", "m"],
+                vec!["odd key", "net price", "`odd key`.x"],
                 vec!["c"],
                 vec!["a", "b"],
                 vec!["n"],

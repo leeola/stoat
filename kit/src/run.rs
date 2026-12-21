@@ -1848,6 +1848,35 @@ mod tests {
         );
     }
 
+    /// Backticks only spell a key, so the field that a step makes from one has
+    /// the key as its name, and a later step reads it by that name.
+    #[test]
+    fn a_field_in_backticks_is_named_by_its_key() {
+        let doc = json_doc(r#"[{"unit price": 3, "a": 1}, {"unit price": 5, "a": 2}]"#);
+        let found = [
+            "select {`unit price`}\nfilter `unit price` > 3",
+            "select {`net price` = a}\nsort {-`net price`}",
+            "derive {`net price` = a}\nfilter `net price` == 1",
+            "group {`unit price`} (aggregate {`all of it` = sum a})",
+            "take 1\nselect {r = {`unit price`, `net price` = a}}",
+        ]
+        .map(|text| shown(&ran(text, Arc::clone(&doc)).0));
+
+        assert_eq!(
+            found,
+            [
+                vec!["$[1] {unit price = 5}"],
+                vec!["$[1] {net price = 2}", "$[0] {net price = 1}"],
+                vec!["$[0] {unit price = 3, a = 1, net price = 1}"],
+                vec![
+                    "- {unit price = 3, all of it = 1}",
+                    "- {unit price = 5, all of it = 2}",
+                ],
+                vec!["$[0] {r = {unit price = 3, net price = 1}}"],
+            ],
+        );
+    }
+
     #[test]
     fn derive_appends() {
         let found = [
