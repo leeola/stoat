@@ -70,7 +70,7 @@ pub struct Step {
     pub span: Span,
 }
 
-/// What a [`Step`] does, one variant per step keyword.
+/// What a [`Step`] does, one variant per step keyword, and two for `select`.
 #[derive(Clone, Debug, PartialEq)]
 pub enum StepKind {
     /// `at`, which moves to the records a path reaches.
@@ -84,6 +84,8 @@ pub enum StepKind {
     Take(Expr),
     /// `select`, which keeps only its items.
     Select(Tuple),
+    /// `select !{...}`, which keeps every field of a record but its items.
+    Exclude(Tuple),
     /// `derive`, which adds computed fields.
     Derive(Tuple),
     /// `flatten`, which turns each element of a list into a record of its own.
@@ -123,7 +125,7 @@ impl StepKind {
             StepKind::Filter(_) => "filter",
             StepKind::Sort(_) => "sort",
             StepKind::Take(_) => "take",
-            StepKind::Select(_) => "select",
+            StepKind::Select(_) | StepKind::Exclude(_) => "select",
             StepKind::Derive(_) => "derive",
             StepKind::Flatten(_) => "flatten",
             StepKind::Group { .. } => "group",

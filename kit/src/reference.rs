@@ -111,7 +111,8 @@ pub const STEPS: &[StepDoc] = &[
     StepDoc {
         keyword: "select",
         usage: "select {a, b.c}",
-        summary: "narrows the visible fields; a nested path becomes a Path Column",
+        summary: "narrows the visible fields, and `select !{a}` drops the listed ones; a nested \
+                  path becomes a Path Column",
         options: &[],
     },
     StepDoc {

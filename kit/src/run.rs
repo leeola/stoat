@@ -18,7 +18,7 @@ use crate::{
     source::{Relation, Row, SqlError, SqlRelation, SqlResult},
     span::Span,
     sql::{self, Compiled},
-    value::{Kind, Record, Value},
+    value::{Kind, Record, Tagged, Value},
 };
 use std::{
     cell::{Cell, RefCell},
@@ -856,6 +856,12 @@ fn stage<'a>(rows: Rows<'a>, op: &'a Op, mut notes: StepNotes) -> Rows<'a> {
             value: record(notes.fields(fields, &row)),
             ..row
         })),
+        Op::Exclude(paths) => Box::new(rows.map(move |row| {
+            let value = paths
+                .iter()
+                .fold(row.value.clone(), |value, path| without(&value, path));
+            Row { value, ..row }
+        })),
         Op::Derive(fields) => Box::new(rows.map(move |row| {
             let derived = notes.fields(fields, &row);
             derive(row, derived)
@@ -1049,6 +1055,35 @@ fn replace(value: &Value, segments: &[Seg], element: Value) -> Value {
     };
     if let Some(slot) = slot {
         fields[slot].1 = replace(&fields[slot].1, rest, element);
+    }
+    record(fields)
+}
+
+/// `value` with the field at `path` dropped, each record on the way rebuilt
+/// from its entries.
+///
+/// A path of one name drops every field of the name. A longer one drops from
+/// the last field of its first name, the one [`Value::field`] reads. A value
+/// with no such field stays as it is, and a tagged value keeps its tag.
+fn without(value: &Value, path: &[Arc<str>]) -> Value {
+    let Some((name, rest)) = path.split_first() else {
+        return value.clone();
+    };
+    if value.field(name).is_none() {
+        return value.clone();
+    }
+    if let (Some(tag), Some(payload)) = (value.tag(), value.payload()) {
+        return Value::Tagged(Arc::new(Tagged {
+            tag: Arc::from(tag),
+            payload: Some(without(&payload, path)),
+        }));
+    }
+
+    let mut fields = value.entries();
+    if rest.is_empty() {
+        fields.retain(|(field, _)| field != name);
+    } else if let Some(slot) = fields.iter().rposition(|(field, _)| field == name) {
+        fields[slot].1 = without(&fields[slot].1, rest);
     }
     record(fields)
 }
@@ -1332,6 +1367,7 @@ mod tests {
             Doc, DocBuilder, Format,
             csv::{self, CsvOptions},
             json::{self, Dialect},
+            ron,
         },
         edit::{self, TextEdit},
         fixtures::{CI, ORDERS, OneDoc, REPS, SALES},
@@ -1986,6 +2022,58 @@ mod tests {
                     "$[1] {r = {}}",
                     "$[2] {r = {}}",
                 ],
+            ],
+        );
+    }
+
+    #[test]
+    fn select_without_drops_the_listed_fields() {
+        let (rows, _) = ran(
+            "select !{customer.tier, items, coupon, total}",
+            json_doc(ORDERS),
+        );
+
+        assert_eq!(
+            shown(&rows),
+            [
+                "$[0] {order_id = 10241, status = paid, customer = {name = Ada}}",
+                "$[1] {order_id = 10242, status = refunded, customer = {name = Lin}}",
+                "$[2] {order_id = 10243, status = paid, customer = {name = Kai}}",
+            ],
+        );
+        assert_eq!(
+            set_applied("select !{coupon}\nfilter order_id == 10241\nset {status = \"shipped\"}"),
+            ORDERS.replacen("\"status\": \"paid\"", "\"status\": \"shipped\"", 1),
+        );
+    }
+
+    /// One name drops every field that has it, and a longer path drops from the
+    /// field its first name reads, the last of the name. A value with no such
+    /// field stays as it is. A struct keeps its tag, and a row its depth and its
+    /// parent.
+    #[test]
+    fn select_without_drops_what_a_path_reads() {
+        let repeated =
+            json_doc(r#"[{"a": 1, "b": {"c": 1}, "a": 2, "b": {"c": 2, "d": 3}}, {"b": [4]}, 5]"#);
+        let theme = "Theme(top: Some(Panel(radius: 2, shadow: Tucked)), dim: 1)";
+        let theme = ron::read("theme.ron", Arc::from(theme));
+        let moved = "at **.test\nselect !{steps}\nselect {timeout, @depth, @parent.defaults}";
+
+        assert_eq!(
+            [
+                ran("select !{a, b.c}", repeated),
+                ran("select !{top.shadow, dim}", theme),
+                ran(moved, json_doc(CI)),
+            ]
+            .map(|(rows, _)| shown(&rows)),
+            [
+                vec![
+                    "$[0] {b = {c = 1}, b = {d = 3}}",
+                    "$[1] {b = [4]}",
+                    "$[2] 5",
+                ],
+                vec!["$ Theme {top = Some(Panel {radius = 2})}"],
+                vec!["$.jobs.test {timeout = 45, @depth = 2, @parent.defaults = {timeout = 30}}"],
             ],
         );
     }

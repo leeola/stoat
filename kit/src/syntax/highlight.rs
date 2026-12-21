@@ -121,6 +121,7 @@ impl Walk<'_> {
             StepKind::Filter(expr) | StepKind::Take(expr) => self.expr(expr),
             StepKind::Sort(tuple)
             | StepKind::Select(tuple)
+            | StepKind::Exclude(tuple)
             | StepKind::Derive(tuple)
             | StepKind::Aggregate(tuple)
             | StepKind::Set(tuple)
@@ -513,7 +514,8 @@ mod tests {
              insert {w = true}\n\
              upsert [null]\n\
              insert (from y)\n\
-             set many:true {c = case [has a b => true]}";
+             set many:true {c = case [has a b => true]}\n\
+             select !{len a}";
 
         assert_eq!(
             placed(text),
@@ -544,6 +546,8 @@ mod tests {
                 ("case", TokenClass::Function),
                 ("has", TokenClass::Function),
                 ("true", TokenClass::Constant),
+                ("select", TokenClass::Keyword),
+                ("len", TokenClass::Function),
             ],
         );
     }

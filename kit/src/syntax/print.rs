@@ -35,6 +35,7 @@ impl Display for Step {
             | StepKind::Set(tuple)
             | StepKind::Unset(tuple)
             | StepKind::Rename(tuple) => write!(f, " {tuple}"),
+            StepKind::Exclude(tuple) => write!(f, " !{tuple}"),
             StepKind::Group { by, pipeline } => {
                 write!(f, " {by} ")?;
                 write_nested(f, pipeline)

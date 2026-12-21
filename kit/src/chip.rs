@@ -85,6 +85,7 @@ pub fn chips(text: &str, query: &Query) -> Vec<Chip> {
                 chips.push(whole(step, index, ChipKind::Sink, target.to_string()))
             },
             StepKind::Select(_)
+            | StepKind::Exclude(_)
             | StepKind::Derive(_)
             | StepKind::Take(_)
             | StepKind::Group { .. }
@@ -291,6 +292,7 @@ mod tests {
                     group {r.name, r.team} (\n\
                     aggregate {revenue = sum s.revenue, orders = count this}\n\
                     )\n\
+                    select !{name, orders}\n\
                     sort {-revenue}\n\
                     into rev_by_rep";
         let chips = chips_of(text);
@@ -315,13 +317,20 @@ mod tests {
                     None
                 ),
                 (
-                    ChipKind::Sort,
+                    ChipKind::Step,
                     2,
+                    "select !{name, orders}",
+                    "select !{name, orders}",
+                    None
+                ),
+                (
+                    ChipKind::Sort,
+                    3,
                     "\u{2193} revenue",
                     "-revenue",
                     Some("revenue")
                 ),
-                (ChipKind::Sink, 3, "rev_by_rep", "into rev_by_rep", None),
+                (ChipKind::Sink, 4, "rev_by_rep", "into rev_by_rep", None),
             ],
         );
     }

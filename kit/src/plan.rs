@@ -79,7 +79,8 @@ impl Plan {
     /// gives a column for each field of that record. A `group` gives its keys,
     /// then the fields its steps give, less those named as keys. An `at` keeps
     /// none, since its rows are what its path reaches, which `source` does not
-    /// describe. Every other step keeps a row's fields as they are, and a query
+    /// describe. A `select !` drops the fields it lists, each with every column
+    /// inside it. Every other step keeps a row's fields as they are, and a query
     /// nested as the plan's source gives its fields first.
     ///
     /// A result that keeps no rows still has these as its columns.
@@ -154,6 +155,8 @@ pub enum Op {
         count: u64,
     },
     Select(Vec<Field>),
+    /// Drops the field each key path reaches and keeps the rest of the record.
+    Exclude(Vec<Vec<Arc<str>>>),
     Derive(Vec<Field>),
     /// Makes one record per element of the list at the path, each with its
     /// element in the list's place.
@@ -770,6 +773,7 @@ impl Lowerer {
             },
             StepKind::Take(expr) => self.take(expr, step.span),
             StepKind::Select(tuple) => Op::Select(self.selected(&tuple.items)),
+            StepKind::Exclude(tuple) => self.exclude(&tuple.items),
             StepKind::Derive(tuple) => Op::Derive(self.fields(&tuple.items)),
             StepKind::Flatten(path) => self.flatten(path),
             StepKind::Group { by, pipeline } => self.group(&by.items, pipeline, catalog),
@@ -883,9 +887,8 @@ impl Lowerer {
         Op::Flatten(lowered)
     }
 
-    /// Reports a path of `keyword`, `at` or `flatten`, that reads a join's
-    /// sides without naming one, since those steps read the joined record
-    /// itself.
+    /// Reports a path of `keyword`, such as `at`, that reads a join's sides
+    /// without naming one, since the step reads the joined record itself.
     fn refuse_sides(&mut self, keyword: &str, path: &PathExpr, span: Span) {
         if let Root::Sides { left, .. } = &path.root {
             self.error(
@@ -1268,6 +1271,38 @@ impl Lowerer {
                 expr: self.expr(&item.value),
             })
             .collect()
+    }
+
+    /// Lowers `select !` to the keys of each path among `items`, reporting an
+    /// item that is no path of plain fields.
+    ///
+    /// `this` and the source's alias read no field, so neither can be left out
+    /// of a record.
+    fn exclude(&mut self, items: &[Item]) -> Op {
+        let mut paths = Vec::with_capacity(items.len());
+        for item in items {
+            let path = match &item.value.kind {
+                ExprKind::Path(path) if item.name.is_none() => Some(self.path(path)),
+                _ => None,
+            };
+            if let Some(path) = &path
+                && matches!(path.root, Root::Sides { .. })
+            {
+                self.refuse_sides("select !", path, item.span);
+                continue;
+            }
+
+            let keys = path.as_ref().and_then(written_keys);
+            match keys.filter(|keys| !keys.is_empty()) {
+                Some(keys) => paths.push(keys),
+                None => self.error(
+                    Code::Arg,
+                    item.span,
+                    "`select !` lists field paths, such as `select !{meta, coupon}`",
+                ),
+            }
+        }
+        Op::Exclude(paths)
     }
 
     /// The fields of the keys `items`, each with its own name, or with the last
@@ -1748,6 +1783,9 @@ fn fields_after(steps: &[PlanStep], source: Vec<Vec<Arc<str>>>) -> Vec<Vec<Arc<s
         match &step.op {
             Op::At { .. } => fields.clear(),
             Op::Select(selected) | Op::Aggregate(selected) => fields = column_paths(selected),
+            Op::Exclude(paths) => {
+                fields.retain(|field| !paths.iter().any(|path| field.starts_with(path)))
+            },
             Op::Join {
                 left, right_name, ..
             } => fields = vec![vec![Arc::clone(left)], vec![Arc::clone(right_name)]],
@@ -1885,6 +1923,7 @@ fn is_read(kind: &StepKind) -> bool {
             | StepKind::Sort(_)
             | StepKind::Take(_)
             | StepKind::Select(_)
+            | StepKind::Exclude(_)
             | StepKind::Derive(_)
             | StepKind::Flatten(_)
             | StepKind::Group { .. }
@@ -2297,7 +2336,7 @@ fn literal_argument(expr: &ast::Expr) -> Option<String> {
 }
 
 /// The keys of `path` when it reads down from the row through plain fields
-/// alone, the only path a `set` writes.
+/// alone, the only path a `set` writes or a `select !` drops.
 fn written_keys(path: &PathExpr) -> Option<Vec<Arc<str>>> {
     match path.root {
         Root::Row => plain_keys(path),
@@ -3016,6 +3055,7 @@ mod tests {
                 &[],
             ),
             ("set {a = 1}\nfilter a", &[Code::Order]),
+            ("set {a = 1}\nselect !{a}", &[Code::Order]),
             ("into out\nfilter a", &[Code::Order]),
             ("into a\ninto b", &[Code::Order]),
             ("into a\ndelete", &[Code::Order]),
@@ -3325,6 +3365,44 @@ mod tests {
         assert_eq!(read, ["true false", "order_id b", "x"]);
     }
 
+    /// Only a path of plain fields can be left out of a record, and `this` and
+    /// the source's alias are the record itself. After a join a path starts with
+    /// a side's name, and the names stay in scope for the steps that follow.
+    #[test]
+    fn select_without_lists_key_paths() {
+        let lowered: Vec<String> = ops("select !{meta, customer.tier}")
+            .iter()
+            .map(|op| format!("{op:?}"))
+            .collect();
+        assert_eq!(lowered, ["Exclude([[\"meta\"], [\"customer\", \"tier\"]])"]);
+
+        assert_eq!(
+            [
+                codes("select !{a = b}"),
+                codes("select !{len a}"),
+                codes("select !{a}\nset {b = 1}"),
+                codes("join r = sales (==qty)\nselect !{r.qty}\nat items"),
+            ],
+            [vec![Code::Arg], vec![Code::Arg], vec![], vec![Code::Arg]],
+        );
+
+        let listed = "E-arg: `select !` lists field paths, such as `select !{meta, coupon}`";
+        let sided = "E-arg: after a `join`, `select !` takes a path that starts with a side's \
+                     name, such as `left.qty`";
+        assert_eq!(
+            [
+                "select !{a = b}",
+                "select !{a[0]}",
+                "select !{$.a}",
+                "select !{this}",
+                "from s = sales\nselect !{s}",
+                "join r = sales (==qty)\nselect !{qty}",
+            ]
+            .map(refusals),
+            [[listed], [listed], [listed], [listed], [listed], [sided]],
+        );
+    }
+
     /// Each later item is refused with the first of its name, and so is a path
     /// through a field that another item gives whole. The keys of a group and
     /// the fields of the `aggregate` that ends it stand in one record, and a
@@ -3439,7 +3517,8 @@ mod tests {
         }
     }
 
-    /// A select's fields replace a row's and a derive's follow them, an `at`
+    /// A select's fields replace a row's and a derive's follow them, a
+    /// `select !` drops each field it lists with the columns inside it, an `at`
     /// leaves none, and every other step keeps them. A nested source gives its
     /// fields first. A field read through `this` has its bare name, and a
     /// group's key the last name of its path. A record gives a column for each
@@ -3462,6 +3541,7 @@ mod tests {
                 fields("derive {c = qty}"),
                 fields("select {b, n = qty}\nderive {m = n}"),
                 fields("select {b, c.d, c.e}"),
+                fields("select {a, b, c.d, c.e, m.k, m.l}\nselect !{a, c.d, m}"),
                 fields("select {$.meta.version, $.b, c}"),
                 fields("select {`odd key`.x, `net price` = qty, `odd key`.y.z, `odd key`.y.w}"),
                 fields("from s = sales\nselect {s.qty, s.c.d}\nderive {r = {n = qty, t = {}}}"),
@@ -3483,6 +3563,7 @@ mod tests {
                 vec!["a", "b", "c"],
                 vec!["b", "n", "m"],
                 vec!["b", "c.d", "c.e"],
+                vec!["b", "c.e"],
                 vec!["meta.version", "b", "c"],
                 vec!["odd key.x", "odd key.y.z", "odd key.y.w", "net price"],
                 vec!["qty", "c.d", "r.n", "r.t"],

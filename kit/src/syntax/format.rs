@@ -428,6 +428,7 @@ mod tests {
             ("filter  $[ 0 ].a==1", Some("filter $[0].a == 1")),
             ("take 1\nfilter ! a", Some("take 1\nfilter !a")),
             ("sort {date, - revenue}", Some("sort {date, -revenue}")),
+            ("select ! { meta ,coupon }", Some("select !{meta, coupon}")),
             (
                 "filter t in - 10 .. - 5 && len a - 1 > 0",
                 Some("filter t in -10..-5 && len a - 1 > 0"),
