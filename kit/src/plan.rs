@@ -1173,6 +1173,9 @@ impl Lowerer {
                 right,
             } => self.regex_match(left, right),
             ExprKind::Binary { op, left, right } => {
+                self.diagnostics
+                    .extend(spread_compare(*op, left, right, expr.span));
+
                 let (left, right) = (self.expr(left), self.expr(right));
                 if computes_or_orders(*op)
                     && let (Some(a), Some(b)) = (static_number(&left), static_number(&right))
@@ -1908,6 +1911,71 @@ fn lone_key(path: &ast::Path) -> Option<&str> {
     }
 }
 
+/// The refusal of the comparison `left op right` at `span` when it puts a path
+/// that reads a list beside one literal, or `None` for any other expression.
+///
+/// A list equals no single value and has no order against one, so the
+/// comparison answers alike for every record, whatever its list holds.
+fn spread_compare(
+    op: BinaryOp,
+    left: &ast::Expr,
+    right: &ast::Expr,
+    span: Span,
+) -> Option<Diagnostic> {
+    let holds = match op {
+        BinaryOp::Eq | BinaryOp::Lt | BinaryOp::LtEq | BinaryOp::Gt | BinaryOp::GtEq => "never",
+        BinaryOp::NotEq => "always",
+        _ => return None,
+    };
+    let (path, value) = [(left, right), (right, left)]
+        .into_iter()
+        .find_map(|(path, value)| Some((list_path(path)?, literal_argument(value)?)))?;
+
+    let refusal = Diagnostic::new(
+        Code::SpreadCompare,
+        span,
+        format!(
+            "`{path}` reads a list, so {op} with one value {holds} holds \u{b7} use has or any"
+        ),
+    );
+    Some(match op {
+        BinaryOp::Eq => refusal.with_fix(
+            "use has",
+            Some(TextEdit {
+                range: span.range(),
+                text: format!("has {path} {value}"),
+            }),
+        ),
+        _ => refusal.with_fix("use any", None),
+    })
+}
+
+/// The path `expr` reads when a `[*]` or a `**` in it makes it read a list.
+fn list_path(expr: &ast::Expr) -> Option<&ast::Path> {
+    let ExprKind::Path(path) = &unparen(expr).kind else {
+        return None;
+    };
+    path.segments
+        .iter()
+        .any(|segment| matches!(segment.kind, SegmentKind::Spread | SegmentKind::Descent))
+        .then_some(path)
+}
+
+/// The text of `expr` as an argument of a call when it is one literal, or a
+/// `-` before one, which stands in parentheses since no argument starts with a
+/// `-`.
+fn literal_argument(expr: &ast::Expr) -> Option<String> {
+    let expr = unparen(expr);
+    match &expr.kind {
+        ExprKind::Lit(lit) => Some(lit.to_string()),
+        ExprKind::Unary {
+            op: UnaryOp::Neg,
+            expr: operand,
+        } if matches!(operand.kind, ExprKind::Lit(_)) => Some(format!("({expr})")),
+        _ => None,
+    }
+}
+
 /// The keys of `path` when it reads down from the row through plain fields
 /// alone, the only path a `set` writes.
 fn written_keys(path: &PathExpr) -> Option<Vec<Arc<str>>> {
@@ -2422,6 +2490,72 @@ mod tests {
         assert_eq!(
             planned("filter p\nderive {x = 1.5 + 2e0}", &shelf()).err(),
             Some(vec![eval::number_mix(Span::new(21, 30))]),
+        );
+    }
+
+    /// Every comparison of a path through `[*]` or `**` with one literal is
+    /// refused, whichever side the path stands on. A path to one value, a call
+    /// that reads the list, and a list beside anything but a literal all plan.
+    #[test]
+    fn a_list_path_against_one_value_is_refused() {
+        for text in [
+            "filter items[*].sku == \"lamp\"",
+            "filter \"lamp\" != items[*].sku",
+            "filter **.qty > 3",
+            "filter 3 <= **.qty",
+            "filter (items[*].qty) >= (-3)",
+            "derive {low = any orders (o -> o.items[*].qty < 3)}",
+        ] {
+            assert_eq!(codes(text), [Code::SpreadCompare], "{text}");
+        }
+        for text in [
+            "filter has items[*].sku \"lamp\"",
+            "filter items[0].sku == \"lamp\"",
+            "filter any items (i -> i.qty > 3)",
+            "filter items[*].sku == other",
+            "filter items[*].sku == [\"lamp\"]",
+            "derive {skus = items[*].sku ?? \"none\"}",
+        ] {
+            assert_eq!(codes(text), [], "{text}");
+        }
+    }
+
+    /// The refusal of `==` offers `has` over the path, with a negative literal
+    /// in parentheses as `has` takes it. Any other operator has no one repair.
+    #[test]
+    fn a_refused_list_comparison_says_what_to_use() {
+        let refusal = |path: &str, holds: &str, end: usize| {
+            Diagnostic::new(
+                Code::SpreadCompare,
+                Span::new(7, end),
+                format!("`{path}` reads a list, so {holds} \u{b7} use has or any"),
+            )
+        };
+        let has = |end: usize, text: &str| {
+            Some(TextEdit {
+                range: 7..end,
+                text: text.to_string(),
+            })
+        };
+
+        assert_eq!(
+            [
+                "filter items[*].sku == \"lamp\"",
+                "filter -3 == items[*].qty",
+                "filter items[*].sku != \"lamp\"",
+                "filter **.qty > 3",
+            ]
+            .map(|text| planned(text, &shelf()).err()),
+            [
+                refusal("items[*].sku", "== with one value never holds", 29)
+                    .with_fix("use has", has(29, "has items[*].sku \"lamp\"")),
+                refusal("items[*].qty", "== with one value never holds", 25)
+                    .with_fix("use has", has(25, "has items[*].qty (-3)")),
+                refusal("items[*].sku", "!= with one value always holds", 29)
+                    .with_fix("use any", None),
+                refusal("**.qty", "> with one value never holds", 17).with_fix("use any", None),
+            ]
+            .map(|refusal| Some(vec![refusal])),
         );
     }
 

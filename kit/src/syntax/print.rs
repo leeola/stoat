@@ -189,6 +189,29 @@ impl Display for Lit {
     }
 }
 
+impl Display for BinaryOp {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            BinaryOp::Coalesce => "??",
+            BinaryOp::Or => "||",
+            BinaryOp::And => "&&",
+            BinaryOp::Eq => "==",
+            BinaryOp::NotEq => "!=",
+            BinaryOp::Lt => "<",
+            BinaryOp::LtEq => "<=",
+            BinaryOp::Gt => ">",
+            BinaryOp::GtEq => ">=",
+            BinaryOp::In => "in",
+            BinaryOp::Match => "~=",
+            BinaryOp::Concat => "++",
+            BinaryOp::Add => "+",
+            BinaryOp::Sub => "-",
+            BinaryOp::Mul => "*",
+            BinaryOp::Div => "/",
+        })
+    }
+}
+
 /// Prints `expr` with every operator and call in parentheses, so a test can
 /// read how the parser grouped it.
 #[cfg(test)]
@@ -239,7 +262,7 @@ fn write_expr(f: &mut Formatter<'_>, expr: &Expr, grouped: bool) -> fmt::Result 
         },
         ExprKind::Binary { op, left, right } => {
             write_expr(f, left, grouped)?;
-            write!(f, " {} ", symbol(*op))?;
+            write!(f, " {op} ")?;
             write_expr(f, right, grouped)?;
         },
         ExprKind::Range { low, high } => {
@@ -353,25 +376,4 @@ fn write_string(f: &mut Formatter<'_>, value: &str) -> fmt::Result {
         }
     }
     f.write_char('"')
-}
-
-fn symbol(op: BinaryOp) -> &'static str {
-    match op {
-        BinaryOp::Coalesce => "??",
-        BinaryOp::Or => "||",
-        BinaryOp::And => "&&",
-        BinaryOp::Eq => "==",
-        BinaryOp::NotEq => "!=",
-        BinaryOp::Lt => "<",
-        BinaryOp::LtEq => "<=",
-        BinaryOp::Gt => ">",
-        BinaryOp::GtEq => ">=",
-        BinaryOp::In => "in",
-        BinaryOp::Match => "~=",
-        BinaryOp::Concat => "++",
-        BinaryOp::Add => "+",
-        BinaryOp::Sub => "-",
-        BinaryOp::Mul => "*",
-        BinaryOp::Div => "/",
-    }
 }

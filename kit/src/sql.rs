@@ -1839,7 +1839,7 @@ mod tests {
             "qty == 9223372036854775808.0",
             "d > 1e400",
             "qty < 1e400",
-            "s.**.tier == \"gold\"",
+            "s.**.tier in [\"gold\"]",
             "blob == 1",
             "blob == null",
             "s.nope == 1",

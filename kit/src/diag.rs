@@ -72,6 +72,8 @@ pub enum Code {
     /// `E-number-mix`: a decimal and a float meet in arithmetic or an order
     /// comparison.
     NumberMix,
+    /// `E-spread-compare`: a path that reads a list is compared with one value.
+    SpreadCompare,
     /// `W-descent-scan`: an unbounded `**` runs over a large source or JSON
     /// column.
     DescentScan,
@@ -124,6 +126,7 @@ impl Code {
             Code::UnknownSource => "E-unknown-source",
             Code::Option => "E-option",
             Code::NumberMix => "E-number-mix",
+            Code::SpreadCompare => "E-spread-compare",
             Code::DescentScan => "W-descent-scan",
             Code::DescentFanout => "W-descent-fanout",
             Code::Buffer => "W-buffer",
