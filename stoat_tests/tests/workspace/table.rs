@@ -7425,7 +7425,7 @@ fn a_query_that_drops_a_hidden_column_forgets_it() {
             table.hidden.clone(),
             table.menu.as_ref().map(|menu| menu.entries.len()),
         ),
-        ("revenue count".to_string(), Vec::<String>::new(), Some(8)),
+        ("revenue `count`".to_string(), Vec::<String>::new(), Some(8)),
     );
 }
 

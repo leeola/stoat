@@ -55,6 +55,10 @@ use stoat_kit::{
     plan::Plan,
     source::Row,
     span::Span,
+    syntax::{
+        ast::{ExprKind, SegmentKind},
+        parser,
+    },
     value::Value,
 };
 use stoat_text::{Bias, Rope};
@@ -894,18 +898,14 @@ fn array_note(chips: &[Chip], facts: &QueryFacts) -> String {
 /// keys, so `customer.tier` grounds the tier of each record's customer. A
 /// record without that value grounds nothing for the chip.
 fn tested(records: &[NodeRef], chips: &[Chip], text: &Rope) -> Vec<(Range<usize>, NoteKind)> {
-    let columns: Vec<&str> = chips
+    let columns: Vec<Vec<String>> = chips
         .iter()
         .filter(|chip| chip.kind == ChipKind::Filter)
-        .filter_map(|chip| chip.column.as_deref())
+        .filter_map(|chip| keys_of(chip.column.as_deref()?))
         .collect();
     let mut grounds: Vec<(Range<usize>, NoteKind)> = records
         .iter()
-        .flat_map(|record| {
-            columns
-                .iter()
-                .filter_map(move |column| reach(record, column))
-        })
+        .flat_map(|record| columns.iter().filter_map(move |keys| reach(record, keys)))
         .flat_map(|value| structured::line_parts(text, value.span()))
         .map(|part| (part, NoteKind::Tested))
         .collect();
@@ -914,11 +914,26 @@ fn tested(records: &[NodeRef], chips: &[Chip], text: &Rope) -> Vec<(Range<usize>
     grounds
 }
 
-/// The value of `record` that `column`, a filter's path of keys joined by
-/// dots, reaches.
-fn reach(record: &NodeRef, column: &str) -> Option<NodeRef> {
-    column
-        .split('.')
+/// The keys of `column`, a filter's path in Kit's own spelling, which puts some
+/// keys in backticks.
+///
+/// A path with a step to anything but a key, such as `tags[0]`, has none.
+fn keys_of(column: &str) -> Option<Vec<String>> {
+    let ExprKind::Path(path) = parser::parse_expr(column).node.kind else {
+        return None;
+    };
+    path.segments
+        .into_iter()
+        .map(|segment| match segment.kind {
+            SegmentKind::Field(ident) => Some(ident.name),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The value of `record` that `keys` reach, each read from the value before it.
+fn reach(record: &NodeRef, keys: &[String]) -> Option<NodeRef> {
+    keys.iter()
         .try_fold(record.clone(), |node, key| node.child(key))
 }
 
@@ -1463,7 +1478,9 @@ mod tests {
     /// Each shown record grounds the value each filter chip tests, by its path
     /// of keys, once however many chips test it. The grounds come in the order
     /// of the text, though the sort shows `$[2]` first. A value that spans
-    /// lines grounds its part of each line.
+    /// lines grounds its part of each line. A key that Kit reads only in
+    /// backticks, such as a function's name, grounds as any other does, and a
+    /// path through a list's element grounds nothing.
     #[test]
     fn a_filter_chip_grounds_the_value_it_tests() {
         let grounds = |text, query, records: &[usize]| layer(text, query, records).1;
@@ -1475,6 +1492,8 @@ mod tests {
         };
         let twice = "filter status == \"paid\" && status != \"void\"";
         let tags = "[\n  {\"tags\": [\"a\",\n    \"b\"]}\n]";
+        let odd = "[\n  {\"count\": 1, \"unit price\": 2, \"text\": {\"lower\": 3}}\n]";
+        let quoted = "filter `count` == 1 && `unit price` == 2 && `text`.lower == 3";
 
         assert_eq!(
             [
@@ -1482,12 +1501,18 @@ mod tests {
                 grounds(ORDERS_JSON, twice, &[0, 2]),
                 grounds(ORDERS_JSON, "filter customer.tier == \"gold\"", &[2]),
                 grounds(tags, "filter has tags \"a\"", &[0]),
+                grounds(odd, quoted, &[0]),
+                grounds(tags, "filter tags[0] == \"a\"", &[0]),
             ],
             [
                 found("\"paid\""),
                 found("\"paid\""),
                 found("\"gold\"").split_off(1),
                 vec![(13..18, NoteKind::Tested), (19..27, NoteKind::Tested)],
+                [14..15, 31..32, 52..53]
+                    .map(|value| (value, NoteKind::Tested))
+                    .to_vec(),
+                Vec::new(),
             ],
         );
     }

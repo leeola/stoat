@@ -1429,7 +1429,8 @@ mod tests {
 
     /// Each alias is its name's first letter. A second that would match the
     /// first takes two letters, or its letter and `2` where two letters are
-    /// missing or read as the word `in`. A name with no letter reads as `t`.
+    /// missing or read as the word `in` or the function `as`. A name with no
+    /// letter reads as `t`.
     #[test]
     fn aliases_take_first_letters_and_part_a_collision() {
         let pairs = [
@@ -1437,6 +1438,7 @@ mod tests {
             ("sales", "stock"),
             ("a", "a"),
             ("items", "inbox"),
+            ("agents", "assets"),
             ("Sales", "_2024"),
             ("2023", "2024"),
         ];
@@ -1448,6 +1450,7 @@ mod tests {
                 ("s", "st"),
                 ("a", "a2"),
                 ("i", "i2"),
+                ("a", "a2"),
                 ("s", "t"),
                 ("t", "t2"),
             ]

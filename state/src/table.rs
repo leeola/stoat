@@ -4683,7 +4683,7 @@ pub fn type_tag<'a>(table: &'a TableState, column: &Column) -> Option<&'a str> {
     let inferred = table.doc.as_ref().and_then(|(_, doc)| {
         doc.columns()
             .iter()
-            .find(|read| *read.name == *column.name)
+            .find(|read| matches!(column.path.as_slice(), [key] if *key == read.name))
             .map(|read| read.kind)
     });
     inferred.or_else(|| column.kinds.dominant()).map(Kind::name)

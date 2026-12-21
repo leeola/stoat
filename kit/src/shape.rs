@@ -8,6 +8,7 @@
 
 use crate::{
     doc::{Doc, Form, Format, NodeId, NodeRef},
+    reference,
     source::{DocRelation, Relation, Row},
     value::{Kind, Scalar, Value},
 };
@@ -51,7 +52,7 @@ const KINDS: [Kind; 10] = [
 
 /// The words that read as something other than a field at the start of a
 /// path, which a column name or a record path therefore puts in backticks
-/// there.
+/// there, as it does the built-in functions that [`spells_function`] finds.
 pub(crate) const RESERVED: [&str; 5] = ["true", "false", "null", "this", "in"];
 
 /// 2^53, past which a double cannot hold every integer, so a reader that
@@ -1141,20 +1142,23 @@ pub fn doc_notes(doc: &Arc<Doc>) -> Vec<DocNote> {
 /// as the path.
 ///
 /// A segment that is no plain name goes in backticks, as does a first
-/// segment that would read as a literal, `this`, or `in`. A key holding a
-/// backtick or a line break cannot read back, since a backtick name ends at
-/// either.
+/// segment that would read as a literal, `this`, `in`, or a built-in
+/// function. A key holding a backtick or a line break cannot read back, since
+/// a backtick name ends at either.
 pub fn name(path: &[Arc<str>]) -> String {
     if path.is_empty() {
         return "this".to_string();
     }
+
+    let reserved = RESERVED.contains(&&*path[0])
+        || spells_function(&path[0], path.get(1).map(|segment| &**segment));
 
     let mut name = String::new();
     for (index, segment) in path.iter().enumerate() {
         if index > 0 {
             name.push('.');
         }
-        if is_plain(segment) && !(index == 0 && RESERVED.contains(&&**segment)) {
+        if is_plain(segment) && !(index == 0 && reserved) {
             name.push_str(segment);
         } else {
             name.push('`');
@@ -1173,6 +1177,16 @@ pub(crate) fn is_plain(segment: &str) -> bool {
         .next()
         .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
         && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+/// Whether a path that starts with the key `first`, then `second`, reads as a
+/// call of a built-in function, such as `count` or `text.lower`.
+///
+/// A name that spells a function always reads as the function, so the path of a
+/// field there puts `first` in backticks.
+pub(crate) fn spells_function(first: &str, second: Option<&str>) -> bool {
+    reference::function(first).is_some()
+        || second.is_some_and(|second| reference::function(&format!("{first}.{second}")).is_some())
 }
 
 /// The type a tree row reads for `value`, as [`TreeRow::kind`] describes.
@@ -2134,7 +2148,8 @@ mod tests {
     #[test]
     fn names_read_back_as_their_paths() {
         let columns = columns(&json_rows(
-            r#"[{"odd key": 1, "null": 2, "this": 3, "in": 4, "a": {"null": 5, "b-c": 6}, "": 7, "_x9": 8, "9lives": 9}]"#,
+            r#"[{"odd key": 1, "null": 2, "this": 3, "in": 4, "a": {"null": 5, "b-c": 6}, "": 7,
+                 "_x9": 8, "9lives": 9, "count": 10, "text": {"lower": 11, "x": 12, "len": 13}}]"#,
         ));
         let read: Vec<Vec<String>> = columns
             .iter()
@@ -2170,6 +2185,10 @@ mod tests {
                 "``",
                 "_x9",
                 "`9lives`",
+                "`count`",
+                "`text`.lower",
+                "text.x",
+                "text.len",
             ],
         );
         assert_eq!(read, paths);

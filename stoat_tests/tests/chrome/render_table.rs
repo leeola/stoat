@@ -957,12 +957,16 @@ fn the_header_carries_names_and_type_tags() {
 }
 
 /// A CSV column with no value in any row keeps the kind its reader inferred,
-/// which a JSON column with none would not have.
+/// which a JSON column with none would not have. So does a column whose name
+/// the header writes in backticks.
 #[test]
 fn a_csv_column_of_empty_cells_keeps_its_read_tag() {
-    let h = shown_in_cells("sparse.csv", "a,b\n1,\n2,\n");
+    let h = shown_in_cells("sparse.csv", "a,b,count\n1,,\n2,,\n");
 
-    assert_eq!(rows(&h, 4).pop(), Some("      a int  b string".to_string()));
+    assert_eq!(
+        rows(&h, 4).pop(),
+        Some("      a int  b string  `count` string".to_string()),
+    );
 }
 
 /// A name and tag too wide for the widest column keep the name and drop the

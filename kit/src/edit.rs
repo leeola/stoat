@@ -517,12 +517,14 @@ mod tests {
                 derive_step(&tier, &["tier"]),
                 derive_step(&tier, &["tier", "customer_tier"]),
                 derive_step(&path(["meta", "wrap it"]), &[]),
+                derive_step(&path(["count", "min"]), &[]),
             ],
             [
                 Some("derive {tier = customer.tier}".to_string()),
                 Some("derive {customer_tier = customer.tier}".to_string()),
                 None,
                 None,
+                Some("derive {count_min = `count`.min}".to_string()),
             ],
         );
     }

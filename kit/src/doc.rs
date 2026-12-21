@@ -18,7 +18,7 @@ use crate::{
         problem::{Level, Problem},
         token::{Token, TokenKind},
     },
-    shape::RESERVED,
+    shape::{self, RESERVED},
     temporal::Temporal,
     value::{Kind, Scalar},
 };
@@ -1389,8 +1389,9 @@ impl NodeRef {
     /// root above the records answer `None`.
     ///
     /// A key that is no plain name goes in backticks, as does a first key that
-    /// would read as a literal, `this`, or `in`. A path that starts at a list
-    /// index starts with `this`, since a Kit path cannot start with `[`.
+    /// would read as a literal, `this`, `in`, or a built-in function. A path
+    /// that starts at a list index starts with `this`, since a Kit path cannot
+    /// start with `[`.
     pub fn record_path(&self) -> Option<String> {
         let record = if self.doc.records == [ROOT] {
             ROOT
@@ -1403,6 +1404,9 @@ impl NodeRef {
             return None;
         }
 
+        let second = steps.get(1).and_then(|&id| self.key_of(id));
+        let reserved = |key| RESERVED.contains(&key) || shape::spells_function(key, second);
+
         let mut path = String::new();
         for (at, &id) in steps.iter().enumerate() {
             match self.key_of(id) {
@@ -1410,7 +1414,7 @@ impl NodeRef {
                     if at > 0 {
                         path.push('.');
                     }
-                    if is_name(key) && !(at == 0 && RESERVED.contains(&key)) {
+                    if is_name(key) && !(at == 0 && reserved(key)) {
                         path.push_str(key);
                     } else {
                         path.push('`');
@@ -2182,14 +2186,17 @@ mod tests {
         );
     }
 
-    /// A key that is no plain name goes in backticks, as does `null` as the
-    /// first key but not `in` after it. A path from a list record starts
-    /// with `this`.
+    /// A key that is no plain name goes in backticks, as do `null` and a
+    /// built-in function's name as the first key, but not `in` or a function's
+    /// name after it. A path from a list record starts with `this`.
     #[test]
     fn a_record_path_widens_its_indexes() {
         let orders = read(fixtures::ORDERS);
         let ci = read(fixtures::CI);
-        let odd = read(r#"[{"null": {"in": {"odd key": 1}}}, [[2]]]"#);
+        let odd = read(
+            r#"[{"null": {"in": {"odd key": 1}}}, [[2]],
+                {"count": 1, "text": {"lower": 2, "len": 3}}]"#,
+        );
         let record_path = |doc: &Arc<Doc>, path: &str| node_of(doc, path).record_path();
 
         assert_eq!(
@@ -2201,6 +2208,9 @@ mod tests {
                 record_path(&ci, "$.jobs.test.timeout"),
                 record_path(&odd, "$[0].null.in.`odd key`"),
                 record_path(&odd, "$[1][0][0]"),
+                record_path(&odd, "$[2].count"),
+                record_path(&odd, "$[2].text.lower"),
+                record_path(&odd, "$[2].text.len"),
             ],
             [
                 Some("customer.tier".to_string()),
@@ -2210,6 +2220,9 @@ mod tests {
                 Some("jobs.test.timeout".to_string()),
                 Some("`null`.in.`odd key`".to_string()),
                 Some("this[*][*]".to_string()),
+                Some("`count`".to_string()),
+                Some("`text`.lower".to_string()),
+                Some("text.len".to_string()),
             ],
         );
     }
