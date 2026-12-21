@@ -2397,6 +2397,26 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_fold_notes_which_temporal_it_cannot_add() {
+        let notes = |text: &str| ran(text, csv_doc("seen\n2026-12-05T10:00:00\n")).1.notes;
+        let path = "aggregate {s = sum seen}";
+        let computed = "aggregate {s = sum (seen ?? 0)}";
+
+        assert_eq!(
+            [path, computed].map(notes),
+            [
+                vec![note(path, path, "skipped: seen is a timestamp", 1)],
+                vec![note(
+                    computed,
+                    computed,
+                    "skipped: timestamp does not add",
+                    1
+                )],
+            ],
+        );
+    }
+
     /// A key that notes something counts its note once per row under the
     /// `group`, and rows whose keys are all null share one group.
     #[test]

@@ -214,9 +214,10 @@ impl Fold {
         match self.func {
             Builtin::Sum | Builtin::Average => {
                 let Some(added) = number(&value) else {
+                    let found = a_value(&value);
                     return Some(match path_text(arg) {
-                        Some(path) => format!("{path} is {}", a_kind(value.kind())),
-                        None => format!("{} does not add", value.kind().name()),
+                        Some(path) => format!("{path} is {found}"),
+                        None => format!("{} does not add", bare(found)),
                     });
                 };
                 self.numbers += 1;
@@ -887,7 +888,15 @@ fn ordered(
         Err(reason) => return Truth::Undetermined(reason),
     };
     let Some(ordering) = a.compare(&b) else {
-        return Truth::Undetermined(unlike((left.0, &a), (right.0, &b), "compare"));
+        let mut reason = unlike((left.0, &a), (right.0, &b), "compare");
+        // A string read as the literal's type is a value that no file holds, so
+        // the node is that of the string.
+        if let Cow::Owned(_) = a {
+            reason.at = left.1.origin().cloned();
+        } else if let Cow::Owned(_) = b {
+            reason.at = right.1.origin().cloned();
+        }
+        return Truth::Undetermined(reason);
     };
     Truth::from(match op {
         BinaryOp::Lt => ordering.is_lt(),
@@ -995,13 +1004,13 @@ fn unread(side: &str, wanted: &str, value: &Value) -> Reason {
 /// as `total is a string`, and both kinds otherwise.
 fn unlike(left: (&Expr, &Value), right: (&Expr, &Value), verb: &str) -> Reason {
     match (path_text(left.0), path_text(right.0)) {
-        (Some(_), None) => wrong_kind(left, a_match_for(right.1.kind()), verb),
-        (None, Some(_)) => wrong_kind(right, a_match_for(left.1.kind()), verb),
+        (Some(_), None) => wrong_kind(left, a_match_for(right.1), verb),
+        (None, Some(_)) => wrong_kind(right, a_match_for(left.1), verb),
         _ => Reason {
             text: format!(
                 "{} and {} do not {verb}",
-                left.1.kind().name(),
-                right.1.kind().name()
+                bare(a_value(left.1)),
+                bare(a_value(right.1))
             ),
             wanted: None,
             at: left.1.origin().cloned(),
@@ -1012,17 +1021,17 @@ fn unlike(left: (&Expr, &Value), right: (&Expr, &Value), verb: &str) -> Reason {
 /// Why the value of one side is of no use where `wanted` is needed.
 ///
 /// The text gives the kind at the side's path, such as `total is a string`,
-/// or says of a side that is no path that its kind does not `verb`. Two dates
-/// can have no order, and `not a date` says nothing about a date, so the
-/// reason then leaves `wanted` out.
+/// or says of a side that is no path that its kind does not `verb`. Two lists
+/// have no order, and `not a list` says nothing about a list, so the reason
+/// then leaves `wanted` out.
 fn wrong_kind(side: (&Expr, &Value), wanted: &'static str, verb: &str) -> Reason {
-    let kind = side.1.kind();
+    let found = a_value(side.1);
     let (text, wanted) = match path_text(side.0) {
         Some(path) => (
-            format!("{path} is {}", a_kind(kind)),
-            (wanted != a_kind(kind)).then_some(wanted),
+            format!("{path} is {found}"),
+            (wanted != found).then_some(wanted),
         ),
-        None => (format!("{} does not {verb}", kind.name()), None),
+        None => (format!("{} does not {verb}", bare(found)), None),
     };
     Reason {
         text,
@@ -1365,6 +1374,29 @@ fn a_kind(kind: Kind) -> &'static str {
     }
 }
 
+/// What `value` is after its article, such as `an int` or `a timestamp`.
+///
+/// Every temporal is of the kind `date`, though a date does not compare with a
+/// timestamp, so a temporal goes by its own form.
+fn a_value(value: &Value) -> &'static str {
+    let Some(Scalar::Temporal(temporal)) = value.scalar() else {
+        return a_kind(value.kind());
+    };
+    match temporal {
+        Temporal::Date(_) => "a date",
+        Temporal::Time(_) => "a time",
+        Temporal::Timestamp(_) => "a timestamp",
+        Temporal::Zoned(_) => "a timestamp with an offset",
+        Temporal::Duration(length) if length.is_calendar() => "a calendar duration",
+        Temporal::Duration(_) => "a fixed duration",
+    }
+}
+
+/// `words` without the article they start with, such as `int` for `an int`.
+fn bare(words: &str) -> &str {
+    words.split_once(' ').map_or(words, |(_, rest)| rest)
+}
+
 /// What a string must read as beside `literal`, such as `a date`.
 fn a_temporal(literal: &Temporal) -> &'static str {
     match literal {
@@ -1375,13 +1407,13 @@ fn a_temporal(literal: &Temporal) -> &'static str {
     }
 }
 
-/// What a value of `kind` compares with, such as `a string`, where every kind
-/// of number is `a number`.
-fn a_match_for(kind: Kind) -> &'static str {
-    if kind.is_number() {
+/// What `value` compares with, such as `a string`, where every kind of number
+/// is `a number`.
+fn a_match_for(value: &Value) -> &'static str {
+    if value.kind().is_number() {
         "a number"
     } else {
-        a_kind(kind)
+        a_value(value)
     }
 }
 
@@ -1395,6 +1427,7 @@ mod tests {
     use crate::{
         doc::{
             NodeRef,
+            csv::{self, CsvOptions},
             json::{self, Dialect},
             ron,
         },
@@ -1662,11 +1695,74 @@ mod tests {
                 "a string is not a timestamp",
             ),
             ("\"10:30\" == 10minutes", "a string is not a duration"),
-            ("\"30days\" < 1months", "date and date do not compare"),
+            (
+                "\"30days\" < 1months",
+                "fixed duration and calendar duration do not compare",
+            ),
         ] {
             let undetermined = format!("undetermined {reason} at -");
             assert_eq!(judged(text, first), undetermined, "{text}");
         }
+    }
+
+    /// `@type` answers `date` for a date, a time, a timestamp, and a duration
+    /// alike, so a reason that said `date` for two of them would say nothing.
+    #[test]
+    fn a_reason_says_which_temporal_a_value_is() {
+        let cells = "day,seen\n2026-12-02,2026-12-05T10:00:00\n";
+        let doc =
+            csv::parse("t.csv", Arc::from(cells), CsvOptions::default()).expect("the CSV reads");
+        let row = &Arc::new(DocRelation(doc)).scan().collect::<Vec<Row>>()[0];
+
+        for (text, reason) in [
+            (
+                "seen >= @2026-12-01",
+                "seen is a timestamp, not a date at $[0].seen",
+            ),
+            (
+                "seen < @2026-12-05T10:00Z",
+                "seen is a timestamp, not a timestamp with an offset at $[0].seen",
+            ),
+            ("day < @10:30", "day is a date, not a time at $[0].day"),
+            (
+                "1months > day",
+                "day is a date, not a calendar duration at $[0].day",
+            ),
+            ("day ~= \"2026\"", "day is a date, not a string at $[0].day"),
+            (
+                "day < seen",
+                "date and timestamp do not compare at $[0].day",
+            ),
+            (
+                "@2026-12-01 < @2026-12-01T00:00",
+                "date and timestamp do not compare at -",
+            ),
+            (
+                "@2026-12-01T00:00Z < 0seconds",
+                "timestamp with an offset and fixed duration do not compare at -",
+            ),
+            ("@10:30 ~= \"10\"", "time does not match at -"),
+        ] {
+            assert_eq!(
+                judged(text, row),
+                format!("undetermined {reason}"),
+                "{text}"
+            );
+        }
+
+        let wait = &rows_of(DATED)[0];
+        let fixed = "undetermined wait is a fixed duration, not a calendar duration";
+        assert_eq!(
+            ["wait > 1months", "1months < wait", "1months < (wait ?? 0)"]
+                .map(|text| judged(text, wait)),
+            [
+                format!("{fixed} at $[0].wait"),
+                format!("{fixed} at $[0].wait"),
+                "undetermined calendar duration and fixed duration do not compare at $[0].wait"
+                    .to_string(),
+            ],
+            "a string read as a duration should keep its node",
+        );
     }
 
     /// `in` and `has` compare a value with each element as `==` does, and an
@@ -1827,6 +1923,11 @@ mod tests {
                 1,
                 "1 > \"a\"",
                 "undetermined int and string do not compare at -",
+            ),
+            (
+                1,
+                "any [true] (i -> i > (order_id ?? 0))",
+                "undetermined i is a bool, not a number at -",
             ),
             (1, "3 ~= \"3\"", "undetermined int does not match at -"),
             (2, "nope > coupon", "undetermined nope is missing at -"),

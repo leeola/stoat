@@ -146,6 +146,13 @@ impl Duration {
         Duration::of(amount.parse().ok()?, DurationUnit::parse(unit)?)
     }
 
+    /// Whether the length is in months and years rather than in fixed time.
+    ///
+    /// A length of zero is in both families, and counts as fixed time here.
+    pub(crate) fn is_calendar(&self) -> bool {
+        self.months != 0
+    }
+
     /// The order of two durations of one family, or `None` across the two.
     fn compare(&self, other: &Duration) -> Option<Ordering> {
         let in_micros = self.months == 0 && other.months == 0;
