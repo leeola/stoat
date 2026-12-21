@@ -685,7 +685,7 @@ impl<'a> Frame<'a> {
         match (number(&a), number(&b)) {
             (Some(x), Some(y)) => compute(op, x, y).unwrap_or(Value::Null),
             _ if a.kind() == Kind::Null || b.kind() == Kind::Null => Value::Null,
-            _ => self.null_for(unlike((left, &a), (right, &b), "compute")),
+            _ => self.null_for(uncomputed((left, &a), (right, &b))),
         }
     }
 
@@ -888,7 +888,7 @@ fn ordered(
         Err(reason) => return Truth::Undetermined(reason),
     };
     let Some(ordering) = a.compare(&b) else {
-        let mut reason = unlike((left.0, &a), (right.0, &b), "compare");
+        let mut reason = unlike((left.0, &a), (right.0, &b));
         // A string read as the literal's type is a value that no file holds, so
         // the node is that of the string.
         if let Cow::Owned(_) = a {
@@ -998,24 +998,53 @@ fn unread(side: &str, wanted: &str, value: &Value) -> Reason {
     }
 }
 
-/// Why the values of two sides could not meet.
+/// Why two values have no order.
 ///
 /// The text gives the kind at the path when exactly one side is a path, such
 /// as `total is a string`, and both kinds otherwise.
-fn unlike(left: (&Expr, &Value), right: (&Expr, &Value), verb: &str) -> Reason {
+fn unlike(left: (&Expr, &Value), right: (&Expr, &Value)) -> Reason {
     match (path_text(left.0), path_text(right.0)) {
-        (Some(_), None) => wrong_kind(left, a_match_for(right.1), verb),
-        (None, Some(_)) => wrong_kind(right, a_match_for(left.1), verb),
+        (Some(_), None) => wrong_kind(left, a_match_for(right.1), "compare"),
+        (None, Some(_)) => wrong_kind(right, a_match_for(left.1), "compare"),
         _ => Reason {
-            text: format!(
-                "{} and {} do not {verb}",
-                bare(a_value(left.1)),
-                bare(a_value(right.1))
-            ),
+            text: both_kinds(left.1, right.1, "compare"),
             wanted: None,
             at: left.1.origin().cloned(),
         },
     }
+}
+
+/// Why two values do not compute, of which at least one is no number.
+///
+/// Arithmetic takes only numbers, so the reason is the value that is none, and
+/// one at a path before one that was computed. The text gives both kinds when
+/// neither side is a path, since no path then says where to look.
+fn uncomputed(left: (&Expr, &Value), right: (&Expr, &Value)) -> Reason {
+    let blame = |side: (&Expr, &Value)| (!side.1.kind().is_number(), path_text(side.0).is_some());
+    let stray = if blame(right) > blame(left) {
+        right
+    } else {
+        left
+    };
+
+    if path_text(left.0).or(path_text(right.0)).is_some() {
+        return wrong_kind(stray, "a number", "compute");
+    }
+    Reason {
+        text: both_kinds(left.1, right.1, "compute"),
+        wanted: None,
+        at: stray.1.origin().cloned(),
+    }
+}
+
+/// What a reason says of two values that do not `verb`, such as `string and int
+/// do not compare`.
+fn both_kinds(left: &Value, right: &Value, verb: &str) -> String {
+    format!(
+        "{} and {} do not {verb}",
+        bare(a_value(left)),
+        bare(a_value(right))
+    )
 }
 
 /// Why the value of one side is of no use where `wanted` is needed.
@@ -1957,6 +1986,39 @@ mod tests {
             ),
             (1, "1 / 0 > 2", "undetermined a null value at -"),
             (1, "(nope ?? nada) > 1", "undetermined a missing value at -"),
+        ]);
+    }
+
+    /// Arithmetic takes only numbers, so its reason is the side that is none,
+    /// and a path before a computed value. Two computed sides give both kinds.
+    #[test]
+    fn arithmetic_gives_the_side_that_is_no_number() {
+        let status = "undetermined status is a string, not a number at $[0].status";
+        assert_judged(&[
+            (0, "status + true > 3", status),
+            (0, "true + status > 3", status),
+            (0, "total * status > 3", status),
+            (0, "status * customer > 3", status),
+            (
+                0,
+                "total + \"5\" > 3",
+                "undetermined string does not compute at -",
+            ),
+            (
+                0,
+                "1days + total > 3",
+                "undetermined fixed duration does not compute at -",
+            ),
+            (
+                0,
+                "1 + (status ?? 0) > 3",
+                "undetermined int and string do not compute at $[0].status",
+            ),
+            (
+                0,
+                "(status ?? 0) + true > 3",
+                "undetermined string and bool do not compute at $[0].status",
+            ),
         ]);
     }
 
