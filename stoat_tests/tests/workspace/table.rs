@@ -2051,6 +2051,81 @@ fn space_v_lists_five_rows_for_a_scalar() {
     );
 }
 
+/// `space v` on a sku, a value inside a list, lists filters that read the list
+/// with `has`, and Enter writes the first of them.
+#[test]
+fn a_value_in_a_list_filters_with_has() {
+    let (mut h, editor, buffer) = value_menu_on("\"lamp\"");
+    let rows = menu_rows(&h, editor);
+    let written = after_keys(&mut h, editor, buffer, "Enter");
+
+    assert_eq!(
+        (rows, written),
+        (
+            vec![
+                menu_row('f', "filter ==", "filter has items[*].sku \"lamp\""),
+                menu_row('F', "filter !=", "filter !(has items[*].sku \"lamp\")"),
+                menu_row('s', "sort by", "sort {items[*].sku}"),
+                menu_row('k', "select key", "select {items[*].sku}"),
+                menu_row('y', "copy path", "$[1].items[0].sku"),
+            ],
+            left_as(
+                ORDERS_JSON,
+                "filter has items[*].sku \"lamp\"",
+                TableFocus::Grid,
+                None
+            ),
+        ),
+    );
+}
+
+/// The filters of a value inside a list keep the records whose list holds the
+/// value, or those whose list lacks it. As an argument of `has`, a number with a
+/// sign and one that reads back only as a cast stand in parentheses. A `[*]` in
+/// a key's name reads no list.
+#[test]
+fn a_list_filter_keeps_the_records_that_hold_the_value() {
+    let file = r#"[
+  {"id": "a", "marks": [4, -3], "big sums": [79228162514264337593543950335],
+   "parts": [{"serial no": -12}], "x[*]": 7},
+  {"id": "b", "marks": [5], "big sums": [1], "parts": [{"serial no": 6}], "x[*]": 8}
+]"#;
+    let picked = |needle: &str, key: &str| {
+        let (mut h, editor, _) = value_menu_over(file, needle);
+        h.type_keys(key);
+        h.advance_clock(table::TABLE_RUN_DEBOUNCE);
+        h.settle();
+
+        let table = hosted_table(&h, editor);
+        let kept: String = table
+            .result
+            .rows
+            .iter()
+            .filter_map(|row| Some(row.value.field("id")?.to_string()))
+            .collect();
+        (buffer_text(&h, table.query_buffer), kept)
+    };
+
+    assert_eq!(
+        [
+            picked("-3", "f"),
+            picked("-12", "F"),
+            picked("7922", "f"),
+            picked("7}", "f"),
+        ],
+        [
+            ("filter has marks[*] (-3)", "a"),
+            ("filter !(has parts[*].`serial no` (-12))", "b"),
+            (
+                "filter has `big sums`[*] (as decimal \"79228162514264337593543950335\")",
+                "a"
+            ),
+            ("filter `x[*]` == 7", "a"),
+        ]
+        .map(|(query, kept)| (query.to_string(), kept.to_string())),
+    );
+}
+
 /// `space v` on the first order's customer, a record, lists only the select
 /// and the copy of its path.
 #[test]
@@ -3106,18 +3181,20 @@ fn reshaped(query: &str) -> (TestHarness, EditorId, BufferId) {
     (h, editor, buffer)
 }
 
-/// Opens [`ORDERS_JSON`] as `orders.json`, puts the text's cursor on the first
-/// `needle` of the file, and types `space v` there.
+/// A [`value_menu_over`] of [`ORDERS_JSON`].
+fn value_menu_on(needle: &str) -> (TestHarness, EditorId, BufferId) {
+    value_menu_over(ORDERS_JSON, needle)
+}
+
+/// Opens `file` as `orders.json`, puts the text's cursor on the first `needle`
+/// of the file, and types `space v` there.
 ///
 /// Answers the harness, the file's editor, and the file's buffer.
-fn value_menu_on(needle: &str) -> (TestHarness, EditorId, BufferId) {
+fn value_menu_over(file: &str, needle: &str) -> (TestHarness, EditorId, BufferId) {
     let mut h = TestHarness::default();
-    let editor = open(&mut h, "orders.json", ORDERS_JSON);
+    let editor = open(&mut h, "orders.json", file);
     let buffer = h.stoat.active_workspace().editors[editor].buffer_id;
-    put_cursor(
-        &mut h,
-        ORDERS_JSON.find(needle).expect("a needle of ORDERS_JSON"),
-    );
+    put_cursor(&mut h, file.find(needle).expect("a needle of the file"));
     h.type_keys("space v");
     (h, editor, buffer)
 }

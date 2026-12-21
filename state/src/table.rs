@@ -1248,15 +1248,40 @@ impl ValueMenu {
 
     /// The Kit step `entry` adds to the query, or `None` for
     /// [`ValueEntry::CopyPath`] and for a filter of a value with no literal.
+    ///
+    /// A value inside a list filters by `has` over its widened path, since
+    /// `==` with a list never matches one value.
     pub fn clause(&self, entry: ValueEntry) -> Option<String> {
         let path = &self.path;
+        // A `[*]` between backticks is part of a key's name.
+        let spread = path.split('`').step_by(2).any(|part| part.contains("[*]"));
+
         match entry {
+            ValueEntry::Filter if spread => Some(format!("filter has {path} {}", self.argument()?)),
             ValueEntry::Filter => Some(format!("filter {path} == {}", self.literal.as_ref()?)),
+            ValueEntry::FilterNot if spread => {
+                Some(format!("filter !(has {path} {})", self.argument()?))
+            },
             ValueEntry::FilterNot => Some(format!("filter {path} != {}", self.literal.as_ref()?)),
             ValueEntry::Sort => Some(format!("sort {{{path}}}")),
             ValueEntry::Select => Some(format!("select {{{path}}}")),
             ValueEntry::CopyPath => None,
         }
+    }
+
+    /// The value's literal as an argument of a call, or `None` for a value with
+    /// no literal.
+    ///
+    /// A call takes no argument that starts with a `-`, and it reads each word
+    /// of a cast as an argument of its own, so either stands in parentheses.
+    fn argument(&self) -> Option<Cow<'_, str>> {
+        let literal = self.literal.as_deref()?;
+        Some(
+            match literal.starts_with('-') || literal.starts_with("as ") {
+                true => Cow::Owned(format!("({literal})")),
+                false => Cow::Borrowed(literal),
+            },
+        )
     }
 
     /// The mark layer that stands the menu's value on the picked ground in
