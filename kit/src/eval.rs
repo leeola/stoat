@@ -11,7 +11,7 @@ use crate::{
     source::Row,
     syntax::ast::{BinaryOp, MetaField},
     temporal::Temporal,
-    value::{Kind, Record, Scalar, Tagged, Value},
+    value::{self, Kind, Record, Scalar, Tagged, Value},
 };
 use regex::Regex;
 use rust_decimal::{
@@ -799,7 +799,7 @@ impl Num {
     fn float(self) -> f64 {
         match self {
             Num::Int(int) => int as f64,
-            Num::Decimal(decimal) => decimal.to_f64().unwrap_or(f64::NAN),
+            Num::Decimal(decimal) => value::nearest_double(decimal),
             Num::Float(float) => float,
         }
     }
@@ -840,7 +840,9 @@ fn convert(cast: CastType, value: &Value) -> Option<Value> {
         (CastType::Int, Scalar::Str(text)) => text.parse().ok().map(Value::Int),
         (CastType::Float, Scalar::Int(int)) => Some(Value::Float(int as f64)),
         (CastType::Float, Scalar::Float(float)) => Some(Value::Float(float)),
-        (CastType::Float, Scalar::Decimal(decimal)) => decimal.to_f64().map(Value::Float),
+        (CastType::Float, Scalar::Decimal(decimal)) => {
+            Some(Value::Float(value::nearest_double(decimal)))
+        },
         (CastType::Float, Scalar::Str(text)) => text.parse().ok().map(Value::Float),
         (CastType::Decimal, Scalar::Int(int)) => Some(Value::Decimal(Decimal::from(int))),
         (CastType::Decimal, Scalar::Float(float)) => Decimal::from_f64(float).map(Value::Decimal),
@@ -1201,6 +1203,7 @@ mod tests {
                 "2.00d / 4",
                 "-(2.5)",
                 "-(2.50d)",
+                "1e0 * (as decimal \"0.4348462731271244\")",
             ]),
             [
                 "int 3",
@@ -1224,6 +1227,7 @@ mod tests {
                 "decimal 0.50",
                 "float -2.5",
                 "decimal -2.50",
+                "float 0.4348462731271244",
             ],
         );
         assert_eq!(
@@ -1413,6 +1417,7 @@ mod tests {
                 "as int 2.50d",
                 "as float 2",
                 "as float 2.50d",
+                "as float (as decimal \"0.4348462731271244\")",
                 "as decimal 2",
                 "as decimal 0.5",
                 "as string 3",
@@ -1433,6 +1438,7 @@ mod tests {
                 "int 2",
                 "float 2",
                 "float 2.5",
+                "float 0.4348462731271244",
                 "decimal 2",
                 "decimal 0.5",
                 "string 3",

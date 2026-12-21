@@ -8,7 +8,7 @@ use crate::{
     doc::{NodeRef, csv},
     temporal::Temporal,
 };
-use rust_decimal::{Decimal, prelude::ToPrimitive};
+use rust_decimal::Decimal;
 use std::{
     cmp::Ordering,
     fmt::{self, Display, Formatter, Write},
@@ -398,7 +398,7 @@ impl Number {
             Scalar::Decimal(value) if value.is_integer() => Some(Number::Integer(
                 value.mantissa() / 10i128.pow(value.scale()),
             )),
-            Scalar::Decimal(value) => value.to_f64().map(Number::Real),
+            Scalar::Decimal(value) => Some(Number::Real(nearest_double(value))),
             _ => None,
         }
     }
@@ -457,6 +457,24 @@ impl Hash for Number {
             Number::Real(value) => (1u8, canonical(*value).to_bits()).hash(state),
         }
     }
+}
+
+/// The `f64` nearest `decimal`, which is the one a file's reader makes of the
+/// same digits.
+///
+/// `Decimal::to_f64` rounds more than once, so for some decimals of 16 digits or
+/// more it answers the `f64` beside that one. Such a decimal would equal no float
+/// of its own digits.
+pub(crate) fn nearest_double(decimal: Decimal) -> f64 {
+    let (mantissa, scale) = (decimal.mantissa(), decimal.scale());
+
+    // An `f64` holds every integer up to 2^53 and every power of ten up to 10^22,
+    // so the division is the only rounding. Past either bound an operand would
+    // round as well, so the text is read instead, which rounds once.
+    if mantissa.unsigned_abs() <= 1 << 53 && scale <= 22 {
+        return mantissa as f64 / 10i128.pow(scale) as f64;
+    }
+    decimal.to_string().parse().unwrap_or(f64::NAN)
 }
 
 fn scalar_eq(a: Scalar<'_>, b: Scalar<'_>) -> bool {
@@ -683,6 +701,21 @@ mod tests {
             (Value::Int(3), decimal("3.00"), true),
             (Value::Float(3.0), decimal("3.00"), true),
             (Value::Float(0.5), decimal("0.5"), true),
+            (
+                Value::Float(-0.4348462731271244),
+                decimal("-0.4348462731271244"),
+                true,
+            ),
+            (
+                Value::Float(-105.13374808776207),
+                decimal("-105.13374808776207"),
+                true,
+            ),
+            (
+                Value::Float(1e-23),
+                decimal("0.00000000000000000000001"),
+                true,
+            ),
             (Value::Int(-3), Value::Float(-3.0), true),
             (Value::Int(3), Value::Float(3.5), false),
             (Value::Float(1e39), Value::Float(1e40), false),

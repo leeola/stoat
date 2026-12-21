@@ -1728,6 +1728,19 @@ mod tests {
         );
     }
 
+    /// The digits of a number equal the number, whichever kind the query and
+    /// the file each read them as.
+    #[test]
+    fn a_number_filters_to_its_own_row() {
+        for doc in [
+            csv_doc("x\n0.4348462731271244\n"),
+            json_doc("[{\"x\": 0.4348462731271244}]"),
+        ] {
+            let (rows, _) = ran("filter x == 0.4348462731271244", doc);
+            assert_eq!(column(&rows, "x"), ["0.4348462731271244"]);
+        }
+    }
+
     #[test]
     fn a_filter_keeps_only_true() {
         let flags = json_doc(
