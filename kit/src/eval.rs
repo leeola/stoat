@@ -1143,7 +1143,7 @@ pub(crate) fn walk(
             .index(*index)
             .is_some_and(|element| walk(element, rest, bounds, reached, out)),
         SegKind::Meta(field) => {
-            meta(&value, *field).is_some_and(|read| walk(read, rest, bounds, reached, out))
+            meta(&value, *field, reached).is_some_and(|read| walk(read, rest, bounds, reached, out))
         },
         SegKind::Spread => false,
     }
@@ -1209,9 +1209,10 @@ fn position(index: i64, count: usize) -> Option<usize> {
 /// What a meta field reads from `value`.
 ///
 /// `@key`, `@index`, `@path`, `@line`, and `@file` read the value's origin, so
-/// a value no file holds has none. `@depth` reads only as a path's sole
-/// segment, and `@doc` is missing for the formats Kit reads.
-fn meta(value: &Value, field: MetaField) -> Option<Value> {
+/// a value no file holds has none. `@depth` reads `reached`, the level of the
+/// match of the last `**` the path passed through, and is missing when it
+/// passed through none. `@doc` is missing for the formats Kit reads.
+fn meta(value: &Value, field: MetaField, reached: Option<u32>) -> Option<Value> {
     match field {
         MetaField::Type => Some(text_value(value.kind().name())),
         MetaField::Tag => value.tag().map(text_value),
@@ -1220,7 +1221,8 @@ fn meta(value: &Value, field: MetaField) -> Option<Value> {
         MetaField::Path => Some(text_value(value.origin()?.path())),
         MetaField::Line => Some(Value::Int(i64::from(value.origin()?.line()))),
         MetaField::File => Some(text_value(value.origin()?.doc().name())),
-        MetaField::Depth | MetaField::Doc => None,
+        MetaField::Depth => reached.map(|level| Value::Int(i64::from(level))),
+        MetaField::Doc => None,
     }
 }
 
@@ -2600,16 +2602,40 @@ mod tests {
         }
     }
 
+    /// `@depth` alone reads the level its row was matched at. After a `**` it
+    /// reads the level of each match, also from a value below the match, and a
+    /// path with two `**` counts from the start of the second.
     #[test]
-    fn depth_reads_the_row_s_depth() {
+    fn depth_reads_the_row_s_depth_and_a_descent_s_level() {
         let deep = Row {
             depth: Some(3),
             ..orders()[0].clone()
         };
 
         assert_eq!(
-            (shown("@depth", &deep), shown("items.@depth", &deep)),
-            ("int 3".to_string(), "missing".to_string()),
+            [
+                "@depth",
+                "items.@depth",
+                "**.sku.@depth",
+                "**.customer.@depth",
+                "has **.sku.@depth 3",
+                "**.items[0].sku.@depth",
+                "**.items[*].*.@depth",
+                "**.items.sku.@depth",
+                "**.items.**.sku.@depth",
+            ]
+            .map(|text| shown(text, &deep)),
+            [
+                "int 3",
+                "missing",
+                "list [3, 3]",
+                "list [1]",
+                "bool true",
+                "list [1]",
+                "list [1, 1, 1, 1]",
+                "list [1, 1]",
+                "list [2, 2]",
+            ],
         );
     }
 
