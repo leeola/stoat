@@ -2338,7 +2338,7 @@ mod tests {
             [shown("max_files"), shown("timeout")],
             [
                 ("2000".to_string(), "2000".to_string()),
-                ("0.5".to_string(), "0.5".to_string()),
+                ("0.5".to_string(), "0.5f".to_string()),
             ],
         );
     }
@@ -2634,7 +2634,7 @@ mod tests {
             (
                 vec![safe(ProblemKind::DigitSeparator, "0.50")],
                 vec!["$[5]".to_string()],
-                [("31", "31"), ("1", "1"), ("0.5", "0.5"), ("5", "5.0")]
+                [("31", "31"), ("1", "1"), ("0.5", "0.5f"), ("5", "5.0f")]
                     .map(|(cell, literal)| (cell.to_string(), literal.to_string()))
                     .to_vec(),
             ),

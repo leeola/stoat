@@ -171,8 +171,8 @@ impl Display for Ident {
     }
 }
 
-/// Writes strings in double quotes, decimals by their own digits, and floats
-/// and dates by the text they were read from.
+/// Writes strings in double quotes, decimals by their own digits and always
+/// with a decimal point, and floats and dates by the text they were read from.
 impl Display for Lit {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         match self {
@@ -180,6 +180,8 @@ impl Display for Lit {
             Lit::Bool(value) => write!(f, "{value}"),
             Lit::Int(value) => write!(f, "{value}"),
             Lit::Float { text, .. } | Lit::Date { text, .. } => f.write_str(text),
+            // Without a decimal point the number would read back as an int.
+            Lit::Decimal(value) if value.scale() == 0 => write!(f, "{value}.0"),
             Lit::Decimal(value) => write!(f, "{value}"),
             Lit::Str(value) => write_string(f, value),
             Lit::Duration { amount, unit } => write!(f, "{amount}{}", unit.as_str()),

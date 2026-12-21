@@ -56,11 +56,12 @@ pub fn add_step(text: &str, query: &Query, step: &str) -> TextEdit {
 /// of a quoted CSV cell, so the cell `"5"` writes `5` and not a string. A
 /// number its reader had to respell writes as the number it means, so `2_000`
 /// in a JSON file writes `2000`, and so does a number a YAML alias copied in.
-/// A computed int writes bare, a float with a fraction or an exponent, and a
-/// decimal at its scale, so each reads back as an equal number. A string
-/// writes in double quotes with its escapes, and a temporal behind `@`. A list,
-/// a record, and a tagged value write their elements the same way. A tagged
-/// value writes its tag before its payload, which no Kit literal reads back.
+/// A computed int writes bare, a float with an exponent or the suffix `f`, and
+/// a decimal with its decimal point, so each reads back as its own kind. A
+/// string writes in double quotes with its escapes, and a temporal behind `@`.
+/// A list, a record, and a tagged value write their elements the same way. A
+/// tagged value writes its tag before its payload, which no Kit literal reads
+/// back.
 pub fn literal(value: &Value) -> String {
     if let Some(node) = value.origin()
         && node.kind().is_number()
@@ -74,7 +75,7 @@ pub fn literal(value: &Value) -> String {
             Scalar::Null => "null".to_string(),
             Scalar::Bool(value) => value.to_string(),
             Scalar::Int(value) => value.to_string(),
-            Scalar::Float(value) => format!("{value:?}"),
+            Scalar::Float(value) => float(value),
             Scalar::Decimal(value) => Lit::Decimal(value).to_string(),
             Scalar::Str(text) => Lit::Str(text.to_string()).to_string(),
             Scalar::Temporal(value) => format!("@{value}"),
@@ -361,6 +362,16 @@ pub(crate) fn insert(at: usize, text: String) -> TextEdit {
     }
 }
 
+/// The shortest digits that read back as `value`, with an `f` where they would
+/// read as a decimal.
+fn float(value: f64) -> String {
+    let digits = format!("{value:?}");
+    match digits.contains('.') && !digits.contains('e') {
+        true => digits + "f",
+        false => digits,
+    }
+}
+
 /// The literal of `elements` between `open` and `close`, a comma apart.
 fn list(elements: &[Value], (open, close): (char, char)) -> String {
     let inner: Vec<String> = elements.iter().map(literal).collect();
@@ -485,11 +496,12 @@ mod tests {
         );
     }
 
-    /// A null, a bool, a negative int, a float with its fraction, a decimal at
-    /// its scale, a string with its escapes, a date, a list, a record with a
-    /// key in backticks, a number read from a file as the file spells it, and
-    /// a quoted CSV cell's number without its quotes each read back without a
-    /// diagnostic. The cell's number lexes as one int token.
+    /// A null, a bool, a negative int, a float with its `f`, a decimal at its
+    /// scale, a string with its escapes, a date, a list, a record with a key in
+    /// backticks, a number read from a file as the file spells it, a quoted CSV
+    /// cell's number without its quotes, and a whole decimal with its decimal
+    /// point each read back without a diagnostic. The cell's number, the float
+    /// and the whole decimal each lex as one token of their own kind.
     #[test]
     fn literals_read_back_as_the_value() {
         let doc = json::read("n.json", Arc::from("[52.00]"), Dialect::Json);
@@ -521,24 +533,27 @@ mod tests {
             ]))),
             file,
             cell,
+            Value::Decimal(Decimal::from(5)),
         ];
         let texts = values.each_ref().map(literal);
         let read = texts
             .each_ref()
             .map(|text| parser::parse_expr(text).diagnostics.is_empty());
-        let cell_tokens: Vec<TokenKind> = lexer::lex(&texts[10])
-            .iter()
-            .map(|token| token.kind)
-            .collect();
+        let kinds = [10, 3, 11].map(|index| {
+            lexer::lex(&texts[index])
+                .iter()
+                .map(|token| token.kind)
+                .collect::<Vec<_>>()
+        });
 
         assert_eq!(
-            (texts, read, cell_tokens),
+            (texts, read, kinds),
             (
                 [
                     "null",
                     "true",
                     "-3",
-                    "52.0",
+                    "52.0f",
                     "59.00",
                     "\"say \\\"hi\\\"\\\\\\n\"",
                     "@2026-10-31",
@@ -546,11 +561,21 @@ mod tests {
                     "{a = 1, `odd key` = null}",
                     "52.00",
                     "5",
+                    "5.0",
                 ]
                 .map(String::from),
-                [true; 11],
-                vec![TokenKind::Int, TokenKind::Eof],
+                [true; 12],
+                [TokenKind::Int, TokenKind::Float, TokenKind::Decimal]
+                    .map(|kind| vec![kind, TokenKind::Eof]),
             ),
+        );
+    }
+
+    #[test]
+    fn a_float_takes_an_f_where_it_would_read_as_a_decimal() {
+        assert_eq!(
+            [-0.5, 1.5e300, 1e16, f64::INFINITY].map(|float| literal(&Value::Float(float))),
+            ["-0.5f", "1.5e300", "1e16", "inf"],
         );
     }
 
