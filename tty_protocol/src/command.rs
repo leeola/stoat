@@ -102,7 +102,7 @@ pub use pool::{
     encode_pool_cursor_release, encode_pool_cursor_release_into, encode_pool_drop,
     encode_pool_drop_into, encode_pool_pointer, encode_pool_pointer_into, encode_pool_region,
     encode_pool_region_into, encode_reposition, encode_reposition_into, encode_scroll,
-    encode_scroll_into, fill_batch_key, scaled_cell_side,
+    encode_scroll_into, fill_batch_key, fill_scope_len, scaled_cell_side,
 };
 pub use popover::{
     MAX_POPOVER_SPANS, PopoverChrome, PopoverCommand, PopoverSpan, encode_popover,

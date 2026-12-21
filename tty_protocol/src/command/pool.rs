@@ -5,6 +5,7 @@
 //! positions, so a program scrolls smoothly without drawing every frame.
 
 use crate::frame;
+use memchr::memmem;
 
 /// The kind byte of a [`PoolKind::Grid`] pool.
 const POOL_KIND_GRID: u8 = 0;
@@ -444,11 +445,13 @@ pub fn encode_fill_decorations_scope(
     encode_fill_end_into(out);
 }
 
-/// The page a batch of bytes fills or patches, or `None` when it does neither.
+/// The page that the scope opening a batch of bytes fills or patches, or `None`
+/// when the batch opens with neither.
 ///
-/// A fill batch is self-contained, holding the open marker, the page's VT
-/// bytes, and the close marker. Only the marker names the page, so this decodes
-/// the first frame and stops, never walking the page content behind it.
+/// Only the open marker tells the page, so this decodes the first frame and
+/// stops, never walking the page content behind it. The scope is not always the
+/// whole batch, since an emitter can write the frames of several pools into one.
+/// [`fill_scope_len`] tells the scope from what follows it.
 ///
 /// The point of naming it is that pool slots are last-writer-wins and no other
 /// command reads a page's content. A later whole fill of a page therefore makes
@@ -476,6 +479,20 @@ pub fn fill_batch_key(batch: &[u8]) -> Option<FillBatchKey> {
         }),
         _ => None,
     }
+}
+
+/// How many bytes the fill or patch that opens `batch` takes, from its open
+/// marker through its close marker, or `None` when nothing closes it.
+///
+/// A sender that drops a stale page drops this many bytes. The frames behind
+/// them belong to other pages and pools, which the later fill leaves as they
+/// are.
+///
+/// This walks the page content, which [`fill_batch_key`] does not, so it is for
+/// a page already known to go.
+pub fn fill_scope_len(batch: &[u8]) -> Option<usize> {
+    let close = encode_fill_end();
+    memmem::find(batch, &close).map(|at| at + close.len())
 }
 
 /// Encode a [`Command::FillEnd`] as a full `Gstoatty;fill_end` close-marker
@@ -1131,6 +1148,23 @@ mod tests {
             fill_batch_key(&truncated),
             None,
             "an unterminated marker is not a page this can name",
+        );
+    }
+
+    /// A batch can hold the frames of other pools behind the page that opens
+    /// it, so the opening scope ends at its own close marker.
+    #[test]
+    fn a_fill_scope_ends_at_its_own_close_marker() {
+        let mut page = Vec::new();
+        encode_fill_scope(&mut page, 3, 41, |out| out.extend_from_slice(b"rows"));
+        let mut batch = page.clone();
+        encode_fill_scope(&mut batch, 4, 0, |out| out.extend_from_slice(b"other"));
+
+        assert_eq!(fill_scope_len(&batch), Some(page.len()));
+        assert_eq!(
+            fill_scope_len(&encode_fill(&FillCommand { pool: 3, index: 41 })),
+            None,
+            "a fill that nothing closes should have no length",
         );
     }
 

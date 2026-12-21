@@ -1398,29 +1398,30 @@ fn write_span(out: &mut impl Write, window: WindowId, bytes: &[u8]) -> io::Resul
 /// reason about, so it keeps its place and its bytes. Walking backward is what
 /// makes the survivor the last whole fill of each page rather than the first.
 ///
+/// Only the page that opens a batch is looked at, and only its own bytes go. The
+/// run loop writes the frames of every pool it emits into one batch, so the
+/// pages and scroll targets behind a stale page still go out.
+///
 /// Pool ids repeat across windows, since each window's terminal holds pools of
 /// its own, so a fill replaces only the fills and patches of its own window.
 fn supersede_stale_fills(queued: &mut Vec<ApcBatch>) {
     let mut filled: Vec<(WindowId, u32, u64)> = Vec::new();
-    let mut superseded = vec![false; queued.len()];
 
-    for (at, batch) in queued.iter().enumerate().rev() {
+    for batch in queued.iter_mut().rev() {
         let Some(key) = command::fill_batch_key(&batch.bytes) else {
             continue;
         };
         let page = (batch.window, key.pool, key.index);
         if filled.contains(&page) {
-            superseded[at] = true;
+            if let Some(stale) = command::fill_scope_len(&batch.bytes) {
+                batch.bytes.drain(..stale);
+            }
         } else if key.whole {
             filled.push(page);
         }
     }
 
-    let mut at = 0;
-    queued.retain(|_| {
-        at += 1;
-        !superseded[at - 1]
-    });
+    queued.retain(|batch| !batch.bytes.is_empty());
 }
 
 #[cfg(test)]
@@ -1523,6 +1524,31 @@ mod tests {
             queued,
             on_main(vec![between, page("current")]),
             "only the earlier page goes, and the batch between keeps its frames",
+        );
+    }
+
+    /// The run loop writes the frames of every pool it emits into one batch, so
+    /// a later fill of the page that opens the batch replaces that page alone.
+    #[test]
+    fn a_stale_fill_leaves_the_rest_of_its_batch() {
+        let mut rest = page_fill(2, 0, "list");
+        command::encode_scroll_into(
+            &mut rest,
+            &command::ScrollCommand {
+                pool: 2,
+                page: 1,
+                fraction: 0,
+            },
+        );
+        let batch = [page_fill(1, 0, "stale"), rest.clone()].concat();
+
+        let mut queued = on_main(vec![batch, page_fill(1, 0, "current")]);
+        supersede_stale_fills(&mut queued);
+
+        assert_eq!(
+            queued,
+            on_main(vec![rest, page_fill(1, 0, "current")]),
+            "only the replaced page should leave the batch",
         );
     }
 
