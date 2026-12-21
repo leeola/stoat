@@ -2831,7 +2831,7 @@ mod tests {
     #[test]
     fn a_set_of_one_record_needs_no_option() {
         let text =
-            "filter order_id == 10241\nset {status = \"paid\", total = 52.00d, coupon = \"X\"}";
+            "filter order_id == 10241\nset {status = \"paid\", total = 52.00, coupon = \"X\"}";
         let (rows, summary) = ran(text, json_doc(ORDERS));
         let at = ORDERS.find("\"ERM10\"").expect("the coupon");
 
@@ -3136,7 +3136,7 @@ mod tests {
     #[test]
     fn a_set_writes_two_cells_and_nothing_else() {
         let (_, summary) = ran(
-            "filter order_id == 10244\nset {qty = 4, revenue = 96.00d}",
+            "filter order_id == 10244\nset {qty = 4, revenue = 96.00}",
             csv_doc(SALES),
         );
 

@@ -60,7 +60,7 @@ impl Kind {
 /// A value of one of Kit's kinds, as a source holds it or a step computes it.
 ///
 /// Equality is total. Numbers are equal by value across their kinds, so
-/// `3`, `3.0`, and `3.00d` are one value. `null` equals `null`, and NaN
+/// `3`, `3.00`, and `3e0` are one value. `null` equals `null`, and NaN
 /// equals NaN. A string never equals a number, since Kit reads no number out
 /// of a string. Equal values hash alike.
 ///
@@ -363,7 +363,7 @@ impl Hash for Value {
 /// Writes the plain text a grid cell shows.
 ///
 /// A string writes without quotes, a temporal in its ISO 8601 form, and a
-/// decimal with its scale, so `59.00d` shows `59.00`. A number read from a
+/// decimal with its scale, so `1.50 + 1` shows `2.50`. A number read from a
 /// file writes as the file spells it, less the quotes of a quoted CSV cell,
 /// so the cell `"12"` shows `12`. A number its reader had to respell writes
 /// as the number it means, so `2_000` in a JSON file shows `2000`, and so

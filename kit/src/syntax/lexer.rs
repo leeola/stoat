@@ -103,35 +103,39 @@ impl Lexer<'_> {
 
     /// Moves past a number and any word that touches it.
     ///
-    /// The word `d` makes the number a decimal, and a unit word after a whole
-    /// number makes it a duration. Any other touching word turns the whole run
-    /// into one `Error`, so `12abc` never splits into a number and a name.
+    /// A decimal point makes the number a decimal, and an exponent or the word
+    /// `f` makes it a float. A unit word after a whole number makes it a
+    /// duration. The word `d` lexes as a decimal, for the parser to refuse with
+    /// a fix. Any other touching word turns the whole run into one `Error`, so
+    /// `12abc` never splits into a number and a name.
     fn number(&mut self) -> TokenKind {
         self.eat_while(is_digit_char);
-        let mut float = false;
 
-        if self.at_fraction() {
+        let fraction = self.at_fraction();
+        if fraction {
             self.bump();
             self.eat_while(is_digit_char);
-            float = true;
         }
 
-        if self.at_exponent() {
+        let exponent = self.at_exponent();
+        if exponent {
             self.bump();
             if matches!(self.peek(0), Some('+' | '-')) {
                 self.bump();
             }
             self.eat_while(is_digit_char);
-            float = true;
         }
 
         let suffix = self.pos();
         self.eat_while(is_ident_char);
+        let whole = !fraction && !exponent;
         match &self.text[suffix..self.pos()] {
-            "" if float => TokenKind::Float,
+            "" if exponent => TokenKind::Float,
+            "" if fraction => TokenKind::Decimal,
             "" => TokenKind::Int,
-            "d" => TokenKind::Decimal,
-            unit if !float && DurationUnit::parse(unit).is_some() => TokenKind::Duration,
+            "f" => TokenKind::Float,
+            "d" if !exponent => TokenKind::Decimal,
+            unit if whole && DurationUnit::parse(unit).is_some() => TokenKind::Duration,
             _ => TokenKind::Error,
         }
     }
@@ -275,8 +279,8 @@ mod tests {
         ),
         ("take 5..10", &[Ident, Int, DotDot, Int]),
         (
-            "59.00d 0.36 1e3 1_000 10seconds",
-            &[Decimal, Float, Float, Int, Duration],
+            "59.00 0.36f 1e3 1.5e3 1_000 10seconds 2f 59.00d",
+            &[Decimal, Float, Float, Float, Int, Duration, Float, Decimal],
         ),
         (
             "jobs..timeout ..* items[-1] meta.`odd key` shadow.@tag",
@@ -316,6 +320,7 @@ mod tests {
             "5d 5days 5day 1.5seconds",
             &[Decimal, Duration, Error, Error],
         ),
+        ("1e3f 1e3d 1e3seconds 1.5fd", &[Float, Error, Error, Error]),
         ("x\r\ny", &[Ident, Newline, Ident]),
         ("\"caf\u{e9}\" \u{e9}", &[Str, Error]),
         ("a ? b", &[Ident, Error, Ident]),

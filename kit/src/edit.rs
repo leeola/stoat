@@ -57,9 +57,9 @@ pub fn add_step(text: &str, query: &Query, step: &str) -> TextEdit {
 /// number its reader had to respell writes as the number it means, so `2_000`
 /// in a JSON file writes `2000`, and so does a number a YAML alias copied in.
 /// A computed int writes bare, a float with a fraction or an exponent, and a
-/// decimal with its `d`, so each reads back as its own kind. A string writes
-/// in double quotes with its escapes, and a temporal behind `@`. A list, a
-/// record, and a tagged value write their elements the same way. A tagged
+/// decimal at its scale, so each reads back as an equal number. A string
+/// writes in double quotes with its escapes, and a temporal behind `@`. A list,
+/// a record, and a tagged value write their elements the same way. A tagged
 /// value writes its tag before its payload, which no Kit literal reads back.
 pub fn literal(value: &Value) -> String {
     if let Some(node) = value.origin()
@@ -485,8 +485,8 @@ mod tests {
         );
     }
 
-    /// A null, a bool, a negative int, a float with its fraction, a decimal
-    /// with its `d`, a string with its escapes, a date, a list, a record with a
+    /// A null, a bool, a negative int, a float with its fraction, a decimal at
+    /// its scale, a string with its escapes, a date, a list, a record with a
     /// key in backticks, a number read from a file as the file spells it, and
     /// a quoted CSV cell's number without its quotes each read back without a
     /// diagnostic. The cell's number lexes as one int token.
@@ -539,7 +539,7 @@ mod tests {
                     "true",
                     "-3",
                     "52.0",
-                    "59.00d",
+                    "59.00",
                     "\"say \\\"hi\\\"\\\\\\n\"",
                     "@2026-10-31",
                     "[1, \"a\"]",

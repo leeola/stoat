@@ -26,9 +26,10 @@ pub enum TokenKind {
     Meta,
     /// A whole number, such as `3` or `1_000`.
     Int,
-    /// A number with a fraction or an exponent, such as `0.36` or `1e3`.
+    /// A number with an exponent or the suffix `f`, such as `1.5e3` or `0.36f`.
     Float,
-    /// A number with the suffix `d`, such as `59.00d`.
+    /// A number with a decimal point, such as `59.00`, exact at its scale. A
+    /// number with the suffix `d`, which the parser refuses, lexes here too.
     Decimal,
     /// A whole number and a unit word, such as `10seconds`.
     Duration,

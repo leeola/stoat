@@ -325,7 +325,8 @@ impl Parser<'_> {
     /// Reads a number, a date, or a duration into its value.
     ///
     /// A value that does not fit, or a date that names no real day or time,
-    /// becomes an `Error` node with a diagnostic.
+    /// becomes an `Error` node with a diagnostic. A decimal written with a `d`
+    /// keeps its node beside its diagnostic.
     fn scalar(&mut self) -> Expr {
         let token = self.bump();
         let text = self.text(token);
@@ -334,6 +335,8 @@ impl Parser<'_> {
                 .map(Lit::Int)
                 .ok_or("this number does not fit in 64 bits"),
             TokenKind::Float => text
+                .strip_suffix('f')
+                .unwrap_or(text)
                 .replace('_', "")
                 .parse::<f64>()
                 .ok()
@@ -356,9 +359,14 @@ impl Parser<'_> {
         };
 
         match read {
-            Ok(lit) => Expr {
-                kind: ExprKind::Lit(lit),
-                span: token.span,
+            Ok(lit) => {
+                if token.kind == TokenKind::Decimal && text.ends_with('d') {
+                    self.diagnose(decimal_suffix(token.span));
+                }
+                Expr {
+                    kind: ExprKind::Lit(lit),
+                    span: token.span,
+                }
             },
             Err(message) => {
                 self.error(token.span, message);
@@ -769,6 +777,24 @@ fn misspelled_descent(span: Span, lead: bool, star: bool) -> Diagnostic {
     )
 }
 
+/// The diagnostic of the decimal at `span`, whose text ends in a `d`, with the
+/// fix that removes the `d`.
+fn decimal_suffix(span: Span) -> Diagnostic {
+    let end = span.range().end;
+    Diagnostic::new(
+        Code::Syntax,
+        span,
+        "a number with a decimal point is a decimal, so it takes no `d`",
+    )
+    .with_fix(
+        "drop the d",
+        Some(TextEdit {
+            range: end - 1..end,
+            text: String::new(),
+        }),
+    )
+}
+
 /// An `Error` node of empty span, for an expression missing at `offset`.
 fn error_at(offset: u32) -> Expr {
     Expr {
@@ -846,15 +872,11 @@ fn int(digits: &str) -> Option<i64> {
         })
 }
 
-/// The value of a decimal token, `_` skipped, or `None` when it needs more
-/// than 28 digits.
+/// The value of a decimal token, its `_` and a `d` at its end skipped, or
+/// `None` when it needs more than 28 digits.
 fn decimal(text: &str) -> Option<Decimal> {
-    let digits = text.strip_suffix('d')?.replace('_', "");
-    if digits.contains(['e', 'E']) {
-        Decimal::from_scientific(&digits).ok()
-    } else {
-        Decimal::from_str_exact(&digits).ok()
-    }
+    let digits = text.strip_suffix('d').unwrap_or(text).replace('_', "");
+    Decimal::from_str_exact(&digits).ok()
 }
 
 /// The amount and unit of a duration token, or `None` when the amount
@@ -911,9 +933,16 @@ fn unicode(chars: &mut CharIndices<'_>) -> Option<char> {
 #[cfg(test)]
 mod tests {
     use crate::{
-        diag::Code,
-        syntax::{ast::ExprKind, parser::parse_expr, print},
+        diag::{Code, Diagnostic},
+        edit::TextEdit,
+        span::Span,
+        syntax::{
+            ast::{ExprKind, Lit},
+            parser::parse_expr,
+            print,
+        },
     };
+    use rust_decimal::Decimal;
 
     /// Prints the tree of a text that parses clean, with every operator and
     /// call in parentheses.
@@ -1044,7 +1073,9 @@ mod tests {
             "false",
             "3",
             "0.36",
-            "59.00d",
+            "59.00",
+            "0.36f",
+            "1.5e3",
             "@2026-10-31",
             "10seconds",
             "[1, 2]",
@@ -1052,6 +1083,70 @@ mod tests {
             "3..10",
         ] {
             assert_eq!(printed(text), text);
+        }
+    }
+
+    #[test]
+    fn a_number_takes_its_kind_from_its_spelling() {
+        let float = |value: f64, text: &str| Lit::Float {
+            value,
+            text: text.to_string(),
+        };
+        for (text, lit) in [
+            ("59.00", Lit::Decimal(Decimal::new(5900, 2))),
+            ("1_000.5", Lit::Decimal(Decimal::new(10005, 1))),
+            ("0.36f", float(0.36, "0.36f")),
+            ("1_000f", float(1000.0, "1_000f")),
+            ("1.5e3", float(1500.0, "1.5e3")),
+            ("3", Lit::Int(3)),
+        ] {
+            let parse = parse_expr(text);
+            assert_eq!(
+                (parse.diagnostics, parse.node.kind),
+                (Vec::new(), ExprKind::Lit(lit)),
+                "{text}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_d_suffix_is_dropped_by_its_fix() {
+        for (text, end) in [("59.00d", 6), ("5d", 2)] {
+            assert_eq!(
+                parse_expr(text).diagnostics,
+                [Diagnostic::new(
+                    Code::Syntax,
+                    Span::new(0, end),
+                    "a number with a decimal point is a decimal, so it takes no `d`",
+                )
+                .with_fix(
+                    "drop the d",
+                    Some(TextEdit {
+                        range: end - 1..end,
+                        text: String::new(),
+                    }),
+                )],
+            );
+        }
+        assert_eq!(
+            parse_expr("59.00d").node.to_string(),
+            "59.00",
+            "the literal should stay in the tree"
+        );
+    }
+
+    #[test]
+    fn a_decimal_past_28_digits_does_not_read() {
+        let digits = format!("0.{}", "1".repeat(29));
+        for text in [format!("{digits}d"), digits] {
+            assert_eq!(
+                parse_expr(&text).diagnostics,
+                [Diagnostic::new(
+                    Code::Syntax,
+                    Span::new(0, text.len()),
+                    "this decimal does not fit in 28 digits",
+                )],
+            );
         }
     }
 

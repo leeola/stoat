@@ -426,7 +426,7 @@ mod tests {
 
     #[test]
     fn literals_names_and_separators_take_their_kinds_class() {
-        let text = "take 1..2 | sort {@2026-10-31, 10seconds, 1.5d, 0.5, `odd key`.x, **.n, **, $}";
+        let text = "take 1..2 | sort {@2026-10-31, 10seconds, 1.5f, 0.5, `odd key`.x, **.n, **, $}";
         assert_eq!(
             classes(text),
             [
@@ -441,7 +441,7 @@ mod tests {
                 (",", TokenClass::Delimiter),
                 ("10seconds", TokenClass::Number),
                 (",", TokenClass::Delimiter),
-                ("1.5d", TokenClass::Number),
+                ("1.5f", TokenClass::Number),
                 (",", TokenClass::Delimiter),
                 ("0.5", TokenClass::Number),
                 (",", TokenClass::Delimiter),

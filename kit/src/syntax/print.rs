@@ -180,7 +180,7 @@ impl Display for Lit {
             Lit::Bool(value) => write!(f, "{value}"),
             Lit::Int(value) => write!(f, "{value}"),
             Lit::Float { text, .. } | Lit::Date { text, .. } => f.write_str(text),
-            Lit::Decimal(value) => write!(f, "{value}d"),
+            Lit::Decimal(value) => write!(f, "{value}"),
             Lit::Str(value) => write_string(f, value),
             Lit::Duration { amount, unit } => write!(f, "{amount}{}", unit.as_str()),
         }

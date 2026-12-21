@@ -394,10 +394,10 @@ pub enum Lit {
     Bool(bool),
     /// A whole number, such as `3`.
     Int(i64),
-    /// A number with a fraction or an exponent, such as `0.36`, with its text
-    /// as written so it prints back unchanged.
+    /// A number with an exponent or the suffix `f`, such as `0.36f`, with its
+    /// text as written so it prints back unchanged.
     Float { value: f64, text: String },
-    /// A number with the suffix `d`, such as `59.00d`, which keeps its scale.
+    /// A number with a decimal point, such as `59.00`, which keeps its scale.
     Decimal(Decimal),
     /// A string, with its escapes read.
     Str(String),
