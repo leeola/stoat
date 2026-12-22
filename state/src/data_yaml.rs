@@ -81,6 +81,11 @@ enum Role {
 /// and `.inf` and `.nan` are floats. A number in `0x` or `0o` is an int when
 /// it fits an `i64` and else a string.
 ///
+/// A block mapping or sequence spans its entries and the comments below them
+/// that stand deeper than the key or the dash that holds it, up to the first
+/// that does not. That one and those after it stand with the entry below. The
+/// value of a document spans every comment below its entries.
+///
 /// The document holds a token for each leaf of the tree, so an editor colors
 /// the file as it colors JSON and RON. A key's text and quotes color as a
 /// key's, and a value's as a string's. An anchor, an alias, and a tag color
@@ -183,7 +188,7 @@ impl<'a> Walk<'a> {
     /// text reads as when the grammar could place none of it.
     fn stream(&mut self, root: Node<'_>) {
         if root.is_error() {
-            let id = self.value(root, None);
+            let id = self.value(root, None, None);
             self.builder.mark_record(id);
             return;
         }
@@ -221,7 +226,10 @@ impl<'a> Walk<'a> {
             .iter()
             .find(|child| matches!(child.kind(), "block_node" | "flow_node") || child.is_error());
         match value {
-            Some(&value) => self.value(value, None),
+            Some(&value) => {
+                let item = node.kind() == "block_sequence_item";
+                self.value(value, None, item.then(|| node.start_byte()))
+            },
             None => {
                 let mark = parts.iter().find(|child| child.kind() == "---");
                 let end = self.span(*mark.unwrap_or(&node)).end;
@@ -233,9 +241,12 @@ impl<'a> Walk<'a> {
     /// Reads `node`, a value of the tree, under `key`, and answers the node
     /// it adds.
     ///
+    /// The key or the dash that holds the value starts at the byte `holder`,
+    /// `None` for a document's value, as [`Self::block_end`] takes it.
+    ///
     /// A value nested past [`MAX_DEPTH`] reads as a null with a
     /// [`ProblemKind::TooDeep`] error, and what it holds goes unread.
-    fn value(&mut self, node: Node<'_>, key: Option<&str>) -> NodeId {
+    fn value(&mut self, node: Node<'_>, key: Option<&str>, holder: Option<usize>) -> NodeId {
         let span = self.span(node);
         if self.depth == MAX_DEPTH {
             self.builder.problem(Problem {
@@ -254,7 +265,7 @@ impl<'a> Walk<'a> {
                 let (anchor, content) = parts(node);
                 let anchor = anchor.map(|anchor| self.name(anchor));
                 match content {
-                    Some(content) => self.content(content, key, anchor),
+                    Some(content) => self.content(content, key, anchor, holder),
                     None => {
                         let id = self.builder.scalar(key, span, Scalar::Null);
                         self.anchor(id, anchor);
@@ -262,7 +273,7 @@ impl<'a> Walk<'a> {
                     },
                 }
             },
-            _ => self.content(node, key, None),
+            _ => self.content(node, key, None, holder),
         };
         self.depth -= 1;
         id
@@ -274,7 +285,13 @@ impl<'a> Walk<'a> {
     /// A container takes its anchor as it opens, so an alias inside it reads
     /// the anchor as still open. An error node in a value's place reads as a
     /// record when it holds a pair and else as a list.
-    fn content(&mut self, content: Node<'_>, key: Option<&str>, anchor: Option<&str>) -> NodeId {
+    fn content(
+        &mut self,
+        content: Node<'_>,
+        key: Option<&str>,
+        anchor: Option<&str>,
+        holder: Option<usize>,
+    ) -> NodeId {
         let record = match content.kind() {
             "block_mapping" | "flow_mapping" => true,
             "block_sequence" | "flow_sequence" => false,
@@ -310,9 +327,47 @@ impl<'a> Walk<'a> {
             .filter(|last| flow && matches!(last.kind(), "]" | "}") && !last.is_missing());
         match closer {
             Some(closer) => self.builder.close_at(closer.byte_range()),
-            None => self.builder.close(span.end),
+            None => self.builder.close(self.block_end(content, holder)),
         }
         id
+    }
+
+    /// The end of `node`, the entry that starts at the byte `holder` or a part
+    /// of it, less the comments below it that are about what follows.
+    ///
+    /// The grammar ends a block at the next key or dash, past every comment
+    /// between the two. The block holds those that stand deeper than its
+    /// entry, up to the first that does not. A document's value, which stands
+    /// in no entry, holds them all.
+    fn block_end(&self, node: Node<'_>, holder: Option<usize>) -> usize {
+        let end = self.span(node).end;
+        let Some(holder) = holder.filter(|_| is_block(node)) else {
+            return end;
+        };
+
+        let mut last = node;
+        while is_block(last)
+            && let Some(child) = children(last)
+                .into_iter()
+                .rfind(|child| child.kind() != "comment")
+        {
+            last = child;
+        }
+        let text_end = self.span(last).end;
+
+        let line = self.text[..holder].rfind('\n').map_or(0, |at| at + 1);
+        let column = self.text[line..holder].trim_start_matches('\u{feff}').len();
+        let below = self.text.get(text_end..end).unwrap_or_default();
+        let held: usize = below
+            .split_inclusive('\n')
+            .enumerate()
+            .take_while(|(row, line)| {
+                let comment = line.trim_start();
+                *row == 0 || comment.is_empty() || line.len() - comment.len() > column
+            })
+            .map(|(_, line)| line.len())
+            .sum();
+        text_end + below[..held].trim_end().len()
     }
 
     fn anchor(&mut self, id: NodeId, anchor: Option<&str>) {
@@ -339,7 +394,7 @@ impl<'a> Walk<'a> {
             Some((merge, _)) => parts
                 .iter()
                 .filter(|&&(part, broken)| part != merge && is_entry(part, flow && !broken))
-                .map(|&(part, _)| self.key_text(key_of(part)))
+                .map(|&(part, _)| self.key_text(part))
                 .collect(),
             None => Vec::new(),
         };
@@ -392,7 +447,7 @@ impl<'a> Walk<'a> {
         for (part, broken) in flattened(sequence) {
             let id = match part.kind() {
                 "block_sequence_item" => self.held(part),
-                "block_node" | "flow_node" => self.value(part, None),
+                "block_node" | "flow_node" => self.value(part, None, None),
                 _ if is_pair(part) => {
                     let id = self.builder.open_record(None, part.start_byte());
                     self.entry(part);
@@ -417,19 +472,20 @@ impl<'a> Walk<'a> {
     ///
     /// A key with no value reads as a null at the entry's end.
     fn entry(&mut self, entry: Node<'_>) -> (Cow<'a, str>, NodeId) {
-        let key = key_of(entry);
-        let text = self.key_text(key);
-        if let Some(key) = key {
-            self.builder.key_span(key.byte_range());
+        let holder = Some(entry.start_byte());
+        let text = self.key_text(entry);
+        if let Some(key) = key_of(entry) {
+            let end = self.block_end(key, holder);
+            self.builder.key_span(key.start_byte()..end);
         }
 
         let value = is_pair(entry)
             .then(|| entry.child_by_field_name("value"))
             .flatten();
         let id = match value {
-            Some(value) => self.value(value, Some(&text)),
+            Some(value) => self.value(value, Some(&text), holder),
             None => {
-                let end = self.span(entry).end;
+                let end = self.block_end(entry, holder);
                 self.builder.scalar(Some(&text), end..end, Scalar::Null)
             },
         };
@@ -468,11 +524,11 @@ impl<'a> Walk<'a> {
             .filter(|value| value.kind() == "alias")
     }
 
-    /// The text of the key `key`, the content of a scalar, as `a b` for
+    /// The text of the key of `entry`, the content of a scalar, as `a b` for
     /// `"a b"`, and else the key as written, as for an alias or a
     /// collection. A pair with no key, as `: 2`, reads the key "".
-    fn key_text(&self, key: Option<Node<'_>>) -> Cow<'a, str> {
-        let content = key.and_then(|key| match key.kind() {
+    fn key_text(&self, entry: Node<'_>) -> Cow<'a, str> {
+        let content = key_of(entry).and_then(|key| match key.kind() {
             "block_node" | "flow_node" => parts(key).1,
             _ => Some(key),
         });
@@ -480,7 +536,8 @@ impl<'a> Walk<'a> {
             return Cow::Borrowed("");
         };
 
-        let raw = self.slice(content);
+        let end = self.block_end(content, Some(entry.start_byte()));
+        let raw = self.text.get(content.start_byte()..end).unwrap_or_default();
         match content.kind() {
             "plain_scalar" => flow_text(raw, Quoting::Plain),
             "single_quote_scalar" => flow_text(quoted(raw), Quoting::Single),
@@ -712,6 +769,19 @@ fn flattened(node: Node<'_>) -> Vec<(Node<'_>, bool)> {
         }
     }
     parts
+}
+
+/// Whether the grammar counts the comments below `node` into it, as it does
+/// for a block mapping, a block sequence, and what holds one.
+fn is_block(node: Node<'_>) -> bool {
+    matches!(
+        node.kind(),
+        "block_node"
+            | "block_mapping"
+            | "block_mapping_pair"
+            | "block_sequence"
+            | "block_sequence_item"
+    )
 }
 
 /// Whether `part` is an entry of a mapping, a pair or, where `bare` holds,
@@ -1803,6 +1873,79 @@ x: 1
                 row("copy", Some("from *base")),
                 row("a", None),
             ],
+        );
+    }
+
+    /// A comment below a block belongs to it where it stands deeper than the
+    /// key or the dash that holds the block. The first that does not is about
+    /// the entry below it, and so is each one after that.
+    #[test]
+    fn a_comment_below_a_block_goes_with_its_indent() {
+        let chunks = |text: &str| -> Vec<String> {
+            let doc = doc(text);
+            doc.root()
+                .children()
+                .iter()
+                .map(|child| doc.text()[child.chunk_span()].to_string())
+                .collect()
+        };
+
+        assert_eq!(
+            [
+                "- a: 1\n# two\n- b: 2\n",
+                "a:\n- 1\n# about c\nc: 1\n",
+                "a:\n  - 1\n # last\nc: 1\n",
+                "a:\n  b: 1 # one\n# about c\n  # still c\nc: 1\n",
+                "a:\n  b:\n    k: 1\n    # in b\n  # in a\n# out\nc: 1\n",
+                "a:\r\n  b: |\r\n    x\r\n# about c\r\nc:\r\n  d: |\r\n    y\r\n",
+                "\u{feff}a:\n  b: 1\n  # in a\nc: 1\n",
+                "? - 1\n  # in the key\n# about c\nc: 1\n",
+            ]
+            .map(chunks),
+            [
+                ["a: 1", "# two\n- b: 2"],
+                ["a:\n- 1", "# about c\nc: 1"],
+                ["a:\n  - 1\n # last", "c: 1"],
+                ["a:\n  b: 1 # one", "# about c\n  # still c\nc: 1"],
+                ["a:\n  b:\n    k: 1\n    # in b\n  # in a", "# out\nc: 1"],
+                [
+                    "a:\r\n  b: |\r\n    x",
+                    "# about c\r\nc:\r\n  d: |\r\n    y"
+                ],
+                ["a:\n  b: 1\n  # in a", "c: 1"],
+                ["- 1\n  # in the key", "# about c\nc: 1"],
+            ],
+        );
+    }
+
+    /// A key that is a block ends where the block does, in its name and in its
+    /// bytes.
+    #[test]
+    fn a_block_key_ends_above_the_comment_below_it() {
+        let doc = doc("? - 1\n# about it\n: 2\n");
+        let value = doc.root().first_child().expect("an entry");
+        let written = value.key_span().map(|span| &doc.text()[span]);
+
+        assert_eq!((value.key(), written), (Some("- 1"), Some("- 1")));
+    }
+
+    /// A value put in place of a block takes the comments the block holds with
+    /// it and leaves each one below them.
+    #[test]
+    fn a_value_put_over_a_block_leaves_the_comments_below_it() {
+        let text = "- - 1\n  - k: 2 # two\n\n    # in k\n  # in the list\n# next\n- 3\n";
+        let doc = doc(text);
+        let list = doc.root().at(0).expect("the first item");
+        let record = list.at(1).expect("its second item");
+        let over =
+            |node: &NodeRef| applied(text, &[style::replace_value(node, "6").expect("a value")]);
+
+        assert_eq!(
+            (over(&list), over(&record)),
+            (
+                "- 6\n# next\n- 3\n".to_string(),
+                "- - 1\n  - 6\n  # in the list\n# next\n- 3\n".to_string(),
+            ),
         );
     }
 

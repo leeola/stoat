@@ -3357,6 +3357,19 @@ mod tests {
         );
     }
 
+    /// A comment above a YAML key takes that key's depth, and one inside the
+    /// block before it the depth of the block's entries.
+    #[test]
+    fn a_yaml_comment_reads_the_depth_of_the_entries_it_stands_among() {
+        let yaml =
+            "a:\n  b:\n    k: 1\n    # in b\n  # about c\n  c: 2\n# about d\nd: 3\n# in none\n";
+
+        assert_eq!(
+            depths(SourceFormat::Yaml, yaml).1,
+            [1, 2, 3, 3, 2, 2, 1, 1, 1, 0]
+        );
+    }
+
     /// The lines after a RON string that no quote closes stand inside the
     /// string, so they read no depth.
     #[test]
