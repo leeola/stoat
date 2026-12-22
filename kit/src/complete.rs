@@ -235,7 +235,7 @@ mod tests {
         let at: Vec<&str> = ["depth:", "nested:"].into_iter().chain(values()).collect();
 
         assert_eq!(labels("at ^"), at);
-        assert_eq!(labels("join ^"), ["side:"]);
+        assert_eq!(labels("join ^"), ["side:", "one:"]);
     }
 
     #[test]

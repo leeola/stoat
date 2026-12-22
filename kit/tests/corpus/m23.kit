@@ -1,0 +1,4 @@
+from o = "orders.json"
+join one:true c = crm.customers (c.id == o.customer.id)
+filter c.region == "EU"
+set many:true {o.tax_region = "EU"}

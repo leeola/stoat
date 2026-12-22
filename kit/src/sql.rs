@@ -348,6 +348,7 @@ impl Select {
                 left,
                 right_name,
                 side: JoinSide::Inner,
+                one: false,
                 on,
             } if self.plain
                 && self.keys.is_empty()
@@ -2937,8 +2938,8 @@ mod tests {
     }
 
     /// A join stays native when its right side is no table, when it keeps
-    /// rows that match nothing, and when the engine would not match its keys
-    /// or test its condition as Kit does.
+    /// rows that match nothing, when it allows one match, and when the engine
+    /// would not match its keys or test its condition as Kit does.
     #[test]
     fn a_join_outside_the_set_compiles_no_step() {
         let read = from_sales("").1;
@@ -2948,6 +2949,7 @@ mod tests {
             "join side:left r = reps (==id)",
             "join side:right r = reps (==id)",
             "join side:full r = reps (==id)",
+            "join one:true r = reps (==id)",
             "join r = reps (left.qty == r.team)",
             "join r = reps (qty + 1 == r.id)",
         ] {

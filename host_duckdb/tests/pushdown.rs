@@ -1239,10 +1239,10 @@ fn each_pushed_join_agrees_with_the_native_engine() {
     );
 }
 
-/// A join stays native when it keeps rows that match nothing, when its
-/// right side is no table of the left side's database that numbers its
-/// rows, when its condition reads a meta field, and when a sort comes before
-/// it. A group after a join stays native too.
+/// A join stays native when it keeps rows that match nothing, when it allows
+/// one match, when its right side is no table of the left side's database
+/// that numbers its rows, when its condition reads a meta field, and when a
+/// sort comes before it. A group after a join stays native too.
 #[test]
 fn a_join_outside_the_exact_set_stays_native() {
     for query in [
@@ -1259,6 +1259,7 @@ fn a_join_outside_the_exact_set_stays_native() {
     }
     for query in [
         "sort {qty} | join r = reps (==id)",
+        "filter qty < 5 | join one:true r = reps (qty == r.id)",
         "join r = reps (==id) | group {team = r.team} (aggregate {n = count this})",
     ] {
         let pushed = agree(query);
@@ -1309,6 +1310,25 @@ fn a_join_outside_the_exact_set_stays_native() {
             "{right}"
         );
     }
+}
+
+/// A join of two tables that allows one match counts its matches, which a
+/// statement that pairs them would give as one more row.
+#[test]
+fn a_second_match_ends_a_one_match_join_of_two_tables() {
+    let duckdb = database(&fixtures());
+    let error = only_error(
+        "join one:true r = reps (qty == r.id)",
+        &Tables::new(["sales", "reps"].map(|name| (name, relation(&duckdb, name)))),
+    );
+
+    assert_eq!(
+        (error.code.as_str(), error.message.as_str()),
+        (
+            "E-join-many",
+            "a record matches more than one record of `r`, and `one:true` allows one"
+        )
+    );
 }
 
 #[test]

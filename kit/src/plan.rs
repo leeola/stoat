@@ -26,7 +26,7 @@ use regex::Regex;
 use std::{
     collections::{HashMap, HashSet},
     fmt::{self, Debug, Display, Formatter},
-    mem,
+    mem, slice,
     sync::{Arc, OnceLock},
 };
 
@@ -98,6 +98,11 @@ impl Plan {
     /// A `distinct`, a `group`, an `aggregate`, or a `join`, at any step of the
     /// plan or of a query nested as its source, makes rows that stand for many
     /// records or for none, which no edit can write back to.
+    ///
+    /// A `join` with `one:true` does too, though its rows keep the origin of
+    /// their left record. Each row holds its two sides under their names, so a
+    /// grid over the rows has no cell that is a field of that record, and a
+    /// query around the plan has no side name to write through.
     pub fn keeps_provenance(&self) -> bool {
         self.regrouping().is_none()
     }
@@ -114,7 +119,9 @@ impl Plan {
     /// The keyword of the last `distinct`, `group`, `aggregate`, or `join` among
     /// the plan's steps, or else among a nested source's, at any depth.
     ///
-    /// A mutation after the plan's rows finds them regrouped by that step.
+    /// A mutation after the plan's rows finds them regrouped by that step. A
+    /// `join` with `one:true` is one of them, for the reason
+    /// [`Self::keeps_provenance`] gives.
     fn regrouping(&self) -> Option<&'static str> {
         let own = self.steps.iter().rev().find_map(|step| match step.op {
             Op::Distinct(_) => Some("distinct"),
@@ -184,6 +191,9 @@ pub enum Op {
         left: Arc<str>,
         right_name: Arc<str>,
         side: JoinSide,
+        /// Whether each left record matches at most one right record, which
+        /// keeps its origin.
+        one: bool,
         on: JoinCond,
     },
     /// Writes `fields` into each record that reaches it.
@@ -580,6 +590,14 @@ enum Place {
     Join,
 }
 
+/// The sides of a `join one:true`, whose left record a mutation may write.
+struct OneMatch<'q> {
+    left: Arc<str>,
+    right: Arc<str>,
+    /// The fields that a `derive` before the join made in the left record.
+    derived: HashSet<&'q str>,
+}
+
 /// How a built-in takes its arguments.
 #[derive(Clone, Copy)]
 enum Shape {
@@ -645,9 +663,7 @@ impl Lowerer<'_> {
         let alias = from
             .and_then(|source| source.alias.as_ref())
             .map(|alias| alias.name.clone());
-        let records = from
-            .and_then(side_name)
-            .unwrap_or_else(|| Arc::from("left"));
+        let records = left_side(query);
         let outer = (
             mem::replace(&mut self.alias, alias),
             mem::replace(&mut self.records, records),
@@ -965,12 +981,12 @@ impl Lowerer<'_> {
     /// each under its name, which must differ. The steps after it read the
     /// joined records through those names.
     fn join(&mut self, source: &Source, on: &JoinOn, options: &[Opt], span: Span) -> Option<Op> {
-        let side = self.join_side(options);
+        let (side, one) = self.join_options(options, span);
         let left = match self.sides {
             Some(_) => Arc::from("left"),
             None => Arc::clone(&self.records),
         };
-        let right_name = side_name(source).unwrap_or_else(|| Arc::from("right"));
+        let right_name = right_side(source);
         if left == right_name {
             self.diagnostics.push(
                 Diagnostic::new(
@@ -991,13 +1007,18 @@ impl Lowerer<'_> {
             left,
             right_name,
             side,
+            one,
             on,
         })
     }
 
     /// The records a join keeps that match nothing, from its `side:` option,
-    /// reporting any other option or word.
-    fn join_side(&mut self, options: &[Opt]) -> JoinSide {
+    /// and whether its `one:` option allows each left record one match,
+    /// reporting any other option or value.
+    ///
+    /// A `side` that keeps right records is reported at the step's `span`
+    /// beside `one:true`, since no left record owns them.
+    fn join_options(&mut self, options: &[Opt], span: Span) -> (JoinSide, bool) {
         let mut side = JoinSide::Inner;
         for option in options {
             match (option.name.name.as_str(), bare_word(&option.value)) {
@@ -1011,6 +1032,11 @@ impl Lowerer<'_> {
                         "`side` takes `left`, `right`, or `full`",
                     );
                 },
+                ("one", _) => {
+                    if !matches!(option.value.kind, ExprKind::Lit(Lit::Bool(_))) {
+                        self.error(Code::Arg, option.span, "`one` takes `true` or `false`");
+                    }
+                },
                 (name, _) => {
                     self.error(
                         Code::Arg,
@@ -1020,7 +1046,16 @@ impl Lowerer<'_> {
                 },
             }
         }
-        side
+
+        let one = one_match(options);
+        if one && matches!(side, JoinSide::Right | JoinSide::Full) {
+            self.error(
+                Code::Arg,
+                span,
+                "`one:true` keeps each left record, so `side` takes only `left`",
+            );
+        }
+        (side, one)
     }
 
     /// Lowers an `into` to the sink of `target` and the mode its `mode:`
@@ -1079,6 +1114,9 @@ impl Lowerer<'_> {
     /// Lowers a `set` to its fields and its `many:` option, reporting any
     /// other option and any field that is not a path of plain keys, such as
     /// one that reads through `@parent`.
+    ///
+    /// After a join a field's path starts at a side's name. The left side is
+    /// the record the row came from, so its name is no key of the path.
     fn set(&mut self, items: &[Item], options: &[Opt]) -> Op {
         let mut many = false;
         for option in options {
@@ -1114,9 +1152,17 @@ impl Lowerer<'_> {
                 );
                 continue;
             }
+            if let Some(sided) = target.as_ref().and_then(|path| self.left_spelling(path)) {
+                self.error(
+                    Code::Arg,
+                    item.span,
+                    format!("after `join`, `set` names the side it writes, such as `{sided}`"),
+                );
+                continue;
+            }
 
             let written = target.and_then(|path| Some((written_keys(&path)?, path.text)));
-            let Some((path, text)) = written else {
+            let Some((mut path, text)) = written else {
                 self.error(
                     Code::Arg,
                     item.span,
@@ -1124,9 +1170,34 @@ impl Lowerer<'_> {
                 );
                 continue;
             };
+            if let Some((left, _)) = &self.sides
+                && path.first() == Some(left)
+            {
+                path.remove(0);
+            }
             fields.push(SetField { path, text, expr });
         }
         Op::Set { fields, many }
+    }
+
+    /// The path under the left side's name that `path` stands for in a `set`
+    /// after a join, or `None` when it starts at a side's name or no join came
+    /// before it.
+    ///
+    /// `this` is the joined record there, whose right side no `set` writes, so
+    /// it stands for the left side whole.
+    fn left_spelling(&self, path: &PathExpr) -> Option<String> {
+        let (left, right) = self.sides.as_ref()?;
+        if matches!(path.root, Root::Sides { .. }) {
+            let left = shape::name(slice::from_ref(left));
+            return Some(format!("{left}.{}", path.text));
+        }
+
+        let keys = written_keys(path)?;
+        if keys.first().is_some_and(|key| key == left || key == right) {
+            return None;
+        }
+        Some(shape::name(&[slice::from_ref(left), &keys[..]].concat()))
     }
 
     /// Lowers a join's condition, to key pairs for `(==field)` or for
@@ -1664,7 +1735,9 @@ impl Lowerer<'_> {
     /// what it binds.
     fn spells_builtin(&self, path: &ast::Path) -> bool {
         shape(&path.to_string()).is_some()
-            && !first_field(path).is_some_and(|name| self.binds(name))
+            && !leading_fields(path)
+                .next()
+                .is_some_and(|name| self.binds(name))
     }
 
     /// Whether the query gives `name` a meaning, as a lambda's parameter, the
@@ -1968,10 +2041,18 @@ fn column_paths(fields: &[Field]) -> Vec<Vec<Arc<str>>> {
 /// `source_regrouping` the step's keyword. An `insert` right after a `filter`
 /// is `E-insert-filter`, since the filter would do nothing. A `set`, `unset`,
 /// or `rename` of a field an earlier `derive` made is `E-derived`.
+///
+/// A `join` with `one:true` leaves its left record writable, but for the
+/// fields a `derive` before it made, and a write to its right side is
+/// `E-derived`. A `select` with fields, an `at`, a `flatten`, or a second join
+/// after it ends that, so a mutation after one of them is `E-provenance`.
 fn check_order(query: &Query, source_regrouping: Option<&str>, diagnostics: &mut Vec<Diagnostic>) {
     let mut writer: Option<&str> = None;
     let mut sunk = false;
     let mut regrouped = source_regrouping.map(|keyword| ("the source's ", keyword));
+    let mut joined: Option<OneMatch<'_>> = None;
+    // The step after a `join one:true` that ended its side names.
+    let mut reshaped: Option<&str> = None;
     let mut derived: HashSet<&str> = HashSet::new();
     let mut previous: Option<&StepKind> = None;
 
@@ -2004,6 +2085,14 @@ fn check_order(query: &Query, source_regrouping: Option<&str>, diagnostics: &mut
                          single origin to write to"
                     ),
                 );
+            } else if let Some(reshaped) = reshaped {
+                refuse(
+                    Code::Provenance,
+                    format!(
+                        "`{keyword}` follows `{reshaped}`, which leaves no side name of \
+                         `join one:true` to write through"
+                    ),
+                );
             }
             if matches!(step.kind, StepKind::Insert(_))
                 && matches!(previous, Some(StepKind::Filter(_)))
@@ -2013,23 +2102,32 @@ fn check_order(query: &Query, source_regrouping: Option<&str>, diagnostics: &mut
                     "`insert` right after `filter` leaves the filter nothing to do".to_string(),
                 );
             }
-            for target in targets(&step.kind) {
-                if derived.contains(target) {
-                    refuse(
-                        Code::Derived,
-                        format!("`{target}` is a field `derive` made, which cannot be written"),
-                    );
+            for path in targets(&step.kind) {
+                if let Some(reason) = read_only(path, &derived, joined.as_ref()) {
+                    refuse(Code::Derived, reason);
                 }
             }
             writer = Some(keyword);
         }
 
         match &step.kind {
+            StepKind::Join { source, .. } if joined.is_none() && one_match(&step.options) => {
+                joined = regrouped.is_none().then(|| OneMatch {
+                    left: left_side(query),
+                    right: right_side(source),
+                    derived: mem::take(&mut derived),
+                });
+            },
             StepKind::Distinct(_)
             | StepKind::Group { .. }
             | StepKind::Aggregate(_)
             | StepKind::Join { .. } => {
                 regrouped = Some(("", keyword));
+                joined = None;
+            },
+            StepKind::At(_) | StepKind::Select(_) | StepKind::Flatten(_) if joined.is_some() => {
+                joined = None;
+                reshaped = Some(keyword);
             },
             StepKind::Into(_) => {
                 writer = Some(keyword);
@@ -2039,7 +2137,7 @@ fn check_order(query: &Query, source_regrouping: Option<&str>, diagnostics: &mut
                 tuple
                     .items
                     .iter()
-                    .filter_map(|item| first_field(item.name.as_ref()?)),
+                    .filter_map(|item| leading_fields(item.name.as_ref()?).next()),
             ),
             _ => {},
         }
@@ -2077,9 +2175,39 @@ fn is_mutation(kind: &StepKind) -> bool {
     )
 }
 
-/// The first field each item of a `set`, `unset`, or `rename` writes, its name
-/// when it has one, else its value when that is a path.
-fn targets(kind: &StepKind) -> Vec<&str> {
+/// Why no mutation may write `path`, or `None` when one may.
+///
+/// `derived` holds the fields that `derive` made in the record the path starts
+/// at. After a `join one:true` that is the joined record, where the path starts
+/// at a side of `joined`.
+fn read_only(
+    path: &ast::Path,
+    derived: &HashSet<&str>,
+    joined: Option<&OneMatch<'_>>,
+) -> Option<String> {
+    let made = |field: &str| format!("`{field}` is a field `derive` made, which cannot be written");
+
+    let mut fields = leading_fields(path);
+    let first = fields.next()?;
+    if derived.contains(first) {
+        return Some(made(first));
+    }
+
+    let joined = joined?;
+    if *joined.right == *first {
+        return Some(format!(
+            "`{first}` is the right side of `join one:true`, which is read only"
+        ));
+    }
+    let field = fields
+        .next()
+        .filter(|field| joined.derived.contains(field))?;
+    (*joined.left == *first).then(|| made(&format!("{first}.{field}")))
+}
+
+/// The path each item of a `set`, `unset`, or `rename` writes, its name when
+/// it has one, else its value when that is a path.
+fn targets(kind: &StepKind) -> Vec<&ast::Path> {
     let (StepKind::Set(tuple) | StepKind::Unset(tuple) | StepKind::Rename(tuple)) = kind else {
         return Vec::new();
     };
@@ -2087,18 +2215,23 @@ fn targets(kind: &StepKind) -> Vec<&str> {
         .items
         .iter()
         .filter_map(|item| match (&item.name, &item.value.kind) {
-            (Some(name), _) => first_field(name),
-            (None, ExprKind::Path(path)) => first_field(path),
+            (Some(name), _) => Some(name),
+            (None, ExprKind::Path(path)) => Some(path),
             (None, _) => None,
         })
         .collect()
 }
 
-fn first_field(path: &ast::Path) -> Option<&str> {
-    match &path.segments.first()?.kind {
-        SegmentKind::Field(ident) => Some(&ident.name),
-        _ => None,
-    }
+/// The fields `path` starts with, the outer one first, past a `this`, which
+/// reads the record itself.
+fn leading_fields(path: &ast::Path) -> impl Iterator<Item = &str> {
+    path.segments
+        .iter()
+        .skip_while(|segment| segment.kind == SegmentKind::This)
+        .map_while(|segment| match &segment.kind {
+            SegmentKind::Field(ident) => Some(ident.name.as_str()),
+            _ => None,
+        })
 }
 
 /// The rows `take` skips and keeps, for a count or a range of rows counted
@@ -2246,6 +2379,30 @@ fn side_name(source: &Source) -> Option<Arc<str>> {
         SourceKind::Query(_) => return None,
     };
     (!name.is_empty()).then(|| Arc::from(name))
+}
+
+/// The name of `query`'s records as the left side of a `join`, `left` for a
+/// source that has none.
+fn left_side(query: &Query) -> Arc<str> {
+    query
+        .from
+        .as_ref()
+        .and_then(side_name)
+        .unwrap_or_else(|| Arc::from("left"))
+}
+
+/// The name of a `join`'s right side, `right` for a `source` that has none.
+fn right_side(source: &Source) -> Arc<str> {
+    side_name(source).unwrap_or_else(|| Arc::from("right"))
+}
+
+/// Whether a `join`'s `options` allow each left record one match, by the last
+/// `one` among them.
+fn one_match(options: &[Opt]) -> bool {
+    options
+        .iter()
+        .rfind(|option| option.name.name == "one")
+        .is_some_and(|option| matches!(option.value.kind, ExprKind::Lit(Lit::Bool(true))))
 }
 
 /// The key pairs of a join condition that is `==` between a path under the
@@ -3169,6 +3326,21 @@ mod tests {
                 "join r = sales (r.id == id)\nset {a = 1}",
                 &[Code::Arg, Code::Provenance],
             ),
+            ("join one:true r = sales (==qty)\nset {left.qty = 1}", &[]),
+            (
+                "join one:true r = sales (==qty)\nset {r.qty = 1}",
+                &[Code::Derived],
+            ),
+            (
+                "join one:true r = sales (==qty)\nset {qty = 1}",
+                &[Code::Arg],
+            ),
+            ("join one:true side:full r = sales (==qty)", &[Code::Arg]),
+            ("join one:yes r = sales (==qty)", &[Code::Arg]),
+            (
+                "join one:true r = sales (==qty)\nselect {qty}\nset {qty = 1}",
+                &[Code::Provenance],
+            ),
             ("distinct {qty}\nset {qty = 0}", &[Code::Provenance]),
             ("distinct\nset {qty = 0}", &[Code::Provenance]),
             (
@@ -3204,6 +3376,7 @@ mod tests {
             ("filter qty > 1\ninto out", &[]),
             ("filter a\ninsert {a = 1}", &[Code::InsertFilter]),
             ("derive {x = a}\nset {x = 1}", &[Code::Derived]),
+            ("derive {x = a}\nset {this.x = 1}", &[Code::Derived]),
             ("derive {x = a}\nunset {x}", &[Code::Derived]),
             ("sort a\ninsert {a = 1}", &[]),
             ("set {x = 1}", &[]),
@@ -3213,10 +3386,196 @@ mod tests {
     }
 
     #[test]
+    fn a_join_takes_one_and_the_side_it_goes_with() {
+        let join = |options: &str| refusals(&format!("join {options} r = sales (==qty)"));
+        let word = "E-arg: `one` takes `true` or `false`";
+        let side = "E-arg: `one:true` keeps each left record, so `side` takes only `left`";
+
+        assert_eq!(
+            [
+                "one:true",
+                "one:true side:left",
+                "one:false side:full",
+                "one:yes",
+                "one:1",
+                "one:true side:right",
+                "side:full one:true",
+            ]
+            .map(join),
+            [
+                vec![],
+                vec![],
+                vec![],
+                vec![word],
+                vec![word],
+                vec![side],
+                vec![side],
+            ],
+        );
+    }
+
+    /// A `join one:true` leaves its left record writable under the left side's
+    /// name, through each step that keeps the joined record in place. Its right
+    /// side is read only however a path starts, and a write names the side it
+    /// lands on.
+    #[test]
+    fn a_one_match_join_leaves_its_left_side_writable() {
+        let after = |steps: &str| refusals(&format!("join one:true r = sales (==qty)\n{steps}"));
+        let right = "E-derived: `r` is the right side of `join one:true`, which is read only";
+        let sided = |path: &str| {
+            vec![format!(
+                "E-arg: after `join`, `set` names the side it writes, such as `{path}`"
+            )]
+        };
+
+        assert_eq!(
+            [
+                after("set {left.qty = r.qty}"),
+                after("set {this.left.qty = 1, left.a.b = 2}"),
+                after("set {left = {qty = 1}}"),
+                after(
+                    "filter r.qty > 1\nsort {left.qty}\ntake 5\nderive {n = r.qty}\n\
+                     select !{left.rep}\nset many:true {left.qty = n}"
+                ),
+                after("unset {left.qty}"),
+                after("set {r.qty = 1}"),
+                after("set {this.r.qty = 1}"),
+                after("unset {r.qty}"),
+                refusals("join one:true (from sales) (==qty)\nset {right.qty = 1}"),
+                after("derive {r = 1}\nset {r = 2}"),
+                after("set {qty = 1}"),
+                after("set {this.qty = 1}"),
+                after("set {this = 1}"),
+            ],
+            [
+                vec![],
+                vec![],
+                vec![],
+                vec![],
+                vec![],
+                vec![right.to_string()],
+                vec![right.to_string()],
+                vec![right.to_string()],
+                vec![right.replace("`r`", "`right`")],
+                vec![
+                    "E-derived: `r` is a field `derive` made, which cannot be written".to_string()
+                ],
+                sided("left.qty"),
+                sided("left.qty"),
+                sided("left"),
+            ],
+        );
+
+        let spaced = planned(
+            "from \"my sales.csv\"\njoin one:true r = sales (==qty)\nset {qty = 1}",
+            &Shelf::new(&["sales", "my sales.csv"]),
+        );
+        assert_eq!(
+            spaced.err().map(|found| found[0].message.clone()),
+            Some(
+                "after `join`, `set` names the side it writes, such as ``my sales`.qty`"
+                    .to_string()
+            ),
+        );
+    }
+
+    /// A field that a `derive` before a `join one:true` made is read only under
+    /// the left side's name, as it is without the join. The joined record's own
+    /// fields are apart from the left side's, so one derived after the join
+    /// makes no field of that name read only in the left record.
+    #[test]
+    fn a_field_derived_before_a_one_match_join_stays_read_only() {
+        let join = "join one:true r = sales (==qty)";
+        let made = |field: &str| {
+            vec![format!(
+                "E-derived: `{field}` is a field `derive` made, which cannot be written"
+            )]
+        };
+
+        assert_eq!(
+            [
+                format!("derive {{x = 1}}\n{join}\nset {{left.x = 2}}"),
+                format!("from s = sales\nderive {{x = 1}}\n{join}\nunset {{this.s.x}}"),
+                format!("derive {{x = 1}}\n{join}\nset {{left.qty = 2, left.a.x = 3}}"),
+                format!("derive {{x = 1}}\n{join}\nset {{a.x = 2}}"),
+                format!("derive {{r = 1}}\n{join}\nset {{r.qty = 2}}"),
+                format!("{join}\nderive {{x = 1}}\nset {{left.x = 2}}"),
+            ]
+            .map(|text| refusals(&text)),
+            [
+                made("left.x"),
+                made("s.x"),
+                vec![],
+                vec![
+                    "E-arg: after `join`, `set` names the side it writes, such as `left.a.x`"
+                        .to_string()
+                ],
+                vec![
+                    "E-derived: `r` is the right side of `join one:true`, which is read only"
+                        .to_string()
+                ],
+                vec![],
+            ],
+        );
+    }
+
+    /// A step that ends the left side's name after a `join one:true`, or that
+    /// makes rows of many records, leaves a mutation nothing to write through.
+    #[test]
+    fn a_step_that_ends_the_left_side_name_ends_its_writes() {
+        let after = |steps: &str| refusals(&format!("join one:true r = sales (==qty)\n{steps}"));
+        let unnamed = |step: &str| {
+            vec![format!(
+                "E-provenance: `set` follows `{step}`, which leaves no side name of \
+                 `join one:true` to write through"
+            )]
+        };
+        let regrouped = |step: &str| {
+            vec![format!(
+                "E-provenance: `set` follows `{step}`, which leaves rows with no single origin \
+                 to write to"
+            )]
+        };
+
+        assert_eq!(
+            [
+                after("select {qty}\nset {qty = 1}"),
+                after("select {r}\nset {r = 1}"),
+                after("at left.items\nset {qty = 1}"),
+                after("flatten left.items\nset {left.qty = 1}"),
+                after("select {left}\njoin one:true s = sales (==qty)\nset {left.qty = 1}"),
+                after("join s = sales (==qty)\nset {left.qty = 1}"),
+                after("join one:true s = sales (==qty)\nset {left.qty = 1}"),
+                after("select {left}\ndistinct\nset {left = 1}"),
+                after("distinct\nset {r.qty = 1}"),
+                after("group {r} (take 1)\nset {r = 1}"),
+                refusals("join one:false r = sales (==qty)\nset {left.qty = 1}"),
+                refusals("join one:true one:false r = sales (==qty)\nset {left.qty = 1}"),
+                refusals("distinct\njoin one:true r = sales (==qty)\nset {r.qty = 1}"),
+            ],
+            [
+                unnamed("select"),
+                unnamed("select"),
+                unnamed("at"),
+                unnamed("flatten"),
+                unnamed("select"),
+                regrouped("join"),
+                regrouped("join"),
+                regrouped("distinct"),
+                regrouped("distinct"),
+                regrouped("group"),
+                regrouped("join"),
+                regrouped("join"),
+                regrouped("distinct"),
+            ],
+        );
+    }
+
+    #[test]
     fn set_takes_many_and_field_paths() {
         let path = "E-arg: `set` writes a field path, such as `set {status = \"paid\"}`";
         let lowered = |text: &str| match ops(text).as_slice() {
-            [Op::Set { fields, many }] => (
+            [.., Op::Set { fields, many }] => (
                 fields
                     .iter()
                     .map(|field| (field.path.join("."), field.text.to_string()))
@@ -3261,6 +3620,18 @@ mod tests {
                 ],
                 true
             )
+        );
+        assert_eq!(
+            lowered(
+                "from s = sales\njoin one:true r = sales (==qty)\n\
+                 set {s.qty = 1, this.s.a.b = 2, s = 3}"
+            )
+            .0,
+            [
+                field("qty", "s.qty"),
+                field("a.b", "this.s.a.b"),
+                field("", "s")
+            ],
         );
         assert_eq!(
             [
@@ -4008,10 +4379,11 @@ mod tests {
                 "group {qty} (take 1)",
                 "aggregate {n = count this}",
                 "join r = sales (==qty)",
+                "join one:true r = sales (==qty)",
                 "from (from sales | aggregate {n = count this})\ntake 1",
             ]
             .map(keeps),
-            [true, true, true, false, false, false, false, false],
+            [true, true, true, false, false, false, false, false, false],
         );
     }
 }

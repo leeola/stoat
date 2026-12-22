@@ -45,7 +45,8 @@ type GroupKey = Vec<Option<Value>>;
 type Ledger = Rc<RefCell<Vec<(Span, Notes)>>>;
 
 /// The first failure of a run, a statement that did not read, a decimal that
-/// met a float, or the failure of a query after `in`, which ends the run.
+/// met a float, a second match of a `join one:true`, or the failure of a query
+/// after `in`, which ends the run.
 type Fault = Rc<RefCell<Option<Diagnostic>>>;
 
 /// What the run handed a SQL engine, which the statement of the plan's own
@@ -359,11 +360,15 @@ impl StepNotes {
             self.fault.borrow_mut().get_or_insert(failure);
         }
         if self.row.take_mixed() {
-            let step = self.all.borrow()[self.step].0;
-            self.fault
-                .borrow_mut()
-                .get_or_insert_with(|| eval::number_mix(step));
+            self.refuse(eval::number_mix);
         }
+    }
+
+    /// Ends the run with what `failure` gives for the step's span, unless an
+    /// earlier failure ends it.
+    fn refuse(&self, failure: impl FnOnce(Span) -> Diagnostic) {
+        let step = self.all.borrow()[self.step].0;
+        self.fault.borrow_mut().get_or_insert_with(|| failure(step));
     }
 
     /// Ends a row that a filter could not judge, counting it once under the
@@ -399,6 +404,9 @@ struct JoinState<'a> {
     unmatched: Vec<Row>,
     names: (&'a Arc<str>, &'a Arc<str>),
     side: JoinSide,
+    /// Whether a left row matches at most one right row, which keeps its
+    /// origin.
+    one: bool,
     on: &'a JoinCond,
     notes: StepNotes,
 }
@@ -422,6 +430,8 @@ impl JoinState<'_> {
     }
 
     /// The pairs `row` makes with the right rows, in the right side's order.
+    ///
+    /// A one-match join gives the first alone, and a second one ends the run.
     fn probe(&mut self, row: Row) -> Vec<Row> {
         self.read_right();
         let mut pairs = Vec::new();
@@ -433,12 +443,13 @@ impl JoinState<'_> {
                     .unwrap_or_default();
                 for at in ats {
                     self.matched[at] = true;
-                    pairs.push(pair(self.names, Some(&row), Some(&self.rights[at])));
+                    let right = Some(&self.rights[at]);
+                    pairs.push(pair(self.names, Some(&row), right, self.one));
                 }
             },
             JoinCond::Expr(cond) => {
                 for (at, right) in self.rights.iter().enumerate() {
-                    let joined = pair(self.names, Some(&row), Some(right));
+                    let joined = pair(self.names, Some(&row), Some(right), self.one);
                     let truth = eval::pair_truth(cond, &joined, (&row, right), &mut self.notes.row);
                     self.notes.count_row();
                     if matches!(truth, Truth::True) {
@@ -449,10 +460,30 @@ impl JoinState<'_> {
             },
         }
 
+        if self.one && pairs.len() > 1 {
+            pairs.truncate(1);
+            self.refuse_match(&row);
+        }
         if pairs.is_empty() && matches!(self.side, JoinSide::Left | JoinSide::Full) {
             self.unmatched.push(row);
         }
         pairs
+    }
+
+    /// Ends the run for `row`, a left row of a one-match join that matches a
+    /// second right row.
+    fn refuse_match(&self, row: &Row) {
+        self.notes.refuse(|step| {
+            let record = match &row.origin {
+                Some(origin) => format!("the record at `{}`", origin.path()),
+                None => "a record".to_string(),
+            };
+            let message = format!(
+                "{record} matches more than one record of `{}`, and `one:true` allows one",
+                self.names.1
+            );
+            Diagnostic::new(Code::JoinMany, step, message)
+        });
     }
 
     /// The rows that matched nothing that the join keeps, the left ones and
@@ -461,7 +492,7 @@ impl JoinState<'_> {
         self.read_right();
         let mut rest: Vec<Row> = mem::take(&mut self.unmatched)
             .iter()
-            .map(|row| pair(self.names, Some(row), None))
+            .map(|row| pair(self.names, Some(row), None, self.one))
             .collect();
         if matches!(self.side, JoinSide::Right | JoinSide::Full) {
             rest.extend(
@@ -469,7 +500,7 @@ impl JoinState<'_> {
                     .iter()
                     .zip(&self.matched)
                     .filter(|(_, matched)| !**matched)
-                    .map(|(row, _)| pair(self.names, None, Some(row))),
+                    .map(|(row, _)| pair(self.names, None, Some(row), self.one)),
             );
         }
         rest
@@ -491,7 +522,9 @@ impl JoinState<'_> {
 /// batch it failed in.
 ///
 /// A decimal that meets a float in arithmetic ends the stream the same way,
-/// with an error of [`Code::NumberMix`] at the step where they met.
+/// with an error of [`Code::NumberMix`] at the step where they met. So does a
+/// left record that a `join one:true` matches twice, with an error of
+/// [`Code::JoinMany`] at the join.
 ///
 /// A query after `in` runs whole at the first value tested against it, and one
 /// that fails ends the stream with its own error. The values it gives serve
@@ -908,10 +941,11 @@ fn stage<'a>(rows: Rows<'a>, op: &'a Op, mut notes: StepNotes) -> Rows<'a> {
             left,
             right_name,
             side,
+            one,
             on,
         } => {
             let right = source_rows(right, &Rc::new(Cell::new(0)), &notes.all, &notes.fault);
-            joined(rows, right, (left, right_name), *side, on, notes)
+            joined(rows, right, (left, right_name), *side, *one, on, notes)
         },
         // A run's last step alone may be an `into`, and the rows that reach it
         // are the rows its write would put in the table.
@@ -1126,12 +1160,14 @@ fn without(value: &Value, path: &[Arc<str>]) -> Value {
 /// matches, reading `right` whole on its first pull and `left` as pulled.
 ///
 /// The rows that matched nothing follow the pairs when `side` keeps them, the
-/// left ones first.
+/// left ones first. With `one`, a row of `left` that matches twice ends the
+/// run.
 fn joined<'a>(
     left: Rows<'a>,
     right: Rows<'a>,
     names: (&'a Arc<str>, &'a Arc<str>),
     side: JoinSide,
+    one: bool,
     on: &'a JoinCond,
     notes: StepNotes,
 ) -> Rows<'a> {
@@ -1143,6 +1179,7 @@ fn joined<'a>(
         unmatched: Vec::new(),
         names,
         side,
+        one,
         on,
         notes,
     }));
@@ -1173,15 +1210,19 @@ fn key_of<'e>(
 }
 
 /// The joined row of a `left` and a `right` row, each under its side's name,
-/// and one left out when it is absent, with no origin.
-fn pair(names: (&Arc<str>, &Arc<str>), left: Option<&Row>, right: Option<&Row>) -> Row {
+/// and one left out when it is absent.
+///
+/// The row of a join of `one` match has the origin of its `left` row, so a
+/// mutation can write that record. Any other has none, and no joined row has a
+/// parent.
+fn pair(names: (&Arc<str>, &Arc<str>), left: Option<&Row>, right: Option<&Row>, one: bool) -> Row {
     let fields = [(names.0, left), (names.1, right)]
         .into_iter()
         .filter_map(|(name, row)| Some((Arc::clone(name), row?.value.clone())))
         .collect();
     Row {
         value: record(fields),
-        origin: None,
+        origin: left.filter(|_| one).and_then(|row| row.origin.clone()),
         depth: None,
         parent: None,
     }
@@ -1430,6 +1471,9 @@ mod tests {
     /// The refunds of two of [`ORDERS`], and one that holds no order's id.
     const REFUNDS: &str = r#"[{"order_id": 10242}, {"order_id": 10243}, {"order_id": null}]"#;
 
+    /// The rate of each customer tier of [`ORDERS`].
+    const TIERS: &str = r#"[{"tier": "gold", "rate": 1}, {"tier": "silver", "rate": 3}]"#;
+
     /// A catalog of documents by the name or the path a source writes, the
     /// first one implied.
     struct Docs(Vec<(&'static str, Arc<Doc>)>);
@@ -1468,6 +1512,14 @@ mod tests {
         Docs(vec![
             ("orders", json_doc(ORDERS)),
             ("refunds.json", json_doc(REFUNDS)),
+        ])
+    }
+
+    /// [`ORDERS`] as `orders` and the JSON text `tiers` as `tiers`.
+    fn orders_and_tiers(tiers: &str) -> Docs {
+        Docs(vec![
+            ("orders", json_doc(ORDERS)),
+            ("tiers", json_doc(tiers)),
         ])
     }
 
@@ -3039,6 +3091,140 @@ mod tests {
                 pairs.to_vec(),
                 [&pairs[..], &left, &right].concat(),
             ],
+        );
+    }
+
+    /// A `set` after a one-match join writes the left records with what either
+    /// side holds, a record that `side:left` keeps with no match included.
+    #[test]
+    fn a_one_match_join_writes_its_left_side() {
+        let written = |steps: &str| {
+            let text = format!("from o = orders\njoin one:true {steps}");
+            let (_, summary) = ran_in(&text, &orders_and_tiers(TIERS));
+            applied(ORDERS, &summary.write.expect("the set writes"))
+        };
+
+        assert_eq!(
+            [
+                written(
+                    "t = tiers (t.tier == o.customer.tier)\n\
+                     filter t.rate == 1\n\
+                     set many:true {o.coupon = \"GOLD\"}"
+                ),
+                written(
+                    "side:left t = tiers (t.tier == o.customer.tier && t.rate > 1)\n\
+                     set many:true {o.status = t.rate ?? \"open\"}"
+                ),
+            ],
+            [
+                ORDERS
+                    .replace("\"coupon\": \"ERM10\"", "\"coupon\": \"GOLD\"")
+                    .replace("\"coupon\": null", "\"coupon\": \"GOLD\""),
+                ORDERS
+                    .replace("\"status\": \"paid\"", "\"status\": \"open\"")
+                    .replace("\"status\": \"refunded\"", "\"status\": 3"),
+            ],
+        );
+    }
+
+    /// Each row of a one-match join has the origin of its left record, one that
+    /// matched nothing included, and a row of any other join has none.
+    #[test]
+    fn a_one_match_join_keeps_the_left_origin() {
+        let origins = |options: &str| -> Vec<Option<String>> {
+            let text = format!(
+                "from o = orders \
+                 | join {options} t = tiers (t.tier == o.customer.tier && t.rate == 1)"
+            );
+            ran_in(&text, &orders_and_tiers(TIERS))
+                .0
+                .iter()
+                .map(|row| row.origin.as_ref().map(|origin| origin.path()))
+                .collect()
+        };
+        let at = |index: usize| Some(format!("$[{index}]"));
+
+        assert_eq!(
+            [
+                "one:true",
+                "one:true side:left",
+                "one:false side:left",
+                "side:left"
+            ]
+            .map(origins),
+            [
+                vec![at(0), at(2)],
+                vec![at(0), at(2), at(1)],
+                vec![None; 3],
+                vec![None; 3],
+            ],
+        );
+    }
+
+    /// A left record that matches a second right record ends the run at the
+    /// step of its one-match join, whether the condition is keys or an
+    /// expression, unless an earlier failure ends it first.
+    #[test]
+    fn a_second_match_ends_a_one_match_join() {
+        const GOLDS: &str = r#"[{"tier": "gold", "rate": 1}, {"tier": "gold", "rate": 2}]"#;
+        const SILVERS: &str = r#"[{"tier": "gold"}, {"tier": "silver"}, {"tier": "silver"}]"#;
+        let ended = |from: &str, join: &str, tiers: &str| {
+            let text = format!("from {from}\n{join}\nfilter true");
+            match events_in(&text, &orders_and_tiers(tiers)).pop() {
+                Some(Event::Error(error)) => {
+                    assert_eq!(&text[error.span.range()], join);
+                    (error.code, error.message)
+                },
+                other => panic!("{text:?} ends with {other:?}"),
+            }
+        };
+        let many = |record: &str| {
+            let message =
+                format!("{record} matches more than one record of `t`, and `one:true` allows one");
+            (Code::JoinMany, message)
+        };
+
+        assert_eq!(
+            [
+                ended(
+                    "o = orders",
+                    "join one:true t = tiers (t.tier == o.customer.tier)",
+                    GOLDS
+                ),
+                ended(
+                    "o = orders",
+                    "join one:true side:left t = tiers (t.tier == o.customer.tier && true)",
+                    SILVERS
+                ),
+                ended(
+                    "o = (from orders | distinct {tier = customer.tier})",
+                    "join one:true t = tiers (==tier)",
+                    GOLDS
+                ),
+                ended(
+                    "o = orders",
+                    "join one:true t = tiers (o.total * 1e0 > 0 || true)",
+                    GOLDS
+                ),
+            ],
+            [
+                many("the record at `$[0]`"),
+                many("the record at `$[1]`"),
+                many("a record"),
+                (
+                    Code::NumberMix,
+                    "a decimal and a float do not mix \u{b7} cast one side with as decimal or \
+                     as float"
+                        .to_string()
+                ),
+            ],
+        );
+
+        let taken = "from o = orders\njoin one:true t = tiers (t.tier == o.customer.tier)\ntake 1";
+        assert_eq!(
+            ran_in(taken, &orders_and_tiers(SILVERS)).0.len(),
+            1,
+            "a record that the run never reads should end nothing"
         );
     }
 

@@ -149,12 +149,20 @@ pub const STEPS: &[StepDoc] = &[
         keyword: "join",
         usage: "join r = reps (rep == r.id)",
         summary: "one record per matching pair, each side under its alias",
-        options: &[OptionDoc {
-            name: "side",
-            usage: "side:left",
-            values: &["left", "right", "full"],
-            summary: "keeps the unmatched records of that side",
-        }],
+        options: &[
+            OptionDoc {
+                name: "side",
+                usage: "side:left",
+                values: &["left", "right", "full"],
+                summary: "keeps the unmatched records of that side",
+            },
+            OptionDoc {
+                name: "one",
+                usage: "one:true",
+                values: &["true", "false"],
+                summary: "allows one match per left record, which keeps the left record writable",
+            },
+        ],
     },
     StepDoc {
         keyword: "set",

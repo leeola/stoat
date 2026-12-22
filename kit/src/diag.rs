@@ -38,10 +38,13 @@ pub enum Code {
     /// record.
     Conflict,
     /// `E-provenance`: a mutation follows `distinct`, `group`, `aggregate`, or
-    /// `join`.
+    /// a `join` without `one:true`, or a step that ends the left side's name
+    /// of a `join one:true`.
     Provenance,
-    /// `E-derived`: a write targets a field that `derive` made, or one that
-    /// `@parent` reads.
+    /// `E-join-many`: a record that `join one:true` matched more than once.
+    JoinMany,
+    /// `E-derived`: a write targets a field that `derive` made, one that
+    /// `@parent` reads, or the right side of a `join one:true`.
     Derived,
     /// `E-shape`: a table would lose its uniform columns, through a filtered
     /// `unset` or `rename`, or an `insert` with an unknown column.
@@ -116,6 +119,7 @@ impl Code {
             Code::Stale => "E-stale",
             Code::Conflict => "E-conflict",
             Code::Provenance => "E-provenance",
+            Code::JoinMany => "E-join-many",
             Code::Derived => "E-derived",
             Code::Shape => "E-shape",
             Code::Type => "E-type",
