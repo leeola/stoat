@@ -48,6 +48,15 @@ pub trait Relation: Send + Sync {
     fn sql(&self) -> Option<&dyn SqlRelation> {
         None
     }
+
+    /// Whether the rows come in an order the relation defines, as a file's
+    /// records come in the file's order.
+    ///
+    /// The rows of a SQL engine's table come in no defined order, so a `take`
+    /// of them may keep others in the next run.
+    fn ordered(&self) -> bool {
+        self.sql().is_none()
+    }
 }
 
 /// A relation that a SQL engine holds, which reads its rows by running a
@@ -273,7 +282,10 @@ impl Catalog for EmptyCatalog {
 mod tests {
     use super::{Catalog, DocRelation, EmptyCatalog, Relation, SourceName};
     use crate::{
-        doc::csv::{self, CsvOptions},
+        doc::{
+            csv::{self, CsvOptions},
+            json::{self, Dialect},
+        },
         value::Value,
     };
     use std::sync::Arc;
@@ -303,6 +315,15 @@ mod tests {
                     (Some(Value::Int(4)), Some("$[1]".to_string())),
                 ],
             ),
+        );
+    }
+
+    #[test]
+    fn a_document_is_ordered() {
+        let doc = json::read("orders.json", Arc::from("[{\"id\": 1}]"), Dialect::Json);
+        assert!(
+            DocRelation(doc).ordered(),
+            "a file should order its records"
         );
     }
 

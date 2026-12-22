@@ -43,6 +43,9 @@ pub enum Code {
     Provenance,
     /// `E-join-many`: a record that `join one:true` matched more than once.
     JoinMany,
+    /// `E-unordered-take`: a `take` before a mutation, over rows in no defined
+    /// order.
+    UnorderedTake,
     /// `E-derived`: a write targets a field that `derive` made, one that
     /// `@parent` reads, or the right side of a `join one:true`.
     Derived,
@@ -120,6 +123,7 @@ impl Code {
             Code::Conflict => "E-conflict",
             Code::Provenance => "E-provenance",
             Code::JoinMany => "E-join-many",
+            Code::UnorderedTake => "E-unordered-take",
             Code::Derived => "E-derived",
             Code::Shape => "E-shape",
             Code::Type => "E-type",

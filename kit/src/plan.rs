@@ -46,6 +46,8 @@ pub struct Plan {
     /// The status line shows what each name became. A plan nested in another
     /// leaves this empty, since the outermost plan lists all.
     pub resolved: Vec<(String, String)>,
+    /// The order the plan's rows stand in, for the query around it.
+    pub(crate) order: RowOrder,
 }
 
 /// Where a plan's rows come from.
@@ -56,6 +58,17 @@ pub enum PlanSource {
     /// A query that runs first and feeds its rows to the plan's steps, a
     /// `let` binding's or one in parentheses.
     Plan(Box<Plan>),
+}
+
+impl PlanSource {
+    /// The order the source's rows stand in.
+    fn order(&self) -> RowOrder {
+        match self {
+            PlanSource::Plan(plan) => plan.order,
+            PlanSource::Relation(relation) if relation.ordered() => RowOrder::Defined,
+            PlanSource::Relation(_) => RowOrder::Undefined,
+        }
+    }
 }
 
 /// Writes a relation by its name and a nested query by its steps.
@@ -134,6 +147,36 @@ impl Plan {
             PlanSource::Plan(inner) => inner.regrouping(),
             PlanSource::Relation(_) => None,
         })
+    }
+}
+
+/// Whether anything defines the order a query's rows stand in.
+///
+/// A `take` keeps the rows that stand first. Where nothing defines which those
+/// are, another run may keep others, so a mutation after it would write records
+/// that the query does not determine.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum RowOrder {
+    /// The source or a `sort` orders the rows.
+    Defined,
+    /// Nothing orders the rows, as nothing orders those of a SQL table.
+    Undefined,
+    /// A `take` cut rows that nothing ordered, the query's own or those of a
+    /// query it reads. A `sort` after the cut does not mend it.
+    Cut,
+}
+
+impl RowOrder {
+    /// The order of these rows once a step has read others of the order
+    /// `nested`, such as a join's right side.
+    ///
+    /// Only a cut of the others reaches these rows, since it decides what they
+    /// hold or which of them are left.
+    fn with_nested(self, nested: RowOrder) -> RowOrder {
+        match nested {
+            RowOrder::Cut => RowOrder::Cut,
+            RowOrder::Defined | RowOrder::Undefined => self,
+        }
     }
 }
 
@@ -570,6 +613,8 @@ struct Lowerer<'c> {
     /// The side names of the join whose records the steps read, until a step
     /// gives the records a new shape.
     sides: Option<(Arc<str>, Arc<str>)>,
+    /// The order of the rows that reach the next step.
+    order: RowOrder,
     diagnostics: Vec<Diagnostic>,
 }
 
@@ -629,6 +674,7 @@ pub fn plan(query: &Query, catalog: &dyn Catalog) -> Result<Plan, Vec<Diagnostic
         resolved: Vec::new(),
         records: Arc::from("left"),
         sides: None,
+        order: RowOrder::Defined,
         diagnostics: Vec::new(),
     };
     let plan = lowerer.query(query);
@@ -668,26 +714,63 @@ impl Lowerer<'_> {
             mem::replace(&mut self.alias, alias),
             mem::replace(&mut self.records, records),
             self.sides.take(),
+            self.order,
         );
         let source = self.source(query);
-        let steps = query
-            .steps
-            .iter()
-            .filter_map(|step| self.step(step))
-            .collect();
+        self.order = source.as_ref().map_or(RowOrder::Defined, PlanSource::order);
+        let steps = self.steps(&query.steps);
         let source_regrouping = match &source {
             Some(PlanSource::Plan(inner)) => inner.regrouping(),
             _ => None,
         };
         check_order(query, source_regrouping, &mut self.diagnostics);
-        (self.alias, self.records, self.sides) = outer;
+        let order = self.order;
+        (self.alias, self.records, self.sides, self.order) = outer;
         self.lets.truncate(scope);
 
         Some(Plan {
             source: source?,
             steps,
             resolved: Vec::new(),
+            order,
         })
+    }
+
+    /// The plan steps of `steps`, following the order of the rows through them.
+    fn steps(&mut self, steps: &[Step]) -> Vec<PlanStep> {
+        let mut lowered = Vec::new();
+        for step in steps {
+            lowered.extend(self.step(step));
+            self.follow_order(step);
+        }
+        lowered
+    }
+
+    /// Notes what `step`, already lowered, does to the order of the rows, and
+    /// reports a mutation of rows that a `take` cut in no defined order.
+    fn follow_order(&mut self, step: &Step) {
+        match &step.kind {
+            StepKind::Sort(_) if self.order == RowOrder::Undefined => {
+                self.order = RowOrder::Defined;
+            },
+            // FIXME: A tie among the sort keys at the cut is not refused, which
+            // the spec makes E-unordered-take. Only a run can see the tie.
+            StepKind::Take(_) if self.order == RowOrder::Undefined => {
+                self.order = RowOrder::Cut;
+            },
+            kind if self.order == RowOrder::Cut && is_mutation(kind) => {
+                let keyword = kind.keyword().unwrap_or_default();
+                self.error(
+                    Code::UnorderedTake,
+                    step.span,
+                    format!(
+                        "`{keyword}` follows a `take` of rows in no defined order, so `sort` \
+                         them before the `take`"
+                    ),
+                );
+            },
+            _ => {},
+        }
     }
 
     /// Where the query reads from, the source of its `from` or the one the
@@ -999,6 +1082,9 @@ impl Lowerer<'_> {
         }
 
         let right = self.named_source(source);
+        if let Some(right) = &right {
+            self.order = self.order.with_nested(right.order());
+        }
         let on = self.join_cond(on, &left, &right_name);
         self.alias = None;
         self.sides = Some((Arc::clone(&left), Arc::clone(&right_name)));
@@ -1283,6 +1369,9 @@ impl Lowerer<'_> {
 
     /// The steps of a `group`, which run over each group's records, so its
     /// query takes no `from` and no `let`.
+    ///
+    /// A group's records stand in the order of the rows before the step. A
+    /// `sort` among the steps orders them alone, and not the groups.
     fn group_steps(&mut self, query: &Query) -> Vec<PlanStep> {
         self.refuse_sinks(query, "a `group`");
         for binding in &query.lets {
@@ -1300,11 +1389,10 @@ impl Lowerer<'_> {
             );
         }
 
-        let steps = query
-            .steps
-            .iter()
-            .filter_map(|step| self.step(step))
-            .collect();
+        let rows = self.order;
+        let steps = self.steps(&query.steps);
+        self.order = rows.with_nested(self.order);
+
         check_order(query, None, &mut self.diagnostics);
         steps
     }
@@ -1852,6 +1940,7 @@ impl Lowerer<'_> {
         let Some(plan) = plan else {
             return Expr::Const(Value::Null);
         };
+        self.order = self.order.with_nested(plan.order);
 
         // A `derive` over a column of its name lists the name twice.
         let mut fields = plan.fields(&plan.relation().columns());
@@ -1961,6 +2050,7 @@ pub(crate) fn lower_text(text: &str) -> Expr {
         resolved: Vec::new(),
         records: Arc::from("left"),
         sides: None,
+        order: RowOrder::Defined,
         diagnostics: Vec::new(),
     };
     let expr = lowerer.expr(&parse.node);
@@ -2744,7 +2834,7 @@ mod tests {
         },
         edit::TextEdit,
         eval,
-        source::{Catalog, DocRelation, Relation, SourceError, SourceName, SourceOption},
+        source::{Catalog, DocRelation, Relation, Row, SourceError, SourceName, SourceOption},
         span::Span,
         syntax::{
             ast::{BinaryOp, ExprKind, MetaField, StepKind},
@@ -2820,13 +2910,61 @@ mod tests {
         Shelf::new(&["grid", "sales", "sales.csv", "crm.orders", "shop.orders"])
     }
 
+    /// A relation whose rows stand in no defined order, as a SQL table's do.
+    struct Unordered;
+
+    impl Relation for Unordered {
+        fn name(&self) -> &str {
+            "t"
+        }
+
+        fn count(&self) -> Option<u64> {
+            None
+        }
+
+        fn scan(self: Arc<Self>) -> Box<dyn Iterator<Item = Row> + Send> {
+            Box::new(iter::empty())
+        }
+
+        fn ordered(&self) -> bool {
+            false
+        }
+    }
+
+    /// A catalog that answers [`Unordered`] as `t` and for a query with no
+    /// `from`, and every other source as [`shelf`] does.
+    struct TableBesideShelf;
+
+    impl Catalog for TableBesideShelf {
+        fn implied(&self) -> Option<Arc<dyn Relation>> {
+            Some(Arc::new(Unordered))
+        }
+
+        fn resolve(
+            &self,
+            source: SourceName<'_>,
+            options: &[SourceOption],
+        ) -> Result<Arc<dyn Relation>, SourceError> {
+            match source {
+                SourceName::Name([name]) if name == "t" => Ok(Arc::new(Unordered)),
+                _ => shelf().resolve(source, options),
+            }
+        }
+    }
+
     fn planned(text: &str, catalog: &dyn Catalog) -> Result<Plan, Vec<Diagnostic>> {
         plan(&parse(text).node, catalog)
     }
 
     /// The codes of the diagnostics that refuse `text`, empty when it plans.
     fn codes(text: &str) -> Vec<Code> {
-        planned(text, &shelf())
+        codes_in(text, &shelf())
+    }
+
+    /// The codes of the diagnostics that refuse `text` over the sources of
+    /// `catalog`, empty when it plans.
+    fn codes_in(text: &str, catalog: &dyn Catalog) -> Vec<Code> {
+        planned(text, catalog)
             .err()
             .map_or_else(Vec::new, |diagnostics| {
                 diagnostics
@@ -3392,6 +3530,81 @@ mod tests {
         ] {
             assert_eq!(codes(text), expected, "{text:?}");
         }
+    }
+
+    #[test]
+    fn a_take_before_a_mutation_needs_an_order() {
+        let refused = &[Code::UnorderedTake][..];
+        for (text, expected) in [
+            ("take 5\nset {qty = 1}", refused),
+            ("take 5\ndelete", refused),
+            ("take 5\nsort {qty}\nset {qty = 1}", refused),
+            ("sort {qty}\ntake 5\nset {qty = 1}", &[]),
+            ("take 5", &[]),
+            ("group {qty} (take 1)", &[]),
+            ("from sales\ntake 5\nset {qty = 1}", &[]),
+            ("from (from t)\ntake 1\nset {qty = 1}", refused),
+            ("from (from t | sort {qty})\ntake 1\nset {qty = 1}", &[]),
+            ("from (from t | take 1)\nset {qty = 1}", refused),
+            ("from (from t | sort {qty} | take 1)\nset {qty = 1}", &[]),
+            (
+                "let top = (from t | take 1)\nfrom top\nset {qty = 1}",
+                refused,
+            ),
+            (
+                "let top = (from t | take 1)\nfrom sales\nset {qty = 1}",
+                &[],
+            ),
+        ] {
+            assert_eq!(codes_in(text, &TableBesideShelf), expected, "{text:?}");
+        }
+
+        assert_eq!(
+            planned("take 5\nset {qty = 1}", &TableBesideShelf).err(),
+            Some(vec![Diagnostic::new(
+                Code::UnorderedTake,
+                Span::new(7, 20),
+                "`set` follows a `take` of rows in no defined order, so `sort` them before the \
+                 `take`",
+            )]),
+        );
+    }
+
+    /// The other side of a join and the query after an `in` decide what a
+    /// mutation writes, and to which records, as its own source does.
+    #[test]
+    fn a_take_in_a_query_a_mutation_reads_needs_an_order() {
+        let refused = &[Code::UnorderedTake][..];
+        for (source, expected) in [
+            ("(from t | take 1)", refused),
+            ("(from (from t | take 1) | sort {qty})", refused),
+            ("(from t | group {qty} (take 1))", refused),
+            (
+                "(from t | group {qty} (sort {id} | take 1) | take 1)",
+                refused,
+            ),
+            ("(from t | group {qty} (sort {id} | take 1))", &[]),
+            ("(from t | sort {qty} | take 1)", &[]),
+            ("(from sales | take 1)", &[]),
+            ("t", &[]),
+        ] {
+            for text in [
+                format!("from s = sales\njoin one:true r = {source} (==qty)\nset {{s.qty = 1}}"),
+                format!("from sales\nfilter qty in (from {source} | select {{qty}})\ndelete"),
+                format!("from sales\nset {{seen = qty in (from {source} | select {{qty}})}}"),
+            ] {
+                assert_eq!(codes_in(&text, &TableBesideShelf), expected, "{text:?}");
+            }
+        }
+
+        assert_eq!(
+            codes_in(
+                "from s = sales\njoin one:true r = (from t) (==qty)\ntake 1\nset {s.qty = 1}",
+                &TableBesideShelf,
+            ),
+            [],
+            "a join should leave the left records in their order"
+        );
     }
 
     #[test]

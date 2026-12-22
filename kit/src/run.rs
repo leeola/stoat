@@ -1451,7 +1451,7 @@ mod tests {
         edit::{self, TextEdit},
         fixtures::{CI, ORDERS, OneDoc, REPS, SALES},
         mutate::{Write, WriteSet},
-        plan::{self, IntoMode, Op, Plan, PlanSource, PlanStep, Sink, TableName},
+        plan::{self, IntoMode, Op, Plan, PlanSource, PlanStep, RowOrder, Sink, TableName},
         source::{
             Catalog, DocRelation, Relation, Row, SourceError, SourceName, SourceOption, SqlColumn,
             SqlError, SqlRelation, SqlResult, SqlTable, SqlType,
@@ -1856,6 +1856,7 @@ mod tests {
             source: PlanSource::Relation(Arc::new(Unread)),
             steps,
             resolved: vec![],
+            order: RowOrder::Defined,
         }
     }
 
@@ -1865,6 +1866,7 @@ mod tests {
             source: PlanSource::Plan(Box::new(inner)),
             steps,
             resolved: vec![],
+            order: RowOrder::Defined,
         }
     }
 
@@ -4439,6 +4441,29 @@ mod tests {
 
     /// `take 2..3` asks the engine for the second and third rows. A second
     /// `take` runs here over the rows the first one's statement gave.
+    #[test]
+    fn a_take_over_a_sql_table_needs_a_sort_before_a_mutation() {
+        let t: Arc<dyn Relation> = canned(two_rows());
+        let catalog = Named(vec![("t", t)]);
+        let codes = |text: &str| -> Vec<Code> {
+            plan::plan(&parser::parse(text).node, &catalog)
+                .err()
+                .into_iter()
+                .flatten()
+                .map(|diagnostic| diagnostic.code)
+                .collect()
+        };
+
+        assert_eq!(
+            [
+                "take 1\nset {name = \"x\"}",
+                "sort {id}\ntake 1\nset {name = \"x\"}",
+            ]
+            .map(codes),
+            [vec![Code::UnorderedTake], vec![]],
+        );
+    }
+
     #[test]
     fn take_compiles_to_limit_and_offset() {
         let ranged = format!("{READ_T} LIMIT 2 OFFSET 1");
