@@ -3232,9 +3232,9 @@ mod tests {
         );
     }
 
-    /// The ermine theme draws a table's chips and Capability Strip in the Tables
+    /// The ermine theme draws a table's chips and Capability Strip in the
     /// boards' colors: amber filters, blue sorts, cyan scopes and lit entries,
-    /// gray steps, a green Sink Chip for a write that waits, and struck entries
+    /// purple steps, a green Sink Chip for a write that waits, and struck entries
     /// in the disabled gray. Its row count reads in its gray between rules in
     /// its hairline color. default_dark draws every chip and lit entry in its
     /// dim text on its subtle surface, and its count in its muted text between
@@ -3272,7 +3272,7 @@ mod tests {
                     Some((Some(rgb(0xe8bd6a)), Some(rgb(0x29251b)), none)),
                     Some((Some(rgb(0x7fb0ff)), Some(rgb(0x1d2433)), none)),
                     Some((Some(rgb(0x6cc7d6)), Some(rgb(0x1b2a2d)), none)),
-                    Some((Some(rgb(0xa3a9b5)), Some(rgb(0x252830)), none)),
+                    Some((Some(rgb(0xc59af0)), Some(rgb(0x22202b)), none)),
                     Some((Some(rgb(0x8fd18a)), Some(rgb(0x18241b)), none)),
                     Some((Some(rgb(0x8fd18a)), Some(rgb(0x18241b)), none)),
                     Some((Some(rgb(0x5b616d)), None, none)),

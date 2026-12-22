@@ -121,9 +121,9 @@ const SORT_CHIP: [[u8; 3]; 2] = [[0x1d, 0x24, 0x33], [0x7f, 0xb0, 0xff]];
 
 /// ermine_night's box then label of a Sink Chip whose write waits to be
 /// applied, the board's green over its `tint_ours`, and of any other step's
-/// chip, its gray over its overlay.
+/// chip, its purple over its `tint_step`.
 const SINK_CHIP: [[u8; 3]; 2] = [[0x18, 0x24, 0x1b], [0x8f, 0xd1, 0x8a]];
-const STEP_CHIP: [[u8; 3]; 2] = [[0x25, 0x28, 0x30], [0xa3, 0xa9, 0xb5]];
+const STEP_CHIP: [[u8; 3]; 2] = [[0x22, 0x20, 0x2b], [0xc5, 0x9a, 0xf0]];
 
 /// ermine_night's box then word of a Capability Strip entry the table can do,
 /// and the word of one it cannot, the disabled gray.

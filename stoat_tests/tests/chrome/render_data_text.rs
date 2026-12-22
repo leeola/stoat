@@ -291,8 +291,9 @@ const FILTER_CHIP: [[u8; 3]; 2] = [[0x29, 0x25, 0x1b], [0xe8, 0xbd, 0x6a]];
 const SORT_CHIP: [[u8; 3]; 2] = [[0x1d, 0x24, 0x33], [0x7f, 0xb0, 0xff]];
 const SET_CHIP: [[u8; 3]; 2] = [[0x18, 0x24, 0x1b], [0x8f, 0xd1, 0x8a]];
 
-/// ermine_night's Step Chip foreground, which a group's chip label draws in.
-const STEP_INK: [u8; 3] = [0xa3, 0xa9, 0xb5];
+/// ermine_night's Step Chip background then foreground, the boards' `#22202b`
+/// and `#c59af0`.
+const STEP_CHIP: [[u8; 3]; 2] = [[0x22, 0x20, 0x2b], [0xc5, 0x9a, 0xf0]];
 
 /// A row's gutter runs, each as the sixteenths it spans at the harness's
 /// full-cell type, its text, and its color, then its bars, each as its x,
@@ -2783,7 +2784,7 @@ fn a_grouped_result_says_it_has_no_source_records() {
         (at, text.to_string(), color)
     });
     let chip = [
-        (col(16), "group {status} (take 1)".to_string(), STEP_INK),
+        (col(16), "group {status} (take 1)".to_string(), STEP_CHIP[1]),
         (col(229), "\u{d7}".to_string(), MUTED),
     ];
 
