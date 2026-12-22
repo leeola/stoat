@@ -19,8 +19,7 @@ use crate::{
     value::{Kind, Record, Scalar, Value},
 };
 use std::{
-    cmp::Reverse,
-    collections::{HashMap, HashSet},
+    collections::HashMap,
     fmt::{self, Write as _},
     iter,
     sync::Arc,
@@ -114,13 +113,11 @@ impl Add {
         true
     }
 
-    /// The path of a key the record gains when `written` holds the record or
-    /// a record around it, whose new text would cover the key.
-    fn overlapped(&self, written: &HashSet<NodeId>) -> Option<String> {
+    /// The path of a key the record gains when `written` covers the record, and
+    /// so the key.
+    fn overlapped(&self, written: &HashMap<NodeId, String>) -> Option<String> {
         let (key, _) = self.entries.first()?;
-        iter::successors(Some(self.parent.clone()), NodeRef::parent)
-            .any(|node| written.contains(&node.id()))
-            .then(|| key_path(&self.parent, key))
+        covered(Some(self.parent.clone()), written).then(|| key_path(&self.parent, key))
     }
 }
 
@@ -292,10 +289,10 @@ pub(crate) fn write_set(
     if let Some(path) = clash {
         return Err(conflict(step, &path));
     }
-    if let Some(hit) = overlap(&mut hits) {
+    if let Some(hit) = hits.iter().find(|hit| covered(hit.parent(), &spelled)) {
         return Err(conflict(step, &hit.path()));
     }
-    fill(&mut writes, adds, &hits, step)?;
+    fill(&mut writes, adds, &spelled, step)?;
     Ok(WriteSet {
         source: Arc::from(source),
         revision: rows
@@ -372,46 +369,26 @@ fn kept_text(value: &Value, format: Format) -> Option<&str> {
     (same || number).then(|| node.text())
 }
 
-/// A value two of `hits` write, the inner one when one hit holds another,
-/// or `None` when no two of them overlap.
+/// Whether one of `written`, the values a set gives a text, is `node` or holds
+/// it, so its text takes the place of `node`.
 ///
-/// The nodes of one document nest or stand apart, so in the order of their
-/// starts, outer before inner, a hit overlaps an earlier one exactly when it
-/// starts before the furthest end so far or has the span of the hit before
-/// it.
-fn overlap(hits: &mut [NodeRef]) -> Option<&NodeRef> {
-    hits.sort_by_key(|hit| {
-        let span = hit.span();
-        (span.start, Reverse(span.end))
-    });
-
-    let mut reach = 0;
-    let mut previous = None;
-    for hit in hits.iter() {
-        let span = hit.span();
-        if span.start < reach || previous.as_ref() == Some(&span) {
-            return Some(hit);
-        }
-        reach = reach.max(span.end);
-        previous = Some(span);
-    }
-    None
+/// Spans cannot tell, since a value with no text, such as that of a YAML key
+/// with nothing after it, can stand right where the span of its record ends.
+fn covered(node: Option<NodeRef>, written: &HashMap<NodeId, String>) -> bool {
+    iter::successors(node, NodeRef::parent).any(|node| written.contains_key(&node.id()))
 }
 
 /// Puts in the write of each of `adds` the edits that add the record's keys.
 ///
-/// One of `hits` that is the record or a record around it is `E-conflict`,
-/// since the text it writes covers the record's new keys.
+/// Keys of a record that `written` covers are `E-conflict`.
 fn fill(
     writes: &mut [Write],
     adds: Vec<Add>,
-    hits: &[NodeRef],
+    written: &HashMap<NodeId, String>,
     step: Span,
 ) -> Result<(), Diagnostic> {
-    let written: HashSet<NodeId> = hits.iter().map(NodeRef::id).collect();
-
     for add in adds {
-        if let Some(path) = add.overlapped(&written) {
+        if let Some(path) = add.overlapped(written) {
             return Err(conflict(step, &path));
         }
         writes[add.write].edits =

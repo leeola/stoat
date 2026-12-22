@@ -4239,8 +4239,8 @@ mod tests {
 
     /// Two different writes of one value conflict even when one leaves it as it
     /// is or the value is a gap the reader filled, and so do a write of a record
-    /// and one of a value inside it. A new key is a value of its record, in
-    /// whichever order the writes come.
+    /// and one of a value inside it, a gap at the record's end included. A new
+    /// key is a value of its record, in whichever order the writes come.
     #[test]
     fn two_writes_to_one_value_conflict() {
         for (doc, text, path) in [
@@ -4288,6 +4288,12 @@ mod tests {
                 "[{\"status\": }]",
                 "set {status = 1, status = 2}",
                 "$[0].status",
+            ),
+            ("[{\"a\": {\"b\": ", "set {a = 1, a.b = 2}", "$[0].a.b"),
+            (
+                "[{\"a\": {\"b\": {\"c\": 1}}}]",
+                "set {a.b.c = 2, a = 1}",
+                "$[0].a.b.c",
             ),
         ] {
             assert_eq!(
