@@ -2092,7 +2092,8 @@ x: 1
     }
 
     /// A key added after one with no value keeps a colon and a space of its
-    /// own, whichever of the two that one lacks.
+    /// own, whichever of the two that one lacks. The comma between them stands
+    /// off a colon and a tag, where a YAML loader can misread it.
     #[test]
     fn a_key_after_one_with_no_value_keeps_its_colon() {
         let entries = [("c".to_string(), "6".to_string())];
@@ -2104,9 +2105,22 @@ x: 1
         let read = || ["$.a Int(1)", "$.b Null", "$.c Int(6)"].map(String::from);
 
         assert_eq!(
-            ["{a: 1, b}\n", "{a: 1, b: }\n"].map(added),
-            ["{a: 1, b, c: 6}\n", "{a: 1, b:, c: 6 }\n"]
-                .map(|text| (read().to_vec(), text.to_string())),
+            [
+                "{a: 1, b}\n",
+                "{a: 1, b: }\n",
+                "{a: 1, b: &x !t}\n",
+                "{a: 1, b: !t &x}\n",
+                "{\n  a: 1,\n  b: # note\n}\n",
+            ]
+            .map(added),
+            [
+                "{a: 1, b, c: 6}\n",
+                "{a: 1, b: , c: 6 }\n",
+                "{a: 1, b: &x !t , c: 6}\n",
+                "{a: 1, b: !t &x, c: 6}\n",
+                "{\n  a: 1,\n  b: , # note\n  c: 6\n}\n",
+            ]
+            .map(|text| (read().to_vec(), text.to_string())),
         );
     }
 

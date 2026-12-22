@@ -216,7 +216,8 @@ fn in_key_column(node: &NodeRef) -> bool {
 ///
 /// A comment after the last entry stays on that entry's line. When the last
 /// entry ends in a comma, so does each new entry. Else a comma goes after the
-/// last entry's value and between the new entries.
+/// last entry's value and between the new entries. In YAML a blank stands before
+/// the first of them where that value is missing or a tag alone.
 ///
 /// A record with no entries takes the new ones as `"key": value` joined by
 /// `, `, in place of anything between its brackets, a comment included.
@@ -253,16 +254,36 @@ pub fn insert_keys(record: &NodeRef, entries: &[(String, String)]) -> Option<Vec
         neighbor.write_entry(&mut inserted, name, value);
     }
 
+    let comma = comma_after(&last);
     let value_end = last.span().end;
     let at = insertion_point(text, &last, neighbor.lead);
     Some(match last.separator() {
         Some(_) => vec![edit::insert(at, inserted + ",")],
-        None if at == value_end => vec![edit::insert(at, format!(",{inserted}"))],
+        None if at == value_end => vec![edit::insert(at, format!("{comma}{inserted}"))],
         None => vec![
-            edit::insert(value_end, ",".to_string()),
+            edit::insert(value_end, comma.to_string()),
             edit::insert(at, inserted),
         ],
     })
+}
+
+/// The comma that parts `last`, an entry that ends in none, from the entries
+/// added after it.
+///
+/// A blank stands before it in a YAML file where the entry ends in a colon or a
+/// tag. A loader of YAML 1.1 can refuse the comma of `{b:, c: 1}`, and it reads
+/// the one of `{b: !t, c: 1}` as a part of the tag.
+fn comma_after(last: &NodeRef) -> &'static str {
+    let doc = last.doc();
+    if doc.format() != Format::Yaml {
+        return ",";
+    }
+
+    let token = doc.tokens_in(last.entry_span()).last();
+    match token.map(|token| &doc.text()[token.span()]) {
+        Some(mark) if mark == ":" || mark.starts_with('!') => " ,",
+        _ => ",",
+    }
 }
 
 /// The edits that delete `node`'s entry from its container.
@@ -749,7 +770,10 @@ mod tests {
 
     #[test]
     fn a_minified_record_takes_a_minified_entry() {
-        assert_eq!(inserted(r#"{"a":1}"#, &[("b", "2")]), r#"{"a":1,"b":2}"#);
+        assert_eq!(
+            [r#"{"a":1}"#, r#"{"a":}"#].map(|text| inserted(text, &[("b", "2")])),
+            [r#"{"a":1,"b":2}"#, r#"{"a":,"b": 2}"#],
+        );
     }
 
     #[test]
