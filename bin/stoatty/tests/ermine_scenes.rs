@@ -4384,7 +4384,7 @@ fn the_selection_scene_paints_the_wash_and_both_cursor_kinds() {
 #[test]
 fn the_cursor_line_carries_its_fill() {
     let mut home = support::scratch_home();
-    let shot = settled_frame(home.path(), "basic-diff", "unstaged.txt", "jj");
+    let shot = settled_frame(home.path(), "basic-diff", "unstaged.txt", "jj<Settle>");
 
     for (rect, want, what) in [
         (cell_rect(80, 4, 1, 1), CURSOR_LINE, "cursor_line_text"),
@@ -4407,7 +4407,7 @@ fn the_cursor_line_carries_its_fill() {
 #[test]
 fn a_read_only_pane_draws_the_dashed_ring_over_its_text() {
     let mut home = support::scratch_home();
-    let shot = settled_frame(home.path(), "read-only", "CHANGELOG.md.gz", "j");
+    let shot = settled_frame(home.path(), "read-only", "CHANGELOG.md.gz", "j<Settle>");
     let (x, y, width, _) = cell_rect(20, 2, 40, 1);
 
     expect_region(
