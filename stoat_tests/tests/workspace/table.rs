@@ -4824,14 +4824,15 @@ fn a_file_source_reads_from_the_root_in_a_folders_table() {
     assert_eq!(read, [["root"], ["root"]]);
 }
 
-/// An open buffer answers its file's stem before the file on disk does, so a
-/// query reads the buffer's unsaved edits. An open file a table cannot read
-/// answers nothing.
+/// An open buffer and its own file on disk are one source of their stem, which
+/// reads the buffer's unsaved edits. An open file a table cannot read answers
+/// nothing.
 #[test]
-fn a_bare_name_prefers_an_open_buffer() {
+fn an_open_buffer_and_its_file_are_one_source() {
     let mut h = TestHarness::with_size(80, 24);
     open(&mut h, "reps.txt", "notes\n");
     polar_reps_open(&mut h);
+    h.stoat.active_workspace_mut().git_root = PathBuf::from("/test");
     sales_query(&mut h, TEAM_BY_REP);
 
     assert_eq!(texts(&h, "team"), ADA_POLAR);
@@ -4840,7 +4841,7 @@ fn a_bare_name_prefers_an_open_buffer() {
 /// With no open buffer of the stem, a workspace file of it answers, and a file
 /// a table cannot read answers nothing.
 #[test]
-fn a_bare_name_falls_back_to_workspace_files() {
+fn a_bare_name_reads_a_workspace_file() {
     let mut h = rooted_sales_table();
     h.write_file("reps.csv", REPS_CSV);
     h.write_file("reps.txt", "notes\n");
@@ -5035,17 +5036,19 @@ fn creating_a_database_makes_its_file() {
 /// The refusal reports the first option a query gives.
 #[test]
 fn a_duckdb_relation_takes_no_option() {
-    let mut h = seeded_sales_table(REPS_SQL);
-    let query = "from main.reps header:false wide:true";
-    sales_query(&mut h, query);
+    for name in ["main.reps", "reps"] {
+        let mut h = seeded_sales_table(REPS_SQL);
+        let query = format!("from {name} header:false wide:true");
+        sales_query(&mut h, &query);
 
-    assert_eq!(
-        query_marks(&h, focused_table(&h)),
-        [(
-            kit_error("E-option", "a DuckDB relation takes no option `header`"),
-            5..query.len(),
-        )],
-    );
+        assert_eq!(
+            query_marks(&h, focused_table(&h)),
+            [(
+                kit_error("E-option", "a DuckDB relation takes no option `header`"),
+                5..query.len(),
+            )],
+        );
+    }
 }
 
 /// With no open buffer of the stem, a bare name reads the database's table.
@@ -5057,27 +5060,46 @@ fn a_bare_name_reads_a_duckdb_table() {
     assert_eq!(texts(&h, "team"), TEAMS);
 }
 
-/// An open buffer of the stem answers before the database's table does.
+/// Opening a file of a database table's name leaves that name to neither, so
+/// it never silently changes what a query reads.
 #[test]
-fn an_open_buffer_answers_before_a_duckdb_table() {
+fn an_open_buffer_beside_a_duckdb_table_is_ambiguous() {
     let mut h = TestHarness::with_size(80, 24);
     polar_reps_open(&mut h);
     h.stoat.active_workspace_mut().git_root = PathBuf::from("/test");
     seed_database(&h, REPS_SQL);
     sales_query(&mut h, TEAM_BY_REP);
 
-    assert_eq!(texts(&h, "team"), ADA_POLAR);
+    assert_eq!(
+        query_marks(&h, focused_table(&h)),
+        [(
+            kit_error(
+                "E-ambiguous-source",
+                "`reps` names more than one source: reps.csv, stoat.duckdb \u{203a} main.reps",
+            ),
+            5..9,
+        )],
+    );
 }
 
-/// The database's table answers before a workspace file of the stem, here one
-/// that gives ada the team `polar`.
+/// A workspace file that no buffer holds shares its stem with a database's
+/// table as an open one does.
 #[test]
-fn a_duckdb_table_answers_before_a_workspace_file() {
+fn a_duckdb_table_beside_a_workspace_file_is_ambiguous() {
     let mut h = seeded_sales_table(REPS_SQL);
-    h.write_file("reps.csv", &REPS_CSV.replacen("north", "polar", 1));
+    h.write_file("reps.csv", REPS_CSV);
     sales_query(&mut h, TEAM_BY_REP);
 
-    assert_eq!(texts(&h, "team"), TEAMS);
+    assert_eq!(
+        query_marks(&h, focused_table(&h)),
+        [(
+            kit_error(
+                "E-ambiguous-source",
+                "`reps` names more than one source: stoat.duckdb \u{203a} main.reps, reps.csv",
+            ),
+            5..9,
+        )],
+    );
 }
 
 /// One name in two schemas of a database is ambiguous, the candidates in the

@@ -3762,7 +3762,7 @@ struct Sources {
     files: Option<Arc<Vec<PathBuf>>>,
     fs: Arc<dyn FsHost>,
     duck: Arc<dyn DuckHost>,
-    /// The DuckDB database files a dotted name reads from, each attached when
+    /// The DuckDB database files a name reads from, each attached when
     /// [`Self::fs`] finds it.
     databases: Vec<PathBuf>,
     /// The token every DuckDB relation of the run reads under, which the
@@ -3787,7 +3787,8 @@ impl Sources {
     /// The workspace's data files whose stem is `name`.
     ///
     /// The finder's listed files spare the walk of the workspace, which runs
-    /// only when the finder listed nothing.
+    /// only when the finder listed nothing. A list can be older than the disk,
+    /// so a listed file that is gone is passed over.
     fn file_named(&self, name: &str) -> Vec<PathBuf> {
         let walked;
         let files = match &self.files {
@@ -3800,20 +3801,20 @@ impl Sources {
         files
             .iter()
             .filter(|path| source_format(path).is_some() && has_stem(path, name))
+            .filter(|path| self.fs.exists(path))
             .cloned()
             .collect()
     }
 
-    /// The one file of `found`, the files of one level of a bare name, or
-    /// `None` when the level has none.
+    /// `path` with its links resolved, which is the same for each path that
+    /// reaches one file.
     ///
-    /// Two files at one level are ambiguous.
-    fn one(&self, mut found: Vec<PathBuf>) -> Result<Option<PathBuf>, SourceError> {
-        if found.len() > 1 {
-            let shown = found.iter().map(|path| self.shown(path)).collect();
-            return Err(SourceError::Ambiguous(shown));
-        }
-        Ok(found.pop())
+    /// A path that does not resolve, such as that of a buffer not yet saved,
+    /// stands for itself.
+    fn identity(&self, path: &Path) -> PathBuf {
+        self.fs
+            .canonicalize(path)
+            .unwrap_or_else(|_| path.to_path_buf())
     }
 
     /// The text of the data file at `path`, an open buffer's when one holds
@@ -3928,10 +3929,11 @@ impl Sink {
 /// document or relation and whose names and paths read other data files and
 /// the tables and views of DuckDB databases.
 ///
-/// A bare name reads the first level that has it. The levels are the open
-/// buffers by stem, then the relations of the attached databases, then the
-/// workspace files by stem. The query's own `let` bindings answer a name
-/// before the catalog sees it.
+/// A bare name reads the one source that has it among the open buffers and
+/// the workspace files, each by its stem, and the relations of the attached
+/// databases. A name that several have is ambiguous, so opening a file or
+/// making a table never silently changes what a query reads. The query's own
+/// `let` bindings answer a name before the catalog sees it.
 ///
 /// A file an open buffer holds reads from the buffer's text, so a query
 /// follows unsaved edits as the table's own document does. The table's own
@@ -3940,8 +3942,9 @@ impl Sink {
 /// hold, and a write computed over them can apply.
 ///
 /// A database opens at the first name that reaches it and stays open until
-/// the run's plan drops, so no table holds a database between runs. A name
-/// an open buffer answers opens no database.
+/// the run's plan drops, so no table holds a database between runs. One that
+/// fails to attach leaves a bare name to the other sources, and its error
+/// answers a name that none of them has.
 struct TableCatalog {
     /// The table's own source, which a query with no `from` reads, `None` for
     /// a database that holds no relation.
@@ -3952,8 +3955,10 @@ struct TableCatalog {
     /// Each document a source read, by its path and its CSV options, kept for
     /// the rest of the run so a file two sources read parses once.
     docs: RefCell<HashMap<DocKey, Arc<Doc>>>,
-    /// The databases the run attached, `None` until a dotted name needs them.
-    attached: RefCell<Option<Rc<Vec<Attached>>>>,
+    /// Each database the run attached, by its path, and `None` for a path with
+    /// no database. One that failed to attach is not here, so the next name
+    /// tries it again.
+    attached: RefCell<HashMap<PathBuf, Option<Rc<Attached>>>>,
 }
 
 impl TableCatalog {
@@ -3997,20 +4002,88 @@ impl TableCatalog {
         Ok(doc)
     }
 
-    /// The relation `name` of an attached database, in the schema `schema`
-    /// when one is given, read with `options`.
+    /// The one source named `name`, read with `options`.
+    ///
+    /// Several are ambiguous, listed with the open buffers first, then the
+    /// relations, then the other workspace files. A file that several paths
+    /// reach is one candidate, read from its open buffer when it has one.
+    ///
+    /// A database that failed to attach may hold a name that nothing else
+    /// has, so that name fails with the database's error.
+    fn bare(&self, name: &str, options: &[SourceOption]) -> Result<Arc<dyn Relation>, SourceError> {
+        let mut seen = HashSet::new();
+        let mut distinct = |mut paths: Vec<PathBuf>| {
+            paths.retain(|path| seen.insert(self.sources.identity(path)));
+            paths
+        };
+        let mut open = distinct(self.sources.open_named(name));
+        let mut listed = distinct(self.sources.file_named(name));
+        let (attached, failure) = self.attach();
+        let mut relations = self.matching(&attached, None, name);
+
+        let shown = |path: &PathBuf| self.sources.shown(path);
+        let candidates: Vec<String> = open
+            .iter()
+            .map(shown)
+            .chain(relations.iter().map(|relation| relation.name().to_string()))
+            .chain(listed.iter().map(shown))
+            .collect();
+        if candidates.len() > 1 {
+            return Err(SourceError::Ambiguous(candidates));
+        }
+
+        if let Some(relation) = relations.pop() {
+            return without_options(relation, options);
+        }
+        match open.pop().or_else(|| listed.pop()) {
+            Some(path) => Ok(Arc::new(DocRelation(self.doc(&path, options)?))),
+            None => Err(failure.map_or(SourceError::Unknown, SourceError::Failed)),
+        }
+    }
+
+    /// The relation `name` of an attached database in the schema `schema`,
+    /// read with `options`.
     ///
     /// A name no attached database holds is `Ok(None)`, and a name several
     /// hold is ambiguous. A DuckDB relation takes no option.
     fn relation(
         &self,
-        schema: Option<&str>,
+        schema: &str,
         name: &str,
         options: &[SourceOption],
     ) -> Result<Option<Arc<dyn Relation>>, SourceError> {
         let attached = self.attached().map_err(SourceError::Failed)?;
+        let mut found = self.matching(&attached, Some(schema), name);
+        if found.len() > 1 {
+            let names = found
+                .iter()
+                .map(|relation| relation.name().to_string())
+                .collect();
+            return Err(SourceError::Ambiguous(names));
+        }
+
+        found
+            .pop()
+            .map(|relation| without_options(relation, options))
+            .transpose()
+    }
+
+    /// The relations named `name` in the databases of `attached`, those of the
+    /// schema `schema` when one is given.
+    ///
+    /// A database that two paths reach gives its relations once.
+    fn matching(
+        &self,
+        attached: &[Rc<Attached>],
+        schema: Option<&str>,
+        name: &str,
+    ) -> Vec<DuckRelation> {
+        let mut seen = HashSet::new();
         let mut found = Vec::new();
-        for database in attached.iter() {
+        for database in attached {
+            if !seen.insert(self.sources.identity(&database.path)) {
+                continue;
+            }
             for info in &database.relations {
                 if info.name == name && schema.is_none_or(|schema| info.schema == schema) {
                     found.push(DuckRelation::new(
@@ -4022,24 +4095,7 @@ impl TableCatalog {
                 }
             }
         }
-
-        if found.len() > 1 {
-            let names = found
-                .iter()
-                .map(|relation| relation.name().to_string())
-                .collect();
-            return Err(SourceError::Ambiguous(names));
-        }
-        let Some(relation) = found.pop() else {
-            return Ok(None);
-        };
-        if let Some(option) = options.first() {
-            return Err(SourceError::Option(format!(
-                "a DuckDB relation takes no option `{}`",
-                option.name
-            )));
-        }
-        Ok(Some(Arc::new(relation)))
+        found
     }
 
     /// The relation `relation` of the database at `path`, the table's own,
@@ -4073,38 +4129,57 @@ impl TableCatalog {
         Ok((Arc::new(own), info.clone()))
     }
 
-    /// The databases of [`Sources::databases`] whose files exist, each open
-    /// with its relations listed, opened once per run, or why one failed.
-    ///
-    /// A file in which the host finds no database is passed over. Any other
-    /// failure to open a database or to list its relations fails the call,
-    /// and the next call tries again.
-    fn attached(&self) -> Result<Rc<Vec<Attached>>, String> {
-        if let Some(attached) = &*self.attached.borrow() {
-            return Ok(Rc::clone(attached));
-        }
+    /// The databases that [`Self::attach`] attaches, or why the first that
+    /// failed did.
+    fn attached(&self) -> Result<Vec<Rc<Attached>>, String> {
+        let (attached, failure) = self.attach();
+        failure.map_or(Ok(attached), Err)
+    }
 
+    /// The databases of [`Sources::databases`] that attach, in that order, and
+    /// why the first that failed did.
+    fn attach(&self) -> (Vec<Rc<Attached>>, Option<String>) {
         let mut attached = Vec::new();
+        let mut failure = None;
         for path in &self.sources.databases {
-            if !self.sources.fs.exists(path) {
-                continue;
+            match self.database(path) {
+                Ok(database) => attached.extend(database),
+                Err(error) => {
+                    failure.get_or_insert_with(|| format!("{}: {error}", self.sources.shown(path)));
+                },
             }
-            let failed = |error: DuckError| format!("{}: {error}", self.sources.shown(path));
-            let database = match self.sources.duck.open(path, false) {
-                Ok(database) => database,
-                Err(DuckError::Missing { .. }) => continue,
-                Err(error) => return Err(failed(error)),
-            };
-            let relations = database.relations().map_err(failed)?;
-            attached.push(Attached {
-                path: path.clone(),
-                database,
-                relations,
-            });
+        }
+        (attached, failure)
+    }
+
+    /// The database at `path`, open with its relations listed, or `None` where
+    /// no file stands or the host finds no database in it.
+    ///
+    /// The run opens it once. A failure to open it or to list its relations is
+    /// tried again by the next call.
+    fn database(&self, path: &Path) -> Result<Option<Rc<Attached>>, DuckError> {
+        if let Some(held) = self.attached.borrow().get(path) {
+            return Ok(held.clone());
         }
 
-        let attached = Rc::new(attached);
-        *self.attached.borrow_mut() = Some(Rc::clone(&attached));
+        let mut attached = None;
+        if self.sources.fs.exists(path) {
+            match self.sources.duck.open(path, false) {
+                Ok(database) => {
+                    attached = Some(Rc::new(Attached {
+                        path: path.to_path_buf(),
+                        relations: database.relations()?,
+                        database,
+                    }));
+                },
+                Err(DuckError::Missing { .. }) => {},
+                Err(error) => return Err(error),
+            }
+        }
+
+        self.attached
+            .borrow_mut()
+            .insert(path.to_path_buf(), attached.clone());
         Ok(attached)
     }
 }
@@ -4117,9 +4192,9 @@ impl SourceCatalog for TableCatalog {
     /// Reads a file by its path, relative to the workspace root, or a source by
     /// its name.
     ///
-    /// A bare name reads an open buffer of a data file of its stem, else a
-    /// table or view of an attached database, else a workspace data file of
-    /// its stem. Two matches at one level are ambiguous.
+    /// A bare name reads a table or view of an attached database, or a data
+    /// file by its stem, one that is open or one of the workspace's. A name
+    /// with several matches is ambiguous.
     ///
     /// A dotted name of two parts, `schema.relation`, reads a table or view
     /// of an attached database. A name of three or more parts is unknown.
@@ -4130,19 +4205,10 @@ impl SourceCatalog for TableCatalog {
     ) -> Result<Arc<dyn Relation>, SourceError> {
         let path = match source {
             SourceName::File(path) => self.sources.root.join(path),
-            SourceName::Name([name]) => match self.sources.one(self.sources.open_named(name))? {
-                Some(path) => path,
-                None => match self.relation(None, name, options)? {
-                    Some(relation) => return Ok(relation),
-                    None => self
-                        .sources
-                        .one(self.sources.file_named(name))?
-                        .ok_or(SourceError::Unknown)?,
-                },
-            },
+            SourceName::Name([name]) => return self.bare(name, options),
             SourceName::Name([schema, name]) => {
                 return self
-                    .relation(Some(schema), name, options)?
+                    .relation(schema, name, options)?
                     .ok_or(SourceError::Unknown);
             },
             SourceName::Name(_) => return Err(SourceError::Unknown),
@@ -4157,6 +4223,21 @@ struct Attached {
     path: PathBuf,
     database: Arc<dyn Database>,
     relations: Vec<RelationInfo>,
+}
+
+/// `relation` as a source, which refuses the first of `options`, since a
+/// DuckDB relation takes none.
+fn without_options(
+    relation: DuckRelation,
+    options: &[SourceOption],
+) -> Result<Arc<dyn Relation>, SourceError> {
+    match options.first() {
+        Some(option) => Err(SourceError::Option(format!(
+            "a DuckDB relation takes no option `{}`",
+            option.name
+        ))),
+        None => Ok(Arc::new(relation)),
+    }
 }
 
 /// Show each data file in the active workspace's panes as its buffer
@@ -6608,11 +6689,11 @@ mod tests {
             .map(|relation| relation.name().to_string())
     }
 
-    /// A [`Counting`] host over the [`seeded`] database `/w/a.duckdb`, which
-    /// fails every open when `locked`.
+    /// A [`Counting`] host over the [`seeded`] databases `/w/a.duckdb` and
+    /// `/w/b.duckdb`, which fails each open of the first when `locked`.
     fn counting(locked: bool) -> Arc<Counting> {
         Arc::new(Counting {
-            memory: seeded(&["/w/a.duckdb"]),
+            memory: seeded(&["/w/a.duckdb", "/w/b.duckdb"]),
             fail: locked.then(|| DuckError::Open {
                 path: PathBuf::from("/w/a.duckdb"),
                 reason: "locked".to_string(),
@@ -6621,8 +6702,8 @@ mod tests {
         })
     }
 
-    /// A DuckDB host that counts its opens, failing each with `fail` when it
-    /// is set and opening the memory host's database otherwise.
+    /// A DuckDB host that counts its opens, failing each of the path that
+    /// `fail` holds and opening the memory host's database otherwise.
     struct Counting {
         memory: MemoryDuckHost,
         fail: Option<DuckError>,
@@ -6633,8 +6714,10 @@ mod tests {
         fn open(&self, path: &Path, create: bool) -> Result<Arc<dyn Database>, DuckError> {
             self.opens.fetch_add(1, Ordering::Relaxed);
             match &self.fail {
-                Some(error) => Err(error.clone()),
-                None => self.memory.open(path, create),
+                Some(error @ DuckError::Open { path: locked, .. }) if locked == path => {
+                    Err(error.clone())
+                },
+                _ => self.memory.open(path, create),
             }
         }
     }
@@ -6686,11 +6769,11 @@ mod tests {
         );
     }
 
-    /// A bare name an open buffer answers opens no database. A bare name that
-    /// reaches the attached databases fails when one cannot open, since
-    /// whether it holds the name is unknown.
+    /// An open buffer answers its name beside a locked database. The
+    /// database's error answers a name nothing else holds, since whether the
+    /// database holds it is unknown.
     #[test]
-    fn a_bare_name_opens_a_database_only_past_the_open_buffers() {
+    fn a_failed_database_answers_only_names_nothing_else_holds() {
         let host = counting(true);
         let mut catalog = attaching(host.clone(), &["/w/a.duckdb"]);
         catalog.sources.buffers = vec![(PathBuf::from("/w/reps.csv"), Rope::from(SALES))];
@@ -6701,9 +6784,89 @@ mod tests {
             (reps, opens, resolved(&catalog, &["sales"])),
             (
                 Ok("reps.csv".to_string()),
-                0,
+                1,
                 Err(SourceError::Failed(LOCKED.to_string())),
             ),
+        );
+    }
+
+    /// A database that fails to attach hides no relation of the next one, nor
+    /// that a buffer has the relation's name too.
+    #[test]
+    fn a_failed_database_leaves_the_others_reachable() {
+        let mut catalog = attaching(counting(true), &["/w/a.duckdb", "/w/b.duckdb"]);
+        let alone = resolved(&catalog, &["reps"]);
+        catalog.sources.buffers = vec![(PathBuf::from("/w/reps.csv"), Rope::from(SALES))];
+
+        assert_eq!(
+            [alone, resolved(&catalog, &["reps"])],
+            [
+                Ok("b.duckdb \u{203a} main.reps".to_string()),
+                Err(SourceError::Ambiguous(vec![
+                    "reps.csv".to_string(),
+                    "b.duckdb \u{203a} main.reps".to_string(),
+                ])),
+            ],
+        );
+    }
+
+    /// An open buffer and its own file on disk are one candidate, also where
+    /// the buffer was opened through a link to the file.
+    #[test]
+    fn a_buffer_and_its_listed_file_are_one_candidate() {
+        let fs = FakeFs::new();
+        fs.insert_file("/w/reps.csv", "id\n1\n");
+        fs.insert_symlink("/links/reps.csv", "/w/reps.csv");
+        let mut catalog = attaching(Arc::new(MemoryDuckHost::new()), &[]);
+        catalog.sources.fs = Arc::new(fs);
+        catalog.sources.files = Some(Arc::new(vec![PathBuf::from("/w/reps.csv")]));
+
+        let found = ["/w/reps.csv", "/links/reps.csv"].map(|open| {
+            catalog.sources.buffers = vec![(PathBuf::from(open), Rope::from("id\n1\n"))];
+            resolved(&catalog, &["reps"])
+        });
+
+        assert_eq!(
+            found,
+            ["reps.csv", "/links/reps.csv"].map(|name| Ok(name.to_string())),
+        );
+    }
+
+    /// A listed file that has left the disk makes no name ambiguous and
+    /// answers none.
+    #[test]
+    fn a_listed_file_that_is_gone_is_no_candidate() {
+        let mut catalog = attaching(Arc::new(seeded(&["/w/a.duckdb"])), &["/w/a.duckdb"]);
+        let listed = ["/w/reps.csv", "/w/sales.csv"].map(PathBuf::from);
+        catalog.sources.files = Some(Arc::new(listed.to_vec()));
+
+        assert_eq!(
+            ["reps", "sales"].map(|name| resolved(&catalog, &[name])),
+            [
+                Ok("a.duckdb \u{203a} main.reps".to_string()),
+                Err(SourceError::Unknown),
+            ],
+        );
+    }
+
+    /// A database attached under two paths, one of them a link to the other,
+    /// holds each of its relations once.
+    #[test]
+    fn a_database_under_two_paths_is_one_candidate() {
+        let paths = ["/w/stoat.duckdb", "/links/stoat.duckdb"];
+        let fs = FakeFs::new();
+        fs.insert_file(paths[0], "");
+        fs.insert_symlink(paths[1], paths[0]);
+        let mut catalog = attaching(Arc::new(seeded(&paths)), &paths);
+        catalog.sources.fs = Arc::new(fs);
+        let reps = Ok("stoat.duckdb \u{203a} main.reps".to_string());
+
+        assert_eq!(
+            [
+                resolved(&catalog, &["reps"]),
+                resolved(&catalog, &["main", "reps"]),
+            ],
+            [reps.clone(), reps],
         );
     }
 
