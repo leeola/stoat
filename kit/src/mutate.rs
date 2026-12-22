@@ -8,7 +8,7 @@
 
 use crate::{
     diag::{Code, Diagnostic},
-    doc::{Format, NodeId, NodeRef, csv, json},
+    doc::{Form, Format, NodeId, NodeRef, csv, json, token::TokenKind},
     edit::TextEdit,
     eval::{self, Notes},
     plan::SetField,
@@ -129,6 +129,14 @@ impl Add {
 /// had to guess at it. In JSON, a number read from any file keeps its text
 /// when that text is a JSON number.
 ///
+/// The place decides what a YAML text means, so a value keeps its spelling
+/// only where that reads as the value. A plain `x, y` is one value after a key
+/// and two inside brackets, which `bracketed` says the text goes in. A text of
+/// several lines reads by its indent and keeps its spelling nowhere. Nor does
+/// a list or a record with an alias or an anchor inside, which reads or gives
+/// a value elsewhere in the file. Such a value is spelled as in JSON, and each
+/// value inside it by this same rule.
+///
 /// JSON spells any other value on one line. A float is in its shortest
 /// form, and one that is not finite is `null`. A decimal keeps its scale, and
 /// a temporal is its text in a string. A tagged value is its payload, or its
@@ -136,14 +144,14 @@ impl Add {
 ///
 /// A table spells null as an empty cell and any other value as its text,
 /// quoted only when the cell needs quotes.
-pub fn spell(value: &Value, format: Format) -> String {
+pub fn spell(value: &Value, format: Format, bracketed: bool) -> String {
     let Format::Delimited(delimiter) = format else {
         let mut text = String::new();
-        let _ = write_json(&mut text, value, format);
+        let _ = write_json(&mut text, value, format, bracketed);
         return text;
     };
 
-    match kept_text(value, format) {
+    match kept_text(value, format, bracketed) {
         Some(text) => text.to_string(),
         None if value.kind() == Kind::Null => String::new(),
         None => csv::field(&value.to_string(), char::from(delimiter)).into_owned(),
@@ -155,7 +163,8 @@ pub fn spell(value: &Value, format: Format) -> String {
 ///
 /// Every value reads the row as it reached the step, before any write, so
 /// `set {a = b, b = a}` swaps the two. A missing value writes nothing, and so
-/// does one whose spelling is the text already there.
+/// does one that the file holds already, which is one spelled as the text there
+/// or as a copy of the value there would be.
 ///
 /// A field the record lacks goes in as a new key of the record its path
 /// reaches, in the style of that record's last entry, with a new record for
@@ -245,7 +254,8 @@ pub(crate) fn write_set(
 
                     let key = &field.path[index];
                     let value = nested(value, &field.path[index + 1..]);
-                    if !adds[at].push(key, spell(&value, format)) {
+                    let text = spell(&value, format, in_brackets(Some(parent.clone())));
+                    if !adds[at].push(key, text) {
                         clash.get_or_insert_with(|| key_path(&parent, key));
                     }
                     continue;
@@ -256,14 +266,15 @@ pub(crate) fn write_set(
                 return Err(through_alias(step, &target));
             }
 
-            let text = spell(&value, format);
+            let bracketed = in_brackets(target.parent());
+            let text = spell(&value, format, bracketed);
             if let Some(earlier) = spelled.get(&target.id()) {
                 if *earlier != text {
                     clash.get_or_insert_with(|| target.path());
                 }
                 continue;
             }
-            if text != target.text() {
+            if !stays(&target, &value, &text, bracketed) {
                 let edit = style::replace_value(&target, &text).ok_or_else(|| {
                     Diagnostic::new(
                         Code::Unsupported,
@@ -309,9 +320,12 @@ pub(crate) fn write_set(
 }
 
 /// Writes `value` as JSON on one line, a value read from a file as
-/// [`spell`] keeps it in a file in `format`.
-fn write_json(out: &mut String, value: &Value, format: Format) -> fmt::Result {
-    if let Some(text) = kept_text(value, format) {
+/// [`spell`] keeps it in a file in `format`, inside brackets when `bracketed`.
+///
+/// The `<<` of a YAML merge key is left out, since the entries it merged in
+/// stand beside it in the record.
+fn write_json(out: &mut String, value: &Value, format: Format, bracketed: bool) -> fmt::Result {
+    if let Some(text) = kept_text(value, format, bracketed) {
         return out.write_str(text);
     }
 
@@ -335,43 +349,132 @@ fn write_json(out: &mut String, value: &Value, format: Format) -> fmt::Result {
                 if at > 0 {
                     out.write_str(", ")?;
                 }
-                write_json(out, child, format)?;
+                write_json(out, child, format, true)?;
             }
             out.write_char(']')
         },
         Kind::Record => {
+            let entries = value.entries();
+            let spelled = entries
+                .iter()
+                .filter(|(_, child)| child.origin().is_none_or(|node| node.form() != Form::Merge));
+
             out.write_char('{')?;
-            for (at, (name, child)) in value.entries().iter().enumerate() {
+            for (at, (name, child)) in spelled.enumerate() {
                 if at > 0 {
                     out.write_str(", ")?;
                 }
                 json::write_string(out, name)?;
                 out.write_str(": ")?;
-                write_json(out, child, format)?;
+                write_json(out, child, format, true)?;
             }
             out.write_char('}')
         },
         _ => match value.payload() {
-            Some(payload) => write_json(out, &payload, format),
+            Some(payload) => write_json(out, &payload, format, bracketed),
             None => json::write_string(out, value.tag().unwrap_or_default()),
         },
     }
 }
 
 /// The text of the node `value` was read from, when a write into a file in
-/// `format` copies that text as it stands.
+/// `format`, inside brackets when `bracketed`, copies that text as it stands.
 ///
 /// A node of a file of the same format keeps its text, unless the reader had
-/// to guess at it. In JSON, so does a number whose text is a JSON number,
-/// which every dialect reads. A YAML alias's copy keeps none, since only its
-/// anchor's text spells its value.
-fn kept_text(value: &Value, format: Format) -> Option<&str> {
+/// to guess at it, or the text would not read as the same YAML value there. In
+/// JSON, so does a number whose text is a JSON number, which every dialect
+/// reads. A YAML alias's copy keeps none, since only its anchor's text spells
+/// its value.
+fn kept_text(value: &Value, format: Format, bracketed: bool) -> Option<&str> {
     let node = value.origin().filter(|node| !node.aliased())?;
-    let same = node.doc().format() == format && !node.recovered();
+    let same = node.doc().format() == format
+        && !node.recovered()
+        && (format != Format::Yaml || reads_alike(node, bracketed));
     let number = matches!(format, Format::Json(_))
         && node.kind().is_number()
         && json::is_number(node.text());
     (same || number).then(|| node.text())
+}
+
+/// Whether the text of `node`, a value of a YAML file, reads as the same value
+/// wherever a write puts it, inside brackets when `bracketed`.
+///
+/// Only a text of one line does, since the lines of a longer one read by their
+/// indent, and a list or a record needs its own brackets for that. An alias
+/// reads the anchor above its place, and the copy of an anchor takes over the
+/// aliases below it, so a text with either does not.
+///
+/// Brackets around a plain scalar end it at a comma or a bracket. A loader of
+/// YAML 1.1 ends it at a `?` there too, and refuses one that starts with `:`,
+/// such as `:8080`. A scalar whose first word is `---` or `...` ends a document
+/// where it starts a line.
+///
+/// A text that starts with `!`, `|`, or `>` is the tag or the header of a value
+/// with no text of its own, and takes in what follows its place.
+fn reads_alike(node: &NodeRef, bracketed: bool) -> bool {
+    let text = node.text();
+    if text.is_empty() || text.contains(['\n', '\r']) || reads_alias(node) || has_anchor(node) {
+        return false;
+    }
+    if matches!(node.kind(), Kind::List | Kind::Record) {
+        return node.open_bracket().is_some();
+    }
+
+    match text.as_bytes()[0] {
+        b'"' | b'\'' => true,
+        b'!' | b'|' | b'>' => false,
+        first => {
+            let marker = matches!(text.split([' ', '\t']).next(), Some("---" | "..."));
+            let splits = first == b':' || text.contains([',', '?', '[', ']', '{', '}']);
+            !marker && !(bracketed && splits)
+        },
+    }
+}
+
+/// Whether `node`, or a value inside it, is a YAML alias or merge key.
+fn reads_alias(node: &NodeRef) -> bool {
+    matches!(node.form(), Form::Alias | Form::Merge) || node.children().iter().any(reads_alias)
+}
+
+/// Whether a YAML anchor stands in the text of `node`. Its tokens tell, since
+/// no node holds the anchor of a key.
+fn has_anchor(node: &NodeRef) -> bool {
+    let doc = node.doc();
+    doc.tokens_in(node.span())
+        .iter()
+        .filter(|token| token.kind == TokenKind::TypeName)
+        .any(|token| doc.text()[token.span()].starts_with('&'))
+}
+
+/// Whether `node`, or a value that holds it, is a list or a record in
+/// brackets.
+fn in_brackets(node: Option<NodeRef>) -> bool {
+    iter::successors(node, NodeRef::parent).any(|node| node.open_bracket().is_some())
+}
+
+/// Whether `target` holds `value` already, so that a write of it, spelled
+/// `text` inside brackets when `bracketed`, would change nothing but the
+/// spelling.
+///
+/// The text there can be one that no copy keeps, such as that of a YAML list
+/// with a line for each element, so the text that a copy of the target takes
+/// counts as well. It does not for a target the reader had to guess at, whose
+/// text the write repairs. Nor does it for one with an alias inside, whose
+/// anchor the same step can write, unless the value is the target itself.
+fn stays(target: &NodeRef, value: &Value, text: &str, bracketed: bool) -> bool {
+    if text == target.text() {
+        return true;
+    }
+
+    let copy = Value::Node(target.clone());
+    if target.recovered() || spell(&copy, target.doc().format(), bracketed) != text {
+        return false;
+    }
+
+    let itself = value
+        .origin()
+        .is_some_and(|node| node.id() == target.id() && Arc::ptr_eq(node.doc(), target.doc()));
+    itself || !reads_alias(target)
 }
 
 /// Whether one of `written`, the values a set gives a text, is `node` or holds
@@ -519,8 +622,22 @@ mod tests {
         Value::Str(Arc::from(text))
     }
 
+    /// The text of each of `values` in a file in `format`, one in which
+    /// brackets around a text change nothing it means.
     fn spelled(values: &[Value], format: Format) -> Vec<String> {
-        values.iter().map(|value| spell(value, format)).collect()
+        let texts = |bracketed| -> Vec<String> {
+            values
+                .iter()
+                .map(|value| spell(value, format, bracketed))
+                .collect()
+        };
+
+        assert_eq!(
+            texts(true),
+            texts(false),
+            "brackets should change no text of {format:?}"
+        );
+        texts(false)
     }
 
     #[test]
@@ -590,6 +707,16 @@ mod tests {
         );
         assert_eq!(spelled(&json5, Format::Json(Dialect::Json5)), ["0x1F"]);
         assert_eq!(spelled(&json5, JSON), ["31"]);
+    }
+
+    #[test]
+    fn a_json_value_keeps_its_lines() {
+        let lines = "{\n  \"a\": [1,\n    2]\n}";
+
+        assert_eq!(
+            spelled(&elements(&format!("[{lines}]"), Dialect::Json), JSON),
+            [lines]
+        );
     }
 
     #[test]

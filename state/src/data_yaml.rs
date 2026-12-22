@@ -1112,9 +1112,12 @@ mod tests {
     use stoat_kit::{
         doc::{Doc, Form, NodeRef, problem::ProblemKind, token::TokenKind},
         edit::{self, TextEdit},
+        plan,
+        run::{self, Event},
         shape::{self, Ink, RowTag, TreeRoot, ValueSpan},
-        source::{DocRelation, Relation, Row},
+        source::{Catalog, DocRelation, Relation, Row, SourceError, SourceName, SourceOption},
         style,
+        syntax::parser,
         value::{Scalar, Value},
     };
     use stoat_language::LanguageRegistry;
@@ -1134,6 +1137,24 @@ jobs:
 ---
 x: 1
 ";
+
+    /// A catalog that answers its document to a query with no `from`, as a
+    /// table over its own file does.
+    struct Own(Arc<Doc>);
+
+    impl Catalog for Own {
+        fn implied(&self) -> Option<Arc<dyn Relation>> {
+            Some(Arc::new(DocRelation(Arc::clone(&self.0))))
+        }
+
+        fn resolve(
+            &self,
+            _: SourceName<'_>,
+            _: &[SourceOption],
+        ) -> Result<Arc<dyn Relation>, SourceError> {
+            Err(SourceError::Unknown)
+        }
+    }
 
     fn doc(text: &str) -> Arc<Doc> {
         let yaml = grammar(&LanguageRegistry::deferred()).expect("the YAML grammar");
@@ -1178,6 +1199,21 @@ x: 1
         for edit in edits.iter().rev() {
             edited.replace_range(edit.range.clone(), &edit.text);
         }
+        edited
+    }
+
+    /// `text` once `query`, which ends in `set`, has written into it. It must
+    /// read with no problem.
+    fn set_over(text: &str, query: &str) -> String {
+        let plan =
+            plan::plan(&parser::parse(query).node, &Own(doc(text))).expect("the query plans");
+        let Some(Event::Done(summary)) = run::run(&plan).last() else {
+            panic!("{query:?} ends without Done");
+        };
+        let write = summary.write.expect("the query ends in set");
+        let edited = applied(text, &write.text_edits());
+
+        assert_eq!(doc(&edited).problems(), [], "{edited:?} should read");
         edited
     }
 
@@ -2022,6 +2058,115 @@ x: 1
             ["{a: 1, b}\n", "{a: 1, b: }\n"].map(added),
             ["{a: 1, b, c: 6}\n", "{a: 1, b:, c: 6 }\n"]
                 .map(|text| (read().to_vec(), text.to_string())),
+        );
+    }
+
+    /// A `set` copies the text of a value to a place where it reads as that
+    /// value, and spells the value anew for any other. Each case is the text of
+    /// `a` with the texts it becomes as the value of the key `c` and inside the
+    /// brackets of `l`, both above the anchor that the text of `a` can read.
+    #[test]
+    fn a_copied_value_reads_back_in_its_place() {
+        let copied = |spelled: &str| {
+            let text = format!("c: 3\nl: [4]\nx: &x 1\na:{spelled}\nz: 0\n");
+            let edited = doc(&set_over(&text, "set {c = a, l = [a]}")).root();
+            let copies = [
+                child(&edited, "c"),
+                child(&edited, "l").at(0).expect("the copy"),
+            ];
+
+            let value = Value::Node(child(&doc(&text).root(), "a"));
+            assert_eq!(
+                copies.clone().map(Value::Node),
+                [value.clone(), value],
+                "{spelled:?} should read back"
+            );
+            copies.map(|copy| copy.text().to_string())
+        };
+        let both = |spelled, text| (spelled, [text, text]);
+
+        let cases = [
+            both(" {b: 1}", "{b: 1}"),
+            both(" [b, c: 1]", "[b, c: 1]"),
+            both(" '&y, it''s'", "'&y, it''s'"),
+            both(r#" "\x41, b""#, r#""\x41, b""#),
+            both(" [!!str 5]", "[!!str 5]"),
+            both(" 2026-01-02", "2026-01-02"),
+            both(" 0x1F", "0x1F"),
+            both(" ----- a & b", "----- a & b"),
+            (" x, y", ["x, y", r#""x, y""#]),
+            (" x [y]", ["x [y]", r#""x [y]""#]),
+            (" x {y}", ["x {y}", r#""x {y}""#]),
+            (" :8080", [":8080", r#"":8080""#]),
+            (" h://x/?q", ["h://x/?q", r#""h://x/?q""#]),
+            both("\n  b: 1\n  d: x, y", r#"{"b": 1, "d": "x, y"}"#),
+            both("\n  - 1\n  - - 0x2", "[1, [0x2]]"),
+            both(" |\n  one\n  two", r#""one\ntwo\n""#),
+            both(" one\n  two", r#""one two""#),
+            both(" one\r  two", r#""one two""#),
+            both("", "null"),
+            both(" |", r#""""#),
+            both(" >", r#""""#),
+            both(" &y", "null"),
+            both(" *y", "null"),
+            both(" !!str", "null"),
+            both(" ---", r#""---""#),
+            both(" ... z", r#""... z""#),
+            both(" [*x, 2]", "[1, 2]"),
+            both(" [&y 1]", "[1]"),
+            both(" {&y k: 1}", r#"{"k": 1}"#),
+        ];
+        assert_eq!(
+            cases.map(|(spelled, _)| copied(spelled)),
+            cases.map(|(_, texts)| texts.map(String::from)),
+        );
+    }
+
+    /// A plain text with a comma takes quotes wherever brackets stand around
+    /// its new place, so it stays one value there.
+    #[test]
+    fn a_copy_inside_brackets_stays_one_value() {
+        let over = |c: &str, query: &str| set_over(&format!("c: {c}\na: x, y\n"), query);
+
+        assert_eq!(
+            [
+                over("{k: {j: 1}}", "set {c.k.j = a}"),
+                over("[k: 1]", "at c\nset {k = @parent.a}"),
+                over("{}", "set {c.k = a}"),
+            ],
+            [r#"{k: {j: "x, y"}}"#, r#"[k: "x, y"]"#, r#"{"k": "x, y"}"#,]
+                .map(|c| format!("c: {c}\na: x, y\n")),
+        );
+    }
+
+    /// The copy of a record holds each entry that its merge key brought in, and
+    /// no `<<`.
+    #[test]
+    fn a_copied_record_spells_the_entries_it_merged() {
+        let file = |c: &str, a: &str| format!("c: {c}\nm: &m {{p: 1, q: 1}}\na:{a}\n");
+        let forms = [" {<<: *m, q: 2}", "\n  <<: *m\n  q: 2"];
+
+        assert_eq!(
+            forms.map(|a| set_over(&file("3", a), "set {c = a}")),
+            forms.map(|a| file(r#"{"p": 1, "q": 2}"#, a)),
+        );
+    }
+
+    /// A value that the file holds already writes nothing, whatever a copy of it
+    /// would be spelled. An alias inside it reads an anchor that the same `set`
+    /// can change, so with one there only the value itself writes nothing.
+    #[test]
+    fn a_set_of_the_value_there_writes_nothing() {
+        let block = "a:\n  - b: 1\nc: # note\n    - b: &y 1\n";
+        let aliased = "x: &x 1\nb: [*x, 2]\n";
+
+        assert_eq!(
+            [
+                set_over(block, "set {a = a, c = a}"),
+                set_over(aliased, "set {b = b}"),
+                set_over(aliased, "set {x = 5, b = [1, 2]}"),
+            ],
+            [block, aliased, "x: &x 5\nb: [1, 2]\n"],
         );
     }
 

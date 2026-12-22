@@ -3984,6 +3984,23 @@ mod tests {
         );
     }
 
+    /// A value whose text the reader had to repair is written even over
+    /// itself, which leaves the repaired text in the file.
+    #[test]
+    fn a_set_writes_a_repaired_value_over_its_fault() {
+        let text = r#"[{"a": [1 2], "b": [1, 2]}]"#;
+        let written = |query: &str| {
+            let (_, summary) = ran(query, json_doc(text));
+            applied(text, &summary.write.expect("the set writes"))
+        };
+        let repaired = r#"[{"a": [1, 2], "b": [1, 2]}]"#;
+
+        assert_eq!(
+            [written("set {a = a}"), written("set {a = b}")],
+            [repaired, repaired]
+        );
+    }
+
     /// One record needs no option, and a value already spelled as the
     /// record spells it writes nothing.
     #[test]
