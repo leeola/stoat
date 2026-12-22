@@ -340,12 +340,14 @@ impl<'a> Walk<'a> {
     /// entry, up to the first that does not. A document's value, which stands
     /// in no entry, holds them all.
     ///
+    /// The last comment goes with the block to the end of its line, so none of its
+    /// blanks stays behind a value that takes the block's place.
+    ///
     /// A block with a block scalar at its bottom holds all of the scalar's text,
     /// which can end below the grammar's node, see [`Self::block`].
     fn block_end(&self, node: Node<'_>, holder: Option<usize>) -> usize {
-        let end = self.span(node).end;
         if !is_block(node) {
-            return end;
+            return self.span(node).end;
         }
 
         let mut last = node;
@@ -360,23 +362,20 @@ impl<'a> Walk<'a> {
             "block_scalar" => self.block(last).1,
             _ => self.span(last).end,
         };
-        let end = end.max(text_end);
-        let Some(holder) = holder else {
-            return end;
-        };
 
-        let column = self.column(holder);
-        let below = self.text.get(text_end..end).unwrap_or_default();
-        let held: usize = below
-            .split_inclusive('\n')
+        let column = holder.map(|holder| self.column(holder));
+        let below = self.text.get(text_end..node.end_byte()).unwrap_or_default();
+        split_lines(below)
             .enumerate()
-            .take_while(|(row, line)| {
-                let comment = line.trim_start();
-                *row == 0 || comment.is_empty() || line.len() - comment.len() > column
+            .take_while(|&(row, (_, line))| {
+                let comment = line.trim_start_matches(BLANK);
+                row == 0
+                    || comment.is_empty()
+                    || column.is_none_or(|column| line.len() - comment.len() > column)
             })
-            .map(|(_, line)| line.len())
-            .sum();
-        text_end + below[..held].trim_end().len()
+            .filter(|(_, (_, line))| !line.trim_matches(BLANK).is_empty())
+            .last()
+            .map_or(text_end, |(_, (at, line))| text_end + at + line.len())
     }
 
     fn anchor(&mut self, id: NodeId, anchor: Option<&str>) {
@@ -591,8 +590,8 @@ impl<'a> Walk<'a> {
     /// each line break after its text when the header holds `+`.
     ///
     /// The text ends where its last line does, above the empty lines below it,
-    /// or where the header does when it has no line. A line of spaces is empty
-    /// unless it is longer than the indent.
+    /// or where the header does when it has no line, past a comment and the blanks
+    /// that end it. A line of spaces is empty unless it is longer than the indent.
     fn block(&self, node: Node<'_>) -> (String, usize) {
         // The grammar ends the node at the last word of the text, except at the end
         // of the file. The blanks that end the text and the empty lines below it come
@@ -627,6 +626,7 @@ impl<'a> Walk<'a> {
 
         let text_end = match lines.last() {
             Some(&(start, line)) => start + line.len(),
+            None if head.contains('#') => head.len(),
             None => head.trim_end_matches(BLANK).len(),
         };
         let chomped = if header.contains('-') {
@@ -2054,6 +2054,25 @@ x: 1
                 "- - 1\n  - 6\n  # in the list\n# next\n- 3\n".to_string(),
             ),
         );
+    }
+
+    /// The last comment of a block goes with it to the end of its line, and so does
+    /// the comment of a block scalar's header, so no blank of it stays behind a value.
+    #[test]
+    fn a_value_put_over_a_block_takes_the_line_of_its_last_comment() {
+        let cases = [
+            ("a:\n  b: 1\n  # n \t\nc: 1\n", "a: 5\nc: 1\n"),
+            ("a:\r\n  - 1 # n\u{a0}\r\nc: 1\r\n", "a: 5\r\nc: 1\r\n"),
+            ("c: 1\ra:\r  b: 1\r  # n\r# m\r", "c: 1\ra: 5\r# m\r"),
+            ("a:\n  b: |\n    x\n  # n \n\n# m\n", "a: 5\n\n# m\n"),
+            ("a: |+ # n\t\n\nc: 1\n", "a: 5\n\nc: 1\n"),
+        ];
+
+        assert_eq!(
+            cases.map(|(text, _)| set_over(text, "set {a = 5}")),
+            cases.map(|(_, text)| text.to_string()),
+        );
+        assert_eq!(set_over("b: 1\n# n\t\n", "set {this = 5}"), "5\n");
     }
 
     /// A value put in place of a block scalar, or of a block that ends in one,
