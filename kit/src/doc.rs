@@ -725,6 +725,9 @@ impl DocBuilder {
     /// [`NodeRef::alias`], and each node a copy holds reads as
     /// [`NodeRef::aliased`].
     ///
+    /// The record can merge another one itself. Its own merge key is then neither
+    /// copied nor answered, since the entries it brought in stand beside it.
+    ///
     /// An anchor that [`Self::alias`] would read as null, or that holds no
     /// record, merges no entry and answers no key. A reader passes as `skip`
     /// the keys of the mapping's own entries, and marks each of them that the
@@ -748,6 +751,7 @@ impl DocBuilder {
             iter::successors(self.nodes[index(record)].first_child, |&id| {
                 self.nodes[index(id)].next_sibling
             })
+            .filter(|&id| self.nodes[index(id)].form != Form::Merge)
             .map(|id| {
                 let key = self.nodes[index(id)].key;
                 (id, key.map(|key| Arc::clone(&self.strings[key as usize])))

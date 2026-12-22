@@ -2444,6 +2444,45 @@ x: 1
         );
     }
 
+    /// A record that merges another holds both its `<<` and the entries merged in,
+    /// so a merge of that record copies the entries alone. A `<<` in quotes is an
+    /// entry like any other, and overrides no merge key.
+    #[test]
+    fn a_merge_of_a_merge_reads_each_entry_once() {
+        let doc = doc(concat!(
+            "n: &n {80: 1}\n",
+            "m: &m {<<: *n, q: 2}\n",
+            "a: &a {<<: *m, '<<': 3}\n",
+            "b: {<<: *a, r: 4}\n",
+        ));
+        let entries = ["a", "b"].map(|name| child(&doc.root(), name).entries());
+        let int = |int| Some(Scalar::Int(int));
+
+        assert_eq!(
+            entries.each_ref().map(|entries| {
+                entries
+                    .iter()
+                    .map(|(key, node)| (&**key, node.form(), node.scalar()))
+                    .collect::<Vec<_>>()
+            }),
+            [
+                vec![
+                    ("<<", Form::Merge, Some(Scalar::Null)),
+                    ("80", Form::Merged, int(1)),
+                    ("q", Form::Merged, int(2)),
+                    ("<<", Form::Plain, int(3)),
+                ],
+                vec![
+                    ("<<", Form::Merge, Some(Scalar::Null)),
+                    ("80", Form::Merged, int(1)),
+                    ("q", Form::Merged, int(2)),
+                    ("<<", Form::Merged, int(3)),
+                    ("r", Form::Plain, int(4)),
+                ],
+            ],
+        );
+    }
+
     /// A key of the file keeps its text in a copy, where a name that the query
     /// gives a value takes quotes. JSON takes no bare key, and an escape can mean
     /// another character in YAML, so no key goes from one format to the other as
