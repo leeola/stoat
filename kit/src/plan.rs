@@ -48,6 +48,9 @@ pub struct Plan {
     pub resolved: Vec<(String, String)>,
     /// The order the plan's rows stand in, for the query around it.
     pub(crate) order: RowOrder,
+    /// The fields that `derive` made in the records the plan's rows stand for,
+    /// which the query around it cannot write either.
+    pub(crate) derived: HashSet<Arc<str>>,
 }
 
 /// Where a plan's rows come from.
@@ -636,11 +639,11 @@ enum Place {
 }
 
 /// The sides of a `join one:true`, whose left record a mutation may write.
-struct OneMatch<'q> {
+struct OneMatch {
     left: Arc<str>,
     right: Arc<str>,
     /// The fields that a `derive` before the join made in the left record.
-    derived: HashSet<&'q str>,
+    derived: HashSet<Arc<str>>,
 }
 
 /// How a built-in takes its arguments.
@@ -719,11 +722,11 @@ impl Lowerer<'_> {
         let source = self.source(query);
         self.order = source.as_ref().map_or(RowOrder::Defined, PlanSource::order);
         let steps = self.steps(&query.steps);
-        let source_regrouping = match &source {
-            Some(PlanSource::Plan(inner)) => inner.regrouping(),
+        let nested = match &source {
+            Some(PlanSource::Plan(inner)) => Some(&**inner),
             _ => None,
         };
-        check_order(query, source_regrouping, &mut self.diagnostics);
+        let derived = check_order(query, nested, &mut self.diagnostics);
         let order = self.order;
         (self.alias, self.records, self.sides, self.order) = outer;
         self.lets.truncate(scope);
@@ -733,6 +736,7 @@ impl Lowerer<'_> {
             steps,
             resolved: Vec::new(),
             order,
+            derived,
         })
     }
 
@@ -2122,7 +2126,11 @@ fn column_paths(fields: &[Field]) -> Vec<Vec<Arc<str>>> {
     paths
 }
 
-/// Reports each step that stands where its kind cannot run.
+/// Reports each step that stands where its kind cannot run, and gives the
+/// fields that `derive` made in the records the query's rows stand for.
+///
+/// `nested` is the plan of the query that `query` reads as its source, if it
+/// reads one.
 ///
 /// A read after a mutation or after `into` is `E-order`, and so is any other
 /// step after `into`, which ends the query. A step that does not parse is
@@ -2130,23 +2138,37 @@ fn column_paths(fields: &[Field]) -> Vec<Vec<Arc<str>>> {
 ///
 /// A mutation after `distinct`, `group`, `aggregate`, or `join`, which leave
 /// rows with no single origin to write to, is `E-provenance`, and so is any
-/// mutation over a source whose rows such a step regrouped,
-/// `source_regrouping` the step's keyword. An `insert` right after a `filter`
-/// is `E-insert-filter`, since the filter would do nothing. A `set`, `unset`,
-/// or `rename` of a field an earlier `derive` made is `E-derived`.
+/// mutation when such a step of `nested` regrouped the rows. An `insert` right
+/// after a `filter` is `E-insert-filter`, since the filter would do nothing.
+///
+/// A `set`, `unset`, or `rename` of a field an earlier `derive` made, one of
+/// `nested` included, is `E-derived`, also through the source's alias, as in
+/// `o.total`. An `at` after the `derive` ends that, since it moves to records
+/// the `derive` wrote nothing into.
 ///
 /// A `join` with `one:true` leaves its left record writable, but for the
 /// fields a `derive` before it made, and a write to its right side is
 /// `E-derived`. A `select` with fields, an `at`, a `flatten`, or a second join
 /// after it ends that, so a mutation after one of them is `E-provenance`.
-fn check_order(query: &Query, source_regrouping: Option<&str>, diagnostics: &mut Vec<Diagnostic>) {
+fn check_order(
+    query: &Query,
+    nested: Option<&Plan>,
+    diagnostics: &mut Vec<Diagnostic>,
+) -> HashSet<Arc<str>> {
     let mut writer: Option<&str> = None;
     let mut sunk = false;
-    let mut regrouped = source_regrouping.map(|keyword| ("the source's ", keyword));
-    let mut joined: Option<OneMatch<'_>> = None;
+    let mut regrouped = nested
+        .and_then(Plan::regrouping)
+        .map(|keyword| ("the source's ", keyword));
+    let mut joined: Option<OneMatch> = None;
     // The step after a `join one:true` that ended its side names.
     let mut reshaped: Option<&str> = None;
-    let mut derived: HashSet<&str> = HashSet::new();
+    let mut alias = query
+        .from
+        .as_ref()
+        .and_then(|from| from.alias.as_ref())
+        .map(|alias| alias.name.as_str());
+    let mut derived = nested.map_or_else(HashSet::new, |nested| nested.derived.clone());
     let mut previous: Option<&StepKind> = None;
 
     for step in &query.steps {
@@ -2196,11 +2218,19 @@ fn check_order(query: &Query, source_regrouping: Option<&str>, diagnostics: &mut
                 );
             }
             for path in targets(&step.kind) {
-                if let Some(reason) = read_only(path, &derived, joined.as_ref()) {
+                if let Some(reason) = read_only(path, &derived, alias, joined.as_ref()) {
                     refuse(Code::Derived, reason);
                 }
             }
             writer = Some(keyword);
+        }
+
+        if matches!(step.kind, StepKind::At(_)) {
+            derived.clear();
+        }
+        // The side names of a `join` take the place of the source's alias.
+        if matches!(step.kind, StepKind::Join { .. }) {
+            alias = None;
         }
 
         match &step.kind {
@@ -2230,12 +2260,15 @@ fn check_order(query: &Query, source_regrouping: Option<&str>, diagnostics: &mut
                 tuple
                     .items
                     .iter()
-                    .filter_map(|item| leading_fields(item.name.as_ref()?).next()),
+                    .filter_map(|item| leading_fields(item.name.as_ref()?).next())
+                    .map(Arc::from),
             ),
             _ => {},
         }
         previous = Some(&step.kind);
     }
+
+    derived
 }
 
 fn is_read(kind: &StepKind) -> bool {
@@ -2272,11 +2305,13 @@ fn is_mutation(kind: &StepKind) -> bool {
 ///
 /// `derived` holds the fields that `derive` made in the record the path starts
 /// at. After a `join one:true` that is the joined record, where the path starts
-/// at a side of `joined`.
+/// at a side of `joined`. Before a `join`, the source's `alias` stands for the
+/// record as a path's first segment.
 fn read_only(
     path: &ast::Path,
-    derived: &HashSet<&str>,
-    joined: Option<&OneMatch<'_>>,
+    derived: &HashSet<Arc<str>>,
+    alias: Option<&str>,
+    joined: Option<&OneMatch>,
 ) -> Option<String> {
     let made = |field: &str| format!("`{field}` is a field `derive` made, which cannot be written");
 
@@ -2286,16 +2321,27 @@ fn read_only(
         return Some(made(first));
     }
 
-    let joined = joined?;
-    if *joined.right == *first {
+    if joined.is_some_and(|joined| *joined.right == *first) {
         return Some(format!(
             "`{first}` is the right side of `join one:true`, which is read only"
         ));
     }
-    let field = fields
-        .next()
-        .filter(|field| joined.derived.contains(field))?;
-    (*joined.left == *first).then(|| made(&format!("{first}.{field}")))
+
+    let (stands_for_record, derived) = match joined {
+        Some(joined) => (*joined.left == *first, &joined.derived),
+        None => (starts_at_alias(path, alias), derived),
+    };
+    let field = fields.next().filter(|field| derived.contains(*field))?;
+    stands_for_record.then(|| made(&format!("{first}.{field}")))
+}
+
+/// Whether `path` starts at the source's `alias`, which a first segment in
+/// backticks does not, since that is always a field.
+fn starts_at_alias(path: &ast::Path, alias: Option<&str>) -> bool {
+    path.segments.first().is_some_and(|first| {
+        matches!(&first.kind, SegmentKind::Field(ident)
+            if !ident.quoted && Some(ident.name.as_str()) == alias)
+    })
 }
 
 /// The path each item of a `set`, `unset`, or `rename` writes, its name when
@@ -3525,8 +3571,91 @@ mod tests {
             ("derive {x = a}\nset {x = 1}", &[Code::Derived]),
             ("derive {x = a}\nset {this.x = 1}", &[Code::Derived]),
             ("derive {x = a}\nunset {x}", &[Code::Derived]),
+            (
+                "from o = sales\nderive {x = a}\nset {o.x = 1}",
+                &[Code::Derived],
+            ),
+            ("from o = sales\nderive {x = a}\nset {o.a = 1}", &[]),
+            ("derive {x = a}\nat items\nset {x = 1}", &[]),
+            (
+                "derive {x = a}\nflatten items\nset {x = 1}",
+                &[Code::Derived],
+            ),
             ("sort a\ninsert {a = 1}", &[]),
             ("set {x = 1}", &[]),
+        ] {
+            assert_eq!(codes(text), expected, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn a_write_through_the_alias_of_a_derived_field_says_so() {
+        assert_eq!(
+            refusals("from o = sales\nderive {x = a}\nset {o.x = 1}"),
+            ["E-derived: `o.x` is a field `derive` made, which cannot be written"],
+        );
+    }
+
+    /// A name in backticks or after `this` is a field's, also where it spells
+    /// the alias, and a `join` ends the alias.
+    #[test]
+    fn the_alias_stands_for_the_record_of_a_derive() {
+        for (steps, expected) in [
+            ("derive {x = a}\nset {`o`.x = 1}", &[][..]),
+            ("derive {x = a}\nset {this.o.x = 1}", &[]),
+            ("derive {x = a}\nset {o = {a = 1}}", &[]),
+            ("at items\nderive {x = a}\nset {o.x = 1}", &[Code::Derived]),
+            (
+                "join one:true r = sales (==qty)\nat o.items\nderive {x = a}\nset {o.x = 1}",
+                &[Code::Provenance],
+            ),
+        ] {
+            assert_eq!(
+                codes(&format!("from o = sales\n{steps}")),
+                expected,
+                "{steps:?}"
+            );
+        }
+    }
+
+    /// The rows of a query over another one stand for the records of the inner
+    /// one, whose `derive` made a field in them as one of its own would.
+    #[test]
+    fn a_field_the_source_query_derived_is_read_only() {
+        let refused = &[Code::Derived][..];
+        for (text, expected) in [
+            ("from (from sales | derive {x = a})\nset {x = 1}", refused),
+            ("from (from sales | derive {x = a})\nset {a = 1}", &[]),
+            (
+                "from d = (from sales | derive {x = a})\nset {d.x = 1}",
+                refused,
+            ),
+            (
+                "from (from (from sales | derive {x = a}) | take 1)\nset {x = 1}",
+                refused,
+            ),
+            (
+                "from (from sales | derive {x = a} | at items)\nset {x = 1}",
+                &[],
+            ),
+            (
+                "from (from sales | derive {x = a})\nat items\nset {x = 1}",
+                &[],
+            ),
+            (
+                "from d = (from sales | derive {x = a})\n\
+                 join one:true r = sales (==qty)\n\
+                 set {d.x = 1}",
+                refused,
+            ),
+            (
+                "let d = (from sales | derive {x = a})\nfrom d\nset {x = 1}",
+                refused,
+            ),
+            (
+                "let d = (from sales | derive {x = a})\nfrom sales\nset {x = 1}",
+                &[],
+            ),
         ] {
             assert_eq!(codes(text), expected, "{text:?}");
         }

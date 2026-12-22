@@ -1461,6 +1461,7 @@ mod tests {
         value::{Scalar, Value},
     };
     use std::{
+        collections::HashSet,
         iter,
         sync::{Arc, Mutex},
     };
@@ -1857,6 +1858,7 @@ mod tests {
             steps,
             resolved: vec![],
             order: RowOrder::Defined,
+            derived: HashSet::new(),
         }
     }
 
@@ -1867,6 +1869,7 @@ mod tests {
             steps,
             resolved: vec![],
             order: RowOrder::Defined,
+            derived: HashSet::new(),
         }
     }
 
@@ -3165,6 +3168,20 @@ mod tests {
                     .replace("\"status\": \"paid\"", "\"status\": \"open\"")
                     .replace("\"status\": \"refunded\"", "\"status\": 3"),
             ],
+        );
+    }
+
+    #[test]
+    fn a_set_after_at_writes_a_name_a_derive_made_above() {
+        const NESTED: &str = r#"[{"id": 1, "items": [{"qty": 3}]}]"#;
+        let (_, summary) = ran(
+            "derive {qty = 1}\nat items\nset {qty = 2}",
+            json_doc(NESTED),
+        );
+
+        assert_eq!(
+            applied(NESTED, &summary.write.expect("the set writes")),
+            r#"[{"id": 1, "items": [{"qty": 2}]}]"#,
         );
     }
 
