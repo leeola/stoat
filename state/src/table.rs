@@ -74,7 +74,7 @@ use stoat_kit::{
     edit::{self, TextEdit},
     mutate::WriteSet,
     plan::{self, IntoMode},
-    run::{self, Event, PendingInto, Summary},
+    run::{self, Event, PendingInto, RunOptions, Summary},
     shape::{self, Column, TreeRoot, TreeRow},
     source::{
         Catalog as SourceCatalog, DocRelation, Relation, Row, SourceError, SourceName, SourceOption,
@@ -3719,7 +3719,7 @@ impl Job {
         // A grid draws its columns from its rows, so a run that keeps none
         // sends the columns its rows would have had.
         let mut kept = false;
-        for event in run::run(&plan) {
+        for event in run::run(&plan, RunOptions::default()) {
             match &event {
                 Event::Rows(rows) => kept |= !rows.is_empty(),
                 Event::Done(summary) => {
@@ -6618,6 +6618,7 @@ mod tests {
             origin: None,
             depth: None,
             parent: None,
+            matches: Vec::new(),
         }];
         let columns = shape::header_columns(&[vec![Arc::from("c")]]);
 
@@ -8275,6 +8276,7 @@ mod tests {
             origin: None,
             depth: None,
             parent: None,
+            matches: Vec::new(),
         };
         table.result.rows = vec![row; TREE_RECORD_LIMIT + 2];
         table.result.columns = shape::columns(&table.result.rows);

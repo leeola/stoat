@@ -281,6 +281,7 @@ fn unmet_reason(plan: &Plan, record: &NodeRef) -> Option<String> {
         origin: Some(record.clone()),
         depth: None,
         parent: None,
+        matches: Vec::new(),
     };
     Some(match eval::eval(left, &row, &mut Notes::default()) {
         Some(value) => format!("{} is {}", path.text, edit::literal(&value)),
@@ -1000,7 +1001,7 @@ mod tests {
             json::{self, Dialect},
         },
         plan,
-        run::{self, Event},
+        run::{self, Event, RunOptions},
         source::{Catalog, DocRelation, Relation, Row, SourceError, SourceName, SourceOption},
         syntax::parser,
         value::Value,
@@ -1080,6 +1081,7 @@ mod tests {
                 origin: doc.record(at),
                 depth: None,
                 parent: None,
+                matches: Vec::new(),
             })
             .collect()
     }
@@ -1167,7 +1169,7 @@ mod tests {
     fn previewed_over(doc: &Arc<Doc>, query: &str, cap: usize) -> Previewed {
         let plan =
             plan::plan(&parser::parse(query).node, &Own(Arc::clone(doc))).expect("the query plans");
-        let Some(Event::Done(summary)) = run::run(&plan).last() else {
+        let Some(Event::Done(summary)) = run::run(&plan, RunOptions::default()).last() else {
             panic!("{query:?} ends without Done");
         };
         let write = summary.write.expect("the query ends in set");
@@ -1434,6 +1436,7 @@ mod tests {
             origin: None,
             depth: None,
             parent: None,
+            matches: Vec::new(),
         });
         let foreign = rows(&read(ORDERS_JSON), &[1]);
 
@@ -1502,6 +1505,7 @@ mod tests {
                 origin: Some(item),
                 depth: None,
                 parent: None,
+                matches: Vec::new(),
             })
             .collect();
 

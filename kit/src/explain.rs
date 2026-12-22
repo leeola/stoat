@@ -51,6 +51,7 @@ pub fn explain(plan: &Plan, record: &NodeRef) -> Vec<ClauseResult> {
         origin: Some(record.clone()),
         depth: None,
         parent: None,
+        matches: Vec::new(),
     };
     let mut results = Vec::new();
     for (step, plan_step) in plan.steps.iter().enumerate() {

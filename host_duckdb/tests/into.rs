@@ -18,7 +18,7 @@ use stoat_kit::{
         json::{self, Dialect},
     },
     plan::{self, IntoMode, TableName},
-    run::{self, Event},
+    run::{self, Event, RunOptions},
     sink::{Schema, TableColumn},
     source::{Catalog, DocRelation, Relation, SourceError, SourceName, SourceOption},
     span::Span,
@@ -151,7 +151,7 @@ fn applied(database: &Arc<dyn Database>, query: &str) -> Result<(), WriteError> 
         ("reps".to_owned(), relation(database, "reps")),
     ]);
     let plan = plan::plan(&parser::parse(query).node, &tables).expect("the query plans");
-    let pending = run::run(&plan)
+    let pending = run::run(&plan, RunOptions::default())
         .find_map(|event| match event {
             Event::Done(summary) => summary.into,
             Event::Error(error) => panic!("the run fails: {error:?}"),
@@ -243,7 +243,7 @@ fn cells(relation: Arc<dyn Relation>) -> Vec<Vec<(String, Kind, Value)>> {
     let tables = Tables(vec![(relation.name().to_owned(), relation)]);
     let plan = plan::plan(&parser::parse("").node, &tables).expect("the empty query plans");
     let mut rows = Vec::new();
-    for event in run::run(&plan) {
+    for event in run::run(&plan, RunOptions::default()) {
         match event {
             Event::Rows(batch) => rows.extend(batch.iter().map(|row| {
                 row.value

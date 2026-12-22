@@ -767,7 +767,7 @@ mod tests {
         edit::TextEdit,
         fixtures::OneDoc,
         plan,
-        run::{self, Event},
+        run::{self, Event, RunOptions},
         span::Span,
         syntax::parser,
         temporal::Temporal,
@@ -947,7 +947,7 @@ mod tests {
         let written = |text: &str| -> WriteSet {
             let query = parser::parse(text).node;
             let planned = plan::plan(&query, &OneDoc(Arc::clone(&doc))).expect("the query plans");
-            run::run(&planned)
+            run::run(&planned, RunOptions::default())
                 .find_map(|event| match event {
                     Event::Done(summary) => summary.write,
                     _ => None,

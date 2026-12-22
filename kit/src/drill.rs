@@ -69,7 +69,7 @@ mod tests {
         doc::json::{self, Dialect},
         fixtures::OneDoc,
         plan,
-        run::{self, Event},
+        run::{self, Event, RunOptions},
         syntax::parser,
         value::{Record, Value},
     };
@@ -125,7 +125,7 @@ mod tests {
         let docs = OneDoc(json::read("o", Arc::from(orders), Dialect::Json));
         let ran = |text: &str| -> Vec<Value> {
             let plan = plan::plan(&parser::parse(text).node, &docs).expect("the text plans");
-            run::run(&plan)
+            run::run(&plan, RunOptions::default())
                 .flat_map(|event| match event {
                     Event::Rows(rows) => rows,
                     _ => Vec::new(),

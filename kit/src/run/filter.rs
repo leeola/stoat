@@ -1,14 +1,57 @@
+use super::{Match, StepNotes};
 use crate::{
     eval::Truth,
     plan::{Clause, Expr},
+    source::Row,
 };
+use std::{collections::HashSet, sync::Arc};
+
+/// `row` when a filter of `clauses` keeps it, with the filter's match added when
+/// the run reports matches.
+///
+/// The match holds each file value that made the filter true once, and a filter
+/// that no file value made true adds none. A row that the filter cannot judge
+/// counts as skipped under the step.
+pub(super) fn kept(mut row: Row, clauses: &[Clause], notes: &mut StepNotes) -> Option<Row> {
+    let mut hits = Vec::new();
+    let (truth, _) = verdict(clauses, |expr| {
+        if !notes.matches {
+            return notes.truth(expr, &row);
+        }
+        let (truth, found) = notes.truth_with_hits(expr, &row);
+        hits.extend(found);
+        truth
+    });
+
+    match truth {
+        Truth::True => notes.forget_row(),
+        Truth::False => {
+            notes.forget_row();
+            return None;
+        },
+        Truth::Undetermined(reason) => {
+            notes.skip(&reason);
+            return None;
+        },
+    }
+
+    if !hits.is_empty() {
+        let mut seen = HashSet::new();
+        hits.retain(|hit| seen.insert((Arc::as_ptr(hit.node.doc()), hit.node.id())));
+        row.matches.push(Match {
+            step: notes.at,
+            hits,
+        });
+    }
+    Some(row)
+}
 
 /// Whether a filter of `clauses` keeps a row, with the index of the clause that
 /// decided it, or the count of the clauses when every one is true.
 ///
 /// The clauses join as `&&` joins its sides. The first false one decides, and
 /// none after it is judged. With no false one, the first undetermined one does.
-pub(super) fn verdict(clauses: &[Clause], mut judge: impl FnMut(&Expr) -> Truth) -> (Truth, usize) {
+fn verdict(clauses: &[Clause], mut judge: impl FnMut(&Expr) -> Truth) -> (Truth, usize) {
     let mut undetermined = None;
     for (at, clause) in clauses.iter().enumerate() {
         match judge(&clause.expr) {

@@ -3,6 +3,7 @@
 
 use crate::{
     doc::{Doc, NodeRef},
+    run::Match,
     span::Span,
     value::Value,
 };
@@ -15,12 +16,21 @@ use std::{iter, sync::Arc};
 /// start of the `**` descent that reached the record, which `@depth` answers.
 /// `parent` is the record that the last `at` or `flatten` read to make the row,
 /// which `@parent` answers. A row that no such step made has none.
+///
+/// `matches` holds the file values that made each filter true for the row, in
+/// the order of the filters, when [`RunOptions::matches`] asks for them. A
+/// filter that no file value made true adds nothing. A row that `flatten` makes
+/// keeps the matches of its record, and one that `at`, `distinct`, `group`,
+/// `aggregate`, or `join` makes starts with none.
+///
+/// [`RunOptions::matches`]: crate::run::RunOptions::matches
 #[derive(Clone, Debug)]
 pub struct Row {
     pub value: Value,
     pub origin: Option<NodeRef>,
     pub depth: Option<u32>,
     pub parent: Option<Value>,
+    pub matches: Vec<Match>,
 }
 
 /// A set of rows a source names, such as a parsed file.
@@ -231,6 +241,7 @@ impl Relation for DocRelation {
                     origin: Some(node),
                     depth: None,
                     parent: None,
+                    matches: Vec::new(),
                 }),
         )
     }

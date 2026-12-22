@@ -51,6 +51,7 @@ fn firsts(rows: impl Iterator<Item = Row>, keys: &[Field], notes: &mut StepNotes
             origin: None,
             depth: None,
             parent: None,
+            matches: Vec::new(),
         });
     }
     kept

@@ -1155,7 +1155,7 @@ mod tests {
         },
         edit::{self, TextEdit},
         mutate, plan,
-        run::{self, Event},
+        run::{self, Event, RunOptions},
         shape::{self, Ink, RowTag, TreeRoot, ValueSpan},
         source::{Catalog, DocRelation, Relation, Row, SourceError, SourceName, SourceOption},
         style,
@@ -1249,7 +1249,7 @@ x: 1
     fn try_set(text: &str, query: &str) -> Result<String, Diagnostic> {
         let plan =
             plan::plan(&parser::parse(query).node, &Own(doc(text))).expect("the query plans");
-        let write = match run::run(&plan).last() {
+        let write = match run::run(&plan, RunOptions::default()).last() {
             Some(Event::Done(summary)) => summary.write.expect("the query ends in set"),
             Some(Event::Error(refusal)) => return Err(refusal),
             _ => panic!("{query:?} ends without Done"),

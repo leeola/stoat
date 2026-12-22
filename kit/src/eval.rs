@@ -26,6 +26,7 @@ use crate::{
     diag::{Code, Diagnostic},
     doc::NodeRef,
     plan::{Bounds, Builtin, CastType, Expr, Members, PathExpr, Root, Seg, SegKind},
+    run::Hit,
     source::Row,
     span::Span,
     syntax::ast::{BinaryOp, MetaField},
@@ -110,6 +111,9 @@ struct Frame<'a> {
     /// Why the last value to come out null for a known reason did, which a
     /// comparison of that value gives as its own reason.
     why_null: Option<Reason>,
+    /// The file values that the tests of the condition read, less those of each
+    /// part that is not true, or `None` while nothing collects them.
+    hits: Option<Vec<Hit>>,
 }
 
 /// A number read for arithmetic, in its own kind.
@@ -310,6 +314,21 @@ pub fn truth(expr: &Expr, row: &Row, notes: &mut Notes) -> Truth {
     Frame::new(row, notes).truth(expr)
 }
 
+/// The truth of `expr` as [`truth`] gives it, with the file values that made it
+/// true in the order it tests them, or none when it is not true.
+///
+/// A value that two parts of `expr` test is there twice. The notes are those
+/// that [`truth`] adds, though the right side of a `||` is judged also after a
+/// true left side.
+pub(crate) fn truth_with_hits(expr: &Expr, row: &Row, notes: &mut Notes) -> (Truth, Vec<Hit>) {
+    let mut frame = Frame {
+        hits: Some(Vec::new()),
+        ..Frame::new(row, notes)
+    };
+    let truth = frame.truth(expr);
+    (truth, frame.hits.unwrap_or_default())
+}
+
 /// The truth of `expr` as the condition of a join, over the row `joined` that
 /// it makes of the rows `sides`, the left side's first.
 ///
@@ -361,23 +380,74 @@ impl<'a> Frame<'a> {
             params: Vec::new(),
             notes,
             why_null: None,
+            hits: None,
         }
+    }
+
+    /// The truth of `expr` as a condition, which keeps the hits of `expr` only
+    /// when it is true.
+    fn truth(&mut self, expr: &Expr) -> Truth {
+        let before = self.hits.as_ref().map_or(0, Vec::len);
+        let truth = self.judge(expr);
+        if !matches!(truth, Truth::True)
+            && let Some(hits) = &mut self.hits
+        {
+            hits.truncate(before);
+        }
+        truth
     }
 
     /// The truth of `expr` as a condition, which is that of its value for an
     /// expression that is no test of its own.
-    fn truth(&mut self, expr: &Expr) -> Truth {
+    ///
+    /// Each value it tests is a hit, whatever the answer, so only
+    /// [`Self::truth`] calls it.
+    fn judge(&mut self, expr: &Expr) -> Truth {
         let truth = match expr {
-            Expr::Not(inner) => return !self.truth(inner),
+            Expr::Not(inner) => return !self.without_hits(|frame| frame.truth(inner)),
             Expr::Match { subject, pattern } => return self.matches(subject, pattern),
+            Expr::Member { value, members } => return Truth::from(self.member(value, members)),
             Expr::Binary { op, left, right } => self.binary_truth(*op, left, right),
             Expr::Call { func, args } => self.call_truth(*func, args),
             _ => None,
         };
-        truth.unwrap_or_else(|| Truth::from(truthy(self.value(expr).as_ref())))
+        truth.unwrap_or_else(|| {
+            let value = self.value(expr);
+            self.hit(value.as_ref());
+            Truth::from(truthy(value.as_ref()))
+        })
     }
 
+    /// What `read` gives, with no hit added meanwhile.
+    fn without_hits<T>(&mut self, read: impl FnOnce(&mut Self) -> T) -> T {
+        let hits = self.hits.take();
+        let given = read(self);
+        self.hits = hits;
+        given
+    }
+
+    /// Adds the node of `value` to the hits, when something collects them and a
+    /// file holds the value.
+    // FIXME: A `has` adds no hit, an `any` adds those of its first true element
+    // alone, and a value that a `**` reached lacks its depth.
+    fn hit(&mut self, value: Option<&Value>) {
+        if let Some(hits) = &mut self.hits
+            && let Some(node) = value.and_then(Value::origin)
+        {
+            hits.push(Hit {
+                node: node.clone(),
+                depth: None,
+            });
+        }
+    }
+
+    /// The value of `expr`, which adds no hit, since a test inside a value makes
+    /// that value and not the condition true.
     fn value(&mut self, expr: &Expr) -> Option<Value> {
+        self.without_hits(|frame| frame.read(expr))
+    }
+
+    fn read(&mut self, expr: &Expr) -> Option<Value> {
         match expr {
             Expr::Const(value) => Some(value.clone()),
             Expr::Path(path) => self.path(path),
@@ -386,13 +456,12 @@ impl<'a> Frame<'a> {
             // A fold reads every record, so the aggregate stage replaces it
             // with its value before an evaluation over one record.
             Expr::Aggregate { .. } => None,
-            Expr::Not(_) | Expr::Match { .. } => {
+            Expr::Not(_) | Expr::Match { .. } | Expr::Member { .. } => {
                 let truth = self.truth(expr);
                 Some(self.as_value(truth))
             },
             Expr::Neg(inner) => Some(self.negate(inner)),
             Expr::Binary { op, left, right } => self.binary(*op, left, right),
-            Expr::Member { value, members } => Some(Value::Bool(self.member(value, members))),
             Expr::List(elements) => Some(Value::List(
                 elements
                     .iter()
@@ -511,7 +580,16 @@ impl<'a> Frame<'a> {
                 first => first.and(self.truth(right)),
             },
             BinaryOp::Or => match self.truth(left) {
-                Truth::True => Truth::True,
+                Truth::True => {
+                    if self.hits.is_some() {
+                        // The left side decides, so what the right side notes
+                        // is no part of the answer.
+                        let held = mem::take(self.notes);
+                        self.truth(right);
+                        *self.notes = held;
+                    }
+                    Truth::True
+                },
                 first => first.or(self.truth(right)),
             },
             BinaryOp::Eq => self.equal(left, right),
@@ -536,7 +614,11 @@ impl<'a> Frame<'a> {
     /// The answer is undetermined, with a note, when a string does not read as
     /// the type of the literal beside it.
     fn equal(&mut self, left: &Expr, right: &Expr) -> Truth {
-        let (Some(a), Some(b)) = (self.value(left), self.value(right)) else {
+        let (a, b) = (self.value(left), self.value(right));
+        self.hit(a.as_ref());
+        self.hit(b.as_ref());
+
+        let (Some(a), Some(b)) = (a, b) else {
             return Truth::False;
         };
         match typed_sides((left, &a), (right, &b)) {
@@ -584,6 +666,8 @@ impl<'a> Frame<'a> {
             (Ok(a), Ok(b)) => (a, b),
             (Err(reason), _) | (_, Err(reason)) => return Truth::Undetermined(reason),
         };
+        self.hit(Some(&a));
+        self.hit(Some(&b));
 
         let truth = ordered(op, (left, &a), (right, &b));
         if let Truth::Undetermined(reason) = &truth {
@@ -606,12 +690,14 @@ impl<'a> Frame<'a> {
                     return Truth::Undetermined(reason);
                 },
             };
+            self.hit(Some(&value));
             let above = ordered(BinaryOp::GtEq, (left, &value), (low, &least));
             let below = ordered(BinaryOp::LtEq, (left, &value), (high, &most));
             return above.and(below);
         }
 
         let value = self.value(left).filter(|value| value.kind() != Kind::Null);
+        self.hit(value.as_ref());
         match (self.elements(right), value) {
             (Ok(elements), Some(value)) => holds(right, &elements, (left, &value)),
             (Ok(_), None) => Truth::False,
@@ -630,6 +716,7 @@ impl<'a> Frame<'a> {
         let Some(found) = self.value(value).filter(|found| found.kind() != Kind::Null) else {
             return false;
         };
+        self.hit(Some(&found));
         match members.values() {
             Ok(values) if typed_literal(value).is_some() => values
                 .iter()
@@ -649,6 +736,7 @@ impl<'a> Frame<'a> {
             Ok(value) => value,
             Err(reason) => return Truth::Undetermined(reason),
         };
+        self.hit(Some(&value));
         if let Some(Scalar::Str(text)) = value.scalar() {
             return Truth::from(pattern.is_match(text));
         }

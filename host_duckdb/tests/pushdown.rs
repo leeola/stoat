@@ -26,7 +26,7 @@ use stoat_kit::{
         csv::{self, CsvOptions},
     },
     plan,
-    run::{self, Event, Pushed},
+    run::{self, Event, Pushed, RunOptions},
     source::{
         Catalog, DocRelation, Relation, Row, SourceError, SourceName, SourceOption, SqlColumn,
         SqlError, SqlRelation, SqlResult, SqlType,
@@ -381,7 +381,7 @@ fn shown(value: &Value) -> String {
 /// The events of `query` run over `tables`.
 fn events(query: &str, tables: &Tables) -> Vec<Event> {
     let plan = plan::plan(&parser::parse(query).node, tables).expect("the query plans");
-    run::run(&plan).collect()
+    run::run(&plan, RunOptions::default()).collect()
 }
 
 /// The rows of `query` run over `tables`, each through [`shown`], and the

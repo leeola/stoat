@@ -7,6 +7,7 @@
 
 use crate::{
     diag::{Code, Diagnostic},
+    doc::NodeRef,
     edit,
     eval::{self, Fold, Notes, Reason, Truth},
     mutate::{self, WriteSet},
@@ -72,6 +73,18 @@ pub enum Event {
     Error(Diagnostic),
 }
 
+/// What a run reports beyond its rows, its notes, and its counts.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct RunOptions {
+    /// Whether each row carries the file values that made its filters true, in
+    /// [`Row::matches`].
+    ///
+    /// The rest of what the run sends stays the same. To find every such value
+    /// the run also judges the right side of a `||` whose left side is true, so
+    /// it can run a query after `in` that a run without matches never reaches.
+    pub matches: bool,
+}
+
 /// What a finished run counted, and the write its query's `into` or `set`
 /// asks for.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -114,6 +127,33 @@ pub struct Note {
     pub step: Span,
     pub text: String,
     pub count: u64,
+}
+
+/// The file values that made one filter true for a row.
+///
+/// Those are the two sides of a comparison, the value that `~=` or `in` tests,
+/// and the `true` of a field that is a condition of its own. A `&&` has those of
+/// both sides, and a `||` those of each side that is true. A `!` has none, and
+/// neither has a value that the query computes, since no file holds it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Match {
+    /// The index of the filter among the steps of the plan that holds it, which
+    /// is the step of its chips for a filter of the query itself.
+    ///
+    /// A query nested as the source counts its own steps, so a filter of it can
+    /// have the index of a filter of the query around it.
+    pub step: usize,
+    /// Each value once, in the order the filter tests them, and never none.
+    pub hits: Vec<Hit>,
+}
+
+/// One file value that made a filter true.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Hit {
+    pub node: NodeRef,
+    /// The levels below the start of the `**` that reached the value, as
+    /// `@depth` counts them, or `None` for a value that no `**` reached.
+    pub depth: Option<u32>,
 }
 
 /// A write to a database table that a query's last step, an `into`, asks
@@ -324,12 +364,18 @@ enum Stream<'a> {
 /// The notes of one step, which its stage adds to once per row.
 struct StepNotes {
     all: Ledger,
+    /// The step's slot of `all`, which holds the steps of a nested source and of
+    /// the plan around it in one list.
     step: usize,
+    /// The step's index among the steps of its own plan.
+    at: usize,
     row: Notes,
     /// The run's fault, where the step stores a decimal that met a float and the
     /// failure of a query after `in`, and a statement that a join's right side
     /// reads through stores its failure.
     fault: Fault,
+    /// Whether a filter adds the values that made it true to each row it keeps.
+    matches: bool,
 }
 
 impl StepNotes {
@@ -343,6 +389,12 @@ impl StepNotes {
     /// records until the row ends.
     fn truth(&mut self, expr: &Expr, row: &Row) -> Truth {
         eval::truth(expr, row, &mut self.row)
+    }
+
+    /// The truth of `expr` as [`Self::truth`] gives it, with the file values
+    /// that made it true.
+    fn truth_with_hits(&mut self, expr: &Expr, row: &Row) -> (Truth, Vec<Hit>) {
+        eval::truth_with_hits(expr, row, &mut self.row)
     }
 
     /// Each field with its value over `row`, a missing one left out, which
@@ -403,8 +455,10 @@ impl StepNotes {
         StepNotes {
             all: Rc::clone(&self.all),
             step: self.step,
+            at: self.at,
             row: Notes::default(),
             fault: Rc::clone(&self.fault),
+            matches: self.matches,
         }
     }
 }
@@ -563,7 +617,9 @@ impl JoinState<'_> {
 /// need no `many:true`. A write the engine refuses ends the run with an error
 /// of its own. A `set` anywhere but the query's last step is a step the engine
 /// cannot run.
-pub fn run(plan: &Plan) -> Run<'_> {
+///
+/// What `options` asks for comes beside the rows and changes none of them.
+pub fn run(plan: &Plan, options: RunOptions) -> Run<'_> {
     let scanned = Rc::new(Cell::new(0));
     let notes = Rc::new(RefCell::new(Vec::new()));
     let fault = Rc::new(RefCell::new(None));
@@ -592,6 +648,7 @@ pub fn run(plan: &Plan) -> Run<'_> {
                 &notes,
                 &fault,
                 Some(&pushed),
+                options.matches,
             ),
             fields,
             many: *many,
@@ -605,6 +662,7 @@ pub fn run(plan: &Plan) -> Run<'_> {
             &notes,
             &fault,
             Some(&pushed),
+            options.matches,
         )),
     };
     Run {
@@ -628,7 +686,7 @@ pub fn run(plan: &Plan) -> Run<'_> {
 /// adds none.
 pub(crate) fn values(plan: &Plan, field: &[Arc<str>]) -> Result<HashSet<Value>, Diagnostic> {
     let mut values = HashSet::new();
-    for event in run(plan) {
+    for event in run(plan, RunOptions::default()) {
         match event {
             Event::Rows(rows) => values.extend(rows.into_iter().filter_map(|row| {
                 field
@@ -687,6 +745,9 @@ fn pending(plan: &Plan) -> Option<PendingInto> {
 /// steps after them become stages. The statement stores what the run handed
 /// the engine in `pushed` when there is a slot. Each step takes its slot of
 /// `notes` as its stage is built, so a nested source's steps come first.
+///
+/// With `matches`, each row carries the values that made the filters among the
+/// steps and in the source true.
 fn pipeline<'a>(
     source: &'a PlanSource,
     steps: &'a [PlanStep],
@@ -694,23 +755,25 @@ fn pipeline<'a>(
     notes: &Ledger,
     fault: &Fault,
     pushed: Option<&PushedSlot>,
+    matches: bool,
 ) -> Rows<'a> {
     let sql_source = match source {
         PlanSource::Relation(relation) => relation.sql().map(|engine| (relation, engine)),
         PlanSource::Plan(_) => None,
     };
-    let (rows, steps) = match sql_source {
+    let (rows, ran) = match sql_source {
         Some((relation, engine)) => {
             let compiled = sql::compile(engine.table(), steps);
-            let rest = &steps[compiled.steps..];
-            let report = pushed.map(|slot| (slot, rest.is_empty()));
+            let ran = compiled.steps;
+            let report = pushed.map(|slot| (slot, ran == steps.len()));
             let rows = sql_rows(relation.as_ref(), engine, compiled, scanned, fault, report);
-            (rows, rest)
+            (rows, ran)
         },
-        None => (source_rows(source, scanned, notes, fault), steps),
+        None => (source_rows(source, scanned, notes, fault, matches), 0),
     };
 
-    steps.iter().fold(rows, |rows, plan_step| {
+    let rest = steps.iter().enumerate().skip(ran);
+    rest.fold(rows, |rows, (at, plan_step)| {
         let step = {
             let mut all = notes.borrow_mut();
             all.push((plan_step.span, Notes::default()));
@@ -719,8 +782,10 @@ fn pipeline<'a>(
         let step_notes = StepNotes {
             all: Rc::clone(notes),
             step,
+            at,
             row: Notes::default(),
             fault: Rc::clone(fault),
+            matches,
         };
         stage(rows, &plan_step.op, step_notes)
     })
@@ -729,11 +794,15 @@ fn pipeline<'a>(
 /// The rows `source` gives, through its own pipeline when it is a query and
 /// through a statement of no step when a SQL engine holds it, counting each
 /// row read from a relation in `scanned`.
+///
+/// With `matches`, the rows of a query carry the values that made its filters
+/// true.
 fn source_rows<'a>(
     source: &'a PlanSource,
     scanned: &Rc<Cell<u64>>,
     notes: &Ledger,
     fault: &Fault,
+    matches: bool,
 ) -> Rows<'a> {
     match source {
         PlanSource::Relation(relation) => match relation.sql() {
@@ -750,9 +819,15 @@ fn source_rows<'a>(
                 )
             },
         },
-        PlanSource::Plan(inner) => {
-            pipeline(&inner.source, &inner.steps, scanned, notes, fault, None)
-        },
+        PlanSource::Plan(inner) => pipeline(
+            &inner.source,
+            &inner.steps,
+            scanned,
+            notes,
+            fault,
+            None,
+            matches,
+        ),
     }
 }
 
@@ -803,6 +878,7 @@ fn sql_rows<'a>(
                     origin: None,
                     depth: None,
                     parent: None,
+                    matches: Vec::new(),
                 }
             })
         })
@@ -934,14 +1010,9 @@ fn remakes(plan: &Plan) -> bool {
 fn stage<'a>(rows: Rows<'a>, op: &'a Op, mut notes: StepNotes) -> Rows<'a> {
     match op {
         Op::At { path, bounds } => Box::new(rows.flat_map(move |row| at(&row, path, *bounds))),
-        Op::Filter(clauses) => Box::new(rows.filter(move |row| {
-            let (truth, _) = filter::verdict(clauses, |expr| notes.truth(expr, row));
-            match &truth {
-                Truth::Undetermined(reason) => notes.skip(reason),
-                Truth::True | Truth::False => notes.forget_row(),
-            }
-            matches!(truth, Truth::True)
-        })),
+        Op::Filter(clauses) => {
+            Box::new(rows.filter_map(move |row| filter::kept(row, clauses, &mut notes)))
+        },
         Op::Sort(keys) => sorted(rows, keys, notes),
         Op::Take { skip, count } => Box::new(rows.skip(whole(*skip)).take(whole(*count))),
         Op::Select(fields) => Box::new(rows.map(move |row| Row {
@@ -970,7 +1041,10 @@ fn stage<'a>(rows: Rows<'a>, op: &'a Op, mut notes: StepNotes) -> Rows<'a> {
             one,
             on,
         } => {
-            let right = source_rows(right, &Rc::new(Cell::new(0)), &notes.all, &notes.fault);
+            // A joined row has no matches, so the filters of its right side
+            // need not collect any.
+            let scanned = Rc::new(Cell::new(0));
+            let right = source_rows(right, &scanned, &notes.all, &notes.fault, false);
             joined(rows, right, (left, right_name), *side, *one, on, notes)
         },
         // A run's last step alone may be an `into`, and the rows that reach it
@@ -1023,6 +1097,7 @@ fn at(row: &Row, path: &PathExpr, bounds: Bounds) -> Vec<Row> {
             value,
             depth,
             parent: Some(row.value.clone()),
+            matches: Vec::new(),
         })
         .collect()
 }
@@ -1084,6 +1159,7 @@ fn derive(row: Row, derived: Vec<(Arc<str>, Value)>) -> Row {
         origin,
         depth,
         parent,
+        matches,
     } = row;
     let mut fields = fields_of(value);
     fields.extend(derived);
@@ -1093,6 +1169,7 @@ fn derive(row: Row, derived: Vec<(Arc<str>, Value)>) -> Row {
         origin,
         depth,
         parent,
+        matches,
     }
 }
 
@@ -1123,6 +1200,7 @@ fn flatten(row: Row, path: &PathExpr) -> Vec<Row> {
                 origin: row.origin.clone(),
                 depth: row.depth,
                 parent: Some(row.value.clone()),
+                matches: row.matches.clone(),
             })
             .collect(),
         Kind::Null => Vec::new(),
@@ -1251,6 +1329,7 @@ fn pair(names: (&Arc<str>, &Arc<str>), left: Option<&Row>, right: Option<&Row>, 
         origin: left.filter(|_| one).and_then(|row| row.origin.clone()),
         depth: None,
         parent: None,
+        matches: Vec::new(),
     }
 }
 
@@ -1328,6 +1407,7 @@ fn keyed(keys: &[Field], key: &[Option<Value>], row: Row) -> Row {
         origin: None,
         depth: None,
         parent: None,
+        matches: Vec::new(),
     }
 }
 
@@ -1369,6 +1449,7 @@ fn aggregate(rows: impl Iterator<Item = Row>, fields: &[Field], notes: &mut Step
         origin: None,
         depth: None,
         parent: None,
+        matches: Vec::new(),
     };
     let fields = fields
         .iter()
@@ -1387,6 +1468,7 @@ fn aggregate(rows: impl Iterator<Item = Row>, fields: &[Field], notes: &mut Step
         origin: None,
         depth: None,
         parent: None,
+        matches: Vec::new(),
     }
 }
 
@@ -1465,7 +1547,7 @@ fn whole(count: u64) -> usize {
 
 #[cfg(test)]
 mod tests {
-    use super::{Event, IntoSelect, Note, PendingInto, Pushed, Summary, run};
+    use super::{Event, IntoSelect, Note, PendingInto, Pushed, RunOptions, Summary, run};
     use crate::{
         diag::{Code, Diagnostic},
         doc::{
@@ -1676,8 +1758,14 @@ mod tests {
 
     /// The events of `text` run over the sources `catalog` answers.
     fn events_in(text: &str, catalog: &dyn Catalog) -> Vec<Event> {
+        events_with(text, catalog, RunOptions::default())
+    }
+
+    /// The events of `text` run under `options` over the sources `catalog`
+    /// answers.
+    fn events_with(text: &str, catalog: &dyn Catalog, options: RunOptions) -> Vec<Event> {
         let plan = plan::plan(&parser::parse(text).node, catalog).expect("the text plans");
-        run(&plan).collect()
+        run(&plan, options).collect()
     }
 
     /// The rows and the summary of `text` run over `doc`.
@@ -1771,6 +1859,40 @@ mod tests {
                 format!("{path} {}", row.value)
             })
             .collect()
+    }
+
+    /// The rows of `text` run over [`ORDERS`], as [`matched_in`] shows them.
+    fn matched(text: &str) -> Vec<String> {
+        matched_in(text, &OneDoc(json_doc(ORDERS)))
+    }
+
+    /// Each row of `text` run with matches over the sources `catalog` answers, as
+    /// the path of its origin and, for each of its matches, the step and the
+    /// path of each hit.
+    fn matched_in(text: &str, catalog: &dyn Catalog) -> Vec<String> {
+        let rows = events_with(text, catalog, RunOptions { matches: true })
+            .into_iter()
+            .flat_map(|event| match event {
+                Event::Rows(rows) => rows,
+                _ => Vec::new(),
+            });
+
+        rows.map(|row| {
+            let origin = row.origin.map_or("-".to_string(), |origin| origin.path());
+            let matches = row.matches.iter().map(|found| {
+                let hits: Vec<String> = found
+                    .hits
+                    .iter()
+                    .map(|hit| match hit.depth {
+                        Some(depth) => format!("{} @{depth}", hit.node.path()),
+                        None => hit.node.path(),
+                    })
+                    .collect();
+                format!(" | {} {}", found.step, hits.join(", "))
+            });
+            iter::once(origin).chain(matches).collect()
+        })
+        .collect()
     }
 
     /// A note on the step written `step` in `text`.
@@ -3658,6 +3780,225 @@ mod tests {
     }
 
     #[test]
+    fn a_kept_row_carries_the_values_that_made_its_filter_true() {
+        assert_eq!(
+            [
+                "filter customer.tier == \"gold\" && total > 60",
+                "filter order_id > total",
+                "filter total > 50 && total < 55",
+            ]
+            .map(matched),
+            [
+                vec!["$[2] | 0 $[2].customer.tier, $[2].total"],
+                vec![
+                    "$[0] | 0 $[0].order_id, $[0].total",
+                    "$[2] | 0 $[2].order_id, $[2].total",
+                ],
+                vec!["$[0] | 0 $[0].total"],
+            ],
+        );
+    }
+
+    #[test]
+    fn each_true_side_of_an_or_leaves_its_value() {
+        assert_eq!(
+            [
+                "filter coupon == \"ERM10\" || customer.tier == \"gold\"",
+                "filter (customer.tier == \"gold\" && total > 60) || coupon == \"ERM10\"",
+                "filter total > 60 || customer.tier == \"silver\"",
+            ]
+            .map(matched),
+            [
+                [
+                    "$[0] | 0 $[0].coupon, $[0].customer.tier",
+                    "$[2] | 0 $[2].customer.tier",
+                ],
+                [
+                    "$[0] | 0 $[0].coupon",
+                    "$[2] | 0 $[2].customer.tier, $[2].total",
+                ],
+                ["$[1] | 0 $[1].customer.tier", "$[2] | 0 $[2].total"],
+            ],
+        );
+    }
+
+    #[test]
+    fn a_negation_and_a_computed_value_leave_no_value() {
+        assert_eq!(
+            ["filter !(status == \"refunded\")", "filter len items > 2"].map(matched),
+            [vec!["$[0]", "$[2]"], vec!["$[2]"]],
+        );
+    }
+
+    #[test]
+    fn a_match_and_a_membership_leave_the_tested_value() {
+        let queried = "filter order_id in (from \"refunds.json\" | select order_id)";
+
+        assert_eq!(
+            [
+                "filter customer.name ~= \"^A\"",
+                "filter customer.tier in [\"silver\"]",
+                "filter total in 50..60",
+            ]
+            .map(matched),
+            [
+                ["$[0] | 0 $[0].customer.name"],
+                ["$[1] | 0 $[1].customer.tier"],
+                ["$[0] | 0 $[0].total"],
+            ],
+        );
+        assert_eq!(
+            matched_in(queried, &refunds()),
+            ["$[1] | 0 $[1].order_id", "$[2] | 0 $[2].order_id"],
+        );
+    }
+
+    #[test]
+    fn a_true_inequality_leaves_the_sides_it_read() {
+        assert_eq!(
+            [
+                "filter status != \"paid\"",
+                "filter coupon != \"ERM10\"",
+                "filter coupon != status",
+            ]
+            .map(matched),
+            [
+                vec!["$[1] | 0 $[1].status"],
+                vec!["$[1]", "$[2] | 0 $[2].coupon"],
+                vec![
+                    "$[0] | 0 $[0].coupon, $[0].status",
+                    "$[1] | 0 $[1].status",
+                    "$[2] | 0 $[2].coupon, $[2].status",
+                ],
+            ],
+        );
+    }
+
+    /// A date literal reads the string as a date that no file holds, and the
+    /// string itself is the value.
+    #[test]
+    fn a_true_field_and_a_string_read_as_a_date_leave_their_value() {
+        let doc = json_doc(
+            r#"[{"paid": true, "day": "2026-12-02"}, {"paid": false, "day": "2026-11-27"}]"#,
+        );
+
+        assert_eq!(
+            ["filter paid", "filter day == @2026-12-02"]
+                .map(|text| matched_in(text, &OneDoc(Arc::clone(&doc)))),
+            [["$[0] | 0 $[0].paid"], ["$[0] | 0 $[0].day"]],
+        );
+    }
+
+    #[test]
+    fn a_test_read_as_a_value_leaves_no_value() {
+        assert_eq!(
+            matched("filter (status == \"paid\" && total > 60) == false"),
+            ["$[0]", "$[1]"],
+        );
+    }
+
+    #[test]
+    fn each_filter_step_leaves_its_own_match_through_a_select() {
+        assert_eq!(
+            matched(
+                "filter status == \"paid\" | sort {-total} | filter coupon == null \
+                 | select {order_id}"
+            ),
+            ["$[2] | 0 $[2].status | 2 $[2].coupon"],
+        );
+    }
+
+    /// A nested source counts its own steps, and the steps that a SQL engine ran
+    /// count as the others do.
+    #[test]
+    fn a_match_has_the_index_of_its_filter_in_its_plan() {
+        let gold = "from (from orders | filter customer.tier == \"gold\") | filter total > 60";
+        let live = json_doc(r#"[{"id": 1, "live": true}, {"id": 2, "live": false}]"#);
+        let joined = Named(vec![
+            ("t", canned(two_rows())),
+            ("tags", Arc::new(DocRelation(live))),
+        ]);
+
+        assert_eq!(
+            [
+                matched(gold),
+                matched_in(
+                    "from t | filter id > 0 | join tags (==id) | filter tags.live",
+                    &joined,
+                ),
+            ],
+            [
+                ["$[2] | 0 $[2].customer.tier | 0 $[2].total"],
+                ["- | 2 $[0].live"],
+            ],
+        );
+    }
+
+    #[test]
+    fn a_row_keeps_its_matches_until_a_step_moves_off_its_record() {
+        let silver = "filter customer.tier == \"silver\"";
+
+        assert_eq!(
+            [
+                "derive {x = 1} | flatten items",
+                "set {total = 1}",
+                "at items",
+                "join o = orders (==order_id)",
+                "distinct {status}",
+                "group {status} (take 1)",
+            ]
+            .map(|steps| matched(&format!("{silver} | {steps}"))),
+            [
+                ["$[1] | 0 $[1].customer.tier"],
+                ["$[1] | 0 $[1].customer.tier"],
+                ["$[1].items[0]"],
+                ["-"],
+                ["-"],
+                ["-"],
+            ],
+        );
+    }
+
+    #[test]
+    fn one_place_in_two_files_leaves_two_values() {
+        let doc = || json_doc(r#"[{"id": 1, "qty": 5}]"#);
+        let docs = Docs(vec![("a", doc()), ("b", doc())]);
+
+        assert_eq!(
+            matched_in("from a | join b (==id) | filter a.qty == b.qty", &docs),
+            ["- | 1 $[0].qty, $[0].qty"],
+        );
+    }
+
+    #[test]
+    fn rows_carry_no_match_unless_asked() {
+        let (rows, _) = ran("filter customer.tier == \"gold\"", json_doc(ORDERS));
+
+        assert_eq!(
+            rows.iter().map(|row| row.matches.len()).collect::<Vec<_>>(),
+            [0, 0],
+        );
+    }
+
+    /// Only a run with matches judges the right side here, which adds a decimal
+    /// to a float.
+    #[test]
+    fn a_run_answers_alike_with_and_without_matches() {
+        let doc = json_doc(r#"[{"p": 1.5}]"#);
+
+        assert_eq!(
+            [false, true].map(|matches| {
+                outline(&events_with(
+                    "filter p == 1.5 || p + 1e0 > 2",
+                    &OneDoc(Arc::clone(&doc)),
+                    RunOptions { matches },
+                ))
+            }),
+            [["rows 1", "done 1 of 1"]; 2],
+        );
+    }
+
+    #[test]
     fn notes_follow_step_order_and_count_rows() {
         let text = "filter revenue > 0\n\
                     sort {as int \"s\"}\n\
@@ -4536,8 +4877,11 @@ mod tests {
 
     #[test]
     fn nothing_is_read_before_the_first_pull_or_for_a_refused_plan() {
-        drop(run(&unread(vec![take()])));
-        drop(run(&nested(unread(vec![take()]), vec![take()])));
+        drop(run(&unread(vec![take()]), RunOptions::default()));
+        drop(run(
+            &nested(unread(vec![take()]), vec![take()]),
+            RunOptions::default(),
+        ));
 
         assert_eq!(
             [
@@ -4548,7 +4892,7 @@ mod tests {
                 })]),
                 nested(unread(vec![step(Op::Unsupported("delete"))]), vec![take()]),
             ]
-            .map(|plan| outline(&run(&plan).collect::<Vec<_>>())),
+            .map(|plan| outline(&run(&plan, RunOptions::default()).collect::<Vec<_>>())),
             [["error the engine does not run `delete` steps"]; 3],
         );
     }
@@ -4568,7 +4912,7 @@ mod tests {
             })
         };
 
-        drop(run(&unread(vec![take(), into()])));
+        drop(run(&unread(vec![take(), into()]), RunOptions::default()));
 
         assert_eq!(
             [
@@ -4579,7 +4923,7 @@ mod tests {
                 })]),
                 nested(unread(vec![into()]), vec![take()]),
             ]
-            .map(|plan| outline(&run(&plan).collect::<Vec<_>>())),
+            .map(|plan| outline(&run(&plan, RunOptions::default()).collect::<Vec<_>>())),
             [["error the engine runs `into` only as a query's last step"]; 3],
         );
     }

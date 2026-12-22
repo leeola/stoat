@@ -1636,6 +1636,16 @@ impl Debug for NodeRef {
     }
 }
 
+/// Two refs are equal when they hold one node of one document, so nodes
+/// compare by their place and not by their value.
+impl PartialEq for NodeRef {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.doc, &other.doc) && self.id == other.id
+    }
+}
+
+impl Eq for NodeRef {}
+
 impl Node {
     /// The bytes of the node's whole entry, as [`NodeRef::entry_span`]
     /// describes it.
@@ -2110,6 +2120,20 @@ mod tests {
                 first.key(),
             ),
             (Some("total"), 3, Some("$[0]".to_string()), Some(4), None),
+        );
+    }
+
+    /// A node of an equal value, and the node at the same place of an equal
+    /// document, are other nodes.
+    #[test]
+    fn a_node_equals_itself_alone() {
+        let [doc, twin] =
+            ["a.json", "a.json"].map(|name| json::read(name, Arc::from("[1, 1]"), Dialect::Json));
+        let first = doc.root().at(0);
+
+        assert_eq!(
+            [(&doc, 0), (&doc, 1), (&twin, 0)].map(|(doc, at)| doc.root().at(at) == first),
+            [true, false, false],
         );
     }
 

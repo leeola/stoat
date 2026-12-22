@@ -464,7 +464,7 @@ mod tests {
         },
         fixtures::OneDoc,
         plan,
-        run::{self, Event},
+        run::{self, Event, RunOptions},
         source::{DocRelation, Relation},
         span::Span,
         syntax::{lexer, parser, token::TokenKind},
@@ -644,7 +644,7 @@ mod tests {
             Dialect::Json,
         );
         let planned = plan::plan(&query, &OneDoc(doc)).expect("the text plans");
-        let events: Vec<Event> = run::run(&planned).collect();
+        let events: Vec<Event> = run::run(&planned, RunOptions::default()).collect();
         let [Event::Error(multi)] = events.as_slice() else {
             panic!("{text:?} sends {events:?}");
         };
