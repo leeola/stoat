@@ -647,6 +647,12 @@ struct OneMatch {
     derived: HashSet<Vec<Arc<str>>>,
 }
 
+/// What the options of a mutation step ask for.
+struct MutationOptions {
+    /// Whether the step may change more than one record.
+    many: bool,
+}
+
 /// How a built-in takes its arguments.
 #[derive(Clone, Copy)]
 enum Shape {
@@ -667,7 +673,8 @@ enum Shape {
 /// Every problem found is reported, not only the first, and the query is
 /// refused when any of them is an error. A `set` lowers to [`Op::Set`], and
 /// any other mutation step to [`Op::Unsupported`] with no diagnostic, so the
-/// run reports it.
+/// run reports it. The options of such a step are checked all the same, and a
+/// wrong one refuses the query.
 pub fn plan(query: &Query, catalog: &dyn Catalog) -> Result<Plan, Vec<Diagnostic>> {
     let mut lowerer = Lowerer {
         catalog,
@@ -941,7 +948,18 @@ impl Lowerer<'_> {
             },
             StepKind::Set(tuple) => {
                 return Some(PlanStep {
-                    op: self.set(&tuple.items, &step.options),
+                    op: self.set(&tuple.items, &step.options, step.span),
+                    span: step.span,
+                });
+            },
+            StepKind::Unset(_)
+            | StepKind::Rename(_)
+            | StepKind::Delete
+            | StepKind::Insert(_)
+            | StepKind::Upsert(_) => {
+                self.mutation_options(keyword, &step.options, step.span);
+                return Some(PlanStep {
+                    op: Op::Unsupported(keyword),
                     span: step.span,
                 });
             },
@@ -951,12 +969,7 @@ impl Lowerer<'_> {
                     span: step.span,
                 });
             },
-            _ => {
-                return Some(PlanStep {
-                    op: Op::Unsupported(keyword),
-                    span: step.span,
-                });
-            },
+            StepKind::Error => return None,
         };
         if matches!(op, Op::Select(_) | Op::Group { .. } | Op::Aggregate(_))
             || matches!(&op, Op::Distinct(keys) if !keys.is_empty())
@@ -1208,23 +1221,8 @@ impl Lowerer<'_> {
     ///
     /// After a join a field's path starts at a side's name. The left side is
     /// the record the row came from, so its name is no key of the path.
-    fn set(&mut self, items: &[Item], options: &[Opt]) -> Op {
-        let mut many = false;
-        for option in options {
-            match (option.name.name.as_str(), &option.value.kind) {
-                ("many", ExprKind::Lit(Lit::Bool(value))) => many = *value,
-                ("many", _) => {
-                    self.error(Code::Arg, option.span, "`many` takes `true` or `false`");
-                },
-                (name, _) => {
-                    self.error(
-                        Code::Arg,
-                        option.span,
-                        format!("`set` takes no option `{name}`"),
-                    );
-                },
-            }
-        }
+    fn set(&mut self, items: &[Item], options: &[Opt], span: Span) -> Op {
+        let MutationOptions { many } = self.mutation_options("set", options, span);
 
         let mut fields = Vec::with_capacity(items.len());
         for item in items {
@@ -1269,6 +1267,49 @@ impl Lowerer<'_> {
             fields.push(SetField { path, text, expr });
         }
         Op::Set { fields, many }
+    }
+
+    /// What the options of the mutation step `keyword` ask for, reporting any
+    /// option the step does not take and any value its option does not take.
+    ///
+    /// An `upsert` with no `key:` is reported at the step's `span`.
+    fn mutation_options(&mut self, keyword: &str, options: &[Opt], span: Span) -> MutationOptions {
+        let mut many = false;
+        for option in options {
+            let value = &option.value;
+            let refusal = match (keyword, option.name.name.as_str()) {
+                ("set" | "unset" | "rename" | "delete" | "insert", "many") => match value.kind {
+                    ExprKind::Lit(Lit::Bool(value)) => {
+                        many = value;
+                        continue;
+                    },
+                    _ => "`many` takes `true` or `false`".to_string(),
+                },
+                ("insert", "at") => match value.kind {
+                    ExprKind::Lit(Lit::Int(0..)) => continue,
+                    _ => "`at` takes a position, such as `at:0`".to_string(),
+                },
+                ("upsert", "key") => match bare_word(value) {
+                    Some(_) => continue,
+                    None => "`key` takes a field name, such as `key:order_id`".to_string(),
+                },
+                ("upsert", "merge") => match bare_word(value) {
+                    Some("shallow" | "deep") => continue,
+                    _ => "`merge` takes `shallow` or `deep`".to_string(),
+                },
+                (_, name) => format!("`{keyword}` takes no option `{name}`"),
+            };
+            self.error(Code::Arg, option.span, refusal);
+        }
+
+        if keyword == "upsert" && !options.iter().any(|option| option.name.name == "key") {
+            self.error(
+                Code::Arg,
+                span,
+                "`upsert` needs `key:`, the field that matches an incoming record to a stored one",
+            );
+        }
+        MutationOptions { many }
     }
 
     /// The path under the left side's name that `path` stands for in a `set`
@@ -4142,6 +4183,76 @@ mod tests {
                 "Unsupported(\"delete\")",
                 "Take { skip: 4, count: 6 }",
             ],
+        );
+    }
+
+    /// Each mutation step takes the options the grammar gives it and no other,
+    /// also when the step does not run. A wrong option is marked itself, and a
+    /// missing one marks its step.
+    #[test]
+    fn mutation_options_follow_the_option_table() {
+        let no_key = "E-arg: `upsert` needs `key:`, the field that matches an incoming record to \
+                      a stored one";
+        let marked = |text: &'static str| {
+            planned(text, &shelf())
+                .err()
+                .map(|refused| &text[refused[0].span.range()])
+        };
+
+        assert_eq!(
+            [
+                "set at:0 {a = 1}",
+                "unset many:1 {coupon}",
+                "insert at:\"x\" {a = 1}",
+                "insert key:id {a = 1}",
+                "upsert {a = 1}",
+                "upsert key:1 {a = 1}",
+                "upsert key:id merge:flat {a = 1}",
+                "delete side:left",
+                "insert at:0 many:true {sku = \"gift\"}",
+                "upsert key:order_id merge:deep {order_id = 1}",
+                "insert at:12 {sku = \"gift\"}",
+                "upsert key:order_id merge:shallow {order_id = 1}",
+                "upsert key:\"order id\" {a = 1}",
+                "upsert many:true merge:\"deep\" {a = 1}",
+            ]
+            .map(refusals),
+            [
+                vec!["E-arg: `set` takes no option `at`"],
+                vec!["E-arg: `many` takes `true` or `false`"],
+                vec!["E-arg: `at` takes a position, such as `at:0`"],
+                vec!["E-arg: `insert` takes no option `key`"],
+                vec![no_key],
+                vec!["E-arg: `key` takes a field name, such as `key:order_id`"],
+                vec!["E-arg: `merge` takes `shallow` or `deep`"],
+                vec!["E-arg: `delete` takes no option `side`"],
+                vec![],
+                vec![],
+                vec![],
+                vec![],
+                vec!["E-arg: `key` takes a field name, such as `key:order_id`"],
+                vec![
+                    "E-arg: `upsert` takes no option `many`",
+                    "E-arg: `merge` takes `shallow` or `deep`",
+                    no_key,
+                ],
+            ],
+        );
+        assert_eq!(
+            [
+                "filter a\nunset many:1 {a}",
+                "filter a\nupsert merge:deep {a = 1}",
+            ]
+            .map(marked),
+            [Some("many:1"), Some("upsert merge:deep {a = 1}")],
+        );
+        assert_eq!(
+            ops("upsert key:order_id merge:deep {order_id = 1}")
+                .iter()
+                .map(|op| format!("{op:?}"))
+                .collect::<Vec<_>>(),
+            ["Unsupported(\"upsert\")"],
+            "an upsert should plan to a step that does not run"
         );
     }
 

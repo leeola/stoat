@@ -1,0 +1,4 @@
+from "orders.json"
+filter customer.tier == "gold"
+at items
+insert many:true {sku = "gift", qty = 1}

@@ -47,13 +47,21 @@ pub struct MetaDoc {
     pub summary: &'static str,
 }
 
-/// The option of the four steps that change records in place, which states
-/// that touching more than one record is meant.
+/// The option of the steps that change records, which states that touching more
+/// than one record is meant.
 const MANY: OptionDoc = OptionDoc {
     name: "many",
     usage: "many:true",
     values: &["true", "false"],
     summary: "states that a change to more than one record is intended",
+};
+
+/// The option of `insert` that places its records among the ones already there.
+const AT: OptionDoc = OptionDoc {
+    name: "at",
+    usage: "at:0",
+    values: &[],
+    summary: "the position the records go in at",
 };
 
 /// Every step of the language, in the order a query reads them: the opening
@@ -192,23 +200,27 @@ pub const STEPS: &[StepDoc] = &[
         keyword: "insert",
         usage: "insert {a = 1}",
         summary: "appends records to the collection the records live in",
-        options: &[OptionDoc {
-            name: "at",
-            usage: "at:0",
-            values: &[],
-            summary: "the position the records go in at",
-        }],
+        options: &[AT, MANY],
     },
     StepDoc {
         keyword: "upsert",
         usage: "upsert key:id (from \"fix.csv\")",
         summary: "merges each incoming record into the match on the key, else appends it",
-        options: &[OptionDoc {
-            name: "key",
-            usage: "key:id",
-            values: &[],
-            summary: "the field that matches an incoming record to a stored one",
-        }],
+        options: &[
+            OptionDoc {
+                name: "key",
+                usage: "key:id",
+                values: &[],
+                summary: "the field that matches an incoming record to a stored one",
+            },
+            OptionDoc {
+                name: "merge",
+                usage: "merge:deep",
+                values: &["shallow", "deep"],
+                summary: "merges nested records field by field with `deep`, or replaces each \
+                          top-level field with `shallow`",
+            },
+        ],
     },
     StepDoc {
         keyword: "into",
@@ -513,6 +525,7 @@ mod tests {
             parser::{self, step::STEP_WORDS},
         },
     };
+    use std::collections::{BTreeMap, BTreeSet};
 
     /// Each usage parses clean as its step, the `let` and the `from` as a
     /// query's opening and any other as one step that prints with its keyword
@@ -588,6 +601,42 @@ mod tests {
             .collect();
 
         assert_eq!(failing, Vec::<String>::new());
+    }
+
+    /// Of every option in the table, the planner takes on each step the ones of
+    /// the step's row and no other.
+    #[test]
+    fn a_step_takes_the_options_of_its_row_alone() {
+        let steps = STEPS
+            .iter()
+            .filter(|doc| !matches!(doc.keyword, "let" | "from"));
+        let options: BTreeMap<&str, &str> = steps
+            .clone()
+            .flat_map(|doc| doc.options)
+            .map(|option| (option.name, option.usage))
+            .collect();
+
+        for doc in steps {
+            let rest = &doc.usage[doc.keyword.len()..];
+            let taken: BTreeSet<&str> = options
+                .iter()
+                .filter(|(name, usage)| {
+                    let parsed = parser::parse(&format!("{} {usage}{rest}", doc.keyword));
+                    let refusal = format!("`{}` takes no option `{name}`", doc.keyword);
+                    plan::plan(&parsed.node, &EmptyCatalog)
+                        .err()
+                        .is_none_or(|refused| refused.iter().all(|found| found.message != refusal))
+                })
+                .map(|(name, _)| *name)
+                .collect();
+
+            assert_eq!(
+                taken,
+                doc.options.iter().map(|option| option.name).collect(),
+                "{}",
+                doc.keyword
+            );
+        }
     }
 
     /// Each usage plans inside `derive`, or inside `aggregate` for a function

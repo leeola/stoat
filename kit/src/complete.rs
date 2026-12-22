@@ -242,6 +242,7 @@ mod tests {
     fn an_option_value_lists_its_words() {
         assert_eq!(labels("join side:^"), ["left", "right", "full"]);
         assert_eq!(labels("set many:t^"), ["true"]);
+        assert_eq!(labels("upsert key:id merge:^"), ["shallow", "deep"]);
         assert_eq!(labels("at depth:^"), Vec::<String>::new());
     }
 

@@ -71,6 +71,7 @@ const CORPUS: &[(&str, &str)] = &[
     ("m22", include_str!("corpus/m22.kit")),
     ("m23", include_str!("corpus/m23.kit")),
     ("m24", include_str!("corpus/m24.kit")),
+    ("m26", include_str!("corpus/m26.kit")),
     ("m27", include_str!("corpus/m27.kit")),
 ];
 
