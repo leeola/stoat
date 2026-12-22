@@ -1974,7 +1974,7 @@ x: 1
         let list = doc.root().at(0).expect("the first item");
         let record = list.at(1).expect("its second item");
         let over =
-            |node: &NodeRef| applied(text, &[style::replace_value(node, "6").expect("a value")]);
+            |node: &NodeRef| applied(text, &style::replace_value(node, "6").expect("a value"));
 
         assert_eq!(
             (over(&list), over(&record)),
@@ -1982,6 +1982,55 @@ x: 1
                 "- 6\n# next\n- 3\n".to_string(),
                 "- - 1\n  - 6\n  # in the list\n# next\n- 3\n".to_string(),
             ),
+        );
+    }
+
+    /// YAML takes a list in the column of its key, and no other value. So a new
+    /// text for a value below its key goes up beside the key, or in deeper than
+    /// the key where a comment or an anchor holds the value on its line. A value
+    /// beside its key and one that is deep enough stay in their columns.
+    #[test]
+    fn a_value_below_its_key_makes_room_for_a_new_one() {
+        let cases = [
+            ("a:\n- 1\n- 2\nc: 1\n", "a: 6\nc: 1\n"),
+            ("a:\n  b: 1\nc: 1\n", "a: 6\nc: 1\n"),
+            ("a:  \n\n- 1\n\nc: 1\n", "a: 6\n\nc: 1\n"),
+            ("a:\r\n- 1\r\nc: 1\r\n", "a: 6\r\nc: 1\r\n"),
+            ("a:\r- 1\rc: 1\r", "a: 6\rc: 1\r"),
+            ("&k a:\n- 1\nc: *k\n", "&k a: 6\nc: *k\n"),
+            ("? a\n:\n- 1\nc: 1\n", "? a\n: 6\nc: 1\n"),
+            ("? a\n: - 1\n  - 2\nc: 1\n", "? a\n: 6\nc: 1\n"),
+            ("{a:\n  1, c: 1}\n", "{a: 6, c: 1}\n"),
+            ("a:  1\nc: 1\n", "a:  6\nc: 1\n"),
+            ("a: # n\n- 1\nc: 1\n", "a: # n\n  6\nc: 1\n"),
+            ("a: # n\r- 1\rc: 1\r", "a: # n\r  6\rc: 1\r"),
+            ("a: &x\n- 1\nc: *x\n", "a: &x\n  6\nc: *x\n"),
+            (
+                "\u{feff}a: !!seq\n- 1\nc: 1\n",
+                "\u{feff}a: !!seq\n  6\nc: 1\n",
+            ),
+            ("a:\n  # n:\n  b: 1\nc: 1\n", "a:\n  # n:\n  6\nc: 1\n"),
+            ("&k a: # n\n- 1\nc: 1\n", "&k a: # n\n  6\nc: 1\n"),
+            ("? a\n: # n\n  - 1\nc: 1\n", "? a\n: # n\n  6\nc: 1\n"),
+            ("{a: # n\n1, c: 1}\n", "{a: # n\n6, c: 1}\n"),
+            ("{a: # n\n[1], c: 1}\n", "{a: # n\n6, c: 1}\n"),
+        ];
+        assert_eq!(
+            cases.map(|(text, _)| set_over(text, "set {a = 6}")),
+            cases.map(|(_, edited)| edited.to_string()),
+        );
+
+        let nested = "x:\n  a: # n\n  - 1\n  b:\n  - 2\n  :\n  - 3\n  c: 1\n";
+        let streamed = "---\n# n\n- 1\n---\nc: 1\n";
+        assert_eq!(
+            [
+                set_over(nested, "set {x.a = 6, x.b = 7, x.`` = 8}"),
+                set_over(streamed, "filter @index == 0\nset {this = 6}"),
+            ],
+            [
+                "x:\n  a: # n\n    6\n  b: 7\n  :\n    8\n  c: 1\n",
+                "---\n# n\n6\n---\nc: 1\n",
+            ],
         );
     }
 
@@ -1994,7 +2043,7 @@ x: 1
         let filled = |text: &str| {
             let before = doc(text);
             let gap = unspelled(&before.root()).expect("a value with no text");
-            let edited = applied(text, &[style::replace_value(&gap, "6")?]);
+            let edited = applied(text, &style::replace_value(&gap, "6")?);
 
             let after = doc(&edited);
             let null = format!("{} Null", gap.path());

@@ -275,7 +275,7 @@ pub(crate) fn write_set(
                 continue;
             }
             if !stays(&target, &value, &text, bracketed) {
-                let edit = style::replace_value(&target, &text).ok_or_else(|| {
+                let edits = style::replace_value(&target, &text).ok_or_else(|| {
                     Diagnostic::new(
                         Code::Unsupported,
                         step,
@@ -286,7 +286,7 @@ pub(crate) fn write_set(
                     node: target.id(),
                     record: origin.id(),
                     was: Some(target.text().to_string()),
-                    edits: vec![edit],
+                    edits,
                 });
             }
             spelled.insert(target.id(), text);

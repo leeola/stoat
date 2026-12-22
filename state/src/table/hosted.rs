@@ -1016,6 +1016,11 @@ mod tests {
         json::read("orders.json", text.into(), Dialect::Json)
     }
 
+    fn read_yaml(text: &str) -> Arc<Doc> {
+        let yaml = data_yaml::grammar(&LanguageRegistry::deferred()).expect("the YAML grammar");
+        data_yaml::read("t.yaml", text.into(), &yaml)
+    }
+
     /// A row of each record of `doc` at `records`, in that order.
     fn rows(doc: &Arc<Doc>, records: &[usize]) -> Vec<Row> {
         records
@@ -1700,13 +1705,29 @@ mod tests {
     /// its note reads the value alone.
     #[test]
     fn a_write_that_adds_a_colon_notes_the_value_alone() {
-        let yaml = data_yaml::grammar(&LanguageRegistry::deferred()).expect("the YAML grammar");
-        let doc = data_yaml::read("t.yaml", "{a: 1, b}\n".into(), &yaml);
-        let (_, values, notes, signs) = previewed_over(&doc, "set {b = 6}", 200);
+        let (_, values, notes, signs) =
+            previewed_over(&read_yaml("{a: 1, b}\n"), "set {b = 6}", 200);
 
         assert_eq!(
             (values, notes, signs),
             (vec![], vec![edit(1, "adds 6")], vec![1]),
+        );
+    }
+
+    /// The write of a YAML value on the line below its key moves it up beside
+    /// the key, and its preview draws and notes it on the line it stands on.
+    #[test]
+    fn a_value_below_its_key_previews_on_its_line() {
+        let (_, values, notes, signs) =
+            previewed_over(&read_yaml("a:\n  b: 1\nc: 1\n"), "set {a = 6}", 200);
+
+        assert_eq!(
+            (values, notes, signs),
+            (
+                vec![(5..9, "6".to_string())],
+                vec![edit(2, "was b: 1")],
+                vec![2]
+            ),
         );
     }
 }

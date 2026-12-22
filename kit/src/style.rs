@@ -92,20 +92,50 @@ impl<'a> Neighbor<'a> {
     }
 }
 
-/// The edit that puts `text` in place of the value of `node`.
+/// The edits that put `text` in place of the value of `node`.
 ///
 /// Where the file spells the value with nothing, `text` alone could read as a
 /// part of the key, as `b:6` does in YAML. So a key with no colon, such as the
 /// `b` of the YAML `{a: 1, b}`, takes a colon and a space before `text`, and
 /// any other such value of a YAML file takes a space.
 ///
-/// Answers `None` for such a value of a YAML file that follows no `:` or `-`,
-/// as after a key that a `?` opens on a line of its own.
-pub fn replace_value(node: &NodeRef, text: &str) -> Option<TextEdit> {
-    Some(TextEdit {
+/// YAML lets a list stand on the lines below its key in the key's own column,
+/// and no other value. So where blank space alone stands between a YAML key's
+/// colon and a value on a line below it, `text` goes up beside the key. A
+/// comment, an anchor or a tag between the two keeps `text` on the value's line.
+/// There it goes in two columns deeper in place of a list in the key's column.
+///
+/// The edits are in text order and do not overlap, and the last one covers the
+/// value's own text. Answers `None` for a value with no text in a YAML file that
+/// follows no `:` or `-`, as after a key that a `?` opens on a line of its own.
+pub fn replace_value(node: &NodeRef, text: &str) -> Option<Vec<TextEdit>> {
+    let mut edits = Vec::with_capacity(2);
+    let lead = match gap_below_key(node) {
+        Some(range) => {
+            edits.push(TextEdit {
+                range,
+                text: " ".to_string(),
+            });
+            ""
+        },
+        None => value_lead(node)?,
+    };
+
+    edits.push(TextEdit {
         range: node.span(),
-        text: format!("{}{text}", value_lead(node)?),
-    })
+        text: format!("{lead}{text}"),
+    });
+    Some(edits)
+}
+
+/// The blank space between a YAML key's colon and its value `node`, when it
+/// holds a line break and nothing else stands between the two.
+fn gap_below_key(node: &NodeRef) -> Option<Range<usize>> {
+    let doc = node.doc();
+    let colon = node.colon().filter(|_| doc.format() == Format::Yaml)?;
+    let gap = colon.end..node.span().start;
+    let between = &doc.text()[gap.clone()];
+    (between.trim().is_empty() && between.contains(['\n', '\r'])).then_some(gap)
 }
 
 /// What a new text for the value of `node` needs before it, or `None` when no
@@ -113,7 +143,10 @@ pub fn replace_value(node: &NodeRef, text: &str) -> Option<TextEdit> {
 fn value_lead(node: &NodeRef) -> Option<&'static str> {
     let span = node.span();
     if !span.is_empty() {
-        return Some("");
+        return Some(match in_key_column(node) {
+            true => "  ",
+            false => "",
+        });
     }
 
     if node.key_span().is_some() && node.colon().is_none() {
@@ -130,6 +163,26 @@ fn value_lead(node: &NodeRef) -> Option<&'static str> {
     node.doc().text()[..span.start]
         .ends_with([':', '-'])
         .then_some(" ")
+}
+
+/// Whether `node` is a YAML list with no brackets that stands below its key in
+/// the key's column.
+///
+/// That is the column of the mapping around the key, since an anchor or a `?`
+/// can stand before the key itself.
+fn in_key_column(node: &NodeRef) -> bool {
+    let column = |node: &NodeRef| {
+        let before = &node.doc().text()[..node.span().start];
+        let line = before.rsplit(['\n', '\r']).next().unwrap_or(before);
+        // A byte order mark can open the first line and takes no column.
+        line.trim_start_matches('\u{feff}').len()
+    };
+
+    node.kind() == Kind::List
+        && node.open_bracket().is_none()
+        && node.parent().is_some_and(|mapping| {
+            mapping.kind() == Kind::Record && column(node) == column(&mapping)
+        })
 }
 
 /// The edits that add `entries`, each a key and its value's text, to the end
@@ -637,14 +690,14 @@ mod tests {
 }
 "#;
 
-    /// A text takes the place of a value's own, a JSON key with no colon gains
-    /// one, and an empty cell takes the text alone.
+    /// A text takes the place of a value's own on the line it has, a JSON key
+    /// with no colon gains one, and an empty cell takes the text alone.
     #[test]
     fn a_new_text_brings_what_its_entry_lacks() {
         let in_json = |text: &str| {
             let doc = json::read("t.json", Arc::from(text), Dialect::Json);
             let value = doc.root().first_child().expect("the record has an entry");
-            apply(text, &[replace_value(&value, "6").expect("an edit")])
+            apply(text, &replace_value(&value, "6").expect("an edit"))
         };
         let table = "a,b\n1,\n";
         let cell = csv::parse("t.csv", Arc::from(table), CsvOptions::default())
@@ -656,11 +709,18 @@ mod tests {
         assert_eq!(
             [
                 in_json(r#"{"a": [1, 2]}"#),
+                in_json("{\"a\":\n[1, 2]}"),
                 in_json(r#"{"a":}"#),
                 in_json(r#"{"a"}"#),
-                apply(table, &[replace_value(&cell, "6").expect("an edit")]),
+                apply(table, &replace_value(&cell, "6").expect("an edit")),
             ],
-            [r#"{"a": 6}"#, r#"{"a":6}"#, r#"{"a": 6}"#, "a,b\n1,6\n"]
+            [
+                r#"{"a": 6}"#,
+                "{\"a\":\n6}",
+                r#"{"a":6}"#,
+                r#"{"a": 6}"#,
+                "a,b\n1,6\n"
+            ]
         );
     }
 
