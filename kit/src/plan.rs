@@ -48,9 +48,9 @@ pub struct Plan {
     pub resolved: Vec<(String, String)>,
     /// The order the plan's rows stand in, for the query around it.
     pub(crate) order: RowOrder,
-    /// The fields that `derive` made in the records the plan's rows stand for,
-    /// which the query around it cannot write either.
-    pub(crate) derived: HashSet<Arc<str>>,
+    /// The paths of the fields that `derive` made in the records the plan's
+    /// rows stand for, which the query around it cannot write either.
+    pub(crate) derived: HashSet<Vec<Arc<str>>>,
 }
 
 /// Where a plan's rows come from.
@@ -642,8 +642,9 @@ enum Place {
 struct OneMatch {
     left: Arc<str>,
     right: Arc<str>,
-    /// The fields that a `derive` before the join made in the left record.
-    derived: HashSet<Arc<str>>,
+    /// The paths of the fields that a `derive` before the join made in the left
+    /// record.
+    derived: HashSet<Vec<Arc<str>>>,
 }
 
 /// How a built-in takes its arguments.
@@ -2126,8 +2127,8 @@ fn column_paths(fields: &[Field]) -> Vec<Vec<Arc<str>>> {
     paths
 }
 
-/// Reports each step that stands where its kind cannot run, and gives the
-/// fields that `derive` made in the records the query's rows stand for.
+/// Reports each step that stands where its kind cannot run, and gives the paths
+/// of the fields that `derive` made in the records the query's rows stand for.
 ///
 /// `nested` is the plan of the query that `query` reads as its source, if it
 /// reads one.
@@ -2154,7 +2155,7 @@ fn check_order(
     query: &Query,
     nested: Option<&Plan>,
     diagnostics: &mut Vec<Diagnostic>,
-) -> HashSet<Arc<str>> {
+) -> HashSet<Vec<Arc<str>>> {
     let mut writer: Option<&str> = None;
     let mut sunk = false;
     let mut regrouped = nested
@@ -2256,13 +2257,9 @@ fn check_order(
                 writer = Some(keyword);
                 sunk = true;
             },
-            StepKind::Derive(tuple) => derived.extend(
-                tuple
-                    .items
-                    .iter()
-                    .filter_map(|item| leading_fields(item.name.as_ref()?).next())
-                    .map(Arc::from),
-            ),
+            StepKind::Derive(tuple) => {
+                derived.extend(tuple.items.iter().flat_map(derived_paths));
+            },
             _ => {},
         }
         previous = Some(&step.kind);
@@ -2301,38 +2298,61 @@ fn is_mutation(kind: &StepKind) -> bool {
     )
 }
 
+/// The paths that spell the field `item` of a `derive` makes, or none for an
+/// item with no name of its own, which copies what it reads.
+///
+/// A name with a dot, such as `customer.vip`, makes one field of that whole
+/// name. The path the name spells counts beside it, since a mutation that
+/// repeats the name means the derived field.
+fn derived_paths(item: &Item) -> impl Iterator<Item = Vec<Arc<str>>> {
+    item.name.iter().flat_map(move |name| {
+        [
+            leading_fields(name).map(Arc::from).collect(),
+            vec![field_name(item)],
+        ]
+    })
+}
+
+/// How many of `fields` spell a field in `derived`, or `None` when they start
+/// with none.
+fn derived_start(fields: &[Arc<str>], derived: &HashSet<Vec<Arc<str>>>) -> Option<usize> {
+    (1..=fields.len()).find(|&len| derived.contains(&fields[..len]))
+}
+
 /// Why no mutation may write `path`, or `None` when one may.
 ///
-/// `derived` holds the fields that `derive` made in the record the path starts
-/// at. After a `join one:true` that is the joined record, where the path starts
-/// at a side of `joined`. Before a `join`, the source's `alias` stands for the
-/// record as a path's first segment.
+/// `derived` holds the paths of the fields that `derive` made in the record the
+/// path starts at. After a `join one:true` that is the joined record, where the
+/// path starts at a side of `joined`. Before a `join`, the source's `alias`
+/// stands for the record as a path's first segment.
 fn read_only(
     path: &ast::Path,
-    derived: &HashSet<Arc<str>>,
+    derived: &HashSet<Vec<Arc<str>>>,
     alias: Option<&str>,
     joined: Option<&OneMatch>,
 ) -> Option<String> {
-    let made = |field: &str| format!("`{field}` is a field `derive` made, which cannot be written");
-
-    let mut fields = leading_fields(path);
-    let first = fields.next()?;
-    if derived.contains(first) {
-        return Some(made(first));
+    let fields: Vec<Arc<str>> = leading_fields(path).map(Arc::from).collect();
+    let made = |len: usize| {
+        let field = fields[..len].join(".");
+        format!("`{field}` is a field `derive` made, which cannot be written")
+    };
+    if let Some(len) = derived_start(&fields, derived) {
+        return Some(made(len));
     }
 
-    if joined.is_some_and(|joined| *joined.right == *first) {
+    let (first, rest) = fields.split_first()?;
+    if joined.is_some_and(|joined| joined.right == *first) {
         return Some(format!(
             "`{first}` is the right side of `join one:true`, which is read only"
         ));
     }
 
     let (stands_for_record, derived) = match joined {
-        Some(joined) => (*joined.left == *first, &joined.derived),
+        Some(joined) => (joined.left == *first, &joined.derived),
         None => (starts_at_alias(path, alias), derived),
     };
-    let field = fields.next().filter(|field| derived.contains(*field))?;
-    stands_for_record.then(|| made(&format!("{first}.{field}")))
+    let len = derived_start(rest, derived).filter(|_| stands_for_record)?;
+    Some(made(1 + len))
 }
 
 /// Whether `path` starts at the source's `alias`, which a first segment in
@@ -3571,6 +3591,8 @@ mod tests {
             ("derive {x = a}\nset {x = 1}", &[Code::Derived]),
             ("derive {x = a}\nset {this.x = 1}", &[Code::Derived]),
             ("derive {x = a}\nunset {x}", &[Code::Derived]),
+            ("derive {x}\nset {x = 1}", &[]),
+            ("derive {this = a}\nset {x = 1}", &[]),
             (
                 "from o = sales\nderive {x = a}\nset {o.x = 1}",
                 &[Code::Derived],
@@ -3616,6 +3638,47 @@ mod tests {
                 "{steps:?}"
             );
         }
+    }
+
+    /// A name with a dot makes one field of that whole name, which its path
+    /// spells too. The record its first part spells is the file's.
+    #[test]
+    fn a_derived_name_with_a_dot_is_read_only_alone() {
+        let made = |field: &str| {
+            vec![format!(
+                "E-derived: `{field}` is a field `derive` made, which cannot be written"
+            )]
+        };
+
+        assert_eq!(
+            [
+                "set {customer.vip = 1}",
+                "set {customer.vip.since = 1}",
+                "set {`customer.vip` = 1}",
+                "set {o.customer.vip = 1}",
+                "set {o.total = 1}",
+                "set {customer.tier = 1}",
+                "set {customer = 1}",
+                "set {o.qty = 1}",
+                "join one:true r = sales (==qty)\nset {o.customer.vip = 1}",
+                "join one:true r = sales (==qty)\nset {o.customer.tier = 1}",
+            ]
+            .map(|steps| refusals(&format!(
+                "from o = sales\nderive {{customer.vip = a, o.total = a}}\n{steps}"
+            ))),
+            [
+                made("customer.vip"),
+                made("customer.vip"),
+                made("customer.vip"),
+                made("o.customer.vip"),
+                made("o.total"),
+                vec![],
+                vec![],
+                vec![],
+                made("o.customer.vip"),
+                vec![],
+            ],
+        );
     }
 
     /// The rows of a query over another one stand for the records of the inner
