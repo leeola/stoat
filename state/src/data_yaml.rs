@@ -365,8 +365,7 @@ impl<'a> Walk<'a> {
             return end;
         };
 
-        let line = self.text[..holder].rfind('\n').map_or(0, |at| at + 1);
-        let column = self.text[line..holder].trim_start_matches('\u{feff}').len();
+        let column = self.column(holder);
         let below = self.text.get(text_end..end).unwrap_or_default();
         let held: usize = below
             .split_inclusive('\n')
@@ -609,10 +608,9 @@ impl<'a> Walk<'a> {
 
         let mut lines: Vec<_> = lines.collect();
         let indent = match header.chars().find_map(|c| c.to_digit(10)) {
-            Some(digit) => entry_column(node)
-                .map_or((digit as usize).saturating_sub(1), |column| {
-                    column + digit as usize
-                }),
+            Some(digit) => entry_start(node).map_or((digit as usize).saturating_sub(1), |at| {
+                self.column(at) + digit as usize
+            }),
             None => lines
                 .iter()
                 .find(|(_, line)| !line.trim_start_matches(' ').is_empty())
@@ -744,6 +742,15 @@ impl<'a> Walk<'a> {
         node.named_child(0).map_or("", |name| self.slice(name))
     }
 
+    /// The column of the byte `at` as a reader counts it, in bytes.
+    ///
+    /// The mark a file can start with takes no column and a lone `\r` starts a
+    /// line, where tree-sitter counts the one and not the other.
+    fn column(&self, at: usize) -> usize {
+        let line = self.text[..at].rfind(['\r', '\n']).map_or(0, |at| at + 1);
+        self.text[line..at].trim_start_matches('\u{feff}').len()
+    }
+
     fn slice(&self, node: Node<'_>) -> &'a str {
         self.text.get(node.byte_range()).unwrap_or_default()
     }
@@ -820,9 +827,9 @@ fn key_of(entry: Node<'_>) -> Option<Node<'_>> {
     }
 }
 
-/// The column of the mapping entry or the sequence item that holds `node`,
-/// which a block scalar's indentation indicator counts from.
-fn entry_column(node: Node<'_>) -> Option<usize> {
+/// The start of the mapping entry or the sequence item that holds `node`, whose
+/// column a block scalar's indentation indicator counts from.
+fn entry_start(node: Node<'_>) -> Option<usize> {
     iter::successors(node.parent(), Node::parent)
         .find(|ancestor| {
             matches!(
@@ -830,7 +837,7 @@ fn entry_column(node: Node<'_>) -> Option<usize> {
                 "block_mapping_pair" | "block_sequence_item"
             )
         })
-        .map(|entry| entry.start_position().column)
+        .map(|entry| entry.start_byte())
 }
 
 fn children(node: Node<'_>) -> Vec<Node<'_>> {
@@ -1415,6 +1422,23 @@ x: 1
             strings(&doc.root()),
             ["xy", "p\nq", "it's folded", "A\u{e9}\t\nz", "one two"]
                 .map(|text| Some(text.to_string())),
+        );
+    }
+
+    /// The digit of a header counts from the column of the entry that a reader
+    /// sees. The mark a file can start with takes no column, and a lone `\r`
+    /// starts a line.
+    #[test]
+    fn a_block_scalar_after_a_byte_order_mark_reads_its_digit() {
+        let texts = [
+            "a: |2\n    x\n",
+            "  a: |2\n      x\n",
+            "\u{feff}a: |2\n    x\n",
+            "b: 1\ra: |2\n    x\n",
+        ];
+        assert_eq!(
+            texts.map(|text| strings(&doc(text).root()).pop().flatten()),
+            texts.map(|_| Some("  x\n".to_string())),
         );
     }
 
