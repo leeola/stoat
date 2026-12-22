@@ -29,8 +29,8 @@ pub enum Code {
     Source,
     /// `E-unsupported`: a step that the source or the engine cannot run.
     Unsupported,
-    /// `E-multi`: a `set`, `unset`, `rename`, or `delete` that matches more
-    /// than one record without `many:true`.
+    /// `E-multi`: the first mutation step matches more than one record without
+    /// `many:true`, which covers the steps after it.
     Multi,
     /// `E-stale`: the source changed between the preview and the apply.
     Stale,

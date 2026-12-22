@@ -2183,6 +2183,10 @@ fn column_paths(fields: &[Field]) -> Vec<Vec<Arc<str>>> {
 /// mutation when such a step of `nested` regrouped the rows. An `insert` right
 /// after a `filter` is `E-insert-filter`, since the filter would do nothing.
 ///
+/// A `many` after the first mutation step is `E-arg`, since the one on that step
+/// covers the whole chain. An `upsert` takes no `many`, so it is never the step
+/// that holds it.
+///
 /// A `set`, `unset`, or `rename` of a field an earlier `derive` made, one of
 /// `nested` included, is `E-derived`, also through the source's alias, as in
 /// `o.total`. An `at` after the `derive` ends that, since it moves to records
@@ -2198,6 +2202,8 @@ fn check_order(
     diagnostics: &mut Vec<Diagnostic>,
 ) -> HashSet<Vec<Arc<str>>> {
     let mut writer: Option<&str> = None;
+    // The first mutation step that takes `many`.
+    let mut first: Option<&str> = None;
     let mut sunk = false;
     let mut regrouped = nested
         .and_then(Plan::regrouping)
@@ -2264,6 +2270,12 @@ fn check_order(
                     refuse(Code::Derived, reason);
                 }
             }
+            if !matches!(step.kind, StepKind::Upsert(_)) {
+                if let Some(first) = first {
+                    diagnostics.extend(later_many(step, first));
+                }
+                first = first.or(Some(keyword));
+            }
             writer = Some(keyword);
         }
 
@@ -2307,6 +2319,24 @@ fn check_order(
     }
 
     derived
+}
+
+/// A refusal of each `many` option of `step`, a mutation that comes after the
+/// step `first`, where the option goes.
+fn later_many(step: &Step, first: &str) -> impl Iterator<Item = Diagnostic> {
+    step.options
+        .iter()
+        .filter(|option| option.name.name == "many")
+        .map(move |option| {
+            Diagnostic::new(
+                Code::Arg,
+                option.span,
+                format!(
+                    "`many` goes on the first mutation step, `{first}`, and covers the steps \
+                     after it"
+                ),
+            )
+        })
 }
 
 fn is_read(kind: &StepKind) -> bool {
@@ -4253,6 +4283,47 @@ mod tests {
                 .collect::<Vec<_>>(),
             ["Unsupported(\"upsert\")"],
             "an upsert should plan to a step that does not run"
+        );
+    }
+
+    /// `many:true` on the first mutation step covers the steps after it, so none
+    /// of them holds a `many` of its own. An `upsert` takes no `many`, which
+    /// leaves the option to the step after it.
+    #[test]
+    fn many_belongs_on_the_first_mutation_step() {
+        let later = |first| {
+            format!(
+                "E-arg: `many` goes on the first mutation step, `{first}`, and covers the steps \
+                 after it"
+            )
+        };
+
+        assert_eq!(
+            [
+                "set many:true {a = 1}\nunset many:true {b}",
+                "set many:true {a = 1}\nunset {b}",
+                "insert {a = 1}\nunset {b}\ndelete many:false",
+                "upsert key:id {a = 1}\nset many:true {b = 1}",
+                "set {a = 1}\nupsert key:id many:true {b = 1}",
+                "set {a = 1}\ninsert at:0 {b = 1}",
+            ]
+            .map(refusals),
+            [
+                vec![later("set")],
+                vec![],
+                vec![later("insert")],
+                vec![],
+                vec!["E-arg: `upsert` takes no option `many`".to_string()],
+                vec![],
+            ],
+            "a later many should be refused"
+        );
+        assert_eq!(
+            planned("set {a = 1}\nunset many:true {b}", &shelf())
+                .err()
+                .map(|refused| refused[0].span),
+            Some(Span::new(18, 27)),
+            "the refusal should mark the later option"
         );
     }
 
