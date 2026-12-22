@@ -31,6 +31,7 @@ pub mod complete;
 pub mod diag;
 pub mod diff;
 pub mod doc;
+pub mod drill;
 pub mod edit;
 pub mod eval;
 pub mod hover;
