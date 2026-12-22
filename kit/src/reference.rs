@@ -257,13 +257,13 @@ pub const FUNCTIONS: &[FunctionDoc] = &[
     FunctionDoc {
         name: "exists",
         usage: "exists p",
-        summary: "whether the path resolves",
+        summary: "whether the path or expression has a value",
         aggregate: false,
     },
     FunctionDoc {
         name: "missing",
         usage: "missing p",
-        summary: "whether the path does not resolve",
+        summary: "whether the path or expression has no value",
         aggregate: false,
     },
     FunctionDoc {

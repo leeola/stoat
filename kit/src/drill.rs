@@ -25,9 +25,8 @@ use crate::{
 /// whole record as its one key. Any other step has no key, so its text is the
 /// query before it. A `step` past the last one gives `query` unchanged.
 ///
-/// Two kinds of key do not lead back. One is a value that [`edit::literal`] has
-/// no spelling for. The other is an expression that is missing, whose filter
-/// does not plan, since `missing` reads only a path.
+/// A key does not lead back where its value is one that [`edit::literal`] has
+/// no spelling for.
 pub fn back(query: &str, step: usize, keys: &[Option<Value>]) -> String {
     let parsed = parser::parse(query).node;
     let Some(step) = parsed.steps.get(step) else {
@@ -115,8 +114,9 @@ mod tests {
     }
 
     /// The query of each group's keys reads the records that the group holds,
-    /// also where a key is null, missing, or an undetermined test. Each `id` is
-    /// a power of two, so a sum tells which records it adds up.
+    /// also where a key is null, missing, or an undetermined test, and where an
+    /// expression is missing. Each `id` is a power of two, so a sum tells which
+    /// records it adds up.
     #[test]
     fn back_reads_the_records_behind_each_group() {
         let orders = r#"[{"id": 1, "tier": "gold", "qty": 1}, {"id": 2, "tier": null, "qty": 2},
@@ -137,18 +137,28 @@ mod tests {
             rows.iter().map(|row| row.field("ids")).collect()
         };
 
-        let query = "from o\ngroup {tier, many = qty > 1} (aggregate {ids = sum id})";
-        let groups = ran(query);
-        let behind = groups.iter().flat_map(|group| {
-            let keys = ["tier", "many"].map(|key| group.field(key));
-            let text = back(query, 0, &keys);
-            ran(&format!("{text}\naggregate {{ids = sum id}}"))
-        });
+        let round_trip = |by: &str, names: &[&str]| {
+            let query = format!("from o\ngroup {{{by}}} (aggregate {{ids = sum id}})");
+            let groups = ran(&query);
+            let behind = groups.iter().flat_map(|group| {
+                let keys: Vec<_> = names.iter().map(|name| group.field(name)).collect();
+                let text = back(&query, 0, &keys);
+                ran(&format!("{text}\naggregate {{ids = sum id}}"))
+            });
+            [ids(&groups), ids(&behind.collect::<Vec<_>>())]
+        };
 
-        let held = [9, 2, 4, 16, 32].map(|sum| Some(Value::Int(sum)));
+        let tiers = [9, 2, 4, 16, 32].map(|sum| Some(Value::Int(sum)));
+        let labels = [25, 38].map(|sum| Some(Value::Int(sum)));
         assert_eq!(
-            [ids(&groups), ids(&behind.collect::<Vec<_>>())],
-            [held.to_vec(), held.to_vec()],
+            [
+                round_trip("tier, many = qty > 1", &["tier", "many"]),
+                round_trip("label = tier ?? nick", &["label"]),
+            ],
+            [
+                [tiers.to_vec(), tiers.to_vec()],
+                [labels.to_vec(), labels.to_vec()],
+            ],
         );
     }
 }

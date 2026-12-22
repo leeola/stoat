@@ -1712,9 +1712,12 @@ impl Lowerer<'_> {
                 self.refuse(span, format!("`{name}` takes {count} {noun}"))
             },
             Shape::Fixed(Builtin::Exists | Builtin::Missing, _)
-                if !matches!(unparen(&args[0]).kind, ExprKind::Path(_)) =>
+                if matches!(
+                    unparen(&args[0]).kind,
+                    ExprKind::Lit(_) | ExprKind::Lambda { .. } | ExprKind::Range { .. }
+                ) =>
             {
-                self.refuse(span, format!("`{name}` takes a path"))
+                self.refuse(span, format!("`{name}` takes a path or an expression"))
             },
             Shape::Fixed(Builtin::Any | Builtin::All | Builtin::Map | Builtin::Keep, _)
                 if !matches!(unparen(&args[1]).kind, ExprKind::Lambda { .. }) =>
@@ -2967,6 +2970,8 @@ mod tests {
             ("filter frob x", Code::Name),
             ("filter has tags", Code::Arg),
             ("filter exists 3", Code::Arg),
+            ("filter missing (x -> x)", Code::Arg),
+            ("filter missing 1..2", Code::Arg),
             ("filter case qty", Code::Arg),
             ("filter as money total == 1", Code::Arg),
             ("filter sum qty > 3", Code::Order),
@@ -3010,7 +3015,9 @@ mod tests {
     fn calls_bind_to_their_builtins() {
         let calls: Vec<Option<(Builtin, usize)>> = [
             "exists a",
+            "exists (a ?? b)",
             "missing a",
+            "missing (a ?? b)",
             "len a",
             "has a 1",
             "any a (x -> x)",
@@ -3044,6 +3051,8 @@ mod tests {
             calls,
             [
                 (Builtin::Exists, 1),
+                (Builtin::Exists, 1),
+                (Builtin::Missing, 1),
                 (Builtin::Missing, 1),
                 (Builtin::Len, 1),
                 (Builtin::Has, 2),
