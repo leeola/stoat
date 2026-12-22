@@ -1472,6 +1472,7 @@ mod tests {
             csv::{self, CsvOptions},
             json::{self, Dialect},
             ron,
+            token::TokenKind,
         },
         edit::{self, TextEdit},
         fixtures::{CI, ORDERS, OneDoc, REPS, SALES},
@@ -4123,6 +4124,42 @@ mod tests {
         assert_eq!(
             anchor.write.map(|write| applied(text, &write)),
             Some("a: &x {c: 2}\nb: *x\n".to_string()),
+        );
+    }
+
+    /// A `set` over a YAML value with no text keeps the new one apart from the
+    /// key. A block key that a `?` opens has no colon for a value to follow, so
+    /// it takes none.
+    #[test]
+    fn a_yaml_key_with_no_value_takes_one_after_its_colon() {
+        let key_alone = |text: &str, key: usize| {
+            let end = text.trim_end().len();
+            let mut builder = DocBuilder::new("t.yaml", Arc::from(text));
+            builder.set_format(Format::Yaml);
+            let root = builder.open_record(None, 0);
+            builder.mark_record(root);
+            builder.key_span(key..key + 1);
+            builder.scalar(Some("b"), end..end, Scalar::Null);
+            builder.close(end);
+            if let Some(colon) = text.find(':') {
+                builder.token(TokenKind::Punct, colon..colon + 1);
+            }
+            builder.finish()
+        };
+        let query = "set {b = 6}";
+        let (_, summary) = ran(query, key_alone("b:\n", 0));
+
+        assert_eq!(
+            applied("b:\n", &summary.write.expect("the set writes")),
+            "b: 6\n"
+        );
+        assert_eq!(
+            refused(query, key_alone("? b\n", 2)),
+            Diagnostic::new(
+                Code::Unsupported,
+                last_line(query),
+                "the file has no `:` or `-` for this value to follow",
+            ),
         );
     }
 

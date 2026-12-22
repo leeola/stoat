@@ -211,15 +211,20 @@ impl<'a> Walk<'a> {
     }
 
     /// Reads the value `node`, a document or a block sequence's item, holds,
-    /// or a null at its end for one that holds none, as `---` or `-` alone.
+    /// or a null for one that holds none, as `---` or `-` alone.
+    ///
+    /// The null of a document stands right after its `---`, where a value
+    /// would, and not after the `...` that ends it.
     fn held(&mut self, node: Node<'_>) -> NodeId {
-        let value = children(node)
-            .into_iter()
+        let parts = children(node);
+        let value = parts
+            .iter()
             .find(|child| matches!(child.kind(), "block_node" | "flow_node") || child.is_error());
         match value {
-            Some(value) => self.value(value, None),
+            Some(&value) => self.value(value, None),
             None => {
-                let end = self.span(node).end;
+                let mark = parts.iter().find(|child| child.kind() == "---");
+                let end = self.span(*mark.unwrap_or(&node)).end;
                 self.builder.scalar(None, end..end, Scalar::Null)
             },
         }
@@ -1036,9 +1041,10 @@ mod tests {
     use std::{collections::HashSet, iter, sync::Arc};
     use stoat_kit::{
         doc::{Doc, Form, NodeRef, problem::ProblemKind, token::TokenKind},
-        edit,
+        edit::{self, TextEdit},
         shape::{self, Ink, RowTag, TreeRoot, ValueSpan},
         source::{DocRelation, Relation, Row},
+        style,
         value::{Scalar, Value},
     };
     use stoat_language::LanguageRegistry;
@@ -1077,6 +1083,32 @@ x: 1
                 _ => None,
             })
             .collect()
+    }
+
+    /// Each scalar at or under `node`, by its path and its value.
+    fn scalars(node: &NodeRef) -> Vec<String> {
+        match node.scalar() {
+            Some(scalar) => vec![format!("{} {scalar:?}", node.path())],
+            None => node.children().iter().flat_map(scalars).collect(),
+        }
+    }
+
+    /// The first value at or under `node` that the text spells with nothing.
+    fn unspelled(node: &NodeRef) -> Option<NodeRef> {
+        match node.span().is_empty() {
+            true => Some(node.clone()),
+            false => node.children().iter().find_map(unspelled),
+        }
+    }
+
+    /// `text` with `edits` spliced in from the last to the first, so the ranges
+    /// of the edits before each one still hold.
+    fn applied(text: &str, edits: &[TextEdit]) -> String {
+        let mut edited = text.to_string();
+        for edit in edits.iter().rev() {
+            edited.replace_range(edit.range.clone(), &edit.text);
+        }
+        edited
     }
 
     /// The tokens of `doc` in text order, each by its kind and its text.
@@ -1771,6 +1803,82 @@ x: 1
                 row("copy", Some("from *base")),
                 row("a", None),
             ],
+        );
+    }
+
+    /// A text put where a key, an item or a document has no value reads back as
+    /// that value, and the rest of the file reads as before. A block key that a
+    /// `?` opens has no place for one, and neither has a `...` with no document
+    /// before it.
+    #[test]
+    fn a_value_with_no_text_takes_one_that_reads_back() {
+        let filled = |text: &str| {
+            let before = doc(text);
+            let gap = unspelled(&before.root()).expect("a value with no text");
+            let edited = applied(text, &[style::replace_value(&gap, "6")?]);
+
+            let after = doc(&edited);
+            let null = format!("{} Null", gap.path());
+            let mut expected = scalars(&before.root());
+            for line in expected.iter_mut().filter(|line| **line == null) {
+                *line = format!("{} Int(6)", gap.path());
+            }
+            assert_eq!(
+                (scalars(&after.root()), after.problems()),
+                (expected, &[][..]),
+                "{edited:?} should read back"
+            );
+            Some(edited)
+        };
+
+        assert_eq!(
+            [
+                "a:\n  b:\nc: 1\n",
+                "b: # note\nc: 2\n",
+                "b:   \n",
+                "? b\n:\nc: 1\n",
+                "{a: 1, b: }\n",
+                "{a: 1, b}\n",
+                "- 1\n-\n",
+                "---\n",
+                "---\n# note\n...\n",
+                "? b\n",
+                "...\n",
+            ]
+            .map(filled),
+            [
+                Some("a:\n  b: 6\nc: 1\n"),
+                Some("b: 6 # note\nc: 2\n"),
+                Some("b: 6   \n"),
+                Some("? b\n: 6\nc: 1\n"),
+                Some("{a: 1, b: 6 }\n"),
+                Some("{a: 1, b: 6}\n"),
+                Some("- 1\n- 6\n"),
+                Some("--- 6\n"),
+                Some("--- 6\n# note\n...\n"),
+                None,
+                None,
+            ]
+            .map(|text| text.map(String::from)),
+        );
+    }
+
+    /// A key added after one with no value keeps a colon and a space of its
+    /// own, whichever of the two that one lacks.
+    #[test]
+    fn a_key_after_one_with_no_value_keeps_its_colon() {
+        let entries = [("c".to_string(), "6".to_string())];
+        let added = |text: &str| {
+            let edits = style::insert_keys(&doc(text).root(), &entries).expect("a flow mapping");
+            let edited = applied(text, &edits);
+            (scalars(&doc(&edited).root()), edited)
+        };
+        let read = || ["$.a Int(1)", "$.b Null", "$.c Int(6)"].map(String::from);
+
+        assert_eq!(
+            ["{a: 1, b}\n", "{a: 1, b: }\n"].map(added),
+            ["{a: 1, b, c: 6}\n", "{a: 1, b:, c: 6 }\n"]
+                .map(|text| (read().to_vec(), text.to_string())),
         );
     }
 

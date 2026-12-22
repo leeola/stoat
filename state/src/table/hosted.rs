@@ -517,12 +517,14 @@ fn preview(write: &WriteSet, gaps: &[(NodeId, String)], doc: &Arc<Doc>, cap: usi
 /// text it adds, such as `adds "coupon": "X"`.
 ///
 /// The text reads each run of blanks and line breaks as one space, with no
-/// comma or blank at either end, since a note draws on one row. It is cut to
+/// comma or blank at either end, since a note draws on one row. The colon that
+/// a value brings to a key with none is left out. The rest is cut to
 /// [`ADDS_CHARS`] characters, the last an ellipsis where any were cut.
 fn added(write: &Write) -> String {
     let text: String = write.edits.iter().map(|edit| edit.text.as_str()).collect();
     let words = text.split_whitespace().collect::<Vec<_>>().join(" ");
     let adds = words.trim_matches(|c: char| c == ',' || c.is_whitespace());
+    let adds = adds.strip_prefix(": ").unwrap_or(adds);
     match adds.chars().count() > ADDS_CHARS {
         true => {
             let kept: String = adds.chars().take(ADDS_CHARS - 1).collect();
@@ -943,6 +945,7 @@ mod tests {
     use super::{Preview, Shape, Whole, gaps, lines_of, marks, preview, shape};
     use crate::{
         buffer::{BufferId, TextBuffer},
+        data_yaml,
         line_marks::NoteKind,
         table::QueryFacts,
         test_fixture::table::ORDERS_JSON,
@@ -960,6 +963,7 @@ mod tests {
         syntax::parser,
         value::Value,
     };
+    use stoat_language::LanguageRegistry;
 
     const PAID: &str = "filter status == \"paid\"";
 
@@ -1100,9 +1104,14 @@ mod tests {
     /// The [`Previewed`] of a run of `query`, which ends in `set`, over
     /// `text`, read as `orders.json`, with at most `cap` written records.
     fn previewed(text: &str, query: &str, cap: usize) -> Previewed {
-        let doc = read(text);
-        let plan = plan::plan(&parser::parse(query).node, &Own(Arc::clone(&doc)))
-            .expect("the query plans");
+        previewed_over(&read(text), query, cap)
+    }
+
+    /// What the `set` that ends `query` previews of `doc`, at most `cap` of the
+    /// records it writes.
+    fn previewed_over(doc: &Arc<Doc>, query: &str, cap: usize) -> Previewed {
+        let plan =
+            plan::plan(&parser::parse(query).node, &Own(Arc::clone(doc))).expect("the query plans");
         let Some(Event::Done(summary)) = run::run(&plan).last() else {
             panic!("{query:?} ends without Done");
         };
@@ -1112,11 +1121,11 @@ mod tests {
             values,
             notes,
             signs,
-        } = preview(&write, &gaps(&doc, &write, &plan), &doc, cap);
+        } = preview(&write, &gaps(doc, &write, &plan), doc, cap);
 
         let line = |at| doc.position(at).0;
         (
-            shown_lines(&doc, shape.expect("a shape")),
+            shown_lines(doc, shape.expect("a shape")),
             values
                 .into_iter()
                 .map(|(range, text)| (range, text.to_string()))
@@ -1684,6 +1693,20 @@ mod tests {
                 noted("adds \"coupon\": \"X\""),
                 noted("adds \"coupon\": \"A long coupon code that runs\u{2026}"),
             ],
+        );
+    }
+
+    /// The write of a value for a YAML key with no colon adds the colon too, and
+    /// its note reads the value alone.
+    #[test]
+    fn a_write_that_adds_a_colon_notes_the_value_alone() {
+        let yaml = data_yaml::grammar(&LanguageRegistry::deferred()).expect("the YAML grammar");
+        let doc = data_yaml::read("t.yaml", "{a: 1, b}\n".into(), &yaml);
+        let (_, values, notes, signs) = previewed_over(&doc, "set {b = 6}", 200);
+
+        assert_eq!(
+            (values, notes, signs),
+            (vec![], vec![edit(1, "adds 6")], vec![1]),
         );
     }
 }

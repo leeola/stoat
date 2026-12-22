@@ -173,11 +173,12 @@ pub fn spell(value: &Value, format: Format) -> String {
 ///
 /// A row that came from no record of a file is `E-unsupported`. So is a field
 /// of a table file's row that names no cell of the row, which would add a
-/// column, and `this`, which would write the whole row. A write to a value a
-/// YAML alias or merge key copied in, or a new key of such a record, is
-/// `E-alias`, since the text spells that value only at its anchor. A value
-/// that computes with a decimal and a float is `E-number-mix`. Each refusal
-/// marks `step`.
+/// column, and `this`, which would write the whole row. So is a value that
+/// [`style::replace_value`] finds no place for, such as that of a YAML key a
+/// `?` opens on a line of its own. A write to a value a YAML alias or merge key
+/// copied in, or a new key of such a record, is `E-alias`, since the text
+/// spells that value only at its anchor. A value that computes with a decimal
+/// and a float is `E-number-mix`. Each refusal marks `step`.
 ///
 /// A value that tests membership in a query that failed gives that failure, as
 /// the query's own run words it.
@@ -263,14 +264,18 @@ pub(crate) fn write_set(
                 continue;
             }
             if text != target.text() {
+                let edit = style::replace_value(&target, &text).ok_or_else(|| {
+                    Diagnostic::new(
+                        Code::Unsupported,
+                        step,
+                        "the file has no `:` or `-` for this value to follow",
+                    )
+                })?;
                 writes.push(Write {
                     node: target.id(),
                     record: origin.id(),
                     was: Some(target.text().to_string()),
-                    edits: vec![TextEdit {
-                        range: target.span(),
-                        text: text.clone(),
-                    }],
+                    edits: vec![edit],
                 });
             }
             spelled.insert(target.id(), text);

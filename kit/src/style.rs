@@ -1,5 +1,5 @@
-//! Edits that add, delete, or sort the entries of a data file's containers
-//! in the style the file already has.
+//! Edits that replace a value of a data file, or add, delete, or sort the
+//! entries of its containers, in the style the file already has.
 //!
 //! A `set` of a field that a record lacks writes the field into the user's
 //! own file. A new entry at another indent, a key in other quotes, or a line
@@ -15,7 +15,7 @@
 //! space between tokens.
 
 use crate::{
-    doc::{Doc, NodeRef, json},
+    doc::{Doc, Format, NodeRef, json},
     edit::{self, TextEdit},
     shape,
     value::{Kind, Value},
@@ -57,7 +57,10 @@ struct Neighbor<'a> {
     lead: &'a str,
     /// The entry's key as the text spells it, quotes included.
     key: &'a str,
-    /// The text from the key to the value, such as `: `.
+    /// The text from the key to the value.
+    ///
+    /// It is `: ` for an entry with no value, whose own text can lack the colon
+    /// or the space after it.
     between: &'a str,
 }
 
@@ -66,11 +69,15 @@ impl<'a> Neighbor<'a> {
     /// spells it with no key.
     fn of(text: &'a str, last: &NodeRef) -> Option<Neighbor<'a>> {
         let key = last.key_span()?;
+        let value = last.span();
         let start = last.entry_span().start;
         Some(Neighbor {
             lead: &text[blank_start(text, start)..start],
             key: &text[key.clone()],
-            between: &text[key.end..last.span().start],
+            between: match value.is_empty() {
+                true => ": ",
+                false => &text[key.end..value.start],
+            },
         })
     }
 
@@ -85,15 +92,56 @@ impl<'a> Neighbor<'a> {
     }
 }
 
+/// The edit that puts `text` in place of the value of `node`.
+///
+/// Where the file spells the value with nothing, `text` alone could read as a
+/// part of the key, as `b:6` does in YAML. So a key with no colon, such as the
+/// `b` of the YAML `{a: 1, b}`, takes a colon and a space before `text`, and
+/// any other such value of a YAML file takes a space.
+///
+/// Answers `None` for such a value of a YAML file that follows no `:` or `-`,
+/// as after a key that a `?` opens on a line of its own.
+pub fn replace_value(node: &NodeRef, text: &str) -> Option<TextEdit> {
+    Some(TextEdit {
+        range: node.span(),
+        text: format!("{}{text}", value_lead(node)?),
+    })
+}
+
+/// What a new text for the value of `node` needs before it, or `None` when no
+/// text there can read as the value.
+fn value_lead(node: &NodeRef) -> Option<&'static str> {
+    let span = node.span();
+    if !span.is_empty() {
+        return Some("");
+    }
+
+    if node.key_span().is_some() && node.colon().is_none() {
+        // A key with no colon in a YAML block mapping is one a `?` opens, and a
+        // colon after it on its line would make a mapping of the key.
+        let bracketed = node
+            .parent()
+            .is_some_and(|parent| parent.open_bracket().is_some());
+        return bracketed.then_some(": ");
+    }
+    if node.doc().format() != Format::Yaml {
+        return Some("");
+    }
+    node.doc().text()[..span.start]
+        .ends_with([':', '-'])
+        .then_some(" ")
+}
+
 /// The edits that add `entries`, each a key and its value's text, to the end
 /// of `record` in the style of its last entry.
 ///
 /// A new entry copies the blank space before the last entry, so it lands on
 /// a line of its own at the same indent, or on the same line in a minified
 /// record. It copies the text between the last key and its value, with the
-/// spaces before a colon resized so the colon stays in its column. Its key
-/// takes the quotes of the last key, or double quotes when the last key is
-/// bare and the new one is no plain name.
+/// spaces before a colon resized so the colon stays in its column, or takes
+/// `: ` when the last key has no value. Its key takes the quotes of the last
+/// key, or double quotes when the last key is bare and the new one is no plain
+/// name.
 ///
 /// A comment after the last entry stays on that entry's line. When the last
 /// entry ends in a comma, so does each new entry. Else a comma goes after the
@@ -552,8 +600,8 @@ fn ends_in_line_comment(entry: &NodeRef) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{
-        CommaChange, Reorder, delete_entry, format, insert_keys, sort_keys, sort_values,
-        sorted_keys, sorted_values,
+        CommaChange, Reorder, delete_entry, format, insert_keys, replace_value, sort_keys,
+        sort_values, sorted_keys, sorted_values,
     };
     use crate::{
         doc::{
@@ -588,6 +636,33 @@ mod tests {
   "c": { "y": 9, "z": 0 }
 }
 "#;
+
+    /// A text takes the place of a value's own, a JSON key with no colon gains
+    /// one, and an empty cell takes the text alone.
+    #[test]
+    fn a_new_text_brings_what_its_entry_lacks() {
+        let in_json = |text: &str| {
+            let doc = json::read("t.json", Arc::from(text), Dialect::Json);
+            let value = doc.root().first_child().expect("the record has an entry");
+            apply(text, &[replace_value(&value, "6").expect("an edit")])
+        };
+        let table = "a,b\n1,\n";
+        let cell = csv::parse("t.csv", Arc::from(table), CsvOptions::default())
+            .expect("the csv reads")
+            .record(0)
+            .and_then(|row| row.child("b"))
+            .expect("the row has the cell");
+
+        assert_eq!(
+            [
+                in_json(r#"{"a": [1, 2]}"#),
+                in_json(r#"{"a":}"#),
+                in_json(r#"{"a"}"#),
+                apply(table, &[replace_value(&cell, "6").expect("an edit")]),
+            ],
+            [r#"{"a": 6}"#, r#"{"a":6}"#, r#"{"a": 6}"#, "a,b\n1,6\n"]
+        );
+    }
 
     #[test]
     fn a_minified_record_takes_a_minified_entry() {
