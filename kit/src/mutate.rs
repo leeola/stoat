@@ -126,16 +126,18 @@ impl Add {
 ///
 /// A value read from a file of the same format keeps its spelling, so
 /// `59.00` stays `59.00` and a string keeps its escapes, unless the reader
-/// had to guess at it. In JSON, a number read from any file keeps its text
+/// had to guess at it. A value that a YAML alias or merge key brought in has its
+/// spelling at the anchor. In JSON, a number read from any file keeps its text
 /// when that text is a JSON number.
 ///
 /// The place decides what a YAML text means, so a value keeps its spelling
 /// only where that reads as the value. A plain `x, y` is one value after a key
 /// and two inside brackets, which `bracketed` says the text goes in. A text of
 /// several lines reads by its indent and keeps its spelling nowhere. Nor does
-/// a list or a record with an alias or an anchor inside, which reads or gives
-/// a value elsewhere in the file. Such a value is spelled as in JSON, and each
-/// key and value inside it by this same rule.
+/// a plain string that is one by its tag, as `on` in `!!str on`, nor a list or
+/// a record with an alias or an anchor inside, which reads or gives a value
+/// elsewhere in the file. Such a value is spelled as in JSON, and each key and
+/// value inside it by this same rule.
 ///
 /// JSON spells any other value on one line. A float is in its shortest
 /// form, and one that is not finite is `null`. A decimal keeps its scale, and
@@ -396,17 +398,18 @@ fn write_json(out: &mut String, value: &Value, format: Format, bracketed: bool) 
 /// A node of a file of the same format keeps its text, unless the reader had
 /// to guess at it, or the text would not read as the same YAML value there. In
 /// JSON, so does a number whose text is a JSON number, which every dialect
-/// reads. A YAML alias's copy keeps none, since only its anchor's text spells
-/// its value.
+/// reads. A value that a YAML alias or merge key brought in has its text at the
+/// anchor.
 fn kept_text(value: &Value, format: Format, bracketed: bool) -> Option<&str> {
-    let node = value.origin().filter(|node| !node.aliased())?;
+    let origin = value.origin()?;
+    let node = iter::successors(Some(origin.clone()), NodeRef::original).last()?;
     let same = node.doc().format() == format
         && !node.recovered()
-        && (format != Format::Yaml || reads_alike(node, bracketed));
+        && (format != Format::Yaml || reads_alike(&node, bracketed));
     let number = matches!(format, Format::Json(_))
         && node.kind().is_number()
         && json::is_number(node.text());
-    (same || number).then(|| node.text())
+    (same || number).then(|| &origin.doc().text()[node.span()])
 }
 
 /// Whether the text of `node`, a value of a YAML file, reads as the same value
@@ -415,7 +418,8 @@ fn kept_text(value: &Value, format: Format, bracketed: bool) -> Option<&str> {
 /// Only a text of one line does, since the lines of a longer one read by their
 /// indent, and a list or a record needs its own brackets for that. An alias
 /// reads the anchor above its place, and the copy of an anchor takes over the
-/// aliases below it, so a text with either does not.
+/// aliases below it, so a text with either does not. Nor does a plain string that
+/// is one by its tag, since the text leaves the tag behind.
 fn reads_alike(node: &NodeRef, bracketed: bool) -> bool {
     let text = node.text();
     if text.is_empty() || text.contains(['\n', '\r']) || reads_alias(node) || has_anchor(node) {
@@ -424,7 +428,9 @@ fn reads_alike(node: &NodeRef, bracketed: bool) -> bool {
     if matches!(node.kind(), Kind::List | Kind::Record) {
         return node.open_bracket().is_some();
     }
-    scalar_alike(text, bracketed)
+
+    let plain = node.kind() == Kind::String && !text.starts_with(['"', '\'']);
+    !(plain && needs_tag(node)) && scalar_alike(text, bracketed)
 }
 
 /// Whether `text`, a YAML scalar on one line, reads as the same scalar wherever
@@ -452,8 +458,8 @@ fn scalar_alike(text: &str, bracketed: bool) -> bool {
 /// The text a YAML file spells the key `name` of `child` with, when a copy into
 /// a file in `format` reads as the same key inside brackets.
 ///
-/// A value that the query put under another name has no such text, and the key of
-/// an entry that a merge key brought in stands only at the anchor.
+/// A value that the query put under another name has no such text. The key of an
+/// entry that a merge key brought in has its text at the anchor.
 ///
 /// Of the keys in the text, only one that is a single scalar reads alike. A `?`
 /// can open a key that is a list or a record, and an anchor or a tag stands inside
@@ -465,7 +471,10 @@ fn kept_key<'a>(name: &str, child: &'a Value, format: Format) -> Option<&'a str>
         return None;
     }
 
-    let span = node.key_span()?;
+    let merged = |node: &NodeRef| node.original().filter(|_| node.form() == Form::Merged);
+    let span = iter::successors(Some(node.clone()), merged)
+        .last()?
+        .key_span()?;
     let text = &doc.text()[span.clone()];
     let scalar = doc.tokens_in(span).iter().all(|token| {
         matches!(
@@ -484,6 +493,23 @@ fn kept_key<'a>(name: &str, child: &'a Value, format: Format) -> Option<&'a str>
 /// Whether `node`, or a value inside it, is a YAML alias or merge key.
 fn reads_alias(node: &NodeRef) -> bool {
     matches!(node.form(), Form::Alias | Form::Merge) || node.children().iter().any(reads_alias)
+}
+
+/// Whether the text of `node`, a plain string, can read as another value without
+/// the YAML tag before it, as `on` does without its `!!str`.
+///
+/// A loader finds a bool, a number or a date from the text alone, so the tag of
+/// one goes without loss. No node holds a tag, so the tokens before the text tell,
+/// with nothing but an anchor or a comment between them.
+fn needs_tag(node: &NodeRef) -> bool {
+    let doc = node.doc();
+    doc.tokens_in(0..node.span().start)
+        .iter()
+        .rev()
+        .take_while(|token| matches!(token.kind, TokenKind::TypeName | TokenKind::Comment))
+        .map(|token| &doc.text()[token.span()])
+        .find(|text| text.starts_with('!'))
+        .is_some_and(|tag| !matches!(tag, "!!bool" | "!!float" | "!!int" | "!!timestamp"))
 }
 
 /// Whether a YAML anchor stands in the text of `node`. Its tokens tell, since

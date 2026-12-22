@@ -99,6 +99,9 @@ pub struct Doc {
     /// elements of a root array are, so [`Doc::node_at`] finds the root's
     /// child at an offset by binary search over them.
     records_are_children: bool,
+    /// The top of each copy that a YAML alias or merge key made, with the node it
+    /// copies, in the order of the tops. [`NodeRef::original`] reads it.
+    originals: Vec<(NodeId, NodeId)>,
     format: Format,
     revision: u64,
 }
@@ -208,6 +211,8 @@ pub struct DocBuilder {
     /// The count of the nodes aliases have copied, which [`ALIAS_BUDGET`]
     /// bounds.
     copied: usize,
+    /// The top of each copy with the node it copies, as the [`Doc`] holds them.
+    originals: Vec<(NodeId, NodeId)>,
 }
 
 /// A node of a [`Doc`], held with the document so it reads on its own.
@@ -538,6 +543,7 @@ impl DocBuilder {
             pending_key: None,
             anchors: HashMap::new(),
             copied: 0,
+            originals: Vec::new(),
         }
     }
 
@@ -818,6 +824,7 @@ impl DocBuilder {
             problems: self.problems,
             tokens: self.tokens,
             records_are_children,
+            originals: self.originals,
             format: self.format,
             revision: 0,
         })
@@ -979,6 +986,19 @@ impl DocBuilder {
             node.flags |= ALIASED;
             self.nodes.push(node);
         }
+
+        // The top of a copy inside the run keeps its span, so it leads to the node
+        // that its original copies.
+        let inner = {
+            let before = |end| self.originals.partition_point(|&(top, _)| index(top) < end);
+            before(run.start + 1)..before(run.end)
+        };
+        self.originals.push((top, source));
+        for at in inner {
+            let (top, original) = self.originals[at];
+            self.originals.push((moved(top), original));
+        }
+
         self.copied += run.len();
         top
     }
@@ -1170,6 +1190,21 @@ impl NodeRef {
     /// spans of their originals, so no write can land on the copy itself.
     pub fn aliased(&self) -> bool {
         self.node().flags & ALIASED != 0
+    }
+
+    /// The node that a YAML alias or merge key copied this one from, or `None` for
+    /// a node that stands where its text does.
+    ///
+    /// Only the top of a copy answers one. It stands at the alias, and the text of
+    /// its value stands at the original, as does that of its key when a merge key
+    /// brought it in. The original can be the top of a copy in turn, such as an entry
+    /// whose value is an alias.
+    pub fn original(&self) -> Option<NodeRef> {
+        let originals = &self.doc.originals;
+        let at = originals
+            .binary_search_by_key(&index(self.id), |&(top, _)| index(top))
+            .ok()?;
+        Some(self.doc.node(originals[at].1))
     }
 
     /// The tag of a tagged node, which `@tag` answers.

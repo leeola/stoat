@@ -2393,6 +2393,14 @@ x: 1
                 r#"{"k": 9, "0": 1, "*x": 2}"#,
             ),
             both("\n  - 1\n  - - 0x2", "[1, [0x2]]"),
+            both(
+                "\n  - !!str on\n  - !!str &y # n\n    on\n  - !t on\n  - !t 'on'\n  - !t 0x1F",
+                r#"["on", "on", "on", 'on', 0x1F]"#,
+            ),
+            both(
+                "\n  - !!bool on\n  - !!float 1_0.5\n  - !!int 0b11\n  - !!timestamp 2026-01-02",
+                "[on, 1_0.5, 0b11, 2026-01-02]",
+            ),
             both(" |\n  one\n  two", r#""one\ntwo\n""#),
             both(" one\n  two", r#""one two""#),
             both(" one\r  two", r#""one two""#),
@@ -2431,8 +2439,8 @@ x: 1
         );
     }
 
-    /// The copy of a record holds each entry that its merge key brought in, and
-    /// no `<<`.
+    /// The copy of a record holds each entry that its merge key brought in, spelled
+    /// as at the anchor, and no `<<`.
     #[test]
     fn a_copied_record_spells_the_entries_it_merged() {
         let file = |c: &str, a: &str| format!("c: {c}\nm: &m {{p: 1, q: 1}}\na:{a}\n");
@@ -2440,7 +2448,7 @@ x: 1
 
         assert_eq!(
             forms.map(|a| set_over(&file("3", a), "set {c = a}")),
-            forms.map(|a| file(r#"{"p": 1, q: 2}"#, a)),
+            forms.map(|a| file("{p: 1, q: 2}", a)),
         );
     }
 
@@ -2480,6 +2488,62 @@ x: 1
                     ("r", Form::Plain, int(4)),
                 ],
             ],
+        );
+    }
+
+    /// The text of a value that an alias or a merge key brought in stands at the
+    /// anchor, and so does the key of an entry that was merged in. A loader reads
+    /// `on` and a date by their text, so in quotes each is another value.
+    #[test]
+    fn a_copy_takes_its_text_from_the_anchor() {
+        let file = |a: &str, c: &str| {
+            format!(
+                "x: &x on\nd: &d\n  when: 2026-10-31\n  'k y': *x\n  l: [on, 0x1F]\ny: *x\n\
+                 m: &m {{<<: *d, 80: *x}}\na: {a}\nc: {c}\n"
+            )
+        };
+        let d = "when: 2026-10-31, 'k y': on, l: [on, 0x1F]";
+        let cases = [
+            ("*x", "on".to_string()),
+            ("[*x]", "[on]".to_string()),
+            ("*d", format!("{{{d}}}")),
+            ("{<<: *d, z: 1}", format!("{{{d}, z: 1}}")),
+            ("*m", format!("{{{d}, 80: on}}")),
+            ("{<<: *m}", format!("{{{d}, 80: on}}")),
+        ];
+
+        assert_eq!(
+            cases
+                .each_ref()
+                .map(|(a, _)| set_over(&file(a, "0"), "set {c = a}")),
+            cases.each_ref().map(|(a, c)| file(a, c)),
+        );
+    }
+
+    /// The top of a copy leads to the node it copies, one copy at a time, and an
+    /// alias with no anchor to none. A node below the top stands where its original
+    /// does.
+    #[test]
+    fn a_copy_leads_to_its_original() {
+        let doc = doc("x: &x 1\nd: &d {k: *x, l: [2]}\na: {<<: *d}\nb: *d\nc: *nope\n");
+        let originals: Vec<(String, String)> = doc
+            .root()
+            .children()
+            .into_iter()
+            .flat_map(|child| [vec![child.clone()], child.children()].concat())
+            .filter_map(|node| Some((node.path(), node.original()?.path())))
+            .collect();
+
+        assert_eq!(
+            originals,
+            [
+                ("$.d.k", "$.x"),
+                ("$.a.k", "$.d.k"),
+                ("$.a.l", "$.d.l"),
+                ("$.b", "$.d"),
+                ("$.b.k", "$.x"),
+            ]
+            .map(|(copy, original)| (copy.to_string(), original.to_string())),
         );
     }
 
