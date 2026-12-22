@@ -37,8 +37,8 @@ pub enum Code {
     Expect,
     /// `E-stale`: the source changed between the preview and the apply.
     Stale,
-    /// `E-conflict`: two writes hit one path, or a write lands under a deleted
-    /// record.
+    /// `E-conflict`: two different writes hit one path, or a write lands inside
+    /// another write or under a deleted record.
     Conflict,
     /// `E-provenance`: a mutation follows `distinct`, `group`, `aggregate`, or
     /// a `join` without `one:true`, or a step that ends the left side's name

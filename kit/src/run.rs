@@ -3645,6 +3645,7 @@ mod tests {
             "aggregate {hit = (max order_id) in (from t | select id)}",
             "join o = o (order_id in (from t | select id))",
             "filter order_id == 10241\nset {status = order_id in (from t | select id)}",
+            "filter order_id == 10241\nset {vip = order_id in (from t | select id), vip = 1}",
         ] {
             let events = events_in(text, &sources);
             let [Event::Error(error)] = events.as_slice() else {
@@ -3752,6 +3753,8 @@ mod tests {
             "derive {q = p - 1e0}\nfilter p < 2e0",
             "group {p} (derive {q = p / 2e0})",
             "set many:true {p = p + 1e0}",
+            "set many:true {p = p + 1e0, p = 1}",
+            "set many:true {q = p + 1e0, q = 1}",
             "filter p + 1e0 > 2\nset expect:9 {p = 1}",
         ] {
             let step = text
@@ -4200,21 +4203,55 @@ mod tests {
         );
     }
 
-    /// Two writes of one value conflict even when neither changes it or the
-    /// value is a gap the reader filled, and so do a write of a record and
-    /// one of a value inside it. A new key is a value of its record, in
+    /// The rows a `flatten` makes of one record write each of its fields once,
+    /// and so does a `set` that holds a field twice.
+    #[test]
+    fn identical_writes_to_one_value_merge() {
+        let shipped = "flatten items\nset many:true {status = \"shipped\"}";
+
+        assert_eq!(
+            [
+                shipped,
+                "filter order_id == 10241\nset {status = \"x\", status = \"x\"}",
+                "filter order_id == 10241\nset {status = \"paid\", status = \"paid\"}",
+                "flatten items\nset many:true {vip = true}",
+            ]
+            .map(set_applied),
+            [
+                ORDERS
+                    .replace("\"paid\"", "\"shipped\"")
+                    .replace("\"refunded\"", "\"shipped\""),
+                ORDERS.replacen("\"paid\"", "\"x\"", 1),
+                ORDERS.to_string(),
+                set_applied("set many:true {vip = true}"),
+            ],
+            "identical writes should merge into one"
+        );
+        assert_eq!(
+            ran(shipped, json_doc(ORDERS))
+                .1
+                .write
+                .map(|set| set.writes.len()),
+            Some(3),
+            "a parent field should take one write per parent"
+        );
+    }
+
+    /// Two different writes of one value conflict even when one leaves it as it
+    /// is or the value is a gap the reader filled, and so do a write of a record
+    /// and one of a value inside it. A new key is a value of its record, in
     /// whichever order the writes come.
     #[test]
     fn two_writes_to_one_value_conflict() {
         for (doc, text, path) in [
             (
                 ORDERS,
-                "flatten items\nset many:true {status = \"x\"}",
+                "flatten items\nset many:true {status = items.sku}",
                 "$[0].status",
             ),
             (
                 ORDERS,
-                "flatten items\nset many:true {vip = true}",
+                "flatten items\nset many:true {vip = items.qty}",
                 "$[0].vip",
             ),
             (
@@ -4239,7 +4276,7 @@ mod tests {
             ),
             (
                 ORDERS,
-                "filter order_id == 10241\nset {status = \"paid\", status = \"paid\"}",
+                "filter order_id == 10241\nset {status = \"paid\", status = \"x\"}",
                 "$[0].status",
             ),
             (
@@ -4258,7 +4295,7 @@ mod tests {
                 Diagnostic::new(
                     Code::Conflict,
                     last_line(text),
-                    format!("two writes hit {path}"),
+                    format!("two different writes hit {path}"),
                 ),
                 "{text:?}"
             );

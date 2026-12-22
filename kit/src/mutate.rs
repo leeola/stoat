@@ -104,11 +104,11 @@ struct Add {
 }
 
 impl Add {
-    /// Queues `key` with the text of its value, or answers `false` when the
-    /// record gains `key` already.
+    /// Queues `key` with the text of its value, once however often the two
+    /// come, or answers `false` when the record gains `key` with another text.
     fn push(&mut self, key: &str, text: String) -> bool {
-        if self.entries.iter().any(|(name, _)| name == key) {
-            return false;
+        if let Some((_, queued)) = self.entries.iter().find(|(name, _)| name == key) {
+            return *queued == text;
         }
         self.entries.push((key.to_string(), text));
         true
@@ -165,16 +165,20 @@ pub fn spell(value: &Value, format: Format) -> String {
 /// each later key of the path. The new keys of one record make one write. A
 /// path through a value that is no record is `E-type`.
 ///
+/// Writes of the same text to one value merge into one, so the rows a `flatten`
+/// makes of one record can write that record's fields. Two different texts for
+/// one value are `E-conflict`, and so are writes to a value and to one it holds.
+/// A value whose text stays as it is counts as written, and a new key counts as
+/// a value its record holds.
+///
 /// A row of a table file writes only the cells it holds, each named by one
 /// key, so the table keeps its columns.
 ///
 /// A row that came from no record of a file is `E-unsupported`. So is a field
 /// of a table file's row that names no cell of the row, which would add a
-/// column, and `this`, which would write the whole row. Two writes to one
-/// value, or to a value and one it holds, are `E-conflict`, unchanged values
-/// included, and a new key counts as a value its record holds. A write to a
-/// value a YAML alias or merge key copied in, or a new key of such a record,
-/// is `E-alias`, since the text spells that value only at its anchor. A value
+/// column, and `this`, which would write the whole row. A write to a value a
+/// YAML alias or merge key copied in, or a new key of such a record, is
+/// `E-alias`, since the text spells that value only at its anchor. A value
 /// that computes with a decimal and a float is `E-number-mix`. Each refusal
 /// marks `step`.
 ///
@@ -188,8 +192,10 @@ pub(crate) fn write_set(
 ) -> Result<WriteSet, Diagnostic> {
     let mut writes = Vec::new();
     let mut hits = Vec::new();
+    let mut spelled: HashMap<NodeId, String> = HashMap::new();
     let mut adds: Vec<Add> = Vec::new();
     let mut added: HashMap<NodeId, usize> = HashMap::new();
+    let mut clash: Option<String> = None;
     let mut notes = Notes::default();
     for row in rows {
         let Some(origin) = &row.origin else {
@@ -242,7 +248,7 @@ pub(crate) fn write_set(
                     let key = &field.path[index];
                     let value = nested(value, &field.path[index + 1..]);
                     if !adds[at].push(key, spell(&value, format)) {
-                        return Err(conflict(step, &key_path(&parent, key)));
+                        clash.get_or_insert_with(|| key_path(&parent, key));
                     }
                     continue;
                 },
@@ -253,6 +259,12 @@ pub(crate) fn write_set(
             }
 
             let text = spell(&value, format);
+            if let Some(earlier) = spelled.get(&target.id()) {
+                if *earlier != text {
+                    clash.get_or_insert_with(|| target.path());
+                }
+                continue;
+            }
             if text != target.text() {
                 writes.push(Write {
                     node: target.id(),
@@ -260,10 +272,11 @@ pub(crate) fn write_set(
                     was: Some(target.text().to_string()),
                     edits: vec![TextEdit {
                         range: target.span(),
-                        text,
+                        text: text.clone(),
                     }],
                 });
             }
+            spelled.insert(target.id(), text);
             hits.push(target);
         }
     }
@@ -273,6 +286,11 @@ pub(crate) fn write_set(
     }
     if notes.take_mixed() {
         return Err(eval::number_mix(step));
+    }
+    // A failed query and a number mix each change a value, so either can be why
+    // two texts for one value differ. The clash comes after both.
+    if let Some(path) = clash {
+        return Err(conflict(step, &path));
     }
     if let Some(hit) = overlap(&mut hits) {
         return Err(conflict(step, &hit.path()));
@@ -456,9 +474,14 @@ fn key_path(parent: &NodeRef, key: &str) -> String {
     }
 }
 
-/// The `E-conflict` at `step` of two writes that hit the value at `path`.
+/// The `E-conflict` at `step` of two different writes that hit the value at
+/// `path`.
 fn conflict(step: Span, path: &str) -> Diagnostic {
-    Diagnostic::new(Code::Conflict, step, format!("two writes hit {path}"))
+    Diagnostic::new(
+        Code::Conflict,
+        step,
+        format!("two different writes hit {path}"),
+    )
 }
 
 /// The `E-alias` at `step` of a write to `node`, a value a YAML alias or
