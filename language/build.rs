@@ -12,6 +12,10 @@ fn main() {
     // carries PR 36, which accepts a double-quoted continuation line at any
     // indent. The scanner includes schema.core.c, its default schema, from
     // beside it.
+    //
+    // The scanner differs from that revision in scn_blk_str_bgn and scan, where
+    // a comment beside a block scalar is no part of its text. A later copy has
+    // to carry both over.
     compile_grammar("tree-sitter-yaml", "tree-sitter-yaml", "src", true);
     // tree-sitter-grammars/tree-sitter-ron,
     // 78938553b93075e638035f624973083451b29055.

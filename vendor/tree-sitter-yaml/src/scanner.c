@@ -732,10 +732,10 @@ static bool scn_blk_str_bgn(Scanner *scanner, TSLexer *lexer, TSSymbol result_sy
             if (lexer->lookahead == ' ') {
                 adv(scanner, lexer);
             } else if (is_nwl(lexer->lookahead)) {
-                if (scanner->cur_col - 1 < ind) {
-                    break;
+                // An empty line can be shorter than the indent of the text below it.
+                if (scanner->cur_col - 1 > ind) {
+                    ind = scanner->cur_col - 1;
                 }
-                ind = scanner->cur_col - 1;
                 adv_nwl(scanner, lexer);
             } else {
                 if (scanner->cur_col - 1 > ind) {
@@ -853,7 +853,9 @@ static bool scan(Scanner *scanner, TSLexer *lexer, const bool *valid_symbols) {
             leading_spaces = 0;
             skp_nwl(scanner, lexer);
         } else if (allow_comment && lexer->lookahead == '#') {
-            if (valid_symbols[BR_BLK_STR_CTN] && valid_symbols[BL] && scanner->cur_col <= cur_ind) {
+            // A comment on the line of the header is no end of the text below it.
+            if (valid_symbols[BR_BLK_STR_CTN] && valid_symbols[BL] && scanner->cur_row != scanner->row &&
+                scanner->cur_col <= cur_ind) {
                 POP_IND();
                 RET_SYM(BL);
             }

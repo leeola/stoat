@@ -1480,6 +1480,35 @@ x: 1
         );
     }
 
+    /// A comment on the line of a block scalar's header is no part of the text, and
+    /// neither is one below it that stands left of the text, or left of the longest
+    /// line of spaces where there is no text. A value put over the scalar leaves the
+    /// one below.
+    #[test]
+    fn a_comment_beside_a_block_scalar_is_no_part_of_it() {
+        let doc = doc(concat!(
+            "- | # n\n      a\n",
+            "- |- # n\n\n    \n     # b\n",
+            "- |\n\n  \n \n   c\n # n\n",
+            "- |\r\n   d\r\n # n\r\n",
+            "- |\n    \n  # n\n",
+        ));
+
+        assert_eq!(doc.problems(), []);
+        assert_eq!(
+            strings(&doc.root()),
+            ["a\n", "\n\n# b", "\n\n\nc\n", "d\n", ""].map(|text| Some(text.to_string())),
+        );
+        assert_eq!(
+            [
+                "b: |\r\n    x\r\n  # n\r\nc: 1\r\n",
+                "b: | # m\n\n      x\n  # n\nc: 1\n",
+            ]
+            .map(|text| set_over(text, "set {b = 5}")),
+            ["b: 5\r\n  # n\r\nc: 1\r\n", "b: 5\n  # n\nc: 1\n"].map(String::from),
+        );
+    }
+
     /// A broken file reads the entries the grammar could place, with a
     /// syntax error over the text it could not, a stray closer after the last
     /// document included.
