@@ -50,13 +50,15 @@ use stoat_config::DataOpen;
 use stoat_kit::{
     chip::{Chip, ChipKind},
     doc::{Doc, NodeId, NodeRef},
-    eval,
+    edit,
+    eval::{self, Notes, Truth},
+    explain,
     mutate::{Write, WriteSet},
-    plan::Plan,
+    plan::{Expr, Op, Plan},
     source::Row,
     span::Span,
     syntax::{
-        ast::{ExprKind, SegmentKind},
+        ast::{BinaryOp, ExprKind, SegmentKind},
         parser,
     },
     value::Value,
@@ -207,9 +209,8 @@ pub(crate) fn kept<'a>(rows: &'a [Row], doc: &Arc<Doc>) -> Option<Vec<&'a NodeRe
 ///
 /// A run of up to [`GAP_RECORDS`] unwritten records between two written ones
 /// shows in the preview, and a longer run hides. Each record of a short run
-/// reads the first condition it fails, as [`eval::unmet`] says it. A record
-/// that fails none stays out, as does each record of a plan whose filters can
-/// read other rows.
+/// reads the first condition it fails of those [`explain::explain`] judges. A
+/// record that fails none of them stays out.
 ///
 /// Walks every record of `doc`. The job that ran the query calls it on the
 /// pool, away from the run loop.
@@ -228,15 +229,8 @@ pub(crate) fn gaps(doc: &Arc<Doc>, write: &WriteSet, plan: &Plan) -> Vec<(NodeId
 
         if run.len() <= GAP_RECORDS {
             for node in run.drain(..) {
-                let id = node.id();
-                let row = Row {
-                    value: Value::Node(node.clone()),
-                    origin: Some(node),
-                    depth: None,
-                    parent: None,
-                };
-                if let Some(reason) = eval::unmet(plan, &row) {
-                    gaps.push((id, reason));
+                if let Some(reason) = unmet_reason(plan, &node) {
+                    gaps.push((node.id(), reason));
                 }
             }
         }
@@ -244,6 +238,54 @@ pub(crate) fn gaps(doc: &Arc<Doc>, write: &WriteSet, plan: &Plan) -> Vec<(NodeId
         opened = true;
     }
     gaps
+}
+
+/// The first condition of `plan`'s filters that `record` fails, in the words of
+/// its gap note, or `None` when it fails none that [`explain::explain`] judges.
+///
+/// A condition that cannot be decided reads its reason, such as `total is a
+/// string`. A false one whose left side is a path reads the path and the value
+/// there as Kit writes it, such as `shipped_at is null`, or says the path is
+/// missing.
+///
+/// Any other false condition reads as an empty string, which still says that
+/// the record fails. A parenthesized `&&` is one of these, since the path on its
+/// left can hold while its right side fails.
+fn unmet_reason(plan: &Plan, record: &NodeRef) -> Option<String> {
+    let unmet = explain::explain(plan, record)
+        .into_iter()
+        .find(|result| !matches!(result.truth, Truth::True))?;
+    if let Truth::Undetermined(reason) = unmet.truth {
+        return Some(reason.text);
+    }
+
+    let tested = match &plan.steps[unmet.step].op {
+        Op::Filter(clauses) => clauses
+            .iter()
+            .find(|clause| clause.span == unmet.clause)
+            .and_then(|clause| match &clause.expr {
+                Expr::Binary {
+                    op: BinaryOp::And, ..
+                } => None,
+                Expr::Binary { left, .. } | Expr::Member { value: left, .. } => Some(left.as_ref()),
+                _ => None,
+            }),
+        _ => None,
+    };
+    let Some(left @ Expr::Path(path)) = tested else {
+        return Some(String::new());
+    };
+
+    let row = Row {
+        value: Value::Node(record.clone()),
+        origin: Some(record.clone()),
+        depth: None,
+        parent: None,
+    };
+    Some(match eval::eval(left, &row, &mut Notes::default()) {
+        Some(value) => format!("{} is {}", path.text, edit::literal(&value)),
+        None => format!("{} is missing", path.text),
+    })
 }
 
 /// Bring the shape of editor `editor_id`'s text in line with table `id`,
@@ -942,7 +984,7 @@ fn reach(record: &NodeRef, keys: &[String]) -> Option<NodeRef> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Preview, Shape, Whole, gaps, lines_of, marks, preview, shape};
+    use super::{Preview, Shape, Whole, gaps, lines_of, marks, preview, shape, unmet_reason};
     use crate::{
         buffer::{BufferId, TextBuffer},
         data_yaml,
@@ -975,6 +1017,14 @@ mod tests {
 
     /// A `set` of each record of a [`statuses`] text whose `s` is `a`.
     const WRITE_A: &str = "filter s == \"a\" | set many:true {s = \"c\"}";
+
+    /// Three orders, the first paid and shipped, the second refunded before it
+    /// shipped, and the third paid with no ship date yet.
+    const SHIPPED_ORDERS: &str = r#"[
+  {"id": 1, "status": "paid", "shipped_at": "2026-03-02"},
+  {"id": 2, "status": "refunded", "shipped_at": null},
+  {"id": 3, "status": "paid", "shipped_at": null}
+]"#;
 
     /// The lines of each range of a shape, from 1, each range's label, and
     /// the label under the last.
@@ -1141,6 +1191,26 @@ mod tests {
                 .collect(),
             signs.into_iter().map(|span| line(span.start)).collect(),
         )
+    }
+
+    /// What [`unmet_reason`] answers for each order of [`SHIPPED_ORDERS`] under
+    /// `query`.
+    fn reasons(query: &str) -> Vec<Option<String>> {
+        reasons_in(SHIPPED_ORDERS, query)
+    }
+
+    /// What [`unmet_reason`] answers for each record of `text` under `query`.
+    fn reasons_in(text: &str, query: &str) -> Vec<Option<String>> {
+        let doc = read(text);
+        let plan = plan::plan(&parser::parse(query).node, &Own(Arc::clone(&doc)))
+            .expect("the query plans");
+        doc.records()
+            .map(|record| unmet_reason(&plan, &record))
+            .collect()
+    }
+
+    fn reason(text: &str) -> Option<String> {
+        Some(text.to_owned())
     }
 
     /// A JSON array of a record on each line, each holding `s` with one of
@@ -1624,6 +1694,72 @@ mod tests {
                     vec![2, 7],
                 ),
             ],
+        );
+    }
+
+    /// The second order fails both conditions and reads the first. A sort, a
+    /// take, and a set leave the records the filters read as they are.
+    #[test]
+    fn a_gap_names_the_first_failing_condition() {
+        let named = vec![
+            None,
+            reason("status is \"refunded\""),
+            reason("shipped_at is null"),
+        ];
+
+        assert_eq!(
+            [
+                "filter status == \"paid\" && shipped_at != null",
+                "filter status == \"paid\" | sort {-id} | filter shipped_at != null | take 5 \
+                 | set {note = 1}",
+            ]
+            .map(reasons),
+            [named.clone(), named],
+        );
+    }
+
+    #[test]
+    fn a_gap_says_a_path_is_missing_and_words_no_other_condition() {
+        assert_eq!(
+            ["filter carrier == \"ups\"", "filter exists carrier"].map(reasons),
+            [vec![reason("carrier is missing"); 3], vec![reason(""); 3]],
+        );
+    }
+
+    /// The path on the left of the `&&` holds, so its value is no reason why the
+    /// record fails.
+    #[test]
+    fn a_gap_words_no_parenthesized_and() {
+        assert_eq!(
+            reasons_in(
+                "[{\"paid\": true, \"total\": 5}]",
+                "filter (paid && total > 60)"
+            ),
+            [reason("")],
+        );
+    }
+
+    #[test]
+    fn a_gap_gives_an_undetermined_clauses_reason() {
+        assert_eq!(
+            reasons("filter status > 1"),
+            vec![reason("status is a string"); 3],
+        );
+    }
+
+    #[test]
+    fn a_gap_says_the_value_a_query_after_in_lacks() {
+        assert_eq!(
+            reasons("filter id in (filter status == \"paid\" | select id)"),
+            [None, reason("id is 2"), None],
+        );
+    }
+
+    #[test]
+    fn a_gap_reads_the_filters_before_a_regrouping_step() {
+        assert_eq!(
+            reasons("filter status == \"paid\" | group {status} (take 1)"),
+            [None, reason("status is \"refunded\""), None],
         );
     }
 

@@ -7,6 +7,7 @@
 //! a code.
 
 use crate::{
+    chip,
     diag::{Code, Diagnostic, Severity},
     doc::json::MAX_DEPTH,
     edit::TextEdit,
@@ -202,7 +203,8 @@ pub enum Op {
         path: PathExpr,
         bounds: Bounds,
     },
-    Filter(Expr),
+    /// Keeps a row when every clause is true over it.
+    Filter(Vec<Clause>),
     Sort(Vec<SortKey>),
     /// Skips `skip` rows, then keeps `count` rows.
     Take {
@@ -365,6 +367,18 @@ pub enum JoinCond {
     /// A condition over the joined record and the two rows it joins, which the
     /// run tests on every pair.
     Expr(Expr),
+}
+
+/// One condition of a `filter`, split as the chip strip splits it.
+///
+/// It is an operand of the filter's top-level `&&`, where a condition in
+/// parentheses stays whole.
+#[derive(Clone, Debug)]
+pub struct Clause {
+    /// Where the condition stands in the query text, which is the span of its
+    /// chip.
+    pub span: Span,
+    pub expr: Expr,
 }
 
 /// A named value of a `select`, a `derive`, or a record.
@@ -930,7 +944,15 @@ impl Lowerer<'_> {
                     span: step.span,
                 });
             },
-            StepKind::Filter(expr) => Op::Filter(self.expr(expr)),
+            StepKind::Filter(expr) => Op::Filter(
+                chip::conjuncts(expr)
+                    .into_iter()
+                    .map(|clause| Clause {
+                        span: clause.span,
+                        expr: self.expr(clause),
+                    })
+                    .collect(),
+            ),
             StepKind::Sort(tuple) => {
                 Op::Sort(tuple.items.iter().map(|item| self.sort_key(item)).collect())
             },
@@ -2977,7 +2999,9 @@ fn unparen(expr: &ast::Expr) -> &ast::Expr {
 
 #[cfg(test)]
 mod tests {
-    use super::{Bounds, Builtin, CastType, Expr, Op, Plan, Root, Seg, SegKind, TableName, plan};
+    use super::{
+        Bounds, Builtin, CastType, Clause, Expr, Op, Plan, Root, Seg, SegKind, TableName, plan,
+    };
     use crate::{
         diag::{Code, Diagnostic, Fix},
         doc::{
@@ -3166,6 +3190,19 @@ mod tests {
         }
     }
 
+    /// Each path that the filters of `text` read, as [`paths_in`] finds them.
+    fn filter_paths(text: &str) -> Vec<(Root, Vec<Seg>)> {
+        let mut found = Vec::new();
+        for op in ops(text) {
+            if let Op::Filter(clauses) = op {
+                clauses
+                    .iter()
+                    .for_each(|clause| paths_in(&clause.expr, &mut found));
+            }
+        }
+        found
+    }
+
     /// Each path in `expr`, in the order it is written, with where it reads
     /// from and the segments it reads.
     fn paths_in(expr: &Expr, found: &mut Vec<(Root, Vec<Seg>)>) {
@@ -3332,7 +3369,15 @@ mod tests {
         ]
         .iter()
         .map(|call| match ops(&format!("filter {call}")).as_slice() {
-            [Op::Filter(Expr::Call { func, args })] => Some((*func, args.len())),
+            [Op::Filter(clauses)] => match clauses.as_slice() {
+                [
+                    Clause {
+                        expr: Expr::Call { func, args },
+                        ..
+                    },
+                ] => Some((*func, args.len())),
+                _ => None,
+            },
             _ => None,
         })
         .collect();
@@ -3372,18 +3417,13 @@ mod tests {
 
     #[test]
     fn the_alias_and_this_read_the_row() {
-        let mut found = Vec::new();
-        for op in ops("from s = sales\nfilter s.qty > 1\nfilter this.qty > 1\nfilter `s`.qty > 1")
-            .into_iter()
-            .chain(ops("from (from s = sales | take 1)\nfilter s.qty > 1"))
-        {
-            if let Op::Filter(expr) = op {
-                paths_in(&expr, &mut found);
-            }
-        }
-
         assert_eq!(
-            found,
+            [
+                "from s = sales\nfilter s.qty > 1\nfilter this.qty > 1\nfilter `s`.qty > 1",
+                "from (from s = sales | take 1)\nfilter s.qty > 1",
+            ]
+            .map(filter_paths)
+            .concat(),
             [
                 (Root::Row, vec![field("qty")]),
                 (Root::Row, vec![field("qty")]),
@@ -3541,17 +3581,11 @@ mod tests {
 
     #[test]
     fn a_lambda_parameter_reads_its_own_slot() {
-        let mut found = Vec::new();
-        for op in ops("filter any items (i -> any i.tags (t -> t == i.sku))\n\
-             filter any a (x -> any x.b (x -> x == 1)) && x")
-        {
-            if let Op::Filter(expr) = op {
-                paths_in(&expr, &mut found);
-            }
-        }
-
         assert_eq!(
-            found,
+            filter_paths(
+                "filter any items (i -> any i.tags (t -> t == i.sku))\n\
+                 filter any a (x -> any x.b (x -> x == 1)) && x"
+            ),
             [
                 (Root::Row, vec![field("items")]),
                 (Root::Param(0), vec![field("tags")]),
@@ -3574,24 +3608,19 @@ mod tests {
             kind,
             descent: true,
         };
-        let mut found = Vec::new();
-        for op in ops("filter **.sku == x\n\
+        let left: Vec<Vec<Seg>> = filter_paths(
+            "filter **.sku == x\n\
              filter jobs.** == x\n\
              filter **[1] == x\n\
              filter **[*] == x\n\
              filter **.* == x\n\
              filter **.this == x\n\
-             filter **.@type == x")
-        {
-            if let Op::Filter(expr) = op {
-                paths_in(&expr, &mut found);
-            }
-        }
-        let left: Vec<Vec<Seg>> = found
-            .into_iter()
-            .step_by(2)
-            .map(|(_, segments)| segments)
-            .collect();
+             filter **.@type == x",
+        )
+        .into_iter()
+        .step_by(2)
+        .map(|(_, segments)| segments)
+        .collect();
 
         assert_eq!(
             left,

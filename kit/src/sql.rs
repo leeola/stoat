@@ -10,8 +10,8 @@
 
 use crate::{
     plan::{
-        Builtin, Expr, Field, JoinCond, JoinSide, Op, PathExpr, PlanSource, PlanStep, Root, Seg,
-        SegKind, SortKey,
+        Builtin, Clause, Expr, Field, JoinCond, JoinSide, Op, PathExpr, PlanSource, PlanStep, Root,
+        Seg, SegKind, SortKey,
     },
     source::{SqlTable, SqlType},
     syntax::ast::BinaryOp,
@@ -301,8 +301,8 @@ impl Select {
             // FIXME: A pushed filter returns the rows Kit keeps but reports no
             // skipped count, since the engine does not say which rows were
             // undetermined.
-            Op::Filter(expr) if self.limit.is_none() && self.reads_rows() => {
-                let Some(condition) = self.condition(expr) else {
+            Op::Filter(clauses) if self.limit.is_none() && self.reads_rows() => {
+                let Some(condition) = self.conjunction(clauses) else {
                     return false;
                 };
                 self.wheres.push(condition);
@@ -514,6 +514,17 @@ impl Select {
             items.push(format!("{unread} AS c0"));
         }
         (items, Shape::Record(fields))
+    }
+
+    /// The [`Self::condition`] of a `filter` of `clauses`, or `None` when one of
+    /// them has none.
+    fn conjunction(&self, clauses: &[Clause]) -> Option<String> {
+        clauses
+            .iter()
+            .map(|clause| self.condition(&clause.expr))
+            .collect::<Option<Vec<String>>>()?
+            .into_iter()
+            .reduce(|left, right| format!("({left} AND {right})"))
     }
 
     /// The SQL condition that holds for exactly the rows a `filter` of `expr`
@@ -1843,6 +1854,11 @@ mod tests {
                 "((NOT t0.\"qty\" > 2) OR (COALESCE(t0.\"flag\", FALSE) AND t0.\"name\" COLLATE \
                  \"C\" IS NOT DISTINCT FROM 'a'))",
             ),
+            (
+                "qty > 2 && (flag && qty < 9) && name < \"b\"",
+                "((t0.\"qty\" > 2 AND (COALESCE(t0.\"flag\", FALSE) AND t0.\"qty\" < 9)) AND \
+                 t0.\"name\" COLLATE \"C\" < 'b')",
+            ),
         ] {
             assert_eq!(
                 compiled(&format!("filter {condition}")),
@@ -1909,6 +1925,7 @@ mod tests {
             "name == \"a\\0b\"",
             "name == f\"{qty}\"",
             "case [qty > 1 => true]",
+            "qty > 2 && exists qty && flag",
         ] {
             assert_eq!(
                 compiled(&format!("filter {condition}")),

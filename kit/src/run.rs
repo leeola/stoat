@@ -30,6 +30,7 @@ use std::{
 };
 
 mod distinct;
+mod filter;
 
 /// The most rows one [`Event::Rows`] carries.
 const BATCH: usize = 512;
@@ -933,8 +934,8 @@ fn remakes(plan: &Plan) -> bool {
 fn stage<'a>(rows: Rows<'a>, op: &'a Op, mut notes: StepNotes) -> Rows<'a> {
     match op {
         Op::At { path, bounds } => Box::new(rows.flat_map(move |row| at(&row, path, *bounds))),
-        Op::Filter(expr) => Box::new(rows.filter(move |row| {
-            let truth = notes.truth(expr, row);
+        Op::Filter(clauses) => Box::new(rows.filter(move |row| {
+            let (truth, _) = filter::verdict(clauses, |expr| notes.truth(expr, row));
             match &truth {
                 Truth::Undetermined(reason) => notes.skip(reason),
                 Truth::True | Truth::False => notes.forget_row(),

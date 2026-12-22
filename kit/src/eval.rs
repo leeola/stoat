@@ -25,11 +25,7 @@
 use crate::{
     diag::{Code, Diagnostic},
     doc::NodeRef,
-    edit,
-    plan::{
-        Bounds, Builtin, CastType, Expr, Members, Op, PathExpr, Plan, PlanSource, Root, Seg,
-        SegKind,
-    },
+    plan::{Bounds, Builtin, CastType, Expr, Members, PathExpr, Root, Seg, SegKind},
     source::Row,
     span::Span,
     syntax::ast::{BinaryOp, MetaField},
@@ -355,75 +351,6 @@ pub(crate) fn number_mix(span: Span) -> Diagnostic {
 pub(crate) fn source_root(row: &Row) -> Option<Value> {
     let node = row.origin.as_ref()?;
     Some(Value::from(node.doc().root()))
-}
-
-/// The first condition of `plan`'s filters that `row` fails, said as the
-/// value the condition read, or `None` when `row` meets every condition.
-///
-/// The conditions are each filter's operands of a top-level `&&`, in the
-/// order the query writes them. A failed condition whose left side is a path
-/// answers the path and the value there as Kit writes it, such as `shipped_at
-/// is null`, or says the path is missing. Any other failed condition answers
-/// an empty string, which still says that `row` fails.
-///
-/// A plan over a nested query, or one with a step other than `filter`,
-/// `sort`, `take`, and `set`, answers `None` for every row. Its filters could
-/// read rows other than `row`.
-pub fn unmet(plan: &Plan, row: &Row) -> Option<String> {
-    if matches!(plan.source, PlanSource::Plan(_)) {
-        return None;
-    }
-    let flat = plan.steps.iter().all(|step| {
-        matches!(
-            step.op,
-            Op::Filter(_) | Op::Sort(_) | Op::Take { .. } | Op::Set { .. }
-        )
-    });
-    if !flat {
-        return None;
-    }
-
-    let failed = plan
-        .steps
-        .iter()
-        .filter_map(|step| match &step.op {
-            Op::Filter(expr) => Some(conjuncts(expr)),
-            _ => None,
-        })
-        .flatten()
-        .find(|condition| !truthy(eval(condition, row, &mut Notes::default()).as_ref()))?;
-
-    if let Expr::Binary { left, .. } | Expr::Member { value: left, .. } = failed
-        && let Expr::Path(path) = left.as_ref()
-    {
-        return Some(match eval(left, row, &mut Notes::default()) {
-            Some(value) => format!("{} is {}", path.text, edit::literal(&value)),
-            None => format!("{} is missing", path.text),
-        });
-    }
-    Some(String::new())
-}
-
-/// The operands of `expr`'s top-level `&&`, in text order.
-fn conjuncts(expr: &Expr) -> Vec<&Expr> {
-    // A chain of `&&` nests left one level per operand, with no bound on its
-    // depth, so the walk keeps its own stack rather than recursing.
-    let mut operands = Vec::new();
-    let mut rest = vec![expr];
-    while let Some(expr) = rest.pop() {
-        match expr {
-            Expr::Binary {
-                op: BinaryOp::And,
-                left,
-                right,
-            } => {
-                rest.push(right);
-                rest.push(left);
-            },
-            _ => operands.push(expr),
-        }
-    }
-    operands
 }
 
 impl<'a> Frame<'a> {
@@ -1643,7 +1570,7 @@ fn text_value(text: impl AsRef<str>) -> Value {
 
 #[cfg(test)]
 mod tests {
-    use super::{Notes, Reason, Truth, eval, truth, unmet};
+    use super::{Notes, Reason, Truth, eval, truth};
     use crate::{
         doc::{
             NodeRef,
@@ -1651,21 +1578,12 @@ mod tests {
             json::{self, Dialect},
             ron,
         },
-        fixtures::{ORDERS, OneDoc},
-        plan::{self, lower_text},
+        fixtures::ORDERS,
+        plan::lower_text,
         source::{DocRelation, Relation, Row},
-        syntax::parser,
         value::Value,
     };
     use std::sync::Arc;
-
-    /// Three orders, the first paid and shipped, the second refunded before it
-    /// shipped, and the third paid with no ship date yet.
-    const SHIPPED: &str = r#"[
-  {"id": 1, "status": "paid", "shipped_at": "2026-03-02"},
-  {"id": 2, "status": "refunded", "shipped_at": null},
-  {"id": 3, "status": "paid", "shipped_at": null}
-]"#;
 
     /// Three records of a date and a wait, both strings since JSON has no type
     /// for either. The strings of the first read, and the third has no wait.
@@ -1737,18 +1655,6 @@ mod tests {
     fn shown_all(texts: &[&str]) -> Vec<String> {
         let first = &orders()[0];
         texts.iter().map(|text| shown(text, first)).collect()
-    }
-
-    /// What [`unmet`] answers for each record of [`SHIPPED`] under the query
-    /// `text`.
-    fn unmet_each(text: &str) -> Vec<Option<String>> {
-        let doc = json::read("orders.json", Arc::from(SHIPPED), Dialect::Json);
-        let query = parser::parse(text).node;
-        let plan = plan::plan(&query, &OneDoc(Arc::clone(&doc))).expect("the query plans");
-        Arc::new(DocRelation(doc))
-            .scan()
-            .map(|row| unmet(&plan, &row))
-            .collect()
     }
 
     #[test]
@@ -2967,67 +2873,6 @@ mod tests {
                 "list [1, 1]",
                 "list [2, 2]",
             ],
-        );
-    }
-
-    /// The second order fails both conditions and is named by the first. A
-    /// sort, a take, and a set leave the rows the filters read as they are.
-    #[test]
-    fn unmet_names_the_first_failing_condition() {
-        let named = vec![
-            None,
-            Some("status is \"refunded\"".to_string()),
-            Some("shipped_at is null".to_string()),
-        ];
-
-        assert_eq!(
-            [
-                "filter status == \"paid\" && shipped_at != null",
-                "filter status == \"paid\" | sort {-id} | filter shipped_at != null | take 5 \
-                 | set {note = 1}",
-            ]
-            .map(unmet_each),
-            [named.clone(), named],
-        );
-    }
-
-    /// A failed comparison of a path that does not resolve says the path is
-    /// missing, and a failed condition of any other form answers an empty
-    /// string.
-    #[test]
-    fn unmet_says_a_path_is_missing_and_words_no_other_condition() {
-        assert_eq!(
-            ["filter carrier == \"ups\"", "filter exists carrier"].map(unmet_each),
-            [
-                vec![Some("carrier is missing".to_string()); 3],
-                vec![Some(String::new()); 3],
-            ],
-        );
-    }
-
-    #[test]
-    fn unmet_says_the_value_a_query_after_in_lacks() {
-        assert_eq!(
-            unmet_each("filter id in (from orders | filter status == \"paid\" | select id)"),
-            [None, Some("id is 2".to_string()), None],
-        );
-    }
-
-    #[test]
-    fn unmet_is_none_past_a_regrouping_step() {
-        assert_eq!(
-            unmet_each("filter status == \"paid\" | group {status} (take 1)"),
-            [None, None, None],
-        );
-    }
-
-    #[test]
-    fn unmet_is_none_over_a_nested_query() {
-        assert_eq!(
-            unmet_each(
-                "from (from orders | filter status == \"paid\") | filter shipped_at != null"
-            ),
-            [None, None, None],
         );
     }
 }

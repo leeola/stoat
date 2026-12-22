@@ -34,6 +34,7 @@ pub mod doc;
 pub mod drill;
 pub mod edit;
 pub mod eval;
+pub mod explain;
 pub mod hover;
 pub mod mutate;
 pub mod plan;
