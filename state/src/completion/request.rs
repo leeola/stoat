@@ -33,7 +33,7 @@ use crate::{
     },
     fuzzy,
     host::{FsHost, LanguageServerFeature, LspHost, OffsetEncoding},
-    keymap_state,
+    keymap_state, kit_syntax,
     lsp::util,
     pane::{FocusTarget, View},
 };
@@ -289,8 +289,9 @@ pub fn trigger(stoat: &mut Stoat) {
 
     let fs_host = stoat.fs_host.clone();
     let executor = stoat.executor.clone();
-    let home_dir = stoat.env_host.var("HOME").map(PathBuf::from);
-    let base_dir = base_dir_for(snapshot.source_path.as_deref(), &snapshot.git_root);
+    let source_path = snapshot.source_path.as_deref();
+    let home_dir = home_dir_for(source_path, stoat.env_host.var("HOME"));
+    let base_dir = base_dir_for(source_path, &snapshot.git_root);
 
     let trigger = match trigger_char.filter(|_| is_trigger_char) {
         Some(ch) => LspTrigger::Typed(ch),
@@ -1039,11 +1040,27 @@ pub(crate) fn cached_context(
     (*key == (buffer_id, version, cursor_offset)).then(|| context.clone())
 }
 
+/// The folder a relative path in the file at `source_path` is completed from,
+/// which is `git_root` for a buffer with no file.
+///
+/// A Kit query reads its paths from the workspace root wherever the query is
+/// stored, so a Kit file's paths start at `git_root` as well.
 fn base_dir_for(source_path: Option<&Path>, git_root: &Path) -> PathBuf {
     source_path
+        .filter(|path| !kit_syntax::is_kit_path(path))
         .and_then(|p| p.parent())
         .map(Path::to_path_buf)
         .unwrap_or_else(|| git_root.to_path_buf())
+}
+
+/// The folder `~/` stands for in the file at `source_path`, where `home` is the
+/// user's.
+///
+/// A Kit query reads `~/` as a folder of the workspace root, so a Kit file has
+/// no home folder to complete from.
+fn home_dir_for(source_path: Option<&Path>, home: Option<String>) -> Option<PathBuf> {
+    home.filter(|_| !source_path.is_some_and(kit_syntax::is_kit_path))
+        .map(PathBuf::from)
 }
 
 /// Whether `host` declared `ch` among its completion trigger characters.
@@ -1504,6 +1521,22 @@ mod tests {
         let ctx = compute_context(&r, 99);
         assert_eq!(ctx.cursor_offset, 3);
         assert_eq!(ctx.prefix, "foo");
+    }
+
+    #[test]
+    fn a_kit_files_paths_start_at_the_root() {
+        let files = [Some("/w/src/main.rs"), Some("/w/queries/q.kit"), None]
+            .map(|path| path.map(Path::new));
+        assert_eq!(
+            files.map(|path| base_dir_for(path, Path::new("/w"))),
+            ["/w/src", "/w", "/w"].map(PathBuf::from),
+        );
+
+        let home = || Some("/home/u".to_string());
+        assert_eq!(
+            files.map(|path| home_dir_for(path, home())),
+            [home(), None, home()].map(|home| home.map(PathBuf::from)),
+        );
     }
 
     #[test]

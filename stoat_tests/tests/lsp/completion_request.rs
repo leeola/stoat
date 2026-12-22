@@ -426,6 +426,36 @@ mod harness_tests {
         }
     }
 
+    /// A query reads `data/` from the workspace root and `~/` as a folder there,
+    /// so a Kit file offers neither its own folder's paths nor the home
+    /// folder's, which a file of code does.
+    #[test]
+    fn a_kit_file_offers_the_paths_its_query_reads() {
+        let offered = |file: &str, typed: &str| {
+            let mut h = TestHarness::default();
+            h.fake_env().set("HOME", "/home/u");
+            h.fake_fs().insert_file("/ws/data/root.csv", b"");
+            h.fake_fs().insert_file("/ws/queries/data/folder.csv", b"");
+            h.fake_fs().insert_file("/home/u/home.csv", b"");
+            open_scratch_at(&mut h, file, "");
+            h.stoat.active_workspace_mut().git_root = PathBuf::from("/ws");
+
+            h.type_keys("i");
+            h.type_text(typed);
+            h.advance_clock(COMPLETION_DEBOUNCE);
+
+            let popup = h.stoat.pending_completion.as_ref();
+            popup.map_or(String::new(), |popup| shown(popup).join(" "))
+        };
+
+        let typed = ["from \"data/", "from \"~/"];
+        assert_eq!(
+            ["/ws/queries/q.kit", "/ws/queries/q.rs"]
+                .map(|file| typed.map(|typed| offered(file, typed))),
+            [["root.csv", ""], ["folder.csv", "home.csv"]],
+        );
+    }
+
     #[test]
     fn whitespace_context_leaves_popup_empty() {
         let mut h = TestHarness::default();
