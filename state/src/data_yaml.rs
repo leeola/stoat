@@ -2131,6 +2131,33 @@ x: 1
         );
     }
 
+    /// A new key takes the blank space around the colon of the key before it and
+    /// nothing else that stands between that key and its value.
+    #[test]
+    fn a_key_leaves_the_anchor_and_the_tag_of_the_last() {
+        let cases = [
+            (
+                "m: {b: 2, a: &x 1}\nz: *x\n",
+                "m: {b: 2, a: &x 1, c: 6}\nz: *x\n",
+            ),
+            ("m: {b: 2, a: !!str 1}\n", "m: {b: 2, a: !!str 1, c: 6}\n"),
+            (
+                "m: {b: 2, a: # n\n    1}\n",
+                "m: {b: 2, a: # n\n    1, c: 6}\n",
+            ),
+            (
+                "m: {b: 2, a:\n    # n\n    1}\n",
+                "m: {b: 2, a:\n    # n\n    1, c:\n    6}\n",
+            ),
+            ("m: {b: 2, ? a\n  : 1}\n", "m: {b: 2, ? a\n  : 1, c: 6}\n"),
+        ];
+
+        assert_eq!(
+            cases.map(|(text, _)| set_over(text, "set {m.c = 6}")),
+            cases.map(|(_, edited)| edited.to_string()),
+        );
+    }
+
     /// A `set` copies the text of a value to a place where it reads as that
     /// value, and spells the value anew for any other. Each case is the text of
     /// `a` with the texts it becomes as the value of the key `c` and inside the

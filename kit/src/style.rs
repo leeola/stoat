@@ -57,11 +57,14 @@ struct Neighbor<'a> {
     lead: &'a str,
     /// The entry's key as the text spells it, quotes included.
     key: &'a str,
-    /// The text from the key to the value.
+    /// The blanks and tabs between the key and its colon, or nothing where
+    /// anything else stands there.
+    before: &'a str,
+    /// The blank space right after the colon.
     ///
-    /// It is `: ` for an entry with no value, whose own text can lack the colon
-    /// or the space after it.
-    between: &'a str,
+    /// It is one space for an entry with no colon or no value, whose own text
+    /// can lack the space.
+    after: &'a str,
 }
 
 impl<'a> Neighbor<'a> {
@@ -71,13 +74,23 @@ impl<'a> Neighbor<'a> {
         let key = last.key_span()?;
         let value = last.span();
         let start = last.entry_span().start;
+        let (before, after) = match last.colon().filter(|_| !value.is_empty()) {
+            Some(colon) => {
+                let gap = &text[key.end..colon.start];
+                let blank = gap.bytes().all(|byte| matches!(byte, b' ' | b'\t'));
+                (
+                    if blank { gap } else { "" },
+                    opening_blank(&text[colon.end..value.start]),
+                )
+            },
+            None => ("", " "),
+        };
+
         Some(Neighbor {
             lead: &text[blank_start(text, start)..start],
-            key: &text[key.clone()],
-            between: match value.is_empty() {
-                true => ": ",
-                false => &text[key.end..value.start],
-            },
+            key: &text[key],
+            before,
+            after,
         })
     }
 
@@ -87,7 +100,9 @@ impl<'a> Neighbor<'a> {
         let key = spell(self.key, name);
         out.push_str(self.lead);
         out.push_str(&key);
-        out.push_str(&aligned(self.between, self.key, &key));
+        out.push_str(&aligned(self.before, self.key, &key));
+        out.push(':');
+        out.push_str(self.after);
         out.push_str(value);
     }
 }
@@ -190,11 +205,14 @@ fn in_key_column(node: &NodeRef) -> bool {
 ///
 /// A new entry copies the blank space before the last entry, so it lands on
 /// a line of its own at the same indent, or on the same line in a minified
-/// record. It copies the text between the last key and its value, with the
-/// spaces before a colon resized so the colon stays in its column, or takes
-/// `: ` when the last key has no value. Its key takes the quotes of the last
-/// key, or double quotes when the last key is bare and the new one is no plain
-/// name.
+/// record. It copies the blank space around the last key's colon, with the
+/// spaces before the colon resized so it stays in its column, or takes `: `
+/// when the last key has no value. Its key takes the quotes of the last key, or
+/// double quotes when the last key is bare and the new one is no plain name.
+///
+/// A comment, a YAML tag or a YAML anchor between the last key and its value is
+/// about that value alone, so no new entry copies it. A second anchor of one
+/// name would also change what each later alias of it reads.
 ///
 /// A comment after the last entry stays on that entry's line. When the last
 /// entry ends in a comma, so does each new entry. Else a comma goes after the
@@ -457,6 +475,12 @@ fn blank_start(text: &str, end: usize) -> usize {
     text[..end].trim_end_matches([' ', '\t', '\n', '\r']).len()
 }
 
+/// The run of blank space that `text` starts with.
+fn opening_blank(text: &str) -> &str {
+    let rest = text.trim_start_matches([' ', '\t', '\n', '\r']);
+    &text[..text.len() - rest.len()]
+}
+
 /// `name` spelled as a key in the quotes of `neighbor`, the key of the entry
 /// before it.
 ///
@@ -474,22 +498,18 @@ fn spell(neighbor: &str, name: &str) -> String {
     key
 }
 
-/// `between`, the text from the key `key` to its value, for the key
-/// `spelled` in its place, with the spaces before its colon resized so the
-/// colon stays in its column.
+/// `blank`, the blanks and tabs between the key `key` and its colon, for the
+/// key `spelled` in its place, with spaces resized so the colon stays in its
+/// column.
 ///
-/// The spaces stay at least one wide. A colon with no spaces before it, or
-/// with other text before it, keeps `between` as it is.
-fn aligned<'a>(between: &'a str, key: &str, spelled: &str) -> Cow<'a, str> {
-    match between.find(':') {
-        Some(colon) if colon > 0 && between[..colon].bytes().all(|byte| byte == b' ') => {
-            let column = key.chars().count() + colon;
-            let mut resized = " ".repeat(column.saturating_sub(spelled.chars().count()).max(1));
-            resized.push_str(&between[colon..]);
-            Cow::Owned(resized)
-        },
-        _ => Cow::Borrowed(between),
+/// The spaces stay at least one wide. A colon with none before it stays right
+/// after its key, and a tab keeps `blank` as it is.
+fn aligned<'a>(blank: &'a str, key: &str, spelled: &str) -> Cow<'a, str> {
+    if blank.is_empty() || blank.contains('\t') {
+        return Cow::Borrowed(blank);
     }
+    let column = key.chars().count() + blank.len();
+    Cow::Owned(" ".repeat(column.saturating_sub(spelled.chars().count()).max(1)))
 }
 
 /// The edit that takes the comma after `entry`, or `None` for an entry with
@@ -754,6 +774,24 @@ mod tests {
                 "{\n  \"tab_width\"   : 4,\n  \"font\"        : 13\n}",
                 "{\n  \"a\" : 1,\n  \"long\" : 2\n}",
                 "{\n  \"a\"\t: 1,\n  \"long\"\t: 2\n}",
+            ]
+        );
+    }
+
+    /// A new entry has a colon of its own and takes only the blank space around
+    /// its neighbor's, so a comment there stays with the neighbor alone.
+    #[test]
+    fn an_entry_takes_only_blank_space_around_a_colon() {
+        assert_eq!(
+            [
+                inserted("{\"a\" /* key */ : /* one */ 1}", &[("long", "2")]),
+                inserted("{\n  \"a\": // one\n    1\n}", &[("b", "2")]),
+                inserted("{\"a\" 1}", &[("b", "2")]),
+            ],
+            [
+                "{\"a\" /* key */ : /* one */ 1,\"long\": 2}",
+                "{\n  \"a\": // one\n    1,\n  \"b\": 2\n}",
+                "{\"a\" 1,\"b\": 2}",
             ]
         );
     }
