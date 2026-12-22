@@ -256,7 +256,11 @@ impl<'a> Reader<'a> {
         if !array {
             self.builder.mark_record(root);
         }
+        self.rest();
+    }
 
+    /// Reads what follows the root, which is only blank space in a sound text.
+    fn rest(&mut self) {
         self.blank();
         if self.at < self.end {
             self.unread(self.at..self.end);
@@ -372,23 +376,36 @@ impl<'a> Reader<'a> {
         self.at += 1;
 
         let end = loop {
-            if let Some(end) = self.ends(b']', open) {
+            if let Some(end) = self.element(depth, records, open) {
                 break end;
             }
-            if self.peek() == Some(b',') {
-                self.extra_comma();
-                continue;
-            }
-            let element = self.value(None, depth, false);
-            if records {
-                self.builder.mark_record(element);
-            }
-            self.separator(b']', element);
         };
 
         self.closers.pop();
         self.close(end);
         id
+    }
+
+    /// Reads the next entry of the array opened at `open` and the separator after it, or
+    /// answers where the array ends.
+    ///
+    /// The entry is an element that `depth` containers hold, marked as a default record
+    /// when `records` is set, or a comma that no element stands before.
+    fn element(&mut self, depth: usize, records: bool, open: usize) -> Option<End> {
+        if let Some(end) = self.ends(b']', open) {
+            return Some(end);
+        }
+        if self.peek() == Some(b',') {
+            self.extra_comma();
+            return None;
+        }
+
+        let element = self.value(None, depth, false);
+        if records {
+            self.builder.mark_record(element);
+        }
+        self.separator(b']', element);
+        None
     }
 
     /// Reads a member from its key up to the separator after its value, or
