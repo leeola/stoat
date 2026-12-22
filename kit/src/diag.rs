@@ -49,8 +49,8 @@ pub enum Code {
     /// `E-unordered-take`: a `take` before a mutation, over rows in no defined
     /// order.
     UnorderedTake,
-    /// `E-derived`: a write targets a field that `derive` made, one that
-    /// `@parent` reads, or the right side of a `join one:true`.
+    /// `E-derived`: a write targets a field that `derive` or `select` made, one
+    /// that `@parent` reads, or the right side of a `join one:true`.
     Derived,
     /// `E-shape`: a table would lose its uniform columns, through a filtered
     /// `unset` or `rename`, or an `insert` with an unknown column.

@@ -1488,7 +1488,7 @@ mod tests {
         value::{Scalar, Value},
     };
     use std::{
-        collections::HashSet,
+        collections::HashMap,
         iter,
         sync::{Arc, Mutex},
     };
@@ -1885,7 +1885,7 @@ mod tests {
             steps,
             resolved: vec![],
             order: RowOrder::Defined,
-            derived: HashSet::new(),
+            derived: HashMap::new(),
         }
     }
 
@@ -1896,7 +1896,7 @@ mod tests {
             steps,
             resolved: vec![],
             order: RowOrder::Defined,
-            derived: HashSet::new(),
+            derived: HashMap::new(),
         }
     }
 
