@@ -2570,6 +2570,63 @@ x: 1
         );
     }
 
+    /// A merge key takes nothing but a record. So a `set` that puts another value in
+    /// place of a record that a merge key reads is refused, also where that record
+    /// overrides an entry of another one. A plain alias reads any value.
+    #[test]
+    fn a_merge_key_keeps_its_record() {
+        let refused = [
+            ("x: &x {a: 1}\nm: {<<: *x}\n", "null"),
+            ("&k x: !t &x # n\n  a: &a 1\nm:\n  - <<: *x\n", "5"),
+            ("y: &y {x: 1}\n<<: *y\nx: &x {a: 1}\nm: {<<: *x}\n", "[1]"),
+        ];
+        assert_eq!(
+            refused.map(
+                |(text, value)| try_set(text, &format!("set {{x = {value}}}"))
+                    .map_err(|refusal| (refusal.code, refusal.message))
+            ),
+            refused.map(|_| Err((
+                Code::Type,
+                "`<<: *x` takes a record, and this `set` puts another value there".to_string()
+            ))),
+        );
+
+        let merged = "x: &x {a: 1, b: 2}\nz: {c: 3}\nm: {<<: *x}\n";
+        let written = [
+            (
+                merged,
+                "set {x = {a = 5}}",
+                "x: &x {\"a\": 5}\nz: {c: 3}\nm: {<<: *x}\n",
+            ),
+            (
+                merged,
+                "set {x.d = 5}",
+                "x: &x {a: 1, b: 2, d: 5}\nz: {c: 3}\nm: {<<: *x}\n",
+            ),
+            (
+                merged,
+                "set {z = 5}",
+                "x: &x {a: 1, b: 2}\nz: 5\nm: {<<: *x}\n",
+            ),
+            (merged, "set {x = 5, m = 6}", "x: &x 5\nz: {c: 3}\nm: 6\n"),
+            ("x: &x {a: 1}\nm: *x\n", "set {x = 5}", "x: &x 5\nm: *x\n"),
+            (
+                "x: &x 1\nm: {<<: *x}\n",
+                "set {x = 5}",
+                "x: &x 5\nm: {<<: *x}\n",
+            ),
+            (
+                "x: &x {a: 1}\ny: &x {}\nm: {<<: *x}\n",
+                "set {x = 5}",
+                "x: &x 5\ny: &x {}\nm: {<<: *x}\n",
+            ),
+        ];
+        assert_eq!(
+            written.map(|(text, query, _)| set_over(text, query)),
+            written.map(|(_, _, edited)| edited.to_string()),
+        );
+    }
+
     /// A `set` that takes an anchor out of the file is refused where an alias it
     /// leaves in place reads that anchor. A value that changes keeps an anchor of
     /// its own, also where the anchor is all the text it has.

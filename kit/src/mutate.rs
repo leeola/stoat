@@ -19,9 +19,10 @@ use crate::{
     value::{Kind, Record, Scalar, Value},
 };
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     fmt::{self, Write as _},
     iter,
+    ops::Range,
     sync::Arc,
 };
 
@@ -189,8 +190,10 @@ pub fn spell(value: &Value, format: Format, bracketed: bool) -> String {
 /// `?` opens on a line of its own. A write to a value a YAML alias or merge key
 /// copied in, or a new key of such a record, is `E-alias`, since the text
 /// spells that value only at its anchor. So are writes that take an anchor out
-/// of the file and leave an alias that reads it. A value that computes with a
-/// decimal and a float is `E-number-mix`. Each refusal marks `step`.
+/// of the file and leave an alias that reads it. A merge key takes a record
+/// alone, so another value in place of the one it reads is `E-type`. A value
+/// that computes with a decimal and a float is `E-number-mix`. Each refusal
+/// marks `step`.
 ///
 /// A value that tests membership in a query that failed gives that failure, as
 /// the query's own run words it.
@@ -317,12 +320,8 @@ pub(crate) fn write_set(
         .first()
         .and_then(|row| row.origin.as_ref())
         .map(NodeRef::doc);
-    if let Some(name) = doc.and_then(|doc| lost_anchor(doc, &writes)) {
-        return Err(Diagnostic::new(
-            Code::Alias,
-            step,
-            format!("`*{name}` reads an anchor in a value that this `set` replaces"),
-        ));
+    if let Some(refusal) = doc.and_then(|doc| lost_anchor(doc, &writes, step)) {
+        return Err(refusal);
     }
     Ok(WriteSet {
         source: Arc::from(source),
@@ -499,17 +498,26 @@ fn reads_alias(node: &NodeRef) -> bool {
 /// the YAML tag before it, as `on` does without its `!!str`.
 ///
 /// A loader finds a bool, a number or a date from the text alone, so the tag of
-/// one goes without loss. No node holds a tag, so the tokens before the text tell,
-/// with nothing but an anchor or a comment between them.
+/// one goes without loss.
 fn needs_tag(node: &NodeRef) -> bool {
-    let doc = node.doc();
-    doc.tokens_in(0..node.span().start)
+    marks_before(node)
+        .map(|mark| &node.doc().text()[mark])
+        .find(|text| text.starts_with('!'))
+        .is_some_and(|tag| !matches!(tag, "!!bool" | "!!float" | "!!int" | "!!timestamp"))
+}
+
+/// The tokens of the tag and the anchor that stand before the text of `node`, a
+/// YAML value, from the last to the first, with any comment between them.
+///
+/// The tokens tell what no node does. A node holds no tag, and
+/// [`NodeRef::anchor`] answers none for an entry that overrides a merged one.
+fn marks_before(node: &NodeRef) -> impl Iterator<Item = Range<usize>> {
+    node.doc()
+        .tokens_in(0..node.span().start)
         .iter()
         .rev()
         .take_while(|token| matches!(token.kind, TokenKind::TypeName | TokenKind::Comment))
-        .map(|token| &doc.text()[token.span()])
-        .find(|text| text.starts_with('!'))
-        .is_some_and(|tag| !matches!(tag, "!!bool" | "!!float" | "!!int" | "!!timestamp"))
+        .map(|token| token.span())
 }
 
 /// Whether a YAML anchor stands in the text of `node`. Its tokens tell, since
@@ -522,13 +530,17 @@ fn has_anchor(node: &NodeRef) -> bool {
         .any(|token| doc.text()[token.span()].starts_with('&'))
 }
 
-/// The name of an anchor that `writes` take out of the file `doc` while an alias
-/// that they leave in place reads it. Only a YAML file has any.
+/// The refusal at `step` of `writes` that leave an alias of the file `doc` without
+/// the value it needs. Only a YAML file has any.
+///
+/// Writes that take an anchor out of the file are `E-alias` where an alias that they
+/// leave in place reads it. Writes that put another value in place of an anchored
+/// record are `E-type` where a merge key reads the anchor.
 ///
 /// An alias reads the last anchor of its name above it. The text of an edit holds
 /// no anchor, since [`spell`] copies none, but for the one that
 /// [`style::replace_value`] keeps at its start.
-fn lost_anchor<'a>(doc: &'a Doc, writes: &[Write]) -> Option<&'a str> {
+fn lost_anchor(doc: &Arc<Doc>, writes: &[Write], step: Span) -> Option<Diagnostic> {
     if doc.format() != Format::Yaml {
         return None;
     }
@@ -545,6 +557,10 @@ fn lost_anchor<'a>(doc: &'a Doc, writes: &[Write]) -> Option<&'a str> {
             .last()
             .is_some_and(|edit| edit.range.contains(&at))
     };
+    let lost_records: HashSet<usize> = writes
+        .iter()
+        .filter_map(|write| lost_record(doc, write))
+        .collect();
 
     // An anchor or an alias is two tokens, its mark and then its name.
     let mut marks = doc
@@ -552,7 +568,7 @@ fn lost_anchor<'a>(doc: &'a Doc, writes: &[Write]) -> Option<&'a str> {
         .iter()
         .filter(|token| token.kind == TokenKind::TypeName)
         .map(|token| (token.span().start, &doc.text()[token.span()]));
-    let mut anchors: HashMap<&str, bool> = HashMap::new();
+    let mut anchors: HashMap<&str, usize> = HashMap::new();
     while let Some((at, mark)) = marks.next() {
         if mark != "&" && mark != "*" {
             continue;
@@ -560,12 +576,44 @@ fn lost_anchor<'a>(doc: &'a Doc, writes: &[Write]) -> Option<&'a str> {
 
         let (_, name) = marks.next()?;
         if mark == "&" {
-            anchors.insert(name, gone(at));
-        } else if anchors.get(name) == Some(&true) && !gone(at) {
-            return Some(name);
+            anchors.insert(name, at);
+            continue;
+        }
+        let Some(&anchor) = anchors.get(name).filter(|_| !gone(at)) else {
+            continue;
+        };
+
+        if gone(anchor) {
+            return Some(Diagnostic::new(
+                Code::Alias,
+                step,
+                format!("`*{name}` reads an anchor in a value that this `set` replaces"),
+            ));
+        }
+        if lost_records.contains(&anchor) && doc.node_at(at).form() == Form::Merge {
+            return Some(Diagnostic::new(
+                Code::Type,
+                step,
+                format!("`<<: *{name}` takes a record, and this `set` puts another value there"),
+            ));
         }
     }
     None
+}
+
+/// The place of the anchor on a record of the file `doc` that `write` puts another
+/// value in place of, or `None` for any other write.
+///
+/// The last edit of a write over a value covers it. Of all values [`spell`] starts a
+/// record alone with a `{`.
+fn lost_record(doc: &Arc<Doc>, write: &Write) -> Option<usize> {
+    let edit = write.edits.last().filter(|_| write.was.is_some())?;
+    let record = doc
+        .get(write.node)
+        .filter(|node| node.kind() == Kind::Record && !edit.text.starts_with('{'))?;
+    marks_before(&record)
+        .find(|mark| &doc.text()[mark.clone()] == "&")
+        .map(|mark| mark.start)
 }
 
 /// Whether `node`, or a value that holds it, is a list or a record in
