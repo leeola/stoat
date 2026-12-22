@@ -1147,9 +1147,14 @@ mod tests {
     use std::{collections::HashSet, iter, sync::Arc};
     use stoat_kit::{
         diag::{Code, Diagnostic},
-        doc::{Doc, Form, NodeRef, problem::ProblemKind, token::TokenKind},
+        doc::{
+            Doc, Form, Format, NodeRef,
+            json::{self, Dialect},
+            problem::ProblemKind,
+            token::TokenKind,
+        },
         edit::{self, TextEdit},
-        plan,
+        mutate, plan,
         run::{self, Event},
         shape::{self, Ink, RowTag, TreeRoot, ValueSpan},
         source::{Catalog, DocRelation, Relation, Row, SourceError, SourceName, SourceOption},
@@ -2374,7 +2379,19 @@ x: 1
             (" x {y}", ["x {y}", r#""x {y}""#]),
             (" :8080", [":8080", r#"":8080""#]),
             (" h://x/?q", ["h://x/?q", r#""h://x/?q""#]),
-            both("\n  b: 1\n  d: x, y", r#"{"b": 1, "d": "x, y"}"#),
+            both("\n  b: 1\n  d: x, y", r#"{b: 1, d: "x, y"}"#),
+            both(
+                "\n  80: 1\n  ~: 2\n  'c d': 3\n  \"\\x41\": 4\n  :8080: 5",
+                r#"{80: 1, ~: 2, 'c d': 3, "\x41": 4, ":8080": 5}"#,
+            ),
+            both(
+                "\n  ? e, f\n  : 5\n  ? g\n    h\n  : 6\n  ? - i\n  : 7\n  ? j: 1\n  : 8",
+                r#"{"e, f": 5, "g h": 6, "- i": 7, "j: 1": 8}"#,
+            ),
+            both(
+                "\n  &z k: 9\n  !!int \"0\": 1\n  *x : 2",
+                r#"{"k": 9, "0": 1, "*x": 2}"#,
+            ),
             both("\n  - 1\n  - - 0x2", "[1, [0x2]]"),
             both(" |\n  one\n  two", r#""one\ntwo\n""#),
             both(" one\n  two", r#""one two""#),
@@ -2423,7 +2440,30 @@ x: 1
 
         assert_eq!(
             forms.map(|a| set_over(&file("3", a), "set {c = a}")),
-            forms.map(|a| file(r#"{"p": 1, "q": 2}"#, a)),
+            forms.map(|a| file(r#"{"p": 1, q: 2}"#, a)),
+        );
+    }
+
+    /// A key of the file keeps its text in a copy, where a name that the query
+    /// gives a value takes quotes. JSON takes no bare key, and an escape can mean
+    /// another character in YAML, so no key goes from one format to the other as
+    /// it stands.
+    #[test]
+    fn a_copied_key_keeps_its_text_in_its_format() {
+        let text = "a:\n  80: 1\nb: 0\n";
+        assert_eq!(
+            set_over(text, "set {b = {a = a, c = a}}"),
+            "a:\n  80: 1\nb: {a: {80: 1}, \"c\": {80: 1}}\n",
+        );
+
+        let yaml = Value::Node(child(&doc(text).root(), "a"));
+        let json5 = json::read("t.json5", Arc::from(r"{'\x41': 1, b: 2}"), Dialect::Json5);
+        assert_eq!(
+            [
+                mutate::spell(&yaml, Format::Json(Dialect::Json), false),
+                mutate::spell(&Value::Node(json5.root()), Format::Yaml, false),
+            ],
+            [r#"{"80": 1}"#, r#"{"A": 1, "b": 2}"#],
         );
     }
 

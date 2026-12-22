@@ -135,7 +135,7 @@ impl Add {
 /// several lines reads by its indent and keeps its spelling nowhere. Nor does
 /// a list or a record with an alias or an anchor inside, which reads or gives
 /// a value elsewhere in the file. Such a value is spelled as in JSON, and each
-/// value inside it by this same rule.
+/// key and value inside it by this same rule.
 ///
 /// JSON spells any other value on one line. A float is in its shortest
 /// form, and one that is not finite is `null`. A decimal keeps its scale, and
@@ -329,8 +329,8 @@ pub(crate) fn write_set(
     })
 }
 
-/// Writes `value` as JSON on one line, a value read from a file as
-/// [`spell`] keeps it in a file in `format`, inside brackets when `bracketed`.
+/// Writes `value` as JSON on one line, a value and a key read from a file as
+/// [`spell`] keeps them in a file in `format`, inside brackets when `bracketed`.
 ///
 /// The `<<` of a YAML merge key is left out, since the entries it merged in
 /// stand beside it in the record.
@@ -374,7 +374,10 @@ fn write_json(out: &mut String, value: &Value, format: Format, bracketed: bool) 
                 if at > 0 {
                     out.write_str(", ")?;
                 }
-                json::write_string(out, name)?;
+                match kept_key(name, child, format) {
+                    Some(text) => out.write_str(text)?,
+                    None => json::write_string(out, name)?,
+                }
                 out.write_str(": ")?;
                 write_json(out, child, format, true)?;
             }
@@ -413,14 +416,6 @@ fn kept_text(value: &Value, format: Format, bracketed: bool) -> Option<&str> {
 /// indent, and a list or a record needs its own brackets for that. An alias
 /// reads the anchor above its place, and the copy of an anchor takes over the
 /// aliases below it, so a text with either does not.
-///
-/// Brackets around a plain scalar end it at a comma or a bracket. A loader of
-/// YAML 1.1 ends it at a `?` there too, and refuses one that starts with `:`,
-/// such as `:8080`. A scalar whose first word is `---` or `...` ends a document
-/// where it starts a line.
-///
-/// A text that starts with `!`, `|`, or `>` is the tag or the header of a value
-/// with no text of its own, and takes in what follows its place.
 fn reads_alike(node: &NodeRef, bracketed: bool) -> bool {
     let text = node.text();
     if text.is_empty() || text.contains(['\n', '\r']) || reads_alias(node) || has_anchor(node) {
@@ -429,7 +424,20 @@ fn reads_alike(node: &NodeRef, bracketed: bool) -> bool {
     if matches!(node.kind(), Kind::List | Kind::Record) {
         return node.open_bracket().is_some();
     }
+    scalar_alike(text, bracketed)
+}
 
+/// Whether `text`, a YAML scalar on one line, reads as the same scalar wherever
+/// a write puts it, inside brackets when `bracketed`.
+///
+/// Brackets around a plain scalar end it at a comma or a bracket. A loader of
+/// YAML 1.1 ends it at a `?` there too, and refuses one that starts with `:`,
+/// such as `:8080`. A scalar whose first word is `---` or `...` ends a document
+/// where it starts a line.
+///
+/// A text that starts with `!`, `|`, or `>` is the tag or the header of a value
+/// with no text of its own, and takes in what follows its place.
+fn scalar_alike(text: &str, bracketed: bool) -> bool {
     match text.as_bytes()[0] {
         b'"' | b'\'' => true,
         b'!' | b'|' | b'>' => false,
@@ -439,6 +447,38 @@ fn reads_alike(node: &NodeRef, bracketed: bool) -> bool {
             !marker && !(bracketed && splits)
         },
     }
+}
+
+/// The text a YAML file spells the key `name` of `child` with, when a copy into
+/// a file in `format` reads as the same key inside brackets.
+///
+/// A value that the query put under another name has no such text, and the key of
+/// an entry that a merge key brought in stands only at the anchor.
+///
+/// Of the keys in the text, only one that is a single scalar reads alike. A `?`
+/// can open a key that is a list or a record, and an anchor or a tag stands inside
+/// the span of its key. The tokens tell, since no node holds a key.
+fn kept_key<'a>(name: &str, child: &'a Value, format: Format) -> Option<&'a str> {
+    let node = child.origin().filter(|node| node.key() == Some(name))?;
+    let doc = node.doc();
+    if format != Format::Yaml || doc.format() != format {
+        return None;
+    }
+
+    let span = node.key_span()?;
+    let text = &doc.text()[span.clone()];
+    let scalar = doc.tokens_in(span).iter().all(|token| {
+        matches!(
+            token.kind,
+            TokenKind::Key
+                | TokenKind::KeyQuote
+                | TokenKind::Escape
+                | TokenKind::Number
+                | TokenKind::Literal
+        )
+    });
+    let one_line = !text.contains(['\n', '\r']);
+    (scalar && one_line && scalar_alike(text, true)).then_some(text)
 }
 
 /// Whether `node`, or a value inside it, is a YAML alias or merge key.
@@ -772,6 +812,16 @@ mod tests {
         assert_eq!(
             spelled(&elements(&format!("[{lines}]"), Dialect::Json), JSON),
             [lines]
+        );
+    }
+
+    /// A strict JSON file with a key in no quotes reads with a problem, which a copy
+    /// of the record must not repeat.
+    #[test]
+    fn a_copy_of_a_broken_record_quotes_its_keys() {
+        assert_eq!(
+            spelled(&elements("[{a: 1, 'b': 2}]", Dialect::Json), JSON),
+            [r#"{"a": 1, "b": 2}"#]
         );
     }
 
