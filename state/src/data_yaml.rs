@@ -548,7 +548,7 @@ impl<'a> Walk<'a> {
 
     /// Adds the scalar `node` under `key`, read by the core schema.
     fn scalar(&mut self, node: Node<'_>, key: Option<&str>) -> NodeId {
-        let span = node.byte_range();
+        let mut span = node.byte_range();
         let raw = self.slice(node);
         let text = match node.kind() {
             "plain_scalar" => {
@@ -562,27 +562,35 @@ impl<'a> Walk<'a> {
             },
             "double_quote_scalar" => flow_text(quoted(raw), Quoting::Double),
             "single_quote_scalar" => flow_text(quoted(raw), Quoting::Single),
-            "block_scalar" => Cow::Owned(self.block(node)),
+            "block_scalar" => {
+                let (text, end) = self.block(node);
+                span.end = end;
+                Cow::Owned(text)
+            },
             _ => Cow::Borrowed(raw),
         };
         self.builder.scalar(key, span, Scalar::Str(&text))
     }
 
-    /// The string the block scalar `node` spells.
+    /// The string the block scalar `node` spells, and the byte where its text
+    /// ends.
     ///
     /// Its lines lose the indent its header sets past its entry's column, or
-    /// else the indent of its first line that holds text. A literal scalar,
-    /// `|`, keeps their line breaks, and a folded one, `>`, folds them. The
-    /// string ends in one line break, none when the header holds `-`, and
+    /// else the indent of its first line that holds more than spaces. A literal
+    /// scalar, `|`, keeps their line breaks, and a folded one, `>`, folds them.
+    /// The string ends in one line break, none when the header holds `-`, and
     /// each line break after its text when the header holds `+`.
-    fn block(&self, node: Node<'_>) -> String {
+    ///
+    /// The text ends where its last line does, above the empty lines below it,
+    /// or where the header does when it has no line. A line of spaces is empty
+    /// unless it is longer than the indent.
+    fn block(&self, node: Node<'_>) -> (String, usize) {
         let raw = self.slice(node);
-        let (header, body) = raw.split_once('\n').unwrap_or((raw, ""));
-        let header_end = node.start_byte() + header.len();
-        let header = header.split('#').next().unwrap_or_default();
+        let (head, body) = raw.split_once('\n').unwrap_or((raw, ""));
+        let header = head.split('#').next().unwrap_or_default();
 
         let mut lines = Vec::new();
-        let mut at = header_end + 1;
+        let mut at = node.start_byte() + head.len() + 1;
         for line in body.split('\n') {
             lines.push((at, line.strip_suffix('\r').unwrap_or(line)));
             at += line.len() + 1;
@@ -594,8 +602,8 @@ impl<'a> Walk<'a> {
                 }),
             None => lines
                 .iter()
-                .find(|(_, line)| !line.trim().is_empty())
-                .map_or(0, |(_, line)| {
+                .find(|(_, line)| !line.trim_start_matches(' ').is_empty())
+                .map_or(usize::MAX, |(_, line)| {
                     line.len() - line.trim_start_matches(' ').len()
                 }),
         };
@@ -607,9 +615,10 @@ impl<'a> Walk<'a> {
         // The grammar ends a block scalar's node before its trailing empty
         // lines, except at the end of the file, so the line breaks a `+`
         // keeps are counted from the end of its last line of text.
-        let text_end = lines
-            .last()
-            .map_or(header_end, |&(start, line)| start + line.len());
+        let text_end = match lines.last() {
+            Some(&(start, line)) => start + line.len(),
+            None => node.start_byte() + head.trim_end_matches(BLANK).len(),
+        };
         let after = self.text.get(text_end..).unwrap_or_default();
         let breaks = after[..after.len() - after.trim_start_matches(BLANK).len()]
             .matches('\n')
@@ -633,7 +642,7 @@ impl<'a> Walk<'a> {
             false => lines.collect::<Vec<_>>().join("\n"),
         };
         out.extend(iter::repeat_n('\n', chomped));
-        out
+        (out, text_end)
     }
 
     /// Records a token for each leaf of the tree under `root`, in text order,
@@ -1390,27 +1399,32 @@ x: 1
     }
 
     /// A literal block scalar keeps its line breaks and a folded one joins
-    /// its lines, each ending as its header says.
+    /// its lines, each ending as its header says. The first line with more than
+    /// spaces sets the indent, and a line of spaces is empty up to there.
     #[test]
     fn a_block_scalar_keeps_or_folds_its_lines() {
+        let blank = doc("- |+\n    \n\n");
         let doc = doc(concat!(
             "- |\n  a\n   b\n\n",
             "- >\n  one\n  two\n\n  three\n    four\n",
             "- |-\n  k\n",
             "- |+\n  k\n\n\n",
             "- |2\n     x\n   y\n",
+            "- |\n \n  \t\n     \n    x\n",
             "- >\n  z",
         ));
 
         assert_eq!(
-            strings(&doc.root()),
+            [strings(&doc.root()), strings(&blank.root())].concat(),
             [
                 "a\n b\n",
                 "one two\nthree\n  four\n",
                 "k",
                 "k\n\n\n",
                 "   x\n y\n",
+                "\n\t\n   \n  x\n",
                 "z",
+                "\n\n",
             ]
             .map(|text| Some(text.to_string())),
         );
@@ -1989,6 +2003,27 @@ x: 1
                 "- 6\n# next\n- 3\n".to_string(),
                 "- - 1\n  - 6\n  # in the list\n# next\n- 3\n".to_string(),
             ),
+        );
+    }
+
+    /// A value put in place of a block scalar at the end of a file takes the
+    /// scalar's text with it, the blanks that end the text too, and leaves the
+    /// line breaks below.
+    #[test]
+    fn a_value_put_over_a_block_scalar_leaves_the_line_breaks_below_it() {
+        let cases = [
+            ("|\n  x\n", "5\n"),
+            ("|+\n  x\n\n", "5\n\n"),
+            (">-\n  x\n  y", "5"),
+            ("|\n  x\t\n    \n  \n", "5\n  \n"),
+            ("|\r\n  x\r\n", "5\r\n"),
+            ("| # n\u{a0}\r\n    \r\n", "5\r\n    \r\n"),
+            ("|\n  \t\n", "5\n"),
+        ];
+
+        assert_eq!(
+            cases.map(|(b, _)| set_over(&format!("a: 1\nb: {b}"), "set {b = 5}")),
+            cases.map(|(_, b)| format!("a: 1\nb: {b}")),
         );
     }
 
