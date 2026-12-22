@@ -414,7 +414,7 @@ fn plain(entries: &[(String, String)]) -> String {
 ///
 /// Entries on lines of their own go in at the end of `last`'s line, past any
 /// comment there, so the comment stays with `last`. Entries that share its
-/// line go in right after it, since a `//` comment would swallow them.
+/// line go in right after it, since a `//` or a `#` comment would swallow them.
 fn insertion_point(text: &str, last: &NodeRef, lead: &str) -> usize {
     let after = last.entry_span().end;
     if !lead.contains('\n') {
@@ -426,12 +426,15 @@ fn insertion_point(text: &str, last: &NodeRef, lead: &str) -> usize {
 /// The end of the line that offset `at` of `text` is on, before its line
 /// break, or `None` when anything but blank space and comments stands
 /// between them or no line break follows.
+///
+/// A comment opens with `//`, `#` or `/*`, and one of the last kind has to end
+/// on the line.
 fn line_end(text: &str, mut at: usize) -> Option<usize> {
     loop {
         match text.as_bytes().get(at..)? {
             [b' ' | b'\t', ..] => at += 1,
             [b'\r', b'\n', ..] | [b'\n', ..] => return Some(at),
-            [b'/', b'/', ..] => {
+            [b'/', b'/', ..] | [b'#', ..] => {
                 let end = at + text[at..].find('\n')?;
                 return Some(if text[..end].ends_with('\r') {
                     end - 1

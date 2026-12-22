@@ -2110,6 +2110,27 @@ x: 1
         );
     }
 
+    /// A key added on a line of its own leaves the comment of the entry before it
+    /// on that entry's line. One added to a line the entries share goes in before
+    /// the comment, which would swallow it.
+    #[test]
+    fn a_key_goes_in_below_the_comment_of_the_last() {
+        let cases = [
+            ("{\n  a: 1 # note\n}\n", "{\n  a: 1, # note\n  c: 6\n}\n"),
+            ("{\n  a: 1, # note\n}\n", "{\n  a: 1, # note\n  c: 6,\n}\n"),
+            (
+                "{\r\n  a: 1 # {b: 2}\r\n}\r\n",
+                "{\r\n  a: 1, # {b: 2}\r\n  c: 6\r\n}\r\n",
+            ),
+            ("{b: 2, a: 1 # note\n}\n", "{b: 2, a: 1, c: 6 # note\n}\n"),
+        ];
+
+        assert_eq!(
+            cases.map(|(text, _)| set_over(text, "set {c = 6}")),
+            cases.map(|(_, edited)| edited.to_string()),
+        );
+    }
+
     /// A `set` copies the text of a value to a place where it reads as that
     /// value, and spells the value anew for any other. Each case is the text of
     /// `a` with the texts it becomes as the value of the key `c` and inside the
