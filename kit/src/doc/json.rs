@@ -42,6 +42,8 @@ use std::{
     sync::{Arc, LazyLock},
 };
 
+pub mod chunk;
+
 /// The deepest a value nests, past which the value reads as a null, so no
 /// input overflows the stack of the thread reading it.
 pub(crate) const MAX_DEPTH: usize = 512;
@@ -184,14 +186,18 @@ pub fn read(name: &str, text: Arc<str>, dialect: Dialect) -> Arc<Doc> {
         return reader.builder.finish();
     }
 
-    if text.starts_with('\u{feff}') {
-        reader.at = '\u{feff}'.len_utf8();
-    }
+    reader.at = after_bom(&text);
     match dialect {
         Dialect::Json | Dialect::Jsonc | Dialect::Json5 => reader.document(),
         Dialect::Ndjson => reader.lines(),
     }
     reader.builder.finish()
+}
+
+/// The offset past the byte order mark that starts `text`, 0 for a text with none.
+fn after_bom(text: &str) -> usize {
+    text.strip_prefix('\u{feff}')
+        .map_or(0, |rest| text.len() - rest.len())
 }
 
 /// The dialect that a modeline on the first line of `text` picks, or `None`
@@ -219,7 +225,12 @@ pub fn modeline(text: &str) -> Option<Dialect> {
 
 impl<'a> Reader<'a> {
     fn new(name: &str, text: &'a Arc<str>, dialect: Dialect) -> Reader<'a> {
-        let mut builder = DocBuilder::new(name, Arc::clone(text));
+        Reader::with_builder(text, dialect, DocBuilder::new(name, Arc::clone(text)))
+    }
+
+    /// A reader of `text` that adds its nodes to `builder`, a builder for a document
+    /// of that text or of a chunk of it.
+    fn with_builder(text: &'a Arc<str>, dialect: Dialect, mut builder: DocBuilder) -> Reader<'a> {
         builder.set_format(Format::Json(dialect));
         Reader {
             text,
@@ -260,37 +271,47 @@ impl<'a> Reader<'a> {
 
     /// Reads an NDJSON text into a root list over the whole text, each line's
     /// value a record.
-    ///
-    /// A line that holds only blank space or comments holds no record. Past a
-    /// line's first value, no more of the line reads.
     fn lines(&mut self) {
         let len = self.text.len();
         self.builder.open_list(None, 0);
 
         let mut start = self.at;
         while start < len {
-            let end = self.text[start..].find('\n').map_or(len, |i| start + i);
-            self.at = start;
-            self.end = end;
-            self.blank();
-            if self.at < end {
-                let record = self.value(None, 0, false);
-                self.builder.mark_record(record);
-                self.blank();
-                if self.at < end {
-                    self.unread(self.at..end);
-                    self.error(
-                        ProblemKind::ExtraValue,
-                        self.at..end,
-                        "more than one value on the line",
-                        None,
-                    );
-                }
-            }
-            start = end + 1;
+            (start, _) = self.line(start);
         }
 
         self.builder.close(len);
+    }
+
+    /// Reads the line of an NDJSON text that starts at `start`, and answers where the
+    /// next line starts and whether this one held a record.
+    ///
+    /// A line that holds only blank space or comments holds no record. Past a
+    /// line's first value, no more of the line reads.
+    fn line(&mut self, start: usize) -> (usize, bool) {
+        let end = self.text[start..]
+            .find('\n')
+            .map_or(self.text.len(), |at| start + at);
+        self.at = start;
+        self.end = end;
+        self.blank();
+        if self.at == end {
+            return (end + 1, false);
+        }
+
+        let record = self.value(None, 0, false);
+        self.builder.mark_record(record);
+        self.blank();
+        if self.at < end {
+            self.unread(self.at..end);
+            self.error(
+                ProblemKind::ExtraValue,
+                self.at..end,
+                "more than one value on the line",
+                None,
+            );
+        }
+        (end + 1, true)
     }
 
     /// Reads one value under `key` and returns its node.

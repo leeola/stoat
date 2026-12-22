@@ -80,6 +80,9 @@ const ROOT: NodeId = NodeId(0);
 /// A parsed file, the text it was read from and the tree of its nodes.
 ///
 /// A [`DocBuilder`] makes one, and a [`NodeRef`] reads it.
+///
+/// A document can also hold a chunk of a file, some of its records over the whole of
+/// its text, as [`json::chunk::chunks`] reads a large one.
 #[derive(Clone, Debug)]
 pub struct Doc {
     name: Arc<str>,
@@ -88,8 +91,9 @@ pub struct Doc {
     strings: Vec<Arc<str>>,
     records: Vec<NodeId>,
     columns: Vec<DocColumn>,
-    /// The offset each line starts at, the first line's 0 first.
-    lines: Vec<u32>,
+    /// The offset each line starts at, the first line's 0 first, which the chunks of
+    /// one text share.
+    lines: Arc<[u32]>,
     /// What the reader found wrong, in the order of their spans.
     problems: Vec<Problem>,
     /// The tokens of the text in text order, none empty and none overlapping
@@ -102,6 +106,9 @@ pub struct Doc {
     /// The top of each copy that a YAML alias or merge key made, with the node it
     /// copies, in the order of the tops. [`NodeRef::original`] reads it.
     originals: Vec<(NodeId, NodeId)>,
+    /// The count of the whole document's nodes between its root and a chunk's first
+    /// record, 0 for a whole document. [`NodeRef::id`] and [`Doc::get`] read it.
+    base: u32,
     format: Format,
     revision: u64,
 }
@@ -198,7 +205,7 @@ pub struct DocBuilder {
     top: Option<NodeId>,
     /// The offset each line starts at, which [`Self::line`] reads while the
     /// document is still being built.
-    lines: Vec<u32>,
+    lines: Arc<[u32]>,
     problems: Vec<Problem>,
     tokens: Vec<Token>,
     format: Format,
@@ -213,6 +220,21 @@ pub struct DocBuilder {
     copied: usize,
     /// The top of each copy with the node it copies, as the [`Doc`] holds them.
     originals: Vec<(NodeId, NodeId)>,
+    /// The [`Doc`]'s own `base`.
+    base: u32,
+    /// The position of the root's first child, a chunk's first record.
+    first_position: u32,
+    /// Whether the document is a chunk, which records no tokens.
+    chunked: bool,
+}
+
+/// Where a chunk of a text starts in the document of the whole text.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct ChunkStart {
+    /// The count of the nodes that the records before the chunk hold.
+    pub(crate) nodes: u32,
+    /// The index of the chunk's first record.
+    pub(crate) records: u32,
 }
 
 /// A node of a [`Doc`], held with the document so it reads on its own.
@@ -320,6 +342,11 @@ impl Doc {
     /// `at`.
     pub fn record_count(&self) -> usize {
         self.records.len()
+    }
+
+    /// The count of the nodes the document holds, its root included.
+    pub(crate) fn node_count(&self) -> usize {
+        self.nodes.len()
     }
 
     /// The node the whole text read as.
@@ -483,8 +510,13 @@ impl Doc {
     /// The node at `id` in this document, or `None` for an id past its nodes.
     ///
     /// An id holds only a place in its document, so an id from another
-    /// document answers whatever node holds that place here.
+    /// document answers whatever node holds that place here. A chunk takes the
+    /// ids of the whole document, and answers only those of the nodes it holds.
     pub fn get(self: &Arc<Self>, id: NodeId) -> Option<NodeRef> {
+        let id = match id {
+            ROOT => ROOT,
+            NodeId(at) => NodeId(at.checked_sub(self.base).filter(|&at| at > 0)?),
+        };
         (index(id) < self.nodes.len()).then(|| self.node(id))
     }
 
@@ -523,9 +555,27 @@ impl Doc {
 impl DocBuilder {
     /// A builder for the document of `text`, read from the file `name`.
     pub fn new(name: &str, text: Arc<str>) -> DocBuilder {
-        let lines = iter::once(0)
-            .chain(text.match_indices('\n').map(|(at, _)| offset(at + 1)))
-            .collect();
+        let lines = line_starts(&text);
+        DocBuilder {
+            chunked: false,
+            ..DocBuilder::chunk(name, text, lines, ChunkStart::default())
+        }
+    }
+
+    /// A builder for a chunk of `text`, a document of some of its records.
+    ///
+    /// The first child of the root is the record at `start`, and `lines` are the
+    /// [`line_starts`] of the text, which its chunks share. Each node answers the id,
+    /// the position, and the path that it has in the whole document, as long as the
+    /// reader adds the nodes that it adds for the whole text, in the same order.
+    ///
+    /// A chunk records no tokens, so its nodes find no comments and no colons.
+    pub(crate) fn chunk(
+        name: &str,
+        text: Arc<str>,
+        lines: Arc<[u32]>,
+        start: ChunkStart,
+    ) -> DocBuilder {
         DocBuilder {
             name: Arc::from(name),
             text,
@@ -544,6 +594,9 @@ impl DocBuilder {
             anchors: HashMap::new(),
             copied: 0,
             originals: Vec::new(),
+            base: start.nodes,
+            first_position: start.records,
+            chunked: true,
         }
     }
 
@@ -645,8 +698,12 @@ impl DocBuilder {
     ///
     /// A reader records tokens in text order. A token that is empty, or that
     /// starts before the last one ends, is dropped, so the tokens never
-    /// overlap.
+    /// overlap. The builder of a chunk drops every token.
     pub fn token(&mut self, kind: TokenKind, span: Range<usize>) {
+        if self.chunked {
+            return;
+        }
+
         let last_end = self.tokens.last().map_or(0, |token| token.end as usize);
         if span.is_empty() || span.start < last_end {
             return;
@@ -825,6 +882,7 @@ impl DocBuilder {
             tokens: self.tokens,
             records_are_children,
             originals: self.originals,
+            base: self.base,
             format: self.format,
             revision: 0,
         })
@@ -852,7 +910,11 @@ impl DocBuilder {
             None => (None, self.top.replace(id)),
         };
 
-        let position = previous.map_or(0, |previous| self.nodes[index(previous)].position + 1);
+        let position = match previous {
+            Some(previous) => self.nodes[index(previous)].position + 1,
+            None if parent == Some(ROOT) => self.first_position,
+            None => 0,
+        };
         match (previous, parent) {
             (Some(previous), _) => self.nodes[index(previous)].next_sibling = Some(id),
             (None, Some(parent)) => self.nodes[index(parent)].first_child = Some(id),
@@ -1472,8 +1534,13 @@ impl NodeRef {
     }
 
     /// The node's place in its document, equal for two refs to one node.
+    ///
+    /// A node of a chunk answers the id that the same node has in the whole document.
     pub fn id(&self) -> NodeId {
-        self.id
+        match self.id {
+            ROOT => ROOT,
+            NodeId(at) => NodeId(at + self.doc.base),
+        }
     }
 
     /// The document the node belongs to.
@@ -1642,6 +1709,13 @@ fn index(id: NodeId) -> usize {
 /// that stands for a part the node lacks.
 fn nonempty(start: u32, end: u32) -> Option<Range<usize>> {
     (start < end).then_some(start as usize..end as usize)
+}
+
+/// The offset each line of `text` starts at, the first line's 0 first.
+pub(crate) fn line_starts(text: &str) -> Arc<[u32]> {
+    iter::once(0)
+        .chain(text.match_indices('\n').map(|(at, _)| offset(at + 1)))
+        .collect()
 }
 
 /// The line, from 1, of byte `at` of a text whose lines start at the offsets
@@ -2111,6 +2185,19 @@ mod tests {
 
     fn read(text: &str) -> Arc<Doc> {
         json::read("t.json", Arc::from(text), Dialect::Json)
+    }
+
+    /// Each node under each record of `doc` in text order, as its id, its span, its
+    /// line, and its path.
+    pub(crate) fn places(doc: &Arc<Doc>) -> Vec<(NodeId, Range<usize>, u32, String)> {
+        let mut places = Vec::new();
+        let mut unread: Vec<NodeRef> = doc.records().collect();
+        unread.reverse();
+        while let Some(node) = unread.pop() {
+            places.push((node.id(), node.span(), node.line(), node.path()));
+            unread.extend(node.children().into_iter().rev());
+        }
+        places
     }
 
     /// The node of `doc` whose [`NodeRef::path`] is `path`.
