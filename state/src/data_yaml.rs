@@ -339,11 +339,14 @@ impl<'a> Walk<'a> {
     /// between the two. The block holds those that stand deeper than its
     /// entry, up to the first that does not. A document's value, which stands
     /// in no entry, holds them all.
+    ///
+    /// A block with a block scalar at its bottom holds all of the scalar's text,
+    /// which can end below the grammar's node, see [`Self::block`].
     fn block_end(&self, node: Node<'_>, holder: Option<usize>) -> usize {
         let end = self.span(node).end;
-        let Some(holder) = holder.filter(|_| is_block(node)) else {
+        if !is_block(node) {
             return end;
-        };
+        }
 
         let mut last = node;
         while is_block(last)
@@ -353,7 +356,14 @@ impl<'a> Walk<'a> {
         {
             last = child;
         }
-        let text_end = self.span(last).end;
+        let text_end = match last.kind() {
+            "block_scalar" => self.block(last).1,
+            _ => self.span(last).end,
+        };
+        let end = end.max(text_end);
+        let Some(holder) = holder else {
+            return end;
+        };
 
         let line = self.text[..holder].rfind('\n').map_or(0, |at| at + 1);
         let column = self.text[line..holder].trim_start_matches('\u{feff}').len();
@@ -585,16 +595,19 @@ impl<'a> Walk<'a> {
     /// or where the header does when it has no line. A line of spaces is empty
     /// unless it is longer than the indent.
     fn block(&self, node: Node<'_>) -> (String, usize) {
-        let raw = self.slice(node);
-        let (head, body) = raw.split_once('\n').unwrap_or((raw, ""));
+        // The grammar ends the node at the last word of the text, except at the end
+        // of the file. The blanks that end the text and the empty lines below it come
+        // after that, and then the indent of the next entry, which is no part of it.
+        let after = self.text.get(node.end_byte()..).unwrap_or_default();
+        let blanks = &after[..after.len() - after.trim_start_matches(BLANK).len()];
+        let below = blanks.rfind(['\r', '\n']).map_or(0, |at| at + 1);
+        let raw = node.start_byte()..node.end_byte() + below;
+
+        let mut lines = split_lines(self.text.get(raw).unwrap_or_default());
+        let (_, head) = lines.next().unwrap_or_default();
         let header = head.split('#').next().unwrap_or_default();
 
-        let mut lines = Vec::new();
-        let mut at = node.start_byte() + head.len() + 1;
-        for line in body.split('\n') {
-            lines.push((at, line.strip_suffix('\r').unwrap_or(line)));
-            at += line.len() + 1;
-        }
+        let mut lines: Vec<_> = lines.collect();
         let indent = match header.chars().find_map(|c| c.to_digit(10)) {
             Some(digit) => entry_column(node)
                 .map_or((digit as usize).saturating_sub(1), |column| {
@@ -607,22 +620,17 @@ impl<'a> Walk<'a> {
                     line.len() - line.trim_start_matches(' ').len()
                 }),
         };
-        let blank = |line: &str| line.len() <= indent && line.trim().is_empty();
+        let blank = |line: &str| line.len() <= indent && line.trim_matches(BLANK).is_empty();
+        let mut breaks: usize = 0;
         while lines.last().is_some_and(|&(_, line)| blank(line)) {
             lines.pop();
+            breaks += 1;
         }
 
-        // The grammar ends a block scalar's node before its trailing empty
-        // lines, except at the end of the file, so the line breaks a `+`
-        // keeps are counted from the end of its last line of text.
         let text_end = match lines.last() {
             Some(&(start, line)) => start + line.len(),
-            None => node.start_byte() + head.trim_end_matches(BLANK).len(),
+            None => head.trim_end_matches(BLANK).len(),
         };
-        let after = self.text.get(text_end..).unwrap_or_default();
-        let breaks = after[..after.len() - after.trim_start_matches(BLANK).len()]
-            .matches('\n')
-            .count();
         let chomped = if header.contains('-') {
             0
         } else if header.contains('+') {
@@ -642,7 +650,7 @@ impl<'a> Walk<'a> {
             false => lines.collect::<Vec<_>>().join("\n"),
         };
         out.extend(iter::repeat_n('\n', chomped));
-        (out, text_end)
+        (out, node.start_byte() + text_end)
     }
 
     /// Records a token for each leaf of the tree under `root`, in text order,
@@ -950,6 +958,18 @@ fn flow_text(content: &str, quoting: Quoting) -> Cow<'_, str> {
         }
     }
     Cow::Owned(out)
+}
+
+/// The lines of `text` without their line breaks, each with the byte of
+/// `text` it starts at.
+fn split_lines(text: &str) -> impl Iterator<Item = (usize, &str)> {
+    let mut rest = Some(text);
+    iter::from_fn(move || {
+        let line = rest?;
+        let end = line.find(['\r', '\n']).unwrap_or(line.len());
+        rest = line_break(&line[end..]);
+        Some((text.len() - line.len(), &line[..end]))
+    })
 }
 
 /// The text after the line break that starts `text`, `\r\n` as one, or
@@ -1406,11 +1426,14 @@ x: 1
         let blank = doc("- |+\n    \n\n");
         let doc = doc(concat!(
             "- |\n  a\n   b\n\n",
+            "- |\n  c \n    \n\n",
             "- >\n  one\n  two\n\n  three\n    four\n",
             "- |-\n  k\n",
             "- |+\n  k\n\n\n",
+            "- |+\n\n\n",
             "- |2\n     x\n   y\n",
             "- |\n \n  \t\n     \n    x\n",
+            "- |\r  p\r\r  q \r",
             "- >\n  z",
         ));
 
@@ -1418,11 +1441,14 @@ x: 1
             [strings(&doc.root()), strings(&blank.root())].concat(),
             [
                 "a\n b\n",
+                "c \n  \n",
                 "one two\nthree\n  four\n",
                 "k",
                 "k\n\n\n",
+                "\n\n",
                 "   x\n y\n",
                 "\n\t\n   \n  x\n",
+                "p\n\nq \n",
                 "z",
                 "\n\n",
             ]
@@ -2006,9 +2032,9 @@ x: 1
         );
     }
 
-    /// A value put in place of a block scalar at the end of a file takes the
-    /// scalar's text with it, the blanks that end the text too, and leaves the
-    /// line breaks below.
+    /// A value put in place of a block scalar, or of a block that ends in one,
+    /// takes the scalar's text with it, the blanks that end the text too, and
+    /// leaves the line breaks below.
     #[test]
     fn a_value_put_over_a_block_scalar_leaves_the_line_breaks_below_it() {
         let cases = [
@@ -2018,12 +2044,36 @@ x: 1
             ("|\n  x\t\n    \n  \n", "5\n  \n"),
             ("|\r\n  x\r\n", "5\r\n"),
             ("| # n\u{a0}\r\n    \r\n", "5\r\n    \r\n"),
+            ("|\r  \t\r\r", "5\r\r"),
             ("|\n  \t\n", "5\n"),
         ];
 
         assert_eq!(
             cases.map(|(b, _)| set_over(&format!("a: 1\nb: {b}"), "set {b = 5}")),
             cases.map(|(_, b)| format!("a: 1\nb: {b}")),
+        );
+        assert_eq!(
+            [
+                set_over("x:\n  y: |\n\t\n  z: 3\n", "set {x.y = 5}"),
+                set_over("a: 1\rb: |1\n   \u{a0}\n", "set {b = 5}"),
+            ],
+            ["x:\n  y: 5\n  z: 3\n", "a: 1\rb: 5\n"].map(String::from),
+        );
+
+        let blocks = "x:\n  y: |\n    1 \n    \t\n\n---\n- |\n 1\t\n\n---\nc: 1\n";
+        let over = |place: &str| set_over(blocks, &format!("filter {place}"));
+        assert_eq!(
+            [
+                over("@index == 0 | set {x.y = 5}"),
+                over("@index == 0 | set {x = 5}"),
+                over("@index == 1 | set {this = 5}"),
+            ],
+            [
+                "x:\n  y: 5\n\n---\n- |\n 1\t\n\n---\nc: 1\n",
+                "x: 5\n\n---\n- |\n 1\t\n\n---\nc: 1\n",
+                "x:\n  y: |\n    1 \n    \t\n\n---\n5\n\n---\nc: 1\n",
+            ]
+            .map(String::from),
         );
     }
 
