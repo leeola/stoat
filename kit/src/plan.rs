@@ -2233,6 +2233,9 @@ fn column_paths(fields: &[Field]) -> Vec<Vec<Arc<str>>> {
 /// since it only hides the field. An `at` does, since it moves to records that
 /// the step wrote nothing into.
 ///
+/// A field that a `select` reads from `$`, such as `$.id`, counts as made too,
+/// since the row holds the document's value there and not the record's.
+///
 /// A `join` with `one:true` leaves its left record writable, but for the
 /// fields a `derive` or a `select` before it made, and a write to its right side
 /// is `E-derived`. A `select` with fields, an `at`, a `flatten`, or a second
@@ -2345,8 +2348,13 @@ fn check_order(
                 sunk = true;
             },
             StepKind::Derive(tuple) | StepKind::Select(tuple) => {
-                let paths = tuple.items.iter().flat_map(derived_paths);
-                derived.extend(paths.map(|path| (path, keyword)));
+                let named = tuple.items.iter().flat_map(derived_paths);
+                derived.extend(named.map(|path| (path, keyword)));
+
+                if matches!(step.kind, StepKind::Select(_)) {
+                    let rooted = tuple.items.iter().filter_map(root_path);
+                    derived.extend(rooted.map(|path| (path, keyword)));
+                }
             },
             _ => {},
         }
@@ -2423,6 +2431,28 @@ fn derived_paths(item: &Item) -> impl Iterator<Item = Vec<Arc<str>>> {
             vec![field_name(item)],
         ]
     })
+}
+
+/// The path under which a `select` puts `item` when it has no name of its own and
+/// reads a path of plain fields from `$`, or `None` for any other item.
+///
+/// `$` starts at the document and not at the record, so the row can read another
+/// value there than the one a mutation of that path writes.
+fn root_path(item: &Item) -> Option<Vec<Arc<str>>> {
+    let ExprKind::Path(path) = &item.value.kind else {
+        return None;
+    };
+    let (first, rest) = path.segments.split_first()?;
+    if item.name.is_some() || first.kind != SegmentKind::Root {
+        return None;
+    }
+
+    rest.iter()
+        .map(|segment| match &segment.kind {
+            SegmentKind::Field(ident) => Some(Arc::from(ident.name.as_str())),
+            _ => None,
+        })
+        .collect()
 }
 
 /// How many of `fields` spell a field in `derived`, and the keyword of the step
@@ -3742,6 +3772,14 @@ mod tests {
             ("select {x = a}\nset {a = 1}", &[]),
             ("select !{x}\nset {x = 1}", &[]),
             ("select {x = a}\nat items\nset {x = 1}", &[]),
+            ("at items\nselect {$.x}\nset {x = 1}", &[Code::Derived]),
+            ("at items\nselect {$.a.b}\nset {a.b = 1}", &[Code::Derived]),
+            ("at items\nselect {$.x, a}\nset {a = 1}", &[]),
+            ("at items\nselect {$.a.b, a.c}\nset {a.c = 1}", &[]),
+            ("at items\nselect {$.a[0].b}\nset {a.b = 1}", &[]),
+            ("at items\nselect {y = $.x}\nset {x = 1}", &[]),
+            ("at items\nderive {$.x}\nset {x = 1}", &[]),
+            ("select {$.x}\nat items\nset {x = 1}", &[]),
             (
                 "join one:true r = sales (==qty)\nselect {x = left.a}\nset {x = 1}",
                 &[Code::Provenance],
@@ -3769,6 +3807,7 @@ mod tests {
             ("derive {x = a}\nselect {x = b}", "x", "select"),
             ("select {x = a}\nderive {x = b}", "x", "derive"),
             ("derive {x = a}\nselect {x}", "x", "derive"),
+            ("at items\nselect {$.x}", "x", "select"),
             ("from o = sales\nselect {x = a}", "o.x", "select"),
             (
                 "select {x = a}\njoin one:true r = sales (==qty)",
