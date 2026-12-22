@@ -413,6 +413,7 @@ fn a_set_preview_carries_the_version_of_the_buffer_it_read() {
 #[test]
 fn a_query_from_its_own_file_keeps_the_tables_document() {
     let mut h = shown_table("orders.json", ORDERS_JSON, 24);
+    h.stoat.active_workspace_mut().git_root = PathBuf::from("/test");
     let buffer = source_buffer(focused_table(&h));
     set_query(&h, "from \"orders.json\" | filter status == \"paid\"");
     h.settle();
@@ -4794,7 +4795,7 @@ fn polar_reps_open(h: &mut TestHarness) {
 
 #[test]
 fn a_file_source_joins_a_file_that_is_not_open() {
-    let mut h = sales_table(24);
+    let mut h = rooted_sales_table();
     h.write_file("reps.csv", REPS_CSV);
     sales_query(
         &mut h,
@@ -4802,6 +4803,25 @@ fn a_file_source_joins_a_file_that_is_not_open() {
     );
 
     assert_eq!(texts(&h, "team"), TEAMS);
+}
+
+/// A relative path reads from the workspace root in the table of a file and of
+/// a database that stand in a folder, also where the folder has a file of that
+/// path.
+#[test]
+fn a_file_source_reads_from_the_root_in_a_folders_table() {
+    let mut file = shown_table("data/sales.csv", SALES_CSV, 24);
+    file.stoat.active_workspace_mut().git_root = PathBuf::from("/test");
+    let database = duck_table("data/shop.duckdb", SALES_SQL);
+
+    let read = [file, database].map(|mut h| {
+        h.write_file("reps.csv", "id\nroot\n");
+        h.write_file("data/reps.csv", "id\nfolder\n");
+        sales_query(&mut h, "from \"reps.csv\"");
+        texts(&h, "id")
+    });
+
+    assert_eq!(read, [["root"], ["root"]]);
 }
 
 /// An open buffer answers its file's stem before the file on disk does, so a
@@ -5091,12 +5111,12 @@ fn source_options_reach_the_csv_reader() {
         ("from \"semi.csv\" delimiter:\";\" header:false", "column2"),
     ]
     .map(|(query, column)| {
-        let mut h = sales_table(24);
+        let mut h = rooted_sales_table();
         h.write_file("semi.csv", "id;name\n1;a\n2;b\n");
         sales_query(&mut h, query);
         texts(&h, column)
     });
-    let mut h = sales_table(24);
+    let mut h = rooted_sales_table();
     h.write_file("semi.csv", "id;name\n1;a\n2;b\n");
     sales_query(&mut h, "from \"semi.csv\" delimiter:\";\"\nfilter id > 9");
 
@@ -5122,7 +5142,7 @@ fn an_unknown_option_is_refused() {
             "`delimiter` takes one character, such as `delimiter:\";\"`",
         ),
     ] {
-        let mut h = sales_table(24);
+        let mut h = rooted_sales_table();
         h.write_file("reps.csv", REPS_CSV);
         h.write_file("reps.json", "[]");
         sales_query(&mut h, query);
@@ -5162,7 +5182,7 @@ fn the_status_row_shows_the_duckdb_relation_a_name_resolved_to() {
 /// file the query reads waits for `r` to run the query again.
 #[test]
 fn r_runs_the_query_again_after_the_other_file_changed() {
-    let mut h = sales_table(24);
+    let mut h = rooted_sales_table();
     h.write_file("reps.csv", REPS_CSV);
     sales_query(
         &mut h,
@@ -7918,7 +7938,7 @@ fn the_seek_waits_for_the_run_to_end() {
 /// file's records and columns, so each of its cells has a twin here.
 #[test]
 fn rows_of_another_file_leave_both_cursors() {
-    let mut h = sales_table(24);
+    let mut h = rooted_sales_table();
     h.write_file("copy.csv", SALES_CSV);
     sales_query(&mut h, "from \"copy.csv\"");
     cursor_on(&mut h, 1, "revenue");
@@ -8114,7 +8134,7 @@ fn enter_reports_why_a_cell_takes_no_edit() {
     started.advance_clock(table::TABLE_RUN_DEBOUNCE);
     let mut empty = sales_table(24);
     sales_query(&mut empty, "filter qty > 100");
-    let mut other = sales_table(24);
+    let mut other = rooted_sales_table();
     other.write_file("copy.csv", SALES_CSV);
     sales_query(&mut other, "from \"copy.csv\"");
     let mut json = shown_table("orders.json", ORDERS_JSON, 24);

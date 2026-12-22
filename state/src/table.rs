@@ -3750,12 +3750,9 @@ impl Job {
 /// What a run reads beyond its own table, taken on the run loop as the run
 /// starts, so the query's sources can read other files and open buffers.
 struct Sources {
-    /// The workspace's root, under which a bare name finds its file and
-    /// against which a file's name is shown.
+    /// The workspace's root, against which a relative file path reads and a
+    /// file's name is shown, and under which a bare name finds its file.
     root: PathBuf,
-    /// The directory a relative file path reads from, that of the table's own
-    /// file or database.
-    dir: PathBuf,
     /// The path of the table's own file, `None` for a database's table.
     own: Option<PathBuf>,
     /// The path and the text of each open buffer of a data file.
@@ -3857,19 +3854,13 @@ pub(crate) struct RunContext<'a> {
 impl RunContext<'_> {
     /// What a run of the table over `source` reads beyond its own source.
     ///
-    /// A relative path reads from the directory of the table's file or
-    /// database. A database's table attaches its own database beside the
-    /// workspace's, so a name reaches its other relations.
+    /// A relative path reads from the workspace root. A database's table
+    /// attaches its own database beside the workspace's, so a name reaches its
+    /// other relations.
     fn sources(&self, source: &TableSource) -> Sources {
         let file = source
             .buffer()
             .and_then(|buffer| self.buffers.path_for(buffer));
-        let dir = match source {
-            TableSource::File { .. } => file,
-            TableSource::Database { path, .. } => Some(path.as_path()),
-        }
-        .and_then(Path::parent)
-        .map_or_else(|| self.root.to_path_buf(), Path::to_path_buf);
         let buffers = self
             .buffers
             .open_paths()
@@ -3890,7 +3881,6 @@ impl RunContext<'_> {
 
         Sources {
             root: self.root.to_path_buf(),
-            dir,
             own: file.map(Path::to_path_buf),
             buffers,
             files: self.files.cloned(),
@@ -4124,8 +4114,8 @@ impl SourceCatalog for TableCatalog {
         self.implied.clone()
     }
 
-    /// Reads a file by its path, relative to the table's own file, or a source
-    /// by its name.
+    /// Reads a file by its path, relative to the workspace root, or a source by
+    /// its name.
     ///
     /// A bare name reads an open buffer of a data file of its stem, else a
     /// table or view of an attached database, else a workspace data file of
@@ -4139,7 +4129,7 @@ impl SourceCatalog for TableCatalog {
         options: &[SourceOption],
     ) -> Result<Arc<dyn Relation>, SourceError> {
         let path = match source {
-            SourceName::File(path) => self.sources.dir.join(path),
+            SourceName::File(path) => self.sources.root.join(path),
             SourceName::Name([name]) => match self.sources.one(self.sources.open_named(name))? {
                 Some(path) => path,
                 None => match self.relation(None, name, options)? {
@@ -5752,7 +5742,6 @@ mod tests {
     fn sources() -> Sources {
         Sources {
             root: PathBuf::new(),
-            dir: PathBuf::new(),
             own: None,
             buffers: Vec::new(),
             files: None,
@@ -6291,7 +6280,6 @@ mod tests {
             own: None,
             sources: Sources {
                 root: PathBuf::from("/w"),
-                dir: PathBuf::from("/w"),
                 buffers: vec![
                     (PathBuf::from("/w/bad.json"), Rope::from("[{]")),
                     (PathBuf::from("/w/word.json"), Rope::from("[tru]")),
@@ -6322,6 +6310,42 @@ mod tests {
         );
     }
 
+    /// An absolute path reads as it is written, and any other from the
+    /// workspace root, also where a file of that path stands beside the table's
+    /// own file.
+    #[test]
+    fn a_relative_path_reads_from_the_workspace_root() {
+        let catalog = TableCatalog {
+            implied: None,
+            own: None,
+            sources: Sources {
+                root: PathBuf::from("/w"),
+                own: Some(PathBuf::from("/w/sub/sales.csv")),
+                buffers: vec![
+                    (PathBuf::from("/w/reps.csv"), Rope::from("id\n1\n")),
+                    (PathBuf::from("/w/sub/reps.csv"), Rope::from("id\n1\n2\n")),
+                ],
+                ..sources()
+            },
+            docs: RefCell::default(),
+            attached: RefCell::default(),
+        };
+        let rows = |path| {
+            catalog
+                .resolve(SourceName::File(path), &[])
+                .map(|relation| relation.scan().count())
+        };
+
+        assert_eq!(
+            [
+                rows("reps.csv"),
+                rows("sub/reps.csv"),
+                rows("/w/sub/reps.csv")
+            ],
+            [Ok(1), Ok(2), Ok(2)],
+        );
+    }
+
     /// A CSV source with no `delimiter` reads by the one its lines agree on,
     /// and one given `delimiter:","` reads by the comma. One run reads the
     /// file both ways, and neither read stands in for the other.
@@ -6332,7 +6356,6 @@ mod tests {
             own: None,
             sources: Sources {
                 root: PathBuf::from("/w"),
-                dir: PathBuf::from("/w"),
                 buffers: vec![(PathBuf::from("/w/semi.csv"), Rope::from("id;name\n1;a\n"))],
                 ..sources()
             },
@@ -6366,7 +6389,7 @@ mod tests {
             implied: None,
             own: Some(Arc::clone(&own)),
             sources: Sources {
-                dir: PathBuf::from("/w"),
+                root: PathBuf::from("/w"),
                 own: Some(PathBuf::from("/w/sales.csv")),
                 buffers: vec![(PathBuf::from("/w/sales.csv"), Rope::from(SALES))],
                 ..sources()
