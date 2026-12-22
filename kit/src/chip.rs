@@ -242,9 +242,24 @@ fn path_text(expr: &Expr) -> Option<String> {
     }
 }
 
-/// Whether `expr` is a literal.
+/// Whether `expr` writes a value out in full, in any form that
+/// [`crate::edit::literal`] gives one.
 fn is_literal(expr: &Expr) -> bool {
-    matches!(expr.kind, ExprKind::Lit(_))
+    match &expr.kind {
+        ExprKind::Lit(_) => true,
+        ExprKind::Paren(expr)
+        | ExprKind::Unary {
+            op: UnaryOp::Neg,
+            expr,
+        } => is_literal(expr),
+        ExprKind::List(elements) => elements.iter().all(is_literal),
+        ExprKind::Record(items) => items.iter().all(|item| is_literal(&item.value)),
+        ExprKind::Call { func, args } => match args.as_slice() {
+            [_type_name, value] if is_named(func, "as") => is_literal(value),
+            args => is_named(func, "tag") && args.iter().all(is_literal),
+        },
+        _ => false,
+    }
 }
 
 /// Whether `path` is the one plain name `name`.
@@ -430,6 +445,38 @@ mod tests {
         .map(|(label, column)| (label.to_string(), column.map(str::to_string)));
 
         assert_eq!(read, expected);
+    }
+
+    /// A condition has a column when it compares with a value that takes a
+    /// sign, brackets, a `tag`, or a cast to write. A field anywhere inside the
+    /// value leaves the condition with none, as a call of any other function
+    /// does.
+    #[test]
+    fn a_written_out_value_is_a_literal() {
+        let columns = |text| -> Vec<Option<String>> {
+            chips_of(text).into_iter().map(|chip| chip.column).collect()
+        };
+
+        assert_eq!(
+            [
+                columns(
+                    "filter a == -3 && b == as decimal \"5\" && has c (-3) && d == [1, -2] \
+                     && e == {x = 1, y = 2} && f == tag \"Tucked\" && g == tag \"Drop\" [14, 32] \
+                     && h == tag \"Some\" (tag \"P\" {x = as float \"-inf\"})",
+                ),
+                columns(
+                    "filter a == -x && b == as decimal x && has c (x) && d == [1, x] \
+                     && e == {x = 1, y = x} && f == tag \"Some\" (x) && g == tag \"Drop\" [14, x] \
+                     && h == text.lower \"A\"",
+                ),
+            ],
+            [
+                ["a", "b", "c", "d", "e", "f", "g", "h"]
+                    .map(|name| Some(name.to_string()))
+                    .to_vec(),
+                vec![None; 8],
+            ],
+        );
     }
 
     /// A chip's column has the column's own name however the query spells the

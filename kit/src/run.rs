@@ -2005,6 +2005,45 @@ mod tests {
         }
     }
 
+    /// The filter the editor writes for a tagged value calls the `tag` that
+    /// builds it, and the one for a NaN or an infinity casts its name, so each
+    /// keeps the value's own row and no other.
+    #[test]
+    fn a_written_filter_keeps_a_tagged_or_unbounded_value() {
+        let cells = [
+            ("Tucked", "tag \"Tucked\""),
+            ("W(\"q\")", "tag \"W\" [\"q\"]"),
+            ("Some(-1)", "tag \"Some\" (-1)"),
+            (
+                "Some(Drop(-1, 2.5))",
+                "tag \"Some\" (tag \"Drop\" [-1, 2.5])",
+            ),
+            ("P(a: U)", "tag \"P\" {a = tag \"U\"}"),
+            ("[U, Some(U)]", "[tag \"U\", tag \"Some\" (tag \"U\")]"),
+            ("NaN", "as float \"NaN\""),
+            ("inf", "as float \"inf\""),
+            ("-inf", "as float \"-inf\""),
+        ];
+        let records = cells.map(|(cell, _)| format!("(s: {cell})")).join(", ");
+        let doc = ron::read("t.ron", Arc::from(format!("T(rows: [{records}])")));
+        let (rows, _) = ran("at rows", Arc::clone(&doc));
+        let found: Vec<(String, Vec<String>)> = rows
+            .iter()
+            .map(|row| {
+                let step = edit::filter_step("s", false, row.value.field("s").as_ref());
+                let (kept, _) = ran(&format!("at rows\n{step}"), Arc::clone(&doc));
+                (step, shown(&kept))
+            })
+            .collect();
+        let expected: Vec<(String, Vec<String>)> = cells
+            .iter()
+            .zip(shown(&rows))
+            .map(|((_, literal), row)| (format!("filter s == {literal}"), vec![row]))
+            .collect();
+
+        assert_eq!(found, expected);
+    }
+
     #[test]
     fn a_filter_keeps_only_true() {
         let flags = json_doc(

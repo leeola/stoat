@@ -67,14 +67,18 @@ pub fn add_step(text: &str, query: &Query, step: &str) -> TextEdit {
 /// A computed int writes bare, a float with an exponent or the suffix `f`, and
 /// a decimal with its decimal point, so each reads back as its own kind. A
 /// whole decimal whose digits leave no room for the point writes as a cast,
-/// `as decimal "..."`. The smallest int writes as a decimal, since Kit reads
-/// its `-` apart and the digits alone fit no int. A NaN and an infinity have no
-/// literal, and each writes a word that Kit reads as a field.
+/// `as decimal "..."`. A NaN and an infinity have no digits, so each writes as a
+/// cast of its name, such as `as float "inf"`. The smallest int writes as a
+/// decimal, since Kit reads its `-` apart and the digits alone fit no int.
 ///
 /// A string writes in double quotes with its escapes, a duration bare, such as
-/// `10seconds`, and any other temporal behind `@`. A list, a record, and a
-/// tagged value write their elements the same way. A tagged value writes its
-/// tag before its payload, which no Kit literal reads back.
+/// `10seconds`, and any other temporal behind `@`. A list and a record write
+/// their elements the same way. A tagged value writes the call that builds it,
+/// so `Drop(14, 32)` in a RON file writes `tag "Drop" [14, 32]`.
+///
+/// Kit has no spelling for a date or a timestamp outside the years 0 to 9999,
+/// which only a database holds, nor for a key with a backtick in it. The text
+/// for either does not read back.
 pub fn literal(value: &Value) -> String {
     if let Some(node) = value.origin()
         && node.kind().is_number()
@@ -100,7 +104,7 @@ pub fn literal(value: &Value) -> String {
         };
     }
     match value.kind() {
-        Kind::List => list(&value.children(), ('[', ']')),
+        Kind::List => list(&value.children()),
         Kind::Record => record(&value.entries()),
         _ => tagged(value),
     }
@@ -381,9 +385,13 @@ pub(crate) fn insert(at: usize, text: String) -> TextEdit {
 }
 
 /// The shortest digits that read back as `value`, with an `f` where they would
-/// read as a decimal.
+/// read as a decimal. A NaN or an infinity has no digits, so it writes as a cast
+/// of its name.
 fn float(value: f64) -> String {
     let digits = format!("{value:?}");
+    if !value.is_finite() {
+        return format!("as float \"{digits}\"");
+    }
     match digits.contains('.') && !digits.contains('e') {
         true => digits + "f",
         false => digits,
@@ -405,10 +413,10 @@ fn reads(text: &str) -> bool {
     parser::parse_expr(text).diagnostics.is_empty()
 }
 
-/// The literal of `elements` between `open` and `close`, a comma apart.
-fn list(elements: &[Value], (open, close): (char, char)) -> String {
+/// The literal of a list of `elements`.
+fn list(elements: &[Value]) -> String {
     let inner: Vec<String> = elements.iter().map(literal).collect();
-    format!("{open}{}{close}", inner.join(", "))
+    format!("[{}]", inner.join(", "))
 }
 
 /// The literal of a record of `entries`, each key in backticks when it is no
@@ -424,17 +432,20 @@ fn record(entries: &[(Arc<str>, Value)]) -> String {
     format!("{{{}}}", inner.join(", "))
 }
 
-/// A tagged value's tag, then its payload: a list as `(a, b)`, a record as
-/// ` {..}`, and any other value in parentheses.
+/// The call of `tag` that builds a tagged value.
+///
+/// A payload other than a list or a record stands in parentheses, since a call
+/// takes no argument that starts with a `-` and reads each word of a cast or of
+/// a nested `tag` as an argument of its own.
 fn tagged(value: &Value) -> String {
-    let tag = value.tag().unwrap_or_default();
+    let tag = Lit::Str(value.tag().unwrap_or_default().to_string());
     let Some(payload) = value.payload() else {
-        return tag.to_string();
+        return format!("tag {tag}");
     };
+    let argument = literal(&payload);
     match payload.kind() {
-        Kind::List => format!("{tag}{}", list(&payload.children(), ('(', ')'))),
-        Kind::Record => format!("{tag} {}", record(&payload.entries())),
-        _ => format!("{tag}({})", literal(&payload)),
+        Kind::List | Kind::Record => format!("tag {tag} {argument}"),
+        _ => format!("tag {tag} ({argument})"),
     }
 }
 
@@ -615,7 +626,7 @@ mod tests {
     fn a_float_takes_an_f_where_it_would_read_as_a_decimal() {
         assert_eq!(
             [-0.5, 1.5e300, 1e16, f64::INFINITY].map(|float| literal(&Value::Float(float))),
-            ["-0.5f", "1.5e300", "1e16", "inf"],
+            ["-0.5f", "1.5e300", "1e16", "as float \"inf\""],
         );
     }
 

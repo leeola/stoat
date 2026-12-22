@@ -1215,10 +1215,9 @@ impl ValueMenu {
     /// The menu of `node`, or `None` for a node no record holds, such as a
     /// record itself or the root above the records.
     ///
-    /// A scalar lists every row. Any other value lists only
-    /// [`ValueEntry::Select`] and [`ValueEntry::CopyPath`]. A list and a record
-    /// make no useful filter or sort key, and a tagged value's text is no Kit
-    /// literal a query reads back.
+    /// A scalar lists every row. The filters and the sort take scalars alone,
+    /// so any other value lists only [`ValueEntry::Select`] and
+    /// [`ValueEntry::CopyPath`].
     pub fn of(node: &NodeRef) -> Option<Self> {
         let path = node.record_path()?;
         let literal = node

@@ -25,10 +25,9 @@ use crate::{
 /// whole record as its one key. Any other step has no key, so its text is the
 /// query before it. A `step` past the last one gives `query` unchanged.
 ///
-/// Two kinds of key do not lead back. A value whose [`edit::literal`] does not
-/// read back, such as a tagged value or a NaN, gives a filter that tests
-/// something else or does not plan. An expression that is missing gives one
-/// that does not plan, since `missing` reads only a path.
+/// Two kinds of key do not lead back. One is a value that [`edit::literal`] has
+/// no spelling for. The other is an expression that is missing, whose filter
+/// does not plan, since `missing` reads only a path.
 pub fn back(query: &str, step: usize, keys: &[Option<Value>]) -> String {
     let parsed = parser::parse(query).node;
     let Some(step) = parsed.steps.get(step) else {

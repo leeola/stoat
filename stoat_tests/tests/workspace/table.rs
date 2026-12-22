@@ -7256,6 +7256,30 @@ fn f_filters_to_the_cell_and_shift_f_filters_it_out() {
     );
 }
 
+/// A filter on an enum cell of a RON file compares with the whole variant, so
+/// the cell's record keeps its row, and `x` takes the filter off the column.
+#[test]
+fn f_on_an_enum_cell_keeps_its_row() {
+    let mut h = shown_table("panel.ron", "Panel(radius: 2, shadow: Tucked)\n", 24);
+    h.type_keys("t");
+    cursor_on(&mut h, 0, "shadow");
+    let seen = ["f", "x"].map(|key| {
+        write(&mut h, key);
+        (query_text(&h), cells(&h, "shadow"))
+    });
+
+    assert_eq!(
+        seen,
+        [
+            (
+                "filter shadow == tag \"Tucked\"".to_string(),
+                "Tucked".to_string()
+            ),
+            (String::new(), "Tucked".to_string()),
+        ],
+    );
+}
+
 /// A second filter lands as a step of its own, and `x` takes out the last
 /// chip on the cursor's column, or says the column has none.
 #[test]
