@@ -1110,6 +1110,7 @@ mod tests {
     use rust_decimal::Decimal;
     use std::{collections::HashSet, iter, sync::Arc};
     use stoat_kit::{
+        diag::{Code, Diagnostic},
         doc::{Doc, Form, NodeRef, problem::ProblemKind, token::TokenKind},
         edit::{self, TextEdit},
         plan,
@@ -1202,19 +1203,25 @@ x: 1
         edited
     }
 
-    /// `text` once `query`, which ends in `set`, has written into it. It must
-    /// read with no problem.
-    fn set_over(text: &str, query: &str) -> String {
+    /// `text` once `query`, which ends in `set`, has written into it, or why it
+    /// is refused. The text must read with no problem.
+    fn try_set(text: &str, query: &str) -> Result<String, Diagnostic> {
         let plan =
             plan::plan(&parser::parse(query).node, &Own(doc(text))).expect("the query plans");
-        let Some(Event::Done(summary)) = run::run(&plan).last() else {
-            panic!("{query:?} ends without Done");
+        let write = match run::run(&plan).last() {
+            Some(Event::Done(summary)) => summary.write.expect("the query ends in set"),
+            Some(Event::Error(refusal)) => return Err(refusal),
+            _ => panic!("{query:?} ends without Done"),
         };
-        let write = summary.write.expect("the query ends in set");
         let edited = applied(text, &write.text_edits());
 
         assert_eq!(doc(&edited).problems(), [], "{edited:?} should read");
-        edited
+        Ok(edited)
+    }
+
+    /// The text [`try_set`] answers for a `set` that nothing refuses.
+    fn set_over(text: &str, query: &str) -> String {
+        try_set(text, query).expect("the set writes")
     }
 
     /// The tokens of `doc` in text order, each by its kind and its text.
@@ -2260,6 +2267,46 @@ x: 1
         assert_eq!(
             forms.map(|a| set_over(&file("3", a), "set {c = a}")),
             forms.map(|a| file(r#"{"p": 1, "q": 2}"#, a)),
+        );
+    }
+
+    /// A `set` that takes an anchor out of the file is refused where an alias it
+    /// leaves in place reads that anchor. A value that changes keeps an anchor of
+    /// its own, also where the anchor is all the text it has.
+    #[test]
+    fn a_set_leaves_each_alias_its_anchor() {
+        let refused = [
+            "b: 0\nc: [&y 1, 2]\nd: *y\n",
+            "b: &y 0\nc: [&y 1]\nd: *y\n",
+            "b: 0\nc: {m: &y {k: 1}}\nd: {<<: *y}\n",
+            "b: 0\nc:\n  &y k: 1\nd: *y\n",
+        ];
+        assert_eq!(
+            refused.map(|text| try_set(text, "set {c = 5, b = 6}")
+                .map_err(|refusal| (refusal.code, refusal.message))),
+            refused.map(|_| Err((
+                Code::Alias,
+                "`*y` reads an anchor in a value that this `set` replaces".to_string()
+            ))),
+        );
+
+        let written = [
+            ("y: &y 0\nc: [&z 1]\nd: *y\n", "y: &y 0\nc: 5\nd: *y\n"),
+            ("y: &y 0\nd: *y\nc: [&y 1]\n", "y: &y 0\nd: *y\nc: 5\n"),
+            ("c: [&y 1]\nx: &y 0\nd: *y\n", "c: 5\nx: &y 0\nd: *y\n"),
+            ("c: [&y 1, *y]\nd: 1\n", "c: 5\nd: 1\n"),
+            ("c: &y 1\nd: *y\n", "c: &y 5\nd: *y\n"),
+            ("c: &y # n\nd: *y\n", "c: &y 5 # n\nd: *y\n"),
+            ("c:\n  &y !t\nd: *y\n", "c: &y 5\nd: *y\n"),
+            ("{c: !t &y, d: *y}\n", "{c: &y 5, d: *y}\n"),
+        ];
+        assert_eq!(
+            written.map(|(text, _)| set_over(text, "set {c = 5}")),
+            written.map(|(_, edited)| edited.to_string()),
+        );
+        assert_eq!(
+            set_over("c: [&y 1]\nd: [*y]\n", "set {c = 5, d = 6}"),
+            "c: 5\nd: 6\n",
         );
     }
 

@@ -61,7 +61,8 @@ pub enum Code {
     /// `E-insert-filter`: an `insert` directly follows a `filter` at the same
     /// level.
     InsertFilter,
-    /// `E-alias`: a write goes through a YAML alias.
+    /// `E-alias`: a write goes through a YAML alias, or takes away an anchor
+    /// that one reads.
     Alias,
     /// `E-readonly-source`: the target cannot be written, such as a compressed
     /// file, a view, a query result, or an adapter that is not writable.

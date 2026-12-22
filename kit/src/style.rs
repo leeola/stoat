@@ -15,7 +15,7 @@
 //! space between tokens.
 
 use crate::{
-    doc::{Doc, Format, NodeRef, json},
+    doc::{Doc, Format, NodeRef, json, token::TokenKind},
     edit::{self, TextEdit},
     shape,
     value::{Kind, Value},
@@ -120,6 +120,10 @@ impl<'a> Neighbor<'a> {
 /// comment, an anchor or a tag between the two keeps `text` on the value's line.
 /// There it goes in two columns deeper in place of a list in the key's column.
 ///
+/// A YAML value can have no text but an anchor, as in `b: &x`. The anchor stays
+/// and `text` goes in behind it, so an alias of the anchor reads `text`. A tag
+/// beside the anchor does not stay.
+///
 /// The edits are in text order and do not overlap, and the last one covers the
 /// value's own text. Answers `None` for a value with no text in a YAML file that
 /// follows no `:` or `-`, as after a key that a `?` opens on a line of its own.
@@ -135,12 +139,32 @@ pub fn replace_value(node: &NodeRef, text: &str) -> Option<Vec<TextEdit>> {
         },
         None => value_lead(node)?,
     };
+    let anchor = lone_anchor(node)
+        .map(|name| format!("&{name} "))
+        .unwrap_or_default();
 
     edits.push(TextEdit {
         range: node.span(),
-        text: format!("{lead}{text}"),
+        text: format!("{lead}{anchor}{text}"),
     });
     Some(edits)
+}
+
+/// The name of the anchor in the text of `node`, a YAML value that has no other
+/// text but perhaps a tag.
+fn lone_anchor(node: &NodeRef) -> Option<&str> {
+    if node.kind() != Kind::Null {
+        return None;
+    }
+
+    let doc = node.doc();
+    let mut marks = doc
+        .tokens_in(node.span())
+        .iter()
+        .filter(|token| token.kind == TokenKind::TypeName)
+        .map(|token| &doc.text()[token.span()]);
+    marks.find(|mark| *mark == "&")?;
+    marks.next()
 }
 
 /// The blank space between a YAML key's colon and its value `node`, when it
