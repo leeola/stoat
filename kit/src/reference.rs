@@ -56,6 +56,15 @@ const MANY: OptionDoc = OptionDoc {
     summary: "states that a change to more than one record is intended",
 };
 
+/// The option of the steps that change the records they match, which states how
+/// many records that is.
+const EXPECT: OptionDoc = OptionDoc {
+    name: "expect",
+    usage: "expect:412",
+    values: &[],
+    summary: "requires the selection to hold exactly that many records",
+};
+
 /// The option of `insert` that places its records among the ones already there.
 const AT: OptionDoc = OptionDoc {
     name: "at",
@@ -176,25 +185,25 @@ pub const STEPS: &[StepDoc] = &[
         keyword: "set",
         usage: "set {p = expr}",
         summary: "writes the value, creating missing parent records",
-        options: &[MANY],
+        options: &[MANY, EXPECT],
     },
     StepDoc {
         keyword: "unset",
         usage: "unset {p}",
         summary: "removes the key",
-        options: &[MANY],
+        options: &[MANY, EXPECT],
     },
     StepDoc {
         keyword: "rename",
         usage: "rename {new = old}",
         summary: "moves the value to a new name",
-        options: &[MANY],
+        options: &[MANY, EXPECT],
     },
     StepDoc {
         keyword: "delete",
         usage: "delete",
         summary: "removes each selected record from its parent",
-        options: &[MANY],
+        options: &[MANY, EXPECT],
     },
     StepDoc {
         keyword: "insert",

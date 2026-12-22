@@ -10,7 +10,7 @@ use crate::{
     diag::{Code, Diagnostic, Severity},
     doc::json::MAX_DEPTH,
     edit::TextEdit,
-    eval, run, shape,
+    eval, reference, run, shape,
     source::{Catalog, Relation, SourceError, SourceName, SourceOption},
     span::Span,
     syntax::ast::{
@@ -246,9 +246,12 @@ pub enum Op {
     ///
     /// A run applies nothing. It ends with the edits that would write the
     /// values into the source's text. `many` allows more than one record.
+    /// `expect` is the count of records the selection must hold, which also
+    /// allows more than one.
     Set {
         fields: Vec<SetField>,
         many: bool,
+        expect: Option<u64>,
     },
     /// Hands the rows that reach it to `sink`, which a run never writes.
     ///
@@ -651,6 +654,8 @@ struct OneMatch {
 struct MutationOptions {
     /// Whether the step may change more than one record.
     many: bool,
+    /// The count of records the step has to match, if it states one.
+    expect: Option<u64>,
 }
 
 /// How a built-in takes its arguments.
@@ -1215,14 +1220,14 @@ impl Lowerer<'_> {
         Op::Into { sink, mode }
     }
 
-    /// Lowers a `set` to its fields and its `many:` option, reporting any
-    /// other option and any field that is not a path of plain keys, such as
-    /// one that reads through `@parent`.
+    /// Lowers a `set` to its fields and its `many:` and `expect:` options,
+    /// reporting any other option and any field that is not a path of plain
+    /// keys, such as one that reads through `@parent`.
     ///
     /// After a join a field's path starts at a side's name. The left side is
     /// the record the row came from, so its name is no key of the path.
     fn set(&mut self, items: &[Item], options: &[Opt], span: Span) -> Op {
-        let MutationOptions { many } = self.mutation_options("set", options, span);
+        let MutationOptions { many, expect } = self.mutation_options("set", options, span);
 
         let mut fields = Vec::with_capacity(items.len());
         for item in items {
@@ -1266,7 +1271,11 @@ impl Lowerer<'_> {
             }
             fields.push(SetField { path, text, expr });
         }
-        Op::Set { fields, many }
+        Op::Set {
+            fields,
+            many,
+            expect,
+        }
     }
 
     /// What the options of the mutation step `keyword` ask for, reporting any
@@ -1275,6 +1284,7 @@ impl Lowerer<'_> {
     /// An `upsert` with no `key:` is reported at the step's `span`.
     fn mutation_options(&mut self, keyword: &str, options: &[Opt], span: Span) -> MutationOptions {
         let mut many = false;
+        let mut expect = None;
         for option in options {
             let value = &option.value;
             let refusal = match (keyword, option.name.name.as_str()) {
@@ -1284,6 +1294,13 @@ impl Lowerer<'_> {
                         continue;
                     },
                     _ => "`many` takes `true` or `false`".to_string(),
+                },
+                ("set" | "unset" | "rename" | "delete", "expect") => match value.kind {
+                    ExprKind::Lit(Lit::Int(count @ 0..)) => {
+                        expect = Some(count.unsigned_abs());
+                        continue;
+                    },
+                    _ => "`expect` takes a count of records, such as `expect:412`".to_string(),
                 },
                 ("insert", "at") => match value.kind {
                     ExprKind::Lit(Lit::Int(0..)) => continue,
@@ -1309,7 +1326,7 @@ impl Lowerer<'_> {
                 "`upsert` needs `key:`, the field that matches an incoming record to a stored one",
             );
         }
-        MutationOptions { many }
+        MutationOptions { many, expect }
     }
 
     /// The path under the left side's name that `path` stands for in a `set`
@@ -2183,9 +2200,8 @@ fn column_paths(fields: &[Field]) -> Vec<Vec<Arc<str>>> {
 /// mutation when such a step of `nested` regrouped the rows. An `insert` right
 /// after a `filter` is `E-insert-filter`, since the filter would do nothing.
 ///
-/// A `many` after the first mutation step is `E-arg`, since the one on that step
-/// covers the whole chain. An `upsert` takes no `many`, so it is never the step
-/// that holds it.
+/// A `many` or an `expect` goes on the first mutation step that takes it, since
+/// it covers the whole chain. One on a later step is `E-arg`.
 ///
 /// A `set`, `unset`, or `rename` of a field an earlier `derive` made, one of
 /// `nested` included, is `E-derived`, also through the source's alias, as in
@@ -2202,8 +2218,6 @@ fn check_order(
     diagnostics: &mut Vec<Diagnostic>,
 ) -> HashSet<Vec<Arc<str>>> {
     let mut writer: Option<&str> = None;
-    // The first mutation step that takes `many`.
-    let mut first: Option<&str> = None;
     let mut sunk = false;
     let mut regrouped = nested
         .and_then(Plan::regrouping)
@@ -2219,7 +2233,7 @@ fn check_order(
     let mut derived = nested.map_or_else(HashSet::new, |nested| nested.derived.clone());
     let mut previous: Option<&StepKind> = None;
 
-    for step in &query.steps {
+    for (index, step) in query.steps.iter().enumerate() {
         let keyword = step.kind.keyword().unwrap_or_default();
         let mut refuse = |code: Code, message: String| {
             diagnostics.push(Diagnostic::new(code, step.span, message));
@@ -2270,12 +2284,7 @@ fn check_order(
                     refuse(Code::Derived, reason);
                 }
             }
-            if !matches!(step.kind, StepKind::Upsert(_)) {
-                if let Some(first) = first {
-                    diagnostics.extend(later_many(step, first));
-                }
-                first = first.or(Some(keyword));
-            }
+            diagnostics.extend(later_options(&query.steps[..index], step));
             writer = Some(keyword);
         }
 
@@ -2321,22 +2330,28 @@ fn check_order(
     derived
 }
 
-/// A refusal of each `many` option of `step`, a mutation that comes after the
-/// step `first`, where the option goes.
-fn later_many(step: &Step, first: &str) -> impl Iterator<Item = Diagnostic> {
-    step.options
-        .iter()
-        .filter(|option| option.name.name == "many")
-        .map(move |option| {
-            Diagnostic::new(
-                Code::Arg,
-                option.span,
-                format!(
-                    "`many` goes on the first mutation step, `{first}`, and covers the steps \
-                     after it"
-                ),
-            )
-        })
+/// A refusal of each `many` and `expect` of `step` that a step `before` it takes
+/// too, since the option goes on the first step that takes it.
+fn later_options(before: &[Step], step: &Step) -> impl Iterator<Item = Diagnostic> {
+    step.options.iter().filter_map(move |option| {
+        let name = option.name.name.as_str();
+        if !matches!(name, "many" | "expect") || !takes(step, name) {
+            return None;
+        }
+
+        let first = before.iter().find(|earlier| takes(earlier, name))?;
+        let message = format!(
+            "`{name}` goes on the first mutation step, `{}`, and covers the steps after it",
+            first.kind.keyword()?
+        );
+        Some(Diagnostic::new(Code::Arg, option.span, message))
+    })
+}
+
+/// Whether `step` takes the option `name`.
+fn takes(step: &Step, name: &str) -> bool {
+    let row = step.kind.keyword().and_then(reference::step);
+    row.is_some_and(|row| row.options.iter().any(|option| option.name == name))
 }
 
 fn is_read(kind: &StepKind) -> bool {
@@ -4060,7 +4075,7 @@ mod tests {
     fn set_takes_many_and_field_paths() {
         let path = "E-arg: `set` writes a field path, such as `set {status = \"paid\"}`";
         let lowered = |text: &str| match ops(text).as_slice() {
-            [.., Op::Set { fields, many }] => (
+            [.., Op::Set { fields, many, .. }] => (
                 fields
                     .iter()
                     .map(|field| (field.path.join("."), field.text.to_string()))
@@ -4245,6 +4260,8 @@ mod tests {
                 "upsert key:order_id merge:shallow {order_id = 1}",
                 "upsert key:\"order id\" {a = 1}",
                 "upsert many:true merge:\"deep\" {a = 1}",
+                "delete expect:\"x\"",
+                "delete expect:0",
             ]
             .map(refusals),
             [
@@ -4266,6 +4283,8 @@ mod tests {
                     "E-arg: `merge` takes `shallow` or `deep`",
                     no_key,
                 ],
+                vec!["E-arg: `expect` takes a count of records, such as `expect:412`"],
+                vec![],
             ],
         );
         assert_eq!(
@@ -4286,15 +4305,15 @@ mod tests {
         );
     }
 
-    /// `many:true` on the first mutation step covers the steps after it, so none
-    /// of them holds a `many` of its own. An `upsert` takes no `many`, which
-    /// leaves the option to the step after it.
+    /// `many` and `expect` on the first mutation step cover the steps after it,
+    /// so none of them holds one of its own. A step that does not take the
+    /// option leaves it to the step after it.
     #[test]
-    fn many_belongs_on_the_first_mutation_step() {
-        let later = |first| {
+    fn many_and_expect_belong_on_the_first_mutation_step() {
+        let later = |option, first| {
             format!(
-                "E-arg: `many` goes on the first mutation step, `{first}`, and covers the steps \
-                 after it"
+                "E-arg: `{option}` goes on the first mutation step, `{first}`, and covers the \
+                 steps after it"
             )
         };
 
@@ -4305,18 +4324,24 @@ mod tests {
                 "insert {a = 1}\nunset {b}\ndelete many:false",
                 "upsert key:id {a = 1}\nset many:true {b = 1}",
                 "set {a = 1}\nupsert key:id many:true {b = 1}",
-                "set {a = 1}\ninsert at:0 {b = 1}",
+                "insert {a = 1}\ninsert at:0 {b = 1}",
+                "set {a = 1}\ndelete expect:2",
+                "set expect:2 {a = 1}\ndelete many:true",
+                "upsert key:id {a = 1}\ninsert {b = 1}\nset expect:2 {c = 1}",
             ]
             .map(refusals),
             [
-                vec![later("set")],
+                vec![later("many", "set")],
                 vec![],
-                vec![later("insert")],
+                vec![later("many", "insert")],
                 vec![],
                 vec!["E-arg: `upsert` takes no option `many`".to_string()],
                 vec![],
+                vec![later("expect", "set")],
+                vec![later("many", "set")],
+                vec![],
             ],
-            "a later many should be refused"
+            "a later many or expect should be refused"
         );
         assert_eq!(
             planned("set {a = 1}\nunset many:true {b}", &shelf())

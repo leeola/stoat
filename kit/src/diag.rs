@@ -32,6 +32,9 @@ pub enum Code {
     /// `E-multi`: the first mutation step matches more than one record without
     /// `many:true`, which covers the steps after it.
     Multi,
+    /// `E-expect`: the selection of a mutation step with `expect:N` does not
+    /// hold N records.
+    Expect,
     /// `E-stale`: the source changed between the preview and the apply.
     Stale,
     /// `E-conflict`: two writes hit one path, or a write lands under a deleted
@@ -119,6 +122,7 @@ impl Code {
             Code::Source => "E-source",
             Code::Unsupported => "E-unsupported",
             Code::Multi => "E-multi",
+            Code::Expect => "E-expect",
             Code::Stale => "E-stale",
             Code::Conflict => "E-conflict",
             Code::Provenance => "E-provenance",

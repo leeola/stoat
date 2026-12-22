@@ -253,20 +253,36 @@ impl Iterator for Run<'_> {
                 rows,
                 fields,
                 many,
+                expect,
                 step,
             } => {
                 let rows: Vec<Row> = rows.collect();
                 if let Some(fault) = self.fault.take() {
                     return Some(Event::Error(fault));
                 }
-                if rows.len() > 1 && !many {
+
+                let matched = rows.len() as u64;
+                if let Some(count) = expect
+                    && matched != count
+                {
+                    return Some(Event::Error(Diagnostic::new(
+                        Code::Expect,
+                        step,
+                        format!(
+                            "{} matched, not the {} that expect:{count} requires",
+                            shape::thousands(matched),
+                            shape::thousands(count)
+                        ),
+                    )));
+                }
+                if matched > 1 && !many && expect.is_none() {
                     return Some(Event::Error(
                         Diagnostic::new(
                             Code::Multi,
                             step,
                             format!(
                                 "{} records match \u{b7} narrow the filter or add many:true",
-                                shape::thousands(rows.len() as u64)
+                                shape::thousands(matched)
                             ),
                         )
                         .with_fix("add many:true", Some(edit::many_after(step, "set"))),
@@ -298,6 +314,7 @@ enum Stream<'a> {
         rows: Rows<'a>,
         fields: &'a [SetField],
         many: bool,
+        expect: Option<u64>,
         step: Span,
     },
     Ended,
@@ -540,9 +557,11 @@ impl JoinState<'_> {
 /// A query that ends in `set` reads every row before it sends one, and its
 /// [`Summary::write`] holds the edits that would write the values into the
 /// source's text. More than one row without `many:true` ends the run with
-/// an [`Event::Error`] of [`Code::Multi`] in place of the rows, and a write
-/// the engine refuses ends it with an error of its own. A `set` anywhere but
-/// the query's last step is a step the engine cannot run.
+/// an [`Event::Error`] of [`Code::Multi`] in place of the rows. With `expect:N`
+/// any count other than N ends it with [`Code::Expect`] instead, and N rows
+/// need no `many:true`. A write the engine refuses ends the run with an error
+/// of its own. A `set` anywhere but the query's last step is a step the engine
+/// cannot run.
 pub fn run(plan: &Plan) -> Run<'_> {
     let scanned = Rc::new(Cell::new(0));
     let notes = Rc::new(RefCell::new(Vec::new()));
@@ -554,7 +573,12 @@ pub fn run(plan: &Plan) -> Run<'_> {
             None,
             Some((
                 PlanStep {
-                    op: Op::Set { fields, many },
+                    op:
+                        Op::Set {
+                            fields,
+                            many,
+                            expect,
+                        },
                     span,
                 },
                 before,
@@ -570,6 +594,7 @@ pub fn run(plan: &Plan) -> Run<'_> {
             ),
             fields,
             many: *many,
+            expect: *expect,
             step: *span,
         },
         (None, _) => Stream::Flowing(pipeline(
@@ -3727,6 +3752,7 @@ mod tests {
             "derive {q = p - 1e0}\nfilter p < 2e0",
             "group {p} (derive {q = p / 2e0})",
             "set many:true {p = p + 1e0}",
+            "filter p + 1e0 > 2\nset expect:9 {p = 1}",
         ] {
             let step = text
                 .lines()
@@ -3807,6 +3833,41 @@ mod tests {
         assert_eq!(
             fixed, "filter status == \"paid\"\nset many:true {status = \"shipped\"}",
             "the multi fix should add many:true after set"
+        );
+    }
+
+    /// A count other than the one `expect` requires writes nothing, zero
+    /// included. The count it requires writes with no `many:true`.
+    #[test]
+    fn expect_requires_its_count_of_records() {
+        let text = |count: usize| {
+            format!("filter status == \"paid\"\nset expect:{count} {{status = \"shipped\"}}")
+        };
+
+        assert_eq!(
+            refused(&text(3), json_doc(ORDERS)),
+            Diagnostic::new(
+                Code::Expect,
+                last_line(&text(3)),
+                "2 matched, not the 3 that expect:3 requires",
+            ),
+        );
+        assert_eq!(
+            [
+                refused(&text(0), json_doc(ORDERS)).message,
+                refused("filter n < 0\nset expect:1200 {n = 1}", numbers(1)).message,
+                refused("set expect:412 {n = 1}", numbers(1200)).message,
+            ],
+            [
+                "2 matched, not the 0 that expect:0 requires",
+                "0 matched, not the 1,200 that expect:1200 requires",
+                "1,200 matched, not the 412 that expect:412 requires",
+            ],
+        );
+        assert_eq!(
+            set_applied(&text(2)),
+            ORDERS.replace("\"paid\"", "\"shipped\""),
+            "an exact count should write without many"
         );
     }
 
