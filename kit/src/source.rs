@@ -9,6 +9,11 @@ use crate::{
 };
 use std::{iter, sync::Arc};
 
+pub mod stream;
+
+/// How many records a source reads between two ticks of its stream.
+pub const TICK_RECORDS: u64 = 1024;
+
 /// One record as a step sees it, with the node it came from.
 ///
 /// `origin` survives the steps that keep a record's provenance, so a
@@ -33,6 +38,30 @@ pub struct Row {
     pub matches: Vec<Match>,
 }
 
+impl Row {
+    /// The row that `record`, a default record of a file, gives before any step.
+    fn record(record: NodeRef) -> Row {
+        Row {
+            value: Value::Node(record.clone()),
+            origin: Some(record),
+            depth: None,
+            parent: None,
+            matches: Vec::new(),
+        }
+    }
+}
+
+/// What a relation's stream yields.
+#[derive(Clone, Debug)]
+pub enum Scanned {
+    Row(Row),
+    /// The source has read [`TICK_RECORDS`] more records, and this many bytes of its text so
+    /// far, 0 for a source with no text.
+    Tick(u64),
+    /// The source does not read, for this reason, which ends the stream.
+    Failed(String),
+}
+
 /// A set of rows a source names, such as a parsed file.
 pub trait Relation: Send + Sync {
     /// The name the relation is known by, such as its file's name.
@@ -49,6 +78,20 @@ pub trait Relation: Send + Sync {
 
     /// The rows, in the relation's order.
     fn scan(self: Arc<Self>) -> Box<dyn Iterator<Item = Row> + Send>;
+
+    /// The rows of [`Relation::scan`] with ticks between them.
+    ///
+    /// A long scan can go through many rows that no filter keeps. A caller that reads the
+    /// stream can report progress at each tick, and it stops the scan by dropping the stream.
+    fn stream(self: Arc<Self>) -> Box<dyn Iterator<Item = Scanned> + Send> {
+        ticking(self.scan())
+    }
+
+    /// The size in bytes of the text the relation reads, which its ticks count towards, or
+    /// `None` for a source with no text.
+    fn bytes(&self) -> Option<u64> {
+        None
+    }
 
     /// The relation as a table a SQL engine holds, when it is one.
     ///
@@ -236,14 +279,12 @@ impl Relation for DocRelation {
         Box::new(
             (0..doc.record_count())
                 .filter_map(move |index| doc.record(index))
-                .map(|node| Row {
-                    value: Value::Node(node.clone()),
-                    origin: Some(node),
-                    depth: None,
-                    parent: None,
-                    matches: Vec::new(),
-                }),
+                .map(Row::record),
         )
+    }
+
+    fn bytes(&self) -> Option<u64> {
+        u64::try_from(self.0.text().len()).ok()
     }
 }
 
@@ -289,14 +330,38 @@ impl Catalog for EmptyCatalog {
     }
 }
 
+/// `rows` with a tick after every [`TICK_RECORDS`] of them.
+///
+/// A tick holds the offset where the text of the row before it ends, 0 for a row with no
+/// origin.
+fn ticking(
+    mut rows: Box<dyn Iterator<Item = Row> + Send>,
+) -> Box<dyn Iterator<Item = Scanned> + Send> {
+    let (mut count, mut tick) = (0u64, None);
+    Box::new(iter::from_fn(move || {
+        if let Some(bytes) = tick.take() {
+            return Some(Scanned::Tick(bytes));
+        }
+
+        let row = rows.next()?;
+        count += 1;
+        tick = count.is_multiple_of(TICK_RECORDS).then(|| {
+            let origin = row.origin.as_ref();
+            origin.map_or(0, |origin| origin.entry_span().end as u64)
+        });
+        Some(Scanned::Row(row))
+    }))
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{Catalog, DocRelation, EmptyCatalog, Relation, SourceName};
+    use super::{Catalog, DocRelation, EmptyCatalog, Relation, Row, Scanned, SourceName};
     use crate::{
         doc::{
             csv::{self, CsvOptions},
             json::{self, Dialect},
         },
+        source,
         value::Value,
     };
     use std::sync::Arc;
@@ -335,6 +400,48 @@ mod tests {
         assert!(
             DocRelation(doc).ordered(),
             "a file should order its records"
+        );
+    }
+
+    /// A tick follows the last row too, which ends the second 1,024. A row with no origin has
+    /// no place in a text.
+    #[test]
+    fn a_doc_relation_ticks_after_every_1024_rows() {
+        let numbers: Vec<String> = (0..2048).map(|n| n.to_string()).collect();
+        let text = format!("[{}]", numbers.join(", "));
+        let size = text.len() as u64;
+        let doc = json::read("numbers.json", Arc::from(text), Dialect::Json);
+        let relation = Arc::new(DocRelation(Arc::clone(&doc)));
+
+        let unplaced = Arc::clone(&relation).scan().map(|row| Row {
+            origin: None,
+            ..row
+        });
+        let ticks = |stream: Box<dyn Iterator<Item = Scanned> + Send>| {
+            let mut rows = 0;
+            let mut ticks = Vec::new();
+            for item in stream {
+                match item {
+                    Scanned::Row(_) => rows += 1,
+                    Scanned::Tick(bytes) => ticks.push((rows, bytes)),
+                    Scanned::Failed(reason) => panic!("the list reads, not {reason}"),
+                }
+            }
+            ticks
+        };
+
+        let end = |index| doc.record(index).expect("a record").entry_span().end as u64;
+        assert_eq!(
+            (
+                relation.bytes(),
+                ticks(source::ticking(Box::new(unplaced))),
+                ticks(relation.stream()),
+            ),
+            (
+                Some(size),
+                vec![(1024, 0), (2048, 0)],
+                vec![(1024, end(1023)), (2048, end(2047))],
+            ),
         );
     }
 
