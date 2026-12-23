@@ -1356,18 +1356,56 @@ impl NodeRef {
     /// comes before it in its container.
     ///
     /// The trivia starts after the trailing trivia of the entry before, or
-    /// after the opening bracket for a container's first entry. It starts at
-    /// the start of the text for the root, and for the first entry of a
-    /// container with no bracket, such as the records of an NDJSON file.
+    /// after the opening bracket for a container's first entry. In a container
+    /// with no bracket, such as a YAML block, the first entry has only the
+    /// comments right above it. The trivia starts at the start of the text for
+    /// the root, and where no token stands above those comments, as for the
+    /// first record of an NDJSON file.
     pub fn leading_trivia(&self) -> Range<usize> {
-        let start = match self.previous_sibling() {
-            Some(previous) => previous.trailing_trivia().end,
-            None => self
-                .parent()
-                .and_then(|parent| parent.open_bracket())
-                .map_or(0, |bracket| bracket.end),
+        let end = self.entry_span().start;
+        let start = match (self.previous_sibling(), self.parent()) {
+            (Some(previous), _) => previous.trailing_trivia().end,
+            (None, Some(parent)) => parent
+                .open_bracket()
+                .map_or_else(|| self.block_trivia_start(), |bracket| bracket.end),
+            (None, None) => 0,
         };
-        start..self.entry_span().start
+        start..end
+    }
+
+    /// The byte where the leading trivia of the first entry of a container with
+    /// no bracket starts, the end of the last token above the entry and above
+    /// the comments over it.
+    ///
+    /// The mark that opens an entry belongs to it, so the comments over the mark
+    /// count as the entry's. That is the dash of a list's item and the `---` of
+    /// a document, which stand before the tag and the anchor of the value, and
+    /// the `?` of a key.
+    fn block_trivia_start(&self) -> usize {
+        let doc = &self.doc;
+        let start = self.entry_span().start;
+        let keyed = self.key_span().is_some();
+        let before = doc
+            .tokens
+            .partition_point(|token| (token.start as usize) < start);
+
+        let mut above = doc.tokens[..before]
+            .iter()
+            .rev()
+            .skip_while(|token| match token.kind {
+                TokenKind::Comment => true,
+                TokenKind::TypeName => !keyed,
+                _ => false,
+            })
+            .peekable();
+        above.next_if(|token| match &doc.text[token.span()] {
+            "-" | "---" => !keyed,
+            "?" => keyed,
+            _ => false,
+        });
+        above
+            .find(|token| token.kind != TokenKind::Comment)
+            .map_or(0, |token| token.end as usize)
     }
 
     /// The comments that start on the line where the node's entry ends, one

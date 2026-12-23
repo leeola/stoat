@@ -2158,6 +2158,47 @@ x: 1
         );
     }
 
+    /// The first entry of a block takes the comments right above it, as a later
+    /// one does. It takes none from above the key or the dash that holds the
+    /// block, nor from the document before its own.
+    #[test]
+    fn a_comment_above_a_block_stays_out_of_its_first_entry() {
+        let innermost = |(text, at): (&str, usize)| {
+            let doc = doc(text);
+            let mut entry = doc.root().children().swap_remove(at);
+            while let Some(child) = entry.first_child() {
+                entry = child;
+            }
+            doc.text()[entry.chunk_span()].to_string()
+        };
+
+        assert_eq!(
+            [
+                ("# top\na:\n  # about b\n  b: 1\n", 0),
+                ("# top\na: # anchored\n  &x\n  b: 1\n", 0),
+                ("# top\n- b: 1\n", 0),
+                ("# top\na:\n  # one\n  - 1\n", 0),
+                ("# top\na:\n  # one\n  - &x !t 1\n", 0),
+                ("# top\na:\n  # about b\n  ? b\n  : 1\n", 0),
+                ("# top\nbase: &base\n  b: 1\ncopy: *base\n", 1),
+                ("# top\na: 1\n---\n# about b\nb: 1\n", 1),
+                ("# top\n---\n1\n---\n2\n", 0),
+            ]
+            .map(innermost),
+            [
+                "# about b\n  b: 1",
+                "b: 1",
+                "b: 1",
+                "# one\n  - 1",
+                "# one\n  - &x !t 1",
+                "# about b\n  ? b\n  : 1",
+                "b: 1",
+                "# about b\nb: 1",
+                "# top\n---\n1",
+            ],
+        );
+    }
+
     /// A key that is a block ends where the block does, in its name and in its
     /// bytes.
     #[test]
