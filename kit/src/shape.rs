@@ -7,7 +7,7 @@
 //! key first seen in a later row appends its column there.
 
 use crate::{
-    doc::{Doc, Form, Format, NodeId, NodeRef},
+    doc::{Doc, Form, Format, NodeId, NodeRef, ron},
     reference,
     source::{DocRelation, Relation, Row},
     syntax::ast::{self, SegmentKind},
@@ -217,10 +217,10 @@ pub struct TreeRow {
     /// What the value's format says of the node, such as `unit variant` or
     /// `from *defaults`, or `None` for a node its format says nothing of.
     ///
-    /// A RON map's first key reads `key is an enum variant` when the key is a
-    /// bare name other than `true` or `false`. The keys after it read none,
-    /// since a map's keys share one type. A RON variant that is no struct
-    /// and no `Some(..)` reads its [`type_note`], as does a raw string.
+    /// A RON map's first key reads `key is an enum variant` when it is one,
+    /// such as `Tucked` or `Drop(1, 2)`. The keys after it read none, since a
+    /// map's keys share one type. A RON variant that is no struct and no
+    /// `Some(..)` reads its [`type_note`], as does a raw string.
     ///
     /// A YAML merge key reads `keys merged in below`. An alias's copy and an
     /// entry a merge key copied in read `from *` and the anchor, and an
@@ -1556,17 +1556,23 @@ fn format_note(value: &Value) -> Option<String> {
 /// Whether `node` is the first entry of a RON map under a key that is an
 /// enum variant.
 ///
-/// A bare name is how RON spells a variant in a key, but `true` and `false`
-/// are bare too and spell bools.
+/// The document keeps only the text of a key. Many literals start as a
+/// variant's name does, such as `b'a'`, `r"a"`, and `inff32`, so the reader
+/// tells which value the text spells.
 fn is_variant_key(node: &NodeRef) -> bool {
     let first_of_map =
         node.position() == 0 && node.parent().is_some_and(|map| map.form() == Form::Map);
+    if !first_of_map {
+        return false;
+    }
+
     let key = node
         .key_span()
         .and_then(|span| node.doc().text().get(span))
         .unwrap_or_default();
-    let bare = key.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_');
-    first_of_map && bare && !matches!(key, "true" | "false")
+    let doc = ron::read("key", Arc::from(key));
+    let value = doc.root();
+    value.kind() == Kind::Tagged || value.form() == Form::OptionNone
 }
 
 /// The [`type_note`] of a RON node whose row's type column leaves it unsaid,
@@ -2774,6 +2780,37 @@ mod tests {
                 noted_row("true", Some("raw string: quotes inside, no escapes")),
             ],
         );
+    }
+
+    /// A map's first key that is a variant says so, whatever its name or its
+    /// payload. Many literals start as a variant's name does.
+    #[test]
+    fn a_ron_key_is_noted_for_a_variant_alone() {
+        let none = HashSet::new();
+        let keys = [
+            "Tucked",
+            "r#type",
+            "Drop(1, 2)",
+            "None",
+            "true",
+            "inff32",
+            "inf..",
+            "r\"a\"",
+            "b\"a\"",
+            "br\"a\"",
+            "b'a'",
+            "1",
+            "(1, 2)",
+        ];
+
+        let variants: Vec<&str> = keys
+            .into_iter()
+            .filter(|key| {
+                let rows = ron_rows(&format!("{{{key}: 1}}"));
+                noted(tree_rows(&rows, &[], &none, &none, 1))[0].1.is_some()
+            })
+            .collect();
+        assert_eq!(variants, ["Tucked", "r#type", "Drop(1, 2)", "None"]);
     }
 
     /// A struct with no name carries `struct`, the root's too, and `None` and
