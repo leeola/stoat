@@ -227,6 +227,11 @@ fn in_key_column(node: &NodeRef) -> bool {
 /// The edits that add `entries`, each a key and its value's text, to the end
 /// of `record` in the style of its last entry.
 ///
+/// The last entry is the last one with a key in the record's own text. The
+/// entries that a YAML merge key brings in have none there, so the new ones go
+/// in after the merge key. The `: 2` of `{a: 1, : 2}` has none either and stays
+/// behind the new ones.
+///
 /// A new entry copies the blank space before the last entry, so it lands on
 /// a line of its own at the same indent, or on the same line in a minified
 /// record. It copies the blank space around the last key's colon, with the
@@ -248,7 +253,8 @@ fn in_key_column(node: &NodeRef) -> bool {
 ///
 /// The edits are in text order and do not overlap, and no entries give no
 /// edits. Answers `None` for a node that is no record or that the text opens
-/// with no bracket, such as a table's row.
+/// with no bracket, such as a table's row, and for a record whose entries all
+/// lack a key.
 pub fn insert_keys(record: &NodeRef, entries: &[(String, String)]) -> Option<Vec<TextEdit>> {
     if record.kind() != Kind::Record {
         return None;
@@ -258,7 +264,7 @@ pub fn insert_keys(record: &NodeRef, entries: &[(String, String)]) -> Option<Vec
         return Some(Vec::new());
     }
 
-    let Some(last) = iter::successors(record.first_child(), NodeRef::next_sibling).last() else {
+    let Some(first) = record.first_child() else {
         let end = record
             .close_bracket()
             .map_or(record.span().end, |close| close.start);
@@ -268,6 +274,9 @@ pub fn insert_keys(record: &NodeRef, entries: &[(String, String)]) -> Option<Vec
         }]);
     };
 
+    let last = iter::successors(Some(first), NodeRef::next_sibling)
+        .filter(|entry| entry.key_span().is_some())
+        .last()?;
     let text = record.doc().text();
     let neighbor = Neighbor::of(text, &last)?;
     let mut inserted = String::new();

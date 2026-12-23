@@ -2417,6 +2417,30 @@ x: 1
         );
     }
 
+    /// A key added to a mapping that ends in a merge key goes in after it, and
+    /// one added to a mapping that ends in an empty key goes in before that.
+    #[test]
+    fn a_key_goes_in_after_a_merge_key() {
+        let cases = [
+            ("{b: 2, <<: *x}", "{b: 2, <<: *x, c: 6}"),
+            ("{b: 2, <<: *x,}", "{b: 2, <<: *x, c: 6,}"),
+            ("{<<: *x, b: 2}", "{<<: *x, b: 2, c: 6}"),
+            ("{\n  <<: *x # note\n}", "{\n  <<: *x, # note\n  c: 6\n}"),
+            ("{a: 1, b: 2, : 3}", "{a: 1, b: 2, c: 6, : 3}"),
+        ];
+        let file = |mapping: &str| format!("x: &x {{a: 1, b: 1}}\nm: {mapping}\n");
+
+        assert_eq!(
+            cases.map(|(mapping, _)| set_over(&file(mapping), "set {m.c = 6}")),
+            cases.map(|(_, edited)| file(edited)),
+        );
+        assert_eq!(
+            try_set(&file("{: 3}"), "set {m.c = 6}").map_err(|refusal| refusal.code),
+            Err(Code::Unsupported),
+            "a mapping with no key to copy should keep its entry"
+        );
+    }
+
     /// A `set` copies the text of a value to a place where it reads as that
     /// value, and spells the value anew for any other. Each case is the text of
     /// `a` with the texts it becomes as the value of the key `c` and inside the
