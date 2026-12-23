@@ -4919,6 +4919,64 @@ mod tests {
         );
     }
 
+    /// A key that a YAML merge key brings in is one the mapping lacks, so a `set`
+    /// of it adds a key that overrides the merged entry. A `set` to the value the
+    /// entry has writes nothing.
+    #[test]
+    fn a_set_overrides_a_merged_entry() {
+        let text = "x: &x\n  a: 1\nm:\n  <<: *x\n  b: 2\n";
+        let mut builder = DocBuilder::new("t.yaml", Arc::from(text));
+        builder.set_format(Format::Yaml);
+        let root = builder.open_record(None, 0);
+        builder.mark_record(root);
+        let anchored = builder.open_record(Some("x"), 8);
+        builder.anchor(anchored, "x");
+        builder.key_span(8..9);
+        builder.scalar(Some("a"), 11..12, Scalar::Int(1));
+        builder.close(12);
+        let mapping = builder.open_record(Some("m"), 18);
+        builder.key_span(18..20);
+        builder.merge(22..24, "x", &["b"]);
+        builder.key_span(27..28);
+        builder.scalar(Some("b"), 30..31, Scalar::Int(2));
+        builder.close(31);
+        builder.close(31);
+        let doc = builder.finish();
+
+        let own_key = Write {
+            node: mapping,
+            record: root,
+            was: None,
+            edits: vec![TextEdit {
+                range: 31..31,
+                text: "\n  a: 6".to_string(),
+            }],
+        };
+        let writes = |query: &str| {
+            let (_, summary) = ran(query, Arc::clone(&doc));
+            summary.write.expect("the set writes").writes
+        };
+        assert_eq!(
+            [
+                "set {m.a = 6}",
+                "set {m.a = 6, m.a = 6, x.a = 1}",
+                "set {m.a = 1, m.b = 2}",
+            ]
+            .map(writes),
+            [vec![own_key.clone()], vec![own_key], vec![]],
+        );
+
+        let conflicts = ["set {m.a = 6, m.a = 7}", "set {m = 6, m.a = 6}"];
+        assert_eq!(
+            conflicts.map(|query| refused(query, Arc::clone(&doc))),
+            conflicts.map(|query| Diagnostic::new(
+                Code::Conflict,
+                last_line(query),
+                "two different writes hit $.m.a"
+            )),
+        );
+    }
+
     /// A `set` over a YAML value with no text keeps the new one apart from the
     /// key. A block key that a `?` opens has no colon for a value to follow, so
     /// it takes none.

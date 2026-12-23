@@ -15,7 +15,7 @@
 //! space between tokens.
 
 use crate::{
-    doc::{Doc, Format, NodeRef, json, token::TokenKind},
+    doc::{Doc, Form, Format, NodeRef, json, token::TokenKind},
     edit::{self, TextEdit},
     shape,
     value::{Kind, Value},
@@ -60,7 +60,7 @@ const ENDS_IN_TEXT: &str = "a new key would add a line break to the text that en
 
 /// The text around a record's last entry that a new entry copies.
 struct Neighbor<'a> {
-    /// The format of the file, which says how a key in quotes is spelled.
+    /// The format of the file, which says what may stand right after a colon.
     format: Format,
     /// The blank space before the entry.
     lead: &'a str,
@@ -69,13 +69,8 @@ struct Neighbor<'a> {
     /// The blanks and tabs between the key and its colon, or nothing where
     /// anything else stands there.
     before: &'a str,
-    /// The blank space right after the colon.
-    ///
-    /// It is one space for an entry with no colon or no value, whose own text
-    /// can lack the space. It is one space in YAML too where the value stands
-    /// right after the colon and the key opens with no quote, as in `{[1]:1}`.
-    /// The entry that copies it has a key with no quotes, and YAML reads `c:6`
-    /// as one word.
+    /// The blank space right after the colon, one space for an entry with no
+    /// colon or no value, whose own text can lack it.
     after: &'a str,
 }
 
@@ -91,13 +86,9 @@ impl<'a> Neighbor<'a> {
             Some(colon) => {
                 let gap = &text[key.end..colon.start];
                 let blank = gap.bytes().all(|byte| matches!(byte, b' ' | b'\t'));
-                let after = opening_blank(&text[colon.end..value.start]);
-                let one_word = after.is_empty()
-                    && format == Format::Yaml
-                    && !text[key.clone()].starts_with(['"', '\'']);
                 (
                     if blank { gap } else { "" },
-                    if one_word { " " } else { after },
+                    opening_blank(&text[colon.end..value.start]),
                 )
             },
             None => ("", " "),
@@ -112,15 +103,19 @@ impl<'a> Neighbor<'a> {
         })
     }
 
-    /// Writes the entry of `name` and `value` to `out`, spelled as this
-    /// neighbor is.
-    fn write_entry(&self, out: &mut String, name: &str, value: &str) {
-        let key = spell(self.key, name, self.format);
+    /// Writes the entry of `key` and `value` to `out`, spaced as this neighbor
+    /// is.
+    ///
+    /// A YAML key with no quotes takes a space after its colon even where the
+    /// neighbor has none, since `c:6` reads as one word.
+    fn write_entry(&self, out: &mut String, key: &str, value: &str) {
+        let one_word =
+            self.after.is_empty() && self.format == Format::Yaml && !key.starts_with(['"', '\'']);
         out.push_str(self.lead);
-        out.push_str(&key);
-        out.push_str(&aligned(self.before, self.key, &key));
+        out.push_str(key);
+        out.push_str(&aligned(self.before, self.key, key));
         out.push(':');
-        out.push_str(self.after);
+        out.push_str(if one_word { " " } else { self.after });
         out.push_str(value);
     }
 }
@@ -252,7 +247,8 @@ fn line_before(node: &NodeRef) -> &str {
 /// behind the new ones.
 ///
 /// A new key takes the quotes of the last key, or double quotes when the last
-/// key is bare and the new one is no plain name.
+/// key is bare and the new one is no plain name. One that overrides an entry of
+/// a YAML merge key takes the text that the key has at the anchor.
 ///
 /// In brackets a new entry copies the blank space before the last entry, so it
 /// lands on a line of its own at the same indent, or on the same line in a
@@ -328,7 +324,7 @@ pub fn insert_keys(
         if index > 0 {
             inserted.push(',');
         }
-        neighbor.write_entry(&mut inserted, name, value);
+        neighbor.write_entry(&mut inserted, &new_key(record, &last, name), value);
     }
 
     let comma = comma_after(&last);
@@ -375,12 +371,11 @@ fn insert_lines(
         .find_map(first_break)
         .unwrap_or("\n");
     let indent = " ".repeat(before.len());
-    let key = last.key_span().map_or("", |span| &text[span]);
 
     let mut lines = String::new();
     for (name, value) in entries {
-        let name = spell(key, name, Format::Yaml);
-        let _ = write!(lines, "{line_break}{indent}{name}: {value}");
+        let key = new_key(record, last, name);
+        let _ = write!(lines, "{line_break}{indent}{key}: {value}");
     }
     Ok(vec![edit::insert(at, lines)])
 }
@@ -443,6 +438,79 @@ fn first_break(text: &str) -> Option<&str> {
     let at = text.find(['\n', '\r'])?;
     let len = if text[at..].starts_with("\r\n") { 2 } else { 1 };
     Some(&text[at..at + len])
+}
+
+/// The text of the key `name` that `record` gains after `last`, its last entry
+/// with a key.
+///
+/// The record can read an entry of that name through a YAML merge key. A loader
+/// reads the keys `80` and `"80"` as two, so the key overrides that entry only when
+/// it is spelled as at the anchor. A text there that would end early between
+/// brackets is that of a string, which quotes keep the same.
+fn new_key(record: &NodeRef, last: &NodeRef, name: &str) -> String {
+    let bracketed = record.open_bracket().is_some();
+    let merged = record.child(name);
+    let at_anchor = merged
+        .as_ref()
+        .and_then(key_text)
+        .filter(|text| scalar_alike(text, bracketed));
+    if let Some(text) = at_anchor {
+        return text.to_string();
+    }
+
+    let doc = record.doc();
+    let neighbor = last.key_span().map_or("", |span| &doc.text()[span]);
+    spell(neighbor, name, doc.format())
+}
+
+/// The text of the key of `entry`, an entry of a YAML mapping, when it is a single
+/// scalar on one line.
+///
+/// The key of an entry that a merge key brought in has its text at the anchor.
+///
+/// A `?` can open a key that is a list or a record, and an anchor or a tag stands
+/// inside the span of its key. The tokens tell, since no node holds a key.
+pub(crate) fn key_text(entry: &NodeRef) -> Option<&str> {
+    let merged = |node: &NodeRef| node.original().filter(|_| node.form() == Form::Merged);
+    let span = iter::successors(Some(entry.clone()), merged)
+        .last()?
+        .key_span()?;
+
+    let doc = entry.doc();
+    let text = &doc.text()[span.clone()];
+    let scalar = doc.tokens_in(span).iter().all(|token| {
+        matches!(
+            token.kind,
+            TokenKind::Key
+                | TokenKind::KeyQuote
+                | TokenKind::Escape
+                | TokenKind::Number
+                | TokenKind::Literal
+        )
+    });
+    (scalar && !text.contains(['\n', '\r'])).then_some(text)
+}
+
+/// Whether `text`, a YAML scalar on one line, reads as the same scalar wherever
+/// a write puts it, inside brackets when `bracketed`.
+///
+/// Brackets around a plain scalar end it at a comma or a bracket. A loader of
+/// YAML 1.1 ends it at a `?` there too, and refuses one that starts with `:`,
+/// such as `:8080`. A scalar whose first word is `---` or `...` ends a document
+/// where it starts a line.
+///
+/// A text that starts with `!`, `|`, or `>` is the tag or the header of a value
+/// with no text of its own, and takes in what follows its place.
+pub(crate) fn scalar_alike(text: &str, bracketed: bool) -> bool {
+    match text.as_bytes()[0] {
+        b'"' | b'\'' => true,
+        b'!' | b'|' | b'>' => false,
+        first => {
+            let marker = matches!(text.split([' ', '\t']).next(), Some("---" | "..."));
+            let splits = first == b':' || text.contains([',', '?', '[', ']', '{', '}']);
+            !marker && !(bracketed && splits)
+        },
+    }
 }
 
 /// The comma that parts `last`, an entry that ends in none, from the entries

@@ -2921,6 +2921,140 @@ x: 1
         );
     }
 
+    /// A job that merges the defaults takes a `timeout` of its own in place of the
+    /// one it inherits. The anchor and every other line stay as they are.
+    #[test]
+    fn a_set_overrides_what_a_job_inherits() {
+        let run = "    run: cargo clippy --workspace\n";
+        let text = FORMATS_YAML.replace(run, &format!("    <<: *defaults\n{run}"));
+        let query = "filter @doc == 1\nat jobs\nfilter timeout < 45\nset many:true {timeout = 45}";
+
+        assert_eq!(
+            set_over(&text, query),
+            text.replace(run, &format!("{run}    timeout: 45\n")),
+        );
+    }
+
+    /// A key overrides a merged one only when a loader reads the two as one, so it
+    /// has the text that the key has at the anchor. Between brackets a key takes
+    /// quotes where its text would end early.
+    #[test]
+    fn an_overriding_key_is_spelled_as_at_the_anchor() {
+        let cases = [
+            ("80", "{<<: *x, \"b\":2", ", 80: 6}"),
+            ("\"80\"", "{b: 2, <<: *x", ", \"80\": 6}"),
+            ("'q r'", "{<<: *x, b: 2", ", 'q r': 6}"),
+            ("/u/{id}", "{b: 2, <<: *x", ", \"/u/{id}\": 6}"),
+            ("/u/{id}", "\n  'b': 2\n  <<: *x", "\n  /u/{id}: 6"),
+            ("2026-10-31", "\n  <<: *x\n  \"b\": 2", "\n  2026-10-31: 6"),
+        ];
+        let file = |key: &str, mapping: &str| {
+            format!("w: &w\n  {key}: 1\nx: &x {{<<: *w}}\nm: {mapping}\n")
+        };
+        let end = |mapping: &str| if mapping.starts_with('{') { "}" } else { "" };
+
+        assert_eq!(
+            cases.map(|(key, mapping, _)| set_over(
+                &file(key, &format!("{mapping}{}", end(mapping))),
+                "at m\nfilter this == 1\nset {this = 6}"
+            )),
+            cases.map(|(key, mapping, added)| file(key, &format!("{mapping}{added}"))),
+        );
+    }
+
+    /// A mapping takes no key for a value that it merges already. It takes one where
+    /// the same `set` changes that value at the anchor, or on the way from there,
+    /// since the mapping would read the change.
+    #[test]
+    fn a_merged_value_stays_until_its_anchor_changes() {
+        let file = |[z, y, x, m]: [&str; 4]| {
+            format!("z: &z {z}\ny: &y {{{y}}}\nx: &x {{{x}}}\nm: {{<<: *x{m}}}\n")
+        };
+        let (z, y, x) = ("1", "a: 1, r: {d: 1}", "<<: *y, b: 1, c: *z, s: {<<: *y}");
+        let cases = [
+            ("m.a = 1, m.b = 1, m.c = 1, m.r = m.r", [z, y, x, ""]),
+            ("y.a = 1, m.a = 1", [z, y, x, ""]),
+            ("y.r.d = 1, x.s.a = 1, m.r = m.r, m.s = m.s", [z, y, x, ""]),
+            (
+                "x.b = 5, m.a = 1",
+                [z, y, "<<: *y, b: 5, c: *z, s: {<<: *y}", ""],
+            ),
+            ("y.e = 5, m.a = 1", [z, "a: 1, r: {d: 1}, e: 5", x, ""]),
+            (
+                "y.a = 5, x.a = 1, m.a = 1",
+                [z, "a: 5, r: {d: 1}", &format!("{x}, a: 1"), ""],
+            ),
+            ("m.a = 1, y.a = 5", [z, "a: 5, r: {d: 1}", x, ",a: 1"]),
+            ("x.a = 5, m.a = 1", [z, y, &format!("{x}, a: 5"), ",a: 1"]),
+            (
+                "x.s.a = 5, m.s = m.s",
+                [
+                    z,
+                    y,
+                    "<<: *y, b: 1, c: *z, s: {<<: *y,a: 5}",
+                    ",s: {a: 1, r: {d: 1}}",
+                ],
+            ),
+            ("z = 5, m.c = 1", ["5", y, x, ",c: 1"]),
+            ("y = {a = 5}, m.a = 1", [z, "\"a\": 5", x, ",a: 1"]),
+            (
+                "y.r.d = 5, m.r = m.r",
+                [z, "a: 1, r: {d: 5}", x, ",r: {d: 1}"],
+            ),
+            (
+                "y.r.e = 5, m.r = m.r",
+                [z, "a: 1, r: {d: 1,e: 5}", x, ",r: {d: 1}"],
+            ),
+            ("y.a = 5, m.a = 5", [z, "a: 5, r: {d: 1}", x, ",a: 5"]),
+        ];
+
+        assert_eq!(
+            cases.map(|(fields, _)| set_over(&file([z, y, x, ""]), &format!("set {{{fields}}}"))),
+            cases.map(|(_, edited)| file(edited)),
+        );
+    }
+
+    /// A record can hold a key twice, and a loader reads the last. A mapping that
+    /// merges both takes the key where either gets another value.
+    #[test]
+    fn a_key_overrides_both_of_two_merged_ones() {
+        let text = "x: &x {a: 1, a: 2}\nm: {<<: *x, b: 0}\n";
+        assert_eq!(
+            set_over(text, "at m\nfilter @key == \"a\"\nset many:true {this = 1}"),
+            "x: &x {a: 1, a: 2}\nm: {<<: *x, b: 0, a: 1}\n",
+        );
+    }
+
+    /// A key of a mapping's own overrides the whole of a merged value, so no write
+    /// goes inside one. Nor does it override a key with an anchor, a tag or an
+    /// alias, or one that is a list, since its text alone does not tell the key. A
+    /// mapping that is an alias takes no key at all.
+    #[test]
+    fn a_merged_value_that_no_key_overrides_is_refused() {
+        let file = |key: &str| {
+            format!("k: &k q\ny: &y {{{key}: 1, r: {{d: 1}}}}\nm: &m {{<<: *y}}\nn: {{l: *m}}\n")
+        };
+        let whole = "at m\nfilter this == 1\nset {this = 6}";
+        let cases = [
+            ("a", "set {m.r.d = 6}"),
+            ("a", "set {m.r.e = 6}"),
+            ("a", "set {n.l.a = 6}"),
+            ("&j a", whole),
+            ("!t a", whole),
+            ("*k ", whole),
+            ("[a]", whole),
+        ];
+
+        assert_eq!(
+            cases.map(|(key, query)| try_set(&file(key), query)
+                .map_err(|refusal| (refusal.code, refusal.message))),
+            cases.map(|_| Err((
+                Code::Alias,
+                "this value comes through `*y`, so edit the anchor".to_string()
+            ))),
+        );
+    }
+
     /// A `set` that takes an anchor out of the file is refused where an alias it
     /// leaves in place reads that anchor. A value that changes keeps an anchor of
     /// its own, also where the anchor is all the text it has.

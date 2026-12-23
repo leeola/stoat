@@ -93,32 +93,89 @@ impl WriteSet {
     }
 }
 
+/// What a `set` gives a value that the file holds.
+struct Given {
+    text: String,
+    /// Whether the value stays as it is, by [`stays`].
+    stays: bool,
+}
+
+/// The keys a `set` adds to the records of a file.
+#[derive(Default)]
+struct Adds {
+    /// The keys of each record that gains any, in the order the rows reach the
+    /// records.
+    records: Vec<Add>,
+    /// The place of each such record in `records`.
+    places: HashMap<NodeId, usize>,
+}
+
 /// The keys a `set` adds to one record of a file, which make one write.
 struct Add {
     /// The record that gains the keys.
     parent: NodeRef,
     /// The place of the keys' write among the writes of the set.
     write: usize,
-    /// Each key with the text of its value, in the order the rows reach them.
-    entries: Vec<(String, String)>,
+    /// The keys, in the order the rows reach them.
+    entries: Vec<Entry>,
+}
+
+/// A key a `set` adds to a record.
+struct Entry {
+    key: String,
+    /// The text of the key's value.
+    text: String,
+    /// The entry of a YAML merge key that gives the record this value without the
+    /// key, or `None` where the record lacks the value.
+    merged: Option<NodeRef>,
+}
+
+impl Adds {
+    /// Queues `entry` for `parent`, once however often its key comes with one
+    /// text, or answers `false` when the record gains the key with another text.
+    ///
+    /// The first key of a record puts the write of all its keys, for a row that
+    /// came from `record`, at the end of `writes`.
+    fn push(
+        &mut self,
+        writes: &mut Vec<Write>,
+        record: NodeId,
+        parent: &NodeRef,
+        entry: Entry,
+    ) -> bool {
+        let place = *self.places.entry(parent.id()).or_insert_with(|| {
+            writes.push(Write {
+                node: parent.id(),
+                record,
+                was: None,
+                edits: Vec::new(),
+            });
+            self.records.push(Add {
+                parent: parent.clone(),
+                write: writes.len() - 1,
+                entries: Vec::new(),
+            });
+            self.records.len() - 1
+        });
+
+        let entries = &mut self.records[place].entries;
+        let Some(queued) = entries.iter_mut().find(|queued| queued.key == entry.key) else {
+            entries.push(entry);
+            return true;
+        };
+        // A merge brings in both entries of a record that holds one key twice, and a
+        // loader reads the last. So neither tells what the record reads.
+        queued.merged = None;
+        queued.text == entry.text
+    }
 }
 
 impl Add {
-    /// Queues `key` with the text of its value, once however often the two
-    /// come, or answers `false` when the record gains `key` with another text.
-    fn push(&mut self, key: &str, text: String) -> bool {
-        if let Some((_, queued)) = self.entries.iter().find(|(name, _)| name == key) {
-            return *queued == text;
-        }
-        self.entries.push((key.to_string(), text));
-        true
-    }
-
     /// The path of a key the record gains when `written` covers the record, and
     /// so the key.
-    fn overlapped(&self, written: &HashMap<NodeId, String>) -> Option<String> {
-        let (key, _) = self.entries.first()?;
-        covered(Some(self.parent.clone()), written).then(|| key_path(&self.parent, key))
+    fn overlapped(&self, written: &HashMap<NodeId, Given>) -> Option<String> {
+        let entry = self.entries.first()?;
+        covered(Some(self.parent.clone()), written).then(|| key_path(&self.parent, &entry.key))
     }
 }
 
@@ -174,6 +231,10 @@ pub fn spell(value: &Value, format: Format, bracketed: bool) -> String {
 /// each later key of the path. The new keys of one record make one write. A
 /// path through a value that is no record is `E-type`.
 ///
+/// A mapping lacks a key that a YAML merge key brings in, so the key goes in too
+/// and overrides the merged entry. It does not where that entry holds the value
+/// already, unless the step changes the value at the anchor.
+///
 /// Writes of the same text to one value merge into one, so the rows a `flatten`
 /// makes of one record can write that record's fields. Two different texts for
 /// one value are `E-conflict`, and so are writes to a value and to one it holds.
@@ -188,13 +249,13 @@ pub fn spell(value: &Value, format: Format, bracketed: bool) -> String {
 /// column, and `this`, which would write the whole row. So is a value that
 /// [`style::replace_value`] finds no place for, such as that of a YAML key a
 /// `?` opens on a line of its own, and a new key that [`style::insert_keys`]
-/// refuses. A write to a value a YAML alias or merge key
-/// copied in, or a new key of such a record, is `E-alias`, since the text
-/// spells that value only at its anchor. So is a write to the `<<` of a merge
-/// key, and so are writes that take an anchor out of the file and leave an
-/// alias that reads it. A merge key takes a record alone, so another value in
-/// place of the one it reads is `E-type`. A value that computes with a decimal
-/// and a float is `E-number-mix`. Each refusal marks `step`.
+/// refuses. A write inside a value a YAML alias or merge key copied in is
+/// `E-alias`, since the text spells that value only at its anchor. So is a write
+/// to the alias itself, to the `<<` of a merge key, and to a merged entry with no
+/// [`style::key_text`]. So are writes that take an anchor out of the file and
+/// leave an alias that reads it. A merge key takes a record alone, so another
+/// value in place of the one it reads is `E-type`. A value that computes with a
+/// decimal and a float is `E-number-mix`. Each refusal marks `step`.
 ///
 /// A value that tests membership in a query that failed gives that failure, as
 /// the query's own run words it.
@@ -206,9 +267,8 @@ pub(crate) fn write_set(
 ) -> Result<WriteSet, Diagnostic> {
     let mut writes = Vec::new();
     let mut hits = Vec::new();
-    let mut spelled: HashMap<NodeId, String> = HashMap::new();
-    let mut adds: Vec<Add> = Vec::new();
-    let mut added: HashMap<NodeId, usize> = HashMap::new();
+    let mut spelled: HashMap<NodeId, Given> = HashMap::new();
+    let mut adds = Adds::default();
     let mut clash: Option<String> = None;
     let mut notes = Notes::default();
     for row in rows {
@@ -244,45 +304,49 @@ pub(crate) fn write_set(
                 },
                 Err((parent, _)) if parent.aliased() => return Err(through_alias(step, &parent)),
                 Err((parent, index)) if parent.kind() == Kind::Record => {
-                    let at = *added.entry(parent.id()).or_insert_with(|| {
-                        writes.push(Write {
-                            node: parent.id(),
-                            record: origin.id(),
-                            was: None,
-                            edits: Vec::new(),
-                        });
-                        adds.push(Add {
-                            parent: parent.clone(),
-                            write: writes.len() - 1,
-                            entries: Vec::new(),
-                        });
-                        adds.len() - 1
-                    });
-
                     let key = &field.path[index];
                     let value = nested(value, &field.path[index + 1..]);
-                    let text = spell(&value, format, in_brackets(Some(parent.clone())));
-                    if !adds[at].push(key, text) {
+                    let entry = Entry {
+                        key: key.to_string(),
+                        text: spell(&value, format, in_brackets(Some(parent.clone()))),
+                        merged: None,
+                    };
+                    if !adds.push(&mut writes, origin.id(), &parent, entry) {
                         clash.get_or_insert_with(|| key_path(&parent, key));
                     }
                     continue;
                 },
                 Err((node, index)) => return Err(no_field(step, &field.path, index, &node)),
             };
-            if target.aliased() || target.form() == Form::Merge {
+            let mapping = merging(&target);
+            if mapping.is_none() && (target.aliased() || target.form() == Form::Merge) {
                 return Err(through_alias(step, &target));
             }
 
             let bracketed = in_brackets(target.parent());
             let text = spell(&value, format, bracketed);
             if let Some(earlier) = spelled.get(&target.id()) {
-                if *earlier != text {
+                if earlier.text != text {
                     clash.get_or_insert_with(|| target.path());
                 }
                 continue;
             }
-            if !stays(&target, &value, &text, bracketed) {
-                let edits = style::replace_value(&target, &text).ok_or_else(|| {
+
+            let given = Given {
+                stays: stays(&target, &value, &text, bracketed),
+                text,
+            };
+            if let Some(mapping) = mapping {
+                let entry = Entry {
+                    key: target.key().unwrap_or_default().to_string(),
+                    text: given.text.clone(),
+                    merged: given.stays.then(|| target.clone()),
+                };
+                if !adds.push(&mut writes, origin.id(), &mapping, entry) {
+                    clash.get_or_insert_with(|| target.path());
+                }
+            } else if !given.stays {
+                let edits = style::replace_value(&target, &given.text).ok_or_else(|| {
                     Diagnostic::new(
                         Code::Unsupported,
                         step,
@@ -296,7 +360,7 @@ pub(crate) fn write_set(
                     edits,
                 });
             }
-            spelled.insert(target.id(), text);
+            spelled.insert(target.id(), given);
             hits.push(target);
         }
     }
@@ -315,7 +379,7 @@ pub(crate) fn write_set(
     if let Some(hit) = hits.iter().find(|hit| covered(hit.parent(), &spelled)) {
         return Err(conflict(step, &hit.path()));
     }
-    fill(&mut writes, adds, &spelled, step)?;
+    fill(&mut writes, adds.records, &spelled, step)?;
 
     let doc = rows
         .first()
@@ -430,64 +494,20 @@ fn reads_alike(node: &NodeRef, bracketed: bool) -> bool {
     }
 
     let plain = node.kind() == Kind::String && !text.starts_with(['"', '\'']);
-    !(plain && needs_tag(node)) && scalar_alike(text, bracketed)
-}
-
-/// Whether `text`, a YAML scalar on one line, reads as the same scalar wherever
-/// a write puts it, inside brackets when `bracketed`.
-///
-/// Brackets around a plain scalar end it at a comma or a bracket. A loader of
-/// YAML 1.1 ends it at a `?` there too, and refuses one that starts with `:`,
-/// such as `:8080`. A scalar whose first word is `---` or `...` ends a document
-/// where it starts a line.
-///
-/// A text that starts with `!`, `|`, or `>` is the tag or the header of a value
-/// with no text of its own, and takes in what follows its place.
-fn scalar_alike(text: &str, bracketed: bool) -> bool {
-    match text.as_bytes()[0] {
-        b'"' | b'\'' => true,
-        b'!' | b'|' | b'>' => false,
-        first => {
-            let marker = matches!(text.split([' ', '\t']).next(), Some("---" | "..."));
-            let splits = first == b':' || text.contains([',', '?', '[', ']', '{', '}']);
-            !marker && !(bracketed && splits)
-        },
-    }
+    !(plain && needs_tag(node)) && style::scalar_alike(text, bracketed)
 }
 
 /// The text a YAML file spells the key `name` of `child` with, when a copy into
 /// a file in `format` reads as the same key inside brackets.
 ///
-/// A value that the query put under another name has no such text. The key of an
-/// entry that a merge key brought in has its text at the anchor.
-///
-/// Of the keys in the text, only one that is a single scalar reads alike. A `?`
-/// can open a key that is a list or a record, and an anchor or a tag stands inside
-/// the span of its key. The tokens tell, since no node holds a key.
+/// A value that the query put under another name has no such text. Of the keys in
+/// the text, only one with a [`style::key_text`] reads alike.
 fn kept_key<'a>(name: &str, child: &'a Value, format: Format) -> Option<&'a str> {
     let node = child.origin().filter(|node| node.key() == Some(name))?;
-    let doc = node.doc();
-    if format != Format::Yaml || doc.format() != format {
+    if format != Format::Yaml || node.doc().format() != format {
         return None;
     }
-
-    let merged = |node: &NodeRef| node.original().filter(|_| node.form() == Form::Merged);
-    let span = iter::successors(Some(node.clone()), merged)
-        .last()?
-        .key_span()?;
-    let text = &doc.text()[span.clone()];
-    let scalar = doc.tokens_in(span).iter().all(|token| {
-        matches!(
-            token.kind,
-            TokenKind::Key
-                | TokenKind::KeyQuote
-                | TokenKind::Escape
-                | TokenKind::Number
-                | TokenKind::Literal
-        )
-    });
-    let one_line = !text.contains(['\n', '\r']);
-    (scalar && one_line && scalar_alike(text, true)).then_some(text)
+    style::key_text(node).filter(|text| style::scalar_alike(text, true))
 }
 
 /// Whether `node`, or a value inside it, is a YAML alias or merge key.
@@ -653,28 +673,93 @@ fn stays(target: &NodeRef, value: &Value, text: &str, bracketed: bool) -> bool {
 ///
 /// Spans cannot tell, since a value with no text, such as that of a YAML key
 /// with nothing after it, can stand right where the span of its record ends.
-fn covered(node: Option<NodeRef>, written: &HashMap<NodeId, String>) -> bool {
+fn covered(node: Option<NodeRef>, written: &HashMap<NodeId, Given>) -> bool {
     iter::successors(node, NodeRef::parent).any(|node| written.contains_key(&node.id()))
 }
 
-/// Puts in the write of each of `adds` the edits that add the record's keys.
+/// Puts in the write of each of `adds` the edits that add the record's keys, and
+/// takes a write that adds none out of `writes`.
 ///
-/// Keys of a record that `written` covers are `E-conflict`, and keys that the
-/// record has no place for are `E-unsupported`.
+/// A key goes in only where the record does not read its value without it. Keys
+/// of a record that `written` covers are `E-conflict`, and keys that the record
+/// has no place for are `E-unsupported`.
 fn fill(
-    writes: &mut [Write],
+    writes: &mut Vec<Write>,
     adds: Vec<Add>,
-    written: &HashMap<NodeId, String>,
+    written: &HashMap<NodeId, Given>,
     step: Span,
 ) -> Result<(), Diagnostic> {
+    let gaining: HashSet<NodeId> = adds
+        .iter()
+        .filter(|add| add.entries.iter().any(|entry| entry.merged.is_none()))
+        .map(|add| add.parent.id())
+        .collect();
+    let goes_in = |entry: &Entry| match &entry.merged {
+        Some(merged) => !keeps_value(merged, written, &gaining),
+        None => true,
+    };
+
     for add in adds {
         if let Some(path) = add.overlapped(written) {
             return Err(conflict(step, &path));
         }
-        writes[add.write].edits = style::insert_keys(&add.parent, &add.entries)
+
+        let entries: Vec<(String, String)> = add
+            .entries
+            .into_iter()
+            .filter(goes_in)
+            .map(|entry| (entry.key, entry.text))
+            .collect();
+        writes[add.write].edits = style::insert_keys(&add.parent, &entries)
             .map_err(|reason| Diagnostic::new(Code::Unsupported, step, reason))?;
     }
+    writes.retain(|write| !write.edits.is_empty());
     Ok(())
+}
+
+/// Whether `entry`, which a YAML merge key brought in, keeps its value through a
+/// step that writes the values `written` and gives the records `gaining` a value
+/// that they lack.
+///
+/// The step can change the value at the anchor, a value that holds it, or one
+/// inside it. A merge key can have brought it into the anchored record in turn.
+fn keeps_value(
+    entry: &NodeRef,
+    written: &HashMap<NodeId, Given>,
+    gaining: &HashSet<NodeId>,
+) -> bool {
+    let changes = |node: &NodeRef| written.get(&node.id()).is_some_and(|given| !given.stays);
+
+    let mut source = entry.clone();
+    while let Some(original) = source.original() {
+        if let Some(given) = written.get(&original.id()) {
+            return given.stays;
+        }
+        if iter::successors(original.parent(), NodeRef::parent).any(|holder| changes(&holder)) {
+            return false;
+        }
+        source = original;
+    }
+
+    let mut unread = vec![source];
+    while let Some(node) = unread.pop() {
+        if changes(&node) || gaining.contains(&node.id()) {
+            return false;
+        }
+        unread.extend(node.children());
+    }
+    true
+}
+
+/// The mapping that merges `node` in, when a key of its own there can override
+/// `node`, or `None` for a node that no merge key brought in.
+///
+/// A mapping that is a copy of an anchor's value takes no key. Nor does a key
+/// override an entry with no [`style::key_text`], whose text at the anchor does not
+/// tell the key on its own.
+fn merging(node: &NodeRef) -> Option<NodeRef> {
+    let mapping = node.parent().filter(|parent| !parent.aliased())?;
+    (node.form() == Form::Merged && style::key_text(node).is_some()).then_some(mapping)
 }
 
 /// The node `path` reaches from `origin`, or else the last node it reaches
