@@ -39,7 +39,7 @@ pub enum ProblemKind {
     BadEscape,
     ControlCharacter,
     Comment,
-    /// Text that starts no value, no key, and no separator.
+    /// Text that is no value, no key, and no separator.
     UnexpectedText,
     /// A closer that no open container takes.
     UnexpectedCloser,

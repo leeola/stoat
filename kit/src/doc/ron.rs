@@ -392,7 +392,7 @@ impl<'a> Reader<'a> {
     /// after its value, or steps past the run at the cursor as unexpected text
     /// where no key starts.
     fn map_entry(&mut self, depth: usize) {
-        let Some((span, name)) = self.map_key() else {
+        let Some((span, name)) = self.map_key(depth) else {
             return self.skip_unexpected();
         };
         self.builder.key_span(span.clone());
@@ -406,11 +406,12 @@ impl<'a> Reader<'a> {
     ///
     /// A string's name is its content. Any other key's name is its text up to
     /// the `:` at its own nesting, so `(1, 2): "a"` is keyed `(1, 2)`. Where
-    /// no such `:` follows, the key is the run at the cursor.
+    /// no such `:` follows, the key is the run at the cursor. A text that is no
+    /// value, such as `line-height`, records a problem.
     ///
     /// A string key records its quotes as key quote tokens and its text as
     /// key tokens. Any other key records one key token over its text.
-    fn map_key(&mut self) -> Option<(Range<usize>, Cow<'a, str>)> {
+    fn map_key(&mut self, depth: usize) -> Option<(Range<usize>, Cow<'a, str>)> {
         if let Some(quote @ (b'"' | b'\'')) = self.peek() {
             let string = self.string(quote, TokenKind::KeyQuote, TokenKind::Key);
             return Some((string.span, string.content));
@@ -427,7 +428,34 @@ impl<'a> Reader<'a> {
         }
         self.at = end;
         self.builder.token(TokenKind::Key, start..end);
+        if !self.reads_as_value(start..end, depth) {
+            self.error(
+                ProblemKind::UnexpectedText,
+                start..end,
+                "unexpected text",
+                None,
+            );
+            self.builder.mark_open_recovered();
+        }
         Some((start..end, Cow::Borrowed(&self.text[start..end])))
+    }
+
+    /// Whether the text at `span`, the key of a map at `depth`, is one value
+    /// with no error in it.
+    ///
+    /// A reader of its own takes the value, since the document keeps a key as
+    /// its text alone. It starts at `depth`, so maps nested in keys stop at
+    /// [`MAX_DEPTH`] as all other values do.
+    fn reads_as_value(&self, span: Range<usize>, depth: usize) -> bool {
+        let text = &self.text[span.clone()];
+        if self.identifier_end(span.start) == span.end || number_of(text).is_some() {
+            return true;
+        }
+
+        let text = Arc::from(text);
+        let mut key = Reader::new("key", &text);
+        key.value(None, depth);
+        key.at == text.len() && key.builder.finish().error_count() == 0
     }
 
     /// The end of the map key at `start`, short of the blank space and the
@@ -1993,6 +2021,33 @@ y", b"\n\xC3\xA9\xFF\xFEA\xE2\x82", br#"\x41""#, b"\xFF\xg"]"###,
                 Some(("close \"#", false))
             )]
         );
+    }
+
+    /// No loader takes a map under a key that is no value.
+    #[test]
+    fn a_map_key_that_is_no_value_is_an_error() {
+        let nested = |levels: usize| format!("{}1{}", "{".repeat(levels), ": 1}".repeat(levels));
+        let too_deep = nested(600);
+        let broken = ["(1", "1a", "line-height", "1 2", "[1, 2 3]", &too_deep];
+        let clean = ["(1, 2,)", "r#type", "Drop(1) /* c */", &nested(3)];
+
+        let errors = |key: &str| -> Vec<(String, String, bool)> {
+            let text = format!("[{{{key}: 2}}]");
+            let doc = read(&text);
+            let map = doc.root().first_child().expect("the map");
+            doc.problems()
+                .iter()
+                .map(|problem| {
+                    let at = text[problem.span.clone()].to_string();
+                    (problem.message.clone(), at, map.recovered())
+                })
+                .collect()
+        };
+        assert_eq!(
+            broken.map(errors),
+            broken.map(|key| vec![("unexpected text".to_string(), key.to_string(), true)]),
+        );
+        assert_eq!(clean.map(errors), [const { Vec::new() }; 4]);
     }
 
     #[test]
