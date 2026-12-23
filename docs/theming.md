@@ -461,6 +461,14 @@ The typed UI scopes, by group (syntax scopes are open-ended):
   background.
 - `ui.divider` -- the faint track a meter fills over, such as the stat bar of
   a file row in the commits view.
+- `ui.hidden_run`, `ui.hidden_run.label`, `ui.hidden_run.path` -- the row that
+  stands for a run of lines an editor leaves out, such as the records a query
+  drops. `ui.hidden_run`'s background fills it across the pane, and a
+  foreground hatches it as `diff.fold`'s does. `ui.hidden_run.label`'s
+  foreground is the row's text. `ui.hidden_run.path`'s foreground is the lead
+  of that text, the path of the value under the row. A theme that leaves
+  `ui.hidden_run.path` unset draws the lead in the color of the text after it.
+  default_dark leaves it unset.
 - `ui.commit_tray`, `ui.commit_tray.branch`, `ui.commit_tray.thumb` -- the
   Commit Context tray at the foot of a commit message, `ui.commit_tray`'s
   background its surface, `ui.commit_tray.branch`'s foreground the branch

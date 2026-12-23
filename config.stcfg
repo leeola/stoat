@@ -656,6 +656,7 @@ theme ermine_night inherits default_dark {
     diff.data.touched.fg   = accent;
     ui.hidden_run    = { fg: hatch, bg: base };
     ui.hidden_run.label.fg = dark_gray;
+    ui.hidden_run.path.fg  = disabled;
 
     ui.minimap.shape.fg         = shape;
     ui.minimap.shape.comment.fg = shape_comment;

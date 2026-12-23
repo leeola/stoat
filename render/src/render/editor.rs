@@ -47,6 +47,7 @@ use stoat_state::{
     editor_view,
     kit::doc::token::TokenKind,
     line_marks::SignKind,
+    multi_buffer::LEAD_END,
     structured,
     theme::{Theme, TypeRole},
     theme_colors::{DiffMarkColors, RichGutterColors, SeverityColors},
@@ -85,6 +86,10 @@ pub const MAX_UNWRAPPED_COLUMNS: u32 = 4096;
 /// sixteenths is the nearest the grid comes, and a plain terminal writes the
 /// label seven cells in.
 const HIDDEN_RUN_LABEL_COL: u16 = 114;
+
+/// Sixteenths between the lead of a hidden-run label and the words after it,
+/// the nearest the grid comes to the boards' 8 px on a 9 px cell.
+const LEAD_GAP_COL: u16 = 14;
 
 /// The column digits a `line:column` label column reserves at the least, so
 /// a file of short lines keeps one width as its lines grow to 999 characters.
@@ -1772,6 +1777,12 @@ pub(crate) fn paint_severity_column(
 /// a caption run [`HIDDEN_RUN_LABEL_COL`] sixteenths in, cut to the row. In
 /// cells the label writes from the column that holds that offset, in
 /// `ui.hidden_run.label`'s foreground over the row's fill.
+///
+/// A label that holds a [`LEAD_END`] draws in two parts, each cut to the room
+/// it has left. The lead before that char takes `ui.hidden_run.path`'s
+/// foreground, or the label's where the theme sets none. The words after it
+/// start [`LEAD_GAP_COL`] sixteenths past the lead, or one blank cell past it
+/// in cells.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn paint_hidden_run_rows(
     snapshot: &DisplaySnapshot,
@@ -1791,16 +1802,25 @@ pub(crate) fn paint_hidden_run_rows(
         _ => color,
     };
 
-    // Most panes show no ranges, so their frames resolve neither scope.
+    // Most panes show no ranges, so their frames resolve none of the scopes.
     let mut styles = None;
     for display_row in top_row..end_row {
         let Some(label) = snapshot.hidden_run_label(display_row) else {
             continue;
         };
-        let (surface, label_fg) = *styles.get_or_insert_with(|| {
+        let (surface, label_fg, lead_fg) = *styles.get_or_insert_with(|| {
+            let label_fg = theme.get(stoat_state::theme::scope::UI_HIDDEN_RUN_LABEL).fg;
+            // The path scope is read alone, since it would otherwise broaden to
+            // the hatch's color.
+            let lead_fg = theme
+                .try_get_own(stoat_state::theme::scope::UI_HIDDEN_RUN_PATH)
+                .and_then(|style| style.fg)
+                .or(label_fg);
+
             (
                 theme.get(stoat_state::theme::scope::UI_HIDDEN_RUN),
-                theme.get(stoat_state::theme::scope::UI_HIDDEN_RUN_LABEL).fg,
+                label_fg,
+                lead_fg,
             )
         });
         let row = Rect {
@@ -1819,38 +1839,47 @@ pub(crate) fn paint_hidden_run_rows(
             review::hatch_rect(row, (fade(fill), fade(lines)), scene);
         }
 
+        let parts = match label.split_once(LEAD_END) {
+            Some((lead, words)) => [Some((lead, lead_fg)), Some((words, label_fg))],
+            None => [Some((label, label_fg)), None],
+        };
+        let parts = parts.into_iter().flatten();
+
         match scene
             .as_deref_mut()
             .filter(|_| live)
             .zip(style_rgb(label_fg))
         {
-            Some((scene, color)) => {
+            Some((scene, label_color)) => {
                 let scale = theme.type_scale(TypeRole::Caption);
-                let room = (row.width * 16).saturating_sub(HIDDEN_RUN_LABEL_COL);
-                TextRun {
-                    col: HIDDEN_RUN_LABEL_COL as i16,
-                    row: 0,
-                    scale,
-                    color: fade(color),
-                    bg: None,
-                    bold: false,
-                    italic: false,
-                    text: clip_chars(label, pixel_rows::chars_within(room, scale)),
-                    follow: 0,
-                    anchor: None,
+                let mut col = HIDDEN_RUN_LABEL_COL;
+                for (text, fg) in parts {
+                    let room = (row.width * 16).saturating_sub(col);
+                    let text = clip_chars(text, pixel_rows::chars_within(room, scale));
+                    TextRun {
+                        col: col as i16,
+                        row: 0,
+                        scale,
+                        color: fade(style_rgb(fg).unwrap_or(label_color)),
+                        bg: None,
+                        bold: false,
+                        italic: false,
+                        text,
+                        follow: 0,
+                        anchor: None,
+                    }
+                    .render(row, buf, scene);
+
+                    col += text_run::advance_sixteenths(text.chars().count(), scale) + LEAD_GAP_COL;
                 }
-                .render(row, buf, scene);
             },
             None => {
-                let x = row.x + HIDDEN_RUN_LABEL_COL / 16;
-                let style = label_fg.map_or_else(Style::default, |fg| Style::default().fg(fg));
-                buf.set_stringn(
-                    x,
-                    row.y,
-                    label,
-                    usize::from(row.right().saturating_sub(x)),
-                    style,
-                );
+                let mut x = row.x + HIDDEN_RUN_LABEL_COL / 16;
+                for (text, fg) in parts {
+                    let style = fg.map_or_else(Style::default, |fg| Style::default().fg(fg));
+                    let room = usize::from(row.right().saturating_sub(x));
+                    x = buf.set_stringn(x, row.y, text, room, style).0 + 1;
+                }
             },
         }
     }
@@ -4081,8 +4110,11 @@ mod tests {
         theme_colors::SeverityColors,
     };
     use stoat_text::{Bias, Point, SelectionGoal};
-    use stoat_widgets::gutter::{GutterLabel, GutterRow};
-    use stoatty_protocol::command::IconKind;
+    use stoat_widgets::{
+        ApcScene,
+        gutter::{GutterLabel, GutterRow},
+    };
+    use stoatty_protocol::command::{Command, IconKind, decode_stream};
 
     /// The fill the cursor line tests paint in.
     const CURSOR_FILL: [u8; 3] = [27, 30, 36];
@@ -4504,6 +4536,66 @@ mod tests {
                 },
                 labeled(3, "3:1"),
             ]
+        );
+    }
+
+    /// The words after a lead are cut to the room the lead leaves in the pane,
+    /// as a run and in cells. Both runs fade with the pane, and a theme with no
+    /// path color draws the lead in the label's.
+    #[test]
+    fn the_words_after_a_lead_take_the_room_it_leaves() {
+        let theme = {
+            let src = r##"theme t { ui.hidden_run.fg = "#1b1d22"; ui.hidden_run.label.fg = "#838a98"; }"##;
+            let (config, _) = stoat_config::parse(src);
+            stoat_state::theme::Theme::from_config(&config.expect("theme parses"), "t")
+                .expect("theme loads")
+        };
+        let mut editor = editor_over("zero\none");
+        editor.display_map.set_shown_ranges(
+            vec![ShownRange {
+                range: 5..8,
+                label_above: Some("$[0].items[1]\u{1f}order 10241".into()),
+            }],
+            None,
+        );
+
+        let mut buf = Buffer::empty(Rect::new(0, 0, 40, 1));
+        let mut scene = ApcScene::new();
+        for scene in [Some(&mut scene), None] {
+            super::paint_hidden_run_rows(
+                &editor.display_map.snapshot(),
+                0,
+                1,
+                Rect::new(0, 0, 30, 1),
+                &theme,
+                0.5,
+                Style::default().bg(Color::from([0; 3])),
+                &mut buf,
+                scene,
+            );
+        }
+
+        let runs: Vec<_> = decode_stream(scene.bytes())
+            .into_iter()
+            .filter_map(|command| match command {
+                Command::TextRun(run) => Some((run.col, run.color, run.text)),
+                _ => None,
+            })
+            .collect();
+        let cells: String = buf.content.iter().map(|cell| cell.symbol()).collect();
+        let ink = [0x83, 0x8a, 0x98];
+        let faded = super::dim_rgb(ink, [0; 3], 0.5);
+
+        assert_eq!(
+            runs,
+            [
+                (114, faded, "$[0].items[1]".to_owned()),
+                (336, faded, "order 102".to_owned())
+            ]
+        );
+        assert_eq!(
+            (cells.trim_end(), buf[(7, 0)].fg),
+            ("       $[0].items[1] order 102", Color::from(ink))
         );
     }
 

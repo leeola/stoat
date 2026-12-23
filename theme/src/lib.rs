@@ -1647,6 +1647,11 @@ pub mod scope {
     pub const UI_HIDDEN_RUN: &str = "ui.hidden_run";
     /// The foreground of a hidden-run row's label.
     pub const UI_HIDDEN_RUN_LABEL: &str = "ui.hidden_run.label";
+    /// The foreground of the lead of a hidden-run row's label, the path of the
+    /// value under the row.
+    ///
+    /// A theme that leaves it unset draws the lead in the label's color.
+    pub const UI_HIDDEN_RUN_PATH: &str = "ui.hidden_run.path";
     /// The grey of a minimap row that draws the outline of its band of code,
     /// for a file whose strip rows each stand for many lines.
     pub const UI_MINIMAP_SHAPE: &str = "ui.minimap.shape";

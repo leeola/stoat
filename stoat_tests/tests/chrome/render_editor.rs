@@ -4499,22 +4499,67 @@ fn a_selection_past_a_hint_on_a_reordered_row_washes_its_own_text() {
 #[test]
 fn hidden_run_row_draws_a_hatched_bar_and_a_caption_run() {
     let mut h = stoat::test_harness::TestHarness::default();
+    let on_row = hidden_run_row(&mut h, "zero, one");
+    assert_eq!(
+        on_row,
+        hidden_run_draws(&mut h, &[(114, [0x83, 0x8a, 0x98], "zero, one")])
+    );
+}
+
+/// A label with a lead draws as two caption runs over the same bar, the lead
+/// in the path's color and the words 14 sixteenths past its end.
+#[test]
+fn a_hidden_run_lead_draws_apart_from_its_label() {
+    let mut h = stoat::test_harness::TestHarness::default();
+    let on_row = hidden_run_row(&mut h, "$[0].items[1]\u{1f}order 10241");
+    assert_eq!(
+        on_row,
+        hidden_run_draws(
+            &mut h,
+            &[
+                (114, [0x5b, 0x61, 0x6d], "$[0].items[1]"),
+                (114 + 208 + 14, [0x83, 0x8a, 0x98], "order 10241"),
+            ]
+        )
+    );
+}
+
+/// A plain terminal writes the lead seven cells into the row and the words one
+/// blank cell past it, each in its own color.
+#[test]
+fn a_cell_terminal_writes_the_lead_and_the_label_a_space_apart() {
+    let mut h = stoat::test_harness::TestHarness::default();
+    h.stoat.stoatty = false;
+    hidden_run_row(&mut h, "$[0].items[1]\u{1f}order 10241");
+
+    let buf = h.stoat.render();
+    let y = hidden_run_edges(&mut h)[2] as u16 / 16;
+    let ink = |x: u16| buf[(x, y)].fg;
+
+    assert_eq!(
+        (
+            row_text(&buf, y, buf.area.width).trim_end(),
+            ink(7),
+            ink(21)
+        ),
+        (
+            "       $[0].items[1] order 10241",
+            Color::Rgb(0x5b, 0x61, 0x6d),
+            Color::Rgb(0x83, 0x8a, 0x98)
+        )
+    );
+}
+
+/// Show rows 4 and 5 of a buffer, then rows 0 and 1 under `label`, and answer
+/// what the pane draws on the label's row.
+fn hidden_run_row(h: &mut stoat::test_harness::TestHarness, label: &str) -> Vec<Command> {
     h.stoat.settings.editor_line_numbers = Some(LineNumbers::Absolute);
-    open_search_buffer(&mut h, "zero\none\ntwo\nthree\nfour\nfive\nsix");
-    h.show_line_ranges(&[(4..6, None), (0..2, Some("zero, one"))], None);
+    open_search_buffer(h, "zero\none\ntwo\nthree\nfour\nfive\nsix");
+    h.show_line_ranges(&[(4..6, None), (0..2, Some(label))], None);
     h.stoat.render();
 
-    let (left, right, row) = {
-        let editor = stoat::app::focused_editor_mut(&mut h.stoat).expect("focused editor");
-        let text = editor.text_rect.expect("the editor paints its text");
-        (
-            text.x - editor.gutter_width,
-            text.right(),
-            (text.y + 2) * 16,
-        )
-    };
-    let (left, right, row) = ((left * 16) as i16, (right * 16) as i16, row as i16);
-    let on_row: Vec<Command> = lane_commands(&h)
+    let [left, right, row] = hidden_run_edges(h);
+    lane_commands(h)
         .into_iter()
         .filter(|command| match command {
             Command::Bar(bar) => {
@@ -4523,34 +4568,49 @@ fn hidden_run_row_draws_a_hatched_bar_and_a_caption_run() {
             Command::TextRun(run) => run.row == row && run.col < right && left <= run.col,
             _ => false,
         })
-        .collect();
+        .collect()
+}
 
-    assert_eq!(
-        on_row,
-        [
-            Command::Bar(BarCommand {
-                x: left,
-                y: row,
-                width: (right - left) as u16,
-                height: 16,
-                color: [0x17, 0x19, 0x1e],
-                occludes: false,
-                hatch: Some([0x1b, 0x1d, 0x22]),
-                radius: 0,
-                corners: 0,
-            }),
-            Command::TextRun(TextRunCommand {
-                col: left + 114,
-                row,
-                scale: 256,
-                color: [0x83, 0x8a, 0x98],
-                bg: None,
-                bold: false,
-                italic: false,
-                follow: 0,
-                anchor: None,
-                text: "zero, one".to_owned(),
-            }),
-        ]
-    );
+/// The left edge, the right edge and the top of the row [`hidden_run_row`]
+/// reads, in sixteenths.
+fn hidden_run_edges(h: &mut stoat::test_harness::TestHarness) -> [i16; 3] {
+    let editor = stoat::app::focused_editor_mut(&mut h.stoat).expect("focused editor");
+    let text = editor.text_rect.expect("the editor paints its text");
+    [text.x - editor.gutter_width, text.right(), text.y + 2].map(|cells| (cells * 16) as i16)
+}
+
+/// The hatched bar across the row [`hidden_run_row`] reads and a caption run
+/// for each of `runs`, its sixteenths from the bar's left, its color and its
+/// text.
+fn hidden_run_draws(
+    h: &mut stoat::test_harness::TestHarness,
+    runs: &[(i16, [u8; 3], &str)],
+) -> Vec<Command> {
+    let [left, right, row] = hidden_run_edges(h);
+    let bar = Command::Bar(BarCommand {
+        x: left,
+        y: row,
+        width: (right - left) as u16,
+        height: 16,
+        color: [0x17, 0x19, 0x1e],
+        occludes: false,
+        hatch: Some([0x1b, 0x1d, 0x22]),
+        radius: 0,
+        corners: 0,
+    });
+    let runs = runs.iter().map(|&(col, color, text)| {
+        Command::TextRun(TextRunCommand {
+            col: left + col,
+            row,
+            scale: 256,
+            color,
+            bg: None,
+            bold: false,
+            italic: false,
+            follow: 0,
+            anchor: None,
+            text: text.to_owned(),
+        })
+    });
+    [bar].into_iter().chain(runs).collect()
 }
