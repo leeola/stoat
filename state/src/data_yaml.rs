@@ -2387,6 +2387,29 @@ x: 1
         );
     }
 
+    /// YAML reads no escape between single quotes. A quote there is written as two
+    /// and a backslash as it is, and a name with a line break takes double quotes.
+    #[test]
+    fn a_key_in_single_quotes_takes_no_escapes() {
+        let entries = ["it's", "a\\b", "a\nb"].map(|name| (name.to_string(), "6".to_string()));
+        let text = "{'a': 1}\n";
+        let edits = style::insert_keys(&doc(text).root(), &entries).expect("a flow mapping");
+        let edited = applied(text, &edits);
+
+        let root = doc(&edited).root();
+        let children = root.children();
+        assert_eq!(
+            (
+                edited.as_str(),
+                children.iter().map(NodeRef::key).collect::<Vec<_>>(),
+            ),
+            (
+                "{'a': 1,'it''s': 6,'a\\b': 6,\"a\\nb\": 6}\n",
+                vec![Some("a"), Some("it's"), Some("a\\b"), Some("a\nb")],
+            ),
+        );
+    }
+
     /// A key added on a line of its own leaves the comment of the entry before it
     /// on that entry's line. One added to a line the entries share goes in before
     /// the comment, which would swallow it.

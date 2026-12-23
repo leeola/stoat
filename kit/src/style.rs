@@ -20,7 +20,7 @@ use crate::{
     shape,
     value::{Kind, Value},
 };
-use std::{borrow::Cow, cmp::Ordering, iter, ops::Range, sync::Arc};
+use std::{borrow::Cow, cmp::Ordering, fmt::Write as _, iter, ops::Range, sync::Arc};
 
 pub mod layout;
 
@@ -53,6 +53,8 @@ pub struct Reorder {
 
 /// The text around a record's last entry that a new entry copies.
 struct Neighbor<'a> {
+    /// The format of the file, which says how a key in quotes is spelled.
+    format: Format,
     /// The blank space before the entry.
     lead: &'a str,
     /// The entry's key as the text spells it, quotes included.
@@ -77,13 +79,14 @@ impl<'a> Neighbor<'a> {
         let key = last.key_span()?;
         let value = last.span();
         let start = last.entry_span().start;
+        let format = last.doc().format();
         let (before, after) = match last.colon().filter(|_| !value.is_empty()) {
             Some(colon) => {
                 let gap = &text[key.end..colon.start];
                 let blank = gap.bytes().all(|byte| matches!(byte, b' ' | b'\t'));
                 let after = opening_blank(&text[colon.end..value.start]);
                 let one_word = after.is_empty()
-                    && last.doc().format() == Format::Yaml
+                    && format == Format::Yaml
                     && !text[key.clone()].starts_with(['"', '\'']);
                 (
                     if blank { gap } else { "" },
@@ -94,6 +97,7 @@ impl<'a> Neighbor<'a> {
         };
 
         Some(Neighbor {
+            format,
             lead: &text[blank_start(text, start)..start],
             key: &text[key],
             before,
@@ -104,7 +108,7 @@ impl<'a> Neighbor<'a> {
     /// Writes the entry of `name` and `value` to `out`, spelled as this
     /// neighbor is.
     fn write_entry(&self, out: &mut String, name: &str, value: &str) {
-        let key = spell(self.key, name);
+        let key = spell(self.key, name, self.format);
         out.push_str(self.lead);
         out.push_str(&key);
         out.push_str(&aligned(self.before, self.key, &key));
@@ -549,15 +553,21 @@ fn opening_blank(text: &str) -> &str {
 ///
 /// A bare neighbor leaves `name` bare only when it is a plain name, which
 /// every dialect that takes bare keys reads as one.
-fn spell(neighbor: &str, name: &str) -> String {
+///
+/// Between single quotes YAML spells a quote as two and reads a `\` as it
+/// stands. A name with a line break needs an escape, so in a YAML file it takes
+/// double quotes there.
+fn spell(neighbor: &str, name: &str, format: Format) -> String {
     let mut key = String::with_capacity(name.len() + 2);
-    if neighbor.starts_with('\'') {
-        let _ = json::write_quoted(&mut key, name, '\'');
-    } else if neighbor.starts_with('"') || !shape::is_plain(name) {
-        let _ = json::write_string(&mut key, name);
-    } else {
-        key.push_str(name);
-    }
+    let quote = neighbor.chars().next().filter(|c| matches!(c, '"' | '\''));
+    let _ = match quote {
+        Some('\'') if format != Format::Yaml => json::write_quoted(&mut key, name, '\''),
+        Some('\'') if !name.contains(char::is_control) => {
+            write!(key, "'{}'", name.replace('\'', "''"))
+        },
+        None if shape::is_plain(name) => key.write_str(name),
+        _ => json::write_string(&mut key, name),
+    };
     key
 }
 
