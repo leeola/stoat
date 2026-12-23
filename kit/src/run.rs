@@ -2421,6 +2421,12 @@ mod tests {
         applied(ORDERS, &summary.write.expect("the set writes"))
     }
 
+    /// The RON file `text` with the edits of the `set` that ends `query` applied.
+    fn ron_applied(text: &str, query: &str) -> String {
+        let (_, summary) = ran(query, ron::read("t.ron", Arc::from(text)));
+        applied(text, &summary.write.expect("the set writes"))
+    }
+
     /// `text` with the edits of `write` spliced in from the last to the
     /// first, so the ranges of the edits before each one still hold.
     fn applied(text: &str, write: &WriteSet) -> String {
@@ -5816,17 +5822,13 @@ mod tests {
     #[test]
     fn a_set_adds_a_field_to_a_named_ron_struct() {
         let doc = |text: &str| ron::read("t.ron", Arc::from(text));
-        let written = |text: &str, query: &str| {
-            let (_, summary) = ran(query, doc(text));
-            applied(text, &summary.write.expect("the set writes"))
-        };
         let halves = "flatten q\nset many:true {p.b = q}";
         let tuple = "set {p.b = 2}";
 
         assert_eq!(
             [
-                written("Theme(a: 1)", "set {b = 2, a = 3}"),
-                written("(p: Some(Panel(a: 1)))", "set {p.b = 2}"),
+                ron_applied("Theme(a: 1)", "set {b = 2, a = 3}"),
+                ron_applied("(p: Some(Panel(a: 1)))", "set {p.b = 2}"),
             ],
             ["Theme(a: 3,b: 2)", "(p: Some(Panel(a: 1,b: 2)))"]
         );
@@ -5838,6 +5840,44 @@ mod tests {
             [
                 "two different writes hit $.p.b",
                 "`p` holds a tagged, which has no field `b`",
+            ]
+        );
+    }
+
+    /// A Kit record is a map and a struct alike, and a Kit list a list and a tuple. The
+    /// value that a write replaces tells the two apart. The last value of a map or of a
+    /// list tells it for one more, but no part of a tuple tells it for another, and
+    /// neither does another variant's payload. Where the file does not tell, a record is
+    /// a map. `()` reads as a null, so no empty value is written that way.
+    #[test]
+    fn a_ron_record_and_a_ron_list_keep_the_form_of_the_file() {
+        assert_eq!(
+            [
+                ron_applied(
+                    "(a: P(x: 1), b: (1, 2), c: {Island: (x: 1)}, d: [(1, 2)])",
+                    "set {a = {x = 2}, b = [3, 4], c = {Toast = {x = 2}}, d = [[1, 2], [3, 4]]}",
+                ),
+                ron_applied(
+                    "(a: ((1, 2), [3]), b: P((1, 2)), c: P((1, 2)), d: P(Some((1, 2))), e: (x: 1))",
+                    "set {a = [[5, 6], [7]], b = tag \"P\" [[3, 4]], c = tag \"Q\" [[3, 4]], \
+                     d = tag \"P\" (tag \"Some\" [3, 4]), e = tag \"no name\" {x = 2}}",
+                ),
+                ron_applied(
+                    "{Island: P(x: (y: 1))}",
+                    "set {Toast = tag \"P\" {x = {y = 2}}}",
+                ),
+                ron_applied("{\"a\": None, \"b\": (y: 1)}", "set {c = {y = 2}}"),
+                ron_applied(
+                    "(a: ((1, 2)), b: (1, 2), c: (x: 1), d: (x: 1))",
+                    "set {a = [[3, 4], [5, 6]], b = [], c = {}, d = {x = 2, `f g` = 1}, e.f = 2}",
+                ),
+            ],
+            [
+                "(a: (x: 2), b: (3, 4), c: {Toast: (x: 2)}, d: [(1, 2), (3, 4)])",
+                "(a: ((5, 6), [7]), b: P((3, 4)), c: Q([3, 4]), d: P(Some((3, 4))), e: (x: 2))",
+                "{Island: P(x: (y: 1)),Toast: P(x: (y: 2))}",
+                "{\"a\": None, \"b\": (y: 1), \"c\": (y: 2)}",
+                "(a: ((3, 4), [5, 6]), b: [], c: {}, d: {\"x\": 2, \"f g\": 1}, e: {\"f\": 2})",
             ]
         );
     }

@@ -206,14 +206,25 @@ impl Add {
 /// not finite is `inf`, `-inf`, or `NaN`. A tagged value is a struct or an enum
 /// variant, such as `Drop(8, 24)` for a list payload and `Panel(radius: 2)` for a
 /// record, unless its tag is a text that RON takes as no name. A record with no tag
-/// is a map.
+/// is a map and a list is `[1, 2]`. A `set` gives them the form of a struct and of a
+/// tuple where the file has one.
 ///
 /// A table spells null as an empty cell and any other value as its text,
 /// quoted only when the cell needs quotes.
 pub fn spell(value: &Value, format: Format, bracketed: bool) -> String {
+    spell_like(value, None, format, bracketed)
+}
+
+/// `value` as [`spell`] spells it, with each record and each list in the form that
+/// `like` has, the value of a RON file that it goes in place of or beside.
+///
+/// RON writes a record as a map or as the fields of a struct, and a list as
+/// `[1, 2]` or as the tuple `(1, 2)`. A loader takes only the one that its type
+/// asks for, and no Kit value holds which.
+fn spell_like(value: &Value, like: Option<&NodeRef>, format: Format, bracketed: bool) -> String {
     let Format::Delimited(delimiter) = format else {
         let mut text = String::new();
-        let _ = write_value(&mut text, value, format, bracketed);
+        let _ = write_value(&mut text, value, like, format, bracketed);
         return text;
     };
 
@@ -240,6 +251,10 @@ pub fn spell(value: &Value, format: Format, bracketed: bool) -> String {
 /// each later key of the path. A RON struct takes the key in its parentheses, also
 /// when it has a name or stands in a `Some`. The new keys of one record make one
 /// write. A path through a value that is no record is `E-type`.
+///
+/// A record goes into a RON file as a struct or as a map, and a list as a tuple or
+/// as a list, by the form of the value it replaces. One that a map gains goes by the
+/// map's last value.
 ///
 /// A mapping lacks a key that a YAML merge key brings in, so the key goes in too
 /// and overrides the merged entry. It does not where that entry holds the value
@@ -317,9 +332,11 @@ pub(crate) fn write_set(
                 Err((parent, index)) if parent.kind() == Kind::Record => {
                     let key = &field.path[index];
                     let value = nested(value, &field.path[index + 1..]);
+                    let last = last_in_map(&parent);
+                    let bracketed = in_brackets(Some(parent.clone()));
                     let entry = Entry {
                         key: key.to_string(),
-                        text: spell(&value, format, in_brackets(Some(parent.clone()))),
+                        text: spell_like(&value, last.as_ref(), format, bracketed),
                         merged: None,
                     };
                     if !adds.push(&mut writes, origin.id(), &parent, entry) {
@@ -335,7 +352,7 @@ pub(crate) fn write_set(
             }
 
             let bracketed = in_brackets(target.parent());
-            let text = spell(&value, format, bracketed);
+            let text = spell_like(&value, Some(&target), format, bracketed);
             if let Some(earlier) = spelled.get(&target.id()) {
                 if earlier.text != text {
                     clash.get_or_insert_with(|| target.path());
@@ -410,9 +427,15 @@ pub(crate) fn write_set(
     })
 }
 
-/// Writes `value` on one line as [`spell`] spells it in a file in `format`, inside
-/// brackets when `bracketed`.
-fn write_value(out: &mut String, value: &Value, format: Format, bracketed: bool) -> fmt::Result {
+/// Writes `value` on one line as [`spell_like`] spells it in a file in `format`,
+/// inside brackets when `bracketed`.
+fn write_value(
+    out: &mut String,
+    value: &Value,
+    like: Option<&NodeRef>,
+    format: Format,
+    bracketed: bool,
+) -> fmt::Result {
     if let Some(text) = kept_text(value, format, bracketed) {
         return out.write_str(text);
     }
@@ -433,14 +456,25 @@ fn write_value(out: &mut String, value: &Value, format: Format, bracketed: bool)
         };
     }
 
+    // An empty pair of parentheses reads as a unit, which is a null.
+    let keeps = |form: Form| {
+        let there = like.and_then(|node| held(node, value.kind()));
+        value.len() != Some(0) && there.is_some_and(|there| there.form() == form)
+    };
+
     match value.kind() {
+        Kind::List if ron => write_ron_list(out, value, like, keeps(Form::Tuple)),
+        Kind::Record if ron => {
+            let fields = keeps(Form::Fields) && takes_fields(value);
+            write_ron_record(out, value, like, fields)
+        },
         Kind::List => {
             out.write_char('[')?;
             for (at, child) in value.children().iter().enumerate() {
                 if at > 0 {
                     out.write_str(", ")?;
                 }
-                write_value(out, child, format, true)?;
+                write_value(out, child, None, format, true)?;
             }
             out.write_char(']')
         },
@@ -455,7 +489,7 @@ fn write_value(out: &mut String, value: &Value, format: Format, bracketed: bool)
                     None => write_string(out, name, format)?,
                 }
                 out.write_str(": ")?;
-                write_value(out, child, format, true)?;
+                write_value(out, child, None, format, true)?;
             }
             out.write_char('}')
         },
@@ -463,8 +497,12 @@ fn write_value(out: &mut String, value: &Value, format: Format, bracketed: bool)
             let tag = value.tag().unwrap_or_default();
             let name = if ron { ron::name(tag) } else { None };
             match (name, value.payload()) {
-                (Some(name), payload) => write_variant(out, &name, payload.as_ref()),
-                (None, Some(payload)) => write_value(out, &payload, format, bracketed),
+                (Some(name), payload) => {
+                    let like = like.filter(|node| node.tag() == Some(tag));
+                    let like = like.and_then(NodeRef::payload);
+                    write_variant(out, &name, payload.as_ref(), like.as_ref())
+                },
+                (None, Some(payload)) => write_value(out, &payload, like, format, bracketed),
                 (None, None) => write_string(out, tag, format),
             }
         },
@@ -479,51 +517,111 @@ fn write_string(out: &mut String, text: &str, format: Format) -> fmt::Result {
     }
 }
 
-/// Writes a value tagged `name` as the RON struct or enum variant that holds
-/// `payload`.
+/// Writes `list` as a RON tuple when `tuple` and else in square brackets, each
+/// element in the form that the one at its place has in the list that `like` holds.
 ///
-/// `Some` holds one value and not the values of a tuple, so it takes any payload
-/// whole.
-fn write_variant(out: &mut String, name: &str, payload: Option<&Value>) -> fmt::Result {
+/// The elements of a list have one type, so one past the end of the list there takes
+/// the form of its last. The parts of a tuple have a type each.
+fn write_ron_list(
+    out: &mut String,
+    list: &Value,
+    like: Option<&NodeRef>,
+    tuple: bool,
+) -> fmt::Result {
+    let there = like.and_then(|node| held(node, Kind::List));
+    let there = there.map_or_else(Vec::new, |list| list.children());
+    let last = there.last().filter(|_| !tuple);
+    let (open, close) = if tuple { ('(', ')') } else { ('[', ']') };
+
+    out.write_char(open)?;
+    for (at, child) in list.children().iter().enumerate() {
+        if at > 0 {
+            out.write_str(", ")?;
+        }
+        write_value(out, child, there.get(at).or(last), Format::Ron, true)?;
+    }
+    out.write_char(close)
+}
+
+/// Writes `record` as the fields of a RON struct when `fields` and else as a map,
+/// each value in the form that the one under its key has in the record that `like`
+/// holds.
+///
+/// A record with `fields` is one that [`takes_fields`] holds for. In a map, a key that
+/// the file lacks goes by the last entry there, both for its own spelling and for the
+/// form of its value.
+fn write_ron_record(
+    out: &mut String,
+    record: &Value,
+    like: Option<&NodeRef>,
+    fields: bool,
+) -> fmt::Result {
+    let there = like.and_then(|node| held(node, Kind::Record));
+    let last = there.as_ref().and_then(last_in_map);
+    let (form, open, close) = if fields {
+        (Form::Fields, '(', ')')
+    } else {
+        (Form::Map, '{', '}')
+    };
+
+    out.write_char(open)?;
+    for (at, (name, child)) in own_entries(record).iter().enumerate() {
+        if at > 0 {
+            out.write_str(", ")?;
+        }
+
+        let entry = there.as_ref().and_then(|there| there.child(name));
+        let entry = entry.or_else(|| last.clone());
+        // The name of a struct's field tells nothing of the keys of a map.
+        let neighbor = entry
+            .as_ref()
+            .filter(|_| last.is_some())
+            .and_then(|entry| Some(&entry.doc().text()[entry.key_span()?]));
+
+        let key = style::ron_key(form, neighbor.unwrap_or_default(), name).unwrap_or_default();
+        write!(out, "{key}: ")?;
+        write_value(out, child, entry.as_ref(), Format::Ron, true)?;
+    }
+    out.write_char(close)
+}
+
+/// Whether each key of `record` is a name that a field of a RON struct can have.
+fn takes_fields(record: &Value) -> bool {
+    let entries = own_entries(record);
+    entries.iter().all(|(key, _)| ron::name(key).is_some())
+}
+
+/// Writes a value tagged `name` as the RON struct or enum variant that holds
+/// `payload`, in the form of `like`, the payload of the same variant in the file.
+///
+/// `Some` holds one value and not the parts of a tuple, so it takes any payload whole.
+/// Under any other name a list goes in as a tuple and a record as the fields of a
+/// struct, each with the text it has in the file where that stands in parentheses. A
+/// payload that can be neither is the one part of a tuple.
+fn write_variant(
+    out: &mut String,
+    name: &str,
+    payload: Option<&Value>,
+    like: Option<&NodeRef>,
+) -> fmt::Result {
     out.write_str(name)?;
     let Some(payload) = payload else {
         return Ok(());
     };
 
-    let held = if name == "Some" {
-        None
-    } else {
-        parenthesized(payload)
-    };
-    match held {
-        Some(text) => out.write_str(&text),
-        None => write!(out, "({})", spell(payload, Format::Ron, true)),
+    if name == "Some" {
+        out.write_char('(')?;
+        write_value(out, payload, like, Format::Ron, true)?;
+        return out.write_char(')');
     }
-}
 
-/// `value` as the text of the RON tuple or struct that reads as it, such as
-/// `(8, 24)` for a list and `(radius: 2)` for a record.
-///
-/// It is `None` for a value of any other kind, and for a record with a key that is
-/// no name of a field.
-fn parenthesized(value: &Value) -> Option<String> {
-    let kept = kept_text(value, Format::Ron, true).filter(|text| text.starts_with('('));
-    let spelled = |value: &Value| spell(value, Format::Ron, true);
-
-    let parts: Vec<String> = match value.kind() {
-        Kind::List | Kind::Record if kept.is_some() => return kept.map(str::to_string),
-        Kind::List => value.children().iter().map(spelled).collect(),
-        Kind::Record => {
-            let entries = own_entries(value);
-            let names: Option<Vec<_>> = entries.iter().map(|(key, _)| ron::name(key)).collect();
-            let fields = names?.into_iter().zip(&entries);
-            fields
-                .map(|(name, (_, child))| format!("{name}: {}", spelled(child)))
-                .collect()
-        },
-        _ => return None,
-    };
-    Some(format!("({})", parts.join(", ")))
+    let kept = kept_text(payload, Format::Ron, true).filter(|text| text.starts_with('('));
+    match (payload.kind(), kept) {
+        (Kind::List | Kind::Record, Some(text)) => out.write_str(text),
+        (Kind::List, _) => write_ron_list(out, payload, like, true),
+        (Kind::Record, _) if takes_fields(payload) => write_ron_record(out, payload, like, true),
+        _ => write_ron_list(out, &Value::List(Arc::from([payload.clone()])), like, true),
+    }
 }
 
 /// The entries of `record` that a write of it spells.
@@ -859,6 +957,17 @@ fn reach(origin: &NodeRef, path: &[Arc<str>]) -> Result<NodeRef, (NodeRef, usize
 /// The value of `kind` that `node` is or holds under its tags.
 fn held(node: &NodeRef, kind: Kind) -> Option<NodeRef> {
     iter::successors(Some(node.clone()), NodeRef::payload).find(|held| held.kind() == kind)
+}
+
+/// The last value of `record` where that is a RON map, whose values have one type, so
+/// it tells the form of a value that the map gains.
+///
+/// The fields of a struct have a type each, so none tells the form of another.
+fn last_in_map(record: &NodeRef) -> Option<NodeRef> {
+    if record.form() != Form::Map {
+        return None;
+    }
+    record.children().pop()
 }
 
 /// `value` inside a record for each of `keys`, the first key outermost.

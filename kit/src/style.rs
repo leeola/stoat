@@ -485,7 +485,7 @@ fn new_key(record: &NodeRef, last: &NodeRef, name: &str) -> Result<String, &'sta
 /// content and any other by its text, so after a key that is no string `name` goes
 /// in as it stands where it is the text of such a value too. Else it goes in as a
 /// string, or as a character where the last key is one.
-fn ron_key(form: Form, neighbor: &str, name: &str) -> Option<String> {
+pub(crate) fn ron_key(form: Form, neighbor: &str, name: &str) -> Option<String> {
     if form == Form::Fields {
         return ron::name(name).map(Cow::into_owned);
     }
