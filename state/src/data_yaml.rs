@@ -193,11 +193,7 @@ impl<'a> Walk<'a> {
             return;
         }
 
-        let documents: Vec<Node<'_>> = children(root)
-            .into_iter()
-            .filter(|child| child.kind() == "document")
-            .collect();
-        match documents.as_slice() {
+        match documents(root).as_slice() {
             [] => {},
             [document] => {
                 let id = self.held(*document);
@@ -840,6 +836,30 @@ fn entry_start(node: Node<'_>) -> Option<usize> {
         .map(|entry| entry.start_byte())
 }
 
+/// The documents of `stream`, the root of a tree.
+///
+/// The grammar reads a `...` that ends no document as a document of its own,
+/// which YAML does not count. A `...` after a stretch that the grammar could not
+/// place ends the broken document there, so that one counts.
+fn documents(stream: Node<'_>) -> Vec<Node<'_>> {
+    let mut documents = Vec::new();
+    let mut broken = false;
+
+    for part in children(stream) {
+        if part.kind() != "document" {
+            broken |= part.is_error();
+            continue;
+        }
+
+        let stray = !broken && part.child(0).is_some_and(|first| first.kind() == "...");
+        if !stray {
+            documents.push(part);
+        }
+        broken = false;
+    }
+    documents
+}
+
 fn children(node: Node<'_>) -> Vec<Node<'_>> {
     let mut cursor = node.walk();
     node.children(&mut cursor).collect()
@@ -1331,6 +1351,38 @@ x: 1
                     false,
                     Some(Scalar::Str("cargo test --workspace")),
                 ),
+            ],
+        );
+    }
+
+    /// A `...` ends the document before it, a broken one too. One with no document
+    /// before it opens none, while a `---` opens one also with no value after it.
+    #[test]
+    fn a_stray_document_end_is_no_document() {
+        let read = |text: &str| {
+            let doc = doc(text);
+            let records = doc.records().map(|record| record.text().to_string());
+            (doc.root().form(), records.collect::<Vec<_>>())
+        };
+        let texts = |texts: &[&str]| texts.iter().map(|text| text.to_string()).collect();
+
+        assert_eq!(
+            [
+                "a: 1\n...\n# c\n...\n---\nb: 2\n",
+                "...\n--- 1\n... # c\n...\n",
+                "a: 1\n...\n---\n...\n",
+                "# c\n...\n",
+                "{a: 1\n# c\n...\n...\n---\nb: 2\n",
+                "{a: 1\n---\nb: 2\n...\n...\n",
+            ]
+            .map(read),
+            [
+                (Form::Documents, texts(&["a: 1", "b: 2"])),
+                (Form::Plain, texts(&["1"])),
+                (Form::Documents, texts(&["a: 1", ""])),
+                (Form::Plain, texts(&[])),
+                (Form::Documents, texts(&["", "b: 2"])),
+                (Form::Plain, texts(&["b: 2"])),
             ],
         );
     }
