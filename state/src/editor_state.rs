@@ -497,13 +497,16 @@ pub struct EditorState {
     /// persisted.
     pub style_marks: Option<(Arc<MarkLayer>, String)>,
     /// The marks of the query hosted over the editor's text, which stand
-    /// while the query's last run reshapes the text.
+    /// while the query's last run reshapes the text or previews a `set`.
     ///
     /// The layer's notes count the reshaped array's records and give its
     /// sort on the array's opening line, and give each kept record's path on
     /// its opening line, in place of the document's notes there. Its grounds
-    /// mark the values the query's filters test. Transient state, not
-    /// persisted.
+    /// mark the values the query's filters test.
+    ///
+    /// Over a preview the notes say what each written line was and why a record
+    /// between two writes is not matched, in place of the document's warnings
+    /// too. Transient state, not persisted.
     pub query_marks: Option<Arc<MarkLayer>>,
     /// The ground of the value that the Value Menu open over the editor's
     /// text acts on, which stands while the menu is open. Transient state,

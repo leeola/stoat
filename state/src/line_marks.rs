@@ -150,12 +150,16 @@ pub struct MarkLayer {
     /// Where the signs of two layers mark one row, the sign of the layer that
     /// joins the row later draws.
     pub sign: SignKind,
-    /// Whether the layer's notes take the place of the document's notes on
-    /// their rows rather than join them.
+    /// The heaviest kind of the document's notes that the layer's notes take the
+    /// place of on their rows, or `None` for a layer whose notes join them.
     ///
-    /// The notes of a reshaped file's query count the records the query
-    /// keeps, which the document's notes would count for the whole file.
-    pub replaces: bool,
+    /// The notes of a reshaped file's query count the records the query keeps,
+    /// which the document's quiet notes would count for the whole file.
+    ///
+    /// The notes of a `set`'s preview take the place of warnings too. Nothing
+    /// else tells what the `set` would replace, while a warning is about the
+    /// file and shows again once the preview ends.
+    pub replaces: Option<NoteKind>,
 }
 
 impl LineMarks {
@@ -288,10 +292,10 @@ impl MarkLayer {
 ///
 /// The notes of a layer that [`MarkLayer::replaces`] the document's notes
 /// join each other on their rows by that rule. Each row's joined note then
-/// takes the row's note in `notes`, chip and all, unless a heavier note
-/// stands there, so a warning or an error keeps its row. They take their rows
-/// before the tails and the cursor set their notes, which then stand in place
-/// of the layer's as they would of a size note.
+/// takes the place of the row's note in `notes`, chip and all, where that one
+/// is of a kind the layer replaces or no heavier than the joined one. They take
+/// their rows before the tails and the cursor set their notes, which then stand
+/// in place of the layer's as they would of a size note.
 ///
 /// The list's opening row reads how many items the list holds and shows, such
 /// as `48,210 items · showing 3`, in place of its size note. Its closing row
@@ -331,12 +335,18 @@ pub fn overlaid(
     let noted_by = |replaces: bool| {
         layers
             .iter()
-            .filter(move |layer| layer.replaces == replaces)
+            .filter(move |layer| layer.replaces.is_some() == replaces)
             .flat_map(|layer| &layer.notes)
     };
 
+    let replaced = layers.iter().filter_map(|layer| layer.replaces).max();
     let replacing = joined(noted_by(true).map(|note| (line(&note.at), note)));
     for note in replacing {
+        if let Ok(index) = notes.binary_search_by_key(&note.0, |(row, ..)| *row)
+            && Some(notes[index].1) <= replaced
+        {
+            notes.remove(index);
+        }
         overlay(&mut notes, note);
     }
     for tail in tails {
@@ -836,7 +846,7 @@ mod tests {
                 quiet(7, "$[2]", None),
                 quiet(9, "$[3]", None),
             ],
-            replaces: true,
+            replaces: Some(NoteKind::Quiet),
             ..MarkLayer::default()
         };
         let joining = MarkLayer {
@@ -865,6 +875,44 @@ mod tests {
                     Some("Space T a remove")
                 ),
             ]),
+        );
+    }
+
+    /// The note of a `set`'s preview takes line 3 from its warning. The error of
+    /// line 4 keeps its row, and so does a warning on a row that the preview has no
+    /// note for.
+    #[test]
+    fn a_set_s_preview_takes_the_place_of_a_warning() {
+        let (_, multi) = buffer(LINES);
+        let snapshot = multi.snapshot();
+        let noted = |offset| LineNote {
+            at: snapshot.anchor_at(offset, Bias::Right),
+            kind: NoteKind::Edit,
+            text: "was 1".to_string(),
+            chip: None,
+        };
+        let shown = |offsets: &[usize]| {
+            let preview = MarkLayer {
+                notes: offsets.iter().map(|&offset| noted(offset)).collect(),
+                replaces: Some(NoteKind::Warning),
+                ..MarkLayer::default()
+            };
+            let notes = marks(&snapshot).notes_in(&snapshot, 3..5);
+            by_line(notes, &[&preview], &[], None, None, &snapshot)
+        };
+        let error = (
+            4,
+            NoteKind::Error,
+            "past the view",
+            Some("Space T a remove"),
+        );
+
+        assert_eq!(
+            [shown(&[9, 12]), shown(&[12])],
+            [
+                owned(&[(3, NoteKind::Edit, "was 1", None), error]),
+                owned(&[(3, NoteKind::Warning, "only in 2 of 3", None), error]),
+            ],
         );
     }
 

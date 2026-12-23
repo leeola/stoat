@@ -1823,6 +1823,46 @@ fn a_set_preview_leaves_the_buffer_untouched() {
     );
 }
 
+/// Each record has a schema warning on its line. The note of a `set`'s preview
+/// takes its place, also on the record that the `set` leaves alone. The path that
+/// a filter alone gives a record does not.
+#[test]
+fn a_set_preview_notes_a_line_that_has_a_warning() {
+    let file = "[\n  {\"id\": 1, \"total\": \"10\"},\n  {\"id\": 2, \"total\": 20, \"note\": \"gift\"},\n  {\"id\": 3, \"total\": 30, \"note\": \"rush\"}\n]\n";
+    let notes = |query| -> Vec<String> {
+        let (mut h, editor, _) = hosted_over("orders.json", file, query);
+        h.resize(160, 30);
+        h.advance_clock(table::TABLE_RUN_DEBOUNCE);
+        h.settle();
+
+        text_rows(&mut h, editor)
+            .iter()
+            .filter_map(|(_, text)| Some(text.split_once("   ")?.1.to_string()))
+            .collect()
+    };
+
+    assert_eq!(
+        [
+            "filter id in [1, 3] | set many:true {total = 0}",
+            "filter id in [1, 3]",
+        ]
+        .map(notes),
+        [
+            vec![
+                "array \u{b7} 3 objects",
+                "was \"10\"",
+                "not matched: id is 2",
+                "was 30",
+            ],
+            vec![
+                "array \u{b7} 2 shown of 3",
+                "\u{25b2} string here, number in 2 others",
+                "\u{25b2} only in 2 of 3",
+            ],
+        ],
+    );
+}
+
 /// A `set` at a YAML anchor notes the merge key that reads another value then, on
 /// a line that shows for that alone. The job with a `timeout` of its own keeps its
 /// merge key hidden.

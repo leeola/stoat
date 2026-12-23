@@ -610,9 +610,9 @@ pub(super) fn cut(text: &str) -> Cow<'_, str> {
 
 /// The marks of `preview`, anchored in `snapshot`, the text its run read.
 ///
-/// The notes take the place of the document's notes on their rows, and the
-/// signs mark written lines. The stamp moves with `shaped`, the run and the
-/// pages the preview shows, and with the notes and the signs.
+/// The notes take the place of the document's notes and warnings on their
+/// rows, and the signs mark written lines. The stamp moves with `shaped`, the
+/// run and the pages the preview shows, and with the notes and the signs.
 fn preview_marks(
     preview: &Preview,
     snapshot: &TextBufferSnapshot,
@@ -649,7 +649,7 @@ fn preview_marks(
         notes,
         signs,
         sign: SignKind::Written,
-        replaces: true,
+        replaces: Some(NoteKind::Warning),
         ..MarkLayer::default()
     }
 }
@@ -922,7 +922,7 @@ fn opening_byte(record: &NodeRef) -> usize {
 /// file's and the first key of the query's sort, as [`array_note`] words
 /// them. Each shown record but the root notes its path on its opening line,
 /// such as `$[2]`, since the root's own note reads its type. The notes are
-/// quiet, and they take the place of the document's notes on their rows.
+/// quiet, and they take the place of the document's quiet notes on their rows.
 ///
 /// Each value of a shown record that a filter of `chips` tests stands on a
 /// tested ground, as [`tested`] finds them. The layer's stamp moves with
@@ -969,7 +969,7 @@ fn marks(
         stamp: hasher.finish(),
         notes,
         grounds: structured::anchored_grounds(grounds, snapshot),
-        replaces: true,
+        replaces: Some(NoteKind::Quiet),
         ..MarkLayer::default()
     }
 }
