@@ -114,7 +114,9 @@ pub struct Doc {
 }
 
 /// The place of a node in its [`Doc`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+///
+/// Ids order as the nodes open, so a container comes before the values it holds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct NodeId(u32);
 
 /// A text a reader cannot read, and where in it the problem starts.

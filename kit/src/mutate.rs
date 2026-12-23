@@ -19,6 +19,7 @@ use crate::{
     value::{Kind, Record, Scalar, Value},
 };
 use std::{
+    cmp::Reverse,
     collections::{HashMap, HashSet},
     fmt::{self, Write as _},
     iter,
@@ -76,19 +77,18 @@ impl WriteSet {
 
     /// The edits of every write, in range order, which never overlap.
     ///
-    /// A value with no text, the gap a reader leaves for a missing value,
-    /// starts where the keys added after it do. Its edit comes first, as its
-    /// text reads first.
+    /// Two edits can go in at one offset. A value with no text, the gap a reader
+    /// leaves for a missing value, starts where the keys added after it do. A
+    /// YAML mapping in block style can end where the one around it does, so the
+    /// keys added to both go in there. The edit of the inner node comes first,
+    /// as its text reads first.
     pub fn text_edits(&self) -> Vec<TextEdit> {
-        let mut edits: Vec<(bool, &TextEdit)> = self
+        let mut edits: Vec<(NodeId, &TextEdit)> = self
             .writes
             .iter()
-            .flat_map(|write| {
-                let adds = write.was.is_none();
-                write.edits.iter().map(move |edit| (adds, edit))
-            })
+            .flat_map(|write| write.edits.iter().map(|edit| (write.node, edit)))
             .collect();
-        edits.sort_by_key(|(adds, edit)| (edit.range.start, edit.range.end, *adds));
+        edits.sort_by_key(|(node, edit)| (edit.range.start, edit.range.end, Reverse(*node)));
         edits.into_iter().map(|(_, edit)| edit.clone()).collect()
     }
 }
@@ -187,7 +187,8 @@ pub fn spell(value: &Value, format: Format, bracketed: bool) -> String {
 /// of a table file's row that names no cell of the row, which would add a
 /// column, and `this`, which would write the whole row. So is a value that
 /// [`style::replace_value`] finds no place for, such as that of a YAML key a
-/// `?` opens on a line of its own. A write to a value a YAML alias or merge key
+/// `?` opens on a line of its own, and a new key that [`style::insert_keys`]
+/// refuses. A write to a value a YAML alias or merge key
 /// copied in, or a new key of such a record, is `E-alias`, since the text
 /// spells that value only at its anchor. So are writes that take an anchor out
 /// of the file and leave an alias that reads it. A merge key takes a record
@@ -658,7 +659,8 @@ fn covered(node: Option<NodeRef>, written: &HashMap<NodeId, String>) -> bool {
 
 /// Puts in the write of each of `adds` the edits that add the record's keys.
 ///
-/// Keys of a record that `written` covers are `E-conflict`.
+/// Keys of a record that `written` covers are `E-conflict`, and keys that the
+/// record has no place for are `E-unsupported`.
 fn fill(
     writes: &mut [Write],
     adds: Vec<Add>,
@@ -669,14 +671,8 @@ fn fill(
         if let Some(path) = add.overlapped(written) {
             return Err(conflict(step, &path));
         }
-        writes[add.write].edits =
-            style::insert_keys(&add.parent, &add.entries).ok_or_else(|| {
-                Diagnostic::new(
-                    Code::Unsupported,
-                    step,
-                    "`set` adds a key only to a record in brackets",
-                )
-            })?;
+        writes[add.write].edits = style::insert_keys(&add.parent, &add.entries)
+            .map_err(|reason| Diagnostic::new(Code::Unsupported, step, reason))?;
     }
     Ok(())
 }

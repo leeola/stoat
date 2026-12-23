@@ -51,6 +51,13 @@ pub struct Reorder {
     pub commas: Vec<(usize, CommaChange)>,
 }
 
+/// Why a `set` can add no key to a record, in the words the user reads.
+const NO_PLACE: &str = "the file has no place for a new key in this record";
+
+/// Why a `set` can add no key below a text that ends a YAML file with no line
+/// break, in the words the user reads.
+const ENDS_IN_TEXT: &str = "a new key would add a line break to the text that ends the file";
+
 /// The text around a record's last entry that a new entry copies.
 struct Neighbor<'a> {
     /// The format of the file, which says how a key in quotes is spelled.
@@ -221,18 +228,19 @@ fn value_lead(node: &NodeRef) -> Option<&'static str> {
 /// That is the column of the mapping around the key, since an anchor or a `?`
 /// can stand before the key itself.
 fn in_key_column(node: &NodeRef) -> bool {
-    let column = |node: &NodeRef| {
-        let before = &node.doc().text()[..node.span().start];
-        let line = before.rsplit(['\n', '\r']).next().unwrap_or(before);
-        // A byte order mark can open the first line and takes no column.
-        line.trim_start_matches('\u{feff}').len()
-    };
-
     node.kind() == Kind::List
         && node.open_bracket().is_none()
         && node.parent().is_some_and(|mapping| {
-            mapping.kind() == Kind::Record && column(node) == column(&mapping)
+            mapping.kind() == Kind::Record && line_before(node).len() == line_before(&mapping).len()
         })
+}
+
+/// The text before `node` on its line, without a byte order mark, which can open
+/// the first line and takes no column.
+fn line_before(node: &NodeRef) -> &str {
+    let before = &node.doc().text()[..node.span().start];
+    let line = before.rsplit(['\n', '\r']).next().unwrap_or(before);
+    line.trim_start_matches('\u{feff}')
 }
 
 /// The edits that add `entries`, each a key and its value's text, to the end
@@ -243,14 +251,15 @@ fn in_key_column(node: &NodeRef) -> bool {
 /// in after the merge key. The `: 2` of `{a: 1, : 2}` has none either and stays
 /// behind the new ones.
 ///
-/// A new entry copies the blank space before the last entry, so it lands on
-/// a line of its own at the same indent, or on the same line in a minified
-/// record. It copies the blank space around the last key's colon, with the
-/// spaces before the colon resized so it stays in its column, or takes `: `
-/// when the last key has no value. Its key takes the quotes of the last key, or
-/// double quotes when the last key is bare and the new one is no plain name. In
-/// YAML a key with no quotes has a blank after its colon even where the last
-/// entry has none, since `c:6` reads as one word.
+/// A new key takes the quotes of the last key, or double quotes when the last
+/// key is bare and the new one is no plain name.
+///
+/// In brackets a new entry copies the blank space before the last entry, so it
+/// lands on a line of its own at the same indent, or on the same line in a
+/// minified record. It copies the blank space around the last key's colon, with
+/// the spaces before the colon resized so it stays in its column, or takes `: `
+/// when the last key has no value. In YAML a key with no quotes has a blank after
+/// its colon even where the last entry has none, since `c:6` reads as one word.
 ///
 /// A comment, a YAML tag or a YAML anchor between the last key and its value is
 /// about that value alone, so no new entry copies it. A second anchor of one
@@ -264,34 +273,56 @@ fn in_key_column(node: &NodeRef) -> bool {
 /// A record with no entries takes the new ones as `"key": value` joined by
 /// `, `, in place of anything between its brackets, a comment included.
 ///
+/// A YAML mapping in block style has no brackets, so each new entry takes a line
+/// of its own there, as `key: value` in the column of the mapping's first key.
+/// The new lines go in below the line on which the last entry ends, which keeps
+/// the comment on it. A nested block at the end of that entry keeps the comment
+/// lines inside it too, and those of the mapping itself end up below the new
+/// lines. The empty lines under a block scalar such as `|+` are a part of its
+/// text, so the new lines go in below them.
+///
 /// The edits are in text order and do not overlap, and no entries give no
-/// edits. Answers `None` for a node that is no record or that the text opens
-/// with no bracket, such as a table's row, and for a record whose entries all
-/// lack a key.
-pub fn insert_keys(record: &NodeRef, entries: &[(String, String)]) -> Option<Vec<TextEdit>> {
-    if record.kind() != Kind::Record {
-        return None;
+/// edits.
+///
+/// The error says why `record` takes no key, in words for the user. A node that
+/// is no record takes none, and neither does a record whose entries all lack a
+/// key. A record needs brackets or the lines of block style, and a table's row
+/// has neither, nor has the `a: 1` of the YAML list `[a: 1]`. A block scalar that
+/// ends the file with no line break takes no line below it, since that would add
+/// a line break to its text. Under `|-` or `>-` a text ends in none, so a new
+/// line can follow.
+pub fn insert_keys(
+    record: &NodeRef,
+    entries: &[(String, String)],
+) -> Result<Vec<TextEdit>, &'static str> {
+    let open = record.open_bracket();
+    if record.kind() != Kind::Record || (open.is_none() && !is_block(record)) {
+        return Err(NO_PLACE);
     }
-    let open = record.open_bracket()?;
     if entries.is_empty() {
-        return Some(Vec::new());
+        return Ok(Vec::new());
     }
 
-    let Some(first) = record.first_child() else {
+    if let (Some(open), None) = (&open, record.first_child()) {
         let end = record
             .close_bracket()
             .map_or(record.span().end, |close| close.start);
-        return Some(vec![TextEdit {
+        return Ok(vec![TextEdit {
             range: open.end..end,
             text: plain(entries),
         }]);
-    };
+    }
 
-    let last = iter::successors(Some(first), NodeRef::next_sibling)
+    let last = iter::successors(record.first_child(), NodeRef::next_sibling)
         .filter(|entry| entry.key_span().is_some())
-        .last()?;
+        .last()
+        .ok_or(NO_PLACE)?;
+    if open.is_none() {
+        return insert_lines(record, &last, entries);
+    }
+
     let text = record.doc().text();
-    let neighbor = Neighbor::of(text, &last)?;
+    let neighbor = Neighbor::of(text, &last).ok_or(NO_PLACE)?;
     let mut inserted = String::new();
     for (index, (name, value)) in entries.iter().enumerate() {
         if index > 0 {
@@ -303,7 +334,7 @@ pub fn insert_keys(record: &NodeRef, entries: &[(String, String)]) -> Option<Vec
     let comma = comma_after(&last);
     let value_end = last.span().end;
     let at = insertion_point(text, &last, neighbor.lead);
-    Some(match last.separator() {
+    Ok(match last.separator() {
         Some(_) => vec![edit::insert(at, inserted + ",")],
         None if at == value_end => vec![edit::insert(at, format!("{comma}{inserted}"))],
         None => vec![
@@ -311,6 +342,107 @@ pub fn insert_keys(record: &NodeRef, entries: &[(String, String)]) -> Option<Vec
             edit::insert(at, inserted),
         ],
     })
+}
+
+/// Whether `record` is a YAML mapping in block style, whose entries stand on lines
+/// of their own.
+///
+/// The `a: 1` of the YAML list `[a: 1]` is a record with no bracket too, but it
+/// stands between those of the list.
+fn is_block(record: &NodeRef) -> bool {
+    let bracketed = |parent: NodeRef| parent.open_bracket().is_some();
+    record.doc().format() == Format::Yaml
+        && record.open_bracket().is_none()
+        && !record.parent().is_some_and(bracketed)
+}
+
+/// The edit of [`insert_keys`] for `record`, a YAML mapping in block style, whose
+/// last entry with a key is `last`.
+fn insert_lines(
+    record: &NodeRef,
+    last: &NodeRef,
+    entries: &[(String, String)],
+) -> Result<Vec<TextEdit>, &'static str> {
+    let text = record.doc().text();
+    let before = line_before(record);
+    if before.contains('\t') {
+        return Err(NO_PLACE);
+    }
+
+    let at = line_end_below(last)?;
+    let line_break = [&text[at..], text]
+        .into_iter()
+        .find_map(first_break)
+        .unwrap_or("\n");
+    let indent = " ".repeat(before.len());
+    let key = last.key_span().map_or("", |span| &text[span]);
+
+    let mut lines = String::new();
+    for (name, value) in entries {
+        let name = spell(key, name, Format::Yaml);
+        let _ = write!(lines, "{line_break}{indent}{name}: {value}");
+    }
+    Ok(vec![edit::insert(at, lines)])
+}
+
+/// The offset of the line end that new lines go in at below `last`, an entry of a
+/// YAML mapping in block style.
+///
+/// That is the end of the line on which the entry ends, so a comment there stays
+/// beside it. A block scalar after `|+` or `>+` holds the empty lines below it as
+/// well, so the new lines go in below those.
+///
+/// Every such scalar but one after `|-` or `>-` ends in the line break of its last
+/// line. Where the file ends with none, a line below would add it to the text.
+fn line_end_below(last: &NodeRef) -> Result<usize, &'static str> {
+    let text = last.doc().text();
+    let end = last.entry_span().end;
+    let (header, lines) = ending_scalar(last).unwrap_or_default();
+    let Some(line) = text[end..].find(['\n', '\r']) else {
+        return match lines && !header.contains('-') {
+            true => Err(ENDS_IN_TEXT),
+            false => Ok(text.len()),
+        };
+    };
+
+    let at = end + line;
+    if !header.contains('+') {
+        return Ok(at);
+    }
+    let empty = opening_blank(&text[at..]).trim_end_matches([' ', '\t']);
+    let last_break = if empty.ends_with("\r\n") { 2 } else { 1 };
+    Ok(at + empty.len() - last_break)
+}
+
+/// The header of the block scalar that ends `entry`, an entry of a YAML mapping,
+/// such as `|+`, and whether the scalar has a line of text, or `None` for an entry
+/// that ends in anything else.
+///
+/// The tokens tell, since the scalar can be a key that a `?` opens or stand deep
+/// inside the value. A comment on a line below the header ends the scalar.
+fn ending_scalar(entry: &NodeRef) -> Option<(&str, bool)> {
+    let doc = entry.doc();
+    let text = doc.text();
+    let span = entry.entry_span();
+    let tokens = doc.tokens_in(span.clone());
+    let header = tokens
+        .iter()
+        .rfind(|token| token.kind == TokenKind::Punct)?
+        .span();
+    let has_break = |end: usize| text[header.end..end].contains(['\n', '\r']);
+
+    let ended = tokens
+        .last()
+        .is_some_and(|last| last.kind == TokenKind::Comment && has_break(last.span().start));
+    let scalar = text[header.clone()].starts_with(['|', '>']) && !ended;
+    scalar.then(|| (&text[header.clone()], has_break(span.end)))
+}
+
+/// The first line break of `text`, `\r\n` as one.
+fn first_break(text: &str) -> Option<&str> {
+    let at = text.find(['\n', '\r'])?;
+    let len = if text[at..].starts_with("\r\n") { 2 } else { 1 };
+    Some(&text[at..at + len])
 }
 
 /// The comma that parts `last`, an entry that ends in none, from the entries
@@ -749,17 +881,18 @@ fn ends_in_line_comment(entry: &NodeRef) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{
-        CommaChange, Reorder, delete_entry, format, insert_keys, replace_value, sort_keys,
-        sort_values, sorted_keys, sorted_values,
+        CommaChange, NO_PLACE, Reorder, delete_entry, format, insert_keys, replace_value,
+        sort_keys, sort_values, sorted_keys, sorted_values,
     };
     use crate::{
         doc::{
-            Doc, NodeRef,
+            Doc, DocBuilder, Format, NodeRef,
             csv::{self, CsvOptions},
             json::{self, Dialect},
         },
-        edit::TextEdit,
+        edit::{self, TextEdit},
         fixtures::{SETTINGS_JSONC, STOAT_JSON},
+        value::Scalar,
     };
     use std::sync::Arc;
 
@@ -919,7 +1052,7 @@ mod tests {
     fn two_entries_share_one_comma_fix() {
         assert_eq!(
             edits("{\n  \"a\": 1\n}", &[("b", "2"), ("c", "3")]),
-            Some(vec![TextEdit {
+            Ok(vec![TextEdit {
                 range: 10..10,
                 text: ",\n  \"b\": 2,\n  \"c\": 3".to_string(),
             }])
@@ -965,14 +1098,14 @@ mod tests {
     fn no_entries_make_no_edits() {
         assert_eq!(
             [edits("{ }", &[]), edits(r#"{"a": 1}"#, &[])],
-            [Some(Vec::new()), Some(Vec::new())]
+            [Ok(Vec::new()), Ok(Vec::new())]
         );
     }
 
     /// A list takes no keys, and neither does a table's row, which no bracket
     /// opens, even when there are none to add.
     #[test]
-    fn only_a_record_in_brackets_takes_keys() {
+    fn a_list_and_a_tables_row_take_no_keys() {
         let list = json::read("t.json", Arc::from("[]"), Dialect::Json5);
         let table =
             csv::parse("t.csv", Arc::from("a\n1\n"), CsvOptions::default()).expect("the csv reads");
@@ -984,7 +1117,33 @@ mod tests {
                 insert_keys(&row, &entries),
                 insert_keys(&row, &[]),
             ],
-            [None, None, None]
+            [Err(NO_PLACE), Err(NO_PLACE), Err(NO_PLACE)]
+        );
+    }
+
+    /// YAML indents with blanks alone, so no line of them reaches the column of a
+    /// key that a tab stands before.
+    #[test]
+    fn a_mapping_behind_a_tab_takes_no_keys() {
+        let added = |text: &str| {
+            let mut builder = DocBuilder::new("t.yaml", Arc::from(text));
+            builder.set_format(Format::Yaml);
+            builder.open_list(None, 0);
+            builder.open_record(None, 2);
+            builder.key_span(2..3);
+            builder.scalar(Some("a"), 5..6, Scalar::Int(1));
+            builder.close(6);
+            builder.close(6);
+
+            let record = builder.finish().root().at(0).expect("the mapping");
+            insert_keys(&record, &[("b".to_string(), "2".to_string())])
+        };
+        assert_eq!(
+            ["-\ta: 1", "- a: 1"].map(added),
+            [
+                Err(NO_PLACE),
+                Ok(vec![edit::insert(6, "\n  b: 2".to_string())])
+            ]
         );
     }
 
@@ -1324,7 +1483,7 @@ mod tests {
 
     /// The edits that add `entries` to the root record of `text`, read as
     /// JSON5.
-    fn edits(text: &str, entries: &[(&str, &str)]) -> Option<Vec<TextEdit>> {
+    fn edits(text: &str, entries: &[(&str, &str)]) -> Result<Vec<TextEdit>, &'static str> {
         let doc = json::read("t.json", Arc::from(text), Dialect::Json5);
         let entries: Vec<(String, String)> = entries
             .iter()
@@ -1335,7 +1494,7 @@ mod tests {
 
     /// `text` with `entries` added to its root record.
     fn inserted(text: &str, entries: &[(&str, &str)]) -> String {
-        let edits = edits(text, entries).expect("the root is a record in brackets");
+        let edits = edits(text, entries).expect("the root takes keys");
         apply(text, &edits)
     }
 

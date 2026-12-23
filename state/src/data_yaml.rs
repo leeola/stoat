@@ -2482,6 +2482,140 @@ x: 1
         );
     }
 
+    /// A mapping in block style takes each new key on a line of its own, in the
+    /// column of its first key. The line ends as the one above it does, and a
+    /// file with no line break at its end gets none.
+    #[test]
+    fn a_block_takes_a_key_on_a_line_of_its_own() {
+        let cases = [
+            ("a: 1\nb: 2\n", "set {c = 6}", "a: 1\nb: 2\nc: 6\n"),
+            ("a: 1", "set {c = 6}", "a: 1\nc: 6"),
+            (
+                "a: 1\r\nb: 2 # n",
+                "set {c = 6}",
+                "a: 1\r\nb: 2 # n\r\nc: 6",
+            ),
+            (
+                "\u{feff}a: 1\r\nb: 2\r\n\r\n",
+                "set {c = 6}",
+                "\u{feff}a: 1\r\nb: 2\r\nc: 6\r\n\r\n",
+            ),
+            (
+                "m:\n   'a': 1\nz: 3\n",
+                "set {m.c = 6, m.d = 7}",
+                "m:\n   'a': 1\n   'c': 6\n   'd': 7\nz: 3\n",
+            ),
+            (
+                "- &x a: 1\n- ? a\n  : 2\n",
+                "at this | set many:true {c = 6}",
+                "- &x a: 1\n  c: 6\n- ? a\n  : 2\n  c: 6\n",
+            ),
+        ];
+
+        assert_eq!(
+            cases.map(|(text, query, _)| set_over(text, query)),
+            cases.map(|(.., edited)| edited.to_string()),
+        );
+    }
+
+    /// Two mappings can end on one line, and the key of the inner one goes in
+    /// above that of the outer one. The comments on that line and inside the inner
+    /// mapping stay above the outer one's key, and those of the outer one below it.
+    #[test]
+    fn keys_of_nested_blocks_go_in_among_their_comments() {
+        let cases = [
+            ("x:\n  b: 1\n", "x:\n  b: 1\n  c: 6\nd: 7\n"),
+            (
+                "x:\n  b: 1 # on\n  # in\n# below\n",
+                "x:\n  b: 1 # on\n  c: 6\n  # in\nd: 7\n# below\n",
+            ),
+        ];
+        assert_eq!(
+            cases.map(|(text, _)| set_over(text, "set {d = 7, x.c = 6}")),
+            cases.map(|(_, edited)| edited.to_string()),
+        );
+    }
+
+    /// A key goes in below whatever the last entry of a block holds. The empty
+    /// lines under a `|+` scalar are a part of its text and stay above the key.
+    #[test]
+    fn a_key_goes_in_below_the_last_value_of_a_block() {
+        let cases = [
+            ("b:\n", "b:\nc: 6\n"),
+            ("b: # note\n", "b: # note\nc: 6\n"),
+            ("b: *x\n", "b: *x\nc: 6\n"),
+            ("<<: *y\n", "<<: *y\nc: 6\n"),
+            ("b: |\n  t\n\n", "b: |\n  t\nc: 6\n\n"),
+            ("b: |+\n  t\n\n # n\n", "b: |+\n  t\n\nc: 6\n # n\n"),
+            ("b: |+ # n\n\n", "b: |+ # n\n\nc: 6\n"),
+            (
+                "b:\n  - |+\n    t\n\n  # n\n\n",
+                "b:\n  - |+\n    t\n\n  # n\nc: 6\n\n",
+            ),
+            (
+                "b:\r\n  - >+ # n\r\n    t\r\n\r\n",
+                "b:\r\n  - >+ # n\r\n    t\r\n\r\nc: 6\r\n",
+            ),
+            ("b: 2\n: 3\n", "b: 2\nc: 6\n: 3\n"),
+        ];
+        let file = |entry: &str| format!("x: &x 1\ny: &y {{p: 1}}\n{entry}");
+
+        assert_eq!(
+            cases.map(|(entry, _)| set_over(&file(entry), "set {c = 6}")),
+            cases.map(|(_, edited)| file(edited)),
+        );
+        for (entry, edited) in cases {
+            let mut read = scalars(&doc(&file(edited)).root());
+            read.retain(|value| value != "$.c Int(6)");
+            assert_eq!(
+                read,
+                scalars(&doc(&file(entry)).root()),
+                "{entry:?} should keep its values"
+            );
+        }
+    }
+
+    /// One `set` can add a key below a value that it replaces or fills in.
+    #[test]
+    fn a_key_goes_in_below_a_replaced_value_of_a_block() {
+        assert_eq!(
+            ["a: 1\nb: 2 # n\n", "a: 1\nb:\n", "a: 1\nb: |+\n  t\n\n"]
+                .map(|text| set_over(text, "set {b = 5, c = 6}")),
+            [
+                "a: 1\nb: 5 # n\nc: 6\n",
+                "a: 1\nb: 5\nc: 6\n",
+                "a: 1\nb: 5\n\nc: 6\n",
+            ],
+        );
+    }
+
+    /// A line below a scalar that ends the file with no line break would add one
+    /// to its text, except after `|-` or where the scalar has no text. The `a: 1`
+    /// of `[a: 1]` stands on no line of its own and takes no key either.
+    #[test]
+    fn a_key_goes_in_only_where_it_changes_no_other_value() {
+        let set = |text: &str, query: &str| {
+            try_set(text, query).map_err(|refusal| (refusal.code, refusal.message))
+        };
+        let refused = |reason: &str| Err((Code::Unsupported, reason.to_string()));
+        let text_ends = "a new key would add a line break to the text that ends the file";
+
+        assert_eq!(
+            ["a: |\n  t", "a: >+ # n\n  t", "a: |-\n  t", "a: |"]
+                .map(|text| set(text, "set {c = 6}")),
+            [
+                refused(text_ends),
+                refused(text_ends),
+                Ok("a: |-\n  t\nc: 6".to_string()),
+                Ok("a: |\nc: 6".to_string()),
+            ],
+        );
+        assert_eq!(
+            set("[a: 1]\n", "at this | set {c = 6}"),
+            refused("the file has no place for a new key in this record"),
+        );
+    }
+
     /// A `set` copies the text of a value to a place where it reads as that
     /// value, and spells the value anew for any other. Each case is the text of
     /// `a` with the texts it becomes as the value of the key `c` and inside the
