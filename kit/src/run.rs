@@ -60,6 +60,10 @@ type Fault = Rc<RefCell<Option<Diagnostic>>>;
 /// source stores once it has run.
 type PushedSlot = Rc<RefCell<Option<Pushed>>>;
 
+/// The rows that each step of a run's own plan has yielded, which
+/// [`Summary::step_counts`] holds once the run ends.
+type Counts = Rc<RefCell<Vec<Option<u64>>>>;
+
 /// What a run sends, in the order it sends it.
 #[derive(Debug)]
 pub enum Event {
@@ -107,6 +111,14 @@ pub struct Summary {
     /// or a `join` has none, since those steps make rows of their own that the
     /// count does not hold.
     pub total: Option<u64>,
+    /// The rows that each step of the query left, in step order, and `None` for
+    /// a step that the source's SQL statement ran, which counts no step apart.
+    ///
+    /// A step before a `take` counts only the rows that the `take` pulled
+    /// through it, since the run reads no further. The steps of a nested query,
+    /// such as a source or the right side of a `join`, have no entry, and
+    /// neither have the steps inside a `group`.
+    pub step_counts: Vec<Option<u64>>,
     /// Why steps skipped rows or computed nulls, in step order.
     pub notes: Vec<Note>,
     /// The write of a query that ends in `into` a table, which the run only
@@ -246,6 +258,7 @@ pub struct Run<'a> {
     notes: Ledger,
     fault: Fault,
     pushed: PushedSlot,
+    counts: Counts,
     /// The first batch, which waits while [`Event::Pushed`] goes out ahead of
     /// it.
     held: Option<Vec<Row>>,
@@ -282,6 +295,7 @@ impl Run<'_> {
             rows: self.sent,
             scanned: self.scanned.get(),
             total: self.plan.relation().count().filter(|_| !remakes(self.plan)),
+            step_counts: self.counts.borrow().clone(),
             notes,
             into: self.into.clone(),
             write: self.write.take(),
@@ -366,6 +380,9 @@ impl Iterator for Run<'_> {
                 }
 
                 self.notes.borrow_mut().push(tally);
+                if let Some(count) = self.counts.borrow_mut().last_mut() {
+                    *count = Some(matched);
+                }
                 self.stream = Stream::Flowing(Box::new(rows.into_iter()));
                 self.next()
             },
@@ -390,6 +407,13 @@ enum Stream<'a> {
         step: Span,
     },
     Ended,
+}
+
+/// What the pipeline of a run's own plan reports, and the pipeline of a plan
+/// nested in it does not.
+struct Outer {
+    pushed: PushedSlot,
+    counts: Counts,
 }
 
 /// The notes counted under one step.
@@ -737,7 +761,10 @@ pub fn run(plan: &Plan, options: RunOptions) -> Run<'_> {
     let scanned = Rc::new(Cell::new(0));
     let notes = Rc::new(RefCell::new(Vec::new()));
     let fault = Rc::new(RefCell::new(None));
-    let pushed = Rc::new(RefCell::new(None));
+    let outer = Outer {
+        pushed: Rc::new(RefCell::new(None)),
+        counts: Rc::new(RefCell::new(vec![None; plan.steps.len()])),
+    };
     let stream = match (outer_refusal(plan), plan.steps.split_last()) {
         (Some(refusal), _) => Stream::Refused(refusal),
         (
@@ -761,7 +788,7 @@ pub fn run(plan: &Plan, options: RunOptions) -> Run<'_> {
                 &scanned,
                 &notes,
                 &fault,
-                Some(&pushed),
+                Some(&outer),
                 options.matches,
             ),
             fields,
@@ -775,7 +802,7 @@ pub fn run(plan: &Plan, options: RunOptions) -> Run<'_> {
             &scanned,
             &notes,
             &fault,
-            Some(&pushed),
+            Some(&outer),
             options.matches,
         )),
     };
@@ -785,7 +812,8 @@ pub fn run(plan: &Plan, options: RunOptions) -> Run<'_> {
         scanned,
         notes,
         fault,
-        pushed,
+        pushed: outer.pushed,
+        counts: outer.counts,
         held: None,
         sent: 0,
         into: pending(plan),
@@ -856,9 +884,11 @@ fn pending(plan: &Plan) -> Option<PendingInto> {
 ///
 /// The source is read on the first pull. A relation that a SQL engine holds
 /// runs the leading steps the engine can run in its statement, and only the
-/// steps after them become stages. The statement stores what the run handed
-/// the engine in `pushed` when there is a slot. Each step takes its slot of
-/// `notes` as its stage is built, so a nested source's steps come first.
+/// steps after them become stages. Each step takes its slot of `notes` as its
+/// stage is built, so a nested source's steps come first.
+///
+/// With `outer`, the statement stores there what the run handed the engine, and
+/// each stage counts the rows it yields.
 ///
 /// With `matches`, each row carries the values that made the filters among the
 /// steps and in the source true.
@@ -868,7 +898,7 @@ fn pipeline<'a>(
     scanned: &Rc<Cell<u64>>,
     notes: &Ledger,
     fault: &Fault,
-    pushed: Option<&PushedSlot>,
+    outer: Option<&Outer>,
     matches: bool,
 ) -> Rows<'a> {
     let sql_source = match source {
@@ -879,7 +909,7 @@ fn pipeline<'a>(
         Some((relation, engine)) => {
             let compiled = sql::compile(engine.table(), steps);
             let ran = compiled.steps;
-            let report = pushed.map(|slot| (slot, ran == steps.len()));
+            let report = outer.map(|outer| (&outer.pushed, ran == steps.len()));
             let rows = sql_rows(relation.as_ref(), engine, compiled, scanned, fault, report);
             (rows, ran)
         },
@@ -901,7 +931,14 @@ fn pipeline<'a>(
             fault: Rc::clone(fault),
             matches,
         };
-        stage(&plan_step.op, &step_notes)(rows, step_notes)
+        let rows = stage(&plan_step.op, &step_notes)(rows, step_notes);
+        let Some(Outer { counts, .. }) = outer else {
+            return rows;
+        };
+
+        counts.borrow_mut()[at] = Some(0);
+        let counts = Rc::clone(counts);
+        Box::new(rows.inspect(move |_| *counts.borrow_mut()[at].get_or_insert(0) += 1))
     })
 }
 
@@ -2162,12 +2199,17 @@ mod tests {
         diagnostic.clone()
     }
 
-    /// The write of the [`Event::Done`] that ends `events`.
-    fn written(events: &[Event]) -> Option<PendingInto> {
+    /// The summary of the [`Event::Done`] that ends `events`.
+    fn done(events: &[Event]) -> &Summary {
         let Some(Event::Done(summary)) = events.last() else {
             panic!("the run ends without Done: {events:?}");
         };
-        summary.into.clone()
+        summary
+    }
+
+    /// The write of the [`Event::Done`] that ends `events`.
+    fn written(events: &[Event]) -> Option<PendingInto> {
+        done(events).into.clone()
     }
 
     /// A step of a plan built by hand.
@@ -2216,6 +2258,7 @@ mod tests {
                 rows: 3,
                 scanned: 10,
                 total: Some(10),
+                step_counts: vec![Some(3), Some(3)],
                 notes: vec![],
                 into: None,
                 write: None
@@ -2589,11 +2632,38 @@ mod tests {
                 rows: 2,
                 scanned: 2,
                 total: Some(10),
+                step_counts: vec![Some(2)],
                 notes: vec![],
                 into: None,
                 write: None
             },
         );
+    }
+
+    /// A step in front of a `take` counts the rows that the `take` pulled, and a
+    /// `set` counts the records it reads.
+    #[test]
+    fn every_step_counts_the_records_it_left() {
+        assert_eq!(
+            [
+                "filter region == \"west\"\nsort {-revenue}\ntake 2",
+                "filter qty > 100\nsort {qty}",
+                "filter order_id == 10244\nset {qty = 4}",
+            ]
+            .map(|text| ran(text, csv_doc(SALES)).1.step_counts),
+            [
+                vec![Some(3), Some(2), Some(2)],
+                vec![Some(0), Some(0)],
+                vec![Some(1), Some(1)],
+            ],
+        );
+    }
+
+    #[test]
+    fn a_step_the_statement_ran_has_no_count() {
+        let (_, events) = over_canned("take 2\nfilter name ~= \"b\"", two_rows(), vec![]);
+
+        assert_eq!(done(&events).step_counts, [None, Some(1)]);
     }
 
     #[test]
@@ -2607,6 +2677,7 @@ mod tests {
                 rows: 2,
                 scanned: 3,
                 total: Some(10),
+                step_counts: vec![Some(2)],
                 notes: vec![],
                 into: None,
                 write: None
@@ -2839,6 +2910,7 @@ mod tests {
                     rows: 6,
                     scanned: 3,
                     total: None,
+                    step_counts: vec![Some(6)],
                     notes: vec![],
                     into: None,
                     write: None
@@ -3069,6 +3141,7 @@ mod tests {
                 rows: 3,
                 scanned: 5,
                 total: None,
+                step_counts: vec![Some(3)],
                 notes: vec![],
                 into: None,
                 write: None
@@ -3131,6 +3204,7 @@ mod tests {
                 rows: 1,
                 scanned: 10,
                 total: None,
+                step_counts: vec![Some(1), Some(1)],
                 notes: vec![note(&text, step, "cannot read \"x\" as int", 10)],
                 into: None,
                 write: None
@@ -3169,6 +3243,7 @@ mod tests {
                 rows: 1,
                 scanned: 10,
                 total: None,
+                step_counts: vec![Some(1)],
                 notes: vec![],
                 into: None,
                 write: None
@@ -3189,6 +3264,7 @@ mod tests {
                 rows: 4,
                 scanned: 10,
                 total: None,
+                step_counts: vec![Some(4), Some(4)],
                 notes: vec![],
                 into: None,
                 write: None
@@ -3458,6 +3534,7 @@ mod tests {
                 rows: 2,
                 scanned: 2,
                 total: Some(10),
+                step_counts: vec![Some(2)],
                 notes: vec![],
                 into: None,
                 write: None
@@ -3481,6 +3558,7 @@ mod tests {
                     rows: 2,
                     scanned: 3,
                     total: Some(10),
+                    step_counts: vec![Some(2)],
                     notes: vec![],
                     into: None,
                     write: None
@@ -3489,6 +3567,7 @@ mod tests {
                     rows: 1,
                     scanned: 10,
                     total: None,
+                    step_counts: vec![Some(1)],
                     notes: vec![],
                     into: None,
                     write: None
@@ -4036,6 +4115,7 @@ mod tests {
                     rows: 10,
                     scanned: 10,
                     total: None,
+                    step_counts: vec![Some(10)],
                     notes: vec![],
                     into: None,
                     write: None
@@ -5498,6 +5578,7 @@ mod tests {
         assert_eq!(
             summary,
             Summary {
+                step_counts: vec![Some(4), Some(4)],
                 into: Some(PendingInto {
                     table: TableName {
                         schema: Some("main".into()),
