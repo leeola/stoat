@@ -1184,7 +1184,8 @@ fn a_hosted_query_runs_while_parked() {
 
 /// A hosted query's last run counts the rows it kept and the file's records,
 /// and says whether each row is one of those records, which a group's rows
-/// and an `at`'s values inside the records are not.
+/// and an `at`'s values inside the records are not. Neither are the rows that
+/// the `at` or the `flatten` of a nested query gives.
 ///
 /// A run that ends in `set` counts the records it writes and its writes, here
 /// two values of one record.
@@ -1192,6 +1193,7 @@ fn a_hosted_query_runs_while_parked() {
 fn query_facts_count_rows_and_records() {
     let facts = |query: &str| {
         let (mut h, editor, _) = hosted_query(query);
+        h.stoat.active_workspace_mut().git_root = PathBuf::from("/test");
         h.advance_clock(table::TABLE_RUN_DEBOUNCE);
         hosted_table(&h, editor).query_facts()
     };
@@ -1212,6 +1214,8 @@ fn query_facts_count_rows_and_records() {
             "sort {-total}",
             "group {status} (take 1)",
             "at items",
+            "from (from \"orders.json\" | at items) | filter qty == 1",
+            "from (from \"orders.json\" | flatten items)",
             VOIDED
         ]
         .map(facts),
@@ -1219,6 +1223,8 @@ fn query_facts_count_rows_and_records() {
             kept(true, false, 2, true),
             kept(false, true, 3, true),
             kept(false, false, 2, false),
+            kept(false, false, 6, false),
+            kept(true, false, 3, false),
             kept(false, false, 6, false),
             kept(true, false, 1, true).map(|facts| QueryFacts {
                 edits: Some(2),
