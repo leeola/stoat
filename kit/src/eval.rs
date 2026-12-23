@@ -960,8 +960,9 @@ impl<'a> Frame<'a> {
             && let Some(hits) = &mut self.hits
             && let Some(node) = self.params.last().and_then(Value::origin)
         {
+            let place = node.place();
             for hit in &mut hits[before..] {
-                if hit.node == *node {
+                if hit.node.place() == place {
                     hit.depth = level;
                 }
             }

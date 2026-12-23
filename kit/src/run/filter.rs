@@ -8,7 +8,7 @@ use crate::{
     syntax::ast::BinaryOp,
     value::{Kind, Value},
 };
-use std::{collections::HashMap, sync::Arc};
+use std::collections::HashMap;
 
 /// `row` when a filter of `clauses` keeps it, with the filter's match added when
 /// the run reports matches.
@@ -157,9 +157,8 @@ fn distinct(hits: Vec<Hit>) -> Vec<Hit> {
     let mut places = HashMap::new();
     let mut distinct: Vec<Hit> = Vec::new();
     for hit in hits {
-        let value = (Arc::as_ptr(hit.node.doc()), hit.node.id());
-        let place = *places.entry(value).or_insert(distinct.len());
-        match distinct.get_mut(place) {
+        let at = *places.entry(hit.node.place()).or_insert(distinct.len());
+        match distinct.get_mut(at) {
             None => distinct.push(hit),
             Some(first) if first.depth.is_none() && hit.depth.is_some() => *first = hit,
             Some(_) => {},

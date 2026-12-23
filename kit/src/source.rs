@@ -563,6 +563,19 @@ mod tests {
         assert_eq!(origins, expected);
     }
 
+    /// Two chunks hold the records of a list this long.
+    #[test]
+    fn a_record_has_one_place_in_a_chunk_and_in_the_whole_document() {
+        let text = Arc::from(format!("[{}0]", "0, ".repeat(200)));
+        let (rows, doc) = streamed(&text, Dialect::Json);
+        let origins = rows.into_iter().flat_map(|row| row.origin);
+
+        assert_eq!(
+            origins.map(|node| node.place()).collect::<Vec<_>>(),
+            doc.records().map(|node| node.place()).collect::<Vec<_>>(),
+        );
+    }
+
     /// Every row that `flatten` makes of a record has that record as its parent. A copy for
     /// each row would take memory by the square of the list.
     #[test]

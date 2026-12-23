@@ -337,11 +337,11 @@ pub struct Run<'a> {
     held: Option<Vec<Row>>,
     sent: u64,
     /// The default records that hold the rows sent, for a plan with an `at` or
-    /// a `flatten`, each by the address of its document and its id there.
+    /// a `flatten`, each by its [`NodeRef::place`].
     ///
-    /// The address keeps the records of two documents apart, which an `at` into
-    /// a joined record can reach.
-    parents: Option<HashSet<(usize, NodeId)>>,
+    /// The place keeps the records of two texts apart, which an `at` into a
+    /// joined record can reach.
+    parents: Option<HashSet<(usize, NodeId, u32)>>,
     /// The write the plan's last step asks for, which [`Event::Done`]
     /// carries.
     into: Option<PendingInto>,
@@ -366,7 +366,7 @@ impl Run<'_> {
             let records = batch.iter().filter_map(|row| {
                 iter::successors(row.origin.clone(), NodeRef::parent).find(NodeRef::is_record)
             });
-            parents.extend(records.map(|record| (Arc::as_ptr(record.doc()).addr(), record.id())));
+            parents.extend(records.map(|record| record.place()));
         }
         Event::Rows(batch)
     }
@@ -5420,6 +5420,47 @@ mod tests {
             outline(&events_in("", &docs)),
             ["error orders.ndjson: line 2, column 7: missing value"],
         );
+    }
+
+    /// Each side of the join reads the text in chunks of its own.
+    ///
+    /// The `**` reaches the left side's `k` first, three levels down, and the lambda
+    /// reads the right side's.
+    #[test]
+    fn a_stream_joined_with_itself_has_each_value_once() {
+        let docs = Named(vec![(
+            "orders",
+            ndjson_stream("{\"k\": 1, \"l\": [{\"a\": 2}]}\n"),
+        )]);
+        let joined = |steps| format!("from o = orders | join r = orders (o.k == r.k) | {steps}");
+        let matched = |steps| matched_in(&joined(steps), &docs);
+
+        assert_eq!(ran_in(&joined("at **.a"), &docs).1.parents, Some(1));
+        assert_eq!(
+            [
+                matched("filter o.k > 0 && r.k > 0"),
+                matched("select {x = {y = o}, r} | filter any **.k (i -> r.k == 1)"),
+            ],
+            [["- | 1 $[0].k"], ["- | 2 $[0].k @3"]],
+        );
+    }
+
+    /// The records at one index have one id in both readings, and stand on two lines.
+    #[test]
+    fn two_readings_of_a_text_keep_their_records_apart() {
+        let text: Arc<str> = Arc::from("k\n1\n2\n");
+        let read = |header| {
+            let options = CsvOptions {
+                header,
+                ..CsvOptions::default()
+            };
+            let doc = csv::parse("k.csv", Arc::clone(&text), options).expect("the CSV parses");
+            Arc::new(DocRelation(doc)) as Arc<dyn Relation>
+        };
+        let docs = Named(vec![("named", read(true)), ("plain", read(false))]);
+
+        let query = "from n = named | join p = plain (n.@index == p.@index) | at **";
+        assert_eq!(ran_in(query, &docs).1.parents, Some(4));
     }
 
     #[test]

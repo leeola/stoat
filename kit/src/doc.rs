@@ -1593,6 +1593,20 @@ impl NodeRef {
         }
     }
 
+    /// Where the node stands among the nodes of every text, the same for a node of a
+    /// chunk and for that node in another chunk or in the whole document.
+    ///
+    /// Two streams of a text read it in chunks of their own, so a run that joins a file
+    /// with itself meets one record in two documents, whose nodes are not equal.
+    ///
+    /// The byte where the node starts tells apart the nodes that share an id in two
+    /// readings of one text, such as a CSV text read with its header and without it.
+    /// Readings that differ in the delimiter alone can give two nodes one place, so
+    /// each of those needs a text of its own.
+    pub(crate) fn place(&self) -> (usize, NodeId, u32) {
+        (self.doc.text.as_ptr().addr(), self.id(), self.node().start)
+    }
+
     /// The same node of `doc`, a whole document of `text`, for a node of a chunk
     /// of `text`, and the node itself for one of any other text.
     ///
