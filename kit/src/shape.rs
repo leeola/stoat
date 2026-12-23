@@ -1098,6 +1098,9 @@ pub fn type_note(node: &NodeRef) -> Option<String> {
 /// `mixed types`, and an integer above 2^53 takes its [`number_note`]. A
 /// node's cell note comes before its other note.
 ///
+/// Each place of a RON tuple has a type of its own, so no tuple reads
+/// `mixed types`.
+///
 /// The documents of a YAML stream can each hold something else, such as the
 /// manifests of a deployment. So no note says how one differs from the others,
 /// and [`tree_rows`] gives their rows none.
@@ -1137,6 +1140,7 @@ pub fn doc_notes(doc: &Arc<Doc>) -> Vec<DocNote> {
     };
     while let Some(node) = stack.pop() {
         let text = match node.kind() {
+            Kind::List if node.form() == Form::Tuple => None,
             Kind::List => holds_many_types(&node).then_some("mixed types"),
             _ => number_note(&node),
         };
@@ -3749,8 +3753,11 @@ mod tests {
     }
 
     fn notes_of(text: &str) -> Vec<(String, String)> {
-        let doc = json::read("t.json", Arc::from(text), Dialect::Json);
-        doc_notes(&doc)
+        notes_in(&json::read("t.json", Arc::from(text), Dialect::Json))
+    }
+
+    fn notes_in(doc: &Arc<Doc>) -> Vec<(String, String)> {
+        doc_notes(doc)
             .into_iter()
             .map(|note| {
                 let node = doc.get(note.node).expect("a noted node");
@@ -3793,6 +3800,15 @@ mod tests {
             .map(notes_of),
             [pairs(&[("$.mixed", "mixed types")]), Vec::new(), Vec::new()],
         );
+    }
+
+    /// Each place of a tuple has a type of its own, and the elements of a RON
+    /// list share one.
+    #[test]
+    fn a_tuple_of_many_types_reads_no_note() {
+        let text = r#"(pair: (1, "x"), bind: Bind("q", 3), list: [1, "x"])"#;
+        let doc = ron::read("t.ron", Arc::from(text));
+        assert_eq!(notes_in(&doc), pairs(&[("$.list", "mixed types")]));
     }
 
     /// Notes come in the order of their nodes in the text, and a node's cell
