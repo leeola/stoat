@@ -38,9 +38,9 @@ use std::{
     sync::Arc,
 };
 
-/// Blank space, the separators, and the brackets, which end a run of text
-/// that starts no value.
-const RUN_ENDS: &[u8] = b" \t\r\n,:()[]{}";
+/// The separators and the brackets, which end a run of text that starts no
+/// value, as a blank does.
+const RUN_ENDS: &[char] = &[',', ':', '(', ')', '[', ']', '{', '}'];
 
 /// The type suffixes an integer may end with, such as `u8` in `2u8`.
 const INT_SUFFIXES: [&str; 10] = [
@@ -169,13 +169,9 @@ impl<'a> Reader<'a> {
     /// document.
     fn document(&mut self) {
         self.blank();
-        while self.text[self.at..].starts_with("#![") {
-            let Some(close) = self.text[self.at..].find(']') else {
-                break;
-            };
-            let attribute = self.at..self.at + close + 1;
-            self.builder.token(TokenKind::Comment, attribute.clone());
-            self.at = attribute.end;
+        while let Some(end) = self.attribute_end() {
+            self.builder.token(TokenKind::Comment, self.at..end);
+            self.at = end;
             self.blank();
         }
         if self.at == self.text.len() {
@@ -436,7 +432,7 @@ impl<'a> Reader<'a> {
 
     /// The end of the map key at `start`, short of the blank space and the
     /// comments before the `:` that ends it, or `None` where a `,`, a closer,
-    /// a line break, or the end comes before such a `:`.
+    /// a line break that no `:` follows, or the end comes before such a `:`.
     ///
     /// Only the key's own nesting counts, and the bytes of a string or a
     /// comment do not.
@@ -444,7 +440,7 @@ impl<'a> Reader<'a> {
         let mut depth = 0usize;
         let mut at = start;
         let mut end = start;
-        while let Some(byte) = self.byte(at) {
+        while let Some(c) = self.text[at..].chars().next() {
             if let Some(after) = self.literal_end(at) {
                 at = after;
                 end = after;
@@ -454,15 +450,19 @@ impl<'a> Reader<'a> {
                 at = after;
                 continue;
             }
-            match byte {
-                b':' if depth == 0 => return Some(end),
-                b',' | b'\n' | b')' | b']' | b'}' if depth == 0 => return None,
-                b'(' | b'[' | b'{' => depth += 1,
-                b')' | b']' | b'}' => depth -= 1,
+            match c {
+                ':' if depth == 0 => return Some(end),
+                ',' | ')' | ']' | '}' if depth == 0 => return None,
+                '\n' if depth == 0 => {
+                    let colon = self.byte(self.skip_blank(at)) == Some(b':');
+                    return colon.then_some(end);
+                },
+                '(' | '[' | '{' => depth += 1,
+                ')' | ']' | '}' => depth -= 1,
                 _ => {},
             }
-            at += 1;
-            if !matches!(byte, b' ' | b'\t' | b'\r' | b'\n') {
+            at += c.len_utf8();
+            if !is_blank(c) {
                 end = at;
             }
         }
@@ -578,8 +578,8 @@ impl<'a> Reader<'a> {
     /// The token at the cursor as the text writes it, cut at the end of its
     /// line and to [`TOKEN_CHARS`] characters.
     ///
-    /// A string's token takes its quotes, and any other token runs up to one
-    /// of [`RUN_ENDS`].
+    /// A string's token takes its quotes, and any other token runs up to a
+    /// blank or one of [`RUN_ENDS`].
     fn token(&self) -> String {
         let end = self
             .literal_end(self.at)
@@ -1024,7 +1024,7 @@ impl<'a> Reader<'a> {
     /// Records the bytes of `span`, which read as no token, as one error
     /// token, short of the blank space that ends them.
     fn unread(&mut self, span: Range<usize>) {
-        let text = self.text[span.clone()].trim_end_matches([' ', '\t', '\r', '\n']);
+        let text = self.text[span.clone()].trim_end_matches(is_blank);
         self.builder
             .token(TokenKind::Error, span.start..span.start + text.len());
     }
@@ -1127,15 +1127,14 @@ impl<'a> Reader<'a> {
 
     /// The end of the run of text that starts at `start`.
     ///
-    /// A run holds its first character and the bytes after it up to one of
-    /// [`RUN_ENDS`] or the end. The first character always counts, so a run
-    /// that starts at a separator still steps past it.
+    /// A run holds its first character and the text after it up to a blank,
+    /// one of [`RUN_ENDS`], or the end. The first character always counts, so
+    /// a run that starts at a separator still steps past it.
     fn run_end(&self, start: usize) -> usize {
         let first = self.text[start..].chars().next().map_or(0, char::len_utf8);
         let from = start + first;
-        self.text.as_bytes()[from..]
-            .iter()
-            .position(|byte| RUN_ENDS.contains(byte))
+        self.text[from..]
+            .find(|c| is_blank(c) || RUN_ENDS.contains(&c))
             .map_or(self.text.len(), |at| from + at)
     }
 
@@ -1146,10 +1145,7 @@ impl<'a> Reader<'a> {
     /// since the `\r` belongs to the line break after it.
     fn blank(&mut self) {
         loop {
-            if let Some(b' ' | b'\t' | b'\n' | b'\r') = self.peek() {
-                self.at += 1;
-                continue;
-            }
+            self.at = self.blanks_end(self.at);
             let Some((end, missing)) = self.comment_end(self.at) else {
                 return;
             };
@@ -1177,15 +1173,42 @@ impl<'a> Reader<'a> {
     /// The end of the blank space and the comments that start at `at`.
     fn skip_blank(&self, mut at: usize) -> usize {
         loop {
-            if let Some(b' ' | b'\t' | b'\n' | b'\r') = self.byte(at) {
-                at += 1;
-                continue;
-            }
+            at = self.blanks_end(at);
             match self.comment_end(at) {
                 Some((end, _)) => at = end,
                 None => return at,
             }
         }
+    }
+
+    /// The end of the blanks at `at`, short of a comment.
+    fn blanks_end(&self, at: usize) -> usize {
+        let rest = &self.text[at..];
+        at + rest.len() - rest.trim_start_matches(is_blank).len()
+    }
+
+    /// The end of the attribute at the cursor, such as
+    /// `#![enable(implicit_some)]`, or `None` where none starts or none closes.
+    ///
+    /// Blanks and comments may stand between its tokens. It ends at the first
+    /// `]` outside a string and a comment, so one whose `(` is left open takes
+    /// nothing of the value after it.
+    fn attribute_end(&self) -> Option<usize> {
+        let mut at = self.at;
+        for mark in *b"#![" {
+            if self.byte(at) != Some(mark) {
+                return None;
+            }
+            at = self.skip_blank(at + 1);
+        }
+
+        while let Some(byte) = self.byte(at) {
+            if byte == b']' {
+                return Some(at + 1);
+            }
+            at = self.skipped_end(at).unwrap_or(at + 1);
+        }
+        None
     }
 
     /// The end of the comment that starts at `at`, with the count of the
@@ -1293,6 +1316,15 @@ pub(crate) fn write_quoted(out: &mut impl Write, text: &str, quote: char) -> fmt
         }
     }
     out.write_char(quote)
+}
+
+/// Whether RON takes `c` as a blank between two tokens, as it does each
+/// character of Unicode's `Pattern_White_Space`.
+fn is_blank(c: char) -> bool {
+    matches!(
+        c,
+        '\t'..='\r' | ' ' | '\u{85}' | '\u{200e}' | '\u{200f}' | '\u{2028}' | '\u{2029}'
+    )
 }
 
 /// Whether a name with no `r#` can start with `c`.
@@ -1964,6 +1996,23 @@ y", b"\n\xC3\xA9\xFF\xFEA\xE2\x82", br#"\x41""#, b"\xFF\xg"]"###,
     }
 
     #[test]
+    fn each_blank_of_ron_separates_its_tokens() {
+        let blanks = "\t\n\u{b}\u{c}\r \u{85}\u{200e}\u{200f}\u{2028}\u{2029}";
+        let shown: Vec<_> = blanks
+            .chars()
+            .map(|blank| {
+                let text = "(a:_1,_m:_{P(1)_:_[3,_x_]_}_)".replace('_', &blank.to_string());
+                let doc = read(&text);
+                (Value::from(doc.root()).to_string(), doc.problems().len())
+            })
+            .collect();
+        assert_eq!(
+            shown,
+            vec![("{a = 1, m = {P(1) = [3, x]}}".to_string(), 0); 11]
+        );
+    }
+
+    #[test]
     fn comments_nest_and_attributes_are_skipped() {
         let doc = read(
             "\u{feff}#![enable(implicit_some)]\n#![enable(unwrap_newtypes)]\n// note\n/* a /* \
@@ -1973,6 +2022,19 @@ y", b"\n\xC3\xA9\xFF\xFEA\xE2\x82", br#"\x41""#, b"\xFF\xg"]"###,
             (problems(&doc), Value::from(doc.root()).to_string()),
             (vec![], "{x = 1, z = 2}".to_string())
         );
+
+        for head in [
+            "# /* a */ ! [ enable ( /* ] */ implicit_some ) ]",
+            "#![schema = \"a]b\"]",
+            "#![enable(implicit_some]",
+        ] {
+            let doc = read(&format!("{head}\n(x: 1)"));
+            assert_eq!(
+                (problems(&doc), Value::from(doc.root()).to_string()),
+                (vec![], "{x = 1}".to_string()),
+                "{head}"
+            );
+        }
 
         for (text, closers) in [("(x: 1) /* /*", "*/*/"), ("(x: 1) /* x", "*/")] {
             let open = read(text);
@@ -1992,7 +2054,9 @@ y", b"\n\xC3\xA9\xFF\xFEA\xE2\x82", br#"\x41""#, b"\xFF\xg"]"###,
 
     #[test]
     fn map_keys_read_as_their_text() {
-        let text = r#"{"a": 1, 'b': 2, r"c": 3, d /* : */ : 4, 1: 5, ("a:b", 1): 6, Some("x"): 7, "e\n": 8, (k: 1): 9}"#;
+        let text = r#"{"a": 1, 'b': 2, r"c": 3, d /* : */ : 4, 1: 5, ("a:b", 1): 6, Some("x"): 7, "e\n": 8, (k: 1)
+            // c
+            : 9}"#;
         let doc = read(text);
         let root = doc.root();
         let spans: Vec<_> = root
@@ -2070,6 +2134,16 @@ y", b"\n\xC3\xA9\xFF\xFEA\xE2\x82", br#"\x41""#, b"\xFF\xg"]"###,
             &[(ProblemKind::TextAfterValue, after, None)],
             &[],
         );
+        for no_attribute in ["#!(a] 1", "#![a 1"] {
+            check(
+                no_attribute,
+                &[
+                    (ProblemKind::UnexpectedText, "unexpected text", None),
+                    (ProblemKind::TextAfterValue, after, None),
+                ],
+                &[],
+            );
+        }
         check(
             "[[1 2]]",
             &[(ProblemKind::MissingComma, "missing comma before 2", comma)],
@@ -2100,6 +2174,11 @@ y", b"\n\xC3\xA9\xFF\xFEA\xE2\x82", br#"\x41""#, b"\xFF\xg"]"###,
                 "missing comma before b\"x y\"",
                 comma,
             )],
+            &["$[0]"],
+        );
+        check(
+            "[[1 x\u{2028}]]",
+            &[(ProblemKind::MissingComma, "missing comma before x", comma)],
             &["$[0]"],
         );
         check(
@@ -2317,6 +2396,7 @@ y", b"\n\xC3\xA9\xFF\xFEA\xE2\x82", br#"\x41""#, b"\xFF\xg"]"###,
             r#"{"k": 1, r"c": 2, Island: 3, (1, 2): 4,}"#,
             "#![a]\n// x\r\n(a: 1 :, @, ]) tail \n",
             "[r#\"ab",
+            "1 x\u{2028}",
         ]
         .map(read);
         let deep = read(&format!("{}{}", "[".repeat(513), "]".repeat(513)));
@@ -2418,6 +2498,7 @@ y", b"\n\xC3\xA9\xFF\xFEA\xE2\x82", br#"\x41""#, b"\xFF\xg"]"###,
                         (TokenKind::StringQuote, "r#\""),
                         (TokenKind::String, "ab"),
                     ],
+                    vec![(TokenKind::Number, "1"), (TokenKind::Error, "x")],
                 ],
                 1025,
                 [
