@@ -2902,6 +2902,25 @@ x: 1
         );
     }
 
+    /// The `<<` of a merge key takes no value of a `set`, since a loader reads
+    /// nothing but a record there. That goes for a `set` over each entry of the
+    /// mapping too.
+    #[test]
+    fn a_merge_key_takes_no_value() {
+        let text = "x: &x {a: 1}\nm: {<<: *x, a: 2}\n";
+        let queries = ["set {m.`<<` = 6}", "at m\nset many:true {this = 6}"];
+
+        assert_eq!(
+            queries.map(
+                |query| try_set(text, query).map_err(|refusal| (refusal.code, refusal.message))
+            ),
+            queries.map(|_| Err((
+                Code::Alias,
+                "this value comes through `*x`, so edit the anchor".to_string()
+            ))),
+        );
+    }
+
     /// A `set` that takes an anchor out of the file is refused where an alias it
     /// leaves in place reads that anchor. A value that changes keeps an anchor of
     /// its own, also where the anchor is all the text it has.

@@ -190,11 +190,11 @@ pub fn spell(value: &Value, format: Format, bracketed: bool) -> String {
 /// `?` opens on a line of its own, and a new key that [`style::insert_keys`]
 /// refuses. A write to a value a YAML alias or merge key
 /// copied in, or a new key of such a record, is `E-alias`, since the text
-/// spells that value only at its anchor. So are writes that take an anchor out
-/// of the file and leave an alias that reads it. A merge key takes a record
-/// alone, so another value in place of the one it reads is `E-type`. A value
-/// that computes with a decimal and a float is `E-number-mix`. Each refusal
-/// marks `step`.
+/// spells that value only at its anchor. So is a write to the `<<` of a merge
+/// key, and so are writes that take an anchor out of the file and leave an
+/// alias that reads it. A merge key takes a record alone, so another value in
+/// place of the one it reads is `E-type`. A value that computes with a decimal
+/// and a float is `E-number-mix`. Each refusal marks `step`.
 ///
 /// A value that tests membership in a query that failed gives that failure, as
 /// the query's own run words it.
@@ -269,7 +269,7 @@ pub(crate) fn write_set(
                 },
                 Err((node, index)) => return Err(no_field(step, &field.path, index, &node)),
             };
-            if target.aliased() {
+            if target.aliased() || target.form() == Form::Merge {
                 return Err(through_alias(step, &target));
             }
 
@@ -736,7 +736,7 @@ fn conflict(step: Span, path: &str) -> Diagnostic {
 }
 
 /// The `E-alias` at `step` of a write to `node`, a value a YAML alias or
-/// merge key copied in.
+/// merge key copied in, or the `<<` of a merge key.
 ///
 /// The words say which anchor holds the value, the one the copy's top reads
 /// as its [`NodeRef::alias`].
