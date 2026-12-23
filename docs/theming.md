@@ -362,11 +362,16 @@ The typed UI scopes, by group (syntax scopes are open-ended):
   scope taking a step that writes the records, such as `set` or `delete`, and
   the sink scope the `into` of a query whose write waits to be applied. Each
   kind's foreground draws its chips' labels and its background their boxes,
-  and the close scope's foreground draws the mark that ends each chip. The
-  head of a query over a JSON, NDJSON, RON, or YAML file draws its chips in
-  the same kind scopes, with each close mark in `ui.text.muted`. A theme that
-  leaves a kind unset draws its labels in `ui.text` with no box, and one that
-  leaves the close unset draws the mark in its chip's color. default_dark
+  and the close scope's foreground draws the mark that ends each chip. A
+  Query Editor line that a chip's clause takes stands on its kind's
+  background, with a 2 pixel edge in its foreground inside stoatty, for a
+  filter condition, a sort key, a writing step, an `into`, and any other step
+  but a `take`. An `into` line takes the sink scope whether or not its write
+  waits. A `from`, `at`, `flatten`, or `take` line keeps the query's surface.
+  The head of a query over a JSON, NDJSON, RON, or YAML file draws its chips
+  in the same kind scopes, with each close mark in `ui.text.muted`. A theme
+  that leaves a kind unset draws its labels in `ui.text` with no box, and one
+  that leaves the close unset draws the mark in its chip's color. default_dark
   draws every kind in its dim text on its subtle surface.
 - `ui.table.count` -- the count of the rows a table view's last run kept, such
   as `3 of 10 rows`, near the right end of its chip strip, as its foreground.

@@ -4970,9 +4970,13 @@ fn tint_clauses(
     }
 }
 
-/// Each row of the query in `area` that the clause of a Filter Chip, a Sort
-/// Chip, or a mutation's chip of `state` takes, with the chip's style, the
-/// first chip's where two take a row.
+/// Each row of the query in `area` that the clause of one of `state`'s chips
+/// takes, with the chip's style, the first chip's where two take a row.
+///
+/// A filter condition, a sort key, a step that writes, an `into`, and any
+/// other step but a `take` take their rows. An `at`, a `flatten`, and a `take`
+/// take none, as the JSON query boards leave their lines on the query's
+/// surface.
 ///
 /// A wrapped line gives each row it takes. A chip whose style has no
 /// background takes no row, so a later chip's clause can take it.
@@ -4991,7 +4995,9 @@ fn clause_rows(
             ChipKind::Filter => scope::UI_TABLE_CHIP_FILTER,
             ChipKind::Sort => scope::UI_TABLE_CHIP_SORT,
             ChipKind::Mutation => scope::UI_TABLE_CHIP_SET,
-            _ => continue,
+            ChipKind::Sink => scope::UI_TABLE_CHIP_SINK,
+            ChipKind::Step if chip.keyword != "take" => scope::UI_TABLE_CHIP_STEP,
+            ChipKind::Step | ChipKind::Scope => continue,
         };
         let style = theme.get(scope);
         if style.bg.is_none() {

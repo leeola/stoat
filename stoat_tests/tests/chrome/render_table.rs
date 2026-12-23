@@ -2437,8 +2437,9 @@ fn a_table_before_its_first_read_shows_no_facts() {
 }
 
 /// A two-line query takes the two rows between the frame's top row and the chip
-/// strip, its text and the cells after it on the query's surface, and the strip
-/// holds its two steps' chips above the header.
+/// strip, and the strip holds its two steps' chips above the header. The `take`
+/// line's text and the cells after it stand on the query's surface, and the
+/// `select` line on the Step Chip's ground.
 #[test]
 fn the_query_rows_sit_between_the_label_and_the_strip() {
     let mut h = shown_in_cells("sales.csv", SALES_CSV);
@@ -2452,7 +2453,8 @@ fn the_query_rows_sit_between_the_label_and_the_strip() {
             .edit(0..0, "take 2\nselect {qty}");
     }
     h.snapshot();
-    let surface = h.stoat.theme.get(scope::UI_TABLE_QUERY).bg;
+    let [surface, step] =
+        [scope::UI_TABLE_QUERY, scope::UI_TABLE_CHIP_STEP].map(|name| h.stoat.theme.get(name).bg);
     let bg = |x, y| Some(h.rendered_buffer()[(x, y)].bg);
 
     assert_eq!(
@@ -2469,7 +2471,7 @@ fn the_query_rows_sit_between_the_label_and_the_strip() {
             ]
             .map(String::from)
             .to_vec(),
-            [surface; 3],
+            [surface, surface, step],
         ),
     );
 }
@@ -4780,8 +4782,36 @@ fn a_filter_line_takes_the_filter_tint_and_a_sort_line_the_sort_tint() {
     );
 }
 
-/// A clause written across two lines tints both, and the line of a step that is
-/// no filter or sort keeps the query's surface.
+/// The line of each step takes its chip's scope, an `into`'s the sink scope
+/// with no write waiting, and an `at` line and a `take` line keep the query's
+/// surface. The theme colors each scope apart, since ermine_night's set and
+/// sink chips share one ground.
+#[test]
+fn each_query_line_takes_its_chips_scope() {
+    let src = "theme apart { \
+               ui.table.query.bg = \"#000001\"; \
+               ui.table.chip.filter.bg = \"#000002\"; \
+               ui.table.chip.sort.bg = \"#000003\"; \
+               ui.table.chip.scope.bg = \"#000004\"; \
+               ui.table.chip.step.bg = \"#000005\"; \
+               ui.table.chip.set.bg = \"#000006\"; \
+               ui.table.chip.sink.bg = \"#000007\"; }";
+    let mut h = shown_under(src, "apart", "sales.csv", SALES_CSV);
+    ran_query(
+        &mut h,
+        "filter qty > 1\nsort {date}\nat x\ntake 2\nselect {qty}\n\
+         group {qty} (take 1)\nset {qty = 1}\ninto o",
+    );
+    let grounds: Vec<Color> = (1..9).map(|y| h.rendered_buffer()[(100, y)].bg).collect();
+
+    assert_eq!(
+        grounds,
+        [2, 3, 1, 1, 5, 5, 6, 7].map(|blue| Color::Rgb(0, 0, blue)),
+    );
+}
+
+/// A clause written across two lines tints both, and the line of a `take` keeps
+/// the query's surface.
 #[test]
 fn a_two_line_step_tints_both_rows() {
     let mut h = shown_in_cells("sales.csv", SALES_CSV);
@@ -7070,8 +7100,8 @@ fn an_unfocused_pixel_query_gutter_fades_with_its_pane() {
 
 /// A pixel query's filter line and sort line each tint across the frame's
 /// inner width in their chip's background, with a 2 px accent at the inner
-/// left in its foreground and the gutter's rule over the tint. A line of
-/// another step keeps the query's surface.
+/// left in its foreground and the gutter's rule over the tint. A `take` line
+/// keeps the query's surface.
 #[test]
 fn a_clause_row_tints_its_whole_row_in_pixels() {
     let mut h = shown_in_pixels("sales.csv", SALES_CSV);

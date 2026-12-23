@@ -39,6 +39,9 @@ pub enum ChipKind {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Chip {
     pub kind: ChipKind,
+    /// The keyword of the chip's step, such as `take`, which tells apart the
+    /// steps that share a kind.
+    pub keyword: &'static str,
     /// The text the chip draws, such as `region == "west"`.
     ///
     /// A filter's chip reads its condition as the query writes it, and a sort's
@@ -138,6 +141,7 @@ pub(crate) fn conjuncts(expr: &Expr) -> Vec<&Expr> {
 fn filter_chip(text: &str, operand: &Expr, step: usize) -> Chip {
     Chip {
         kind: ChipKind::Filter,
+        keyword: "filter",
         label: one_line(&text[operand.span.range()]),
         span: operand.span,
         step,
@@ -205,6 +209,7 @@ fn sort_chip(item: &Item, step: usize) -> Chip {
     };
     Chip {
         kind: ChipKind::Sort,
+        keyword: "sort",
         label: format!("{arrow} {key}"),
         span: item.span,
         step,
@@ -216,6 +221,7 @@ fn sort_chip(item: &Item, step: usize) -> Chip {
 fn whole(step: &Step, index: usize, kind: ChipKind, label: String) -> Chip {
     Chip {
         kind,
+        keyword: step.kind.keyword().unwrap_or_default(),
         label,
         span: step.span,
         step: index,
@@ -355,6 +361,27 @@ mod tests {
                     None
                 ),
                 (ChipKind::Sink, 5, "rev_by_rep", "into rev_by_rep", None),
+            ],
+        );
+    }
+
+    #[test]
+    fn a_chip_carries_its_steps_keyword() {
+        let chips = chips_of("filter a == 1 && b\nsort {c}\nat d\ntake 2\nselect {e}\ninto f");
+
+        assert_eq!(
+            chips
+                .iter()
+                .map(|chip| (chip.kind, chip.keyword))
+                .collect::<Vec<_>>(),
+            [
+                (ChipKind::Filter, "filter"),
+                (ChipKind::Filter, "filter"),
+                (ChipKind::Sort, "sort"),
+                (ChipKind::Scope, "at"),
+                (ChipKind::Step, "take"),
+                (ChipKind::Step, "select"),
+                (ChipKind::Sink, "into"),
             ],
         );
     }

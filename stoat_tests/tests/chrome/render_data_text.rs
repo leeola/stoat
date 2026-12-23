@@ -295,6 +295,10 @@ const SET_CHIP: [[u8; 3]; 2] = [[0x18, 0x24, 0x1b], [0x8f, 0xd1, 0x8a]];
 /// and `#c59af0`.
 const STEP_CHIP: [[u8; 3]; 2] = [[0x22, 0x20, 0x2b], [0xc5, 0x9a, 0xf0]];
 
+/// ermine_night's Sink Chip background then foreground, which tint an `into`
+/// line.
+const SINK_CHIP: [[u8; 3]; 2] = [[0x18, 0x24, 0x1b], [0x8f, 0xd1, 0x8a]];
+
 /// A row's gutter runs, each as the sixteenths it spans at the harness's
 /// full-cell type, its text, and its color, then its bars, each as its x,
 /// width, and color.
@@ -2538,19 +2542,22 @@ fn the_hosted_query_numbers_end_at_20_px_and_text_starts_at_30_px() {
 /// Each tint runs from the pane's left to the Island's right side.
 #[test]
 fn a_filter_line_and_a_set_line_tint_with_their_accents() {
-    let h = hosted_in_pixels("filter status == \"paid\"\nset {total = 0}");
-    let tints = |top, [ground, ink]: [[u8; 3]; 2]| {
-        [
-            (top, 18, 0, 1890, ground, 0, 0),
-            (top, 18, 0, M1.cols(2), ink, 0, 0),
-        ]
-    };
-    let lines: Vec<HeadBar> = bars_in(&h, 0..44)
-        .into_iter()
-        .filter(|bar| bar.1 == 18)
-        .collect();
+    assert_eq!(
+        line_bars("filter status == \"paid\"\nset {total = 0}", 0..44),
+        [tints(4, FILTER_CHIP), tints(22, SET_CHIP)].concat(),
+    );
+}
 
-    assert_eq!(lines, [tints(4, FILTER_CHIP), tints(22, SET_CHIP)].concat());
+/// A hosted query's `select` line takes the Step Chip's ground and accent, and
+/// an `into` line the Sink Chip's while its run refuses the write, as the
+/// JsonQueryInto board tints them. A `take` line draws neither, as the
+/// JsonQueryLarge board leaves it.
+#[test]
+fn a_step_line_and_an_into_line_tint_with_their_accents() {
+    assert_eq!(
+        line_bars("select {total}\ntake 1\ninto \"out.json\"", 0..62),
+        [tints(4, STEP_CHIP), tints(40, SINK_CHIP)].concat(),
+    );
 }
 
 /// A hosted query's corner label draws on its first line at the Small size in
@@ -4098,6 +4105,23 @@ fn bars_in(h: &TestHarness, tops: Range<i32>) -> Vec<HeadBar> {
             _ => None,
         })
         .collect()
+}
+
+/// Each bar as tall as a query line whose top stands in `tops`, by
+/// [`bars_in`], in a frame of the hosted `query`.
+fn line_bars(query: &str, tops: Range<i32>) -> Vec<HeadBar> {
+    let mut bars = bars_in(&hosted_in_pixels(query), tops);
+    bars.retain(|bar| bar.1 == 18);
+    bars
+}
+
+/// The bars that tint a hosted query's line `top` px down in a chip's colors,
+/// its ground across the Island and a 2 px accent in its ink over that.
+fn tints(top: i32, [ground, ink]: [[u8; 3]; 2]) -> [HeadBar; 2] {
+    [
+        (top, 18, 0, 1890, ground, 0, 0),
+        (top, 18, 0, M1.cols(2), ink, 0, 0),
+    ]
 }
 
 /// Each text run of `h`'s scene whose top stands `top` px down from the
