@@ -2369,6 +2369,24 @@ x: 1
         );
     }
 
+    /// A value can stand right after the colon of a key in brackets or in quotes.
+    /// A key added after such an entry copies that only when it has quotes too,
+    /// since `c:6` is one word.
+    #[test]
+    fn a_key_with_no_quotes_keeps_a_space_after_its_colon() {
+        let cases = [
+            ("{b: 2, [1]:1}", "{b: 2, [1]:1, c: 6}"),
+            ("{b: 2, [1] :1}", "{b: 2, [1] :1, c   : 6}"),
+            ("{b: 2, &k \"a\":1}", "{b: 2, &k \"a\":1, c: 6}"),
+            ("{b: 2, \"a\":1}", "{b: 2, \"a\":1, \"c\":6}"),
+            ("{b: 2, 'a':1}", "{b: 2, 'a':1, 'c':6}"),
+        ];
+        assert_eq!(
+            cases.map(|(text, _)| set_over(text, "set {c = 6}")),
+            cases.map(|(_, edited)| edited.to_string()),
+        );
+    }
+
     /// A key added on a line of its own leaves the comment of the entry before it
     /// on that entry's line. One added to a line the entries share goes in before
     /// the comment, which would swallow it.

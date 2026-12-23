@@ -63,7 +63,10 @@ struct Neighbor<'a> {
     /// The blank space right after the colon.
     ///
     /// It is one space for an entry with no colon or no value, whose own text
-    /// can lack the space.
+    /// can lack the space. It is one space in YAML too where the value stands
+    /// right after the colon and the key opens with no quote, as in `{[1]:1}`.
+    /// The entry that copies it has a key with no quotes, and YAML reads `c:6`
+    /// as one word.
     after: &'a str,
 }
 
@@ -78,9 +81,13 @@ impl<'a> Neighbor<'a> {
             Some(colon) => {
                 let gap = &text[key.end..colon.start];
                 let blank = gap.bytes().all(|byte| matches!(byte, b' ' | b'\t'));
+                let after = opening_blank(&text[colon.end..value.start]);
+                let one_word = after.is_empty()
+                    && last.doc().format() == Format::Yaml
+                    && !text[key.clone()].starts_with(['"', '\'']);
                 (
                     if blank { gap } else { "" },
-                    opening_blank(&text[colon.end..value.start]),
+                    if one_word { " " } else { after },
                 )
             },
             None => ("", " "),
@@ -237,7 +244,9 @@ fn in_key_column(node: &NodeRef) -> bool {
 /// record. It copies the blank space around the last key's colon, with the
 /// spaces before the colon resized so it stays in its column, or takes `: `
 /// when the last key has no value. Its key takes the quotes of the last key, or
-/// double quotes when the last key is bare and the new one is no plain name.
+/// double quotes when the last key is bare and the new one is no plain name. In
+/// YAML a key with no quotes has a blank after its colon even where the last
+/// entry has none, since `c:6` reads as one word.
 ///
 /// A comment, a YAML tag or a YAML anchor between the last key and its value is
 /// about that value alone, so no new entry copies it. A second anchor of one
@@ -804,8 +813,8 @@ mod tests {
     #[test]
     fn a_minified_record_takes_a_minified_entry() {
         assert_eq!(
-            [r#"{"a":1}"#, r#"{"a":}"#].map(|text| inserted(text, &[("b", "2")])),
-            [r#"{"a":1,"b":2}"#, r#"{"a":,"b": 2}"#],
+            [r#"{"a":1}"#, "{a:1}", r#"{"a":}"#].map(|text| inserted(text, &[("b", "2")])),
+            [r#"{"a":1,"b":2}"#, "{a:1,b:2}", r#"{"a":,"b": 2}"#],
         );
     }
 
