@@ -210,8 +210,8 @@ impl Add {
 /// not finite is `inf`, `-inf`, or `NaN`. A tagged value is a struct or an enum
 /// variant, such as `Drop(8, 24)` for a list payload and `Panel(radius: 2)` for a
 /// record, unless its tag is a text that RON takes as no name. A record with no tag
-/// is a map and a list is `[1, 2]`. A `set` gives them the form of a struct and of a
-/// tuple where the file has one.
+/// is a map, a list is `[1, 2]`, and a text is `"a"`. A `set` gives them the form of a
+/// struct, of a tuple, and of a char, bytes, or a range where the file has one.
 ///
 /// A table spells null as an empty cell and any other value as its text,
 /// quoted only when the cell needs quotes.
@@ -219,8 +219,8 @@ pub fn spell(value: &Value, format: Format, bracketed: bool) -> String {
     spell_like(value, &Like::default(), format, bracketed)
 }
 
-/// `value` as [`spell`] spells it, with each record and each list of a RON file in
-/// the form that `like` tells.
+/// `value` as [`spell`] spells it, with each record, each list, and each string of a
+/// RON file in the form that `like` tells.
 fn spell_like(value: &Value, like: &Like<'_>, format: Format, bracketed: bool) -> String {
     let Format::Delimited(delimiter) = format else {
         let mut text = String::new();
@@ -252,11 +252,11 @@ fn spell_like(value: &Value, like: &Like<'_>, format: Format, bracketed: bool) -
 /// when it has a name or stands in a `Some`. The new keys of one record make one
 /// write. A path through a value that is no record is `E-type`.
 ///
-/// A record goes into a RON file as a struct or as a map, and a list as a tuple or
-/// as a list, by the form of the value it replaces. One that a map gains goes by the
-/// map's last value. Where that is null or the key goes into a struct, the last of the
-/// other values at that place of the file's types tells. An empty map spells its first
-/// key as another map of its type does.
+/// A record goes into a RON file as a struct or as a map, a list as a tuple or as a
+/// list, and a string as `"a"`, a char, bytes, or a range, by the form of the value it
+/// replaces. One that a map gains goes by the map's last value. Where that is null or
+/// the key goes into a struct, the last of the other values at that place of the file's
+/// types tells. An empty map spells its first key as another map of its type does.
 ///
 /// A mapping lacks a key that a YAML merge key brings in, so the key goes in too
 /// and overrides the merged entry. It does not where that entry holds the value
@@ -305,9 +305,10 @@ pub(crate) fn write_set(
         .map(NodeRef::doc);
     let forms = LazyCell::new(|| doc.map(|doc| Forms::of(&doc.root())).unwrap_or_default());
     let ron = doc.is_some_and(|doc| doc.format() == Format::Ron);
-    // Reading the forms walks the whole file, and only a record or a list goes by them.
+    // Reading the forms walks the whole file, and of the scalars only a string goes by
+    // them.
     let forms_for = |value: &Value, node: &NodeRef| {
-        if !ron || value.scalar().is_some() {
+        if !ron || !matches!(value.scalar(), None | Some(Scalar::Str(_))) {
             return None;
         }
         forms.at(node)
@@ -463,11 +464,16 @@ fn write_value(
     format: Format,
     bracketed: bool,
 ) -> fmt::Result {
-    if let Some(text) = kept_text(value, format, bracketed) {
+    let ron = format == Format::Ron;
+    let kept = kept_text(value, format, bracketed);
+    if ron && let Some(Scalar::Str(text)) = value.scalar() {
+        let kept = kept.zip(value.origin().map(NodeRef::form));
+        return write_ron_string(out, text, kept, like.form(Kind::String));
+    }
+    if let Some(text) = kept {
         return out.write_str(text);
     }
 
-    let ron = format == Format::Ron;
     if let Some(scalar) = value.scalar() {
         return match scalar {
             Scalar::Null if ron => out.write_str("None"),
@@ -536,6 +542,46 @@ fn write_string(out: &mut String, text: &str, format: Format) -> fmt::Result {
     match format {
         Format::Ron => ron::write_string(out, text),
         _ => json::write_string(out, text),
+    }
+}
+
+/// Writes `text` into a RON file as a value in `form` is written there, a char, bytes, a
+/// range, or a string.
+///
+/// A text of several characters is no char, and one that spells no range is no range, so
+/// each goes in as a string. A loader refuses that there, as it does any value of a wrong
+/// type.
+///
+/// `kept` is the text that spells the value elsewhere in such a file, and its form. It
+/// goes in where it has the right form, and wherever no `form` tells.
+fn write_ron_string(
+    out: &mut String,
+    text: &str,
+    kept: Option<(&str, Form)>,
+    form: Option<Form>,
+) -> fmt::Result {
+    let one = text.chars().nth(1).is_none() && !text.is_empty();
+    let fitting = |form: Form| match form {
+        Form::Char if one => Form::Char,
+        Form::Bytes => Form::Bytes,
+        Form::Range if ron::is_range(text) => Form::Range,
+        _ => Form::Plain,
+    };
+
+    let form = form.map(fitting);
+    let kept = kept.filter(|&(_, own)| form.is_none_or(|form| fitting(own) == form));
+    if let Some((kept, _)) = kept {
+        return out.write_str(kept);
+    }
+
+    match form {
+        Some(Form::Char) => ron::write_quoted(out, text, '\''),
+        Some(Form::Bytes) => {
+            out.write_char('b')?;
+            ron::write_string(out, text)
+        },
+        Some(Form::Range) => out.write_str(text),
+        _ => ron::write_string(out, text),
     }
 }
 

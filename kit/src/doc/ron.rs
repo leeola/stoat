@@ -692,7 +692,11 @@ impl<'a> Reader<'a> {
     /// Reads a string or a char under `key` that `quote` opens.
     fn string_value(&mut self, key: Option<&str>, quote: u8) -> NodeId {
         let string = self.string(quote, TokenKind::StringQuote, TokenKind::String);
-        self.add_string(key, string)
+        let id = self.add_string(key, string);
+        if quote == b'\'' {
+            self.builder.set_form(id, Form::Char);
+        }
+        id
     }
 
     /// Reads the raw string at the cursor under `key`.
@@ -1359,7 +1363,7 @@ fn number_of(run: &str) -> Option<Scalar<'static>> {
 
 /// Whether `run` is a range of numbers, such as `0..5`, `b'a'..=b'z'`, `..5`, or
 /// `..`.
-fn is_range(run: &str) -> bool {
+pub(crate) fn is_range(run: &str) -> bool {
     let Some((low, high)) = run.split_once("..") else {
         return false;
     };
@@ -1739,7 +1743,7 @@ mod tests {
             (Kind::List, Form::Plain, "[1]"),
             (Kind::Record, Form::Map, "{k = 1}"),
             (Kind::Tagged, Form::Plain, "Some(1)"),
-            (Kind::String, Form::Plain, "c"),
+            (Kind::String, Form::Char, "c"),
             (Kind::String, Form::RawString, "x"),
             (Kind::Tagged, Form::Plain, "Unit()"),
             (Kind::Record, Form::Fields, "{type = 1}"),

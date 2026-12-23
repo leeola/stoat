@@ -5942,6 +5942,41 @@ mod tests {
         );
     }
 
+    /// RON writes a text as a string, a char, bytes, or a range, and a loader takes only
+    /// the one of its type. The value there tells which, or else the others at its place.
+    #[test]
+    fn a_ron_string_takes_the_quotes_of_its_place() {
+        assert_eq!(
+            [
+                ron_applied(
+                    r#"(c: 'a', s: "x", b: b"y", r: r"\d")"#,
+                    "set {c = s, s = r, b = s, r = c, n = b}",
+                ),
+                ron_applied(
+                    "(rows: [(id: 1, k: 'a', v: Some('b'), t: ('c', \"d\")), (id: 2, v: None)])",
+                    "at rows\nfilter id == 2\nset {v = tag \"Some\" \"'\", t = [\"e\", \"f\"], k = \"g\"}",
+                ),
+                ron_applied(
+                    "(w: 0..5, u: 0.., t: .., s: \"1..\")",
+                    "set {w = \"1..=3\", u = s, t = \"x\", s = w, v = w}",
+                ),
+                ron_applied("(b: b\"x\", r: b'a'..b'z')", "set {b = r, r = b}"),
+                ron_applied(
+                    "{\"k\": ['a'], \"l\": [\"b\"]}",
+                    "set {k = [\"c\", \"\", \"de\"], m = [\"f\"]}",
+                ),
+            ],
+            [
+                r#"(c: 'x', s: r"\d", b: b"x", r: "a", n: b"y")"#,
+                "(rows: [(id: 1, k: 'a', v: Some('b'), t: ('c', \"d\")), \
+                 (id: 2, v: Some('\\''), t: ('e', \"f\"), k: 'g')])",
+                "(w: 1..=3, u: 1.., t: \"x\", s: \"0..5\", v: 0..5)",
+                "(b: b\"b'a'..b'z'\", r: \"x\")",
+                "{\"k\": ['c', \"\", \"de\"], \"l\": [\"b\"], \"m\": [\"f\"]}",
+            ]
+        );
+    }
+
     #[test]
     fn a_set_replaces_each_ron_literal_whole() {
         assert_eq!(

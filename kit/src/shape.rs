@@ -1060,8 +1060,9 @@ pub fn number_note(node: &NodeRef) -> Option<&'static str> {
 /// takes the first of `u8`, `u16`, `u32`, and `u64` that holds it, or of the
 /// signed types for a negative one. A number with a fraction or an exponent
 /// takes `f32` when an `f32` prints with the same digits, and else `f64`. A
-/// bool and a string take `bool` and `String`, and any other element reads
-/// `_`, an integer past 64 bits, a byte string, and a range among them.
+/// bool, a char, and a string take `bool`, `char`, and `String`, and any other
+/// element reads `_`, an integer past 64 bits, a byte string, and a range among
+/// them.
 ///
 /// The fields or values of a named struct or variant read no note, since the
 /// note on its name covers them. A node of a document read from any other
@@ -1278,6 +1279,7 @@ fn ron_kind(value: &Value, node: &NodeRef) -> String {
         (Kind::Record, Form::Map) => format!("map \u{b7} {}", grouped_len(node)),
         (Kind::List, Form::Tuple) => format!("({})", element_types(node)),
         (Kind::List, _) => format!("list \u{b7} {}", grouped_len(node)),
+        (_, Form::Char) => "char".to_string(),
         (_, Form::Bytes) => "bytes".to_string(),
         (_, Form::Range) => "range".to_string(),
         (Kind::String | Kind::Date, _) => "string".to_string(),
@@ -1811,8 +1813,8 @@ fn element_types(tuple: &NodeRef) -> String {
 }
 
 /// The Rust type of `node` as a tuple element, the type of its number, its
-/// bool, or its string, and `_` for any other value, an integer past 64 bits,
-/// a byte string, and a range among them.
+/// bool, its char, or its string, and `_` for any other value, an integer past
+/// 64 bits, a byte string, and a range among them.
 fn scalar_type(node: &NodeRef) -> &'static str {
     match node.scalar() {
         Some(Scalar::Int(value)) => int_type(value),
@@ -1821,7 +1823,11 @@ fn scalar_type(node: &NodeRef) -> &'static str {
             float_type(value::nearest_double(value))
         },
         Some(Scalar::Bool(_)) => "bool",
-        Some(Scalar::Str(_)) if !matches!(node.form(), Form::Bytes | Form::Range) => "String",
+        Some(Scalar::Str(_)) => match node.form() {
+            Form::Char => "char",
+            Form::Bytes | Form::Range => "_",
+            _ => "String",
+        },
         _ => "_",
     }
 }
@@ -3003,7 +3009,7 @@ mod tests {
     fn ron_rows_read_options_units_lists_and_widths() {
         let text = format!(
             "(none: None, unit: (), list: [{}], neg: -1, wide: 300, \
-             real: 0.1234567891, flag: true, magic: b\"RIFF\", band: 0..5, \
+             real: 0.1234567891, flag: true, key: 'q', magic: b\"RIFF\", band: 0..5, \
              tucked: Tucked, plain: (a: 1))",
             ["0"; 1000].join(", "),
         );
@@ -3023,6 +3029,7 @@ mod tests {
                 row("wide", "u16"),
                 row("real", "f64"),
                 row("flag", "bool"),
+                row("key", "char"),
                 row("magic", "bytes"),
                 row("band", "range"),
                 row("tucked", ""),
@@ -3733,7 +3740,7 @@ mod tests {
                 Some("Option::None"),
                 Some("list \u{b7} 3"),
                 Some("tuple (u8, u16, u32, u64, i8, i16, i32, i64)"),
-                Some("tuple (f32, f64, f32, f32, bool, String, _, _, _, _)"),
+                Some("tuple (f32, f64, f32, f32, bool, char, _, _, _, _)"),
                 Some("list \u{b7} 1,000"),
                 None,
             ]

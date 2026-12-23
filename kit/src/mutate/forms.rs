@@ -1,7 +1,8 @@
-//! What tells the form of a record and a list that go into a RON file.
+//! What tells the form of a record, a list, and a string that go into a RON file.
 //!
 //! RON writes a record as a map or as the fields of a struct, and a list as `[1, 2]`
-//! or as the tuple `(1, 2)`. A loader takes only the one that its type asks for, and
+//! or as the tuple `(1, 2)`. It writes a string as `"a"`, the char `'a'`, the bytes
+//! `b"a"`, or the range `0..5`. A loader takes only the one that its type asks for, and
 //! no Kit value holds which.
 //!
 //! The file is one value of a Rust type, so a value's place in it tells the type. The
@@ -25,6 +26,8 @@ pub(super) struct Forms {
     list: Option<Form>,
     /// The form of the last record there.
     record: Option<Form>,
+    /// The form of the last string there.
+    string: Option<Form>,
     /// The last entry of the last map there, whose key is of the type that all keys of
     /// the map have.
     last: Option<NodeRef>,
@@ -80,7 +83,8 @@ impl Forms {
     fn held(&self, kind: Kind) -> Option<(&Self, Form)> {
         let form = match kind {
             Kind::List => self.list,
-            _ => self.record,
+            Kind::Record => self.record,
+            _ => self.string,
         };
         let own = form.map(|form| (self, form));
         own.or_else(|| {
@@ -133,6 +137,7 @@ impl Forms {
                 };
                 named(&mut self.payloads, tag).take(&payload);
             },
+            Kind::String => self.string = Some(form),
             _ => {},
         }
     }

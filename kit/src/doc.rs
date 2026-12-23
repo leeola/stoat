@@ -168,6 +168,8 @@ pub enum Form {
     /// A string with no escapes, between `r"` and `"` or with `#`s around
     /// both quotes.
     RawString,
+    /// A string of one character in single quotes, as a RON char is.
+    Char,
     /// A string of bytes, such as the RON `b"xy"` or `br"xy"`, read as UTF-8
     /// with U+FFFD for the bytes that spell no character.
     Bytes,
