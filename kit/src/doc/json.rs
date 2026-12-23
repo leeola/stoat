@@ -131,9 +131,10 @@ struct Reader<'a> {
     /// The closer of each container still open, innermost last. A closer of
     /// an outer container ends the containers inside it that miss theirs.
     closers: Vec<u8>,
-    /// The last string that ran to its line's end unclosed. Its lost tail
-    /// holds whatever separator followed it, so no comma is missing after it.
-    unterminated: Option<NodeId>,
+    /// The last value that its line cut short, which is a string with no
+    /// closing quote or a value that is missing. The lost text holds whatever
+    /// separator followed, so no comma is missing after it.
+    cut_short: Option<NodeId>,
 }
 
 /// A number spelled outside JSON, read as the number it means.
@@ -158,6 +159,17 @@ struct Quoted<'a> {
     /// Whether the reader recorded the string's single quotes as an error,
     /// which a dialect that takes them does not.
     misquoted: bool,
+}
+
+/// The key of a member, as the reader read it.
+struct Key<'a> {
+    span: Range<usize>,
+    name: Cow<'a, str>,
+    /// Whether the key ends where its text says, and not at its line's end
+    /// for want of a closing quote.
+    closed: bool,
+    /// Whether the reader recorded the key's spelling as an error.
+    flagged: bool,
 }
 
 /// Where a container's entries end.
@@ -233,7 +245,7 @@ impl<'a> Reader<'a> {
             dialect,
             builder,
             closers: Vec::new(),
-            unterminated: None,
+            cut_short: None,
         }
     }
 
@@ -407,30 +419,25 @@ impl<'a> Reader<'a> {
     /// starts.
     ///
     /// The value under a key whose spelling the dialect does not take is
-    /// marked recovered and as having a repaired key.
+    /// marked recovered and as having a repaired key. A key with no closing
+    /// quote has lost its `:` and its value with the rest of its line, so
+    /// neither is an error of its own.
     fn member(&mut self, depth: usize) {
-        let Some((span, name, flagged)) = self.key() else {
+        let Some(Key {
+            span,
+            name,
+            closed,
+            flagged,
+        }) = self.key()
+        else {
             return self.skip_unexpected();
         };
         self.builder.key_span(span.clone());
-        self.blank();
-        if self.peek() == Some(b':') {
-            self.builder.token(TokenKind::Punct, self.at..self.at + 1);
-            self.at += 1;
+        let value = if closed {
+            self.member_value(&name, span, depth)
         } else {
-            let at = span.end..span.end;
-            let message = format!("missing : after {}", &self.text[span]);
-            self.error(
-                ProblemKind::MissingColon,
-                at.clone(),
-                message,
-                Some(fix("insert :", at, ":", true)),
-            );
-            self.builder.mark_open_recovered();
-        }
-
-        self.blank();
-        let value = self.value(Some(&name), depth, false);
+            self.lost_value(&name, span.end)
+        };
         if flagged {
             self.builder.mark_recovered(value);
             self.builder.mark_key_repaired(value);
@@ -438,15 +445,86 @@ impl<'a> Reader<'a> {
         self.separator(b'}', value);
     }
 
-    /// Reads the key at the cursor, and returns its span, its name, and
-    /// whether the reader recorded its spelling as an error.
+    /// Reads the `:` after the key at `key` and the member's value, which
+    /// takes the name `name`.
+    fn member_value(&mut self, name: &str, key: Range<usize>, depth: usize) -> NodeId {
+        self.blank();
+        let place = if self.peek() == Some(b':') {
+            self.builder.token(TokenKind::Punct, self.at..self.at + 1);
+            self.at += 1;
+            self.at
+        } else {
+            let at = key.end..key.end;
+            let message = format!("missing : after {}", &self.text[key]);
+            self.error(
+                ProblemKind::MissingColon,
+                at.clone(),
+                message,
+                Some(fix("insert :", at.clone(), ":", true)),
+            );
+            self.builder.mark_open_recovered();
+            at.end
+        };
+
+        self.blank();
+        if !self.value_missing(place) {
+            return self.value(Some(name), depth, false);
+        }
+        self.error(
+            ProblemKind::MissingValue,
+            place..place,
+            "missing value",
+            None,
+        );
+        self.lost_value(name, place)
+    }
+
+    /// Whether the value that belongs at `place` is not there yet, as where
+    /// its member is still being typed.
+    ///
+    /// A line break then follows `place`, and the text at the cursor below it
+    /// is the next member, a comma, a closer, or the end. On one line, a `:`
+    /// does not tell the next member from a broken value such as `12:30`.
+    fn value_missing(&self, place: usize) -> bool {
+        self.text[place..self.at].contains('\n')
+            && (matches!(self.peek(), None | Some(b',' | b']' | b'}')) || self.member_ahead())
+    }
+
+    /// Whether a member starts at the cursor, which is a key with a `:` after
+    /// it.
+    fn member_ahead(&self) -> bool {
+        let end = match self.peek() {
+            Some(quote @ (b'"' | b'\'')) => self.string_end(quote),
+            _ => self.bare_end(self.at),
+        };
+        let after = self.text[end..self.end].trim_start_matches([' ', '\t', '\r', '\n']);
+        end > self.at && after.starts_with(':')
+    }
+
+    /// Adds the null under `key` that stands at `place` for a value the line
+    /// does not hold.
+    ///
+    /// The comma after the value is part of the same gap, so it is no error
+    /// of its own.
+    fn lost_value(&mut self, key: &str, place: usize) -> NodeId {
+        let id = self.recovered_null(Some(key), place..place);
+        self.cut_short = Some(id);
+        id
+    }
+
+    /// Reads the key at the cursor.
     ///
     /// A key is a string in either quotes, or a bare word with none. Where
     /// neither starts, nothing reads.
-    fn key(&mut self) -> Option<(Range<usize>, Cow<'a, str>, bool)> {
+    fn key(&mut self) -> Option<Key<'a>> {
         if let Some(quote @ (b'"' | b'\'')) = self.peek() {
             let string = self.string(quote, TokenKind::KeyQuote, TokenKind::Key);
-            return Some((string.span, string.content, string.misquoted));
+            return Some(Key {
+                span: string.span,
+                name: string.content,
+                closed: string.closed,
+                flagged: string.misquoted,
+            });
         }
 
         let start = self.at;
@@ -463,7 +541,12 @@ impl<'a> Reader<'a> {
             "unquoted key",
             Some(fix("quote it", start..end, &quoted(name), true)),
         );
-        Some((start..end, Cow::Borrowed(name), flagged))
+        Some(Key {
+            span: start..end,
+            name: Cow::Borrowed(name),
+            closed: true,
+            flagged,
+        })
     }
 
     /// Where the container opened at `open`, whose closer is `closer`, ends
@@ -535,7 +618,7 @@ impl<'a> Reader<'a> {
                 }
             },
             None | Some(b']' | b'}') => {},
-            Some(_) if self.unterminated == Some(value) => {},
+            Some(_) if self.cut_short == Some(value) => {},
             Some(_) => {
                 let at = value_end..value_end;
                 let message = format!("missing comma before {}", self.token());
@@ -706,7 +789,7 @@ impl<'a> Reader<'a> {
             .builder
             .scalar(key, string.span, Scalar::Str(&string.content));
         if !string.closed {
-            self.unterminated = Some(id);
+            self.cut_short = Some(id);
         }
         if !string.closed || string.misquoted {
             self.builder.mark_recovered(id);
@@ -2180,6 +2263,45 @@ mod tests {
                 vec![Value::Int(1)],
                 vec!["q".to_string(), "\u{fffd}".to_string()],
             ),
+        );
+    }
+
+    #[test]
+    fn a_missing_value_leaves_the_members_below_whole() {
+        let cases = [
+            ("{\"x\":\n\"b\": 3}", "{x = null, b = 3} 1:6 missing value"),
+            ("{\"x\": // c\nb: 3}", "{x = null, b = 3} 1:6 missing value"),
+            (
+                "{\"x\"\n\"b\": 3}",
+                "{x = null, b = 3} 1:5 missing : after \"x\" 1:5 missing value",
+            ),
+            (
+                "{\"x\n\"b\": 3}",
+                "{x = null, b = 3} 1:2 unterminated string: closed at end of line",
+            ),
+            ("{\"x\":\n}", "{x = null} 1:6 missing value"),
+            (
+                "{\"x\":\n, \"b\": 3}",
+                "{x = null, b = 3} 1:6 missing value",
+            ),
+            ("{\"x\":\n\"b\", \"c\": 3}", "{x = b, c = 3}"),
+            ("{\"x\": 12:30}", "{x = 12} 1:9 unexpected text"),
+        ];
+        let read = cases.map(|(text, _)| {
+            let doc = read_as(text, Dialect::Json5);
+            places(&doc).into_iter().fold(
+                records(&doc)[0].to_string(),
+                |read, (line, column, message)| format!("{read} {line}:{column} {message}"),
+            )
+        });
+
+        assert_eq!(read, cases.map(|(_, expected)| expected));
+
+        let doc = read_as("{\"x\":\n\"b\": 3}", Dialect::Json);
+        assert_eq!(
+            doc.root().children()[0].span(),
+            5..5,
+            "a missing value should stand on the line of its key"
         );
     }
 

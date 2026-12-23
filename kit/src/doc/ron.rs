@@ -62,6 +62,9 @@ struct Reader<'a> {
     /// The closer of each container still open, innermost last. A closer of
     /// an outer container ends the containers inside it that miss theirs.
     closers: Vec<u8>,
+    /// The last value that is missing at the end of its line. Whatever `,`
+    /// belongs after it is part of the same gap, so no comma is missing there.
+    cut_short: Option<NodeId>,
 }
 
 /// What an opening bracket opens, which decides its closer and the word the
@@ -159,6 +162,7 @@ impl<'a> Reader<'a> {
             at: 0,
             builder,
             closers: Vec::new(),
+            cut_short: None,
         }
     }
 
@@ -383,8 +387,9 @@ impl<'a> Reader<'a> {
         self.at = end;
         self.builder.token(TokenKind::FieldName, start..end);
         self.builder.key_span(start..end);
-        self.colon(start..end);
-        let value = self.value(Some(word.strip_prefix("r#").unwrap_or(word)), depth);
+        let place = self.colon(start..end);
+        let name = word.strip_prefix("r#").unwrap_or(word);
+        let value = self.entry_value(name, place, depth, Container::Struct);
         self.separator(b')', value);
     }
 
@@ -396,9 +401,40 @@ impl<'a> Reader<'a> {
             return self.skip_unexpected();
         };
         self.builder.key_span(span.clone());
-        self.colon(span);
-        let value = self.value(Some(&name), depth);
+        let place = self.colon(span);
+        let value = self.entry_value(&name, place, depth, Container::Map);
         self.separator(b'}', value);
+    }
+
+    /// Reads the value of an entry of `container` under `name`, or adds a null
+    /// for one that is not there yet, as where the entry is still being typed.
+    ///
+    /// The value belongs at `place`. It is missing where a line break follows
+    /// `place` and the text at the cursor below it is the next entry, a comma,
+    /// a closer, or the end. On one line, a `:` does not tell the next entry
+    /// from a broken value such as `12:30`.
+    fn entry_value(
+        &mut self,
+        name: &str,
+        place: usize,
+        depth: usize,
+        container: Container,
+    ) -> NodeId {
+        let missing = self.text[place..self.at].contains('\n')
+            && match (self.peek(), container) {
+                (None | Some(b',' | b')' | b']' | b'}'), _) => true,
+                (_, Container::Map) => self.key_end(self.at).is_some(),
+                _ => self.field_ahead(self.at),
+            };
+        if !missing {
+            return self.value(Some(name), depth);
+        }
+
+        let at = place..place;
+        self.error(ProblemKind::MissingValue, at.clone(), "missing value", None);
+        let id = self.recovered_null(Some(name), at);
+        self.cut_short = Some(id);
+        id
     }
 
     /// Reads the key of the map entry at the cursor, and returns its span and
@@ -406,8 +442,8 @@ impl<'a> Reader<'a> {
     ///
     /// A string's name is its content. Any other key's name is its text up to
     /// the `:` at its own nesting, so `(1, 2): "a"` is keyed `(1, 2)`. Where
-    /// no such `:` follows, the key is the run at the cursor. A text that is no
-    /// value, such as `line-height`, records a problem.
+    /// no such `:` follows, the key ends as [`Self::lone_key_end`] says. A
+    /// text that is no value, such as `line-height`, records a problem.
     ///
     /// A string key records its quotes as key quote tokens and its text as
     /// key tokens. Any other key records one key token over its text.
@@ -422,7 +458,9 @@ impl<'a> Reader<'a> {
         }
 
         let start = self.at;
-        let end = self.key_end(start).unwrap_or_else(|| self.run_end(start));
+        let end = self
+            .key_end(start)
+            .unwrap_or_else(|| self.lone_key_end(start));
         if end == start {
             return None;
         }
@@ -438,6 +476,25 @@ impl<'a> Reader<'a> {
             self.builder.mark_open_recovered();
         }
         Some((start..end, Cow::Borrowed(&self.text[start..end])))
+    }
+
+    /// The end of the key at `start`, which no `:` follows.
+    ///
+    /// A key in brackets, or a name with brackets right after it, ends at
+    /// their closer. Any other key is the run at `start`, and so is one whose
+    /// brackets stay open or meet the closer of an outer container.
+    fn lone_key_end(&self, start: usize) -> usize {
+        let open = self.identifier_end(start);
+        let closer = match self.byte(open) {
+            Some(b'(') => b')',
+            Some(b'[') => b']',
+            Some(b'{') => b'}',
+            _ => return self.run_end(start),
+        };
+
+        self.matching_end(open)
+            .filter(|end| self.byte(end - 1) == Some(closer))
+            .unwrap_or_else(|| self.run_end(start))
     }
 
     /// Whether the text at `span`, the key of a map at `depth`, is one value
@@ -509,24 +566,28 @@ impl<'a> Reader<'a> {
     }
 
     /// Steps past the blank space after the key at `key`, its `:`, and the
-    /// blank space after that, or records the `:` as missing.
-    fn colon(&mut self, key: Range<usize>) {
+    /// blank space after that, or records the `:` as missing. Returns the end
+    /// of the `:`, or the end of the key where it is missing.
+    fn colon(&mut self, key: Range<usize>) -> usize {
         self.blank();
-        if self.peek() == Some(b':') {
+        let place = if self.peek() == Some(b':') {
             self.builder.token(TokenKind::Punct, self.at..self.at + 1);
             self.at += 1;
+            self.at
         } else {
             let at = key.end..key.end;
-            let message = format!("missing : after {}", &self.text[key]);
+            let message = format!("missing : after {}", self.quoted_in_note(key));
             self.error(
                 ProblemKind::MissingColon,
                 at.clone(),
                 message,
-                Some(json::fix("insert :", at, ":", true)),
+                Some(json::fix("insert :", at.clone(), ":", true)),
             );
             self.builder.mark_open_recovered();
-        }
+            at.end
+        };
         self.blank();
+        place
     }
 
     /// Where `container`, opened at `open`, ends at the cursor, past blank
@@ -600,6 +661,7 @@ impl<'a> Reader<'a> {
                 }
             },
             None | Some(b')' | b']' | b'}') => {},
+            Some(_) if self.cut_short == Some(value) => {},
             Some(_) => {
                 let at = value_end..value_end;
                 let message = format!("missing comma before {}", self.token());
@@ -614,8 +676,7 @@ impl<'a> Reader<'a> {
         }
     }
 
-    /// The token at the cursor as the text writes it, cut at the end of its
-    /// line and to [`TOKEN_CHARS`] characters.
+    /// The token at the cursor as a note quotes it.
     ///
     /// A string's token takes its quotes, and any other token runs up to a
     /// blank or one of [`RUN_ENDS`].
@@ -623,8 +684,15 @@ impl<'a> Reader<'a> {
         let end = self
             .literal_end(self.at)
             .unwrap_or_else(|| self.run_end(self.at));
-        let token = self.text[self.at..end].lines().next().unwrap_or_default();
-        token.chars().take(TOKEN_CHARS).collect()
+        self.quoted_in_note(self.at..end)
+    }
+
+    /// The text at `span` as a note quotes it, which stands on one line, so
+    /// it is cut at the end of its first line and to [`TOKEN_CHARS`]
+    /// characters.
+    fn quoted_in_note(&self, span: Range<usize>) -> String {
+        let line = self.text[span].lines().next().unwrap_or_default();
+        line.chars().take(TOKEN_CHARS).collect()
     }
 
     /// Steps past a `,` that no entry stands before.
@@ -696,16 +764,17 @@ impl<'a> Reader<'a> {
         let start = self.at;
         let message = format!("nests deeper than {MAX_DEPTH} levels");
         self.error(ProblemKind::TooDeep, start..start + 1, message, None);
-        self.at = self.matching_end(start);
+        self.at = self.matching_end(start).unwrap_or(self.text.len());
         self.unread(start..self.at);
         self.recovered_null(key, start..self.at)
     }
 
-    /// The end of the container that opens at `start`, past its matching
-    /// closer, or the end of the text when it has none.
+    /// The end of the container that opens at `start`, past the closer that
+    /// matches it by nesting, or `None` when it stays open.
     ///
-    /// Brackets inside a string, a char, or a comment do not count.
-    fn matching_end(&self, start: usize) -> usize {
+    /// A closer of any kind ends a level. Brackets inside a string, a char, or
+    /// a comment do not count.
+    fn matching_end(&self, start: usize) -> Option<usize> {
         let mut depth = 0usize;
         let mut at = start;
         while let Some(byte) = self.byte(at) {
@@ -718,14 +787,14 @@ impl<'a> Reader<'a> {
                 b')' | b']' | b'}' => {
                     depth -= 1;
                     if depth == 0 {
-                        return at + 1;
+                        return Some(at + 1);
                     }
                 },
                 _ => {},
             }
             at += 1;
         }
-        self.text.len()
+        None
     }
 
     /// Reads a string or a char under `key` that `quote` opens.
@@ -1068,12 +1137,25 @@ impl<'a> Reader<'a> {
             .token(TokenKind::Error, span.start..span.start + text.len());
     }
 
-    /// Whether the parentheses that open at `open` hold a struct's fields, a
-    /// field name and its `:` before anything else.
+    /// Whether the parentheses that open at `open` hold a struct's fields.
+    ///
+    /// A field name and its `:` then come before anything else. A name on a
+    /// line of its own above such a field is one that misses its `:`.
     fn fields_ahead(&self, open: usize) -> bool {
         let name = self.skip_blank(open + 1);
+        if self.field_ahead(name) {
+            return true;
+        }
+
         let end = self.identifier_end(name);
-        end > name && self.byte(self.skip_blank(end)) == Some(b':')
+        let next = self.skip_blank(end);
+        end > name && self.text[end..next].contains('\n') && self.field_ahead(next)
+    }
+
+    /// Whether a field starts at `at`, which is a name with a `:` after it.
+    fn field_ahead(&self, at: usize) -> bool {
+        let end = self.identifier_end(at);
+        end > at && self.byte(self.skip_blank(end)) == Some(b':')
     }
 
     /// The end of the name that starts at `at`, which is `at` itself where
@@ -2403,6 +2485,68 @@ y", b"\n\xC3\xA9\xFF\xFEA\xE2\x82", br#"\x41""#, b"\xFF\xg"]"###,
             )],
             &["$[0]"],
         );
+    }
+
+    #[test]
+    fn a_missing_value_leaves_the_entries_below_whole() {
+        let cases = [
+            ("(x:\nb: 3)", "{x = null, b = 3} 1:4 missing value"),
+            ("(x: // c\nb: 3)", "{x = null, b = 3} 1:4 missing value"),
+            (
+                "(x\nb: 3)",
+                "{x = null, b = 3} 1:3 missing : after x 1:3 missing value",
+            ),
+            ("(x:\n)", "{x = null} 1:4 missing value"),
+            ("(x:\n, b: 3)", "{x = null, b = 3} 1:4 missing value"),
+            ("(x:\nb, c: 3)", "{x = b, c = 3}"),
+            (
+                "(x: b: 3)",
+                "{x = b} 1:6 missing comma before 3 1:6 unexpected text 1:8 unexpected text",
+            ),
+            (
+                "(x b: 3)",
+                "[x, b, 3] 1:3 missing comma before b 1:5 missing comma before 3 1:5 unexpected text",
+            ),
+            (
+                "{(0, 1):\n(0, 2): 3}",
+                "{(0, 1) = null, (0, 2) = 3} 1:9 missing value",
+            ),
+            (
+                "{(0, 1)\n(0, 2): 3}",
+                "{(0, 1) = null, (0, 2) = 3} 1:8 missing : after (0, 1) 1:8 missing value",
+            ),
+            ("{1:\n(\n2): 3}", "{1 = null, (\n2) = 3} 1:4 missing value"),
+            ("{At(1) 2}", "{At(1) = 2} 1:7 missing : after At(1)"),
+            (
+                "{At(1 2) 3}",
+                "{At(1 2) = 3} 1:2 unexpected text 1:9 missing : after At(1 2)",
+            ),
+            ("{At(\n1) 2}", "{At(\n1) = 2} 2:3 missing : after At("),
+            (
+                "{At(1 2}",
+                "{At = [1, 2]} 1:4 missing : after At 1:6 missing comma before 2 1:8 missing ) for the tuple on line 1",
+            ),
+        ];
+        let read = cases.map(|(text, _)| {
+            let doc = read(text);
+            doc.problems()
+                .iter()
+                .fold(Value::from(doc.root()).to_string(), |read, problem| {
+                    let (line, column) = doc.position(problem.span.start);
+                    format!("{read} {line}:{column} {}", problem.message)
+                })
+        });
+
+        assert_eq!(read, cases.map(|(_, expected)| expected));
+    }
+
+    /// The work would double at each level if a level read its key twice.
+    #[test]
+    fn a_map_in_the_key_of_a_map_is_read_once_a_level() {
+        let open = "{".repeat(100);
+        let closed = format!("{open}1{}", "}".repeat(100));
+        let errors = [open, closed].map(|text| read(&text).error_count());
+        assert_eq!(errors, [151, 3]);
     }
 
     #[test]
