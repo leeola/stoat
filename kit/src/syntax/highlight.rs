@@ -10,8 +10,8 @@ use crate::{
     span::Span,
     syntax::{
         ast::{
-            BinaryOp, Expr, ExprKind, JoinOn, Lit, Opt, Query, Rows, SegmentKind, Source,
-            SourceKind, Step, StepKind, Tuple,
+            BinaryOp, Expr, ExprKind, Item, JoinOn, Lit, Opt, Path, Query, Rows, Segment,
+            SegmentKind, Source, SourceKind, Step, StepKind, Tuple,
         },
         parser::{self, step},
         token::{Token, TokenKind},
@@ -22,7 +22,8 @@ use crate::{
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TokenClass {
     /// A word the language reads by its place, which is a step's word,
-    /// `from`, `let`, or the `in` of a membership test.
+    /// `from`, `let`, the `in` of a membership test, or the `this` that
+    /// starts a path.
     Keyword,
     /// A name in the path a call applies, such as `has` in `has tags "x"`.
     Function,
@@ -134,27 +135,31 @@ impl Walk<'_> {
             },
             StepKind::Join { source, on } => {
                 self.source(source);
-                if let JoinOn::Expr(expr) = on {
-                    self.expr(expr);
+                match on {
+                    JoinOn::Expr(expr) => self.expr(expr),
+                    JoinOn::Same(path) => self.path(path),
                 }
             },
             StepKind::Insert(rows) | StepKind::Upsert(rows) => match rows {
                 Rows::Record(expr) | Rows::List(expr) => self.expr(expr),
                 Rows::Source(source) => self.source(source),
             },
-            StepKind::At(_)
-            | StepKind::Flatten(_)
-            | StepKind::Distinct(None)
-            | StepKind::Delete
-            | StepKind::Into(_)
-            | StepKind::Error => {},
+            StepKind::At(path) | StepKind::Flatten(path) => self.path(path),
+            StepKind::Distinct(None) | StepKind::Delete | StepKind::Into(_) | StepKind::Error => {},
         }
     }
 
     fn tuple(&mut self, tuple: &Tuple) {
         for item in &tuple.items {
-            self.expr(&item.value);
+            self.item(item);
         }
+    }
+
+    fn item(&mut self, item: &Item) {
+        if let Some(name) = &item.name {
+            self.path(name);
+        }
+        self.expr(&item.value);
     }
 
     fn expr(&mut self, expr: &Expr) {
@@ -162,7 +167,9 @@ impl Walk<'_> {
             ExprKind::Lit(Lit::Null | Lit::Bool(_)) => {
                 self.mark(expr.span.start, TokenClass::Constant)
             },
+            ExprKind::Path(path) => self.path(path),
             ExprKind::Call { func, args } => {
+                self.path(func);
                 for segment in &func.segments {
                     if let SegmentKind::Field(name) = &segment.kind {
                         self.mark(name.span.start, TokenClass::Function);
@@ -193,7 +200,7 @@ impl Walk<'_> {
             },
             ExprKind::Record(items) => {
                 for item in items {
-                    self.expr(&item.value);
+                    self.item(item);
                 }
             },
             ExprKind::Case(arms) => {
@@ -204,7 +211,18 @@ impl Walk<'_> {
                 }
             },
             ExprKind::Query(query) => self.query(query),
-            ExprKind::Lit(_) | ExprKind::Path(_) | ExprKind::Format { .. } | ExprKind::Error => {},
+            ExprKind::Lit(_) | ExprKind::Format { .. } | ExprKind::Error => {},
+        }
+    }
+
+    /// Class the `this` that starts `path` as a keyword.
+    fn path(&mut self, path: &Path) {
+        if let Some(Segment {
+            kind: SegmentKind::This,
+            span,
+        }) = path.segments.first()
+        {
+            self.mark(span.start, TokenClass::Keyword);
         }
     }
 
@@ -427,6 +445,38 @@ mod tests {
             [
                 ("derive", TokenClass::Keyword),
                 ("case", TokenClass::Function),
+            ],
+        );
+    }
+
+    /// A `this` is a keyword wherever a path can start, and the field `this` of
+    /// `a` in `a.this` is not one.
+    #[test]
+    fn a_leading_this_is_a_keyword() {
+        assert_eq!(
+            placed(
+                "at this.a\n\
+                 flatten this.b\n\
+                 join r = reps (==this.id)\n\
+                 set {this.c = a.this}\n\
+                 insert {this.d = this}\n\
+                 filter len this > 0"
+            ),
+            [
+                ("at", TokenClass::Keyword),
+                ("this", TokenClass::Keyword),
+                ("flatten", TokenClass::Keyword),
+                ("this", TokenClass::Keyword),
+                ("join", TokenClass::Keyword),
+                ("this", TokenClass::Keyword),
+                ("set", TokenClass::Keyword),
+                ("this", TokenClass::Keyword),
+                ("insert", TokenClass::Keyword),
+                ("this", TokenClass::Keyword),
+                ("this", TokenClass::Keyword),
+                ("filter", TokenClass::Keyword),
+                ("len", TokenClass::Function),
+                ("this", TokenClass::Keyword),
             ],
         );
     }

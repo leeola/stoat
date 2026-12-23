@@ -670,13 +670,17 @@ theme ermine_night inherits default_dark {
     syntax.punctuation.fg = muted;
     syntax.constant.numeric.fg = number;
 
-    # Kit draws a query as the boards do, its step words bold and its
-    # operators and braces in a gray of their own. Other languages keep the
-    # family scopes above.
-    syntax.keyword.kit        = { fg: magenta, modifiers: [bold] };
-    syntax.property.kit.fg    = blue;
-    syntax.operator.kit.fg    = operator;
-    syntax.punctuation.kit.fg = operator;
+    # Kit draws a query as the boards do, its step words, its function words
+    # and a leading this bold, its constants in the same magenta, an option's
+    # name in the field blue, and its operators and braces in a gray of their
+    # own. Other languages keep the family scopes above.
+    syntax.keyword.kit             = { fg: magenta, modifiers: [bold] };
+    syntax.function.kit            = { fg: magenta, modifiers: [bold] };
+    syntax.constant.builtin.kit.fg = magenta;
+    syntax.attribute.kit.fg        = blue;
+    syntax.property.kit.fg         = blue;
+    syntax.operator.kit.fg         = operator;
+    syntax.punctuation.kit.fg      = operator;
 
     # A data file in Data View draws as the boards do, its quotes a shade
     # darker than the key or string they wrap and its literals apart from its

@@ -43,23 +43,24 @@ pub(crate) fn is_kit_path(path: &Path) -> bool {
 
 /// The syntax theme key a Kit token of `class` draws in.
 ///
-/// Most keys are the ones a tree-sitter capture resolves through, so Kit
-/// colors under every theme as a file in another language does.
+/// A meta field, a string, a number, and a comment draw through the keys a
+/// tree-sitter capture resolves through, so they color as they do in a file of
+/// another language.
 ///
-/// A keyword, a field, an operator, and a bracket or delimiter take Kit's own
-/// `.kit` keys instead. The boards draw a query's step words, fields, and
-/// operators in colors a theme gives no other language's tokens, and a theme
-/// that sets no `.kit` scope draws them in their family's colors.
+/// Every other class takes one of Kit's own `.kit` keys. The boards draw a
+/// query's words, fields, and operators in colors a theme gives no other
+/// language's tokens, and a theme that sets no `.kit` scope draws each in its
+/// family's colors.
 fn scope_of(class: TokenClass) -> &'static str {
     match class {
         TokenClass::Keyword => "keyword.kit",
-        TokenClass::Function => "function",
-        TokenClass::Option => "attribute",
+        TokenClass::Function => "function.kit",
+        TokenClass::Option => "attribute.kit",
         TokenClass::Meta => "variable.special",
         TokenClass::Field => "property.kit",
         TokenClass::String => "string",
         TokenClass::Number => "number",
-        TokenClass::Constant => "constant.builtin",
+        TokenClass::Constant => "constant.builtin.kit",
         TokenClass::Comment => "comment",
         TokenClass::Operator => "operator.kit",
         TokenClass::Bracket | TokenClass::Delimiter => "punctuation.kit",
@@ -117,6 +118,10 @@ mod tests {
     /// operator, a bracket, and a delimiter in one gray, as board TableRaw draws
     /// a query. A string and a number keep their family colors, which match the
     /// boards.
+    ///
+    /// A function's name draws as a step word does, a constant in the same
+    /// magenta at regular weight, and an option's name in the field blue, as
+    /// boards JsonQueryGroup and JsonQueryAt draw them.
     #[test]
     fn ermine_night_draws_kit_tokens_in_the_board_colors() {
         let theme = Theme::from_config(app::embedded_config(), "ermine_night")
@@ -132,6 +137,9 @@ mod tests {
                 TokenClass::Delimiter,
                 TokenClass::String,
                 TokenClass::Number,
+                TokenClass::Function,
+                TokenClass::Constant,
+                TokenClass::Option,
             ]
             .map(|class| drawn(&theme, class)),
             [
@@ -142,6 +150,9 @@ mod tests {
                 gray,
                 (Some(Color::Rgb(0x8f, 0xd1, 0x8a)), false),
                 (Some(Color::Rgb(0xf2, 0xa8, 0x69)), false),
+                (Some(Color::Rgb(0xc5, 0x9a, 0xf0)), true),
+                (Some(Color::Rgb(0xc5, 0x9a, 0xf0)), false),
+                (Some(Color::Rgb(0x7f, 0xb0, 0xff)), false),
             ],
         );
     }
@@ -161,7 +172,15 @@ mod tests {
     fn default_dark_keeps_the_family_colors_for_kit() {
         let theme = Theme::from_config(app::embedded_config(), "default_dark")
             .expect("the shipped theme builds");
-        let families = ["keyword", "property", "operator", "punctuation"];
+        let families = [
+            "keyword",
+            "property",
+            "operator",
+            "punctuation",
+            "function",
+            "constant.builtin",
+            "attribute",
+        ];
 
         assert_eq!(
             families.map(|family| theme.get(&format!("syntax.{family}.kit"))),

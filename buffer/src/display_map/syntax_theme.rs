@@ -57,6 +57,9 @@ const THEME_KEYS: &[&str] = &[
     "property.kit",
     "operator.kit",
     "punctuation.kit",
+    "function.kit",
+    "constant.builtin.kit",
+    "attribute.kit",
     // A structured data file's own stems, which the document of its text
     // colors through. No capture name has a `data` part either, and a theme
     // that sets none colors each by the family it falls back to.
