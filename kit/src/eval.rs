@@ -319,7 +319,7 @@ pub fn truth(expr: &Expr, row: &Row, notes: &mut Notes) -> Truth {
 ///
 /// A value that two parts of `expr` test is there twice. The notes are those
 /// that [`truth`] adds, though the right side of a `||` is judged also after a
-/// true left side.
+/// true left side, and the elements of an `any` after its first true one.
 pub(crate) fn truth_with_hits(expr: &Expr, row: &Row, notes: &mut Notes) -> (Truth, Vec<Hit>) {
     let mut frame = Frame {
         hits: Some(Vec::new()),
@@ -428,15 +428,19 @@ impl<'a> Frame<'a> {
 
     /// Adds the node of `value` to the hits, when something collects them and a
     /// file holds the value.
-    // FIXME: A `has` adds no hit, an `any` adds those of its first true element
-    // alone, and a value that a `**` reached lacks its depth.
     fn hit(&mut self, value: Option<&Value>) {
+        self.hit_at(value, None);
+    }
+
+    /// Adds the node of `value` as [`Self::hit`] does, with its level below the
+    /// `**` that reached it.
+    fn hit_at(&mut self, value: Option<&Value>, depth: Option<u32>) {
         if let Some(hits) = &mut self.hits
             && let Some(node) = value.and_then(Value::origin)
         {
             hits.push(Hit {
                 node: node.clone(),
-                depth: None,
+                depth,
             });
         }
     }
@@ -489,7 +493,6 @@ impl<'a> Frame<'a> {
     /// A path that fans out, through a spread, a wildcard, a descent, or a
     /// field read over a list, reads as the list of what it reached.
     fn path(&self, path: &PathExpr) -> Option<Value> {
-        let row = self.row_of(&path.root);
         if path.root != Root::Document
             && let [
                 Seg {
@@ -498,9 +501,24 @@ impl<'a> Frame<'a> {
                 },
             ] = path.segments.as_slice()
         {
-            return row.depth.map(|depth| Value::Int(i64::from(depth)));
+            let depth = self.row_of(&path.root).depth;
+            return depth.map(|depth| Value::Int(i64::from(depth)));
         }
 
+        let mut out = Vec::new();
+        if self.reach(path, &mut out)? {
+            Some(Value::List(
+                out.into_iter().map(|(value, _)| value).collect(),
+            ))
+        } else {
+            out.pop().map(|(value, _)| value)
+        }
+    }
+
+    /// Pushes each value `path` reaches onto `out` and returns whether the path
+    /// fanned out, as [`walk`] does, or `None` when it has no value to start from.
+    fn reach(&self, path: &PathExpr, out: &mut Vec<(Value, Option<u32>)>) -> Option<bool> {
+        let row = self.row_of(&path.root);
         let (start, segments) = if let Some(segments) = path.after_parent() {
             (row.parent.clone()?, segments)
         } else {
@@ -515,14 +533,7 @@ impl<'a> Frame<'a> {
             (start, path.segments.as_slice())
         };
 
-        let mut out = Vec::new();
-        if walk(start, segments, Bounds::UNBOUNDED, None, &mut out) {
-            Some(Value::List(
-                out.into_iter().map(|(value, _)| value).collect(),
-            ))
-        } else {
-            out.pop().map(|(value, _)| value)
-        }
+        Some(walk(start, segments, Bounds::UNBOUNDED, None, out))
     }
 
     /// The row that a path from `root` reads, which in a join's condition is a
@@ -867,13 +878,23 @@ impl<'a> Frame<'a> {
     /// list.
     ///
     /// The item compares with each element as [`Self::equal`] would, but leaves
-    /// no note.
+    /// no note. Each element that equals it is a hit.
     fn has(&mut self, list: &Expr, item: &Expr) -> Truth {
-        match (self.elements(list), self.value(item)) {
-            (Ok(elements), Some(value)) => holds(list, &elements, (item, &value)),
-            (Ok(_), None) => Truth::False,
-            (Err(reason), _) => Truth::Undetermined(reason),
+        let ((elements, levels), value) = match (self.leveled(list), self.value(item)) {
+            (Ok(leveled), Some(value)) => (leveled, value),
+            (Ok(_), None) => return Truth::False,
+            (Err(reason), _) => return Truth::Undetermined(reason),
+        };
+
+        let truth = holds(list, &elements, (item, &value));
+        if matches!(truth, Truth::True) && self.hits.is_some() {
+            for (at, element) in elements.iter().enumerate() {
+                if equals(list, (at, element), (item, &value)) {
+                    self.hit_at(Some(element), levels.get(at).copied().flatten());
+                }
+            }
         }
+        truth
     }
 
     /// Whether the lambda holds for any, or for all, of the list's elements,
@@ -884,23 +905,68 @@ impl<'a> Frame<'a> {
     /// undetermined, as does a side that is no list. `all` holds over an empty
     /// list, and `any` does not.
     fn quantify(&mut self, all: bool, list: &Expr, body: &Expr) -> Truth {
-        let elements = match self.elements(list) {
-            Ok(elements) => elements,
+        let (elements, levels) = match self.leveled(list) {
+            Ok(leveled) => leveled,
             Err(reason) => return Truth::Undetermined(reason),
         };
 
+        let (mut elements, mut levels) = (elements.into_iter(), levels.into_iter());
         let mut held = Truth::from(all);
-        for element in elements {
-            self.params.push(element);
-            let holds = self.truth(body);
-            self.params.pop();
-
+        for element in elements.by_ref() {
+            let holds = self.truth_over(body, element, levels.next().flatten());
             held = if all { held.and(holds) } else { held.or(holds) };
             if matches!((all, &held), (true, Truth::False) | (false, Truth::True)) {
                 break;
             }
         }
+
+        if !all && self.hits.is_some() {
+            // One element decided, so what the rest note is no part of the answer.
+            let notes = mem::take(self.notes);
+            for element in elements {
+                self.truth_over(body, element, levels.next().flatten());
+            }
+            *self.notes = notes;
+        }
         held
+    }
+
+    /// The truth of a lambda's `body` over `element`, whose `level` below a `**`
+    /// goes to each hit that is the element itself.
+    fn truth_over(&mut self, body: &Expr, element: Value, level: Option<u32>) -> Truth {
+        let before = self.hits.as_ref().map_or(0, Vec::len);
+        self.params.push(element);
+        let truth = self.truth(body);
+
+        if level.is_some()
+            && let Some(hits) = &mut self.hits
+            && let Some(node) = self.params.last().and_then(Value::origin)
+        {
+            for hit in &mut hits[before..] {
+                if hit.node == *node {
+                    hit.depth = level;
+                }
+            }
+        }
+        self.params.pop();
+        truth
+    }
+
+    /// The elements that [`Self::elements`] reads, and the level of each below the
+    /// `**` that reached it.
+    ///
+    /// The levels are left out for a list that no `**` spread out, and while
+    /// nothing collects the hits that take them.
+    fn leveled(&mut self, expr: &Expr) -> Result<(Vec<Value>, Vec<Option<u32>>), Reason> {
+        let mut reached = Vec::new();
+        if self.hits.is_some()
+            && let Expr::Path(path) = expr
+            && path.segments.iter().any(|seg| seg.descent)
+            && self.reach(path, &mut reached) == Some(true)
+        {
+            return Ok(reached.into_iter().unzip());
+        }
+        Ok((self.elements(expr)?, Vec::new()))
     }
 
     /// The list that `map` or `keep` makes of a list's elements, each bound as
@@ -950,15 +1016,11 @@ impl<'a> Frame<'a> {
             return Some(whole);
         };
 
-        let equals = |at: usize, element: &Value| {
-            typed_sides((element_side(list, at), element), (item, &value))
-                .is_ok_and(|(a, b)| a == b)
-        };
         let rest = whole
             .children()
             .into_iter()
             .enumerate()
-            .filter(|(at, element)| !equals(*at, element))
+            .filter(|(at, element)| !equals(list, (*at, element), (item, &value)))
             .map(|(_, element)| element)
             .collect();
         Some(Value::List(rest))
@@ -1121,6 +1183,12 @@ fn holds(list: &Expr, elements: &[Value], item: (&Expr, &Value)) -> Truth {
         }
     }
     reason.map_or(Truth::False, Truth::Undetermined)
+}
+
+/// Whether the element of `list` at an index equals the value of `item`, which a
+/// string that does not read as the type of the literal beside it does not.
+fn equals(list: &Expr, (at, element): (usize, &Value), item: (&Expr, &Value)) -> bool {
+    typed_sides((element_side(list, at), element), item).is_ok_and(|(a, b)| a == b)
 }
 
 /// The expression that reads the element at `at` of `list`, its own in a list

@@ -80,8 +80,9 @@ pub struct RunOptions {
     /// [`Row::matches`].
     ///
     /// The rest of what the run sends stays the same. To find every such value
-    /// the run also judges the right side of a `||` whose left side is true, so
-    /// it can run a query after `in` that a run without matches never reaches.
+    /// the run also judges the right side of a `||` whose left side is true and
+    /// the elements of an `any` after its first true one, so it can run a query
+    /// after `in` that a run without matches never reaches.
     pub matches: bool,
 }
 
@@ -132,9 +133,11 @@ pub struct Note {
 /// The file values that made one filter true for a row.
 ///
 /// Those are the two sides of a comparison, the value that `~=` or `in` tests,
-/// and the `true` of a field that is a condition of its own. A `&&` has those of
-/// both sides, and a `||` those of each side that is true. A `!` has none, and
-/// neither has a value that the query computes, since no file holds it.
+/// each element of a list that `has` finds equal, and the `true` of a field that
+/// is a condition of its own. A `&&` has those of both sides, and a `||` those
+/// of each side that is true. An `any` and an `all` have those of the lambda for
+/// each element it holds for. A `!` has none, and neither has a value that the
+/// query computes, since no file holds it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Match {
     /// The index of the filter among the steps of the plan that holds it, which
@@ -153,6 +156,10 @@ pub struct Hit {
     pub node: NodeRef,
     /// The levels below the start of the `**` that reached the value, as
     /// `@depth` counts them, or `None` for a value that no `**` reached.
+    ///
+    /// A field that a lambda reads of an element has none, though a `**` reached
+    /// the element, and neither has an element of a list that the query makes,
+    /// such as one that `keep` gives.
     pub depth: Option<u32>,
 }
 
@@ -3874,6 +3881,81 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_has_leaves_each_equal_element() {
+        let days = json_doc(r#"[{"days": ["2026-12-02", "2026-11-27", "2026-12-02"]}]"#);
+
+        assert_eq!(
+            matched("filter has items[*].sku \"mug\""),
+            ["$[0] | 0 $[0].items[0].sku", "$[2] | 0 $[2].items[2].sku"],
+        );
+        assert_eq!(
+            matched_in("filter has days @2026-12-02", &OneDoc(days)),
+            ["$[0] | 0 $[0].days[0], $[0].days[2]"],
+        );
+    }
+
+    #[test]
+    fn any_reads_every_element_and_all_leaves_each() {
+        assert_eq!(
+            matched("filter any items (i -> i.qty == 1)"),
+            [
+                "$[0] | 0 $[0].items[1].qty",
+                "$[2] | 0 $[2].items[0].qty, $[2].items[2].qty",
+            ],
+        );
+        assert_eq!(
+            matched("filter all items (i -> i.qty >= 1)"),
+            [
+                "$[0] | 0 $[0].items[0].qty, $[0].items[1].qty",
+                "$[1] | 0 $[1].items[0].qty",
+                "$[2] | 0 $[2].items[0].qty, $[2].items[1].qty, $[2].items[2].qty",
+            ],
+        );
+    }
+
+    /// A `**` reaches the element that a lambda reads, and no field of it.
+    #[test]
+    fn a_value_reached_through_a_descent_carries_its_depth() {
+        assert_eq!(
+            [
+                "filter has **.sku \"lamp\"",
+                "filter any **.qty (q -> q >= 4)",
+                "filter any **.qty (q -> q == 1)",
+                "filter any **.items[*] (i -> i.sku == \"lamp\")",
+            ]
+            .map(matched),
+            [
+                vec!["$[1] | 0 $[1].items[0].sku @3"],
+                vec!["$[2] | 0 $[2].items[1].qty @3"],
+                vec![
+                    "$[0] | 0 $[0].items[1].qty @3",
+                    "$[2] | 0 $[2].items[0].qty @3, $[2].items[2].qty @3",
+                ],
+                vec!["$[1] | 0 $[1].items[0].sku"],
+            ],
+        );
+    }
+
+    /// The value stands where the filter tests it first, with the depth of the
+    /// first `**` that reaches it.
+    #[test]
+    fn a_value_two_paths_reach_keeps_the_depth_of_the_descent() {
+        assert_eq!(
+            [
+                "filter items[0].sku == \"lamp\" && order_id > 0 && has **.sku \"lamp\"",
+                "filter has **.sku \"lamp\" && order_id > 0 && items[0].sku == \"lamp\"",
+                "filter has items.**.sku \"lamp\" || any **.sku (s -> s == \"lamp\")",
+            ]
+            .map(matched),
+            [
+                ["$[1] | 0 $[1].items[0].sku @3, $[1].order_id"],
+                ["$[1] | 0 $[1].items[0].sku @3, $[1].order_id"],
+                ["$[1] | 0 $[1].items[0].sku @2"],
+            ],
+        );
+    }
+
     /// A date literal reads the string as a date that no file holds, and the
     /// string itself is the value.
     #[test]
@@ -3980,22 +4062,46 @@ mod tests {
         );
     }
 
-    /// Only a run with matches judges the right side here, which adds a decimal
-    /// to a float.
+    #[test]
+    fn a_descent_from_a_missing_field_is_skipped_with_matches_too() {
+        let text = "filter has gone.**.sku \"lamp\"";
+        let events = events_with(
+            text,
+            &OneDoc(json_doc(ORDERS)),
+            RunOptions { matches: true },
+        );
+
+        let [Event::Done(summary)] = events.as_slice() else {
+            panic!("{text:?} sends {events:?}");
+        };
+        assert_eq!(
+            summary.notes,
+            [note(text, text, "skipped: gone.**.sku is missing", 3)],
+        );
+    }
+
+    /// Only a run with matches judges the right side and the second element
+    /// here, each of which adds a decimal to a float.
     #[test]
     fn a_run_answers_alike_with_and_without_matches() {
-        let doc = json_doc(r#"[{"p": 1.5}]"#);
+        let doc = json_doc(r#"[{"p": 1.5, "ps": [1, 2.5]}]"#);
 
-        assert_eq!(
-            [false, true].map(|matches| {
-                outline(&events_with(
-                    "filter p == 1.5 || p + 1e0 > 2",
-                    &OneDoc(Arc::clone(&doc)),
-                    RunOptions { matches },
-                ))
-            }),
-            [["rows 1", "done 1 of 1"]; 2],
-        );
+        for text in [
+            "filter p == 1.5 || p + 1e0 > 2",
+            "filter any ps (p -> p + 0e0 > 0)",
+        ] {
+            assert_eq!(
+                [false, true].map(|matches| {
+                    outline(&events_with(
+                        text,
+                        &OneDoc(Arc::clone(&doc)),
+                        RunOptions { matches },
+                    ))
+                }),
+                [["rows 1", "done 1 of 1"]; 2],
+                "{text}",
+            );
+        }
     }
 
     #[test]

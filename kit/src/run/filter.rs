@@ -1,10 +1,10 @@
-use super::{Match, StepNotes};
+use super::{Hit, Match, StepNotes};
 use crate::{
     eval::Truth,
     plan::{Clause, Expr},
     source::Row,
 };
-use std::{collections::HashSet, sync::Arc};
+use std::{collections::HashMap, sync::Arc};
 
 /// `row` when a filter of `clauses` keeps it, with the filter's match added when
 /// the run reports matches.
@@ -36,14 +36,31 @@ pub(super) fn kept(mut row: Row, clauses: &[Clause], notes: &mut StepNotes) -> O
     }
 
     if !hits.is_empty() {
-        let mut seen = HashSet::new();
-        hits.retain(|hit| seen.insert((Arc::as_ptr(hit.node.doc()), hit.node.id())));
         row.matches.push(Match {
             step: notes.at,
-            hits,
+            hits: distinct(hits),
         });
     }
     Some(row)
+}
+
+/// `hits` with each value once, at the place of its first hit.
+///
+/// Where a plain path and a `**` both reach a value, the hit is that of the
+/// `**`, which alone has a depth.
+fn distinct(hits: Vec<Hit>) -> Vec<Hit> {
+    let mut places = HashMap::new();
+    let mut distinct: Vec<Hit> = Vec::new();
+    for hit in hits {
+        let value = (Arc::as_ptr(hit.node.doc()), hit.node.id());
+        let place = *places.entry(value).or_insert(distinct.len());
+        match distinct.get_mut(place) {
+            None => distinct.push(hit),
+            Some(first) if first.depth.is_none() && hit.depth.is_some() => *first = hit,
+            Some(_) => {},
+        }
+    }
+    distinct
 }
 
 /// Whether a filter of `clauses` keeps a row, with the index of the clause that
