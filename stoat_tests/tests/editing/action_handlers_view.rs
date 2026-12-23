@@ -1,5 +1,5 @@
 use crossterm::event::Event;
-use std::{path::PathBuf, sync::Arc};
+use std::{ops::Range, path::PathBuf, sync::Arc};
 use stoat::{
     EventLoop,
     action_handlers::{
@@ -2416,6 +2416,48 @@ fn clearing_shown_ranges_keeps_the_cursor_row() {
         ],
         [(Point::new(4, 0), Some(1)); 2],
         "the cursor on line 5 stays on the second screen row"
+    );
+}
+
+/// A label above the first range takes a row of its own. A view at the top of
+/// the text starts on that row, though the cursor stands on the line under it.
+///
+/// A scrolled view keeps the cursor's line where it stood. So does a view that
+/// a label under the first range pushes down.
+#[test]
+fn a_label_over_the_first_range_shows_in_a_view_at_the_top() {
+    let first_rows = |scroll: u32, cursor: u32, ranges: &[(Range<u32>, Option<&str>)]| {
+        let (mut h, _) = twelve_lines();
+        {
+            let editor = focused_editor_mut(&mut h.stoat).expect("focused editor");
+            let snapshot = editor.display_map.buffer_snapshot();
+            let at = snapshot.rope().point_to_offset(Point::new(cursor, 0));
+            editor.selections.set_single_range(
+                snapshot.anchor_at(at, Bias::Left),
+                snapshot.anchor_at(at + 1, Bias::Right),
+                false,
+                SelectionGoal::None,
+            );
+            editor.scroll_row = scroll;
+        }
+        h.show_line_ranges(ranges, None);
+        pane_rows(&mut h)[..2].to_vec()
+    };
+    let label = Some("label");
+
+    assert_eq!(
+        [
+            first_rows(0, 0, &[(2..12, label)]),
+            first_rows(2, 2, &[(2..12, label)]),
+            first_rows(0, 5, &[(0..2, label), (2..12, label)]),
+            first_rows(0, 5, &[(0..2, None), (2..12, label)]),
+        ],
+        [
+            ["       label", "  3  │two"],
+            ["  3  │two", "  4  │three"],
+            ["  2  │one", "       label"],
+            ["  2  │one", "       label"],
+        ],
     );
 }
 

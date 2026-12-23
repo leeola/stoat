@@ -14,6 +14,11 @@
 //! them counts the records that follow, and the fold key on the last row of
 //! the text shows 200 more.
 //!
+//! An `at` keeps values from inside the records, and the text shows only the
+//! lines of those. Each stands under a hatched row that reads its path and the
+//! id of its record, such as `$[0].items[1]` and `order 10241`, in place of the
+//! row that counts the lines hidden above it.
+//!
 //! The reshaped text carries the query's own notes in place of the ones the
 //! whole file reads. The array's opening line counts the kept records and
 //! gives the sort, each record's opening line gives its path, and each value
@@ -37,12 +42,12 @@ use crate::{
     multi_buffer::ShownRange,
     pane::View,
     structured::{self, LIST_PAGE},
-    table::{self, QueryFacts, TableId, TableResult, TableState},
+    table::{self, QueryFacts, Scope, TableId, TableResult, TableState, scoped},
     workspace::Workspace,
 };
 use std::{
     borrow::Cow,
-    collections::{BTreeMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     hash::{DefaultHasher, Hash, Hasher},
     iter,
     ops::Range,
@@ -100,8 +105,8 @@ enum Whole {
     /// A row came from no node of the document, so no line of the text stands
     /// for it.
     Unsourced,
-    /// A kept record shares a line with another record. A line shows whole, so
-    /// it would show both.
+    /// A kept record shares a line with another record, as a value does with
+    /// the values inside it. A line shows whole, so it would show both.
     SharedLine,
 }
 
@@ -110,6 +115,9 @@ enum Whole {
 struct Part {
     bytes: Range<usize>,
     lines: (u32, u32),
+    /// The row over the part's lines, which stands in place of the label of
+    /// the hidden run above them.
+    head: Option<Arc<str>>,
 }
 
 /// The words of the label under the last record a shape shows, which count
@@ -120,6 +128,34 @@ struct Past {
     reason: String,
     /// The label where no lines hide under that record.
     alone: String,
+    /// The number the label gives in place of the count of the hidden lines.
+    count: Option<usize>,
+}
+
+/// What the rows over and under the items of an `at` read.
+struct Scoped<'a> {
+    /// The rows of the run, which hold each item with its record.
+    rows: &'a [Row],
+    /// The word that counts one item, then the word for any other number.
+    nouns: [String; 2],
+}
+
+impl Scoped<'_> {
+    /// The head of each of `records` that a row came from, as
+    /// [`scoped::heads`] words it from the first such row.
+    ///
+    /// The walk ends with the last head. A result can hold far more rows than
+    /// one page shows, and each head it words takes time from the run loop.
+    fn heads(&self, records: &[&NodeRef]) -> HashMap<NodeId, Arc<str>> {
+        let mut headless: HashSet<NodeId> = records.iter().map(|record| record.id()).collect();
+        let count = headless.len();
+        let first_rows = self.rows.iter().filter(|row| {
+            row.origin
+                .as_ref()
+                .is_some_and(|origin| headless.remove(&origin.id()))
+        });
+        scoped::heads(first_rows.take(count))
+    }
 }
 
 /// What a `set`'s preview shows of the text its run read.
@@ -143,8 +179,8 @@ struct Preview {
 /// edit therefore keeps the shape of the run before, which follows the edit,
 /// until the run over the edited text ends, and a refused or failed run keeps
 /// it too. The text shows whole while its query is blank or draws no head,
-/// while its file shows as Text, and for a result whose rows are not records
-/// of the file or whose records share a line. [`TableState::flat`] tells the
+/// while its file shows as Text, and for a result whose rows are not values
+/// of the file or whose values share a line. [`TableState::flat`] tells the
 /// last case apart.
 ///
 /// Under View Format the lines a reshape shows draw laid out in the frame it
@@ -391,7 +427,15 @@ fn reshape(
     }
 
     let cap = LIST_PAGE * table.pages as usize;
-    if let Some(preview) = previewed(table, present, cap) {
+    let facts = table.query_facts();
+    let scoped = facts
+        .filter(|facts| facts.scope == Some(Scope::At))
+        .map(|_| Scoped {
+            rows: &result.rows,
+            nouns: [1, 2].map(|n| table.item_noun(n)),
+        });
+    let scoped = scoped.as_ref();
+    if let Some(preview) = previewed(table, present, cap, scoped) {
         table.shaped = Some(shaped);
         table.flat = matches!(preview.shape, Err(Whole::SharedLine));
         table.more = preview.shape.as_ref().map_or(0, |shape| shape.more);
@@ -410,9 +454,9 @@ fn reshape(
         return true;
     }
 
-    let shape = match (&table.doc, table.query_facts()) {
+    let shape = match (&table.doc, facts) {
         (Some((_, doc)), Some(facts)) if facts.sourced => {
-            shape(&result.rows, doc, facts.filtered, cap).map(|shape| (shape, doc, facts))
+            shape(&result.rows, doc, facts.filtered, cap, scoped).map(|shape| (shape, doc, facts))
         },
         _ => Err(Whole::Unsourced),
     };
@@ -439,11 +483,17 @@ fn reshape(
 
 /// The preview of the `set` that `table`'s last run ended in, at most `cap`
 /// of the records it writes, or `None` for a run that ended in no `set`.
+/// `scoped` words the heads of the records after an `at`.
 ///
 /// A preview stands only over the text its run read, the buffer's `present`
 /// version, since each write's bytes are offsets into that text. A `set` over
 /// the rows of another file previews nothing here.
-fn previewed(table: &TableState, present: u64, cap: usize) -> Option<Preview> {
+fn previewed(
+    table: &TableState,
+    present: u64,
+    cap: usize,
+    scoped: Option<&Scoped<'_>>,
+) -> Option<Preview> {
     let write = table.result.summary.as_ref()?.write.as_ref()?;
     let (read, doc) = table.doc.as_ref()?;
     let step = table
@@ -455,7 +505,7 @@ fn previewed(table: &TableState, present: u64, cap: usize) -> Option<Preview> {
         return None;
     }
     let TableResult { gaps, moves, .. } = &table.result;
-    Some(preview(write, gaps, moves, doc, cap))
+    Some(preview(write, gaps, moves, doc, cap, scoped))
 }
 
 /// What the `set` whose writes `write` holds previews of `doc`'s text, at most
@@ -466,7 +516,8 @@ fn previewed(table: &TableState, present: u64, cap: usize) -> Option<Preview> {
 /// The first `cap` written records in text order show, with each record of
 /// `gaps` that stands before the last of them. Each run of lines the preview
 /// hides reads as not matched. The label under the last record counts the
-/// writes of the records past the page, as [`more_edits`] words it.
+/// writes of the records past the page, as [`more_edits`] words it. After an
+/// `at`, each written record stands under its head of `scoped`.
 ///
 /// Each value that a write of a shown record replaces on one line draws as
 /// the text it becomes, and the write notes what the value was on its line.
@@ -485,6 +536,7 @@ fn preview(
     moves: &[(usize, String)],
     doc: &Arc<Doc>,
     cap: usize,
+    scoped: Option<&Scoped<'_>>,
 ) -> Preview {
     let mut written: Vec<NodeRef> = {
         let mut seen = HashSet::with_capacity(write.writes.len());
@@ -521,9 +573,8 @@ fn preview(
         .filter(|(at, _)| more == 0 || *at < last.end)
         .collect();
     let lines: Vec<usize> = moved.iter().map(|(at, _)| *at).collect();
-    let shape = shape_of(records, &lines, doc, UNMATCHED, more, |_, more| {
-        more_edits(more)
-    });
+    let past = |_: &str, more| more_edits(more);
+    let shape = shape_of(records, &lines, doc, UNMATCHED, more, scoped, past);
 
     let text = doc.text();
     let mut values = Vec::new();
@@ -662,8 +713,15 @@ fn preview_marks(
 /// lines the shape hides as not matching rather than not in the result.
 ///
 /// Records past `cap` are counted in the label under the last record that
-/// shows, as [`continued`] words it.
-fn shape(rows: &[Row], doc: &Arc<Doc>, filtered: bool, cap: usize) -> Result<Shape, Whole> {
+/// shows, as [`continued`] words it, or [`more_items`] with the nouns of
+/// `scoped` for the items of an `at`.
+fn shape(
+    rows: &[Row],
+    doc: &Arc<Doc>,
+    filtered: bool,
+    cap: usize,
+    scoped: Option<&Scoped<'_>>,
+) -> Result<Shape, Whole> {
     let mut records = kept(rows, doc).ok_or(Whole::Unsourced)?;
     let more = records.len().saturating_sub(cap);
     records.truncate(cap);
@@ -671,7 +729,11 @@ fn shape(rows: &[Row], doc: &Arc<Doc>, filtered: bool, cap: usize) -> Result<Sha
         true => "not matching",
         false => "not in the result",
     };
-    shape_of(records, &[], doc, reason, more, continued)
+    let past = |reason: &str, more| match scoped {
+        Some(scoped) => more_items(more, &scoped.nouns),
+        None => continued(reason, more),
+    };
+    shape_of(records, &[], doc, reason, more, scoped, past)
 }
 
 /// What `records` show of `doc`'s text, in the order they show, or why they
@@ -687,7 +749,8 @@ fn shape(rows: &[Row], doc: &Arc<Doc>, filtered: bool, cap: usize) -> Result<Sha
 /// Each run of lines the shape hides is labeled under the part before it in
 /// the text, wherever a sort shows that part, and runs up to the next part in
 /// the text, with `reason` as why it hides. Lines before the first part get no
-/// label.
+/// label. A record with a head of `scoped` takes that head in place of the
+/// label above it, also where it shows first.
 ///
 /// Where `more` is above 0, the label under the last record that shows counts
 /// what stands past the page, in the words `past` gives for `reason` and
@@ -698,10 +761,15 @@ fn shape_of(
     doc: &Arc<Doc>,
     reason: &str,
     more: usize,
+    scoped: Option<&Scoped<'_>>,
     past: impl FnOnce(&str, usize) -> Past,
 ) -> Result<Shape, Whole> {
+    let mut heads = scoped.map_or_else(HashMap::new, |scoped| scoped.heads(&records));
+
     // The records of a document are siblings, so two kept records that share
-    // a line each share it with a neighbor, kept or not.
+    // a line each share it with a neighbor, kept or not. The values an `at`
+    // reaches need not be siblings, so the parts are also held against each
+    // other once they are in order.
     let mut parts = Vec::with_capacity(records.len() + 2);
     for record in &records {
         let bytes = record.chunk_span();
@@ -709,7 +777,11 @@ fn shape_of(
         if crowded(record, lines) {
             return Err(Whole::SharedLine);
         }
-        parts.push(Part { bytes, lines });
+        parts.push(Part {
+            bytes,
+            lines,
+            head: heads.remove(&record.id()),
+        });
     }
     if !lines.is_empty() {
         parts = with_lines(parts, lines, doc);
@@ -717,6 +789,10 @@ fn shape_of(
 
     let mut order: Vec<(u32, u32)> = parts.iter().map(|part| part.lines).collect();
     order.sort_unstable();
+    if order.windows(2).any(|pair| pair[1].0 <= pair[0].1) {
+        return Err(Whole::SharedLine);
+    }
+
     let in_root = rooted(doc, &records);
     let frame = in_root.then(|| bracket_lines(doc)).flatten();
     let framed = frame.is_some();
@@ -742,18 +818,19 @@ fn shape_of(
     let under_last = parts.len().saturating_sub(1 + usize::from(framed));
     let mut ranges = Vec::with_capacity(parts.len());
     let mut above = None;
-    for (at, Part { bytes, lines }) in parts.into_iter().enumerate() {
+    for (at, Part { bytes, lines, head }) in parts.into_iter().enumerate() {
         ranges.push(ShownRange {
             range: bytes,
-            label_above: above,
+            label_above: head.or(above),
         });
         let next = order.partition_point(|&shown| shown <= lines);
         let until = order.get(next).map_or(end, |&(first, _)| first - 1);
         above = match past.take_if(|_| at == under_last) {
             Some(past) => Some(
-                run_label(lines.1 + 1, until, &past.reason).unwrap_or_else(|| past.alone.into()),
+                run_label(lines.1 + 1, until, &past.reason, past.count)
+                    .unwrap_or_else(|| past.alone.into()),
             ),
-            None => run_label(lines.1 + 1, until, reason),
+            None => run_label(lines.1 + 1, until, reason, None),
         };
     }
 
@@ -785,6 +862,7 @@ fn with_lines(parts: Vec<Part>, lines: &[usize], doc: &Doc) -> Vec<Part> {
             all.push(Part {
                 bytes: at..at + 1,
                 lines: (line, line),
+                head: None,
             });
         }
     }
@@ -843,10 +921,12 @@ fn bracket_lines(doc: &Arc<Doc>) -> Option<[Part; 2]> {
         Part {
             bytes: open,
             lines: (top, top),
+            head: None,
         },
         Part {
             bytes: close,
             lines: (bottom, bottom),
+            head: None,
         },
     ])
 }
@@ -854,13 +934,15 @@ fn bracket_lines(doc: &Arc<Doc>) -> Option<[Part; 2]> {
 /// The label of the hidden run of lines `first..=last`, or `None` for a run of
 /// no lines.
 ///
-/// The label counts the lines and gives their numbers, then `reason`.
-fn run_label(first: u32, last: u32, reason: &str) -> Option<Arc<str>> {
-    let count = last.checked_sub(first)? + 1;
-    let lines = match count {
+/// The label counts the lines, or reads `count` in place of that, and gives
+/// the lines' numbers, then `reason`.
+fn run_label(first: u32, last: u32, reason: &str, count: Option<usize>) -> Option<Arc<str>> {
+    let hidden = last.checked_sub(first)? as usize + 1;
+    let lines = match hidden {
         1 => format!("line {first}"),
         _ => format!("lines {first}\u{2013}{last}"),
     };
+    let count = count.unwrap_or(hidden);
     Some(format!("\u{22ef} {count} hidden \u{b7} {lines} \u{b7} {reason}").into())
 }
 
@@ -878,6 +960,25 @@ fn continued(reason: &str, more: usize) -> Past {
     Past {
         reason: format!("{reason} \u{b7} and {below}"),
         alone: format!("\u{22ef} {below}"),
+        count: None,
+    }
+}
+
+/// The words of the label under the last item of an `at` that shows, which
+/// count the `more` items that follow it by one of the two nouns, such as
+/// `more items`.
+///
+/// The lines hidden under that item hold the items past the page, so the label
+/// reads their count in place of the count of the lines.
+fn more_items(more: usize, [one, many]: &[String; 2]) -> Past {
+    let noun = match more {
+        1 => one,
+        _ => many,
+    };
+    Past {
+        reason: format!("more {many}"),
+        alone: format!("\u{22ef} {} more {noun}", cell_text::grouped(more)),
+        count: Some(more),
     }
 }
 
@@ -895,6 +996,7 @@ fn more_edits(more: usize) -> Past {
     Past {
         alone: format!("\u{22ef} {edits}"),
         reason: edits,
+        count: None,
     }
 }
 
@@ -921,8 +1023,9 @@ fn opening_byte(record: &NodeRef) -> usize {
 /// The array's opening line, where it shows, notes the kept records of the
 /// file's and the first key of the query's sort, as [`array_note`] words
 /// them. Each shown record but the root notes its path on its opening line,
-/// such as `$[2]`, since the root's own note reads its type. The notes are
-/// quiet, and they take the place of the document's quiet notes on their rows.
+/// such as `$[2]`, since the root's own note reads its type. An item of an `at`
+/// notes none, since the head over it reads the path. The notes are quiet, and
+/// they take the place of the document's quiet notes on their rows.
 ///
 /// Each value of a shown record that a filter of `chips` tests stands on a
 /// tested ground, as [`tested`] finds them. The layer's stamp moves with
@@ -941,14 +1044,20 @@ fn marks(
         .open_bracket()
         .filter(|_| shape.opened)
         .map(|open| (open.start, array_note(chips, facts)));
+    let headed = facts.scope == Some(Scope::At);
     let paths = shape
         .records
         .iter()
-        .filter(|record| record.parent().is_some())
+        .filter(|record| !headed && record.parent().is_some())
         .map(|record| (opening_byte(record), record.path()));
     let mut found: Vec<(usize, String)> = opening.into_iter().chain(paths).collect();
     found.sort_unstable_by_key(|(at, _)| *at);
-    let grounds = tested(&shape.records, chips, &snapshot.visible_text);
+    // A filter ahead of an `at` tests the records it read, not their items.
+    let filters = chips
+        .rsplit(|chip| chip.kind == ChipKind::Scope)
+        .next()
+        .unwrap_or_default();
+    let grounds = tested(&shape.records, filters, &snapshot.visible_text);
 
     let mut hasher = DefaultHasher::new();
     (shaped, &found, &grounds).hash(&mut hasher);
@@ -1049,13 +1158,15 @@ fn reach(record: &NodeRef, keys: &[String]) -> Option<NodeRef> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Preview, Shape, Whole, gaps, lines_of, marks, preview, shape, unmet_reason};
+    use super::{
+        Preview, Scoped, Shape, Whole, gaps, lines_of, marks, preview, shape, unmet_reason,
+    };
     use crate::{
         buffer::{BufferId, TextBuffer},
         data_yaml,
         line_marks::NoteKind,
-        table::{QueryFacts, aliases},
-        test_fixture::table::{FORMATS_YAML, ORDERS_JSON},
+        table::{QueryFacts, Scope, aliases},
+        test_fixture::table::{FORMATS_YAML, ITEMS_JSON, ORDERS_JSON, Own, ran},
     };
     use std::{ops::Range, sync::Arc};
     use stoat_kit::{
@@ -1066,7 +1177,7 @@ mod tests {
         },
         plan,
         run::{self, Event, RunOptions},
-        source::{Catalog, DocRelation, Relation, Row, SourceError, SourceName, SourceOption},
+        source::Row,
         syntax::parser,
         value::Value,
     };
@@ -1109,24 +1220,6 @@ mod tests {
         Vec<u32>,
     );
 
-    /// A catalog that answers its document to a query with no `from`, as a
-    /// table over its own file does.
-    struct Own(Arc<Doc>);
-
-    impl Catalog for Own {
-        fn implied(&self) -> Option<Arc<dyn Relation>> {
-            Some(Arc::new(DocRelation(Arc::clone(&self.0))))
-        }
-
-        fn resolve(
-            &self,
-            _: SourceName<'_>,
-            _: &[SourceOption],
-        ) -> Result<Arc<dyn Relation>, SourceError> {
-            Err(SourceError::Unknown)
-        }
-    }
-
     fn read(text: &str) -> Arc<Doc> {
         json::read("orders.json", text.into(), Dialect::Json)
     }
@@ -1162,7 +1255,7 @@ mod tests {
     /// The [`Lines`] of the shape that `rows` show of `doc`, at most `cap`
     /// records of them, under a filter.
     fn lines(doc: &Arc<Doc>, rows: &[Row], cap: usize) -> Lines {
-        shown_lines(doc, shape(rows, doc, true, cap).expect("a shape"))
+        shown_lines(doc, shape(rows, doc, true, cap, None).expect("a shape"))
     }
 
     /// The [`Lines`] of `shape`, a shape of `doc`'s text.
@@ -1183,7 +1276,15 @@ mod tests {
 
     /// Whether the rows of `doc`'s `records` leave its text whole, and why.
     fn whole(doc: &Arc<Doc>, records: &[usize]) -> Option<Whole> {
-        shape(&rows(doc, records), doc, true, 200).err()
+        shape(&rows(doc, records), doc, true, 200, None).err()
+    }
+
+    /// The words over the items that `rows` hold, which count them as `items`.
+    fn items(rows: &[Row]) -> Scoped<'_> {
+        Scoped {
+            rows,
+            nouns: ["item", "items"].map(str::to_owned),
+        }
     }
 
     fn hidden(run: &str) -> Option<String> {
@@ -1195,18 +1296,27 @@ mod tests {
     /// query has kept those records.
     fn layer(text: &str, query: &str, records: &[usize]) -> Layer {
         let doc = read(text);
-        let shape = shape(&rows(&doc, records), &doc, true, 200).expect("a shape");
+        layer_over(&doc, query, &rows(&doc, records), None)
+    }
+
+    /// The [`Layer`] that `query` lays over the shape that its `rows` of `doc`
+    /// show, once `scope` has taken them from the records.
+    fn layer_over(doc: &Arc<Doc>, query: &str, rows: &[Row], scope: Option<Scope>) -> Layer {
+        let scoped = items(rows);
+        let shape = shape(rows, doc, true, 200, scope.map(|_| &scoped)).expect("a shape");
         let chips = chip::chips(query, &parser::parse(query).node, Layout::Text);
         let facts = QueryFacts {
             filtered: true,
             sorted: true,
-            shown: records.len(),
+            shown: shape.records.len(),
             total: doc.record_count(),
             sourced: true,
+            scope,
+            parents: None,
             edits: None,
         };
-        let snapshot = TextBuffer::with_text(BufferId::new(0), text).snapshot;
-        let layer = marks(&shape, &chips, &facts, &doc, &snapshot, (0, 0, 1));
+        let snapshot = TextBuffer::with_text(BufferId::new(0), doc.text()).snapshot;
+        let layer = marks(&shape, &chips, &facts, doc, &snapshot, (0, 0, 1));
 
         let line = |at| doc.position(snapshot.resolve_anchor(at)).0;
         let notes = layer
@@ -1248,7 +1358,7 @@ mod tests {
         } = {
             let gaps = gaps(doc, &write, &plan);
             let moves = aliases::moves(doc, &write.text_edits(), &yaml());
-            preview(&write, &gaps, &moves, doc, cap)
+            preview(&write, &gaps, &moves, doc, cap, None)
         };
 
         let line = |at| doc.position(at).0;
@@ -1516,7 +1626,7 @@ mod tests {
         let foreign = rows(&read(ORDERS_JSON), &[1]);
 
         assert_eq!(
-            [bare, foreign].map(|rows| shape(&rows, &doc, true, 200).err()),
+            [bare, foreign].map(|rows| shape(&rows, &doc, true, 200, None).err()),
             [Some(Whole::Unsourced); 2],
         );
     }
@@ -1531,7 +1641,7 @@ mod tests {
             .collect::<String>();
         let doc = json::read("n.ndjson", text.into(), Dialect::Ndjson);
         let Shape { ranges, tail, .. } =
-            shape(&rows(&doc, &[1, 3]), &doc, false, 200).expect("a shape");
+            shape(&rows(&doc, &[1, 3]), &doc, false, 200, None).expect("a shape");
         let out = |run: &str| {
             Some(format!(
                 "\u{22ef} 1 hidden \u{b7} {run} \u{b7} not in the result"
@@ -1591,6 +1701,63 @@ mod tests {
                 vec![None, None],
                 hidden("3 hidden \u{b7} lines 6\u{2013}8 \u{b7} not matching"),
             ),
+        );
+    }
+
+    /// Each item of an `at` stands under its own head, the first one too. The
+    /// row under the last item of a page counts the items after it in place of
+    /// the lines it hides. A count with no line to hide stands alone, as under
+    /// an item that a sort shows last right above another one of the page.
+    #[test]
+    fn the_row_under_the_last_item_counts_the_items_past_the_page() {
+        let doc = read(ITEMS_JSON);
+        let (rows, _) = ran(&doc, "at items");
+        let page = |order: [usize; 5], cap| {
+            let rows = order.map(|at| rows[at].clone());
+            let shape = shape(&rows, &doc, false, cap, Some(&items(&rows)));
+            shown_lines(&doc, shape.expect("a shape"))
+        };
+        let head = |path: &str| Some(format!("{path}\u{1f}order 10241"));
+
+        assert_eq!(
+            page([0, 1, 2, 3, 4], 2),
+            (
+                vec![(4, 4), (5, 5)],
+                vec![head("$[0].items[0]"), head("$[0].items[1]")],
+                hidden("3 hidden \u{b7} lines 6\u{2013}16 \u{b7} more items"),
+            ),
+        );
+        assert_eq!(
+            [page([4, 3, 2, 1, 0], 2), page([4, 0, 1, 3, 2], 4)].map(|(_, _, tail)| tail),
+            [hidden("3 more items"), hidden("1 more item")],
+        );
+        assert_eq!(
+            page([0, 0, 0, 1, 1], 2).1,
+            [head("$[0].items[0]"), head("$[0].items[1]")],
+            "an item that several rows hold should keep the next one's head",
+        );
+    }
+
+    /// The values an `at` reaches need not be siblings. One can stand inside
+    /// another, and two lists of one value each can share a line, so neither
+    /// value shows alone.
+    #[test]
+    fn a_value_inside_a_kept_value_leaves_the_text_whole() {
+        let whole = |text: &str, query| {
+            let doc = read(text);
+            let (rows, _) = ran(&doc, query);
+            shape(&rows, &doc, false, 200, None).err()
+        };
+
+        assert_eq!(
+            [
+                whole(
+                    "[\n  {\n    \"a\": {\n      \"b\": 1\n    }\n  }\n]",
+                    "at **",
+                ),
+                whole("[\n  {\"a\": [1], \"b\": [2]}\n]", "at this.*[*]"),
+            ],
+            [Some(Whole::SharedLine); 2],
         );
     }
 
@@ -1683,6 +1850,25 @@ mod tests {
                 vec![(14..15, NoteKind::Tested)],
                 Vec::new(),
             ],
+        );
+    }
+
+    /// The head over an item reads its path, so the item's lines note none. A
+    /// filter ahead of the `at` tested the orders, so it grounds no value of
+    /// their items.
+    #[test]
+    fn an_item_notes_no_path_and_grounds_the_filters_after_the_at() {
+        let text =
+            "[\n  { \"qty\": 2, \"items\": [\n    { \"sku\": \"mug\", \"qty\": 2 }\n  ] }\n]";
+        let query = "filter qty == 2 | at items | filter sku == \"mug\"";
+        let doc = read(text);
+        let (rows, _) = ran(&doc, query);
+        let (notes, grounds, _) = layer_over(&doc, query, &rows, Some(Scope::At));
+        let sku = text.find("\"mug\"").expect("the item's sku");
+
+        assert_eq!(
+            (notes, grounds),
+            (Vec::new(), vec![(sku..sku + 5, NoteKind::Tested)]),
         );
     }
 

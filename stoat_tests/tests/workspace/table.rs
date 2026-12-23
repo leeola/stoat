@@ -32,7 +32,7 @@ use stoat::{
     keymap_state::{self, StoatKeymapState},
     pane::{PaneId, PaneTree, View},
     table::{
-        self, CellEdit, GridSpot, MenuEntry, QueryFacts, SourceFormat, TableFocus, TableId,
+        self, CellEdit, GridSpot, MenuEntry, QueryFacts, Scope, SourceFormat, TableFocus, TableId,
         TableLayout, TableResult, TableSource, TableState,
         catalog::{
             self, Catalog, CatalogKind, CatalogRow, JoinCount, JoinSide, PANEL_CELLS, PanelPlace,
@@ -1183,9 +1183,10 @@ fn a_hosted_query_runs_while_parked() {
 }
 
 /// A hosted query's last run counts the rows it kept and the file's records,
-/// and says whether each row is one of those records, which a group's rows
-/// and an `at`'s values inside the records are not. Neither are the rows that
-/// the `at` or the `flatten` of a nested query gives.
+/// and says whether each row is one value of the file, which a group's rows and
+/// the rows a `flatten` repeats a record for are not. An `at` or a `flatten`
+/// counts the records that hold its rows too. One inside a nested query gives
+/// that count alone, and no row of its result reads as the file's.
 ///
 /// A run that ends in `set` counts the records it writes and its writes, here
 /// two values of one record.
@@ -1204,7 +1205,16 @@ fn query_facts_count_rows_and_records() {
             shown,
             total: 3,
             sourced,
+            scope: None,
+            parents: None,
             edits: None,
+        })
+    };
+    let within = |parents, scope, facts: Option<QueryFacts>| {
+        facts.map(|facts| QueryFacts {
+            scope,
+            parents: Some(parents),
+            ..facts
         })
     };
 
@@ -1214,6 +1224,8 @@ fn query_facts_count_rows_and_records() {
             "sort {-total}",
             "group {status} (take 1)",
             "at items",
+            "flatten items",
+            "at items | flatten sku",
             "from (from \"orders.json\" | at items) | filter qty == 1",
             "from (from \"orders.json\" | flatten items)",
             VOIDED
@@ -1223,9 +1235,11 @@ fn query_facts_count_rows_and_records() {
             kept(true, false, 2, true),
             kept(false, true, 3, true),
             kept(false, false, 2, false),
-            kept(false, false, 6, false),
-            kept(true, false, 3, false),
-            kept(false, false, 6, false),
+            within(3, Some(Scope::At), kept(false, false, 6, true)),
+            within(3, Some(Scope::Flatten), kept(false, false, 6, false)),
+            within(3, Some(Scope::Flatten), kept(false, false, 6, false)),
+            within(2, None, kept(true, false, 3, false)),
+            within(3, None, kept(false, false, 6, false)),
             kept(true, false, 1, true).map(|facts| QueryFacts {
                 edits: Some(2),
                 ..facts
@@ -1297,6 +1311,8 @@ fn a_run_in_flight_keeps_the_last_query_facts() {
             shown,
             total: 3,
             sourced: true,
+            scope: None,
+            parents: None,
             edits: None,
         })
     };
@@ -1905,7 +1921,7 @@ fn a_set_preview_notes_a_line_that_has_a_warning() {
 
 /// A `set` at a YAML anchor notes the merge key that reads another value then, on
 /// a line that shows for that alone. The job with a `timeout` of its own keeps its
-/// merge key hidden.
+/// merge key hidden. The record that the `at` reached stands under its path.
 #[test]
 fn a_set_preview_notes_the_alias_it_moves() {
     let run = "    run: cargo clippy";
@@ -1919,8 +1935,9 @@ fn a_set_preview_notes_the_alias_it_moves() {
 
     let row = |line: &str, text: &str| (line.to_owned(), text.to_owned());
     assert_eq!(
-        text_rows(&mut h, editor)[..6],
+        text_rows(&mut h, editor)[..7],
         [
+            row("", "$[0].defaults"),
             row(
                 "1",
                 "defaults: &defaults   array \u{b7} 2 objects \u{b7} $[0] \u{b7} 2 keys \u{b7} 2 keys"
@@ -3244,7 +3261,11 @@ fn hosted_query(text: &str) -> (TestHarness, EditorId, BufferId) {
 /// chord hosts, and leaves the query in normal mode with the keys.
 ///
 /// Answers the harness, the file's editor, and the file's buffer.
-fn hosted_over(name: &str, file: &str, query: &str) -> (TestHarness, EditorId, BufferId) {
+pub(crate) fn hosted_over(
+    name: &str,
+    file: &str,
+    query: &str,
+) -> (TestHarness, EditorId, BufferId) {
     let mut h = TestHarness::default();
     let editor = open(&mut h, name, file);
     let buffer = h.stoat.active_workspace().editors[editor].buffer_id;
@@ -3255,7 +3276,7 @@ fn hosted_over(name: &str, file: &str, query: &str) -> (TestHarness, EditorId, B
 }
 
 /// The table hosted behind `editor`'s text.
-fn hosted_table(h: &TestHarness, editor: EditorId) -> &TableState {
+pub(crate) fn hosted_table(h: &TestHarness, editor: EditorId) -> &TableState {
     let ws = h.stoat.active_workspace();
     let id = table::hosted(ws, editor).expect("a hosted table");
     &ws.tables[id]
@@ -3267,7 +3288,12 @@ type Left = (String, String, TableFocus, Option<String>);
 
 /// Types `keys` over the query hosted behind `editor`, the text of the file
 /// `buffer`, and answers what [`Left`] reads.
-fn after_keys(h: &mut TestHarness, editor: EditorId, buffer: BufferId, keys: &str) -> Left {
+pub(crate) fn after_keys(
+    h: &mut TestHarness,
+    editor: EditorId,
+    buffer: BufferId,
+    keys: &str,
+) -> Left {
     h.type_keys(keys);
     let table = hosted_table(h, editor);
     (
@@ -3279,7 +3305,7 @@ fn after_keys(h: &mut TestHarness, editor: EditorId, buffer: BufferId, keys: &st
 }
 
 /// The [`Left`] of a file holding `file` under a query holding `query`.
-fn left_as(file: &str, query: &str, focus: TableFocus, status: Option<&str>) -> Left {
+pub(crate) fn left_as(file: &str, query: &str, focus: TableFocus, status: Option<&str>) -> Left {
     (
         file.to_string(),
         query.to_string(),
@@ -3288,10 +3314,15 @@ fn left_as(file: &str, query: &str, focus: TableFocus, status: Option<&str>) -> 
     )
 }
 
-/// [`hosted_query`] in a window wide enough for [`ORDERS_JSON`]'s lines,
-/// numbered from 1, once the query's run has landed.
+/// [`reshaped_over`] of [`ORDERS_JSON`].
 fn reshaped(query: &str) -> (TestHarness, EditorId, BufferId) {
-    let (mut h, editor, buffer) = hosted_query(query);
+    reshaped_over(ORDERS_JSON, query)
+}
+
+/// [`hosted_over`] of `file` as `orders.json` in a window wide enough for the
+/// lines of an order, numbered from 1, once the query's run has landed.
+pub(crate) fn reshaped_over(file: &str, query: &str) -> (TestHarness, EditorId, BufferId) {
+    let (mut h, editor, buffer) = hosted_over("orders.json", file, query);
     h.resize(160, 30);
     h.stoat.settings.editor_line_numbers = Some(LineNumbers::Absolute);
     h.advance_clock(table::TABLE_RUN_DEBOUNCE);
@@ -3420,7 +3451,7 @@ fn refused(h: &TestHarness, editor: EditorId) -> (Option<TableId>, Option<String
 
 /// The line number and the text of each row that `editor` draws, from one
 /// frame, where the row of a hidden run reads its label behind no number.
-fn text_rows(h: &mut TestHarness, editor: EditorId) -> Vec<(String, String)> {
+pub(crate) fn text_rows(h: &mut TestHarness, editor: EditorId) -> Vec<(String, String)> {
     h.snapshot();
     let text = h.stoat.active_workspace().editors[editor]
         .text_rect
@@ -3634,7 +3665,7 @@ fn pages_shown(h: &mut TestHarness, editor: EditorId) -> (u32, usize) {
 }
 
 /// Whether `editor` shows chosen ranges of its text once the pumps settle.
-fn shows_ranges(h: &mut TestHarness, editor: EditorId) -> bool {
+pub(crate) fn shows_ranges(h: &mut TestHarness, editor: EditorId) -> bool {
     h.settle();
     h.stoat.active_workspace().editors[editor]
         .display_map
@@ -8123,7 +8154,7 @@ fn cell_edit(h: &TestHarness) -> &CellEdit {
 }
 
 /// The text in buffer `buffer` of `h`'s active workspace.
-fn buffer_text(h: &TestHarness, buffer: BufferId) -> String {
+pub(crate) fn buffer_text(h: &TestHarness, buffer: BufferId) -> String {
     let ws = h.stoat.active_workspace();
     let buffer = ws.buffers.get(buffer).expect("the buffer");
     buffer.read().expect("poisoned").rope().to_string()

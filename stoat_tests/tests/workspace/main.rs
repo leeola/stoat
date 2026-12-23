@@ -3,6 +3,7 @@ mod action_handlers_file;
 mod action_handlers_workspace;
 mod agent_goto;
 mod agent_ipc;
+mod at_flatten;
 mod auto_reload;
 mod buffer_lifecycle;
 mod completion_e2e;

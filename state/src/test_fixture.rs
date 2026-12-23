@@ -876,6 +876,15 @@ pub mod render_job_glance {
 /// The files a table view's or a data diff's tests open, as the boards of the
 /// Data View page draw them.
 pub mod table {
+    use std::sync::Arc;
+    use stoat_kit::{
+        doc::Doc,
+        plan,
+        run::{self, Event, RunOptions, Summary},
+        source::{Catalog, DocRelation, Relation, Row, SourceError, SourceName, SourceOption},
+        syntax::parser,
+    };
+
     /// Ten sales rows, a CSV header and its data as the TableDiff board
     /// draws them.
     pub const SALES_CSV: &str = "order_id,date,region,product,qty,revenue,rep\n\
@@ -1065,6 +1074,25 @@ INSERT INTO orders VALUES
    "coupon": null, "total": 77.50}
 ]"#;
 
+    /// Three orders with one item a line, as the JsonQueryAt board draws them,
+    /// two gold orders and one silver order.
+    pub const ITEMS_JSON: &str = r#"[
+  { "order_id": 10241, "customer": { "tier": "gold" },
+    "items": [
+      { "sku": "mug", "qty": 2, "price": 14.0 },
+      { "sku": "lamp", "qty": 1, "price": 40.0 }
+    ] },
+  { "order_id": 10242, "customer": { "tier": "gold" },
+    "items": [
+      { "sku": "lamp", "qty": 1, "price": 40.0 }
+    ] },
+  { "order_id": 10243, "customer": { "tier": "silver" },
+    "items": [
+      { "sku": "mat", "qty": 1, "price": 9.5 },
+      { "sku": "lamp", "qty": 1, "price": 40.0 }
+    ] }
+]"#;
+
     /// The StructFormats board's `theme.ron`, a struct whose map holds two
     /// structs, with a unit variant, a tuple variant, an option, a tuple, and
     /// a float among its values.
@@ -1098,6 +1126,40 @@ jobs:
 notify:
   channel: ci
 ";
+
+    /// A catalog that answers its document to a query with no `from`, as a
+    /// table over its own file does.
+    pub struct Own(pub Arc<Doc>);
+
+    impl Catalog for Own {
+        fn implied(&self) -> Option<Arc<dyn Relation>> {
+            Some(Arc::new(DocRelation(Arc::clone(&self.0))))
+        }
+
+        fn resolve(
+            &self,
+            _: SourceName<'_>,
+            _: &[SourceOption],
+        ) -> Result<Arc<dyn Relation>, SourceError> {
+            Err(SourceError::Unknown)
+        }
+    }
+
+    /// The rows that a run of `query` over `doc` keeps, and what its end
+    /// counts.
+    pub fn ran(doc: &Arc<Doc>, query: &str) -> (Vec<Row>, Summary) {
+        let plan =
+            plan::plan(&parser::parse(query).node, &Own(Arc::clone(doc))).expect("the query plans");
+        let mut kept = Vec::new();
+        for event in run::run(&plan, RunOptions::default()) {
+            match event {
+                Event::Rows(rows) => kept.extend(rows),
+                Event::Done(summary) => return (kept, summary),
+                _ => {},
+            }
+        }
+        panic!("{query:?} ends without Done");
+    }
 
     /// A database whose catalog lists two schemas, as the TableDb board's
     /// does.

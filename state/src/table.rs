@@ -96,6 +96,7 @@ pub mod catalog;
 pub mod detail;
 mod hosted;
 pub mod relation;
+mod scoped;
 pub mod write;
 
 /// The label a restored pane shows where a table stood that the restore cannot
@@ -1000,6 +1001,15 @@ pub struct TableStatus {
     pub frame: FrameKind,
 }
 
+/// The step that takes a query's rows from inside the file's records.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Scope {
+    /// An `at`, whose rows are the values its path reaches.
+    At,
+    /// A `flatten`, whose rows repeat a record for each value its path reaches.
+    Flatten,
+}
+
 /// What the last run that ended kept of its file's records, which the head of
 /// a query hosted over a JSON, NDJSON, RON, or YAML file's text counts.
 ///
@@ -1011,21 +1021,31 @@ pub struct QueryFacts {
     pub filtered: bool,
     /// Whether the query holds a sort, which can reorder the records.
     pub sorted: bool,
-    /// The records the run kept, each counted once however many of its rows
-    /// hold it, or the rows it kept when they are not [`Self::sourced`].
+    /// The records the run kept, or the values inside them that an `at` took,
+    /// each counted once however many of its rows hold it. Rows that are not
+    /// [`Self::sourced`] count as rows.
     ///
-    /// A query that ends in `set` counts the records its writes change.
+    /// A query that ends in `set` counts the records or the values its writes
+    /// change.
     pub shown: usize,
     /// The records of the document the run read, before any step.
     pub total: usize,
-    /// Whether each row the run kept is one record of the table's own
-    /// document, so the count reads as records of the file.
+    /// Whether each row the run kept is one value of the table's own document,
+    /// a record or a value that an `at` took from inside one, so the text can
+    /// show the lines of each.
     ///
     /// A `distinct`, a `group`, an `aggregate`, or a `join` makes rows that
-    /// stand for many records or for none, and an `at` or a `flatten` moves the
-    /// rows to the values inside the records. A query that reads another file
-    /// keeps none of this one's records.
+    /// stand for many records or for none, and a `flatten` repeats a record for
+    /// each value inside it. A query that reads another file keeps none of this
+    /// one's records.
     pub sourced: bool,
+    /// The last `at` or `flatten` of the query, or `None` for one that has
+    /// neither and for a result whose rows are no values of the file, as a
+    /// group's are. The steps of a nested query do not count.
+    pub scope: Option<Scope>,
+    /// How many records hold the rows, after an `at` or a `flatten`, also one
+    /// of a nested query.
+    pub parents: Option<u64>,
     /// The writes of a query that ends in `set`, each one value it changes or
     /// one record it adds keys to, or `None` for a query with no `set`.
     ///
@@ -1551,8 +1571,9 @@ pub struct TableState {
     /// leaves `None`. Without the run's version, nothing tells whether a clear
     /// came after it.
     query_facts: Option<(u64, QueryFacts)>,
-    /// Whether the records the last run kept share a line of the file, so the
-    /// text the query is hosted over shows whole, as the head's chip row says.
+    /// Whether the records the last run kept, or the values an `at` took from
+    /// them, share a line of the file, so the text the query is hosted over
+    /// shows whole, as the head's chip row says.
     pub flat: bool,
     /// How many pages of 200 records the text a query is hosted over shows of
     /// the query's result, one until the reader asks for more.
@@ -3179,11 +3200,24 @@ impl TableState {
         let (_, doc) = self.doc.as_ref()?;
         let holds = |kind| self.chips.iter().any(|chip| chip.kind == kind);
 
-        // The engine leaves the total unset for an `at` or a `flatten`, whose
-        // rows are values inside the records though they keep their origins.
-        let records = (self.frame == FrameKind::Raw && summary.total.is_some())
+        let kept = (self.frame == FrameKind::Raw)
             .then(|| hosted::kept(&self.result.rows, doc))
             .flatten();
+        // The chips follow each key typed into the query, so they can hold an
+        // `at` that the run which just ended had none of. The run counts parents
+        // only where it had one.
+        let scope = kept
+            .as_ref()
+            .and(summary.parents)
+            .and_then(|_| self.chips.iter().rfind(|chip| chip.kind == ChipKind::Scope))
+            .map(|chip| match chip.keyword {
+                "flatten" => Scope::Flatten,
+                _ => Scope::At,
+            });
+        // The rows of a `flatten` keep the origin of the record they repeat, so
+        // they stand for no value of their own. The steps of a nested query
+        // have no chip, so an `at` there reads as no scope.
+        let records = kept.filter(|_| summary.parents.is_none() || scope == Some(Scope::At));
         let shown = match &summary.write {
             Some(write) => {
                 let written: HashSet<NodeId> =
@@ -3198,6 +3232,8 @@ impl TableState {
             shown,
             total: doc.record_count(),
             sourced: records.is_some(),
+            scope,
+            parents: summary.parents,
             edits: summary.write.as_ref().map(|write| write.writes.len()),
         })
     }

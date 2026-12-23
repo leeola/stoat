@@ -686,6 +686,9 @@ impl EditorState {
     /// ranges hide moves to the nearest shown point, which is the start of the
     /// next shown range in file order, else the end of the previous one.
     ///
+    /// A label above the first range does not push a view at the top of the text
+    /// down by its own row, so the label stays in view.
+    ///
     /// See also:
     /// - [`DisplayMap::set_shown_ranges`] for how the ranges join and follow edits.
     /// - [`Self::confine_selections`] for where each selection lands.
@@ -699,8 +702,16 @@ impl EditorState {
         }
 
         let screen_row = self.cursor_screen_row();
+        let leads = self.scroll_row == 0
+            && ranges
+                .first()
+                .is_some_and(|range| range.label_above.is_some());
         self.display_map.set_shown_ranges(ranges, tail_label);
         self.settle_shown_change(screen_row);
+
+        if leads && editor_view::cursor_display_row(self) == screen_row + 1 {
+            self.held_screen_row = Some(screen_row + 1);
+        }
         true
     }
 
