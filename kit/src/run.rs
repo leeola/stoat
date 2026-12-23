@@ -1649,6 +1649,7 @@ mod tests {
     use std::{
         collections::HashMap,
         iter,
+        ops::Range,
         sync::{Arc, Mutex},
     };
 
@@ -2010,6 +2011,20 @@ mod tests {
         }
     }
 
+    /// `note` with the fix that writes `cast` over the path at `range`.
+    fn cast_note(note: Note, range: Range<usize>, cast: &str) -> Note {
+        Note {
+            fix: Some(Fix {
+                label: "compare as number".to_string(),
+                edit: Some(TextEdit {
+                    range,
+                    text: cast.to_string(),
+                }),
+            }),
+            ..note
+        }
+    }
+
     /// The table `t` of columns `id` and `name`, answering `result`.
     fn canned(result: Result<SqlResult, SqlError>) -> Arc<Canned> {
         let column = |name: &str, ty| SqlColumn {
@@ -2168,22 +2183,15 @@ mod tests {
             (column(&rows, "order_id"), summary.notes)
         };
         let kept = vec!["10241".to_string()];
-        let total = |text: &str| {
-            vec![skip_note(
-                text,
-                text,
-                "skipped: total is a string",
-                &doc,
-                &[1],
-            )]
-        };
+        let total = |text: &str| skip_note(text, text, "skipped: total is a string", &doc, &[1]);
 
         let (negated, turned) = ("filter !(total > 60)", "filter total <= 60");
+        let cast = cast_note(total(turned), 7..12, "(as float total)");
         assert_eq!(
             [negated, turned].map(filtered),
             [
-                (kept.clone(), total(negated)),
-                (kept.clone(), total(turned))
+                (kept.clone(), vec![total(negated)]),
+                (kept.clone(), vec![cast]),
             ],
         );
 
@@ -2285,6 +2293,43 @@ mod tests {
             "filter (coupon == null || order_id > 0) && status == null",
         ] {
             assert_eq!(ran(text, json_doc(ORDERS)).1.notes, [], "{text}");
+        }
+    }
+
+    #[test]
+    fn a_number_compared_with_a_string_offers_a_cast() {
+        let doc = json_doc(ORDERS);
+        for (text, range, cast) in [
+            ("filter total > 50", 7..12, "float"),
+            ("filter -50 < this.total", 13..23, "float"),
+            ("filter true && total >= 5e1", 15..20, "float"),
+            ("filter total > 50.00", 7..12, "decimal"),
+        ] {
+            let path = &text[range.clone()];
+            let reason = format!("skipped: {path} is a string");
+            let cast = format!("(as {cast} {path})");
+            let mut fixed = text.to_string();
+            fixed.replace_range(range.clone(), &cast);
+            let [(_, compared), (rows, summary)] =
+                [text, &fixed].map(|text| ran(text, Arc::clone(&doc)));
+
+            let skipped = skip_note(text, text, &reason, &doc, &[1]);
+            assert_eq!(compared.notes, [cast_note(skipped, range, &cast)], "{text}");
+            assert_eq!((rows.len(), summary.notes), (3, vec![]), "{fixed}");
+        }
+    }
+
+    /// The fix answers the reason of the note. A cast of a string after `&&`
+    /// does nothing for a list before it.
+    #[test]
+    fn a_skip_that_a_cast_does_not_repair_offers_none() {
+        let doc = json_doc(r#"[{"xs": [1], "n": "2"}]"#);
+        for (text, reason) in [
+            ("filter xs > 1 && n > 1", "skipped: xs is a list"),
+            ("filter n in 2", "skipped: int does not hold elements"),
+        ] {
+            let skipped = skip_note(text, text, reason, &doc, &[0]);
+            assert_eq!(ran(text, Arc::clone(&doc)).1.notes, [skipped], "{text}");
         }
     }
 
@@ -3352,23 +3397,14 @@ mod tests {
                 "10242", "10243", "10244", "10245", "10247", "10248", "10249", "10250"
             ],
         );
+        let skipped = |step, reason, at| skip_note(text, step, reason, &stray, &[at]);
+        let qty = skipped("filter qty >= 0", "skipped: qty is a string", 0);
+        let revenue = skipped("filter revenue >= 0", "skipped: revenue is a string", 5);
         assert_eq!(
             summary.notes,
             [
-                skip_note(
-                    text,
-                    "filter qty >= 0",
-                    "skipped: qty is a string",
-                    &stray,
-                    &[0]
-                ),
-                skip_note(
-                    text,
-                    "filter revenue >= 0",
-                    "skipped: revenue is a string",
-                    &stray,
-                    &[5]
-                ),
+                cast_note(qty, 26..29, "(as float qty)"),
+                cast_note(revenue, 45..52, "(as float revenue)"),
             ],
         );
     }
@@ -4400,17 +4436,18 @@ mod tests {
                     select {f = as int \"f\"}";
         let stray = csv_doc(&SALES.replace(",649.00,", ",n/a,"));
         let (_, summary) = ran(text, Arc::clone(&stray));
+        let skipped = skip_note(
+            text,
+            "filter revenue > 0",
+            "skipped: revenue is a string",
+            &stray,
+            &[5],
+        );
 
         assert_eq!(
             summary.notes,
             [
-                skip_note(
-                    text,
-                    "filter revenue > 0",
-                    "skipped: revenue is a string",
-                    &stray,
-                    &[5]
-                ),
+                cast_note(skipped, 7..14, "(as float revenue)"),
                 note(text, "sort {as int \"s\"}", "cannot read \"s\" as int", 9),
                 note(
                     text,

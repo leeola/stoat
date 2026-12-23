@@ -495,12 +495,14 @@ impl Members {
 /// A path with its first segment resolved.
 ///
 /// `text` is the path as written, for a column's name and for the note that
-/// counts the rows a comparison skipped.
+/// counts the rows a comparison skipped. `span` is where the path stands in the
+/// query text, which a fix that respells the path replaces.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PathExpr {
     pub root: Root,
     pub segments: Vec<Seg>,
     pub text: Arc<str>,
+    pub span: Span,
 }
 
 impl PathExpr {
@@ -1822,6 +1824,7 @@ impl Lowerer<'_> {
             root,
             segments: segs(rest),
             text: Arc::from(path.to_string()),
+            span: path.span,
         }
     }
 

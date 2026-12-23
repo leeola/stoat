@@ -2,11 +2,11 @@ use super::{Hit, Match, NoteKind, StepNotes};
 use crate::{
     diag::Fix,
     edit::TextEdit,
-    eval::Truth,
+    eval::{self, Notes, Truth},
     plan::{Clause, Expr, PathExpr},
     source::Row,
     syntax::ast::BinaryOp,
-    value::Value,
+    value::{Kind, Value},
 };
 use std::{collections::HashMap, sync::Arc};
 
@@ -14,8 +14,10 @@ use std::{collections::HashMap, sync::Arc};
 /// the run reports matches.
 ///
 /// The match holds each file value that made the filter true once, and a filter
-/// that no file value made true adds none. A row that the filter cannot judge
-/// counts as skipped under the step, in a note that holds its origin.
+/// that no file value made true adds none.
+///
+/// A row that the filter cannot judge counts as skipped under the step, in a
+/// note that holds its origin and the fix that [`number_fix`] finds.
 ///
 /// A test such as `coupon == null` drops a row that has no coupon at all, which
 /// is easy to miss. Those rows count in a note of their own, whose fix adds them
@@ -51,9 +53,9 @@ pub(super) fn kept(mut row: Row, clauses: &[Clause], notes: &mut StepNotes) -> O
         },
         Truth::Undetermined(reason) => {
             let text = format!("skipped: {}", reason.text);
-            // FIXME: The note offers no fix, such as a cast of a string that the
-            // clause compares with a number
-            notes.tally(NoteKind::Skipped, text, row.origin.as_ref(), || None);
+            notes.tally(NoteKind::Skipped, text, row.origin.as_ref(), || {
+                number_fix(&clauses[at], &row)
+            });
             return None;
         },
     }
@@ -99,6 +101,51 @@ fn add_missing(clause: &Clause, path: &PathExpr, alone: bool) -> Fix {
             range: clause.span.range(),
             text: if alone { test } else { format!("({test})") },
         }),
+    }
+}
+
+/// The repair of `clause`, an order comparison of a path with a number literal,
+/// that reads the string `row` has at the path as a number.
+///
+/// Beside a decimal literal the string reads as a decimal, which keeps the
+/// comparison exact, and beside any other number as a float. Any other clause or
+/// value has no such repair.
+fn number_fix(clause: &Clause, row: &Row) -> Option<Fix> {
+    let Expr::Binary {
+        op: BinaryOp::Lt | BinaryOp::LtEq | BinaryOp::Gt | BinaryOp::GtEq,
+        left,
+        right,
+    } = &clause.expr
+    else {
+        return None;
+    };
+    let (side, path, literal) = match (left.as_ref(), right.as_ref()) {
+        (side @ Expr::Path(path), literal) | (literal, side @ Expr::Path(path)) => {
+            (side, path, literal)
+        },
+        _ => return None,
+    };
+    let cast = match number_literal(literal)? {
+        Kind::Decimal => "decimal",
+        _ => "float",
+    };
+
+    let value = eval::eval(side, row, &mut Notes::default())?;
+    (value.kind() == Kind::String).then(|| Fix {
+        label: "compare as number".to_string(),
+        edit: Some(TextEdit {
+            range: path.span.range(),
+            text: format!("(as {cast} {})", path.text),
+        }),
+    })
+}
+
+/// The kind of the number that `expr` writes out, with a `-` before it or not.
+fn number_literal(expr: &Expr) -> Option<Kind> {
+    match expr {
+        Expr::Const(value) => Some(value.kind()).filter(|kind| kind.is_number()),
+        Expr::Neg(inner) => number_literal(inner),
+        _ => None,
     }
 }
 
