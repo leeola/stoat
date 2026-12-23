@@ -1,3 +1,4 @@
+use super::Rows;
 use crate::{
     diag::{Code, Diagnostic},
     edit,
@@ -6,6 +7,7 @@ use crate::{
     source::Relation,
     span::Span,
 };
+use std::{cell::Cell, iter, mem, rc::Rc, time::Duration};
 
 /// The most records a source holds before a descent through all of them is
 /// worth a warning.
@@ -17,6 +19,76 @@ const SIZABLE_BYTES: u64 = 50_000_000;
 
 /// The option that the fix of an unbounded `**` adds.
 const BOUND: &str = "depth:1..3";
+
+/// The time that a step takes before it is worth a warning.
+const SLOW: Duration = Duration::from_secs(1);
+
+/// The time that a run spends in each stage of its own plan's pipeline.
+///
+/// A stage pulls its rows through the stages before it, so its time holds theirs.
+/// What a step takes itself is its stage's time less that of the stage before.
+pub(super) struct Times {
+    clock: fn() -> Duration,
+    source: Rc<Cell<Duration>>,
+    /// The span, the keyword and the time of the stage of each step that runs
+    /// here, in step order.
+    steps: Vec<(Span, &'static str, Rc<Cell<Duration>>)>,
+    /// The time inside the run, which holds that of every stage and leaves out
+    /// what its caller does between two events.
+    run: Rc<Cell<Duration>>,
+}
+
+impl Times {
+    pub(super) fn new(clock: fn() -> Duration) -> Times {
+        Times {
+            clock,
+            source: Rc::default(),
+            steps: Vec::new(),
+            run: Rc::default(),
+        }
+    }
+
+    /// `rows`, which the source gives, counting the time of each pull.
+    pub(super) fn source<'a>(&self, rows: Rows<'a>) -> Rows<'a> {
+        timed(rows, self.clock, Rc::clone(&self.source))
+    }
+
+    /// `rows`, which the stage of `step` gives, counting the time of each pull.
+    pub(super) fn stage<'a>(&mut self, step: &PlanStep, rows: Rows<'a>) -> Rows<'a> {
+        let spent = Rc::default();
+        self.steps
+            .push((step.span, keyword(&step.op), Rc::clone(&spent)));
+        timed(rows, self.clock, spent)
+    }
+
+    /// Counts the run itself as the stage of `step`, the `set` that ends its plan.
+    ///
+    /// The run gathers the rows that reach a `set` and makes its edits, so the time
+    /// that the stages leave of the run's is the time of the `set`.
+    pub(super) fn set(&mut self, step: Span) {
+        self.steps.push((step, "set", Rc::clone(&self.run)));
+    }
+
+    /// What `pull` answers, counting the time it takes as the run's.
+    pub(super) fn run<T>(&self, pull: impl FnOnce() -> T) -> T {
+        time(self.clock, &self.run, pull)
+    }
+
+    /// The [`slow_step`] of the run, once it has ended.
+    pub(super) fn warning(&self) -> Option<Diagnostic> {
+        let mut before = self.source.get();
+        let steps: Vec<_> = self
+            .steps
+            .iter()
+            .map(|(span, keyword, spent)| {
+                let spent = spent.get();
+                let took = spent.saturating_sub(mem::replace(&mut before, spent));
+                (*span, *keyword, took)
+            })
+            .collect();
+        slow_step(self.run.get(), &steps)
+    }
+}
 
 /// The `W-descent-scan` at the first step of `plan` with a `**` that no
 /// `depth:` bounds, when the source of `plan` is sizable.
@@ -137,16 +209,66 @@ fn path_descends(path: &PathExpr) -> bool {
     path.segments.iter().any(|segment| segment.descent)
 }
 
+/// The `W-slow-step` at the one of `steps` that took over a second and over half of
+/// `run`, the time of the whole run.
+///
+/// Each of `steps` has its span, its keyword and the time that it took itself.
+fn slow_step(run: Duration, steps: &[(Span, &'static str, Duration)]) -> Option<Diagnostic> {
+    let &(span, keyword, took) = steps
+        .iter()
+        .find(|(_, _, took)| *took > SLOW && *took * 2 > run)?;
+
+    let share = (took.as_nanos() * 100).checked_div(run.as_nanos())?;
+    let message = format!("{keyword} took {share}% of {:.1} s", run.as_secs_f64());
+    Some(Diagnostic::new(Code::SlowStep, span, message))
+}
+
+/// The keyword that a step of `op` starts with.
+fn keyword(op: &Op) -> &'static str {
+    match op {
+        Op::At { .. } => "at",
+        Op::Filter(_) => "filter",
+        Op::Sort(_) => "sort",
+        Op::Take { .. } => "take",
+        Op::Select(_) | Op::Exclude(_) => "select",
+        Op::Derive(_) => "derive",
+        Op::Flatten(_) => "flatten",
+        Op::Group { .. } => "group",
+        Op::Aggregate(_) => "aggregate",
+        Op::Distinct(_) => "distinct",
+        Op::Join { .. } => "join",
+        Op::Set { .. } => "set",
+        Op::Into { .. } => "into",
+        Op::Unsupported(keyword) => keyword,
+    }
+}
+
+/// `rows`, adding the time that each pull of them takes to `spent`.
+fn timed<'a>(mut rows: Rows<'a>, clock: fn() -> Duration, spent: Rc<Cell<Duration>>) -> Rows<'a> {
+    Box::new(iter::from_fn(move || time(clock, &spent, || rows.next())))
+}
+
+/// What `f` gives, adding the time that it takes to `spent`.
+fn time<T>(clock: fn() -> Duration, spent: &Cell<Duration>, f: impl FnOnce() -> T) -> T {
+    let start = clock();
+    let given = f();
+    spent.set(spent.get() + clock().saturating_sub(start));
+    given
+}
+
 #[cfg(test)]
 mod tests {
+    use super::{keyword, slow_step};
     use crate::{
+        diag::{Code, Diagnostic},
         edit::TextEdit,
         plan,
         run::{self, Event, RunOptions},
         source::{Catalog, Relation, Row, SourceError, SourceName, SourceOption},
+        span::Span,
         syntax::parser,
     };
-    use std::{iter, sync::Arc};
+    use std::{iter, sync::Arc, time::Duration};
 
     /// A source that says it holds this much and has no row, and a catalog that
     /// answers it for every name.
@@ -332,5 +454,66 @@ mod tests {
             ["at **.a", "at **.a\ninto \"out.csv\""].map(sent),
             [vec!["warning", "done"], vec!["error"]],
         );
+    }
+
+    #[test]
+    fn a_step_over_half_of_a_slow_run_is_named() {
+        let (filter, sort) = (Span::new(0, 9), Span::new(10, 20));
+        let named = |(run, filtered, sorted)| {
+            let ms = Duration::from_millis;
+            slow_step(
+                ms(run),
+                &[(filter, "filter", ms(filtered)), (sort, "sort", ms(sorted))],
+            )
+        };
+        let warning =
+            |message: &str| Some(Diagnostic::new(Code::SlowStep, sort, message.to_string()));
+
+        assert_eq!(
+            [
+                (3000, 200, 2500),
+                (1900, 0, 1001),
+                (900, 0, 800),
+                (2000, 900, 900),
+                (1500, 100, 800),
+                (1900, 100, 1000),
+                (4000, 1500, 2000),
+            ]
+            .map(named),
+            [
+                warning("sort took 83% of 3.0 s"),
+                warning("sort took 52% of 1.9 s"),
+                None,
+                None,
+                None,
+                None,
+                None,
+            ],
+            "a step should take over 1 s and over half of the run",
+        );
+    }
+
+    #[test]
+    fn the_keyword_of_a_step_is_its_first_word() {
+        for step in [
+            "at items",
+            "filter id > 1",
+            "sort {id}",
+            "take 1",
+            "select {id}",
+            "select !{id}",
+            "derive {n = 1}",
+            "flatten items",
+            "distinct {id}",
+            "group {id} (take 1)",
+            "aggregate {n = count this}",
+            "join r = big (==id)",
+            "set {n = 1}",
+            "into \"out.csv\"",
+            "delete",
+        ] {
+            let plan = plan::plan(&parser::parse(step).node, &MANY).expect("the step plans");
+            assert_eq!(step.split(' ').next(), Some(keyword(&plan.steps[0].op)));
+        }
     }
 }

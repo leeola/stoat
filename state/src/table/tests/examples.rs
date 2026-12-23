@@ -132,6 +132,7 @@ impl Workspace {
                     ..sources()
                 },
                 version: 0,
+                clock: None,
             },
             false,
         );

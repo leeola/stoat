@@ -68,7 +68,7 @@ use crate::{
     ssh,
     surface::Surface,
     symbol_finder::SymbolFinder,
-    table::{TableState, catalog::TableDrop},
+    table::{self, TableState, catalog::TableDrop},
     term_session::{TermId, ViewLocation},
     theme::PanelRole,
     theme_colors::{self, ResolvedChrome},
@@ -2076,6 +2076,12 @@ pub struct Stoat {
     /// DuckDB databases open through this trait so tests can seed
     /// [`crate::host::MemoryDuckHost`] and open no file.
     pub duck_host: Arc<dyn DuckHost>,
+    /// The clock that a table's run times the steps of its query with, to warn of
+    /// a slow one.
+    ///
+    /// Tests install `None`, or a clock of their own, so what a run sends never
+    /// depends on the real time.
+    pub table_clock: Option<fn() -> std::time::Duration>,
     /// Environment-variable lookups go through this trait so tests can
     /// install [`crate::host::FakeEnv`] without leaking real env state.
     pub env_host: Arc<dyn EnvHost>,
@@ -3068,6 +3074,7 @@ impl Stoat {
             live_reload_rx,
             git_host: Arc::new(LocalGit::new()),
             duck_host: Arc::new(LocalDuck::new()),
+            table_clock: Some(table::monotonic),
             env_host,
             home,
             lsp_registry: crate::lsp::registry::LspRegistry::new(),

@@ -56,7 +56,7 @@ use std::{
     rc::Rc,
     slice,
     sync::{
-        Arc,
+        Arc, OnceLock,
         atomic::{AtomicBool, Ordering},
     },
     time::{Duration, Instant, SystemTime},
@@ -2944,6 +2944,7 @@ impl TableState {
             executor,
             redraw,
             structured,
+            clock,
             ..
         } = context;
         let source_version = source.map_or(0, |source| {
@@ -3010,6 +3011,7 @@ impl TableState {
             query,
             sources: context.sources(&self.source),
             version: source_version,
+            clock: *clock,
         };
         self.started = Some(executor.now());
         self.pending = Some(PendingRun::start(executor, job, redraw));
@@ -3646,6 +3648,9 @@ struct Job {
     /// The version of the source's buffer the job reads, which the document
     /// it reads carries as its revision.
     version: u64,
+    /// The clock its run times its steps with, which a test leaves `None` so its
+    /// messages never depend on the time.
+    clock: Option<fn() -> Duration>,
 }
 
 /// The source a job reads, taken from its table as the run starts.
@@ -3680,6 +3685,7 @@ impl Job {
             query,
             sources,
             version,
+            clock,
         } = self;
         let mut catalog = TableCatalog {
             implied: None,
@@ -3780,7 +3786,11 @@ impl Job {
         // A grid draws its columns from its rows, so a run that keeps none
         // sends the columns its rows would have had.
         let mut kept = false;
-        for event in run::run(&plan, RunOptions::default()) {
+        let options = RunOptions {
+            clock,
+            ..RunOptions::default()
+        };
+        for event in run::run(&plan, options) {
             match &event {
                 Event::Rows(rows) => kept |= !rows.is_empty(),
                 // The table reads no progress. A run that keeps no row for long
@@ -3824,6 +3834,12 @@ impl Job {
             }
         }
     }
+}
+
+/// The time since the first call, which never goes back.
+pub(crate) fn monotonic() -> Duration {
+    static START: OnceLock<Instant> = OnceLock::new();
+    START.get_or_init(Instant::now).elapsed()
 }
 
 /// What a run reads beyond its own table, taken on the run loop as the run
@@ -3929,6 +3945,8 @@ pub(crate) struct RunContext<'a> {
     /// The workspace's structured documents, whose document of a file's
     /// version a run reads in place of the file's text.
     structured: &'a StructuredDocs,
+    /// [`Stoat::table_clock`].
+    clock: Option<fn() -> Duration>,
 }
 
 impl RunContext<'_> {
@@ -4589,6 +4607,7 @@ pub fn pump_tables(stoat: &mut Stoat) -> bool {
         finder_path_cache,
         fs_host,
         duck_host,
+        table_clock,
         language_registry,
         ..
     } = stoat;
@@ -4637,6 +4656,7 @@ pub fn pump_tables(stoat: &mut Stoat) -> bool {
         duck: duck_host,
         yaml: data_yaml::grammar(language_registry),
         structured: &ws.structured,
+        clock: *table_clock,
     };
     for table in ws
         .tables
@@ -5900,6 +5920,7 @@ mod tests {
             query: query.to_string(),
             sources: sources(),
             version: 0,
+            clock: None,
         }
     }
 

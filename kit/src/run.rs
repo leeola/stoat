@@ -31,7 +31,9 @@ use std::{
     iter, mem,
     rc::Rc,
     sync::Arc,
+    time::Duration,
 };
+use warn::Times;
 
 mod distinct;
 mod filter;
@@ -91,7 +93,8 @@ pub enum Event {
     /// A problem of the query that leaves its result standing.
     ///
     /// One that the plan shows, such as an unbounded `**` over a large source,
-    /// comes before the first rows.
+    /// comes before the first rows. One that the run's time shows, a slow step,
+    /// comes last before [`Event::Done`].
     Warning(Diagnostic),
     /// The end of a run that read its rows, with what it counted and the
     /// write its query's `into` or `set` asks for.
@@ -123,6 +126,12 @@ pub struct RunOptions {
     /// the elements of an `any` after its first true one, so it can run a query
     /// after `in` that a run without matches never reaches.
     pub matches: bool,
+    /// A monotonic clock that the run times its steps with to find a slow one, or
+    /// `None` to time nothing.
+    ///
+    /// The run reads it twice for each record that its source and each of its steps
+    /// give, so a clock that is slow to read slows the run.
+    pub clock: Option<fn() -> Duration>,
 }
 
 /// What a finished run counted, and the write its query's `into` or `set`
@@ -318,6 +327,8 @@ pub struct Run<'a> {
     /// The edits of the plan's last step, a `set`, once it has read every
     /// row, which [`Event::Done`] carries.
     write: Option<WriteSet>,
+    /// The time of each stage, for a run with a clock, until it ends.
+    times: Option<Times>,
 }
 
 impl Run<'_> {
@@ -373,12 +384,10 @@ impl Run<'_> {
             write: self.write.take(),
         }
     }
-}
 
-impl Iterator for Run<'_> {
-    type Item = Event;
-
-    fn next(&mut self) -> Option<Event> {
+    /// The next event, apart from the warning of a slow step, which
+    /// [`Iterator::next`] puts ahead of [`Event::Done`].
+    fn pull(&mut self) -> Option<Event> {
         if let Some(event) = self.queued.pop_front() {
             return Some(event);
         }
@@ -475,9 +484,33 @@ impl Iterator for Run<'_> {
                     *count = Some(matched);
                 }
                 self.stream = Stream::Flowing(flow(gathered));
-                self.next()
+                self.pull()
             },
             Stream::Ended => None,
+        }
+    }
+}
+
+impl Iterator for Run<'_> {
+    type Item = Event;
+
+    fn next(&mut self) -> Option<Event> {
+        let Some(times) = self.times.take() else {
+            return self.pull();
+        };
+
+        let event = times.run(|| self.pull());
+        if !matches!(event, Some(Event::Done(_))) {
+            self.times = Some(times);
+            return event;
+        }
+
+        match times.warning() {
+            Some(warning) => {
+                self.queued.extend(event);
+                Some(Event::Warning(warning))
+            },
+            None => event,
         }
     }
 }
@@ -530,6 +563,8 @@ struct Scan {
 struct Outer {
     pushed: PushedSlot,
     counts: Counts,
+    /// The time of each stage, for a run with a clock.
+    times: Option<Times>,
 }
 
 /// The notes counted under one step.
@@ -888,6 +923,12 @@ impl Groups {
 /// an [`Event::Warning`] of [`Code::DescentScan`] at the first step with such a
 /// `**`.
 ///
+/// With a [`RunOptions::clock`], a run in which one step took over a second and
+/// over half of the run's time sends an [`Event::Warning`] of [`Code::SlowStep`] at
+/// that step, last before its [`Event::Done`]. The time between the caller's pulls
+/// is not the run's. A nested source and a statement of a SQL engine are no step of
+/// the run, however long they take.
+///
 /// A relation that a SQL engine holds is read through one statement, which
 /// runs the leading steps the engine runs with Kit's meaning, and the steps
 /// after them run here. When the plan's own source is such a relation, an
@@ -926,9 +967,14 @@ pub fn run(plan: &Plan, options: RunOptions) -> Run<'_> {
     let scan = Scan::default();
     let notes = Rc::new(RefCell::new(Vec::new()));
     let fault = Rc::new(RefCell::new(None));
-    let outer = Outer {
+    let mut outer = Outer {
         pushed: Rc::new(RefCell::new(None)),
         counts: Rc::new(RefCell::new(vec![None; plan.steps.len()])),
+        // A plan of no step has none that could be slow.
+        times: options
+            .clock
+            .filter(|_| !plan.steps.is_empty())
+            .map(Times::new),
     };
     let stream = match (outer_refusal(plan), plan.steps.split_last()) {
         (Some(refusal), _) => Stream::Refused(refusal),
@@ -953,7 +999,7 @@ pub fn run(plan: &Plan, options: RunOptions) -> Run<'_> {
                 &scan,
                 &notes,
                 &fault,
-                Some(&outer),
+                Some(&mut outer),
                 options.matches,
             ),
             gathered: Vec::new(),
@@ -968,10 +1014,14 @@ pub fn run(plan: &Plan, options: RunOptions) -> Run<'_> {
             &scan,
             &notes,
             &fault,
-            Some(&outer),
+            Some(&mut outer),
             options.matches,
         )),
     };
+    if let (Stream::Writing { step, .. }, Some(times)) = (&stream, &mut outer.times) {
+        times.set(*step);
+    }
+
     let warning = match stream {
         Stream::Refused(_) => None,
         _ => warn::descent(plan),
@@ -990,6 +1040,7 @@ pub fn run(plan: &Plan, options: RunOptions) -> Run<'_> {
         parents: scoped(plan).then(HashSet::new),
         into: pending(plan),
         write: None,
+        times: outer.times,
     }
 }
 
@@ -1060,7 +1111,7 @@ fn pending(plan: &Plan) -> Option<PendingInto> {
 /// stage is built, so a nested source's steps come first.
 ///
 /// With `outer`, the statement stores there what the run handed the engine, and
-/// each stage counts the rows it yields.
+/// each stage counts the rows it yields and, for a run with a clock, its time.
 ///
 /// With `matches`, each row carries the values that made the filters among the
 /// steps and in the source true.
@@ -1070,7 +1121,7 @@ fn pipeline<'a>(
     scan: &Scan,
     notes: &Ledger,
     fault: &Fault,
-    outer: Option<&Outer>,
+    mut outer: Option<&mut Outer>,
     matches: bool,
 ) -> Rows<'a> {
     let sql_source = match source {
@@ -1081,11 +1132,19 @@ fn pipeline<'a>(
         Some((relation, engine)) => {
             let compiled = sql::compile(engine.table(), steps);
             let ran = compiled.steps;
-            let report = outer.map(|outer| (&outer.pushed, ran == steps.len()));
+            let report = outer
+                .as_deref()
+                .map(|outer| (&outer.pushed, ran == steps.len()));
             let rows = sql_rows(relation.as_ref(), engine, compiled, scan, fault, report);
             (rows, ran)
         },
         None => (source_rows(source, scan, notes, fault, matches), 0),
+    };
+    let rows = match &outer {
+        Some(Outer {
+            times: Some(times), ..
+        }) => times.source(rows),
+        _ => rows,
     };
 
     let rest = steps.iter().enumerate().skip(ran);
@@ -1104,8 +1163,12 @@ fn pipeline<'a>(
             matches,
         };
         let rows = stage(&plan_step.op, &step_notes)(rows, step_notes);
-        let Some(Outer { counts, .. }) = outer else {
+        let Some(Outer { counts, times, .. }) = &mut outer else {
             return rows;
+        };
+        let rows = match times {
+            Some(times) => times.stage(plan_step, rows),
+            None => rows,
         };
 
         counts.borrow_mut()[at] = Some(0);
@@ -2016,7 +2079,8 @@ fn record(fields: Vec<(Arc<str>, Value)>) -> Value {
 #[cfg(test)]
 mod tests {
     use super::{
-        Event, IntoSelect, Note, NoteKind, PendingInto, Progress, Pushed, RunOptions, Summary, run,
+        Event, IntoSelect, Note, NoteKind, PendingInto, Progress, Pushed, RunOptions, Summary,
+        record, run,
     };
     use crate::{
         diag::{Code, Diagnostic, Fix},
@@ -2041,11 +2105,18 @@ mod tests {
         value::{Scalar, Value},
     };
     use std::{
+        cell::Cell,
         collections::HashMap,
         iter,
         ops::Range,
         sync::{Arc, Mutex},
+        time::Duration,
     };
+
+    thread_local! {
+        /// The time that [`fake_clock`] reads.
+        static NOW: Cell<Duration> = const { Cell::new(Duration::ZERO) };
+    }
 
     /// The statement of no step over [`canned`]'s table.
     const READ_T: &str = "SELECT t0.\"id\" AS c0, t0.\"name\" AS c1 FROM \"main\".\"t\" AS t0";
@@ -2140,8 +2211,35 @@ mod tests {
         }
     }
 
-    /// A table of a SQL engine that answers every statement with `result`
-    /// and keeps each statement it was asked.
+    /// A relation of the record `{n = 10241}`, whose scan takes 2 s on
+    /// [`fake_clock`].
+    struct Slow;
+
+    impl Relation for Slow {
+        fn name(&self) -> &str {
+            "slow"
+        }
+
+        fn count(&self) -> Option<u64> {
+            None
+        }
+
+        fn scan(self: Arc<Self>) -> Box<dyn Iterator<Item = Row> + Send> {
+            Box::new(iter::once_with(|| {
+                pass(2);
+                Row {
+                    value: record(vec![(Arc::from("n"), Value::Int(10241))]),
+                    origin: None,
+                    depth: None,
+                    parent: None,
+                    matches: Vec::new(),
+                }
+            }))
+        }
+    }
+
+    /// A table of a SQL engine that answers every statement with `result`, 2 s
+    /// later on [`fake_clock`], and keeps each statement it was asked.
     struct Canned {
         table: SqlTable,
         result: Result<SqlResult, SqlError>,
@@ -2176,6 +2274,7 @@ mod tests {
                 .lock()
                 .expect("the statements")
                 .push(sql.to_string());
+            pass(2);
             self.result.clone()
         }
     }
@@ -2249,6 +2348,31 @@ mod tests {
     fn events_with(text: &str, catalog: &dyn Catalog, options: RunOptions) -> Vec<Event> {
         let plan = plan::plan(&parser::parse(text).node, catalog).expect("the text plans");
         run(&plan, options).collect()
+    }
+
+    /// A clock that stands still until [`pass`] moves it.
+    fn fake_clock() -> Duration {
+        NOW.get()
+    }
+
+    fn pass(seconds: u64) {
+        NOW.set(NOW.get() + Duration::from_secs(seconds));
+    }
+
+    /// The events of `text` run with `clock` over [`SALES`] as `sales`, [`Slow`] as
+    /// `slow` and [`canned`]'s table as `t`, for a caller that takes 9 s over each.
+    fn clocked(text: &str, clock: Option<fn() -> Duration>) -> Vec<Event> {
+        let catalog = Named(vec![
+            ("sales", Arc::new(DocRelation(csv_doc(SALES)))),
+            ("slow", Arc::new(Slow)),
+            ("t", canned(two_rows())),
+        ]);
+        let plan = plan::plan(&parser::parse(text).node, &catalog).expect("the text plans");
+        let options = RunOptions {
+            clock,
+            ..RunOptions::default()
+        };
+        run(&plan, options).inspect(|_| pass(9)).collect()
     }
 
     /// The rows and the summary of `text` run over `doc`.
@@ -2356,7 +2480,11 @@ mod tests {
     /// the path of its origin and, for each of its matches, the step and the
     /// path of each hit.
     fn matched_in(text: &str, catalog: &dyn Catalog) -> Vec<String> {
-        let rows = events_with(text, catalog, RunOptions { matches: true })
+        let options = RunOptions {
+            matches: true,
+            ..RunOptions::default()
+        };
+        let rows = events_with(text, catalog, options)
             .into_iter()
             .flat_map(|event| match event {
                 Event::Rows(rows) => rows,
@@ -4949,7 +5077,10 @@ mod tests {
         let events = events_with(
             text,
             &OneDoc(Arc::clone(&doc)),
-            RunOptions { matches: true },
+            RunOptions {
+                matches: true,
+                ..RunOptions::default()
+            },
         );
 
         let [Event::Done(summary)] = events.as_slice() else {
@@ -4982,7 +5113,10 @@ mod tests {
                     outline(&events_with(
                         text,
                         &OneDoc(Arc::clone(&doc)),
-                        RunOptions { matches },
+                        RunOptions {
+                            matches,
+                            ..RunOptions::default()
+                        },
                     ))
                 }),
                 [["rows 1", "done 1 of 1"]; 2],
@@ -5168,6 +5302,66 @@ mod tests {
                 bytes: ("n\n".len() + read - 1) as u64,
                 matched: 2,
             },
+        );
+    }
+
+    #[test]
+    fn a_run_times_its_steps_with_the_clock_it_is_given() {
+        let join = "from s = sales | join r = slow (s.order_id == r.n)";
+
+        assert_eq!(
+            [Some(fake_clock as fn() -> Duration), None]
+                .map(|clock| outline(&clocked(join, clock))),
+            [
+                vec!["rows 1", "warning join took 100% of 2.0 s", "done 1 of 10"],
+                vec!["rows 1", "done 1 of 10"],
+            ],
+        );
+    }
+
+    /// The time of a step leaves out that of the steps it pulls its rows through,
+    /// and of the source, be it a relation, a nested query or a statement.
+    #[test]
+    fn a_slow_step_is_told_from_the_ones_around_it() {
+        const SLOW: &str = "order_id in (from slow | select n)";
+        let warned = |text: &str| {
+            let text = text.replace("SLOW", SLOW);
+            let events = clocked(&text, Some(fake_clock));
+            events.into_iter().find_map(|event| match event {
+                Event::Warning(warning) => {
+                    let step = text[warning.span.range()].replace(SLOW, "SLOW");
+                    Some((step, warning.message))
+                },
+                _ => None,
+            })
+        };
+        let took = |step: &str| {
+            let keyword = step.split(' ').next().unwrap_or_default();
+            Some((step.to_string(), format!("{keyword} took 100% of 2.0 s")))
+        };
+
+        assert_eq!(
+            [
+                "from slow | filter n > 0 | sort {n}",
+                "from (from slow | sort {n}) | take 1",
+                "from t | take 2 | filter name ~= \"b\"",
+                "filter SLOW | sort {qty} | take 1",
+                "sort {qty} | derive {hit = SLOW} | take 1",
+                "group {region} (filter SLOW) | take 1",
+                "take 1 | set {rep = SLOW}",
+                "sort {SLOW} | take 1 | set {rep = 1}",
+            ]
+            .map(warned),
+            [
+                None,
+                None,
+                None,
+                took("filter SLOW"),
+                took("derive {hit = SLOW}"),
+                took("group {region} (filter SLOW)"),
+                took("set {rep = SLOW}"),
+                took("sort {SLOW}"),
+            ],
         );
     }
 

@@ -9,7 +9,10 @@ use std::{
     io::ErrorKind,
     ops::Range,
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
     time::Duration,
 };
 use stoat::{
@@ -4731,6 +4734,29 @@ fn an_unknown_function_is_marked() {
             ),
             7..18,
         )],
+    );
+}
+
+/// The clock moves on by a second at each read, so the `set`, which is most of
+/// what the run does, takes over half of its time.
+#[test]
+fn a_slow_step_is_marked_by_the_clock_of_the_table() {
+    fn ticking() -> Duration {
+        static SECONDS: AtomicU64 = AtomicU64::new(0);
+        Duration::from_secs(SECONDS.fetch_add(1, Ordering::Relaxed))
+    }
+
+    let mut h = sales_table(24);
+    h.stoat.table_clock = Some(ticking);
+    sales_query(&mut h, "set many:true {qty = 1}");
+    let marks: Vec<_> = query_marks(&h, focused_table(&h))
+        .into_iter()
+        .map(|(diagnostic, marked)| (diagnostic.code, marked))
+        .collect();
+
+    assert_eq!(
+        marks,
+        [(Some(NumberOrString::String("W-slow-step".into())), 0..23)],
     );
 }
 

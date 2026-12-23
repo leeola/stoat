@@ -191,6 +191,7 @@ impl TestHarness {
         stoat.set_fs_watch_host(fake_fs_watcher.clone());
         stoat.set_git_host(fake_git.clone());
         stoat.set_duck_host(duck_host.clone());
+        stoat.table_clock = None;
         stoat.set_env_host(fake_env.clone());
         stoat.set_lsp_host(fake_lsp.clone());
         stoat.set_clipboard_host(fake_clipboard.clone());
