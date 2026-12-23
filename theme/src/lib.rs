@@ -1136,15 +1136,15 @@ pub mod scope {
     /// as [`UI_TABLE_CHIP_FILTER`] draws a filter's.
     pub const UI_TABLE_CHIP_SCOPE: &str = "ui.table.chip.scope";
     /// The chip of any other step in a table view's chip strip, such as a
-    /// `select` or an `into` whose write is not pending, drawn as
-    /// [`UI_TABLE_CHIP_FILTER`] draws a filter's.
+    /// `select`, a `group`, or a `take`, drawn as [`UI_TABLE_CHIP_FILTER`]
+    /// draws a filter's.
     pub const UI_TABLE_CHIP_STEP: &str = "ui.table.chip.step";
     /// The chip of a step that writes the records in a table view's chip
     /// strip, such as a `set` or a `delete`, drawn as [`UI_TABLE_CHIP_FILTER`]
     /// draws a filter's.
     pub const UI_TABLE_CHIP_SET: &str = "ui.table.chip.set";
-    /// The Sink Chip of a query whose `into` write waits to be applied, drawn
-    /// as [`UI_TABLE_CHIP_FILTER`] draws a filter's.
+    /// The Sink Chip of a query's `into`, drawn as [`UI_TABLE_CHIP_FILTER`]
+    /// draws a filter's.
     pub const UI_TABLE_CHIP_SINK: &str = "ui.table.chip.sink";
     /// The close mark that ends each chip in a table view's chip strip, as its
     /// foreground.
@@ -3234,11 +3234,11 @@ mod tests {
 
     /// The ermine theme draws a table's chips and Capability Strip in the
     /// boards' colors: amber filters, blue sorts, cyan scopes and lit entries,
-    /// purple steps, a green Sink Chip for a write that waits, and struck entries
-    /// in the disabled gray. Its row count reads in its gray between rules in
-    /// its hairline color. default_dark draws every chip and lit entry in its
-    /// dim text on its subtle surface, and its count in its muted text between
-    /// rules in its subtle color.
+    /// purple steps, a green Sink Chip, and struck entries in the disabled gray.
+    /// Its row count reads in its gray between rules in its hairline color.
+    /// default_dark draws every chip and lit entry in its dim text on its
+    /// subtle surface, and its count in its muted text between rules in its
+    /// subtle color.
     #[test]
     fn the_ermine_theme_colors_the_chip_strip() {
         let [ermine, dark] = shipped_themes();

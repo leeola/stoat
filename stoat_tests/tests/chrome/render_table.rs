@@ -119,11 +119,9 @@ const CORNER_INK: [u8; 3] = [0x5b, 0x61, 0x6d];
 const FILTER_CHIP: [[u8; 3]; 2] = [[0x29, 0x25, 0x1b], [0xe8, 0xbd, 0x6a]];
 const SORT_CHIP: [[u8; 3]; 2] = [[0x1d, 0x24, 0x33], [0x7f, 0xb0, 0xff]];
 
-/// ermine_night's box then label of a Sink Chip whose write waits to be
-/// applied, the board's green over its `tint_ours`, and of any other step's
-/// chip, its purple over its `tint_step`.
+/// ermine_night's box then label of a Sink Chip, the board's green over its
+/// `tint_ours`.
 const SINK_CHIP: [[u8; 3]; 2] = [[0x18, 0x24, 0x1b], [0x8f, 0xd1, 0x8a]];
-const STEP_CHIP: [[u8; 3]; 2] = [[0x22, 0x20, 0x2b], [0xc5, 0x9a, 0xf0]];
 
 /// ermine_night's box then word of a Capability Strip entry the table can do,
 /// and the word of one it cannot, the disabled gray.
@@ -2785,7 +2783,7 @@ fn each_kind_of_chip_has_one_word() {
 
 /// A label cell of each kind of chip takes its kind's colors, and the close
 /// mark takes the close color on its chip's box. A mutation's chip takes the
-/// set colors, and an `into`'s with no pending write the step colors.
+/// set colors, and an `into`'s the sink colors.
 #[test]
 fn chips_take_their_kind_colors() {
     let mut h = shown_in_cells("sales.csv", SALES_CSV);
@@ -2801,7 +2799,6 @@ fn chips_take_their_kind_colors() {
         let style = h.stoat.theme.get(name);
         (style.fg, style.bg)
     };
-    let step = colors(scope::UI_TABLE_CHIP_STEP);
 
     assert_eq!(
         (
@@ -2826,9 +2823,9 @@ fn chips_take_their_kind_colors() {
                 colors(scope::UI_TABLE_CHIP_FILTER),
                 colors(scope::UI_TABLE_CHIP_SORT),
                 colors(scope::UI_TABLE_CHIP_SCOPE),
-                step,
+                colors(scope::UI_TABLE_CHIP_STEP),
                 colors(scope::UI_TABLE_CHIP_SET),
-                step,
+                colors(scope::UI_TABLE_CHIP_SINK),
                 (
                     colors(scope::UI_TABLE_CHIP_CLOSE).0,
                     colors(scope::UI_TABLE_CHIP_FILTER).1
@@ -2838,11 +2835,10 @@ fn chips_take_their_kind_colors() {
     );
 }
 
-/// A Sink Chip whose run leaves its write pending takes ermine's green on its
-/// `tint_ours`. The chip of an `into` a file, which the run refuses, keeps the
-/// step colors.
+/// A Sink Chip takes ermine's green on its `tint_ours` whether its write waits
+/// or its run refuses it.
 #[test]
-fn a_pending_into_draws_its_chip_in_the_sink_scope() {
+fn an_into_chip_draws_in_the_sink_scope() {
     let chip = |query| {
         let mut h = shown_under(DEFAULT_KEYMAP, "ermine_night", "sales.csv", SALES_CSV);
         ran_query(&mut h, query);
@@ -2852,10 +2848,10 @@ fn a_pending_into_draws_its_chip_in_the_sink_scope() {
     };
 
     assert_eq!(
-        [chip("into rev"), chip("into \"out.csv\"")],
+        [chip("into rev"), chip("into \"out.txt\"")],
         [
             ("r".to_string(), SINK_CHIP.map(Some)),
-            ("\"".to_string(), STEP_CHIP.map(Some)),
+            ("\"".to_string(), SINK_CHIP.map(Some)),
         ],
     );
 }

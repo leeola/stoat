@@ -4755,8 +4755,8 @@ fn a_raw_csv_offers_the_duckdb_import() {
 /// The fixture's `stoat.duckdb` already holds `main.sales`, so the write
 /// creates `rev`, a table the database lacks. The first Escape leaves insert
 /// mode in the query, and the second gives the grid the keys. Enter applies
-/// the write once the Sink Chip's green ground shows that a finished run
-/// previews it.
+/// the write once the strip's hint reads the apply key, which only a finished
+/// run that previews the write shows.
 ///
 /// The ring stands where the raw table scene measures its frame, the border
 /// from (14, 40) to (1425, 869). Its top edge breaks for the label's box, from
@@ -4772,8 +4772,10 @@ fn an_into_applied_from_the_grid_shows_the_created_table() {
     let created = {
         let mut session = spawn_settled(home.path(), "duck-table", "data/sales.csv");
         play(&mut session, "iinto rev<Esc><Esc><Settle>");
-        wait_for(&mut session, "the Sink Chip's green ground", |shot| {
-            !fill_runs(shot, (15, 72, 700), TINT_OURS).is_empty()
+        wait_for(&mut session, "the strip's apply key", |shot| {
+            pixels_where(shot, (15, 68, 1085, 24), |[r, g, b]| {
+                g > r.saturating_add(30) && b > r.saturating_add(30)
+            }) > 0
         });
 
         play(&mut session, "<Enter>");

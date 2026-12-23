@@ -2630,7 +2630,6 @@ fn paint_strip_px(
         true => scope::UI_TEXT_MUTED,
         false => scope::UI_TABLE_CHIP_CLOSE,
     });
-    let pending = state.pending_into().is_some();
     let left = look.inner()[0];
     let (shown, limit) = match fit {
         ChipFit::Cells(strip) => (strip.shown, None),
@@ -2655,7 +2654,7 @@ fn paint_strip_px(
             let anchor = placer.line(m, area, placed.line, scene);
             strip_run(m.px_cols(pen + margin), word, muted, scale).render(anchor, buf, scene);
         }
-        let style = text_style.patch(theme.get(chip_scope(chip.kind, pending)));
+        let style = text_style.patch(theme.get(chip_scope(chip.kind)));
         if let Some(rgb) = paint::style_rgb(style.bg) {
             let cols = m.px_cols(start)..m.px_cols(end);
             let chip_box = chip_box(look, &placed, cols, scratch.faded(rgb));
@@ -5172,18 +5171,8 @@ pub(crate) fn paint_chips(
     };
     let limit = row_count.saturating_sub(1);
     let left = area.x.saturating_add(1);
-    let pending = state.pending_into().is_some();
-    let (shown, end) = paint_strip_chips(
-        &state.chips,
-        pending,
-        left,
-        area.y,
-        limit,
-        theme,
-        buf,
-        scene,
-        hits,
-    );
+    let (shown, end) =
+        paint_strip_chips(&state.chips, left, area.y, limit, theme, buf, scene, hits);
     let view_end = match state.source.structured() && !state.parked {
         true => paint_view_chips(state.layout, end, area.y, limit, theme, buf, scene, hits),
         false => end,
@@ -5332,8 +5321,7 @@ fn capability_scope(lit: bool) -> &'static str {
 ///
 /// The word `filter` stands before the first Filter Chip and `sort` before the
 /// first Sort Chip. Each chip reads its label and a close mark over a box in
-/// its kind's background, as [`chip_scope`] gives the kind and whether the
-/// table's write is `pending`.
+/// its kind's background, as [`chip_scope`] gives the kind.
 ///
 /// A count of the chips that do not fit follows the ones that do. A count cut
 /// short by `limit` answers the column past `limit`. Each chip that fits adds
@@ -5341,7 +5329,6 @@ fn capability_scope(lit: bool) -> &'static str {
 #[allow(clippy::too_many_arguments)]
 fn paint_strip_chips(
     chips: &[Chip],
-    pending: bool,
     mut x: u16,
     y: u16,
     limit: u16,
@@ -5370,7 +5357,7 @@ fn paint_strip_chips(
             x += word_width;
         }
         let cells = Rect::new(x, y, chip_width, 1);
-        let style = text_style.patch(theme.get(chip_scope(chip.kind, pending)));
+        let style = text_style.patch(theme.get(chip_scope(chip.kind)));
         let style = chrome::chip_cells(cells, style, scene);
         let mark = x + label_width + 2;
         paint::write_cells(&format!(" {} ", chip.label), x..mark, y, style, buf);
@@ -5402,18 +5389,15 @@ fn worded(chips: &[Chip]) -> impl Iterator<Item = (Option<&'static str>, &Chip)>
 }
 
 /// The scope a chip of `kind` draws in, a mutation's the set scope and an
-/// `into`'s the sink scope while its table's write is `pending`.
-///
-/// An `into` with no pending write, whose run still reads or was refused,
-/// draws in the step scope.
-fn chip_scope(kind: ChipKind, pending: bool) -> &'static str {
+/// `into`'s the sink scope.
+fn chip_scope(kind: ChipKind) -> &'static str {
     match kind {
         ChipKind::Filter => scope::UI_TABLE_CHIP_FILTER,
         ChipKind::Sort => scope::UI_TABLE_CHIP_SORT,
         ChipKind::Scope => scope::UI_TABLE_CHIP_SCOPE,
         ChipKind::Mutation => scope::UI_TABLE_CHIP_SET,
-        ChipKind::Sink if pending => scope::UI_TABLE_CHIP_SINK,
-        ChipKind::Step | ChipKind::Sink => scope::UI_TABLE_CHIP_STEP,
+        ChipKind::Sink => scope::UI_TABLE_CHIP_SINK,
+        ChipKind::Step => scope::UI_TABLE_CHIP_STEP,
     }
 }
 
