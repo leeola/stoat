@@ -302,6 +302,16 @@ pub fn insert_keys(
     record: &NodeRef,
     entries: &[(String, String)],
 ) -> Result<Vec<TextEdit>, &'static str> {
+    insert_keys_like(record, entries, "")
+}
+
+/// The edits of [`insert_keys`], where a RON map with no entry spells each key as
+/// [`ron_key`] does after `like`, the key of another map of its type.
+pub(crate) fn insert_keys_like(
+    record: &NodeRef,
+    entries: &[(String, String)],
+    like: &str,
+) -> Result<Vec<TextEdit>, &'static str> {
     let open = record.open_bracket();
     if record.kind() != Kind::Record || (open.is_none() && !is_block(record)) {
         return Err(NO_PLACE);
@@ -316,7 +326,7 @@ pub fn insert_keys(
             .map_or(record.span().end, |close| close.start);
         return Ok(vec![TextEdit {
             range: open.end..end,
-            text: plain(entries, record.doc().format()),
+            text: plain(entries, record.doc().format(), like),
         }]);
     }
 
@@ -470,12 +480,17 @@ fn new_key(record: &NodeRef, last: &NodeRef, name: &str) -> Result<String, &'sta
         return Ok(text.to_string());
     }
 
-    let doc = record.doc();
-    let neighbor = last.key_span().map_or("", |span| &doc.text()[span]);
-    match doc.format() {
+    let neighbor = spelled_key(last);
+    match record.doc().format() {
         Format::Ron => ron_key(record.form(), neighbor, name).ok_or(NO_NAME),
         format => Ok(spell(neighbor, name, format)),
     }
+}
+
+/// The key of `entry` as the text spells it, empty for an entry that has none.
+pub(crate) fn spelled_key(entry: &NodeRef) -> &str {
+    let span = entry.key_span();
+    span.map_or("", |span| &entry.doc().text()[span])
 }
 
 /// `name` spelled as a key of a RON record in `form`, after the key `neighbor`, or
@@ -724,16 +739,19 @@ pub fn format(doc: &Arc<Doc>) -> Vec<TextEdit> {
 
 /// `entries` as `"key": value` joined by `, `, as a record with no entry to
 /// copy takes them in a file in `format`.
-fn plain(entries: &[(String, String)], format: Format) -> String {
+///
+/// A RON file gets each key as [`ron_key`] spells it after `neighbor`.
+fn plain(entries: &[(String, String)], format: Format, neighbor: &str) -> String {
     let mut text = String::new();
     for (index, (name, value)) in entries.iter().enumerate() {
         if index > 0 {
             text.push_str(", ");
         }
-        let _ = match format {
-            Format::Ron => ron::write_string(&mut text, name),
-            _ => json::write_string(&mut text, name),
-        };
+        if format == Format::Ron {
+            text.push_str(&ron_key(Form::Map, neighbor, name).unwrap_or_default());
+        } else {
+            let _ = json::write_string(&mut text, name);
+        }
         text.push_str(": ");
         text.push_str(value);
     }

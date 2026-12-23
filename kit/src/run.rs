@@ -5882,6 +5882,66 @@ mod tests {
         );
     }
 
+    /// A value that is null or not there has no form, so the others at its place of the
+    /// file's types tell it, and an empty map spells its first key as they do.
+    #[test]
+    fn a_ron_value_has_the_form_of_the_others_of_its_type() {
+        assert_eq!(
+            [
+                ron_applied(
+                    "(rows: [(id: 1, a: Some((x: 1)), b: (1, [(2, 3)]), c: P(x: 1)), \
+                     (id: 2, a: None)])",
+                    "at rows\nfilter id == 2\n\
+                     set {a = tag \"Some\" {x = 2}, b = [3, [[4, 5]]], c = {x = 6}}",
+                ),
+                ron_applied(
+                    "(rows: [P(p: ((v: (1, 2)), (v: 1))), P(p: ((v: None), (v: 1)))])",
+                    "at rows\nat p\nfilter v == null\nset {v = [3, 4]}",
+                ),
+                ron_applied(
+                    "{\"a\": Drop((1, 2), [3]), \"b\": Blur(4)}",
+                    "set {b = tag \"Drop\" [[5, 6], [7]], c = [8, [9]]}",
+                ),
+                ron_applied(
+                    "{\"a\": {1: (x: 1)}, \"b\": {}, \"c\": {}}",
+                    "set {b = {`2` = {x = 3}}, c.`4` = {x = 5}}",
+                ),
+            ],
+            [
+                "(rows: [(id: 1, a: Some((x: 1)), b: (1, [(2, 3)]), c: P(x: 1)), \
+                 (id: 2, a: Some((x: 2)), b: (3, [(4, 5)]), c: (x: 6))])",
+                "(rows: [P(p: ((v: (1, 2)), (v: 1))), P(p: ((v: (3, 4)), (v: 1)))])",
+                "{\"a\": Drop((1, 2), [3]), \"b\": Drop((5, 6), [7]), \"c\": (8, [9])}",
+                "{\"a\": {1: (x: 1)}, \"b\": {2: (x: 3)}, \"c\": {4: (x: 5)}}",
+            ]
+        );
+    }
+
+    /// A loader can take several forms at one place, so the value there tells before the
+    /// last of its map or its list, and that before the rest of the file.
+    #[test]
+    fn the_nearest_ron_value_tells_the_form_before_the_others() {
+        assert_eq!(
+            [
+                ron_applied(
+                    "{\"a\": {\"h\": [1], \"k\": (1)}, \"b\": {\"k\": (1)}, \"c\": {\"k\": [1]}}",
+                    "set {a = {h = [2], k = [3], j = [4]}, b.j = [5]}",
+                ),
+                ron_applied(
+                    "[[P([1]), P((1))], [P([1])]]",
+                    "set {this = [[tag \"P\" [[2]], tag \"P\" [[3]], tag \"P\" [[4]]]]}",
+                ),
+                ron_applied("(a: {1: 1, \"k\": 1})", "set {a = {`1` = 2}}"),
+            ],
+            [
+                "{\"a\": {\"h\": [2], \"k\": (3), \"j\": (4)}, \"b\": {\"k\": (1),\"j\": (5)}, \
+                 \"c\": {\"k\": [1]}}",
+                "[[P([2]), P((3)), P((4))]]",
+                "(a: {1: 2})",
+            ]
+        );
+    }
+
     /// A path through a value that is no record is a type error that tells
     /// how far the path reached and what it found there.
     #[test]
