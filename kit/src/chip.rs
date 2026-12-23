@@ -9,11 +9,16 @@
 use crate::{
     shape,
     span::Span,
-    syntax::ast::{
-        BinaryOp, Expr, ExprKind, Item, Path, Query, SegmentKind, Step, StepKind, Target, Tuple,
-        UnaryOp,
+    syntax::{
+        ast::{
+            BinaryOp, Expr, ExprKind, FormatPart, Item, Path, Query, Segment, SegmentKind, Step,
+            StepKind, Target, Tuple, UnaryOp,
+        },
+        lexer,
+        token::TokenKind,
     },
 };
+use std::ops::Range;
 
 /// The most characters a step or mutation chip's label holds, its closing
 /// ellipsis included when it is cut.
@@ -46,9 +51,14 @@ pub struct Chip {
     pub keyword: &'static str,
     /// The text the chip draws, such as `region == "west"`.
     ///
-    /// A filter's chip reads its condition as the query writes it, and a sort's
-    /// chip reads an arrow before its key. A Scope Chip and a Sink Chip read
-    /// their step's keyword, then its path or its target.
+    /// A filter's chip reads its condition as the query spells it, but shorter. A
+    /// path of fields alone reads by its last field, so `customer.tier == "gold"`
+    /// reads `tier == "gold"`, and two paths that end alike read alike. A lambda
+    /// reads by its body, less the parameter that starts a path. The operators
+    /// `>=` and `<=` read as their math signs.
+    ///
+    /// A sort's chip reads an arrow before its key. A Scope Chip and a Sink Chip
+    /// read their step's keyword, then its path or its target.
     pub label: String,
     /// The part of the query the chip stands for, which is a filter's
     /// condition, a sort's key, or a whole step.
@@ -79,7 +89,7 @@ pub struct Chip {
 /// as `group tier · count, sum`, since the step's own text rarely fits a chip.
 ///
 /// `text` is the text `query` was parsed from, which a filter's chip reads
-/// its condition from as written.
+/// its condition from.
 pub fn chips(text: &str, query: &Query) -> Vec<Chip> {
     let mut chips = Vec::new();
     for (index, step) in query.steps.iter().enumerate() {
@@ -151,18 +161,149 @@ pub(crate) fn conjuncts(expr: &Expr) -> Vec<&Expr> {
     operands
 }
 
-/// The chip of one condition of a `filter`, labeled with the condition's text
+/// The chip of one condition of a `filter`, labeled from the condition's text
 /// in `text`.
 fn filter_chip(text: &str, operand: &Expr, step: usize) -> Chip {
     Chip {
         kind: ChipKind::Filter,
         keyword: "filter",
-        label: one_line(&text[operand.span.range()]),
+        label: one_line(&spelled(text, operand, &mut Vec::new())),
         span: operand.span,
         step,
         column: tested_column(operand),
         closable: true,
     }
+}
+
+/// The text of `expr` in `text` as a filter's chip reads it, inside lambdas of
+/// the parameters `params`.
+fn spelled<'a>(text: &str, expr: &'a Expr, params: &mut Vec<&'a str>) -> String {
+    let mut found = Vec::new();
+    cuts(text, expr, params, &mut found);
+    // A piped value stands after its call's arguments in the tree and before them
+    // in the text.
+    found.sort_by_key(|(range, _)| range.start);
+
+    let whole = expr.span.range();
+    let mut spelled = String::with_capacity(whole.len());
+    let mut start = whole.start;
+    for (range, sign) in found {
+        spelled.push_str(&text[start..range.start]);
+        spelled.push_str(sign);
+        // The missing body of a half-typed lambda stands at the next token, which can
+        // lie past the end of `expr`.
+        start = range.end.min(whole.end);
+    }
+    spelled.push_str(&text[start..whole.end]);
+    spelled
+}
+
+/// Adds to `out` each part of `expr` that a filter's chip leaves out or writes as
+/// a sign, as its bytes of `text` and the sign, which is empty for a part left
+/// out.
+///
+/// A query after `in` reads as written, since its paths read another source.
+fn cuts<'a>(
+    text: &str,
+    expr: &'a Expr,
+    params: &mut Vec<&'a str>,
+    out: &mut Vec<(Range<usize>, &'static str)>,
+) {
+    match &expr.kind {
+        ExprKind::Lambda { param, body } => {
+            out.push((expr.span.range().start..body.span.range().start, ""));
+            params.push(&param.name);
+            cuts(text, body, params, out);
+            params.pop();
+        },
+        ExprKind::Path(path) => out.extend(path_lead(path, params).map(|lead| (lead, ""))),
+        ExprKind::Binary { op, left, right } => {
+            out.extend(math_sign(text, *op, left, right));
+            cuts(text, left, params, out);
+            cuts(text, right, params, out);
+        },
+        ExprKind::Range { low, high } => {
+            cuts(text, low, params, out);
+            cuts(text, high, params, out);
+        },
+        ExprKind::Unary { expr, .. } | ExprKind::Paren(expr) => cuts(text, expr, params, out),
+        ExprKind::Call { args: parts, .. } | ExprKind::List(parts) => {
+            for part in parts {
+                cuts(text, part, params, out);
+            }
+        },
+        ExprKind::Record(items) => {
+            for item in items {
+                cuts(text, &item.value, params, out);
+            }
+        },
+        ExprKind::Case(arms) => {
+            for arm in arms {
+                cuts(text, &arm.when, params, out);
+                cuts(text, &arm.then, params, out);
+            }
+        },
+        ExprKind::Format { parts, .. } => {
+            for part in parts {
+                if let FormatPart::Expr(expr) = part {
+                    cuts(text, expr, params, out);
+                }
+            }
+        },
+        ExprKind::Lit(_) | ExprKind::Query(_) | ExprKind::Error => {},
+    }
+}
+
+/// The bytes at the start of `path` that a filter's chip leaves out, inside
+/// lambdas of the parameters `params`.
+///
+/// A path of fields alone keeps its last one. Any other path, such as
+/// `items[0].qty`, would not say by its last field which values it reads, so it
+/// loses only the parameter it starts with. It keeps that too before an index,
+/// which cannot start a path.
+fn path_lead(path: &Path, params: &[&str]) -> Option<Range<usize>> {
+    let (first, rest) = path.segments.split_first()?;
+    let is_field = |segment: &Segment| matches!(segment.kind, SegmentKind::Field(_));
+
+    let starts_at_param = matches!(
+        &first.kind,
+        SegmentKind::Field(ident) if !ident.quoted && params.contains(&ident.name.as_str())
+    );
+    let names_a_field = is_field(first) || matches!(first.kind, SegmentKind::This);
+
+    let kept = if names_a_field && rest.iter().all(is_field) {
+        rest.last()
+    } else if starts_at_param {
+        rest.first()
+            .filter(|next| !matches!(next.kind, SegmentKind::Index(_) | SegmentKind::Spread))
+    } else {
+        None
+    }?;
+    Some(first.span.range().start..kept.span.range().start)
+}
+
+/// The bytes in `text` of a `>=` or a `<=` between `left` and `right`, with the
+/// math sign that a filter's chip writes for it, or `None` when `op` is another
+/// operator.
+fn math_sign(
+    text: &str,
+    op: BinaryOp,
+    left: &Expr,
+    right: &Expr,
+) -> Option<(Range<usize>, &'static str)> {
+    let (kind, sign) = match op {
+        BinaryOp::GtEq => (TokenKind::GtEq, "\u{2265}"),
+        BinaryOp::LtEq => (TokenKind::LtEq, "\u{2264}"),
+        _ => return None,
+    };
+
+    // A comment beside the operator can hold a `>=` too, and lexes as one token.
+    let start = left.span.range().end;
+    let token = lexer::lex(&text[start..right.span.range().start])
+        .into_iter()
+        .find(|token| token.kind == kind)?;
+    let at = token.span.range();
+    Some((start + at.start..start + at.end, sign))
 }
 
 /// `text` on one line, each line break and the indentation around it read as
@@ -364,6 +505,11 @@ mod tests {
         chips(text, &parser::parse(text).node)
     }
 
+    /// The label of each chip of `text`.
+    fn labels(text: &str) -> Vec<String> {
+        chips_of(text).into_iter().map(|chip| chip.label).collect()
+    }
+
     /// Each of `chips`, as its kind, its step, its label, the part of `text`
     /// it spans, and its column.
     fn view<'a>(
@@ -479,7 +625,13 @@ mod tests {
             (view(&split_chips, split), view(&whole_chips, whole)),
             (
                 vec![
-                    (ChipKind::Filter, 0, "qty >= 3", "qty >= 3", Some("qty")),
+                    (
+                        ChipKind::Filter,
+                        0,
+                        "qty \u{2265} 3",
+                        "qty >= 3",
+                        Some("qty")
+                    ),
                     (ChipKind::Filter, 0, "(a || b)", "(a || b)", None),
                     (
                         ChipKind::Filter,
@@ -528,9 +680,10 @@ mod tests {
         );
     }
 
-    /// A condition reads as the query writes it, its signs, quotes, and spacing
-    /// kept and a line break read as a space. A comparison tests a column only
-    /// between a path and a literal.
+    /// A condition reads as the query spells it, its quotes and spacing kept and
+    /// a line break read as a space, but for a `>=` and a `<=`, which read as
+    /// their math signs. A comparison tests a column only between a path and a
+    /// literal.
     #[test]
     fn a_filter_chip_reads_the_condition_as_written() {
         let text = "filter a != 1 && b <= 2 && c > 3 && d < 4 && e >= 5 \
@@ -542,10 +695,10 @@ mod tests {
             .collect();
         let expected = [
             ("a != 1", Some("a")),
-            ("b <= 2", Some("b")),
+            ("b \u{2264} 2", Some("b")),
             ("c > 3", Some("c")),
             ("d < 4", Some("d")),
-            ("e >= 5", Some("e")),
+            ("e \u{2265} 5", Some("e")),
             ("region==\"west\"", Some("region")),
             ("starts name \"x\"", None),
             ("a + 1 == 2", None),
@@ -555,6 +708,89 @@ mod tests {
         .map(|(label, column)| (label.to_string(), column.map(str::to_string)));
 
         assert_eq!(read, expected);
+    }
+
+    #[test]
+    fn a_filter_chip_drops_a_lambdas_parameter() {
+        let text = "filter any items (i -> i.qty >= 2) && all tags (t -> t != \"a>=b\") \
+                    && any items (i -> any i.parts (p -> p.n <= i.qty))";
+
+        assert_eq!(
+            labels(text),
+            [
+                "any items (qty \u{2265} 2)",
+                "all tags (t != \"a>=b\")",
+                "any items (any parts (n \u{2264} qty))",
+            ],
+        );
+    }
+
+    /// The last field of a path that holds an index, a descent, or the root would
+    /// not say which values the path reads, so such a path keeps its spelling. A
+    /// function's name is no path of fields.
+    #[test]
+    fn a_filter_chip_reads_a_field_path_by_its_last_field() {
+        let text = "filter customer.tier == \"gold\" && this.qty > 3 && items[0].qty > 1 \
+                    && has **.sku \"lamp\" && $.meta.version == 2 && text.contains \"a\" name \
+                    && any items (i -> i.price.net > 2) && bill.city == ship.city";
+        let chips = chips_of(text);
+        let read: Vec<(&str, &str)> = chips
+            .iter()
+            .map(|chip| (&*chip.label, &text[chip.span.range()]))
+            .collect();
+
+        assert_eq!(
+            read,
+            [
+                ("tier == \"gold\"", "customer.tier == \"gold\""),
+                ("qty > 3", "this.qty > 3"),
+                ("items[0].qty > 1", "items[0].qty > 1"),
+                ("has **.sku \"lamp\"", "has **.sku \"lamp\""),
+                ("$.meta.version == 2", "$.meta.version == 2"),
+                ("text.contains \"a\" name", "text.contains \"a\" name"),
+                ("any items (net > 2)", "any items (i -> i.price.net > 2)"),
+                ("city == city", "bill.city == ship.city"),
+            ],
+        );
+    }
+
+    /// A comment keeps its text, whatever operator it holds, and so does a query
+    /// after `in`.
+    #[test]
+    fn a_filter_chip_shortens_every_part_of_its_condition() {
+        let text = "filter (a.b | text.contains c.d) && !(a.b # <= c.d\n <= c.d) \
+                    && a.b in [-c.d, e.f] && {k.j = a.b} == c.d \
+                    && case [a.b >= 1 => c.d, true => e.f] && f\"a.b {a.b >= 1}\" == c.d \
+                    && a.b in (from c | filter d.e >= 1 | select {d.e})";
+
+        assert_eq!(
+            labels(text),
+            [
+                "(b | text.contains d)",
+                "!(b # <= c.d \u{2264} d)",
+                "b in [-d, f]",
+                "{k.j = b} == d",
+                "case [b \u{2265} 1 => d, true => f]",
+                "f\"a.b {b \u{2265} 1}\" == d",
+                "b in (from c | filter d.e >= 1 | select {d.e})",
+            ],
+        );
+    }
+
+    /// A parameter leaves the paths it starts inside its own lambda and the ones
+    /// nested there, but for a path that has an index after it.
+    #[test]
+    fn a_parameter_leaves_only_the_paths_of_its_lambda() {
+        let text = "filter any a (i -> i.n[0] == i[0] && i.@key == i.**.n && i.* == i[*].n) \
+                    && any a (i -> all i.b[0] (p -> p.n[0] == i.n[0] && `i`.n[0] == p)) == i.n[0]";
+
+        assert_eq!(
+            labels(text),
+            [
+                "any a (n[0] == i[0] && @key == **.n && * == i[*].n)",
+                "any a (all b[0] (n[0] == n[0] && `i`.n[0] == p)) == i.n[0]",
+            ],
+        );
     }
 
     /// A condition has a column when it compares with a value that takes a
@@ -589,8 +825,24 @@ mod tests {
         );
     }
 
+    /// The missing body of a half-typed lambda stands at the next token, which can
+    /// lie past the end of the condition.
+    #[test]
+    fn a_filter_chip_reads_a_half_typed_lambda() {
+        assert_eq!(
+            [
+                "filter any items (i -> ",
+                "filter any items (i -> )",
+                "filter any items (i -> i. # note",
+            ]
+            .map(labels),
+            [["any items ("], ["any items ()"], ["any items (i."]],
+        );
+    }
+
     /// A chip's column has the column's own name however the query spells the
-    /// field, and its label keeps the query's spelling.
+    /// field. A filter's label reads a path of fields by its last field, and a
+    /// sort's keeps the query's spelling.
     #[test]
     fn a_chips_column_has_one_spelling() {
         let text = "filter this.qty > 3 && `qty` > 3 && this.count == 1 | sort {-this.qty}";
@@ -599,9 +851,9 @@ mod tests {
             .map(|chip| (chip.label, chip.column))
             .collect();
         let expected = [
-            ("this.qty > 3", "qty"),
+            ("qty > 3", "qty"),
             ("`qty` > 3", "qty"),
-            ("this.count == 1", "`count`"),
+            ("count == 1", "`count`"),
             ("\u{2193} this.qty", "qty"),
         ]
         .map(|(label, column)| (label.to_string(), Some(column.to_string())));
@@ -738,10 +990,8 @@ mod tests {
         let text = "select {abcdefghijklmnopqrstuvw}\n\
                     select {abcdefghijklmnopqrstuvwx}\n\
                     set {abcdefghijklmnopqrstuvwxyz = 1}";
-        let labels: Vec<String> = chips_of(text).into_iter().map(|chip| chip.label).collect();
-
         assert_eq!(
-            labels,
+            labels(text),
             [
                 "select {abcdefghijklmnopqrstuvw}",
                 "select {abcdefghijklmnopqrstuvw\u{2026}",

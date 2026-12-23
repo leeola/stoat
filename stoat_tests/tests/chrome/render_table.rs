@@ -2911,7 +2911,7 @@ fn a_skip_is_counted_beside_the_rows() {
         (rows(&h, 3).pop(), ink(&h, 54, 2)),
         (
             Some(
-                "  filter  qty >= 3 \u{d7}  chips and the\u{2026} 8 of 10 rows \u{b7} 1 \
+                "  filter  qty \u{2265} 3 \u{d7}  chips and the \u{2026} 8 of 10 rows \u{b7} 1 \
                  skipped: qty is a string \u{2502}  sort   filter   group   join   edit"
                     .to_string()
             ),
