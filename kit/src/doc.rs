@@ -168,6 +168,12 @@ pub enum Form {
     /// A string with no escapes, between `r"` and `"` or with `#`s around
     /// both quotes.
     RawString,
+    /// A string of bytes, such as the RON `b"xy"` or `br"xy"`, read as UTF-8
+    /// with U+FFFD for the bytes that spell no character.
+    Bytes,
+    /// A range of numbers, such as the RON `0..5`, read as the string of its
+    /// text.
+    Range,
     /// A null written `None`, the RON option that holds nothing.
     OptionNone,
     /// The list of a YAML file's documents, the root of a file of more than

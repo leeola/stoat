@@ -1061,7 +1061,7 @@ pub fn number_note(node: &NodeRef) -> Option<&'static str> {
 /// signed types for a negative one. A number with a fraction or an exponent
 /// takes `f32` when an `f32` prints with the same digits, and else `f64`. A
 /// bool and a string take `bool` and `String`, and any other element reads
-/// `_`, an integer past 64 bits among them.
+/// `_`, an integer past 64 bits, a byte string, and a range among them.
 ///
 /// The fields or values of a named struct or variant read no note, since the
 /// note on its name covers them. A node of a document read from any other
@@ -1278,6 +1278,8 @@ fn ron_kind(value: &Value, node: &NodeRef) -> String {
         (Kind::Record, Form::Map) => format!("map \u{b7} {}", grouped_len(node)),
         (Kind::List, Form::Tuple) => format!("({})", element_types(node)),
         (Kind::List, _) => format!("list \u{b7} {}", grouped_len(node)),
+        (_, Form::Bytes) => "bytes".to_string(),
+        (_, Form::Range) => "range".to_string(),
         (Kind::String | Kind::Date, _) => "string".to_string(),
         (Kind::Bool | Kind::Int | Kind::Float | Kind::Decimal, _) => scalar_type(node).to_string(),
         (Kind::Tagged | Kind::Record, _) => String::new(),
@@ -1803,8 +1805,8 @@ fn element_types(tuple: &NodeRef) -> String {
 }
 
 /// The Rust type of `node` as a tuple element, the type of its number, its
-/// bool, or its string, and `_` for any other value, an integer past 64 bits
-/// among them.
+/// bool, or its string, and `_` for any other value, an integer past 64 bits,
+/// a byte string, and a range among them.
 fn scalar_type(node: &NodeRef) -> &'static str {
     match node.scalar() {
         Some(Scalar::Int(value)) => int_type(value),
@@ -1813,7 +1815,7 @@ fn scalar_type(node: &NodeRef) -> &'static str {
             float_type(value::nearest_double(value))
         },
         Some(Scalar::Bool(_)) => "bool",
-        Some(Scalar::Str(_)) => "String",
+        Some(Scalar::Str(_)) if !matches!(node.form(), Form::Bytes | Form::Range) => "String",
         _ => "_",
     }
 }
@@ -2964,7 +2966,8 @@ mod tests {
     fn ron_rows_read_options_units_lists_and_widths() {
         let text = format!(
             "(none: None, unit: (), list: [{}], neg: -1, wide: 300, \
-             real: 0.1234567891, flag: true, tucked: Tucked, plain: (a: 1))",
+             real: 0.1234567891, flag: true, magic: b\"RIFF\", band: 0..5, \
+             tucked: Tucked, plain: (a: 1))",
             ["0"; 1000].join(", "),
         );
         let read: Vec<(String, String)> = ron_tree(&text, &[".list", ".plain"])
@@ -2983,6 +2986,8 @@ mod tests {
                 row("wide", "u16"),
                 row("real", "f64"),
                 row("flag", "bool"),
+                row("magic", "bytes"),
+                row("band", "range"),
                 row("tucked", ""),
                 row("plain", ""),
             ],
@@ -3660,7 +3665,7 @@ mod tests {
         let text = "(named: Panel(a: 1), drop: Drop(1, 2), some: Some((b: 2)), bare: Some, \
                     none: None, list: [1, 2, 3], ints: (255, 256, 65536, 4294967296, -128, \
                     -129, -32769, -2147483649), rest: (0.5, 0.123456789, 5e-1, 2., true, 'c', \
-                    None, 9223372036854775808))";
+                    b\"c\", 0..5, None, 9223372036854775808))";
         let at = |path: &str| ron_node(text, path);
         let payload = |path: &str| at(path).payload().expect("a payload");
         let long = format!("[{}]", vec!["1"; 1000].join(", "));
@@ -3691,7 +3696,7 @@ mod tests {
                 Some("Option::None"),
                 Some("list \u{b7} 3"),
                 Some("tuple (u8, u16, u32, u64, i8, i16, i32, i64)"),
-                Some("tuple (f32, f64, f32, f32, bool, String, _, _)"),
+                Some("tuple (f32, f64, f32, f32, bool, String, _, _, _, _)"),
                 Some("list \u{b7} 1,000"),
                 None,
             ]

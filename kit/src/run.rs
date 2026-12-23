@@ -5942,6 +5942,17 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_set_replaces_each_ron_literal_whole() {
+        assert_eq!(
+            ron_applied(
+                r##"(a: b'x', b: b"x", c: br#"x"y"#, d: b'0'..=b'9', e: inff32)"##,
+                "set {a = 1, b = 2, c = 3, d = 4, e = 5}",
+            ),
+            "(a: 1, b: 2, c: 3, d: 4, e: 5)"
+        );
+    }
+
     /// A path through a value that is no record is a type error that tells
     /// how far the path reached and what it found there.
     #[test]

@@ -7,6 +7,10 @@
 //! text of each key. Each node's [`Form`] keeps which of these spellings the
 //! text uses.
 //!
+//! The Kit has no kind for bytes or for a range. A byte such as `b'a'` reads
+//! as its integer, a byte string such as `b"xy"` as the text that its bytes
+//! spell in UTF-8, and a range such as `0..5` as the string of its own text.
+//!
 //! Every text reads, as a JSON text does. At each error the reader records a
 //! [`Problem`] on the bytes at fault, reads what the text most likely means,
 //! and goes on. A trailing comma is valid RON, so it records only a note.
@@ -42,6 +46,9 @@ const RUN_ENDS: &[u8] = b" \t\r\n,:()[]{}";
 const INT_SUFFIXES: [&str; 10] = [
     "i8", "i16", "i32", "i64", "i128", "u8", "u16", "u32", "u64", "u128",
 ];
+
+/// The length of the escape of one byte, such as `\x41`.
+const BYTE_ESCAPE_LEN: usize = 4;
 
 /// The note on a trailing comma, which RON's grammar takes.
 const TRAILING_COMMA: &str = "trailing comma: allowed in RON";
@@ -208,6 +215,8 @@ impl<'a> Reader<'a> {
                 self.recovered_null(key, at..at)
             },
             Some(b'r') if self.raw_hashes(self.at).is_some() => self.raw_string_value(key),
+            Some(b'b') if self.byte_string_ahead() => self.byte_string_value(key),
+            Some(b'b') if byte_literal(&self.text[self.at..]).is_some() => self.number(key),
             Some(_) if self.identifier_end(self.at) > self.at => self.named(key, depth),
             Some(_) => self.unexpected_value(key),
         }
@@ -239,8 +248,8 @@ impl<'a> Reader<'a> {
     /// A name before `(` is a struct or a variant tagged with the name, whose
     /// payload is a record when a field name comes first inside and else a
     /// tuple, and `Some(` holds its payload itself. A name with no `(` after
-    /// it is `true`, `false`, `None`, `inf`, `NaN`, or a unit variant with no
-    /// payload.
+    /// it is `true`, `false`, `None`, an infinity, a NaN, or a unit variant
+    /// with no payload. An infinity or a NaN can start a range, as in `inf..`.
     fn named(&mut self, key: Option<&str>, depth: usize) -> NodeId {
         let start = self.at;
         let end = self.identifier_end(start);
@@ -264,10 +273,13 @@ impl<'a> Reader<'a> {
             return id;
         }
 
+        if special_float(word).is_some() {
+            return self.number(key);
+        }
+
         self.at = end;
         let kind = match word {
             "true" | "false" => TokenKind::Literal,
-            "inf" | "NaN" => TokenKind::Number,
             _ => TokenKind::TypeName,
         };
         self.builder.token(kind, start..end);
@@ -275,19 +287,16 @@ impl<'a> Reader<'a> {
             "true" => Scalar::Bool(true),
             "false" => Scalar::Bool(false),
             "None" => Scalar::Null,
-            "inf" => Scalar::Float(f64::INFINITY),
-            "NaN" => Scalar::Float(f64::NAN),
             _ => {
                 let id = self.builder.open_tagged(key, start, tag);
                 self.builder.close(end);
                 return id;
             },
         };
+
         let id = self.builder.scalar(key, start..end, literal);
-        match word {
-            "None" => self.builder.set_form(id, Form::OptionNone),
-            "inf" | "NaN" => self.builder.mark_respelled(id),
-            _ => {},
+        if word == "None" {
+            self.builder.set_form(id, Form::OptionNone);
         }
         id
     }
@@ -694,6 +703,17 @@ impl<'a> Reader<'a> {
         id
     }
 
+    /// Reads the byte string at the cursor, `b"xy"` or `br"xy"`, under `key`.
+    fn byte_string_value(&mut self, key: Option<&str>) -> NodeId {
+        let string = match self.raw_hashes(self.at + 1) {
+            Some(_) => self.raw_string(TokenKind::StringQuote, TokenKind::String),
+            None => self.string(b'"', TokenKind::StringQuote, TokenKind::String),
+        };
+        let id = self.add_string(key, string);
+        self.builder.set_form(id, Form::Bytes);
+        id
+    }
+
     /// Adds `string` under `key`, marked recovered when no quote closes it.
     fn add_string(&mut self, key: Option<&str>, string: Quoted<'_>) -> NodeId {
         let id = self
@@ -705,7 +725,8 @@ impl<'a> Reader<'a> {
         id
     }
 
-    /// Reads a string or a char from its opening `quote`, its escapes read.
+    /// Reads a string or a char from its opening `quote`, or a byte string from
+    /// the `b` before it, its escapes read.
     ///
     /// A string may span lines, so one that no quote closes runs to the end of
     /// the text.
@@ -714,8 +735,10 @@ impl<'a> Reader<'a> {
     /// text one of `text_kind`, and each escape an escape token.
     fn string(&mut self, quote: u8, quote_kind: TokenKind, text_kind: TokenKind) -> Quoted<'a> {
         let open = self.at;
-        self.builder.token(quote_kind, open..open + 1);
-        self.at += 1;
+        let bytes = self.peek() == Some(b'b');
+        self.at += 1 + usize::from(bytes);
+        self.builder.token(quote_kind, open..self.at);
+
         let mut unescaped: Option<String> = None;
         let mut piece = self.at;
         let closed = loop {
@@ -726,7 +749,7 @@ impl<'a> Reader<'a> {
                     self.builder.token(text_kind, piece..backslash);
                     let out = unescaped.get_or_insert_with(String::new);
                     out.push_str(&self.text[piece..backslash]);
-                    self.escape(out);
+                    self.escape(out, bytes);
                     self.builder.token(TokenKind::Escape, backslash..self.at);
                     piece = self.at;
                 },
@@ -760,13 +783,14 @@ impl<'a> Reader<'a> {
     /// Reads the raw string at the cursor, whose content is every byte between
     /// its quotes.
     ///
-    /// The `r`, the `#`s, and the quote that open the string record one token
-    /// of `quote_kind`, as do the quote and the `#`s that close it. Its
-    /// content records one token of `text_kind`.
+    /// The `r`, the `b` of a byte string before it, the `#`s, and the quote that
+    /// open the string record one token of `quote_kind`, as do the quote and
+    /// the `#`s that close it. Its content records one token of `text_kind`.
     fn raw_string(&mut self, quote_kind: TokenKind, text_kind: TokenKind) -> Quoted<'a> {
         let open = self.at;
-        let hashes = self.raw_hashes(open).unwrap_or_default();
-        let from = open + hashes + 2;
+        let raw = open + usize::from(self.peek() == Some(b'b'));
+        let hashes = self.raw_hashes(raw).unwrap_or_default();
+        let from = raw + hashes + 2;
         self.builder.token(quote_kind, open..from);
         let (content, closed) = match self.raw_close(from, hashes) {
             Some(close) => {
@@ -806,14 +830,15 @@ impl<'a> Reader<'a> {
         );
     }
 
-    /// Reads the escape at the `\` at the cursor into `out`.
+    /// Reads the escape at the `\` at the cursor into `out`, the text of a
+    /// byte string when `in_bytes`.
     ///
     /// Each escape that RON rejects records a problem and reads as what the
     /// text most likely means. An unknown escape keeps the character after its
     /// `\`, and a `\x` or `\u{...}` that spells no character reads as U+FFFD.
     /// A `\` before a line break reads as nothing, so the line break stays in
     /// the string.
-    fn escape(&mut self, out: &mut String) {
+    fn escape(&mut self, out: &mut String, in_bytes: bool) {
         let backslash = self.at;
         self.at += 1;
         let Some(next) = self.text[self.at..].chars().next() else {
@@ -838,7 +863,7 @@ impl<'a> Reader<'a> {
             'r' => '\r',
             't' => '\t',
             '0' => '\0',
-            'x' => self.byte_escape(backslash),
+            'x' => return self.byte_escapes(backslash, out, in_bytes),
             'u' => self.unicode(backslash),
             other => {
                 let message = format!("string: unknown escape \\{other}");
@@ -849,33 +874,49 @@ impl<'a> Reader<'a> {
         out.push(c);
     }
 
-    /// Reads the two hex digits after `\x` as the byte they spell, with the
-    /// `\x` escapes after it that finish a character's UTF-8 bytes.
+    /// Reads the two hex digits after the `\x` at `backslash` into `out`, with
+    /// all the `\x` escapes that follow it, since several bytes can spell one
+    /// character.
     ///
     /// Bytes that spell no character read as U+FFFD, with a problem on their
-    /// escapes.
-    fn byte_escape(&mut self, backslash: usize) -> char {
-        let mut bytes = Vec::with_capacity(4);
-        while let Some(byte) = self.hex(2) {
+    /// escapes unless a byte string holds them. A `\x` short of its two digits
+    /// reads as U+FFFD with a problem in any string.
+    fn byte_escapes(&mut self, backslash: usize, out: &mut String, in_bytes: bool) {
+        let mut bytes = Vec::new();
+        let mut next = backslash;
+        let cut = loop {
+            let Some(byte) = self.hex(2) else {
+                break true;
+            };
             bytes.push(byte as u8);
-            if let Some(c) = str::from_utf8(&bytes)
-                .ok()
-                .and_then(|text| text.chars().next())
-            {
-                return c;
-            }
-            if bytes.len() == 4 || !self.text[self.at..].starts_with("\\x") {
-                break;
+            next = self.at;
+            if !self.text[next..].starts_with("\\x") {
+                break false;
             }
             self.at += 2;
+        };
+
+        let mut at = backslash;
+        for chunk in bytes.utf8_chunks() {
+            out.push_str(chunk.valid());
+            let bad = at + chunk.valid().len() * BYTE_ESCAPE_LEN;
+            at = bad + chunk.invalid().len() * BYTE_ESCAPE_LEN;
+            if at == bad {
+                continue;
+            }
+            out.push(char::REPLACEMENT_CHARACTER);
+            if !in_bytes {
+                self.bad_byte_escape(bad..at);
+            }
         }
-        self.error(
-            ProblemKind::BadEscape,
-            backslash..self.at,
-            "string: bad \\x escape",
-            None,
-        );
-        char::REPLACEMENT_CHARACTER
+        if cut {
+            out.push(char::REPLACEMENT_CHARACTER);
+            self.bad_byte_escape(next..self.at);
+        }
+    }
+
+    fn bad_byte_escape(&mut self, span: Range<usize>) {
+        self.error(ProblemKind::BadEscape, span, "string: bad \\x escape", None);
     }
 
     /// Reads the braced hex digits after `\u` as a character, or U+FFFD with a
@@ -928,29 +969,26 @@ impl<'a> Reader<'a> {
         Some(code)
     }
 
-    /// Reads the number at the cursor by the rules of [`read`], or the run at
-    /// the cursor as unexpected text where it spells no number.
+    /// Reads the number or the range at the cursor by the rules of [`read`], or
+    /// the run at the cursor as unexpected text where it spells neither.
     ///
-    /// A number whose text is no JSON number, such as `0xFF` or `2u8`, is
+    /// A number whose text is no JSON number, such as `0xFF` or `b'a'`, is
     /// marked respelled.
     fn number(&mut self, key: Option<&str>) -> NodeId {
-        let start = self.at;
-        let len = self.text.as_bytes()[start..]
-            .iter()
-            .take_while(|byte| {
-                byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'+' | b'-' | b'.')
-            })
-            .count();
-        let span = start..start + len;
+        let span = self.at..self.number_end(self.at);
         let run = &self.text[span.clone()];
-        let Some(value) = number_of(run) else {
+        let number = number_of(run);
+        let range = number.is_none() && is_range(run);
+        let Some(value) = number.or(range.then_some(Scalar::Str(run))) else {
             return self.unexpected_value(key);
         };
 
         self.at = span.end;
         self.builder.token(TokenKind::Number, span.clone());
         let id = self.builder.scalar(key, span, value);
-        if !json::is_number(run) {
+        if range {
+            self.builder.set_form(id, Form::Range);
+        } else if !json::is_number(run) {
             self.builder.mark_respelled(id);
         }
         id
@@ -1023,6 +1061,12 @@ impl<'a> Reader<'a> {
         (rest.get(hashes) == Some(&b'"')).then_some(hashes)
     }
 
+    /// Whether a byte string starts with the `b` at the cursor.
+    fn byte_string_ahead(&self) -> bool {
+        let after = self.at + 1;
+        self.byte(after) == Some(b'"') || self.raw_hashes(after).is_some()
+    }
+
     /// The offset of the `"` that closes a raw string with `hashes` `#`s whose
     /// content starts at `from`, or `None` where none closes it.
     fn raw_close(&self, from: usize, hashes: usize) -> Option<usize> {
@@ -1039,9 +1083,10 @@ impl<'a> Reader<'a> {
     }
 
     /// The end of the string, the char, or the raw string that starts at
-    /// `at`, past its closing quote or at the end of the text, or `None`
-    /// where none starts.
+    /// `at`, or after a `b` there, past its closing quote or at the end of the
+    /// text, or `None` where none starts.
     fn literal_end(&self, at: usize) -> Option<usize> {
+        let at = at + usize::from(self.byte(at) == Some(b'b'));
         if let Some(quote @ (b'"' | b'\'')) = self.byte(at) {
             let bytes = self.text.as_bytes();
             let mut end = at + 1;
@@ -1058,6 +1103,22 @@ impl<'a> Reader<'a> {
         let hashes = self.raw_hashes(at)?;
         let close = self.raw_close(at + hashes + 2, hashes);
         Some(close.map_or(self.text.len(), |close| close + 1 + hashes))
+    }
+
+    /// The end of the run at `start` of the letters, the digits, the signs, the
+    /// dots, and the byte literals that numbers and ranges are made of.
+    fn number_end(&self, start: usize) -> usize {
+        let mut end = start;
+        while let Some(byte) = self.byte(end) {
+            end += match byte {
+                b'b' if let Some((_, len)) = byte_literal(&self.text[end..]) => len,
+                b'_' | b'+' | b'-' | b'.' => 1,
+                b'=' if self.text[start..end].ends_with("..") => 1,
+                byte if byte.is_ascii_alphanumeric() => 1,
+                _ => break,
+            };
+        }
+        end
     }
 
     /// The end of the run of text that starts at `start`.
@@ -1192,11 +1253,12 @@ impl<'a> Reader<'a> {
 /// for a text that is no such name.
 ///
 /// A name with a `.`, a `+`, or a `-` in it, or a digit first, takes the `r#` of
-/// a raw name. So does `true`, `false`, `inf`, or `NaN`, which reads as a value
-/// without it.
+/// a raw name. So does `true`, `false`, or an infinity or a NaN such as `inf` or
+/// `NaNf32`, which reads as a value without it.
 pub(crate) fn name(name: &str) -> Option<Cow<'_, str>> {
     let bare = name.starts_with(starts_name) && name.chars().all(in_name);
-    if bare && !matches!(name, "true" | "false" | "inf" | "NaN") {
+    let value = matches!(name, "true" | "false") || special_float(name).is_some();
+    if bare && !value {
         return Some(Cow::Borrowed(name));
     }
 
@@ -1247,25 +1309,22 @@ fn in_raw_name(c: char) -> bool {
 /// The number `run` spells in RON, or `None` where it spells none.
 ///
 /// A sign may lead, and `_`s may separate digits. A hex, octal, or binary
-/// number, and one with an integer suffix such as `u8`, is an integer. A
-/// number with a float suffix such as `f32` is a float, as are `inf` and
-/// `NaN`. The value of every other number follows [`json::number_value`] over
-/// its digits.
+/// number, one with an integer suffix such as `u8`, and a byte such as `b'a'`
+/// is an integer. A number with a float suffix such as `f32` is a float, as
+/// are `inf` and `NaN`. The value of every other number follows
+/// [`json::number_value`] over its digits.
 fn number_of(run: &str) -> Option<Scalar<'static>> {
+    if let Some((byte, len)) = byte_literal(run) {
+        return (len == run.len()).then_some(Scalar::Int(byte.into()));
+    }
+
     let (sign, unsigned) = match run.as_bytes().first() {
         Some(b'-') => ("-", &run[1..]),
         Some(b'+') => ("", &run[1..]),
         _ => ("", run),
     };
-    let special = unsigned
-        .strip_suffix("f32")
-        .or_else(|| unsigned.strip_suffix("f64"))
-        .unwrap_or(unsigned);
-    match special {
-        "inf" if sign.is_empty() => return Some(Scalar::Float(f64::INFINITY)),
-        "inf" => return Some(Scalar::Float(f64::NEG_INFINITY)),
-        "NaN" => return Some(Scalar::Float(f64::NAN)),
-        _ => {},
+    if let Some(float) = special_float(unsigned) {
+        return Some(Scalar::Float(if sign == "-" { -float } else { float }));
     }
 
     for (prefix, radix) in [("0x", 16), ("0o", 8), ("0b", 2)] {
@@ -1296,6 +1355,61 @@ fn number_of(run: &str) -> Option<Scalar<'static>> {
         digits.push_str("e0");
     }
     Some(json::number_value(&digits))
+}
+
+/// Whether `run` is a range of numbers, such as `0..5`, `b'a'..=b'z'`, `..5`, or
+/// `..`.
+fn is_range(run: &str) -> bool {
+    let Some((low, high)) = run.split_once("..") else {
+        return false;
+    };
+    let is_number = |bound: &str| number_of(bound).is_some();
+    let ends = match high.strip_prefix('=') {
+        Some(high) => is_number(high),
+        None => high.is_empty() || is_number(high),
+    };
+    ends && (low.is_empty() || is_number(low))
+}
+
+/// The byte that the byte literal at the start of `text` spells, such as `b'a'`
+/// or `b'\xff'`, with the length of the literal, or `None` where none starts.
+fn byte_literal(text: &str) -> Option<(u8, usize)> {
+    let content = text.strip_prefix("b'")?;
+    let (byte, len) = match content.as_bytes() {
+        [b'\\', b'x', high, low, ..] => {
+            let digit = |byte: u8| char::from(byte).to_digit(16);
+            ((digit(*high)? * 16 + digit(*low)?) as u8, BYTE_ESCAPE_LEN)
+        },
+        [b'\\', escape, ..] => {
+            let byte = match escape {
+                b'\\' | b'"' | b'\'' => *escape,
+                b'n' => b'\n',
+                b'r' => b'\r',
+                b't' => b'\t',
+                b'0' => b'\0',
+                _ => return None,
+            };
+            (byte, 2)
+        },
+        [byte, ..] if byte.is_ascii() => (*byte, 1),
+        _ => return None,
+    };
+    let closed = content[len..].starts_with('\'');
+    closed.then_some((byte, len + 3))
+}
+
+/// The infinity or the NaN that `word` spells, with a float suffix or without
+/// one.
+fn special_float(word: &str) -> Option<f64> {
+    let bare = word
+        .strip_suffix("f32")
+        .or_else(|| word.strip_suffix("f64"))
+        .unwrap_or(word);
+    match bare {
+        "inf" => Some(f64::INFINITY),
+        "NaN" => Some(f64::NAN),
+        _ => None,
+    }
 }
 
 /// Whether `body` is a decimal number of RON with no sign and no suffix,
@@ -1585,7 +1699,8 @@ mod tests {
         );
         assert_eq!(doc.problems(), []);
 
-        let bad = read("[1..5, 0x, 1.5u8, 1e5u8, 1e, 0b2, 1u7, -, 0x_1, 0x1u7, .]");
+        let bad =
+            read("[1..b, 1..=, 0x..5, b'a'5, 0x, 1.5u8, 1e5u8, 1e, 0b2, 1u7, -, 0x_1, 0x1u7, .]");
         let read_as: Vec<_> = bad
             .root()
             .children()
@@ -1594,14 +1709,14 @@ mod tests {
             .collect();
         assert_eq!(
             (kinds(&bad), read_as),
-            (vec![ProblemKind::UnexpectedText; 11], vec![Kind::Null; 11])
+            (vec![ProblemKind::UnexpectedText; 14], vec![Kind::Null; 14])
         );
     }
 
     #[test]
     fn each_spelling_reads_as_its_value() {
         let doc = read(
-            r#"[(), None, true, false, inf, NaN, Tucked, (a: 1), (1, 2), [1], {"k": 1}, Some(1), 'c', r"x", Unit(), (r#type: 1), Some ( 2 ), Name (b: 3), r#Raw, (Tucked, 1), (_a: 1)]"#,
+            r#"[(), None, true, false, inf, NaN, Tucked, (a: 1), (1, 2), [1], {"k": 1}, Some(1), 'c', r"x", Unit(), (r#type: 1), Some ( 2 ), Name (b: 3), r#Raw, (Tucked, 1), (_a: 1), b"y", br"z", b'a', b'\xff', b'\'', inff32, NaNf64, 0..5, -1.5..=2u8, b'a'..=b'z', inf.., ..=3, ..]"#,
         );
         let elements = doc.root().children();
         let values: Vec<_> = elements
@@ -1633,6 +1748,19 @@ mod tests {
             (Kind::Tagged, Form::Plain, "Raw"),
             (Kind::List, Form::Tuple, "[Tucked, 1]"),
             (Kind::Record, Form::Fields, "{_a = 1}"),
+            (Kind::String, Form::Bytes, "y"),
+            (Kind::String, Form::Bytes, "z"),
+            (Kind::Int, Form::Plain, "97"),
+            (Kind::Int, Form::Plain, "255"),
+            (Kind::Int, Form::Plain, "39"),
+            (Kind::Float, Form::Plain, "inf"),
+            (Kind::Float, Form::Plain, "NaN"),
+            (Kind::String, Form::Range, "0..5"),
+            (Kind::String, Form::Range, "-1.5..=2u8"),
+            (Kind::String, Form::Range, "b'a'..=b'z'"),
+            (Kind::String, Form::Range, "inf.."),
+            (Kind::String, Form::Range, "..=3"),
+            (Kind::String, Form::Range, ".."),
         ]
         .map(|(kind, form, shown)| (kind, form, shown.to_string()));
         assert_eq!(values, expected);
@@ -1642,7 +1770,25 @@ mod tests {
             .filter(|node| node.respelled())
             .map(NodeRef::text)
             .collect();
-        assert_eq!((respelled, problems(&doc)), (vec!["inf", "NaN"], vec![]));
+        assert_eq!(
+            (respelled, problems(&doc)),
+            (
+                vec![
+                    "inf", "NaN", "b'a'", "b'\\xff'", "b'\\''", "inff32", "NaNf64"
+                ],
+                vec![]
+            )
+        );
+
+        let no_byte = ["b'ab'", "b'\u{e9}'", "b'\\q'", "b'\\x4'", "b'\\x+4'"].map(|text| {
+            let doc = read(text);
+            (doc.root().kind(), doc.problems().len())
+        });
+        assert_eq!(
+            no_byte,
+            [(Kind::Tagged, 1); 5],
+            "quotes around no single byte should be a problem"
+        );
     }
 
     #[test]
@@ -1652,6 +1798,7 @@ mod tests {
             "_a1",
             "gr\u{f6}\u{df}e",
             "true",
+            "inff32",
             "line-height",
             "2x",
         ];
@@ -1663,6 +1810,7 @@ mod tests {
                 "_a1",
                 "gr\u{f6}\u{df}e",
                 "r#true",
+                "r#inff32",
                 "r#line-height",
                 "r#2x"
             ]
@@ -1701,8 +1849,8 @@ mod tests {
     fn strings_read_their_escapes() {
         let doc = read(
             r###"["a\\b\"c\'d\ne\rf\tg\0h\x41\u{e9}\xC3\xA9", 'x', '\'', "two
-lines", r"a\n", r##"say "#hi"##, "\q\u{110000}\xFF\u{}\u{0000041}", "x\
-y"]"###,
+lines", r"a\n", r##"say "#hi"##, "\q\u{110000}\xC3\xA9\xE2\x82\x41\x4\u{}\u{0000041}", "x\
+y", b"\n\xC3\xA9\xFF\xFEA\xE2\x82", br#"\x41""#, b"\xFF\xg"]"###,
         );
         let elements = doc.root().children();
         let strings: Vec<_> = elements.iter().map(NodeRef::scalar).collect();
@@ -1715,8 +1863,11 @@ y"]"###,
                 "two\nlines",
                 "a\\n",
                 "say \"#hi",
-                "q\u{fffd}\u{fffd}\u{fffd}}\u{fffd}1}",
+                "q\u{fffd}\u{e9}\u{fffd}A\u{fffd}\u{fffd}}\u{fffd}1}",
                 "x\ny",
+                "\n\u{e9}\u{fffd}\u{fffd}A\u{fffd}",
+                "\\x41\"",
+                "\u{fffd}\u{fffd}g",
             ]
             .map(|text| Some(Scalar::Str(text)))
         );
@@ -1741,7 +1892,12 @@ y"]"###,
                     "\\u{110000}",
                     "string: bad \\u escape"
                 ),
-                (ProblemKind::BadEscape, "\\xFF", "string: bad \\x escape"),
+                (
+                    ProblemKind::BadEscape,
+                    "\\xE2\\x82",
+                    "string: bad \\x escape"
+                ),
+                (ProblemKind::BadEscape, "\\x4", "string: bad \\x escape"),
                 (ProblemKind::BadEscape, "\\u{", "string: bad \\u escape"),
                 (
                     ProblemKind::BadEscape,
@@ -1753,6 +1909,7 @@ y"]"###,
                     "\\",
                     "string: \\ before a line break"
                 ),
+                (ProblemKind::BadEscape, "\\x", "string: bad \\x escape"),
             ]
         );
     }
@@ -1931,6 +2088,23 @@ y"]"###,
                 comma,
             )],
             &["$[0]"],
+        );
+        check(
+            "[[1 b\"x y\"]]",
+            &[(
+                ProblemKind::MissingComma,
+                "missing comma before b\"x y\"",
+                comma,
+            )],
+            &["$[0]"],
+        );
+        check(
+            "[[1=2]]",
+            &[
+                (ProblemKind::MissingComma, "missing comma before =2", comma),
+                (ProblemKind::UnexpectedText, "unexpected text", None),
+            ],
+            &["$[0]", "$[0][1]"],
         );
         check(
             "[[1 abcdefghijklmnopqrstuvwxyz]]",
@@ -2135,6 +2309,7 @@ y"]"###,
     fn each_run_reads_as_a_token_of_its_kind() {
         let docs = [
             r##"[Some(r#Raw), None, true, inf, 2u8, ( /* c */ ), "a\tb", r#"q"#]"##,
+            r##"[b"a\xff\xfe", br#"q"#, b' ', 0..=b'z', inff32]"##,
             r#"{"k": 1, r"c": 2, Island: 3, (1, 2): 4,}"#,
             "#![a]\n// x\r\n(a: 1 :, @, ]) tail \n",
             "[r#\"ab",
@@ -2175,6 +2350,24 @@ y"]"###,
                         (TokenKind::StringQuote, "r#\""),
                         (TokenKind::String, "q"),
                         (TokenKind::StringQuote, "\"#"),
+                        (TokenKind::Punct, "]"),
+                    ],
+                    vec![
+                        (TokenKind::Punct, "["),
+                        (TokenKind::StringQuote, "b\""),
+                        (TokenKind::String, "a"),
+                        (TokenKind::Escape, "\\xff\\xfe"),
+                        (TokenKind::StringQuote, "\""),
+                        (TokenKind::Punct, ","),
+                        (TokenKind::StringQuote, "br#\""),
+                        (TokenKind::String, "q"),
+                        (TokenKind::StringQuote, "\"#"),
+                        (TokenKind::Punct, ","),
+                        (TokenKind::Number, "b' '"),
+                        (TokenKind::Punct, ","),
+                        (TokenKind::Number, "0..=b'z'"),
+                        (TokenKind::Punct, ","),
+                        (TokenKind::Number, "inff32"),
                         (TokenKind::Punct, "]"),
                     ],
                     vec![
