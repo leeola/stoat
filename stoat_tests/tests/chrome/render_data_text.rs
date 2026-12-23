@@ -2812,7 +2812,7 @@ fn a_hosted_chip_gives_way_to_the_count_of_kept_records() {
 /// shows the result as a table, in the hint color.
 ///
 /// The harness draws type at a full cell, 9 px a char, so the group's chip
-/// label runs from 16 px and its mark stands at 229 px.
+/// label runs from 16 px and its mark stands at 130 px.
 #[test]
 fn a_grouped_result_says_it_has_no_source_records() {
     let h = hosted_in_pixels("group {status} (take 1)");
@@ -2831,8 +2831,8 @@ fn a_grouped_result_says_it_has_no_source_records() {
         (at, text.to_string(), color)
     });
     let chip = [
-        (col(16), "group {status} (take 1)".to_string(), STEP_CHIP[1]),
-        (col(229), "\u{d7}".to_string(), MUTED),
+        (col(16), "group status".to_string(), STEP_CHIP[1]),
+        (col(130), "\u{d7}".to_string(), MUTED),
     ];
 
     assert_eq!(row_words(&h, 31), [&chip[..], &unsourced[..]].concat());

@@ -10,7 +10,8 @@ use crate::{
     shape,
     span::Span,
     syntax::ast::{
-        BinaryOp, Expr, ExprKind, Item, Path, Query, SegmentKind, Step, StepKind, Target, UnaryOp,
+        BinaryOp, Expr, ExprKind, Item, Path, Query, SegmentKind, Step, StepKind, Target, Tuple,
+        UnaryOp,
     },
 };
 
@@ -74,6 +75,9 @@ pub struct Chip {
 /// chip per key. Every other step gives one chip, and a step that does not
 /// parse gives none.
 ///
+/// The chip of a `group` reads its keys and the folds of its `aggregate`, such
+/// as `group tier · count, sum`, since the step's own text rarely fits a chip.
+///
 /// `text` is the text `query` was parsed from, which a filter's chip reads
 /// its condition from as written.
 pub fn chips(text: &str, query: &Query) -> Vec<Chip> {
@@ -95,12 +99,15 @@ pub fn chips(text: &str, query: &Query) -> Vec<Chip> {
             StepKind::Into(target) => {
                 chips.push(whole(step, index, ChipKind::Sink, into_label(target)))
             },
+            StepKind::Group { by, pipeline } => {
+                let label = cut(group_label(by, pipeline));
+                chips.push(whole(step, index, ChipKind::Step, label))
+            },
             StepKind::Select(_)
             | StepKind::Exclude(_)
             | StepKind::Derive(_)
             | StepKind::Take(_)
             | StepKind::Distinct(_)
-            | StepKind::Group { .. }
             | StepKind::Aggregate(_)
             | StepKind::Join { .. } => {
                 chips.push(whole(step, index, ChipKind::Step, cut(step.to_string())))
@@ -240,6 +247,56 @@ fn whole(step: &Step, index: usize, kind: ChipKind, label: String) -> Chip {
     }
 }
 
+/// The label of a `group` that runs `pipeline` over each group of records that
+/// agree on `by`.
+///
+/// It reads the name of each key, then each function that an `aggregate` of the
+/// pipeline calls, once however many fields call it.
+fn group_label(by: &Tuple, pipeline: &Query) -> String {
+    let keys: Vec<String> = by.items.iter().map(key_name).collect();
+
+    let mut folds: Vec<String> = Vec::new();
+    for step in &pipeline.steps {
+        let StepKind::Aggregate(tuple) = &step.kind else {
+            continue;
+        };
+        for item in &tuple.items {
+            if let ExprKind::Call { func, .. } = &item.value.kind {
+                let fold = func.to_string();
+                if !folds.contains(&fold) {
+                    folds.push(fold);
+                }
+            }
+        }
+    }
+
+    let mut label = "group".to_string();
+    for (lead, names) in [(" ", keys), (" \u{b7} ", folds)] {
+        if !names.is_empty() {
+            label.push_str(lead);
+            label.push_str(&names.join(", "));
+        }
+    }
+    label
+}
+
+/// The name of the key `item` of a `group` as the query spells it, which is its
+/// alias, or the last field of the path it reads.
+///
+/// A key with neither, such as `items[0]`, reads as its whole value.
+fn key_name(item: &Item) -> String {
+    if let Some(alias) = &item.name {
+        return alias.to_string();
+    }
+    if let ExprKind::Path(path) = &item.value.kind
+        && let Some(last) = path.segments.last()
+        && let SegmentKind::Field(ident) = &last.kind
+    {
+        return ident.to_string();
+    }
+    item.value.to_string()
+}
+
 /// The label of an `into` that writes to `target`, which reads a file's path
 /// without the quotes the query holds it in.
 fn into_label(target: &Target) -> String {
@@ -353,7 +410,7 @@ mod tests {
                 (
                     ChipKind::Step,
                     1,
-                    "group {r.name, r.team} (aggrega\u{2026}",
+                    "group name, team \u{b7} sum, count",
                     "group {r.name, r.team} (\n\
                      aggregate {revenue = sum s.revenue, orders = count this}\n\
                      )",
@@ -632,6 +689,46 @@ mod tests {
                 (ChipKind::Sink, "into orders-gold.json", false),
             ],
         );
+    }
+
+    /// A key reads its alias or the last field of its path, each with the
+    /// backticks the query writes, and any other key reads whole. A function that
+    /// two fields call reads once, whichever `aggregate` calls it, and a group of
+    /// all records reads no key.
+    #[test]
+    fn a_group_chip_reads_its_keys_then_its_folds() {
+        let cases = [
+            (
+                "group {customer.tier} (aggregate {orders = count this, revenue = sum total})",
+                "group tier \u{b7} count, sum",
+            ),
+            (
+                "group {t = customer.tier, status} \
+                 (aggregate {n = count this, m = count this, s = sum total})",
+                "group t, status \u{b7} count, sum",
+            ),
+            ("group {status} (take 1)", "group status"),
+            ("group {items[0]} (take 1)", "group items[0]"),
+            (
+                "group {a.`b c`} (filter d | aggregate {n = sum e, one = 1} | aggregate {m = max n})",
+                "group `b c` \u{b7} sum, max",
+            ),
+            (
+                "group {} (aggregate {n = count this})",
+                "group \u{b7} count",
+            ),
+            (
+                "group {alpha, bravo, charlie, delta} (aggregate {n = count this})",
+                "group alpha, bravo, charlie, de\u{2026}",
+            ),
+        ];
+        let labels: Vec<String> = cases
+            .iter()
+            .flat_map(|(text, _)| chips_of(text))
+            .map(|chip| chip.label)
+            .collect();
+
+        assert_eq!(labels, cases.map(|(_, label)| label));
     }
 
     /// A label of 32 characters stays whole, and a longer one keeps 31 and an
