@@ -63,7 +63,7 @@ use std::{
 };
 use stoat_config::DataOpen;
 use stoat_kit::{
-    chip::{self, Chip, ChipKind},
+    chip::{self, Chip, ChipKind, Layout},
     diag::{Code, Diagnostic, Severity},
     doc::{
         Doc, DocError, Format, NodeId, NodeRef,
@@ -1647,9 +1647,9 @@ pub struct TableState {
     wanted: Option<(u64, u64)>,
     /// The timer a change waits out before its run starts.
     debounce: Pending<()>,
-    /// The query buffer version that the query's colors and [`Self::chips`] were
-    /// read from.
-    query_read: Option<u64>,
+    /// The query buffer version and the chip layout that the query's colors and
+    /// [`Self::chips`] were read at.
+    query_read: Option<(u64, Layout)>,
     pending: Option<PendingRun>,
     /// The write of the query's `into` that [`write::apply`] started, until
     /// its end lands.
@@ -2875,9 +2875,20 @@ impl TableState {
         })
     }
 
-    /// Reads the `query` buffer's text once its version moved since the last
-    /// read, coloring it by Kit's classes and listing its chips, and answers
-    /// whether it read.
+    /// How the table shows its result, which its select chips count by.
+    ///
+    /// A parked table hosts its query over the file's text, which shows a
+    /// record's fields as the tree does.
+    fn chip_layout(&self) -> Layout {
+        match !self.parked && self.layout == TableLayout::Grid {
+            true => Layout::Table,
+            false => Layout::Text,
+        }
+    }
+
+    /// Reads the `query` buffer's text once its version or the layout that its
+    /// chips count by moved since the last read, coloring it by Kit's classes
+    /// and listing its chips, and answers whether it read.
     ///
     /// The query buffer has no language, so the parse pipeline leaves its token
     /// channel to the table. The read runs ahead of the debounce, so the colors
@@ -2888,12 +2899,13 @@ impl TableState {
         editors: &mut SlotMap<EditorId, EditorState>,
         styles: &SyntaxStyles,
     ) -> bool {
+        let layout = self.chip_layout();
         let Some(query) = query else {
             return false;
         };
         let (version, text, colors) = {
             let query = query.read().expect("buffer poisoned");
-            if self.query_read == Some(query.version()) {
+            if self.query_read == Some((query.version(), layout)) {
                 return false;
             }
             let colors = kit_syntax::channel(&query.snapshot, styles);
@@ -2906,7 +2918,7 @@ impl TableState {
         editor
             .display_map
             .set_semantic_token_channel(self.query_buffer, colors, true);
-        let chips = chip::chips(&text, &parser::parse(&text).node);
+        let chips = chip::chips(&text, &parser::parse(&text).node, layout);
         let remarked = self.result.columns.iter().any(|column| {
             header_marks(&self.chips, &column.name) != header_marks(&chips, &column.name)
         });
@@ -2914,7 +2926,7 @@ impl TableState {
         if remarked {
             self.fit_widths();
         }
-        self.query_read = Some(version);
+        self.query_read = Some((version, layout));
         true
     }
 
@@ -5859,7 +5871,7 @@ mod tests {
         time::{Duration, Instant, UNIX_EPOCH},
     };
     use stoat_kit::{
-        chip,
+        chip::{self, Layout},
         diag::{Code, Diagnostic},
         doc::Doc,
         edit::TextEdit,
@@ -7993,7 +8005,7 @@ mod tests {
         let rows = csv_rows(SALES);
         let columns = shape::columns(&rows);
         let text = "filter qty > 1 && qty < 9\nsort {-qty, order_id}";
-        let chips = chip::chips(text, &parser::parse(text).node);
+        let chips = chip::chips(text, &parser::parse(text).node, Layout::Text);
         let marks: Vec<_> = columns
             .iter()
             .map(|column| header_marks(&chips, &column.name))
@@ -8028,7 +8040,7 @@ mod tests {
     fn a_chip_on_a_path_marks_the_column_it_runs_through() {
         let text = "filter customer.tier == \"gold\" | sort {-meta.total} \
                     | filter customer_id == 1 && `text`.lower == \"a\" && `a.b` == 1";
-        let chips = chip::chips(text, &parser::parse(text).node);
+        let chips = chip::chips(text, &parser::parse(text).node, Layout::Text);
         let marks = |filtered, sorted| HeaderMarks { filtered, sorted };
 
         assert_eq!(

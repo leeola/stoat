@@ -2462,8 +2462,8 @@ fn the_query_rows_sit_between_the_label_and_the_strip() {
                 "",
                 "   1  take 2",
                 with_corner("   2  select {qty}", RAW_CORNER, 120).as_str(),
-                "   take 2 \u{d7}   select {qty} \u{d7}  chips and the column menu write into \
-                 th\u{2026} 10 rows \u{2502}  sort   filter   group   join   edit",
+                "   take 2 \u{d7}   1 column \u{d7}  chips and the column menu write into the \
+                 qu\u{2026} 10 rows \u{2502}  sort   filter   group   join   edit",
                 "      order_id int  date date   region string  product string  qty int  \
                  revenue decimal  rep string",
             ]

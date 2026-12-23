@@ -1059,7 +1059,7 @@ mod tests {
     };
     use std::{ops::Range, sync::Arc};
     use stoat_kit::{
-        chip,
+        chip::{self, Layout},
         doc::{
             Doc,
             json::{self, Dialect},
@@ -1196,7 +1196,7 @@ mod tests {
     fn layer(text: &str, query: &str, records: &[usize]) -> Layer {
         let doc = read(text);
         let shape = shape(&rows(&doc, records), &doc, true, 200).expect("a shape");
-        let chips = chip::chips(query, &parser::parse(query).node);
+        let chips = chip::chips(query, &parser::parse(query).node, Layout::Text);
         let facts = QueryFacts {
             filtered: true,
             sorted: true,

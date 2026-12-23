@@ -78,6 +78,16 @@ pub struct Chip {
     pub closable: bool,
 }
 
+/// How the result under a query's chips shows its records, which a select chip
+/// counts by.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Layout {
+    /// Records shown as text or as a tree, whose parts are fields.
+    Text,
+    /// Rows of a grid, whose parts are columns.
+    Table,
+}
+
 /// The chips of `query`'s steps, in step order.
 ///
 /// A `filter` gives a chip per operand of its top-level `&&`, where a
@@ -87,10 +97,14 @@ pub struct Chip {
 ///
 /// The chip of a `group` reads its keys and the folds of its `aggregate`, such
 /// as `group tier · count, sum`, since the step's own text rarely fits a chip.
+/// For the same reason the chip of a `select` counts the step's items, as fields
+/// or as columns by `layout`, and reads `3 fields` or `3 columns`. The chip of an
+/// exclusion such as `select !{meta, coupon}` counts what the step leaves out,
+/// and reads `all but 2` under both layouts.
 ///
 /// `text` is the text `query` was parsed from, which a filter's chip reads
 /// its condition from.
-pub fn chips(text: &str, query: &Query) -> Vec<Chip> {
+pub fn chips(text: &str, query: &Query, layout: Layout) -> Vec<Chip> {
     let mut chips = Vec::new();
     for (index, step) in query.steps.iter().enumerate() {
         match &step.kind {
@@ -113,9 +127,15 @@ pub fn chips(text: &str, query: &Query) -> Vec<Chip> {
                 let label = cut(group_label(by, pipeline));
                 chips.push(whole(step, index, ChipKind::Step, label))
             },
-            StepKind::Select(_)
-            | StepKind::Exclude(_)
-            | StepKind::Derive(_)
+            StepKind::Select(tuple) => {
+                let label = select_label(tuple, layout);
+                chips.push(whole(step, index, ChipKind::Step, label))
+            },
+            StepKind::Exclude(tuple) => {
+                let label = format!("all but {}", tuple.items.len());
+                chips.push(whole(step, index, ChipKind::Step, label))
+            },
+            StepKind::Derive(_)
             | StepKind::Take(_)
             | StepKind::Distinct(_)
             | StepKind::Aggregate(_)
@@ -421,6 +441,19 @@ fn group_label(by: &Tuple, pipeline: &Query) -> String {
     label
 }
 
+/// The label of a `select` of `tuple`, which counts the fields or the columns
+/// that `layout` shows its items in.
+fn select_label(tuple: &Tuple, layout: Layout) -> String {
+    let noun = match layout {
+        Layout::Text => "field",
+        Layout::Table => "column",
+    };
+    match tuple.items.len() {
+        1 => format!("1 {noun}"),
+        count => format!("{count} {noun}s"),
+    }
+}
+
 /// The name of the key `item` of a `group` as the query spells it, which is its
 /// alias, or the last field of the path it reads.
 ///
@@ -497,17 +530,29 @@ fn is_named(path: &Path, name: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use crate::{
-        chip::{Chip, ChipKind, chips},
+        chip::{Chip, ChipKind, Layout, chips},
         syntax::parser,
     };
 
     fn chips_of(text: &str) -> Vec<Chip> {
-        chips(text, &parser::parse(text).node)
+        chips(text, &parser::parse(text).node, Layout::Text)
     }
 
     /// The label of each chip of `text`.
     fn labels(text: &str) -> Vec<String> {
         chips_of(text).into_iter().map(|chip| chip.label).collect()
+    }
+
+    /// The label of each chip of `text`, first over a text or a tree and then
+    /// over a grid.
+    fn labels_by_layout(text: &str) -> [Vec<String>; 2] {
+        let query = parser::parse(text).node;
+        [Layout::Text, Layout::Table].map(|layout| {
+            chips(text, &query, layout)
+                .into_iter()
+                .map(|chip| chip.label)
+                .collect()
+        })
     }
 
     /// Each of `chips`, as its kind, its step, its label, the part of `text`
@@ -565,7 +610,7 @@ mod tests {
                 (
                     ChipKind::Step,
                     2,
-                    "select !{name, orders}",
+                    "all but 2",
                     "select !{name, orders}",
                     None
                 ),
@@ -987,16 +1032,32 @@ mod tests {
     /// ellipsis.
     #[test]
     fn a_long_step_is_cut() {
-        let text = "select {abcdefghijklmnopqrstuvw}\n\
-                    select {abcdefghijklmnopqrstuvwx}\n\
+        let text = "derive {abcdefghijklmnopqrstuvw}\n\
+                    derive {abcdefghijklmnopqrstuvwx}\n\
                     set {abcdefghijklmnopqrstuvwxyz = 1}";
         assert_eq!(
             labels(text),
             [
-                "select {abcdefghijklmnopqrstuvw}",
-                "select {abcdefghijklmnopqrstuvw\u{2026}",
+                "derive {abcdefghijklmnopqrstuvw}",
+                "derive {abcdefghijklmnopqrstuvw\u{2026}",
                 "set {abcdefghijklmnopqrstuvwxyz\u{2026}",
             ],
+        );
+    }
+
+    #[test]
+    fn a_select_chip_counts_fields_or_columns() {
+        assert_eq!(
+            labels_by_layout("select {order_id, total, customer.name}\nselect {qty}"),
+            [["3 fields", "1 field"], ["3 columns", "1 column"]],
+        );
+    }
+
+    #[test]
+    fn an_exclusion_reads_all_but() {
+        assert_eq!(
+            labels_by_layout("select !{meta, coupon}"),
+            [["all but 2"], ["all but 2"]],
         );
     }
 

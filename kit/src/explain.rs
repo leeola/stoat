@@ -72,7 +72,7 @@ pub fn explain(plan: &Plan, record: &NodeRef) -> Vec<ClauseResult> {
 mod tests {
     use super::{ClauseResult, explain};
     use crate::{
-        chip,
+        chip::{self, Layout},
         doc::json::{self, Dialect},
         eval::Truth,
         fixtures::{ORDERS, OneDoc},
@@ -131,7 +131,7 @@ mod tests {
             .iter()
             .map(|result| result.clause)
             .collect();
-        let chips: Vec<Span> = chip::chips(text, &parser::parse(text).node)
+        let chips: Vec<Span> = chip::chips(text, &parser::parse(text).node, Layout::Text)
             .iter()
             .map(|chip| chip.span)
             .collect();

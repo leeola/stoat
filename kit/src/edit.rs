@@ -460,7 +460,7 @@ mod tests {
         toggle_sort,
     };
     use crate::{
-        chip::chips,
+        chip::{Layout, chips},
         diag::Code,
         doc::{
             csv::{self, CsvOptions},
@@ -818,7 +818,7 @@ mod tests {
         let text = "filter a && b";
         let query = parser::parse(text).node;
         let other_text = "filter c && d && e\nsort f";
-        let other = chips(other_text, &parser::parse(other_text).node);
+        let other = chips(other_text, &parser::parse(other_text).node, Layout::Text);
         let nothing = TextEdit {
             range: 0..0,
             text: String::new(),
@@ -860,7 +860,7 @@ mod tests {
     /// `text` with its chip at `index` removed.
     fn removed(text: &str, index: usize) -> String {
         let query = parser::parse(text).node;
-        let chip = &chips(text, &query)[index];
+        let chip = &chips(text, &query, Layout::Text)[index];
         apply(text, &remove_chip(text, &query, chip))
     }
 }

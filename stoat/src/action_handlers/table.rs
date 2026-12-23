@@ -13,7 +13,7 @@ use crate::{
     input_view::{InputView, SubmitTarget},
     kit::{
         check,
-        chip::{self, ChipKind},
+        chip::{self, ChipKind, Layout},
         diag::Severity,
         doc::csv,
         edit::{self, TextEdit},
@@ -685,7 +685,7 @@ pub(super) fn filter(stoat: &mut Stoat, negate: bool) -> UpdateEffect {
 /// from its query, or set a status that says the column has none.
 pub(super) fn remove_chip(stoat: &mut Stoat) -> UpdateEffect {
     write_at_cursor(stoat, |text, query, column, _| {
-        let chips = chip::chips(text, query);
+        let chips = chip::chips(text, query, Layout::Text);
         let last = chips
             .iter()
             .rev()
@@ -702,7 +702,7 @@ pub(super) fn remove_chip(stoat: &mut Stoat) -> UpdateEffect {
 /// them sets a status and writes nothing.
 pub(crate) fn remove_chip_at(stoat: &mut Stoat, index: usize) -> UpdateEffect {
     write_query(stoat, |text, query| {
-        let chips = chip::chips(text, query);
+        let chips = chip::chips(text, query, Layout::Text);
         let chip = chips.get(index).ok_or("no chip there")?;
         Ok(edit::remove_chip(text, query, chip))
     })
@@ -1151,7 +1151,7 @@ pub(super) fn discard_writes(stoat: &mut Stoat) -> UpdateEffect {
 /// the `set` that a preview of its writes comes from.
 fn drop_set(stoat: &mut Stoat) -> UpdateEffect {
     write_query(stoat, |text, query| {
-        let chips = chip::chips(text, query);
+        let chips = chip::chips(text, query, Layout::Text);
         let set = chips
             .iter()
             .rev()

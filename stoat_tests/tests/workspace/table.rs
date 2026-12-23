@@ -1228,6 +1228,33 @@ fn query_facts_count_rows_and_records() {
     );
 }
 
+/// The chip of a `select` counts fields over the file's text and over the tree
+/// of its records, and columns while the grid shows them, with no edit of the
+/// query between.
+#[test]
+fn a_select_chip_counts_fields_until_the_grid_shows() {
+    let labels = |table: &TableState| -> Vec<String> {
+        table.chips.iter().map(|chip| chip.label.clone()).collect()
+    };
+    let (mut h, editor, _) = hosted_query("select {order_id, total}");
+    h.settle();
+    let hosted = labels(hosted_table(&h, editor));
+
+    let [tree, grid] = [(); 2].map(|()| {
+        h.type_keys("space T c");
+        h.settle();
+        labels(focused_table(&h))
+    });
+    h.type_keys("space T c");
+    h.settle();
+    let text = labels(hosted_table(&h, editor));
+
+    assert_eq!(
+        [hosted, tree, grid, text],
+        [["2 fields"], ["2 fields"], ["2 columns"], ["2 fields"]],
+    );
+}
+
 /// A run that is out over an edit of the file keeps the facts of the run
 /// before, and its own replace them once it lands.
 ///
