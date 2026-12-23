@@ -237,8 +237,9 @@ pub fn spell(value: &Value, format: Format, bracketed: bool) -> String {
 ///
 /// A field the record lacks goes in as a new key of the record its path
 /// reaches, in the style of that record's last entry, with a new record for
-/// each later key of the path. The new keys of one record make one write. A
-/// path through a value that is no record is `E-type`.
+/// each later key of the path. A RON struct takes the key in its parentheses, also
+/// when it has a name or stands in a `Some`. The new keys of one record make one
+/// write. A path through a value that is no record is `E-type`.
 ///
 /// A mapping lacks a key that a YAML merge key brings in, so the key goes in too
 /// and overrides the merged entry. It does not where that entry holds the value
@@ -843,12 +844,21 @@ fn merging(node: &NodeRef) -> Option<NodeRef> {
 
 /// The node `path` reaches from `origin`, or else the last node it reaches
 /// and the index of the key that node lacks.
+///
+/// A tagged node that holds a record, as the RON struct `Theme(a: 1)` does, answers
+/// the record inside all its tags, since that is what a new key goes into.
 fn reach(origin: &NodeRef, path: &[Arc<str>]) -> Result<NodeRef, (NodeRef, usize)> {
     path.iter()
         .enumerate()
         .try_fold(origin.clone(), |node, (index, key)| {
-            node.child(key).ok_or((node, index))
+            node.child(key)
+                .ok_or_else(|| (held(&node, Kind::Record).unwrap_or(node), index))
         })
+}
+
+/// The value of `kind` that `node` is or holds under its tags.
+fn held(node: &NodeRef, kind: Kind) -> Option<NodeRef> {
+    iter::successors(Some(node.clone()), NodeRef::payload).find(|held| held.kind() == kind)
 }
 
 /// `value` inside a record for each of `keys`, the first key outermost.

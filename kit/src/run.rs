@@ -5617,6 +5617,37 @@ mod tests {
         );
     }
 
+    /// A struct's name stands before its fields, as does each tag around the struct,
+    /// so a new field goes inside them all. A tuple has no field to add one beside.
+    #[test]
+    fn a_set_adds_a_field_to_a_named_ron_struct() {
+        let doc = |text: &str| ron::read("t.ron", Arc::from(text));
+        let written = |text: &str, query: &str| {
+            let (_, summary) = ran(query, doc(text));
+            applied(text, &summary.write.expect("the set writes"))
+        };
+        let halves = "flatten q\nset many:true {p.b = q}";
+        let tuple = "set {p.b = 2}";
+
+        assert_eq!(
+            [
+                written("Theme(a: 1)", "set {b = 2, a = 3}"),
+                written("(p: Some(Panel(a: 1)))", "set {p.b = 2}"),
+            ],
+            ["Theme(a: 3,b: 2)", "(p: Some(Panel(a: 1,b: 2)))"]
+        );
+        assert_eq!(
+            [
+                refused(halves, doc("(p: P(a: 1), q: [1, 2])")).message,
+                refused(tuple, doc("(p: Drop(1, 2))")).message,
+            ],
+            [
+                "two different writes hit $.p.b",
+                "`p` holds a tagged, which has no field `b`",
+            ]
+        );
+    }
+
     /// A path through a value that is no record is a type error that tells
     /// how far the path reached and what it found there.
     #[test]
