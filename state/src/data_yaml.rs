@@ -1802,6 +1802,29 @@ x: 1
         );
     }
 
+    /// Documents of unlike keys, of unlike types under one key, and of unlike kinds
+    /// raise no schema note. A list inside a document still does.
+    #[test]
+    fn a_stream_s_documents_are_not_held_against_each_other() {
+        let notes = |text| -> Vec<(String, String)> {
+            let doc = doc(text);
+            shape::doc_notes(&doc)
+                .into_iter()
+                .filter_map(|note| Some((doc.get(note.node)?.path(), note.text)))
+                .collect()
+        };
+        let mixed = ("$[0].a".to_string(), "mixed types".to_string());
+
+        assert_eq!(
+            [
+                "a: 1\nc: x\n---\nc: 3\n---\n- 4\n",
+                "a: [1, x]\n---\nb: 1\n"
+            ]
+            .map(notes),
+            [vec![], vec![mixed]],
+        );
+    }
+
     /// A stream's documents are its table's rows, one per document, with a
     /// column per key path any document holds and no cell where a document
     /// lacks the key.

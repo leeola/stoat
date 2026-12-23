@@ -1097,11 +1097,20 @@ pub fn type_note(node: &NodeRef) -> Option<String> {
 /// `mixed types`, and an integer above 2^53 takes its [`number_note`]. A
 /// node's cell note comes before its other note.
 ///
+/// The documents of a YAML stream can each hold something else, such as the
+/// manifests of a deployment. So no note says how one differs from the others,
+/// and [`tree_rows`] gives their rows none.
+///
 /// The notes cost a pass over the document's records and one over its nodes.
 pub fn doc_notes(doc: &Arc<Doc>) -> Vec<DocNote> {
     let mut notes = Vec::new();
+    let root = doc.root();
+    let stream = root.form() == Form::Documents;
 
-    let rows: Vec<Row> = Arc::new(DocRelation(Arc::clone(doc))).scan().collect();
+    let rows: Vec<Row> = match stream {
+        true => Vec::new(),
+        false => Arc::new(DocRelation(Arc::clone(doc))).scan().collect(),
+    };
     let record_columns = columns(&rows);
     for row in &rows {
         for column in &record_columns {
@@ -1121,7 +1130,10 @@ pub fn doc_notes(doc: &Arc<Doc>) -> Vec<DocNote> {
         }
     }
 
-    let mut stack = vec![doc.root()];
+    let mut stack = match stream {
+        true => Vec::from_iter(root.first_child()),
+        false => vec![root],
+    };
     while let Some(node) = stack.pop() {
         let text = match node.kind() {
             Kind::List => holds_many_types(&node).then_some("mixed types"),
