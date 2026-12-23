@@ -393,7 +393,7 @@ fn ran(query: &str, tables: &Tables) -> (Vec<String>, Option<Pushed>) {
         match event {
             Event::Pushed(statement) => pushed = Some(statement),
             Event::Rows(batch) => rows.extend(batch.iter().map(|row| shown(&row.value))),
-            Event::Done(_) => {},
+            Event::Progress(_) | Event::Done(_) => {},
             Event::Error(error) => panic!("{query:?} fails: {error:?}"),
         }
     }

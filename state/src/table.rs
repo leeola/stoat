@@ -3141,6 +3141,7 @@ impl TableState {
                     }
                 }
             },
+            TableMsg::Event(Event::Progress(_)) => {},
             TableMsg::Event(Event::Error(error)) => self.refuse(query, error),
         }
     }
@@ -3746,6 +3747,15 @@ impl Job {
         for event in run::run(&plan, RunOptions::default()) {
             match &event {
                 Event::Rows(rows) => kept |= !rows.is_empty(),
+                // The table reads no progress. A run that keeps no row for long
+                // has nothing else to send, so it asks here whether the table
+                // still wants it.
+                Event::Progress(_) => {
+                    if sink.cancelled() {
+                        return;
+                    }
+                    continue;
+                },
                 Event::Done(summary) => {
                     if !kept {
                         let header = plan.relation().columns();
@@ -5914,6 +5924,9 @@ mod tests {
                 },
                 TableMsg::Event(Event::Pushed(pushed)) => format!("pushed {}", pushed.steps),
                 TableMsg::Event(Event::Rows(rows)) => format!("rows {}", rows.len()),
+                TableMsg::Event(Event::Progress(progress)) => {
+                    format!("progress {}", progress.records)
+                },
                 TableMsg::Event(Event::Done(summary)) => format!("done {}", summary.rows),
                 TableMsg::Event(Event::Error(error)) => format!("error {}", error.code.as_str()),
             })

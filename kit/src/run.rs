@@ -3,7 +3,10 @@
 //! The stream reads its source only as far as the caller pulls, a batch at a
 //! time, and `take` stops its upstream once its last row is out, so a grid
 //! reads no more of a slow source than it asks for. Rows are final once
-//! sent. Dropping the stream cancels the run.
+//! sent.
+//!
+//! Dropping the stream cancels the run. A scan that keeps no row still sends an
+//! event for every 1,024 records it reads, so the caller gets the chance.
 
 use crate::{
     diag::{Code, Diagnostic, Fix},
@@ -16,7 +19,7 @@ use crate::{
         PlanStep, Root, Seg, SegKind, SetField, Sink, SortKey, TableName,
     },
     shape,
-    source::{Relation, Row, SqlError, SqlRelation, SqlResult},
+    source::{Relation, Row, Scanned, SqlError, SqlRelation, SqlResult},
     span::Span,
     sql::{self, Compiled},
     value::{Kind, Record, Tagged, Value},
@@ -36,8 +39,9 @@ mod filter;
 /// The most rows one [`Event::Rows`] carries.
 const BATCH: usize = 512;
 
-/// A chain of stages that yields a run's rows, with the source innermost.
-type Rows<'a> = Box<dyn Iterator<Item = Row> + 'a>;
+/// A chain of stages that yields a run's rows and the ticks between them, with
+/// the source innermost.
+type Rows<'a> = Box<dyn Iterator<Item = Flow> + 'a>;
 
 /// Puts the stage that runs one step behind the rows it is given.
 ///
@@ -51,9 +55,9 @@ type GroupKey = Vec<Option<Value>>;
 /// The notes of each step, a nested source's steps before the steps they feed.
 type Ledger = Rc<RefCell<Vec<Tally>>>;
 
-/// The first failure of a run, a statement that did not read, a decimal that
-/// met a float, a second match of a `join one:true`, or the failure of a query
-/// after `in`, which ends the run.
+/// The first failure of a run, a source that did not read, a decimal that met a
+/// float, a second match of a `join one:true`, or the failure of a query after
+/// `in`, which ends the run.
 type Fault = Rc<RefCell<Option<Diagnostic>>>;
 
 /// What the run handed a SQL engine, which the statement of the plan's own
@@ -70,16 +74,36 @@ pub enum Event {
     /// What the run handed a SQL engine, sent once before the first rows when
     /// the plan's own source is a relation that the engine holds.
     Pushed(Pushed),
-    /// Result rows in result order. A batch is final, and no later event
-    /// revises it.
+    /// Result rows in result order, at most 512, and fewer when a source has read
+    /// [`TICK_RECORDS`] more records or the rows end. A batch is final, and no
+    /// later event revises it.
+    ///
+    /// [`TICK_RECORDS`]: crate::source::TICK_RECORDS
     Rows(Vec<Row>),
+    /// How far the run has come, sent when a source has read [`TICK_RECORDS`] more
+    /// records and no row waits to go out.
+    ///
+    /// A caller that drops the run here stops a scan that may keep no row for long.
+    ///
+    /// [`TICK_RECORDS`]: crate::source::TICK_RECORDS
+    Progress(Progress),
     /// The end of a run that read its rows, with what it counted and the
     /// write its query's `into` or `set` asks for.
     Done(Summary),
     /// Why the plan cannot run, sent as the stream's only event, or why a
-    /// statement did not read or a step could not compute, which ends the
-    /// stream.
+    /// source did not read or a step could not compute, which ends the stream.
     Error(Diagnostic),
+}
+
+/// How much a run has read and sent so far.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Progress {
+    /// The records read from the source.
+    pub records: u64,
+    /// The bytes of the source's text read, 0 for a source with no text.
+    pub bytes: u64,
+    /// The rows sent.
+    pub matched: u64,
 }
 
 /// What a run reports beyond its rows, its notes, and its counts.
@@ -104,8 +128,12 @@ pub struct Summary {
     /// The rows read from the source, fewer than its total when a `take`
     /// stopped early.
     pub scanned: u64,
-    /// The source's row count, which the result's rows are a part of, when
-    /// the source knows it without a scan.
+    /// The source's row count, which the result's rows are a part of.
+    ///
+    /// A source that knows no count without a scan has the count of the records
+    /// read once the scan has reached its end, and none when a `take` ended it
+    /// before. A table that a SQL engine holds has none, since its statement can
+    /// leave records out.
     ///
     /// A run with an `at`, a `flatten`, a `distinct`, a `group`, an `aggregate`,
     /// or a `join` has none, since those steps make rows of their own that the
@@ -261,7 +289,7 @@ pub struct Pushed {
 pub struct Run<'a> {
     plan: &'a Plan,
     stream: Stream<'a>,
-    scanned: Rc<Cell<u64>>,
+    scan: Scan,
     notes: Ledger,
     fault: Fault,
     pushed: PushedSlot,
@@ -303,17 +331,33 @@ impl Run<'_> {
         Event::Rows(batch)
     }
 
+    /// How far the run has come.
+    fn progress(&self) -> Progress {
+        Progress {
+            records: self.scan.scanned.get(),
+            bytes: self.scan.bytes.get(),
+            matched: self.sent,
+        }
+    }
+
     /// What the run counted, taking its notes and its edits out, the notes
     /// in step order.
     fn summary(&mut self) -> Summary {
+        let scanned = self.scan.scanned.get();
+        let read_whole = self.scan.exhausted.get().then_some(scanned);
         let notes = mem::take(&mut *self.notes.borrow_mut())
             .into_iter()
             .flat_map(|tally| tally.notes)
             .collect();
         Summary {
             rows: self.sent,
-            scanned: self.scanned.get(),
-            total: self.plan.relation().count().filter(|_| !remakes(self.plan)),
+            scanned,
+            total: self
+                .plan
+                .relation()
+                .count()
+                .or(read_whole)
+                .filter(|_| !remakes(self.plan)),
             step_counts: self.counts.borrow().clone(),
             parents: self.parents.as_ref().map(|seen| seen.len() as u64),
             notes,
@@ -334,7 +378,8 @@ impl Iterator for Run<'_> {
         match mem::replace(&mut self.stream, Stream::Ended) {
             Stream::Refused(refusal) => Some(Event::Error(refusal)),
             Stream::Flowing(mut rows) => {
-                let batch: Vec<Row> = rows.by_ref().take(BATCH).collect();
+                let mut batch = Vec::new();
+                let ticked = until_tick(&mut rows, &mut batch, BATCH);
                 // A fault ends the run in place of the batch it came in, so a
                 // step that buffered the short input of a failed read sends
                 // nothing.
@@ -343,6 +388,9 @@ impl Iterator for Run<'_> {
                 }
 
                 self.stream = Stream::Flowing(rows);
+                if ticked && batch.is_empty() {
+                    return Some(Event::Progress(self.progress()));
+                }
                 match self.pushed.take() {
                     Some(pushed) => {
                         self.held = Some(batch);
@@ -352,18 +400,30 @@ impl Iterator for Run<'_> {
                 }
             },
             Stream::Writing {
-                rows,
+                mut rows,
+                mut gathered,
                 fields,
                 many,
                 expect,
                 step,
             } => {
-                let rows: Vec<Row> = rows.collect();
+                let ticked = until_tick(&mut rows, &mut gathered, usize::MAX);
                 if let Some(fault) = self.fault.take() {
                     return Some(Event::Error(fault));
                 }
+                if ticked {
+                    self.stream = Stream::Writing {
+                        rows,
+                        gathered,
+                        fields,
+                        many,
+                        expect,
+                        step,
+                    };
+                    return Some(Event::Progress(self.progress()));
+                }
 
-                let matched = rows.len() as u64;
+                let matched = gathered.len() as u64;
                 if let Some(count) = expect
                     && matched != count
                 {
@@ -394,7 +454,7 @@ impl Iterator for Run<'_> {
                 let source = self.plan.relation().name();
                 let mut tally = Tally::new(step);
                 let note = |text| tally.add(NoteKind::Other, text, None, || None);
-                match mutate::write_set(source, &rows, fields, step, note) {
+                match mutate::write_set(source, &gathered, fields, step, note) {
                     Ok(write) => self.write = Some(write),
                     Err(refusal) => return Some(Event::Error(refusal)),
                 }
@@ -403,7 +463,7 @@ impl Iterator for Run<'_> {
                 if let Some(count) = self.counts.borrow_mut().last_mut() {
                     *count = Some(matched);
                 }
-                self.stream = Stream::Flowing(Box::new(rows.into_iter()));
+                self.stream = Stream::Flowing(flow(gathered));
                 self.next()
             },
             Stream::Ended => None,
@@ -421,12 +481,37 @@ enum Stream<'a> {
     /// the step reads whole before any of them flows.
     Writing {
         rows: Rows<'a>,
+        /// The rows read so far.
+        gathered: Vec<Row>,
         fields: &'a [SetField],
         many: bool,
         expect: Option<u64>,
         step: Span,
     },
     Ended,
+}
+
+/// What a stage yields.
+enum Flow {
+    Row(Row),
+    /// The source has read [`TICK_RECORDS`] more records.
+    ///
+    /// Every stage passes a tick on at once, also one that holds its rows back, so
+    /// the run can report while it reads.
+    ///
+    /// [`TICK_RECORDS`]: crate::source::TICK_RECORDS
+    Tick,
+}
+
+/// What the stage of a source counts, which the run's events report.
+#[derive(Clone, Default)]
+struct Scan {
+    scanned: Rc<Cell<u64>>,
+    /// The bytes of the source's text read up to its last tick.
+    bytes: Rc<Cell<u64>>,
+    /// Whether the source gave its last record, which stays unset when a `take`
+    /// ends the scan before.
+    exhausted: Rc<Cell<bool>>,
 }
 
 /// What the pipeline of a run's own plan reports, and the pipeline of a plan
@@ -597,7 +682,7 @@ impl StepNotes {
 /// The right side of a join, which every group shares when the join stands
 /// inside a `group`.
 struct RightSide<'a> {
-    /// The rows, until the first pull of a join stage reads them whole.
+    /// The rows that no join stage has read yet, until they are read whole.
     unread: Option<Rows<'a>>,
     rows: Vec<Row>,
     /// The rows by their key values, for a join on keys.
@@ -613,19 +698,26 @@ impl<'a> RightSide<'a> {
         }
     }
 
-    /// Reads the rows whole, once, and indexes them by the keys of `on`.
-    fn read(&mut self, on: &JoinCond, notes: &mut StepNotes) {
-        let Some(unread) = self.unread.take() else {
-            return;
+    /// Reads the unread rows and indexes them by the keys of `on`, until their
+    /// source ticks or they are read whole, answering whether it ticked.
+    fn read(&mut self, on: &JoinCond, notes: &mut StepNotes) -> bool {
+        let Some(unread) = &mut self.unread else {
+            return false;
         };
-        self.rows = unread.collect();
+        let first = self.rows.len();
+        let ticked = until_tick(unread, &mut self.rows, usize::MAX);
+        if !ticked {
+            self.unread = None;
+        }
+
         if let JoinCond::Keys(keys) = on {
-            for (at, row) in self.rows.iter().enumerate() {
+            for (at, row) in self.rows.iter().enumerate().skip(first) {
                 if let Some(key) = key_of(keys.iter().map(|(_, right)| right), row, notes) {
                     self.keyed.entry(key).or_default().push(at);
                 }
             }
         }
+        ticked
     }
 }
 
@@ -649,18 +741,21 @@ struct JoinState<'a> {
 }
 
 impl JoinState<'_> {
-    /// Reads the right side whole, unless the stage of another group has.
-    fn read_right(&mut self) {
+    /// Reads the right side until its source ticks or it is read whole, answering
+    /// whether it ticked.
+    ///
+    /// The stage of another group can have read it whole already.
+    fn read_right(&mut self) -> bool {
         let mut right = self.right.borrow_mut();
-        right.read(self.on, &mut self.notes);
+        let ticked = right.read(self.on, &mut self.notes);
         self.matched.resize(right.rows.len(), false);
+        ticked
     }
 
     /// The pairs `row` makes with the right rows, in the right side's order.
     ///
     /// A one-match join gives the first alone, and a second one ends the run.
     fn probe(&mut self, row: Row) -> Vec<Row> {
-        self.read_right();
         let right = self.right.borrow();
         let mut pairs = Vec::new();
         match self.on {
@@ -717,7 +812,6 @@ impl JoinState<'_> {
     /// The rows that matched nothing that the join keeps, the left ones and
     /// then the right ones, each in its side's order.
     fn rest(&mut self) -> Vec<Row> {
-        self.read_right();
         let mut rest: Vec<Row> = mem::take(&mut self.unmatched)
             .iter()
             .map(|row| pair(self.names, Some(row), None, self.one))
@@ -737,6 +831,34 @@ impl JoinState<'_> {
     }
 }
 
+/// The rows a `group` has read, by their values of its keys.
+#[derive(Default)]
+struct Groups {
+    /// The place in `groups` of the group of each value.
+    index: HashMap<GroupKey, usize>,
+    /// The groups, in the order each one's first row came.
+    groups: Vec<(GroupKey, Vec<Row>)>,
+}
+
+impl Groups {
+    /// Puts `row` in the group of its values of `keys`.
+    fn add(&mut self, row: Row, keys: &[Field], notes: &mut StepNotes) {
+        let key: GroupKey = keys
+            .iter()
+            .map(|field| notes.eval(&field.expr, &row))
+            .collect();
+        notes.count_row();
+
+        match self.index.entry(key) {
+            Entry::Occupied(slot) => self.groups[*slot.get()].1.push(row),
+            Entry::Vacant(slot) => {
+                self.groups.push((slot.key().clone(), vec![row]));
+                slot.insert(self.groups.len() - 1);
+            },
+        }
+    }
+}
+
 /// Runs `plan` as a stream of events the caller pulls.
 ///
 /// The rows come in batches of at most 512, in result order, and then one
@@ -744,22 +866,27 @@ impl JoinState<'_> {
 /// [`Event::Error`] instead, and reads nothing. The source is read from the
 /// first pull on, and no faster than the caller pulls.
 ///
+/// Each time a source has read [`TICK_RECORDS`] more records, the rows that wait
+/// go out as a smaller batch, or an [`Event::Progress`] does when there are none.
+/// So a caller hears from a run that sorts or drops many records, and can stop
+/// it there. A source that fails to read ends the stream with an
+/// [`Event::Error`] of [`Code::Source`] in place of the batch it failed in.
+///
 /// A relation that a SQL engine holds is read through one statement, which
 /// runs the leading steps the engine runs with Kit's meaning, and the steps
 /// after them run here. When the plan's own source is such a relation, an
-/// [`Event::Pushed`] comes before the first rows. A statement that fails ends
-/// the stream with an [`Event::Error`] of [`Code::Source`] in place of the
-/// batch it failed in.
+/// [`Event::Pushed`] comes before the first rows. The engine answers a statement
+/// whole, so no event comes while it works.
 ///
 /// A decimal that meets a float in arithmetic ends the stream the same way,
 /// with an error of [`Code::NumberMix`] at the step where they met. So does a
 /// left record that a `join one:true` matches twice, with an error of
 /// [`Code::JoinMany`] at the join.
 ///
-/// A query after `in` runs whole at the first value tested against it, and one
-/// that fails ends the stream with its own error. The values it gives serve
-/// every row, and every other run of `plan` too, so a run that is to read the
-/// query's sources afresh takes a plan of its own.
+/// A query after `in` runs whole at the first value tested against it, with no
+/// event while it reads, and one that fails ends the stream with its own error.
+/// The values it gives serve every row, and every other run of `plan` too, so a
+/// run that is to read the query's sources afresh takes a plan of its own.
 ///
 /// A query that ends in `into` a table runs as a preview of its write. It
 /// sends the rows the steps before the `into` give and writes nothing, and
@@ -777,8 +904,10 @@ impl JoinState<'_> {
 /// cannot run.
 ///
 /// What `options` asks for comes beside the rows and changes none of them.
+///
+/// [`TICK_RECORDS`]: crate::source::TICK_RECORDS
 pub fn run(plan: &Plan, options: RunOptions) -> Run<'_> {
-    let scanned = Rc::new(Cell::new(0));
+    let scan = Scan::default();
     let notes = Rc::new(RefCell::new(Vec::new()));
     let fault = Rc::new(RefCell::new(None));
     let outer = Outer {
@@ -805,12 +934,13 @@ pub fn run(plan: &Plan, options: RunOptions) -> Run<'_> {
             rows: pipeline(
                 &plan.source,
                 before,
-                &scanned,
+                &scan,
                 &notes,
                 &fault,
                 Some(&outer),
                 options.matches,
             ),
+            gathered: Vec::new(),
             fields,
             many: *many,
             expect: *expect,
@@ -819,7 +949,7 @@ pub fn run(plan: &Plan, options: RunOptions) -> Run<'_> {
         (None, _) => Stream::Flowing(pipeline(
             &plan.source,
             &plan.steps,
-            &scanned,
+            &scan,
             &notes,
             &fault,
             Some(&outer),
@@ -829,7 +959,7 @@ pub fn run(plan: &Plan, options: RunOptions) -> Run<'_> {
     Run {
         plan,
         stream,
-        scanned,
+        scan,
         notes,
         fault,
         pushed: outer.pushed,
@@ -857,7 +987,7 @@ pub(crate) fn values(plan: &Plan, field: &[Arc<str>]) -> Result<HashSet<Value>, 
                     .try_fold(row.value, |value, name| value.field(name))
             })),
             Event::Error(error) => return Err(error),
-            Event::Pushed(_) | Event::Done(_) => {},
+            Event::Pushed(_) | Event::Progress(_) | Event::Done(_) => {},
         }
     }
     Ok(values)
@@ -916,7 +1046,7 @@ fn pending(plan: &Plan) -> Option<PendingInto> {
 fn pipeline<'a>(
     source: &'a PlanSource,
     steps: &'a [PlanStep],
-    scanned: &Rc<Cell<u64>>,
+    scan: &Scan,
     notes: &Ledger,
     fault: &Fault,
     outer: Option<&Outer>,
@@ -931,10 +1061,10 @@ fn pipeline<'a>(
             let compiled = sql::compile(engine.table(), steps);
             let ran = compiled.steps;
             let report = outer.map(|outer| (&outer.pushed, ran == steps.len()));
-            let rows = sql_rows(relation.as_ref(), engine, compiled, scanned, fault, report);
+            let rows = sql_rows(relation.as_ref(), engine, compiled, scan, fault, report);
             (rows, ran)
         },
-        None => (source_rows(source, scanned, notes, fault, matches), 0),
+        None => (source_rows(source, scan, notes, fault, matches), 0),
     };
 
     let rest = steps.iter().enumerate().skip(ran);
@@ -959,19 +1089,23 @@ fn pipeline<'a>(
 
         counts.borrow_mut()[at] = Some(0);
         let counts = Rc::clone(counts);
-        Box::new(rows.inspect(move |_| *counts.borrow_mut()[at].get_or_insert(0) += 1))
+        Box::new(rows.inspect(move |item| {
+            if let Flow::Row(_) = item {
+                *counts.borrow_mut()[at].get_or_insert(0) += 1;
+            }
+        }))
     })
 }
 
 /// The rows `source` gives, through its own pipeline when it is a query and
-/// through a statement of no step when a SQL engine holds it, counting each
-/// row read from a relation in `scanned`.
+/// through a statement of no step when a SQL engine holds it, counting what is
+/// read from a relation in `scan`.
 ///
 /// With `matches`, the rows of a query carry the values that made its filters
 /// true.
 fn source_rows<'a>(
     source: &'a PlanSource,
-    scanned: &Rc<Cell<u64>>,
+    scan: &Scan,
     notes: &Ledger,
     fault: &Fault,
     matches: bool,
@@ -980,21 +1114,14 @@ fn source_rows<'a>(
         PlanSource::Relation(relation) => match relation.sql() {
             Some(engine) => {
                 let compiled = sql::compile(engine.table(), &[]);
-                sql_rows(relation.as_ref(), engine, compiled, scanned, fault, None)
+                sql_rows(relation.as_ref(), engine, compiled, scan, fault, None)
             },
-            None => {
-                let scanned = Rc::clone(scanned);
-                Box::new(
-                    iter::once(Arc::clone(relation))
-                        .flat_map(|relation| relation.scan())
-                        .inspect(move |_| scanned.set(scanned.get() + 1)),
-                )
-            },
+            None => stream_rows(relation, scan, fault),
         },
         PlanSource::Plan(inner) => pipeline(
             &inner.source,
             &inner.steps,
-            scanned,
+            scan,
             notes,
             fault,
             None,
@@ -1003,8 +1130,41 @@ fn source_rows<'a>(
     }
 }
 
+/// The rows and the ticks of `relation`'s stream, which opens on the first pull,
+/// with what it has read counted in `scan`.
+///
+/// A stream that fails stores its diagnostic in `fault` and gives no more rows.
+fn stream_rows<'a>(relation: &'a Arc<dyn Relation>, scan: &Scan, fault: &Fault) -> Rows<'a> {
+    let scan = scan.clone();
+    let fault = Rc::clone(fault);
+    let mut stream = None;
+    Box::new(iter::from_fn(move || {
+        let stream = stream.get_or_insert_with(|| Arc::clone(relation).stream().fuse());
+        match stream.next() {
+            Some(Scanned::Row(row)) => {
+                scan.scanned.set(scan.scanned.get() + 1);
+                Some(Flow::Row(row))
+            },
+            Some(Scanned::Tick(bytes)) => {
+                scan.bytes.set(bytes);
+                Some(Flow::Tick)
+            },
+            Some(Scanned::Failed(reason)) => {
+                fault
+                    .borrow_mut()
+                    .get_or_insert(read_failure(relation.as_ref(), &reason));
+                None
+            },
+            None => {
+                scan.exhausted.set(true);
+                None
+            },
+        }
+    }))
+}
+
 /// The rows of `relation` that `compiled`, a statement over the table
-/// `engine` holds, gives, each counted in `scanned` as it is read.
+/// `engine` holds, gives, each counted in `scan` as it is read.
 ///
 /// The statement runs on the first pull. One that fails stores its
 /// diagnostic in `fault` and gives no row. One that runs stores what the run
@@ -1014,11 +1174,11 @@ fn sql_rows<'a>(
     relation: &'a dyn Relation,
     engine: &'a dyn SqlRelation,
     compiled: Compiled,
-    scanned: &Rc<Cell<u64>>,
+    scan: &Scan,
     fault: &Fault,
     report: Option<(&PushedSlot, bool)>,
 ) -> Rows<'a> {
-    let scanned = Rc::clone(scanned);
+    let scanned = Rc::clone(&scan.scanned);
     let fault = Rc::clone(fault);
     let report = report.map(|(slot, whole)| (Rc::clone(slot), whole));
     Box::new(
@@ -1031,10 +1191,14 @@ fn sql_rows<'a>(
                     result.rows
                 },
                 Err(error) => {
+                    let reason = match &error {
+                        SqlError::Failed(reason) => reason,
+                        SqlError::Interrupted => "interrupted",
+                    };
                     // The first failure of a run is the one it reports.
                     fault
                         .borrow_mut()
-                        .get_or_insert(read_failure(relation, error));
+                        .get_or_insert(read_failure(relation, reason));
                     Vec::new()
                 },
             };
@@ -1045,13 +1209,13 @@ fn sql_rows<'a>(
                 // The shape of a row is a record, which reads whatever
                 // fields it leaves out.
                 let value = shape.read(&cells).unwrap_or(Value::Null);
-                Row {
+                Flow::Row(Row {
                     value,
                     origin: None,
                     depth: None,
                     parent: None,
                     matches: Vec::new(),
-                }
+                })
             })
         })
         .flatten(),
@@ -1074,15 +1238,11 @@ fn pushed(compiled: &Compiled, result: &SqlResult, whole: bool) -> Pushed {
     }
 }
 
-/// The diagnostic of a statement of `relation` that failed with `error`.
+/// The diagnostic of a read of `relation` that failed for `reason`.
 ///
 /// It has the code and the span the editor gives a source that does not
 /// read, so the grid shows it and no query text is marked.
-fn read_failure(relation: &dyn Relation, error: SqlError) -> Diagnostic {
-    let reason = match error {
-        SqlError::Failed(reason) => reason,
-        SqlError::Interrupted => "interrupted".to_string(),
-    };
+fn read_failure(relation: &dyn Relation, reason: &str) -> Diagnostic {
     let message = format!("{}: {reason}", relation.name());
     Diagnostic::new(Code::Source, Span::new(0, 0), message)
 }
@@ -1196,38 +1356,37 @@ fn scoped(plan: &Plan) -> bool {
 fn stage<'a>(op: &'a Op, notes: &StepNotes) -> Stage<'a> {
     match op {
         Op::At { path, bounds } => {
-            Box::new(move |rows, _| Box::new(rows.flat_map(move |row| at(&row, path, *bounds))))
+            Box::new(move |rows, _| each(rows, move |row| at(&row, path, *bounds)))
         },
         Op::Filter(clauses) => Box::new(move |rows, mut notes| {
-            Box::new(rows.filter_map(move |row| filter::kept(row, clauses, &mut notes)))
-        }),
-        Op::Sort(keys) => Box::new(move |rows, notes| sorted(rows, keys, notes)),
-        Op::Take { skip, count } => {
-            Box::new(move |rows, _| Box::new(rows.skip(whole(*skip)).take(whole(*count))))
-        },
-        Op::Select(fields) => Box::new(move |rows, mut notes| {
-            Box::new(rows.map(move |row| Row {
-                value: record(notes.fields(fields, &row)),
-                ..row
+            Box::new(rows.filter_map(move |item| match item {
+                Flow::Row(row) => filter::kept(row, clauses, &mut notes).map(Flow::Row),
+                Flow::Tick => Some(Flow::Tick),
             }))
         }),
+        Op::Sort(keys) => Box::new(move |rows, notes| sorted(rows, keys, notes)),
+        Op::Take { skip, count } => Box::new(move |rows, _| taken(rows, *skip, *count)),
+        Op::Select(fields) => Box::new(move |rows, mut notes| {
+            mapped(rows, move |row| Row {
+                value: record(notes.fields(fields, &row)),
+                ..row
+            })
+        }),
         Op::Exclude(paths) => Box::new(move |rows, _| {
-            Box::new(rows.map(move |row| {
+            mapped(rows, move |row| {
                 let value = paths
                     .iter()
                     .fold(row.value.clone(), |value, path| without(&value, path));
                 Row { value, ..row }
-            }))
+            })
         }),
         Op::Derive(fields) => Box::new(move |rows, mut notes| {
-            Box::new(rows.map(move |row| {
+            mapped(rows, move |row| {
                 let derived = notes.fields(fields, &row);
                 derive(row, derived)
-            }))
+            })
         }),
-        Op::Flatten(path) => {
-            Box::new(move |rows, _| Box::new(rows.flat_map(move |row| flatten(row, path))))
-        },
+        Op::Flatten(path) => Box::new(move |rows, _| each(rows, move |row| flatten(row, path))),
         Op::Distinct(keys) => Box::new(move |rows, notes| distinct::distinct(rows, keys, notes)),
         Op::Group { keys, steps } => {
             let steps: Rc<[Stage<'a>]> = steps.iter().map(|step| stage(&step.op, notes)).collect();
@@ -1244,8 +1403,7 @@ fn stage<'a>(op: &'a Op, notes: &StepNotes) -> Stage<'a> {
         } => {
             // A joined row has no matches, so the filters of its right side
             // need not collect any.
-            let scanned = Rc::new(Cell::new(0));
-            let unread = source_rows(right, &scanned, &notes.all, &notes.fault, false);
+            let unread = source_rows(right, &Scan::default(), &notes.all, &notes.fault, false);
             let right = Rc::new(RefCell::new(RightSide::new(unread)));
             Box::new(move |rows, notes| {
                 let right = Rc::clone(&right);
@@ -1260,6 +1418,97 @@ fn stage<'a>(op: &'a Op, notes: &StepNotes) -> Stage<'a> {
         // unsupported step, before it builds any stage.
         Op::Set { .. } | Op::Unsupported(_) => Box::new(|rows, _| rows),
     }
+}
+
+/// `rows` as a stage yields them, with no tick among them.
+fn flow<'a>(rows: Vec<Row>) -> Rows<'a> {
+    Box::new(rows.into_iter().map(Flow::Row))
+}
+
+/// Moves the next rows of `rows` into `batch` until it holds `most` or a tick
+/// comes, answering whether one came.
+fn until_tick(rows: &mut Rows<'_>, batch: &mut Vec<Row>, most: usize) -> bool {
+    while batch.len() < most {
+        match rows.next() {
+            Some(Flow::Row(row)) => batch.push(row),
+            Some(Flow::Tick) => return true,
+            None => break,
+        }
+    }
+    false
+}
+
+/// A stage that gives each row of `rows` as `f` makes it.
+fn mapped<'a>(rows: Rows<'a>, mut f: impl FnMut(Row) -> Row + 'a) -> Rows<'a> {
+    Box::new(rows.map(move |item| match item {
+        Flow::Row(row) => Flow::Row(f(row)),
+        Flow::Tick => Flow::Tick,
+    }))
+}
+
+/// A stage that gives the rows `f` makes of each row of `rows`.
+fn each<'a>(mut rows: Rows<'a>, mut f: impl FnMut(Row) -> Vec<Row> + 'a) -> Rows<'a> {
+    let mut made = Vec::new().into_iter();
+    Box::new(iter::from_fn(move || {
+        loop {
+            if let Some(row) = made.next() {
+                return Some(Flow::Row(row));
+            }
+            match rows.next()? {
+                Flow::Row(row) => made = f(row).into_iter(),
+                Flow::Tick => return Some(Flow::Tick),
+            }
+        }
+    }))
+}
+
+/// A stage that gives `count` of the rows of `rows` after the first `skip`.
+///
+/// It pulls nothing more once the last of them is out, which stops the stages
+/// before it.
+fn taken<'a>(mut rows: Rows<'a>, mut skip: u64, mut count: u64) -> Rows<'a> {
+    Box::new(iter::from_fn(move || {
+        while count > 0 {
+            match rows.next()? {
+                Flow::Row(_) if skip > 0 => skip -= 1,
+                Flow::Row(row) => {
+                    count -= 1;
+                    return Some(Flow::Row(row));
+                },
+                Flow::Tick => return Some(Flow::Tick),
+            }
+        }
+        None
+    }))
+}
+
+/// A stage that reads all of `rows` before it gives a row, passing each tick on
+/// as it reads.
+///
+/// `fill` takes each row into `state`, and `finish` gives the rows that the stage
+/// makes of it.
+fn buffered<'a, S: 'a>(
+    rows: Rows<'a>,
+    state: S,
+    mut fill: impl FnMut(&mut S, Row) + 'a,
+    finish: impl FnOnce(S) -> Rows<'a> + 'a,
+) -> Rows<'a> {
+    let mut input = Some((rows, state, finish));
+    let mut output = flow(Vec::new());
+    Box::new(iter::from_fn(move || {
+        if let Some((rows, state, _)) = &mut input {
+            for item in rows {
+                match item {
+                    Flow::Row(row) => fill(state, row),
+                    Flow::Tick => return Some(Flow::Tick),
+                }
+            }
+        }
+        if let Some((_, state, finish)) = input.take() {
+            output = finish(state);
+        }
+        output.next()
+    }))
 }
 
 /// The rows `at` moves `row` to.
@@ -1307,30 +1556,27 @@ fn at(row: &Row, path: &PathExpr, bounds: Bounds) -> Vec<Row> {
         .collect()
 }
 
-/// A stage that reads all of `rows` on its first pull, then yields them in
-/// the order of `keys`.
-fn sorted<'a>(rows: Rows<'a>, keys: &'a [SortKey], mut notes: StepNotes) -> Rows<'a> {
-    let mut input = Some(rows);
-    let mut output = Vec::new().into_iter();
-    Box::new(iter::from_fn(move || {
-        if let Some(rows) = input.take() {
-            output = sort(rows, keys, &mut notes).into_iter();
-        }
-        output.next()
-    }))
+/// A stage that reads all of `rows`, then yields them in the order of `keys`.
+fn sorted<'a>(rows: Rows<'a>, keys: &'a [SortKey], notes: StepNotes) -> Rows<'a> {
+    buffered(
+        rows,
+        (Vec::new(), notes),
+        move |(keyed, notes), row| keyed.push((sort_key(keys, &row, notes), row)),
+        move |(keyed, _)| flow(sort_keyed(keyed, keys)),
+    )
 }
 
-/// `rows` ordered by `keys`, stably, so rows with equal keys keep their
-/// order.
-fn sort(rows: impl Iterator<Item = Row>, keys: &[SortKey], notes: &mut StepNotes) -> Vec<Row> {
-    let mut keyed: Vec<(Vec<Option<Value>>, Row)> = rows
-        .map(|row| {
-            let values = keys.iter().map(|key| notes.eval(&key.expr, &row)).collect();
-            notes.count_row();
-            (values, row)
-        })
-        .collect();
+/// The value of each of `keys` over `row`, whose notes count once however many
+/// keys give one.
+fn sort_key(keys: &[SortKey], row: &Row, notes: &mut StepNotes) -> Vec<Option<Value>> {
+    let values = keys.iter().map(|key| notes.eval(&key.expr, row)).collect();
+    notes.count_row();
+    values
+}
 
+/// The rows of `keyed`, each beside its values of `keys`, ordered by them,
+/// stably, so rows with equal keys keep their order.
+fn sort_keyed(mut keyed: Vec<(Vec<Option<Value>>, Row)>, keys: &[SortKey]) -> Vec<Row> {
     keyed.sort_by(|(a, _), (b, _)| {
         keys.iter()
             .zip(a.iter().zip(b))
@@ -1466,8 +1712,10 @@ fn without(value: &Value, path: &[Arc<str>]) -> Value {
 }
 
 /// A stage that pairs each row of `left` with the rows of `right` that `on`
-/// matches, reading `left` as pulled and `right` whole on the first pull of any
-/// stage that shares it.
+/// matches.
+///
+/// It reads `left` as pulled. It reads `right` whole once it has the first row of
+/// `left`, unless another stage that shares `right` has done so.
 ///
 /// The rows that matched nothing follow the pairs when `side` keeps them, the
 /// left ones first. With `one`, a row of `left` that matches twice ends the
@@ -1491,12 +1739,31 @@ fn joined<'a>(
         on,
         notes,
     }));
-    let pairs = {
-        let state = Rc::clone(&state);
-        left.flat_map(move |row| state.borrow_mut().probe(row))
-    };
-    let rest = iter::once(()).flat_map(move |()| state.borrow_mut().rest());
-    Box::new(pairs.chain(rest))
+
+    let mut input = Some(left.peekable());
+    let mut output = flow(Vec::new());
+    Box::new(iter::from_fn(move || {
+        if let Some(left) = &mut input {
+            // The left source opens first, so when neither side reads, its
+            // failure is the one the run reports.
+            let tick = left.next_if(|item| matches!(item, Flow::Tick));
+            if tick.is_some() || state.borrow_mut().read_right() {
+                return Some(Flow::Tick);
+            }
+        }
+        if let Some(left) = input.take() {
+            let pairs = {
+                let state = Rc::clone(&state);
+                each(Box::new(left), move |row| state.borrow_mut().probe(row))
+            };
+            let rest = {
+                let state = Rc::clone(&state);
+                iter::once_with(move || flow(state.borrow_mut().rest())).flatten()
+            };
+            output = Box::new(pairs.chain(rest));
+        }
+        output.next()
+    }))
 }
 
 /// The values of `keys` over `row`, or `None` when one is missing or null,
@@ -1537,57 +1804,27 @@ fn pair(names: (&Arc<str>, &Arc<str>), left: Option<&Row>, right: Option<&Row>, 
     }
 }
 
-/// A stage that reads all of `rows` on its first pull, then runs `steps` over
-/// each group of the rows that agree on `keys`, in the order each group's
-/// first row came.
+/// A stage that reads all of `rows`, then runs `steps` over each group of the
+/// rows that agree on `keys`, in the order each group's first row came.
 fn grouped<'a>(
     rows: Rows<'a>,
     keys: &'a [Field],
     steps: Rc<[Stage<'a>]>,
     notes: StepNotes,
 ) -> Rows<'a> {
-    let mut input = Some((rows, steps, notes));
-    let mut output: Rows<'a> = Box::new(iter::empty());
-    Box::new(iter::from_fn(move || {
-        if let Some((rows, steps, mut notes)) = input.take() {
-            let groups = gather(rows, keys, &mut notes);
-            output = Box::new(groups.into_iter().flat_map(move |(key, members)| {
-                let members: Rows<'a> = Box::new(members.into_iter());
-                steps
+    buffered(
+        rows,
+        (Groups::default(), notes),
+        move |(groups, notes), row| groups.add(row, keys, notes),
+        move |(Groups { groups, .. }, notes)| {
+            Box::new(groups.into_iter().flat_map(move |(key, members)| {
+                let rows = steps
                     .iter()
-                    .fold(members, |rows, step| step(rows, notes.again()))
-                    .map(move |row| keyed(keys, &key, row))
-            }));
-        }
-        output.next()
-    }))
-}
-
-/// `rows` gathered into groups by their values of `keys`, each group in the
-/// order its first row came.
-fn gather(
-    rows: impl Iterator<Item = Row>,
-    keys: &[Field],
-    notes: &mut StepNotes,
-) -> Vec<(GroupKey, Vec<Row>)> {
-    let mut index: HashMap<GroupKey, usize> = HashMap::new();
-    let mut groups: Vec<(GroupKey, Vec<Row>)> = Vec::new();
-    for row in rows {
-        let key: GroupKey = keys
-            .iter()
-            .map(|field| notes.eval(&field.expr, &row))
-            .collect();
-        notes.count_row();
-
-        match index.entry(key) {
-            Entry::Occupied(slot) => groups[*slot.get()].1.push(row),
-            Entry::Vacant(slot) => {
-                groups.push((slot.key().clone(), vec![row]));
-                slot.insert(groups.len() - 1);
-            },
-        }
-    }
-    groups
+                    .fold(flow(members), |rows, step| step(rows, notes.again()));
+                mapped(rows, move |row| keyed(keys, &key, row))
+            }))
+        },
+    )
 }
 
 /// The row a group's steps gave, led by the fields of the group's `key`.
@@ -1615,38 +1852,48 @@ fn keyed(keys: &[Field], key: &[Option<Value>], row: Row) -> Row {
     }
 }
 
-/// A stage that reads all of `rows` on its first pull, then yields one row of
-/// `fields` over all of them.
-fn aggregated<'a>(rows: Rows<'a>, fields: &'a [Field], mut notes: StepNotes) -> Rows<'a> {
-    let mut input = Some(rows);
-    Box::new(iter::from_fn(move || {
-        Some(aggregate(input.take()?, fields, &mut notes))
-    }))
+/// A stage that reads all of `rows`, then yields one row of `fields` over all of
+/// them.
+///
+/// It holds no row, since each one goes into the folds as it is read.
+fn aggregated<'a>(rows: Rows<'a>, fields: &'a [Field], notes: StepNotes) -> Rows<'a> {
+    buffered(
+        rows,
+        (folds(fields), notes),
+        |(folds, notes), row| fold_row(folds, &row, notes),
+        move |(folds, mut notes)| flow(vec![aggregate_row(folds, fields, &mut notes)]),
+    )
 }
 
-/// The one row of `fields` over every row of `rows`, with no origin.
-///
-/// Every fold of every field reads its argument at a row before the next row,
-/// so a row's notes count once however many folds skip it. The rest of each
-/// field then evaluates over the folds' values.
-fn aggregate(rows: impl Iterator<Item = Row>, fields: &[Field], notes: &mut StepNotes) -> Row {
-    let mut folds: Vec<(&Expr, Fold)> = Vec::new();
+/// Each fold of `fields` beside its argument, in the order [`folded`] visits
+/// them.
+fn folds(fields: &[Field]) -> Vec<(&Expr, Fold)> {
+    let mut folds = Vec::new();
     for field in fields {
         folded(&field.expr, &mut |func, arg| {
             folds.push((arg, Fold::new(func)));
             Value::Null
         });
     }
-    for row in rows {
-        for (arg, fold) in &mut folds {
-            let value = notes.eval(arg, &row);
-            if let Some(reason) = fold.take(arg, value) {
-                notes.row.add(format!("skipped: {reason}"));
-            }
-        }
-        notes.count_row();
-    }
+    folds
+}
 
+/// Takes `row` into each of `folds`. Its notes count once, however many folds
+/// skip it.
+fn fold_row(folds: &mut [(&Expr, Fold)], row: &Row, notes: &mut StepNotes) {
+    for (arg, fold) in folds {
+        let value = notes.eval(arg, row);
+        if let Some(reason) = fold.take(arg, value) {
+            notes.row.add(format!("skipped: {reason}"));
+        }
+    }
+    notes.count_row();
+}
+
+/// The one row of `fields` over what `folds` took, with no origin.
+///
+/// The rest of each field evaluates over the values of its folds.
+fn aggregate_row(folds: Vec<(&Expr, Fold)>, fields: &[Field], notes: &mut StepNotes) -> Row {
     let mut values = folds.into_iter().map(|(_, fold)| fold.finish());
     let no_record = Row {
         value: Value::Null,
@@ -1745,13 +1992,11 @@ fn record(fields: Vec<(Arc<str>, Value)>) -> Value {
     Value::Record(Arc::new(Record::new(fields)))
 }
 
-fn whole(count: u64) -> usize {
-    usize::try_from(count).unwrap_or(usize::MAX)
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{Event, IntoSelect, Note, NoteKind, PendingInto, Pushed, RunOptions, Summary, run};
+    use super::{
+        Event, IntoSelect, Note, NoteKind, PendingInto, Progress, Pushed, RunOptions, Summary, run,
+    };
     use crate::{
         diag::{Code, Diagnostic, Fix},
         doc::{
@@ -1768,6 +2013,7 @@ mod tests {
         source::{
             Catalog, DocRelation, Relation, Row, SourceError, SourceName, SourceOption, SqlColumn,
             SqlError, SqlRelation, SqlResult, SqlTable, SqlType,
+            stream::{StreamFormat, StreamRelation},
         },
         span::Span,
         syntax::parser,
@@ -1956,6 +2202,17 @@ mod tests {
         ))
     }
 
+    /// The records of the NDJSON text `text`, read while a run pulls them, as
+    /// the relation `orders.ndjson`.
+    fn ndjson_stream(text: &str) -> Arc<dyn Relation> {
+        let format = StreamFormat::Json(Dialect::Ndjson);
+        Arc::new(StreamRelation::new(
+            "orders.ndjson",
+            Arc::from(text),
+            format,
+        ))
+    }
+
     /// The events of `text` run over `doc`.
     fn events(text: &str, doc: Arc<Doc>) -> Vec<Event> {
         events_in(text, &OneDoc(doc))
@@ -1989,6 +2246,7 @@ mod tests {
             .into_iter()
             .flat_map(|event| match event {
                 Event::Rows(rows) => rows,
+                Event::Progress(_) => Vec::new(),
                 other => panic!("{other:?} before Done"),
             })
             .collect();
@@ -2036,6 +2294,7 @@ mod tests {
                 Event::Pushed(pushed) if pushed.whole => format!("pushed {} whole", pushed.steps),
                 Event::Pushed(pushed) => format!("pushed {}", pushed.steps),
                 Event::Rows(rows) => format!("rows {}", rows.len()),
+                Event::Progress(progress) => format!("progress {}", progress.records),
                 Event::Done(summary) => format!("done {} of {}", summary.rows, summary.scanned),
                 Event::Error(error) => format!("error {}", error.message),
             })
@@ -2698,6 +2957,15 @@ mod tests {
         let (_, events) = over_canned("take 2\nfilter name ~= \"b\"", two_rows(), vec![]);
 
         assert_eq!(done(&events).step_counts, [None, Some(1)]);
+    }
+
+    /// A statement can leave records out, so the rows it gives are no count of
+    /// the source.
+    #[test]
+    fn a_table_read_through_a_statement_has_no_total() {
+        let (_, events) = over_canned("filter name ~= \"b\"", two_rows(), vec![]);
+
+        assert_eq!(done(&events).total, None);
     }
 
     #[test]
@@ -4750,10 +5018,160 @@ mod tests {
         assert_eq!(
             found,
             [
-                vec!["rows 512", "rows 512", "rows 1", "done 1025 of 1025"],
-                vec!["rows 512", "rows 512", "done 1024 of 1024"],
+                vec![
+                    "rows 512",
+                    "rows 512",
+                    "progress 1024",
+                    "rows 1",
+                    "done 1025 of 1025",
+                ],
+                vec!["rows 512", "rows 512", "progress 1024", "done 1024 of 1024"],
                 vec!["done 0 of 10"],
             ],
+        );
+    }
+
+    #[test]
+    fn a_tick_sends_the_rows_kept_so_far() {
+        assert_eq!(
+            outline(&events("filter n > 2000", numbers(3000))),
+            [
+                "progress 1024",
+                "rows 47",
+                "rows 512",
+                "rows 440",
+                "done 999 of 3000"
+            ],
+            "a run should report between its rows",
+        );
+    }
+
+    #[test]
+    fn buffering_steps_pass_ticks_on() {
+        assert_eq!(
+            ["sort {-n}\ntake 1", "aggregate {c = count this}"]
+                .map(|text| outline(&events(text, numbers(3000)))),
+            [["progress 1024", "progress 2048", "rows 1", "done 1 of 3000"]; 2],
+            "a run should report between its rows",
+        );
+    }
+
+    /// The right side of a join is read whole after the first record of the left
+    /// one, and once for all the groups of a `group`.
+    #[test]
+    fn every_step_passes_ticks_on() {
+        let one_source = [
+            "filter n >= 0",
+            "take 2..9999",
+            "select {n}",
+            "select !{m}",
+            "derive {m = n}",
+            "at this",
+            "flatten n",
+            "sort {-n}",
+            "distinct {n}",
+            "group {n} (take 1)",
+            "aggregate {c = count this}",
+            "from (from nums | sort {-n})",
+        ];
+        let passed = |step: &str| outline(&events(&format!("{step}\nfilter false"), numbers(3000)));
+
+        assert_eq!(
+            one_source.map(passed),
+            [["progress 1024", "progress 2048", "done 0 of 3000"]; 12],
+            "a run should report between its rows",
+        );
+        assert_eq!(
+            [
+                passed("from l = nums\njoin r = nums (==n)"),
+                passed("from l = nums\ngroup {small = l.n < 9} (join r = nums (==n))"),
+            ],
+            [
+                [
+                    "progress 1",
+                    "progress 1",
+                    "progress 1024",
+                    "progress 2048",
+                    "done 0 of 3000",
+                ],
+                [
+                    "progress 1024",
+                    "progress 2048",
+                    "progress 3000",
+                    "progress 3000",
+                    "done 0 of 3000",
+                ],
+            ],
+            "a join should report while it reads either side",
+        );
+    }
+
+    /// The rows a step skips and counts, and the place a join finds a right row
+    /// at, leave the ticks between them out.
+    #[test]
+    fn a_tick_is_no_row_to_a_step() {
+        let ran_over = |text: &str| {
+            let (rows, summary) = ran(text, numbers(3000));
+            (shown(&rows), summary.step_counts)
+        };
+
+        assert_eq!(
+            [
+                ran_over("take 2001..2002"),
+                ran_over("from l = nums\njoin r = nums (==n)\naggregate {c = count this}"),
+            ],
+            [
+                (
+                    vec!["$[2000] {n = 2000}", "$[2001] {n = 2001}"],
+                    vec![Some(2)],
+                ),
+                (vec!["- {c = 3000}"], vec![Some(3000), Some(1)]),
+            ]
+            .map(|(rows, counts)| (rows.into_iter().map(str::to_string).collect(), counts)),
+        );
+    }
+
+    #[test]
+    fn progress_counts_what_the_run_read_and_sent() {
+        let events = events("filter n < 2", numbers(3000));
+        let [Event::Rows(_), Event::Progress(progress), Event::Done(_)] = events.as_slice() else {
+            panic!("the run sends {events:?}");
+        };
+
+        let read = (0..2048).map(|n| format!("{n}\n").len()).sum::<usize>();
+        assert_eq!(
+            *progress,
+            Progress {
+                records: 2048,
+                bytes: ("n\n".len() + read - 1) as u64,
+                matched: 2,
+            },
+        );
+    }
+
+    #[test]
+    fn a_stream_totals_the_records_it_read_to_the_end() {
+        let docs = Named(vec![(
+            "orders",
+            ndjson_stream("{\"n\": 1}\n{\"n\": 2}\n{\"n\": 3}\n"),
+        )]);
+
+        assert_eq!(
+            ["", "take 2"].map(|text| {
+                let (rows, summary) = ran_in(text, &docs);
+                (rows.len(), summary.total)
+            }),
+            [(3, Some(3)), (2, None)],
+        );
+    }
+
+    #[test]
+    fn a_failed_chunk_ends_the_run_with_its_place() {
+        let docs = Named(vec![("orders", ndjson_stream("{\"a\": 1}\n{\"a\": }\n"))]);
+
+        assert_eq!(
+            outline(&events_in("", &docs)),
+            ["error orders.ndjson: line 2, column 7: missing value"],
         );
     }
 
@@ -4867,8 +5285,11 @@ mod tests {
             )
         );
         assert_eq!(
-            refused("set {n = 1}", numbers(1200)).message,
-            "1,200 records match \u{b7} narrow the filter or add many:true"
+            outline(&events("set {n = 1}", numbers(1200))),
+            [
+                "progress 1024",
+                "error 1,200 records match \u{b7} narrow the filter or add many:true",
+            ],
         );
     }
 
@@ -4908,12 +5329,12 @@ mod tests {
             [
                 refused(&text(0), json_doc(ORDERS)).message,
                 refused("filter n < 0\nset expect:1200 {n = 1}", numbers(1)).message,
-                refused("set expect:412 {n = 1}", numbers(1200)).message,
+                refused("set expect:412 {n = 1}", numbers(1000)).message,
             ],
             [
                 "2 matched, not the 0 that expect:0 requires",
                 "0 matched, not the 1,200 that expect:1200 requires",
-                "1,200 matched, not the 412 that expect:412 requires",
+                "1,000 matched, not the 412 that expect:412 requires",
             ],
         );
         assert_eq!(
