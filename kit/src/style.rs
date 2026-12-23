@@ -15,7 +15,7 @@
 //! space between tokens.
 
 use crate::{
-    doc::{Doc, Form, Format, NodeRef, json, token::TokenKind},
+    doc::{Doc, Form, Format, NodeRef, json, ron, token::TokenKind},
     edit::{self, TextEdit},
     shape,
     value::{Kind, Value},
@@ -53,6 +53,11 @@ pub struct Reorder {
 
 /// Why a `set` can add no key to a record, in the words the user reads.
 const NO_PLACE: &str = "the file has no place for a new key in this record";
+
+/// Why a `set` can add no key of some name to a RON struct, in the words the user
+/// reads.
+const NO_NAME: &str =
+    "a field of a RON struct has only letters, digits, `_`, `.`, `+` and `-` in its name";
 
 /// Why a `set` can add no key below a text that ends a YAML file with no line
 /// break, in the words the user reads.
@@ -250,6 +255,11 @@ fn line_before(node: &NodeRef) -> &str {
 /// key is bare and the new one is no plain name. One that overrides an entry of
 /// a YAML merge key takes the text that the key has at the anchor.
 ///
+/// A RON struct takes a new key as the name of a field, with an `r#` where RON asks
+/// for one. The keys of a RON map are values of one type, so after a key that is no
+/// string a new one goes in as it stands, where it is the text of a value too. Else
+/// it is a string there, or a character after a character.
+///
 /// In brackets a new entry copies the blank space before the last entry, so it
 /// lands on a line of its own at the same indent, or on the same line in a
 /// minified record. It copies the blank space around the last key's colon, with
@@ -282,7 +292,8 @@ fn line_before(node: &NodeRef) -> &str {
 ///
 /// The error says why `record` takes no key, in words for the user. A node that
 /// is no record takes none, and neither does a record whose entries all lack a
-/// key. A record needs brackets or the lines of block style, and a table's row
+/// key. A RON struct takes no key that a field cannot have as its name, such as one
+/// with a blank. A record needs brackets or the lines of block style, and a table's row
 /// has neither, nor has the `a: 1` of the YAML list `[a: 1]`. A block scalar that
 /// ends the file with no line break takes no line below it, since that would add
 /// a line break to its text. Under `|-` or `>-` a text ends in none, so a new
@@ -305,7 +316,7 @@ pub fn insert_keys(
             .map_or(record.span().end, |close| close.start);
         return Ok(vec![TextEdit {
             range: open.end..end,
-            text: plain(entries),
+            text: plain(entries, record.doc().format()),
         }]);
     }
 
@@ -324,7 +335,8 @@ pub fn insert_keys(
         if index > 0 {
             inserted.push(',');
         }
-        neighbor.write_entry(&mut inserted, &new_key(record, &last, name), value);
+        let key = new_key(record, &last, name)?;
+        neighbor.write_entry(&mut inserted, &key, value);
     }
 
     let comma = comma_after(&last);
@@ -374,7 +386,7 @@ fn insert_lines(
 
     let mut lines = String::new();
     for (name, value) in entries {
-        let key = new_key(record, last, name);
+        let key = new_key(record, last, name)?;
         let _ = write!(lines, "{line_break}{indent}{key}: {value}");
     }
     Ok(vec![edit::insert(at, lines)])
@@ -441,13 +453,13 @@ fn first_break(text: &str) -> Option<&str> {
 }
 
 /// The text of the key `name` that `record` gains after `last`, its last entry
-/// with a key.
+/// with a key, or why `record` can have no such key, in words for the user.
 ///
 /// The record can read an entry of that name through a YAML merge key. A loader
 /// reads the keys `80` and `"80"` as two, so the key overrides that entry only when
 /// it is spelled as at the anchor. A text there that would end early between
 /// brackets is that of a string, which quotes keep the same.
-fn new_key(record: &NodeRef, last: &NodeRef, name: &str) -> String {
+fn new_key(record: &NodeRef, last: &NodeRef, name: &str) -> Result<String, &'static str> {
     let bracketed = record.open_bracket().is_some();
     let merged = record.child(name);
     let at_anchor = merged
@@ -455,12 +467,43 @@ fn new_key(record: &NodeRef, last: &NodeRef, name: &str) -> String {
         .and_then(key_text)
         .filter(|text| scalar_alike(text, bracketed));
     if let Some(text) = at_anchor {
-        return text.to_string();
+        return Ok(text.to_string());
     }
 
     let doc = record.doc();
     let neighbor = last.key_span().map_or("", |span| &doc.text()[span]);
-    spell(neighbor, name, doc.format())
+    match doc.format() {
+        Format::Ron => ron_key(record.form(), neighbor, name).ok_or(NO_NAME),
+        format => Ok(spell(neighbor, name, format)),
+    }
+}
+
+/// `name` spelled as a key of a RON record in `form`, after the key `neighbor`, or
+/// `None` where no field of a struct can have the name.
+///
+/// The keys of a map are values of one type. A query reads a string key by its
+/// content and any other by its text, so after a key that is no string `name` goes
+/// in as it stands where it is the text of such a value too. Else it goes in as a
+/// string, or as a character where the last key is one.
+fn ron_key(form: Form, neighbor: &str, name: &str) -> Option<String> {
+    if form == Form::Fields {
+        return ron::name(name).map(Cow::into_owned);
+    }
+
+    let read_by_text = |key: &str| {
+        let doc = ron::read("key", Arc::from(key));
+        let root = doc.root();
+        doc.error_count() == 0 && root.kind() != Kind::String && root.span() == (0..key.len())
+    };
+    if read_by_text(neighbor) && read_by_text(name) {
+        return Some(name.to_string());
+    }
+
+    let character = neighbor.starts_with('\'') && name.chars().count() == 1;
+    let quote = if character { '\'' } else { '"' };
+    let mut key = String::with_capacity(name.len() + 2);
+    let _ = ron::write_quoted(&mut key, name, quote);
+    Some(key)
 }
 
 /// The text of the key of `entry`, an entry of a YAML mapping, when it is a single
@@ -680,14 +723,17 @@ pub fn format(doc: &Arc<Doc>) -> Vec<TextEdit> {
 }
 
 /// `entries` as `"key": value` joined by `, `, as a record with no entry to
-/// copy takes them.
-fn plain(entries: &[(String, String)]) -> String {
+/// copy takes them in a file in `format`.
+fn plain(entries: &[(String, String)], format: Format) -> String {
     let mut text = String::new();
     for (index, (name, value)) in entries.iter().enumerate() {
         if index > 0 {
             text.push_str(", ");
         }
-        let _ = json::write_string(&mut text, name);
+        let _ = match format {
+            Format::Ron => ron::write_string(&mut text, name),
+            _ => json::write_string(&mut text, name),
+        };
         text.push_str(": ");
         text.push_str(value);
     }
@@ -949,7 +995,7 @@ fn ends_in_line_comment(entry: &NodeRef) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{
-        CommaChange, NO_PLACE, Reorder, delete_entry, format, insert_keys, replace_value,
+        CommaChange, NO_NAME, NO_PLACE, Reorder, delete_entry, format, insert_keys, replace_value,
         sort_keys, sort_values, sorted_keys, sorted_values,
     };
     use crate::{
@@ -957,6 +1003,7 @@ mod tests {
             Doc, DocBuilder, Format, NodeRef,
             csv::{self, CsvOptions},
             json::{self, Dialect},
+            ron,
         },
         edit::{self, TextEdit},
         fixtures::{SETTINGS_JSONC, STOAT_JSON},
@@ -1018,6 +1065,51 @@ mod tests {
                 r#"{"a": 6}"#,
                 "a,b\n1,6\n"
             ]
+        );
+    }
+
+    /// A field of a struct has a name. A key of a map is a value, and the last key
+    /// tells whether that is a string, a character, or a value read by its text.
+    #[test]
+    fn a_ron_record_takes_a_key_of_its_own_kind() {
+        let keyed = |text: &str, key: &str| {
+            let doc = ron::read("t.ron", Arc::from(text));
+            let edits = insert_keys(&doc.root(), &[(key.to_string(), "2".to_string())]);
+            edits.map(|edits| apply(text, &edits))
+        };
+
+        assert_eq!(
+            [
+                keyed("(a: 1)", "line-height"),
+                keyed("(a: 1)", "true"),
+                keyed("(a: 1)", "a b"),
+                keyed("{Island: 1}", "Toast"),
+                keyed("{Island: 1}", "a b"),
+                keyed("{Island: 1}", "Toast // b"),
+                keyed("{Island: 1}", "(3"),
+                keyed("{(1, 2): 1}", "(3, 4)"),
+                keyed("{(1, 2,): 1}", "(3, 4,)"),
+                keyed("{r\"a\": 1}", "b"),
+                keyed("{'a': 1}", "'"),
+                keyed("{'a': 1}", "bc"),
+                keyed("{}", "\u{1b}"),
+            ],
+            [
+                Ok("(a: 1,r#line-height: 2)"),
+                Ok("(a: 1,r#true: 2)"),
+                Err(NO_NAME),
+                Ok("{Island: 1,Toast: 2}"),
+                Ok("{Island: 1,\"a b\": 2}"),
+                Ok("{Island: 1,\"Toast // b\": 2}"),
+                Ok("{Island: 1,\"(3\": 2}"),
+                Ok("{(1, 2): 1,(3, 4): 2}"),
+                Ok("{(1, 2,): 1,(3, 4,): 2}"),
+                Ok("{r\"a\": 1,\"b\": 2}"),
+                Ok("{'a': 1,'\\'': 2}"),
+                Ok("{'a': 1,\"bc\": 2}"),
+                Ok("{\"\\u{1b}\": 2}"),
+            ]
+            .map(|text| text.map(str::to_string))
         );
     }
 

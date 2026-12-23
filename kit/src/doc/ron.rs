@@ -1210,14 +1210,23 @@ pub(crate) fn name(name: &str) -> Option<Cow<'_, str>> {
 /// RON takes `\n`, `\r`, and `\t` as JSON does, but it spells any other control
 /// character by its number in braces, such as `\u{1b}`.
 pub(crate) fn write_string(out: &mut impl Write, text: &str) -> fmt::Result {
-    out.write_char('"')?;
+    write_quoted(out, text, '"')
+}
+
+/// Writes `text` between two `quote`s, with the escapes [`write_string`] writes
+/// and `quote` escaped in place of `"`.
+///
+/// Single quotes hold a character in RON, so `text` is one character there.
+pub(crate) fn write_quoted(out: &mut impl Write, text: &str, quote: char) -> fmt::Result {
+    out.write_char(quote)?;
     for character in text.chars() {
         match character {
-            '"' | '\\' | '\0'..' ' => write!(out, "{}", character.escape_default())?,
+            '\\' | '\0'..' ' => write!(out, "{}", character.escape_default())?,
+            other if other == quote => write!(out, "\\{quote}")?,
             other => out.write_char(other)?,
         }
     }
-    out.write_char('"')
+    out.write_char(quote)
 }
 
 /// Whether a name with no `r#` can start with `c`.
