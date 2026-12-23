@@ -15,7 +15,9 @@ use crate::{
     value::{Kind, Scalar},
 };
 use rust_decimal::Decimal;
-use std::{borrow::Cow, collections::HashSet, ops::Range, str::FromStr, sync::Arc};
+use std::{borrow::Cow, collections::HashSet, iter, ops::Range, str::FromStr, sync::Arc};
+
+pub mod chunk;
 
 /// The share of a column's cells, in tenths, that must parse as a kind for
 /// the column to take that kind.
@@ -53,6 +55,14 @@ struct Row<'a> {
     cells: Vec<Cell<'a>>,
 }
 
+/// Splits a text into rows of cells, one row at a time.
+struct Scanner<'a> {
+    text: &'a str,
+    delimiter: u8,
+    /// The offset the next row is read from.
+    at: usize,
+}
+
 /// What a cell's text reads as, before its column's kind decides what the
 /// cell holds.
 enum Read {
@@ -81,6 +91,46 @@ impl Default for CsvOptions {
             delimiter: b',',
             header: true,
         }
+    }
+}
+
+impl<'a> Scanner<'a> {
+    /// Reads the next row, past each line that holds no bytes, or answers `None`
+    /// at the end of the text.
+    ///
+    /// The scanner then stands past the row's line break.
+    fn row(&mut self) -> Option<Result<Row<'a>, DocError>> {
+        let bytes = self.text.as_bytes();
+        while let Some(next) = blank_line(bytes, self.at) {
+            self.at = next;
+        }
+        if self.at >= bytes.len() {
+            return None;
+        }
+
+        let start = self.at;
+        let mut cells = Vec::new();
+        loop {
+            let (cell, end) = match cell(self.text, self.at, self.delimiter) {
+                Ok(read) => read,
+                Err(error) => return Some(Err(error)),
+            };
+            cells.push(cell);
+            self.at = end;
+            if bytes.get(self.at) != Some(&self.delimiter) {
+                break;
+            }
+            self.at += 1;
+        }
+
+        let end = cells.last().map_or(start, |cell| cell.span.end);
+        if bytes.get(self.at) == Some(&b'\n') {
+            self.at += 1;
+        }
+        Some(Ok(Row {
+            span: start..end,
+            cells,
+        }))
     }
 }
 
@@ -124,48 +174,27 @@ impl Tally {
 /// A quote still open at the end of the text is an error at the quote. So is
 /// a text past 4 GiB, and a delimiter that is not one ASCII character.
 pub fn parse(name: &str, text: Arc<str>, options: CsvOptions) -> Result<Arc<Doc>, DocError> {
-    check_size(&text)?;
-    if !options.delimiter.is_ascii() {
-        return Err(DocError::at(
-            &text,
-            0,
-            "the delimiter must be one ASCII character",
-        ));
-    }
-
+    check(&text, options)?;
     let rows = scan(&text, options.delimiter)?;
     let (header, data) = match (options.header, rows.split_first()) {
         (true, Some((first, rest))) => (Some(first), rest),
         _ => (None, &rows[..]),
     };
-    let names = column_names(header, data);
-    let kinds = infer_kinds(names.len(), data);
+    let columns = {
+        let mut tallies = Vec::new();
+        for row in data {
+            tally(&mut tallies, row);
+        }
+        doc_columns(&header.map(header_cells).unwrap_or_default(), &tallies)
+    };
 
     let mut builder = DocBuilder::new(name, Arc::clone(&text));
     builder.set_format(Format::Delimited(options.delimiter));
     builder.open_list(None, 0);
     for row in data {
-        let record = builder.open_record(None, row.span.start);
-        builder.mark_record(record);
-        for ((cell, name), kind) in row.cells.iter().zip(&names).zip(&kinds) {
-            builder.scalar(Some(name), cell.span.clone(), value(cell, *kind));
-        }
-        builder.close(row.span.end);
+        add_row(&mut builder, row, &columns);
     }
     builder.close(text.len());
-
-    let columns = names
-        .iter()
-        .zip(&kinds)
-        .enumerate()
-        .map(|(i, (name, kind))| DocColumn {
-            name: Arc::clone(name),
-            span: header
-                .and_then(|header| header.cells.get(i))
-                .map_or(0..0, |cell| cell.span.clone()),
-            kind: *kind,
-        })
-        .collect();
     builder.set_columns(columns);
     Ok(builder.finish())
 }
@@ -258,40 +287,29 @@ fn delimiter_counts(text: &str) -> Vec<[usize; DELIMITERS.len()]> {
     lines
 }
 
+/// Refuses a text past the size a document holds, and a delimiter that is not
+/// one ASCII character.
+fn check(text: &str, options: CsvOptions) -> Result<(), DocError> {
+    check_size(text)?;
+    if !options.delimiter.is_ascii() {
+        return Err(DocError::at(
+            text,
+            0,
+            "the delimiter must be one ASCII character",
+        ));
+    }
+    Ok(())
+}
+
 /// Splits `text` into rows of cells, skipping each line that holds no bytes and
 /// the byte order mark that can start the text.
 fn scan(text: &str, delimiter: u8) -> Result<Vec<Row<'_>>, DocError> {
-    let bytes = text.as_bytes();
-    let mut rows = Vec::new();
-    let mut at = after_bom(text);
-    while at < bytes.len() {
-        if let Some(next) = blank_line(bytes, at) {
-            at = next;
-            continue;
-        }
-
-        let start = at;
-        let mut cells = Vec::new();
-        loop {
-            let (cell, end) = cell(text, at, delimiter)?;
-            cells.push(cell);
-            at = end;
-            if bytes.get(at) != Some(&delimiter) {
-                break;
-            }
-            at += 1;
-        }
-
-        let end = cells.last().map_or(start, |cell| cell.span.end);
-        rows.push(Row {
-            span: start..end,
-            cells,
-        });
-        if bytes.get(at) == Some(&b'\n') {
-            at += 1;
-        }
-    }
-    Ok(rows)
+    let mut scanner = Scanner {
+        text,
+        delimiter,
+        at: after_bom(text),
+    };
+    iter::from_fn(|| scanner.row()).collect()
 }
 
 /// The offset past the line at `at` when it holds no bytes, or `None`.
@@ -393,30 +411,20 @@ fn joined<'a>(content: Cow<'a, str>, rest: &str) -> Cow<'a, str> {
     }
 }
 
-/// The name of each column, from the header row or else by position, as many
-/// as the widest data row needs.
+/// The column name in each cell of the header row, with the cell's bytes.
 ///
-/// An empty or repeated header name, and each column past the header, takes
-/// the name `column<N>` by its position from 1.
-fn column_names(header: Option<&Row<'_>>, data: &[Row<'_>]) -> Vec<Arc<str>> {
+/// An empty or repeated name reads as `column<N>` by its position from 1.
+fn header_cells(header: &Row<'_>) -> Vec<(Arc<str>, Range<usize>)> {
     let mut names = Vec::new();
     let mut seen = HashSet::new();
-    for (i, cell) in header
-        .into_iter()
-        .flat_map(|header| header.cells.iter())
-        .enumerate()
-    {
+    for (i, cell) in header.cells.iter().enumerate() {
         let name = &*cell.content;
-        if name.is_empty() || !seen.insert(name) {
-            names.push(column(i));
+        let name = if name.is_empty() || !seen.insert(name) {
+            column(i)
         } else {
-            names.push(Arc::from(name));
-        }
-    }
-
-    let width = data.iter().map(|row| row.cells.len()).max().unwrap_or(0);
-    while names.len() < width {
-        names.push(column(names.len()));
+            Arc::from(name)
+        };
+        names.push((name, cell.span.clone()));
     }
     names
 }
@@ -426,27 +434,57 @@ fn column(i: usize) -> Arc<str> {
     Arc::from(format!("column{}", i + 1))
 }
 
-/// The kind of each of `width` columns, from the cells of the data rows that
-/// are not null.
-fn infer_kinds(width: usize, data: &[Row<'_>]) -> Vec<Kind> {
-    let mut tallies: Vec<Tally> = (0..width).map(|_| Tally::default()).collect();
-    for row in data {
-        for (cell, tally) in row.cells.iter().zip(&mut tallies) {
-            if is_null(cell) {
-                continue;
-            }
-            tally.cells += 1;
-            tally.marked |= marked(&cell.content);
-            match read(&cell.content) {
-                Some(Read::Int(_)) => tally.ints += 1,
-                Some(Read::Decimal(_)) => tally.decimals += 1,
-                Some(Read::Date(_)) => tally.dates += 1,
-                Some(Read::Bool(_)) => tally.bools += 1,
-                None => {},
-            }
+/// Counts the cells of the data row `row` that are not null, each in the tally
+/// of its column.
+///
+/// A column that no row before it reached takes a fresh tally.
+fn tally(tallies: &mut Vec<Tally>, row: &Row<'_>) {
+    if tallies.len() < row.cells.len() {
+        tallies.resize_with(row.cells.len(), Tally::default);
+    }
+
+    for (cell, tally) in row.cells.iter().zip(tallies) {
+        if is_null(cell) {
+            continue;
+        }
+        tally.cells += 1;
+        tally.marked |= marked(&cell.content);
+        match read(&cell.content) {
+            Some(Read::Int(_)) => tally.ints += 1,
+            Some(Read::Decimal(_)) => tally.decimals += 1,
+            Some(Read::Date(_)) => tally.dates += 1,
+            Some(Read::Bool(_)) => tally.bools += 1,
+            None => {},
         }
     }
-    tallies.iter().map(Tally::kind).collect()
+}
+
+/// The columns of a table with the [`header_cells`] `header`, whose data rows
+/// count up to `tallies`.
+///
+/// There are as many as the longer of the two. A column past the header takes
+/// the name `column<N>` by its position from 1 and spans the empty range at the
+/// start of the text. A column that no data row reaches is text.
+fn doc_columns(header: &[(Arc<str>, Range<usize>)], tallies: &[Tally]) -> Vec<DocColumn> {
+    (0..header.len().max(tallies.len()))
+        .map(|i| {
+            let (name, span) = header.get(i).cloned().unwrap_or_else(|| (column(i), 0..0));
+            let kind = tallies.get(i).map_or(Kind::String, Tally::kind);
+            DocColumn { name, span, kind }
+        })
+        .collect()
+}
+
+/// Adds the data row `row` as a default record, each cell the field of its
+/// column, read as the column's kind.
+fn add_row(builder: &mut DocBuilder, row: &Row<'_>, columns: &[DocColumn]) {
+    let record = builder.open_record(None, row.span.start);
+    builder.mark_record(record);
+    for (cell, column) in row.cells.iter().zip(columns) {
+        let value = value(cell, column.kind);
+        builder.scalar(Some(&column.name), cell.span.clone(), value);
+    }
+    builder.close(row.span.end);
 }
 
 /// The value a data cell holds in a column of `kind`.
