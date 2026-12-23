@@ -16,7 +16,7 @@ use crate::{
 use std::{
     cmp::{Ordering, Reverse},
     collections::{HashMap, HashSet},
-    iter,
+    iter, mem,
     sync::Arc,
 };
 
@@ -666,12 +666,37 @@ pub fn columns(rows: &[Row]) -> Vec<Column> {
 /// engine's statement returned stand at such paths, so a STRUCT or a JSON
 /// object the engine sent stays one column, while the sides of a join, records
 /// that hold those values, still spread.
+///
+/// See also:
+/// - [`extend_columns`] for rows that arrive in batches.
 pub fn columns_under(rows: &[Row], whole: &[Vec<Arc<str>>]) -> Vec<Column> {
+    let mut columns = Vec::new();
+    extend_columns(&mut columns, rows, 0, whole);
+    columns
+}
+
+/// Extends `columns`, found in the first `counted` of `rows` with the same
+/// `whole`, to the columns that [`columns_under`] finds in all of them.
+///
+/// A result whose rows arrive in batches has its columns after each batch for
+/// the cost of reading that batch. A row before `counted` is read again only
+/// for a column that a later row is the first to show.
+///
+/// It panics when `rows` holds fewer than `counted` rows.
+pub fn extend_columns(
+    columns: &mut Vec<Column>,
+    rows: &[Row],
+    counted: usize,
+    whole: &[Vec<Arc<str>>],
+) {
+    let known = columns.len();
+    let added = &rows[counted..];
     let mut found = Found {
+        seen: columns.iter().map(|column| column.path.clone()).collect(),
+        columns: mem::take(columns),
         whole: whole.iter().cloned().collect(),
-        ..Found::default()
     };
-    for row in rows {
+    for row in added {
         if held(&row.value).kind() == Kind::Record {
             found.record(&row.value, &mut Vec::new());
         } else {
@@ -679,13 +704,13 @@ pub fn columns_under(rows: &[Row], whole: &[Vec<Arc<str>>]) -> Vec<Column> {
         }
     }
 
-    let mut columns = found.columns;
-    for column in &mut columns {
-        for row in rows {
+    *columns = found.columns;
+    for (at, column) in columns.iter_mut().enumerate() {
+        let uncounted = if at < known { added } else { rows };
+        for row in uncounted {
             column.kinds.add(cell(row, column).as_ref());
         }
     }
-    columns
 }
 
 /// The columns of a result that holds no rows, whose rows would each be a
@@ -1895,8 +1920,8 @@ mod tests {
         Column, Ink, KINDS, KindCounts,
         PreviewRole::{self, Bool, Date, Key, Mark, Null, Number, Stored, Str},
         PreviewRun, Profile, RowTag, TreeRoot, TreeRow, cell, cell_text, column_path, columns,
-        columns_under, doc_notes, header_columns, name, number_note, preview, profile, root_row,
-        schema_note, size_note, tree_child, tree_root, tree_rows, type_note,
+        columns_under, doc_notes, extend_columns, header_columns, name, number_note, preview,
+        profile, root_row, schema_note, size_note, tree_child, tree_root, tree_rows, type_note,
     };
     use crate::{
         doc::{
@@ -2198,12 +2223,14 @@ mod tests {
         assert_eq!(texts(&rows, &columns), [["{\u{2026}}", "2"]]);
     }
 
+    fn path(keys: &[&str]) -> Vec<Arc<str>> {
+        keys.iter().copied().map(Arc::from).collect()
+    }
+
     /// A record at a path of `whole` is one column, and a record above one
     /// still spreads into its fields.
     #[test]
     fn a_whole_path_stays_one_column() {
-        let path =
-            |keys: &[&str]| -> Vec<Arc<str>> { keys.iter().copied().map(Arc::from).collect() };
         let top = columns_under(
             &json_rows(r#"[{"a": {"b": 1}, "c": {"d": 2}}]"#),
             &[path(&["a"])],
@@ -2233,6 +2260,22 @@ mod tests {
                 ["-", "-", "4", "5"]
             ],
         );
+    }
+
+    /// Rows taken one by one have the columns of one read. The empty record at
+    /// `a` shows no column, yet it is a cell of the one that a later row shows.
+    #[test]
+    fn columns_extend_row_by_row() {
+        let rows = json_rows(
+            r#"[{"a": {}, "b": 1}, {"b": {"c": 2}}, 3, {"a": 4, "b": {"d": {"e": 5}}}, {"b": null}]"#,
+        );
+        let whole = [path(&["b", "d"])];
+        let mut extended = Vec::new();
+        for counted in 0..rows.len() {
+            extend_columns(&mut extended, &rows[..=counted], counted, &whole);
+        }
+
+        assert_eq!(extended, columns_under(&rows, &whole));
     }
 
     #[test]

@@ -917,6 +917,9 @@ pub struct TableResult {
     /// The columns of [`Self::rows`], from [`shape::columns_under`] with the
     /// paths of [`Self::engine`] kept one column each.
     pub columns: Vec<Column>,
+    /// The columns of [`Self::rows`] with the hidden ones among them, which the
+    /// next rows of the run extend.
+    counted: Vec<Column>,
     /// The width of each of [`Self::columns`] in cells, from
     /// [`column_widths`].
     pub widths: Vec<u16>,
@@ -3057,7 +3060,7 @@ impl TableState {
     /// there was one.
     ///
     /// Batches of rows with no other message between them go in as one, since
-    /// taking rows in reads every row the table holds for its columns.
+    /// taking rows in measures the columns again.
     ///
     /// A diagnostic about the query pins to `query`, the query's buffer.
     fn drain(&mut self, query: Option<&SharedBuffer>) -> bool {
@@ -3156,14 +3159,17 @@ impl TableState {
             },
             TableMsg::Event(Event::Rows(rows)) => {
                 self.clear_once();
-                self.result.rows.extend(rows);
-                let whole: Vec<Vec<Arc<str>>> = self
-                    .result
+                let result = &mut self.result;
+                let counted = result.rows.len();
+                result.rows.extend(rows);
+
+                let whole: Vec<Vec<Arc<str>>> = result
                     .engine
                     .iter()
                     .map(|engine| engine.path.clone())
                     .collect();
-                let columns = shape::columns_under(&self.result.rows, &whole);
+                shape::extend_columns(&mut result.counted, &result.rows, counted, &whole);
+                let columns = result.counted.clone();
                 self.set_columns(columns);
             },
             TableMsg::Event(Event::Done(summary)) => {
@@ -6179,6 +6185,25 @@ mod tests {
                 table.pending.is_some()
             ),
             (true, (2, true), 2, false, false),
+        );
+    }
+
+    /// The rows of a later drain extend the columns of the rows before them, and
+    /// a hidden column that only the earlier rows hold stays hidden.
+    #[test]
+    fn rows_of_two_drains_have_the_columns_of_them_all() {
+        let (mut table, tx) = fed();
+        table.hidden = vec!["a".to_string()];
+        let rows = json_rows(r#"[{"a": 1, "b": 2}, {"b": 3}]"#);
+        for batch in [&rows[..1], &rows[1..]] {
+            tx.send(TableMsg::Event(Event::Rows(batch.to_vec())))
+                .expect("the table listens");
+            table.drain(None);
+        }
+
+        assert_eq!(
+            (table.result.columns, table.hidden),
+            (shape::columns(&rows)[1..].to_vec(), vec!["a".to_string()]),
         );
     }
 
