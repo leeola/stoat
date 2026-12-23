@@ -75,6 +75,7 @@ arrayvec = "0.7"
 smallvec = { version = "1", features = ["const_generics"] }
 imara-diff = "0.2"
 pulldown-cmark = { version = "0.13", default-features = false }
+unicode-ident = "1"
 unicode-width = "0.2"
 unicode-segmentation = "1"
 unicode-general-category = "1"

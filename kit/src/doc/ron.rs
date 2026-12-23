@@ -1068,8 +1068,9 @@ impl<'a> Reader<'a> {
     /// The end of the name that starts at `at`, which is `at` itself where
     /// none starts.
     ///
-    /// A name is a letter or a `_` and the letters, digits, and `_`s after it.
-    /// A raw name is `r#` before a run of those and `.`, `+`, and `-`.
+    /// A name is spelled as in Rust, with a character of Unicode's `XID_Start`
+    /// or a `_` first and characters of `XID_Continue` after it. A raw name is
+    /// `r#` before a run of the latter and of `.`, `+`, and `-`.
     fn identifier_end(&self, at: usize) -> usize {
         let rest = &self.text[at..];
         if let Some(raw) = rest.strip_prefix("r#") {
@@ -1307,9 +1308,9 @@ impl<'a> Reader<'a> {
 /// `name` as RON spells the name of a struct, a variant, or a field, or `None`
 /// for a text that is no such name.
 ///
-/// A name with a `.`, a `+`, or a `-` in it, or a digit first, takes the `r#` of
-/// a raw name. So does `true`, `false`, or an infinity or a NaN such as `inf` or
-/// `NaNf32`, which reads as a value without it.
+/// A name with a `.`, a `+`, or a `-` in it, or a digit or a combining mark
+/// first, takes the `r#` of a raw name. So does `true`, `false`, or an infinity
+/// or a NaN such as `inf` or `NaNf32`, which reads as a value without it.
 pub(crate) fn name(name: &str) -> Option<Cow<'_, str>> {
     let bare = name.starts_with(starts_name) && name.chars().all(in_name);
     let value = matches!(name, "true" | "false") || special_float(name).is_some();
@@ -1357,12 +1358,12 @@ fn is_blank(c: char) -> bool {
 
 /// Whether a name with no `r#` can start with `c`.
 fn starts_name(c: char) -> bool {
-    c.is_alphabetic() || c == '_'
+    unicode_ident::is_xid_start(c) || c == '_'
 }
 
 /// Whether `c` can stand in a name with no `r#`, after its first character.
 fn in_name(c: char) -> bool {
-    c.is_alphanumeric() || c == '_'
+    unicode_ident::is_xid_continue(c)
 }
 
 /// Whether `c` can stand in a raw name, anywhere after its `r#`.
@@ -2105,6 +2106,33 @@ y", b"\n\xC3\xA9\xFF\xFEA\xE2\x82", br#"\x41""#, b"\xFF\xg"]"###,
             );
             assert_eq!(fixed(&open), format!("{text}{closers}"), "{text}");
         }
+    }
+
+    /// A virama, a combining accent, and a middle dot go on a name, and a vowel
+    /// point starts none. A superscript digit is in no name.
+    #[test]
+    fn a_name_takes_the_characters_that_a_rust_name_takes() {
+        let names = [
+            "\u{939}\u{93f}\u{928}\u{94d}\u{926}\u{940}",
+            "e\u{301}",
+            "l\u{b7}l",
+        ];
+        let fields = names.map(|name| format!("{name}: 1")).join(", ");
+        let doc = read(&format!("({fields})"));
+        assert_eq!(
+            (problems(&doc), keys(&doc.root())),
+            (vec![], names.map(str::to_string).to_vec())
+        );
+
+        let broken = ["(\u{5b0}x: 1)", "(x\u{b2}: 1)"].map(|text| read(text).error_count() > 0);
+        let spelled = ["e\u{301}", "\u{5b0}x", "x\u{b2}"].map(ron::name);
+        assert_eq!(
+            (broken, spelled),
+            (
+                [true, true],
+                [Some("e\u{301}".into()), Some("r#\u{5b0}x".into()), None]
+            )
+        );
     }
 
     #[test]

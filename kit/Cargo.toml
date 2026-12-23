@@ -11,3 +11,4 @@ workspace = true
 regex.workspace = true
 rust_decimal.workspace = true
 time.workspace = true
+unicode-ident.workspace = true
