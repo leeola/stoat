@@ -26,7 +26,13 @@ use crate::{
     },
     value::Scalar,
 };
-use std::{borrow::Cow, ops::Range, str, sync::Arc};
+use std::{
+    borrow::Cow,
+    fmt::{self, Write},
+    ops::Range,
+    str,
+    sync::Arc,
+};
 
 /// Blank space, the separators, and the brackets, which end a run of text
 /// that starts no value.
@@ -997,24 +1003,16 @@ impl<'a> Reader<'a> {
     fn identifier_end(&self, at: usize) -> usize {
         let rest = &self.text[at..];
         if let Some(raw) = rest.strip_prefix("r#") {
-            let len = raw
-                .find(|c: char| !(c.is_alphanumeric() || matches!(c, '_' | '.' | '+' | '-')))
-                .unwrap_or(raw.len());
+            let len = raw.find(|c| !in_raw_name(c)).unwrap_or(raw.len());
             if len > 0 {
                 return at + 2 + len;
             }
         }
 
-        let mut chars = rest.char_indices();
-        if !chars
-            .next()
-            .is_some_and(|(_, c)| c.is_alphabetic() || c == '_')
-        {
+        if !rest.starts_with(starts_name) {
             return at;
         }
-        at + chars
-            .find(|&(_, c)| !(c.is_alphanumeric() || c == '_'))
-            .map_or(rest.len(), |(len, _)| len)
+        at + rest.find(|c| !in_name(c)).unwrap_or(rest.len())
     }
 
     /// The count of `#`s after the `r` of the raw string that starts at `at`,
@@ -1188,6 +1186,53 @@ impl<'a> Reader<'a> {
     fn byte(&self, at: usize) -> Option<u8> {
         self.text.as_bytes().get(at).copied()
     }
+}
+
+/// `name` as RON spells the name of a struct, a variant, or a field, or `None`
+/// for a text that is no such name.
+///
+/// A name with a `.`, a `+`, or a `-` in it, or a digit first, takes the `r#` of
+/// a raw name. So does `true`, `false`, `inf`, or `NaN`, which reads as a value
+/// without it.
+pub(crate) fn name(name: &str) -> Option<Cow<'_, str>> {
+    let bare = name.starts_with(starts_name) && name.chars().all(in_name);
+    if bare && !matches!(name, "true" | "false" | "inf" | "NaN") {
+        return Some(Cow::Borrowed(name));
+    }
+
+    let raw = !name.is_empty() && name.chars().all(in_raw_name);
+    raw.then(|| Cow::Owned(format!("r#{name}")))
+}
+
+/// Writes `text` as a RON string, with an escape for a quote, a backslash, and
+/// every character below U+0020.
+///
+/// RON takes `\n`, `\r`, and `\t` as JSON does, but it spells any other control
+/// character by its number in braces, such as `\u{1b}`.
+pub(crate) fn write_string(out: &mut impl Write, text: &str) -> fmt::Result {
+    out.write_char('"')?;
+    for character in text.chars() {
+        match character {
+            '"' | '\\' | '\0'..' ' => write!(out, "{}", character.escape_default())?,
+            other => out.write_char(other)?,
+        }
+    }
+    out.write_char('"')
+}
+
+/// Whether a name with no `r#` can start with `c`.
+fn starts_name(c: char) -> bool {
+    c.is_alphabetic() || c == '_'
+}
+
+/// Whether `c` can stand in a name with no `r#`, after its first character.
+fn in_name(c: char) -> bool {
+    c.is_alphanumeric() || c == '_'
+}
+
+/// Whether `c` can stand in a raw name, anywhere after its `r#`.
+fn in_raw_name(c: char) -> bool {
+    in_name(c) || matches!(c, '.' | '+' | '-')
 }
 
 /// The number `run` spells in RON, or `None` where it spells none.
@@ -1589,6 +1634,58 @@ mod tests {
             .map(NodeRef::text)
             .collect();
         assert_eq!((respelled, problems(&doc)), (vec!["inf", "NaN"], vec![]));
+    }
+
+    #[test]
+    fn a_spelled_name_reads_as_itself() {
+        let names = [
+            "Panel",
+            "_a1",
+            "gr\u{f6}\u{df}e",
+            "true",
+            "line-height",
+            "2x",
+        ];
+        let spelled = names.map(|name| ron::name(name).expect("a name"));
+        assert_eq!(
+            spelled,
+            [
+                "Panel",
+                "_a1",
+                "gr\u{f6}\u{df}e",
+                "r#true",
+                "r#line-height",
+                "r#2x"
+            ]
+        );
+
+        let fields = read(&format!("({}: 1)", spelled.join(": 1, ")));
+        let variants = read(&format!("[{}]", spelled.join(", ")));
+        let variants = variants.root().children();
+        let tags: Vec<_> = variants.iter().filter_map(NodeRef::tag).collect();
+        assert_eq!(
+            (keys(&fields.root()), tags),
+            (names.map(String::from).to_vec(), names.to_vec())
+        );
+
+        assert_eq!(["", "a b", "a:b"].map(ron::name), [None, None, None]);
+    }
+
+    #[test]
+    fn a_spelled_string_reads_as_itself() {
+        let text = "a\\b\"c'd\ne\rf\tg\0h\u{1b}i\u{7f}\u{e9}";
+        let mut spelled = String::new();
+        ron::write_string(&mut spelled, text).expect("a string takes any text");
+        assert_eq!(
+            spelled,
+            "\"a\\\\b\\\"c'd\\ne\\rf\\tg\\u{0}h\\u{1b}i\u{7f}\u{e9}\""
+        );
+
+        let doc = read(&spelled);
+        assert_eq!(
+            (doc.root().scalar(), doc.problems()),
+            (Some(Scalar::Str(text)), [].as_slice())
+        );
     }
 
     #[test]

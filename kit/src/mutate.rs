@@ -8,7 +8,7 @@
 
 use crate::{
     diag::{Code, Diagnostic},
-    doc::{Doc, Form, Format, NodeId, NodeRef, csv, json, token::TokenKind},
+    doc::{Doc, Form, Format, NodeId, NodeRef, csv, json, ron, token::TokenKind},
     edit::TextEdit,
     eval::{self, Notes},
     plan::SetField,
@@ -202,12 +202,18 @@ impl Add {
 /// a temporal is its text in a string. A tagged value is its payload, or its
 /// tag in a string when it has none.
 ///
+/// RON spells some values in its own way. A null is `None`, and a float that is
+/// not finite is `inf`, `-inf`, or `NaN`. A tagged value is a struct or an enum
+/// variant, such as `Drop(8, 24)` for a list payload and `Panel(radius: 2)` for a
+/// record, unless its tag is a text that RON takes as no name. A record with no tag
+/// is a map.
+///
 /// A table spells null as an empty cell and any other value as its text,
 /// quoted only when the cell needs quotes.
 pub fn spell(value: &Value, format: Format, bracketed: bool) -> String {
     let Format::Delimited(delimiter) = format else {
         let mut text = String::new();
-        let _ = write_json(&mut text, value, format, bracketed);
+        let _ = write_value(&mut text, value, format, bracketed);
         return text;
     };
 
@@ -403,25 +409,25 @@ pub(crate) fn write_set(
     })
 }
 
-/// Writes `value` as JSON on one line, a value and a key read from a file as
-/// [`spell`] keeps them in a file in `format`, inside brackets when `bracketed`.
-///
-/// The `<<` of a YAML merge key is left out, since the entries it merged in
-/// stand beside it in the record.
-fn write_json(out: &mut String, value: &Value, format: Format, bracketed: bool) -> fmt::Result {
+/// Writes `value` on one line as [`spell`] spells it in a file in `format`, inside
+/// brackets when `bracketed`.
+fn write_value(out: &mut String, value: &Value, format: Format, bracketed: bool) -> fmt::Result {
     if let Some(text) = kept_text(value, format, bracketed) {
         return out.write_str(text);
     }
 
+    let ron = format == Format::Ron;
     if let Some(scalar) = value.scalar() {
         return match scalar {
+            Scalar::Null if ron => out.write_str("None"),
             Scalar::Null => out.write_str("null"),
             Scalar::Bool(truth) => write!(out, "{truth}"),
             Scalar::Int(int) => write!(out, "{int}"),
             Scalar::Float(float) if float.is_finite() => write!(out, "{float:?}"),
+            Scalar::Float(float) if ron => write!(out, "{float}"),
             Scalar::Float(_) => out.write_str("null"),
             Scalar::Decimal(decimal) => write!(out, "{decimal}"),
-            Scalar::Str(text) => json::write_string(out, text),
+            Scalar::Str(text) => write_string(out, text, format),
             Scalar::Temporal(temporal) => write!(out, "\"{temporal}\""),
         };
     }
@@ -433,35 +439,100 @@ fn write_json(out: &mut String, value: &Value, format: Format, bracketed: bool) 
                 if at > 0 {
                     out.write_str(", ")?;
                 }
-                write_json(out, child, format, true)?;
+                write_value(out, child, format, true)?;
             }
             out.write_char(']')
         },
         Kind::Record => {
-            let entries = value.entries();
-            let spelled = entries
-                .iter()
-                .filter(|(_, child)| child.origin().is_none_or(|node| node.form() != Form::Merge));
-
             out.write_char('{')?;
-            for (at, (name, child)) in spelled.enumerate() {
+            for (at, (name, child)) in own_entries(value).iter().enumerate() {
                 if at > 0 {
                     out.write_str(", ")?;
                 }
                 match kept_key(name, child, format) {
                     Some(text) => out.write_str(text)?,
-                    None => json::write_string(out, name)?,
+                    None => write_string(out, name, format)?,
                 }
                 out.write_str(": ")?;
-                write_json(out, child, format, true)?;
+                write_value(out, child, format, true)?;
             }
             out.write_char('}')
         },
-        _ => match value.payload() {
-            Some(payload) => write_json(out, &payload, format, bracketed),
-            None => json::write_string(out, value.tag().unwrap_or_default()),
+        _ => {
+            let tag = value.tag().unwrap_or_default();
+            let name = if ron { ron::name(tag) } else { None };
+            match (name, value.payload()) {
+                (Some(name), payload) => write_variant(out, &name, payload.as_ref()),
+                (None, Some(payload)) => write_value(out, &payload, format, bracketed),
+                (None, None) => write_string(out, tag, format),
+            }
         },
     }
+}
+
+/// Writes `text` as a string of a file in `format`.
+fn write_string(out: &mut String, text: &str, format: Format) -> fmt::Result {
+    match format {
+        Format::Ron => ron::write_string(out, text),
+        _ => json::write_string(out, text),
+    }
+}
+
+/// Writes a value tagged `name` as the RON struct or enum variant that holds
+/// `payload`.
+///
+/// `Some` holds one value and not the values of a tuple, so it takes any payload
+/// whole.
+fn write_variant(out: &mut String, name: &str, payload: Option<&Value>) -> fmt::Result {
+    out.write_str(name)?;
+    let Some(payload) = payload else {
+        return Ok(());
+    };
+
+    let held = if name == "Some" {
+        None
+    } else {
+        parenthesized(payload)
+    };
+    match held {
+        Some(text) => out.write_str(&text),
+        None => write!(out, "({})", spell(payload, Format::Ron, true)),
+    }
+}
+
+/// `value` as the text of the RON tuple or struct that reads as it, such as
+/// `(8, 24)` for a list and `(radius: 2)` for a record.
+///
+/// It is `None` for a value of any other kind, and for a record with a key that is
+/// no name of a field.
+fn parenthesized(value: &Value) -> Option<String> {
+    let kept = kept_text(value, Format::Ron, true).filter(|text| text.starts_with('('));
+    let spelled = |value: &Value| spell(value, Format::Ron, true);
+
+    let parts: Vec<String> = match value.kind() {
+        Kind::List | Kind::Record if kept.is_some() => return kept.map(str::to_string),
+        Kind::List => value.children().iter().map(spelled).collect(),
+        Kind::Record => {
+            let entries = own_entries(value);
+            let names: Option<Vec<_>> = entries.iter().map(|(key, _)| ron::name(key)).collect();
+            let fields = names?.into_iter().zip(&entries);
+            fields
+                .map(|(name, (_, child))| format!("{name}: {}", spelled(child)))
+                .collect()
+        },
+        _ => return None,
+    };
+    Some(format!("({})", parts.join(", ")))
+}
+
+/// The entries of `record` that a write of it spells.
+///
+/// The `<<` of a YAML merge key is left out, since the entries it merged in stand
+/// beside it in the record.
+fn own_entries(record: &Value) -> Vec<(Arc<str>, Value)> {
+    let mut entries = record.entries();
+    entries.retain(|(_, child)| child.origin().is_none_or(|node| node.form() != Form::Merge));
+    entries
 }
 
 /// The text of the node `value` was read from, when a write into a file in
@@ -850,8 +921,9 @@ mod tests {
     use crate::{
         diag::{Code, Diagnostic},
         doc::{
-            Format,
+            Doc, Format,
             json::{self, Dialect},
+            ron,
         },
         edit::TextEdit,
         fixtures::OneDoc,
@@ -869,16 +941,22 @@ mod tests {
 
     /// The elements of the JSON array `text`, read under `dialect`.
     fn elements(text: &str, dialect: Dialect) -> Vec<Value> {
-        json::read("t.json", Arc::from(text), dialect)
-            .root()
-            .children()
-            .into_iter()
-            .map(Value::Node)
-            .collect()
+        root_elements(&json::read("t.json", Arc::from(text), dialect))
+    }
+
+    fn root_elements(doc: &Arc<Doc>) -> Vec<Value> {
+        doc.root().children().into_iter().map(Value::Node).collect()
     }
 
     fn text(text: &str) -> Value {
         Value::Str(Arc::from(text))
+    }
+
+    fn tagged(tag: &str, payload: Option<Value>) -> Value {
+        Value::Tagged(Arc::new(Tagged {
+            tag: Arc::from(tag),
+            payload,
+        }))
     }
 
     /// The text of each of `values` in a file in `format`, one in which
@@ -900,7 +978,7 @@ mod tests {
     }
 
     #[test]
-    fn json_spells_each_kind_on_one_line() {
+    fn json_and_ron_spell_each_kind_on_one_line() {
         let record = Record::new(vec![
             (Arc::from("a b"), Value::Int(1)),
             (
@@ -908,12 +986,6 @@ mod tests {
                 Value::List(Arc::from([Value::Bool(true), Value::Null])),
             ),
         ]);
-        let tagged = |payload| {
-            Value::Tagged(Arc::new(Tagged {
-                tag: Arc::from("Tucked"),
-                payload,
-            }))
-        };
         let values = [
             Value::Null,
             Value::Bool(false),
@@ -925,8 +997,8 @@ mod tests {
             text("say \"hi\" \\\n\r\t\u{1}"),
             Value::Temporal(Temporal::parse("2026-10-31").unwrap()),
             Value::Record(Arc::new(record)),
-            tagged(Some(Value::Int(3))),
-            tagged(None),
+            tagged("Tucked", Some(Value::Int(3))),
+            tagged("Tucked", None),
         ];
 
         assert_eq!(
@@ -945,6 +1017,83 @@ mod tests {
                 "3".to_string(),
                 "\"Tucked\"".to_string(),
             ]
+        );
+        assert_eq!(
+            spelled(&values, Format::Ron),
+            [
+                "None",
+                "false",
+                "-7",
+                "59.0",
+                "NaN",
+                "inf",
+                "59.00",
+                r#""say \"hi\" \\\n\r\t\u{1}""#,
+                "\"2026-10-31\"",
+                r#"{"a b": 1, "c": [true, None]}"#,
+                "Tucked(3)",
+                "Tucked",
+            ]
+        );
+    }
+
+    /// The parentheses of a variant are those of a tuple or of a struct's fields, so a
+    /// payload that has them in the file keeps its text. `Some` holds one value, which
+    /// can have parentheses of its own.
+    #[test]
+    fn a_ron_variant_holds_its_payload_in_parentheses() {
+        let texts =
+            r#"[(8,24), [8,24], (a:1), {"a": 1, "b-c": 2}, {"a b": 1}, (), [], Tucked, None]"#;
+        let payloads = root_elements(&ron::read("t.ron", Arc::from(texts)));
+        let under = |tag: &str| -> Vec<String> {
+            let values: Vec<Value> = payloads
+                .iter()
+                .map(|payload| tagged(tag, Some(payload.clone())))
+                .collect();
+            spelled(&values, Format::Ron)
+        };
+
+        assert_eq!(
+            under("Drop"),
+            [
+                "Drop(8,24)",
+                "Drop(8, 24)",
+                "Drop(a:1)",
+                "Drop(a: 1, r#b-c: 2)",
+                r#"Drop({"a b": 1})"#,
+                "Drop(())",
+                "Drop()",
+                "Drop(Tucked)",
+                "Drop(None)",
+            ]
+        );
+        assert_eq!(
+            under("Some"),
+            [
+                "Some((8,24))",
+                "Some([8,24])",
+                "Some((a:1))",
+                r#"Some({"a": 1, "b-c": 2})"#,
+                r#"Some({"a b": 1})"#,
+                "Some(())",
+                "Some([])",
+                "Some(Tucked)",
+                "Some(None)",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_ron_tag_that_is_no_name_goes_in_as_in_json() {
+        let values = [
+            tagged("drop-shadow", Some(Value::Int(1))),
+            tagged("drop shadow", Some(Value::Int(1))),
+            tagged("drop shadow", None),
+        ];
+
+        assert_eq!(
+            spelled(&values, Format::Ron),
+            ["r#drop-shadow(1)", "1", "\"drop shadow\""]
         );
     }
 
