@@ -1146,10 +1146,11 @@ pub mod scope {
     /// The Sink Chip of a query's `into`, drawn as [`UI_TABLE_CHIP_FILTER`]
     /// draws a filter's.
     pub const UI_TABLE_CHIP_SINK: &str = "ui.table.chip.sink";
-    /// The close mark that ends each chip in a table view's chip strip, as its
+    /// The close mark that ends a chip in a table view's chip strip, as its
     /// foreground.
     ///
-    /// A theme that leaves it unset draws the mark in its chip's foreground.
+    /// A Scope Chip and a Sink Chip end in no mark. A theme that leaves the
+    /// scope unset draws the mark in its chip's foreground.
     pub const UI_TABLE_CHIP_CLOSE: &str = "ui.table.chip.close";
     /// The rules that part a table view's row count from the rest of its chip
     /// strip, and the ring of each Capability Strip entry that its source

@@ -291,6 +291,10 @@ const FILTER_CHIP: [[u8; 3]; 2] = [[0x29, 0x25, 0x1b], [0xe8, 0xbd, 0x6a]];
 const SORT_CHIP: [[u8; 3]; 2] = [[0x1d, 0x24, 0x33], [0x7f, 0xb0, 0xff]];
 const SET_CHIP: [[u8; 3]; 2] = [[0x18, 0x24, 0x1b], [0x8f, 0xd1, 0x8a]];
 
+/// ermine_night's Scope Chip background then foreground, the boards' `#1b2a2d`
+/// and `#6cc7d6`.
+const SCOPE_CHIP: [[u8; 3]; 2] = [[0x1b, 0x2a, 0x2d], [0x6c, 0xc7, 0xd6]];
+
 /// ermine_night's Step Chip background then foreground, the boards' `#22202b`
 /// and `#c59af0`.
 const STEP_CHIP: [[u8; 3]; 2] = [[0x22, 0x20, 0x2b], [0xc5, 0x9a, 0xf0]];
@@ -2626,6 +2630,42 @@ fn the_hosted_chips_draw_no_lead_word_on_a_26_px_band() {
             vec![chip(10, 181, FILTER_CHIP), chip(187, 277, SORT_CHIP)],
         ),
     );
+}
+
+/// A hosted Scope Chip reads its keyword and its path and ends 6 px past them,
+/// where the JsonQueryAt board draws no close mark, so the next chip's box
+/// starts 6 px after that.
+#[test]
+fn a_hosted_scope_chip_has_no_close_mark() {
+    let h = hosted_in_pixels("at items\nfilter sku == \"pen\"");
+    let col = |px| M1.px_cols(px) as i16;
+    let chips = [
+        (col(16), "at items".to_string(), SCOPE_CHIP[1]),
+        (col(106), "sku == \"pen\"".to_string(), FILTER_CHIP[1]),
+        (col(220), "\u{d7}".to_string(), MUTED),
+    ];
+
+    assert_eq!(row_words(&h, 49)[..3], chips);
+}
+
+/// A press past a hosted Scope Chip's label, on the cell where a close mark
+/// would stand, removes nothing, and a press on the next chip's mark removes
+/// that chip's clause.
+///
+/// The label ends at 88 px, so a mark 6 px past it would hold cell 10's middle
+/// at 94 px. The filter's mark draws from 220 px, and cell 24's middle at 220
+/// px lies on it.
+#[test]
+fn a_press_beside_a_hosted_scope_chip_removes_nothing() {
+    let query = "at items\nfilter sku == \"pen\"";
+    let mut h = hosted_in_pixels(query);
+    let area = focused_area(&h);
+    let texts = [10, 24].map(|x| {
+        click(&mut h, area.x + x, area.y + 3);
+        hosted_text(&h)
+    });
+
+    assert_eq!(texts, [query, "at items"]);
 }
 
 /// A press on a cell whose middle lies within 4 px of a hosted chip's close

@@ -29,7 +29,7 @@ use stoat::{
     render::{OVERLAY_LANE, TypeScale, completion::completion_popup_layout, content_lane},
     symbol_finder::{SymbolEntry, SymbolPicker},
     table::{
-        CellEdit, TABLE_RUN_DEBOUNCE, TableBox, TableFocus, TableLayout,
+        CellEdit, StripHit, TABLE_RUN_DEBOUNCE, TableBox, TableFocus, TableLayout,
         catalog::{Catalog, CatalogKind},
         write,
     },
@@ -2784,9 +2784,13 @@ fn each_kind_of_chip_has_one_word() {
 /// A label cell of each kind of chip takes its kind's colors, and the close
 /// mark takes the close color on its chip's box. A mutation's chip takes the
 /// set colors, and an `into`'s the sink colors.
+///
+/// A Scope Chip and a Sink Chip read their keyword and end in no close mark.
 #[test]
 fn chips_take_their_kind_colors() {
-    let mut h = shown_in_cells("sales.csv", SALES_CSV);
+    let mut h = TestHarness::with_size(124, 24);
+    h.stoat.stoatty = false;
+    let mut h = shown_as_table(h, "sales.csv", SALES_CSV);
     ran_query(
         &mut h,
         "filter qty > 1 | sort {date} | at x | take 2 | delete | into o",
@@ -2807,16 +2811,16 @@ fn chips_take_their_kind_colors() {
                 cell(10),
                 cell(27),
                 cell(38),
-                cell(44),
-                cell(55),
-                cell(66),
+                cell(45),
+                cell(56),
+                cell(67),
                 cell(18)
             ]
         ),
         (
             Some(
-                "  filter  qty > 1 \u{d7}  sort  \u{2191} date \u{d7}   x \u{d7}   take 2 \u{d7}   \
-                 delete \u{d7}   o \u{d7}  10 rows \u{2502}  sort   filter   group   join   edit"
+                "  filter  qty > 1 \u{d7}  sort  \u{2191} date \u{d7}   at x   take 2 \u{d7}   \
+                 delete \u{d7}   into o  10 rows \u{2502}  sort   filter   group   join   edit"
                     .to_string()
             ),
             [
@@ -2835,6 +2839,26 @@ fn chips_take_their_kind_colors() {
     );
 }
 
+/// Each close mark on the strip takes a press by its chip's place among all the
+/// chips, in cells and in pixels. A Scope Chip and a Sink Chip take none.
+#[test]
+fn a_scope_or_sink_chip_takes_no_press() {
+    let hits = |mut h: TestHarness| -> Vec<StripHit> {
+        ran_query(&mut h, "filter qty > 1 | at x | take 2 | into o");
+        let table = h.stoat.active_workspace().focused_table();
+        let hits = &table.expect("a table").strip_hits;
+        hits.iter().map(|&(hit, ..)| hit).collect()
+    };
+
+    assert_eq!(
+        [
+            hits(shown_in_cells("sales.csv", SALES_CSV)),
+            hits(shown_in_pixels("sales.csv", SALES_CSV)),
+        ],
+        [[StripHit::CloseChip(0), StripHit::CloseChip(2)]; 2],
+    );
+}
+
 /// A Sink Chip takes ermine's green on its `tint_ours` whether its write waits
 /// or its run refuses it.
 #[test]
@@ -2850,8 +2874,8 @@ fn an_into_chip_draws_in_the_sink_scope() {
     assert_eq!(
         [chip("into rev"), chip("into \"out.txt\"")],
         [
-            ("r".to_string(), SINK_CHIP.map(Some)),
-            ("\"".to_string(), SINK_CHIP.map(Some)),
+            ("i".to_string(), SINK_CHIP.map(Some)),
+            ("i".to_string(), SINK_CHIP.map(Some)),
         ],
     );
 }
@@ -2868,11 +2892,11 @@ fn the_strip_hint_reads_the_apply_key_for_a_pending_into() {
         [scope::UI_DATA_STRIP_KEY, scope::UI_TEXT_DISABLED].map(|name| scope_fg(&h, name));
     let row = format!(
         "{:<71}10 rows \u{2502}  sort   filter   group   join   edit",
-        "   rev \u{d7}  Enter apply \u{b7} creates main.rev"
+        "   into rev  Enter apply \u{b7} creates main.rev"
     );
 
     assert_eq!(
-        (rows(&h, 3).pop(), inks(10..15), inks(15..40)),
+        (rows(&h, 3).pop(), inks(13..18), inks(18..43)),
         (Some(row), vec![key; 5], vec![words; 25]),
     );
 }
@@ -7503,17 +7527,16 @@ fn a_pending_into_draws_its_pixel_chip_in_the_sink_scope() {
     let px = |text: &str| sized_px(&h, TypeRole::Caption, text);
     let run = |at, color, text: &str| sized_run(&h, TypeRole::Caption, at, color, text);
     let chip = left + 8;
-    let mark = chip + 6 + px("rev") + 8;
-    let end = mark + px("\u{d7}") + 6;
 
     assert_eq!(
         (runs, bars),
         (
-            vec![
-                run(chip + 6, SINK_CHIP[1], "rev"),
-                run(mark, CORNER_INK, "\u{d7}")
-            ],
-            vec![chip_box(strip, chip..end, SINK_CHIP[0])],
+            vec![run(chip + 6, SINK_CHIP[1], "into rev")],
+            vec![chip_box(
+                strip,
+                chip..chip + 6 + px("into rev") + 6,
+                SINK_CHIP[0]
+            )],
         ),
     );
 }

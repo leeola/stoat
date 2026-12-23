@@ -3,13 +3,14 @@
 //! The chip strip renders the pipeline above a grid, one chip per step in step
 //! order. A filter of `a && b` splits into a chip per condition and a sort
 //! into a chip per key, so each condition and each key can be read, toggled,
-//! or removed on its own.
+//! or removed on its own. The chip of an `at`, a `flatten`, or an `into` reads
+//! its step's keyword and has no close mark.
 
 use crate::{
     shape,
     span::Span,
     syntax::ast::{
-        BinaryOp, Expr, ExprKind, Item, Path, Query, SegmentKind, Step, StepKind, UnaryOp,
+        BinaryOp, Expr, ExprKind, Item, Path, Query, SegmentKind, Step, StepKind, Target, UnaryOp,
     },
 };
 
@@ -45,7 +46,8 @@ pub struct Chip {
     /// The text the chip draws, such as `region == "west"`.
     ///
     /// A filter's chip reads its condition as the query writes it, and a sort's
-    /// chip reads an arrow before its key.
+    /// chip reads an arrow before its key. A Scope Chip and a Sink Chip read
+    /// their step's keyword, then its path or its target.
     pub label: String,
     /// The part of the query the chip stands for, which is a filter's
     /// condition, a sort's key, or a whole step.
@@ -58,6 +60,11 @@ pub struct Chip {
     /// It is the column's own name as [`shape::name`] spells it, so a condition
     /// on `this.qty` has the column `qty`.
     pub column: Option<String>,
+    /// Whether the strip ends the chip in a close mark that removes its clause.
+    ///
+    /// A Scope Chip and a Sink Chip have none, because their step decides which
+    /// records the query's other clauses read and where those records go.
+    pub closable: bool,
 }
 
 /// The chips of `query`'s steps, in step order.
@@ -82,10 +89,11 @@ pub fn chips(text: &str, query: &Query) -> Vec<Chip> {
                 chips.extend(tuple.items.iter().map(|item| sort_chip(item, index)))
             },
             StepKind::At(path) | StepKind::Flatten(path) => {
-                chips.push(whole(step, index, ChipKind::Scope, path.to_string()))
+                let label = format!("{} {path}", step.kind.keyword().unwrap_or_default());
+                chips.push(whole(step, index, ChipKind::Scope, label))
             },
             StepKind::Into(target) => {
-                chips.push(whole(step, index, ChipKind::Sink, target.to_string()))
+                chips.push(whole(step, index, ChipKind::Sink, into_label(target)))
             },
             StepKind::Select(_)
             | StepKind::Exclude(_)
@@ -146,6 +154,7 @@ fn filter_chip(text: &str, operand: &Expr, step: usize) -> Chip {
         span: operand.span,
         step,
         column: tested_column(operand),
+        closable: true,
     }
 }
 
@@ -214,6 +223,7 @@ fn sort_chip(item: &Item, step: usize) -> Chip {
         span: item.span,
         step,
         column: path_text(key),
+        closable: true,
     }
 }
 
@@ -226,6 +236,16 @@ fn whole(step: &Step, index: usize, kind: ChipKind, label: String) -> Chip {
         span: step.span,
         step: index,
         column: None,
+        closable: !matches!(kind, ChipKind::Scope | ChipKind::Sink),
+    }
+}
+
+/// The label of an `into` that writes to `target`, which reads a file's path
+/// without the quotes the query holds it in.
+fn into_label(target: &Target) -> String {
+    match target {
+        Target::File(path) => format!("into {path}"),
+        Target::Name(_) => format!("into {target}"),
     }
 }
 
@@ -360,7 +380,13 @@ mod tests {
                     "distinct {revenue}",
                     None
                 ),
-                (ChipKind::Sink, 5, "rev_by_rep", "into rev_by_rep", None),
+                (
+                    ChipKind::Sink,
+                    5,
+                    "into rev_by_rep",
+                    "into rev_by_rep",
+                    None
+                ),
             ],
         );
     }
@@ -567,7 +593,7 @@ mod tests {
                     "order_id == 10243",
                     Some("order_id")
                 ),
-                (ChipKind::Scope, 1, "items", "at items", None),
+                (ChipKind::Scope, 1, "at items", "at items", None),
                 (
                     ChipKind::Filter,
                     2,
@@ -582,6 +608,28 @@ mod tests {
                     "set {qty = 5}",
                     None
                 ),
+            ],
+        );
+    }
+
+    /// An `into` a file reads the file's path with no quotes, and each other
+    /// chip keeps the close mark that removes its clause.
+    #[test]
+    fn scope_and_sink_chips_read_their_keyword_and_have_no_close() {
+        let chips =
+            chips_of("filter a == 1\nat items\nflatten tags\ntake 1\ninto \"orders-gold.json\"");
+
+        assert_eq!(
+            chips
+                .iter()
+                .map(|chip| (chip.kind, chip.label.as_str(), chip.closable))
+                .collect::<Vec<_>>(),
+            [
+                (ChipKind::Filter, "a == 1", true),
+                (ChipKind::Scope, "at items", false),
+                (ChipKind::Scope, "flatten tags", false),
+                (ChipKind::Step, "take 1", true),
+                (ChipKind::Sink, "into orders-gold.json", false),
             ],
         );
     }

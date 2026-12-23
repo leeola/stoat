@@ -362,12 +362,12 @@ The typed UI scopes, by group (syntax scopes are open-ended):
   scope taking a step that writes the records, such as `set` or `delete`, and
   the sink scope a query's `into`. Each kind's foreground draws its chips'
   labels and its background their boxes, and the close scope's foreground
-  draws the mark that ends each chip. A Query Editor line that a chip's clause
-  takes stands on its kind's background, with a 2 pixel edge in its foreground
-  inside stoatty, for a filter condition, a sort key, a writing step, an
-  `into`, and any other step but a `take`. An `into` takes the sink scope
-  whether or not its write waits. A `from`, `at`, `flatten`, or `take` line
-  keeps the query's surface.
+  draws the mark that ends each chip but a Scope Chip and a Sink Chip, which
+  end in none. A Query Editor line that a chip's clause takes stands on its
+  kind's background, with a 2 pixel edge in its foreground inside stoatty, for
+  a filter condition, a sort key, a writing step, an `into`, and any other
+  step but a `take`. An `into` takes the sink scope whether or not its write
+  waits. A `from`, `at`, `flatten`, or `take` line keeps the query's surface.
   The head of a query over a JSON, NDJSON, RON, or YAML file draws its chips
   in the same kind scopes, with each close mark in `ui.text.muted`. A theme
   that leaves a kind unset draws its labels in `ui.text` with no box, and one

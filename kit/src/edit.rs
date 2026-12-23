@@ -190,8 +190,12 @@ pub fn sort_by(text: &str, query: &Query, column: &str, descending: bool) -> Tex
 /// A filter condition among others leaves with the `&&` before it, or after it
 /// when it is the first, and a sort key among others with its comma. Any other
 /// chip, and a condition or a key that is its step's only one, takes its whole
-/// step. A chip that stands for no clause of `query` removes nothing.
+/// step. A chip that stands for no clause of `query` removes nothing, and so
+/// does one that is not [`Chip::closable`].
 pub fn remove_chip(text: &str, query: &Query, chip: &Chip) -> TextEdit {
+    if !chip.closable {
+        return TextEdit::default();
+    }
     let Some(step) = query.steps.get(chip.step) else {
         return TextEdit::default();
     };
@@ -827,6 +831,13 @@ mod tests {
             ],
             [nothing.clone(), nothing],
         );
+    }
+
+    #[test]
+    fn a_scope_or_sink_chip_removes_nothing() {
+        let text = "at items\ninto rev";
+
+        assert_eq!([removed(text, 0), removed(text, 1)], [text, text]);
     }
 
     /// `text` with `edit` applied.

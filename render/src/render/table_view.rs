@@ -2589,9 +2589,10 @@ fn paint_query_corner(
 /// A chip is a box 16 px tall with 4 px corners, centered in the strip by
 /// [`chip_drop`], in its scope's background. Its label starts 6 px into the
 /// box in the scope's foreground, its close mark 8 px past the label in
-/// `ui.table.chip.close`'s, and the box ends 6 px past the mark. Each color
-/// fades as the pane's colors do, and a background with no RGB value draws no
-/// box.
+/// `ui.table.chip.close`'s, and the box ends 6 px past the mark. A chip that is
+/// not [`Chip::closable`] ends 6 px past its label, with no mark and no hit.
+/// Each color fades as the pane's colors do, and a background with no RGB value
+/// draws no box.
 ///
 /// A hosted head's row sets its pieces as the StructQueryFilter board does.
 /// They start 10 px in, with no word before them, and each close mark stands
@@ -2644,8 +2645,9 @@ fn paint_strip_px(
             _ => 0,
         };
         let start = pen + margin + word.map_or(0, |word| text_px(word) + gap);
-        let close_at = start + pad + text_px(&chip.label) + m.px(look.close_gap_px());
-        let end = close_at + text_px("\u{d7}") + pad;
+        let label_end = start + pad + text_px(&chip.label);
+        let close_at = chip.closable.then(|| label_end + m.px(look.close_gap_px()));
+        let end = close_at.map_or(label_end, |at| at + text_px("\u{d7}")) + pad;
         if limit.is_some_and(|limit| end > limit) {
             break;
         }
@@ -2664,11 +2666,14 @@ fn paint_strip_px(
         let anchor = placer.line(m, area, placed.line, scene);
         let label = strip_run(m.px_cols(start + pad), &chip.label, fg(style), scale);
         label.render(anchor, buf, scene);
-        let mark = strip_run(m.px_cols(close_at), "\u{d7}", fg(style.patch(close)), scale);
-        mark.render(anchor, buf, scene);
-        let slack = m.px(STRIP_CLOSE_SLACK_PX);
-        let mark_end = close_at + text_px("\u{d7}") + slack;
-        hits.push((StripHit::CloseChip(index), close_at - slack, mark_end));
+        if let Some(close_at) = close_at {
+            let mark = strip_run(m.px_cols(close_at), "\u{d7}", fg(style.patch(close)), scale);
+            mark.render(anchor, buf, scene);
+            let slack = m.px(STRIP_CLOSE_SLACK_PX);
+            let mark_end = close_at + text_px("\u{d7}") + slack;
+            hits.push((StripHit::CloseChip(index), close_at - slack, mark_end));
+        }
+
         pen = end + gap;
         drawn = index + 1;
     }
@@ -5321,11 +5326,12 @@ fn capability_scope(lit: bool) -> &'static str {
 ///
 /// The word `filter` stands before the first Filter Chip and `sort` before the
 /// first Sort Chip. Each chip reads its label and a close mark over a box in
-/// its kind's background, as [`chip_scope`] gives the kind.
+/// its kind's background, as [`chip_scope`] gives the kind. A chip that is not
+/// [`Chip::closable`] ends a cell past its label, with no mark and no hit.
 ///
 /// A count of the chips that do not fit follows the ones that do. A count cut
-/// short by `limit` answers the column past `limit`. Each chip that fits adds
-/// its close mark's cell to `hits`.
+/// short by `limit` answers the column past `limit`. Each close mark drawn adds
+/// its cell to `hits`.
 #[allow(clippy::too_many_arguments)]
 fn paint_strip_chips(
     chips: &[Chip],
@@ -5344,7 +5350,7 @@ fn paint_strip_chips(
     for (index, (word, chip)) in worded(chips).enumerate() {
         let word_width = word.map_or(0, |word| cell_count(word) + 1);
         let label_width = text_cells(&chip.label);
-        let chip_width = label_width + 4;
+        let chip_width = label_width + if chip.closable { 4 } else { 2 };
         if x.saturating_add(word_width).saturating_add(chip_width) > limit {
             let more = format!("+{}", chips.len() - index);
             text::write_str_clipped(buf, x, y, &more, muted, limit);
@@ -5361,12 +5367,15 @@ fn paint_strip_chips(
         let style = chrome::chip_cells(cells, style, scene);
         let mark = x + label_width + 2;
         paint::write_cells(&format!(" {} ", chip.label), x..mark, y, style, buf);
-        text::write_str(buf, mark, y, "\u{d7} ", style.patch(close));
-        hits.push((
-            StripHit::CloseChip(index),
-            u32::from(mark),
-            u32::from(mark) + 1,
-        ));
+        if chip.closable {
+            text::write_str(buf, mark, y, "\u{d7} ", style.patch(close));
+            hits.push((
+                StripHit::CloseChip(index),
+                u32::from(mark),
+                u32::from(mark) + 1,
+            ));
+        }
+
         x += chip_width + 1;
     }
     (chips.len(), x)
