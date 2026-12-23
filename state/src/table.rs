@@ -5813,6 +5813,8 @@ mod tests {
         mpsc::{self, UnboundedSender},
     };
 
+    mod examples;
+
     const SALES: &str = "order_id,qty\n10241,6\n10242,9\n";
 
     /// Why a name that reaches the database a locked [`counting`] host holds
