@@ -67,6 +67,9 @@ const TINT_SPECIAL: [u8; 3] = [0x2a, 0x22, 0x36];
 const TINT_SUCCESS: [u8; 3] = [0x1d, 0x2a, 0x1f];
 const TINT_FILTER: [u8; 3] = [0x29, 0x25, 0x1b];
 const TINT_SORT: [u8; 3] = [0x1d, 0x24, 0x33];
+/// The ground of a step chip and of its query line, which `ui.table.chip.step`
+/// takes from `tint_step`.
+const TINT_STEP: [u8; 3] = [0x22, 0x20, 0x2b];
 const SPECIAL: [u8; 3] = [0xc5, 0x9a, 0xf0];
 const DANGER: [u8; 3] = [0xf2, 0x77, 0x7f];
 const SUCCESS: [u8; 3] = [0x8f, 0xd1, 0x8a];
@@ -118,6 +121,9 @@ const TINT_OURS: [u8; 3] = [0x18, 0x24, 0x1b];
 /// The tint of a `set` step's chip and query line, which `ui.table.chip.set`
 /// takes from the ours tint.
 const TINT_SET: [u8; 3] = TINT_OURS;
+/// The tint of an `into` step's chip and query line, which
+/// `ui.table.chip.sink` takes from the ours tint.
+const TINT_SINK: [u8; 3] = TINT_OURS;
 const TINT_THEIRS: [u8; 3] = [0x23, 0x1d, 0x2e];
 const TINT_CONFLICT: [u8; 3] = [0x2a, 0x1b, 0x1d];
 const MERGED_HEAD: [u8; 3] = [0x1b, 0x1d, 0x22];
@@ -6449,6 +6455,96 @@ fn a_filter_over_structured_text_reshapes_it() {
         ("the third record's tested ground", tested(175) > 0),
     ];
     expect_checks(&shot, &mut home, &checks, "structured_filter");
+}
+
+/// The lines and chips of a `group` and a `select` stand on the step purple,
+/// and those of an `into` on the sink green, as the boards JsonQueryGroup and
+/// JsonQueryInto draw them.
+///
+/// The first keys type `group {customer.tier} (aggregate {orders = count
+/// this})` and `select {tier, orders}` on the Query Editor's two lines and
+/// leave its insert mode. The second keys type `select {order_id, total}` and
+/// `into orders_gold` the same way. An `into` a table previews, so no
+/// refusal's row stands between the lines and the chips.
+///
+/// Two query lines make the head 76 px tall under the content top at pixel
+/// row 36. The lines take the pixel rows 40 to 57 and 58 to 75, each on its
+/// step's tint behind a 2 px bar of the step's color at x 9 and 10. The box's
+/// rule takes pixel row 80, the chip row the pixel rows 81 to 106 with each
+/// chip's 16 px box on the pixel rows 86 to 101, and the strip's rule pixel
+/// row 107.
+///
+/// A chip's box hugs its label at the caption size. The `group`'s box is
+/// 163 px wide from x 19, and the `select`'s after it 87 px from x 188. The
+/// second keys start the `select`'s box at x 19, and the `into`'s after it is
+/// 134 px wide from x 112. The round corners take 2 px off either end of a
+/// box's first and last pixel row.
+#[test]
+fn step_and_sink_chips_and_lines_take_their_tints() {
+    let mut home = support::scratch_home();
+    let head = |keys: &str, ground: [u8; 3]| {
+        let mut session = structured_session(home.path(), "orders.json");
+        play(&mut session, keys);
+        wait_for(&mut session, "the chip row's chips", |shot| {
+            pixels_of(shot, (9, 86, 1350, 16), ground) > 0
+        });
+        session.snapshot().expect("a snapshot")
+    };
+    let grouped = head(
+        "<Space>Tqigroup {customer.tier} (aggregate {orders = count this})<Enter>\
+         select {tier, orders}<Esc>",
+        TINT_STEP,
+    );
+    let written = head(
+        "<Space>Tqiselect {order_id, total}<Enter>into orders_gold<Esc>",
+        TINT_SINK,
+    );
+
+    for (shot, y, tint, what) in [
+        (&grouped, 40, TINT_STEP, "group_query_line"),
+        (&grouped, 58, TINT_STEP, "select_query_line"),
+        (&written, 40, TINT_STEP, "written_select_line"),
+        (&written, 58, TINT_SINK, "into_query_line"),
+    ] {
+        expect_region(shot, &mut home, (400, y, 800, 18), tint, what);
+    }
+
+    let box_edges = |shot: &Snapshot, tint| [86, 101].map(|y| fill_runs(shot, (9, y, 1350), tint));
+    let checks = [
+        (
+            "the group line's 2 px bar",
+            bar_columns(&grouped, (40, 18), SPECIAL) == [9, 10],
+        ),
+        (
+            "the select line's 2 px bar",
+            bar_columns(&grouped, (58, 18), SPECIAL) == [9, 10],
+        ),
+        (
+            "the boxes of the group and the select",
+            box_edges(&grouped, TINT_STEP) == [[(21, 159), (190, 83)]; 2],
+        ),
+    ];
+    expect_checks(&grouped, &mut home, &checks, "grouped_chrome");
+
+    let checks = [
+        (
+            "the select line's 2 px bar",
+            bar_columns(&written, (40, 18), SPECIAL) == [9, 10],
+        ),
+        (
+            "the into line's 2 px bar",
+            bar_columns(&written, (58, 18), SUCCESS) == [9, 10],
+        ),
+        (
+            "the box of the select",
+            box_edges(&written, TINT_STEP) == [[(21, 83)]; 2],
+        ),
+        (
+            "the box of the into",
+            box_edges(&written, TINT_SINK) == [[(114, 130)]; 2],
+        ),
+    ];
+    expect_checks(&written, &mut home, &checks, "written_chrome");
 }
 
 /// A `set` preview tints its query line and marks each value it would write,
