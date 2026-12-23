@@ -8,6 +8,7 @@
 //! run loop takes in, as the code search streams its matches.
 
 use crate::{
+    alloc_trim,
     app::Stoat,
     buffer::{BufferId, SharedBuffer, TextBufferSnapshot},
     buffer_registry::{BufferRegistry, ReadOnly},
@@ -73,11 +74,13 @@ use stoat_kit::{
     },
     edit::{self, TextEdit},
     mutate::WriteSet,
-    plan::{self, IntoMode},
+    plan::{self, IntoMode, Op, Plan},
     run::{self, Event, NoteKind as RunNoteKind, PendingInto, RunOptions, Summary},
     shape::{self, Column, TreeRoot, TreeRow},
     source::{
-        Catalog as SourceCatalog, DocRelation, Relation, Row, SourceError, SourceName, SourceOption,
+        self, Catalog as SourceCatalog, DocRelation, Relation, Row, SourceError, SourceName,
+        SourceOption,
+        stream::{StreamFormat, StreamRelation},
     },
     span::Span,
     syntax::parser,
@@ -180,6 +183,13 @@ pub const JOIN_ROWS: u16 = 3;
 /// How long the source and the query hold still before a run starts, so a
 /// filter takes hold a moment after the last key rather than once per key.
 pub const TABLE_RUN_DEBOUNCE: Duration = Duration::from_millis(150);
+
+/// The text size in bytes past which a table's run reads its file as a stream,
+/// so rows come while it reads, rather than whole before it starts.
+///
+/// A streamed run needs a whole read after it, so a smaller text would be read
+/// twice and gain nothing that a reader sees.
+const STREAM_BYTES: usize = 50_000_000;
 
 /// The records a table's tree walks, past which its last row counts the rest.
 ///
@@ -1656,6 +1666,12 @@ pub struct TableState {
     /// The versions of the run whose shape the text the query is hosted over
     /// shows, with the pages it shows, or `None` while the text shows whole.
     shaped: Option<(u64, u64, u32)>,
+    /// The text the last run streamed, until the table adopts a whole document
+    /// of it.
+    ///
+    /// The run's rows hold nodes of chunks of the text for as long. The table has
+    /// no document that holds those nodes, so no row maps to a place in the file.
+    streamed: Option<Arc<str>>,
     /// The query buffer version at which the query last read blank over the
     /// text it is hosted over, or `None` before it ever did.
     ///
@@ -1754,6 +1770,7 @@ impl TableState {
             catalog: None,
             ran: None,
             shaped: None,
+            streamed: None,
             blanked: None,
             started: None,
             wanted: None,
@@ -2970,6 +2987,9 @@ impl TableState {
     /// store's document of its version and reads no text, unless the store's
     /// reader had to guess what the text means. The run waits while that
     /// parse is out or waits for the text to hold still.
+    ///
+    /// A text over [`STREAM_BYTES`] that the table holds no document of runs as
+    /// a stream, and its document follows the run.
     fn refresh(
         &mut self,
         source: Option<&SharedBuffer>,
@@ -3022,15 +3042,20 @@ impl TableState {
         }
 
         let input = match (&self.source, source) {
-            (TableSource::File { format, .. }, Some(source)) => JobInput::File {
-                rope: source.read().expect("buffer poisoned").rope().clone(),
-                name: self.name.clone(),
-                format: *format,
-                doc: self
+            (TableSource::File { format, .. }, Some(source)) => {
+                let rope = source.read().expect("buffer poisoned").rope().clone();
+                let doc = self
                     .doc
                     .as_ref()
                     .filter(|(read, _)| *read == source_version)
-                    .map(|(_, doc)| Arc::clone(doc)),
+                    .map(|(_, doc)| Arc::clone(doc));
+                JobInput::File {
+                    streams: doc.is_none() && rope.len() > STREAM_BYTES,
+                    rope,
+                    name: self.name.clone(),
+                    format: *format,
+                    doc,
+                }
             },
             (TableSource::File { .. }, None) => return false,
             (TableSource::Database { path, relation }, _) => JobInput::Database {
@@ -3052,6 +3077,7 @@ impl TableState {
         self.started = Some(executor.now());
         self.pending = Some(PendingRun::start(executor, job, redraw));
         self.ran = Some(versions);
+        self.streamed = None;
         self.result.running = true;
         true
     }
@@ -3109,7 +3135,12 @@ impl TableState {
 
     fn take_in(&mut self, message: TableMsg, query: Option<&SharedBuffer>) {
         match message {
+            TableMsg::Loaded(doc) if self.streamed.is_some() => self.adopt(doc),
             TableMsg::Loaded(doc) => self.doc = self.ran.map(|(source, _)| (source, doc)),
+            TableMsg::Streamed(text) => {
+                self.streamed = Some(text);
+                self.doc = None;
+            },
             TableMsg::Relation(info) => self.relation = Some(info),
             TableMsg::Planned {
                 resolved,
@@ -3176,10 +3207,9 @@ impl TableState {
                 self.clear_once();
                 self.result.summary = Some(summary);
                 self.result.running = false;
-                self.query_facts = self
-                    .ran
-                    .zip(self.counted_facts())
-                    .map(|((_, query), facts)| (query, facts));
+                if self.streamed.is_none() {
+                    self.count_facts();
+                }
                 if self.open_row.is_some_and(|row| !self.expands(row)) {
                     self.open_row = None;
                     self.details.clear();
@@ -3197,6 +3227,51 @@ impl TableState {
             },
             TableMsg::Event(Event::Error(error)) => self.refuse(query, error),
         }
+    }
+
+    /// Move the rows of a streamed run onto `doc`, the whole document of the
+    /// text it streamed, so the cursor, cell edits, the counts and the text a
+    /// query is hosted over read the file's nodes.
+    ///
+    /// The run read the chunks of its rows on the pool, so the next run-loop
+    /// turn returns the pages they held to the kernel.
+    ///
+    /// It does nothing while no streamed run waits for its document.
+    fn adopt(&mut self, doc: Arc<Doc>) {
+        let Some(text) = self.streamed.take() else {
+            return;
+        };
+        let rows = mem::take(&mut self.result.rows);
+        self.result.rows = source::moved_to(rows, &text, &doc);
+        let summary = self.result.summary.take();
+        self.result.summary = summary.map(|summary| summary.moved_to(&text, &doc));
+        alloc_trim::request();
+
+        self.doc = self.ran.map(|(source, _)| (source, doc));
+        self.count_facts();
+        // A `take` that ends the scan of a stream leaves its total unknown.
+        if let (Some(summary), Some((_, facts))) = (&mut self.result.summary, self.query_facts)
+            && facts.sourced
+            && facts.parents.is_none()
+        {
+            summary.total.get_or_insert(facts.total as u64);
+        }
+
+        self.shaped = None;
+        // A header holds the kind that the document's reader inferred for its
+        // column, which can be a longer word than the kind of the kept cells.
+        self.fit_widths();
+        if self.layout == TableLayout::Tree {
+            self.refresh_tree();
+        }
+    }
+
+    /// Set [`Self::query_facts`] from the run that has just ended.
+    fn count_facts(&mut self) {
+        self.query_facts = self
+            .ran
+            .zip(self.counted_facts())
+            .map(|((_, query), facts)| (query, facts));
     }
 
     /// The facts of [`Self::result`] once its run has ended, or `None` for a
@@ -3369,11 +3444,17 @@ impl TableState {
     /// The seek clears when that run ends, also when the run could not read the
     /// source or no row holds the byte's record, as when a query filters the
     /// record out. A byte meant for one text then never lands in a later one.
+    ///
+    /// The seek of a streamed run waits for the whole document that the table
+    /// adopts, since the rows of the stream stand in no document it can search.
     fn land_seek(&mut self, version: u64) -> bool {
         let Some(offset) = self.seek else {
             return false;
         };
         if self.result.running || self.ran.map(|(source, _)| source) != Some(version) {
+            return false;
+        }
+        if self.streamed.is_some() && self.result.diagnostics.is_empty() {
             return false;
         }
         self.seek = None;
@@ -3665,7 +3746,16 @@ impl Drop for PendingRun {
 enum TableMsg {
     /// The buffer's text read as a document, which a later run over the same
     /// version reuses.
+    ///
+    /// A run that reads the text whole sends it ahead of the plan, and one that
+    /// streams the text sends it after its end.
     Loaded(Arc<Doc>),
+    /// The run reads its file as a stream over this text, sent ahead of the
+    /// plan's message.
+    ///
+    /// The nodes of its rows belong to chunks of the text until the table adopts
+    /// a whole document.
+    Streamed(Arc<str>),
     /// What the database lists of the table's relation as the run reads it,
     /// sent ahead of the plan.
     Relation(RelationInfo),
@@ -3715,6 +3805,9 @@ enum JobInput {
         name: String,
         format: SourceFormat,
         doc: Option<Arc<Doc>>,
+        /// Whether the job reads the text as a stream, set for a text over
+        /// [`STREAM_BYTES`] that the job holds no document of.
+        streams: bool,
     },
     /// A relation of the database at `path`, read through the database once
     /// the run attaches it, or `None` for a database that held none.
@@ -3730,6 +3823,10 @@ impl Job {
     ///
     /// A source that cannot be read refuses the run. A database with no
     /// relation runs only a query that names its own source.
+    ///
+    /// A run that streams its file reads the document of the file once it has
+    /// ended. A query that needs the document, as [`needs_whole`] decides, reads
+    /// it first and streams nothing.
     fn run(self, sink: &Sink) {
         if sink.cancelled() {
             return;
@@ -3741,6 +3838,7 @@ impl Job {
             version,
             clock,
         } = self;
+        let yaml = sources.yaml.clone();
         let mut catalog = TableCatalog {
             implied: None,
             own: None,
@@ -3748,42 +3846,31 @@ impl Job {
             docs: RefCell::default(),
             attached: RefCell::default(),
         };
-        catalog.implied = match input {
+        let mut streamed = None;
+        match input {
+            JobInput::File { doc: Some(doc), .. } => catalog.hold(doc.at_revision(version)),
             JobInput::File {
                 rope,
                 name,
                 format,
-                doc,
+                doc: None,
+                streams,
             } => {
-                let doc = match doc {
-                    Some(doc) => doc.at_revision(version),
-                    None => match read_doc(
-                        &name,
-                        Arc::from(rope.to_string()),
-                        format,
-                        catalog.sources.yaml.as_deref(),
-                    ) {
-                        Ok(doc) => {
-                            // Marked before `Loaded` shares it, so the mark
-                            // copies nothing.
-                            let doc = doc.at_revision(version);
-                            if let Some(guess) = guess(&doc) {
-                                sink.refuse(format!("{name}: {guess}"));
-                                return;
-                            }
-                            if !sink.send(TableMsg::Loaded(Arc::clone(&doc))) {
-                                return;
-                            }
-                            doc
-                        },
-                        Err(error) => {
-                            sink.refuse(format!("{name}: {error}"));
-                            return;
-                        },
+                let text: Arc<str> = Arc::from(rope.to_string());
+                match streams.then(|| stream_format(format, &text)).flatten() {
+                    Some(stream) => {
+                        let relation = StreamRelation::new(&name, Arc::clone(&text), stream);
+                        catalog.implied = Some(Arc::new(relation));
+                        streamed = Some((name, text, format));
                     },
-                };
-                catalog.own = Some(Arc::clone(&doc));
-                Some(Arc::new(DocRelation(doc)))
+                    None => {
+                        let yaml = yaml.as_deref();
+                        match read_whole(&name, text, format, yaml, version, sink) {
+                            Some(doc) => catalog.hold(doc),
+                            None => return,
+                        }
+                    },
+                }
             },
             JobInput::Database {
                 path,
@@ -3793,7 +3880,7 @@ impl Job {
                     if !sink.send(TableMsg::Relation(info)) {
                         return;
                     }
-                    Some(own)
+                    catalog.implied = Some(own);
                 },
                 Err(message) => {
                     sink.refuse(message);
@@ -3809,9 +3896,8 @@ impl Job {
                     sink.refuse(format!("{shown} holds no table or view"));
                     return;
                 }
-                None
             },
-        };
+        }
 
         let parse = parser::parse(&query);
         if parse
@@ -3822,13 +3908,32 @@ impl Job {
             sink.send(TableMsg::Refused(parse.diagnostics));
             return;
         }
-        let plan = match plan::plan(&parse.node, &catalog) {
-            Ok(plan) => plan,
+        let plan_over = |catalog: &TableCatalog| match plan::plan(&parse.node, catalog) {
+            Ok(plan) => Some(plan),
             Err(diagnostics) => {
                 sink.send(TableMsg::Refused(diagnostics));
-                return;
+                None
             },
         };
+        let Some(mut plan) = plan_over(&catalog) else {
+            return;
+        };
+        if let Some((name, text, format)) = streamed.take_if(|_| needs_whole(&plan)) {
+            let Some(doc) = read_whole(&name, text, format, yaml.as_deref(), version, sink) else {
+                return;
+            };
+            catalog.hold(doc);
+            let Some(over_doc) = plan_over(&catalog) else {
+                return;
+            };
+            plan = over_doc;
+        }
+
+        if let Some((_, text, _)) = &streamed
+            && !sink.send(TableMsg::Streamed(Arc::clone(text)))
+        {
+            return;
+        }
         let planned = TableMsg::Planned {
             resolved: plan.resolved.clone(),
             keeps_provenance: plan.keeps_provenance(),
@@ -3840,6 +3945,7 @@ impl Job {
         // A grid draws its columns from its rows, so a run that keeps none
         // sends the columns its rows would have had.
         let mut kept = false;
+        let mut done = false;
         let options = RunOptions {
             clock,
             ..RunOptions::default()
@@ -3857,6 +3963,7 @@ impl Job {
                     continue;
                 },
                 Event::Done(summary) => {
+                    done = true;
                     if !kept {
                         let header = plan.relation().columns();
                         let columns = shape::header_columns(&plan.fields(&header));
@@ -3886,6 +3993,13 @@ impl Job {
             if !sink.send(TableMsg::Event(event)) {
                 return;
             }
+        }
+
+        if let Some((name, text, format)) = streamed
+            && done
+            && !sink.cancelled()
+        {
+            read_whole(&name, text, format, yaml.as_deref(), version, sink);
         }
     }
 }
@@ -4090,7 +4204,8 @@ impl Sink {
 /// follows unsaved edits as the table's own document does. The table's own
 /// file, read with no option, is the table's own document, so the rows a
 /// query reads from it are nodes of the document the table and its text
-/// hold, and a write computed over them can apply.
+/// hold, and a write computed over them can apply. While the run streams that
+/// file it is the stream, whose rows the table moves onto the document.
 ///
 /// A database opens at the first name that reaches it and stays open until
 /// the run's plan drops, so no table holds a database between runs. One that
@@ -4100,7 +4215,8 @@ struct TableCatalog {
     /// The table's own source, which a query with no `from` reads, `None` for
     /// a database that holds no relation.
     implied: Option<Arc<dyn Relation>>,
-    /// The document of the table's own file, `None` for a database's table.
+    /// The document of the table's own file, `None` for a database's table and
+    /// while the run streams the file.
     own: Option<Arc<Doc>>,
     sources: Sources,
     /// Each document a source read, by its path and its CSV options, kept for
@@ -4113,10 +4229,41 @@ struct TableCatalog {
 }
 
 impl TableCatalog {
+    /// Makes `doc`, the document of the table's own file, the source that a
+    /// query with no `from` reads.
+    fn hold(&mut self, doc: Arc<Doc>) {
+        self.implied = Some(Arc::new(DocRelation(Arc::clone(&doc))));
+        self.own = Some(doc);
+    }
+
+    /// Whether `path` read with `options` is the table's own file, read as the
+    /// table reads it.
+    fn is_own(&self, path: &Path, options: &[SourceOption]) -> bool {
+        options.is_empty() && self.sources.own.as_deref() == Some(path)
+    }
+
+    /// The records of the data file at `path`, read with `options`.
+    ///
+    /// The table's own file is the stream that the run reads while there is one.
+    /// A document read here from the same file would be one the table never
+    /// takes, so none of its rows would map to a place in the file.
+    fn file(
+        &self,
+        path: &Path,
+        options: &[SourceOption],
+    ) -> Result<Arc<dyn Relation>, SourceError> {
+        if self.own.is_none()
+            && self.is_own(path, options)
+            && let Some(implied) = &self.implied
+        {
+            return Ok(Arc::clone(implied));
+        }
+        Ok(Arc::new(DocRelation(self.doc(path, options)?)))
+    }
+
     /// The document of the data file at `path`, read with `options`.
     fn doc(&self, path: &Path, options: &[SourceOption]) -> Result<Arc<Doc>, SourceError> {
-        if options.is_empty()
-            && self.sources.own.as_deref() == Some(path)
+        if self.is_own(path, options)
             && let Some(own) = &self.own
         {
             return Ok(Arc::clone(own));
@@ -4187,7 +4334,7 @@ impl TableCatalog {
             return without_options(relation, options);
         }
         match open.pop().or_else(|| listed.pop()) {
-            Some(path) => Ok(Arc::new(DocRelation(self.doc(&path, options)?))),
+            Some(path) => self.file(&path, options),
             None => Err(failure.map_or(SourceError::Unknown, SourceError::Failed)),
         }
     }
@@ -4364,7 +4511,7 @@ impl SourceCatalog for TableCatalog {
             },
             SourceName::Name(_) => return Err(SourceError::Unknown),
         };
-        Ok(Arc::new(DocRelation(self.doc(&path, options)?)))
+        self.file(&path, options)
     }
 }
 
@@ -5728,39 +5875,84 @@ pub fn read_doc(
     format: SourceFormat,
     yaml: Option<&Language>,
 ) -> Result<Arc<Doc>, DocError> {
-    match format {
-        SourceFormat::Csv => {
-            let options = CsvOptions {
-                delimiter: csv::detect_delimiter(&text),
-                ..CsvOptions::default()
-            };
-            csv::parse(name, text, options)
-        },
-        SourceFormat::Tsv => csv::parse(
-            name,
-            text,
-            CsvOptions {
-                delimiter: b'\t',
-                ..CsvOptions::default()
-            },
-        ),
-        SourceFormat::Json => {
-            let dialect = json::modeline(&text).unwrap_or(Dialect::Json);
-            Ok(json::read(name, text, dialect))
-        },
-        SourceFormat::Jsonc => Ok(json::read(name, text, Dialect::Jsonc)),
-        SourceFormat::Json5 => Ok(json::read(name, text, Dialect::Json5)),
-        SourceFormat::Ndjson => Ok(json::read(name, text, Dialect::Ndjson)),
-        SourceFormat::Ron => Ok(ron::read(name, text)),
-        SourceFormat::Yaml => match yaml {
-            Some(language) => Ok(data_yaml::read(name, text, language)),
-            None => Err(DocError {
+    let Some(grammar) = stream_format(format, &text) else {
+        return match (format, yaml) {
+            (SourceFormat::Ron, _) => Ok(ron::read(name, text)),
+            (_, Some(language)) => Ok(data_yaml::read(name, text, language)),
+            (_, None) => Err(DocError {
                 line: 1,
                 column: 1,
                 message: "no YAML grammar is loaded".to_string(),
             }),
-        },
+        };
+    };
+    match grammar {
+        StreamFormat::Csv(options) => csv::parse(name, text, options),
+        StreamFormat::Json(dialect) => Ok(json::read(name, text, dialect)),
     }
+}
+
+/// The grammar that a stream over `text`, a file of `format`, reads by, or
+/// `None` for RON and YAML, which read only whole.
+///
+/// [`read_doc`] reads the text by the same grammar. A streamed node then has the
+/// id of the document's node that stands at its place, by which the rows of a
+/// streamed run find their nodes in the document.
+fn stream_format(format: SourceFormat, text: &str) -> Option<StreamFormat> {
+    let csv = |delimiter| {
+        StreamFormat::Csv(CsvOptions {
+            delimiter,
+            ..CsvOptions::default()
+        })
+    };
+    Some(match format {
+        SourceFormat::Csv => csv(csv::detect_delimiter(text)),
+        SourceFormat::Tsv => csv(b'\t'),
+        SourceFormat::Json => StreamFormat::Json(json::modeline(text).unwrap_or(Dialect::Json)),
+        SourceFormat::Jsonc => StreamFormat::Json(Dialect::Jsonc),
+        SourceFormat::Json5 => StreamFormat::Json(Dialect::Json5),
+        SourceFormat::Ndjson => StreamFormat::Json(Dialect::Ndjson),
+        SourceFormat::Ron | SourceFormat::Yaml => return None,
+    })
+}
+
+/// Reads `text`, the table's own file `name`, as the document of the buffer's
+/// `version` and sends it to `sink`, or answers `None` when the job must stop.
+///
+/// A text that does not read, or whose reader had to guess, refuses the run. The
+/// job stops too once the table wants nothing more of it.
+fn read_whole(
+    name: &str,
+    text: Arc<str>,
+    format: SourceFormat,
+    yaml: Option<&Language>,
+    version: u64,
+    sink: &Sink,
+) -> Option<Arc<Doc>> {
+    let doc = match read_doc(name, text, format, yaml) {
+        // Marked before `Loaded` shares it, so the mark copies nothing.
+        Ok(doc) => doc.at_revision(version),
+        Err(error) => {
+            sink.refuse(format!("{name}: {error}"));
+            return None;
+        },
+    };
+    if let Some(guess) = guess(&doc) {
+        sink.refuse(format!("{name}: {guess}"));
+        return None;
+    }
+    sink.send(TableMsg::Loaded(Arc::clone(&doc))).then_some(doc)
+}
+
+/// Whether `plan` reads the whole document of the table's own file while it
+/// runs, so the job cannot stream the file.
+///
+/// The writes of a `set` and their preview stand on the document's nodes. A path
+/// from `$` reads the root, and the root of a stream's row holds only the records
+/// read with it.
+fn needs_whole(plan: &Plan) -> bool {
+    let last = plan.steps.last().map(|step| &step.op);
+    plan.reads_root || matches!(last, Some(Op::Set { .. }))
 }
 
 /// The first place where the reader of `doc` had to guess what its text
@@ -5879,9 +6071,9 @@ fn key_columns(columns: &[Column], rows: &[Row]) -> Vec<bool> {
 mod tests {
     use super::{
         DetailSpan, EngineType, FrameKind, HEADER_PX, HeadHit, HeadRows, HeaderMarks, Job,
-        JobInput, PendingRun, QUERY_DIAGNOSTICS_PATH, STRIP_PX, Sink, SourceFormat, Sources,
-        StripHit, TREE_RECORD_LIMIT, TableBox, TableCatalog, TableHit, TableLayout, TableMsg,
-        TablePoint, TableSource, TableState, TableStatus, capabilities,
+        JobInput, PendingRun, QUERY_DIAGNOSTICS_PATH, QueryFacts, STRIP_PX, Sink, SourceFormat,
+        Sources, StripHit, TREE_RECORD_LIMIT, TableBox, TableCatalog, TableHit, TableLayout,
+        TableMsg, TablePoint, TableSource, TableState, TableStatus, capabilities,
         catalog::{self, Catalog, JoinCount},
         column_widths, count_text, frame_label, head_height, header_marks, publish, query_label,
         read_doc, regions,
@@ -5889,6 +6081,7 @@ mod tests {
         sink_hint, span_in, status, type_tag,
     };
     use crate::{
+        alloc_trim,
         buffer::{BufferId, TextBuffer},
         data_yaml,
         editor_state::EditorId,
@@ -5970,12 +6163,22 @@ mod tests {
                 name: "sales.csv".to_string(),
                 format,
                 doc: None,
+                streams: false,
             },
             query: query.to_string(),
             sources: sources(),
             version: 0,
             clock: None,
         }
+    }
+
+    /// [`job`] that reads its text as a stream.
+    fn streamed_job(text: &str, format: SourceFormat, query: &str) -> Job {
+        let mut job = job(text, format, query);
+        if let JobInput::File { streams, .. } = &mut job.input {
+            *streams = true;
+        }
+        job
     }
 
     /// Sources at no root, with no open buffer and no database, over an empty
@@ -6001,6 +6204,7 @@ mod tests {
             .into_iter()
             .map(|message| match message {
                 TableMsg::Loaded(doc) => format!("loaded {}", doc.record_count()),
+                TableMsg::Streamed(_) => "streamed".to_string(),
                 TableMsg::Relation(info) => format!("relation {}.{}", info.schema, info.name),
                 TableMsg::Planned {
                     resolved,
@@ -6128,6 +6332,34 @@ mod tests {
             _task: Task::ready(()),
         });
         (table, tx)
+    }
+
+    /// Sends `messages` through `tx` to `table`, which takes them in.
+    fn feed(
+        table: &mut TableState,
+        tx: &UnboundedSender<TableMsg>,
+        messages: impl IntoIterator<Item = TableMsg>,
+    ) {
+        for message in messages {
+            tx.send(message).expect("the table listens");
+        }
+        table.drain(None);
+    }
+
+    /// Whether the origin of each row of `table`, and then each record that a
+    /// note of its run holds, is a node of the table's document.
+    fn mapped(table: &TableState) -> Vec<bool> {
+        let result = &table.result;
+        let rows = result.rows.iter().map(|row| row.origin.as_ref());
+        let notes = result.summary.iter().flat_map(|summary| &summary.notes);
+        let doc = table.doc.as_ref().map(|(_, doc)| doc);
+
+        rows.chain(notes.flat_map(|note| note.origins.iter().map(Some)))
+            .map(|node| {
+                node.zip(doc)
+                    .is_some_and(|(node, doc)| Arc::ptr_eq(node.doc(), doc))
+            })
+            .collect()
     }
 
     fn done() -> TableMsg {
@@ -6571,6 +6803,7 @@ mod tests {
                 name: "sales.csv".to_string(),
                 format: SourceFormat::Csv,
                 doc: Some(csv(SALES)),
+                streams: false,
             },
             ..job("", SourceFormat::Csv, "")
         };
@@ -6601,6 +6834,172 @@ mod tests {
                 vec!["loaded 2", "planned raw", "error E-unsupported"],
                 vec!["planned raw", "rows 2", "done 2"],
                 vec![],
+            ],
+        );
+    }
+
+    /// A query that ends in a `set` and one with a path from `$` need the
+    /// document while they run, so their jobs read it first and stream nothing.
+    #[test]
+    fn a_large_file_streams_then_sends_its_whole_document() {
+        let streamed = |text, format, query| sent(streamed_job(text, format, query), false);
+        let whole = |query| sent(job(SALES, SourceFormat::Csv, query), false);
+
+        assert_eq!(
+            [
+                streamed(SALES, SourceFormat::Csv, ""),
+                streamed("[{]", SourceFormat::Json, ""),
+            ],
+            [
+                vec!["streamed", "planned raw", "rows 2", "done 2", "loaded 2"],
+                vec!["streamed", "planned raw", "error E-source"],
+            ],
+        );
+
+        let reads_nodes = ["set many:true {qty = 1}", "select {first = $[0].qty, qty}"];
+        assert_eq!(
+            reads_nodes.map(|query| streamed(SALES, SourceFormat::Csv, query)),
+            reads_nodes.map(whole),
+        );
+    }
+
+    /// A query with no `from` and one that names the table's own file read one
+    /// stream, so the rows of each map to the file. A read with an option is
+    /// another document of the file.
+    #[test]
+    fn a_streamed_runs_rows_move_onto_the_whole_document() {
+        let text = "{\"n\": \"a\"}\n{\"n\": 2}\n{\"n\": 3}\n";
+        let (mut table, tx) = fed_over(unloaded("t.ndjson", SourceFormat::Ndjson));
+        table.shaped = Some((7, 0, 1));
+        let job = streamed_job(text, SourceFormat::Ndjson, "filter n > 1");
+        feed(&mut table, &tx, received(job, false));
+        assert_eq!(
+            (
+                mapped(&table),
+                table.streamed.is_none(),
+                table.query_facts().map(|facts| facts.shown),
+                table.tree.len(),
+                table.shaped,
+                alloc_trim::pending(),
+            ),
+            (vec![true; 3], true, Some(2), 4, None, true),
+        );
+
+        let named = |query| {
+            let path = PathBuf::from("/w/sales.csv");
+            let job = Job {
+                sources: Sources {
+                    root: PathBuf::from("/w"),
+                    own: Some(path.clone()),
+                    buffers: vec![(path, Rope::from(SALES))],
+                    ..sources()
+                },
+                ..streamed_job(SALES, SourceFormat::Csv, query)
+            };
+            let (mut table, tx) = fed();
+            feed(&mut table, &tx, received(job, false));
+            mapped(&table)
+        };
+        assert_eq!(
+            [
+                named("from sales"),
+                named("from \"sales.csv\""),
+                named("set many:true {qty = 1}"),
+                named("from sales delimiter:\",\""),
+            ],
+            [[true; 2], [true; 2], [true; 2], [false; 2]],
+        );
+    }
+
+    /// The header of a CSV column holds the kind that its document inferred,
+    /// which is `float` here over the one text that the filter keeps. The count
+    /// after a `take` reads the total, which the stream never came to.
+    #[test]
+    fn an_adopted_run_shows_what_a_whole_run_shows() {
+        let text = format!("n\nlamp\n{}", "1.5\n".repeat(9));
+        let shown = |query: &str, job: fn(&str, SourceFormat, &str) -> Job| {
+            let (mut table, tx) = fed();
+            table.chips = chip::chips(query, &parser::parse(query).node, Layout::Text);
+            let job = job(&text, SourceFormat::Csv, query);
+            feed(&mut table, &tx, received(job, false));
+            (
+                status(&table, false),
+                count_text(&table),
+                table.query_facts(),
+                table.result.columns,
+                table.result.widths,
+                table.result.pixel_widths,
+            )
+        };
+
+        let queries = [
+            "filter n == \"lamp\"",
+            "take 2",
+            "at n",
+            "aggregate {n = count this}",
+        ];
+        assert_eq!(
+            queries.map(|query| shown(query, streamed_job)),
+            queries.map(|query| shown(query, job)),
+        );
+    }
+
+    /// The messages of a streamed run over [`SALES`] up to its end, and then its
+    /// whole document.
+    fn streamed_sales() -> [Vec<TableMsg>; 2] {
+        let mut messages = received(streamed_job(SALES, SourceFormat::Csv, ""), false);
+        let loaded = messages.split_off(messages.len() - 1);
+        [messages, loaded]
+    }
+
+    /// The document of the run before goes at once, since the rows of a streamed
+    /// run are no nodes of it.
+    #[test]
+    fn the_facts_of_the_run_before_stand_until_a_streamed_run_is_adopted() {
+        let (mut table, tx) = fed();
+        table.doc = Some((6, csv(SALES)));
+        let facts = QueryFacts {
+            filtered: false,
+            sorted: false,
+            shown: 9,
+            total: 9,
+            sourced: true,
+            scope: None,
+            parents: None,
+            edits: None,
+        };
+        table.query_facts = Some((0, facts));
+
+        let shown = streamed_sales().map(|messages| {
+            feed(&mut table, &tx, messages);
+            let version = table.doc.as_ref().map(|(version, _)| *version);
+            (version, table.query_facts().map(|facts| facts.shown))
+        });
+        assert_eq!(shown, [(None, Some(9)), (Some(7), Some(2))]);
+    }
+
+    /// The seek clears once the whole read is refused, as after any refused run.
+    #[test]
+    fn a_seek_waits_for_the_document_a_streamed_run_adopts() {
+        let landed = |second: fn(TableMsg) -> TableMsg| {
+            let (mut table, tx) = fed();
+            table.seek = SALES.find("10242");
+            let [ended, loaded] = streamed_sales();
+            [ended, loaded.into_iter().map(second).collect()].map(|messages| {
+                feed(&mut table, &tx, messages);
+                (table.land_seek(7), table.seek, table.cursor)
+            })
+        };
+        let refused = |_| {
+            let guess = Diagnostic::new(Code::Source, Span::new(0, 0), "a guess");
+            TableMsg::Refused(vec![guess])
+        };
+
+        assert_eq!(
+            [landed(|loaded| loaded), landed(refused)],
+            [
+                [(false, Some(21), (0, 0)), (true, None, (1, 0))],
+                [(false, Some(21), (0, 0)), (false, None, (0, 0))],
             ],
         );
     }
@@ -6639,6 +7038,7 @@ mod tests {
                 name: "t.json".to_string(),
                 format: SourceFormat::Json,
                 doc,
+                streams: false,
             },
             version: 4,
             ..job("", SourceFormat::Json, "set {a = 2}")

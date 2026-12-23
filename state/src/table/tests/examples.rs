@@ -76,13 +76,14 @@ impl Workspace {
         self
     }
 
-    /// What `query` gives in the workspace's pane, in lines.
+    /// What `query` gives in the workspace's pane, in lines, with the pane's file read as a
+    /// stream where `streams` holds.
     ///
     /// A line is a row as a cell shows it, or for a `set` the text of the pane's file with the
     /// edits in it. After those come each note of the run with its count, the table an `into`
     /// writes, and each alias that a `set` moves. A refusal gives its code alone, or the reason
     /// where the engine does not run a step.
-    fn run(&self, query: &str) -> Vec<String> {
+    fn run(&self, query: &str, streams: bool) -> Vec<String> {
         let root = Path::new("/w");
         let database = root.join(WORKSPACE_DATABASE);
         let fs = FakeFs::new();
@@ -105,6 +106,7 @@ impl Workspace {
                 name: name.to_string(),
                 format: source_format(path).expect("a data file"),
                 doc: None,
+                streams,
             },
             None => JobInput::Database {
                 path: database.clone(),
@@ -666,8 +668,9 @@ fn each_mutating_example_gives_what_the_spec_says() {
     );
 }
 
-/// Asserts what each of `examples` gives, and that their names are `letter` with each of `numbers`,
-/// so the table leaves none out unsaid.
+/// Asserts what each of `examples` gives, over its file read whole and over its file read as a
+/// stream, and that their names are `letter` with each of `numbers`, so the table leaves none out
+/// unsaid.
 fn check(letter: &str, numbers: impl Iterator<Item = u32>, examples: &[Example<'_>]) {
     let mut names: Vec<&str> = examples.iter().map(|(name, ..)| *name).collect();
     names.dedup();
@@ -676,7 +679,11 @@ fn check(letter: &str, numbers: impl Iterator<Item = u32>, examples: &[Example<'
 
     let differing: Vec<_> = examples
         .iter()
-        .map(|(name, query, workspace, gives)| (*name, *query, workspace.run(query), *gives))
+        .flat_map(|example| [false, true].map(|streams| (streams, example)))
+        .map(|(streams, (name, query, workspace, gives))| {
+            let gave = workspace.run(query, streams);
+            (*name, streams, *query, gave, *gives)
+        })
         .filter(|(.., gave, gives)| gave != gives)
         .collect();
     assert!(differing.is_empty(), "{differing:#?}");
