@@ -1823,6 +1823,43 @@ fn a_set_preview_leaves_the_buffer_untouched() {
     );
 }
 
+/// A `set` at a YAML anchor notes the merge key that reads another value then, on
+/// a line that shows for that alone. The job with a `timeout` of its own keeps its
+/// merge key hidden.
+#[test]
+fn a_set_preview_notes_the_alias_it_moves() {
+    let run = "    run: cargo clippy";
+    let file = FORMATS_YAML.replace(run, &format!("    <<: *defaults\n{run}"));
+    let query = "at **.defaults | set {timeout = 40}";
+    let (mut h, editor, _) = hosted_over("ci.yaml", &file, query);
+    h.resize(160, 30);
+    h.stoat.settings.editor_line_numbers = Some(LineNumbers::Absolute);
+    h.advance_clock(table::TABLE_RUN_DEBOUNCE);
+    h.settle();
+
+    let row = |line: &str, text: &str| (line.to_owned(), text.to_owned());
+    assert_eq!(
+        text_rows(&mut h, editor)[..6],
+        [
+            row(
+                "1",
+                "defaults: &defaults   array \u{b7} 2 objects \u{b7} $[0] \u{b7} 2 keys \u{b7} 2 keys"
+            ),
+            row("2", &guided("  runs-on: nixos")),
+            row("3", &guided("  timeout: 40   was 30")),
+            row(
+                "",
+                "\u{22ef} 6 hidden \u{b7} lines 4\u{2013}9 \u{b7} not matched"
+            ),
+            row("10", &guided("    <<: *defaults   timeout moves to 40")),
+            row(
+                "",
+                "\u{22ef} 4 hidden \u{b7} lines 11\u{2013}14 \u{b7} not matched"
+            ),
+        ],
+    );
+}
+
 /// Enter over a `set`'s preview writes both paid orders' statuses into the
 /// file, takes the `set` out of the query, and gives the keys back to the
 /// text, where one `u` takes both writes back.

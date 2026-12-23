@@ -91,6 +91,7 @@ use tokio::sync::{
     mpsc::{self, UnboundedReceiver, UnboundedSender, error::TryRecvError},
 };
 
+mod aliases;
 pub mod catalog;
 pub mod detail;
 mod hosted;
@@ -958,6 +959,9 @@ pub struct TableResult {
     ///
     /// Empty for a run that wrote nothing or read no document of its own.
     pub(crate) gaps: Vec<(NodeId, String)>,
+    /// The aliases and the merge keys of a YAML file that the last run's `set`
+    /// moves, each as the byte it starts at and the note its preview gives it.
+    pub(crate) moves: Vec<(usize, String)>,
     /// Why the last run could not read its document or run its query.
     pub diagnostics: Vec<Diagnostic>,
     /// Whether a run is reading or running.
@@ -3074,6 +3078,10 @@ impl TableState {
                 self.clear_once();
                 self.result.gaps = gaps;
             },
+            TableMsg::Moves(moves) => {
+                self.clear_once();
+                self.result.moves = moves;
+            },
             TableMsg::Event(Event::Pushed(pushed)) => {
                 self.clear_once();
                 self.result.engine = pushed
@@ -3573,6 +3581,10 @@ enum TableMsg {
     /// The unwritten records between the writes of a `set` that its preview
     /// notes, each with the condition it fails, sent before the run's end.
     Gaps(Vec<(NodeId, String)>),
+    /// The aliases and the merge keys that a `set` over a YAML file moves, each
+    /// with the note its preview gives it, sent before the run's end. A `set`
+    /// that moves none sends no such message.
+    Moves(Vec<(usize, String)>),
     Event(Event),
 }
 
@@ -3733,9 +3745,18 @@ impl Job {
                     if let Some(write) = &summary.write
                         && let Some(own) = &catalog.own
                         && *write.source == *own.name()
-                        && !sink.send(TableMsg::Gaps(hosted::gaps(own, write, &plan)))
                     {
-                        return;
+                        if !sink.send(TableMsg::Gaps(hosted::gaps(own, write, &plan))) {
+                            return;
+                        }
+
+                        let moves = match &catalog.sources.yaml {
+                            Some(yaml) => aliases::moves(own, &write.text_edits(), yaml),
+                            None => Vec::new(),
+                        };
+                        if !moves.is_empty() && !sink.send(TableMsg::Moves(moves)) {
+                            return;
+                        }
                     }
                 },
                 Event::Pushed(_) | Event::Error(_) => {},
@@ -5873,6 +5894,10 @@ mod tests {
                         gaps.iter().map(|(_, reason)| reason.as_str()).collect();
                     format!("gaps {}", reasons.join("; "))
                 },
+                TableMsg::Moves(moves) => {
+                    let notes: Vec<&str> = moves.iter().map(|(_, note)| note.as_str()).collect();
+                    format!("moves {}", notes.join("; "))
+                },
                 TableMsg::Event(Event::Pushed(pushed)) => format!("pushed {}", pushed.steps),
                 TableMsg::Event(Event::Rows(rows)) => format!("rows {}", rows.len()),
                 TableMsg::Event(Event::Done(summary)) => format!("done {}", summary.rows),
@@ -6352,6 +6377,40 @@ mod tests {
                 "rows 2",
                 "gaps s is \"b\"",
                 "done 2"
+            ],
+        );
+    }
+
+    /// A `set` over a YAML file sends, before its end, the aliases it moves.
+    #[test]
+    fn a_set_run_sends_the_aliases_it_moves_before_done() {
+        let text = "a: &a {t: 1, u: 2}\nb: {<<: *a, u: 3}\nc: *a\n";
+        let yaml = data_yaml::grammar(&LanguageRegistry::deferred());
+        let set = |query| {
+            let job = job(text, SourceFormat::Yaml, query);
+            sent(
+                Job {
+                    sources: Sources {
+                        yaml: yaml.clone(),
+                        ..job.sources
+                    },
+                    ..job
+                },
+                false,
+            )
+            .split_off(2)
+        };
+
+        assert_eq!(
+            [set("set {a.t = 5}"), set("set {b.u = 5}")],
+            [
+                vec![
+                    "rows 1",
+                    "gaps ",
+                    "moves t moves to 5; t moves to 5",
+                    "done 1"
+                ],
+                vec!["rows 1", "gaps ", "done 1"],
             ],
         );
     }

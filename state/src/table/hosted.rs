@@ -23,8 +23,9 @@
 //! text shows the records the writes change, with each short run of records
 //! between two of them, and each value a write replaces draws as the value it
 //! becomes. The notes say what each value was and why each record between
-//! them was not matched, and the gutter signs each written line. The buffer
-//! keeps its text until the writes apply.
+//! them was not matched, and the gutter signs each written line. In a YAML
+//! file the lines of the aliases that a write moves show too, each with a note
+//! on what it reads then. The buffer keeps its text until the writes apply.
 
 use crate::{
     buffer::{SharedBuffer, TextBufferSnapshot},
@@ -36,10 +37,11 @@ use crate::{
     multi_buffer::ShownRange,
     pane::View,
     structured::{self, LIST_PAGE},
-    table::{self, QueryFacts, TableId, TableState},
+    table::{self, QueryFacts, TableId, TableResult, TableState},
     workspace::Workspace,
 };
 use std::{
+    borrow::Cow,
     collections::{BTreeMap, HashSet},
     hash::{DefaultHasher, Hash, Hasher},
     iter,
@@ -70,9 +72,8 @@ use stoat_text::{Bias, Rope};
 /// do.
 const GAP_RECORDS: usize = 3;
 
-/// The most characters the note of a write that adds keys reads of the text
-/// it adds.
-const ADDS_CHARS: usize = 40;
+/// The most characters a note reads of a text that a `set` puts in the file.
+const NOTE_CHARS: usize = 40;
 
 /// Why a `set`'s preview hides the lines it hides.
 const UNMATCHED: &str = "not matched";
@@ -453,12 +454,14 @@ fn previewed(table: &TableState, present: u64, cap: usize) -> Option<Preview> {
     if *read != present || *write.source != *doc.name() || write.stale(present, step).is_some() {
         return None;
     }
-    Some(preview(write, &table.result.gaps, doc, cap))
+    let TableResult { gaps, moves, .. } = &table.result;
+    Some(preview(write, gaps, moves, doc, cap))
 }
 
 /// What the `set` whose writes `write` holds previews of `doc`'s text, at most
 /// `cap` of the records it writes, with `gaps` the unwritten records between
-/// them that it notes, as [`gaps`] finds them.
+/// them that it notes, as [`gaps`] finds them, and `moves` the aliases that
+/// read another value then, as [`super::aliases::moves`] finds them.
 ///
 /// The first `cap` written records in text order show, with each record of
 /// `gaps` that stands before the last of them. Each run of lines the preview
@@ -472,7 +475,17 @@ fn previewed(table: &TableState, present: u64, cap: usize) -> Option<Preview> {
 /// a write takes a sign, on the value's bytes or on its record's first
 /// character. Each shown record of `gaps` notes the condition it fails on its
 /// first line.
-fn preview(write: &WriteSet, gaps: &[(NodeId, String)], doc: &Arc<Doc>, cap: usize) -> Preview {
+///
+/// The line of each of `moves` shows with its note, wherever it stands, and
+/// counts in no page. Where writes remain past the page, those after its last
+/// record wait for the page that reaches them, as the records there do.
+fn preview(
+    write: &WriteSet,
+    gaps: &[(NodeId, String)],
+    moves: &[(usize, String)],
+    doc: &Arc<Doc>,
+    cap: usize,
+) -> Preview {
     let mut written: Vec<NodeRef> = {
         let mut seen = HashSet::with_capacity(write.writes.len());
         write
@@ -491,18 +504,26 @@ fn preview(write: &WriteSet, gaps: &[(NodeId, String)], doc: &Arc<Doc>, cap: usi
         .filter(|write| !paged.contains(&write.record))
         .count();
 
-    let last = written.last().map(|record| record.span().start);
+    let last = written.last().map_or(0..0, NodeRef::span);
     let noted: Vec<(NodeRef, &str)> = gaps
         .iter()
         .filter_map(|(id, reason)| doc.get(*id).map(|node| (node, reason.as_str())))
-        .filter(|(node, _)| last.is_some_and(|last| node.span().start < last))
+        .filter(|(node, _)| node.span().start < last.start)
         .collect();
     let mut records: Vec<&NodeRef> = written
         .iter()
         .chain(noted.iter().map(|(node, _)| node))
         .collect();
     records.sort_unstable_by_key(|record| record.span().start);
-    let shape = shape_of(records, doc, UNMATCHED, more, |_, more| more_edits(more));
+
+    let moved: Vec<&(usize, String)> = moves
+        .iter()
+        .filter(|(at, _)| more == 0 || *at < last.end)
+        .collect();
+    let lines: Vec<usize> = moved.iter().map(|(at, _)| *at).collect();
+    let shape = shape_of(records, &lines, doc, UNMATCHED, more, |_, more| {
+        more_edits(more)
+    });
 
     let text = doc.text();
     let mut values = Vec::new();
@@ -544,6 +565,11 @@ fn preview(write: &WriteSet, gaps: &[(NodeId, String)], doc: &Arc<Doc>, cap: usi
         };
         notes.push((opening_byte(record), NoteKind::Quiet, note));
     }
+    notes.extend(
+        moved
+            .into_iter()
+            .map(|(at, note)| (*at, NoteKind::Quiet, note.clone())),
+    );
     notes.sort_by_key(|&(at, ..)| at);
     signs.sort_unstable_by_key(|span| (span.start, span.end));
     signs.dedup();
@@ -561,19 +587,24 @@ fn preview(write: &WriteSet, gaps: &[(NodeId, String)], doc: &Arc<Doc>, cap: usi
 ///
 /// The text reads each run of blanks and line breaks as one space, with no
 /// comma or blank at either end, since a note draws on one row. The colon that
-/// a value brings to a key with none is left out. The rest is cut to
-/// [`ADDS_CHARS`] characters, the last an ellipsis where any were cut.
+/// a value brings to a key with none is left out. The rest is [`cut`].
 fn added(write: &Write) -> String {
     let text: String = write.edits.iter().map(|edit| edit.text.as_str()).collect();
     let words = text.split_whitespace().collect::<Vec<_>>().join(" ");
     let adds = words.trim_matches(|c: char| c == ',' || c.is_whitespace());
     let adds = adds.strip_prefix(": ").unwrap_or(adds);
-    match adds.chars().count() > ADDS_CHARS {
+    format!("adds {}", cut(adds))
+}
+
+/// `text` cut to [`NOTE_CHARS`] characters, the last an ellipsis where any were
+/// cut.
+pub(super) fn cut(text: &str) -> Cow<'_, str> {
+    match text.chars().count() > NOTE_CHARS {
         true => {
-            let kept: String = adds.chars().take(ADDS_CHARS - 1).collect();
-            format!("adds {kept}\u{2026}")
+            let kept = text.chars().take(NOTE_CHARS - 1);
+            Cow::Owned(kept.chain(['\u{2026}']).collect())
         },
-        false => format!("adds {adds}"),
+        false => Cow::Borrowed(text),
     }
 }
 
@@ -640,7 +671,7 @@ fn shape(rows: &[Row], doc: &Arc<Doc>, filtered: bool, cap: usize) -> Result<Sha
         true => "not matching",
         false => "not in the result",
     };
-    shape_of(records, doc, reason, more, continued)
+    shape_of(records, &[], doc, reason, more, continued)
 }
 
 /// What `records` show of `doc`'s text, in the order they show, or why they
@@ -649,6 +680,9 @@ fn shape(rows: &[Row], doc: &Arc<Doc>, filtered: bool, cap: usize) -> Result<Sha
 /// A record shows the lines its entry and its comments stand on. The root's
 /// opening and closing lines frame the records when they and the document's
 /// records stand in the root, and neither line holds a record of the document.
+///
+/// The line of each byte of `lines` shows too, where no record shows it. Both
+/// `lines` and the records that come with them are in the order of the text.
 ///
 /// Each run of lines the shape hides is labeled under the part before it in
 /// the text, wherever a sort shows that part, and runs up to the next part in
@@ -660,6 +694,7 @@ fn shape(rows: &[Row], doc: &Arc<Doc>, filtered: bool, cap: usize) -> Result<Sha
 /// `more`.
 fn shape_of(
     records: Vec<&NodeRef>,
+    lines: &[usize],
     doc: &Arc<Doc>,
     reason: &str,
     more: usize,
@@ -675,6 +710,9 @@ fn shape_of(
             return Err(Whole::SharedLine);
         }
         parts.push(Part { bytes, lines });
+    }
+    if !lines.is_empty() {
+        parts = with_lines(parts, lines, doc);
     }
 
     let mut order: Vec<(u32, u32)> = parts.iter().map(|part| part.lines).collect();
@@ -726,6 +764,32 @@ fn shape_of(
         more,
         opened,
     })
+}
+
+/// `parts` with a part for the line of each byte of `lines` that none of them
+/// shows, all in the order of `doc`'s text, which both come in.
+///
+/// Two parts never share a line, since an editor drops the later one whole.
+fn with_lines(parts: Vec<Part>, lines: &[usize], doc: &Doc) -> Vec<Part> {
+    let mut all = Vec::with_capacity(parts.len() + lines.len());
+    let mut parts = parts.into_iter().peekable();
+    let mut shown = 0;
+    for &at in lines {
+        let line = doc.position(at).0;
+        while let Some(part) = parts.next_if(|part| part.lines.0 <= line) {
+            shown = shown.max(part.lines.1);
+            all.push(part);
+        }
+        if line > shown {
+            shown = line;
+            all.push(Part {
+                bytes: at..at + 1,
+                lines: (line, line),
+            });
+        }
+    }
+    all.extend(parts);
+    all
 }
 
 /// Whether `record`, which stands on `lines` of its document's text, shares a
@@ -990,8 +1054,8 @@ mod tests {
         buffer::{BufferId, TextBuffer},
         data_yaml,
         line_marks::NoteKind,
-        table::QueryFacts,
-        test_fixture::table::ORDERS_JSON,
+        table::{QueryFacts, aliases},
+        test_fixture::table::{FORMATS_YAML, ORDERS_JSON},
     };
     use std::{ops::Range, sync::Arc};
     use stoat_kit::{
@@ -1006,7 +1070,7 @@ mod tests {
         syntax::parser,
         value::Value,
     };
-    use stoat_language::LanguageRegistry;
+    use stoat_language::{Language, LanguageRegistry};
 
     const PAID: &str = "filter status == \"paid\"";
 
@@ -1068,8 +1132,11 @@ mod tests {
     }
 
     fn read_yaml(text: &str) -> Arc<Doc> {
-        let yaml = data_yaml::grammar(&LanguageRegistry::deferred()).expect("the YAML grammar");
-        data_yaml::read("t.yaml", text.into(), &yaml)
+        data_yaml::read("t.yaml", text.into(), &yaml())
+    }
+
+    fn yaml() -> Arc<Language> {
+        data_yaml::grammar(&LanguageRegistry::deferred()).expect("the YAML grammar")
     }
 
     /// A row of each record of `doc` at `records`, in that order.
@@ -1178,7 +1245,11 @@ mod tests {
             values,
             notes,
             signs,
-        } = preview(&write, &gaps(doc, &write, &plan), doc, cap);
+        } = {
+            let gaps = gaps(doc, &write, &plan);
+            let moves = aliases::moves(doc, &write.text_edits(), &yaml());
+            preview(&write, &gaps, &moves, doc, cap)
+        };
 
         let line = |at| doc.position(at).0;
         (
@@ -1238,6 +1309,10 @@ mod tests {
 
     fn unmatched(line: u32, reason: &str) -> (u32, NoteKind, String) {
         (line, NoteKind::Quiet, format!("not matched: {reason}"))
+    }
+
+    fn moves(line: u32, note: &str) -> (u32, NoteKind, String) {
+        (line, NoteKind::Quiet, note.to_string())
     }
 
     #[test]
@@ -1867,6 +1942,115 @@ mod tests {
                 vec![(5..9, "6".to_string())],
                 vec![edit(2, "was b: 1")],
                 vec![2]
+            ),
+        );
+    }
+
+    /// Both jobs merge the defaults, and the first has a `timeout` of its own. The
+    /// line of the second job's merge key shows with the new value, inside the
+    /// written document and also far from a written record that ends above it.
+    #[test]
+    fn a_set_at_an_anchor_shows_the_alias_it_moves() {
+        let run = "    run: cargo clippy";
+        let text = FORMATS_YAML.replace(run, &format!("    <<: *defaults\n{run}"));
+        let doc = read_yaml(&text);
+        let previewed = |query| previewed_over(&doc, query, 1);
+        let not_matched = |run: &str| hidden(&format!("{run} \u{b7} not matched"));
+        let shown = |lines: Lines| {
+            (
+                lines,
+                spans(&text, "30", "40"),
+                vec![edit(3, "was 30"), moves(10, "timeout moves to 40")],
+                vec![3],
+            )
+        };
+
+        assert_eq!(
+            [
+                "filter @doc == 1 | set {defaults.timeout = 40}",
+                "at **.defaults | set {timeout = 40}",
+            ]
+            .map(previewed),
+            [
+                shown((
+                    vec![(1, 11)],
+                    vec![None],
+                    not_matched("3 hidden \u{b7} lines 12\u{2013}14"),
+                )),
+                shown((
+                    vec![(1, 3), (10, 10)],
+                    vec![None, not_matched("6 hidden \u{b7} lines 4\u{2013}9")],
+                    not_matched("4 hidden \u{b7} lines 11\u{2013}14"),
+                )),
+            ],
+        );
+    }
+
+    /// An alias takes no place on a page. One after the last record of a page that
+    /// leaves writes out waits for the page that reaches it, since the lines
+    /// hidden there hold those writes. One inside that record shows with it.
+    #[test]
+    fn a_moved_alias_shows_with_the_page_that_reaches_it() {
+        let doc = read_yaml(
+            "m:\n  a: &a {s: 1}\n  b: {<<: *a}\n  c: &c\n    s: 1\n    t: *a\n  d: [*c, *c]\n  e: {s: 1}\n",
+        );
+        let previewed = |cap| {
+            let query = "at m | filter @key in [\"a\", \"c\", \"e\"] | set many:true {s = 2}";
+            let (lines, _, notes, _) = previewed_over(&doc, query, cap);
+            (lines, notes)
+        };
+        let shown = |lines: Vec<(u32, u32)>, tail: Option<&str>| {
+            let labels = vec![None; lines.len()];
+            (lines, labels, tail.and_then(hidden))
+        };
+        let was = |line| edit(line, "was 1");
+        let (first, second) = (
+            [
+                was(2),
+                moves(3, "s moves to 2"),
+                was(5),
+                moves(6, "s moves to 2"),
+            ],
+            [moves(7, "s, t.s move"), moves(7, "s, t.s move"), was(8)],
+        );
+
+        assert_eq!(
+            [1, 2, 3].map(previewed),
+            [
+                (
+                    shown(
+                        vec![(2, 2)],
+                        Some("6 hidden \u{b7} lines 3\u{2013}8 \u{b7} 2 more edits in the preview"),
+                    ),
+                    first[..1].to_vec(),
+                ),
+                (
+                    shown(
+                        vec![(2, 2), (3, 3), (4, 6)],
+                        Some("2 hidden \u{b7} lines 7\u{2013}8 \u{b7} 1 more edit in the preview"),
+                    ),
+                    first.to_vec(),
+                ),
+                (
+                    shown(vec![(2, 2), (3, 3), (4, 6), (7, 7), (8, 8)], None),
+                    [&first[..], &second].concat(),
+                ),
+            ],
+        );
+    }
+
+    /// A line shows once, so an alias beside a written record has no part of its
+    /// own.
+    #[test]
+    fn a_moved_alias_on_the_line_of_a_record_shows_with_it() {
+        let doc = read_yaml("m:\n  - h: &a {s: 1}\n  - [*a, {h: {s: 1}}]\n");
+        let (lines, _, notes, _) = previewed_over(&doc, "at **.h | set many:true {s = 2}", 200);
+
+        assert_eq!(
+            (lines, notes),
+            (
+                (vec![(2, 2), (3, 3)], vec![None, None], None),
+                vec![edit(2, "was 1"), moves(3, "s moves to 2"), edit(3, "was 1")],
             ),
         );
     }
