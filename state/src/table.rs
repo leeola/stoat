@@ -50,7 +50,7 @@ use std::{
     collections::{BTreeMap, HashMap, HashSet},
     fmt::Display,
     hash::{DefaultHasher, Hash, Hasher},
-    io, iter,
+    io, iter, mem,
     ops::Range,
     path::{Path, PathBuf},
     rc::Rc,
@@ -3015,18 +3015,30 @@ impl TableState {
     /// Takes in every message the pending run has sent, answering whether
     /// there was one.
     ///
+    /// Batches of rows with no other message between them go in as one, since
+    /// taking rows in reads every row the table holds for its columns.
+    ///
     /// A diagnostic about the query pins to `query`, the query's buffer.
     fn drain(&mut self, query: Option<&SharedBuffer>) -> bool {
         let mut took = false;
+        let mut waiting = Vec::new();
         loop {
             let Some(pending) = self.pending.as_mut() else {
                 return took;
             };
-            match pending.rx.try_recv() {
-                Ok(message) => {
-                    took = true;
-                    self.take_in(message, query);
-                },
+            let received = pending.rx.try_recv();
+            took |= received.is_ok();
+            if let Ok(TableMsg::Event(Event::Rows(rows))) = received {
+                waiting.extend(rows);
+                continue;
+            }
+
+            if !waiting.is_empty() {
+                let rows = mem::take(&mut waiting);
+                self.take_in(TableMsg::Event(Event::Rows(rows)), query);
+            }
+            match received {
+                Ok(message) => self.take_in(message, query),
                 Err(TryRecvError::Empty) => return took,
                 Err(TryRecvError::Disconnected) => {
                     self.pending = None;
@@ -6044,6 +6056,19 @@ mod tests {
             ),
             (true, (2, true), 2, false, false),
         );
+    }
+
+    /// The end of a run counts the rows the table holds, so the rows that wait
+    /// ahead of it go in before it.
+    #[test]
+    fn an_end_counts_the_rows_that_wait_ahead_of_it() {
+        let (mut table, tx) = fed();
+        for message in received(job(SALES, SourceFormat::Csv, ""), false) {
+            tx.send(message).expect("the table listens");
+        }
+        table.drain(None);
+
+        assert_eq!(table.query_facts().map(|facts| facts.shown), Some(2));
     }
 
     #[test]
