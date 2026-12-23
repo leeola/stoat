@@ -3709,7 +3709,7 @@ mod tests {
         let text = "(named: Panel(a: 1), drop: Drop(1, 2), some: Some((b: 2)), bare: Some, \
                     none: None, list: [1, 2, 3], ints: (255, 256, 65536, 4294967296, -128, \
                     -129, -32769, -2147483649), rest: (0.5, 0.123456789, 5e-1, 2., true, 'c', \
-                    b\"c\", 0..5, None, 9223372036854775808))";
+                    \"s\", b\"c\", 0..5, None, 9223372036854775808))";
         let at = |path: &str| ron_node(text, path);
         let payload = |path: &str| at(path).payload().expect("a payload");
         let long = format!("[{}]", vec!["1"; 1000].join(", "));
@@ -3740,7 +3740,7 @@ mod tests {
                 Some("Option::None"),
                 Some("list \u{b7} 3"),
                 Some("tuple (u8, u16, u32, u64, i8, i16, i32, i64)"),
-                Some("tuple (f32, f64, f32, f32, bool, char, _, _, _, _)"),
+                Some("tuple (f32, f64, f32, f32, bool, char, String, _, _, _, _)"),
                 Some("list \u{b7} 1,000"),
                 None,
             ]
