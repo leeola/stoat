@@ -1591,6 +1591,19 @@ impl NodeRef {
         }
     }
 
+    /// The same node of `doc`, a whole document of `text`, for a node of a chunk
+    /// of `text`, and the node itself for one of any other text.
+    ///
+    /// The root of a chunk can end before the text does. It then has the id of
+    /// the whole root and not its span, so it stays as it is.
+    pub(crate) fn moved_to(&self, text: &Arc<str>, doc: &Arc<Doc>) -> NodeRef {
+        Arc::ptr_eq(&self.doc.text, text)
+            .then(|| doc.get(self.id()))
+            .flatten()
+            .filter(|node| node.span() == self.span())
+            .unwrap_or_else(|| self.clone())
+    }
+
     /// The document the node belongs to.
     pub fn doc(&self) -> &Arc<Doc> {
         &self.doc

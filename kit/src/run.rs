@@ -10,7 +10,7 @@
 
 use crate::{
     diag::{Code, Diagnostic, Fix},
-    doc::{NodeId, NodeRef},
+    doc::{Doc, NodeId, NodeRef},
     edit,
     eval::{self, Fold, Notes, Truth},
     mutate::{self, WriteSet},
@@ -181,6 +181,27 @@ pub struct Summary {
     ///
     /// It is `None` for a query with no `set`.
     pub write: Option<WriteSet>,
+}
+
+impl Summary {
+    /// The summary with each record that its notes hold from a chunk of `text`
+    /// replaced by the same node of `doc`, a whole document of that text.
+    ///
+    /// A note of the records that a filter skipped holds each of them, and with
+    /// them the chunks of a run over a [`StreamRelation`]. The moved summary holds
+    /// no chunk.
+    ///
+    /// See also:
+    /// - [`source::moved_to`] for the rows, which takes the same text and document.
+    ///
+    /// [`StreamRelation`]: crate::source::stream::StreamRelation
+    /// [`source::moved_to`]: crate::source::moved_to
+    pub fn moved_to(mut self, text: &Arc<str>, doc: &Arc<Doc>) -> Summary {
+        for origin in self.notes.iter_mut().flat_map(|note| &mut note.origins) {
+            *origin = origin.moved_to(text, doc);
+        }
+        self
+    }
 }
 
 /// A reason a step skipped a row or gave a null, with the count of rows it
@@ -2085,7 +2106,7 @@ mod tests {
     use crate::{
         diag::{Code, Diagnostic, Fix},
         doc::{
-            Doc, DocBuilder, Format,
+            Doc, DocBuilder, Format, NodeRef,
             csv::{self, CsvOptions},
             json::{self, Dialect},
             ron,
@@ -2096,8 +2117,8 @@ mod tests {
         mutate::{Write, WriteSet},
         plan::{self, IntoMode, Op, Plan, PlanSource, PlanStep, RowOrder, Sink, TableName},
         source::{
-            Catalog, DocRelation, Relation, Row, SourceError, SourceName, SourceOption, SqlColumn,
-            SqlError, SqlRelation, SqlResult, SqlTable, SqlType,
+            self, Catalog, DocRelation, Relation, Row, SourceError, SourceName, SourceOption,
+            SqlColumn, SqlError, SqlRelation, SqlResult, SqlTable, SqlType,
             stream::{StreamFormat, StreamRelation},
         },
         span::Span,
@@ -2324,13 +2345,9 @@ mod tests {
 
     /// The records of the NDJSON text `text`, read while a run pulls them, as
     /// the relation `orders.ndjson`.
-    fn ndjson_stream(text: &str) -> Arc<dyn Relation> {
+    fn ndjson_stream(text: impl Into<Arc<str>>) -> Arc<dyn Relation> {
         let format = StreamFormat::Json(Dialect::Ndjson);
-        Arc::new(StreamRelation::new(
-            "orders.ndjson",
-            Arc::from(text),
-            format,
-        ))
+        Arc::new(StreamRelation::new("orders.ndjson", text.into(), format))
     }
 
     /// The events of `text` run over `doc`.
@@ -2383,7 +2400,13 @@ mod tests {
     /// The rows and the summary of `text` run over the sources `catalog`
     /// answers.
     fn ran_in(text: &str, catalog: &dyn Catalog) -> (Vec<Row>, Summary) {
-        let mut events = events_in(text, catalog);
+        ran_with(text, catalog, RunOptions::default())
+    }
+
+    /// The rows and the summary of `text` run under `options` over the sources
+    /// `catalog` answers.
+    fn ran_with(text: &str, catalog: &dyn Catalog, options: RunOptions) -> (Vec<Row>, Summary) {
+        let mut events = events_with(text, catalog, options);
         let Some(Event::Done(summary)) = events.pop() else {
             panic!("{text:?} ends without Done: {events:?}");
         };
@@ -5395,6 +5418,71 @@ mod tests {
             outline(&events_in("", &docs)),
             ["error orders.ndjson: line 2, column 7: missing value"],
         );
+    }
+
+    #[test]
+    fn a_streamed_summary_moves_the_records_its_notes_hold() {
+        let text: Arc<str> = Arc::from("{\"v\": \"x\"}\n{\"v\": 2}\n");
+        let doc = json::read("orders.ndjson", Arc::clone(&text), Dialect::Ndjson);
+        let docs = Named(vec![("orders", ndjson_stream(Arc::clone(&text)))]);
+
+        let summary = ran_in("filter v > 1", &docs).1.moved_to(&text, &doc);
+        let origins = summary.notes.iter().flat_map(|note| &note.origins);
+        assert_eq!(
+            origins
+                .map(|node| (Arc::ptr_eq(node.doc(), &doc), node.span()))
+                .collect::<Vec<_>>(),
+            [(true, 0..10)],
+        );
+    }
+
+    /// Between them, the rows of the queries hold nodes in their values, origins, parents, and
+    /// matches, and in each kind of value that a step computes.
+    #[test]
+    fn a_moved_run_is_the_run_over_the_whole_document() {
+        fn nodes(value: &Value) -> Vec<NodeRef> {
+            match value.origin() {
+                Some(node) => vec![node.clone()],
+                None => value.children().iter().flat_map(nodes).collect(),
+            }
+        }
+        let text: Arc<str> = Arc::from(
+            "{\"id\": 1, \"items\": [{\"qty\": 2, \"price\": 3}, {\"qty\": \"x\"}]}\n\
+             {\"id\": 2, \"items\": [{\"qty\": \"y\"}, {\"qty\": 7}]}\n",
+        );
+        let doc = json::read("orders.ndjson", Arc::clone(&text), Dialect::Ndjson);
+        let stream = Named(vec![("orders", ndjson_stream(Arc::clone(&text)))]);
+        let whole = OneDoc(Arc::clone(&doc));
+        let options = RunOptions {
+            matches: true,
+            ..RunOptions::default()
+        };
+        let held = |(rows, summary): (Vec<Row>, Summary)| {
+            let rows = rows.into_iter().map(|row| {
+                let value = (nodes(&row.value), row.value, row.depth);
+                let parent = row.parent.as_ref().map(nodes);
+                (value, parent, row.parent, row.origin, row.matches)
+            });
+            (rows.collect::<Vec<_>>(), summary)
+        };
+
+        for query in [
+            "at items | filter qty > 1 | filter price > 2 && qty < 9",
+            "at **.qty",
+            "derive {all = keep items (i -> true)} | filter id > 0 | flatten all",
+            "select {t = tag \"T\" {a = [items, id]}, u = tag \"U\"}",
+        ] {
+            let (rows, summary) = ran_with(query, &stream, options);
+            let moved = (
+                source::moved_to(rows, &text, &doc),
+                summary.moved_to(&text, &doc),
+            );
+            assert_eq!(
+                held(moved),
+                held(ran_with(query, &whole, options)),
+                "{query}"
+            );
+        }
     }
 
     #[test]

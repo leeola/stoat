@@ -5,12 +5,13 @@
 //! is undetermined, which is neither true nor false.
 
 use crate::{
-    doc::{NodeRef, csv},
+    doc::{Doc, NodeRef, csv},
     temporal::Temporal,
 };
 use rust_decimal::Decimal;
 use std::{
     cmp::Ordering,
+    collections::HashMap,
     fmt::{self, Display, Formatter, Write},
     hash::{Hash, Hasher},
     str::FromStr,
@@ -118,6 +119,21 @@ pub enum Scalar<'a> {
     Decimal(Decimal),
     Str(&'a str),
     Temporal(Temporal),
+}
+
+/// The whole document that the values of a run over a text's chunks move to.
+///
+/// Values can share their contents, as every row that `flatten` makes of a record
+/// has that record as its parent. Shared contents move once and stay shared, so
+/// they take their memory once however many rows hold them.
+pub(crate) struct Whole<'a> {
+    text: &'a Arc<str>,
+    doc: &'a Arc<Doc>,
+    /// The moved value of contents that several values hold, by their address.
+    ///
+    /// Dropped contents free their address for others, so every value that moves
+    /// must exist before the first one does.
+    shared: HashMap<*const (), Value>,
 }
 
 /// A number read for comparison, as its integer when it has no fraction, as
@@ -272,6 +288,35 @@ impl Value {
         }
     }
 
+    /// The value with each node that it holds from a chunk of the text replaced
+    /// by the same node of `whole`.
+    ///
+    /// It goes through every list, record, and tagged value that a step computed.
+    /// A node of any other text stays as it is.
+    pub(crate) fn moved_to(&self, whole: &mut Whole<'_>) -> Value {
+        match self {
+            Value::Node(node) => Value::Node(whole.node(node)),
+            Value::List(elements) => whole.once(elements, |whole| {
+                let moved = elements.iter().map(|element| element.moved_to(whole));
+                Value::List(moved.collect())
+            }),
+            Value::Record(record) => whole.once(record, |whole| {
+                let fields = record
+                    .fields
+                    .iter()
+                    .map(|(name, value)| (Arc::clone(name), value.moved_to(whole)));
+                Value::Record(Arc::new(Record::new(fields.collect())))
+            }),
+            Value::Tagged(tagged) => whole.once(tagged, |whole| {
+                Value::Tagged(Arc::new(Tagged {
+                    tag: Arc::clone(&tagged.tag),
+                    payload: tagged.payload.as_ref().map(|value| value.moved_to(whole)),
+                }))
+            }),
+            _ => self.clone(),
+        }
+    }
+
     /// The order `<`, `<=`, `>`, and `>=` read, or `None` when the two values
     /// have none.
     ///
@@ -328,6 +373,42 @@ impl Record {
     /// A record of `fields`, in the order given.
     pub fn new(fields: Vec<(Arc<str>, Value)>) -> Record {
         Record { fields }
+    }
+}
+
+impl<'a> Whole<'a> {
+    /// `doc`, a whole document of `text`, before any value moves to it.
+    pub(crate) fn new(text: &'a Arc<str>, doc: &'a Arc<Doc>) -> Self {
+        Self {
+            text,
+            doc,
+            shared: HashMap::new(),
+        }
+    }
+
+    /// The node of the document that `node` stands for, as [`NodeRef::moved_to`]
+    /// answers it.
+    pub(crate) fn node(&self, node: &NodeRef) -> NodeRef {
+        node.moved_to(self.text, self.doc)
+    }
+
+    /// The value of the moved `contents`, which `moved` makes unless another
+    /// value with the same contents has moved before.
+    fn once<T: ?Sized>(
+        &mut self,
+        contents: &Arc<T>,
+        moved: impl FnOnce(&mut Self) -> Value,
+    ) -> Value {
+        let address = Arc::as_ptr(contents).cast();
+        if let Some(value) = self.shared.get(&address) {
+            return value.clone();
+        }
+
+        let value = moved(self);
+        if Arc::strong_count(contents) > 1 {
+            self.shared.insert(address, value.clone());
+        }
+        value
     }
 }
 

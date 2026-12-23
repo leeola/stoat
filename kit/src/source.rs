@@ -5,7 +5,7 @@ use crate::{
     doc::{Doc, NodeRef},
     run::Match,
     span::Span,
-    value::Value,
+    value::{Value, Whole},
 };
 use std::{iter, sync::Arc};
 
@@ -47,6 +47,29 @@ impl Row {
             depth: None,
             parent: None,
             matches: Vec::new(),
+        }
+    }
+
+    /// The row with each node that it holds from a chunk of the text replaced by
+    /// the same node of `whole`.
+    fn moved_to(self, whole: &mut Whole<'_>) -> Row {
+        let Row {
+            value,
+            origin,
+            depth,
+            parent,
+            mut matches,
+        } = self;
+        for hit in matches.iter_mut().flat_map(|found| &mut found.hits) {
+            hit.node = whole.node(&hit.node);
+        }
+
+        Row {
+            value: value.moved_to(whole),
+            origin: origin.map(|origin| whole.node(&origin)),
+            depth,
+            parent: parent.map(|parent| parent.moved_to(whole)),
+            matches,
         }
     }
 }
@@ -330,6 +353,32 @@ impl Catalog for EmptyCatalog {
     }
 }
 
+/// `rows` with each node from a chunk of `text` replaced by the same node of `doc`, a whole
+/// document of that text.
+///
+/// The rows of a run over a [`StreamRelation`] hold nodes of its chunks, which equal no node
+/// of another document and keep the chunks in memory. The moved rows hold the nodes that a run
+/// over `doc` gives, and no chunk.
+///
+/// `text` must be the [`Arc`] that the relation reads. A copy counts as another text, whose
+/// nodes stay as they are. `doc` can hold a copy of its own.
+///
+/// Rows that share a value share the moved one too, but only within one call. A call for each
+/// row of a `flatten` would copy the parent for each of them, so the rows of a run belong in
+/// one call.
+///
+/// See also:
+/// - [`Summary::moved_to`] for the records that the notes of the run hold.
+///
+/// [`StreamRelation`]: stream::StreamRelation
+/// [`Summary::moved_to`]: crate::run::Summary::moved_to
+pub fn moved_to(rows: Vec<Row>, text: &Arc<str>, doc: &Arc<Doc>) -> Vec<Row> {
+    let mut whole = Whole::new(text, doc);
+    rows.into_iter()
+        .map(|row| row.moved_to(&mut whole))
+        .collect()
+}
+
 /// `rows` with a tick after every [`TICK_RECORDS`] of them.
 ///
 /// A tick holds the offset where the text of the row before it ends, 0 for a row with no
@@ -355,16 +404,29 @@ fn ticking(
 
 #[cfg(test)]
 mod tests {
-    use super::{Catalog, DocRelation, EmptyCatalog, Relation, Row, Scanned, SourceName};
+    use super::{
+        Catalog, DocRelation, EmptyCatalog, Relation, Row, Scanned, SourceName,
+        stream::{StreamFormat, StreamRelation},
+    };
     use crate::{
         doc::{
+            Doc, NodeRef,
             csv::{self, CsvOptions},
             json::{self, Dialect},
         },
         source,
-        value::Value,
+        value::{Record, Value},
     };
-    use std::sync::Arc;
+    use std::{collections::HashSet, iter, sync::Arc};
+
+    /// The rows that `text` gives while it is read as `dialect`, and the whole document of
+    /// it.
+    fn streamed(text: &Arc<str>, dialect: Dialect) -> (Vec<Row>, Arc<Doc>) {
+        let format = StreamFormat::Json(dialect);
+        let relation = StreamRelation::new("orders.json", Arc::clone(text), format);
+        let doc = json::read("orders.json", Arc::clone(text), dialect);
+        (Arc::new(relation).scan().collect(), doc)
+    }
 
     #[test]
     fn a_doc_relation_scans_its_records_with_their_origins() {
@@ -443,6 +505,85 @@ mod tests {
                 vec![(1024, end(1023)), (2048, end(2047))],
             ),
         );
+    }
+
+    #[test]
+    fn a_streamed_row_moves_onto_the_whole_document() {
+        let text = Arc::from("{\"a\": [1, 2]}\n{\"a\": [3]}\n");
+        let (rows, doc) = streamed(&text, Dialect::Ndjson);
+        let derived = rows.into_iter().map(|row| {
+            let list = row.value.field("a").expect("a list");
+            let mut fields = row.value.entries();
+            fields.push((Arc::from("b"), Value::List(list.children().into())));
+            Row {
+                value: Value::Record(Arc::new(Record::new(fields))),
+                ..row
+            }
+        });
+
+        let moved = source::moved_to(derived.collect(), &text, &doc);
+        let whole = |node: &NodeRef| Arc::ptr_eq(node.doc(), &doc);
+        let origins = moved.iter().flat_map(|row| &row.origin);
+        let elements = moved
+            .iter()
+            .flat_map(|row| row.value.field("b").expect("a list").children());
+        assert_eq!(
+            (
+                origins.map(|node| (whole(node), node.span())).collect(),
+                elements.map(|item| item.origin().map(whole)).collect(),
+            ),
+            (vec![(true, 0..13), (true, 14..24)], vec![Some(true); 3]),
+        );
+    }
+
+    #[test]
+    fn a_node_of_another_text_stays() {
+        let [text, copy] = ["[1]", "[1]"].map(Arc::<str>::from);
+        let (_, doc) = streamed(&text, Dialect::Json);
+        let other = json::read("other.json", copy, Dialect::Json);
+
+        let rows = Arc::new(DocRelation(Arc::clone(&other))).scan().collect();
+        let moved = source::moved_to(rows, &text, &doc);
+        let origins: Vec<Option<NodeRef>> = moved.into_iter().map(|row| row.origin).collect();
+        assert_eq!(origins, [other.record(0)]);
+    }
+
+    /// Two chunks hold the records of a list this long. The root of the first ends with its
+    /// last record, so it is not the root of the whole list.
+    #[test]
+    fn the_records_of_every_chunk_move_and_a_shorter_root_stays() {
+        let text = Arc::from(format!("[{}0]", "0, ".repeat(200)));
+        let (mut rows, doc) = streamed(&text, Dialect::Json);
+        let root = rows[0].value.origin().expect("a record").doc().root();
+        rows[0].origin = Some(root.clone());
+
+        let moved = source::moved_to(rows, &text, &doc);
+        let origins: Vec<NodeRef> = moved.into_iter().flat_map(|row| row.origin).collect();
+        let expected: Vec<NodeRef> = iter::once(root).chain(doc.records().skip(1)).collect();
+        assert_eq!(origins, expected);
+    }
+
+    /// Every row that `flatten` makes of a record has that record as its parent. A copy for
+    /// each row would take memory by the square of the list.
+    #[test]
+    fn rows_that_share_a_value_share_the_moved_one() {
+        let text = Arc::from("{\"a\": 1}\n{\"a\": 2}\n");
+        let (rows, doc) = streamed(&text, Dialect::Ndjson);
+        let records: Arc<[Value]> = rows.iter().map(|row| row.value.clone()).collect();
+        let of_one_parent = |row: Row| Row {
+            parent: Some(Value::List(Arc::clone(&records))),
+            ..row
+        };
+        let rows = rows.into_iter().map(of_one_parent).collect();
+        drop(records);
+
+        let moved = source::moved_to(rows, &text, &doc);
+        let parents = moved.iter().map(|row| match &row.parent {
+            Some(Value::List(records)) => Arc::as_ptr(records),
+            other => panic!("the parent should stay a list, not {other:?}"),
+        });
+        let distinct: HashSet<*const [Value]> = parents.collect();
+        assert_eq!(distinct.len(), 1, "the rows should share one moved list");
     }
 
     /// The empty catalog answers a relation for a query with no `from`, for a
