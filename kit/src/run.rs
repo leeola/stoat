@@ -133,11 +133,11 @@ pub struct Note {
 /// The file values that made one filter true for a row.
 ///
 /// Those are the two sides of a comparison, the value that `~=` or `in` tests,
-/// each element of a list that `has` finds equal, and the `true` of a field that
-/// is a condition of its own. A `&&` has those of both sides, and a `||` those
-/// of each side that is true. An `any` and an `all` have those of the lambda for
-/// each element it holds for. A `!` has none, and neither has a value that the
-/// query computes, since no file holds it.
+/// each element of a list that `has` or `in` finds equal, and the `true` of a
+/// field that is a condition of its own. A `&&` has those of both sides, and a
+/// `||` those of each side that is true. An `any` and an `all` have those of the
+/// lambda for each element it holds for. A `!` has none, and neither has a value
+/// that the query computes, since no file holds it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Match {
     /// The index of the filter among the steps of the plan that holds it, which
@@ -3892,6 +3892,33 @@ mod tests {
         assert_eq!(
             matched_in("filter has days @2026-12-02", &OneDoc(days)),
             ["$[0] | 0 $[0].days[0], $[0].days[2]"],
+        );
+    }
+
+    /// A value on both sides stands once, where the left side reads it. A list
+    /// that the query writes leaves the file values in it.
+    #[test]
+    fn an_in_leaves_each_equal_element_of_a_file_list() {
+        let doc = json_doc(r#"[{"tags": ["a", "b", "a"]}]"#);
+
+        assert_eq!(
+            [
+                "filter \"a\" in tags",
+                "filter tags[1] in tags",
+                "filter tags[2] in tags",
+                "filter \"b\" in **",
+                "filter tags[0] in [@2026-12-02, tags[2]]",
+                "filter !(\"c\" in tags)",
+            ]
+            .map(|text| matched_in(text, &OneDoc(Arc::clone(&doc)))),
+            [
+                ["$[0] | 0 $[0].tags[0], $[0].tags[2]"],
+                ["$[0] | 0 $[0].tags[1]"],
+                ["$[0] | 0 $[0].tags[2], $[0].tags[0]"],
+                ["$[0] | 0 $[0].tags[1] @2"],
+                ["$[0] | 0 $[0].tags[0], $[0].tags[2]"],
+                ["$[0]"],
+            ],
         );
     }
 

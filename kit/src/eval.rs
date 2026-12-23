@@ -693,6 +693,8 @@ impl<'a> Frame<'a> {
     /// A null or missing left side is in no list, and any other compares with
     /// each element as [`Self::equal`] would. A range compares it with each end
     /// as [`Self::order`] would. No comparison leaves a note.
+    ///
+    /// The left side is a hit, and after it each element that equals it.
     fn within(&mut self, left: &Expr, right: &Expr) -> Truth {
         if let Expr::Range { low, high } = right {
             let (value, least, most) = match (self.side(left), self.side(low), self.side(high)) {
@@ -709,8 +711,8 @@ impl<'a> Frame<'a> {
 
         let value = self.value(left).filter(|value| value.kind() != Kind::Null);
         self.hit(value.as_ref());
-        match (self.elements(right), value) {
-            (Ok(elements), Some(value)) => holds(right, &elements, (left, &value)),
+        match (self.leveled(right), value) {
+            (Ok(leveled), Some(value)) => self.held(right, leveled, (left, &value)),
             (Ok(_), None) => Truth::False,
             (Err(reason), _) => Truth::Undetermined(reason),
         }
@@ -880,16 +882,28 @@ impl<'a> Frame<'a> {
     /// The item compares with each element as [`Self::equal`] would, but leaves
     /// no note. Each element that equals it is a hit.
     fn has(&mut self, list: &Expr, item: &Expr) -> Truth {
-        let ((elements, levels), value) = match (self.leveled(list), self.value(item)) {
-            (Ok(leveled), Some(value)) => (leveled, value),
-            (Ok(_), None) => return Truth::False,
-            (Err(reason), _) => return Truth::Undetermined(reason),
-        };
+        match (self.leveled(list), self.value(item)) {
+            (Ok(leveled), Some(value)) => self.held(list, leveled, (item, &value)),
+            (Ok(_), None) => Truth::False,
+            (Err(reason), _) => Truth::Undetermined(reason),
+        }
+    }
 
-        let truth = holds(list, &elements, (item, &value));
+    /// Whether one of the elements that [`Self::leveled`] reads of `list` equals
+    /// the value of `item`, as [`holds`] answers it.
+    ///
+    /// Each element that does is a hit.
+    fn held(
+        &mut self,
+        list: &Expr,
+        (elements, levels): (Vec<Value>, Vec<Option<u32>>),
+        item: (&Expr, &Value),
+    ) -> Truth {
+        let truth = holds(list, &elements, item);
         if matches!(truth, Truth::True) && self.hits.is_some() {
             for (at, element) in elements.iter().enumerate() {
-                if equals(list, (at, element), (item, &value)) {
+                // No file holds a literal, so a long list of them is not compared twice.
+                if element.origin().is_some() && equals(list, (at, element), item) {
                     self.hit_at(Some(element), levels.get(at).copied().flatten());
                 }
             }
