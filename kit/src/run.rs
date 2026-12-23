@@ -39,6 +39,12 @@ const BATCH: usize = 512;
 /// A chain of stages that yields a run's rows, with the source innermost.
 type Rows<'a> = Box<dyn Iterator<Item = Row> + 'a>;
 
+/// Puts the stage that runs one step behind the rows it is given.
+///
+/// A `group` calls the function of each of its steps once per group, and the
+/// calls share what it holds, such as the right side of a join.
+type Stage<'a> = Box<dyn Fn(Rows<'a>, StepNotes) -> Rows<'a> + 'a>;
+
 /// One group's values of its keys, a missing value as `None`.
 type GroupKey = Vec<Option<Value>>;
 
@@ -359,8 +365,6 @@ impl Iterator for Run<'_> {
                     Err(refusal) => return Some(Event::Error(refusal)),
                 }
 
-                // A join in a `group` adds to the ledger while the rows are
-                // read, so the last step's notes go in after them.
                 self.notes.borrow_mut().push(tally);
                 self.stream = Stream::Flowing(Box::new(rows.into_iter()));
                 self.next()
@@ -546,14 +550,48 @@ impl StepNotes {
     }
 }
 
-/// What a join stage holds between pulls, the right side once it is read and
-/// which of its rows the left rows have matched.
-struct JoinState<'a> {
-    /// The right side, until the first pull reads it whole.
+/// The right side of a join, which every group shares when the join stands
+/// inside a `group`.
+struct RightSide<'a> {
+    /// The rows, until the first pull of a join stage reads them whole.
     unread: Option<Rows<'a>>,
-    rights: Vec<Row>,
-    /// The right rows by their key values, for a join on keys.
+    rows: Vec<Row>,
+    /// The rows by their key values, for a join on keys.
     keyed: HashMap<Vec<Value>, Vec<usize>>,
+}
+
+impl<'a> RightSide<'a> {
+    fn new(unread: Rows<'a>) -> RightSide<'a> {
+        RightSide {
+            unread: Some(unread),
+            rows: Vec::new(),
+            keyed: HashMap::new(),
+        }
+    }
+
+    /// Reads the rows whole, once, and indexes them by the keys of `on`.
+    fn read(&mut self, on: &JoinCond, notes: &mut StepNotes) {
+        let Some(unread) = self.unread.take() else {
+            return;
+        };
+        self.rows = unread.collect();
+        if let JoinCond::Keys(keys) = on {
+            for (at, row) in self.rows.iter().enumerate() {
+                if let Some(key) = key_of(keys.iter().map(|(_, right)| right), row, notes) {
+                    self.keyed.entry(key).or_default().push(at);
+                }
+            }
+        }
+    }
+}
+
+/// What a join stage holds between pulls, the right side it reads and which of
+/// its rows the left rows have matched.
+///
+/// A join inside a `group` has a stage for each group, so a right row that one
+/// group matched is still left over for the others.
+struct JoinState<'a> {
+    right: Rc<RefCell<RightSide<'a>>>,
     matched: Vec<bool>,
     /// The left rows that matched nothing, for a join that keeps them.
     unmatched: Vec<Row>,
@@ -567,21 +605,11 @@ struct JoinState<'a> {
 }
 
 impl JoinState<'_> {
-    /// Reads the right side whole, once, and indexes it by key.
+    /// Reads the right side whole, unless the stage of another group has.
     fn read_right(&mut self) {
-        let Some(unread) = self.unread.take() else {
-            return;
-        };
-        self.rights = unread.collect();
-        self.matched = vec![false; self.rights.len()];
-        if let JoinCond::Keys(keys) = self.on {
-            for (at, row) in self.rights.iter().enumerate() {
-                if let Some(key) = key_of(keys.iter().map(|(_, right)| right), row, &mut self.notes)
-                {
-                    self.keyed.entry(key).or_default().push(at);
-                }
-            }
-        }
+        let mut right = self.right.borrow_mut();
+        right.read(self.on, &mut self.notes);
+        self.matched.resize(right.rows.len(), false);
     }
 
     /// The pairs `row` makes with the right rows, in the right side's order.
@@ -589,21 +617,22 @@ impl JoinState<'_> {
     /// A one-match join gives the first alone, and a second one ends the run.
     fn probe(&mut self, row: Row) -> Vec<Row> {
         self.read_right();
+        let right = self.right.borrow();
         let mut pairs = Vec::new();
         match self.on {
             JoinCond::Keys(keys) => {
                 let ats = key_of(keys.iter().map(|(left, _)| left), &row, &mut self.notes)
-                    .and_then(|key| self.keyed.get(&key))
+                    .and_then(|key| right.keyed.get(&key))
                     .cloned()
                     .unwrap_or_default();
                 for at in ats {
                     self.matched[at] = true;
-                    let right = Some(&self.rights[at]);
+                    let right = Some(&right.rows[at]);
                     pairs.push(pair(self.names, Some(&row), right, self.one));
                 }
             },
             JoinCond::Expr(cond) => {
-                for (at, right) in self.rights.iter().enumerate() {
+                for (at, right) in right.rows.iter().enumerate() {
                     let joined = pair(self.names, Some(&row), Some(right), self.one);
                     let truth = eval::pair_truth(cond, &joined, (&row, right), &mut self.notes.row);
                     self.notes.count_row();
@@ -650,8 +679,10 @@ impl JoinState<'_> {
             .map(|row| pair(self.names, Some(row), None, self.one))
             .collect();
         if matches!(self.side, JoinSide::Right | JoinSide::Full) {
+            let right = self.right.borrow();
             rest.extend(
-                self.rights
+                right
+                    .rows
                     .iter()
                     .zip(&self.matched)
                     .filter(|(_, matched)| !**matched)
@@ -870,7 +901,7 @@ fn pipeline<'a>(
             fault: Rc::clone(fault),
             matches,
         };
-        stage(rows, &plan_step.op, step_notes)
+        stage(&plan_step.op, &step_notes)(rows, step_notes)
     })
 }
 
@@ -1088,34 +1119,52 @@ fn remakes(plan: &Plan) -> bool {
         })
 }
 
-/// `rows` passed through the stage that runs `op`, which records its notes in
-/// `notes`.
-fn stage<'a>(rows: Rows<'a>, op: &'a Op, mut notes: StepNotes) -> Rows<'a> {
+/// The stage that runs `op`, which counts under the notes it is called with.
+///
+/// A join's right side is made here and shared by the calls, so a query there
+/// runs once for all the groups of a `group`. Its steps take their slots in the
+/// ledger of `notes` ahead of the steps that follow the `group`.
+fn stage<'a>(op: &'a Op, notes: &StepNotes) -> Stage<'a> {
     match op {
-        Op::At { path, bounds } => Box::new(rows.flat_map(move |row| at(&row, path, *bounds))),
-        Op::Filter(clauses) => {
-            Box::new(rows.filter_map(move |row| filter::kept(row, clauses, &mut notes)))
+        Op::At { path, bounds } => {
+            Box::new(move |rows, _| Box::new(rows.flat_map(move |row| at(&row, path, *bounds))))
         },
-        Op::Sort(keys) => sorted(rows, keys, notes),
-        Op::Take { skip, count } => Box::new(rows.skip(whole(*skip)).take(whole(*count))),
-        Op::Select(fields) => Box::new(rows.map(move |row| Row {
-            value: record(notes.fields(fields, &row)),
-            ..row
-        })),
-        Op::Exclude(paths) => Box::new(rows.map(move |row| {
-            let value = paths
-                .iter()
-                .fold(row.value.clone(), |value, path| without(&value, path));
-            Row { value, ..row }
-        })),
-        Op::Derive(fields) => Box::new(rows.map(move |row| {
-            let derived = notes.fields(fields, &row);
-            derive(row, derived)
-        })),
-        Op::Flatten(path) => Box::new(rows.flat_map(move |row| flatten(row, path))),
-        Op::Distinct(keys) => distinct::distinct(rows, keys, notes),
-        Op::Group { keys, steps } => grouped(rows, keys, steps, notes),
-        Op::Aggregate(fields) => aggregated(rows, fields, notes),
+        Op::Filter(clauses) => Box::new(move |rows, mut notes| {
+            Box::new(rows.filter_map(move |row| filter::kept(row, clauses, &mut notes)))
+        }),
+        Op::Sort(keys) => Box::new(move |rows, notes| sorted(rows, keys, notes)),
+        Op::Take { skip, count } => {
+            Box::new(move |rows, _| Box::new(rows.skip(whole(*skip)).take(whole(*count))))
+        },
+        Op::Select(fields) => Box::new(move |rows, mut notes| {
+            Box::new(rows.map(move |row| Row {
+                value: record(notes.fields(fields, &row)),
+                ..row
+            }))
+        }),
+        Op::Exclude(paths) => Box::new(move |rows, _| {
+            Box::new(rows.map(move |row| {
+                let value = paths
+                    .iter()
+                    .fold(row.value.clone(), |value, path| without(&value, path));
+                Row { value, ..row }
+            }))
+        }),
+        Op::Derive(fields) => Box::new(move |rows, mut notes| {
+            Box::new(rows.map(move |row| {
+                let derived = notes.fields(fields, &row);
+                derive(row, derived)
+            }))
+        }),
+        Op::Flatten(path) => {
+            Box::new(move |rows, _| Box::new(rows.flat_map(move |row| flatten(row, path))))
+        },
+        Op::Distinct(keys) => Box::new(move |rows, notes| distinct::distinct(rows, keys, notes)),
+        Op::Group { keys, steps } => {
+            let steps: Rc<[Stage<'a>]> = steps.iter().map(|step| stage(&step.op, notes)).collect();
+            Box::new(move |rows, notes| grouped(rows, keys, Rc::clone(&steps), notes))
+        },
+        Op::Aggregate(fields) => Box::new(move |rows, notes| aggregated(rows, fields, notes)),
         Op::Join {
             right,
             left,
@@ -1127,16 +1176,20 @@ fn stage<'a>(rows: Rows<'a>, op: &'a Op, mut notes: StepNotes) -> Rows<'a> {
             // A joined row has no matches, so the filters of its right side
             // need not collect any.
             let scanned = Rc::new(Cell::new(0));
-            let right = source_rows(right, &scanned, &notes.all, &notes.fault, false);
-            joined(rows, right, (left, right_name), *side, *one, on, notes)
+            let unread = source_rows(right, &scanned, &notes.all, &notes.fault, false);
+            let right = Rc::new(RefCell::new(RightSide::new(unread)));
+            Box::new(move |rows, notes| {
+                let right = Rc::clone(&right);
+                joined(rows, right, (left, right_name), *side, *one, on, notes)
+            })
         },
         // A run's last step alone may be an `into`, and the rows that reach it
         // are the rows its write would put in the table.
-        Op::Into { .. } => rows,
+        Op::Into { .. } => Box::new(|rows, _| rows),
         // `run` sets a `set` that ends the plan aside before it builds the
         // stages. It refuses a plan with a `set` anywhere else, or with an
         // unsupported step, before it builds any stage.
-        Op::Set { .. } | Op::Unsupported(_) => rows,
+        Op::Set { .. } | Op::Unsupported(_) => Box::new(|rows, _| rows),
     }
 }
 
@@ -1344,14 +1397,15 @@ fn without(value: &Value, path: &[Arc<str>]) -> Value {
 }
 
 /// A stage that pairs each row of `left` with the rows of `right` that `on`
-/// matches, reading `right` whole on its first pull and `left` as pulled.
+/// matches, reading `left` as pulled and `right` whole on the first pull of any
+/// stage that shares it.
 ///
 /// The rows that matched nothing follow the pairs when `side` keeps them, the
 /// left ones first. With `one`, a row of `left` that matches twice ends the
 /// run.
 fn joined<'a>(
     left: Rows<'a>,
-    right: Rows<'a>,
+    right: Rc<RefCell<RightSide<'a>>>,
     names: (&'a Arc<str>, &'a Arc<str>),
     side: JoinSide,
     one: bool,
@@ -1359,9 +1413,7 @@ fn joined<'a>(
     notes: StepNotes,
 ) -> Rows<'a> {
     let state = Rc::new(RefCell::new(JoinState {
-        unread: Some(right),
-        rights: Vec::new(),
-        keyed: HashMap::new(),
+        right,
         matched: Vec::new(),
         unmatched: Vec::new(),
         names,
@@ -1422,19 +1474,19 @@ fn pair(names: (&Arc<str>, &Arc<str>), left: Option<&Row>, right: Option<&Row>, 
 fn grouped<'a>(
     rows: Rows<'a>,
     keys: &'a [Field],
-    steps: &'a [PlanStep],
+    steps: Rc<[Stage<'a>]>,
     notes: StepNotes,
 ) -> Rows<'a> {
-    let mut input = Some((rows, notes));
+    let mut input = Some((rows, steps, notes));
     let mut output: Rows<'a> = Box::new(iter::empty());
     Box::new(iter::from_fn(move || {
-        if let Some((rows, mut notes)) = input.take() {
+        if let Some((rows, steps, mut notes)) = input.take() {
             let groups = gather(rows, keys, &mut notes);
             output = Box::new(groups.into_iter().flat_map(move |(key, members)| {
                 let members: Rows<'a> = Box::new(members.into_iter());
                 steps
                     .iter()
-                    .fold(members, |rows, step| stage(rows, &step.op, notes.again()))
+                    .fold(members, |rows, step| step(rows, notes.again()))
                     .map(move |row| keyed(keys, &key, row))
             }));
         }
@@ -3169,6 +3221,66 @@ mod tests {
         );
     }
 
+    /// Every group joins one right side, so the query there runs once, and its
+    /// notes stand once, before those of the steps after the `group`.
+    #[test]
+    fn a_join_in_a_group_reads_its_right_side_once() {
+        let tiers = json_doc(r#"[{"tier": "gold", "rate": "1"}, {"tier": "silver", "rate": 3}]"#);
+        let docs = Docs(vec![
+            ("orders", json_doc(ORDERS)),
+            ("tiers", Arc::clone(&tiers)),
+        ]);
+        let text = "from o = orders\n\
+                    group {o.status} (\n\
+                    join side:left t = (from tiers | filter rate + 1 > 0) (o.customer.tier == t.tier)\n\
+                    aggregate {rate = sum t.rate}\n\
+                    )\n\
+                    derive {n = as int \"n\"}";
+        let derive = "derive {n = as int \"n\"}";
+        let reason = "skipped: rate is a string";
+        let (rows, summary) = ran_in(text, &docs);
+
+        assert_eq!(
+            shown(&rows),
+            [
+                "- {status = paid, rate = 0, n = null}",
+                "- {status = refunded, rate = 3, n = null}",
+            ],
+        );
+        assert_eq!(
+            summary.notes,
+            [
+                skip_note(text, "filter rate + 1 > 0", reason, &tiers, &[0]),
+                note(text, derive, "cannot read \"n\" as int", 2),
+            ],
+        );
+    }
+
+    /// The groups of a `group` in a `group` share the right side too, and each
+    /// leaves over the right rows that it did not match itself.
+    #[test]
+    fn nested_groups_share_a_right_side_and_not_its_matches() {
+        let nums: Arc<dyn Relation> = Arc::new(DocRelation(numbers(3)));
+        let text = "from nums\n\
+                    filter n > 0\n\
+                    group {big = n > 1} (group {n} (\n\
+                    join side:right t (nums.n == t.id)\n\
+                    select {t.id, pair = nums.n}\n\
+                    ))";
+        let [asked, _, rows] = read_through(text, two_rows(), vec![("nums", nums)]);
+
+        assert_eq!(asked, [READ_T]);
+        assert_eq!(
+            rows,
+            [
+                "- {big = false, n = 1, t = {id = 1}, pair = 1}",
+                "- {big = false, n = 1, t = {id = 2}}",
+                "- {big = true, n = 2, t = {id = 2}, pair = 2}",
+                "- {big = true, n = 2, t = {id = 1}}",
+            ],
+        );
+    }
+
     /// A filter after `group` reads the groups' rows, in the order each group
     /// first came.
     #[test]
@@ -4738,8 +4850,6 @@ mod tests {
         );
     }
 
-    /// A join inside a `group` notes what it skips as the rows are read, which is
-    /// after every step around it has its place among the notes.
     #[test]
     fn a_set_notes_its_own_step_after_a_joined_group() {
         let tiers = json_doc(r#"[{"tier": "gold", "rate": "1"}]"#);
