@@ -7,7 +7,7 @@
 
 use crate::{
     diag::{Code, Diagnostic, Fix},
-    doc::NodeRef,
+    doc::{NodeId, NodeRef},
     edit,
     eval::{self, Fold, Notes, Truth},
     mutate::{self, WriteSet},
@@ -119,6 +119,13 @@ pub struct Summary {
     /// such as a source or the right side of a `join`, have no entry, and
     /// neither have the steps inside a `group`.
     pub step_counts: Vec<Option<u64>>,
+    /// The count of the distinct records that hold the rows the run sent, for a
+    /// query with an `at` or a `flatten`, and `None` for any other.
+    ///
+    /// They are the default records of the rows' documents, which a query reads
+    /// before any `at`, so two items of one order count one. A row with no
+    /// origin adds none.
+    pub parents: Option<u64>,
     /// Why steps skipped rows or computed nulls, in step order.
     pub notes: Vec<Note>,
     /// The write of a query that ends in `into` a table, which the run only
@@ -263,6 +270,12 @@ pub struct Run<'a> {
     /// it.
     held: Option<Vec<Row>>,
     sent: u64,
+    /// The default records that hold the rows sent, for a plan with an `at` or
+    /// a `flatten`, each by the address of its document and its id there.
+    ///
+    /// The address keeps the records of two documents apart, which an `at` into
+    /// a joined record can reach.
+    parents: Option<HashSet<(usize, NodeId)>>,
     /// The write the plan's last step asks for, which [`Event::Done`]
     /// carries.
     into: Option<PendingInto>,
@@ -281,6 +294,12 @@ impl Run<'_> {
         }
 
         self.sent += batch.len() as u64;
+        if let Some(parents) = &mut self.parents {
+            let records = batch.iter().filter_map(|row| {
+                iter::successors(row.origin.clone(), NodeRef::parent).find(NodeRef::is_record)
+            });
+            parents.extend(records.map(|record| (Arc::as_ptr(record.doc()).addr(), record.id())));
+        }
         Event::Rows(batch)
     }
 
@@ -296,6 +315,7 @@ impl Run<'_> {
             scanned: self.scanned.get(),
             total: self.plan.relation().count().filter(|_| !remakes(self.plan)),
             step_counts: self.counts.borrow().clone(),
+            parents: self.parents.as_ref().map(|seen| seen.len() as u64),
             notes,
             into: self.into.clone(),
             write: self.write.take(),
@@ -816,6 +836,7 @@ pub fn run(plan: &Plan, options: RunOptions) -> Run<'_> {
         counts: outer.counts,
         held: None,
         sent: 0,
+        parents: scoped(plan).then(HashSet::new),
         into: pending(plan),
         write: None,
     }
@@ -1154,6 +1175,17 @@ fn remakes(plan: &Plan) -> bool {
                     | Op::Join { .. }
             )
         })
+}
+
+/// Whether a step of `plan`, or of a query nested as its source, takes its rows
+/// from inside the source's records, so that several can stand in one record.
+fn scoped(plan: &Plan) -> bool {
+    let nested = matches!(&plan.source, PlanSource::Plan(inner) if scoped(inner));
+    nested
+        || plan
+            .steps
+            .iter()
+            .any(|step| matches!(step.op, Op::At { .. } | Op::Flatten(_)))
 }
 
 /// The stage that runs `op`, which counts under the notes it is called with.
@@ -2259,6 +2291,7 @@ mod tests {
                 scanned: 10,
                 total: Some(10),
                 step_counts: vec![Some(3), Some(3)],
+                parents: None,
                 notes: vec![],
                 into: None,
                 write: None
@@ -2633,6 +2666,7 @@ mod tests {
                 scanned: 2,
                 total: Some(10),
                 step_counts: vec![Some(2)],
+                parents: None,
                 notes: vec![],
                 into: None,
                 write: None
@@ -2678,6 +2712,7 @@ mod tests {
                 scanned: 3,
                 total: Some(10),
                 step_counts: vec![Some(2)],
+                parents: None,
                 notes: vec![],
                 into: None,
                 write: None
@@ -2911,11 +2946,43 @@ mod tests {
                     scanned: 3,
                     total: None,
                     step_counts: vec![Some(6)],
+                    parents: Some(3),
                     notes: vec![],
                     into: None,
                     write: None
                 },
                 0
+            ),
+        );
+    }
+
+    /// Two items of one order count one record, also from two batches, and the
+    /// first records of two documents count two. A row that a `group` makes adds
+    /// none, and a query that keeps to whole records has no count.
+    #[test]
+    fn scoped_rows_count_the_records_behind_them() {
+        let orders = [
+            "at items\nfilter qty >= 2",
+            "at items\nfilter qty == 1",
+            "flatten items\nfilter items.qty == 1",
+            "from (from orders | at items)\nfilter qty == 1",
+            "at items\ngroup {sku} (take 1)",
+            "filter status == \"paid\"",
+        ]
+        .map(|text| ran(text, json_doc(ORDERS)).1.parents);
+        let joined = "from s = sales | join r = reps (s.rep == r.id) | take 1 \
+                      | derive {ids = [order_id, team]} | at this.ids";
+
+        assert_eq!(
+            (
+                orders,
+                ran_in(joined, &sales_and_reps()).1.parents,
+                ran("flatten n", numbers(600)).1.parents,
+            ),
+            (
+                [Some(3), Some(2), Some(2), Some(2), Some(0), None],
+                Some(2),
+                Some(600),
             ),
         );
     }
@@ -3142,6 +3209,7 @@ mod tests {
                 scanned: 5,
                 total: None,
                 step_counts: vec![Some(3)],
+                parents: Some(2),
                 notes: vec![],
                 into: None,
                 write: None
@@ -3205,6 +3273,7 @@ mod tests {
                 scanned: 10,
                 total: None,
                 step_counts: vec![Some(1), Some(1)],
+                parents: None,
                 notes: vec![note(&text, step, "cannot read \"x\" as int", 10)],
                 into: None,
                 write: None
@@ -3244,6 +3313,7 @@ mod tests {
                 scanned: 10,
                 total: None,
                 step_counts: vec![Some(1)],
+                parents: None,
                 notes: vec![],
                 into: None,
                 write: None
@@ -3265,6 +3335,7 @@ mod tests {
                 scanned: 10,
                 total: None,
                 step_counts: vec![Some(4), Some(4)],
+                parents: None,
                 notes: vec![],
                 into: None,
                 write: None
@@ -3535,6 +3606,7 @@ mod tests {
                 scanned: 2,
                 total: Some(10),
                 step_counts: vec![Some(2)],
+                parents: None,
                 notes: vec![],
                 into: None,
                 write: None
@@ -3559,6 +3631,7 @@ mod tests {
                     scanned: 3,
                     total: Some(10),
                     step_counts: vec![Some(2)],
+                    parents: None,
                     notes: vec![],
                     into: None,
                     write: None
@@ -3568,6 +3641,7 @@ mod tests {
                     scanned: 10,
                     total: None,
                     step_counts: vec![Some(1)],
+                    parents: None,
                     notes: vec![],
                     into: None,
                     write: None
@@ -4116,6 +4190,7 @@ mod tests {
                     scanned: 10,
                     total: None,
                     step_counts: vec![Some(10)],
+                    parents: None,
                     notes: vec![],
                     into: None,
                     write: None
