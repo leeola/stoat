@@ -460,7 +460,10 @@ impl<'a> Reader<'a> {
 
     /// The end of the map key at `start`, short of the blank space and the
     /// comments before the `:` that ends it, or `None` where a `,`, a closer,
-    /// a line break that no `:` follows, or the end comes before such a `:`.
+    /// a line break, or the end comes before such a `:`.
+    ///
+    /// A line break that the `:` follows ends no key, nor does one between a
+    /// name and its `(`, since RON takes blank space in both places.
     ///
     /// Only the key's own nesting counts, and the bytes of a string or a
     /// comment do not.
@@ -482,8 +485,16 @@ impl<'a> Reader<'a> {
                 ':' if depth == 0 => return Some(end),
                 ',' | ')' | ']' | '}' if depth == 0 => return None,
                 '\n' if depth == 0 => {
-                    let colon = self.byte(self.skip_blank(at)) == Some(b':');
-                    return colon.then_some(end);
+                    at = self.skip_blank(at);
+                    let goes_on = match self.byte(at) {
+                        Some(b':') => true,
+                        Some(b'(') => self.identifier_end(start) == end,
+                        _ => false,
+                    };
+                    if !goes_on {
+                        return None;
+                    }
+                    continue;
                 },
                 '(' | '[' | '{' => depth += 1,
                 ')' | ']' | '}' => depth -= 1,
@@ -2139,7 +2150,8 @@ y", b"\n\xC3\xA9\xFF\xFEA\xE2\x82", br#"\x41""#, b"\xFF\xg"]"###,
     fn map_keys_read_as_their_text() {
         let text = r#"{"a": 1, 'b': 2, r"c": 3, d /* : */ : 4, 1: 5, ("a:b", 1): 6, Some("x"): 7, "e\n": 8, (k: 1)
             // c
-            : 9}"#;
+            : 9, Drop // d
+            (2): 10}"#;
         let doc = read(text);
         let root = doc.root();
         let spans: Vec<_> = root
@@ -2158,7 +2170,8 @@ y", b"\n\xC3\xA9\xFF\xFEA\xE2\x82", br#"\x41""#, b"\xFF\xg"]"###,
                 "(\"a:b\", 1)",
                 "Some(\"x\")",
                 "e\n",
-                "(k: 1)"
+                "(k: 1)",
+                "Drop // d\n            (2)"
             ]
         );
         assert_eq!(
@@ -2172,10 +2185,18 @@ y", b"\n\xC3\xA9\xFF\xFEA\xE2\x82", br#"\x41""#, b"\xFF\xg"]"###,
                 "(\"a:b\", 1)",
                 "Some(\"x\")",
                 "\"e\\n\"",
-                "(k: 1)"
+                "(k: 1)",
+                "Drop // d\n            (2)"
             ]
         );
         assert_eq!(problems(&doc), []);
+
+        let below = read("{(0, 1)\n(0, 2): 3}");
+        assert_eq!(
+            keys(&below.root()).last().map(String::as_str),
+            Some("(0, 2)"),
+            "an entry should keep its key below a key with no colon"
+        );
 
         let missing = read("{a 1\nb: 2}");
         assert_eq!(
