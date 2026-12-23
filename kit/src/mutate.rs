@@ -226,6 +226,9 @@ pub fn spell(value: &Value, format: Format, bracketed: bool) -> String {
 /// does one that the file holds already, which is one spelled as the text there
 /// or as a copy of the value there would be.
 ///
+/// `note` takes each reason for which a value came out null as the fields read a
+/// row, once per row however many values met it.
+///
 /// A field the record lacks goes in as a new key of the record its path
 /// reaches, in the style of that record's last entry, with a new record for
 /// each later key of the path. The new keys of one record make one write. A
@@ -264,6 +267,7 @@ pub(crate) fn write_set(
     rows: &[Row],
     fields: &[SetField],
     step: Span,
+    mut note: impl FnMut(String),
 ) -> Result<WriteSet, Diagnostic> {
     let mut writes = Vec::new();
     let mut hits = Vec::new();
@@ -362,6 +366,10 @@ pub(crate) fn write_set(
             }
             spelled.insert(target.id(), given);
             hits.push(target);
+        }
+
+        for (text, _) in notes.drain() {
+            note(text);
         }
     }
 

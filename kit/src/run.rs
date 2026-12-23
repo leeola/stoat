@@ -352,10 +352,16 @@ impl Iterator for Run<'_> {
                 }
 
                 let source = self.plan.relation().name();
-                match mutate::write_set(source, &rows, fields, step) {
+                let mut tally = Tally::new(step);
+                let note = |text| tally.add(NoteKind::Other, text, None, || None);
+                match mutate::write_set(source, &rows, fields, step, note) {
                     Ok(write) => self.write = Some(write),
                     Err(refusal) => return Some(Event::Error(refusal)),
                 }
+
+                // A join in a `group` adds to the ledger while the rows are
+                // read, so the last step's notes go in after them.
+                self.notes.borrow_mut().push(tally);
                 self.stream = Stream::Flowing(Box::new(rows.into_iter()));
                 self.next()
             },
@@ -4713,6 +4719,58 @@ mod tests {
         assert_eq!(
             texts("filter order_id == 10241\nset {status = coupon, coupon = status}"),
             ["\"ERM10\"", "\"paid\""]
+        );
+    }
+
+    #[test]
+    fn a_set_counts_a_record_it_cannot_compute_once() {
+        let step = "set many:true {order_id = total + 1, coupon = total > 50, \
+                    status = status > 1 || coupon > 1}";
+        let text = format!("sort {{order_id}}\n{step}");
+
+        assert_eq!(
+            ran(&text, json_doc(ORDERS)).1.notes,
+            [
+                note(&text, step, "status is a string", 3),
+                note(&text, step, "coupon is a string", 1),
+                note(&text, step, "total is a string", 1),
+            ],
+        );
+    }
+
+    /// A join inside a `group` notes what it skips as the rows are read, which is
+    /// after every step around it has its place among the notes.
+    #[test]
+    fn a_set_notes_its_own_step_after_a_joined_group() {
+        let tiers = json_doc(r#"[{"tier": "gold", "rate": "1"}]"#);
+        let docs = Docs(vec![
+            ("orders", json_doc(ORDERS)),
+            ("tiers", Arc::clone(&tiers)),
+        ]);
+        let text = "let t = (from tiers | group {tier} (\n\
+                    join r = (from tiers | filter rate + 1 > 0) (==tier)\n\
+                    ))\n\
+                    from o = orders\n\
+                    join one:true side:left t (t.tier == o.customer.tier)\n\
+                    set many:true {o.status = o.total + 1}";
+
+        assert_eq!(
+            ran_in(text, &docs).1.notes,
+            [
+                skip_note(
+                    text,
+                    "filter rate + 1 > 0",
+                    "skipped: rate is a string",
+                    &tiers,
+                    &[0]
+                ),
+                note(
+                    text,
+                    "set many:true {o.status = o.total + 1}",
+                    "o.total is a string",
+                    1
+                ),
+            ],
         );
     }
 
