@@ -155,7 +155,7 @@ fn applied(database: &Arc<dyn Database>, query: &str) -> Result<(), WriteError> 
         .find_map(|event| match event {
             Event::Done(summary) => summary.into,
             Event::Error(error) => panic!("the run fails: {error:?}"),
-            Event::Pushed(_) | Event::Rows(_) | Event::Progress(_) => None,
+            Event::Pushed(_) | Event::Rows(_) | Event::Progress(_) | Event::Warning(_) => None,
         })
         .expect("the run previews a write");
     let select = pending.select.expect("DuckDB ran the whole query");
@@ -253,7 +253,7 @@ fn cells(relation: Arc<dyn Relation>) -> Vec<Vec<(String, Kind, Value)>> {
                     .collect()
             })),
             Event::Error(error) => panic!("the run fails: {error:?}"),
-            Event::Pushed(_) | Event::Progress(_) | Event::Done(_) => {},
+            Event::Pushed(_) | Event::Progress(_) | Event::Warning(_) | Event::Done(_) => {},
         }
     }
     rows

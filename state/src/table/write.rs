@@ -774,6 +774,7 @@ fn refused(stoat: &mut Stoat, id: TableId, write: &PendingWrite, diagnostic: Dia
         return;
     }
     let marks: Vec<Diagnostic> = table::run_marks(&table.result.diagnostics)
+        .chain(&table.result.warnings)
         .cloned()
         .chain([diagnostic])
         .collect();

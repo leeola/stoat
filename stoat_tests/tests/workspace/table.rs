@@ -54,7 +54,11 @@ use stoat_action::{
     ToggleFold,
 };
 use stoat_config::{DataOpen, LineNumbers};
-use stoat_kit::shape::{self, RowTag, TreeRoot};
+use stoat_kit::{
+    diag::{Code, Diagnostic as KitDiagnostic},
+    shape::{self, RowTag, TreeRoot},
+    span::Span,
+};
 use stoat_text::Point;
 use stoatty_protocol::window_ipc::{MouseButton as IpcMouseButton, MouseKind, WindowIpcEvent};
 
@@ -8620,6 +8624,38 @@ fn apply_refuses_a_name_that_exists_and_marks_the_into_step() {
             Some("wrote main.sales \u{b7} 10 rows"),
             vec![("main.sales".to_string(), Some(10))],
         ),
+    );
+}
+
+/// A refused write marks its `into` step beside the steps that the run it
+/// writes warned of.
+#[test]
+fn a_refused_write_keeps_the_warnings_of_its_run_marked() {
+    let mut h = seeded_sales_table(SALES_SQL);
+    sales_query(&mut h, "filter any ** (v -> v == \"west\")\ninto sales");
+    let table = h
+        .stoat
+        .active_workspace_mut()
+        .focused_table_mut()
+        .expect("a focused table");
+    table.result.warnings = vec![KitDiagnostic::new(
+        Code::DescentScan,
+        Span::new(0, 32),
+        "every level is read",
+    )];
+    run_command(&mut h, "apply");
+    h.settle();
+    let marks: Vec<_> = query_marks(&h, focused_table(&h))
+        .into_iter()
+        .map(|(diagnostic, marked)| (diagnostic.severity, marked))
+        .collect();
+
+    assert_eq!(
+        marks,
+        [
+            (Some(DiagnosticSeverity::WARNING), 0..32),
+            (Some(DiagnosticSeverity::ERROR), 33..43),
+        ],
     );
 }
 

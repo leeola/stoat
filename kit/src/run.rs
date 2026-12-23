@@ -27,7 +27,7 @@ use crate::{
 use std::{
     cell::{Cell, RefCell},
     cmp::Ordering,
-    collections::{HashMap, HashSet, hash_map::Entry},
+    collections::{HashMap, HashSet, VecDeque, hash_map::Entry},
     iter, mem,
     rc::Rc,
     sync::Arc,
@@ -35,6 +35,7 @@ use std::{
 
 mod distinct;
 mod filter;
+mod warn;
 
 /// The most rows one [`Event::Rows`] carries.
 const BATCH: usize = 512;
@@ -87,6 +88,11 @@ pub enum Event {
     ///
     /// [`TICK_RECORDS`]: crate::source::TICK_RECORDS
     Progress(Progress),
+    /// A problem of the query that leaves its result standing.
+    ///
+    /// One that the plan shows, such as an unbounded `**` over a large source,
+    /// comes before the first rows.
+    Warning(Diagnostic),
     /// The end of a run that read its rows, with what it counted and the
     /// write its query's `into` or `set` asks for.
     Done(Summary),
@@ -288,6 +294,8 @@ pub struct Pushed {
 /// run.
 pub struct Run<'a> {
     plan: &'a Plan,
+    /// The events that go out before the stream is asked for the next one.
+    queued: VecDeque<Event>,
     stream: Stream<'a>,
     scan: Scan,
     notes: Ledger,
@@ -371,6 +379,9 @@ impl Iterator for Run<'_> {
     type Item = Event;
 
     fn next(&mut self) -> Option<Event> {
+        if let Some(event) = self.queued.pop_front() {
+            return Some(event);
+        }
         if let Some(batch) = self.held.take() {
             return Some(self.deliver(batch));
         }
@@ -872,6 +883,11 @@ impl Groups {
 /// it there. A source that fails to read ends the stream with an
 /// [`Event::Error`] of [`Code::Source`] in place of the batch it failed in.
 ///
+/// A `**` that no `depth:` bounds reads every level of the source. Over one of
+/// more than 100,000 records, or of more than 50 MB of text, the first event is
+/// an [`Event::Warning`] of [`Code::DescentScan`] at the first step with such a
+/// `**`.
+///
 /// A relation that a SQL engine holds is read through one statement, which
 /// runs the leading steps the engine runs with Kit's meaning, and the steps
 /// after them run here. When the plan's own source is such a relation, an
@@ -956,8 +972,13 @@ pub fn run(plan: &Plan, options: RunOptions) -> Run<'_> {
             options.matches,
         )),
     };
+    let warning = match stream {
+        Stream::Refused(_) => None,
+        _ => warn::descent(plan),
+    };
     Run {
         plan,
+        queued: warning.map(Event::Warning).into_iter().collect(),
         stream,
         scan,
         notes,
@@ -987,7 +1008,7 @@ pub(crate) fn values(plan: &Plan, field: &[Arc<str>]) -> Result<HashSet<Value>, 
                     .try_fold(row.value, |value, name| value.field(name))
             })),
             Event::Error(error) => return Err(error),
-            Event::Pushed(_) | Event::Progress(_) | Event::Done(_) => {},
+            Event::Pushed(_) | Event::Progress(_) | Event::Warning(_) | Event::Done(_) => {},
         }
     }
     Ok(values)
@@ -2246,7 +2267,7 @@ mod tests {
             .into_iter()
             .flat_map(|event| match event {
                 Event::Rows(rows) => rows,
-                Event::Progress(_) => Vec::new(),
+                Event::Progress(_) | Event::Warning(_) => Vec::new(),
                 other => panic!("{other:?} before Done"),
             })
             .collect();
@@ -2295,6 +2316,7 @@ mod tests {
                 Event::Pushed(pushed) => format!("pushed {}", pushed.steps),
                 Event::Rows(rows) => format!("rows {}", rows.len()),
                 Event::Progress(progress) => format!("progress {}", progress.records),
+                Event::Warning(warning) => format!("warning {}", warning.message),
                 Event::Done(summary) => format!("done {} of {}", summary.rows, summary.scanned),
                 Event::Error(error) => format!("error {}", error.message),
             })

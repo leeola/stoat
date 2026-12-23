@@ -964,6 +964,12 @@ pub struct TableResult {
     pub(crate) moves: Vec<(usize, String)>,
     /// Why the last run could not read its document or run its query.
     pub diagnostics: Vec<Diagnostic>,
+    /// The problems the last run found that leave its rows standing, such as a
+    /// `W-descent-scan`, which mark the query beside its result.
+    ///
+    /// A run can warn before it has rows, and until they come its warnings stand
+    /// beside the rows of the run before.
+    pub warnings: Vec<Diagnostic>,
     /// Whether a run is reading or running.
     pub running: bool,
 }
@@ -3142,6 +3148,12 @@ impl TableState {
                 }
             },
             TableMsg::Event(Event::Progress(_)) => {},
+            TableMsg::Event(Event::Warning(warning)) => {
+                self.clear_marks();
+                self.result.warnings.push(warning);
+                let warnings = self.result.warnings.clone();
+                self.publish_current(query, &warnings);
+            },
             TableMsg::Event(Event::Error(error)) => self.refuse(query, error),
         }
     }
@@ -3254,15 +3266,35 @@ impl TableState {
 
     /// Empties what the run before sent, its query's diagnostics too, the first
     /// time the pending run sends rows or ends.
+    ///
+    /// The warnings that the pending run sent ahead of its rows stay.
     fn clear_once(&mut self) {
+        self.clear_marks();
+        if let Some(pending) = self.pending.as_mut()
+            && !pending.emptied
+        {
+            pending.emptied = true;
+            self.result = TableResult {
+                warnings: mem::take(&mut self.result.warnings),
+                running: self.result.running,
+                ..TableResult::default()
+            };
+        }
+    }
+
+    /// Drops the diagnostics and the warnings of the run before, and their marks
+    /// on the query, the first time the pending run warns, sends rows or ends.
+    ///
+    /// The rows of the run before stay, since a run can warn long before it has
+    /// rows. A grid emptied at the warning would read as a result of no rows, and
+    /// would lose the column it is scrolled to.
+    fn clear_marks(&mut self) {
         if let Some(pending) = self.pending.as_mut()
             && !pending.cleared
         {
             pending.cleared = true;
-            self.result = TableResult {
-                running: self.result.running,
-                ..TableResult::default()
-            };
+            self.result.diagnostics.clear();
+            self.result.warnings.clear();
             let path = PathBuf::from(QUERY_DIAGNOSTICS_PATH);
             self.diagnostics
                 .replace_from_server(path, KIT_SOURCE.into(), Vec::new(), Vec::new());
@@ -3531,9 +3563,12 @@ struct PendingRun {
     /// The token of the job's DuckDB reads, which stops a statement the job
     /// waits on between two of its checks of [`Self::cancel`].
     reads: Cancel,
-    /// Whether the run's first rows or its end has emptied what the run
-    /// before sent.
+    /// Whether the run's first warning, its first rows or its end has dropped the
+    /// diagnostics and the warnings of the run before.
     cleared: bool,
+    /// Whether the run's first rows or its end has emptied the rest of what the
+    /// run before sent.
+    emptied: bool,
     _task: Task<()>,
 }
 
@@ -3553,6 +3588,7 @@ impl PendingRun {
             cancel,
             reads,
             cleared: false,
+            emptied: false,
             _task: task,
         }
     }
@@ -3781,7 +3817,7 @@ impl Job {
                         }
                     }
                 },
-                Event::Pushed(_) | Event::Error(_) => {},
+                Event::Pushed(_) | Event::Warning(_) | Event::Error(_) => {},
             }
             if !sink.send(TableMsg::Event(event)) {
                 return;
@@ -5797,7 +5833,7 @@ mod tests {
         iter,
         path::{Path, PathBuf},
         sync::{
-            Arc,
+            Arc, RwLock,
             atomic::{AtomicBool, AtomicUsize, Ordering},
         },
         time::{Duration, Instant, UNIX_EPOCH},
@@ -5927,6 +5963,9 @@ mod tests {
                 TableMsg::Event(Event::Progress(progress)) => {
                     format!("progress {}", progress.records)
                 },
+                TableMsg::Event(Event::Warning(warning)) => {
+                    format!("warning {}", warning.code.as_str())
+                },
                 TableMsg::Event(Event::Done(summary)) => format!("done {}", summary.rows),
                 TableMsg::Event(Event::Error(error)) => format!("error {}", error.code.as_str()),
             })
@@ -6010,6 +6049,7 @@ mod tests {
             cancel: Arc::new(AtomicBool::new(false)),
             reads: Cancel::new(),
             cleared: false,
+            emptied: false,
             _task: Task::ready(()),
         });
         (table, tx)
@@ -6070,6 +6110,110 @@ mod tests {
                 table.pending.is_some()
             ),
             (true, (2, true), 2, false, false),
+        );
+    }
+
+    /// A warning that says `message` of the first step of a query.
+    fn warning(message: &str) -> Diagnostic {
+        Diagnostic::new(Code::DescentScan, Span::new(0, 9), message)
+    }
+
+    #[test]
+    fn a_run_warning_stands_beside_its_result() {
+        let (mut table, tx) = fed();
+        for message in [
+            TableMsg::Event(Event::Warning(warning("every level is read"))),
+            TableMsg::Event(Event::Rows(csv_rows(SALES))),
+            done(),
+        ] {
+            tx.send(message).expect("the table listens");
+        }
+        table.drain(None);
+        let result = table.result;
+
+        assert_eq!(
+            (
+                result
+                    .warnings
+                    .iter()
+                    .map(|warning| warning.code)
+                    .collect::<Vec<_>>(),
+                result.rows.len(),
+                result.summary.is_some(),
+                result.diagnostics,
+            ),
+            (vec![Code::DescentScan], 2, true, vec![]),
+        );
+    }
+
+    /// A warning drops what the run before found wrong with its query and
+    /// nothing else, so the grid keeps its rows until the run has rows of its own
+    /// or ends, and keeps them when the run fails.
+    #[test]
+    fn a_warning_leaves_the_rows_of_the_run_before() {
+        let failure = Diagnostic::new(Code::NumberMix, Span::new(0, 9), "a decimal met a float");
+        let after = |rest: Vec<TableMsg>| {
+            let (mut table, tx) = fed();
+            table.result.columns = shape::columns(&table.result.rows);
+            table.result.diagnostics = vec![failure.clone()];
+            table.result.warnings = vec![warning("of the run before")];
+            let warned = TableMsg::Event(Event::Warning(warning("of this run")));
+            for message in iter::once(warned).chain(rest) {
+                tx.send(message).expect("the table listens");
+            }
+            table.drain(None);
+            let result = table.result;
+            (
+                result.rows.len(),
+                result.columns.len(),
+                result.warnings,
+                result.diagnostics,
+            )
+        };
+        let warnings = vec![warning("of this run")];
+
+        assert_eq!(
+            [
+                after(vec![]),
+                after(vec![TableMsg::Event(Event::Error(failure.clone()))]),
+                after(vec![done()]),
+            ],
+            [
+                (2, 2, warnings.clone(), vec![]),
+                (2, 2, warnings.clone(), vec![failure.clone()]),
+                (0, 0, warnings, vec![]),
+            ],
+        );
+    }
+
+    /// A warning marks the text its run read, which a query typed since is not.
+    #[test]
+    fn a_warning_marks_the_query_of_its_run() {
+        let marked = |typed: &str| {
+            let (mut table, tx) = fed();
+            let query = TextBuffer::with_text(BufferId::new(2), "at **.qty");
+            table.ran = Some((7, query.version()));
+            publish(&mut table, &query.snapshot, &[warning("of the run before")]);
+            let query = Arc::new(RwLock::new(query));
+            if !typed.is_empty() {
+                query.write().expect("poisoned").edit(9..9, typed);
+            }
+            for message in ["first", "second"] {
+                tx.send(TableMsg::Event(Event::Warning(warning(message))))
+                    .expect("the table listens");
+            }
+            table.drain(Some(&query));
+            table
+                .diagnostics
+                .get(Path::new(QUERY_DIAGNOSTICS_PATH))
+                .iter()
+                .map(|diagnostic| diagnostic.message.clone())
+                .collect::<Vec<_>>()
+        };
+
+        assert_eq!(
+            [marked(""), marked(" | take 1")],
+            [vec!["first".to_string(), "second".to_string()], vec![]],
         );
     }
 
@@ -6363,6 +6507,29 @@ mod tests {
                 vec!["loaded 2", "planned raw", "error E-unsupported"],
                 vec!["planned raw", "rows 2", "done 2"],
                 vec![],
+            ],
+        );
+    }
+
+    #[test]
+    fn a_job_sends_the_warning_of_its_run_before_its_rows() {
+        let text = format!("n\n{}2\n", "1\n".repeat(100_000));
+        let ran = |query| sent(job(&text, SourceFormat::Csv, query), false);
+
+        assert_eq!(
+            [
+                ran("filter any ** (v -> v == 2)"),
+                ran("at depth:1..3 **.n | take 1")
+            ],
+            [
+                vec![
+                    "loaded 100001",
+                    "planned raw",
+                    "warning W-descent-scan",
+                    "rows 1",
+                    "done 1",
+                ],
+                vec!["loaded 100001", "planned raw", "rows 1", "done 1"],
             ],
         );
     }
