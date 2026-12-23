@@ -26,7 +26,7 @@
 
 use crate::{
     doc::{
-        Doc, DocBuilder, Format, NodeId, check_size,
+        Doc, DocBuilder, Format, NodeId, after_bom, check_size,
         problem::{Fix, Level, Problem, ProblemKind},
         token::TokenKind,
     },
@@ -192,12 +192,6 @@ pub fn read(name: &str, text: Arc<str>, dialect: Dialect) -> Arc<Doc> {
         Dialect::Ndjson => reader.lines(),
     }
     reader.builder.finish()
-}
-
-/// The offset past the byte order mark that starts `text`, 0 for a text with none.
-fn after_bom(text: &str) -> usize {
-    text.strip_prefix('\u{feff}')
-        .map_or(0, |rest| text.len() - rest.len())
 }
 
 /// The dialect that a modeline on the first line of `text` picks, or `None`

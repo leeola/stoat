@@ -1728,6 +1728,12 @@ pub(crate) fn line_starts(text: &str) -> Arc<[u32]> {
         .collect()
 }
 
+/// The offset past the byte order mark that starts `text`, 0 for a text with none.
+fn after_bom(text: &str) -> usize {
+    text.strip_prefix('\u{feff}')
+        .map_or(0, |rest| text.len() - rest.len())
+}
+
 /// The line, from 1, of byte `at` of a text whose lines start at the offsets
 /// `lines`.
 fn line_of(lines: &[u32], at: usize) -> u32 {

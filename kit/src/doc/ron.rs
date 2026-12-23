@@ -19,7 +19,7 @@
 
 use crate::{
     doc::{
-        Doc, DocBuilder, Form, Format, NodeId, check_size,
+        Doc, DocBuilder, Form, Format, NodeId, after_bom, check_size,
         json::{self, MAX_DEPTH, TOKEN_CHARS},
         problem::{Fix, Level, Problem, ProblemKind},
         token::TokenKind,
@@ -132,9 +132,7 @@ pub fn read(name: &str, text: Arc<str>) -> Arc<Doc> {
         return reader.builder.finish();
     }
 
-    if text.starts_with('\u{feff}') {
-        reader.at = '\u{feff}'.len_utf8();
-    }
+    reader.at = after_bom(&text);
     reader.document();
     reader.builder.finish()
 }

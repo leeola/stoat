@@ -8,7 +8,7 @@
 //! file whole later finds there, by its id, each node that it kept from a chunk.
 
 use crate::doc::{
-    ChunkStart, Doc, DocBuilder, check_size,
+    ChunkStart, Doc, DocBuilder, after_bom, check_size,
     json::{self, Dialect, Reader},
     line_starts, offset,
 };
@@ -58,7 +58,7 @@ pub fn chunks(name: &str, text: Arc<str>, dialect: Dialect) -> Chunks {
         name: Arc::from(name),
         lines: line_starts(&text),
         open: None,
-        at: json::after_bom(&text),
+        at: after_bom(&text),
         text,
         dialect,
         start: ChunkStart::default(),

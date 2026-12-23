@@ -10,7 +10,7 @@
 //! column of negative amounts stays numeric.
 
 use crate::{
-    doc::{Doc, DocBuilder, DocColumn, DocError, Format, check_size},
+    doc::{Doc, DocBuilder, DocColumn, DocError, Format, after_bom, check_size},
     temporal::Temporal,
     value::{Kind, Scalar},
 };
@@ -118,6 +118,9 @@ impl Tally {
 /// than the header names its extra cells by position, and a shorter row lacks
 /// its last fields, which read as missing.
 ///
+/// A byte order mark at the start of the text, which spreadsheets write into
+/// their exports, belongs to no cell.
+///
 /// A quote still open at the end of the text is an error at the quote. So is
 /// a text past 4 GiB, and a delimiter that is not one ASCII character.
 pub fn parse(name: &str, text: Arc<str>, options: CsvOptions) -> Result<Arc<Doc>, DocError> {
@@ -200,11 +203,12 @@ pub fn field(value: &str, delimiter: char) -> Cow<'_, str> {
 /// The byte that splits the cells of `text`, a file named `.csv` that may
 /// stand its cells apart by tabs, semicolons, or pipes rather than commas.
 ///
-/// The first 10 lines that hold bytes decide. Each of `,`, tab, `;`, and `|`
-/// counts on each line, outside double quotes. A byte stands when its count
-/// is the same on every line and above 0, so a decimal comma in a semicolon
-/// file does not stand. The byte that stands with the highest count wins, the
-/// earlier of that order on a tie, and `,` wins when none stands.
+/// The first 10 lines that hold bytes decide, a byte order mark aside. Each of
+/// `,`, tab, `;`, and `|` counts on each line, outside double quotes. A byte
+/// stands when its count is the same on every line and above 0, so a decimal
+/// comma in a semicolon file does not stand. The byte that stands with the
+/// highest count wins, the earlier of that order on a tie, and `,` wins when
+/// none stands.
 pub fn detect_delimiter(text: &str) -> u8 {
     let lines = delimiter_counts(text);
     let first = lines.first().copied().unwrap_or_default();
@@ -227,7 +231,7 @@ pub fn detect_delimiter(text: &str) -> u8 {
 fn delimiter_counts(text: &str) -> Vec<[usize; DELIMITERS.len()]> {
     let bytes = text.as_bytes();
     let mut lines = Vec::new();
-    let mut at = 0;
+    let mut at = after_bom(text);
     while at < bytes.len() && lines.len() < SAMPLE_LINES {
         if let Some(next) = blank_line(bytes, at) {
             at = next;
@@ -254,11 +258,12 @@ fn delimiter_counts(text: &str) -> Vec<[usize; DELIMITERS.len()]> {
     lines
 }
 
-/// Splits `text` into rows of cells, skipping each line that holds no bytes.
+/// Splits `text` into rows of cells, skipping each line that holds no bytes and
+/// the byte order mark that can start the text.
 fn scan(text: &str, delimiter: u8) -> Result<Vec<Row<'_>>, DocError> {
     let bytes = text.as_bytes();
     let mut rows = Vec::new();
-    let mut at = 0;
+    let mut at = after_bom(text);
     while at < bytes.len() {
         if let Some(next) = blank_line(bytes, at) {
             at = next;
@@ -832,6 +837,26 @@ mod tests {
     }
 
     #[test]
+    fn a_byte_order_mark_belongs_to_no_cell() {
+        let headless = CsvOptions {
+            header: false,
+            ..CsvOptions::default()
+        };
+        let docs = [
+            read("\u{feff}\"id, no\",name\n1,a\n", CsvOptions::default()),
+            read("\u{feff}1,a\n2,b\n", headless),
+        ];
+
+        assert_eq!(
+            docs.map(|doc| columns(&doc)),
+            [["id, no", "name"], ["column1", "column2"]].map(|[int, string]| vec![
+                (int.to_string(), Kind::Int),
+                (string.to_string(), Kind::String),
+            ]),
+        );
+    }
+
+    #[test]
     fn a_delimiter_past_ascii_is_an_error() {
         let options = CsvOptions {
             delimiter: 0xc3,
@@ -929,7 +954,8 @@ mod tests {
     /// does not count, a quoted line break stays in its line, and a comma
     /// whose count differs between lines does not stand. The higher count
     /// wins, the earlier byte on a tie, and neither a blank line nor a line
-    /// past the tenth counts.
+    /// past the tenth counts. A line that holds a byte order mark alone is a
+    /// blank one.
     #[test]
     fn the_delimiter_is_the_one_every_line_agrees_on() {
         let past_ten = format!("{}x\n", "a;b\n".repeat(10));
@@ -947,12 +973,13 @@ mod tests {
             "a,b;c\n1,2;3\n",
             "a;b\n\n\r\n1;2\n",
             &past_ten,
+            "\u{feff}\na;b\n1;2\n",
         ];
 
         assert_eq!(
             texts.map(detect_delimiter),
             [
-                b',', b'\t', b';', b'|', b',', b';', b';', b';', b';', b'|', b',', b';', b';'
+                b',', b'\t', b';', b'|', b',', b';', b';', b';', b';', b'|', b',', b';', b';', b';'
             ],
         );
     }
