@@ -1834,6 +1834,30 @@ x: 1
         );
     }
 
+    /// `@doc` counts a stream's documents from 1, one with no value too, for a
+    /// value at any depth. A file of one document reads 1, and the list of a
+    /// stream's documents, which `$` reads, is in none of them.
+    #[test]
+    fn the_document_number_counts_from_one() {
+        let stream = "a: 7\n---\n---\na: [{b: 7}]\n";
+
+        assert_eq!(
+            [
+                (stream, "filter exists a | set many:true {a = @doc}"),
+                (stream, "at a[*] | set {b = @doc}"),
+                (stream, "filter $.@doc == 1 | set {a = 0}"),
+                ("a: 7\n", "filter $.@doc == 1 | set {a = a.@doc}"),
+            ]
+            .map(|(text, query)| set_over(text, query)),
+            [
+                "a: 1\n---\n---\na: 3\n",
+                "a: 7\n---\n---\na: [{b: 3}]\n",
+                stream,
+                "a: 1\n",
+            ],
+        );
+    }
+
     /// A YAML tree types each row in YAML's words, a mapping by its count of
     /// keys and a scalar by what the core schema reads it as. A merge key
     /// reads `merge`, and each document of a stream reads its place.

@@ -24,7 +24,7 @@
 
 use crate::{
     diag::{Code, Diagnostic},
-    doc::NodeRef,
+    doc::{Form, Format, NodeRef},
     plan::{Bounds, Builtin, CastType, Expr, Members, PathExpr, Root, Seg, SegKind},
     run::Hit,
     source::Row,
@@ -1398,11 +1398,12 @@ fn position(index: i64, count: usize) -> Option<usize> {
 
 /// What a meta field reads from `value`.
 ///
-/// `@key`, `@index`, `@path`, `@line`, and `@file` read the value's origin, so
-/// a value no file holds has none. `@depth` reads `reached`, the level of the
-/// match of the last `**` the path passed through, and is missing when it
-/// passed through none. `@doc` is missing for the formats Kit reads. `@parent`
-/// is missing too, since a row has one and a value inside it has none.
+/// `@key`, `@index`, `@path`, `@line`, `@file`, and `@doc` read the value's
+/// origin, so a value no file holds has none. `@doc` is also missing for a file
+/// of any format but YAML. `@depth` reads `reached`, the level of the match of
+/// the last `**` the path passed through, and is missing when it passed through
+/// none. `@parent` is missing, since a row has one and a value inside it has
+/// none.
 fn meta(value: &Value, field: MetaField, reached: Option<u32>) -> Option<Value> {
     match field {
         MetaField::Type => Some(text_value(value.kind().name())),
@@ -1413,8 +1414,30 @@ fn meta(value: &Value, field: MetaField, reached: Option<u32>) -> Option<Value> 
         MetaField::Line => Some(Value::Int(i64::from(value.origin()?.line()))),
         MetaField::File => Some(text_value(value.origin()?.doc().name())),
         MetaField::Depth => reached.map(|level| Value::Int(i64::from(level))),
-        MetaField::Parent | MetaField::Doc => None,
+        MetaField::Doc => document_number(value.origin()?).map(Value::Int),
+        MetaField::Parent => None,
     }
+}
+
+/// The number of the YAML document that holds `node`, from 1.
+///
+/// A node of a file in another format has none, and neither has the list of a
+/// file's documents, which is in none of them.
+fn document_number(node: &NodeRef) -> Option<i64> {
+    if node.doc().format() != Format::Yaml {
+        return None;
+    }
+
+    let mut outer = node.clone();
+    while let Some(parent) = outer.parent() {
+        if parent.form() == Form::Documents {
+            return Some(i64::from(outer.position()) + 1);
+        }
+        outer = parent;
+    }
+
+    // A file of one document holds its value at the root, with no list around it.
+    (outer.form() != Form::Documents).then_some(1)
 }
 
 fn number(value: &Value) -> Option<Num> {
@@ -2523,6 +2546,7 @@ mod tests {
                 "customer.@key",
                 "@file",
                 "@depth",
+                "@doc",
                 "@parent",
             ]),
             [
@@ -2533,6 +2557,7 @@ mod tests {
                 "int 2",
                 "string customer",
                 "string orders.json",
+                "missing",
                 "missing",
                 "missing",
             ],
