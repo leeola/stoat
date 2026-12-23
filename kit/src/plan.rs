@@ -25,6 +25,7 @@ use crate::{
 use crate::{source::EmptyCatalog, syntax::parser};
 use regex::Regex;
 use std::{
+    cell::Cell,
     collections::{HashMap, HashSet},
     fmt::{self, Debug, Display, Formatter},
     mem, slice,
@@ -47,6 +48,19 @@ pub struct Plan {
     /// The status line shows what each name became. A plan nested in another
     /// leaves this empty, since the outermost plan lists all.
     pub resolved: Vec<(String, String)>,
+    /// Whether a path of the query starts at `$`, the root of the document a
+    /// row came from.
+    ///
+    /// The path can stand in a step, in a nested source, in a query after `in`,
+    /// or in a join's condition. A source that holds its document in parts, as a
+    /// [`StreamRelation`] does, gives such a path the root of one part, so its
+    /// caller reads the document whole for a plan that sets this.
+    ///
+    /// A plan nested in another leaves this false, since the outermost plan
+    /// answers for all.
+    ///
+    /// [`StreamRelation`]: crate::source::stream::StreamRelation
+    pub reads_root: bool,
     /// The order the plan's rows stand in, for the query around it.
     pub(crate) order: RowOrder,
     /// The path of each field that a `derive` or a `select` made in the records
@@ -630,6 +644,8 @@ struct Lowerer<'c> {
     /// Each source the catalog answered and what it became, in the order the
     /// sources stand, for [`Plan::resolved`].
     resolved: Vec<(String, String)>,
+    /// Whether a path lowered so far starts at `$`, for [`Plan::reads_root`].
+    reads_root: Cell<bool>,
     /// The name of the records the steps read, the left side's name for the
     /// query's next join.
     records: Arc<str>,
@@ -705,6 +721,7 @@ pub fn plan(query: &Query, catalog: &dyn Catalog) -> Result<Plan, Vec<Diagnostic
         place: Place::Record,
         lets: Vec::new(),
         resolved: Vec::new(),
+        reads_root: Cell::new(false),
         records: Arc::from("left"),
         sides: None,
         order: RowOrder::Defined,
@@ -719,6 +736,7 @@ pub fn plan(query: &Query, catalog: &dyn Catalog) -> Result<Plan, Vec<Diagnostic
     match plan {
         Some(plan) if !refused => Ok(Plan {
             resolved: lowerer.resolved,
+            reads_root: lowerer.reads_root.get(),
             ..plan
         }),
         _ => Err(lowerer.diagnostics),
@@ -765,6 +783,7 @@ impl Lowerer<'_> {
             source: source?,
             steps,
             resolved: Vec::new(),
+            reads_root: false,
             order,
             derived,
         })
@@ -1805,6 +1824,8 @@ impl Lowerer<'_> {
     /// `this` and the source's alias read the row and drop out of the path, as
     /// `$` does, which reads the root. A lambda's parameter shadows the alias,
     /// and a quoted first segment is always a field.
+    ///
+    /// A `$` sets [`Lowerer::reads_root`].
     fn path(&self, path: &ast::Path) -> PathExpr {
         let all = &path.segments[..];
         let (root, rest) = match all.split_first() {
@@ -1815,7 +1836,10 @@ impl Lowerer<'_> {
                     None => (self.field_root(&ident.name), all),
                 },
                 SegmentKind::Field(ident) => (self.field_root(&ident.name), all),
-                SegmentKind::Root => (Root::Document, rest),
+                SegmentKind::Root => {
+                    self.reads_root.set(true);
+                    (Root::Document, rest)
+                },
                 _ => (Root::Row, all),
             },
             None => (Root::Row, all),
@@ -2137,6 +2161,7 @@ pub(crate) fn lower_text(text: &str) -> Expr {
         place: Place::Record,
         lets: Vec::new(),
         resolved: Vec::new(),
+        reads_root: Cell::new(false),
         records: Arc::from("left"),
         sides: None,
         order: RowOrder::Defined,
@@ -5030,6 +5055,23 @@ mod tests {
                 vec!["grid"],
                 vec!["sales", "sales -> sales", "csv -> sales.csv"],
             ],
+        );
+    }
+
+    /// The outermost plan answers for every query nested in it.
+    #[test]
+    fn a_plan_says_whether_it_reads_the_document_root() {
+        assert_eq!(
+            [
+                "select {$.meta.version, $.b, c}",
+                "from (from sales | select {$.b})\ntake 1",
+                "filter qty in (from sales | select {$.b})",
+                "join r = sales (r.id == $.id)",
+                "select {b, c}",
+                "select {this.b, `$`, line = @line}",
+            ]
+            .map(|text| planned(text, &shelf()).map(|plan| plan.reads_root)),
+            [Ok(true), Ok(true), Ok(true), Ok(true), Ok(false), Ok(false)],
         );
     }
 

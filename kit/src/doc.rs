@@ -579,7 +579,9 @@ impl DocBuilder {
     /// the position, and the path that it has in the whole document, as long as the
     /// reader adds the nodes that it adds for the whole text, in the same order.
     ///
-    /// A chunk records no tokens, so its nodes find no comments and no colons.
+    /// The root of the document it builds holds only the chunk's records, so a reader of
+    /// the file's root needs the whole document. A chunk records no tokens, so its nodes
+    /// find no comments and no colons.
     pub(crate) fn chunk(
         name: &str,
         text: Arc<str>,

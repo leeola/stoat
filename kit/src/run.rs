@@ -2696,6 +2696,7 @@ mod tests {
             source: PlanSource::Relation(Arc::new(Unread)),
             steps,
             resolved: vec![],
+            reads_root: false,
             order: RowOrder::Defined,
             derived: HashMap::new(),
         }
@@ -2707,6 +2708,7 @@ mod tests {
             source: PlanSource::Plan(Box::new(inner)),
             steps,
             resolved: vec![],
+            reads_root: false,
             order: RowOrder::Defined,
             derived: HashMap::new(),
         }
