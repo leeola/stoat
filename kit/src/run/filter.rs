@@ -1,4 +1,4 @@
-use super::{Hit, Match, StepNotes};
+use super::{Hit, Match, NoteKind, StepNotes};
 use crate::{
     eval::Truth,
     plan::{Clause, Expr},
@@ -11,7 +11,7 @@ use std::{collections::HashMap, sync::Arc};
 ///
 /// The match holds each file value that made the filter true once, and a filter
 /// that no file value made true adds none. A row that the filter cannot judge
-/// counts as skipped under the step.
+/// counts as skipped under the step, in a note that holds its origin.
 pub(super) fn kept(mut row: Row, clauses: &[Clause], notes: &mut StepNotes) -> Option<Row> {
     let mut hits = Vec::new();
     let (truth, _) = verdict(clauses, |expr| {
@@ -23,14 +23,16 @@ pub(super) fn kept(mut row: Row, clauses: &[Clause], notes: &mut StepNotes) -> O
         truth
     });
 
+    notes.forget_row();
+
+    // FIXME: No note carries a fix, and a `path == null` clause that drops a row
+    // because the path is missing leaves no `NoteKind::MissingNull` note
     match truth {
-        Truth::True => notes.forget_row(),
-        Truth::False => {
-            notes.forget_row();
-            return None;
-        },
+        Truth::True => {},
+        Truth::False => return None,
         Truth::Undetermined(reason) => {
-            notes.skip(&reason);
+            let text = format!("skipped: {}", reason.text);
+            notes.tally(NoteKind::Skipped, text, row.origin.as_ref(), None);
             return None;
         },
     }

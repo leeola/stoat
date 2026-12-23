@@ -5761,7 +5761,7 @@ mod tests {
         doc::Doc,
         edit::TextEdit,
         plan::{IntoMode, TableName},
-        run::{Event, Note, PendingInto, Pushed, Summary},
+        run::{Event, Note, NoteKind as RunNoteKind, PendingInto, Pushed, Summary},
         shape::{self, TreeRoot},
         source::{Catalog as _, DocRelation, Relation, Row, SourceError, SourceName, SourceOption},
         span::Span,
@@ -7236,8 +7236,11 @@ mod tests {
         };
         let skip = Note {
             step: Span::new(0, 6),
+            kind: RunNoteKind::Skipped,
             text: "skipped: qty is a string".into(),
             count: 1,
+            origins: Vec::new(),
+            fix: None,
         };
 
         assert_eq!(

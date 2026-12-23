@@ -6,10 +6,10 @@
 //! sent. Dropping the stream cancels the run.
 
 use crate::{
-    diag::{Code, Diagnostic},
+    diag::{Code, Diagnostic, Fix},
     doc::NodeRef,
     edit,
-    eval::{self, Fold, Notes, Reason, Truth},
+    eval::{self, Fold, Notes, Truth},
     mutate::{self, WriteSet},
     plan::{
         Bounds, Builtin, Expr, Field, IntoMode, JoinCond, JoinSide, Op, PathExpr, Plan, PlanSource,
@@ -42,9 +42,8 @@ type Rows<'a> = Box<dyn Iterator<Item = Row> + 'a>;
 /// One group's values of its keys, a missing value as `None`.
 type GroupKey = Vec<Option<Value>>;
 
-/// Each step's span and the notes its stages recorded, a nested source's
-/// steps before the steps they feed.
-type Ledger = Rc<RefCell<Vec<(Span, Notes)>>>;
+/// The notes of each step, a nested source's steps before the steps they feed.
+type Ledger = Rc<RefCell<Vec<Tally>>>;
 
 /// The first failure of a run, a statement that did not read, a decimal that
 /// met a float, a second match of a `join one:true`, or the failure of a query
@@ -126,8 +125,31 @@ pub struct Summary {
 pub struct Note {
     /// The span of the step that recorded the note, which marks its chip.
     pub step: Span,
+    pub kind: NoteKind,
     pub text: String,
     pub count: u64,
+    /// The records the note counts, in the order the run met them, for a note
+    /// of records that a filter dropped. Any other note has none.
+    ///
+    /// Each is the [`Row::origin`] of a dropped row, so a record stands here
+    /// once for each row that `flatten` made of it. A row with no origin counts
+    /// in the note and adds nothing here.
+    pub origins: Vec<NodeRef>,
+    /// The repair of the query that answers the note, when an obvious one
+    /// exists.
+    pub fix: Option<Fix>,
+}
+
+/// What a [`Note`] counts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum NoteKind {
+    /// Rows that a filter skipped because a clause of it was undetermined.
+    Skipped,
+    /// Rows that a `path == null` clause of a filter was false for because the
+    /// path is missing, which is not the same as null.
+    MissingNull,
+    /// Rows for which a step computed a null, or whose value a fold passed over.
+    Other,
 }
 
 /// The file values that made one filter true for a row.
@@ -246,17 +268,9 @@ impl Run<'_> {
     /// What the run counted, taking its notes and its edits out, the notes
     /// in step order.
     fn summary(&mut self) -> Summary {
-        let notes = self
-            .notes
-            .borrow_mut()
-            .iter_mut()
-            .flat_map(|(step, notes)| {
-                let step = *step;
-                notes
-                    .drain()
-                    .into_iter()
-                    .map(move |(text, count)| Note { step, text, count })
-            })
+        let notes = mem::take(&mut *self.notes.borrow_mut())
+            .into_iter()
+            .flat_map(|tally| tally.notes)
             .collect();
         Summary {
             rows: self.sent,
@@ -368,6 +382,53 @@ enum Stream<'a> {
     Ended,
 }
 
+/// The notes counted under one step.
+struct Tally {
+    step: Span,
+    /// The notes in the order each was first added.
+    notes: Vec<Note>,
+    /// The place in `notes` of the note of a kind and a text.
+    ///
+    /// The kind is part of the key because the steps of a `group` count under
+    /// one step, where a filter and a fold can note the same text.
+    index: HashMap<(NoteKind, String), usize>,
+}
+
+impl Tally {
+    fn new(step: Span) -> Tally {
+        Tally {
+            step,
+            notes: Vec::new(),
+            index: HashMap::new(),
+        }
+    }
+
+    /// Counts one more row under the note of `kind` that reads `text`, which
+    /// holds the row's `origin` when there is one.
+    ///
+    /// The note keeps the `fix` of the first row it counts.
+    fn add(&mut self, kind: NoteKind, text: String, origin: Option<&NodeRef>, fix: Option<Fix>) {
+        let at = match self.index.entry((kind, text)) {
+            Entry::Occupied(slot) => *slot.get(),
+            Entry::Vacant(slot) => {
+                self.notes.push(Note {
+                    step: self.step,
+                    kind,
+                    text: slot.key().1.clone(),
+                    count: 0,
+                    origins: Vec::new(),
+                    fix,
+                });
+                *slot.insert(self.notes.len() - 1)
+            },
+        };
+
+        let note = &mut self.notes[at];
+        note.count += 1;
+        note.origins.extend(origin.cloned());
+    }
+}
+
 /// The notes of one step, which its stage adds to once per row.
 struct StepNotes {
     all: Ledger,
@@ -418,10 +479,14 @@ impl StepNotes {
     /// Ends a row, counting each note it recorded once under the step.
     fn count_row(&mut self) {
         self.refuse_faults();
-        let mut all = self.all.borrow_mut();
         for (text, _) in self.row.drain() {
-            all[self.step].1.add(text);
+            self.tally(NoteKind::Other, text, None, None);
         }
+    }
+
+    /// Counts one row under a note of the step, as [`Tally::add`] does.
+    fn tally(&self, kind: NoteKind, text: String, origin: Option<&NodeRef>, fix: Option<Fix>) {
+        self.all.borrow_mut()[self.step].add(kind, text, origin, fix);
     }
 
     /// Ends a row, dropping the notes it recorded.
@@ -444,16 +509,8 @@ impl StepNotes {
     /// Ends the run with what `failure` gives for the step's span, unless an
     /// earlier failure ends it.
     fn refuse(&self, failure: impl FnOnce(Span) -> Diagnostic) {
-        let step = self.all.borrow()[self.step].0;
+        let step = self.all.borrow()[self.step].step;
         self.fault.borrow_mut().get_or_insert_with(|| failure(step));
-    }
-
-    /// Ends a row that a filter could not judge, counting it once under the
-    /// step for `reason` and dropping the notes it recorded.
-    fn skip(&mut self, reason: &Reason) {
-        self.forget_row();
-        let mut all = self.all.borrow_mut();
-        all[self.step].1.add(format!("skipped: {}", reason.text));
     }
 
     /// Notes for another stage of the same step, such as a step a `group`
@@ -783,7 +840,7 @@ fn pipeline<'a>(
     rest.fold(rows, |rows, (at, plan_step)| {
         let step = {
             let mut all = notes.borrow_mut();
-            all.push((plan_step.span, Notes::default()));
+            all.push(Tally::new(plan_step.span));
             all.len() - 1
         };
         let step_notes = StepNotes {
@@ -1554,7 +1611,7 @@ fn whole(count: u64) -> usize {
 
 #[cfg(test)]
 mod tests {
-    use super::{Event, IntoSelect, Note, PendingInto, Pushed, RunOptions, Summary, run};
+    use super::{Event, IntoSelect, Note, NoteKind, PendingInto, Pushed, RunOptions, Summary, run};
     use crate::{
         diag::{Code, Diagnostic},
         doc::{
@@ -1907,8 +1964,23 @@ mod tests {
         let start = text.find(step).expect("the step is in the text");
         Note {
             step: Span::new(start, start + step.len()),
+            kind: NoteKind::Other,
             text: note.to_string(),
             count,
+            origins: Vec::new(),
+            fix: None,
+        }
+    }
+
+    /// The [`note`] of a filter that skipped the records of `doc` at `skipped`.
+    fn skip_note(text: &str, step: &str, reason: &str, doc: &Arc<Doc>, skipped: &[usize]) -> Note {
+        Note {
+            kind: NoteKind::Skipped,
+            origins: skipped
+                .iter()
+                .map(|&at| doc.record(at).expect("a record"))
+                .collect(),
+            ..note(text, step, reason, skipped.len() as u64)
         }
     }
 
@@ -2064,12 +2136,21 @@ mod tests {
 
     #[test]
     fn a_negated_filter_skips_what_the_filter_skips() {
+        let doc = json_doc(ORDERS);
         let filtered = |text: &str| {
-            let (rows, summary) = ran(text, json_doc(ORDERS));
+            let (rows, summary) = ran(text, Arc::clone(&doc));
             (column(&rows, "order_id"), summary.notes)
         };
         let kept = vec!["10241".to_string()];
-        let total = |text: &str| vec![note(text, text, "skipped: total is a string", 1)];
+        let total = |text: &str| {
+            vec![skip_note(
+                text,
+                text,
+                "skipped: total is a string",
+                &doc,
+                &[1],
+            )]
+        };
 
         let (negated, turned) = ("filter !(total > 60)", "filter total <= 60");
         assert_eq!(
@@ -2086,10 +2167,87 @@ mod tests {
             (
                 kept,
                 vec![
-                    note(coupon, coupon, "skipped: coupon is missing", 1),
-                    note(coupon, coupon, "skipped: coupon is null", 1),
+                    skip_note(coupon, coupon, "skipped: coupon is missing", &doc, &[1]),
+                    skip_note(coupon, coupon, "skipped: coupon is null", &doc, &[2]),
                 ]
             ),
+        );
+    }
+
+    /// The records of a note stand in the order the filter met them, each once
+    /// for every row that a `flatten` made of it.
+    #[test]
+    fn a_skipped_note_holds_the_records_it_skipped() {
+        let doc = json_doc(ORDERS);
+        let coupon = "filter coupon > \"A\"";
+        let gone = "sort {-order_id}\nflatten items\nfilter gone > 1";
+        let [(kept, compared), (_, spread)] =
+            [coupon, gone].map(|text| ran(text, Arc::clone(&doc)));
+
+        assert_eq!(
+            kept.iter()
+                .map(|row| row.origin.clone())
+                .collect::<Vec<_>>(),
+            [doc.record(0)],
+        );
+        assert_eq!(
+            [compared.notes, spread.notes],
+            [
+                vec![
+                    skip_note(coupon, coupon, "skipped: coupon is missing", &doc, &[1]),
+                    skip_note(coupon, coupon, "skipped: coupon is null", &doc, &[2]),
+                ],
+                vec![skip_note(
+                    gone,
+                    "filter gone > 1",
+                    "skipped: gone is missing",
+                    &doc,
+                    &[2, 2, 2, 1, 0, 0]
+                )],
+            ],
+        );
+    }
+
+    /// The row of an `aggregate` stands for no record, so the note that counts
+    /// it holds none.
+    #[test]
+    fn a_skipped_row_with_no_record_still_counts() {
+        let text = "aggregate {n = count this}\nfilter n > \"A\"";
+        let step = "filter n > \"A\"";
+
+        assert_eq!(
+            ran(text, csv_doc(SALES)).1.notes,
+            [Note {
+                kind: NoteKind::Skipped,
+                ..note(text, step, "skipped: n is an int", 1)
+            }],
+        );
+    }
+
+    #[test]
+    fn a_per_value_note_holds_no_record() {
+        let text = "derive {d = as int \"d\"}";
+
+        assert_eq!(
+            ran(text, csv_doc(SALES)).1.notes,
+            [note(text, text, "cannot read \"d\" as int", 10)],
+        );
+    }
+
+    /// The steps of a `group` count their notes under the `group`. Its filter
+    /// and its `sum` can note the same text there, in two notes.
+    #[test]
+    fn a_filter_and_a_fold_of_a_group_note_one_text_apart() {
+        let doc = json_doc(r#"[{"k": "a", "v": "x"}, {"k": "b", "v": "y"}]"#);
+        let text = "group {k} (filter v > 1 || k == \"a\" | aggregate {s = sum v})";
+        let reason = "skipped: v is a string";
+
+        assert_eq!(
+            ran(text, Arc::clone(&doc)).1.notes,
+            [
+                note(text, text, reason, 1),
+                skip_note(text, text, reason, &doc, &[1]),
+            ],
         );
     }
 
@@ -2102,28 +2260,35 @@ mod tests {
   {"id": 3, "shipped_at": "soon"},
   {"id": 4, "shipped_at": null}
 ]"#;
-        let (rows, summary) = ran(text, json_doc(orders));
+        let doc = json_doc(orders);
+        let (rows, summary) = ran(text, Arc::clone(&doc));
 
         assert_eq!(column(&rows, "id"), ["1"]);
         assert_eq!(
             summary.notes,
             [
-                note(text, text, "skipped: shipped_at is not a date", 1),
-                note(text, text, "skipped: shipped_at is null", 1),
+                skip_note(text, text, "skipped: shipped_at is not a date", &doc, &[2]),
+                skip_note(text, text, "skipped: shipped_at is null", &doc, &[3]),
             ],
         );
     }
 
     #[test]
     fn a_filter_counts_a_skipped_row_once_and_a_kept_row_never() {
-        let stray = SALES.replace(",stoat tee,6,", ",stoat tee,n/a,");
+        let stray = csv_doc(&SALES.replace(",stoat tee,6,", ",stoat tee,n/a,"));
         let twice = "filter qty > 100 || qty < 0";
         let kept = "filter qty > 3 || region == \"west\"";
 
         assert_eq!(
-            [twice, kept].map(|text| ran(text, csv_doc(&stray)).1.notes),
+            [twice, kept].map(|text| ran(text, Arc::clone(&stray)).1.notes),
             [
-                vec![note(twice, twice, "skipped: qty is a string", 1)],
+                vec![skip_note(
+                    twice,
+                    twice,
+                    "skipped: qty is a string",
+                    &stray,
+                    &[0]
+                )],
                 vec![]
             ],
         );
@@ -3094,10 +3259,12 @@ mod tests {
     #[test]
     fn a_nested_source_counts_its_notes_first() {
         let text = "from (from sales | filter qty >= 0) | filter revenue >= 0";
-        let stray = SALES
-            .replace(",stoat tee,6,", ",stoat tee,n/a,")
-            .replace(",649.00,", ",n/a,");
-        let (rows, summary) = ran(text, csv_doc(&stray));
+        let stray = csv_doc(
+            &SALES
+                .replace(",stoat tee,6,", ",stoat tee,n/a,")
+                .replace(",649.00,", ",n/a,"),
+        );
+        let (rows, summary) = ran(text, Arc::clone(&stray));
 
         assert_eq!(
             column(&rows, "order_id"),
@@ -3108,12 +3275,19 @@ mod tests {
         assert_eq!(
             summary.notes,
             [
-                note(text, "filter qty >= 0", "skipped: qty is a string", 1),
-                note(
+                skip_note(
+                    text,
+                    "filter qty >= 0",
+                    "skipped: qty is a string",
+                    &stray,
+                    &[0]
+                ),
+                skip_note(
                     text,
                     "filter revenue >= 0",
                     "skipped: revenue is a string",
-                    1
+                    &stray,
+                    &[5]
                 ),
             ],
         );
@@ -4092,9 +4266,10 @@ mod tests {
     #[test]
     fn a_descent_from_a_missing_field_is_skipped_with_matches_too() {
         let text = "filter has gone.**.sku \"lamp\"";
+        let doc = json_doc(ORDERS);
         let events = events_with(
             text,
-            &OneDoc(json_doc(ORDERS)),
+            &OneDoc(Arc::clone(&doc)),
             RunOptions { matches: true },
         );
 
@@ -4103,7 +4278,13 @@ mod tests {
         };
         assert_eq!(
             summary.notes,
-            [note(text, text, "skipped: gone.**.sku is missing", 3)],
+            [skip_note(
+                text,
+                text,
+                "skipped: gone.**.sku is missing",
+                &doc,
+                &[0, 1, 2]
+            )],
         );
     }
 
@@ -4137,16 +4318,18 @@ mod tests {
                     sort {as int \"s\"}\n\
                     derive {d = as int \"d\", e = as int \"d\"}\n\
                     select {f = as int \"f\"}";
-        let (_, summary) = ran(text, csv_doc(&SALES.replace(",649.00,", ",n/a,")));
+        let stray = csv_doc(&SALES.replace(",649.00,", ",n/a,"));
+        let (_, summary) = ran(text, Arc::clone(&stray));
 
         assert_eq!(
             summary.notes,
             [
-                note(
+                skip_note(
                     text,
                     "filter revenue > 0",
                     "skipped: revenue is a string",
-                    1
+                    &stray,
+                    &[5]
                 ),
                 note(text, "sort {as int \"s\"}", "cannot read \"s\" as int", 9),
                 note(

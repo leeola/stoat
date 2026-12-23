@@ -42,8 +42,8 @@ use std::{
     borrow::Cow, cmp::Ordering, collections::HashMap, mem, ops::Not, slice, str::FromStr, sync::Arc,
 };
 
-/// The notes a run collects, each a reason rows were skipped or a value
-/// came out null, with how often it happened.
+/// The notes an evaluation records, each why a value came out null or a fold
+/// skipped it, with how often it happened.
 #[derive(Debug, Default)]
 pub struct Notes {
     counts: Vec<(String, u64)>,
