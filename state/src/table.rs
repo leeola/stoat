@@ -74,7 +74,7 @@ use stoat_kit::{
     edit::{self, TextEdit},
     mutate::WriteSet,
     plan::{self, IntoMode},
-    run::{self, Event, PendingInto, RunOptions, Summary},
+    run::{self, Event, NoteKind as RunNoteKind, PendingInto, RunOptions, Summary},
     shape::{self, Column, TreeRoot, TreeRow},
     source::{
         Catalog as SourceCatalog, DocRelation, Relation, Row, SourceError, SourceName, SourceOption,
@@ -5197,6 +5197,9 @@ pub fn counted(n: usize, noun: &str) -> String {
 /// 10 rows`, and the notes after it, each a step's count of the rows it
 /// skipped and why, such as `1 skipped: qty is a string`.
 ///
+/// A note of the rows that a null test dropped for a missing path is left out,
+/// since the test did judge them and skipped none.
+///
 /// The count reads `documents` for a YAML file, `structs` for a RON file
 /// whose root is a struct with a name, `records` for any other RON root and
 /// every JSON dialect, and `rows` for a delimited file or a database's
@@ -5222,6 +5225,7 @@ pub fn count_text(table: &TableState) -> (String, String) {
     let notes = summary
         .notes
         .iter()
+        .filter(|note| note.kind != RunNoteKind::MissingNull)
         .map(|note| format!(" \u{b7} {} {}", grouped(note.count), note.text))
         .collect();
     (format!("{count} {}{plural}", count_noun(table)), notes)
@@ -7219,7 +7223,7 @@ mod tests {
 
     /// A count gives the source's total beside it when the two differ, groups
     /// its thousands, counts one in the singular, reads records for JSON, and
-    /// lists each note.
+    /// lists each note but that of a missing path.
     #[test]
     fn counts_read_their_rows_and_notes() {
         let counted = |format, rows, total, notes: Vec<Note>| {
@@ -7242,6 +7246,11 @@ mod tests {
             origins: Vec::new(),
             fix: None,
         };
+        let missing = Note {
+            kind: RunNoteKind::MissingNull,
+            text: "coupon is missing".into(),
+            ..skip.clone()
+        };
 
         assert_eq!(
             [
@@ -7249,7 +7258,12 @@ mod tests {
                 counted(SourceFormat::Csv, 3, Some(10), Vec::new()),
                 counted(SourceFormat::Csv, 10, Some(10), Vec::new()),
                 counted(SourceFormat::Ndjson, 1, None, Vec::new()),
-                counted(SourceFormat::Json, 12_000, Some(60_000), vec![skip]),
+                counted(
+                    SourceFormat::Json,
+                    12_000,
+                    Some(60_000),
+                    vec![missing, skip]
+                ),
             ],
             [
                 (String::new(), String::new()),

@@ -53,6 +53,9 @@ pub struct Notes {
     /// Why a query after `in` gave no values to test against, which the run
     /// that tests them ends with.
     failure: Option<Diagnostic>,
+    /// Whether a side of the last `==` judged was missing, which equals nothing.
+    /// A filter counts the rows that a null test drops for it.
+    pub(crate) missing_side: bool,
 }
 
 /// Whether a condition holds over a row, which a comparison that cannot be
@@ -629,6 +632,7 @@ impl<'a> Frame<'a> {
         self.hit(a.as_ref());
         self.hit(b.as_ref());
 
+        self.notes.missing_side = a.is_none() || b.is_none();
         let (Some(a), Some(b)) = (a, b) else {
             return Truth::False;
         };

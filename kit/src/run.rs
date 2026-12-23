@@ -406,8 +406,15 @@ impl Tally {
     /// Counts one more row under the note of `kind` that reads `text`, which
     /// holds the row's `origin` when there is one.
     ///
-    /// The note keeps the `fix` of the first row it counts.
-    fn add(&mut self, kind: NoteKind, text: String, origin: Option<&NodeRef>, fix: Option<Fix>) {
+    /// The note keeps the fix of the first row it counts, so `fix` is asked for
+    /// that row alone.
+    fn add(
+        &mut self,
+        kind: NoteKind,
+        text: String,
+        origin: Option<&NodeRef>,
+        fix: impl FnOnce() -> Option<Fix>,
+    ) {
         let at = match self.index.entry((kind, text)) {
             Entry::Occupied(slot) => *slot.get(),
             Entry::Vacant(slot) => {
@@ -417,7 +424,7 @@ impl Tally {
                     text: slot.key().1.clone(),
                     count: 0,
                     origins: Vec::new(),
-                    fix,
+                    fix: fix(),
                 });
                 *slot.insert(self.notes.len() - 1)
             },
@@ -480,12 +487,18 @@ impl StepNotes {
     fn count_row(&mut self) {
         self.refuse_faults();
         for (text, _) in self.row.drain() {
-            self.tally(NoteKind::Other, text, None, None);
+            self.tally(NoteKind::Other, text, None, || None);
         }
     }
 
     /// Counts one row under a note of the step, as [`Tally::add`] does.
-    fn tally(&self, kind: NoteKind, text: String, origin: Option<&NodeRef>, fix: Option<Fix>) {
+    fn tally(
+        &self,
+        kind: NoteKind,
+        text: String,
+        origin: Option<&NodeRef>,
+        fix: impl FnOnce() -> Option<Fix>,
+    ) {
         self.all.borrow_mut()[self.step].add(kind, text, origin, fix);
     }
 
@@ -1613,7 +1626,7 @@ fn whole(count: u64) -> usize {
 mod tests {
     use super::{Event, IntoSelect, Note, NoteKind, PendingInto, Pushed, RunOptions, Summary, run};
     use crate::{
-        diag::{Code, Diagnostic},
+        diag::{Code, Diagnostic, Fix},
         doc::{
             Doc, DocBuilder, Format,
             csv::{self, CsvOptions},
@@ -1984,6 +1997,19 @@ mod tests {
         }
     }
 
+    /// The [`note`] of the one filter `text` whose null test of `coupon` dropped
+    /// record 1 of `doc`, which has none, with the `edit` that adds it.
+    fn coupon_note(text: &str, doc: &Arc<Doc>, edit: TextEdit) -> Note {
+        Note {
+            kind: NoteKind::MissingNull,
+            fix: Some(Fix {
+                label: "add it".to_string(),
+                edit: Some(edit),
+            }),
+            ..skip_note(text, text, "coupon is missing", doc, &[1])
+        }
+    }
+
     /// The table `t` of columns `id` and `name`, answering `result`.
     fn canned(result: Result<SqlResult, SqlError>) -> Arc<Canned> {
         let column = |name: &str, ty| SqlColumn {
@@ -2206,6 +2232,60 @@ mod tests {
                 )],
             ],
         );
+    }
+
+    /// `==` is false for a missing side, so a null test drops the records that
+    /// lack the path.
+    #[test]
+    fn a_null_test_counts_the_records_missing_the_path() {
+        let doc = json_doc(ORDERS);
+        for text in ["filter coupon == null", "filter null == coupon"] {
+            let (rows, summary) = ran(text, Arc::clone(&doc));
+            let edit = TextEdit {
+                range: 7..21,
+                text: "coupon == null || missing coupon".to_string(),
+            };
+
+            assert_eq!(column(&rows, "order_id"), ["10243"], "{text}");
+            assert_eq!(summary.notes, [coupon_note(text, &doc, edit)], "{text}");
+        }
+    }
+
+    /// `&&` binds tighter than the `||` of the fix.
+    #[test]
+    fn the_null_fix_wraps_a_clause_beside_others() {
+        let doc = json_doc(ORDERS);
+        let text = "filter status == \"refunded\" && coupon == null";
+        let edit = TextEdit {
+            range: 31..45,
+            text: "(coupon == null || missing coupon)".to_string(),
+        };
+        let mut fixed = text.to_string();
+        fixed.replace_range(edit.range.clone(), &edit.text);
+
+        let found = [text, &fixed].map(|text| {
+            let (rows, summary) = ran(text, Arc::clone(&doc));
+            (column(&rows, "order_id"), summary.notes)
+        });
+        assert_eq!(
+            found,
+            [
+                (vec![], vec![coupon_note(text, &doc, edit)]),
+                (vec!["10242".to_string()], vec![]),
+            ],
+        );
+    }
+
+    #[test]
+    fn a_record_dropped_for_another_reason_has_no_null_note() {
+        for text in [
+            "filter coupon == \"ERM10\"",
+            "filter status == null",
+            "filter gone == 1 && coupon == null",
+            "filter (coupon == null || order_id > 0) && status == null",
+        ] {
+            assert_eq!(ran(text, json_doc(ORDERS)).1.notes, [], "{text}");
+        }
     }
 
     /// The row of an `aggregate` stands for no record, so the note that counts

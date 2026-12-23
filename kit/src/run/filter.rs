@@ -1,8 +1,12 @@
 use super::{Hit, Match, NoteKind, StepNotes};
 use crate::{
+    diag::Fix,
+    edit::TextEdit,
     eval::Truth,
-    plan::{Clause, Expr},
+    plan::{Clause, Expr, PathExpr},
     source::Row,
+    syntax::ast::BinaryOp,
+    value::Value,
 };
 use std::{collections::HashMap, sync::Arc};
 
@@ -12,9 +16,14 @@ use std::{collections::HashMap, sync::Arc};
 /// The match holds each file value that made the filter true once, and a filter
 /// that no file value made true adds none. A row that the filter cannot judge
 /// counts as skipped under the step, in a note that holds its origin.
+///
+/// A test such as `coupon == null` drops a row that has no coupon at all, which
+/// is easy to miss. Those rows count in a note of their own, whose fix adds them
+/// to the test. Only the clause that made the filter false is read, so a row
+/// that an earlier clause dropped is not counted.
 pub(super) fn kept(mut row: Row, clauses: &[Clause], notes: &mut StepNotes) -> Option<Row> {
     let mut hits = Vec::new();
-    let (truth, _) = verdict(clauses, |expr| {
+    let (truth, at) = verdict(clauses, |expr| {
         if !notes.matches {
             return notes.truth(expr, &row);
         }
@@ -25,14 +34,26 @@ pub(super) fn kept(mut row: Row, clauses: &[Clause], notes: &mut StepNotes) -> O
 
     notes.forget_row();
 
-    // FIXME: No note carries a fix, and a `path == null` clause that drops a row
-    // because the path is missing leaves no `NoteKind::MissingNull` note
     match truth {
         Truth::True => {},
-        Truth::False => return None,
+        Truth::False => {
+            let clause = &clauses[at];
+            // No clause after this one is judged, so the last `==` is its own.
+            if notes.row.missing_side
+                && let Some(path) = null_tested(&clause.expr)
+            {
+                let text = format!("{} is missing", path.text);
+                notes.tally(NoteKind::MissingNull, text, row.origin.as_ref(), || {
+                    Some(add_missing(clause, path, clauses.len() == 1))
+                });
+            }
+            return None;
+        },
         Truth::Undetermined(reason) => {
             let text = format!("skipped: {}", reason.text);
-            notes.tally(NoteKind::Skipped, text, row.origin.as_ref(), None);
+            // FIXME: The note offers no fix, such as a cast of a string that the
+            // clause compares with a number
+            notes.tally(NoteKind::Skipped, text, row.origin.as_ref(), || None);
             return None;
         },
     }
@@ -44,6 +65,41 @@ pub(super) fn kept(mut row: Row, clauses: &[Clause], notes: &mut StepNotes) -> O
         });
     }
     Some(row)
+}
+
+/// The path that `expr` tests against null, as `coupon == null` does, or `None`
+/// for any other condition.
+fn null_tested(expr: &Expr) -> Option<&PathExpr> {
+    let Expr::Binary {
+        op: BinaryOp::Eq,
+        left,
+        right,
+    } = expr
+    else {
+        return None;
+    };
+    match (left.as_ref(), right.as_ref()) {
+        (Expr::Path(path), Expr::Const(Value::Null))
+        | (Expr::Const(Value::Null), Expr::Path(path)) => Some(path),
+        _ => None,
+    }
+}
+
+/// The repair of `clause`, a null test of `path`, that also keeps the rows that
+/// are missing the path.
+///
+/// `&&` binds tighter than the `||` it writes, so the test takes parentheses
+/// unless the clause is `alone` in its filter.
+fn add_missing(clause: &Clause, path: &PathExpr, alone: bool) -> Fix {
+    let path = &path.text;
+    let test = format!("{path} == null || missing {path}");
+    Fix {
+        label: "add it".to_string(),
+        edit: Some(TextEdit {
+            range: clause.span.range(),
+            text: if alone { test } else { format!("({test})") },
+        }),
+    }
 }
 
 /// `hits` with each value once, at the place of its first hit.
