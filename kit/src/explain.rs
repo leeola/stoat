@@ -51,6 +51,7 @@ pub fn explain(plan: &Plan, record: &NodeRef) -> Vec<ClauseResult> {
         origin: Some(record.clone()),
         depth: None,
         parent: None,
+        elements: Vec::new(),
         matches: Vec::new(),
     };
     let mut results = Vec::new();

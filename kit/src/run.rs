@@ -16,10 +16,10 @@ use crate::{
     mutate::{self, WriteSet},
     plan::{
         Bounds, Builtin, Expr, Field, IntoMode, JoinCond, JoinSide, Op, PathExpr, Plan, PlanSource,
-        PlanStep, Root, Seg, SegKind, SetField, Sink, SortKey, TableName,
+        PlanStep, Root, SetField, Sink, SortKey, TableName,
     },
     shape,
-    source::{Relation, Row, Scanned, SqlError, SqlRelation, SqlResult},
+    source::{Element, Relation, Row, Scanned, SqlError, SqlRelation, SqlResult},
     span::Span,
     sql::{self, Compiled},
     value::{Kind, Record, Tagged, Value},
@@ -1327,6 +1327,7 @@ fn sql_rows<'a>(
                     origin: None,
                     depth: None,
                     parent: None,
+                    elements: Vec::new(),
                     matches: Vec::new(),
                 })
             })
@@ -1664,6 +1665,7 @@ fn at(row: &Row, path: &PathExpr, bounds: Bounds) -> Vec<Row> {
             value,
             depth,
             parent: Some(row.value.clone()),
+            elements: Vec::new(),
             matches: Vec::new(),
         })
         .collect()
@@ -1723,6 +1725,7 @@ fn derive(row: Row, derived: Vec<(Arc<str>, Value)>) -> Row {
         origin,
         depth,
         parent,
+        elements,
         matches,
     } = row;
     let mut fields = fields_of(value);
@@ -1733,6 +1736,7 @@ fn derive(row: Row, derived: Vec<(Arc<str>, Value)>) -> Row {
         origin,
         depth,
         parent,
+        elements,
         matches,
     }
 }
@@ -1743,14 +1747,10 @@ fn derive(row: Row, derived: Vec<(Arc<str>, Value)>) -> Row {
 /// An empty list, a null, or a path that reaches nothing gives no row, and
 /// any other value passes the row through. Each row has the record of `row` as
 /// its parent, also one that passes through.
-fn flatten(row: Row, path: &PathExpr) -> Vec<Row> {
+fn flatten(row: Row, path: &Arc<[Arc<str>]>) -> Vec<Row> {
     let found = path
-        .segments
         .iter()
-        .try_fold(row.value.clone(), |value, seg| match &seg.kind {
-            SegKind::Field(name) => value.field(name),
-            _ => None,
-        });
+        .try_fold(row.value.clone(), |value, key| value.field(key));
     let Some(found) = found else {
         return Vec::new();
     };
@@ -1759,12 +1759,19 @@ fn flatten(row: Row, path: &PathExpr) -> Vec<Row> {
         Kind::List => found
             .children()
             .into_iter()
-            .map(|element| Row {
-                value: replace(&row.value, &path.segments, element),
-                origin: row.origin.clone(),
-                depth: row.depth,
-                parent: Some(row.value.clone()),
-                matches: row.matches.clone(),
+            .map(|element| {
+                let taken = element.origin().map(|node| Element {
+                    path: Arc::clone(path),
+                    node: node.clone(),
+                });
+                Row {
+                    value: replace(&row.value, path, element),
+                    origin: row.origin.clone(),
+                    depth: row.depth,
+                    parent: Some(row.value.clone()),
+                    elements: row.elements.iter().cloned().chain(taken).collect(),
+                    matches: row.matches.clone(),
+                }
             })
             .collect(),
         Kind::Null => Vec::new(),
@@ -1775,21 +1782,17 @@ fn flatten(row: Row, path: &PathExpr) -> Vec<Row> {
     }
 }
 
-/// `value` with the field `segments` lead to replaced by `element`, each
-/// record on the way rebuilt from its entries.
+/// `value` with the field at `path` replaced by `element`, each record on the
+/// way rebuilt from its entries.
 ///
 /// A name a record holds twice is replaced at its last field, the one
 /// [`Value::field`] reads.
-fn replace(value: &Value, segments: &[Seg], element: Value) -> Value {
-    let Some((seg, rest)) = segments.split_first() else {
+fn replace(value: &Value, path: &[Arc<str>], element: Value) -> Value {
+    let Some((name, rest)) = path.split_first() else {
         return element;
     };
     let mut fields = value.entries();
-    let slot = match &seg.kind {
-        SegKind::Field(name) => fields.iter().rposition(|(key, _)| key == name),
-        _ => None,
-    };
-    if let Some(slot) = slot {
+    if let Some(slot) = fields.iter().rposition(|(key, _)| key == name) {
         fields[slot].1 = replace(&fields[slot].1, rest, element);
     }
     record(fields)
@@ -1900,19 +1903,21 @@ fn key_of<'e>(
 /// The joined row of a `left` and a `right` row, each under its side's name,
 /// and one left out when it is absent.
 ///
-/// The row of a join of `one` match has the origin of its `left` row, so a
-/// mutation can write that record. Any other has none, and no joined row has a
-/// parent.
+/// The row of a join of `one` match has the origin and the elements of its
+/// `left` row, so a mutation can write that record. Any other has none, and no
+/// joined row has a parent.
 fn pair(names: (&Arc<str>, &Arc<str>), left: Option<&Row>, right: Option<&Row>, one: bool) -> Row {
     let fields = [(names.0, left), (names.1, right)]
         .into_iter()
         .filter_map(|(name, row)| Some((Arc::clone(name), row?.value.clone())))
         .collect();
+    let written = left.filter(|_| one);
     Row {
         value: record(fields),
-        origin: left.filter(|_| one).and_then(|row| row.origin.clone()),
+        origin: written.and_then(|row| row.origin.clone()),
         depth: None,
         parent: None,
+        elements: written.map_or_else(Vec::new, |row| row.elements.clone()),
         matches: Vec::new(),
     }
 }
@@ -1961,6 +1966,7 @@ fn keyed(keys: &[Field], key: &[Option<Value>], row: Row) -> Row {
         origin: None,
         depth: None,
         parent: None,
+        elements: Vec::new(),
         matches: Vec::new(),
     }
 }
@@ -2013,6 +2019,7 @@ fn aggregate_row(folds: Vec<(&Expr, Fold)>, fields: &[Field], notes: &mut StepNo
         origin: None,
         depth: None,
         parent: None,
+        elements: Vec::new(),
         matches: Vec::new(),
     };
     let fields = fields
@@ -2032,6 +2039,7 @@ fn aggregate_row(folds: Vec<(&Expr, Fold)>, fields: &[Field], notes: &mut StepNo
         origin: None,
         depth: None,
         parent: None,
+        elements: Vec::new(),
         matches: Vec::new(),
     }
 }
@@ -2261,6 +2269,7 @@ mod tests {
                     origin: None,
                     depth: None,
                     parent: None,
+                    elements: Vec::new(),
                     matches: Vec::new(),
                 }
             }))
@@ -6433,6 +6442,63 @@ mod tests {
         );
     }
 
+    /// A `select` after the `flatten` only hides the element, so a `set` still writes the
+    /// one that the row holds.
+    #[test]
+    fn a_set_after_a_hidden_element_writes_it() {
+        let written = |steps: &str| {
+            set_applied(&format!(
+                "flatten items\nfilter items.sku == \"tee\"\n{steps}"
+            ))
+        };
+
+        assert_eq!(
+            [
+                written("select {order_id}\nset {items = 1}"),
+                written("select {order_id}\nset {items.qty = 9}"),
+                written("select !{items}\nset {items.gift = true}"),
+                written("derive {n = 1}\nselect {n}\nset {items.qty = n + 4}"),
+            ],
+            [
+                ORDERS.replace("{\"sku\": \"tee\", \"qty\": 1}", "1"),
+                ORDERS.replace("\"tee\", \"qty\": 1", "\"tee\", \"qty\": 9"),
+                ORDERS.replace("\"tee\", \"qty\": 1", "\"tee\", \"qty\": 1, \"gift\": true"),
+                ORDERS.replace("\"tee\", \"qty\": 1", "\"tee\", \"qty\": 5"),
+            ],
+        );
+    }
+
+    /// A copy of a list holds the very elements of the list. A `flatten` of the copy leaves
+    /// the list whole in the row, and one of both can take two elements of it.
+    #[test]
+    fn a_set_beside_a_flattened_copy_writes_the_list_itself() {
+        let lamp = |copy: &str| {
+            set_applied(&format!(
+                "filter order_id == 10242\n{copy}\nflatten t\nset {{items = 1}}"
+            ))
+        };
+        let both = |flattens: &str| {
+            set_applied(&format!(
+                "derive {{t = items}}\n{flattens}\n\
+                 filter t.sku == \"mug\" && items.sku == \"tee\"\n\
+                 select {{order_id}}\n\
+                 set {{items = 1}}"
+            ))
+        };
+
+        let whole = ORDERS.replace("[{\"sku\": \"lamp\", \"qty\": 2}]", "1");
+        let tee = ORDERS.replace("{\"sku\": \"tee\", \"qty\": 1}", "1");
+        assert_eq!(
+            [
+                lamp("derive {t = items}"),
+                lamp("select {t = items}"),
+                both("flatten t\nflatten items"),
+                both("flatten items\nflatten t"),
+            ],
+            [whole.clone(), whole, tee.clone(), tee],
+        );
+    }
+
     /// Two fields read over a list pair up once each is flattened, so a row can show the
     /// `sku` of one element beside the `qty` of another.
     #[test]
@@ -6449,7 +6515,70 @@ mod tests {
         );
     }
 
-    /// Each `flatten` of a list of lists goes one list further in.
+    /// The `select` hides the `qty` of one element beside the `sku` of another.
+    #[test]
+    fn a_set_of_a_hidden_field_writes_the_element_it_came_from() {
+        let written = |flattens: &str| {
+            set_applied(&format!(
+                "select {{order_id, items.sku, items.qty}}\n{flattens}\n\
+                 filter order_id == 10241 && items.sku == \"mug\" && items.qty == 1\n\
+                 select {{items.sku}}\n\
+                 set {{items.qty = 9}}"
+            ))
+        };
+
+        let tee = ORDERS.replace("\"tee\", \"qty\": 1", "\"tee\", \"qty\": 9");
+        assert_eq!(
+            [
+                written("flatten items.sku\nflatten items.qty"),
+                written("flatten items.qty\nflatten items.sku"),
+            ],
+            [tee.clone(), tee],
+        );
+    }
+
+    /// The row has `d` of the first element and `a` of the second. A path into `a` writes
+    /// the second, and a path beside both the one that was flattened first.
+    #[test]
+    fn a_set_beside_a_flattened_field_writes_the_nearest_element() {
+        let written = |fields: &str| {
+            json_applied(
+                r#"[{"l": [{"d": {"c": 1}, "a": {"b": 2}}, {"d": {"c": 3}, "a": {"b": 4}}]}]"#,
+                &format!(
+                    "select {{l.d.c, l.a.b}}\n\
+                     flatten l.d.c\n\
+                     flatten l.a.b\n\
+                     filter l.d.c == 1 && l.a.b == 4\n\
+                     set {{{fields}}}"
+                ),
+            )
+        };
+
+        assert_eq!(
+            [written("l.a.c = 5"), written("l.e = 5")],
+            [
+                r#"[{"l": [{"d": {"c": 1}, "a": {"b": 2}}, {"d": {"c": 3}, "a": {"b": 4, "c": 5}}]}]"#,
+                r#"[{"l": [{"d": {"c": 1}, "a": {"b": 2}, "e": 5}, {"d": {"c": 3}, "a": {"b": 4}}]}]"#,
+            ],
+        );
+    }
+
+    /// Each record that an `at` reaches is whole again, whatever a `flatten` before it took.
+    #[test]
+    fn a_set_after_an_at_writes_the_whole_list() {
+        assert_eq!(
+            set_applied(
+                "flatten items\n\
+                 at $\n\
+                 filter order_id == 10242\n\
+                 set many:true {items = 1}"
+            ),
+            ORDERS.replace("[{\"sku\": \"lamp\", \"qty\": 2}]", "1"),
+        );
+    }
+
+    /// Each `flatten` of a list of lists goes one list further in, and one that finds no
+    /// list changes nothing.
     #[test]
     fn a_set_after_two_flattens_writes_the_one_value() {
         const NESTED: &str = r#"[{"m": [[1, 2], [3]]}]"#;
@@ -6459,12 +6588,17 @@ mod tests {
                 json_applied(NESTED, "flatten m\nfilter m[0] == 3\nset {m = 0}"),
                 json_applied(NESTED, "flatten m\nflatten m\nfilter m == 2\nset {m = 0}"),
                 json_applied(
+                    NESTED,
+                    "flatten m\nflatten m\nflatten m\nfilter m == 2\nset {m = 0}",
+                ),
+                json_applied(
                     r#"[{"m": [[{"x": 1, "y": 2}], [{"x": 3, "y": 4}]]}]"#,
                     "flatten m\nflatten m\nselect !{m.x}\nfilter m.y == 4\nset {m.x = 0}",
                 ),
             ],
             [
                 r#"[{"m": [[1, 2], 0]}]"#,
+                r#"[{"m": [[1, 0], [3]]}]"#,
                 r#"[{"m": [[1, 0], [3]]}]"#,
                 r#"[{"m": [[{"x": 1, "y": 2}], [{"x": 0, "y": 4}]]}]"#,
             ],

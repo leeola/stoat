@@ -320,6 +320,7 @@ fn unmet_reason(plan: &Plan, record: &NodeRef) -> Option<String> {
         origin: Some(record.clone()),
         depth: None,
         parent: None,
+        elements: Vec::new(),
         matches: Vec::new(),
     };
     Some(match eval::eval(left, &row, &mut Notes::default()) {
@@ -1398,6 +1399,7 @@ mod tests {
                 origin: doc.record(at),
                 depth: None,
                 parent: None,
+                elements: Vec::new(),
                 matches: Vec::new(),
             })
             .collect()
@@ -1869,6 +1871,7 @@ mod tests {
             origin: None,
             depth: None,
             parent: None,
+            elements: Vec::new(),
             matches: Vec::new(),
         });
         let foreign = rows(&read(ORDERS_JSON), &[1]);
@@ -1938,6 +1941,7 @@ mod tests {
                 origin: Some(item),
                 depth: None,
                 parent: None,
+                elements: Vec::new(),
                 matches: Vec::new(),
             })
             .collect();

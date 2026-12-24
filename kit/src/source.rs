@@ -22,6 +22,11 @@ pub const TICK_RECORDS: u64 = 1024;
 /// `parent` is the record that the last `at` or `flatten` read to make the row,
 /// which `@parent` answers. A row that no such step made has none.
 ///
+/// `elements` holds the elements of a file that `flatten` steps put in the place
+/// of their lists, in the order of the steps. A step that keeps `origin` keeps
+/// them, also one that hides them from `value`, so a mutation writes the element
+/// of the row and not the whole list.
+///
 /// `matches` holds the file values that made each filter true for the row, in
 /// the order of the filters, when [`RunOptions::matches`] asks for them. A
 /// filter that no file value made true adds nothing. A row that `flatten` makes
@@ -35,6 +40,7 @@ pub struct Row {
     pub origin: Option<NodeRef>,
     pub depth: Option<u32>,
     pub parent: Option<Value>,
+    pub elements: Vec<Element>,
     pub matches: Vec<Match>,
 }
 
@@ -46,6 +52,7 @@ impl Row {
             origin: Some(record),
             depth: None,
             parent: None,
+            elements: Vec::new(),
             matches: Vec::new(),
         }
     }
@@ -58,8 +65,12 @@ impl Row {
             origin,
             depth,
             parent,
+            mut elements,
             mut matches,
         } = self;
+        for element in &mut elements {
+            element.node = whole.node(&element.node);
+        }
         for hit in matches.iter_mut().flat_map(|found| &mut found.hits) {
             hit.node = whole.node(&hit.node);
         }
@@ -69,9 +80,22 @@ impl Row {
             origin: origin.map(|origin| whole.node(&origin)),
             depth,
             parent: parent.map(|parent| parent.moved_to(whole)),
+            elements,
             matches,
         }
     }
+}
+
+/// An element that a `flatten` took from a list of a file.
+///
+/// The node alone does not tell which field of the row gave the element. A
+/// `derive` can copy a list under another name, and the copy holds the very nodes
+/// of the list, which stays whole beside it.
+#[derive(Clone, Debug)]
+pub struct Element {
+    /// The keys from the row's value down to the list, as the `flatten` read them.
+    pub path: Arc<[Arc<str>]>,
+    pub node: NodeRef,
 }
 
 /// What a relation's stream yields.
@@ -405,7 +429,7 @@ fn ticking(
 #[cfg(test)]
 mod tests {
     use super::{
-        Catalog, DocRelation, EmptyCatalog, Relation, Row, Scanned, SourceName,
+        Catalog, DocRelation, Element, EmptyCatalog, Relation, Row, Scanned, SourceName,
         stream::{StreamFormat, StreamRelation},
     };
     use crate::{
@@ -511,12 +535,20 @@ mod tests {
     fn a_streamed_row_moves_onto_the_whole_document() {
         let text = Arc::from("{\"a\": [1, 2]}\n{\"a\": [3]}\n");
         let (rows, doc) = streamed(&text, Dialect::Ndjson);
+        let path: Arc<[Arc<str>]> = Arc::from([Arc::from("a")]);
         let derived = rows.into_iter().map(|row| {
-            let list = row.value.field("a").expect("a list");
+            let list = row.value.field("a").expect("a list").children();
+            let nodes = list.iter().filter_map(Value::origin).cloned();
+            let elements = nodes.map(|node| Element {
+                path: Arc::clone(&path),
+                node,
+            });
+
             let mut fields = row.value.entries();
-            fields.push((Arc::from("b"), Value::List(list.children().into())));
+            fields.push((Arc::from("b"), Value::List(list.clone().into())));
             Row {
                 value: Value::Record(Arc::new(Record::new(fields))),
+                elements: elements.collect(),
                 ..row
             }
         });
@@ -524,15 +556,21 @@ mod tests {
         let moved = source::moved_to(derived.collect(), &text, &doc);
         let whole = |node: &NodeRef| Arc::ptr_eq(node.doc(), &doc);
         let origins = moved.iter().flat_map(|row| &row.origin);
-        let elements = moved
+        let items = moved
             .iter()
             .flat_map(|row| row.value.field("b").expect("a list").children());
+        let elements = moved.iter().flat_map(|row| &row.elements);
         assert_eq!(
             (
                 origins.map(|node| (whole(node), node.span())).collect(),
-                elements.map(|item| item.origin().map(whole)).collect(),
+                items.map(|item| item.origin().map(whole)).collect(),
+                elements.map(|element| whole(&element.node)).collect(),
             ),
-            (vec![(true, 0..13), (true, 14..24)], vec![Some(true); 3]),
+            (
+                vec![(true, 0..13), (true, 14..24)],
+                vec![Some(true); 3],
+                vec![true; 3],
+            ),
         );
     }
 

@@ -230,9 +230,9 @@ pub enum Op {
     /// Drops the field each key path reaches and keeps the rest of the record.
     Exclude(Vec<Vec<Arc<str>>>),
     Derive(Vec<Field>),
-    /// Makes one record per element of the list at the path, each with its
-    /// element in the list's place.
-    Flatten(PathExpr),
+    /// Makes one record per element of the list that the key path reaches, each
+    /// with its element in the list's place.
+    Flatten(Arc<[Arc<str>]>),
     /// Runs `steps` over each group of records that agree on `keys`, each
     /// record they give led by its group's keys.
     Group {
@@ -410,9 +410,6 @@ pub struct SetField {
     /// The keys from the record down to the field, empty for `this`, the
     /// record itself.
     pub path: Vec<Arc<str>>,
-    /// The name of the join's left side, under which the row holds that record, or
-    /// `None` when no join came before.
-    pub side: Option<Arc<str>>,
     /// The path as the query writes it.
     pub text: Arc<str>,
     /// The value, which reads the record as the steps before the `set` left
@@ -1095,20 +1092,16 @@ impl Lowerer<'_> {
     fn flatten(&mut self, path: &ast::Path) -> Op {
         let lowered = self.path(path);
         self.refuse_sides("flatten", &lowered, path.span);
-        let fields = lowered.root != Root::Document
-            && !lowered.segments.is_empty()
-            && lowered
-                .segments
-                .iter()
-                .all(|seg| !seg.descent && matches!(seg.kind, SegKind::Field(_)));
-        if !fields {
+        let keys =
+            plain_keys(&lowered).filter(|keys| lowered.root != Root::Document && !keys.is_empty());
+        if keys.is_none() {
             self.error(
                 Code::Arg,
                 path.span,
                 "`flatten` takes a path of fields, such as `items` or `order.items`",
             );
         }
-        Op::Flatten(lowered)
+        Op::Flatten(keys.unwrap_or_default().into())
     }
 
     /// Reports a path of `keyword`, such as `at`, that reads a join's sides
@@ -1272,8 +1265,7 @@ impl Lowerer<'_> {
     /// keys, such as one that reads through `@parent`.
     ///
     /// After a join a field's path starts at a side's name. The left side is
-    /// the record the row came from, so its name is the field's side and no key
-    /// of the path.
+    /// the record the row came from, so its name is no key of the path.
     fn set(&mut self, items: &[Item], options: &[Opt], span: Span) -> Op {
         let MutationOptions { many, expect } = self.mutation_options("set", options, span);
 
@@ -1312,17 +1304,12 @@ impl Lowerer<'_> {
                 );
                 continue;
             };
-            let left = self.sides.as_ref().map(|(left, _)| left);
-            let side = left.filter(|&left| path.first() == Some(left)).cloned();
-            if side.is_some() {
+            if let Some((left, _)) = &self.sides
+                && path.first() == Some(left)
+            {
                 path.remove(0);
             }
-            fields.push(SetField {
-                path,
-                side,
-                text,
-                expr,
-            });
+            fields.push(SetField { path, text, expr });
         }
         Op::Set {
             fields,

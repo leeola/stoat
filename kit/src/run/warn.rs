@@ -201,7 +201,7 @@ fn joined(left: &Arc<str>, whole: &Whole) -> Whole {
 /// inside a `group` left out.
 fn op_descends(op: &Op, whole: &Whole) -> bool {
     match op {
-        Op::At { path, .. } | Op::Flatten(path) => path_descends(path, whole),
+        Op::At { path, .. } => path_descends(path, whole),
         Op::Filter(clauses) => clauses.iter().any(|clause| descends(&clause.expr, whole)),
         Op::Sort(keys) => keys.iter().any(|key| descends(&key.expr, whole)),
         Op::Select(fields)
@@ -216,7 +216,11 @@ fn op_descends(op: &Op, whole: &Whole) -> bool {
                 .any(|(left, right)| descends(left, whole) || descends(right, whole)),
             JoinCond::Expr(cond) => descends(cond, &joined(left, whole)),
         },
-        Op::Take { .. } | Op::Exclude(_) | Op::Into { .. } | Op::Unsupported(_) => false,
+        Op::Take { .. }
+        | Op::Exclude(_)
+        | Op::Flatten(_)
+        | Op::Into { .. }
+        | Op::Unsupported(_) => false,
     }
 }
 

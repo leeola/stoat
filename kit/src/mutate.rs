@@ -13,7 +13,7 @@ use crate::{
     eval::{self, Notes},
     plan::SetField,
     shape,
-    source::Row,
+    source::{Element, Row},
     span::Span,
     style,
     value::{Kind, Record, Scalar, Value},
@@ -364,9 +364,7 @@ fn spell_like(value: &Value, like: &Like<'_>, format: Format, bracketed: bool) -
 /// already, unless the step changes the value at the anchor.
 ///
 /// After a `flatten`, a path through the list it took writes into the row's own
-/// element, and a path beside that list into the record the rows share. The path
-/// ends at the list itself for a row that a later step, such as a `select`, left
-/// with nothing of its element.
+/// element, and a path beside that list into the record the rows share.
 ///
 /// Writes of the same text to one value merge into one, so the rows a `flatten`
 /// makes of one record can write that record's fields. Two different texts for
@@ -1162,19 +1160,10 @@ fn reach(origin: &NodeRef, row: &Row, field: &SetField) -> Result<NodeRef, (Node
             return Err((held(&node, Kind::Record).unwrap_or(node), index));
         };
         node = child;
-        if node.kind() != Kind::List {
-            continue;
-        }
 
-        // FIXME: After a `flatten`, a `set` of the list writes over all its elements when a
-        // later step hid the row's own
         let (above, below) = field.path.split_at(index + 1);
-        let mut keys = field.side.iter().chain(above);
-        let Some(shown) = keys.try_fold(row.value.clone(), |value, key| value.field(key)) else {
-            continue;
-        };
         while node.kind() == Kind::List
-            && let Some(element) = flattened(&node, &shown, below)
+            && let Some(element) = flattened(&node, above, below, &row.elements)
         {
             node = element;
         }
@@ -1182,33 +1171,34 @@ fn reach(origin: &NodeRef, row: &Row, field: &SetField) -> Result<NodeRef, (Node
     Ok(node)
 }
 
-/// The element of `list` that a row holds as `shown` in the list's place, or `None` when
-/// no part of `shown` came from inside `list`.
+/// The element of `list` that a row holds in the list's place, or `None` when no
+/// `flatten` took one. It is one of the row's `elements` or has one inside. The keys
+/// `above` lead to `list`, and `below` go on to the field to write.
 ///
-/// A step after a `flatten` can rebuild the element as a record that has no node, whose
-/// fields still have theirs. The value at `path`, the one to write, tells the element
-/// before any other field does, since two fields can come from different elements. A
-/// `select` of both gives a list of each, and a `flatten` of the two lists pairs all
-/// their values.
+/// A row can hold fields of two elements, since a `select` of two fields over a list
+/// gives a list of each, and a `flatten` of both pairs all their values. The element
+/// whose path shares the most keys with the written path counts, since it has the field
+/// to write. For a field beside both, the one taken first counts.
 ///
-/// A computed list tells no element, since a path that reads a field of each element
-/// gives one with no `flatten`.
-fn flattened(list: &NodeRef, shown: &Value, path: &[Arc<str>]) -> Option<NodeRef> {
-    if let Value::Node(node) = shown {
-        return iter::successors(Some(node.clone()), NodeRef::parent)
-            .find(|node| node.parent().as_ref() == Some(list));
-    }
-    if shown.kind() == Kind::List {
-        return None;
-    }
-
-    let written = path
-        .split_first()
-        .and_then(|(key, path)| flattened(list, &shown.field(key)?, path));
-    written.or_else(|| {
-        let parts = shown.children();
-        parts.iter().find_map(|part| flattened(list, part, &[]))
-    })
+/// An element that other keys led to tells nothing of `list`, though it can stand inside
+/// it. A `derive` can copy the list under another name, and the copy has its elements.
+fn flattened(
+    list: &NodeRef,
+    above: &[Arc<str>],
+    below: &[Arc<str>],
+    elements: &[Element],
+) -> Option<NodeRef> {
+    elements
+        .iter()
+        .filter_map(|element| {
+            let rest = element.path.strip_prefix(above)?;
+            let shared = iter::zip(rest, below).take_while(|(a, b)| a == b).count();
+            let node = iter::successors(Some(element.node.clone()), NodeRef::parent)
+                .find(|node| node.parent().as_ref() == Some(list))?;
+            Some((shared, node))
+        })
+        .min_by_key(|(shared, _)| Reverse(*shared))
+        .map(|(_, node)| node)
 }
 
 /// The value of `kind` that `node` is or holds under its tags.
