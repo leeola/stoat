@@ -2474,6 +2474,26 @@ x: 1
         );
     }
 
+    /// A YAML loader can read a bare `no` or `null` as a bool or a null, also as a
+    /// key, so a new key of such a name takes quotes where the one before it has none.
+    #[test]
+    fn a_key_that_reads_as_a_bool_takes_quotes() {
+        assert_eq!(
+            ["a: 1\n", "{z: 0, a: 1}\n"]
+                .map(|text| set_over(text, "set {no = 6, nope = 7, `Null` = 8}")),
+            [
+                "a: 1\n\"no\": 6\nnope: 7\n\"Null\": 8\n",
+                "{z: 0, a: 1, \"no\": 6, nope: 7, \"Null\": 8}\n",
+            ],
+        );
+
+        let words = ["true", "FALSE", "Yes", "oN", "off"];
+        assert_eq!(
+            words.map(|word| set_over("a: 1\n", &format!("set {{`{word}` = 6}}"))),
+            words.map(|word| format!("a: 1\n\"{word}\": 6\n")),
+        );
+    }
+
     /// A key added on a line of its own leaves the comment of the entry before it
     /// on that entry's line. One added to a line the entries share goes in before
     /// the comment, which would swallow it.

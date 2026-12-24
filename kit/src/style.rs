@@ -252,8 +252,9 @@ fn line_before(node: &NodeRef) -> &str {
 /// behind the new ones.
 ///
 /// A new key takes the quotes of the last key, or double quotes when the last
-/// key is bare and the new one is no plain name. One that overrides an entry of
-/// a YAML merge key takes the text that the key has at the anchor.
+/// key is bare and the new one is no plain name. In YAML a name such as `no` takes
+/// those too, since a loader can read it as a bool without them. A key that
+/// overrides an entry of a YAML merge key takes the text that it has at the anchor.
 ///
 /// A RON struct takes a new key as the name of a field, with an `r#` where RON asks
 /// for one. The keys of a RON map are values of one type, so after a key that is no
@@ -819,7 +820,8 @@ fn opening_blank(text: &str) -> &str {
 /// before it.
 ///
 /// A bare neighbor leaves `name` bare only when it is a plain name, which
-/// every dialect that takes bare keys reads as one.
+/// every dialect that takes bare keys reads as one. In a YAML file a name that
+/// [`is_yaml_word`] holds for takes double quotes there.
 ///
 /// Between single quotes YAML spells a quote as two and reads a `\` as it
 /// stands. A name with a line break needs an escape, so in a YAML file it takes
@@ -827,15 +829,28 @@ fn opening_blank(text: &str) -> &str {
 fn spell(neighbor: &str, name: &str, format: Format) -> String {
     let mut key = String::with_capacity(name.len() + 2);
     let quote = neighbor.chars().next().filter(|c| matches!(c, '"' | '\''));
+    let bare = shape::is_plain(name) && !(format == Format::Yaml && is_yaml_word(name));
     let _ = match quote {
         Some('\'') if format != Format::Yaml => json::write_quoted(&mut key, name, '\''),
         Some('\'') if !name.contains(char::is_control) => {
             write!(key, "'{}'", name.replace('\'', "''"))
         },
-        None if shape::is_plain(name) => key.write_str(name),
+        None if bare => key.write_str(name),
         _ => json::write_string(&mut key, name),
     };
     key
+}
+
+/// Whether a YAML loader can read `name` without quotes as a null or a bool, also
+/// where it is a key.
+///
+/// YAML 1.1, which many loaders follow, counts `yes`, `no`, `on` and `off` as bools,
+/// and some loaders take each word in any mix of case. It counts `y` and `n` too,
+/// which most loaders read as text, so those are left out.
+fn is_yaml_word(name: &str) -> bool {
+    ["null", "true", "false", "yes", "no", "on", "off"]
+        .iter()
+        .any(|word| name.eq_ignore_ascii_case(word))
 }
 
 /// `blank`, the blanks and tabs between the key `key` and its colon, for the
@@ -1272,12 +1287,12 @@ mod tests {
         assert_eq!(
             [
                 inserted("{ 'a': 1 }", &[("it's", "2")]),
-                inserted("{ a: 1 }", &[("b", "2"), ("two words", "3")]),
+                inserted("{ a: 1 }", &[("b", "2"), ("null", "3"), ("two words", "4")]),
                 inserted("{ \"a\": 1 }", &[("say \"hi\"", "2")]),
             ],
             [
                 r#"{ 'a': 1, 'it\'s': 2 }"#,
-                r#"{ a: 1, b: 2, "two words": 3 }"#,
+                r#"{ a: 1, b: 2, null: 3, "two words": 4 }"#,
                 r#"{ "a": 1, "say \"hi\"": 2 }"#,
             ]
         );
