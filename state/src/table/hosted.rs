@@ -1582,6 +1582,25 @@ mod tests {
         );
     }
 
+    /// An entry on the line below a merge key shows without it, since the entries
+    /// that the key brings in stand on the key's own line.
+    #[test]
+    fn an_entry_below_a_merge_key_shows_alone() {
+        let doc = read_yaml(
+            "x: &x {p: {n: 1}}\njobs: {\n  <<: *x, # one\n  b: {n: 2}, # two\n  c: {n: 3}\n}\n",
+        );
+        let (rows, _) = ran(&doc, "at jobs | filter n == 2");
+
+        assert_eq!(
+            lines(&doc, &rows, 200),
+            (
+                vec![(4, 4)],
+                vec![None],
+                hidden("2 hidden \u{b7} lines 5\u{2013}6 \u{b7} not matching"),
+            ),
+        );
+    }
+
     /// A bracket line that holds a record shows no brackets, so the lines
     /// before the first shown record get no label. The record on it shows that
     /// line, bracket and all, since a bracket is no record.

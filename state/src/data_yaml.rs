@@ -2538,6 +2538,23 @@ x: 1
         assert_eq!(&text[chunk], "<<: *x, # a");
     }
 
+    /// The comments around a merge key are about the key, so an entry that it brings
+    /// in has none of them.
+    #[test]
+    fn a_merged_entry_has_an_empty_chunk() {
+        let text = "x: &x {p: 1}\nm:\n  # above\n  <<: *x # beside\n";
+        let entry = child(&child(&doc(text).root(), "m"), "p");
+        let at = text.find(" # beside").expect("the end of the alias");
+        assert_eq!(
+            [
+                entry.leading_trivia(),
+                entry.trailing_trivia(),
+                entry.chunk_span(),
+            ],
+            [at..at, at..at, at..at],
+        );
+    }
+
     /// A key added on a line of its own leaves the comment of the entry before it
     /// on that entry's line. One added to a line the entries share goes in before
     /// the comment, which would swallow it.
@@ -2575,6 +2592,68 @@ x: 1
 
         assert_eq!(left, "m:\n  k: [1  # one\n    ]\n");
         assert_eq!(doc(&left).problems(), [], "{left:?} should read");
+    }
+
+    /// The two entries that the merge key brings in stand behind it among the
+    /// entries of the mapping and have no text there. So a delete takes neither, and
+    /// one of an entry beside them takes its own text alone.
+    #[test]
+    fn a_delete_beside_a_merge_key_leaves_the_other_entries() {
+        let cases: [(&str, &[Option<&str>]); 3] = [
+            (
+                "{\n  <<: *x, # a\n  b: 2, # b\n  a: 3 # c\n}",
+                &[
+                    Some("{\n  b: 2, # b\n  a: 3 # c\n}"),
+                    None,
+                    None,
+                    Some("{\n  <<: *x, # a\n  a: 3 # c\n}"),
+                    Some("{\n  <<: *x, # a\n  b: 2  # b\n}"),
+                ],
+            ),
+            (
+                "{<<: *x, # a\n    b: 2}",
+                &[Some("{b: 2}"), None, None, Some("{<<: *x  # a\n    }")],
+            ),
+            (
+                "{\n  # on b\n  b: *x, # b\n  # on x\n  <<: *x # a\n}",
+                &[
+                    Some("{\n  # on x\n  <<: *x # a\n}"),
+                    Some("{\n  # on b\n  b: *x  # b\n}"),
+                    None,
+                    None,
+                ],
+            ),
+        ];
+        let file = |mapping: &str| format!("x: &x {{p: 1, q: 2}}\nm: {mapping}\n");
+        let deletes = |mapping: &str| -> Vec<Option<String>> {
+            let text = file(mapping);
+            child(&doc(&text).root(), "m")
+                .children()
+                .iter()
+                .map(|entry| Some(applied(&text, &style::delete_entry(entry)?)))
+                .collect()
+        };
+
+        assert_eq!(
+            cases.map(|(mapping, _)| deletes(mapping)),
+            cases.map(|(_, left)| left.iter().map(|left| left.map(file)).collect::<Vec<_>>()),
+        );
+    }
+
+    /// An alias reads the last anchor of its name above it, so an entry of a YAML
+    /// file that moves past another can read another value or none.
+    #[test]
+    fn a_sort_leaves_the_order_of_a_yaml_file() {
+        let edits = [
+            "x: &x {p: 1}\nm: {<<: *x, b: 2, a: 3}\n",
+            "{b: &x {p: 1}, a: *x}\n",
+            "[&x b, *x, a]\n",
+        ]
+        .map(|text| {
+            let root = doc(text).root();
+            [style::sort_keys(&root), style::sort_values(&root)].concat()
+        });
+        assert_eq!(edits, [const { Vec::new() }; 3]);
     }
 
     /// A new key takes the blank space around the colon of the key before it and

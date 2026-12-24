@@ -617,18 +617,19 @@ fn comma_after(last: &NodeRef) -> &'static str {
 /// records, it takes its own chunk.
 ///
 /// The edits are in text order and do not overlap. Answers `None` for the
-/// root, which no container holds.
+/// root, which no container holds, and for an entry that a YAML merge key brings
+/// in, whose text stands at the anchor.
 ///
 /// See also:
 /// - [`NodeRef::chunk_span`] for the comments that travel with an entry.
 pub fn delete_entry(node: &NodeRef) -> Option<Vec<TextEdit>> {
-    let parent = node.parent()?;
+    let parent = node.parent().filter(|_| node.form() != Form::Merged)?;
     let chunk = node.chunk_span();
-    if let Some(next) = node.next_sibling() {
+    if let Some(next) = node.next_written() {
         return Some(vec![removal(chunk.start..next.chunk_span().start)]);
     }
 
-    let Some(previous) = node.previous_sibling() else {
+    let Some(previous) = node.previous_written() else {
         let range = match (parent.open_bracket(), parent.close_bracket()) {
             (Some(open), Some(close)) => open.end..close.start,
             _ => chunk,
@@ -670,7 +671,8 @@ pub fn delete_entry(node: &NodeRef) -> Option<Vec<TextEdit>> {
 ///
 /// A list keeps the order of its elements. So does a container the text
 /// opens with no bracket, such as a table's row, which must stay under its
-/// header, or a YAML block mapping, whose entries take no commas.
+/// header. A YAML file keeps the order of every container, since an alias reads
+/// the last anchor of its name above it.
 ///
 /// The edits are in text order and do not overlap. A node already in order
 /// gives none, and so does a scalar.
@@ -705,7 +707,8 @@ pub fn sorted_keys(node: &NodeRef) -> Reorder {
 /// [`sort_keys`]. The insides of the elements stay as they are.
 ///
 /// A node that is no list gives no edits, and neither does a list the text
-/// opens with no bracket, such as an NDJSON file's records.
+/// opens with no bracket, such as an NDJSON file's records, or a list of a YAML
+/// file, where an alias has to stay below its anchor.
 ///
 /// See also:
 /// - [`Value::sort_cmp`] for the order.
@@ -925,8 +928,12 @@ fn removal(range: Range<usize>) -> TextEdit {
 /// in and its comma fixed for the slot.
 ///
 /// A container the text opens with no bracket keeps its order. A table's
-/// row must stay under its header, and the entries of an NDJSON file or a
-/// YAML block take no commas.
+/// row must stay under its header, and the entries of an NDJSON file take no
+/// commas.
+///
+/// Every container of a YAML file keeps its order too. An alias reads the last
+/// anchor of its name above it, so an entry that moves past another can read
+/// another value or none.
 fn reorder(
     node: &NodeRef,
     deep: bool,
@@ -948,7 +955,7 @@ fn reorder(
         .collect();
 
     let mut sorted: Vec<usize> = (0..children.len()).collect();
-    if node.open_bracket().is_some() {
+    if node.open_bracket().is_some() && node.doc().format() != Format::Yaml {
         sorted.sort_by(|&a, &b| order(&children[a], &children[b]));
     }
     if sorted.is_sorted() {

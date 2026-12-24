@@ -1413,9 +1413,16 @@ impl NodeRef {
     /// comments right above it. The trivia starts at the start of the text for
     /// the root, and where no token stands above those comments, as for the
     /// first record of an NDJSON file.
+    ///
+    /// An entry that a YAML merge key brings in has no text in the container, so it
+    /// has the empty range at the merge key's alias.
     pub fn leading_trivia(&self) -> Range<usize> {
         let end = self.entry_span().start;
-        let start = match (self.previous_sibling(), self.parent()) {
+        if self.form() == Form::Merged {
+            return end..end;
+        }
+
+        let start = match (self.previous_written(), self.parent()) {
             (Some(previous), _) => previous.trailing_trivia().end,
             (None, Some(parent)) => parent
                 .open_bracket()
@@ -1469,15 +1476,21 @@ impl NodeRef {
     /// block whose entries are all commented out. A comment in the entries' own
     /// column is about what comes after it.
     ///
-    /// An entry with no such comment has the empty range at its end.
+    /// An entry with no such comment has the empty range at its end. So does an
+    /// entry that a YAML merge key brings in, since a comment beside the merge key is
+    /// about the key.
     pub fn trailing_trivia(&self) -> Range<usize> {
+        let start = self.entry_span().end;
+        if self.form() == Form::Merged {
+            return start..start;
+        }
+
         let doc = &self.doc;
         let breaks = doc.format.line_breaks();
         // A column costs the length of its line, which is the whole text of a
         // minified file, so only an entry with a comment below asks for its own.
         let column = LazyCell::new(|| self.entry_column());
 
-        let start = self.entry_span().end;
         let (mut line, mut end) = (start, start);
         for comment in doc.comments_from(start) {
             if doc.text[line..comment.start].contains(breaks) {
@@ -1524,9 +1537,22 @@ impl NodeRef {
         }
 
         let own = doc.column_at(self.entry_span().start);
-        iter::successors(self.next_sibling(), NodeRef::next_sibling)
-            .find(|next| next.form() != Form::Merged)
+        self.next_written()
             .map_or(own, |next| own.max(doc.column_at(next.entry_span().start)))
+    }
+
+    /// The entry before the node in the text of its container, past the ones that a
+    /// YAML merge key brings in, which have no text there.
+    pub(crate) fn previous_written(&self) -> Option<NodeRef> {
+        iter::successors(self.previous_sibling(), NodeRef::previous_sibling)
+            .find(|entry| entry.form() != Form::Merged)
+    }
+
+    /// The entry after the node in the text of its container, past the ones that a
+    /// YAML merge key brings in, which have no text there.
+    pub(crate) fn next_written(&self) -> Option<NodeRef> {
+        iter::successors(self.next_sibling(), NodeRef::next_sibling)
+            .find(|entry| entry.form() != Form::Merged)
     }
 
     /// The bytes that move with the node's entry when an edit moves it.
@@ -1535,6 +1561,8 @@ impl NodeRef {
     /// or from the entry's start, through its trailing trivia. So a comment above
     /// the entry travels with it, and so does one after it on its line with the
     /// deeper lines that it goes on over.
+    ///
+    /// The chunk of an entry that a YAML merge key brings in is empty.
     pub fn chunk_span(&self) -> Range<usize> {
         let leading = self.leading_trivia();
         let start = self
