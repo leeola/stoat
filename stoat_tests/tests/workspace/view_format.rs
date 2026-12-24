@@ -445,6 +445,75 @@ fn blanks_typed_ahead_of_a_folded_container_leave_its_chip_on_the_row() {
     );
 }
 
+/// A blank typed right behind a folded container's bracket moves the fold off the
+/// bracket. The row's arrow still says folded, and the fold key and a press on the
+/// arrow open the container.
+#[test]
+fn a_folded_container_opens_behind_a_typed_blank() {
+    let opens = [
+        |h: &mut TestHarness| h.type_keys("z a"),
+        |h: &mut TestHarness| press_arrow(h, 3),
+    ];
+    let opened = opens.map(|open| {
+        let mut h = open_in_cells("order.json", LINKS);
+        h.type_keys("space T v");
+        h.settle();
+        place_cursor(&mut h, LINKS.find(":{").expect("in the text") + 1);
+        h.type_keys("z a a space Escape");
+        h.settle();
+        h.advance_clock(table::TABLE_RUN_DEBOUNCE);
+
+        let folded = arrows(&mut h);
+        open(&mut h);
+        h.settle();
+        [folded, arrows(&mut h)]
+    });
+
+    let arrows = [[(1, OPEN), (3, FOLDED)], [(1, OPEN), (3, OPEN)]];
+    assert_eq!(opened, [arrows; 2]);
+}
+
+/// `z a` with the cursor on a chip opens the chip's fold, also where a typed entry
+/// stands between the chip and the container's bracket.
+#[test]
+fn z_a_on_a_chip_opens_it_behind_a_typed_entry() {
+    let (mut h, _) = open("order.json", LINKS);
+    h.type_keys("space T v");
+    h.settle();
+    place_cursor(&mut h, LINKS.find(":{").expect("in the text") + 1);
+    h.type_keys("z a a \" x \" : 1 , Escape l");
+    h.settle();
+    h.advance_clock(table::TABLE_RUN_DEBOUNCE);
+    let folded = rows(&mut h);
+    h.type_keys("z a");
+    h.settle();
+
+    let drawn = |links: &[(&str, &str)]| {
+        let head = [
+            row("1:1", "{   object \u{b7} 2 keys"),
+            row("1:2", &guided("  \"order_id\": 10245,")),
+            row("1:19", &guided("  \"links\": {   3 keys")),
+        ];
+        let links = links.iter().map(|(label, text)| row(label, &guided(text)));
+        head.into_iter()
+            .chain(links)
+            .chain([row("3:30", "}")])
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        [folded, rows(&mut h)],
+        [
+            drawn(&[("1:28", "    \"x\": 1, 2 keys }   edited: added")]),
+            drawn(&[
+                ("1:28", "    \"x\": 1,   edited: added"),
+                ("2:1", "    \"self\": \"/v1/orders/10245\","),
+                ("3:1", "    \"pay\": \"/v1/orders/10245/pay\""),
+                ("3:29", "  }"),
+            ]),
+        ],
+    );
+}
+
 /// Each row that opens a container the layout breaks holds an open arrow,
 /// and the rows of the two item records the layout keeps inline hold none.
 #[test]

@@ -244,7 +244,8 @@ pub struct CreaseRow {
     pub range: Range<usize>,
     /// What a fold of the crease draws in place of its bytes.
     pub placeholder: FoldPlaceholder,
-    /// Whether no fold that draws a placeholder starts at the crease's start.
+    /// Whether no fold stands for the crease, as
+    /// [`DisplaySnapshot::crease_fold`] finds one.
     pub open: bool,
 }
 
@@ -1907,8 +1908,7 @@ impl DisplaySnapshot {
     /// answers `None` too, as does an offset on a row the snapshot does not
     /// show.
     pub fn hidden_span_at(&self, offset: usize) -> Option<Range<usize>> {
-        let (_, folds) = self.folds_holding(offset)?;
-        folds
+        self.folds_holding(offset)
             .into_iter()
             .find(|fold| fold.placeholder.display_text().is_empty())
             .map(|fold| self.fold_bytes(fold))
@@ -1989,21 +1989,48 @@ impl DisplaySnapshot {
             .collect()
     }
 
-    /// Whether a fold that draws a placeholder starts at real `offset`.
+    /// The real start of the fold that stands for the crease that starts at
+    /// real `start`, or `None` where the crease stands open.
     ///
-    /// A fold that draws nothing in place of its bytes answers false at its
-    /// start, so a caller tells a fold the reader sees from a hidden run that
-    /// begins at the same byte. A value preview answers false too, as
-    /// [`Self::is_line_folded`] counts one as no fold. A crease whose start it
-    /// shares therefore reads as open.
-    pub fn fold_shown_at(&self, offset: usize) -> bool {
-        self.folds_holding(offset).is_some_and(|(at, folds)| {
-            folds.iter().any(|fold| {
-                fold.range.start == at
-                    && !fold.placeholder.is_preview()
-                    && !fold.placeholder.display_text().is_empty()
+    /// That fold starts with the crease or behind blanks at the crease's front,
+    /// since text typed at a fold's start stays outside the fold. A fold that
+    /// starts behind any other text of the crease leaves the crease open.
+    pub fn crease_fold(&self, start: usize) -> Option<usize> {
+        let blanks: usize = self
+            .buffer_snapshot()
+            .rope()
+            .chars_at(start)
+            .take_while(|c| c.is_whitespace())
+            .map(char::len_utf8)
+            .sum();
+        let front = start..=start + blanks;
+
+        [start, start + blanks]
+            .into_iter()
+            .flat_map(|at| self.placeholders_over(at))
+            .find(|at| front.contains(at))
+    }
+
+    /// The real start of the outermost fold that draws its placeholder over
+    /// real `offset`.
+    pub fn placeholder_over(&self, offset: usize) -> Option<usize> {
+        self.placeholders_over(offset).into_iter().min()
+    }
+
+    /// The real start of each fold that draws a placeholder in place of its
+    /// bytes and hides real `offset`.
+    ///
+    /// A fold that draws nothing stays out, so a caller tells a fold the reader
+    /// sees from a hidden run that begins at the same byte. A value preview
+    /// stays out too, as [`Self::is_line_folded`] counts one as no fold.
+    fn placeholders_over(&self, offset: usize) -> Vec<usize> {
+        self.folds_holding(offset)
+            .into_iter()
+            .filter(|fold| {
+                !fold.placeholder.is_preview() && !fold.placeholder.display_text().is_empty()
             })
-        })
+            .map(|fold| self.fold_bytes(fold).start)
+            .collect()
     }
 
     /// Each inline crease that opens on display rows `rows`, in the order of
@@ -2036,7 +2063,7 @@ impl DisplaySnapshot {
                 let bracket = rope.offset_to_point(rope.prev_grapheme_boundary(range.start));
                 CreaseRow {
                     row: self.buffer_to_display(bracket).row,
-                    open: !self.fold_shown_at(range.start),
+                    open: self.crease_fold(range.start).is_none(),
                     placeholder: placeholder.clone(),
                     range,
                 }
@@ -2067,7 +2094,7 @@ impl DisplaySnapshot {
     }
 
     /// The real bytes `fold` hides.
-    fn fold_bytes(&self, fold: &Fold) -> Range<usize> {
+    pub fn fold_bytes(&self, fold: &Fold) -> Range<usize> {
         let rope = self.buffer_snapshot().rope();
         let offset = |point| {
             let point = self.inlay_snapshot().to_buffer_point(point);
@@ -2076,19 +2103,22 @@ impl DisplaySnapshot {
         offset(fold.range.start)..offset(fold.range.end)
     }
 
-    /// The inlay point real `offset` stands at in the layers' text, and the
-    /// folds whose range holds it, or `None` for an offset on a hidden row.
+    /// The folds whose range holds real `offset`, none for an offset on a hidden
+    /// row.
     ///
     /// A fold holds the offsets from its start up to its end, so the one inlay
     /// column at the offset meets exactly the folds that hold it.
-    fn folds_holding(&self, offset: usize) -> Option<(InlayPoint, Vec<&Fold>)> {
+    fn folds_holding(&self, offset: usize) -> Vec<&Fold> {
         let point = self.buffer_snapshot().rope().offset_to_point(offset);
-        let row = self.layer_row(point.row)?;
+        let Some(row) = self.layer_row(point.row) else {
+            return Vec::new();
+        };
+
         let at = self
             .inlay_snapshot()
             .to_inlay_point(Point::new(row, point.column));
         let next = InlayPoint::new(at.row(), at.column() + 1);
-        Some((at, self.fold_snapshot().folds_in_range(at..next)))
+        self.fold_snapshot().folds_in_range(at..next)
     }
 
     /// Display position of real `point`.

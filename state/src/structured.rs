@@ -1705,15 +1705,15 @@ fn tail_fold(snapshot: &DisplaySnapshot, tail: &ListTailFold) -> Option<FoldId> 
 /// Folds each data fold of `editor` again under the label of its range in
 /// `folds`, where that label differs from the one the fold reads.
 ///
-/// A fold's range is the one that starts where the fold starts. The fold is
-/// replaced alone, so the folds inside it and around it stay folded.
+/// A fold's range is the one that starts where the fold starts, or with only
+/// blanks ahead of the fold, as [`DisplaySnapshot::crease_fold`] pairs the two.
+/// The blanks stay outside the fold. The fold is replaced alone, so the folds
+/// inside it and around it stay folded.
 fn relabel(editor: &mut EditorState, folds: &FoldRanges) {
     let (stale, fresh): (Vec<FoldId>, Vec<(Range<Point>, FoldPlaceholder)>) = {
         let snapshot = editor.display_map.snapshot();
-        let whole = snapshot.buffer_snapshot();
+        let buffer = snapshot.buffer_snapshot();
         let fold_snapshot = snapshot.fold_snapshot();
-        let inlays = fold_snapshot.inlay_snapshot();
-        let layer = inlays.buffer_snapshot();
         let everything =
             InlayPoint::default()..fold_snapshot.to_inlay_point(fold_snapshot.max_point());
         fold_snapshot
@@ -1721,17 +1721,20 @@ fn relabel(editor: &mut EditorState, folds: &FoldRanges) {
             .into_iter()
             .filter(|fold| fold.placeholder.type_tag == Some(TypeId::of::<DataFold>()))
             .filter_map(|fold| {
-                let start = layer
-                    .rope()
-                    .point_to_offset(inlays.to_buffer_point(fold.range.start));
+                let start = snapshot.fold_bytes(fold).start;
                 let index = folds
                     .ranges
-                    .binary_search_by_key(&start, |(range, _)| layer.resolve_anchor(&range.start))
-                    .ok()?;
+                    .partition_point(|(range, _)| buffer.resolve_anchor(&range.start) <= start)
+                    .checked_sub(1)?;
                 let (range, label) = &folds.ranges[index];
-                let point = |anchor| whole.rope().offset_to_point(whole.resolve_anchor(anchor));
-                (*label != fold.placeholder.text).then(|| {
-                    let range = point(&range.start)..point(&range.end);
+
+                let rope = buffer.rope();
+                let own = rope
+                    .chunks_in_range(buffer.resolve_anchor(&range.start)..start)
+                    .all(|chunk| chunk.trim().is_empty());
+                (own && *label != fold.placeholder.text).then(|| {
+                    let end = buffer.resolve_anchor(&range.end);
+                    let range = rope.offset_to_point(start)..rope.offset_to_point(end);
                     (fold.id, (range, placeholder(label)))
                 })
             })

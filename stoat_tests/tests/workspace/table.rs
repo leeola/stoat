@@ -1482,6 +1482,44 @@ fn folded_containers_keep_their_chips_where_a_sort_moves_their_records() {
     );
 }
 
+/// An edit inside a folded container gives its fold the container's fresh count, also
+/// where a sort shows the records in another order than the file.
+#[test]
+fn folded_containers_take_their_fresh_counts_where_a_sort_moves_their_records() {
+    let record =
+        |id: u32| format!("  {{\n    \"id\": {id},\n    \"m\": {{\n      \"n\": 1\n    }}\n  }}");
+    let file = format!("[\n{},\n{}\n]\n", record(1), record(2));
+    let (mut h, editor, buffer) = hosted_over("two.json", &file, "sort {-id}");
+    h.advance_clock(table::TABLE_RUN_DEBOUNCE);
+    h.type_keys("Escape g g j j j z a j j j j z a");
+    {
+        let ws = h.stoat.active_workspace();
+        let file = ws.buffers.get(buffer).expect("the file");
+        let mut file = file.write().expect("poisoned");
+        let keys: Vec<usize> = file
+            .rope()
+            .to_string()
+            .match_indices("\"n\"")
+            .map(|(at, _)| at)
+            .collect();
+        for at in keys.into_iter().rev() {
+            file.edit(at..at, "\"new\": 1, ");
+        }
+    }
+    h.settle();
+    h.advance_clock(table::TABLE_RUN_DEBOUNCE);
+    h.settle();
+
+    let labels: Vec<String> = text_rows(&mut h, editor)
+        .into_iter()
+        .filter_map(|(_, text)| {
+            let (_, folded) = text.split_once("\"m\": {")?;
+            Some(folded.split_once('}')?.0.to_string())
+        })
+        .collect();
+    assert_eq!(labels, [" 2 keys "; 2]);
+}
+
 /// An array that closes on its last record's line shows no brackets, so the
 /// row that counts the lines hidden past the last record shown ends the text.
 /// It stands under every row View Format lays that record out on, and `k`
@@ -1637,28 +1675,36 @@ fn a_page_under_view_format_lands_laid_out() {
 /// last row, both as written and on the rows View Format lays it out in.
 #[test]
 fn the_last_record_folds_above_the_row_that_shows_a_page() {
-    let pad = "x".repeat(60);
-    let records: Vec<String> = (0..201)
-        .map(|n| format!("  {{\"n\": {n},\n   \"pad\": \"{pad}\"}}"))
-        .collect();
-    let text = format!("[\n{}]\n", records.join(",\n"));
     let pressed = ["Escape g e", "Escape space T v g e"].map(|keys| {
-        let (mut h, editor, _) = hosted_over("many.json", &text, "filter n >= 0");
+        let (mut h, editor, _) = hosted_over("many.json", &padded_records(201), "filter n >= 0");
         h.resize(160, 30);
         h.advance_clock(table::TABLE_RUN_DEBOUNCE);
         h.type_keys(keys);
         ["k z a", "z a", "g e z a"].map(|keys| {
             h.type_keys(keys);
-            let folds = {
-                let ws = h.stoat.active_workspace_mut();
-                let snapshot = ws.editors[editor].display_map.snapshot();
-                snapshot.fold_spans(|fold| !fold.text.is_empty()).len()
-            };
-            (folds, pages_shown(&mut h, editor))
+            (folds_drawn(&mut h, editor), pages_shown(&mut h, editor))
         })
     });
 
     assert_eq!(pressed, [[(1, (1, 200)), (0, (1, 200)), (0, (2, 201))]; 2]);
+}
+
+/// The fold key on a chip that ends the text opens the chip's fold rather than shows
+/// another page, also where a typed entry stands between the chip and its bracket. The
+/// blank each record opens with keeps the typed quote from stepping over the key's own.
+#[test]
+fn z_a_on_a_chip_that_ends_the_text_shows_no_page() {
+    let text = padded_records(201).replace("{\"n\"", "{ \"n\"");
+    let (mut h, editor, _) = hosted_over("many.json", &text, "filter n >= 0");
+    h.resize(160, 30);
+    h.advance_clock(table::TABLE_RUN_DEBOUNCE);
+    h.type_keys("Escape space T v g e k z a a \" x \" : 1 , Escape l");
+    h.advance_clock(table::TABLE_RUN_DEBOUNCE);
+    let folded = (folds_drawn(&mut h, editor), pages_shown(&mut h, editor));
+    h.type_keys("z a");
+    let opened = (folds_drawn(&mut h, editor), pages_shown(&mut h, editor));
+
+    assert_eq!([folded, opened], [(1, (1, 200)), (0, (1, 200))]);
 }
 
 /// A last line that wraps shows another page from each row it wraps onto.
@@ -3825,6 +3871,16 @@ fn numbered_records(count: usize) -> String {
     format!("[\n{}\n]\n", records.join(",\n"))
 }
 
+/// An array of `count` records of two lines each that closes on its last record's
+/// line. View Format breaks each record into rows.
+fn padded_records(count: usize) -> String {
+    let pad = "x".repeat(60);
+    let records: Vec<String> = (0..count)
+        .map(|n| format!("  {{\"n\": {n},\n   \"pad\": \"{pad}\"}}"))
+        .collect();
+    format!("[\n{}]\n", records.join(",\n"))
+}
+
 /// The three records of [`numbered_records`] under a query that keeps them
 /// all, each in a shown range of its own, once its run has landed and `keys`
 /// are typed from the query's normal mode.
@@ -3924,6 +3980,13 @@ fn hit_notes(h: &TestHarness, editor: EditorId) -> Vec<String> {
         .filter(|note| note.kind == NoteKind::Tested)
         .map(|note| note.text.clone())
         .collect()
+}
+
+/// How many folds that draw a chip `editor` holds.
+fn folds_drawn(h: &mut TestHarness, editor: EditorId) -> usize {
+    let ws = h.stoat.active_workspace_mut();
+    let snapshot = ws.editors[editor].display_map.snapshot();
+    snapshot.fold_spans(|fold| !fold.text.is_empty()).len()
 }
 
 /// How many pages of its query's result `editor`'s text shows, and how many

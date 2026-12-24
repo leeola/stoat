@@ -143,6 +143,27 @@ fn an_edit_inside_a_folded_array_keeps_the_fold_and_updates_its_count() {
     );
 }
 
+/// A blank typed between the bracket and the fold stays in front of the fold
+/// when the fold takes its fresh count.
+#[test]
+fn a_fold_behind_a_typed_blank_takes_its_count_and_leaves_the_blank() {
+    let mut h = open_data("order.json", TAGGED);
+    h.type_keys("j j z a i space Escape");
+    let gift = TAGGED.find("\"gift\"").expect("in the text") + 1;
+    insert(&mut h, gift, "\"new\",\n    ");
+    h.settle();
+    h.advance_clock(TABLE_RUN_DEBOUNCE);
+
+    assert_eq!(
+        shown(&mut h),
+        noted(
+            "{\n  \"tags\": [  3 items ]\n}",
+            &[0, 1],
+            &["object \u{b7} 1 key", "3 items"],
+        ),
+    );
+}
+
 /// An array's fold takes its fresh count alone, so the record folded around
 /// it stays folded, and opening the record shows the array still folded.
 #[test]

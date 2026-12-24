@@ -44,7 +44,8 @@ const PARSING: &str = "parsing";
 /// Under `line:column` numbering a layout draws one line over many rows, so
 /// the fold goes by the cursor's byte rather than its line. The creases whose
 /// bytes, from the bracket before the start through the end, hold the cursor
-/// are the ones it picks among, as [`toggle_among`] picks.
+/// are the ones it picks among, as [`toggle_among`] picks. With the cursor on a
+/// fold's placeholder it opens that fold, as [`fold_opened_at`] finds it.
 pub(super) fn toggle(stoat: &mut Stoat) -> UpdateEffect {
     let scrolloff = stoat.settings.scrolloff.unwrap_or(3);
     let doc = {
@@ -81,7 +82,9 @@ pub(super) fn toggle(stoat: &mut Stoat) -> UpdateEffect {
 
     if snapshot.gutter_numbering() == GutterNumbering::LineColumn {
         let holding = creases_holding(&snapshot, cursor);
-        if !toggle_among(editor, &snapshot, &holding) {
+        if let Some(start) = fold_opened_at(&snapshot, cursor, &holding) {
+            unfold_at(editor, &snapshot, start);
+        } else if !toggle_among(editor, &snapshot, &holding) {
             stoat.set_status(NO_FOLD);
         }
         return UpdateEffect::Redraw;
@@ -199,11 +202,8 @@ fn toggle_among(
     snapshot: &DisplaySnapshot,
     creases: &[(Range<usize>, FoldPlaceholder)],
 ) -> bool {
-    if let Some((folded, _)) = creases
-        .iter()
-        .find(|(range, _)| snapshot.fold_shown_at(range.start))
-    {
-        unfold_at(editor, snapshot, folded.start);
+    if let Some(start) = outermost_fold(snapshot, creases) {
+        unfold_at(editor, snapshot, start);
         return true;
     }
 
@@ -217,6 +217,17 @@ fn toggle_among(
     let range = rope.offset_to_point(innermost.start)..rope.offset_to_point(innermost.end);
     fold_crease(editor, snapshot, range, placeholder.clone());
     true
+}
+
+/// The real start of the fold that stands for the outermost folded crease of
+/// `creases`, which come in the order of their starts.
+fn outermost_fold(
+    snapshot: &DisplaySnapshot,
+    creases: &[(Range<usize>, FoldPlaceholder)],
+) -> Option<usize> {
+    creases
+        .iter()
+        .find_map(|(range, _)| snapshot.crease_fold(range.start))
 }
 
 /// Open the fold of `editor` that starts at real `start`, leaving a fold
@@ -322,10 +333,28 @@ fn opens_fold(snapshot: &DisplaySnapshot, cursor: usize) -> bool {
             let point = snapshot.buffer_snapshot().rope().offset_to_point(cursor);
             snapshot.is_line_folded(point.row)
         },
-        GutterNumbering::LineColumn => creases_holding(snapshot, cursor)
-            .iter()
-            .any(|(range, _)| snapshot.fold_shown_at(range.start)),
+        GutterNumbering::LineColumn => {
+            let holding = creases_holding(snapshot, cursor);
+            fold_opened_at(snapshot, cursor, &holding).is_some()
+        },
     }
+}
+
+/// The real start of the fold that [`toggle`] opens under `line:column`
+/// numbering with the cursor at real offset `cursor`, which the creases of
+/// `holding` hold.
+///
+/// The fold whose placeholder the cursor stands on comes first. An entry typed
+/// between a bracket and its fold parts the two, so no crease answers for that
+/// fold.
+fn fold_opened_at(
+    snapshot: &DisplaySnapshot,
+    cursor: usize,
+    holding: &[(Range<usize>, FoldPlaceholder)],
+) -> Option<usize> {
+    snapshot
+        .placeholder_over(cursor)
+        .or_else(|| outermost_fold(snapshot, holding))
 }
 
 /// The range and placeholder of the crease that starts latest among those whose

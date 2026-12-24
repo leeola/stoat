@@ -2452,14 +2452,12 @@ fn hidden_span_at_answers_only_inside_an_empty_fold() {
 /// A drawn fold answers at its start alone, and an empty fold over the same
 /// bytes answers nowhere.
 #[test]
-fn fold_shown_at_tells_a_drawn_fold_from_an_empty_one_at_the_same_start() {
+fn crease_fold_tells_a_drawn_fold_from_an_empty_one_at_the_same_start() {
     let shown = |placeholder| {
         let mut display_map = create_display_map("a  b");
         display_map.fold_with(vec![(Point::new(0, 1)..Point::new(0, 3), placeholder)]);
         let snapshot = display_map.snapshot();
-        (0..4)
-            .map(|offset| snapshot.fold_shown_at(offset))
-            .collect::<Vec<_>>()
+        [0, 1, 2, 3].map(|offset| snapshot.crease_fold(offset))
     };
 
     assert_eq!(
@@ -2467,7 +2465,38 @@ fn fold_shown_at_tells_a_drawn_fold_from_an_empty_one_at_the_same_start() {
             shown(FoldPlaceholder::default()),
             shown(empty_placeholder())
         ],
-        [[false, true, false, false], [false; 4]],
+        [[None, Some(1), None, None], [None; 4]],
+    );
+}
+
+/// The crease of the outer array starts at byte 1. A fold behind blanks at its
+/// front stands for it, and a fold of the inner array or behind an item does
+/// not, nor does one that hides the outer array's bracket too.
+#[test]
+fn crease_fold_answers_a_fold_behind_blanks_at_the_front_of_a_crease() {
+    let fold_of = |fold: Range<u32>| {
+        let mut display_map = create_display_map("[ [1], 2, 3 ]");
+        display_map.fold(vec![Point::new(0, fold.start)..Point::new(0, fold.end)]);
+        display_map.snapshot().crease_fold(1)
+    };
+
+    assert_eq!(
+        [1..12, 2..12, 3..4, 7..12, 0..12].map(fold_of),
+        [Some(1), Some(2), None, None, None],
+    );
+}
+
+/// A fold inside another draws nothing, so the outer one answers for its bytes too.
+#[test]
+fn placeholder_over_answers_the_outermost_fold_over_an_offset() {
+    let mut display_map = create_display_map("[ [1], 2, 3 ]");
+    let fold = |range: Range<u32>| Point::new(0, range.start)..Point::new(0, range.end);
+    display_map.fold(vec![fold(3..4), fold(1..12)]);
+    let snapshot = display_map.snapshot();
+
+    assert_eq!(
+        [0, 1, 3, 11, 12].map(|offset| snapshot.placeholder_over(offset)),
+        [None, Some(1), Some(1), Some(1), None],
     );
 }
 
@@ -2862,7 +2891,9 @@ fn a_preview_at_a_crease_start_keeps_the_crease() {
 fn a_preview_reads_as_no_fold() {
     let reads = |map: &mut DisplayMap| {
         let snapshot = map.snapshot();
-        let shown: Vec<bool> = (0..3).map(|at| snapshot.fold_shown_at(at)).collect();
+        let shown: Vec<bool> = (0..3)
+            .map(|at| snapshot.crease_fold(at).is_some())
+            .collect();
         let folded: Vec<bool> = (0..2).map(|row| snapshot.is_line_folded(row)).collect();
         (shown, folded)
     };
