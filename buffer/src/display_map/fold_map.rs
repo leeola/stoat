@@ -591,7 +591,13 @@ impl FoldMap {
                     let start_pt = all_points[i * 2];
                     let end_pt = all_points[i * 2 + 1];
                     let start_inlay = inlay_snapshot.to_inlay_point(start_pt);
-                    let end_inlay = inlay_snapshot.to_inlay_point(end_pt);
+                    // A preview stands for its value alone, so an inlay behind the value stays.
+                    // Any other fold takes that inlay in. A folded container then keeps its
+                    // closing bracket on its row where a layout breaks the line in front of it.
+                    let end_inlay = match af.placeholder.is_preview() {
+                        true => inlay_snapshot.inlay_point_cursor().map(end_pt, Bias::Left),
+                        false => inlay_snapshot.to_inlay_point(end_pt),
+                    };
 
                     // The offsets these points were made from, rather than the
                     // round trip back out through inlay space, which lands on the

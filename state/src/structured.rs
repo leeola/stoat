@@ -1829,6 +1829,11 @@ fn install_layout(editor: &mut EditorState, revision: u64, gaps: &[LayoutGap]) -
 /// a container the reader folded keeps its chip on one row. While ranges show,
 /// a gap outside them draws nothing either, nor does one whose bytes reach
 /// from one range into another.
+///
+/// The preview of a value stands for the value alone. The gaps inside the
+/// value draw nothing, nor does a gap whose blanks the preview replaces, as a
+/// key that goes into `{ }` does. The gap that ends where the value starts
+/// draws, so the value keeps its blank or its row.
 fn drawing_gaps<'a>(
     snapshot: &DisplaySnapshot,
     gaps: &'a [LayoutGap],
@@ -1845,7 +1850,11 @@ fn drawing_gaps<'a>(
     // not passed is the earliest-starting fold that could hold it, and a fold
     // nested in another ends before the outer one is passed.
     let mut chips = snapshot
-        .fold_spans(|placeholder| !placeholder.text.is_empty())
+        .fold_spans(|placeholder| !placeholder.text.is_empty() && placeholder.preview.is_none())
+        .into_iter()
+        .peekable();
+    let mut previews = snapshot
+        .fold_spans(|placeholder| placeholder.preview.is_some())
         .into_iter()
         .peekable();
     let ranged = snapshot.shows_ranges();
@@ -1855,7 +1864,9 @@ fn drawing_gaps<'a>(
         .filter_map(|(gap, &[start, hide_start, hide_end])| {
             let hide = hide_start..hide_end;
             while chips.next_if(|chip| chip.end <= start).is_some() {}
-            let folded = chips.peek().is_some_and(|chip| chip.start <= start);
+            while previews.next_if(|value| value.end <= start).is_some() {}
+            let folded = chips.peek().is_some_and(|chip| chip.start <= start)
+                || previews.peek().is_some_and(|value| value.start < hide.end);
             let split = ranged && {
                 let slot = snapshot.shown_slot(start);
                 slot.is_none() || slot != snapshot.shown_slot(hide.end)

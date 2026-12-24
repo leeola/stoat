@@ -1388,6 +1388,58 @@ fn view_format_lays_the_shown_records_out() {
     assert_eq!(texts, FORMATTED_PAID.map(laid));
 }
 
+/// The preview of a `set` changes its values alone on the rows that View Format lays a
+/// one-line file out on. The blanks around a value stay, and so does the row of the
+/// bracket behind the last one. A key that goes into an empty record shows between the
+/// brackets, whose own blank the layout hides. A record that the reader folded keeps its
+/// chip on its key's row beside them, and opens onto its own rows.
+#[test]
+fn a_preview_in_view_format_keeps_the_rows_around_its_values() {
+    let note = "a text that is long enough for View Format to break its record into rows";
+    let file = format!(
+        "{{\"a\":1,\"b\":{{\"c\":1}},\"d\":{{ \"e\": 1, \"f\": 2 }},\"g\":{{ }},\
+         \"m\":{{\"n\":\"{note}\"}},\"z\":3}}"
+    );
+    let query = "set {a = 9, b.c = 8, d.e = 7, d.f = 6, g.k = 5, z = 4}";
+    let (mut h, editor, _) = hosted_over("one.json", &file, query);
+    h.resize(160, 30);
+    h.type_keys("Tab j j j j j j z a");
+    h.advance_clock(table::TABLE_RUN_DEBOUNCE);
+    h.settle();
+    let texts = |h: &mut TestHarness| -> Vec<String> {
+        text_rows(h, editor)
+            .into_iter()
+            .map(|(_, text)| text)
+            .collect()
+    };
+    let folded = texts(&mut h);
+    h.type_keys("z a");
+    h.settle();
+
+    let rows = |record: &[&str]| -> Vec<String> {
+        let before = [
+            "{   adds \"k\": 5",
+            "  \"a\": 9,   was 1",
+            "  \"b\": { \"c\": 8 },   was 1",
+            "  \"d\": { \"e\": 7, \"f\": 6 },   was 1 \u{b7} was 2",
+            "  \"g\": {\"k\": 5},",
+        ];
+        [&before, record, &["  \"z\": 4   was 3", "}"]]
+            .concat()
+            .into_iter()
+            .map(|line| format!(" {}", guided(line)))
+            .collect()
+    };
+    let long = format!("    \"n\": \"{note}\"");
+    assert_eq!(
+        [folded, texts(&mut h)],
+        [
+            rows(&["  \"m\": { 1 key },"]),
+            rows(&["  \"m\": {", &long, "  },"]),
+        ],
+    );
+}
+
 /// An array that closes on its last record's line shows no brackets, so the
 /// row that counts the lines hidden past the last record shown ends the text.
 /// It stands under every row View Format lays that record out on, and `k`

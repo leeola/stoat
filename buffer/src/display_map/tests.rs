@@ -3071,6 +3071,18 @@ fn display_rows(map: &mut DisplayMap) -> Vec<String> {
     snapshot.display_lines(0..snapshot.line_count()).collect()
 }
 
+/// A layout draws blanks and line breaks as inlays at the edges of a value, and they
+/// stay around the text that a preview draws in its place.
+#[test]
+fn a_preview_keeps_the_inlays_at_its_edges() {
+    let mut map = create_display_map("{\"a\":1}");
+    let inlays = vec![hint_at(&map, 5, " "), hint_at(&map, 6, "\n")];
+    map.splice_inlays(Vec::new(), inlays);
+    map.set_value_previews(vec![(5..6, number("9"))]);
+
+    assert_eq!(display_rows(&mut map), ["{\"a\": 9", "}"]);
+}
+
 #[test]
 fn buffer_chars_at_simple() {
     let mut display_map = create_display_map("hello");
