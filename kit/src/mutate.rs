@@ -126,8 +126,24 @@ struct Add {
 
 /// A key a `set` adds to a record.
 struct Entry {
-    key: String,
-    /// The text of the key's value.
+    key: Arc<str>,
+    gain: Gain,
+}
+
+/// What a key that a record gains holds.
+enum Gain {
+    /// The value of a field whose path ends at the key.
+    Value(Added),
+    /// The keys that fields with longer paths give the record at the key, in the
+    /// order the rows reach them.
+    Keys(Vec<Entry>),
+}
+
+/// A value a `set` adds to a file.
+struct Added {
+    value: Value,
+    /// The text that the record's new key would hold with this value alone, which
+    /// another write of the value has to match.
     text: String,
     /// The entry of a YAML merge key that gives the record this value without the
     /// key, or `None` where the record lacks the value.
@@ -135,8 +151,13 @@ struct Entry {
 }
 
 impl Adds {
-    /// Queues `entry` for `parent`, once however often its key comes with one
-    /// text, or answers `false` when the record gains the key with another text.
+    /// Queues `added` as the value that `path` leads to from `parent`, which gains the
+    /// first key of it. A value that comes again with the same text goes in once.
+    ///
+    /// Answers the keys from `parent` to the value that this write and a queued one
+    /// clash over, or `None` when they clash over none. Two writes clash when they give
+    /// one value two texts, and when one gives a value that holds the other's. The keys
+    /// lead to the inner of those two.
     ///
     /// The first key of a record puts the write of all its keys, for a row that
     /// came from `record`, at the end of `writes`.
@@ -145,8 +166,9 @@ impl Adds {
         writes: &mut Vec<Write>,
         record: NodeId,
         parent: &NodeRef,
-        entry: Entry,
-    ) -> bool {
+        path: &[Arc<str>],
+        added: Added,
+    ) -> Option<Vec<Arc<str>>> {
         let place = *self.places.entry(parent.id()).or_insert_with(|| {
             writes.push(Write {
                 node: parent.id(),
@@ -161,25 +183,100 @@ impl Adds {
             });
             self.records.len() - 1
         });
-
-        let entries = &mut self.records[place].entries;
-        let Some(queued) = entries.iter_mut().find(|queued| queued.key == entry.key) else {
-            entries.push(entry);
-            return true;
-        };
-        // A merge brings in both entries of a record that holds one key twice, and a
-        // loader reads the last. So neither tells what the record reads.
-        queued.merged = None;
-        queued.text == entry.text
+        self.records[place].push(path, added)
     }
 }
 
 impl Add {
-    /// The path of a key the record gains when `written` covers the record, and
-    /// so the key.
+    /// Queues `added` for this record, as [`Adds::push`] tells.
+    fn push(&mut self, path: &[Arc<str>], added: Added) -> Option<Vec<Arc<str>>> {
+        let (last, above) = path.split_last()?;
+
+        let mut entries = &mut self.entries;
+        for key in above {
+            let known = entries.iter().position(|entry| entry.key == *key);
+            let at = known.unwrap_or_else(|| {
+                entries.push(Entry {
+                    key: Arc::clone(key),
+                    gain: Gain::Keys(Vec::new()),
+                });
+                entries.len() - 1
+            });
+            let Gain::Keys(keys) = &mut entries[at].gain else {
+                return Some(path.to_vec());
+            };
+            entries = keys;
+        }
+
+        let Some(entry) = entries.iter_mut().find(|entry| entry.key == *last) else {
+            entries.push(Entry {
+                key: Arc::clone(last),
+                gain: Gain::Value(added),
+            });
+            return None;
+        };
+        let Gain::Value(queued) = &mut entry.gain else {
+            return Some([above, &entry.path()].concat());
+        };
+
+        // A merge brings in both entries of a record that holds one key twice, and a
+        // loader reads the last. So neither tells what the record reads.
+        queued.merged = None;
+        (queued.text != added.text).then(|| path.to_vec())
+    }
+
+    /// The path of the first value the record gains when `written` covers the record,
+    /// and so the value.
     fn overlapped(&self, written: &HashMap<NodeId, Given>) -> Option<String> {
         let entry = self.entries.first()?;
-        covered(Some(self.parent.clone()), written).then(|| key_path(&self.parent, &entry.key))
+        covered(Some(self.parent.clone()), written).then(|| key_path(&self.parent, &entry.path()))
+    }
+}
+
+impl Entry {
+    /// The keys from this one down to the first value under it.
+    fn path(&self) -> Vec<Arc<str>> {
+        let down = iter::successors(Some(self), |entry| match &entry.gain {
+            Gain::Value(_) => None,
+            Gain::Keys(entries) => entries.first(),
+        });
+        down.map(|entry| Arc::clone(&entry.key)).collect()
+    }
+
+    /// The entry of a YAML merge key that gives the record the key's value without the
+    /// key.
+    fn merged(&self) -> Option<&NodeRef> {
+        match &self.gain {
+            Gain::Value(added) => added.merged.as_ref(),
+            Gain::Keys(_) => None,
+        }
+    }
+}
+
+impl Gain {
+    /// The value at the key or below it, or `None` where there are several.
+    fn lone(&self) -> Option<&Added> {
+        match self {
+            Self::Value(added) => Some(added),
+            Self::Keys(entries) => match entries.as_slice() {
+                [entry] => entry.gain.lone(),
+                _ => None,
+            },
+        }
+    }
+
+    /// The value at the key, a record where fields give it keys.
+    fn into_value(self) -> Value {
+        match self {
+            Self::Value(added) => added.value,
+            Self::Keys(entries) => {
+                let fields = entries
+                    .into_iter()
+                    .map(|entry| (entry.key, entry.gain.into_value()))
+                    .collect();
+                Value::Record(Arc::new(Record::new(fields)))
+            },
+        }
     }
 }
 
@@ -248,9 +345,10 @@ fn spell_like(value: &Value, like: &Like<'_>, format: Format, bracketed: bool) -
 ///
 /// A field the record lacks goes in as a new key of the record its path
 /// reaches, in the style of that record's last entry, with a new record for
-/// each later key of the path. A RON struct takes the key in its parentheses, also
-/// when it has a name or stands in a `Some`. The new keys of one record make one
-/// write. A path through a value that is no record is `E-type`.
+/// each later key of the path. Fields whose paths share new keys share the new
+/// records too. A RON struct takes the key in its parentheses, also when it has a
+/// name or stands in a `Some`. The new keys of one record make one write. A path
+/// through a value that is no record is `E-type`.
 ///
 /// A record goes into a RON file as a struct or as a map, a list as a tuple or as a
 /// list, and a string as `"a"`, a char, bytes, or a range, by the form of the value it
@@ -313,6 +411,15 @@ pub(crate) fn write_set(
         }
         forms.at(node)
     };
+    let spell_gain = |record: &NodeRef, key: &str, value: &Value| {
+        let forms = forms_for(value, record);
+        let like = Like {
+            there: last_in_map(record),
+            forms: forms.and_then(|forms| forms.entry(record.form(), key)),
+        };
+        let bracketed = in_brackets(Some(record.clone()));
+        spell_like(value, &like, record.doc().format(), bracketed)
+    };
 
     for row in rows {
         let Some(origin) = &row.origin else {
@@ -347,21 +454,15 @@ pub(crate) fn write_set(
                 },
                 Err((parent, _)) if parent.aliased() => return Err(through_alias(step, &parent)),
                 Err((parent, index)) if parent.kind() == Kind::Record => {
-                    let key = &field.path[index];
-                    let value = nested(value, &field.path[index + 1..]);
-                    let forms = forms_for(&value, &parent);
-                    let like = Like {
-                        there: last_in_map(&parent),
-                        forms: forms.and_then(|forms| forms.entry(parent.form(), key)),
-                    };
-                    let bracketed = in_brackets(Some(parent.clone()));
-                    let entry = Entry {
-                        key: key.to_string(),
-                        text: spell_like(&value, &like, format, bracketed),
+                    let path = &field.path[index..];
+                    let alone = nested(value.clone(), &path[1..]);
+                    let added = Added {
+                        value,
+                        text: spell_gain(&parent, &path[0], &alone),
                         merged: None,
                     };
-                    if !adds.push(&mut writes, origin.id(), &parent, entry) {
-                        clash.get_or_insert_with(|| key_path(&parent, key));
+                    if let Some(keys) = adds.push(&mut writes, origin.id(), &parent, path, added) {
+                        clash.get_or_insert_with(|| key_path(&parent, &keys));
                     }
                     continue;
                 },
@@ -390,12 +491,14 @@ pub(crate) fn write_set(
                 text,
             };
             if let Some(mapping) = mapping {
-                let entry = Entry {
-                    key: target.key().unwrap_or_default().to_string(),
+                let path = [Arc::from(target.key().unwrap_or_default())];
+                let added = Added {
+                    value,
                     text: given.text.clone(),
                     merged: given.stays.then(|| target.clone()),
                 };
-                if !adds.push(&mut writes, origin.id(), &mapping, entry) {
+                let clashing = adds.push(&mut writes, origin.id(), &mapping, &path, added);
+                if clashing.is_some() {
                     clash.get_or_insert_with(|| target.path());
                 }
             } else if !given.stays {
@@ -443,7 +546,14 @@ pub(crate) fn write_set(
         let last = forms.at(record).and_then(Forms::last_entry);
         last.map_or("", style::spelled_key)
     };
-    fill(&mut writes, adds.records, &spelled, neighbor, step)?;
+    fill(
+        &mut writes,
+        adds.records,
+        &spelled,
+        spell_gain,
+        neighbor,
+        step,
+    )?;
 
     if let Some(refusal) = doc.and_then(|doc| lost_anchor(doc, &writes, step)) {
         return Err(refusal);
@@ -917,21 +1027,23 @@ fn covered(node: Option<NodeRef>, written: &HashMap<NodeId, Given>) -> bool {
 /// of a record that `written` covers are `E-conflict`, and keys that the record
 /// has no place for are `E-unsupported`.
 ///
-/// `neighbor` gives the text of a key that tells how a record with no entry spells its
-/// keys, which is empty where the file has none.
+/// `spell` gives the text of a value that a new key of a record holds. `neighbor` gives
+/// the text of a key that tells how a record with no entry spells its keys, which is
+/// empty where the file has none.
 fn fill<'a>(
     writes: &mut Vec<Write>,
     adds: Vec<Add>,
     written: &HashMap<NodeId, Given>,
+    spell: impl Fn(&NodeRef, &str, &Value) -> String,
     neighbor: impl Fn(&NodeRef) -> &'a str,
     step: Span,
 ) -> Result<(), Diagnostic> {
     let gaining: HashSet<NodeId> = adds
         .iter()
-        .filter(|add| add.entries.iter().any(|entry| entry.merged.is_none()))
+        .filter(|add| add.entries.iter().any(|entry| entry.merged().is_none()))
         .map(|add| add.parent.id())
         .collect();
-    let goes_in = |entry: &Entry| match &entry.merged {
+    let goes_in = |entry: &Entry| match entry.merged() {
         Some(merged) => !keeps_value(merged, written, &gaining),
         None => true,
     };
@@ -945,7 +1057,13 @@ fn fill<'a>(
             .entries
             .into_iter()
             .filter(goes_in)
-            .map(|entry| (entry.key, entry.text))
+            .map(|Entry { key, gain }| {
+                let text = match gain.lone() {
+                    Some(added) => added.text.clone(),
+                    None => spell(&add.parent, &key, &gain.into_value()),
+                };
+                (key.to_string(), text)
+            })
             .collect();
         writes[add.write].edits =
             style::insert_keys_like(&add.parent, &entries, neighbor(&add.parent))
@@ -1058,14 +1176,16 @@ fn no_field(step: Span, path: &[Arc<str>], index: usize, node: &NodeRef) -> Diag
     )
 }
 
-/// The path [`NodeRef::path`] gives the field `key` of `parent`, which the
-/// file does not hold yet.
-fn key_path(parent: &NodeRef, key: &str) -> String {
-    if shape::is_plain(key) {
-        format!("{}.{key}", parent.path())
-    } else {
-        format!("{}.`{key}`", parent.path())
-    }
+/// The path [`NodeRef::path`] gives the value that `keys` lead to from `parent`,
+/// which the file does not hold yet.
+fn key_path(parent: &NodeRef, keys: &[Arc<str>]) -> String {
+    keys.iter().fold(parent.path(), |path, key| {
+        if shape::is_plain(key) {
+            format!("{path}.{key}")
+        } else {
+            format!("{path}.`{key}`")
+        }
+    })
 }
 
 /// The `E-conflict` at `step` of two different writes that hit the value at

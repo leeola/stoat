@@ -5927,13 +5927,19 @@ mod tests {
     }
 
     /// Each key of the path after the last one the file holds becomes a new
-    /// record, one inside the next, in the record the path reaches.
+    /// record, one inside the next, in the record the path reaches. Fields whose
+    /// paths share such keys share their records.
     #[test]
     fn a_set_creates_missing_parent_records() {
         assert_eq!(
             [
                 set_applied("filter order_id == 10242\nset {customer.address.city = \"Oslo\"}"),
                 set_applied("filter order_id == 10242\nset {meta.source.kind = \"web\"}"),
+                set_applied(
+                    "filter order_id == 10242\n\
+                     set {meta.source.kind = \"web\", meta.source.id = 7, meta.at = 1}"
+                ),
+                set_applied("filter order_id == 10242\nset {x.a = 1, y = 2, x.b.c = 3}"),
             ],
             [
                 ORDERS.replace(
@@ -5943,6 +5949,15 @@ mod tests {
                 ORDERS.replace(
                     "\"total\": \"59.00\"}",
                     "\"total\": \"59.00\", \"meta\": {\"source\": {\"kind\": \"web\"}}}"
+                ),
+                ORDERS.replace(
+                    "\"total\": \"59.00\"}",
+                    "\"total\": \"59.00\", \
+                     \"meta\": {\"source\": {\"kind\": \"web\", \"id\": 7}, \"at\": 1}}"
+                ),
+                ORDERS.replace(
+                    "\"total\": \"59.00\"}",
+                    "\"total\": \"59.00\", \"x\": {\"a\": 1, \"b\": {\"c\": 3}}, \"y\": 2}"
                 ),
             ]
         );
@@ -6014,7 +6029,8 @@ mod tests {
     }
 
     /// A value that is null or not there has no form, so the others at its place of the
-    /// file's types tell it, and an empty map spells its first key as they do.
+    /// file's types tell it, and an empty map spells its first key as they do. They tell
+    /// it for a record that several fields make as well.
     #[test]
     fn a_ron_value_has_the_form_of_the_others_of_its_type() {
         assert_eq!(
@@ -6037,6 +6053,10 @@ mod tests {
                     "{\"a\": {1: (x: 1)}, \"b\": {}, \"c\": {}}",
                     "set {b = {`2` = {x = 3}}, c.`4` = {x = 5}}",
                 ),
+                ron_applied(
+                    "(rows: [(id: 1, m: 'a', p: (c: 'a', n: 1)), (id: 2, m: 'b')])",
+                    "at rows\nfilter id == 2\nset {p.c = m, p.n = 2, p.c = \"b\"}",
+                ),
             ],
             [
                 "(rows: [(id: 1, a: Some((x: 1)), b: (1, [(2, 3)]), c: P(x: 1)), \
@@ -6044,6 +6064,7 @@ mod tests {
                 "(rows: [P(p: ((v: (1, 2)), (v: 1))), P(p: ((v: (3, 4)), (v: 1)))])",
                 "{\"a\": Drop((1, 2), [3]), \"b\": Drop((5, 6), [7]), \"c\": (8, [9])}",
                 "{\"a\": {1: (x: 1)}, \"b\": {2: (x: 3)}, \"c\": {4: (x: 5)}}",
+                "(rows: [(id: 1, m: 'a', p: (c: 'a', n: 1)), (id: 2, m: 'b', p: (c: 'b', n: 2))])",
             ]
         );
     }
@@ -6370,6 +6391,7 @@ mod tests {
                 "filter order_id == 10241\nset {status = \"x\", status = \"x\"}",
                 "filter order_id == 10241\nset {status = \"paid\", status = \"paid\"}",
                 "flatten items\nset many:true {vip = true}",
+                "flatten items\nset many:true {meta.source = \"web\", meta.at = 1}",
             ]
             .map(set_applied),
             [
@@ -6379,6 +6401,7 @@ mod tests {
                 ORDERS.replacen("\"paid\"", "\"x\"", 1),
                 ORDERS.to_string(),
                 set_applied("set many:true {vip = true}"),
+                set_applied("set many:true {meta.source = \"web\", meta.at = 1}"),
             ],
             "identical writes should merge into one"
         );
@@ -6395,7 +6418,8 @@ mod tests {
     /// Two different writes of one value conflict even when one leaves it as it
     /// is or the value is a gap the reader filled, and so do a write of a record
     /// and one of a value inside it, a gap at the record's end included. A new
-    /// key is a value of its record, in whichever order the writes come.
+    /// key is a value of its record, in whichever order the writes come, also where
+    /// several new keys lead to it. The error tells the path of the inner value.
     #[test]
     fn two_writes_to_one_value_conflict() {
         for (doc, text, path) in [
@@ -6438,6 +6462,36 @@ mod tests {
                 ORDERS,
                 "filter order_id == 10241\nset {customer = 1, customer.tier = 2}",
                 "$[0].customer.tier",
+            ),
+            (
+                ORDERS,
+                "filter order_id == 10241\nset {x.a = 1, x.a = 2}",
+                "$[0].x.a",
+            ),
+            (
+                ORDERS,
+                "filter order_id == 10241\nset {x.a = 1, x = {a = 1}}",
+                "$[0].x.a",
+            ),
+            (
+                ORDERS,
+                "filter order_id == 10241\nset {x = {a = 1}, x.a = 1}",
+                "$[0].x.a",
+            ),
+            (
+                ORDERS,
+                "filter order_id == 10241\nset {x.a = 1, x.a.b = 2}",
+                "$[0].x.a.b",
+            ),
+            (
+                ORDERS,
+                "filter order_id == 10241\nset {x.`b c`.d = 1, x.e = 2, x = 3}",
+                "$[0].x.`b c`.d",
+            ),
+            (
+                ORDERS,
+                "filter order_id == 10241\nset {customer = 1, customer.x.y = 2}",
+                "$[0].customer.x.y",
             ),
             (
                 "[{\"status\": }]",
