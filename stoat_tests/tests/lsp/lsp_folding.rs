@@ -29,8 +29,8 @@ fn crease_point_ranges(h: &mut TestHarness) -> Vec<std::ops::Range<Point>> {
 }
 
 /// A harness with `main.rs` open and a server that answers one range over
-/// the three lines of `fn a`.
-fn harness_with_one_fold() -> TestHarness {
+/// the three lines of `fn a`, with `text` to draw where it is folded.
+fn harness_with_one_fold(text: Option<&str>) -> TestHarness {
     let mut h = TestHarness::with_size(40, 10);
     enable_folding_range(&h);
     let root = seed(&mut h, &[("main.rs", "fn a() {\n    x;\n}\n")]);
@@ -44,15 +44,41 @@ fn harness_with_one_fold() -> TestHarness {
             end_line: 2,
             end_character: None,
             kind: None,
-            collapsed_text: None,
+            collapsed_text: text.map(str::to_string),
         }],
     );
     h
 }
 
+/// A server's text for a folded range draws on one row, with each run of blanks
+/// and line breaks in it as one space. A blank text counts as none.
+#[test]
+fn a_fold_text_from_a_server_draws_on_one_row() {
+    let folded = |text| {
+        let mut h = harness_with_one_fold(Some(text));
+        h.type_keys("escape");
+        h.advance_clock(Duration::from_millis(550));
+        h.type_keys("z a");
+        h.snapshot();
+
+        let screen = h.rendered_text();
+        let (_, rows) = screen.split_once('\u{2502}').expect("a gutter");
+        rows.lines()
+            .next()
+            .unwrap_or_default()
+            .trim_end()
+            .to_string()
+    };
+
+    assert_eq!(
+        ["{ 3 lines }", "{\n  3 lines\n}", "\n"].map(folded),
+        ["fn a() {{ 3 lines }", "fn a() {{ 3 lines }", "fn a() {..."],
+    );
+}
+
 #[test]
 fn folding_ranges_land_as_creases() {
-    let mut h = harness_with_one_fold();
+    let mut h = harness_with_one_fold(None);
     h.type_keys("escape");
     let before = h.blocking_calls();
     h.advance_clock(Duration::from_millis(550));
@@ -74,7 +100,7 @@ fn folding_ranges_land_as_creases() {
 /// and the closing line keep what was typed on them in view.
 #[test]
 fn folding_ranges_stay_on_the_text_the_request_measured() {
-    let mut h = harness_with_one_fold();
+    let mut h = harness_with_one_fold(None);
 
     // Arm the request, then edit the registry directly. That leaves the
     // in-flight task alone. An edit by key replaces it with a new request.

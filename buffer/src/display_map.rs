@@ -154,6 +154,16 @@ fn offset_fold_anchors(
         ..buffer_snapshot.anchor_at(range.end, Bias::Left)
 }
 
+/// `text` on one row, with each run of blanks and line breaks in it as one
+/// space, or `None` where those are all it holds.
+///
+/// A fold draws its placeholder on one row, and a read of the map's rows panics
+/// over a line break in it. A language server can send a text that holds one.
+fn on_one_row(text: &str) -> Option<Arc<str>> {
+    let words: Vec<&str> = text.split_whitespace().collect();
+    (!words.is_empty()).then(|| words.join(" ").into())
+}
+
 /// Whether one sync's edits move the row count of some buffer line, which
 /// decides where a paired base line overflows.
 ///
@@ -1003,7 +1013,7 @@ impl DisplayMap {
                 range,
                 FoldPlaceholder {
                     text: Arc::from("..."),
-                    collapsed_text: collapsed_text.map(|t| Arc::from(t.as_str())),
+                    collapsed_text: collapsed_text.as_deref().and_then(on_one_row),
                     ..Default::default()
                 },
             )
