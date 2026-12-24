@@ -27,8 +27,8 @@ use crate::render::{
         draw_fallback_line_numbers, gutter_background, gutter_component_lines, gutter_diff_marks,
         gutter_fold_arrows, gutter_geometry, gutter_width_digits, inked_signs,
         measure_gutter_width, paint_chunk_rows, paint_diagnostic_spans, paint_fold_chips,
-        paint_hidden_run_rows, paint_line_diagnostics, paint_severity_column, rich_gutter,
-        severity_rows, value_preview_styles, visible_byte_ranges, wrap_mark_style,
+        paint_hidden_run_rows, paint_line_diagnostics, paint_severity_column, pane_body,
+        rich_gutter, severity_rows, value_preview_styles, visible_byte_ranges, wrap_mark_style,
     },
     file_finder::paint_finder_rows,
     help::{paint_help_detail_rows, paint_help_list_rows},
@@ -47,7 +47,6 @@ use ratatui::{
     buffer::Buffer,
     layout::Rect,
     style::{Color, Style},
-    widgets::StatefulWidget,
 };
 use std::{
     collections::{BTreeMap, HashMap},
@@ -79,7 +78,10 @@ use stoat_state::{
     theme_colors::{BlameColors, RichGutterColors, SeverityColors},
     user_command::run::CliSpecState,
 };
-use stoat_widgets::{ApcScene, bar::Bar};
+use stoat_widgets::{
+    ApcScene,
+    bar::{Bar, BarBatch},
+};
 use stoatty_protocol::command::{encode_fill_decorations_scope, encode_fill_scope};
 
 /// Display row page `index` starts at, for a pool whose regions are
@@ -139,11 +141,11 @@ pub fn render_page_fill(
 /// Render the rich gutter components of page `index` alone and wrap them in a
 /// decorations-only fill, for a page whose cells the terminal already holds.
 ///
-/// A plain editor page lays nothing over its cells but these components, its
-/// fold chips, its line notes, its indent guides, and the corners of its
-/// tested grounds, so the batch replaces everything [`render_page_fill`] put
-/// there. Empty when `gutter` has no rich colors, since the fallback gutter
-/// paints its numbers into the cells.
+/// A plain editor page lays nothing over its cells but these components, the
+/// fill of its cursor line, its fold chips, its line notes, its indent guides,
+/// and the corners of its tested grounds, so the batch replaces everything
+/// [`render_page_fill`] put there. Empty when `gutter` has no rich colors,
+/// since the fallback gutter paints its numbers into the cells.
 ///
 /// A diff page's decorations are its whole gutter: the numbers, the bars, and
 /// the separators of both columns. They repaint together, because the terminal
@@ -220,6 +222,15 @@ pub fn render_page_decorations(
         dim,
         live,
     );
+    let line_fill = decoration_cursor_line(
+        snapshot,
+        top_row..end_row,
+        area,
+        gutter_w,
+        gutter,
+        fallback_style,
+        dim,
+    );
     let chips = decoration_fold_chips(
         snapshot,
         top_row..end_row,
@@ -257,17 +268,55 @@ pub fn render_page_decorations(
         dim,
     );
 
-    let mut frame = Vec::with_capacity(
-        components.len() + chips.len() + notes.len() + guides.len() + corners.len() + 32,
-    );
+    let parts = [line_fill, components, chips, notes, guides, corners];
+    let mut frame = Vec::with_capacity(parts.iter().map(Vec::len).sum::<usize>() + 32);
     encode_fill_decorations_scope(&mut frame, pool, index, |out| {
-        out.extend_from_slice(&components);
-        out.extend_from_slice(&chips);
-        out.extend_from_slice(&notes);
-        out.extend_from_slice(&guides);
-        out.extend_from_slice(&corners);
+        for part in &parts {
+            out.extend_from_slice(part);
+        }
     });
     frame
+}
+
+/// The bars that fill the cursor line of a page whose `rows` show their text
+/// `gutter_w` cells into `area`, for a decorations-only batch.
+///
+/// The terminal keeps the page's cells, and the bars leave out those with a
+/// background of their own. So the line's rows, and no others, paint only to
+/// find where those stand, into cells nothing else reads.
+fn decoration_cursor_line(
+    snapshot: &DisplaySnapshot,
+    rows: Range<u32>,
+    area: Rect,
+    gutter_w: u16,
+    gutter: &PageGutter,
+    pane: Style,
+    dim: f32,
+) -> Vec<u8> {
+    let line = cursor_line_rows(snapshot, rows.clone(), gutter);
+    if line.is_empty() {
+        return Vec::new();
+    }
+
+    let line_area = Rect {
+        y: area.y + (line.start - rows.start) as u16,
+        height: (line.end - line.start) as u16,
+        ..area
+    };
+    let mut cells = page_buffer(line_area, gutter.theme());
+    paint_page_rows(
+        snapshot,
+        line.clone(),
+        line_area,
+        gutter_w,
+        gutter,
+        pane,
+        dim,
+        snapshot.highlighted_endpoints(line),
+        &mut cells,
+        None,
+    );
+    cursor_line_bars(snapshot, rows, area, gutter, pane, dim, &cells)
 }
 
 /// The fold chips of a page whose `rows` show their text `gutter_w` cells into
@@ -418,7 +467,7 @@ fn decoration_ground_corners(
         gutter.theme(),
         &mut cells,
     );
-    page_ground_corners(&runs, snapshot, rows, gutter, pane, dim, &cells)
+    page_ground_corners(&runs, snapshot, rows, inner, gutter, pane, dim, &cells)
 }
 
 /// Paint `region_height` document rows starting at display row `top_row` from an
@@ -447,10 +496,11 @@ fn decoration_ground_corners(
 /// A page with a picker preview's number column then marks the row of the line
 /// that [`PageGutter::target_line`] sets, as the live preview marks it.
 ///
-/// Inside stoatty the rich gutter's sub-cell components and the hidden-run rows'
-/// hatch and labels ride as APC frames appended after the serialized cells, so
-/// the terminal captures them onto the page slot. Every other terminal gets
-/// degraded cell numbers in the buffer.
+/// Inside stoatty the fill of the gutter's cursor line, the rich gutter's
+/// sub-cell components, and the hidden-run rows' hatch and labels ride as APC
+/// frames appended after the serialized cells, so the terminal captures them
+/// onto the page slot. Every other terminal gets degraded cell numbers in the
+/// buffer.
 ///
 /// The curly and dotted lines under the diagnostic spans follow the cells as
 /// raw VT, ahead of those frames, since a ratatui cell holds no such line.
@@ -530,130 +580,27 @@ pub fn render_page_from_snapshot(
     );
 
     let mut undercurls = UndercurlBatch::default();
-    let mut hidden_runs = gutter.rich.is_some().then(|| gutter.scene());
-    let mut chips = Vec::new();
-    let mut notes = Vec::new();
-    let mut guides = Vec::new();
-    let mut corners = Vec::new();
-    if end_row > top_row {
-        let mut spots = Vec::new();
-        paint_chunk_rows(
-            snapshot.highlighted_chunks_with_endpoints(top_row..end_row, endpoints),
-            area.x + gutter_w,
-            area.x + area.width,
-            area.y,
-            area.y + area.height,
-            fallback_style,
-            fallback_style.patch(
-                gutter
-                    .theme()
-                    .get(stoat_state::theme::scope::UI_VIRTUAL_INLAY),
-            ),
-            fallback_style.patch(wrap_mark_style(gutter.theme())),
-            fallback_style.patch(chip_style(gutter.theme())),
-            &mut spots,
-            &value_preview_styles(gutter.theme()).map(|style| fallback_style.patch(style)),
-            &mut buf,
-        );
-        chips = page_fold_chips(&spots, gutter, fallback_style, dim, &mut buf);
-        paint_hidden_run_rows(
-            snapshot,
-            top_row,
-            end_row,
-            area,
-            gutter.theme(),
-            dim,
-            fallback_style,
-            &mut buf,
-            hidden_runs.as_mut(),
-        );
-
-        let inner = Rect {
-            x: area.x + gutter_w,
-            y: area.y,
-            width: area.width.saturating_sub(gutter_w),
-            height: area.height,
-        };
-        let page_notes = page_notes(snapshot, top_row..end_row, gutter);
-        if !gutter.diagnostics.spans.is_empty() {
-            let rope = snapshot.buffer_snapshot().rope();
-            let mut scratch = DiagnosticPaintScratch::default();
-            for visible in visible_byte_ranges(snapshot, top_row, end_row) {
-                paint_diagnostic_spans(
-                    gutter.diagnostics.overlapping(&visible),
-                    &mut scratch,
-                    visible,
-                    rope,
-                    snapshot,
-                    gutter.theme(),
-                    fallback_style,
-                    top_row,
-                    end_row,
-                    inner,
-                    area.x + area.width,
-                    area.y + area.height,
-                    &mut buf,
-                    Some(&mut undercurls),
-                    gutter.diagnostics.colors.as_ref(),
-                    dim,
-                );
-            }
-            if let Some(cursor) = gutter.diagnostics.eol {
-                let by_display_row = snapshot.gutter_numbering() == GutterNumbering::LineColumn;
-                let noted = line_marks::noted_lines(&page_notes, by_display_row, snapshot);
-                paint_line_diagnostics(
-                    &gutter.diagnostics.spans,
-                    &gutter.diagnostics.messages,
-                    cursor,
-                    &noted,
-                    gutter.theme(),
-                    snapshot,
-                    top_row,
-                    end_row,
-                    inner,
-                    area.x + area.width,
-                    &mut buf,
-                );
-            }
-        }
-        let grounds = line_marks::paint_grounds(
-            gutter.marks.as_deref(),
-            &gutter.mark_layers(),
-            snapshot,
-            inner,
-            top_row..end_row,
-            gutter.theme(),
-            &mut buf,
-        );
-        notes = page_note_frames(
-            &page_notes,
-            snapshot,
-            top_row..end_row,
-            inner,
-            gutter,
-            fallback_style,
-            dim,
-            &mut buf,
-        );
-        guides = page_guide_frames(
-            snapshot,
-            top_row..end_row,
-            inner,
-            gutter,
-            fallback_style,
-            dim,
-            &mut buf,
-        );
-        corners = page_ground_corners(
-            &grounds,
-            snapshot,
-            top_row..end_row,
-            gutter,
-            fallback_style,
-            dim,
-            &buf,
-        );
-    }
+    let overlays = paint_page_rows(
+        snapshot,
+        top_row..end_row,
+        area,
+        gutter_w,
+        gutter,
+        fallback_style,
+        dim,
+        endpoints,
+        &mut buf,
+        Some(&mut undercurls),
+    );
+    let line_fill = cursor_line_bars(
+        snapshot,
+        top_row..end_row,
+        area,
+        gutter,
+        fallback_style,
+        dim,
+        &buf,
+    );
 
     // A text style that sets a background writes it into the cells the text
     // takes, so the mark comes after the text.
@@ -681,21 +628,164 @@ pub fn render_page_from_snapshot(
     undercurl::snapshot_cells(&buf, undercurls.spans_mut());
     let mut bytes = serialize_buffer(&buf);
     bytes.extend(undercurl::build(&buf, undercurls.spans()));
-    // The chips, the notes, the guides, and the corners follow the gutter's
-    // components at once, as a decorations-only batch lays all five, so the
-    // batch that stands in for them ends the same way.
+    // A later bar draws over an earlier one, so the cursor line's fill goes
+    // under all the page lays. The gutter's components and the rows' overlays
+    // follow it as a decorations-only batch lays them, so the batch that stands
+    // in for them ends the same way.
+    bytes.extend_from_slice(&line_fill);
     bytes.extend_from_slice(&apc);
-    bytes.extend_from_slice(&chips);
-    bytes.extend_from_slice(&notes);
-    bytes.extend_from_slice(&guides);
-    bytes.extend_from_slice(&corners);
-    if let Some(mut scene) = hidden_runs {
-        bytes.extend_from_slice(scene.buffer());
-    }
+    bytes.extend_from_slice(&overlays);
     if let Some(mark) = mark {
         bytes.extend_from_slice(&mark);
     }
     bytes
+}
+
+/// Paint the text of a page's `rows` into `buf` and answer the frames that
+/// draw over it.
+///
+/// The first of `rows` stands at the top of `area`, and the text starts
+/// `gutter_w` cells into it. The cells and the frames are those that
+/// [`render_page_from_snapshot`] describes past the gutter. The frames hold
+/// the fold chips, the line notes, the indent guides, the corners of the tested
+/// grounds, and the hidden-run rows, in that order.
+///
+/// The lines under the diagnostic spans go to `undercurls`, or nowhere for a
+/// caller that reads the cells alone.
+#[allow(clippy::too_many_arguments)]
+fn paint_page_rows(
+    snapshot: &DisplaySnapshot,
+    rows: Range<u32>,
+    area: Rect,
+    gutter_w: u16,
+    gutter: &PageGutter,
+    pane: Style,
+    dim: f32,
+    endpoints: Arc<HighlightEndpoints>,
+    buf: &mut Buffer,
+    mut undercurls: Option<&mut UndercurlBatch>,
+) -> Vec<u8> {
+    if rows.is_empty() {
+        return Vec::new();
+    }
+
+    let mut spots = Vec::new();
+    paint_chunk_rows(
+        snapshot.highlighted_chunks_with_endpoints(rows.clone(), endpoints),
+        area.x + gutter_w,
+        area.x + area.width,
+        area.y,
+        area.y + area.height,
+        pane,
+        pane.patch(
+            gutter
+                .theme()
+                .get(stoat_state::theme::scope::UI_VIRTUAL_INLAY),
+        ),
+        pane.patch(wrap_mark_style(gutter.theme())),
+        pane.patch(chip_style(gutter.theme())),
+        &mut spots,
+        &value_preview_styles(gutter.theme()).map(|style| pane.patch(style)),
+        buf,
+    );
+    let mut frames = page_fold_chips(&spots, gutter, pane, dim, buf);
+
+    let mut hidden_runs = gutter.rich.is_some().then(|| gutter.scene());
+    paint_hidden_run_rows(
+        snapshot,
+        rows.start,
+        rows.end,
+        area,
+        gutter.theme(),
+        dim,
+        pane,
+        buf,
+        hidden_runs.as_mut(),
+    );
+
+    let inner = Rect {
+        x: area.x + gutter_w,
+        width: area.width.saturating_sub(gutter_w),
+        ..area
+    };
+    let notes = page_notes(snapshot, rows.clone(), gutter);
+    if !gutter.diagnostics.spans.is_empty() {
+        let rope = snapshot.buffer_snapshot().rope();
+        let mut scratch = DiagnosticPaintScratch::default();
+        for visible in visible_byte_ranges(snapshot, rows.start, rows.end) {
+            paint_diagnostic_spans(
+                gutter.diagnostics.overlapping(&visible),
+                &mut scratch,
+                visible,
+                rope,
+                snapshot,
+                gutter.theme(),
+                pane,
+                rows.start,
+                rows.end,
+                inner,
+                area.x + area.width,
+                area.y + area.height,
+                buf,
+                undercurls.as_deref_mut(),
+                gutter.diagnostics.colors.as_ref(),
+                dim,
+            );
+        }
+        if let Some(cursor) = gutter.diagnostics.eol {
+            let by_display_row = snapshot.gutter_numbering() == GutterNumbering::LineColumn;
+            let noted = line_marks::noted_lines(&notes, by_display_row, snapshot);
+            paint_line_diagnostics(
+                &gutter.diagnostics.spans,
+                &gutter.diagnostics.messages,
+                cursor,
+                &noted,
+                gutter.theme(),
+                snapshot,
+                rows.start,
+                rows.end,
+                inner,
+                area.x + area.width,
+                buf,
+            );
+        }
+    }
+
+    let grounds = line_marks::paint_grounds(
+        gutter.marks.as_deref(),
+        &gutter.mark_layers(),
+        snapshot,
+        inner,
+        rows.clone(),
+        gutter.theme(),
+        buf,
+    );
+    frames.extend(page_note_frames(
+        &notes,
+        snapshot,
+        rows.clone(),
+        inner,
+        gutter,
+        pane,
+        dim,
+        buf,
+    ));
+    frames.extend(page_guide_frames(
+        snapshot,
+        rows.clone(),
+        inner,
+        gutter,
+        pane,
+        dim,
+        buf,
+    ));
+    frames.extend(page_ground_corners(
+        &grounds, snapshot, rows, inner, gutter, pane, dim, buf,
+    ));
+    if let Some(mut scene) = hidden_runs {
+        frames.append(scene.buffer());
+    }
+    frames
 }
 
 /// The frames of the chips over the fold placeholders `spots`, which a page's
@@ -821,15 +911,18 @@ fn page_guide_frames(
 }
 
 /// The frames that round the tested grounds `runs` of a page whose `rows` show
-/// their text in `buf`, at the gutter's [`PageGutter::pixel_rows`] metrics.
+/// their text in `inner` of `buf`, at the gutter's [`PageGutter::pixel_rows`]
+/// metrics.
 ///
 /// The corners take the fill of the gutter's cursor line on its rows and the
 /// body of `pane` on every other. A gutter with no metrics keeps the ends
 /// square and answers no frame, as does a page with no run.
+#[allow(clippy::too_many_arguments)]
 fn page_ground_corners(
     runs: &[GroundRun],
     snapshot: &DisplaySnapshot,
     rows: Range<u32>,
+    inner: Rect,
     gutter: &PageGutter,
     pane: Style,
     dim: f32,
@@ -847,7 +940,7 @@ fn page_ground_corners(
     line_marks::paint_ground_corners(
         runs,
         |y| match &filled {
-            Some((lines, fill)) if lines.contains(&(rows.start + u32::from(y))) => {
+            Some((lines, fill)) if lines.contains(&(rows.start + u32::from(y - inner.y))) => {
                 Some(dim_rgb(*fill, body?, dim))
             },
             _ => body,
@@ -1065,10 +1158,11 @@ impl PageGutter {
     }
 
     /// This gutter filling the rows of `cursor_line` in its fill color, with
-    /// one bar under the page's text.
+    /// bars under the page's text.
     ///
-    /// Off until set. Only a page whose gutter draws rich runs draws the bar,
-    /// and the line's number composites over the fill.
+    /// Off until set. Only a page whose gutter draws rich runs draws the bars,
+    /// and the line's number composites over the fill. A cell of the line with
+    /// a background of its own keeps it, as on the live grid.
     pub fn cursor_line(self, cursor_line: Option<(CursorLine, [u8; 3])>) -> PageGutter {
         PageGutter {
             cursor_line,
@@ -1238,8 +1332,8 @@ impl PageDiagnostics {
 /// A gutter with [`PageGutter::number_column`] set paints a picker preview's
 /// number column in its place, with the numbers in the returned frames.
 ///
-/// A gutter with a [`PageGutter::cursor_line`] opens the frames with the bar
-/// that fills the line's rows, so the gutter and the page's text draw over it.
+/// The fill of a [`PageGutter::cursor_line`] is not among the frames, since it
+/// depends on the page's text. The number of its line composites over it.
 #[allow(clippy::too_many_arguments)]
 pub fn paint_page_gutter(
     snapshot: &DisplaySnapshot,
@@ -1268,12 +1362,11 @@ pub fn paint_page_gutter(
         return (width, scene.buffer().clone());
     }
 
-    let mut frames = cursor_line_bar(snapshot, top_row..end_row, area, gutter, dim, buf);
     let blame_w = gutter.blame.as_ref().map_or(0, |_| {
         blame::blame_cells(area.width, line_gutter_width(snapshot, gutter))
     });
     let Some(blame) = gutter.blame.as_ref().filter(|_| blame_w > 0) else {
-        let (width, components) = paint_page_line_gutter(
+        return paint_page_line_gutter(
             snapshot,
             top_row,
             end_row,
@@ -1284,8 +1377,6 @@ pub fn paint_page_gutter(
             dim,
             live,
         );
-        frames.extend_from_slice(&components);
-        return (width, frames);
     };
 
     let mut scene = gutter.scene();
@@ -1325,47 +1416,92 @@ pub fn paint_page_gutter(
         dim,
         live,
     );
-    frames.extend_from_slice(scene.buffer());
+    let mut frames = mem::take(scene.buffer());
     frames.extend_from_slice(&components);
     (blame_w + width, frames)
 }
 
-/// The APC bytes of the bar that fills the gutter's cursor line, over the
-/// rows [`CursorLine::rows`] gives that `rows` shows, across the page's whole
-/// width.
+/// The rows of `rows` that the gutter's cursor line fills on a page.
 ///
-/// The bar fades toward the gutter's background by `dim`, as the gutter's
-/// other colors fade. A gutter with no cursor line or no rich colors, or a
-/// line outside `rows`, gives none.
-fn cursor_line_bar(
+/// Empty for a gutter with no cursor line or no rich colors, and for a line
+/// outside `rows`.
+fn cursor_line_rows(
+    snapshot: &DisplaySnapshot,
+    rows: Range<u32>,
+    gutter: &PageGutter,
+) -> Range<u32> {
+    let Some((cursor, _)) = gutter.cursor_line.filter(|_| gutter.rich.is_some()) else {
+        return rows.start..rows.start;
+    };
+    let line = cursor.rows(snapshot);
+    line.start.max(rows.start)..line.end.min(rows.end)
+}
+
+/// The frames of the bars that fill the gutter's cursor line on a page whose
+/// `rows` stand in `area` of `buf`, under the cells that show the body of
+/// `pane`.
+///
+/// The terminal draws a page's bars over the backgrounds of its cells. A cell
+/// that carries a background of its own, such as a tested value's or an inlay
+/// hint's, takes no bar and keeps it, as it does on the live grid. Neighboring
+/// rows that fill the same columns share their bars, so a line with no such
+/// cell takes one bar across the page.
+///
+/// The bars fade toward the gutter's background by `dim`, as the gutter's
+/// other colors fade.
+fn cursor_line_bars(
     snapshot: &DisplaySnapshot,
     rows: Range<u32>,
     area: Rect,
     gutter: &PageGutter,
+    pane: Style,
     dim: f32,
-    buf: &mut Buffer,
+    buf: &Buffer,
 ) -> Vec<u8> {
-    let (Some((cursor, fill)), Some(rich)) = (gutter.cursor_line, gutter.rich.as_ref()) else {
+    let (Some((_, fill)), Some(rich)) = (gutter.cursor_line, gutter.rich.as_ref()) else {
         return Vec::new();
     };
-    let line_rows = cursor.rows(snapshot);
-    let (first, last) = (line_rows.start.max(rows.start), line_rows.end.min(rows.end));
-    if first >= last {
-        return Vec::new();
+    let body = pane_body(gutter.theme(), pane);
+    let color = dim_rgb(fill, rich.bg, dim);
+
+    let filled: Vec<(u16, Vec<Range<u16>>)> = cursor_line_rows(snapshot, rows.clone(), gutter)
+        .map(|row| area.y + (row - rows.start) as u16)
+        .map(|y| (y, runs_showing(body, y, area, buf)))
+        .collect();
+
+    let mut bars = BarBatch::default();
+    for alike in filled.chunk_by(|(_, above), (_, below)| above == below) {
+        let (y, runs) = &alike[0];
+        for run in runs {
+            let cells = Rect::new(run.start, *y, run.end - run.start, alike.len() as u16);
+            let bar = Bar {
+                x: 0,
+                y: 0,
+                width: cells.width * 16,
+                height: cells.height * 16,
+                color,
+                radius: 0,
+                corners: 0,
+            };
+            bars.push(cells, bar);
+        }
     }
 
     let mut scene = gutter.scene();
-    Bar {
-        x: 0,
-        y: ((first - rows.start) * 16) as i16,
-        width: area.width * 16,
-        height: ((last - first) * 16) as u16,
-        color: dim_rgb(fill, rich.bg, dim),
-        radius: 0,
-        corners: 0,
-    }
-    .render(area, buf, &mut scene);
-    scene.buffer().clone()
+    bars.flush(&mut scene);
+    mem::take(scene.buffer())
+}
+
+/// The runs of columns in `area` whose cells on row `y` of `buf` show the
+/// background `body`.
+fn runs_showing(body: Color, y: u16, area: Rect, buf: &Buffer) -> Vec<Range<u16>> {
+    let columns: Vec<u16> = (area.left()..area.right())
+        .filter(|&x| buf[(x, y)].bg == body)
+        .collect();
+    columns
+        .chunk_by(|left, right| left + 1 == *right)
+        .map(|run| run[0]..run[run.len() - 1] + 1)
+        .collect()
 }
 
 /// The cells that the line-number gutter or the severity column of `gutter`

@@ -8,7 +8,10 @@ use std::{ops::Range, path::PathBuf, sync::Arc};
 use stoat::{
     EventLoop, LineNumbers,
     diagnostic_spans::RowSeverity,
-    display_map::{DisplayMap, DisplaySnapshot, GutterNumbering, InlayKind},
+    display_map::{
+        DisplayMap, DisplaySnapshot, GutterNumbering, HighlightKey, HighlightLayer, HighlightStyle,
+        InlayKind,
+    },
     line_marks::{LineMarks, LineNote, MarkLayer, NoteKind},
     multi_buffer::ShownRange,
     picker::RowMetrics,
@@ -20,14 +23,15 @@ use stoat::{
         review::DiffDials,
         serialize_buffer,
     },
-    smooth_scroll::{self, PageBlame, PageGutter},
+    smooth_scroll::{self, PageBlame, PageDiagnostics, PageGutter},
     test_fixture::smooth_scroll::page_endpoints,
-    test_harness::TestHarness,
+    test_harness::{TestHarness, editor::place_cursor},
     theme::{Theme, scope},
     theme_colors::{self, BlameColors},
 };
 use stoat_action::OpenFile;
 use stoat_config::WrapMode;
+use stoat_widgets::ApcScene;
 use stoatty_protocol::command::{
     BarCommand, Command, TextRunCommand, decode, decode_stream, encode_fill_decorations_into,
     encode_fill_end,
@@ -46,6 +50,9 @@ type RunDraw = (String, i16, i16, [u8; 3], bool);
 /// paths must join it to the cell its base went into. Without it a byte
 /// comparison of the two passes over a paint loop that drops marks.
 const PAGE_DOC: &str = "l\u{301}ine zero\nline one\nline two\nline three\nline four\nline five\nline six\nline seven\nline eight\nline nine\n";
+
+/// The fill `#1c2230` of a cursor line faded halfway to the editor surface.
+const FADED_LINE_FILL: [u8; 3] = [0x1a, 0x1e, 0x27];
 
 /// `render_page_from_snapshot` must paint the same bytes as the existing pool
 /// path, an unfocused `render_editor` over the same rows. Covers the first
@@ -2128,6 +2135,59 @@ fn a_decorations_batch_carries_the_guides_a_whole_fill_lays() {
 /// page fades, and the surface on every other row.
 #[test]
 fn a_decorations_batch_carries_the_ground_corners_a_whole_fill_lays() {
+    let [(off_line, text), (on_line, _)] = [1, 2].map(|line| tested_ground_page(line, 4));
+    let corners = |color| {
+        let corners = [(32, 0), (32, 15), (78, 0), (78, 15)].map(|(x, y)| {
+            Command::Bar(BarCommand {
+                x: text + x,
+                y,
+                width: 2,
+                height: 1,
+                color,
+                occludes: false,
+                hatch: None,
+                radius: 0,
+                corners: 0,
+            })
+        });
+        (corners.to_vec(), true)
+    };
+    assert_eq!(
+        [off_line, on_line],
+        [corners([0x17, 0x19, 0x1e]), corners(FADED_LINE_FILL)],
+    );
+}
+
+/// A page fills its cursor line on each side of a tested ground, since the
+/// terminal draws a page's bars over its cells. A whole fill and a
+/// decorations-only batch both lay the bars, ahead of their other frames and
+/// faded as the page fades.
+#[test]
+fn a_page_fills_its_cursor_line_on_each_side_of_a_tested_ground() {
+    let ((drawn, closes), text) = tested_ground_page(2, usize::MAX);
+    let bar = |x: i16, end: i16| {
+        Command::Bar(BarCommand {
+            x,
+            y: 0,
+            width: (end - x) as u16,
+            height: 16,
+            color: FADED_LINE_FILL,
+            occludes: false,
+            hatch: None,
+            radius: 0,
+            corners: 0,
+        })
+    };
+    assert_eq!(
+        (&drawn[..2], closes),
+        (&[bar(0, text + 32), bar(text + 80, 12 * 16)][..], true),
+    );
+}
+
+/// [`batch_tail`] of a page that shows `charlie` alone, whose `arl` stands on
+/// the tested ground, faded by half with the cursor on the 1-based `line`.
+/// `charlie` is line 2. With it, the sixteenths of the page's number gutter.
+fn tested_ground_page(line: u32, count: usize) -> ((Vec<Command>, bool), i16) {
     let mut h = alpha_bravo("/corners");
     let theme = h.stoat.theme.clone();
     let rich = resolve_rich_gutter(&theme, theme.get(scope::UI_TEXT))
@@ -2161,37 +2221,10 @@ fn a_decorations_batch_carries_the_ground_corners_a_whole_fill_lays() {
         cell: [9, 18],
         scale: 1.0,
     }))
-    .layers(vec![Arc::new(layer)]);
+    .layers(vec![Arc::new(layer)])
+    .cursor_line(Some((CursorLine { line, row: None }, [0x1c, 0x22, 0x30])));
 
-    let (surface, fill) = ([0x17, 0x19, 0x1e], [0x1c, 0x22, 0x30]);
-    let second_page = |line| {
-        let cursor = CursorLine { line, row: None };
-        let gutter = gutter.clone().cursor_line(Some((cursor, fill)));
-        batch_tail(&snapshot, (1, 1), &gutter, 0.5, 4)
-    };
-    let corners = |color| {
-        let corners = [(32, 0), (32, 15), (78, 0), (78, 15)].map(|(x, y)| {
-            Command::Bar(BarCommand {
-                x: text + x,
-                y,
-                width: 2,
-                height: 1,
-                color,
-                occludes: false,
-                hatch: None,
-                radius: 0,
-                corners: 0,
-            })
-        });
-        (corners.to_vec(), true)
-    };
-    assert_eq!(
-        [second_page(1), second_page(2)],
-        [
-            corners(surface),
-            corners(theme_colors::dim_rgb(fill, surface, 0.5))
-        ],
-    );
+    (batch_tail(&snapshot, (1, 1), &gutter, 0.5, count), text)
 }
 
 /// Without fold chip metrics a pooled page paints a fold's placeholder in the
@@ -2511,6 +2544,260 @@ fn a_page_draws_its_cursor_line_as_one_bar() {
         [vec![(0, 16, 12 * 16, 32, fill)], bars(None)].concat(),
         "the fill spans the page over line 2's two rows, ahead of the gutter's own bars",
     );
+}
+
+/// A page's bars fill the cells of its cursor line that the live grid fills,
+/// in a whole fill and in a decorations-only batch. A cell with a background
+/// of its own keeps it.
+///
+/// The tested, edited, broken, and marked words carry a background each. So do
+/// the hint `: i32`, and in cells the fold's `...`, the preview `7`, and the
+/// chip of the line's note.
+#[test]
+fn a_page_fills_the_cells_of_its_cursor_line_that_the_live_grid_fills() {
+    let expected = [
+        "      8",
+        "fffffftestedfeditedfffff",
+        "ffffffffffbrokenffffffff",
+        "ffffffffffffffff: i32fff",
+        "ffffffffffmarkedf...f7ff",
+        "ffffffffffffffffffffffff",
+        "ffffffffffffffffff chip",
+        "      end",
+    ];
+    assert_eq!(filled_line_rows("", 0.0, None), [expected; 3]);
+}
+
+/// Under a theme that gives a background to the text and to an error, the
+/// cursor line's fill takes the text's cells alone, on a faded page as on the
+/// live grid. Fold chips and notes that draw in px leave their cells to the
+/// fill.
+#[test]
+fn a_page_fills_the_text_s_own_background_as_the_live_grid_does() {
+    let metrics = RowMetrics {
+        cell: [9, 18],
+        scale: 1.0,
+    };
+    let expected = [
+        "      8",
+        "      testedfeditedf",
+        "      ffffbrokenf",
+        "      ffffffffff: i32f",
+        "      ffffmarkedfffff7f",
+        "      ffffffffshownff",
+        "      fffffff",
+        "      end",
+    ];
+    let styles = "ui.text.bg = \"#203040\"; ui.diagnostic.error.bg = \"#400000\";";
+    assert_eq!(filled_line_rows(styles, 0.5, Some(metrics)), [expected; 3]);
+}
+
+/// The rows of a page whose cursor line holds cells of every kind that has a
+/// background of its own, as the live grid, the page's whole fill, and its
+/// decorations-only batch fill the line.
+///
+/// An `f` stands for a filled cell, and every other cell reads its symbol. The
+/// line starts on the page's second row. `styles` joins the shipped theme, and
+/// the page fades by `dim` and draws its fold chips and notes at `metrics`.
+fn filled_line_rows(styles: &str, dim: f32, metrics: Option<RowMetrics>) -> [Vec<String>; 3] {
+    let above = "0\n1\n2\n3\n4\n5\n6\n7\n8\n";
+    let line = "tested edited broken hinted marked folded written and shown, too\n";
+    let text = format!("{above}{line}end\n");
+    let mut h = showing("/page-fill", &text);
+    let theme = {
+        let shipped = stoat::app::DEFAULT_KEYMAP;
+        let source = format!("{shipped}\ntheme filled inherits ermine_night {{ {styles} }}");
+        let (config, _) = stoat_config::parse(&source);
+        Arc::new(
+            Theme::from_config(&config.expect("the theme parses"), "filled").expect("it loads"),
+        )
+    };
+    let fallback = theme.get(scope::UI_TEXT);
+    let word = |word: &str| {
+        let start = text.find(word).expect("a word of the line");
+        start..start + word.len()
+    };
+    let column = |text: &str| (word(text).start - above.len()) as u32;
+
+    let path = PathBuf::from("/page-fill/doc.txt");
+    let shown = column("shown");
+    let error = diagnostic(DiagnosticSeverity::ERROR, (9, shown), (9, shown + 5));
+    h.seed_diagnostics(&path, vec![error]);
+    let set = h.stoat.diagnostics.clone();
+    let editor = stoat::app::focused_editor_mut(&mut h.stoat).expect("focused editor");
+
+    let (marks, layer, marked, hint) = {
+        let buffer = editor.display_map.buffer_snapshot();
+        let at = |text: &str| {
+            let Range { start, end } = word(text);
+            buffer.anchor_at(start, stoat_text::Bias::Right)
+                ..buffer.anchor_at(end, stoat_text::Bias::Left)
+        };
+        let marks = LineMarks {
+            grounds: vec![(at("broken"), NoteKind::Error)],
+            ..LineMarks::default()
+        };
+        let note = LineNote {
+            at: at("tested").start,
+            kind: NoteKind::Edit,
+            text: "note".to_string(),
+            chip: Some("chip".to_string()),
+        };
+        let layer = MarkLayer {
+            notes: vec![note],
+            grounds: vec![
+                (at("tested"), NoteKind::Tested),
+                (at("edited"), NoteKind::Edit),
+            ],
+            ..MarkLayer::default()
+        };
+        (Arc::new(marks), Arc::new(layer), at("marked"), at("hinted"))
+    };
+    editor.marks = Some(Arc::clone(&marks));
+    editor.view_marks = Some(Arc::clone(&layer));
+    editor.display_map.highlight_text(
+        HighlightKey::layer(HighlightLayer::DocumentHighlightRead),
+        vec![marked],
+        HighlightStyle {
+            background: Some(Color::Rgb(1, 2, 3)),
+            ..HighlightStyle::default()
+        },
+    );
+    editor.set_value_previews(vec![(word("written"), Arc::from("7"))]);
+    let folded = column("folded");
+    editor.display_map.fold(vec![
+        stoat_text::Point::new(9, folded)..stoat_text::Point::new(9, folded + 6),
+    ]);
+    editor.display_map.splice_inlays(
+        Vec::new(),
+        vec![(hint.end, ": i32".to_string(), InlayKind::Hint)],
+    );
+
+    let area = Rect::new(0, 0, 24, 8);
+    let mut live = smooth_scroll::page_buffer(area, &theme);
+    let mut scene = ApcScene::new();
+    scene.set_live(true);
+    scene.set_nudge_protocol(true);
+    scene.set_pixel_rows(metrics.map(|metrics| (metrics.cell, metrics.scale)));
+    place_cursor(editor, 9, 0);
+    editor.scroll_row = 8;
+    render_editor_with_overlay(
+        editor,
+        area,
+        fallback,
+        &theme,
+        &stoat::render::editor::resolve_chrome(&theme),
+        &mut live,
+        true,
+        false,
+        LineNumbers::Absolute,
+        false,
+        None,
+        None,
+        Some((&path, &set)),
+        Some(&mut scene),
+        true,
+        None,
+        dim,
+        DiffDials::shipped(),
+        WrapMode::EditorWidth,
+        80,
+        0,
+        &[],
+        false,
+        None,
+        None,
+        true,
+    );
+
+    let fill = [0x1b, 0x1e, 0x24];
+    let rich = resolve_rich_gutter(&theme, fallback)
+        .expect("the shipped theme resolves the rich gutter colors");
+    let faded = theme_colors::dim_rgb(fill, rich.bg, dim);
+    let severities = editor
+        .gutter_severity_cache
+        .as_ref()
+        .expect("the live paint resolves the diagnostics");
+    let cursor = CursorLine {
+        line: 10,
+        row: None,
+    };
+    let gutter = PageGutter::new(
+        true,
+        Arc::new(RowSeverity::default()),
+        theme,
+        Some(rich),
+        None,
+    )
+    .cursor_line(Some((cursor, fill)))
+    .pixel_rows(metrics)
+    .diagnostics(PageDiagnostics {
+        spans: severities.spans.clone(),
+        ..Default::default()
+    })
+    .marks(Some(marks))
+    .layers(vec![layer]);
+    let snapshot = editor.display_map.snapshot();
+    let whole = smooth_scroll::render_page_from_snapshot(
+        &snapshot,
+        8,
+        fallback,
+        area.width,
+        area.height,
+        &gutter,
+        false,
+        dim,
+        DiffDials::shipped(),
+        page_endpoints(&snapshot, 8, area.height),
+        None,
+        None,
+    );
+    let batch = smooth_scroll::render_page_decorations(
+        &snapshot,
+        3,
+        1,
+        area.width,
+        area.height,
+        &gutter,
+        false,
+        fallback,
+        dim,
+        DiffDials::shipped(),
+        None,
+    );
+
+    let rows = |filled: &dyn Fn(u16, u16) -> bool| -> Vec<String> {
+        let cell = |x, y| match filled(x, y) {
+            true => "f",
+            false => live[(x, y)].symbol(),
+        };
+        (0..area.height)
+            .map(|y| (0..area.width).map(|x| cell(x, y)).collect::<String>())
+            .map(|row| row.trim_end().to_string())
+            .collect()
+    };
+    let barred = |bytes: &[u8]| {
+        let bars: Vec<BarCommand> = decode_stream(bytes)
+            .into_iter()
+            .filter_map(|command| match command {
+                Command::Bar(bar) if (bar.color, bar.height % 16) == (faded, 0) => Some(bar),
+                _ => None,
+            })
+            .collect();
+        rows(&|x, y| {
+            let (x, y) = (x as i16 * 16, y as i16 * 16);
+            bars.iter().any(|bar| {
+                (bar.x..bar.x + bar.width as i16).contains(&x)
+                    && (bar.y..bar.y + bar.height as i16).contains(&y)
+            })
+        })
+    };
+
+    [
+        rows(&|x, y| live[(x, y)].bg == Color::from(fill)),
+        barred(&whole),
+        barred(&batch),
+    ]
 }
 
 /// Under `line:column` numbering a page fills the cursor's display row alone,
@@ -2952,10 +3239,15 @@ fn a_page_marks_the_target_row_as_the_live_paint_does() {
 
 /// A harness showing `alpha bravo` over `charlie` from a file under `root`.
 fn alpha_bravo(root: &str) -> TestHarness {
+    showing(root, "alpha bravo\ncharlie\n")
+}
+
+/// A harness showing `text` from a file under `root`.
+fn showing(root: &str, text: &str) -> TestHarness {
     let mut h = TestHarness::default();
     let root = PathBuf::from(root);
     let path = root.join("doc.txt");
-    h.fake_fs().insert_file(&path, b"alpha bravo\ncharlie\n");
+    h.fake_fs().insert_file(&path, text.as_bytes());
     h.stoat.active_workspace_mut().git_root = root;
     stoat::action_handlers::dispatch(&mut h.stoat, &OpenFile { path });
     h.settle();

@@ -847,9 +847,10 @@ fn fill_cursor_line(
 /// The background an editor's text cells take where nothing marks them, the
 /// pane's own before the theme's.
 ///
-/// [`fill_cursor_line`] fills the cells that show it, so a cell cleared to it
-/// takes the cursor line's fill as the text around it does.
-fn pane_body(theme: &Theme, pane: Style) -> Color {
+/// [`fill_cursor_line`] fills the cells that show it, and so do the bars of a
+/// pooled page, so a cell cleared to it takes the cursor line's fill as the
+/// text around it does.
+pub(crate) fn pane_body(theme: &Theme, pane: Style) -> Color {
     pane.bg
         .or_else(|| {
             theme

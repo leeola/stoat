@@ -1042,7 +1042,7 @@ pub fn emit_smooth_scroll(stoat: &mut Stoat) {
             && base_rich.is_some()
             && editor.conflict_view.is_none()
             && (!editor.diff_view || diff_rich);
-        // A plain editor's page fills its cursor line with a bar among its
+        // A plain editor's page fills its cursor line with bars among its
         // decorations, so a cursor step redecorates the window and refills no
         // page. A page whose gutter does not split takes no decorations-only
         // fill, so a fill there costs a whole refill per step, and it draws

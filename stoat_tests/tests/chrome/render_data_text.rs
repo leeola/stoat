@@ -3319,6 +3319,49 @@ fn a_pooled_page_rounds_a_tested_ground() {
     );
 }
 
+/// A pooled page fills the cursor's line on each side of a tested value, whose
+/// ground a bar would hide, in its whole fill and in the decorations-only
+/// batch that a step to the next kept record sends.
+///
+/// The view rests between two rows, where the composite reads the pages, so
+/// the step sends its batch without a move.
+#[test]
+fn a_pooled_page_fills_the_cursor_line_around_a_tested_ground() {
+    let mut h = hosted_in_pixels(PAID);
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    h.stoat.set_apc_tx(tx);
+    let right = focused_area(&h).width * 16;
+    let fills = |needle: &str| {
+        put_cursor(&mut h, orders_offset(needle));
+        app::focused_editor_mut(&mut h.stoat)
+            .expect("a focused editor")
+            .scroll_frac = 0.5;
+        apc_emit::emit_smooth_scroll(&mut h.stoat);
+        h.settle();
+
+        let commands = drain_apc(&mut rx);
+        let whole = commands
+            .iter()
+            .any(|command| matches!(command, Command::Fill(_)));
+        let bars: Vec<_> = unbatched(commands)
+            .into_iter()
+            .filter_map(|command| match command {
+                Command::Bar(bar) if (bar.color, bar.height) == (DATA_CURSOR_FILL, 16) => {
+                    Some((bar.x, bar.y, bar.width))
+                },
+                _ => None,
+            })
+            .collect();
+        (whole, bars)
+    };
+
+    let around = |y| vec![(0, y, 624), (720, y, right - 720)];
+    assert_eq!(
+        ["10241", "10242"].map(fills),
+        [(true, around(16)), (false, around(64))],
+    );
+}
+
 /// The note of a value that a hosted filter found inside a list draws as the
 /// JsonQueryNested board draws it, one italic caption run in the filter chip's
 /// ink, 24 px past the line.
