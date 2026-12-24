@@ -780,21 +780,24 @@ fn plain(entries: &[(String, String)], format: Format, neighbor: &str) -> String
 /// The offset where new entries go in after `last`, a record's last entry,
 /// which `lead` is the blank space before.
 ///
-/// Entries on lines of their own go in at the end of `last`'s line, past any
-/// comment there and the lines below that it goes on over, so the comment stays
-/// with `last`. Entries that share its line go in right after it, since a `//` or
-/// a `#` comment would swallow them.
+/// Entries on lines of their own go in at the end of the line where the comments
+/// about `last` end, so each comment stays with `last`.
+///
+/// Where a comment could swallow them, entries go in right after `last`. That is on
+/// the line they share with it, which a `//` or a `#` comment can end, and at the
+/// end of the text, where a `/*` comment can lack its `*/`.
 fn insertion_point(last: &NodeRef, lead: &str) -> usize {
     let after = last.entry_span().end;
     if !lead.contains('\n') {
         return after;
     }
 
-    let comments = last.trailing_trivia();
-    if comments != last.line_comments() {
-        return comments.end;
+    let doc = last.doc();
+    let below = last.trailing_trivia().end;
+    if below == doc.text().len() {
+        return after;
     }
-    line_end(last.doc(), after).unwrap_or(after)
+    line_end(doc, below).unwrap_or(below)
 }
 
 /// The end of the line that offset `at` of `doc`'s text is on, before its line
@@ -1248,22 +1251,29 @@ mod tests {
         );
     }
 
-    /// A comment that ends the last entry's line stays there. One that runs
-    /// past the line, or ends a line the entries share, follows them.
+    /// A comment beside the last entry stays there, also where it runs past the
+    /// line or the bracket closes on it. One that ends a line the entries share
+    /// follows them, and so does one that nothing closes.
     #[test]
     fn a_trailing_comment_stays_on_its_line() {
         assert_eq!(
             [
                 inserted("{\n  \"a\": 1 // one\n}", &[("b", "2")]),
                 inserted("{\n  \"a\": 1, /* one */\n}", &[("b", "2")]),
+                inserted("{\n  \"a\": 1 /* one */ }", &[("b", "2")]),
                 inserted("{\n  \"a\": 1 /* one\n  two */\n}", &[("b", "2")]),
+                inserted("{\n  \"a\": 1 /* one\n  two */ // three\n}", &[("b", "2")]),
                 inserted("{\"a\": 1 // one\n}", &[("b", "2")]),
+                inserted("{\n  \"a\": 1 /* one\n}", &[("b", "2")]),
             ],
             [
                 "{\n  \"a\": 1, // one\n  \"b\": 2\n}",
                 "{\n  \"a\": 1, /* one */\n  \"b\": 2,\n}",
-                "{\n  \"a\": 1,\n  \"b\": 2 /* one\n  two */\n}",
+                "{\n  \"a\": 1, /* one */\n  \"b\": 2 }",
+                "{\n  \"a\": 1, /* one\n  two */\n  \"b\": 2\n}",
+                "{\n  \"a\": 1, /* one\n  two */ // three\n  \"b\": 2\n}",
                 "{\"a\": 1, \"b\": 2 // one\n}",
+                "{\n  \"a\": 1,\n  \"b\": 2 /* one\n}",
             ]
         );
     }
