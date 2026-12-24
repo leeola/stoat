@@ -64,6 +64,7 @@ use lsp_types::{Diagnostic, DiagnosticSeverity, Range as LspRange};
 use slotmap::SlotMap;
 use std::{
     any::TypeId,
+    borrow::Cow,
     cmp::{Ordering, Reverse},
     collections::{BTreeMap, HashMap},
     hash::{DefaultHasher, Hash, Hasher},
@@ -178,6 +179,12 @@ type FoundNote = (usize, NoteKind, String, Option<String>);
 /// A layout inlay an editor holds, with the anchor and text it was spliced in
 /// with, which a later install matches against the layout it wants.
 type LayoutInlay = (InlayId, Anchor, Arc<str>);
+
+/// A gap as it draws over an editor's text, behind the real offset of its start
+/// and the real bytes it hides.
+///
+/// The gap is a copy of its own where a fold cuts it short.
+type DrawnGap<'a> = (usize, Range<usize>, Cow<'a, LayoutGap>);
 
 /// The last document of each structured buffer that a view of the workspace
 /// reads.
@@ -415,6 +422,7 @@ enum Layout {
 
 /// A place between two tokens where the canonical layout differs from the
 /// text, anchored in the text the document was read from.
+#[derive(Clone)]
 struct LayoutGap {
     /// The end of the token before the place, where the layout's blank text
     /// draws.
@@ -1822,28 +1830,29 @@ fn install_layout(editor: &mut EditorState, revision: u64, gaps: &[LayoutGap]) -
     true
 }
 
-/// Each gap of `gaps` that draws over `snapshot`'s text, as the real offset of
-/// its start, the real bytes it hides, and the gap, in text order.
+/// Each gap of `gaps` that draws over `snapshot`'s text, in text order.
 ///
-/// A gap whose start lies in a fold that draws a placeholder draws nothing, so
-/// a container the reader folded keeps its chip on one row. While ranges show,
-/// a gap outside them draws nothing either, nor does one whose bytes reach
-/// from one range into another.
+/// A gap that starts in a fold with a placeholder draws nothing, so a container
+/// the reader folded keeps its chip on one row. While ranges show, a gap outside
+/// them draws nothing either, nor does one whose bytes reach from one range into
+/// another.
+///
+/// A gap whose blanks reach such a fold hides them up to the fold and draws no
+/// text. Blanks typed right behind a folded container's bracket stand there,
+/// outside the fold, and the chip stays on the bracket's row.
 ///
 /// The preview of a value stands for the value alone. The gaps inside the
 /// value draw nothing, nor does a gap whose blanks the preview replaces, as a
 /// key that goes into `{ }` does. The gap that ends where the value starts
 /// draws, so the value keeps its blank or its row.
-fn drawing_gaps<'a>(
-    snapshot: &DisplaySnapshot,
-    gaps: &'a [LayoutGap],
-) -> Vec<(usize, Range<usize>, &'a LayoutGap)> {
+fn drawing_gaps<'a>(snapshot: &DisplaySnapshot, gaps: &'a [LayoutGap]) -> Vec<DrawnGap<'a>> {
+    let buffer = snapshot.buffer_snapshot();
     let offsets = {
         let anchors: Vec<Anchor> = gaps
             .iter()
             .flat_map(|gap| [gap.at, gap.hide.start, gap.hide.end])
             .collect();
-        snapshot.buffer_snapshot().resolve_anchors_batch(&anchors)
+        buffer.resolve_anchors_batch(&anchors)
     };
 
     // The spans run in the order of their starts, so the first one a gap has
@@ -1862,16 +1871,30 @@ fn drawing_gaps<'a>(
     gaps.iter()
         .zip(offsets.as_chunks::<3>().0)
         .filter_map(|(gap, &[start, hide_start, hide_end])| {
-            let hide = hide_start..hide_end;
             while chips.next_if(|chip| chip.end <= start).is_some() {}
             while previews.next_if(|value| value.end <= start).is_some() {}
-            let folded = chips.peek().is_some_and(|chip| chip.start <= start)
-                || previews.peek().is_some_and(|value| value.start < hide.end);
+
+            let chip_start = chips.peek().map_or(usize::MAX, |chip| chip.start);
+            let hide = hide_start..hide_end.min(chip_start);
+            let folded =
+                chip_start <= start || previews.peek().is_some_and(|value| value.start < hide.end);
             let split = ranged && {
                 let slot = snapshot.shown_slot(start);
                 slot.is_none() || slot != snapshot.shown_slot(hide.end)
             };
-            (!folded && !split).then_some((start, hide, gap))
+            if folded || split {
+                return None;
+            }
+
+            let gap = match chip_start <= hide_end {
+                true => Cow::Owned(LayoutGap {
+                    at: gap.at,
+                    hide: gap.hide.start..buffer.anchor_at(chip_start, Bias::Left),
+                    text: Arc::from(""),
+                }),
+                false => Cow::Borrowed(gap),
+            };
+            Some((start, hide, gap))
         })
         .collect()
 }
@@ -1882,7 +1905,7 @@ fn drawing_gaps<'a>(
 fn splice_layout(
     editor: &mut EditorState,
     held: Vec<LayoutInlay>,
-    drawn: &[(usize, Range<usize>, &LayoutGap)],
+    drawn: &[DrawnGap<'_>],
 ) -> Vec<LayoutInlay> {
     let mut held: Vec<(usize, LayoutInlay)> = {
         let anchors: Vec<Anchor> = held.iter().map(|&(_, at, _)| at).collect();
@@ -1896,7 +1919,7 @@ fn splice_layout(
     let wanted: Vec<(usize, &LayoutGap)> = drawn
         .iter()
         .filter(|(.., gap)| !gap.text.is_empty())
-        .map(|&(at, _, gap)| (at, gap))
+        .map(|(at, _, gap)| (*at, gap.as_ref()))
         .collect();
 
     let (remove, insert) = {
@@ -1968,16 +1991,12 @@ fn inlay_plan(held: &[(usize, &str)], wanted: &[(usize, &str)]) -> (Vec<usize>, 
 ///
 /// The folds stand in `editor`'s fold layer, where a fold key can open one, so
 /// the check reads the folds standing rather than the ones last made.
-fn fold_layout(
-    editor: &mut EditorState,
-    snapshot: &DisplaySnapshot,
-    drawn: &[(usize, Range<usize>, &LayoutGap)],
-) {
+fn fold_layout(editor: &mut EditorState, snapshot: &DisplaySnapshot, drawn: &[DrawnGap<'_>]) {
     let tag = Some(TypeId::of::<LayoutFold>());
     let hidden: Vec<(&Range<usize>, &LayoutGap)> = drawn
         .iter()
         .filter(|(_, hide, _)| !hide.is_empty())
-        .map(|(_, hide, gap)| (hide, *gap))
+        .map(|(_, hide, gap)| (hide, gap.as_ref()))
         .collect();
     let standing = snapshot.fold_spans(|placeholder| placeholder.type_tag == tag);
     if hidden.iter().map(|&(hide, _)| hide).eq(&standing) {

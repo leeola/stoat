@@ -403,6 +403,48 @@ fn a_folded_container_keeps_its_chip_on_one_row() {
     );
 }
 
+/// Blanks typed right behind the bracket of a folded container stand in front of its
+/// fold. Once their parse lands the layout hides them, a line break too, so the chip
+/// stays on the bracket's row, and text typed next shows ahead of it. The fold itself
+/// starts with a line break in the first file and with a key in the second.
+#[test]
+fn blanks_typed_ahead_of_a_folded_container_leave_its_chip_on_the_row() {
+    let files = [LINKS.to_string(), LINKS.replacen(":{\n", ":{", 1)];
+    let typed = files.map(|file| {
+        ["space", "enter"].map(|blank| {
+            let (mut h, _) = open("order.json", &file);
+            h.type_keys("space T v");
+            h.settle();
+            place_cursor(&mut h, file.find(":{").expect("in the text") + 1);
+            h.type_keys(&format!("z a a {blank}"));
+            h.settle();
+            h.advance_clock(table::TABLE_RUN_DEBOUNCE);
+            let landed = rows(&mut h);
+            h.type_keys("7");
+            [landed, rows(&mut h)]
+        })
+    });
+
+    let shown = |end: &str| {
+        ["{", "{7"].map(|opening| {
+            let links = format!("  \"links\": {opening} 2 keys }}   edited: added");
+            [
+                row("1:1", "{   object \u{b7} 2 keys"),
+                row("1:2", &guided("  \"order_id\": 10245,")),
+                row("1:19", &guided(&links)),
+                row(end, "}"),
+            ]
+        })
+    };
+    assert_eq!(
+        typed,
+        [
+            [shown("3:30"), shown("4:30")],
+            [shown("2:30"), shown("3:30")],
+        ],
+    );
+}
+
 /// Each row that opens a container the layout breaks holds an open arrow,
 /// and the rows of the two item records the layout keeps inline hold none.
 #[test]

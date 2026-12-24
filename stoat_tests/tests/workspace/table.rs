@@ -1440,6 +1440,48 @@ fn a_preview_in_view_format_keeps_the_rows_around_its_values() {
     );
 }
 
+/// A folded container keeps its chip on its key's row in every record that View Format
+/// lays out, also where a sort shows the records in another order than the file.
+#[test]
+fn folded_containers_keep_their_chips_where_a_sort_moves_their_records() {
+    let note = "a text that is long enough for View Format to break its record into rows";
+    let record = |id: u32| format!("{{\"id\":{id},\"m\":{{\"n\":\"{note}\"}}}}");
+    let file = format!("[\n{},\n{}\n]\n", record(1), record(2));
+    let (mut h, editor, _) = hosted_over("two.json", &file, "sort {-id}");
+    h.resize(160, 30);
+    h.advance_clock(table::TABLE_RUN_DEBOUNCE);
+    h.settle();
+    h.type_keys("Tab space T v");
+    h.settle();
+    h.type_keys("g g j j j j z a j j j j j z a");
+    h.settle();
+    let texts: Vec<String> = text_rows(&mut h, editor)
+        .into_iter()
+        .map(|(_, text)| text)
+        .collect();
+
+    let laid = |place: usize, comma: &str| {
+        [
+            format!("{{   $[{place}]"),
+            format!("    \"id\": {},", place + 1),
+            "    \"m\": { 1 key }".to_string(),
+            format!("  }}{comma}"),
+        ]
+        .map(|line| format!(" {}", guided(&line)))
+    };
+    let head = " [   array \u{b7} 2 shown of 2 \u{b7} sorted by id \u{2193}".to_string();
+    assert_eq!(
+        texts,
+        [
+            &[head][..],
+            &laid(1, ""),
+            &laid(0, ","),
+            &[" ]".to_string()]
+        ]
+        .concat(),
+    );
+}
+
 /// An array that closes on its last record's line shows no brackets, so the
 /// row that counts the lines hidden past the last record shown ends the text.
 /// It stands under every row View Format lays that record out on, and `k`

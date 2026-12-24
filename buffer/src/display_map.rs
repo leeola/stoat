@@ -2053,12 +2053,17 @@ impl DisplaySnapshot {
     pub fn fold_spans(&self, keep: impl Fn(&FoldPlaceholder) -> bool) -> Vec<Range<usize>> {
         let folds = self.fold_snapshot();
         let everything = InlayPoint::default()..folds.to_inlay_point(folds.max_point());
-        folds
+        let mut spans: Vec<Range<usize>> = folds
             .folds_in_range(everything)
             .into_iter()
             .filter(|fold| keep(&fold.placeholder))
             .map(|fold| self.fold_bytes(fold))
-            .collect()
+            .collect();
+
+        // The layers hold the folds in the order they show, which shown ranges can turn
+        // around.
+        spans.sort_by_key(|span| span.start);
+        spans
     }
 
     /// The real bytes `fold` hides.

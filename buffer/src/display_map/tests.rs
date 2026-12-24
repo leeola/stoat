@@ -2971,27 +2971,32 @@ fn unfolded_parts_read_real_offsets_under_shown_ranges() {
     );
 }
 
-/// Under shown ranges each span reads the whole buffer's offsets, and only
-/// the folds whose placeholder the filter keeps answer.
+/// Under shown ranges each span reads the whole buffer's offsets, in the order
+/// of the text wherever its range shows, and only the folds whose placeholder
+/// the filter keeps answer.
 #[test]
 fn fold_spans_read_real_offsets_of_the_kept_folds() {
-    let (_, mut map) = showing(&[(4, 6)]);
+    let (_, mut map) = showing(&[(4, 6), (0, 1)]);
     map.fold_with(vec![
         (Point::new(4, 0)..Point::new(4, 2), empty_placeholder()),
         (
             Point::new(5, 1)..Point::new(5, 3),
             FoldPlaceholder::default(),
         ),
+        (
+            Point::new(0, 1)..Point::new(0, 3),
+            FoldPlaceholder::default(),
+        ),
     ]);
     let snapshot = map.snapshot();
-    let (hidden_run, chipped) = (19..21, 25..27);
+    let (hidden_run, chipped) = (19..21, vec![1..3, 25..27]);
 
     assert_eq!(
         [
             snapshot.fold_spans(|placeholder| placeholder.text.is_empty()),
             snapshot.fold_spans(|placeholder| !placeholder.text.is_empty()),
         ],
-        [vec![hidden_run], vec![chipped]],
+        [vec![hidden_run], chipped],
         "rows four and five start at offsets 19 and 24",
     );
 }
