@@ -5723,14 +5723,29 @@ fn a_run_in_a_window_layout_counts_as_visible_and_one_in_a_parked_tab_does_not()
 /// Fills the pty channel the way the reader thread does, from a thread and
 /// against a visible pane.
 ///
+/// The answer resolves at the end of the flood, which bounds a test's wait in
+/// turns of the run loop. A machine that runs the loop slowly takes the flood
+/// slowly too, where a wall-clock deadline would fail a loop that is only late.
+/// An arm that the flood starves runs only after the end.
+///
+/// A test races its outcome against the end in a biased select that polls the
+/// loop last. A loop with no yield of its own can spend the budget of ready
+/// polls that tokio gives the task, and no branch polled after that resolves.
+///
 /// A task on this runtime only runs where the loop awaits, and a select arm
 /// that is ready never awaits, so a task could not keep the channel full.
 /// Only output the screen shows marks the frame dirty, and only a dirty
 /// frame arms the timer arm at all.
 ///
-/// The thread ends when the caller drops the receiver, which is why nothing
+/// The thread also ends when the caller drops `stoat`, which is why nothing
 /// joins it: a send parked on a full channel has no other way out.
-fn flood_pty(stoat: &mut Stoat) {
+fn flood_pty(stoat: &mut Stoat) -> oneshot::Receiver<()> {
+    const CHUNK: usize = 64 * 1024;
+    // Tokio makes a task yield once its budget of ready polls is spent, and the
+    // timers run there. A flood that outlasts the budget would let off a loop
+    // that has no yield of its own.
+    const TURNS: usize = 30;
+
     let (term, _) = fake_term_session(24, 80);
     let agent_id = stoat.active_workspace_mut().terms.insert(term);
 
@@ -5742,7 +5757,7 @@ fn flood_pty(stoat: &mut Stoat) {
     let chunk = move || PtyNotification::TermOutput {
         workspace,
         agent_id,
-        data: vec![b'x'; 64 * 1024],
+        data: vec![b'x'; CHUNK],
     };
 
     // Filled before the loop starts. A thread that allocates every chunk
@@ -5750,7 +5765,15 @@ fn flood_pty(stoat: &mut Stoat) {
     // be empty at the first poll and no arm below the pty one would wait.
     while pty_tx.try_send(chunk()).is_ok() {}
 
-    std::thread::spawn(move || while pty_tx.blocking_send(chunk()).is_ok() {});
+    // A turn takes one chunk in its select and a budget of them in its drain.
+    let chunks = TURNS * (1 + PTY_TURN_BUDGET_BYTES / CHUNK);
+    let (ended, end) = oneshot::channel();
+    std::thread::spawn(move || {
+        if (0..chunks).all(|_| pty_tx.blocking_send(chunk()).is_ok()) {
+            let _ = ended.send(());
+        }
+    });
+    end
 }
 
 /// The fs-watch drain runs from one select arm and from nowhere else, so a
@@ -5760,25 +5783,24 @@ fn flood_pty(stoat: &mut Stoat) {
 async fn a_pty_flood_starves_no_other_arm() {
     let mut h = stoat::test_harness::TestHarness::default();
     let watcher = h.fake_fs_watcher().clone();
-    flood_pty(&mut h.stoat);
+    let flood_end = flood_pty(&mut h.stoat);
 
     let (events_tx, events) = tokio::sync::mpsc::unbounded_channel::<Event>();
     let (render, _frames) = watch::channel(None);
 
     let drained = tokio::select! {
-        _ = h.stoat.run(events, render) => false,
-        landed = async {
+        biased;
+        _ = async {
             // Injected once the loop is running, so the wake it fires has
             // to reach an arm the flood sits above.
+            tokio::task::yield_now().await;
             watcher.inject("/repo/src/a.rs", FsEventKind::Modified);
-            loop {
-                if watcher.pending() == 0 {
-                    return true;
-                }
-                tokio::time::sleep(SCROLL_FRAME).await;
+            while watcher.pending() > 0 {
+                tokio::task::yield_now().await;
             }
-        } => landed,
-        _ = tokio::time::sleep(SCROLL_FRAME * 60) => false,
+        } => true,
+        _ = flood_end => false,
+        _ = h.stoat.run(events, render) => false,
     };
 
     drop(events_tx);
@@ -5792,15 +5814,16 @@ async fn a_pty_flood_starves_no_other_arm() {
 #[tokio::test]
 async fn a_pty_flood_still_paints() {
     let mut h = stoat::test_harness::TestHarness::default();
-    flood_pty(&mut h.stoat);
+    let flood_end = flood_pty(&mut h.stoat);
 
     let (events_tx, events) = tokio::sync::mpsc::unbounded_channel::<Event>();
     let (render, mut frames) = watch::channel(None);
 
     let painted = tokio::select! {
-        _ = h.stoat.run(events, render) => false,
+        biased;
         changed = frames.changed() => changed.is_ok(),
-        _ = tokio::time::sleep(SCROLL_FRAME * 60) => false,
+        _ = flood_end => false,
+        _ = h.stoat.run(events, render) => false,
     };
 
     drop(events_tx);
