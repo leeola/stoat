@@ -351,7 +351,7 @@ pub(crate) fn insert_keys_like(
 
     let comma = comma_after(&last);
     let value_end = last.span().end;
-    let at = insertion_point(text, &last, neighbor.lead);
+    let at = insertion_point(&last, neighbor.lead);
     Ok(match last.separator() {
         Some(_) => vec![edit::insert(at, inserted + ",")],
         None if at == value_end => vec![edit::insert(at, format!("{comma}{inserted}"))],
@@ -758,45 +758,47 @@ fn plain(entries: &[(String, String)], format: Format, neighbor: &str) -> String
     text
 }
 
-/// The offset of `text` where new entries go in after `last`, a record's
-/// last entry, which `lead` is the blank space before.
+/// The offset where new entries go in after `last`, a record's last entry,
+/// which `lead` is the blank space before.
 ///
 /// Entries on lines of their own go in at the end of `last`'s line, past any
 /// comment there, so the comment stays with `last`. Entries that share its
 /// line go in right after it, since a `//` or a `#` comment would swallow them.
-fn insertion_point(text: &str, last: &NodeRef, lead: &str) -> usize {
+fn insertion_point(last: &NodeRef, lead: &str) -> usize {
     let after = last.entry_span().end;
     if !lead.contains('\n') {
         return after;
     }
-    line_end(text, after).unwrap_or(after)
+    line_end(last.doc(), after).unwrap_or(after)
 }
 
-/// The end of the line that offset `at` of `text` is on, before its line
-/// break, or `None` when anything but blank space and comments stands
-/// between them or no line break follows.
+/// The end of the line that offset `at` of `doc`'s text is on, before its line
+/// break, or `None` when anything but blank space and comments stands before
+/// it.
 ///
-/// A comment opens with `//`, `#` or `/*`, and one of the last kind has to end
-/// on the line.
-fn line_end(text: &str, mut at: usize) -> Option<usize> {
+/// The tokens tell where a comment ends, since YAML and JSON5 end one at line
+/// breaks other than `\n` too. One that opens with `/*` has to end on the line.
+fn line_end(doc: &Doc, mut at: usize) -> Option<usize> {
+    let text = doc.text();
     loop {
         match text.as_bytes().get(at..)? {
             [b' ' | b'\t', ..] => at += 1,
             [b'\r', b'\n', ..] | [b'\n', ..] => return Some(at),
-            [b'/', b'/', ..] | [b'#', ..] => {
-                let end = at + text[at..].find('\n')?;
-                return Some(if text[..end].ends_with('\r') {
-                    end - 1
-                } else {
-                    end
-                });
+            _ => {
+                let token = doc.tokens_in(at..at + 1).first()?;
+                if token.kind != TokenKind::Comment {
+                    return None;
+                }
+
+                let comment = &text[token.span()];
+                at = token.span().end;
+                if !comment.starts_with("/*") {
+                    return Some(at);
+                }
+                if comment.contains('\n') {
+                    return None;
+                }
             },
-            [b'/', b'*', ..] => {
-                let rest = &text[at + 2..];
-                let line = &rest[..rest.find('\n').unwrap_or(rest.len())];
-                at += 2 + line.find("*/")? + 2;
-            },
-            _ => return None,
         }
     }
 }
@@ -932,7 +934,9 @@ fn reorder(
         );
         // A comment that runs to the end of its line would swallow the text
         // after its new slot, such as a closing bracket on the last line.
-        if ends_in_line_comment(&children[index]) && line_end(text, chunks[slot].end).is_none() {
+        if ends_in_line_comment(&children[index])
+            && line_end(node.doc(), chunks[slot].end).is_none()
+        {
             moved.push('\n');
         }
         if moved != text[chunks[slot].clone()] {
@@ -1208,6 +1212,18 @@ mod tests {
                 "{\n  \"a\": 1,\n  \"b\": 2 /* one\n  two */\n}",
                 "{\"a\": 1,\"b\": 2 // one\n}",
             ]
+        );
+    }
+
+    /// A block comment of RON holds others, and ends at its own `*/`.
+    #[test]
+    fn a_nested_comment_of_ron_stays_on_its_line() {
+        let text = "(\n  a: 1 /* one /* two */ */\n)";
+        let doc = ron::read("t.ron", Arc::from(text));
+        let edits = insert_keys(&doc.root(), &[("b".to_string(), "2".to_string())]);
+        assert_eq!(
+            apply(text, &edits.expect("the root takes keys")),
+            "(\n  a: 1, /* one /* two */ */\n  b: 2\n)"
         );
     }
 
