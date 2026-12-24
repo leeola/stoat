@@ -143,9 +143,10 @@ pub fn render_page_fill(
 ///
 /// A plain editor page lays nothing over its cells but these components, the
 /// fill of its cursor line, its fold chips, its line notes, its indent guides,
-/// and the corners of its tested grounds, so the batch replaces everything
-/// [`render_page_fill`] put there. Empty when `gutter` has no rich colors,
-/// since the fallback gutter paints its numbers into the cells.
+/// the corners of its tested grounds, and the hatch and labels of its
+/// hidden-run rows, so the batch replaces everything [`render_page_fill`] put
+/// there. Empty when `gutter` has no rich colors, since the fallback gutter
+/// paints its numbers into the cells.
 ///
 /// A diff page's decorations are its whole gutter: the numbers, the bars, and
 /// the separators of both columns. They repaint together, because the terminal
@@ -222,12 +223,14 @@ pub fn render_page_decorations(
         dim,
         live,
     );
+    let notes = page_notes(snapshot, top_row..end_row, gutter);
     let line_fill = decoration_cursor_line(
         snapshot,
         top_row..end_row,
         area,
         gutter_w,
         gutter,
+        &notes,
         fallback_style,
         dim,
     );
@@ -240,7 +243,8 @@ pub fn render_page_decorations(
         fallback_style,
         dim,
     );
-    let notes = decoration_notes(
+    let note_frames = decoration_notes(
+        &notes,
         snapshot,
         top_row..end_row,
         area,
@@ -267,8 +271,24 @@ pub fn render_page_decorations(
         fallback_style,
         dim,
     );
+    let hidden_runs = decoration_hidden_runs(
+        snapshot,
+        top_row..end_row,
+        area,
+        gutter,
+        fallback_style,
+        dim,
+    );
 
-    let parts = [line_fill, components, chips, notes, guides, corners];
+    let parts = [
+        line_fill,
+        components,
+        chips,
+        note_frames,
+        guides,
+        corners,
+        hidden_runs,
+    ];
     let mut frame = Vec::with_capacity(parts.iter().map(Vec::len).sum::<usize>() + 32);
     encode_fill_decorations_scope(&mut frame, pool, index, |out| {
         for part in &parts {
@@ -284,12 +304,16 @@ pub fn render_page_decorations(
 /// The terminal keeps the page's cells, and the bars leave out those with a
 /// background of their own. So the line's rows, and no others, paint only to
 /// find where those stand, into cells nothing else reads.
+///
+/// `notes` are the notes of the whole page, as [`paint_page_rows`] takes them.
+#[allow(clippy::too_many_arguments)]
 fn decoration_cursor_line(
     snapshot: &DisplaySnapshot,
     rows: Range<u32>,
     area: Rect,
     gutter_w: u16,
     gutter: &PageGutter,
+    notes: &[(u32, NoteKind, String, Option<String>)],
     pane: Style,
     dim: f32,
 ) -> Vec<u8> {
@@ -310,6 +334,7 @@ fn decoration_cursor_line(
         line_area,
         gutter_w,
         gutter,
+        notes,
         pane,
         dim,
         snapshot.highlighted_endpoints(line),
@@ -358,14 +383,16 @@ fn decoration_fold_chips(
     page_fold_chips(&spots, gutter, pane, dim, &mut cells)
 }
 
-/// The note runs of a page whose `rows` show their text `gutter_w` cells into
-/// `area`, for a decorations-only batch.
+/// The runs of `notes`, the notes of a page whose `rows` show their text
+/// `gutter_w` cells into `area`, for a decorations-only batch.
 ///
 /// The terminal keeps the page's cells, so a note the page keeps in cells
 /// paints into cells nothing reads. A gutter with no
 /// [`PageGutter::pixel_rows`] metrics draws its notes in cells alone and
 /// answers nothing.
+#[allow(clippy::too_many_arguments)]
 fn decoration_notes(
+    notes: &[(u32, NoteKind, String, Option<String>)],
     snapshot: &DisplaySnapshot,
     rows: Range<u32>,
     area: Rect,
@@ -378,14 +405,13 @@ fn decoration_notes(
         return Vec::new();
     }
 
-    let notes = page_notes(snapshot, rows.clone(), gutter);
     let inner = Rect {
         x: area.x + gutter_w,
         width: area.width.saturating_sub(gutter_w),
         ..area
     };
     page_note_frames(
-        &notes,
+        notes,
         snapshot,
         rows,
         inner,
@@ -468,6 +494,38 @@ fn decoration_ground_corners(
         &mut cells,
     );
     page_ground_corners(&runs, snapshot, rows, inner, gutter, pane, dim, &cells)
+}
+
+/// The hatch and the label of each hidden-run row of a page whose `rows` show
+/// in `area`, for a decorations-only batch.
+///
+/// The terminal keeps the page's cells, so what such a row writes there goes
+/// into cells nothing reads. A snapshot that shows every line paints none.
+fn decoration_hidden_runs(
+    snapshot: &DisplaySnapshot,
+    rows: Range<u32>,
+    area: Rect,
+    gutter: &PageGutter,
+    pane: Style,
+    dim: f32,
+) -> Vec<u8> {
+    if !snapshot.shows_ranges() {
+        return Vec::new();
+    }
+
+    let mut scene = gutter.scene();
+    paint_hidden_run_rows(
+        snapshot,
+        rows.start,
+        rows.end,
+        area,
+        gutter.theme(),
+        dim,
+        pane,
+        &mut Buffer::empty(area),
+        Some(&mut scene),
+    );
+    mem::take(scene.buffer())
 }
 
 /// Paint `region_height` document rows starting at display row `top_row` from an
@@ -586,6 +644,7 @@ pub fn render_page_from_snapshot(
         area,
         gutter_w,
         gutter,
+        &page_notes(snapshot, top_row..end_row, gutter),
         fallback_style,
         dim,
         endpoints,
@@ -650,6 +709,9 @@ pub fn render_page_from_snapshot(
 /// the fold chips, the line notes, the indent guides, the corners of the tested
 /// grounds, and the hidden-run rows, in that order.
 ///
+/// `notes` are the notes of the whole page. One that stands outside `rows`
+/// draws nothing, and still holds back the diagnostic messages of its line.
+///
 /// The lines under the diagnostic spans go to `undercurls`, or nowhere for a
 /// caller that reads the cells alone.
 #[allow(clippy::too_many_arguments)]
@@ -659,6 +721,7 @@ fn paint_page_rows(
     area: Rect,
     gutter_w: u16,
     gutter: &PageGutter,
+    notes: &[(u32, NoteKind, String, Option<String>)],
     pane: Style,
     dim: f32,
     endpoints: Arc<HighlightEndpoints>,
@@ -708,7 +771,6 @@ fn paint_page_rows(
         width: area.width.saturating_sub(gutter_w),
         ..area
     };
-    let notes = page_notes(snapshot, rows.clone(), gutter);
     if !gutter.diagnostics.spans.is_empty() {
         let rope = snapshot.buffer_snapshot().rope();
         let mut scratch = DiagnosticPaintScratch::default();
@@ -734,7 +796,7 @@ fn paint_page_rows(
         }
         if let Some(cursor) = gutter.diagnostics.eol {
             let by_display_row = snapshot.gutter_numbering() == GutterNumbering::LineColumn;
-            let noted = line_marks::noted_lines(&notes, by_display_row, snapshot);
+            let noted = line_marks::noted_lines(notes, by_display_row, snapshot);
             paint_line_diagnostics(
                 &gutter.diagnostics.spans,
                 &gutter.diagnostics.messages,
@@ -761,7 +823,7 @@ fn paint_page_rows(
         buf,
     );
     frames.extend(page_note_frames(
-        &notes,
+        notes,
         snapshot,
         rows.clone(),
         inner,

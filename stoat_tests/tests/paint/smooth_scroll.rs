@@ -7,7 +7,7 @@ use ratatui::{
 use std::{ops::Range, path::PathBuf, sync::Arc};
 use stoat::{
     EventLoop, LineNumbers,
-    diagnostic_spans::RowSeverity,
+    diagnostic_spans::{EolCursor, ResolvedDiag, RowSeverity},
     display_map::{
         DisplayMap, DisplaySnapshot, GutterNumbering, HighlightKey, HighlightLayer, HighlightStyle,
         InlayKind,
@@ -1703,10 +1703,8 @@ fn rich_gutter_page_showing(
 #[test]
 fn a_pooled_page_draws_the_hidden_run_row() {
     let (drawn, _) = hidden_run_page(0.0);
-    assert_eq!(
-        drawn,
-        hidden_run_draws([0x17, 0x19, 0x1e], [0x1b, 0x1d, 0x22], [0x83, 0x8a, 0x98])
-    );
+    let expected = hidden_run_draws([0x17, 0x19, 0x1e], [0x1b, 0x1d, 0x22], [0x83, 0x8a, 0x98]);
+    assert_eq!(drawn, [&expected; 2]);
 }
 
 /// A dimmed page fades the hidden-run row's hatch and label toward the rich
@@ -1715,25 +1713,24 @@ fn a_pooled_page_draws_the_hidden_run_row() {
 fn a_dimmed_page_fades_the_hidden_run_row_toward_the_gutter_ground() {
     let (drawn, ground) = hidden_run_page(0.5);
     let fade = |color| theme_colors::dim_rgb(color, ground, 0.5);
-    assert_eq!(
-        drawn,
-        hidden_run_draws(
-            fade([0x17, 0x19, 0x1e]),
-            fade([0x1b, 0x1d, 0x22]),
-            fade([0x83, 0x8a, 0x98])
-        )
+    let expected = hidden_run_draws(
+        fade([0x17, 0x19, 0x1e]),
+        fade([0x1b, 0x1d, 0x22]),
+        fade([0x83, 0x8a, 0x98]),
     );
+    assert_eq!(drawn, [&expected; 2]);
 }
 
 /// The bars and text runs on the third row of a 24-cell page dimmed by `dim`,
-/// with the rich gutter's background.
+/// from its whole fill and from its decorations-only batch, with the rich
+/// gutter's background.
 ///
 /// The page shows rows 4 and 5, then rows 0 and 1 under the label
 /// `alpha, bravo`, so its third row is the label's.
-fn hidden_run_page(dim: f32) -> (Vec<Command>, [u8; 3]) {
+fn hidden_run_page(dim: f32) -> ([Vec<Command>; 2], [u8; 3]) {
     let (snapshot, gutter, fallback) =
         rich_gutter_page_showing(&[(4..6, None), (0..2, Some("alpha, bravo"))], None);
-    let bytes = smooth_scroll::render_page_from_snapshot(
+    let whole = smooth_scroll::render_page_from_snapshot(
         &snapshot,
         0,
         fallback,
@@ -1747,15 +1744,30 @@ fn hidden_run_page(dim: f32) -> (Vec<Command>, [u8; 3]) {
         None,
         None,
     );
+    let batch = smooth_scroll::render_page_decorations(
+        &snapshot,
+        3,
+        0,
+        24,
+        5,
+        &gutter,
+        false,
+        fallback,
+        dim,
+        DiffDials::shipped(),
+        None,
+    );
 
-    let drawn = decode_stream(&bytes)
-        .into_iter()
-        .filter(|command| match command {
-            Command::Bar(bar) => bar.y <= 32 && 32 < bar.y + bar.height as i16,
-            Command::TextRun(run) => run.row == 32,
-            _ => false,
-        })
-        .collect();
+    let drawn = [whole, batch].map(|bytes| {
+        decode_stream(&bytes)
+            .into_iter()
+            .filter(|command| match command {
+                Command::Bar(bar) => bar.y <= 32 && 32 < bar.y + bar.height as i16,
+                Command::TextRun(run) => run.row == 32,
+                _ => false,
+            })
+            .collect()
+    });
     (drawn, gutter.rich.expect("the fixture's rich gutter").bg)
 }
 
@@ -2604,14 +2616,7 @@ fn filled_line_rows(styles: &str, dim: f32, metrics: Option<RowMetrics>) -> [Vec
     let line = "tested edited broken hinted marked folded written and shown, too\n";
     let text = format!("{above}{line}end\n");
     let mut h = showing("/page-fill", &text);
-    let theme = {
-        let shipped = stoat::app::DEFAULT_KEYMAP;
-        let source = format!("{shipped}\ntheme filled inherits ermine_night {{ {styles} }}");
-        let (config, _) = stoat_config::parse(&source);
-        Arc::new(
-            Theme::from_config(&config.expect("the theme parses"), "filled").expect("it loads"),
-        )
-    };
+    let theme = themed(styles);
     let fallback = theme.get(scope::UI_TEXT);
     let word = |word: &str| {
         let start = text.find(word).expect("a word of the line");
@@ -2798,6 +2803,115 @@ fn filled_line_rows(styles: &str, dim: f32, metrics: Option<RowMetrics>) -> [Vec
         barred(&whole),
         barred(&batch),
     ]
+}
+
+/// The shipped theme with `styles` over it.
+fn themed(styles: &str) -> Arc<Theme> {
+    let shipped = stoat::app::DEFAULT_KEYMAP;
+    let source = format!("{shipped}\ntheme filled inherits ermine_night {{ {styles} }}");
+    let (config, _) = stoat_config::parse(&source);
+    Arc::new(Theme::from_config(&config.expect("the theme parses"), "filled").expect("it loads"))
+}
+
+/// A decorations-only batch closes with the line notes and then the hidden-run
+/// rows, as a whole fill does, so a refill that keeps a page's cells keeps
+/// them.
+#[test]
+fn a_decorations_batch_carries_the_notes_and_hidden_runs_a_whole_fill_lays() {
+    let (drawn, closes) = noted_page();
+    let texts = drawn.iter().filter_map(|command| match command {
+        Command::Bar(bar) if bar.hatch.is_some() => Some((bar.y / 16, "hatch")),
+        Command::TextRun(run) => Some((run.row / 16, run.text.as_str())),
+        _ => None,
+    });
+    assert_eq!(
+        (texts.collect::<Vec<_>>(), closes),
+        (vec![(0, "note"), (2, "hatch"), (2, "tail")], true)
+    );
+}
+
+/// Under `line:column` numbering the fill takes the cursor's display row
+/// alone, and a note on another row of the line holds back the diagnostic
+/// message there. A decorations-only batch fills the cells where the message
+/// would stand, as the whole fill does.
+#[test]
+fn a_decorations_batch_fills_the_cells_of_a_message_that_a_note_holds_back() {
+    let (drawn, closes) = noted_page();
+    let filled = drawn.iter().filter_map(|command| match command {
+        Command::Bar(bar) if bar.hatch.is_none() => Some((bar.x / 16, bar.y / 16, bar.width / 16)),
+        _ => None,
+    });
+    assert_eq!(
+        (filled.collect::<Vec<_>>(), closes),
+        (vec![(2, 1, 10)], true)
+    );
+}
+
+/// [`batch_tail`] of a page over the line `to do`, which a layout breaks before
+/// `do`, and over the row that stands for the hidden line below it.
+///
+/// The map numbers by `line:column`, and the page draws no number. The line's
+/// note stands on the row of `to`, and the cursor on `do`, which an error
+/// covers.
+fn noted_page() -> (Vec<Command>, bool) {
+    let mut h = showing("/noted", "to do\nhidden\n");
+    h.show_line_ranges(&[(0..1, None)], Some("tail"));
+    let map = &mut stoat::app::focused_editor_mut(&mut h.stoat)
+        .expect("focused editor")
+        .display_map;
+    map.set_gutter_numbering(GutterNumbering::LineColumn);
+    let [to, before_do] = {
+        let buffer = map.buffer_snapshot();
+        [0, 3].map(|offset| buffer.anchor_at(offset, stoat_text::Bias::Right))
+    };
+    map.splice_inlays(
+        Vec::new(),
+        vec![(before_do, "\n".to_string(), InlayKind::Layout)],
+    );
+
+    let theme = themed("ui.diagnostic.error.bg = \"#400000\";");
+    let rich = resolve_rich_gutter(&theme, theme.get(scope::UI_TEXT));
+    let cursor = CursorLine {
+        line: 1,
+        row: Some(1),
+    };
+    let error = ResolvedDiag {
+        start: 3,
+        end: 5,
+        severity: DiagnosticSeverity::ERROR,
+        unnecessary: false,
+        start_line: 0,
+        end_line: 0,
+        index: 0,
+    };
+    let note = LineNote {
+        at: to,
+        kind: NoteKind::Edit,
+        text: "note".to_string(),
+        chip: None,
+    };
+    let gutter = PageGutter::new(false, Arc::new(RowSeverity::default()), theme, rich, None)
+        .cursor_line(Some((cursor, [0x1b, 0x1e, 0x24])))
+        .pixel_rows(Some(RowMetrics {
+            cell: [9, 18],
+            scale: 1.0,
+        }))
+        .diagnostics(PageDiagnostics {
+            spans: Arc::new([error]),
+            messages: Arc::new(["bad".into()]),
+            eol: Some(EolCursor {
+                line: 0,
+                readout: None,
+                suppress: None,
+            }),
+            ..Default::default()
+        })
+        .layers(vec![Arc::new(MarkLayer {
+            notes: vec![note],
+            ..MarkLayer::default()
+        })]);
+
+    batch_tail(&map.snapshot(), (0, 3), &gutter, 0.0, usize::MAX)
 }
 
 /// Under `line:column` numbering a page fills the cursor's display row alone,
