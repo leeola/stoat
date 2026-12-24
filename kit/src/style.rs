@@ -68,6 +68,9 @@ struct Neighbor<'a> {
     /// The format of the file, which says what may stand right after a colon.
     format: Format,
     /// The blank space before the entry.
+    ///
+    /// The only entry of a record has no comma before it to copy from. Where it has
+    /// no blank before it and one after its colon, this is one space.
     lead: &'a str,
     /// The entry's key as the text spells it, quotes included.
     key: &'a str,
@@ -99,9 +102,11 @@ impl<'a> Neighbor<'a> {
             None => ("", " "),
         };
 
+        let lead = &text[blank_start(text, start)..start];
+        let spaced = lead.is_empty() && !after.is_empty() && last.previous_sibling().is_none();
         Some(Neighbor {
             format,
-            lead: &text[blank_start(text, start)..start],
+            lead: if spaced { " " } else { lead },
             key: &text[key],
             before,
             after,
@@ -256,10 +261,14 @@ fn in_key_column(node: &NodeRef) -> bool {
 ///
 /// In brackets a new entry copies the blank space before the last entry, so it
 /// lands on a line of its own at the same indent, or on the same line in a
-/// minified record. It copies the blank space around the last key's colon, with
-/// the spaces before the colon resized so it stays in its column, or takes `: `
-/// when the last key has no value. In YAML a key with no quotes has a blank after
-/// its colon even where the last entry has none, since `c:6` reads as one word.
+/// minified record. A record with one entry and no blank before it shows no comma
+/// to copy, so there the blank after the colon decides. `{"a": 1}` takes
+/// `, "b": 2` and `{"a":1}` takes `,"b":2`.
+///
+/// A new entry copies the blank space around the last key's colon, with the spaces
+/// before the colon resized so it stays in its column, or takes `: ` when the last
+/// key has no value. In YAML a key with no quotes has a blank after its colon even
+/// where the last entry has none, since `c:6` reads as one word.
 ///
 /// A comment, a YAML tag or a YAML anchor between the last key and its value is
 /// about that value alone, so no new entry copies it. A second anchor of one
@@ -1135,29 +1144,42 @@ mod tests {
                 keyed("{}", "\u{1b}"),
             ],
             [
-                Ok("(a: 1,r#line-height: 2)"),
-                Ok("(a: 1,r#true: 2)"),
+                Ok("(a: 1, r#line-height: 2)"),
+                Ok("(a: 1, r#true: 2)"),
                 Err(NO_NAME),
-                Ok("{Island: 1,Toast: 2}"),
-                Ok("{Island: 1,\"a b\": 2}"),
-                Ok("{Island: 1,\"Toast // b\": 2}"),
-                Ok("{Island: 1,\"(3\": 2}"),
-                Ok("{(1, 2): 1,(3, 4): 2}"),
-                Ok("{(1, 2,): 1,(3, 4,): 2}"),
-                Ok("{r\"a\": 1,\"b\": 2}"),
-                Ok("{'a': 1,'\\'': 2}"),
-                Ok("{'a': 1,\"bc\": 2}"),
+                Ok("{Island: 1, Toast: 2}"),
+                Ok("{Island: 1, \"a b\": 2}"),
+                Ok("{Island: 1, \"Toast // b\": 2}"),
+                Ok("{Island: 1, \"(3\": 2}"),
+                Ok("{(1, 2): 1, (3, 4): 2}"),
+                Ok("{(1, 2,): 1, (3, 4,): 2}"),
+                Ok("{r\"a\": 1, \"b\": 2}"),
+                Ok("{'a': 1, '\\'': 2}"),
+                Ok("{'a': 1, \"bc\": 2}"),
                 Ok("{\"\\u{1b}\": 2}"),
             ]
             .map(|text| text.map(str::to_string))
         );
     }
 
+    /// A record's only entry has no comma before it, so the blank after its colon
+    /// tells whether the commas of the new entries take one. A record of two entries
+    /// shows it by the comma between them.
     #[test]
     fn a_minified_record_takes_a_minified_entry() {
+        let cases = [
+            (r#"{"a":1}"#, r#"{"a":1,"b":2,"c":3}"#),
+            ("{a:1}", "{a:1,b:2,c:3}"),
+            (r#"{"a":}"#, r#"{"a":, "b": 2, "c": 3}"#),
+            (r#"{"a": 1}"#, r#"{"a": 1, "b": 2, "c": 3}"#),
+            (r#"{"a":  1}"#, r#"{"a":  1, "b":  2, "c":  3}"#),
+            (r#"{ "a": 1 }"#, r#"{ "a": 1, "b": 2, "c": 3 }"#),
+            (r#"{/* a */"a": 1,}"#, r#"{/* a */"a": 1, "b": 2, "c": 3,}"#),
+            (r#"{"a": 1,"z": 1}"#, r#"{"a": 1,"z": 1,"b": 2,"c": 3}"#),
+        ];
         assert_eq!(
-            [r#"{"a":1}"#, "{a:1}", r#"{"a":}"#].map(|text| inserted(text, &[("b", "2")])),
-            [r#"{"a":1,"b":2}"#, "{a:1,b:2}", r#"{"a":,"b": 2}"#],
+            cases.map(|(text, _)| inserted(text, &[("b", "2"), ("c", "3")])),
+            cases.map(|(_, edited)| edited.to_string()),
         );
     }
 
@@ -1198,9 +1220,9 @@ mod tests {
                 inserted("{\"a\" 1}", &[("b", "2")]),
             ],
             [
-                "{\"a\" /* key */ : /* one */ 1,\"long\": 2}",
+                "{\"a\" /* key */ : /* one */ 1, \"long\": 2}",
                 "{\n  \"a\": // one\n    1,\n  \"b\": 2\n}",
-                "{\"a\" 1,\"b\": 2}",
+                "{\"a\" 1, \"b\": 2}",
             ]
         );
     }
@@ -1228,7 +1250,7 @@ mod tests {
                 "{\n  \"a\": 1, // one\n  \"b\": 2\n}",
                 "{\n  \"a\": 1, /* one */\n  \"b\": 2,\n}",
                 "{\n  \"a\": 1,\n  \"b\": 2 /* one\n  two */\n}",
-                "{\"a\": 1,\"b\": 2 // one\n}",
+                "{\"a\": 1, \"b\": 2 // one\n}",
             ]
         );
     }
