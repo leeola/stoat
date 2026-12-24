@@ -1952,30 +1952,45 @@ fn page_tail(dim: f32, install: impl FnOnce(&mut DisplayMap)) -> (Vec<Command>, 
     }));
     let editor = stoat::app::focused_editor_mut(&mut h.stoat).expect("focused editor");
     install(&mut editor.display_map);
-    let snapshot = editor.display_map.snapshot();
 
+    let (tail, closes) = batch_tail(&editor.display_map.snapshot(), (1, 4), &gutter, dim, 3);
+    (tail, closes, gutter_w)
+}
+
+/// The last `count` commands of the decorations-only batch for page `index` of
+/// `snapshot`, 12 cells by `height` rows and dimmed by `dim`, with whether the
+/// page's whole fill closes with the batch's components.
+fn batch_tail(
+    snapshot: &DisplaySnapshot,
+    (index, height): (u64, u16),
+    gutter: &PageGutter,
+    dim: f32,
+    count: usize,
+) -> (Vec<Command>, bool) {
+    let fallback = gutter.theme.get(scope::UI_TEXT);
+    let top_row = smooth_scroll::page_top_row(index, height);
     let fill = smooth_scroll::render_page_fill(
-        &snapshot,
+        snapshot,
         3,
-        1,
+        index,
         fallback,
         12,
-        4,
-        &gutter,
+        height,
+        gutter,
         false,
         dim,
         DiffDials::shipped(),
-        page_endpoints(&snapshot, 4, 4),
+        page_endpoints(snapshot, top_row, height),
         None,
         None,
     );
     let decorations = smooth_scroll::render_page_decorations(
-        &snapshot,
+        snapshot,
         3,
-        1,
+        index,
         12,
-        4,
-        &gutter,
+        height,
+        gutter,
         false,
         fallback,
         dim,
@@ -1983,18 +1998,17 @@ fn page_tail(dim: f32, install: impl FnOnce(&mut DisplayMap)) -> (Vec<Command>, 
         None,
     );
     let mut open = Vec::new();
-    encode_fill_decorations_into(&mut open, 3, 1);
+    encode_fill_decorations_into(&mut open, 3, index);
     let close = encode_fill_end();
     let components = decorations
         .strip_prefix(open.as_slice())
         .and_then(|rest| rest.strip_suffix(close.as_slice()))
-        .expect("the batch is one decorations-only scope for page 1");
+        .expect("the batch is one decorations-only scope for the page");
 
     let drawn = decode_stream(components);
     (
-        drawn[drawn.len().saturating_sub(3)..].to_vec(),
+        drawn[drawn.len().saturating_sub(count)..].to_vec(),
         fill.ends_with(&[components, close.as_slice()].concat()),
-        gutter_w,
     )
 }
 
@@ -2085,42 +2099,6 @@ fn a_decorations_batch_carries_the_guides_a_whole_fill_lays() {
     }))
     .marks(Some(Arc::new(marks)));
 
-    let fill = smooth_scroll::render_page_fill(
-        &snapshot,
-        3,
-        0,
-        fallback,
-        12,
-        5,
-        &gutter,
-        false,
-        0.0,
-        DiffDials::shipped(),
-        page_endpoints(&snapshot, 0, 5),
-        None,
-        None,
-    );
-    let decorations = smooth_scroll::render_page_decorations(
-        &snapshot,
-        3,
-        0,
-        12,
-        5,
-        &gutter,
-        false,
-        fallback,
-        0.0,
-        DiffDials::shipped(),
-        None,
-    );
-    let mut open = Vec::new();
-    encode_fill_decorations_into(&mut open, 3, 0);
-    let close = encode_fill_end();
-    let components = decorations
-        .strip_prefix(open.as_slice())
-        .and_then(|rest| rest.strip_suffix(close.as_slice()))
-        .expect("the batch is one decorations-only scope for page 0");
-    let drawn = decode_stream(components);
     let guide = |col: i16, row: i16| {
         Command::Bar(BarCommand {
             x: gutter_w + col,
@@ -2136,14 +2114,83 @@ fn a_decorations_batch_carries_the_guides_a_whole_fill_lays() {
     };
 
     assert_eq!(
-        (
-            drawn[drawn.len().saturating_sub(4)..].to_vec(),
-            fill.ends_with(&[components, close.as_slice()].concat()),
-        ),
+        batch_tail(&snapshot, (0, 5), &gutter, 0.0, 4),
         (
             vec![guide(0, 1), guide(0, 2), guide(32, 2), guide(0, 3)],
             true
         ),
+    );
+}
+
+/// A decorations-only batch closes with the corners that round a tested
+/// ground, as a whole fill does, so a refill that keeps a page's cells keeps
+/// them. A corner takes the fill of the cursor line on its row, faded as the
+/// page fades, and the surface on every other row.
+#[test]
+fn a_decorations_batch_carries_the_ground_corners_a_whole_fill_lays() {
+    let mut h = alpha_bravo("/corners");
+    let theme = h.stoat.theme.clone();
+    let rich = resolve_rich_gutter(&theme, theme.get(scope::UI_TEXT))
+        .expect("the shipped theme resolves the rich gutter colors");
+    let editor = stoat::app::focused_editor_mut(&mut h.stoat).expect("focused editor");
+    let snapshot = editor.display_map.snapshot();
+    let text = measure_gutter_width(
+        gutter_width_digits(&snapshot),
+        Some(rich.number_scale),
+        false,
+        snapshot.gutter_numbering(),
+    ) as i16
+        * 16;
+    let layer = {
+        let buffer = snapshot.buffer_snapshot();
+        let arl = buffer.anchor_at(14, stoat_text::Bias::Right)
+            ..buffer.anchor_at(17, stoat_text::Bias::Left);
+        MarkLayer {
+            grounds: vec![(arl, NoteKind::Tested)],
+            ..MarkLayer::default()
+        }
+    };
+    let gutter = PageGutter::new(
+        true,
+        Arc::new(RowSeverity::default()),
+        theme,
+        Some(rich),
+        None,
+    )
+    .pixel_rows(Some(RowMetrics {
+        cell: [9, 18],
+        scale: 1.0,
+    }))
+    .layers(vec![Arc::new(layer)]);
+
+    let (surface, fill) = ([0x17, 0x19, 0x1e], [0x1c, 0x22, 0x30]);
+    let second_page = |line| {
+        let cursor = CursorLine { line, row: None };
+        let gutter = gutter.clone().cursor_line(Some((cursor, fill)));
+        batch_tail(&snapshot, (1, 1), &gutter, 0.5, 4)
+    };
+    let corners = |color| {
+        let corners = [(32, 0), (32, 15), (78, 0), (78, 15)].map(|(x, y)| {
+            Command::Bar(BarCommand {
+                x: text + x,
+                y,
+                width: 2,
+                height: 1,
+                color,
+                occludes: false,
+                hatch: None,
+                radius: 0,
+                corners: 0,
+            })
+        });
+        (corners.to_vec(), true)
+    };
+    assert_eq!(
+        [second_page(1), second_page(2)],
+        [
+            corners(surface),
+            corners(theme_colors::dim_rgb(fill, surface, 0.5))
+        ],
     );
 }
 

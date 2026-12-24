@@ -596,7 +596,7 @@ pub fn render_editor_with_overlay(
     }
 
     let layers = editor.mark_layers();
-    line_marks::paint_grounds(
+    let grounds = line_marks::paint_grounds(
         editor.marks.as_deref(),
         &layers,
         &snapshot,
@@ -663,24 +663,43 @@ pub fn render_editor_with_overlay(
         buf,
     );
 
+    if is_focused {
+        // With a scene and `delegates_cursor` the terminal draws the primary cursor,
+        // so the pass records its cell and leaves it unpainted. Otherwise nothing
+        // downstream draws it, as in an input view, a dock, or a pane under an open
+        // prompt, so the pass paints it.
+        paint_selections(
+            editor,
+            &snapshot,
+            inner,
+            end_row,
+            &visible,
+            theme,
+            buf,
+            scene.is_some() && delegates_cursor,
+        );
+    }
+
+    let body = gutter_background(theme, fallback_style);
+    let filled = fill_line.map(|(cursor, fill)| (cursor.rows(&snapshot), style_rgb(Some(fill))));
+    let scroll_row = editor.scroll_row;
+    line_marks::paint_ground_corners(
+        &grounds,
+        |y| match &filled {
+            Some((rows, fill)) if rows.contains(&(scroll_row + u32::from(y - inner.y))) => {
+                Some(dim_rgb((*fill)?, body?, dim))
+            },
+            _ => body,
+        },
+        buf,
+        scene.as_deref_mut().and_then(|scene| {
+            pixel_rows::row_metrics_of(theme, scene).map(|metrics| (metrics, scene))
+        }),
+    );
+
     if !is_focused {
         return;
     }
-
-    // With a scene and `delegates_cursor` the terminal draws the primary cursor,
-    // so the pass records its cell and leaves it unpainted. Otherwise nothing
-    // downstream draws it, as in an input view, a dock, or a pane under an open
-    // prompt, so the pass paints it.
-    paint_selections(
-        editor,
-        &snapshot,
-        inner,
-        end_row,
-        &visible,
-        theme,
-        buf,
-        scene.is_some() && delegates_cursor,
-    );
 
     if let Some((cursor, fill)) = fill_line {
         let rows = cursor.rows(&snapshot);

@@ -32,7 +32,7 @@ use crate::render::{
     },
     file_finder::paint_finder_rows,
     help::{paint_help_detail_rows, paint_help_list_rows},
-    line_marks,
+    line_marks::{self, GroundRun},
     paint::dim_rgb,
     picker::{NumberColumn, RowMarks, page_start, paint_preview_numbers, paint_target_row},
     pixel_rows::RowMetrics,
@@ -140,9 +140,10 @@ pub fn render_page_fill(
 /// decorations-only fill, for a page whose cells the terminal already holds.
 ///
 /// A plain editor page lays nothing over its cells but these components, its
-/// fold chips, its line notes, and its indent guides, so the batch replaces
-/// everything [`render_page_fill`] put there. Empty when `gutter` has no rich
-/// colors, since the fallback gutter paints its numbers into the cells.
+/// fold chips, its line notes, its indent guides, and the corners of its
+/// tested grounds, so the batch replaces everything [`render_page_fill`] put
+/// there. Empty when `gutter` has no rich colors, since the fallback gutter
+/// paints its numbers into the cells.
 ///
 /// A diff page's decorations are its whole gutter: the numbers, the bars, and
 /// the separators of both columns. They repaint together, because the terminal
@@ -246,14 +247,25 @@ pub fn render_page_decorations(
         fallback_style,
         dim,
     );
+    let corners = decoration_ground_corners(
+        snapshot,
+        top_row..end_row,
+        area,
+        gutter_w,
+        gutter,
+        fallback_style,
+        dim,
+    );
 
-    let mut frame =
-        Vec::with_capacity(components.len() + chips.len() + notes.len() + guides.len() + 32);
+    let mut frame = Vec::with_capacity(
+        components.len() + chips.len() + notes.len() + guides.len() + corners.len() + 32,
+    );
     encode_fill_decorations_scope(&mut frame, pool, index, |out| {
         out.extend_from_slice(&components);
         out.extend_from_slice(&chips);
         out.extend_from_slice(&notes);
         out.extend_from_slice(&guides);
+        out.extend_from_slice(&corners);
     });
     frame
 }
@@ -371,6 +383,44 @@ fn decoration_guides(
     )
 }
 
+/// The corner bars of the tested grounds of a page whose `rows` show their
+/// text `gutter_w` cells into `area`, for a decorations-only batch.
+///
+/// The terminal keeps the page's cells, so the grounds paint only to find
+/// where they stand, into cells nothing reads. A gutter with no
+/// [`PageGutter::pixel_rows`] metrics or no layer with a ground paints none.
+fn decoration_ground_corners(
+    snapshot: &DisplaySnapshot,
+    rows: Range<u32>,
+    area: Rect,
+    gutter_w: u16,
+    gutter: &PageGutter,
+    pane: Style,
+    dim: f32,
+) -> Vec<u8> {
+    let layers = gutter.mark_layers();
+    if gutter.pixel_rows.is_none() || layers.iter().all(|layer| layer.grounds.is_empty()) {
+        return Vec::new();
+    }
+
+    let inner = Rect {
+        x: area.x + gutter_w,
+        width: area.width.saturating_sub(gutter_w),
+        ..area
+    };
+    let mut cells = Buffer::empty(area);
+    let runs = line_marks::paint_grounds(
+        gutter.marks.as_deref(),
+        &layers,
+        snapshot,
+        inner,
+        rows.clone(),
+        gutter.theme(),
+        &mut cells,
+    );
+    page_ground_corners(&runs, snapshot, rows, gutter, pane, dim, &cells)
+}
+
 /// Paint `region_height` document rows starting at display row `top_row` from an
 /// owned [`DisplaySnapshot`] into a self-contained VT byte stream.
 ///
@@ -484,6 +534,7 @@ pub fn render_page_from_snapshot(
     let mut chips = Vec::new();
     let mut notes = Vec::new();
     let mut guides = Vec::new();
+    let mut corners = Vec::new();
     if end_row > top_row {
         let mut spots = Vec::new();
         paint_chunk_rows(
@@ -565,7 +616,7 @@ pub fn render_page_from_snapshot(
                 );
             }
         }
-        line_marks::paint_grounds(
+        let grounds = line_marks::paint_grounds(
             gutter.marks.as_deref(),
             &gutter.mark_layers(),
             snapshot,
@@ -592,6 +643,15 @@ pub fn render_page_from_snapshot(
             fallback_style,
             dim,
             &mut buf,
+        );
+        corners = page_ground_corners(
+            &grounds,
+            snapshot,
+            top_row..end_row,
+            gutter,
+            fallback_style,
+            dim,
+            &buf,
         );
     }
 
@@ -621,13 +681,14 @@ pub fn render_page_from_snapshot(
     undercurl::snapshot_cells(&buf, undercurls.spans_mut());
     let mut bytes = serialize_buffer(&buf);
     bytes.extend(undercurl::build(&buf, undercurls.spans()));
-    // The chips, the notes, and the guides follow the gutter's components at
-    // once, as a decorations-only batch lays all four, so the batch that
-    // stands in for them ends the same way.
+    // The chips, the notes, the guides, and the corners follow the gutter's
+    // components at once, as a decorations-only batch lays all five, so the
+    // batch that stands in for them ends the same way.
     bytes.extend_from_slice(&apc);
     bytes.extend_from_slice(&chips);
     bytes.extend_from_slice(&notes);
     bytes.extend_from_slice(&guides);
+    bytes.extend_from_slice(&corners);
     if let Some(mut scene) = hidden_runs {
         bytes.extend_from_slice(scene.buffer());
     }
@@ -759,6 +820,44 @@ fn page_guide_frames(
     mem::take(scene.buffer())
 }
 
+/// The frames that round the tested grounds `runs` of a page whose `rows` show
+/// their text in `buf`, at the gutter's [`PageGutter::pixel_rows`] metrics.
+///
+/// The corners take the fill of the gutter's cursor line on its rows and the
+/// body of `pane` on every other. A gutter with no metrics keeps the ends
+/// square and answers no frame, as does a page with no run.
+fn page_ground_corners(
+    runs: &[GroundRun],
+    snapshot: &DisplaySnapshot,
+    rows: Range<u32>,
+    gutter: &PageGutter,
+    pane: Style,
+    dim: f32,
+    buf: &Buffer,
+) -> Vec<u8> {
+    if runs.is_empty() {
+        return Vec::new();
+    }
+
+    let body = gutter_background(gutter.theme(), pane);
+    let filled = gutter
+        .cursor_line
+        .map(|(cursor, fill)| (cursor.rows(snapshot), fill));
+    let mut scene = gutter.scene();
+    line_marks::paint_ground_corners(
+        runs,
+        |y| match &filled {
+            Some((lines, fill)) if lines.contains(&(rows.start + u32::from(y))) => {
+                Some(dim_rgb(*fill, body?, dim))
+            },
+            _ => body,
+        },
+        buf,
+        gutter.pixel_rows.map(|metrics| (metrics, &mut scene)),
+    );
+    mem::take(scene.buffer())
+}
+
 /// Blend the page's cells toward the theme background, dimming a pooled page for
 /// an unfocused pane the same way the live grid dims. A no-op when `dim` is zero
 /// or the theme background is not RGB.
@@ -864,8 +963,9 @@ pub struct PageGutter {
     /// `None` for a page that fills no line.
     cursor_line: Option<(CursorLine, [u8; 3])>,
     /// The metrics a plain editor's page draws its fold chips and its line
-    /// notes at, or `None` for a page that leaves its placeholders in the
-    /// chip's cell colors and its notes in cells.
+    /// notes at and rounds its tested grounds by, or `None` for a page that
+    /// leaves its placeholders in the chip's cell colors, its notes in cells,
+    /// and its grounds square.
     pixel_rows: Option<RowMetrics>,
     /// Whether the page's line-number gutter holds a fold-arrow lane, as the
     /// live gutter of an editor with data folds does.
@@ -977,13 +1077,14 @@ impl PageGutter {
     }
 
     /// This gutter drawing each fold placeholder of a plain editor's page as a
-    /// chip at `metrics`, and each line note as a run, as the live grid draws
-    /// them under a terminal that reads pixel rows.
+    /// chip at `metrics`, each line note as a run, and each tested ground with
+    /// round corners, as the live grid draws them under a terminal that reads
+    /// pixel rows.
     ///
     /// `None` until set, so a page leaves its placeholders in the chip's cell
-    /// colors and its notes in cells. A page's own scene states no pixel rows,
-    /// so the run loop reads the metrics off the frame's scene and hands them
-    /// over here.
+    /// colors, its notes in cells, and its grounds square. A page's own scene
+    /// states no pixel rows, so the run loop reads the metrics off the frame's
+    /// scene and hands them over here.
     pub fn pixel_rows(self, metrics: Option<RowMetrics>) -> PageGutter {
         PageGutter {
             pixel_rows: metrics,

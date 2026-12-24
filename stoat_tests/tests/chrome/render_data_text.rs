@@ -19,7 +19,7 @@ use stoat::{
     theme::{FULL_CELL_SCALE, PanelRole, TypeRole},
     theme_colors::dim_rgb,
 };
-use stoat_action::{DeleteSelection, SaveBuffer, SetTheme};
+use stoat_action::{DeleteSelection, OpenFileFinder, SaveBuffer, SetTheme};
 use stoat_config::{LineNumbers, TabBarMode};
 use stoat_text::Bias;
 use stoat_widgets::text_run;
@@ -3227,6 +3227,98 @@ fn a_tested_value_stands_on_the_amber_ground() {
     assert_eq!(grounds(&h, text.y + 1), row);
 }
 
+/// Under a terminal that draws pixels the ground of a tested value rounds at
+/// the board's 2 px, one px off each corner, whether the query or its text has
+/// the keys. The corners show the color around the value, which on the
+/// cursor's line is the data fill, in a scrolled view too, and fade with the
+/// pane under a modal.
+#[test]
+fn a_tested_ground_rounds_its_corners() {
+    let mut h = in_pixels(120, "orders.json", ORDERS_JSON.as_bytes());
+    host_query(&mut h, PAID);
+    let under_query = corner_bars(&h, 76);
+    h.type_keys("Tab");
+    h.snapshot();
+    let resting = corner_bars(&h, 76);
+
+    put_cursor(&mut h, orders_offset("10241"));
+    h.snapshot();
+    let on_line = corner_bars(&h, 76);
+    app::focused_editor_mut(&mut h.stoat)
+        .expect("a focused editor")
+        .scroll_row = 1;
+    h.snapshot();
+    let scrolled = corner_bars(&h, 58);
+
+    h.stoat.settings.ui_modal_dim = Some(0.5);
+    h.stoat.settings.ui_modal_scrim = Some(0.0);
+    action_handlers::dispatch(&mut h.stoat, &OpenFileFinder);
+    h.snapshot();
+    let faded = corner_bars(&h, 58);
+
+    let paid = |color| [(0, 624), (17, 624), (0, 718), (17, 718)].map(|(y, x)| (y, x, 2, color));
+    let faded_fill = dim_rgb(DATA_CURSOR_FILL, SURFACE, 0.5);
+    assert_eq!(
+        [under_query, resting, on_line, scrolled, faded],
+        [
+            paid(SURFACE),
+            paid(SURFACE),
+            paid(DATA_CURSOR_FILL),
+            paid(DATA_CURSOR_FILL),
+            paid(faded_fill),
+        ],
+    );
+}
+
+/// A selection over a tested value washes its ground whole, and the Value Menu
+/// open on it lays the picked ground over it, so neither shows a corner.
+#[test]
+fn a_covered_tested_ground_draws_no_corner() {
+    let mut selected = hosted_in_pixels(PAID);
+    put_cursor(&mut selected, orders_offset("\"paid\""));
+    selected.type_keys("x");
+    selected.snapshot();
+    let mut picked = hosted_in_pixels(PAID);
+    open_value_menu(&mut picked, orders_offset("\"paid\""));
+
+    assert_eq!(
+        [&selected, &picked].map(|h| corner_bars(h, 76)),
+        [vec![], vec![]]
+    );
+}
+
+/// A pooled page rounds a tested value's ground as the live grid does, over
+/// the indent guide of its row.
+#[test]
+fn a_pooled_page_rounds_a_tested_ground() {
+    let mut h = hosted_in_pixels(PAID);
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    h.stoat.set_apc_tx(tx);
+    let gutter = text_origin(&h)[0] - focused_area(&h).x as i16 * 16;
+    apc_emit::emit_smooth_scroll(&mut h.stoat);
+    h.settle();
+    let page = unbatched(first_page(drain_apc(&mut rx), focused_pool(&h)));
+
+    let corners = [(512, 0), (512, 15), (606, 0), (606, 15)].map(|(x, y)| {
+        let bar = BarCommand {
+            x,
+            y,
+            width: 2,
+            height: 1,
+            color: SURFACE,
+            occludes: false,
+            hatch: None,
+            radius: 0,
+            corners: 0,
+        };
+        ([0, 0], Command::Bar(bar))
+    });
+    assert_eq!(
+        bars_at(page, [gutter, 16]),
+        [guides([0, 0], &[0]), corners.to_vec()].concat(),
+    );
+}
+
 /// The note of a value that a hosted filter found inside a list draws as the
 /// JsonQueryNested board draws it, one italic caption run in the filter chip's
 /// ink, 24 px past the line.
@@ -4187,6 +4279,16 @@ fn bars_in(h: &TestHarness, tops: Range<i32>) -> Vec<HeadBar> {
             },
             _ => None,
         })
+        .collect()
+}
+
+/// The bars 1 px high on the row that starts `row` px down, by [`bars_in`],
+/// each as its top in the row, its left, its width, and its color.
+fn corner_bars(h: &TestHarness, row: i32) -> Vec<(i32, i16, u16, [u8; 3])> {
+    bars_in(h, row..row + 18)
+        .into_iter()
+        .filter(|bar| bar.1 == 1)
+        .map(|(top, _, x, width, color, ..)| (top - row, x, width, color))
         .collect()
 }
 

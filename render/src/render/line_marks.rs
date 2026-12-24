@@ -30,17 +30,17 @@ use crate::render::{
 use ratatui::{
     buffer::Buffer,
     layout::Rect,
-    style::{Modifier, Style},
+    style::{Color, Modifier, Style},
     widgets::StatefulWidget,
 };
 use std::{borrow::Cow, ops::Range};
 use stoat_state::{
-    display_map::{BlockRowKind, DEFAULT_TAB_SIZE, DisplaySnapshot, GutterNumbering},
+    display_map::{BlockRowKind, DEFAULT_TAB_SIZE, DisplayPoint, DisplaySnapshot, GutterNumbering},
     line_marks::{self, LineMarks, LineNote, MarkLayer, NoteKind, SignKind},
     structured::ListTailFold,
     theme::{Theme, TypeRole, scope},
 };
-use stoat_text::{Anchor, Point, Rope};
+use stoat_text::{Anchor, Point, Rope, prev_char_boundary};
 use stoat_widgets::{
     ApcScene,
     bar::{Bar, BarBatch},
@@ -130,6 +130,24 @@ struct RowGuides {
     count: u32,
     step: u32,
     blank: u32,
+}
+
+/// A run of cells that the ground of a tested value takes on one row.
+///
+/// [`paint_grounds`] answers the runs and [`paint_ground_corners`] rounds the
+/// ends they hold. A value that wraps or breaks over lines takes a run on each
+/// of its rows, so its first run holds one end and its last run the other.
+#[derive(PartialEq)]
+pub(crate) struct GroundRun {
+    x: u16,
+    y: u16,
+    cells: u16,
+    /// Whether the run holds the value's first character.
+    starts: bool,
+    /// Whether the run holds the value's last character.
+    ends: bool,
+    /// The background the cells took.
+    color: Color,
 }
 
 /// The notes of `marks` on the lines that display `rows` of `snapshot` end, in
@@ -502,8 +520,10 @@ pub(crate) fn paint_guides(
 /// A later layer's ground sets over an earlier one's, and an error's over
 /// every layer's.
 ///
-/// The ground is cells, so it moves and fades with the text it stands under,
-/// and the board's rounded corners are not drawn.
+/// The ground is cells, so it moves and fades with the text it stands under.
+/// The board rounds the corners of a tested value's ground alone, so the
+/// answer holds the runs of cells those grounds take, for
+/// [`paint_ground_corners`] to round.
 pub(crate) fn paint_grounds(
     marks: Option<&LineMarks>,
     layers: &[&MarkLayer],
@@ -512,11 +532,12 @@ pub(crate) fn paint_grounds(
     rows: Range<u32>,
     theme: &Theme,
     buf: &mut Buffer,
-) {
+) -> Vec<GroundRun> {
+    let mut runs = Vec::new();
     let grounded = layers.iter().any(|layer| !layer.grounds.is_empty())
         || marks.is_some_and(|marks| !marks.grounds.is_empty());
     if !grounded {
-        return;
+        return runs;
     }
 
     let edit = theme.get(scope::UI_DATA_NOTE_EDIT_GROUND).bg;
@@ -549,11 +570,13 @@ pub(crate) fn paint_grounds(
         let Some(ground) = ground else {
             continue;
         };
+        let rounds = kind == NoteKind::Tested;
         if !span.is_empty() {
+            let mut taken = Vec::new();
             paint_offset_range(
                 rope,
                 snapshot,
-                span,
+                span.clone(),
                 None,
                 &mut |_, _, cell| {
                     cell.set_bg(ground);
@@ -564,8 +587,29 @@ pub(crate) fn paint_grounds(
                 right,
                 bottom,
                 buf,
-                None,
+                rounds.then_some(&mut taken),
             );
+            if taken.is_empty() {
+                continue;
+            }
+
+            let [above, below] = goes_on(layers, snapshot, &span);
+            let [first, last] = [span.start, prev_char_boundary(rope, span.end)]
+                .map(|offset| snapshot.buffer_to_display(rope.offset_to_point(offset)));
+            runs.extend(taken.into_iter().map(|(x, y, cells)| {
+                let row = rows.start + u32::from(y - inner.y);
+                let left = u32::from(x - inner.x);
+                let columns = left..left + u32::from(cells);
+                let holds = |at: DisplayPoint| at.row == row && columns.contains(&at.column);
+                GroundRun {
+                    x,
+                    y,
+                    cells,
+                    starts: !above && holds(first),
+                    ends: !below && holds(last),
+                    color: ground,
+                }
+            }));
             continue;
         }
 
@@ -580,9 +624,114 @@ pub(crate) fn paint_grounds(
         let x = u32::from(inner.x) + at.column;
         let y = inner.y + (at.row - rows.start) as u16;
         if x < u32::from(right) && y < bottom {
-            buf[(x as u16, y)].set_bg(ground);
+            let x = x as u16;
+            buf[(x, y)].set_bg(ground);
+            if rounds {
+                runs.push(GroundRun {
+                    x,
+                    y,
+                    cells: 1,
+                    starts: true,
+                    ends: true,
+                    color: ground,
+                });
+            }
         }
     }
+
+    // All but the first character that a fold hides land on the one cell after
+    // the fold, so a long folded value repeats its run about as often as it has
+    // characters.
+    runs.dedup();
+    runs
+}
+
+/// Whether the value that the tested ground `span` marks goes on from a line
+/// above the ground's, and whether it goes on to a line below.
+///
+/// A source splits a value that breaks over lines into a ground for each line
+/// that holds text. So a value goes on where a tested ground covers the
+/// character past the line breaks at an end of `span`.
+fn goes_on(layers: &[&MarkLayer], snapshot: &DisplaySnapshot, span: &Range<usize>) -> [bool; 2] {
+    let buffer = snapshot.buffer_snapshot();
+    let rope = buffer.rope();
+    let above = {
+        let breaks = rope.reversed_chars_at(span.start);
+        span.start - breaks.take_while(|ch| *ch == '\n').count()
+    };
+    let below = {
+        let breaks = rope.chars_at(span.end);
+        span.end + breaks.take_while(|ch| *ch == '\n').count()
+    };
+
+    let tested = |range: Range<usize>| {
+        layers
+            .iter()
+            .flat_map(|layer| layer.grounds_in(buffer, range.clone()))
+            .any(|(_, kind)| kind == NoteKind::Tested)
+    };
+    [
+        above < span.start && tested(prev_char_boundary(rope, above)..above),
+        below > span.end && tested(below..below + 1),
+    ]
+}
+
+/// Round the ends of the tested grounds `runs` by covering each corner pixel
+/// in the color `around(y)` gives for the row `y`.
+///
+/// The board rounds the grounds at 2 px, which takes one px off each corner.
+/// The live grid draws a bar over its text, so a bar cannot be the ground, and
+/// the bars here cover the corners alone.
+///
+/// An end rounds where `buf` shows the ground in its cell and not in the cell
+/// past it. A value inside another tested value thus shows no corner in the
+/// ground around it, and neither does an end that a later ground or a
+/// selection covers, so paint those into `buf` first.
+///
+/// Draws nothing without `pixels` or on a row that `around` gives no color.
+pub(crate) fn paint_ground_corners(
+    runs: &[GroundRun],
+    around: impl Fn(u16) -> Option<[u8; 3]>,
+    buf: &Buffer,
+    pixels: Option<(RowMetrics, &mut ApcScene)>,
+) {
+    let Some((metrics, scene)) = pixels else {
+        return;
+    };
+    let (width, height) = (metrics.cols(1).max(1), metrics.rows16(1).max(1));
+
+    let mut batch = BarBatch::default();
+    for run in runs {
+        let Some(color) = around(run.y) else {
+            continue;
+        };
+        let right = run.x + run.cells;
+        let shows = |x: u16| {
+            buf.cell((x, run.y))
+                .is_some_and(|cell| cell.bg == run.color)
+        };
+        let starts = run.starts && shows(run.x) && !run.x.checked_sub(1).is_some_and(shows);
+        let ends = run.ends && shows(right - 1) && !shows(right);
+
+        let sides = [(starts, 0), (ends, run.cells * 16 - width)];
+        for (_, x) in sides.into_iter().filter(|(rounds, _)| *rounds) {
+            for y in [0, 16 - height] {
+                batch.push(
+                    Rect::new(run.x, run.y, run.cells, 1),
+                    Bar {
+                        x: x as i16,
+                        y: y as i16,
+                        width,
+                        height,
+                        color,
+                        radius: 0,
+                        corners: 0,
+                    },
+                );
+            }
+        }
+    }
+    batch.flush(scene);
 }
 
 /// The guides each display row in `rows` of `snapshot` draws by the depth of
@@ -835,7 +984,8 @@ pub(crate) fn row_end_of(snapshot: &DisplaySnapshot, offset: usize) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::{
-        note_style, noted_lines, notes_in_view, paint_grounds, paint_guides, paint_notes, sign_rows,
+        GroundRun, note_style, noted_lines, notes_in_view, paint_ground_corners, paint_grounds,
+        paint_guides, paint_notes, sign_rows,
     };
     use ratatui::{
         buffer::{Buffer, Cell},
@@ -1144,6 +1294,151 @@ mod tests {
         assert_eq!(rows, [row(&[1]), row(&[2]), row(&[]), row(&[])]);
     }
 
+    /// A tested ground that wraps holds its start on its first row and its end
+    /// on its last, so its outer ends alone round and a row between them stays
+    /// square.
+    #[test]
+    fn a_wrapped_tested_ground_rounds_its_outer_ends() {
+        let mut editor = editor_of("xxxxxxxxxxxxxx");
+        editor.display_map.set_wrap_width(Some(8));
+        let (runs, _) = grounded(&mut editor, &[(4..14, NoteKind::Tested)]);
+
+        let taken: Vec<_> = runs
+            .iter()
+            .map(|run| ((run.x, run.y, run.cells), run.starts, run.ends))
+            .collect();
+        assert_eq!(
+            taken,
+            [
+                ((4, 0, 4), true, false),
+                ((4, 1, 4), false, false),
+                ((4, 2, 2), false, true),
+            ]
+        );
+    }
+
+    /// A value that breaks over lines has a ground on each line that holds
+    /// text, and only its first line holds its start and only its last its
+    /// end. A value inside it holds both of its own, as do two values that a
+    /// comma parts on one line and a value above a picked one.
+    #[test]
+    fn a_tested_value_over_lines_rounds_its_outer_ends() {
+        let mut editor = editor_of("[[\n  1,\n\n  2\n], 3,4\n5]");
+        let mut grounds = [1..2, 3..7, 5..6, 9..12, 13..14, 16..17, 18..19]
+            .map(|span| (span, NoteKind::Tested))
+            .to_vec();
+        grounds.push((20..21, NoteKind::Picked));
+        let (runs, _) = grounded(&mut editor, &grounds);
+
+        let taken: Vec<_> = runs
+            .iter()
+            .map(|run| ((run.x, run.y, run.cells), run.starts, run.ends))
+            .collect();
+        assert_eq!(
+            taken,
+            [
+                ((1, 0, 1), true, false),
+                ((0, 1, 4), false, false),
+                ((2, 1, 1), true, true),
+                ((0, 3, 3), false, false),
+                ((0, 4, 1), false, true),
+                ((3, 4, 1), true, true),
+                ((5, 4, 1), true, true),
+            ]
+        );
+    }
+
+    /// The first character a fold hides lands on its placeholder and every
+    /// other on the one cell after it, and all of them answer that cell once.
+    /// So the ground of a folded list holds its start at the opening bracket
+    /// and its end at the closing one, and the values inside the fold answer
+    /// the closing bracket's cell alone.
+    #[test]
+    fn a_folded_ground_answers_each_cell_once() {
+        let runs = |grounds: &[(Range<usize>, NoteKind)]| -> Vec<_> {
+            let mut editor = editor_of("[ 10, 20 ]");
+            editor
+                .display_map
+                .fold(vec![Point::new(0, 1)..Point::new(0, 9)]);
+            grounded(&mut editor, grounds)
+                .0
+                .iter()
+                .map(|run| (run.x, run.cells, run.starts, run.ends))
+                .collect()
+        };
+        let closing = "[...".len() as u16;
+
+        assert_eq!(
+            [
+                runs(&[(0..10, NoteKind::Tested)]),
+                runs(&[(2..4, NoteKind::Tested), (6..8, NoteKind::Tested)]),
+            ],
+            [
+                vec![(0, 2, true, false), (closing, 1, false, true)],
+                vec![(closing, 1, true, true)],
+            ],
+        );
+    }
+
+    /// A corner covers one px at an end of a tested ground, 2 by 1 sixteenths
+    /// of a 9 by 18 px cell, and only where the ground shows and ends there.
+    /// So a value inside another shows none, and neither does an end under a
+    /// picked ground. The cell of an empty value rounds on both sides.
+    #[test]
+    fn a_corner_draws_where_a_tested_ground_shows_its_end() {
+        let drawn = |grounds: &[(Range<usize>, NoteKind)]| {
+            places(&corners("abcdefghij", grounds, [9, 18], |_| Some(FIX_BOX)))
+        };
+        let start = |cell: i16| [(cell * 16, 0, 2, 1), (cell * 16, 15, 2, 1)];
+        let end = |cell: i16| [(cell * 16 - 2, 0, 2, 1), (cell * 16 - 2, 15, 2, 1)];
+        let (tested, picked) = (NoteKind::Tested, NoteKind::Picked);
+
+        assert_eq!(
+            [
+                drawn(&[(2..6, tested)]),
+                drawn(&[(1..9, tested), (3..5, tested)]),
+                drawn(&[(1..9, tested), (1..9, picked)]),
+                drawn(&[(1..9, tested), (4..9, picked)]),
+                drawn(&[(2..6, picked), (10..10, picked)]),
+                drawn(&[(10..10, tested)]),
+            ],
+            [
+                [start(2), end(6)].concat(),
+                [start(1), end(9)].concat(),
+                Vec::new(),
+                start(1).to_vec(),
+                Vec::new(),
+                [start(10), end(11)].concat(),
+            ],
+        );
+    }
+
+    /// A corner is a sixteenth of a cell each way in a cell too large for a
+    /// board px to reach one, and the lower corners stay in the row.
+    #[test]
+    fn a_corner_stays_in_its_row_at_a_large_cell() {
+        let bars = corners("ab", &[(0..2, NoteKind::Tested)], [40, 80], |_| Some(ERROR));
+        assert_eq!(
+            places(&bars),
+            [(0, 0, 1, 1), (0, 15, 1, 1), (31, 0, 1, 1), (31, 15, 1, 1)]
+        );
+    }
+
+    /// The corners on a row take the color around that row, and a row with no
+    /// color to take keeps its grounds square.
+    #[test]
+    fn a_corner_takes_the_color_around_its_row() {
+        let grounds = [0..2, 3..5, 6..8].map(|span| (span, NoteKind::Tested));
+        let mut colors: Vec<_> = corners("ab\ncd\nef", &grounds, [9, 18], |y| {
+            [Some(ERROR), None, Some(FIX_LABEL)][usize::from(y)]
+        })
+        .iter()
+        .map(|bar| (bar.y / 16, bar.color))
+        .collect();
+        colors.dedup();
+        assert_eq!(colors, [(0, ERROR), (2, FIX_LABEL)]);
+    }
+
     /// A line draws a guide in the first cell of each indent pair of its
     /// leading blanks, as many as the fewer of its depth and its pairs, and
     /// each row a wrapped line continues on draws them again. The guides take
@@ -1437,6 +1732,69 @@ mod tests {
             notes: quiet_marks(snapshot, notes).notes,
             ..MarkLayer::default()
         }
+    }
+
+    /// The runs that the grounds `grounds` of one layer over `editor`'s text
+    /// answer, with the cells they paint, 20 to a row.
+    fn grounded(
+        editor: &mut EditorState,
+        grounds: &[(Range<usize>, NoteKind)],
+    ) -> (Vec<GroundRun>, Buffer) {
+        let snapshot = editor.display_map.snapshot();
+        let layer = {
+            let buffer = snapshot.buffer_snapshot();
+            let anchored = |(span, kind): &(Range<usize>, NoteKind)| {
+                let from = buffer.anchor_at(span.start, Bias::Right);
+                let to = match span.is_empty() {
+                    true => from,
+                    false => buffer.anchor_at(span.end, Bias::Left),
+                };
+                (from..to, *kind)
+            };
+            MarkLayer {
+                grounds: grounds.iter().map(anchored).collect(),
+                ..MarkLayer::default()
+            }
+        };
+        let theme = theme_of(
+            r##"ui.data.ground.tested.bg = "#3a3220"; ui.data.ground.picked.bg = "#2a3a52";"##,
+        );
+
+        let rows = snapshot.line_count();
+        let area = Rect::new(0, 0, 20, rows as u16);
+        let mut buf = Buffer::empty(area);
+        let runs = paint_grounds(None, &[&layer], &snapshot, area, 0..rows, &theme, &mut buf);
+        (runs, buf)
+    }
+
+    /// The bars that round the grounds `grounds` of `text` at a `cell` px
+    /// cell, in the colors `around` gives their rows.
+    fn corners(
+        text: &str,
+        grounds: &[(Range<usize>, NoteKind)],
+        cell: [u16; 2],
+        around: impl Fn(u16) -> Option<[u8; 3]>,
+    ) -> Vec<BarCommand> {
+        let (runs, buf) = grounded(&mut editor_of(text), grounds);
+        let metrics = RowMetrics { cell, scale: 1.0 };
+        let mut scene = ApcScene::new();
+        paint_ground_corners(&runs, around, &buf, Some((metrics, &mut scene)));
+
+        command::decode_stream(scene.bytes())
+            .into_iter()
+            .filter_map(|command| match command {
+                Command::Bar(bar) => Some(bar),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The left, the top, the width, and the height of each of `bars`, in
+    /// sixteenths of a cell.
+    fn places(bars: &[BarCommand]) -> Vec<(i16, i16, u16, u16)> {
+        bars.iter()
+            .map(|bar| (bar.x, bar.y, bar.width, bar.height))
+            .collect()
     }
 
     /// A set of quiet notes, each at its byte with its text.
