@@ -30,6 +30,7 @@ use stoat::{
     input_view::InputView,
     keymap::{KeymapState, StateValue},
     keymap_state::{self, StoatKeymapState},
+    line_marks::NoteKind,
     pane::{PaneId, PaneTree, View},
     table::{
         self, CellEdit, GridSpot, MenuEntry, QueryFacts, Scope, SourceFormat, TableFocus, TableId,
@@ -1590,8 +1591,8 @@ fn a_query_shown_as_its_tree_leaves_the_text_whole() {
 }
 
 /// A query typed over the tree of the records grounds the values it found true
-/// once the tree parks behind the text. The text reads the rows that the tree
-/// showed, so it waits for no run of its own.
+/// and notes their tests once the tree parks behind the text. The text reads
+/// the rows that the tree showed, so it waits for no run of its own.
 #[test]
 fn a_parked_tree_grounds_the_values_its_query_found() {
     let mut h = shown_table("orders.json", ORDERS_JSON, 24);
@@ -1600,8 +1601,15 @@ fn a_parked_tree_grounds_the_values_its_query_found() {
     h.hold_blocking();
     h.type_keys("q");
     h.settle();
+    let editor = focused_editor(&h);
 
-    assert_eq!(grounded(&h, focused_editor(&h)), ["4"]);
+    assert_eq!(
+        (grounded(&h, editor), hit_notes(&h, editor)),
+        (
+            vec!["4".to_string()],
+            vec!["items[1] \u{b7} qty 4 \u{2265} 3".to_string()]
+        ),
+    );
 }
 
 /// The rows of a structured file's table carry the values that its filters
@@ -2922,6 +2930,33 @@ fn a_run_still_out_keeps_the_shape_of_the_run_before() {
     );
 }
 
+/// A run that ends after its query has been edited notes the values it found
+/// with no test, since they can fail the test that the query reads by then. The
+/// run of the edited query notes its own test.
+#[test]
+fn a_run_of_a_query_edited_since_notes_no_test() {
+    let (mut h, editor, _) = reshaped(PAID);
+    hold_a_run(&mut h, editor, "filter any items (i -> i.qty >= 2)");
+    write_query(&h, editor, "filter any items (i -> i.qty >= 4)");
+    h.settle();
+    h.run_held_blocking();
+    h.settle();
+    let landed = hit_notes(&h, editor);
+    h.advance_clock(table::TABLE_RUN_DEBOUNCE);
+
+    assert_eq!(
+        [landed, hit_notes(&h, editor)],
+        [
+            vec![
+                "items[0] \u{b7} qty 2".to_string(),
+                "items[0] \u{b7} qty 2".to_string(),
+                "items[1] \u{b7} qty 4".to_string()
+            ],
+            vec!["items[1] \u{b7} qty 4 \u{2265} 4".to_string()],
+        ],
+    );
+}
+
 /// The pages a reader asked for hold across a landing of the same query, and
 /// a run of an edited query shows one page again.
 #[test]
@@ -3748,6 +3783,19 @@ fn grounded(h: &TestHarness, editor: EditorId) -> Vec<String> {
             let [start, end] = [&span.start, &span.end].map(|at| snapshot.resolve_anchor(at));
             snapshot.visible_text.slice(start..end).to_string()
         })
+        .collect()
+}
+
+/// The notes that the query hosted behind `editor` lays on the values it found,
+/// in the order of the file.
+fn hit_notes(h: &TestHarness, editor: EditorId) -> Vec<String> {
+    let editor = &h.stoat.active_workspace().editors[editor];
+    let marks = editor.query_marks.as_ref().expect("the query's marks");
+    marks
+        .notes
+        .iter()
+        .filter(|note| note.kind == NoteKind::Tested)
+        .map(|note| note.text.clone())
         .collect()
 }
 

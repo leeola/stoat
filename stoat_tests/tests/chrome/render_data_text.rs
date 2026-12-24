@@ -3227,6 +3227,49 @@ fn a_tested_value_stands_on_the_amber_ground() {
     assert_eq!(grounds(&h, text.y + 1), row);
 }
 
+/// The note of a value that a hosted filter found inside a list draws as the
+/// JsonQueryNested board draws it, one italic caption run in the filter chip's
+/// ink, 24 px past the line.
+#[test]
+fn a_hit_note_draws_in_the_filter_ink() {
+    let h = hosted_in_pixels_of(160, "filter any items (i -> i.qty >= 3)");
+    let [x, y] = text_origin(&h);
+    let note = "items[1] \u{b7} qty 4 \u{2265} 3";
+
+    assert_eq!(
+        marks_at(
+            decode_stream(&h.stoat.surface.apc_scene.all_bytes()),
+            [x, y + 3 * 16]
+        ),
+        [([0, -14], note_run(91 * 16 + NOTE_GAP, note, FILTER_CHIP[1]))],
+    );
+}
+
+/// In cells the note of a found value stands three cells past its line on the
+/// editor surface, with none of the filter chip's box. The value alone takes
+/// the tested ground.
+#[test]
+fn a_hit_note_keeps_the_editor_surface_in_cells() {
+    let h = hosted_in_cells(160, "filter any items (i -> i.qty >= 3)");
+    let text = focused_editor(&h)
+        .text_rect
+        .expect("the editor painted its text");
+    let (y, note) = (text.y + 3, text.x + 91 + 3);
+    let width = usize::from(focused_area(&h).right() - text.x);
+    let ground: String = (0..width)
+        .map(|col| if col == 61 { 't' } else { 'b' })
+        .collect();
+    let buf = h.rendered_buffer();
+    let noted: String = (note..focused_area(&h).right())
+        .map(|x| buf[(x, y)].symbol())
+        .collect();
+
+    assert_eq!(
+        (grounds(&h, y), noted.trim_end()),
+        (ground, "items[1] \u{b7} qty 4 \u{2265} 3"),
+    );
+}
+
 /// The value the Value Menu acts on stands on the picked ground in its cells,
 /// past the cursor's own cell, and the rest of the cursor's row keeps the data
 /// fill. The ground goes as the menu closes.

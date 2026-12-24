@@ -36,11 +36,11 @@ use ratatui::{
 use std::{borrow::Cow, ops::Range};
 use stoat_state::{
     display_map::{BlockRowKind, DEFAULT_TAB_SIZE, DisplaySnapshot, GutterNumbering},
-    line_marks::{self, LineMarks, MarkLayer, NoteKind, SignKind},
+    line_marks::{self, LineMarks, LineNote, MarkLayer, NoteKind, SignKind},
     structured::ListTailFold,
     theme::{Theme, TypeRole, scope},
 };
-use stoat_text::{Anchor, Rope};
+use stoat_text::{Anchor, Point, Rope};
 use stoat_widgets::{
     ApcScene,
     bar::{Bar, BarBatch},
@@ -146,8 +146,10 @@ struct RowGuides {
 /// rows notes each row with its own notes. A row that soft-wraps ends on its
 /// last wrap row, as a wrapped line does.
 ///
-/// Only the lines a row ends, or the bytes the rows show, are resolved, so a
-/// fold over thousands of noted lines costs nothing.
+/// Only the notes on the lines a row ends, or in the bytes the rows span, are
+/// resolved, however many lines the document or a layer notes. A fold over
+/// thousands of noted lines costs nothing under line numbering, and a resolve
+/// for each of its notes under `line:column` numbering.
 ///
 /// See also:
 /// - [`line_marks::overlaid`] for how a layer's note, a tail, the cursor's path, and the target
@@ -169,27 +171,54 @@ pub(crate) fn notes_in_view(
         .cloned()
         .collect();
 
+    let layered = |bytes: &[Range<usize>]| -> Vec<(&[LineNote], Option<NoteKind>)> {
+        layers
+            .iter()
+            .flat_map(|layer| {
+                bytes
+                    .iter()
+                    .map(move |bytes| (layer.notes_in(buffer, bytes.clone()), layer.replaces))
+            })
+            .collect()
+    };
+
     if snapshot.gutter_numbering() == GutterNumbering::LineColumn {
         let row_of = |offset| row_end_of(snapshot, offset);
+        let bytes = visible_byte_ranges(snapshot, row_start_of(snapshot, rows.start), rows.end);
         let mut notes: Vec<_> = marks.map_or_else(Vec::new, |marks| {
-            visible_byte_ranges(snapshot, rows.start, rows.end)
-                .into_iter()
-                .flat_map(|bytes| marks.notes_by(buffer, bytes, row_of))
+            bytes
+                .iter()
+                .flat_map(|bytes| marks.notes_by(buffer, bytes.clone(), row_of))
                 .collect()
         });
         notes.sort_by_key(|(row, ..)| *row);
-        return line_marks::overlaid(notes, layers, &tails, cursor, target, buffer, row_of);
+        let layers = layered(&bytes);
+        return line_marks::overlaid(notes, &layers, &tails, cursor, target, buffer, row_of);
     }
 
+    let runs = line_runs(&line_end_rows(snapshot, rows.start, rows.end));
     let mut notes: Vec<_> = marks.map_or_else(Vec::new, |marks| {
-        line_runs(&line_end_rows(snapshot, rows.start, rows.end))
-            .into_iter()
-            .flat_map(|lines| marks.notes_in(buffer, lines))
+        runs.iter()
+            .flat_map(|lines| marks.notes_in(buffer, lines.clone()))
             .collect()
     });
     notes.sort_by_key(|(line, ..)| *line);
+
+    let line_start = |line| rope.point_to_offset(Point::new(line, 0));
+    let bytes: Vec<_> = runs
+        .iter()
+        .map(|lines| line_start(lines.start)..line_start(lines.end))
+        .collect();
     let line = |offset| rope.offset_to_point(offset).row;
-    line_marks::overlaid(notes, layers, &tails, cursor, target, buffer, line)
+    line_marks::overlaid(
+        notes,
+        &layered(&bytes),
+        &tails,
+        cursor,
+        target,
+        buffer,
+        line,
+    )
 }
 
 /// The buffer lines that `notes` stand on, sorted, as
@@ -648,6 +677,10 @@ fn blank_columns(chars: impl Iterator<Item = char>) -> u32 {
 }
 
 /// The style a note of `kind` draws in, italic in the color its weight takes.
+///
+/// The note of a tested value takes the filter chip's foreground where the
+/// theme sets one, with none of the chip's box, and otherwise draws as a quiet
+/// note does.
 fn note_style(theme: &Theme, kind: NoteKind) -> Style {
     let scope = match kind {
         NoteKind::Quiet | NoteKind::Tested | NoteKind::Picked => scope::UI_TEXT_DISABLED,
@@ -656,7 +689,14 @@ fn note_style(theme: &Theme, kind: NoteKind) -> Style {
         NoteKind::Warning => scope::UI_DIAGNOSTIC_WARNING,
         NoteKind::Error => scope::UI_DIAGNOSTIC_ERROR,
     };
-    theme.get(scope).add_modifier(Modifier::ITALIC)
+    let style = theme.get(scope).add_modifier(Modifier::ITALIC);
+    match kind {
+        NoteKind::Tested => Style {
+            fg: theme.get(scope::UI_TABLE_CHIP_FILTER).fg.or(style.fg),
+            ..style
+        },
+        _ => style,
+    }
 }
 
 /// Draw `text` as one italic run at `scale` on `row`, `col` sixteenths from
@@ -770,6 +810,16 @@ fn line_runs(rows: &[(u32, u32)]) -> Vec<Range<u32>> {
     runs
 }
 
+/// The display row of `snapshot` that starts the row `row` stands in, the
+/// first row of its soft wrap.
+fn row_start_of(snapshot: &DisplaySnapshot, row: u32) -> u32 {
+    let mut start = row;
+    while start > 0 && snapshot.is_wrap_continuation(start) {
+        start -= 1;
+    }
+    start
+}
+
 /// The display row of `snapshot` that ends the row showing real `offset`, the
 /// last row its soft wrap continues on.
 pub(crate) fn row_end_of(snapshot: &DisplaySnapshot, offset: usize) -> u32 {
@@ -784,13 +834,18 @@ pub(crate) fn row_end_of(snapshot: &DisplaySnapshot, offset: usize) -> u32 {
 
 #[cfg(test)]
 mod tests {
-    use super::{noted_lines, notes_in_view, paint_grounds, paint_guides, paint_notes, sign_rows};
+    use super::{
+        note_style, noted_lines, notes_in_view, paint_grounds, paint_guides, paint_notes, sign_rows,
+    };
     use ratatui::{
         buffer::{Buffer, Cell},
         layout::Rect,
         style::{Color, Modifier, Style},
     };
-    use std::sync::{Arc, RwLock};
+    use std::{
+        ops::Range,
+        sync::{Arc, RwLock},
+    };
     use stoat_scheduler::{Executor, TestScheduler};
     use stoat_state::{
         buffer::{BufferId, TextBuffer},
@@ -1197,6 +1252,51 @@ mod tests {
         );
     }
 
+    /// A wrapped row whose first wrap rows stand above the view keeps its
+    /// notes at its end, the document's and a layer's.
+    #[test]
+    fn a_wrapped_row_that_starts_above_the_view_keeps_its_notes() {
+        let mut editor = laid_out("[\"abcdef ghijkl\"]", &[(1, 2), (16, 0)]);
+        editor.display_map.set_wrap_width(Some(12));
+        let snapshot = editor.display_map.snapshot();
+        let marks = quiet_marks(&snapshot, &[(1, "a note")]);
+        let layer = quiet_layer(&snapshot, &[(1, "a layer's")]);
+
+        assert_eq!(
+            noted(&snapshot, Some(&marks), &layer, 3..5),
+            [(3, "a note \u{b7} a layer's".to_string())],
+        );
+    }
+
+    /// A view reads the notes of a layer on its own rows alone, whether they
+    /// show a line each or the rows that a layout breaks one line into.
+    #[test]
+    fn a_view_reads_a_layer_s_notes_on_its_own_rows() {
+        let read = |editor: &mut EditorState| {
+            let snapshot = editor.display_map.snapshot();
+            let layer = quiet_layer(&snapshot, &[(1, "one"), (3, "two"), (5, "three")]);
+            [1..2, 2..4, 0..4].map(|rows| noted(&snapshot, None, &layer, rows))
+        };
+        let on_rows = |rows: &[(u32, &str)]| -> Vec<(u32, String)> {
+            rows.iter()
+                .map(|&(row, text)| (row, text.to_string()))
+                .collect()
+        };
+        let each = [
+            on_rows(&[(1, "one")]),
+            on_rows(&[(2, "two"), (3, "three")]),
+            on_rows(&[(1, "one"), (2, "two"), (3, "three")]),
+        ];
+
+        assert_eq!(
+            [
+                read(&mut editor_of("\n1\n2\n3")),
+                read(&mut laid_out("[1,2,3]", &[(1, 2), (3, 2), (5, 2)])),
+            ],
+            [each.clone(), each],
+        );
+    }
+
     /// Under `line:column` numbering each row draws a guide at each two
     /// columns of its own leading blanks, whatever its line's depth and the
     /// text's indent width, and a row that continues a soft wrap draws none.
@@ -1211,6 +1311,31 @@ mod tests {
                 10,
                 &["[", "\u{258f} [", "\u{258f} \u{258f} 1,22,3", "     33]]"]
             ),
+        );
+    }
+
+    /// The note of a tested value is the quiet note in the filter chip's
+    /// foreground, with none of the chip's box. It stays quiet where the theme
+    /// sets the chip no foreground, as the note of a picked value does in any
+    /// theme.
+    #[test]
+    fn a_tested_note_takes_the_filter_chip_s_foreground_alone() {
+        let styles = |chip: &str| {
+            let disabled = "ui.text.disabled.fg = \"#5b616d\";";
+            let theme = theme_of(&format!("{disabled} ui.table.chip.filter = {{ {chip} }};"));
+            [NoteKind::Tested, NoteKind::Picked].map(|kind| note_style(&theme, kind))
+        };
+        let quiet = Style::default()
+            .fg(Color::Rgb(0x5b, 0x61, 0x6d))
+            .add_modifier(Modifier::ITALIC);
+        let inked = quiet.fg(Color::Rgb(0xe8, 0xbd, 0x6a));
+
+        assert_eq!(
+            [
+                styles("fg: \"#e8bd6a\", bg: \"#29251b\""),
+                styles("bg: \"#29251b\"")
+            ],
+            [[inked, quiet], [quiet, quiet]],
         );
     }
 
@@ -1290,6 +1415,28 @@ mod tests {
             .display_map
             .set_gutter_numbering(GutterNumbering::LineColumn);
         editor
+    }
+
+    /// The rows that the notes in display rows `rows` of `snapshot` stand on,
+    /// each with its text, over `marks` and the one layer `layer`.
+    fn noted(
+        snapshot: &DisplaySnapshot,
+        marks: Option<&LineMarks>,
+        layer: &MarkLayer,
+        rows: Range<u32>,
+    ) -> Vec<(u32, String)> {
+        notes_in_view(marks, &[layer], &[], None, None, snapshot, rows)
+            .into_iter()
+            .map(|(row, _, text, _)| (row, text))
+            .collect()
+    }
+
+    /// A layer of the notes of [`quiet_marks`].
+    fn quiet_layer(snapshot: &DisplaySnapshot, notes: &[(usize, &str)]) -> MarkLayer {
+        MarkLayer {
+            notes: quiet_marks(snapshot, notes).notes,
+            ..MarkLayer::default()
+        }
     }
 
     /// A set of quiet notes, each at its byte with its text.

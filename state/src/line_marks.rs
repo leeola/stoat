@@ -49,8 +49,9 @@ pub enum NoteKind {
     /// A value that a filter of the query hosted over the file tests, such as
     /// the `"paid"` of a kept record's `status`.
     ///
-    /// The kind marks a ground rather than a note, so a note of it draws as a
-    /// quiet one.
+    /// The kind marks the value's ground, and for a value inside a list the
+    /// note at its line's end that says where the value sits and why it
+    /// matched.
     Tested,
     /// The value the open Value Menu acts on, such as the `"gold"` of a
     /// record's `customer.tier`.
@@ -269,6 +270,22 @@ impl LineMarks {
 }
 
 impl MarkLayer {
+    /// The notes of the layer that stand in the bytes `range`, in the order of
+    /// their anchors.
+    ///
+    /// A note at the end of `range` stands in it where that ends the text.
+    ///
+    /// Costs two binary searches over the notes, with an anchor resolve a step.
+    pub fn notes_in(&self, snapshot: &MultiBufferSnapshot, range: Range<usize>) -> &[LineNote] {
+        let at = |note: &LineNote| snapshot.resolve_anchor(&note.at);
+        let first = self.notes.partition_point(|note| at(note) < range.start);
+        let rest = &self.notes[first..];
+
+        let ends_text = range.end == snapshot.rope().len();
+        let count = rest.partition_point(|note| ends_text || at(note) < range.end);
+        &rest[..count]
+    }
+
     /// The grounds of the layer that meet the bytes `range`, resolved, in the
     /// order of their starts, by the rule and at the cost of
     /// [`LineMarks::grounds_in`].
@@ -284,6 +301,10 @@ impl MarkLayer {
 /// `notes`, the notes of some rows in row order, with the notes of `layers`,
 /// the notes of each list of `tails` whose tail stands folded, the cursor's
 /// note `cursor`, and the note of the sort `target`.
+///
+/// Each entry of `layers` holds notes of one [`MarkLayer`], such as those that
+/// [`MarkLayer::notes_in`] reads for the rows in view, with the layer's
+/// [`MarkLayer::replaces`].
 ///
 /// A layer's note joins the note of its row by the rule of
 /// [`LineMarks::notes_in`], so the heavier kind keeps the row. It joins after
@@ -320,11 +341,11 @@ impl MarkLayer {
 /// target are those of their anchors in `snapshot`, whether or not `notes`
 /// were read for them, so a caller draws only the rows it reads.
 ///
-/// Costs an anchor resolve for each note of `layers`, so a source keeps its
-/// layers small.
+/// Costs an anchor resolve and a `row_of` for each note of `layers`, so a view
+/// hands over the notes of its own rows alone.
 pub fn overlaid(
     mut notes: Vec<(u32, NoteKind, String, Option<String>)>,
-    layers: &[&MarkLayer],
+    layers: &[(&[LineNote], Option<NoteKind>)],
     tails: &[ListTailFold],
     cursor: Option<(usize, &str)>,
     target: Option<Anchor>,
@@ -335,11 +356,11 @@ pub fn overlaid(
     let noted_by = |replaces: bool| {
         layers
             .iter()
-            .filter(move |layer| layer.replaces.is_some() == replaces)
-            .flat_map(|layer| &layer.notes)
+            .filter(move |(_, replaced)| replaced.is_some() == replaces)
+            .flat_map(|(notes, _)| *notes)
     };
 
-    let replaced = layers.iter().filter_map(|layer| layer.replaces).max();
+    let replaced = layers.iter().filter_map(|&(_, replaced)| replaced).max();
     let replacing = joined(noted_by(true).map(|note| (line(&note.at), note)));
     for note in replacing {
         if let Ok(index) = notes.binary_search_by_key(&note.0, |(row, ..)| *row)
@@ -958,6 +979,38 @@ mod tests {
         );
     }
 
+    /// A range reads a layer's notes from its first byte up to its end, and the
+    /// note at its end too where that ends the text. Each note stands where a
+    /// line opened above it has moved it.
+    #[test]
+    fn a_range_reads_the_layer_s_notes_that_stand_in_it() {
+        let (shared, multi) = buffer(LINES);
+        let layer = {
+            let snapshot = multi.snapshot();
+            let note = |offset: usize| LineNote {
+                at: snapshot.anchor_at(offset, Bias::Right),
+                kind: NoteKind::Quiet,
+                text: offset.to_string(),
+                chip: None,
+            };
+            MarkLayer {
+                notes: [0, 3, 4, 9, 15].map(note).to_vec(),
+                ..MarkLayer::default()
+            }
+        };
+        shared.write().expect("buffer").edit(0..0, "new\n");
+        let snapshot = multi.snapshot();
+        let read = |range| -> Vec<&str> {
+            let notes = layer.notes_in(&snapshot, range);
+            notes.iter().map(|note| note.text.as_str()).collect()
+        };
+
+        assert_eq!(
+            [0..4, 4..7, 7..13, 13..19].map(read),
+            [vec![], vec!["0"], vec!["3", "4"], vec!["9", "15"]],
+        );
+    }
+
     /// A range reads the grounds that reach into it from the start of its
     /// first line, and an empty ground where it stands in the range or ends
     /// the text. A ground that ends where the range starts, or starts where it
@@ -1025,7 +1078,11 @@ mod tests {
         snapshot: &MultiBufferSnapshot,
     ) -> Vec<(u32, NoteKind, String, Option<String>)> {
         let line = |offset| snapshot.rope().offset_to_point(offset).row;
-        overlaid(notes, layers, tails, cursor, target, snapshot, line)
+        let layers: Vec<_> = layers
+            .iter()
+            .map(|layer| (layer.notes.as_slice(), layer.replaces))
+            .collect();
+        overlaid(notes, &layers, tails, cursor, target, snapshot, line)
     }
 
     /// A list of `total` items that opens at offset `open` and closes at

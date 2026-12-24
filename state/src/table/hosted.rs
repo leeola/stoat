@@ -23,7 +23,8 @@
 //! whole file reads. The array's opening line counts the kept records and
 //! gives the sort, each record's opening line gives its path, and each value
 //! that made its record match, which the run's rows carry as their hits, stands
-//! on a ground of its own.
+//! on a ground of its own. The line of a value found inside a list also says
+//! where the value sits and what test it passed, such as `items[1] · qty 4 > 3`.
 //!
 //! A query that ends in `set` previews its writes in place of that shape. The
 //! text shows the records the writes change, with each short run of records
@@ -43,7 +44,7 @@ use crate::{
     multi_buffer::ShownRange,
     pane::View,
     structured::{self, LIST_PAGE},
-    table::{self, QueryFacts, Scope, TableId, TableResult, TableState, scoped},
+    table::{self, QueryFacts, Scope, TableId, TableResult, TableState, aliases, scoped},
     workspace::Workspace,
 };
 use std::{
@@ -56,7 +57,7 @@ use std::{
 };
 use stoat_config::DataOpen;
 use stoat_kit::{
-    chip::{Chip, ChipKind},
+    chip::{Chip, ChipKind, TestedPath},
     doc::{Doc, NodeId, NodeRef},
     edit,
     eval::{self, Notes, Truth},
@@ -67,7 +68,7 @@ use stoat_kit::{
     source::Row,
     span::Span,
     syntax::ast::BinaryOp,
-    value::Value,
+    value::{Kind, Value},
 };
 use stoat_text::{Bias, Rope};
 
@@ -93,9 +94,9 @@ struct Shape {
     records: Vec<NodeRef>,
     /// How many records of the result follow the ones that show.
     more: usize,
-    /// Whether the line of the root's opening bracket shows, over records
-    /// that stand in the root.
-    opened: bool,
+    /// The byte of the root's opening bracket, where its line shows over
+    /// records that stand in the root.
+    opening: Option<usize>,
 }
 
 /// Why a run's rows leave the text they came from whole.
@@ -403,6 +404,9 @@ fn clear(table: &mut TableState, editor: &mut EditorState) -> bool {
 /// A run that ends in a `set` over the text it read gives its preview in
 /// place of the shape, as [`preview`] lays it out, and its values draw as the
 /// values they become. Any other run leaves every value as the file holds it.
+///
+/// A query can move on while its run is out. The run's marks then give no test
+/// of the values it found, since they can fail the one that the query reads.
 fn reshape(
     table: &mut TableState,
     editor: &mut EditorState,
@@ -462,23 +466,27 @@ fn reshape(
 
     let shape = match (&table.doc, facts) {
         (Some((_, doc)), Some(facts)) if facts.sourced => {
-            shape(&result.rows, doc, facts.filtered, cap, scoped).map(|shape| (shape, doc, facts))
+            shape(&result.rows, doc, facts.filtered, cap, scoped).map(|shape| (shape, facts))
         },
         _ => Err(Whole::Unsourced),
     };
     table.shaped = Some(shaped);
     table.flat = matches!(shape, Err(Whole::SharedLine));
-    table.more = shape.as_ref().map_or(0, |(shape, ..)| shape.more);
+    table.more = shape.as_ref().map_or(0, |(shape, _)| shape.more);
     match shape {
-        Ok((shape, doc, facts)) if !shape.ranges.is_empty() => {
+        Ok((shape, facts)) if !shape.ranges.is_empty() => {
+            let tested_paths = match table.query_read {
+                Some((read, _)) if read == query => table.tested_paths.as_slice(),
+                _ => &[],
+            };
             let layer = {
                 let buffer = buffer.read().expect("buffer poisoned");
                 marks(
                     &shape,
                     &result.rows,
                     &table.chips,
+                    tested_paths,
                     &facts,
-                    doc,
                     &buffer.snapshot,
                     shaped,
                 )
@@ -650,15 +658,31 @@ fn preview(
 /// The note of `write`, a write that changes no one line, which reads the
 /// text it adds, such as `adds "coupon": "X"`.
 ///
-/// The text reads each run of blanks and line breaks as one space, with no
-/// comma or blank at either end, since a note draws on one row. The colon that
-/// a value brings to a key with none is left out. The rest is [`cut`].
+/// The text reads on [`one_row`], with no comma or blank at either end. The
+/// colon that a value brings to a key with none is left out.
 fn added(write: &Write) -> String {
     let text: String = write.edits.iter().map(|edit| edit.text.as_str()).collect();
-    let words = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    let adds = words.trim_matches(|c: char| c == ',' || c.is_whitespace());
-    let adds = adds.strip_prefix(": ").unwrap_or(adds);
-    format!("adds {}", cut(adds))
+    let adds = text.trim_matches(|c: char| c == ',' || c.is_whitespace());
+    let adds = adds
+        .strip_prefix(':')
+        .filter(|value| value.starts_with(char::is_whitespace))
+        .unwrap_or(adds);
+    format!("adds {}", one_row(adds))
+}
+
+/// `text` as a note reads it, on one row with each run of blanks and line breaks
+/// in it as one space, and [`cut`].
+///
+/// It reads little more of the text than the note shows, since a value can be a
+/// list of any size.
+fn one_row(text: &str) -> String {
+    let row: String = text
+        .split_whitespace()
+        .flat_map(|word| iter::once(' ').chain(word.chars()))
+        .skip(1)
+        .take(NOTE_CHARS + 1)
+        .collect();
+    cut(&row).into_owned()
 }
 
 /// `text` cut to [`NOTE_CHARS`] characters, the last an ellipsis where any were
@@ -816,12 +840,13 @@ fn shape_of(
         parts.insert(0, open);
         parts.push(close);
     }
-    let opened = doc
+    let opening = doc
         .root()
         .open_bracket()
         .filter(|_| in_root)
-        .map(|open| doc.position(open.start).0)
-        .is_some_and(|top| {
+        .map(|open| open.start)
+        .filter(|&open| {
+            let top = doc.position(open).0;
             order
                 .iter()
                 .any(|&(first, last)| (first..=last).contains(&top))
@@ -853,7 +878,7 @@ fn shape_of(
         tail: above,
         records: records.into_iter().cloned().collect(),
         more,
-        opened,
+        opening,
     })
 }
 
@@ -1030,56 +1055,63 @@ fn opening_byte(record: &NodeRef) -> usize {
         .map_or(record.entry_span().start, |open| open.start)
 }
 
-/// The marks the query lays over `shape`, a shape of its last run's rows of
-/// `doc`, whose records `facts` counts, anchored in `snapshot`, the text
-/// `doc` was read from.
+/// The marks the query lays over `shape`, a shape of its last run's rows, whose
+/// records `facts` counts, anchored in `snapshot`, the text the records were
+/// read from.
 ///
 /// The array's opening line, where it shows, notes the kept records of the
 /// file's and the first key of the query's sort, as [`array_note`] words
 /// them. Each shown record but the root notes its path on its opening line,
 /// such as `$[2]`, since the root's own note reads its type. An item of an `at`
-/// notes none, since the head over it reads the path. The notes are quiet, and
-/// they take the place of the document's quiet notes on their rows.
+/// notes none, since the head over it reads the path. These notes are quiet.
 ///
 /// Each value of a shown record that a filter found true stands on a tested
-/// ground, as [`hits`] reads them from `rows`, the rows of the run. The layer's
-/// stamp moves with `shaped`, the run and the pages the shape shows, and with
-/// the notes and the grounds.
+/// ground, as [`hits`] reads them from `rows`, the rows of the run. Its line has
+/// a tested note where [`hit_note`] words one by `tested_paths`.
+///
+/// The notes take the place of the document's quiet notes on their rows. The
+/// layer's stamp moves with `shaped`, the run and the pages the shape shows, and
+/// with the notes and the grounds.
 fn marks(
     shape: &Shape,
     rows: &[Row],
     chips: &[Chip],
+    tested_paths: &[TestedPath],
     facts: &QueryFacts,
-    doc: &Arc<Doc>,
     snapshot: &TextBufferSnapshot,
     shaped: (u64, u64, u32),
 ) -> MarkLayer {
-    let opening = doc
-        .root()
-        .open_bracket()
-        .filter(|_| shape.opened)
-        .map(|open| (open.start, array_note(chips, facts)));
+    let hits = hits(shape, rows);
+    let grounds = tested(&hits, &snapshot.visible_text);
+
+    let opening = shape
+        .opening
+        .map(|open| (open, NoteKind::Quiet, array_note(chips, facts)));
     let headed = facts.scope == Some(Scope::At);
     let paths = shape
         .records
         .iter()
         .filter(|record| !headed && record.parent().is_some())
-        .map(|record| (opening_byte(record), record.path()));
-    let mut found: Vec<(usize, String)> = opening.into_iter().chain(paths).collect();
-    found.sort_unstable_by_key(|(at, _)| *at);
-    let grounds = tested(&hits(shape, rows), &snapshot.visible_text);
+        .map(|record| (opening_byte(record), NoteKind::Quiet, record.path()));
+    let tests = hits.iter().filter_map(|(record, hit)| {
+        let text = hit_note(record, hit, tested_paths)?;
+        Some((hit.node.span().start, NoteKind::Tested, text))
+    });
+    let mut found: Vec<(usize, NoteKind, String)> =
+        opening.into_iter().chain(paths).chain(tests).collect();
+    found.sort_by_key(|&(at, ..)| at);
 
     let mut hasher = DefaultHasher::new();
     (shaped, &found, &grounds).hash(&mut hasher);
 
-    let offsets: Vec<usize> = found.iter().map(|(at, _)| *at).collect();
+    let offsets: Vec<usize> = found.iter().map(|&(at, ..)| at).collect();
     let notes = snapshot
         .anchors_at_batch(&offsets, Bias::Right)
         .into_iter()
         .zip(found)
-        .map(|(at, (_, text))| LineNote {
+        .map(|(at, (_, kind, text))| LineNote {
             at,
-            kind: NoteKind::Quiet,
+            kind,
             text,
             chip: None,
         })
@@ -1118,6 +1150,66 @@ fn array_note(chips: &[Chip], facts: &QueryFacts) -> String {
         Some((key, false)) => format!("{counts} \u{b7} sorted by {key} \u{2191}"),
         None => counts,
     }
+}
+
+/// The note of `hit`, a value that a filter found in `record`, which says where
+/// the value sits and what test it passed, or `None` for a value that keys alone
+/// reach.
+///
+/// A value inside a list reads the path of what holds it, then its key, its
+/// text, and its test, such as `items[1] · qty 4 > 3`. An element has no key, so
+/// its own path stands as its place, as in `tags[0] · "a"`. A value that a `**`
+/// reached reads that path and the value's depth, such as `**.sku · @depth 3`.
+///
+/// `tested_paths` are the paths the query's filters read. A value that none of
+/// them reached, such as one that `??` gives, reads no test, and its own path
+/// stands in place of a `**`.
+fn hit_note(record: &NodeRef, hit: &Hit, tested_paths: &[TestedPath]) -> Option<String> {
+    let node = &hit.node;
+    let test = tested_paths
+        .iter()
+        .find(|tested| Some(tested.path) == hit.path);
+    if let Some(depth) = hit.depth {
+        let path = test.map_or_else(|| aliases::below(node, record), |test| test.text.clone());
+        return Some(format!("{path} \u{b7} @depth {depth}"));
+    }
+    if !in_list(record, node) {
+        return None;
+    }
+
+    let mut note = match (node.key(), node.parent()) {
+        (Some(_), Some(holder)) => {
+            let place = aliases::below(&holder, record);
+            format!("{place} \u{b7} {} ", aliases::below(node, &holder))
+        },
+        _ => format!("{} \u{b7} ", aliases::below(node, record)),
+    };
+    note.push_str(&one_row(spelled(node).text()));
+    if let Some(tail) = test.and_then(|test| test.tail.as_deref()) {
+        note.push(' ');
+        note.push_str(tail);
+    }
+    Some(note)
+}
+
+/// The node whose text spells the value of `node`, which for the copy that a YAML
+/// alias or merge key makes stands at the anchor.
+fn spelled(node: &NodeRef) -> NodeRef {
+    let mut spelled = node.clone();
+    while let Some(original) = spelled.original() {
+        spelled = original;
+    }
+    spelled
+}
+
+/// Whether `node`, a value of `record`, stands in a list inside the record.
+fn in_list(record: &NodeRef, node: &NodeRef) -> bool {
+    iter::successors(Some(node.clone()), NodeRef::parent)
+        .take_while(|node| node != record)
+        .any(|node| {
+            node.parent()
+                .is_some_and(|holder| holder.kind() == Kind::List)
+        })
 }
 
 /// Each value that made a shown record of `shape` match, with its record, once
@@ -1176,7 +1268,8 @@ fn tested(hits: &[(&NodeRef, &Hit)], text: &Rope) -> Vec<(Range<usize>, NoteKind
 #[cfg(test)]
 mod tests {
     use super::{
-        Preview, Scoped, Shape, Whole, gaps, hits, lines_of, marks, preview, shape, unmet_reason,
+        Preview, Scoped, Shape, Whole, gaps, hit_note, hits, lines_of, marks, preview, shape,
+        unmet_reason,
     };
     use crate::{
         buffer::{BufferId, TextBuffer},
@@ -1223,9 +1316,13 @@ mod tests {
     /// the label under the last.
     type Lines = (Vec<(u32, u32)>, Vec<Option<String>>, Option<String>);
 
-    /// The notes of a mark layer, each with its line from 1, its grounds, and
-    /// its stamp.
-    type Layer = (Vec<(u32, String)>, Vec<(Range<usize>, NoteKind)>, u64);
+    /// The notes of a mark layer, each with its line from 1 and its kind, its
+    /// grounds, and its stamp.
+    type Layer = (
+        Vec<(u32, NoteKind, String)>,
+        Vec<(Range<usize>, NoteKind)>,
+        u64,
+    );
 
     /// What a `set`'s preview shows: the [`Lines`] of its shape, each value it
     /// previews with the text the value becomes, each note with its line from
@@ -1331,7 +1428,9 @@ mod tests {
     fn layer_over(doc: &Arc<Doc>, query: &str, rows: &[Row], scope: Option<Scope>) -> Layer {
         let scoped = items(rows);
         let shape = shape(rows, doc, true, 200, scope.map(|_| &scoped)).expect("a shape");
-        let chips = chip::chips(query, &parser::parse(query).node, Layout::Text);
+        let parsed = parser::parse(query).node;
+        let chips = chip::chips(query, &parsed, Layout::Text);
+        let tested_paths = chip::tested_paths(query, &parsed);
         let facts = QueryFacts {
             filtered: true,
             sorted: true,
@@ -1343,13 +1442,21 @@ mod tests {
             edits: None,
         };
         let snapshot = TextBuffer::with_text(BufferId::new(0), doc.text()).snapshot;
-        let layer = marks(&shape, rows, &chips, &facts, doc, &snapshot, (0, 0, 1));
+        let layer = marks(
+            &shape,
+            rows,
+            &chips,
+            &tested_paths,
+            &facts,
+            &snapshot,
+            (0, 0, 1),
+        );
 
         let line = |at| doc.position(snapshot.resolve_anchor(at)).0;
         let notes = layer
             .notes
             .iter()
-            .map(|note| (line(&note.at), note.text.clone()))
+            .map(|note| (line(&note.at), note.kind, note.text.clone()))
             .collect();
         let grounds = layer
             .grounds
@@ -1360,6 +1467,27 @@ mod tests {
             })
             .collect();
         (notes, grounds, layer.stamp)
+    }
+
+    /// The notes that `query` lays on the values it finds in the `records` of
+    /// `text`, as [`layer`] lays them, each with its line from 1.
+    fn hit_notes(text: &str, query: &str, records: &[usize]) -> Vec<(u32, String)> {
+        tested_notes(layer(text, query, records))
+    }
+
+    /// The notes that a run of `query` over `doc` lays on the values it found, each
+    /// with its line from 1.
+    fn hit_notes_over(doc: &Arc<Doc>, query: &str) -> Vec<(u32, String)> {
+        tested_notes(layer_over(doc, query, &ran(doc, query).0, None))
+    }
+
+    /// The notes of `layer` on the values that a filter found.
+    fn tested_notes((notes, ..): Layer) -> Vec<(u32, String)> {
+        notes
+            .into_iter()
+            .filter(|(_, kind, _)| *kind == NoteKind::Tested)
+            .map(|(line, _, text)| (line, text))
+            .collect()
     }
 
     /// The [`hits`] of the page that a run of `query` over `doc` shows, at most
@@ -1834,10 +1962,11 @@ mod tests {
         assert_eq!(
             [SORTED, "sort {total * 2, order_id}", PAID].map(opening),
             [
-                (1, format!("{counts} \u{b7} sorted by total \u{2193}")),
-                (1, format!("{counts} \u{b7} sorted by order_id \u{2191}")),
-                (1, counts.to_string()),
-            ],
+                format!("{counts} \u{b7} sorted by total \u{2193}"),
+                format!("{counts} \u{b7} sorted by order_id \u{2191}"),
+                counts.to_string(),
+            ]
+            .map(|text| (1, NoteKind::Quiet, text)),
         );
     }
 
@@ -1847,7 +1976,10 @@ mod tests {
     fn a_hidden_opening_line_takes_no_note() {
         let text = "[{\"status\": \"void\"},\n {\"status\": \"paid\"}]";
 
-        assert_eq!(layer(text, PAID, &[1]).0, vec![(2, "$[1]".to_string())]);
+        assert_eq!(
+            layer(text, PAID, &[1]).0,
+            vec![(2, NoteKind::Quiet, "$[1]".to_string())]
+        );
     }
 
     /// Each shown record notes its path on its opening line, the notes in the
@@ -1864,9 +1996,125 @@ mod tests {
                 layer(object, PAID, &[0]).0
             ),
             (
-                vec![(2, "$[0]".to_string()), (6, "$[2]".to_string())],
+                vec![
+                    (2, NoteKind::Quiet, "$[0]".to_string()),
+                    (6, NoteKind::Quiet, "$[2]".to_string())
+                ],
                 vec![]
             ),
+        );
+    }
+
+    /// A value inside a list notes the path of what holds it, its key, and the
+    /// test it passed. An element has no key, so its own path stands as its
+    /// place. A value that a `**` reached notes that path and its depth, and one
+    /// that keys alone reach notes nothing.
+    #[test]
+    fn a_hit_inside_a_list_notes_its_place_and_its_test() {
+        let noted = |line, text: &str| (line, text.to_string());
+
+        assert_eq!(
+            [
+                hit_notes(
+                    ORDERS_JSON,
+                    "filter any items (i -> i.qty >= 2)",
+                    &[0, 1, 2]
+                ),
+                hit_notes(ORDERS_JSON, "filter has **.sku \"lamp\"", &[1]),
+                hit_notes(ORDERS_JSON, "filter has items[*].sku \"lamp\"", &[1]),
+                hit_notes(ORDERS_JSON, "filter customer.tier == \"gold\"", &[0, 2]),
+                hit_notes("[\n  {\"tags\": [\"a\"]}\n]", "filter has tags \"a\"", &[0]),
+            ],
+            [
+                vec![
+                    noted(3, "items[0] \u{b7} qty 2 \u{2265} 2"),
+                    noted(5, "items[0] \u{b7} qty 2 \u{2265} 2"),
+                    noted(7, "items[1] \u{b7} qty 4 \u{2265} 2"),
+                ],
+                vec![noted(5, "**.sku \u{b7} @depth 3")],
+                vec![noted(5, "items[0] \u{b7} sku \"lamp\"")],
+                vec![],
+                vec![noted(2, "tags[0] \u{b7} \"a\"")],
+            ],
+        );
+    }
+
+    /// A hit's note reads its value on one row and cut to 40 characters, and
+    /// its key as Kit spells it. A value that `??` gave to a test reads no test.
+    /// The notes of the hits on one line come in the order of the text.
+    #[test]
+    fn a_hit_note_reads_its_value_as_one_short_row() {
+        let long = "x".repeat(60);
+        let text = format!(
+            "{{\"items\": [\n  {{\"tags\": [\"a\",\n    \"b\"], \"unit price\": 4,\n   \
+             \"text\": \"{long}\"}}\n]}}"
+        );
+        let notes = |query| hit_notes(&text, query, &[0]);
+        let cut = format!("items[0] \u{b7} text \"{}\u{2026} != \"\"", &long[..38]);
+
+        assert_eq!(
+            [
+                notes("filter any items (i -> i.tags != null)"),
+                notes("filter any items (i -> (i.`unit price` ?? 0) > 3)"),
+                notes("filter any items (i -> i.text != \"\")"),
+                hit_notes(ORDERS_JSON, "filter any items (i -> i.qty >= 1)", &[2]),
+            ],
+            [
+                vec![(2, "items[0] \u{b7} tags [\"a\", \"b\"] != null".to_string())],
+                vec![(3, "items[0] \u{b7} `unit price` 4".to_string())],
+                vec![(4, cut)],
+                vec![
+                    (7, "items[0] \u{b7} qty 1 \u{2265} 1".to_string()),
+                    (7, "items[1] \u{b7} qty 4 \u{2265} 1".to_string()),
+                    (7, "items[2] \u{b7} qty 1 \u{2265} 1".to_string()),
+                ],
+            ],
+        );
+    }
+
+    /// A value that a YAML alias or merge key brings into a list reads the text
+    /// at its anchor, through a merge of a merge too. The entries merged at one
+    /// alias read in the order of the anchor.
+    #[test]
+    fn a_copied_value_notes_the_text_at_its_anchor() {
+        let doc = read_yaml(
+            "base: &one\n  n: 3\n  m: &q 4\nmid: &two\n  <<: *one\nlist:\n  - <<: *two\n  - n: *q\n",
+        );
+        let noted = |line, text: &str| (line, text.to_string());
+
+        assert_eq!(
+            hit_notes_over(
+                &doc,
+                "filter any list (i -> i.n >= 3) && any list (i -> i.m > 0)"
+            ),
+            [
+                noted(7, "list[0] \u{b7} n 3 \u{2265} 3"),
+                noted(7, "list[0] \u{b7} m 4 > 0"),
+                noted(8, "list[1] \u{b7} n 4 \u{2265} 3"),
+            ],
+        );
+    }
+
+    /// A hit that no tested path accounts for notes its place and its value
+    /// alone, and one that a `**` reached notes its own path.
+    #[test]
+    fn a_hit_of_no_tested_path_notes_no_test() {
+        let doc = read(ORDERS_JSON);
+        let noted = |query| -> Vec<String> {
+            let (rows, _) = ran(&doc, query);
+            let shape = shape(&rows, &doc, true, 200, None).expect("a shape");
+            hits(&shape, &rows)
+                .into_iter()
+                .filter_map(|(record, hit)| hit_note(record, hit, &[]))
+                .collect()
+        };
+
+        assert_eq!(
+            [
+                noted("filter any items (i -> i.qty >= 3)"),
+                noted("filter has **.sku \"lamp\"")
+            ],
+            [["items[1] \u{b7} qty 4"], ["items[0].sku \u{b7} @depth 3"]],
         );
     }
 
@@ -2022,8 +2270,24 @@ mod tests {
         );
     }
 
-    /// The layer's stamp moves with its notes and with its grounds, though the
-    /// run and the pages the shape shows hold still.
+    /// A value found inside a list of an item notes its place in the item. The
+    /// list that holds the item goes unsaid, since the head reads the item's
+    /// path.
+    #[test]
+    fn a_hit_inside_an_item_s_list_notes_its_place_in_the_item() {
+        let doc = read("[\n  {\"items\": [\n    {\"tags\": [\"a\"]}\n  ]}\n]");
+        let query = "at items | filter has tags \"a\"";
+        let (rows, _) = ran(&doc, query);
+
+        assert_eq!(
+            layer_over(&doc, query, &rows, Some(Scope::At)).0,
+            [(3, NoteKind::Tested, "tags[0] \u{b7} \"a\"".to_string())],
+        );
+    }
+
+    /// The layer's stamp moves with its notes, those of the values found too,
+    /// and with its grounds, though the run and the pages the shape shows hold
+    /// still.
     #[test]
     fn the_stamp_moves_with_the_notes_and_the_grounds() {
         let stamp = |query| layer(ORDERS_JSON, query, &[2, 0]).2;
@@ -2033,8 +2297,10 @@ mod tests {
                 stamp(SORTED) == stamp(SORTED),
                 stamp(SORTED) == stamp(PAID),
                 stamp(PAID) == stamp("filter total > 0"),
+                stamp("filter any items (i -> i.qty > 1)")
+                    == stamp("filter any items (i -> i.qty >= 2)"),
             ],
-            [true, false, false],
+            [true, false, false, false],
         );
     }
 
@@ -2253,15 +2519,24 @@ mod tests {
     }
 
     /// The write of a value for a YAML key with no colon adds the colon too, and
-    /// its note reads the value alone.
+    /// its note reads the value alone. A value that starts with a colon of its
+    /// own keeps it.
     #[test]
     fn a_write_that_adds_a_colon_notes_the_value_alone() {
-        let (_, values, notes, signs) =
-            previewed_over(&read_yaml("{a: 1, b}\n"), "set {b = 6}", 200);
+        let noted = |text, query| {
+            let (_, values, notes, signs) = previewed_over(&read_yaml(text), query, 200);
+            (values, notes, signs)
+        };
 
         assert_eq!(
-            (values, notes, signs),
-            (vec![], vec![edit(1, "adds 6")], vec![1]),
+            [
+                noted("{a: 1, b}\n", "set {b = 6}"),
+                noted("a: :8080\nb:\n", "set {b = a}"),
+            ],
+            [
+                (vec![], vec![edit(1, "adds 6")], vec![1]),
+                (vec![], vec![edit(1, "adds :8080")], vec![1]),
+            ],
         );
     }
 

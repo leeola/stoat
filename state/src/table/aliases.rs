@@ -221,7 +221,7 @@ fn alike(was: &NodeRef, is: &NodeRef) -> bool {
 
 /// The path of `node` below `top`, a value that holds it, or the last step of its
 /// path when it is `top` itself.
-fn below(node: &NodeRef, top: &NodeRef) -> String {
+pub(super) fn below(node: &NodeRef, top: &NodeRef) -> String {
     let from = match node.id() == top.id() {
         true => top.parent().map_or(0, |holder| holder.path().len()),
         false => top.path().len(),

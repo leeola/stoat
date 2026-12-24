@@ -63,7 +63,7 @@ use std::{
 };
 use stoat_config::DataOpen;
 use stoat_kit::{
-    chip::{self, Chip, ChipKind, Layout},
+    chip::{self, Chip, ChipKind, Layout, TestedPath},
     diag::{Code, Diagnostic, Severity},
     doc::{
         Doc, DocError, Format, NodeId, NodeRef,
@@ -1489,6 +1489,9 @@ pub struct TableState {
     /// The chips of the query's text, which the chip strip draws. The pump
     /// lists them again after each edit of the query.
     pub chips: Vec<Chip>,
+    /// The paths the query's filters read, listed with [`Self::chips`], which
+    /// word the notes of a hosted run's hits.
+    pub(crate) tested_paths: Vec<TestedPath>,
     pub result: TableResult,
     /// The cell the cursor stands on, its row and its column in
     /// [`Self::result`].
@@ -1685,8 +1688,8 @@ pub struct TableState {
     wanted: Option<(u64, u64)>,
     /// The timer a change waits out before its run starts.
     debounce: Pending<()>,
-    /// The query buffer version and the chip layout that the query's colors and
-    /// [`Self::chips`] were read at.
+    /// The query buffer version and the chip layout that the query's colors,
+    /// [`Self::chips`], and [`Self::tested_paths`] were read at.
     query_read: Option<(u64, Layout)>,
     pending: Option<PendingRun>,
     /// The write of the query's `into` that [`write::apply`] started, until
@@ -1729,6 +1732,7 @@ impl TableState {
             query_editor,
             query_buffer,
             chips: Vec::new(),
+            tested_paths: Vec::new(),
             result: TableResult::default(),
             cursor: (0, 0),
             spot: GridSpot::Cell,
@@ -2948,7 +2952,8 @@ impl TableState {
 
     /// Reads the `query` buffer's text once its version or the layout that its
     /// chips count by moved since the last read, coloring it by Kit's classes
-    /// and listing its chips, and answers whether it read.
+    /// and listing its chips and the paths its filters read, and answers whether
+    /// it read.
     ///
     /// The query buffer has no language, so the parse pipeline leaves its token
     /// channel to the table. The read runs ahead of the debounce, so the colors
@@ -2978,11 +2983,13 @@ impl TableState {
         editor
             .display_map
             .set_semantic_token_channel(self.query_buffer, colors, true);
-        let chips = chip::chips(&text, &parser::parse(&text).node, layout);
+        let parsed = parser::parse(&text).node;
+        let chips = chip::chips(&text, &parsed, layout);
         let remarked = self.result.columns.iter().any(|column| {
             header_marks(&self.chips, &column.name) != header_marks(&chips, &column.name)
         });
         self.chips = chips;
+        self.tested_paths = chip::tested_paths(&text, &parsed);
         if remarked {
             self.fit_widths();
         }

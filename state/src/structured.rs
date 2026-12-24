@@ -156,7 +156,7 @@ pub const TOO_LARGE_STATUS: &str = "too large for View Format";
 /// The most unsaved edits of a buffer that View Format notes, the first ones
 /// in text order.
 ///
-/// An editor resolves each note's anchor at every paint, so the cap bounds
+/// The notes are made anew for each version of the text, so the cap bounds
 /// that cost on a buffer that a replace-all changed in thousands of places.
 const EDIT_NOTES: usize = 200;
 

@@ -369,10 +369,13 @@ The typed UI scopes, by group (syntax scopes are open-ended):
   step but a `take`. An `into` takes the sink scope whether or not its write
   waits. A `from`, `at`, `flatten`, or `take` line keeps the query's surface.
   The head of a query over a JSON, NDJSON, RON, or YAML file draws its chips
-  in the same kind scopes, with each close mark in `ui.text.muted`. A theme
-  that leaves a kind unset draws its labels in `ui.text` with no box, and one
-  that leaves the close unset draws the mark in its chip's color. default_dark
-  draws every kind in its dim text on its subtle surface.
+  in the same kind scopes, with each close mark in `ui.text.muted`. The filter
+  scope's foreground also draws the note that ends the line of a value the
+  query's filter found inside a list, such as `items[1] · qty 4 > 3`, with no
+  box, and `ui.text.disabled` draws it where a theme leaves that foreground
+  unset. A theme that leaves a kind unset draws its labels in `ui.text` with no
+  box, and one that leaves the close unset draws the mark in its chip's color.
+  default_dark draws every kind in its dim text on its subtle surface.
 - `ui.table.count` -- the count of the rows a table view's last run kept, such
   as `3 of 10 rows`, near the right end of its chip strip, as its foreground.
   A theme that leaves it unset draws the count in `ui.text.muted`, and
