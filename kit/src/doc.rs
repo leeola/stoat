@@ -502,6 +502,16 @@ impl Doc {
             .map(Token::span)
     }
 
+    /// The end of the comments that start after byte `at` on its line, one after
+    /// another, or `at` where none does.
+    fn line_comments_end(&self, at: usize) -> usize {
+        let breaks = self.format.line_breaks();
+        self.comments_from(at)
+            .take_while(|comment| !self.text[at..comment.start].contains(breaks))
+            .last()
+            .map_or(at, |comment| comment.end)
+    }
+
     /// The text before byte `at` on its line, without a byte order mark, which can
     /// open the first line and takes no column.
     pub(crate) fn line_before(&self, at: usize) -> &str {
@@ -1410,9 +1420,10 @@ impl NodeRef {
     /// The trivia starts after the trailing trivia of the entry before, or
     /// after the opening bracket for a container's first entry. In a container
     /// with no bracket, such as a YAML block, the first entry has only the
-    /// comments right above it. The trivia starts at the start of the text for
-    /// the root, and where no token stands above those comments, as for the
-    /// first record of an NDJSON file.
+    /// comments right above it, and none from beside the key that holds the
+    /// block. The trivia starts at the start of the text for the root, and where
+    /// no token stands above those comments, as for the first record of an NDJSON
+    /// file.
     ///
     /// An entry that a YAML merge key brings in has no text in the container, so it
     /// has the empty range at the merge key's alias.
@@ -1435,6 +1446,9 @@ impl NodeRef {
     /// The byte where the leading trivia of the first entry of a container with
     /// no bracket starts, the end of the last token above the entry and above
     /// the comments over it.
+    ///
+    /// The comments beside that token are about what holds the container, as in
+    /// `jobs: # all of them`, so the trivia starts after those.
     ///
     /// The mark that opens an entry belongs to it, so the comments over the mark
     /// count as the entry's. That is the dash of a list's item and the `---` of
@@ -1464,7 +1478,7 @@ impl NodeRef {
         });
         above
             .find(|token| token.kind != TokenKind::Comment)
-            .map_or(0, |token| token.end as usize)
+            .map_or(0, |token| doc.line_comments_end(token.end as usize))
     }
 
     /// The comments after the node's entry that are about it, one after another
@@ -1511,15 +1525,8 @@ impl NodeRef {
     ///
     /// An entry with no such comment has the empty range at its end.
     pub(crate) fn line_comments(&self) -> Range<usize> {
-        let doc = &self.doc;
-        let breaks = doc.format.line_breaks();
         let start = self.entry_span().end;
-        let end = doc
-            .comments_from(start)
-            .take_while(|comment| !doc.text[start..comment.start].contains(breaks))
-            .last()
-            .map_or(start, |comment| comment.end);
-        start..end
+        start..self.doc.line_comments_end(start)
     }
 
     /// The byte where the node's entry starts on its line, with the comments in front

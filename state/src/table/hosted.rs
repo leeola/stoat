@@ -1927,6 +1927,19 @@ mod tests {
         );
     }
 
+    /// A comment beside the key of a block is about the block, so it stays out of
+    /// the block's first record.
+    #[test]
+    fn a_comment_beside_a_key_shows_with_no_record_of_its_block() {
+        let doc = read_yaml("jobs: # all\n  # one\n  test:\n    a: 1\n  lint: 2\n");
+        let (rows, _) = ran(&doc, "at jobs");
+
+        assert_eq!(
+            lines(&doc, &rows, 200),
+            (vec![(2, 4), (5, 5)], vec![None, None], None),
+        );
+    }
+
     /// The values an `at` reaches need not be siblings. One can stand inside
     /// another, and two lists of one value each can share a line, so neither
     /// value shows alone.
