@@ -8,7 +8,7 @@ use ratatui::{
 use std::{ops::Range, path::Path, sync::Arc};
 use stoat::{
     EventLoop, action_handlers, apc_emit, app, buffer_lifecycle,
-    display_map::{GutterNumbering, InlayKind},
+    display_map::{GutterNumbering, InlayKind, PreviewPart, PreviewText},
     editor_state::EditorState,
     line_marks::MarkLayer,
     pane::View,
@@ -3902,11 +3902,17 @@ fn a_previewed_value_draws_on_the_written_ground() {
         let View::Editor(id) = ws.panes.pane(ws.panes.focus()).view else {
             panic!("the focused pane shows no editor");
         };
-        ws.editors[id].set_value_previews(vec![
-            (span("10245"), Arc::from("10300")),
-            (span("\"shipped\""), Arc::from("\"refunded\"")),
-            (span("null"), Arc::from("true")),
-        ]);
+        let quote = ("\"", PreviewPart::Quote);
+        let previews = [
+            ("10245", vec![("10300", PreviewPart::Number)]),
+            (
+                "\"shipped\"",
+                vec![quote, ("refunded", PreviewPart::String), quote],
+            ),
+            ("null", vec![("true", PreviewPart::Literal)]),
+        ]
+        .map(|(value, runs)| (span(value), PreviewText::new(runs)));
+        ws.editors[id].set_value_previews(previews.into());
     }
     h.snapshot();
     let read = |line| {
@@ -3968,6 +3974,60 @@ fn a_previewed_value_draws_on_the_written_ground() {
             runs(&[&key("coupon")[..], &[("true", LITERAL, WRITTEN_GROUND)]].concat()),
         ],
     );
+}
+
+/// A value that a `set` copies draws in the colors of the value it copies, in
+/// each format a file can have.
+#[test]
+fn a_previewed_copy_draws_in_the_colors_of_its_source() {
+    let object = |value: &str| format!("{{\n  \"a\": 0,\n  \"b\": {value}\n}}\n");
+    let files = [
+        (
+            "one.json",
+            object(r#"[1, "q\"", {"k": null}]"#),
+            r#""b": [1, "q\"", {"k": null}]"#,
+        ),
+        (
+            "one.jsonc",
+            object("[1, /* two */ true]"),
+            "\"b\": [1, /* two */ true]",
+        ),
+        (
+            "one.json5",
+            object("{k: 'x', n: 0x1F}"),
+            "\"b\": {k: 'x', n: 0x1F}",
+        ),
+        (
+            "one.ndjson",
+            "{\"a\": 0, \"b\": [1, \"x\"]}\n".to_string(),
+            "\"b\": [1, \"x\"]",
+        ),
+        (
+            "one.ron",
+            "(\n    a: 0,\n    b: [Some('c'), b\"OK\", 1..=3, (k: true)],\n)\n".to_string(),
+            "b: [Some('c'), b\"OK\", 1..=3, (k: true)]",
+        ),
+        (
+            "one.yaml",
+            "a: 0\nb: [c, 1, {k: \"q\\\"\"}, null]\n".to_string(),
+            "b: [c, 1, {k: \"q\\\"\"}, null]",
+        ),
+    ];
+
+    for (name, text, source) in files {
+        let mut h = shown(name, &text);
+        host_query(&mut h, "set {a = b}");
+        let styles = |line: &str| {
+            cells(&h, line)
+                .iter()
+                .map(|cell| (cell.symbol().to_string(), cell.fg, cell.modifier))
+                .collect::<Vec<_>>()
+        };
+
+        let copy = source.replacen('b', "a", 1);
+        let key = source.find(':').expect("a key");
+        assert_eq!(styles(&copy)[key..], styles(source)[key..], "{name}");
+    }
 }
 
 /// A pooled page draws the reshaped array's note on its opening line. A move

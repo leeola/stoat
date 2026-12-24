@@ -40,6 +40,7 @@ use crate::{
     buffer_registry::BufferRegistry,
     cell_text,
     data_view::{self, Presentation},
+    display_map::{PreviewPart, PreviewText},
     editor_state::{EditorId, EditorState},
     line_marks::{LineNote, MarkLayer, NoteKind, SignKind},
     multi_buffer::ShownRange,
@@ -60,7 +61,7 @@ use stoat_config::DataOpen;
 use stoat_kit::{
     chip::{Chip, ChipKind, TestedPath},
     doc::{Doc, NodeId, NodeRef},
-    edit,
+    edit::{self, TextEdit},
     eval::{self, Notes, Truth},
     explain,
     mutate::{Write, WriteSet},
@@ -164,7 +165,7 @@ struct Preview {
     /// The records the preview shows, or why it leaves the text whole.
     shape: Result<Shape, Whole>,
     /// Each value a write replaces on one line, with the text it becomes.
-    values: Vec<(Range<usize>, Arc<str>)>,
+    values: Vec<(Range<usize>, PreviewText)>,
     /// The notes, each at a byte of the line it stands on, in text order.
     notes: Vec<(usize, NoteKind, String)>,
     /// The bytes of each sign, on the line of each write's note, in text order
@@ -527,14 +528,17 @@ fn previewed(
     if *read != present || *write.source != *doc.name() || write.stale(present, step).is_some() {
         return None;
     }
-    let TableResult { gaps, moves, .. } = &table.result;
-    Some(preview(write, gaps, moves, doc, cap, scoped))
+    let TableResult {
+        gaps, moves, parts, ..
+    } = &table.result;
+    Some(preview(write, gaps, moves, parts, doc, cap, scoped))
 }
 
 /// What the `set` whose writes `write` holds previews of `doc`'s text, at most
 /// `cap` of the records it writes, with `gaps` the unwritten records between
-/// them that it notes, as [`gaps`] finds them, and `moves` the aliases that
-/// read another value then, as [`super::aliases::moves`] finds them.
+/// them that it notes, as [`gaps`] finds them, `moves` the aliases that read
+/// another value then, as [`super::aliases::moves`] finds them, and `parts` the
+/// parts of the texts it writes, as [`super::written::parts`] finds them.
 ///
 /// The first `cap` written records in text order show, with each record of
 /// `gaps` that stands before the last of them. Each run of lines the preview
@@ -543,7 +547,9 @@ fn previewed(
 /// `at`, each written record stands under its head of `scoped`.
 ///
 /// Each value that a write of a shown record replaces on one line draws as
-/// the text it becomes, and the write notes what the value was on its line.
+/// the text it becomes, in its parts, and the write notes what the value was on
+/// its line. A text that `parts` does not hold draws as one literal.
+///
 /// A value over several lines keeps them, and the write notes on the first of
 /// them what the value becomes. Any other write, such as one that adds keys,
 /// notes the text it adds on its record's first line, as [`added`] words it.
@@ -560,6 +566,7 @@ fn preview(
     write: &WriteSet,
     gaps: &[(NodeId, String)],
     moves: &[(usize, String)],
+    parts: &HashMap<Arc<str>, PreviewText>,
     doc: &Arc<Doc>,
     cap: usize,
     scoped: Option<&Scoped<'_>>,
@@ -613,11 +620,13 @@ fn preview(
         .filter(|write| paged.contains(&write.record))
     {
         let mut replaced = None;
-        for edit in &write.edits {
-            if edit.range.is_empty() || text[edit.range.clone()].contains('\n') {
-                continue;
-            }
-            values.push((edit.range.clone(), Arc::from(edit.text.as_str())));
+        for edit in write.edits.iter().filter(|edit| in_place(edit, text)) {
+            let becomes = edit.text.as_str();
+            let drawn = parts
+                .get(becomes)
+                .cloned()
+                .unwrap_or_else(|| PreviewText::new([(becomes, PreviewPart::Literal)]));
+            values.push((edit.range.clone(), drawn));
             replaced.get_or_insert(edit.range.clone());
         }
 
@@ -659,6 +668,12 @@ fn preview(
         notes,
         signs,
     }
+}
+
+/// Whether a preview draws the text of `edit` in place of the bytes of `text`
+/// that `edit` replaces, which it does where they stand on one line.
+pub(super) fn in_place(edit: &TextEdit, text: &str) -> bool {
+    !edit.range.is_empty() && !text[edit.range.clone()].contains('\n')
 }
 
 /// The note of `write`, a write that replaces no text of a value, which reads
@@ -1288,18 +1303,20 @@ mod tests {
     use crate::{
         buffer::{BufferId, TextBuffer},
         data_yaml,
+        display_map::{PreviewPart, PreviewText},
         line_marks::NoteKind,
         table::{QueryFacts, Scope, aliases},
         test_fixture::table::{FORMATS_YAML, ITEMS_JSON, ORDERS_JSON, Own, ran},
     };
-    use std::{ops::Range, sync::Arc};
+    use std::{collections::HashMap, ops::Range, sync::Arc};
     use stoat_kit::{
         chip::{self, Layout},
         doc::{
             Doc,
             json::{self, Dialect},
         },
-        plan,
+        mutate::WriteSet,
+        plan::{self, Plan},
         run::{self, Event, RunOptions},
         source::Row,
         syntax::parser,
@@ -1533,15 +1550,21 @@ mod tests {
         previewed_over(&read(text), query, cap)
     }
 
-    /// What the `set` that ends `query` previews of `doc`, at most `cap` of the
-    /// records it writes.
-    fn previewed_over(doc: &Arc<Doc>, query: &str, cap: usize) -> Previewed {
+    /// The plan of `query`, which ends in `set`, over `doc`, and the writes that
+    /// its run ends with.
+    fn written(doc: &Arc<Doc>, query: &str) -> (Plan, WriteSet) {
         let plan =
             plan::plan(&parser::parse(query).node, &Own(Arc::clone(doc))).expect("the query plans");
         let Some(Event::Done(summary)) = run::run(&plan, RunOptions::default()).last() else {
             panic!("{query:?} ends without Done");
         };
-        let write = summary.write.expect("the query ends in set");
+        (plan, summary.write.expect("the query ends in set"))
+    }
+
+    /// What the `set` that ends `query` previews of `doc`, at most `cap` of the
+    /// records it writes.
+    fn previewed_over(doc: &Arc<Doc>, query: &str, cap: usize) -> Previewed {
+        let (plan, write) = written(doc, query);
         let Preview {
             shape,
             values,
@@ -1550,7 +1573,7 @@ mod tests {
         } = {
             let gaps = gaps(doc, &write, &plan);
             let moves = aliases::moves(doc, &write.text_edits(), &yaml());
-            preview(&write, &gaps, &moves, doc, cap, None)
+            preview(&write, &gaps, &moves, &HashMap::new(), doc, cap, None)
         };
 
         let line = |at| doc.position(at).0;
@@ -1560,7 +1583,7 @@ mod tests {
             shown_lines(doc, shape.expect("a shape")),
             values
                 .into_iter()
-                .map(|(range, text)| (range, text.to_string()))
+                .map(|(range, drawn)| (range, drawn.text.to_string()))
                 .collect(),
             notes
                 .into_iter()
@@ -2369,6 +2392,28 @@ mod tests {
                 ],
                 vec![2, 6],
             ),
+        );
+    }
+
+    /// A previewed value draws in the parts found for its text, and as one literal
+    /// where none are.
+    #[test]
+    fn a_previewed_value_carries_the_parts_of_its_text() {
+        let doc = read(r#"{"a": 1, "b": 2}"#);
+        let (_, write) = written(&doc, "set {a = \"x\", b = 7}");
+        let string = PreviewText::new([
+            ("\"", PreviewPart::Quote),
+            ("x", PreviewPart::String),
+            ("\"", PreviewPart::Quote),
+        ]);
+        let parts = HashMap::from([(Arc::clone(&string.text), string.clone())]);
+
+        assert_eq!(
+            preview(&write, &[], &[], &parts, &doc, 200, None).values,
+            [
+                (6..7, string),
+                (14..15, PreviewText::new([("7", PreviewPart::Literal)])),
+            ],
         );
     }
 

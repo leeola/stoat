@@ -1,8 +1,9 @@
 use super::{
     BlockPlacement, BlockProperties, BlockRowKind, BlockStyle, ChunkRendererId, Crease, DisplayMap,
     DisplayPoint, DisplayRow, DisplaySnapshot, FoldPlaceholder, GutterNumbering, HighlightStyle,
-    HighlightStyleInterner, Highlights, InlayKind, InlayPoint, PreviewPart, SemanticTokenHighlight,
-    TabPoint, WrapPoint, WrapSync, display_width, highlights::HighlightEndpoints, sampler,
+    HighlightStyleInterner, Highlights, InlayKind, InlayPoint, PreviewPart, PreviewText,
+    SemanticTokenHighlight, TabPoint, WrapPoint, WrapSync, display_width,
+    highlights::HighlightEndpoints, sampler,
 };
 use crate::{
     buffer::{BufferId, TextBuffer},
@@ -2492,7 +2493,7 @@ fn unfolded_parts_leave_out_the_bytes_under_a_fold() {
         Vec::new(),
         vec![(start, "\n  ".to_string(), InlayKind::Layout)],
     );
-    display_map.set_value_previews(vec![(13..15, Arc::from("5"))]);
+    display_map.set_value_previews(vec![(13..15, number("5"))]);
     let snapshot = display_map.snapshot();
 
     assert_eq!(
@@ -2542,6 +2543,20 @@ fn a_range_with_no_byte_in_view_keeps_its_place_before_hidden_text() {
     );
 }
 
+/// The text of a value preview that is the one number `text`.
+fn number(text: &str) -> PreviewText {
+    PreviewText::new([(text, PreviewPart::Number)])
+}
+
+/// The text of a value preview that is the string `text` in its quotes.
+fn string(text: &str) -> PreviewText {
+    PreviewText::new([
+        ("\"", PreviewPart::Quote),
+        (text, PreviewPart::String),
+        ("\"", PreviewPart::Quote),
+    ])
+}
+
 /// A previewed value reads as the text that will replace it, with the rest of
 /// its line after it, while the buffer keeps the file's bytes. The string's
 /// quotes and its text draw as parts of their own under the fold the set
@@ -2551,7 +2566,7 @@ fn a_value_preview_shows_its_text_in_place_of_the_value() {
     let text = "{\n  \"status\": \"shipped\",\n  \"id\": 7\n}";
     let mut display_map = create_display_map(text);
     let at = text.find("\"shipped\"").expect("the status");
-    let ids = display_map.set_value_previews(vec![(at..at + 9, Arc::from("\"refunded\""))]);
+    let ids = display_map.set_value_previews(vec![(at..at + 9, string("refunded"))]);
     let fold = Some(ChunkRendererId::Fold(ids[0].0));
     let part = |text: &str, part| (text.to_string(), fold, part);
 
@@ -2597,33 +2612,56 @@ fn preview_chunks(
         .collect()
 }
 
-/// Each kind of value draws as its parts. A quote escaped inside a string
-/// draws as the string's text, and a number or a literal is one part.
+/// Each part of a previewed text draws as a chunk of its own under the fold of
+/// its value. So it does on each row of a text that wraps, where the parts
+/// change inside a row that starts in the middle of the text.
 #[test]
 fn a_value_preview_draws_each_kind_as_its_parts() {
+    let list = [
+        ("[", PreviewPart::Punct),
+        ("-1", PreviewPart::Number),
+        (", ", PreviewPart::Punct),
+        ("\"", PreviewPart::Quote),
+        ("q", PreviewPart::String),
+        ("\\\"", PreviewPart::Escape),
+        ("\"", PreviewPart::Quote),
+        ("]", PreviewPart::Punct),
+    ];
+    let record = [
+        ("{", PreviewPart::Punct),
+        ("\"", PreviewPart::KeyQuote),
+        ("k", PreviewPart::Key),
+        ("\"", PreviewPart::KeyQuote),
+        (": ", PreviewPart::Punct),
+        ("null", PreviewPart::Literal),
+        ("}", PreviewPart::Punct),
+    ];
+
     let mut display_map = create_display_map("a b c");
     let ids = display_map.set_value_previews(vec![
-        (0..1, Arc::from("\"q\\\"\"")),
-        (2..3, Arc::from("-1")),
-        (4..5, Arc::from("null")),
+        (0..1, PreviewText::new(list)),
+        (2..3, PreviewText::new(record)),
     ]);
-    let part = |fold: usize, text: &str, part| {
-        (
-            text.to_string(),
-            Some(ChunkRendererId::Fold(ids[fold].0)),
-            part,
-        )
+    let drawn = |fold: usize, parts: &[(&str, PreviewPart)]| -> Vec<_> {
+        let fold = Some(ChunkRendererId::Fold(ids[fold].0));
+        let parts = parts.iter();
+        parts
+            .map(|&(text, part)| (text.to_string(), fold, part))
+            .collect()
     };
+    let whole = preview_chunks(&mut display_map);
+    display_map.set_wrap_width(Some(14));
 
     assert_eq!(
-        preview_chunks(&mut display_map),
-        [[
-            part(0, "\"", PreviewPart::Quote),
-            part(0, "q\\\"", PreviewPart::String),
-            part(0, "\"", PreviewPart::Quote),
-            part(1, "-1", PreviewPart::Number),
-            part(2, "null", PreviewPart::Literal),
-        ]],
+        [whole, preview_chunks(&mut display_map)],
+        [
+            vec![[drawn(0, &list), drawn(1, &record)].concat()],
+            vec![
+                drawn(0, &list),
+                drawn(1, &record[..5]),
+                drawn(1, &record[5..]),
+            ],
+        ],
     );
 }
 
@@ -2634,7 +2672,7 @@ fn a_value_preview_draws_each_kind_as_its_parts() {
 fn a_wrapped_preview_keeps_its_parts_on_each_row() {
     let mut display_map = create_display_map("k: v");
     display_map.set_wrap_width(Some(10));
-    let ids = display_map.set_value_previews(vec![(3..4, Arc::from("\"aaaa bbbb\""))]);
+    let ids = display_map.set_value_previews(vec![(3..4, string("aaaa bbbb"))]);
     let fold = Some(ChunkRendererId::Fold(ids[0].0));
     let part = |text: &str, part| (text.to_string(), fold, part);
 
@@ -2658,7 +2696,7 @@ fn a_wrapped_preview_keeps_its_parts_on_each_row() {
 #[test]
 fn a_tab_in_a_preview_keeps_the_string_part_around_it() {
     let mut display_map = create_display_map("v");
-    let ids = display_map.set_value_previews(vec![(0..1, Arc::from("\"a\tb\""))]);
+    let ids = display_map.set_value_previews(vec![(0..1, string("a\tb"))]);
     let fold = Some(ChunkRendererId::Fold(ids[0].0));
     let part = |text: &str, part| (text.to_string(), fold, part);
 
@@ -2679,7 +2717,7 @@ fn a_tab_in_a_preview_keeps_the_string_part_around_it() {
 fn a_preview_installed_with_shown_ranges_draws_its_parts() {
     let (_, mut map) = showing(&[(4, 6)]);
     let at = SEVEN.find("four").expect("row four");
-    let ids = map.set_value_previews(vec![(at..at + 4, Arc::from("\"4\""))]);
+    let ids = map.set_value_previews(vec![(at..at + 4, string("4"))]);
     let fold = Some(ChunkRendererId::Fold(ids[0].0));
     let part = |text: &str, part| (text.to_string(), fold, part);
 
@@ -2704,7 +2742,7 @@ fn a_preview_installed_with_shown_ranges_draws_its_parts() {
 #[test]
 fn touching_previews_each_show_their_own_text() {
     let mut display_map = create_display_map("ab");
-    display_map.set_value_previews(vec![(0..1, Arc::from("1")), (1..2, Arc::from("2"))]);
+    display_map.set_value_previews(vec![(0..1, number("1")), (1..2, number("2"))]);
     assert_eq!(display_rows(&mut display_map), ["12"]);
 }
 
@@ -2713,7 +2751,7 @@ fn touching_previews_each_show_their_own_text() {
 #[test]
 fn setting_previews_again_replaces_the_earlier_ones() {
     let mut display_map = create_display_map("a: 1\nb: 2");
-    let preview = |range: Range<usize>, text: &str| (range, Arc::from(text));
+    let preview = |range: Range<usize>, text: &str| (range, number(text));
     display_map.set_value_previews(vec![preview(3..4, "5"), preview(8..9, "6")]);
     let shown = |map: &mut DisplayMap| display_rows(map).join("\n");
     let both = shown(&mut display_map);
@@ -2755,7 +2793,7 @@ fn an_enclosing_fold_survives_clearing_the_previews() {
     let mut display_map = create_display_map("{\n  \"a\": 1\n}");
     let container = Point::new(0, 1)..Point::new(2, 0);
     display_map.fold(vec![container.clone()]);
-    display_map.set_value_previews(vec![(9..10, Arc::from("2"))]);
+    display_map.set_value_previews(vec![(9..10, number("2"))]);
     let folded = display_rows(&mut display_map);
     display_map.set_value_previews(Vec::new());
     let cleared = display_rows(&mut display_map);
@@ -2778,7 +2816,7 @@ fn an_enclosing_fold_survives_clearing_the_previews() {
 fn a_preview_at_a_crease_start_keeps_the_crease() {
     let crease = Point::new(0, 1)..Point::new(1, 2);
     let crease_alone = Point::new(1, 0)..Point::new(1, 1);
-    let previews = || vec![(1..2, Arc::from("5"))];
+    let previews = || vec![(1..2, number("5"))];
 
     let mut preview_last = create_display_map("[1,\n 2]");
     let plain = display_rows(&mut preview_last);
@@ -2829,7 +2867,7 @@ fn a_preview_reads_as_no_fold() {
         (shown, folded)
     };
     let mut display_map = create_display_map("[1,\n 2]");
-    display_map.set_value_previews(vec![(1..2, Arc::from("5"))]);
+    display_map.set_value_previews(vec![(1..2, number("5"))]);
     let previewed = reads(&mut display_map);
 
     let row = Point::new(0, 0)..Point::new(1, 0);

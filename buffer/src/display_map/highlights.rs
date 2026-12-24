@@ -552,13 +552,80 @@ pub struct ChunkRenderer {
 /// draws, so a value a `set` will write reads as the file's own values read.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PreviewPart {
-    /// A string's opening or closing quote.
-    Quote,
-    /// A string's text between its quotes.
+    /// The text of a record's key, or the name of a RON struct's field.
+    Key,
+    /// A quote around a key.
+    KeyQuote,
+    /// The text of a string or a char between its quotes and its escapes, or a
+    /// YAML string with no quotes.
     String,
+    /// A quote around a string or a char, with the letters that some RON
+    /// strings open with, such as `b"`.
+    Quote,
+    /// An escape in a string or a key, such as `\"`.
+    Escape,
+    /// A number, or a range of numbers as RON writes one.
     Number,
-    /// Any value other than a string or a number, such as `true` or `null`.
+    /// `true`, `false`, or `null`, or a whole text whose parts are not known.
     Literal,
+    /// A bracket, a comma, or a colon.
+    Punct,
+    /// The name of a RON struct or enum variant, or a YAML anchor.
+    TypeName,
+    Comment,
+}
+
+impl PreviewPart {
+    /// Every part, each at the index `part as usize`, so that a painter can
+    /// hold a style for each.
+    pub const ALL: [Self; 10] = [
+        Self::Key,
+        Self::KeyQuote,
+        Self::String,
+        Self::Quote,
+        Self::Escape,
+        Self::Number,
+        Self::Literal,
+        Self::Punct,
+        Self::TypeName,
+        Self::Comment,
+    ];
+}
+
+/// The parts of a value preview's text, each with the byte it opens at.
+///
+/// A part runs to the byte that the next one opens at, and the last part to the
+/// end of the text, so a blank belongs to the part before it.
+pub type PreviewParts = Arc<[(u32, PreviewPart)]>;
+
+/// The text that a value preview draws in place of a value, with the part of a
+/// value that each run of the text draws as.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PreviewText {
+    pub text: Arc<str>,
+    pub(super) parts: PreviewParts,
+}
+
+impl PreviewText {
+    /// The text that `runs` make in a row, each drawn as the part beside it.
+    ///
+    /// Runs of one part in a row make one part, so two texts that draw alike are
+    /// equal however their runs were cut.
+    pub fn new<'a>(runs: impl IntoIterator<Item = (&'a str, PreviewPart)>) -> Self {
+        let mut text = String::new();
+        let mut parts: Vec<(u32, PreviewPart)> = Vec::new();
+        for (run, part) in runs {
+            if parts.last().is_none_or(|&(_, last)| last != part) {
+                parts.push((text.len() as u32, part));
+            }
+            text.push_str(run);
+        }
+
+        Self {
+            text: text.into(),
+            parts: parts.into(),
+        }
+    }
 }
 
 #[derive(Clone, Debug)]

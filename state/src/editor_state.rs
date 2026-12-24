@@ -4,7 +4,9 @@ use crate::{
     conflict_session::{ConflictFrame, ConflictLayout, ConflictViewState},
     diff_changes::RevealFlash,
     diff_map::GutterMark,
-    display_map::{CachedHighlightEndpoints, CreaseId, DisplayMap, DisplayPoint, DisplaySnapshot},
+    display_map::{
+        CachedHighlightEndpoints, CreaseId, DisplayMap, DisplayPoint, DisplaySnapshot, PreviewText,
+    },
     editor_view,
     line_marks::{LineMarks, MarkLayer},
     minimap::density::Density,
@@ -736,7 +738,7 @@ impl EditorState {
     /// Each text is a value a `set` will write. The buffer keeps its bytes,
     /// and a cursor on a previewed value draws on the text's first cell, as on
     /// any fold. An empty list shows every value as the file holds it.
-    pub fn set_value_previews(&mut self, previews: Vec<(std::ops::Range<usize>, Arc<str>)>) {
+    pub fn set_value_previews(&mut self, previews: Vec<(std::ops::Range<usize>, PreviewText)>) {
         self.display_map.set_value_previews(previews);
     }
 

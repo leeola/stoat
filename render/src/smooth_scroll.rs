@@ -66,7 +66,8 @@ use stoat_state::{
     conflict_session::ConflictViewState,
     diagnostic_spans::{DiagnosticPaintScratch, EolCursor, ResolvedDiag},
     display_map::{
-        DisplayPoint, DisplaySnapshot, GutterNumbering, Highlights, highlights::HighlightEndpoints,
+        DisplayPoint, DisplaySnapshot, GutterNumbering, Highlights, PreviewPart,
+        highlights::HighlightEndpoints,
     },
     file_finder::FileFinder,
     help::Help,
@@ -377,7 +378,7 @@ fn decoration_fold_chips(
         pane,
         pane,
         &mut spots,
-        &[pane; 4],
+        &[pane; PreviewPart::ALL.len()],
         &mut cells,
     );
     page_fold_chips(&spots, gutter, pane, dim, &mut cells)

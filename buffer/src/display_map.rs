@@ -33,8 +33,8 @@ pub use highlights::{
     BufferSemanticTokens, CachedHighlightEndpoints, Chunk, ChunkRenderer, ChunkRendererId,
     ChunkReplacement, HighlightKey, HighlightLayer, HighlightStyle, HighlightStyleId,
     HighlightStyleInterner, HighlightedChunk, Highlights, InlayHighlight, InlayHighlights,
-    PreviewPart, RowHighlightCursor, SemanticTokenHighlight, SemanticTokenSpans,
-    SemanticTokensHighlights, TextHighlights,
+    PreviewPart, PreviewParts, PreviewText, RowHighlightCursor, SemanticTokenHighlight,
+    SemanticTokenSpans, SemanticTokensHighlights, TextHighlights,
 };
 pub use inlay_map::{InlayId, InlayKind, InlayMap, InlayOffset, InlayPoint, InlaySnapshot};
 use std::{
@@ -637,7 +637,10 @@ impl DisplayMap {
     ///
     /// See also:
     /// - [`Chunk::preview`] for the part of a value each chunk of a preview draws.
-    pub fn set_value_previews(&mut self, previews: Vec<(Range<usize>, Arc<str>)>) -> Vec<FoldId> {
+    pub fn set_value_previews(
+        &mut self,
+        previews: Vec<(Range<usize>, PreviewText)>,
+    ) -> Vec<FoldId> {
         self.remove_folds_tagged(TypeId::of::<ValuePreview>());
 
         let buffer_snapshot = self.multi_buffer.snapshot();

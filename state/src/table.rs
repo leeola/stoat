@@ -16,7 +16,7 @@ use crate::{
     data_view::{self, DataKind, Presentation},
     data_yaml,
     diagnostics::{DiagnosticSet, PublishedSpan},
-    display_map::syntax_theme::SyntaxStyles,
+    display_map::{PreviewText, syntax_theme::SyntaxStyles},
     editor_state::{EditorId, EditorState},
     file_content,
     host::{
@@ -100,6 +100,7 @@ mod hosted;
 pub mod relation;
 mod scoped;
 pub mod write;
+mod written;
 
 /// The label a restored pane shows where a table stood that the restore cannot
 /// bring back.
@@ -974,6 +975,10 @@ pub struct TableResult {
     /// The aliases and the merge keys of a YAML file that the last run's `set`
     /// moves, each as the byte it starts at and the note its preview gives it.
     pub(crate) moves: Vec<(usize, String)>,
+    /// The parts that each text of the last run's `set` draws as in its
+    /// preview, by the text. It lacks a text whose parts the reader of the file's
+    /// format cannot tell.
+    pub(crate) parts: HashMap<Arc<str>, PreviewText>,
     /// Why the last run could not read its document or run its query.
     pub diagnostics: Vec<Diagnostic>,
     /// The problems the last run found that leave its rows standing, such as a
@@ -3208,6 +3213,10 @@ impl TableState {
                 self.clear_once();
                 self.result.moves = moves;
             },
+            TableMsg::Parts(parts) => {
+                self.clear_once();
+                self.result.parts = parts;
+            },
             TableMsg::Event(Event::Pushed(pushed)) => {
                 self.clear_once();
                 self.result.engine = pushed
@@ -3885,6 +3894,10 @@ enum TableMsg {
     /// with the note its preview gives it, sent before the run's end. A `set`
     /// that moves none sends no such message.
     Moves(Vec<(usize, String)>),
+    /// The parts that the texts of a `set` draw as in its preview, by the text,
+    /// sent before the run's end. A `set` with no such text sends no such
+    /// message.
+    Parts(HashMap<Arc<str>, PreviewText>),
     Event(Event),
 }
 
@@ -4090,11 +4103,17 @@ impl Job {
                             return;
                         }
 
-                        let moves = match &catalog.sources.yaml {
+                        let yaml = catalog.sources.yaml.as_deref();
+                        let moves = match yaml {
                             Some(yaml) => aliases::moves(own, &write.text_edits(), yaml),
                             None => Vec::new(),
                         };
                         if !moves.is_empty() && !sink.send(TableMsg::Moves(moves)) {
+                            return;
+                        }
+
+                        let parts = written::parts(own, write, yaml);
+                        if !parts.is_empty() && !sink.send(TableMsg::Parts(parts)) {
                             return;
                         }
                     }
@@ -6410,6 +6429,11 @@ mod tests {
                     let notes: Vec<&str> = moves.iter().map(|(_, note)| note.as_str()).collect();
                     format!("moves {}", notes.join("; "))
                 },
+                TableMsg::Parts(parts) => {
+                    let mut texts: Vec<&str> = parts.keys().map(|text| &**text).collect();
+                    texts.sort_unstable();
+                    format!("parts {}", texts.join("; "))
+                },
                 TableMsg::Event(Event::Pushed(pushed)) => format!("pushed {}", pushed.steps),
                 TableMsg::Event(Event::Rows(rows)) => format!("rows {}", rows.len()),
                 TableMsg::Event(Event::Progress(progress)) => {
@@ -7393,7 +7417,26 @@ mod tests {
                 "planned raw",
                 "rows 2",
                 "gaps s is \"b\"",
+                "parts \"c\"",
                 "done 2"
+            ],
+        );
+    }
+
+    /// A `set` sends, before its end, the parts of the texts it puts in place of
+    /// values, and a `set` that only adds a key has none to send.
+    #[test]
+    fn a_set_run_sends_the_parts_of_its_texts_before_done() {
+        let set = |query| {
+            let job = job(r#"{"a": 1}"#, SourceFormat::Json, query);
+            sent(job, false).split_off(2)
+        };
+
+        assert_eq!(
+            [set("set {a = \"x\"}"), set("set {b = 2}")],
+            [
+                vec!["rows 1", "gaps ", "parts \"x\"", "done 1"],
+                vec!["rows 1", "gaps ", "done 1"],
             ],
         );
     }
@@ -7425,9 +7468,10 @@ mod tests {
                     "rows 1",
                     "gaps ",
                     "moves t moves to 5; t moves to 5",
+                    "parts 5",
                     "done 1"
                 ],
-                vec!["rows 1", "gaps ", "done 1"],
+                vec!["rows 1", "gaps ", "parts 5", "done 1"],
             ],
         );
     }

@@ -10,7 +10,7 @@ use stoat::{
     diagnostic_spans::{EolCursor, ResolvedDiag, RowSeverity},
     display_map::{
         DisplayMap, DisplaySnapshot, GutterNumbering, HighlightKey, HighlightLayer, HighlightStyle,
-        InlayKind,
+        InlayKind, PreviewPart, PreviewText,
     },
     line_marks::{LineMarks, LineNote, MarkLayer, NoteKind},
     multi_buffer::ShownRange,
@@ -99,7 +99,12 @@ fn page_from_snapshot_matches_unfocused_render_editor() {
     let chrome = stoat::render::editor::resolve_chrome(&theme);
     let editor = app::focused_editor_mut(&mut h.stoat).expect("focused editor");
     let one = PAGE_DOC.find("one").expect("line one's word");
-    editor.set_value_previews(vec![(one..one + 3, Arc::from("\"one more\""))]);
+    let one_more = PreviewText::new([
+        ("\"", PreviewPart::Quote),
+        ("one more", PreviewPart::String),
+        ("\"", PreviewPart::Quote),
+    ]);
+    editor.set_value_previews(vec![(one..one + 3, one_more)]);
 
     // With line numbers on in fallback mode, the page's degraded cell gutter
     // must match the live render's so the settle handoff shows no shift.
@@ -1920,7 +1925,8 @@ fn a_dimmed_page_fades_its_fold_chip_toward_the_surface() {
 fn a_page_draws_no_chip_over_a_previewed_value() {
     let word = 5 * "line 0\n".len();
     let previewed = page_tail(0.0, |map| {
-        map.set_value_previews(vec![(word..word + 4, Arc::from("x"))]);
+        let x = PreviewText::new([("x", PreviewPart::Literal)]);
+        map.set_value_previews(vec![(word..word + 4, x)]);
     });
     assert_eq!(previewed, page_tail(0.0, |_| {}));
 }
@@ -2668,7 +2674,8 @@ fn filled_line_rows(styles: &str, dim: f32, metrics: Option<RowMetrics>) -> [Vec
             ..HighlightStyle::default()
         },
     );
-    editor.set_value_previews(vec![(word("written"), Arc::from("7"))]);
+    let seven = PreviewText::new([("7", PreviewPart::Number)]);
+    editor.set_value_previews(vec![(word("written"), seven)]);
     let folded = column("folded");
     editor.display_map.fold(vec![
         stoat_text::Point::new(9, folded)..stoat_text::Point::new(9, folded + 6),

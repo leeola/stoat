@@ -1,6 +1,7 @@
 use super::{
     highlights::{
         Chunk, ChunkRenderer, ChunkRendererId, HighlightCursor, HighlightEndpoints, PreviewPart,
+        PreviewParts, PreviewText,
     },
     inlay_map::{InlayChunks, InlayOffset, InlayPoint, InlaySnapshot},
 };
@@ -88,6 +89,9 @@ pub struct FoldPlaceholder {
     /// below the fold. `None` for any other fold, and for a fold over a
     /// language with no outline query.
     pub scope: Option<Arc<FoldScope>>,
+    /// The parts that the text of a value preview draws as. `None` for any
+    /// other fold, whose text draws as one chip.
+    pub preview: Option<PreviewParts>,
 }
 
 /// The Scope a fold row names, the items that hold the hunk below its fold.
@@ -177,6 +181,7 @@ impl FoldPlaceholder {
             merge_adjacent: false,
             type_tag: Some(TypeId::of::<FoldRow>()),
             scope: None,
+            preview: None,
         }
     }
 
@@ -191,17 +196,18 @@ impl FoldPlaceholder {
     }
 
     /// The placeholder of a value preview, reading `text` in place of the
-    /// value its fold covers.
+    /// value its fold covers, in the parts that `text` draws as.
     ///
     /// It merges with no fold beside it, so two previewed values that touch
     /// each keep their own text.
-    pub(crate) fn preview(text: Arc<str>) -> Self {
+    pub(crate) fn preview(text: PreviewText) -> Self {
         Self {
-            text,
+            text: text.text,
             collapsed_text: None,
             merge_adjacent: false,
             type_tag: Some(TypeId::of::<ValuePreview>()),
             scope: None,
+            preview: Some(text.parts),
         }
     }
 
@@ -227,6 +233,7 @@ impl Default for FoldPlaceholder {
             merge_adjacent: true,
             type_tag: None,
             scope: None,
+            preview: None,
         }
     }
 }
@@ -329,9 +336,9 @@ struct Transform {
     /// consumer downstream can measure one string and emit another.
     placeholder_text: Option<Arc<str>>,
     fold_id: Option<FoldId>,
-    /// Whether the transform renders a value preview, whose text is emitted
-    /// as the parts [`preview_part`] finds.
-    preview: bool,
+    /// The parts of a value preview's text, each emitted as a chunk of its
+    /// own. `None` for any other fold and for an isomorphic segment.
+    preview: Option<PreviewParts>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -979,7 +986,7 @@ fn build_fold_transforms(
                     },
                     placeholder_text: None,
                     fold_id: None,
-                    preview: false,
+                    preview: None,
                 },
                 (),
             );
@@ -1021,7 +1028,7 @@ fn build_fold_transforms(
                     },
                     placeholder_text: None,
                     fold_id: None,
-                    preview: false,
+                    preview: None,
                 },
                 (),
             );
@@ -1038,7 +1045,7 @@ fn build_fold_transforms(
                 },
                 placeholder_text: Some(placeholder_text),
                 fold_id: Some(fold.id),
-                preview: fold.placeholder.is_preview(),
+                preview: fold.placeholder.preview.clone(),
             },
             (),
         );
@@ -1056,7 +1063,7 @@ fn build_fold_transforms(
                 },
                 placeholder_text: None,
                 fold_id: None,
-                preview: false,
+                preview: None,
             },
             (),
         );
@@ -1110,7 +1117,7 @@ fn push_fold_isomorphic(tree: &mut SumTree<Transform>, summary: TransformSummary
                 summary: s,
                 placeholder_text: None,
                 fold_id: None,
-                preview: false,
+                preview: None,
             },
             (),
         );
@@ -1538,7 +1545,7 @@ fn sync_fold_incremental(
                         },
                         placeholder_text: Some(placeholder_text),
                         fold_id: Some(fold.id),
-                        preview: fold.placeholder.is_preview(),
+                        preview: fold.placeholder.preview.clone(),
                     },
                     (),
                 );
@@ -1628,7 +1635,7 @@ fn sync_fold_incremental(
                 },
                 placeholder_text: None,
                 fold_id: None,
-                preview: false,
+                preview: None,
             },
             (),
         );
@@ -1895,7 +1902,7 @@ impl FoldSnapshot {
             inlay_chunks: None,
             offset: range.start,
             end: range.end,
-            preview_rest: None,
+            preview: PreviewChunks::default(),
         }))
     }
 
@@ -2158,12 +2165,11 @@ pub struct FoldChunksInner<'a> {
     inlay_chunks: Option<InlayChunks<'a>>,
     offset: FoldOffset,
     end: FoldOffset,
-    /// The text of the value preview whose parts the iterator is answering,
-    /// with its fold and the byte its next part opens at.
+    /// The value preview whose parts the iterator is answering.
     ///
     /// The whole preview lies before [`Self::offset`] once its first part is
     /// answered, so the rest is answered ahead of the end check.
-    preview_rest: Option<(&'a str, Option<FoldId>, usize)>,
+    preview: PreviewChunks<'a>,
 }
 
 impl<'a> Iterator for FoldChunks<'a> {
@@ -2179,10 +2185,10 @@ impl<'a> Iterator for FoldChunks<'a> {
 
 impl<'a> FoldChunksInner<'a> {
     fn next(&mut self) -> Option<Chunk<'a>> {
-        if let Some((text, fold_id, at)) = self.preview_rest.take() {
-            return Some(self.preview_chunk(text, fold_id, at));
-        }
         loop {
+            if let Some(chunk) = self.preview.next() {
+                return Some(chunk);
+            }
             if self.offset >= self.end {
                 return None;
             }
@@ -2215,12 +2221,17 @@ impl<'a> FoldChunksInner<'a> {
                 // inlay-side bytes they collapse.
                 let text: &'a str = placeholder_text;
                 let fold_id = transform.fold_id;
-                let preview = transform.preview;
+                let parts = transform.preview.as_deref();
                 let trans_end = trans_end_fold;
                 self.cursor.next();
                 self.offset = trans_end;
-                if preview {
-                    return Some(self.preview_chunk(text, fold_id, 0));
+                if let Some(parts) = parts {
+                    self.preview = PreviewChunks {
+                        text,
+                        parts,
+                        fold_id,
+                    };
+                    continue;
                 }
                 return Some(placeholder_chunk(text, fold_id, None));
             }
@@ -2237,13 +2248,29 @@ impl<'a> FoldChunksInner<'a> {
             ));
         }
     }
+}
 
-    /// The chunk of the part of value preview `text` that opens at byte `at`,
-    /// holding back the rest of the text for the calls after it.
-    fn preview_chunk(&mut self, text: &'a str, fold_id: Option<FoldId>, at: usize) -> Chunk<'a> {
-        let (end, part) = preview_part(text, at);
-        self.preview_rest = (end < text.len()).then_some((text, fold_id, end));
-        placeholder_chunk(&text[at..end], fold_id, Some(part))
+/// The chunks of the value preview `text` that fold `fold_id` renders, one for
+/// each of `parts`, those not answered yet.
+#[derive(Default)]
+struct PreviewChunks<'a> {
+    text: &'a str,
+    parts: &'a [(u32, PreviewPart)],
+    fold_id: Option<FoldId>,
+}
+
+impl<'a> Iterator for PreviewChunks<'a> {
+    type Item = Chunk<'a>;
+
+    fn next(&mut self) -> Option<Chunk<'a>> {
+        let (&(start, part), rest) = self.parts.split_first()?;
+        let end = rest
+            .first()
+            .map_or(self.text.len(), |&(next, _)| next as usize);
+        self.parts = rest;
+
+        let text = &self.text[start as usize..end];
+        Some(placeholder_chunk(text, self.fold_id, Some(part)))
     }
 }
 
@@ -2261,29 +2288,6 @@ fn placeholder_chunk(
         }),
         preview,
         ..Default::default()
-    }
-}
-
-/// The end of the part of value preview `text` that opens at byte `at`, and
-/// the part it is.
-///
-/// A text that opens with a quote is a string. Its opening quote and a quote
-/// that closes it are parts of their own around its text, so a quote escaped
-/// inside the string draws as the string's text. A text that opens with a
-/// digit or a minus is one number, and any other text is one literal.
-fn preview_part(text: &str, at: usize) -> (usize, PreviewPart) {
-    let bytes = text.as_bytes();
-    match bytes.first() {
-        Some(b'"') => {
-            let text_end = bytes.len() - usize::from(bytes.ends_with(b"\""));
-            match at {
-                0 => (1, PreviewPart::Quote),
-                _ if at == text_end => (bytes.len(), PreviewPart::Quote),
-                _ => (text_end, PreviewPart::String),
-            }
-        },
-        Some(b'0'..=b'9' | b'-') => (bytes.len(), PreviewPart::Number),
-        _ => (bytes.len(), PreviewPart::Literal),
     }
 }
 

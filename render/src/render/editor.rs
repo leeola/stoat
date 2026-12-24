@@ -116,6 +116,10 @@ const POPOVER_COLUMNS: usize = 56;
 /// shared constant is worth that imprecision.
 pub(super) const MINIMAP_MIN_PANE_COLS: u16 = 108;
 
+/// The style of each part of a previewed value's text, each at the index
+/// `part as usize`.
+type PreviewStyles = [Style; PreviewPart::ALL.len()];
+
 /// Paint an editor with none of a pane's decoration: no gutter, no diagnostics,
 /// no minimap, no soft wrap.
 ///
@@ -1278,8 +1282,7 @@ pub(crate) struct ChipSpot {
 ///
 /// A chunk of a value preview's placeholder draws the value a `set` will
 /// write, so it lands in no spot. It takes the style of its
-/// [`PreviewPart`] from `preview`, the styles of a string's quotes, a
-/// string's text, a number, and a literal.
+/// [`PreviewPart`] from `preview`.
 // Twelve arguments, because the geometry is four independent columns and rows
 // rather than a Rect. `left` is the newline reset column, which a region's own
 // left edge is not once a gutter is reserved.
@@ -1295,7 +1298,7 @@ pub(crate) fn paint_chunk_rows(
     wrap_style: Style,
     chip_style: Style,
     chips: &mut Vec<ChipSpot>,
-    preview: &[Style; 4],
+    preview: &PreviewStyles,
     buf: &mut Buffer,
 ) {
     let mut x = left;
@@ -1319,12 +1322,7 @@ pub(crate) fn paint_chunk_rows(
         } else if chunk.is_inlay {
             inlay_style
         } else if let Some(part) = chunk.preview {
-            match part {
-                PreviewPart::Quote => preview[0],
-                PreviewPart::String => preview[1],
-                PreviewPart::Number => preview[2],
-                PreviewPart::Literal => preview[3],
-            }
+            preview[part as usize]
         } else if chunk.renderer.is_some() {
             chip_style
         } else {
@@ -1498,23 +1496,28 @@ pub(crate) fn chip_style(theme: &Theme) -> Style {
     theme.get(stoat_state::theme::scope::UI_FOLD_CHIP)
 }
 
-/// The styles a fold that previews a value paints its text in, as a string's
-/// quotes, a string's text, a number, and a literal.
+/// The styles a fold that previews a value paints the parts of its text in.
 ///
 /// Each takes the style a structured file's token of that kind draws in, on
 /// the background of `ui.data.ground.written`. A theme that leaves that
 /// background unset draws a preview on the ground its token takes.
-pub(crate) fn value_preview_styles(theme: &Theme) -> [Style; 4] {
+pub(crate) fn value_preview_styles(theme: &Theme) -> PreviewStyles {
     let ground = theme
         .get(stoat_state::theme::scope::UI_DATA_GROUND_WRITTEN)
         .bg;
-    [
-        TokenKind::StringQuote,
-        TokenKind::String,
-        TokenKind::Number,
-        TokenKind::Literal,
-    ]
-    .map(|kind| {
+    PreviewPart::ALL.map(|part| {
+        let kind = match part {
+            PreviewPart::Key => TokenKind::Key,
+            PreviewPart::KeyQuote => TokenKind::KeyQuote,
+            PreviewPart::String => TokenKind::String,
+            PreviewPart::Quote => TokenKind::StringQuote,
+            PreviewPart::Escape => TokenKind::Escape,
+            PreviewPart::Number => TokenKind::Number,
+            PreviewPart::Literal => TokenKind::Literal,
+            PreviewPart::Punct => TokenKind::Punct,
+            PreviewPart::TypeName => TokenKind::TypeName,
+            PreviewPart::Comment => TokenKind::Comment,
+        };
         let style = theme.get(&structured::token_scope(kind));
         match ground {
             Some(ground) => style.bg(ground),
@@ -4112,6 +4115,7 @@ mod tests {
         style::{Color, Style},
     };
     use std::{
+        array, iter,
         ops::{Range, RangeInclusive},
         sync::{Arc, RwLock},
     };
@@ -4122,7 +4126,7 @@ mod tests {
         diff_map::{DiffHunkStatus, GutterMark},
         display_map::{
             BlockPlacement, BlockProperties, BlockStyle, Crease, FoldPlaceholder, GutterNumbering,
-            InlayKind,
+            InlayKind, PreviewPart, PreviewText,
         },
         editor_state::EditorState,
         multi_buffer::ShownRange,
@@ -5646,7 +5650,7 @@ mod tests {
             text,
             chip,
             &mut spots,
-            &[text; 4],
+            &[text; PreviewPart::ALL.len()],
             &mut buf,
         );
 
@@ -5678,27 +5682,26 @@ mod tests {
         );
     }
 
-    /// A fold that previews a value paints in the preview styles where a
-    /// fold's placeholder takes the chip's. A string's quotes take a style
-    /// apart from its text, and a number and a literal take their own. It
-    /// records no spot, so no chip draws over the value.
+    /// A fold that previews a value paints each part of its text in the part's
+    /// own style, where a fold's placeholder takes the chip's. It records no
+    /// spot, so no chip draws over the value.
     #[test]
     fn a_value_preview_paints_its_token_styles_and_records_no_spot() {
-        let mut editor = editor_over("a b c d\n");
-        editor.display_map.set_value_previews(vec![
-            (0..1, Arc::from("\"x\"")),
-            (2..3, Arc::from("-1")),
-            (4..5, Arc::from("null")),
-        ]);
+        let runs = ["k", "K", "s", "q", "e", "n", "l", "p", "t", "c"];
+        let mut editor = editor_over("a b\n");
+        editor.display_map.set_value_previews(vec![(
+            0..1,
+            PreviewText::new(iter::zip(runs, PreviewPart::ALL)),
+        )]);
         let snapshot = editor.display_map.snapshot();
         let ink = |n| Style::new().fg(Color::Rgb(n, n, n));
 
-        let mut buf = Buffer::empty(Rect::new(0, 0, 13, 1));
+        let mut buf = Buffer::empty(Rect::new(0, 0, 12, 1));
         let mut spots = Vec::new();
         super::paint_chunk_rows(
             snapshot.highlighted_chunks(0..1),
             0,
-            13,
+            12,
             0,
             1,
             ink(1),
@@ -5706,17 +5709,17 @@ mod tests {
             ink(1),
             ink(2),
             &mut spots,
-            &[ink(3), ink(4), ink(5), ink(6)],
+            &array::from_fn(|index| ink(3 + index as u8)),
             &mut buf,
         );
 
-        let row: String = (0..13).map(|x| buf[(x, 0)].symbol()).collect();
-        let inks: Vec<Color> = (0..13).map(|x| buf[(x, 0)].fg).collect();
+        let row: String = (0..12).map(|x| buf[(x, 0)].symbol()).collect();
+        let inks: Vec<Color> = (0..12).map(|x| buf[(x, 0)].fg).collect();
         assert_eq!(
             (row, inks, spots.len()),
             (
-                "\"x\" -1 null d".to_string(),
-                [3, 4, 3, 1, 5, 5, 1, 6, 6, 6, 6, 1, 1]
+                "kKsqenlptc b".to_string(),
+                [3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 1, 1]
                     .map(|n| Color::Rgb(n, n, n))
                     .to_vec(),
                 0,
@@ -5754,7 +5757,7 @@ mod tests {
             text,
             text,
             &mut Vec::new(),
-            &[text; 4],
+            &[text; PreviewPart::ALL.len()],
             &mut buf,
         );
 

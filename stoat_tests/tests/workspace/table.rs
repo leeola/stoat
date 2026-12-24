@@ -23,6 +23,7 @@ use stoat::{
     buffer_lifecycle,
     buffer_registry::ReadOnly,
     data_view::{DataFormat, DataKind, Presentation},
+    display_map::{PreviewPart, PreviewText},
     editor_state::EditorId,
     event_loop,
     file_finder::FinderPathCache,
@@ -1734,7 +1735,8 @@ fn a_clear_of_the_query_takes_back_the_value_previews() {
     };
     let previewed = {
         let editor = &mut h.stoat.active_workspace_mut().editors[editor];
-        editor.set_value_previews(vec![(value.clone(), Arc::from("7"))]);
+        let seven = PreviewText::new([("7", PreviewPart::Number)]);
+        editor.set_value_previews(vec![(value.clone(), seven)]);
         editor
             .display_map
             .snapshot()

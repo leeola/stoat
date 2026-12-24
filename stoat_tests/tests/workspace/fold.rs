@@ -8,7 +8,7 @@ use stoat::{
     app::{self, UpdateEffect},
     buffer::BufferId,
     data_view::Presentation,
-    display_map::{Crease, CreaseId, FoldPlaceholder, InlayPoint},
+    display_map::{Crease, CreaseId, FoldPlaceholder, InlayPoint, PreviewPart, PreviewText},
     editor_state::ScrollGlide,
     table::TABLE_RUN_DEBOUNCE,
     test_fixture::mouse_event,
@@ -319,9 +319,10 @@ fn an_arrow_below_a_fold_moves_up_with_its_line() {
 fn the_fold_key_on_a_previewed_row_folds_its_crease() {
     let mut h = open_data("pair.json", "[1,\n 2]");
     h.stoat.stoatty = false;
+    let five = PreviewText::new([("5", PreviewPart::Number)]);
     app::focused_editor_mut(&mut h.stoat)
         .expect("an editor")
-        .set_value_previews(vec![(1..2, "5".into())]);
+        .set_value_previews(vec![(1..2, five)]);
     let previewed = (arrows(&mut h), display_lines(&mut h));
     h.type_keys("z a");
     let folded = (arrows(&mut h), display_lines(&mut h));
