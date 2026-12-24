@@ -91,8 +91,11 @@ pub enum Dialect {
     /// unquoted keys.
     ///
     /// An unquoted key has to be a name of ECMAScript, so `line-height` and
-    /// `12` need quotes. Blanks and line breaks are ECMAScript's too, so a
-    /// no-break space parts two tokens and a lone `\r` ends a `//` comment.
+    /// `12` need quotes. A `\u` escape in one stands for its character, so
+    /// `a\u0062` is the key `ab`.
+    ///
+    /// Blanks and line breaks are ECMAScript's too, so a no-break space parts
+    /// two tokens and a lone `\r` ends a `//` comment.
     ///
     /// Its numbers may be hex, `Infinity`, or `NaN`, start with a `+`, or
     /// start or end with a `.`. Its strings take the escapes `\'`, `\0`,
@@ -550,18 +553,21 @@ impl<'a> Reader<'a> {
         }
         self.at = end;
         self.builder.token(TokenKind::Key, start..end);
-        let name = &self.text[start..end];
-        let taken = self.dialect == Dialect::Json5 && is_json5_name(name);
-        let flagged = !taken
+        let text = &self.text[start..end];
+        let name = match self.dialect {
+            Dialect::Json5 => json5_name(text),
+            _ => None,
+        };
+        let flagged = name.is_none()
             && self.error(
                 ProblemKind::UnquotedKey,
                 start..end,
                 "unquoted key",
-                Some(fix("quote it", start..end, &quoted(name), true)),
+                Some(fix("quote it", start..end, &quoted(text), true)),
             );
         Some(Key {
             span: start..end,
-            name: Cow::Borrowed(name),
+            name: name.unwrap_or(Cow::Borrowed(text)),
             closed: true,
             flagged,
         })
@@ -1495,16 +1501,33 @@ fn respell(run: &str) -> Option<Respelled> {
     })
 }
 
-/// Whether JSON5 takes `text` as a key with no quotes, which is a name of
-/// ECMAScript.
+/// The key that `text`, a word with no quotes, spells in JSON5, or `None` where
+/// it is no name of ECMAScript.
 ///
-/// ECMAScript also takes a `\u` escape in a name, which the reader does not
-/// read, so a name with one counts as none.
-fn is_json5_name(text: &str) -> bool {
+/// A `\u` escape stands for the character its four hex digits spell, which has
+/// to be one that a name takes at that place. A surrogate pair spells none,
+/// though it does in a string.
+fn json5_name(text: &str) -> Option<Cow<'_, str>> {
     let starts = |c| unicode_ident::is_xid_start(c) || matches!(c, '$' | '_');
     let goes_on =
         |c| unicode_ident::is_xid_continue(c) || matches!(c, '$' | '\u{200c}' | '\u{200d}');
-    text.starts_with(starts) && text.chars().all(goes_on)
+    let is_name = |text: &str| text.starts_with(starts) && text.chars().all(goes_on);
+
+    if is_name(text) {
+        return Some(Cow::Borrowed(text));
+    }
+
+    let mut parts = text.split("\\u");
+    let mut name = parts.next()?.to_string();
+    for part in parts {
+        let (digits, rest) = part.split_at_checked(4)?;
+        let code = digits
+            .chars()
+            .try_fold(0, |code, digit| Some(code * 16 + digit.to_digit(16)?))?;
+        name.push(char::from_u32(code)?);
+        name.push_str(rest);
+    }
+    is_name(&name).then_some(Cow::Owned(name))
 }
 
 /// The value of a file's number in Kit, from its decimal digits.
@@ -2949,6 +2972,25 @@ mod tests {
                     .to_vec(),
                 3
             )
+        );
+    }
+
+    /// A `\u` escape in a bare key of JSON5 stands for its character, which has
+    /// to be one that a name takes at that place.
+    #[test]
+    fn a_bare_json5_key_reads_its_escapes() {
+        let doc = read_as(
+            r"{a\u0062: 1, \u006A\u006b\u0031e: 2, \u0031: 3, a\u002d: 4, a\u+062: 5, a\u062: 6}",
+            Dialect::Json5,
+        );
+        assert_eq!(
+            Value::from(doc.root()).to_string(),
+            r"{ab = 1, jk1e = 2, \u0031 = 3, a\u002d = 4, a\u+062 = 5, a\u062 = 6}"
+        );
+        assert_eq!(
+            respellings(&doc),
+            [r"\\u0031", r"a\\u002d", r"a\\u+062", r"a\\u062"]
+                .map(|key| safe(ProblemKind::UnquotedKey, &format!("\"{key}\"")))
         );
     }
 
