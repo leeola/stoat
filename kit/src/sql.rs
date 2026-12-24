@@ -579,7 +579,7 @@ impl Select {
             },
             (constant, Expr::Path(path)) => self
                 .resolve(path)?
-                .compared_with(flipped(op), &literal(constant)?),
+                .compared_with(op.flipped(), &literal(constant)?),
             _ => None,
         }
     }
@@ -1210,18 +1210,6 @@ fn literal(expr: &Expr) -> Option<Value> {
             _ => None,
         },
         _ => None,
-    }
-}
-
-/// The operator that compares the two sides of `op` the other way round, so
-/// `3 < qty` reads as `qty > 3`.
-fn flipped(op: BinaryOp) -> BinaryOp {
-    match op {
-        BinaryOp::Lt => BinaryOp::Gt,
-        BinaryOp::LtEq => BinaryOp::GtEq,
-        BinaryOp::Gt => BinaryOp::Lt,
-        BinaryOp::GtEq => BinaryOp::LtEq,
-        other => other,
     }
 }
 

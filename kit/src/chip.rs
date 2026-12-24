@@ -11,8 +11,8 @@ use crate::{
     span::Span,
     syntax::{
         ast::{
-            BinaryOp, Expr, ExprKind, FormatPart, Item, Path, Query, Segment, SegmentKind, Step,
-            StepKind, Target, Tuple, UnaryOp,
+            BinaryOp, Expr, ExprKind, FormatPart, Item, Path, Query, Segment, SegmentKind,
+            SourceKind, Step, StepKind, Target, Tuple, UnaryOp,
         },
         lexer,
         token::TokenKind,
@@ -76,6 +76,28 @@ pub struct Chip {
     /// A Scope Chip and a Sink Chip have none, because their step decides which
     /// records the query's other clauses read and where those records go.
     pub closable: bool,
+}
+
+/// One path that a filter of a query reads, and what the filter compares it
+/// with.
+///
+/// With it a view can say why a value kept its row in the result, as `4 > 3` for
+/// the value 4 under `filter qty > 3`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TestedPath {
+    /// The part of the query the path stands at, which is the
+    /// [`Hit::path`](crate::run::Hit::path) of each value it reached.
+    pub path: Span,
+    /// The path as a filter's [`Chip::label`] reads it, so `customer.tier` reads
+    /// `tier`, and a path that starts at a lambda's parameter leaves it out.
+    pub text: String,
+    /// The operator and the other side as a filter's [`Chip::label`] reads them, such
+    /// as `== "gold"`, or `None` for a path that no operator tests, such as the list
+    /// of a `has`.
+    ///
+    /// The tail reads as if the path stood first, so in `3 < total` the path `total`
+    /// has the tail `> 3`.
+    pub tail: Option<String>,
 }
 
 /// How the result under a query's chips shows its records, which a select chip
@@ -159,6 +181,38 @@ pub fn chips(text: &str, query: &Query, layout: Layout) -> Vec<Chip> {
     chips
 }
 
+/// The paths that `query`'s filters read, in text order.
+///
+/// The filters of a `let` and of a query after `from` are among them, since a run
+/// reports what they found true with the row. It reports nothing that a query
+/// after `in`, a join's source, or a group's pipeline found, so the paths of those
+/// are left out.
+///
+/// A comparison under a `!` reads as the query writes it, though the filter keeps
+/// the rows that fail it. A run reports no value of such a comparison.
+///
+/// `text` is the text `query` was parsed from.
+pub fn tested_paths(text: &str, query: &Query) -> Vec<TestedPath> {
+    let mut found = Vec::new();
+    let mut queries = vec![query];
+    while let Some(query) = queries.pop() {
+        queries.extend(query.lets.iter().map(|bound| &bound.query));
+        if let Some(SourceKind::Query(source)) = query.from.as_ref().map(|from| &from.kind) {
+            queries.push(source);
+        }
+
+        for step in &query.steps {
+            if let StepKind::Filter(expr) = &step.kind {
+                for operand in conjuncts(expr) {
+                    collect(text, operand, None, &mut Vec::new(), &mut found);
+                }
+            }
+        }
+    }
+    found.sort_by_key(|tested| tested.path.start);
+    found
+}
+
 /// The operands of `expr`'s top-level `&&`, in text order.
 pub(crate) fn conjuncts(expr: &Expr) -> Vec<&Expr> {
     // A chain of `&&` nests left one level per operand, with no bound on its
@@ -192,6 +246,72 @@ fn filter_chip(text: &str, operand: &Expr, step: usize) -> Chip {
         step,
         column: tested_column(operand),
         closable: true,
+    }
+}
+
+/// Adds to `out` each path that `expr` reads, inside lambdas of the parameters
+/// `params`.
+///
+/// `test` is the operator that tests `expr` and its other side, as if `expr` stood
+/// first.
+fn collect<'a>(
+    text: &str,
+    expr: &'a Expr,
+    test: Option<(BinaryOp, &'a Expr)>,
+    params: &mut Vec<&'a str>,
+    out: &mut Vec<TestedPath>,
+) {
+    match &expr.kind {
+        ExprKind::Path(path) => out.push(TestedPath {
+            path: path.span,
+            text: one_line(&spelled(text, expr, params)),
+            tail: test.map(|(op, other)| {
+                let op = sign(op).map_or_else(|| op.to_string(), str::to_string);
+                one_line(&format!("{op} {}", spelled(text, other, params)))
+            }),
+        }),
+        ExprKind::Paren(inner) => collect(text, inner, test, params, out),
+        ExprKind::Binary { op, left, right } => {
+            let compares = is_comparison(*op);
+            let tests = compares || matches!(op, BinaryOp::In | BinaryOp::Match);
+            let turned = compares.then_some((op.flipped(), &**left));
+            collect(text, left, tests.then_some((*op, right)), params, out);
+            collect(text, right, turned, params, out);
+        },
+        ExprKind::Lambda { param, body } => {
+            params.push(&param.name);
+            collect(text, body, None, params, out);
+            params.pop();
+        },
+        ExprKind::Unary { expr, .. } => collect(text, expr, None, params, out),
+        ExprKind::Range { low, high } => {
+            collect(text, low, None, params, out);
+            collect(text, high, None, params, out);
+        },
+        ExprKind::Call { args: parts, .. } | ExprKind::List(parts) => {
+            for part in parts {
+                collect(text, part, None, params, out);
+            }
+        },
+        ExprKind::Record(items) => {
+            for item in items {
+                collect(text, &item.value, None, params, out);
+            }
+        },
+        ExprKind::Case(arms) => {
+            for arm in arms {
+                collect(text, &arm.when, None, params, out);
+                collect(text, &arm.then, None, params, out);
+            }
+        },
+        ExprKind::Format { parts, .. } => {
+            for part in parts {
+                if let FormatPart::Expr(expr) = part {
+                    collect(text, expr, None, params, out);
+                }
+            }
+        },
+        ExprKind::Lit(_) | ExprKind::Query(_) | ExprKind::Error => {},
     }
 }
 
@@ -311,19 +431,25 @@ fn math_sign(
     left: &Expr,
     right: &Expr,
 ) -> Option<(Range<usize>, &'static str)> {
-    let (kind, sign) = match op {
-        BinaryOp::GtEq => (TokenKind::GtEq, "\u{2265}"),
-        BinaryOp::LtEq => (TokenKind::LtEq, "\u{2264}"),
-        _ => return None,
-    };
+    let sign = sign(op)?;
 
     // A comment beside the operator can hold a `>=` too, and lexes as one token.
     let start = left.span.range().end;
     let token = lexer::lex(&text[start..right.span.range().start])
         .into_iter()
-        .find(|token| token.kind == kind)?;
+        .find(|token| matches!(token.kind, TokenKind::GtEq | TokenKind::LtEq))?;
     let at = token.span.range();
     Some((start + at.start..start + at.end, sign))
+}
+
+/// The math sign that a filter's chip writes for `op`, or `None` for an operator
+/// that the chip writes as the query does.
+fn sign(op: BinaryOp) -> Option<&'static str> {
+    match op {
+        BinaryOp::GtEq => Some("\u{2265}"),
+        BinaryOp::LtEq => Some("\u{2264}"),
+        _ => None,
+    }
 }
 
 /// `text` on one line, each line break and the indentation around it read as
@@ -530,9 +656,14 @@ fn is_named(path: &Path, name: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use crate::{
-        chip::{Chip, ChipKind, Layout, chips},
+        chip::{Chip, ChipKind, Layout, TestedPath, chips, tested_paths},
+        doc::json::{self, Dialect},
+        fixtures::{ORDERS, OneDoc},
+        plan,
+        run::{self, Event, RunOptions},
         syntax::parser,
     };
+    use std::sync::Arc;
 
     fn chips_of(text: &str) -> Vec<Chip> {
         chips(text, &parser::parse(text).node, Layout::Text)
@@ -570,6 +701,28 @@ mod tests {
                     chip.label.as_str(),
                     &text[chip.span.range()],
                     chip.column.as_deref(),
+                )
+            })
+            .collect()
+    }
+
+    fn tested_of(text: &str) -> Vec<TestedPath> {
+        tested_paths(text, &parser::parse(text).node)
+    }
+
+    /// Each of `tested`, as the part of `text` its path spans, its spelling, and
+    /// its tail.
+    fn tested_view<'a>(
+        tested: &'a [TestedPath],
+        text: &'a str,
+    ) -> Vec<(&'a str, &'a str, Option<&'a str>)> {
+        tested
+            .iter()
+            .map(|tested| {
+                (
+                    &text[tested.path.range()],
+                    tested.text.as_str(),
+                    tested.tail.as_deref(),
                 )
             })
             .collect()
@@ -1071,6 +1224,146 @@ mod tests {
         assert_eq!(
             view(&chips, text),
             [(ChipKind::Step, 1, "take 1", "take 1", None)],
+        );
+    }
+
+    #[test]
+    fn tested_paths_lists_each_filtered_path_with_its_comparison() {
+        let text = "filter any items (i -> i.qty >= 2) && 3 < total && has **.sku \"lamp\" \
+                    && status ~= \"^p\" && a == b | sort {-total}";
+
+        assert_eq!(
+            tested_view(&tested_of(text), text),
+            [
+                ("items", "items", None),
+                ("i.qty", "qty", Some("\u{2265} 2")),
+                ("total", "total", Some("> 3")),
+                ("**.sku", "**.sku", None),
+                ("status", "status", Some("~= \"^p\"")),
+                ("a", "a", Some("== b")),
+                ("b", "b", Some("== a")),
+            ],
+        );
+        assert_eq!(tested_of("sort {-total}"), []);
+    }
+
+    /// The name of a function and of a record's field are none of the paths, and
+    /// neither are those of a query after `in` and of a group's pipeline.
+    #[test]
+    fn tested_paths_reads_every_part_of_a_condition() {
+        let text = "filter (a.b | has c.d) && !((a.b) <= # note\n (1 +\n c.d)) \
+                    && e[\n0].x in [f, -g] && \"x\" in h && \"x\" ~= i && {k = j} != l \
+                    && case [m => n, true => o] && f\"{p}\" == q && -r < s + (t ?? 1) \
+                    && u in (from v | filter w) | group {x} (filter y > 1 | take 1)";
+
+        assert_eq!(
+            tested_view(&tested_of(text), text),
+            [
+                ("a.b", "b", None),
+                ("c.d", "d", None),
+                ("a.b", "b", Some("\u{2264} (1 + d)")),
+                ("c.d", "d", None),
+                ("e[\n0].x", "e[ 0].x", Some("in [f, -g]")),
+                ("f", "f", None),
+                ("g", "g", None),
+                ("h", "h", None),
+                ("i", "i", None),
+                ("j", "j", None),
+                ("l", "l", Some("!= {k = j}")),
+                ("m", "m", None),
+                ("n", "n", None),
+                ("o", "o", None),
+                ("p", "p", None),
+                ("q", "q", Some("== f\"{p}\"")),
+                ("r", "r", None),
+                ("s", "s", None),
+                ("t", "t", None),
+                ("u", "u", Some("in (from v | filter w)")),
+            ],
+        );
+    }
+
+    #[test]
+    fn a_tested_path_leaves_out_the_parameter_of_its_own_lambda() {
+        let text = "filter any a (i -> i.n[0] > i.m[0]) == i.n[0]";
+
+        assert_eq!(
+            tested_view(&tested_of(text), text),
+            [
+                ("a", "a", None),
+                ("i.n[0]", "n[0]", Some("> m[0]")),
+                ("i.m[0]", "m[0]", Some("< n[0]")),
+                ("i.n[0]", "i.n[0]", Some("== any a (n[0] > m[0])")),
+            ],
+        );
+    }
+
+    #[test]
+    fn a_tail_reads_as_if_its_path_stood_first() {
+        let text = "filter 1 < a && 2 <= a && 3 > a && 4 >= a && 5 == a && 6 != a";
+
+        assert_eq!(
+            tested_view(&tested_of(text), text),
+            [
+                ("a", "a", Some("> 1")),
+                ("a", "a", Some("\u{2265} 2")),
+                ("a", "a", Some("< 3")),
+                ("a", "a", Some("\u{2264} 4")),
+                ("a", "a", Some("== 5")),
+                ("a", "a", Some("!= 6")),
+            ],
+        );
+    }
+
+    #[test]
+    fn a_half_typed_condition_has_tested_paths() {
+        let text = "filter total > any items (i -> i.qty >= ";
+
+        assert_eq!(
+            tested_view(&tested_of(text), text),
+            [
+                ("total", "total", Some("> any items (qty \u{2265}")),
+                ("items", "items", None),
+                ("i.qty", "qty", Some("\u{2265}")),
+            ],
+        );
+    }
+
+    /// A row carries what a filter of a `let` and of the query after `from` found
+    /// true too, so a view looks their paths up in the same list.
+    #[test]
+    fn each_hit_of_a_run_has_its_tested_path() {
+        let text = "let paid = (from orders | filter status == \"paid\")\n\
+                    from (from paid | filter has **.sku \"tee\")\n\
+                    filter any items (i -> 2 <= i.qty)";
+        let catalog = OneDoc(json::read("orders", Arc::from(ORDERS), Dialect::Json));
+        let plan = plan::plan(&parser::parse(text).node, &catalog).expect("the text plans");
+        let options = RunOptions {
+            matches: true,
+            ..RunOptions::default()
+        };
+
+        let tested = tested_of(text);
+        let words: Vec<(String, &str, Option<&str>)> = run::run(&plan, options)
+            .flat_map(|event| match event {
+                Event::Rows(rows) => rows,
+                _ => Vec::new(),
+            })
+            .flat_map(|row| row.matches)
+            .flat_map(|found| found.hits)
+            .filter_map(|hit| {
+                let tested = tested.iter().find(|tested| Some(tested.path) == hit.path)?;
+                Some((hit.node.path(), &*tested.text, tested.tail.as_deref()))
+            })
+            .collect();
+
+        assert_eq!(
+            words,
+            [
+                ("$[0].status".to_string(), "status", Some("== \"paid\"")),
+                ("$[0].items[1].sku".to_string(), "**.sku", None),
+                ("$[0].items[0].qty".to_string(), "qty", Some("\u{2265} 2")),
+            ],
         );
     }
 }

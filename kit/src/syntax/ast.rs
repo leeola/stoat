@@ -289,6 +289,22 @@ pub enum BinaryOp {
     Div,
 }
 
+impl BinaryOp {
+    /// The operator that compares the same two sides the other way round, so
+    /// `3 < qty` reads as `qty > 3`.
+    ///
+    /// Any operator but `<`, `<=`, `>`, and `>=` gives itself.
+    pub(crate) fn flipped(self) -> BinaryOp {
+        match self {
+            BinaryOp::Lt => BinaryOp::Gt,
+            BinaryOp::LtEq => BinaryOp::GtEq,
+            BinaryOp::Gt => BinaryOp::Lt,
+            BinaryOp::GtEq => BinaryOp::LtEq,
+            other => other,
+        }
+    }
+}
+
 /// One entry of a record, such as `qty = 4` or `date`.
 ///
 /// `name` is the path before the `=`, absent when the entry is a bare
