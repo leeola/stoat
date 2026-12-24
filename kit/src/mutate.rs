@@ -81,11 +81,12 @@ impl WriteSet {
 
     /// The edits of every write, in range order, which never overlap.
     ///
-    /// Two edits can go in at one offset. A value with no text, the gap a reader
-    /// leaves for a missing value, starts where the keys added after it do. A
-    /// YAML mapping in block style can end where the one around it does, so the
-    /// keys added to both go in there. The edit of the inner node comes first,
-    /// as its text reads first.
+    /// Several edits can go in at one offset, where those of one write keep their
+    /// order. A value with no text, the gap a reader leaves for a missing value,
+    /// starts where the keys added after it do. A YAML mapping in block style
+    /// takes each new key as an edit at its end, which can be the end of the one
+    /// around it too. The edits of the inner node come first, as their text reads
+    /// first.
     pub fn text_edits(&self) -> Vec<TextEdit> {
         let mut edits: Vec<(NodeId, &TextEdit)> = self
             .writes

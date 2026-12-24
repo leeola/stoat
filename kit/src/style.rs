@@ -293,7 +293,8 @@ fn in_key_column(node: &NodeRef) -> bool {
 /// in below them.
 ///
 /// The edits are in text order and do not overlap, and no entries give no
-/// edits.
+/// edits. A mapping in block style takes one for each new entry, all at one
+/// offset, since no comma there tells where an entry ends.
 ///
 /// The error says why `record` takes no key, in words for the user. A node that
 /// is no record takes none, and neither does a record whose entries all lack a
@@ -382,7 +383,7 @@ fn is_block(record: &NodeRef) -> bool {
         && !record.parent().is_some_and(bracketed)
 }
 
-/// The edit of [`insert_keys`] for `record`, a YAML mapping in block style, whose
+/// The edits of [`insert_keys`] for `record`, a YAML mapping in block style, whose
 /// last entry with a key is `last`.
 fn insert_lines(
     record: &NodeRef,
@@ -402,12 +403,14 @@ fn insert_lines(
         .unwrap_or("\n");
     let indent = " ".repeat(before.len());
 
-    let mut lines = String::new();
-    for (name, value) in entries {
-        let key = new_key(record, last, name)?;
-        let _ = write!(lines, "{line_break}{indent}{key}: {value}");
-    }
-    Ok(vec![edit::insert(at, lines)])
+    entries
+        .iter()
+        .map(|(name, value)| {
+            let key = new_key(record, last, name)?;
+            let line = format!("{line_break}{indent}{key}: {value}");
+            Ok(edit::insert(at, line))
+        })
+        .collect()
 }
 
 /// The offset of the line end that new lines go in at below `last`, an entry of a

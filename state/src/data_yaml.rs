@@ -2832,8 +2832,8 @@ x: 1
             ),
             (
                 "\u{feff}a: 1\r\nb: 2\r\n\r\n",
-                "set {c = 6}",
-                "\u{feff}a: 1\r\nb: 2\r\nc: 6\r\n\r\n",
+                "set {c = 6, d = 7}",
+                "\u{feff}a: 1\r\nb: 2\r\nc: 6\r\nd: 7\r\n\r\n",
             ),
             (
                 "m:\n   'a': 1\nz: 3\n",

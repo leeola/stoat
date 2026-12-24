@@ -664,15 +664,23 @@ fn preview(
 /// The note of `write`, a write that replaces no text of a value, which reads
 /// the text it adds, such as `adds "coupon": "X"`.
 ///
-/// The text reads on [`one_row`], with no comma or blank at either end. The
-/// colon that a value brings to a key with none is left out.
+/// The text of each edit reads with no comma or blank at either end, and commas
+/// join them, since the lines that a YAML block takes have none between them.
+/// The whole reads on [`one_row`]. The colon that a value brings to a key with
+/// none is left out.
 fn added(write: &Write) -> String {
-    let text: String = write.edits.iter().map(|edit| edit.text.as_str()).collect();
-    let adds = text.trim_matches(|c: char| c == ',' || c.is_whitespace());
-    let adds = adds
+    let separates = |c: char| c == ',' || c.is_whitespace();
+    let texts: Vec<&str> = write
+        .edits
+        .iter()
+        .map(|edit| edit.text.trim_matches(separates))
+        .filter(|text| !text.is_empty())
+        .collect();
+    let joined = texts.join(", ");
+    let adds = joined
         .strip_prefix(':')
         .filter(|value| value.starts_with(char::is_whitespace))
-        .unwrap_or(adds);
+        .unwrap_or(&joined);
     format!("adds {}", one_row(adds))
 }
 
@@ -2549,6 +2557,27 @@ mod tests {
                 noted("adds \"coupon\": \"X\""),
                 noted("adds \"coupon\": \"A long coupon code that runs\u{2026}"),
             ],
+        );
+    }
+
+    /// The keys that a YAML block takes stand on lines of their own with no comma
+    /// between them, and the note parts them with one as it does in brackets. A
+    /// comma that goes in before the first of them is no part of the note, nor is
+    /// a blank before that comma.
+    #[test]
+    fn keys_added_to_a_block_read_with_commas_between() {
+        let noted = |text| marked(&read_yaml(text), "set {e = 5, f = [1, 2]}");
+        let adds = || (vec![], vec![edit(1, "adds e: 5, f: [1, 2]")], vec![1]);
+
+        assert_eq!(
+            [
+                "a: 1\n",
+                "{b: 2, a: 1}\n",
+                "{b: 2, a: }\n",
+                "{\n  a: 1 # n\n}\n",
+            ]
+            .map(noted),
+            [adds(), adds(), adds(), adds()],
         );
     }
 
