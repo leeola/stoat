@@ -1600,7 +1600,7 @@ fn a_result_past_a_page_shows_its_rest_above_the_closing_line() {
         [
             [
                 record(199, ","),
-                (number, format!("{hidden} \u{b7} and 1 more match below")),
+                (number, format!("{hidden} \u{b7} and 1 more match")),
             ],
             [record(199, ","), record(200, "")],
         ],

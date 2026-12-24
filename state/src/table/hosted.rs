@@ -1063,13 +1063,13 @@ fn run_label(first: u32, last: u32, reason: &str, count: Option<usize>) -> Optio
 /// can show a record last that stands right above another shown part in the
 /// text, with no lines to hide between them, and the count then stands alone.
 fn continued(reason: &str, more: usize) -> Past {
-    let below = match more {
-        1 => "1 more match below".to_string(),
-        _ => format!("{} more matches below", cell_text::grouped(more)),
+    let rest = match more {
+        1 => "1 more match".to_string(),
+        _ => format!("{} more matches", cell_text::grouped(more)),
     };
     Past {
-        reason: format!("{reason} \u{b7} and {below}"),
-        alone: format!("\u{22ef} {below}"),
+        reason: format!("{reason} \u{b7} and {rest}"),
+        alone: format!("\u{22ef} {rest}"),
         count: None,
     }
 }
@@ -1766,7 +1766,7 @@ mod tests {
                     None,
                     hidden(
                         "5 hidden \u{b7} lines 4\u{2013}8 \u{b7} not matching \
-                         \u{b7} and 1 more match below",
+                         \u{b7} and 1 more match",
                     ),
                 ],
                 None,
@@ -1801,22 +1801,22 @@ mod tests {
             [
                 (
                     202,
-                    hidden(&format!("{rest} \u{b7} and 250 more matches below")),
+                    hidden(&format!("{rest} \u{b7} and 250 more matches")),
                     None,
                 ),
                 (
                     202,
-                    hidden(&format!("{rest} \u{b7} and 1 more match below")),
+                    hidden(&format!("{rest} \u{b7} and 1 more match")),
                     None,
                 ),
                 (202, hidden(rest), None),
-                (202, hidden("250 more matches below"), None),
+                (202, hidden("250 more matches"), None),
                 (
                     200,
                     None,
                     hidden(
                         "1250 hidden \u{b7} lines 201\u{2013}1450 \u{b7} not matching \
-                         \u{b7} and 1,250 more matches below",
+                         \u{b7} and 1,250 more matches",
                     ),
                 ),
             ],
