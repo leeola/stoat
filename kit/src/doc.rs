@@ -513,6 +513,15 @@ impl Doc {
         line.trim_start_matches('\u{feff}')
     }
 
+    /// The text from byte `at` to the end of its line, without the line break.
+    pub(crate) fn line_after(&self, at: usize) -> &str {
+        let after = &self.text[at..];
+        after
+            .split(self.format.line_breaks())
+            .next()
+            .unwrap_or(after)
+    }
+
     /// The column of byte `at` on its line, from 0, counted in the characters of
     /// [`Self::line_before`].
     pub(crate) fn column_at(&self, at: usize) -> usize {

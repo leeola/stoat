@@ -2564,6 +2564,19 @@ x: 1
         );
     }
 
+    /// The bracket takes the place of the deleted entry and its tag, since a line in
+    /// brackets has to stand deeper than the block around them.
+    #[test]
+    fn a_bracket_stays_out_of_the_comment_above_a_deleted_entry() {
+        let text = "m:\n  k: [1, # one\n    !t 2]\n";
+        let list = child(&child(&doc(text).root(), "m"), "k");
+        let last = list.at(-1).expect("an entry");
+        let left = applied(text, &style::delete_entry(&last).expect("a container"));
+
+        assert_eq!(left, "m:\n  k: [1  # one\n    ]\n");
+        assert_eq!(doc(&left).problems(), [], "{left:?} should read");
+    }
+
     /// A new key takes the blank space around the colon of the key before it and
     /// nothing else that stands between that key and its value.
     #[test]

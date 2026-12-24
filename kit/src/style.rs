@@ -608,6 +608,10 @@ fn comma_after(last: &NodeRef) -> &'static str {
 /// that ended with no comma still does. That comma gives way to a space
 /// when a comment follows it on its line, so the comment keeps its column.
 ///
+/// Where the chunk before the last entry ends in a `//` or a `#` comment and
+/// the closing bracket stands on the entry's own line, the comment would swallow
+/// the bracket. There the bracket takes the entry's line and its indent.
+///
 /// An only entry takes everything between its container's brackets. In a
 /// container that lacks a bracket, such as the list of an NDJSON file's
 /// records, it takes its own chunk.
@@ -636,7 +640,16 @@ pub fn delete_entry(node: &NodeRef) -> Option<Vec<TextEdit>> {
     if node.separator().is_none() {
         edits.extend(drop_comma(&previous));
     }
-    edits.push(removal(previous.chunk_span().end..chunk.end));
+
+    let doc = node.doc();
+    let before = previous.chunk_span().end;
+    let swallows = ends_in_line_comment(&previous) && !doc.line_after(chunk.end).trim().is_empty();
+    // A tag, an anchor or a `?` of a YAML entry stands in front of its chunk.
+    let start = match doc.tokens_in(before..chunk.end).first() {
+        Some(first) if swallows => first.start as usize,
+        _ => before,
+    };
+    edits.push(removal(start..chunk.end));
     Some(edits)
 }
 
@@ -1429,16 +1442,28 @@ mod tests {
     }
 
     /// The comma before a comment gives way to a space, so the comment keeps
-    /// its column.
+    /// its column. What stands behind the entry on its line stays out of a `//`
+    /// comment above it.
     #[test]
     fn the_last_entry_takes_the_comma_before_it() {
+        let cases = [
+            (r#"{"a":1,"b":2,"c":3}"#, r#"{"a":1,"b":2}"#),
+            (
+                "{\n  \"a\": 1, // one\n  \"b\": 2\n}",
+                "{\n  \"a\": 1  // one\n}",
+            ),
+            ("[1, // one\n 2 /* two */]", "[1  // one\n ]"),
+            ("[1, /* one */\n 2]", "[1  /* one */]"),
+            ("[1, // one\n 2 \n]", "[1  // one \n]"),
+            ("[1, // one\r 2\r]", "[1  // one\r]"),
+            (
+                "[1, // one\n 2 /* two\n */ /* three\n */]",
+                "[1  // one\n  /* three\n */]",
+            ),
+        ];
         assert_eq!(
-            [
-                deleted(r#"{"a":1,"b":2,"c":3}"#, |root| root.child("c")),
-                deleted("{\n  \"a\": 1, // one\n  \"b\": 2\n}", |root| root
-                    .child("b")),
-            ],
-            [r#"{"a":1,"b":2}"#, "{\n  \"a\": 1  // one\n}"]
+            cases.map(|(text, _)| deleted(text, |root| root.children().pop())),
+            cases.map(|(_, left)| left.to_string()),
         );
     }
 
