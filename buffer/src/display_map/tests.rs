@@ -2470,6 +2470,78 @@ fn fold_shown_at_tells_a_drawn_fold_from_an_empty_one_at_the_same_start() {
     );
 }
 
+/// The parts hold each byte that no fold hides, whether the fold draws or not,
+/// and a byte under two folds goes once. A line break that a layout sets where
+/// a fold starts moves none of them, and a value preview hides none.
+#[test]
+fn unfolded_parts_leave_out_the_bytes_under_a_fold() {
+    let mut display_map = folded_line(
+        "abcdefghijklmnop",
+        vec![
+            (2..6, FoldPlaceholder::default()),
+            (3..5, empty_placeholder()),
+            (8..10, empty_placeholder()),
+            (9..12, FoldPlaceholder::default()),
+        ],
+    );
+    let start = display_map
+        .multi_buffer
+        .snapshot()
+        .anchor_at(2, stoat_text::Bias::Right);
+    display_map.splice_inlays(
+        Vec::new(),
+        vec![(start, "\n  ".to_string(), InlayKind::Layout)],
+    );
+    display_map.set_value_previews(vec![(13..15, Arc::from("5"))]);
+    let snapshot = display_map.snapshot();
+
+    assert_eq!(
+        [0..16, 1..9, 4..7, 6..8, 2..3, 9..11].map(|range| parts(&snapshot, range)),
+        [
+            vec![(0, 2), (6, 8), (12, 16)],
+            vec![(1, 2), (6, 8)],
+            vec![(6, 7)],
+            vec![(6, 8)],
+            vec![],
+            vec![],
+        ],
+    );
+}
+
+/// A range with no byte in view keeps its place under a fold that draws
+/// nothing, up to the first text that the fold hides. A fold that draws takes
+/// the place of each such range it meets, one that starts before it too.
+#[test]
+fn a_range_with_no_byte_in_view_keeps_its_place_before_hidden_text() {
+    let placed = |folds| {
+        let snapshot = folded_line("a  b  c", folds).snapshot();
+        [1..1, 2..2, 1..3, 2..4, 4..4, 4..6, 6..6].map(|range| parts(&snapshot, range))
+    };
+    let at = |offset| vec![(offset, offset)];
+    let [draws, bare] = [FoldPlaceholder::default(), empty_placeholder()];
+
+    assert_eq!(
+        [
+            placed(vec![(1..6, bare.clone())]),
+            placed(vec![(1..6, draws.clone())]),
+            placed(vec![(1..2, bare), (2..3, draws)]),
+        ],
+        [
+            [at(1), at(2), at(1), vec![], vec![], vec![], at(6)],
+            [vec![], vec![], vec![], vec![], vec![], vec![], at(6)],
+            [
+                at(1),
+                vec![],
+                vec![],
+                vec![(3, 4)],
+                at(4),
+                vec![(4, 6)],
+                at(6),
+            ],
+        ],
+    );
+}
+
 /// A previewed value reads as the text that will replace it, with the rest of
 /// its line after it, while the buffer keeps the file's bytes. The string's
 /// quotes and its text draw as parts of their own under the fold the set
@@ -2842,6 +2914,25 @@ fn hidden_span_at_reads_real_offsets_under_shown_ranges() {
     );
 }
 
+/// Under shown ranges the parts read the whole buffer's offsets, wherever a
+/// range shows in the joined text, and a row's newline counts to its row. A
+/// hidden row holds no fold, so its bytes answer whole.
+#[test]
+fn unfolded_parts_read_real_offsets_under_shown_ranges() {
+    let (_, mut map) = showing(&[(4, 6), (0, 1)]);
+    map.fold(vec![
+        Point::new(0, 1)..Point::new(0, 3),
+        Point::new(4, 0)..Point::new(4, 2),
+    ]);
+    let snapshot = map.snapshot();
+
+    assert_eq!(
+        [0..5, 19..23, 9..12].map(|range| parts(&snapshot, range)),
+        [vec![(0, 1), (3, 5)], vec![(21, 23)], vec![(9, 12)]],
+        "row four starts at offset 19",
+    );
+}
+
 /// Under shown ranges each span reads the whole buffer's offsets, and only
 /// the folds whose placeholder the filter keeps answer.
 #[test]
@@ -2915,6 +3006,25 @@ fn empty_placeholder() -> FoldPlaceholder {
         text: Arc::from(""),
         ..FoldPlaceholder::default()
     }
+}
+
+/// A display map of the one line `text`, with each of `folds` over its
+/// columns.
+fn folded_line(text: &str, folds: Vec<(Range<u32>, FoldPlaceholder)>) -> DisplayMap {
+    let at = |column| Point::new(0, column);
+    let folds = folds
+        .into_iter()
+        .map(|(columns, placeholder)| (at(columns.start)..at(columns.end), placeholder));
+
+    let mut display_map = create_display_map(text);
+    display_map.fold_with(folds.collect());
+    display_map
+}
+
+/// The start and the end of each of `snapshot`'s unfolded parts of `range`.
+fn parts(snapshot: &DisplaySnapshot, range: Range<usize>) -> Vec<(usize, usize)> {
+    let parts = snapshot.unfolded_parts(range).into_iter();
+    parts.map(|part| (part.start, part.end)).collect()
 }
 
 /// Each display row's text, top to bottom.

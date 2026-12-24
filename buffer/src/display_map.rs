@@ -1892,14 +1892,85 @@ impl DisplaySnapshot {
     /// show.
     pub fn hidden_span_at(&self, offset: usize) -> Option<Range<usize>> {
         let (_, folds) = self.folds_holding(offset)?;
-        let fold = folds
+        folds
             .into_iter()
-            .find(|fold| fold.placeholder.display_text().is_empty())?;
+            .find(|fold| fold.placeholder.display_text().is_empty())
+            .map(|fold| self.fold_bytes(fold))
+    }
 
-        let inlays = self.inlay_snapshot();
+    /// The parts of the real bytes `range` that no fold hides, in the order of
+    /// the text.
+    ///
+    /// A range with no byte in view, as an empty one has none, answers the
+    /// empty part at its start where the reader still sees that place. A fold
+    /// over the range that draws a placeholder hides the place. A fold that
+    /// draws nothing leaves the text on either side of it touching, and hides
+    /// the place only where it hides text up to the end of `range`. So a range
+    /// over the blanks that a layout hides keeps its place.
+    ///
+    /// A value preview counts as no fold, as [`Self::is_line_folded`] counts
+    /// one.
+    ///
+    /// Both ends of `range` must stand in one shown range, since the ranges can
+    /// show out of the file's order.
+    pub fn unfolded_parts(&self, range: Range<usize>) -> Vec<Range<usize>> {
+        if self.fold_snapshot().fold_count() == 0 {
+            return vec![range];
+        }
+
+        let folds = self.folds_over(&range);
+        let mut parts = Vec::new();
+        let mut at = range.start;
+        for (_, hidden) in &folds {
+            let part = at..hidden.start.min(range.end);
+            if !part.is_empty() {
+                parts.push(part);
+            }
+            at = at.max(hidden.end);
+        }
+        if at < range.end {
+            parts.push(at..range.end);
+        }
+        if !parts.is_empty() {
+            return parts;
+        }
+
         let rope = self.buffer_snapshot().rope();
-        let real_offset = |point| rope.point_to_offset(self.to_real(inlays.to_buffer_point(point)));
-        Some(real_offset(fold.range.start)..real_offset(fold.range.end))
+        let hides_place = folds.iter().any(|(fold, hidden)| {
+            let mut text = rope.chunks_in_range(hidden.start..range.end);
+            !fold.placeholder.display_text().is_empty()
+                || text.any(|chunk| !chunk.trim().is_empty())
+        });
+        if hides_place {
+            return Vec::new();
+        }
+
+        let place = range.start..range.start;
+        vec![place]
+    }
+
+    /// The folds over the real bytes `range`, each with the bytes it hides, in
+    /// the order of their starts.
+    ///
+    /// The folds over an empty range are those that hold its offset. Value
+    /// previews stay out.
+    fn folds_over(&self, range: &Range<usize>) -> Vec<(&Fold, Range<usize>)> {
+        let rope = self.buffer_snapshot().rope();
+        let inlay_point = |offset| {
+            let point = self.to_layer(rope.offset_to_point(offset));
+            self.inlay_snapshot().to_inlay_point(point)
+        };
+        // The offset past a newline can stand in another shown range, so the
+        // range's last byte places its end.
+        let last = inlay_point(range.end.max(range.start + 1) - 1);
+        let end = InlayPoint::new(last.row(), last.column() + 1);
+
+        self.fold_snapshot()
+            .folds_in_range(inlay_point(range.start)..end)
+            .into_iter()
+            .filter(|fold| !fold.placeholder.is_preview())
+            .map(|fold| (fold, self.fold_bytes(fold)))
+            .collect()
     }
 
     /// Whether a fold that draws a placeholder starts at real `offset`.
@@ -1965,16 +2036,23 @@ impl DisplaySnapshot {
     /// folds each answer their own bytes.
     pub fn fold_spans(&self, keep: impl Fn(&FoldPlaceholder) -> bool) -> Vec<Range<usize>> {
         let folds = self.fold_snapshot();
-        let inlays = self.inlay_snapshot();
-        let rope = self.buffer_snapshot().rope();
-        let real_offset = |point| rope.point_to_offset(self.to_real(inlays.to_buffer_point(point)));
         let everything = InlayPoint::default()..folds.to_inlay_point(folds.max_point());
         folds
             .folds_in_range(everything)
             .into_iter()
             .filter(|fold| keep(&fold.placeholder))
-            .map(|fold| real_offset(fold.range.start)..real_offset(fold.range.end))
+            .map(|fold| self.fold_bytes(fold))
             .collect()
+    }
+
+    /// The real bytes `fold` hides.
+    fn fold_bytes(&self, fold: &Fold) -> Range<usize> {
+        let rope = self.buffer_snapshot().rope();
+        let offset = |point| {
+            let point = self.inlay_snapshot().to_buffer_point(point);
+            rope.point_to_offset(self.to_real(point))
+        };
+        offset(fold.range.start)..offset(fold.range.end)
     }
 
     /// The inlay point real `offset` stands at in the layers' text, and the

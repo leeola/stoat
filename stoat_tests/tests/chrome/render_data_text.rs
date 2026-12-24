@@ -3227,6 +3227,35 @@ fn a_tested_value_stands_on_the_amber_ground() {
     assert_eq!(grounds(&h, text.y + 1), row);
 }
 
+/// A found value that a fold hides takes no cell of the tested ground, whether
+/// the reader folded its record or its list opened with the tail folded. A
+/// found value in view keeps its cells, as the last paid order's status does.
+#[test]
+fn a_found_value_under_a_fold_grounds_no_cell() {
+    let tested = |h: &TestHarness| -> usize {
+        let text = focused_editor(h)
+            .text_rect
+            .expect("the editor painted its text");
+        (text.y..text.bottom())
+            .map(|y| grounds(h, y).matches('t').count())
+            .sum()
+    };
+    let mut orders = hosted_in_cells(120, PAID);
+    let open = tested(&orders);
+    put_cursor(&mut orders, orders_offset("10241"));
+    orders.type_keys("z a");
+    orders.snapshot();
+
+    let items: Vec<String> = (1..=250).map(|n| format!("  {n}")).collect();
+    let text = format!("[\n{{\"items\": [\n{}\n]}}\n]\n", items.join(",\n"));
+    let [shown, under_tail] = [2, 230].map(|item| {
+        let query = format!("filter any items (i -> i == {item})");
+        tested(&hosted_text_in_cells(120, &text, &query))
+    });
+
+    assert_eq!([open, tested(&orders), shown, under_tail], [12, 6, 1, 0]);
+}
+
 /// Under a terminal that draws pixels the ground of a tested value rounds at
 /// the board's 2 px, one px off each corner, whether the query or its text has
 /// the keys. The corners show the color around the value, which on the

@@ -520,6 +520,11 @@ pub(crate) fn paint_guides(
 /// A later layer's ground sets over an earlier one's, and an error's over
 /// every layer's.
 ///
+/// Text that a fold hides takes no cell, so a ground inside a fold sets none,
+/// and one around a fold sets the cells on either side of it. A ground over
+/// nothing but blanks that View Format hides, as one for a missing comma can
+/// be, sets the cell where the text goes on after them.
+///
 /// The ground is cells, so it moves and fades with the text it stands under.
 /// The board rounds the corners of a tested value's ground alone, so the
 /// answer holds the runs of cells those grounds take, for
@@ -547,7 +552,19 @@ pub(crate) fn paint_grounds(
     let buffer = snapshot.buffer_snapshot();
     let rope = buffer.rope();
     let (right, bottom) = (inner.x + inner.width, inner.y + inner.height);
-    let visible = visible_byte_ranges(snapshot, rows.start, rows.end);
+    let visible: Vec<Range<usize>> = visible_byte_ranges(snapshot, rows.start, rows.end)
+        .into_iter()
+        .map(|range| {
+            // The cell after hidden blanks can open a wrapped row, whose bytes
+            // start past the blanks and so past a ground that takes the cell.
+            let mut start = range.start;
+            let hidden_before = |at: usize| snapshot.hidden_span_at(at.checked_sub(1)?);
+            while let Some(hidden) = hidden_before(start) {
+                start = hidden.start;
+            }
+            start..range.end
+        })
+        .collect();
     let layered = layers.iter().flat_map(|layer| {
         visible
             .iter()
@@ -571,24 +588,30 @@ pub(crate) fn paint_grounds(
             continue;
         };
         let rounds = kind == NoteKind::Tested;
-        if !span.is_empty() {
+        let parts = snapshot.unfolded_parts(span.clone());
+        let Some(first_part) = parts.first() else {
+            continue;
+        };
+        if !first_part.is_empty() {
             let mut taken = Vec::new();
-            paint_offset_range(
-                rope,
-                snapshot,
-                span.clone(),
-                None,
-                &mut |_, _, cell| {
-                    cell.set_bg(ground);
-                },
-                rows.start,
-                rows.end,
-                inner,
-                right,
-                bottom,
-                buf,
-                rounds.then_some(&mut taken),
-            );
+            for part in &parts {
+                paint_offset_range(
+                    rope,
+                    snapshot,
+                    part.clone(),
+                    None,
+                    &mut |_, _, cell| {
+                        cell.set_bg(ground);
+                    },
+                    rows.start,
+                    rows.end,
+                    inner,
+                    right,
+                    bottom,
+                    buf,
+                    rounds.then_some(&mut taken),
+                );
+            }
             if taken.is_empty() {
                 continue;
             }
@@ -639,10 +662,6 @@ pub(crate) fn paint_grounds(
         }
     }
 
-    // All but the first character that a fold hides land on the one cell after
-    // the fold, so a long folded value repeats its run about as often as it has
-    // characters.
-    runs.dedup();
     runs
 }
 
@@ -999,7 +1018,7 @@ mod tests {
     use stoat_scheduler::{Executor, TestScheduler};
     use stoat_state::{
         buffer::{BufferId, TextBuffer},
-        display_map::{DisplaySnapshot, GutterNumbering, InlayKind},
+        display_map::{DisplaySnapshot, FoldPlaceholder, GutterNumbering, InlayKind},
         editor_state::EditorState,
         line_marks::{LineMarks, LineNote, MarkLayer, NoteKind, SignKind},
         picker::RowMetrics,
@@ -1015,6 +1034,10 @@ mod tests {
     const ERROR: [u8; 3] = [0xf2, 0x77, 0x7f];
     const FIX_LABEL: [u8; 3] = [0x6c, 0xc7, 0xd6];
     const FIX_BOX: [u8; 3] = [0x1b, 0x2a, 0x2d];
+
+    /// The left and the cells of a [`GroundRun`], and whether its value starts
+    /// and ends in it.
+    type Run = (u16, u16, bool, bool);
 
     /// A note stands three cells past its line in italic cells. One that runs
     /// past the pane's edge keeps what fits less a cell, and ends in an
@@ -1348,35 +1371,82 @@ mod tests {
         );
     }
 
-    /// The first character a fold hides lands on its placeholder and every
-    /// other on the one cell after it, and all of them answer that cell once.
-    /// So the ground of a folded list holds its start at the opening bracket
-    /// and its end at the closing one, and the values inside the fold answer
-    /// the closing bracket's cell alone.
+    /// The ground of a folded list holds its start at the opening bracket and
+    /// its end at the closing one, with the placeholder between them bare. A
+    /// fold that draws nothing leaves the brackets side by side in one run. No
+    /// value inside either fold takes a cell, whatever the kind of its ground.
     #[test]
     fn a_folded_ground_answers_each_cell_once() {
-        let runs = |grounds: &[(Range<usize>, NoteKind)]| -> Vec<_> {
-            let mut editor = editor_of("[ 10, 20 ]");
-            editor
-                .display_map
-                .fold(vec![Point::new(0, 1)..Point::new(0, 9)]);
-            grounded(&mut editor, grounds)
-                .0
-                .iter()
-                .map(|run| (run.x, run.cells, run.starts, run.ends))
-                .collect()
+        let folded = |placeholder, grounds| {
+            taken(
+                &mut folded_editor("[ 10, 20 ]", &[(1, 9)], placeholder),
+                grounds,
+                0..1,
+            )
         };
-        let closing = "[...".len() as u16;
+        let list = [(0..10, NoteKind::Tested)];
+        let values = [
+            (2..4, NoteKind::Tested),
+            (5..5, NoteKind::Tested),
+            (6..8, NoteKind::Picked),
+        ];
 
         assert_eq!(
             [
-                runs(&[(0..10, NoteKind::Tested)]),
-                runs(&[(2..4, NoteKind::Tested), (6..8, NoteKind::Tested)]),
+                folded("...", &list),
+                folded("", &list),
+                folded("...", &values),
+                folded("", &values),
             ],
             [
-                vec![(0, 2, true, false), (closing, 1, false, true)],
-                vec![(closing, 1, true, true)],
+                (vec![(0, 1, true, false), (4, 1, false, true)], vec![0, 4]),
+                (vec![(0, 2, true, true)], vec![0, 1]),
+                (vec![], vec![]),
+                (vec![], vec![]),
             ],
+        );
+    }
+
+    /// Blanks that a fold hides without a placeholder, as View Format hides
+    /// them, take no cell of a ground over the text beside them. A ground over
+    /// the blanks alone stands in the cell at its place, where the text after
+    /// them starts.
+    #[test]
+    fn a_ground_over_hidden_blanks_stands_where_the_text_goes_on() {
+        let laid_out = |span, kind| {
+            taken(
+                &mut folded_editor("[10,   20]", &[(4, 7)], ""),
+                &[(span, kind)],
+                0..1,
+            )
+        };
+
+        assert_eq!(
+            [
+                laid_out(1..9, NoteKind::Tested),
+                laid_out(1..6, NoteKind::Picked),
+                laid_out(5..6, NoteKind::Picked),
+            ],
+            [
+                (vec![(1, 5, true, true)], vec![1, 2, 3, 4, 5]),
+                (vec![], vec![1, 2, 3]),
+                (vec![], vec![4]),
+            ],
+        );
+    }
+
+    /// The cell where the text goes on after hidden blanks can open a wrapped
+    /// row. That row shows the ground over the blanks where it paints alone, as
+    /// a page repaints the cursor's row, and the row above shows none. The
+    /// blanks can stand under several folds side by side.
+    #[test]
+    fn a_row_painted_alone_shows_the_ground_over_blanks_hidden_before_it() {
+        let mut editor = folded_editor("[100000,   20]", &[(8, 9), (9, 11)], "");
+        editor.display_map.set_wrap_width(Some(8));
+
+        assert_eq!(
+            [0..1, 1..2].map(|row| taken(&mut editor, &[(8..9, NoteKind::Picked)], row).1),
+            [vec![], vec![4]],
         );
     }
 
@@ -1734,11 +1804,37 @@ mod tests {
         }
     }
 
+    /// An editor over the one line `text`, with a fold from the first to the
+    /// second of each pair of `columns` that draws `placeholder`.
+    fn folded_editor(text: &str, columns: &[(u32, u32)], placeholder: &str) -> EditorState {
+        let mut editor = editor_of(text);
+        let placeholder = FoldPlaceholder {
+            text: Arc::from(placeholder),
+            ..FoldPlaceholder::default()
+        };
+        let folds = columns.iter().map(|&(start, end)| {
+            let hidden = Point::new(0, start)..Point::new(0, end);
+            (hidden, placeholder.clone())
+        });
+        editor.display_map.fold_with(folds.collect());
+        editor
+    }
+
     /// The runs that the grounds `grounds` of one layer over `editor`'s text
     /// answer, with the cells they paint, 20 to a row.
     fn grounded(
         editor: &mut EditorState,
         grounds: &[(Range<usize>, NoteKind)],
+    ) -> (Vec<GroundRun>, Buffer) {
+        let rows = editor.display_map.snapshot().line_count();
+        grounded_rows(editor, grounds, 0..rows)
+    }
+
+    /// [`grounded`] over the display rows `rows` alone.
+    fn grounded_rows(
+        editor: &mut EditorState,
+        grounds: &[(Range<usize>, NoteKind)],
+        rows: Range<u32>,
     ) -> (Vec<GroundRun>, Buffer) {
         let snapshot = editor.display_map.snapshot();
         let layer = {
@@ -1760,11 +1856,28 @@ mod tests {
             r##"ui.data.ground.tested.bg = "#3a3220"; ui.data.ground.picked.bg = "#2a3a52";"##,
         );
 
-        let rows = snapshot.line_count();
-        let area = Rect::new(0, 0, 20, rows as u16);
+        let area = Rect::new(0, 0, 20, rows.len() as u16);
         let mut buf = Buffer::empty(area);
-        let runs = paint_grounds(None, &[&layer], &snapshot, area, 0..rows, &theme, &mut buf);
+        let runs = paint_grounds(None, &[&layer], &snapshot, area, rows, &theme, &mut buf);
         (runs, buf)
+    }
+
+    /// The runs that `grounds` answer where the one display row `row` of
+    /// `editor` paints alone, and the columns that take a background.
+    fn taken(
+        editor: &mut EditorState,
+        grounds: &[(Range<usize>, NoteKind)],
+        row: Range<u32>,
+    ) -> (Vec<Run>, Vec<u16>) {
+        let (runs, buf) = grounded_rows(editor, grounds, row);
+        let runs = runs
+            .iter()
+            .map(|run| (run.x, run.cells, run.starts, run.ends))
+            .collect();
+        let columns = (0..buf.area.width)
+            .filter(|&x| buf[(x, 0)].bg != Color::Reset)
+            .collect();
+        (runs, columns)
     }
 
     /// The bars that round the grounds `grounds` of `text` at a `cell` px
