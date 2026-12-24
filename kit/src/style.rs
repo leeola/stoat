@@ -845,10 +845,10 @@ fn spell(neighbor: &str, name: &str, format: Format) -> String {
 /// where it is a key.
 ///
 /// YAML 1.1, which many loaders follow, counts `yes`, `no`, `on` and `off` as bools,
-/// and some loaders take each word in any mix of case. It counts `y` and `n` too,
-/// which most loaders read as text, so those are left out.
+/// and some loaders take each word in any mix of case. It counts `y` and `n` too. Most
+/// loaders read those two as text, but not all of them do.
 fn is_yaml_word(name: &str) -> bool {
-    ["null", "true", "false", "yes", "no", "on", "off"]
+    ["null", "true", "false", "yes", "no", "on", "off", "y", "n"]
         .iter()
         .any(|word| name.eq_ignore_ascii_case(word))
 }

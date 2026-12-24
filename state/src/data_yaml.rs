@@ -2487,7 +2487,7 @@ x: 1
             ],
         );
 
-        let words = ["true", "FALSE", "Yes", "oN", "off"];
+        let words = ["true", "FALSE", "Yes", "oN", "off", "y", "N"];
         assert_eq!(
             words.map(|word| set_over("a: 1\n", &format!("set {{`{word}` = 6}}"))),
             words.map(|word| format!("a: 1\n\"{word}\": 6\n")),
