@@ -24,6 +24,7 @@ use crate::{
 };
 use rust_decimal::Decimal;
 use std::{
+    cell::LazyCell,
     collections::HashMap,
     fmt::{self, Debug, Display, Formatter},
     iter,
@@ -150,6 +151,18 @@ pub enum Format {
     /// YAML, whose anchors and aliases share one value between places, and
     /// whose `---` starts each of several documents.
     Yaml,
+}
+
+impl Format {
+    /// The characters that end a line, and with it a comment that runs to the end
+    /// of one.
+    fn line_breaks(self) -> &'static [char] {
+        match self {
+            Format::Json(dialect) => dialect.line_breaks(),
+            Format::Yaml => &['\n', '\r'],
+            Format::Delimited(_) | Format::Ron => &['\n'],
+        }
+    }
 }
 
 /// How the text writes a node, where its format writes one kind of value
@@ -476,6 +489,34 @@ impl Doc {
             .tokens
             .partition_point(|token| (token.start as usize) < range.end);
         &self.tokens[first..last.max(first)]
+    }
+
+    /// The comments from byte `at` on that stand before any other token.
+    fn comments_from(&self, at: usize) -> impl Iterator<Item = Range<usize>> {
+        let after = self
+            .tokens
+            .partition_point(|token| (token.start as usize) < at);
+        self.tokens[after..]
+            .iter()
+            .take_while(|token| token.kind == TokenKind::Comment)
+            .map(Token::span)
+    }
+
+    /// The text before byte `at` on its line, without a byte order mark, which can
+    /// open the first line and takes no column.
+    pub(crate) fn line_before(&self, at: usize) -> &str {
+        let before = &self.text[..at];
+        let line = before
+            .rsplit(self.format.line_breaks())
+            .next()
+            .unwrap_or(before);
+        line.trim_start_matches('\u{feff}')
+    }
+
+    /// The column of byte `at` on its line, from 0, counted in the characters of
+    /// [`Self::line_before`].
+    pub(crate) fn column_at(&self, at: usize) -> usize {
+        self.line_before(at).chars().count()
     }
 
     /// The line and the column of byte `at` of the text, each from 1, the
@@ -1410,33 +1451,81 @@ impl NodeRef {
             .map_or(0, |token| token.end as usize)
     }
 
+    /// The comments after the node's entry that are about it, one after another
+    /// from the entry's end, with the blank space before them.
+    ///
+    /// Those are the comments that start on the line where the entry ends, and the
+    /// lines of comments below that stand deeper than the entries of the container.
+    /// Such a line goes on with the comment beside the entry, or stands in a YAML
+    /// block whose entries are all commented out. A comment in the entries' own
+    /// column is about what comes after it.
+    ///
+    /// An entry with no such comment has the empty range at its end.
+    pub fn trailing_trivia(&self) -> Range<usize> {
+        let doc = &self.doc;
+        let breaks = doc.format.line_breaks();
+        // A column costs the length of its line, which is the whole text of a
+        // minified file, so only an entry with a comment below asks for its own.
+        let column = LazyCell::new(|| self.entry_column());
+
+        let start = self.entry_span().end;
+        let (mut line, mut end) = (start, start);
+        for comment in doc.comments_from(start) {
+            if doc.text[line..comment.start].contains(breaks) {
+                let own_line = doc.text[end..comment.start].contains(breaks);
+                if !own_line || doc.column_at(comment.start) <= *column {
+                    break;
+                }
+                line = comment.start;
+            }
+            end = comment.end;
+        }
+        start..end
+    }
+
     /// The comments that start on the line where the node's entry ends, one
     /// after another from the entry's end, with the blank space before them.
     ///
     /// An entry with no such comment has the empty range at its end.
-    pub fn trailing_trivia(&self) -> Range<usize> {
+    pub(crate) fn line_comments(&self) -> Range<usize> {
+        let doc = &self.doc;
+        let breaks = doc.format.line_breaks();
         let start = self.entry_span().end;
-        let line = line_of(&self.doc.lines, start);
-        let after = self
-            .doc
-            .tokens
-            .partition_point(|token| (token.start as usize) < start);
-        let end = self.doc.tokens[after..]
-            .iter()
-            .take_while(|token| {
-                token.kind == TokenKind::Comment
-                    && line_of(&self.doc.lines, token.start as usize) == line
-            })
+        let end = doc
+            .comments_from(start)
+            .take_while(|comment| !doc.text[start..comment.start].contains(breaks))
             .last()
-            .map_or(start, |token| token.end as usize);
+            .map_or(start, |comment| comment.end);
         start..end
+    }
+
+    /// The column that the entries around the node's own stand in.
+    ///
+    /// The entries of a YAML block share the column of the block, since a dash, an
+    /// anchor or a `?` can stand before the entry itself. Elsewhere each can have a
+    /// column of its own, so it is the deeper one of the node's entry and the next.
+    /// The entries that a YAML merge key brings in stand in none and do not count.
+    fn entry_column(&self) -> usize {
+        let doc = &self.doc;
+        if doc.format == Format::Yaml
+            && let Some(block) = self.parent()
+            && block.open_bracket().is_none()
+        {
+            return doc.column_at(block.span().start);
+        }
+
+        let own = doc.column_at(self.entry_span().start);
+        iter::successors(self.next_sibling(), NodeRef::next_sibling)
+            .find(|next| next.form() != Form::Merged)
+            .map_or(own, |next| own.max(doc.column_at(next.entry_span().start)))
     }
 
     /// The bytes that move with the node's entry when an edit moves it.
     ///
     /// The chunk runs from the first comment of the entry's leading trivia,
-    /// or from the entry's start, through its trailing trivia, so a comment
-    /// above the entry and one after it on its line travel with it.
+    /// or from the entry's start, through its trailing trivia. So a comment above
+    /// the entry travels with it, and so does one after it on its line with the
+    /// deeper lines that it goes on over.
     pub fn chunk_span(&self) -> Range<usize> {
         let leading = self.leading_trivia();
         let start = self

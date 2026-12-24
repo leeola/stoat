@@ -2494,6 +2494,50 @@ x: 1
         );
     }
 
+    /// The comment lines below the last entry that stand deeper than it go on with
+    /// the comment beside it or comment out the block it holds, so a new key goes
+    /// in below them. Those in its own column stay below the key.
+    ///
+    /// A `?` before the key and a byte order mark leave the column of the block as
+    /// it is, and the entries that a merge key brings in stand in none.
+    #[test]
+    fn a_key_goes_in_below_the_comment_lines_of_the_last_entry() {
+        let cases = [
+            (
+                "a: 1 # a\n     # on\n# end\n",
+                "a: 1 # a\n     # on\nc: 6\n# end\n",
+            ),
+            ("a: 1 # a\r # on\r# end\r", "a: 1 # a\r # on\rc: 6\r# end\r"),
+            ("a:\n  # b: 1\n  # d: 2\n", "a:\n  # b: 1\n  # d: 2\nc: 6\n"),
+            ("? a\n: 1\n # on\n", "? a\n: 1\n # on\nc: 6\n"),
+            ("\u{feff}a: 1\n # on\n", "\u{feff}a: 1\n # on\nc: 6\n"),
+            (
+                "{\n  a: 1 # a\n   # on\n  # end\n}\n",
+                "{\n  a: 1, # a\n   # on\n  c: 6\n  # end\n}\n",
+            ),
+            (
+                "{\n  a: &x {b: 1},\n  <<: *x # a\n   # on\n}\n",
+                "{\n  a: &x {b: 1},\n  <<: *x, # a\n   # on\n  c: 6\n}\n",
+            ),
+        ];
+
+        assert_eq!(
+            cases.map(|(text, _)| set_over(text, "set {c = 6}")),
+            cases.map(|(_, edited)| edited.to_string()),
+        );
+    }
+
+    /// A comment below a merge key is about the entry after it in the text where it
+    /// stands in that entry's column. The entries that the key brings in do not
+    /// count.
+    #[test]
+    fn a_comment_below_a_merge_key_goes_with_the_next_entry_of_the_text() {
+        let text = "x: &x {p: 1}\nm: {<<: *x, # a\n      # b\n      b: 2}\n";
+        let merge = doc(text).root().child("m").and_then(|m| m.first_child());
+        let chunk = merge.expect("the merge key").chunk_span();
+        assert_eq!(&text[chunk], "<<: *x, # a");
+    }
+
     /// A key added on a line of its own leaves the comment of the entry before it
     /// on that entry's line. One added to a line the entries share goes in before
     /// the comment, which would swallow it.
@@ -2635,7 +2679,7 @@ x: 1
             ("b: *x\n", "b: *x\nc: 6\n"),
             ("<<: *y\n", "<<: *y\nc: 6\n"),
             ("b: |\n  t\n\n", "b: |\n  t\nc: 6\n\n"),
-            ("b: |+\n  t\n\n # n\n", "b: |+\n  t\n\nc: 6\n # n\n"),
+            ("b: |+\n  t\n\n # n\n", "b: |+\n  t\n\n # n\nc: 6\n"),
             ("b: |+ # n\n\n", "b: |+ # n\n\nc: 6\n"),
             (
                 "b:\n  - |+\n    t\n\n  # n\n\n",

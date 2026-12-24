@@ -228,19 +228,12 @@ fn value_lead(node: &NodeRef) -> Option<&'static str> {
 /// That is the column of the mapping around the key, since an anchor or a `?`
 /// can stand before the key itself.
 fn in_key_column(node: &NodeRef) -> bool {
+    let column = |node: &NodeRef| node.doc().column_at(node.span().start);
     node.kind() == Kind::List
         && node.open_bracket().is_none()
         && node.parent().is_some_and(|mapping| {
-            mapping.kind() == Kind::Record && line_before(node).len() == line_before(&mapping).len()
+            mapping.kind() == Kind::Record && column(node) == column(&mapping)
         })
-}
-
-/// The text before `node` on its line, without a byte order mark, which can open
-/// the first line and takes no column.
-fn line_before(node: &NodeRef) -> &str {
-    let before = &node.doc().text()[..node.span().start];
-    let line = before.rsplit(['\n', '\r']).next().unwrap_or(before);
-    line.trim_start_matches('\u{feff}')
 }
 
 /// The edits that add `entries`, each a key and its value's text, to the end
@@ -272,21 +265,21 @@ fn line_before(node: &NodeRef) -> &str {
 /// about that value alone, so no new entry copies it. A second anchor of one
 /// name would also change what each later alias of it reads.
 ///
-/// A comment after the last entry stays on that entry's line. When the last
-/// entry ends in a comma, so does each new entry. Else a comma goes after the
-/// last entry's value and between the new entries. In YAML a blank stands before
-/// the first of them where that value is missing or a tag alone.
+/// The comments about the last entry stay with it, the one on its line and the
+/// lines below that it goes on over. When the last entry ends in a comma, so does
+/// each new entry. Else a comma goes after the last entry's value and between the
+/// new entries. In YAML a blank stands before the first of them where that value
+/// is missing or a tag alone.
 ///
 /// A record with no entries takes the new ones as `"key": value` joined by
 /// `, `, in place of anything between its brackets, a comment included.
 ///
 /// A YAML mapping in block style has no brackets, so each new entry takes a line
 /// of its own there, as `key: value` in the column of the mapping's first key.
-/// The new lines go in below the line on which the last entry ends, which keeps
-/// the comment on it. A nested block at the end of that entry keeps the comment
-/// lines inside it too, and those of the mapping itself end up below the new
-/// lines. The empty lines under a block scalar such as `|+` are a part of its
-/// text, so the new lines go in below them.
+/// The new lines go in below the last entry and the comments about it, and the
+/// comments of the mapping itself end up below the new lines. The empty lines
+/// under a block scalar such as `|+` are a part of its text, so the new lines go
+/// in below them.
 ///
 /// The edits are in text order and do not overlap, and no entries give no
 /// edits.
@@ -299,6 +292,9 @@ fn line_before(node: &NodeRef) -> &str {
 /// ends the file with no line break takes no line below it, since that would add
 /// a line break to its text. Under `|-` or `>-` a text ends in none, so a new
 /// line can follow.
+///
+/// See also:
+/// - [`NodeRef::trailing_trivia`] for the comments that are about an entry.
 pub fn insert_keys(
     record: &NodeRef,
     entries: &[(String, String)],
@@ -383,12 +379,12 @@ fn insert_lines(
     entries: &[(String, String)],
 ) -> Result<Vec<TextEdit>, &'static str> {
     let text = record.doc().text();
-    let before = line_before(record);
+    let before = record.doc().line_before(record.span().start);
     if before.contains('\t') {
         return Err(NO_PLACE);
     }
 
-    let at = line_end_below(last)?;
+    let at = line_end_below(last)?.max(last.trailing_trivia().end);
     let line_break = [&text[at..], text]
         .into_iter()
         .find_map(first_break)
@@ -763,12 +759,18 @@ fn plain(entries: &[(String, String)], format: Format, neighbor: &str) -> String
 /// which `lead` is the blank space before.
 ///
 /// Entries on lines of their own go in at the end of `last`'s line, past any
-/// comment there, so the comment stays with `last`. Entries that share its
-/// line go in right after it, since a `//` or a `#` comment would swallow them.
+/// comment there and the lines below that it goes on over, so the comment stays
+/// with `last`. Entries that share its line go in right after it, since a `//` or
+/// a `#` comment would swallow them.
 fn insertion_point(last: &NodeRef, lead: &str) -> usize {
     let after = last.entry_span().end;
     if !lead.contains('\n') {
         return after;
+    }
+
+    let comments = last.trailing_trivia();
+    if comments != last.line_comments() {
+        return comments.end;
     }
     line_end(last.doc(), after).unwrap_or(after)
 }
@@ -874,7 +876,7 @@ fn aligned<'a>(blank: &'a str, key: &str, spelled: &str) -> Cow<'a, str> {
 /// so the comment keeps its column.
 fn drop_comma(entry: &NodeRef) -> Option<TextEdit> {
     let comma = entry.separator()?;
-    let text = match entry.trailing_trivia().is_empty() {
+    let text = match entry.line_comments().is_empty() {
         true => String::new(),
         false => " ".to_string(),
     };
@@ -1007,7 +1009,7 @@ fn piece(
 /// value and a comment on its line, so the comment keeps its column.
 fn add_comma(text: &str, entry: &NodeRef) -> TextEdit {
     let end = entry.span().end;
-    let spaces = text[entry.trailing_trivia()]
+    let spaces = text[entry.line_comments()]
         .bytes()
         .take_while(|&byte| byte == b' ')
         .count();
@@ -1251,6 +1253,34 @@ mod tests {
         assert_eq!(
             breaks.map(|end| inserted(&format!("{{\n  a: 1 // one{end}}}\n"), &[("b", "2")])),
             breaks.map(|end| format!("{{\n  a: 1, // one\n  b: 2{end}}}\n"))
+        );
+    }
+
+    /// A comment that goes on over the lines below its entry stays with that entry
+    /// when a key goes in after it, when the entry goes, and when it moves.
+    #[test]
+    fn a_comment_over_two_lines_stays_with_its_entry() {
+        let text = "{\n  \"b\": 1, // b\n          // on\n  // end\n}";
+        let pair = "{\n  \"b\": 1, // b\n          // on\n  \"a\": 2\n}";
+        assert_eq!(
+            [
+                inserted(text, &[("c", "3")]),
+                deleted(pair, |root| root.child("b")),
+                keys_sorted(pair),
+                keys_sorted("{\n  \"b\": 1,\n    // b\n  \"a\": 2  \n    // a\n}"),
+            ],
+            [
+                "{\n  \"b\": 1, // b\n          // on\n  \"c\": 3,\n  // end\n}",
+                "{\n  \"a\": 2\n}",
+                "{\n  \"a\": 2,\n  \"b\": 1  // b\n          // on\n}",
+                "{\n  \"a\": 2,  \n    // a\n  \"b\": 1\n    // b\n}",
+            ]
+        );
+
+        let breaks = ["\n", "\r", "\u{2028}", "\u{2029}"];
+        assert_eq!(
+            breaks.map(|end| inserted(&format!("{{\n  a: 1{end}    // on{end}}}"), &[("b", "2")])),
+            breaks.map(|end| format!("{{\n  a: 1,{end}    // on\n  b: 2{end}}}"))
         );
     }
 

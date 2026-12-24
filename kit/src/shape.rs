@@ -1551,10 +1551,10 @@ fn push_part(text: &mut String, spans: &mut Vec<ValueSpan>, part: &str, ink: Ink
 /// reads them for a row that never opens.
 fn line_comment(value: &Value) -> Option<String> {
     let node = value.origin().filter(|node| !node.aliased())?;
-    let trivia = node.doc().text().get(node.trailing_trivia())?;
+    let comments = node.doc().text().get(node.line_comments())?;
 
     let mut comment = String::new();
-    for line in trivia
+    for line in comments
         .lines()
         .map(str::trim)
         .filter(|line| !line.is_empty())
@@ -3025,11 +3025,11 @@ mod tests {
     }
 
     /// A JSONC field and a list's element read the `//` comment that ends
-    /// their line. An open list and its last element, whose line ends in its
-    /// closer, read none.
+    /// their line, without the lines that it goes on over. An open list and its
+    /// last element, whose line ends in its closer, read none.
     #[test]
     fn a_jsonc_line_comment_reads_on_its_leaf_row() {
-        let text = "{\"a\": 1, // one\n \"b\": [2, // two\n 3]}";
+        let text = "{\"a\": 1, // one\n    // more\n \"b\": [2, // two\n 3]}";
         let rows = scan(json::read(
             "settings.jsonc",
             Arc::from(text),

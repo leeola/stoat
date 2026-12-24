@@ -104,6 +104,14 @@ pub enum Dialect {
 }
 
 impl Dialect {
+    /// The characters that end a line, each of which ends a `//` comment.
+    pub(super) fn line_breaks(self) -> &'static [char] {
+        match self {
+            Dialect::Json5 => JSON5_BREAKS,
+            _ => &['\n'],
+        }
+    }
+
     /// Whether the dialect takes the construct that a problem of `kind`
     /// stands for, so the reader records no such problem.
     fn allows(self, kind: ProblemKind) -> bool {
@@ -1227,7 +1235,7 @@ impl<'a> Reader<'a> {
                 (Some(b'/'), Some(b'/')) => {
                     let start = self.at;
                     let rest = &self.text[start..self.end];
-                    self.at += rest.find(self.comment_ends()).unwrap_or(rest.len());
+                    self.at += rest.find(self.dialect.line_breaks()).unwrap_or(rest.len());
                     self.comment(start..self.at);
                 },
                 (Some(b'/'), Some(b'*')) => self.block_comment(),
@@ -1240,14 +1248,6 @@ impl<'a> Reader<'a> {
                     self.at += blank.len_utf8();
                 },
             }
-        }
-    }
-
-    /// The characters that end a `//` comment.
-    fn comment_ends(&self) -> &'static [char] {
-        match self.dialect {
-            Dialect::Json5 => JSON5_BREAKS,
-            _ => &['\n'],
         }
     }
 
@@ -1984,8 +1984,8 @@ mod tests {
 
     /// A comment above an entry and the comments after it on its line belong
     /// to the entry's chunk, and the blank space before an entry to its
-    /// leading trivia. A comment on the line after an entry belongs to the
-    /// entry below it.
+    /// leading trivia. A comment on the line after an entry, in the entry's
+    /// column, belongs to the entry below it.
     #[test]
     fn a_comment_travels_with_the_entry_on_its_line() {
         let settings = read_as(SETTINGS_JSONC, Dialect::Jsonc);
@@ -2034,6 +2034,55 @@ mod tests {
                     ["\n  ", "\"c\": 3", ""],
                 ],
             ),
+        );
+    }
+
+    /// A comment beside an entry goes on over the lines below it that stand deeper
+    /// than the entries, and a line ends as the dialect ends one. The deeper column
+    /// counts where two entries differ in theirs. A comment that stands no deeper is
+    /// about the next entry.
+    #[test]
+    fn a_comment_goes_on_over_the_deeper_lines_below_it() {
+        let entries = |(dialect, text): (Dialect, &str)| -> Vec<String> {
+            read_as(text, dialect)
+                .root()
+                .children()
+                .iter()
+                .map(|entry| text[entry.chunk_span()].to_string())
+                .collect()
+        };
+
+        assert_eq!(
+            [
+                (
+                    Dialect::Jsonc,
+                    "{\n  \"a\": 1, // a\n    // on\n  // b\n  \"b\": 2\n    // end\n}"
+                ),
+                (Dialect::Jsonc, "{\"a\": 1, // a\n   // b\n   \"b\": 2}"),
+                (Dialect::Jsonc, "[\n    1, // a\n   // b\n  2\n]"),
+                (Dialect::Jsonc, "[\n  1, /* a\n    */ /* b */\n  2\n]"),
+                (Dialect::Jsonc, "[\n  1,\n    /* a */ /* on */\n  2\n]"),
+                (
+                    Dialect::Jsonc,
+                    "[\"\u{e9}\u{e9}\", 1, // b\n        // on\n]"
+                ),
+                (
+                    Dialect::Json5,
+                    "[\n  1, // a\u{2028}   // on\u{2029}   // on\r  // b\n  2\n]"
+                ),
+                (Dialect::Ndjson, "1 // a\n   // on\n  // b\n  2\n"),
+            ]
+            .map(entries),
+            [
+                ["\"a\": 1, // a\n    // on", "// b\n  \"b\": 2\n    // end"],
+                ["\"a\": 1, // a", "// b\n   \"b\": 2"],
+                ["1, // a", "// b\n  2"],
+                ["1, /* a\n    */", "/* b */\n  2"],
+                ["1,\n    /* a */ /* on */", "2"],
+                ["\"\u{e9}\u{e9}\",", "1, // b\n        // on"],
+                ["1, // a\u{2028}   // on\u{2029}   // on", "// b\n  2"],
+                ["1 // a\n   // on", "// b\n  2"],
+            ],
         );
     }
 
