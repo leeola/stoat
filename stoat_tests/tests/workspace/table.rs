@@ -2905,6 +2905,43 @@ fn a_query_edit_shows_one_page_again() {
     assert_eq!((held, hosted_table(&h, editor).pages), (2, 1));
 }
 
+/// The rows of a streamed run map to no line of the text until the document of
+/// the edited text lands. The shape of the run before stays until then, and the
+/// pages a reader asked for hold.
+#[test]
+fn a_large_text_keeps_its_shape_until_the_document_of_an_edit_lands() {
+    let (mut h, editor, buffer) =
+        hosted_over("many.json", &numbered_records(450), "filter n >= 100");
+    h.stoat.table_stream_bytes = 0;
+    h.advance_clock(table::TABLE_RUN_DEBOUNCE);
+    {
+        let ws = h.stoat.active_workspace_mut();
+        let id = table::hosted(ws, editor).expect("a hosted table");
+        ws.tables[id].pages = 2;
+    }
+    h.settle();
+    let shown = |h: &mut TestHarness| {
+        let rows = hosted_table(h, editor).result.rows.len();
+        (rows, pages_shown(h, editor))
+    };
+
+    let before = shown(&mut h);
+    h.hold_blocking();
+    replace_first(&h, buffer, "\"n\": 100}", "\"n\": 99}");
+    h.settle();
+    h.advance_clock(table::TABLE_RUN_DEBOUNCE);
+    h.run_held_blocking();
+    h.run_until_parked();
+    table::pump_tables(&mut h.stoat);
+    let streamed = shown(&mut h);
+    h.settle();
+
+    assert_eq!(
+        [before, streamed, shown(&mut h)],
+        [(350, (2, 352)), (349, (2, 352)), (349, (2, 351))],
+    );
+}
+
 /// A refused run over edited text keeps the shape of the run before, whose
 /// ranges follow the edit.
 #[test]

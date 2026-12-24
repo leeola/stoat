@@ -2082,6 +2082,11 @@ pub struct Stoat {
     /// Tests install `None`, or a clock of their own, so what a run sends never
     /// depends on the real time.
     pub table_clock: Option<fn() -> std::time::Duration>,
+    /// The text size in bytes past which a table's run reads its file as a
+    /// stream, so rows come while it reads, rather than whole before it starts.
+    ///
+    /// Tests set a small one, so a text of a few bytes streams.
+    pub table_stream_bytes: usize,
     /// Environment-variable lookups go through this trait so tests can
     /// install [`crate::host::FakeEnv`] without leaking real env state.
     pub env_host: Arc<dyn EnvHost>,
@@ -3075,6 +3080,7 @@ impl Stoat {
             git_host: Arc::new(LocalGit::new()),
             duck_host: Arc::new(LocalDuck::new()),
             table_clock: Some(table::monotonic),
+            table_stream_bytes: table::STREAM_BYTES,
             env_host,
             home,
             lsp_registry: crate::lsp::registry::LspRegistry::new(),

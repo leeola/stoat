@@ -38,6 +38,24 @@ fn open(h: &mut TestHarness, name: &str, text: &str) -> BufferId {
         .expect("a buffer")
 }
 
+/// Shows `text` as the table of `a.json`, whose first run is to run `query` and
+/// takes a text of any size for a large one, and answers the file's buffer.
+///
+/// The parse of the file and the run of the table wait in the pool.
+fn open_large_table(h: &mut TestHarness, text: &str, query: &str) -> BufferId {
+    h.stoat.table_stream_bytes = 0;
+    h.hold_blocking();
+    let buffer = open(h, "a.json", text);
+    action_handlers::dispatch(&mut h.stoat, &TableView);
+    let held = {
+        let ws = h.stoat.active_workspace();
+        ws.focused_table().expect("a table").query_buffer
+    };
+    set_text(h, held, query);
+    h.settle();
+    buffer
+}
+
 /// The buffer version the store's document of `buffer` was parsed from.
 fn parsed(h: &TestHarness, buffer: BufferId) -> Option<u64> {
     h.stoat
@@ -140,6 +158,89 @@ fn a_table_opened_before_the_first_parse_lands_waits_for_it() {
         (waiting, rows_from_store(&h, buffer)),
         ((false, 0), vec![true]),
     );
+}
+
+/// The run loop makes one pass for each wake, and either the parse or the run
+/// can end last. The pass that takes in the second of the two moves the rows
+/// onto the parsed document and asks for a frame, since no other pass follows.
+#[test]
+fn a_large_table_streams_beside_the_first_parse_and_adopts_its_document() {
+    let found = [true, false].map(|run_first| {
+        let mut h = TestHarness::with_size(120, 30);
+        let buffer = open_large_table(&mut h, ORDERS, "");
+        h.run_held_blocking();
+        h.run_until_parked();
+
+        [!run_first, true, true].map(|parse_lands| {
+            if parse_lands {
+                structured::pump(&mut h.stoat);
+            }
+            let moved = table::pump_tables(&mut h.stoat);
+            let read = parsed(&h, buffer) == Some(version(&h, buffer));
+            (moved, read, rows_from_store(&h, buffer))
+        })
+    });
+
+    assert_eq!(
+        found,
+        [
+            [
+                (true, false, vec![false]),
+                (true, true, vec![true]),
+                (false, true, vec![true]),
+            ],
+            [
+                (true, true, vec![true]),
+                (false, true, vec![true]),
+                (false, true, vec![true]),
+            ],
+        ],
+    );
+}
+
+/// A text whose root is no array has no stream, and a path from `$` or a `set`
+/// reads the whole document. The job of such a run would read the text whole
+/// beside the store.
+#[test]
+fn a_large_table_waits_for_the_parse_that_its_run_reads_whole() {
+    let found = [
+        (ORDERS, "filter a > 0"),
+        ("{\"a\":[1]}", ""),
+        (ORDERS, "filter a == $[0].a"),
+        (ORDERS, "set {a = 2}"),
+    ]
+    .map(|(text, query)| {
+        let mut h = TestHarness::with_size(120, 30);
+        open_large_table(&mut h, text, query);
+        let ws = h.stoat.active_workspace();
+        ws.focused_table().expect("a table").result.running
+    });
+
+    assert_eq!(found, [true, false, false, false]);
+}
+
+/// A stream reads its text a chunk of records at a time, so a `take` can end
+/// one ahead of a fault. Only the store's parse finds the fault then, and the
+/// table draws it in place of the rows.
+#[test]
+fn a_guess_in_the_stores_document_refuses_the_streamed_run() {
+    let mut h = TestHarness::with_size(120, 30);
+    let unclosed = format!("[{}", ["{\"a\":1}"; 300].join(",\n"));
+    open_large_table(&mut h, &unclosed, "take 1");
+    let rows = |h: &TestHarness| {
+        let ws = h.stoat.active_workspace();
+        ws.focused_table().expect("a table").result.rows.len()
+    };
+
+    h.run_held_blocking();
+    h.run_until_parked();
+    table::pump_tables(&mut h.stoat);
+    let streamed = rows(&h);
+    h.settle();
+
+    let refusal = "a.json: line 300, column 8: missing ] for the array on line 1";
+    let drawn = h.snapshot().content.contains(refusal);
+    assert_eq!((streamed, rows(&h), drawn), (1, 0, true));
 }
 
 /// An edit during a parse arms the next one once the parse lands, and a table

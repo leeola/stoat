@@ -107,6 +107,7 @@ impl Workspace {
                 format: source_format(path).expect("a data file"),
                 doc: None,
                 streams,
+                stored: false,
             },
             None => JobInput::Database {
                 path: database.clone(),

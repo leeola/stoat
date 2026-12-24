@@ -55,7 +55,6 @@ use std::{
     ops::Range,
     path::{Path, PathBuf},
     rc::Rc,
-    slice,
     sync::{
         Arc, OnceLock,
         atomic::{AtomicBool, Ordering},
@@ -83,7 +82,7 @@ use stoat_kit::{
         stream::{StreamFormat, StreamRelation},
     },
     span::Span,
-    syntax::parser,
+    syntax::{ast::StepKind, parser},
     value::{Kind, Value},
 };
 use stoat_language::Language;
@@ -184,12 +183,11 @@ pub const JOIN_ROWS: u16 = 3;
 /// filter takes hold a moment after the last key rather than once per key.
 pub const TABLE_RUN_DEBOUNCE: Duration = Duration::from_millis(150);
 
-/// The text size in bytes past which a table's run reads its file as a stream,
-/// so rows come while it reads, rather than whole before it starts.
+/// The [`Stoat::table_stream_bytes`] that the program runs with.
 ///
 /// A streamed run needs a whole read after it, so a smaller text would be read
 /// twice and gain nothing that a reader sees.
-const STREAM_BYTES: usize = 50_000_000;
+pub(crate) const STREAM_BYTES: usize = 50_000_000;
 
 /// The records a table's tree walks, past which its last row counts the rest.
 ///
@@ -1667,7 +1665,7 @@ pub struct TableState {
     /// shows, with the pages it shows, or `None` while the text shows whole.
     shaped: Option<(u64, u64, u32)>,
     /// The text the last run streamed, until the table adopts a whole document
-    /// of it.
+    /// of it or refuses it.
     ///
     /// The run's rows hold nodes of chunks of the text for as long. The table has
     /// no document that holds those nodes, so no row maps to a place in the file.
@@ -2380,10 +2378,31 @@ impl TableState {
     /// is refused, so [`Self::refusal`] answers it.
     ///
     /// The diagnostic marks the query in `query`, the query's buffer, while
-    /// that buffer holds the text the run read. The run's rows and facts stay.
+    /// that buffer holds the text the run read. The run's rows and facts stay,
+    /// but for the rows of a stream whose source `diagnostic` refuses.
     pub fn refuse(&mut self, query: Option<&SharedBuffer>, diagnostic: Diagnostic) {
-        self.publish_current(query, slice::from_ref(&diagnostic));
-        self.result.diagnostics = vec![diagnostic];
+        self.refuse_all(query, vec![diagnostic]);
+    }
+
+    /// Refuse the table's last run with `diagnostics`, as [`Self::refuse`] does
+    /// with one.
+    ///
+    /// A refusal that has none of the [`run_marks`] concerns the source, and the
+    /// table shows it only in place of rows. A stream can send rows ahead of the
+    /// fault in its source, so they go, and the next run-loop turn returns the
+    /// pages they held to the kernel.
+    fn refuse_all(&mut self, query: Option<&SharedBuffer>, diagnostics: Vec<Diagnostic>) {
+        self.publish_current(query, &diagnostics);
+
+        let marks_query = run_marks(&diagnostics).next().is_some();
+        if !marks_query && self.streamed.take().is_some() {
+            self.result = TableResult::default();
+            self.clamp_cursor();
+            self.refresh_tree();
+            alloc_trim::request();
+        }
+
+        self.result.diagnostics = diagnostics;
         self.result.running = false;
     }
 
@@ -2988,8 +3007,12 @@ impl TableState {
     /// reader had to guess what the text means. The run waits while that
     /// parse is out or waits for the text to hold still.
     ///
-    /// A text over [`STREAM_BYTES`] that the table holds no document of runs as
-    /// a stream, and its document follows the run.
+    /// A text over [`Stoat::table_stream_bytes`] that the table holds no document
+    /// of runs as a stream, and its document follows the run. Where such a text
+    /// [`splits`], the run does not wait for the store's parse, and
+    /// [`Self::adopt_stored`] takes the store's document once both have ended. A
+    /// query that [`may_need_whole`] waits all the same, since its job would read
+    /// the text whole beside the store.
     fn refresh(
         &mut self,
         source: Option<&SharedBuffer>,
@@ -3001,14 +3024,11 @@ impl TableState {
             redraw,
             structured,
             clock,
+            stream_bytes,
             ..
         } = context;
-        let source_version = source.map_or(0, |source| {
-            source.read().expect("buffer poisoned").version()
-        });
-        let query_version =
-            query.map_or(0, |query| query.read().expect("buffer poisoned").version());
-        let versions = (source_version, query_version);
+        let versions = versions_of(source, query);
+        let (source_version, _) = versions;
         if self.ran == Some(versions) {
             return false;
         }
@@ -3026,7 +3046,18 @@ impl TableState {
             TableSource::File { buffer, .. } => structured.shared(*buffer, source_version),
             TableSource::Database { .. } => SharedDoc::Absent,
         };
-        if matches!(shared, SharedDoc::Parsing) {
+        let stored = matches!(shared, SharedDoc::Parsing);
+        let large = match (&self.source, source) {
+            (TableSource::File { format, .. }, Some(source)) => {
+                let source = source.read().expect("buffer poisoned");
+                source.rope().len() > *stream_bytes && splits(*format, source.rope())
+            },
+            _ => false,
+        };
+        let query = query.map_or_else(String::new, |query| {
+            query.read().expect("buffer poisoned").rope().to_string()
+        });
+        if stored && (!large || may_need_whole(&query)) {
             return false;
         }
         if self.ran.is_some() && self.debounce.poll(redraw).is_none() {
@@ -3050,7 +3081,8 @@ impl TableState {
                     .filter(|(read, _)| *read == source_version)
                     .map(|(_, doc)| Arc::clone(doc));
                 JobInput::File {
-                    streams: doc.is_none() && rope.len() > STREAM_BYTES,
+                    streams: doc.is_none() && rope.len() > *stream_bytes,
+                    stored,
                     rope,
                     name: self.name.clone(),
                     format: *format,
@@ -3063,9 +3095,6 @@ impl TableState {
                 relation: relation.clone(),
             },
         };
-        let query = query.map_or_else(String::new, |query| {
-            query.read().expect("buffer poisoned").rope().to_string()
-        });
 
         let job = Job {
             input,
@@ -3152,11 +3181,7 @@ impl TableState {
                     false => FrameKind::Query,
                 };
             },
-            TableMsg::Refused(diagnostics) => {
-                self.publish_current(query, &diagnostics);
-                self.result.diagnostics = diagnostics;
-                self.result.running = false;
-            },
+            TableMsg::Refused(diagnostics) => self.refuse_all(query, diagnostics),
             TableMsg::Header(columns) => {
                 self.clear_once();
                 self.set_columns(columns);
@@ -3229,6 +3254,71 @@ impl TableState {
         }
     }
 
+    /// Settle a streamed run on the document that the structured store read from
+    /// the same text, once both the run and the store's parse have ended,
+    /// answering whether it did.
+    ///
+    /// The rows move onto the document as [`Self::adopt`] moves them. A document
+    /// whose reader had to guess refuses the run instead, as a job's own whole
+    /// read does, since a `take` can end the stream ahead of the guess.
+    ///
+    /// The run loop makes one pass for each wake, and either end can come last.
+    /// The pump calls this after [`Self::drain`], so the pass that takes in the
+    /// end of a run finds a document that landed while the run was out.
+    fn adopt_stored(
+        &mut self,
+        source: Option<&SharedBuffer>,
+        query: Option<&SharedBuffer>,
+        structured: &StructuredDocs,
+    ) -> bool {
+        let TableSource::File { buffer, .. } = self.source else {
+            return false;
+        };
+        let versions = versions_of(source, query);
+        match self.stored_doc(structured.shared(buffer, versions.0), versions) {
+            Some(Ok(doc)) => self.adopt(doc),
+            Some(Err(guess)) => {
+                let message = format!("{}: {guess}", self.name);
+                self.refuse(
+                    query,
+                    Diagnostic::new(Code::Source, Span::new(0, 0), message),
+                );
+            },
+            None => return false,
+        }
+        true
+    }
+
+    /// The whole document of the text that the last run streamed, or the place
+    /// where its reader had to guess, as [`guess`] words it.
+    ///
+    /// `shared` is what the store holds of the source at the first of `versions`,
+    /// the versions of the source and the query that the table stands over.
+    ///
+    /// It is `None` until the run has ended in a `Done` and the store's parse has
+    /// landed. It is `None` too for a run of other versions, whose rows the next
+    /// run replaces, and after a refused run, which keeps the summary of the run
+    /// before.
+    fn stored_doc(
+        &self,
+        shared: SharedDoc,
+        versions: (u64, u64),
+    ) -> Option<Result<Arc<Doc>, String>> {
+        let result = &self.result;
+        let ended = !result.running && result.summary.is_some() && result.diagnostics.is_empty();
+        if self.streamed.is_none() || !ended || self.ran != Some(versions) {
+            return None;
+        }
+
+        let SharedDoc::Parsed(doc) = shared else {
+            return None;
+        };
+        Some(match guess(&doc) {
+            Some(guess) => Err(guess),
+            None => Ok(doc),
+        })
+    }
+
     /// Move the rows of a streamed run onto `doc`, the whole document of the
     /// text it streamed, so the cursor, cell edits, the counts and the text a
     /// query is hosted over read the file's nodes.
@@ -3257,7 +3347,6 @@ impl TableState {
             summary.total.get_or_insert(facts.total as u64);
         }
 
-        self.shaped = None;
         // A header holds the kind that the document's reader inferred for its
         // column, which can be a longer word than the kind of the kept cells.
         self.fit_widths();
@@ -3748,7 +3837,8 @@ enum TableMsg {
     /// version reuses.
     ///
     /// A run that reads the text whole sends it ahead of the plan, and one that
-    /// streams the text sends it after its end.
+    /// streams the text sends it after its end. A stream over a text that the
+    /// structured store is parsing sends none.
     Loaded(Arc<Doc>),
     /// The run reads its file as a stream over this text, sent ahead of the
     /// plan's message.
@@ -3806,8 +3896,11 @@ enum JobInput {
         format: SourceFormat,
         doc: Option<Arc<Doc>>,
         /// Whether the job reads the text as a stream, set for a text over
-        /// [`STREAM_BYTES`] that the job holds no document of.
+        /// [`Stoat::table_stream_bytes`] that the job holds no document of.
         streams: bool,
+        /// Whether the structured store is parsing the same text. Its parse
+        /// brings the whole document after a streamed run, so the job reads none.
+        stored: bool,
     },
     /// A relation of the database at `path`, read through the database once
     /// the run attaches it, or `None` for a database that held none.
@@ -3825,8 +3918,8 @@ impl Job {
     /// relation runs only a query that names its own source.
     ///
     /// A run that streams its file reads the document of the file once it has
-    /// ended. A query that needs the document, as [`needs_whole`] decides, reads
-    /// it first and streams nothing.
+    /// ended, unless the structured store brings it. A query that needs the
+    /// document, as [`needs_whole`] decides, reads it first and streams nothing.
     fn run(self, sink: &Sink) {
         if sink.cancelled() {
             return;
@@ -3839,6 +3932,7 @@ impl Job {
             clock,
         } = self;
         let yaml = sources.yaml.clone();
+        let stored = matches!(input, JobInput::File { stored: true, .. });
         let mut catalog = TableCatalog {
             implied: None,
             own: None,
@@ -3855,6 +3949,7 @@ impl Job {
                 format,
                 doc: None,
                 streams,
+                ..
             } => {
                 let text: Arc<str> = Arc::from(rope.to_string());
                 match streams.then(|| stream_format(format, &text)).flatten() {
@@ -3997,6 +4092,7 @@ impl Job {
 
         if let Some((name, text, format)) = streamed
             && done
+            && !stored
             && !sink.cancelled()
         {
             read_whole(&name, text, format, yaml.as_deref(), version, sink);
@@ -4115,6 +4211,8 @@ pub(crate) struct RunContext<'a> {
     structured: &'a StructuredDocs,
     /// [`Stoat::table_clock`].
     clock: Option<fn() -> Duration>,
+    /// [`Stoat::table_stream_bytes`].
+    stream_bytes: usize,
 }
 
 impl RunContext<'_> {
@@ -4809,6 +4907,7 @@ pub fn pump_tables(stoat: &mut Stoat) -> bool {
         fs_host,
         duck_host,
         table_clock,
+        table_stream_bytes,
         language_registry,
         ..
     } = stoat;
@@ -4858,6 +4957,7 @@ pub fn pump_tables(stoat: &mut Stoat) -> bool {
         yaml: data_yaml::grammar(language_registry),
         structured: &ws.structured,
         clock: *table_clock,
+        stream_bytes: *table_stream_bytes,
     };
     for table in ws
         .tables
@@ -4884,6 +4984,7 @@ pub fn pump_tables(stoat: &mut Stoat) -> bool {
                 table.refresh_tree();
             }
         }
+        moved |= table.adopt_stored(source.as_ref(), query.as_ref(), context.structured);
         if let Some(source) = &source {
             let version = source.read().expect("buffer poisoned").version();
             moved |= table.land_seek(version);
@@ -4891,6 +4992,16 @@ pub fn pump_tables(stoat: &mut Stoat) -> bool {
     }
     moved |= hosted::sync(ws, &settings.data_view_open);
     moved
+}
+
+/// The versions of a table's `source` and `query` buffers, 0 for one it lacks.
+fn versions_of(source: Option<&SharedBuffer>, query: Option<&SharedBuffer>) -> (u64, u64) {
+    let version = |buffer: Option<&SharedBuffer>| {
+        buffer.map_or(0, |buffer| {
+            buffer.read().expect("buffer poisoned").version()
+        })
+    };
+    (version(source), version(query))
 }
 
 /// Mark a table's query buffer clean once its edit closes.
@@ -5916,6 +6027,26 @@ fn stream_format(format: SourceFormat, text: &str) -> Option<StreamFormat> {
     })
 }
 
+/// Whether a stream over `rope`, a file of `format` that the structured store
+/// parses, gives rows ahead of the text's end, as one over an NDJSON text does
+/// line by line and one over a JSON text whose root is an array does element by
+/// element.
+///
+/// A RON or a YAML text has no stream. A JSON text with any other root is one
+/// chunk, so a stream over it would read the whole text beside the store. One
+/// that opens with a comment or a byte order mark answers `false` too, though
+/// its root may be an array.
+fn splits(format: SourceFormat, rope: &Rope) -> bool {
+    let blank = |c: &char| matches!(c, ' ' | '\t' | '\n' | '\r');
+    match format {
+        SourceFormat::Ndjson => true,
+        SourceFormat::Json | SourceFormat::Jsonc | SourceFormat::Json5 => {
+            rope.chars().find(|c| !blank(c)) == Some('[')
+        },
+        SourceFormat::Csv | SourceFormat::Tsv | SourceFormat::Ron | SourceFormat::Yaml => false,
+    }
+}
+
 /// Reads `text`, the table's own file `name`, as the document of the buffer's
 /// `version` and sends it to `sink`, or answers `None` when the job must stop.
 ///
@@ -5953,6 +6084,17 @@ fn read_whole(
 fn needs_whole(plan: &Plan) -> bool {
     let last = plan.steps.last().map(|step| &step.op);
     plan.reads_root || matches!(last, Some(Op::Set { .. }))
+}
+
+/// Whether [`needs_whole`] can hold for a plan of the text `query`, judged
+/// without planning it.
+///
+/// It answers `true` for some texts whose plan needs no document, such as one
+/// with a `$` inside a string.
+fn may_need_whole(query: &str) -> bool {
+    let parse = parser::parse(query);
+    let last = parse.node.steps.last().map(|step| &step.kind);
+    query.contains('$') || matches!(last, Some(StepKind::Set(_)))
 }
 
 /// The first place where the reader of `doc` had to guess what its text
@@ -6075,10 +6217,10 @@ mod tests {
         Sources, StripHit, TREE_RECORD_LIMIT, TableBox, TableCatalog, TableHit, TableLayout,
         TableMsg, TablePoint, TableSource, TableState, TableStatus, capabilities,
         catalog::{self, Catalog, JoinCount},
-        column_widths, count_text, frame_label, head_height, header_marks, publish, query_label,
-        read_doc, regions,
+        column_widths, count_text, frame_label, head_height, header_marks, may_need_whole, publish,
+        query_label, read_doc, regions,
         relation::RelationRef,
-        sink_hint, span_in, status, type_tag,
+        sink_hint, span_in, splits, status, type_tag,
     };
     use crate::{
         alloc_trim,
@@ -6089,6 +6231,7 @@ mod tests {
             Cancel, Database, DuckError, DuckHost, FakeFs, MemoryDuckHost, RelationInfo,
             duckdb::{ColumnInfo, RelationKind, types::DuckType},
         },
+        structured::SharedDoc,
         test_fixture::{render_job_list::M1, table::ORDERS_JSON},
     };
     use futures::FutureExt;
@@ -6108,7 +6251,10 @@ mod tests {
     use stoat_kit::{
         chip::{self, Layout},
         diag::{Code, Diagnostic},
-        doc::Doc,
+        doc::{
+            Doc,
+            json::{self, Dialect},
+        },
         edit::TextEdit,
         plan::{IntoMode, TableName},
         run::{Event, Note, NoteKind as RunNoteKind, PendingInto, Pushed, Summary},
@@ -6164,6 +6310,7 @@ mod tests {
                 format,
                 doc: None,
                 streams: false,
+                stored: false,
             },
             query: query.to_string(),
             sources: sources(),
@@ -6177,6 +6324,15 @@ mod tests {
         let mut job = job(text, format, query);
         if let JobInput::File { streams, .. } = &mut job.input {
             *streams = true;
+        }
+        job
+    }
+
+    /// [`streamed_job`] over a text that the structured store is parsing.
+    fn stored_job(text: &str, format: SourceFormat, query: &str) -> Job {
+        let mut job = streamed_job(text, format, query);
+        if let JobInput::File { stored, .. } = &mut job.input {
+            *stored = true;
         }
         job
     }
@@ -6804,6 +6960,7 @@ mod tests {
                 format: SourceFormat::Csv,
                 doc: Some(csv(SALES)),
                 streams: false,
+                stored: false,
             },
             ..job("", SourceFormat::Csv, "")
         };
@@ -6863,14 +7020,153 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_text_splits_by_its_lines_or_by_a_root_arrays_elements() {
+        let found = [
+            (SourceFormat::Ndjson, "{}\n"),
+            (SourceFormat::Json, " \n[1]"),
+            (SourceFormat::Json, "{\"a\": [1]}"),
+            (SourceFormat::Jsonc, "// c\n[1]"),
+            (SourceFormat::Yaml, "- 1\n"),
+        ]
+        .map(|(format, text)| splits(format, &Rope::from(text)));
+
+        assert_eq!(found, [true, true, false, false, false]);
+    }
+
+    #[test]
+    fn a_stored_stream_leaves_the_whole_read_to_the_store() {
+        assert_eq!(
+            sent(stored_job(SALES, SourceFormat::Csv, ""), false),
+            ["streamed", "planned raw", "rows 2", "done 2"],
+        );
+    }
+
+    /// A job beside the store's parse would hold a second document of the text
+    /// where it reads the text whole. A `$` inside a string waits for nothing.
+    #[test]
+    fn a_query_waits_for_the_store_where_its_job_reads_the_text_whole() {
+        let found = [
+            "",
+            "filter qty > 6",
+            "select {first = $[0].qty, qty}",
+            "derive {unit = \"$\"}",
+            "set many:true {qty = 1}",
+            "take 1 | set {qty = 1}",
+        ]
+        .map(|query| {
+            let messages = sent(stored_job(SALES, SourceFormat::Csv, query), false);
+            (
+                may_need_whole(query),
+                messages.contains(&"loaded 2".to_string()),
+            )
+        });
+
+        assert_eq!(
+            found,
+            [
+                (false, false),
+                (false, false),
+                (true, true),
+                (true, false),
+                (true, true),
+                (true, true),
+            ],
+        );
+    }
+
+    /// The table that still runs holds the summary of the run before, as a run
+    /// that has sent no row leaves it. The last table streamed nothing.
+    #[test]
+    fn a_streamed_table_adopts_the_stores_document_once_its_run_ends() {
+        let parsed = || SharedDoc::Parsed(csv(SALES));
+        let guessed = json::read("t.json", Arc::from("[1, 2"), Dialect::Json);
+        let (mut table, tx) = fed();
+        table.streamed = Some(Arc::from(SALES));
+        feed(&mut table, &tx, [done()]);
+        let (mut running, _running_tx) = fed();
+        running.streamed = Some(Arc::from(SALES));
+        running.result.summary = table.result.summary.clone();
+
+        let answer = |table: &TableState, shared, versions| {
+            table
+                .stored_doc(shared, versions)
+                .map(|found| found.is_ok())
+        };
+        let mut found = vec![
+            answer(&table, parsed(), (7, 0)),
+            answer(&table, parsed(), (8, 0)),
+            answer(&table, SharedDoc::Parsing, (7, 0)),
+            answer(&table, SharedDoc::Parsed(guessed), (7, 0)),
+        ];
+        table.refuse(
+            None,
+            Diagnostic::new(Code::Type, Span::new(0, 0), "a text and a number"),
+        );
+        found.push(answer(&table, parsed(), (7, 0)));
+        found.push(answer(&running, parsed(), (7, 0)));
+        table.result.diagnostics.clear();
+        table.streamed = None;
+        found.push(answer(&table, parsed(), (7, 0)));
+
+        assert_eq!(
+            found,
+            [Some(true), None, None, Some(false), None, None, None]
+        );
+    }
+
+    /// The table shows why its source is refused only in place of rows. Any
+    /// other error marks the query, and a run that streamed nothing leaves the
+    /// rows of the run before, so both keep the rows.
+    #[test]
+    fn a_refused_source_takes_the_rows_of_its_stream() {
+        let found = |code| Diagnostic::new(code, Span::new(0, 0), "a reason");
+        let refused = |code| TableMsg::Refused(vec![found(code)]);
+        let failed = |code| TableMsg::Event(Event::Error(found(code)));
+        let left = |streamed: bool, message| {
+            let mut table = doc_table("sales.csv", SourceFormat::Csv, SALES);
+            table.cursor = (1, 1);
+            table.tree_cursor = 1;
+            table.streamed = streamed.then(|| Arc::from(SALES));
+            table.take_in(message, None);
+
+            let result = &table.result;
+            let counts = [
+                result.rows.len(),
+                table.tree.len(),
+                result.diagnostics.len(),
+            ];
+            let trims = alloc_trim::run_pending();
+            (counts, table.cursor, table.tree_cursor, trims)
+        };
+
+        assert_eq!(
+            [
+                left(true, refused(Code::Source)),
+                left(true, failed(Code::Source)),
+                left(true, failed(Code::Type)),
+                left(false, refused(Code::Source)),
+            ],
+            [
+                ([0, 0, 1], (0, 0), 0, true),
+                ([0, 0, 1], (0, 0), 0, true),
+                ([2, 6, 1], (1, 1), 1, false),
+                ([2, 6, 1], (1, 1), 1, false),
+            ],
+        );
+    }
+
     /// A query with no `from` and one that names the table's own file read one
     /// stream, so the rows of each map to the file. A read with an option is
     /// another document of the file.
+    ///
+    /// The shape of the text before an edit stands until the rows give another,
+    /// so the pages that a reader opened hold.
     #[test]
     fn a_streamed_runs_rows_move_onto_the_whole_document() {
         let text = "{\"n\": \"a\"}\n{\"n\": 2}\n{\"n\": 3}\n";
         let (mut table, tx) = fed_over(unloaded("t.ndjson", SourceFormat::Ndjson));
-        table.shaped = Some((7, 0, 1));
+        table.shaped = Some((6, 0, 2));
         let job = streamed_job(text, SourceFormat::Ndjson, "filter n > 1");
         feed(&mut table, &tx, received(job, false));
         assert_eq!(
@@ -6882,7 +7178,7 @@ mod tests {
                 table.shaped,
                 alloc_trim::pending(),
             ),
-            (vec![true; 3], true, Some(2), 4, None, true),
+            (vec![true; 3], true, Some(2), 4, Some((6, 0, 2)), true),
         );
 
         let named = |query| {
@@ -7039,6 +7335,7 @@ mod tests {
                 format: SourceFormat::Json,
                 doc,
                 streams: false,
+                stored: false,
             },
             version: 4,
             ..job("", SourceFormat::Json, "set {a = 2}")

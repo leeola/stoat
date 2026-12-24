@@ -397,6 +397,10 @@ fn clear(table: &mut TableState, editor: &mut EditorState) -> bool {
 /// shapes nothing. So a query typed after a clear leaves the text whole until
 /// a run of its own ends.
 ///
+/// The rows of a streamed run stand for no line until the table adopts the
+/// whole document of the text, so the shape from before the run stays until
+/// then.
+///
 /// A run that ends in a `set` over the text it read gives its preview in
 /// place of the shape, as [`preview`] lays it out, and its values draw as the
 /// values they become. Any other run leaves every value as the file holds it.
@@ -410,7 +414,10 @@ fn reshape(
     };
     let present = buffer.read().expect("buffer poisoned").version();
     let result = &table.result;
-    let ended = !result.running && result.summary.is_some() && result.diagnostics.is_empty();
+    let ended = !result.running
+        && result.summary.is_some()
+        && result.diagnostics.is_empty()
+        && table.streamed.is_none();
     let typed = |query| table.blanked.is_none_or(|blank| query > blank);
     let Some((source, query)) = table
         .ran
