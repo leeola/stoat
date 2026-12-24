@@ -3432,19 +3432,29 @@ x: 1
 
     /// A value that the file holds already writes nothing, whatever a copy of it
     /// would be spelled. An alias inside it reads an anchor that the same `set`
-    /// can change, so with one there only the value itself writes nothing.
+    /// can change, so with one there only the value itself writes nothing, or a
+    /// list of its own elements.
     #[test]
     fn a_set_of_the_value_there_writes_nothing() {
         let block = "a:\n  - b: 1\nc: # note\n    - b: &y 1\n";
         let aliased = "x: &x 1\nb: [*x, 2]\n";
+        let merged = "x: &x {l: [1,2]}\nm: {<<: *x}\n";
 
         assert_eq!(
             [
                 set_over(block, "set {a = a, c = a}"),
+                set_over(merged, "set {m.l = m.l ++ []}"),
                 set_over(aliased, "set {b = b}"),
+                set_over(aliased, "set {x = 5, b = b ++ []}"),
                 set_over(aliased, "set {x = 5, b = [1, 2]}"),
             ],
-            [block, aliased, "x: &x 5\nb: [1, 2]\n"],
+            [
+                block,
+                merged,
+                aliased,
+                "x: &x 5\nb: [*x, 2]\n",
+                "x: &x 5\nb: [1, 2]\n",
+            ],
         );
     }
 

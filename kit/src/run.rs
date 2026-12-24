@@ -2452,6 +2452,14 @@ mod tests {
         applied(ORDERS, &summary.write.expect("the set writes"))
     }
 
+    /// The text of each edit that the `set` ending `query` makes over the sources
+    /// `catalog` answers, in file order.
+    fn edit_texts(query: &str, catalog: &dyn Catalog) -> Vec<String> {
+        let (_, summary) = ran_in(query, catalog);
+        let edits = summary.write.expect("the set writes").text_edits();
+        edits.into_iter().map(|edit| edit.text).collect()
+    }
+
     /// The RON file `text` with the edits of the `set` that ends `query` applied.
     fn ron_applied(text: &str, query: &str) -> String {
         let (_, summary) = ran(query, ron::read("t.ron", Arc::from(text)));
@@ -5860,15 +5868,7 @@ mod tests {
     /// Every value reads the record as it was, so two fields swap.
     #[test]
     fn a_set_reads_each_record_before_the_change() {
-        let texts = |text: &str| -> Vec<String> {
-            let (_, summary) = ran(text, json_doc(ORDERS));
-            let write = summary.write.expect("the set writes");
-            write
-                .text_edits()
-                .into_iter()
-                .map(|edit| edit.text)
-                .collect()
-        };
+        let texts = |query: &str| edit_texts(query, &OneDoc(json_doc(ORDERS)));
 
         assert_eq!(
             texts("set many:true {total = order_id}"),
@@ -5943,14 +5943,65 @@ mod tests {
         let tagged =
             r#"[{"id": 1, "tags": ["gift", "rush", "gift"]}, {"id": 2, "tags": ["gift"]}]"#;
         let text = "filter id == 1\nset {tags = (remove tags \"gift\") ++ [\"wrapped\"]}";
-        let write = ran(text, json_doc(tagged)).1.write.expect("the set writes");
 
-        let edits: Vec<String> = write
-            .text_edits()
-            .into_iter()
-            .map(|edit| edit.text)
-            .collect();
-        assert_eq!(edits, [r#"["rush", "wrapped"]"#]);
+        assert_eq!(
+            edit_texts(text, &OneDoc(json_doc(tagged))),
+            [r#"["rush", "wrapped"]"#]
+        );
+    }
+
+    /// The text of a list spells the elements it holds, so a list of those same
+    /// elements, each in its place, writes nothing.
+    #[test]
+    fn a_set_leaves_a_list_it_does_not_change() {
+        let tagged = r#"[
+            {"tags": ["a","b"]},
+            {"tags": [
+                "a",
+                "b"
+            ]},
+            {"tags": ["a","gift"]},
+            {"tags": [ ]}
+        ]"#;
+        let texts = |list: &str| {
+            let query = format!("set many:true {{tags = {list}}}");
+            edit_texts(&query, &OneDoc(json_doc(tagged)))
+        };
+
+        assert_eq!(
+            [
+                texts("remove tags \"gift\""),
+                texts("keep tags (t -> t != \"gift\")"),
+                texts("map tags (t -> t)"),
+                texts("tags ++ []"),
+            ],
+            [vec![r#"["a"]"#], vec![r#"["a"]"#], vec![], vec![]],
+        );
+    }
+
+    /// A list is written when an element of it moved, came in, or is an equal one
+    /// from the same place of another file. So is an empty list in place of a value
+    /// that is no list.
+    #[test]
+    fn a_set_writes_a_list_that_it_changes() {
+        let docs = Docs(vec![
+            ("a", json_doc(r#"[{"k": 1, "l": [1,2], "m": {}}]"#)),
+            ("b", json_doc(r#"[{"k": 1, "l": [1.0,2], "m": {}}]"#)),
+        ]);
+        let texts = |field: &str| {
+            let query = format!("from a\njoin one:true b (==k)\nset {{{field}}}");
+            edit_texts(&query, &docs)
+        };
+
+        assert_eq!(
+            [
+                texts("a.l = [a.l[1], a.l[0]]"),
+                texts("a.l = a.l ++ [3]"),
+                texts("a.l = [b.l[0], a.l[1]]"),
+                texts("a.m = []"),
+            ],
+            [["[2, 1]"], ["[1, 2, 3]"], ["[1.0, 2]"], ["[]"]],
+        );
     }
 
     #[test]
@@ -5974,7 +6025,8 @@ mod tests {
     }
 
     /// A value whose text the reader had to repair is written even over
-    /// itself, which leaves the repaired text in the file.
+    /// itself, and so is a list of its own elements. Either leaves the repaired
+    /// text in the file.
     #[test]
     fn a_set_writes_a_repaired_value_over_its_fault() {
         let text = r#"[{"a": [1 2], "b": [1, 2]}]"#;
@@ -5985,8 +6037,8 @@ mod tests {
         let repaired = r#"[{"a": [1, 2], "b": [1, 2]}]"#;
 
         assert_eq!(
-            [written("set {a = a}"), written("set {a = b}")],
-            [repaired, repaired]
+            ["set {a = a}", "set {a = a ++ []}", "set {a = b}"].map(written),
+            [repaired; 3]
         );
     }
 
@@ -6575,6 +6627,12 @@ mod tests {
                 "filter order_id == 10241\nset {status = \"paid\", status = \"x\"}",
                 "$[0].status",
             ),
+            ("[{\"a\": [1,2]}]", "set {a = a ++ [], a = 1}", "$[0].a"),
+            (
+                "[{\"a\": {\"b\": [1,2]}}]",
+                "set {a.b = a.b ++ [], a = 1}",
+                "$[0].a.b",
+            ),
             (
                 ORDERS,
                 "filter order_id == 10241\nset {customer = 1, customer.tier = 2}",
@@ -6676,15 +6734,9 @@ mod tests {
     /// quote, a quote inside them doubles, and null writes an empty cell.
     #[test]
     fn a_cell_is_quoted_only_when_it_must_be() {
-        let written = |set: &str| -> Vec<String> {
-            let text = format!("filter order_id == 10244\n{set}");
-            let (_, summary) = ran(&text, csv_doc(SALES));
-            let write = summary.write.expect("the set writes");
-            write
-                .text_edits()
-                .into_iter()
-                .map(|edit| edit.text)
-                .collect()
+        let written = |set: &str| {
+            let query = format!("filter order_id == 10244\n{set}");
+            edit_texts(&query, &OneDoc(csv_doc(SALES)))
         };
 
         assert_eq!(

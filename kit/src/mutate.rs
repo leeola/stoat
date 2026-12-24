@@ -338,7 +338,9 @@ fn spell_like(value: &Value, like: &Like<'_>, format: Format, bracketed: bool) -
 /// Every value reads the row as it reached the step, before any write, so
 /// `set {a = b, b = a}` swaps the two. A missing value writes nothing, and so
 /// does one that the file holds already, which is one spelled as the text there
-/// or as a copy of the value there would be.
+/// or as a copy of the value there would be. A list of the very elements that the
+/// file's list holds, each in its place, writes nothing either. One that loses,
+/// gains, or moves an element is written on one line.
 ///
 /// `note` takes each reason for which a value came out null as the fields read a
 /// row, once per row however many values met it.
@@ -994,9 +996,10 @@ fn in_brackets(node: Option<NodeRef>) -> bool {
 /// with a line for each element, so the text that a copy of the target takes
 /// counts as well. It does not for a target the reader had to guess at, whose
 /// text the write repairs. Nor does it for one with an alias inside, whose
-/// anchor the same step can write, unless the value is the target itself.
+/// anchor the same step can write, unless the value is the target itself or a
+/// list of its very elements.
 fn stays(target: &NodeRef, value: &Value, text: &str, bracketed: bool) -> bool {
-    if text == target.text() {
+    if text == target.text() || leaves(value, target) {
         return true;
     }
 
@@ -1009,6 +1012,25 @@ fn stays(target: &NodeRef, value: &Value, text: &str, bracketed: bool) -> bool {
         .origin()
         .is_some_and(|node| node.id() == target.id() && Arc::ptr_eq(node.doc(), target.doc()));
     itself || !reads_alias(target)
+}
+
+/// Whether `value` is a list of every element that `target` holds, each in its
+/// place, so the text of `target` spells it as it stands.
+///
+/// The text of a target the reader had to guess at spells no value as it stands,
+/// so this is false for one.
+fn leaves(value: &Value, target: &NodeRef) -> bool {
+    let Value::List(elements) = value else {
+        return false;
+    };
+
+    target.kind() == Kind::List
+        && target.len() == Some(elements.len())
+        && !target.recovered()
+        && elements
+            .iter()
+            .zip(target.children())
+            .all(|(element, child)| element.origin() == Some(&child))
 }
 
 /// Whether one of `written`, the values a set gives a text, is `node` or holds
