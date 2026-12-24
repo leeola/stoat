@@ -243,6 +243,42 @@ pub(crate) fn kept<'a>(rows: &'a [Row], doc: &Arc<Doc>) -> Option<Vec<&'a NodeRe
     )
 }
 
+/// How many list items inside the records of `rows` hold a value that made a
+/// filter true, and the least and the greatest level a `**` reached such a value
+/// at.
+///
+/// An item counts once, however many of its values and of the rows found it, and
+/// only the innermost item counts where lists nest. A value that a filter read
+/// outside the row's record, as through `$`, counts for nothing.
+///
+/// Each finished run counts its rows through this on the run loop, so each value
+/// takes a single walk up to its record.
+pub(crate) fn matched(rows: &[Row]) -> (usize, Option<(u32, u32)>) {
+    let mut items = Vec::new();
+    let mut depths: Option<(u32, u32)> = None;
+    for row in rows {
+        let Some(record) = &row.origin else {
+            continue;
+        };
+        for hit in row.matches.iter().flat_map(|found| &found.hits) {
+            let Some(item) = item_around(record, &hit.node) else {
+                continue;
+            };
+            if item != *record {
+                items.push(item.id());
+            }
+            if let Some(level) = hit.depth {
+                let (least, most) = depths.unwrap_or((level, level));
+                depths = Some((least.min(level), most.max(level)));
+            }
+        }
+    }
+
+    items.sort_unstable();
+    items.dedup();
+    (items.len(), depths)
+}
+
 /// The records of `doc` that a `set`'s preview notes between two that `write`
 /// writes, each with the condition of `plan`'s filters it fails.
 ///
@@ -1208,7 +1244,7 @@ fn hit_note(record: &NodeRef, hit: &Hit, tested_paths: &[TestedPath]) -> Option<
         let path = test.map_or_else(|| aliases::below(node, record), |test| test.text.clone());
         return Some(format!("{path} \u{b7} @depth {depth}"));
     }
-    if !in_list(record, node) {
+    if item_around(record, node)? == *record {
         return None;
     }
 
@@ -1237,14 +1273,22 @@ fn spelled(node: &NodeRef) -> NodeRef {
     spelled
 }
 
-/// Whether `node`, a value of `record`, stands in a list inside the record.
-fn in_list(record: &NodeRef, node: &NodeRef) -> bool {
-    iter::successors(Some(node.clone()), NodeRef::parent)
-        .take_while(|node| node != record)
-        .any(|node| {
-            node.parent()
-                .is_some_and(|holder| holder.kind() == Kind::List)
-        })
+/// The list item inside `record` that is or holds `node`, the innermost where
+/// lists nest, or `record` itself for a value that keys alone reach.
+///
+/// Answers `None` for a node outside the record, such as a value that a filter
+/// read through `$`.
+fn item_around(record: &NodeRef, node: &NodeRef) -> Option<NodeRef> {
+    let mut item = None;
+    let mut at = node.clone();
+    while at != *record {
+        let holder = at.parent()?;
+        if item.is_none() && holder.kind() == Kind::List {
+            item = Some(at);
+        }
+        at = holder;
+    }
+    Some(item.unwrap_or(at))
 }
 
 /// Each value that made a shown record of `shape` match, with its record, once
@@ -1267,7 +1311,7 @@ fn hits<'a>(shape: &'a Shape, rows: &'a [Row]) -> Vec<(&'a NodeRef, &'a Hit)> {
             matches
                 .iter()
                 .flat_map(|found| &found.hits)
-                .filter(|hit| inside(record, &hit.node))
+                .filter(|hit| item_around(record, &hit.node).is_some())
                 .map(move |hit| (record, hit))
         })
         .collect();
@@ -1280,11 +1324,6 @@ fn hits<'a>(shape: &'a Shape, rows: &'a [Row]) -> Vec<(&'a NodeRef, &'a Hit)> {
     });
     hits.dedup_by_key(|(_, hit)| hit.node.id());
     hits
-}
-
-/// Whether `node` is `record` or stands inside it.
-fn inside(record: &NodeRef, node: &NodeRef) -> bool {
-    iter::successors(Some(node.clone()), NodeRef::parent).any(|node| node == *record)
 }
 
 /// The ground of the value of each of `hits`, over the value's bytes of `text`,
@@ -1303,8 +1342,8 @@ fn tested(hits: &[(&NodeRef, &Hit)], text: &Rope) -> Vec<(Range<usize>, NoteKind
 #[cfg(test)]
 mod tests {
     use super::{
-        Preview, Scoped, Shape, Whole, gaps, hit_note, hits, lines_of, marks, preview, shape,
-        unmet_reason,
+        Preview, Scoped, Shape, Whole, gaps, hit_note, hits, lines_of, marks, matched, preview,
+        shape, unmet_reason,
     };
     use crate::{
         buffer::{BufferId, TextBuffer},
@@ -1481,6 +1520,8 @@ mod tests {
             sorted: true,
             shown: shape.records.len(),
             total: doc.record_count(),
+            matched: 0,
+            depths: None,
             lone: false,
             sourced: true,
             scope,
@@ -2285,6 +2326,44 @@ mod tests {
         assert_eq!(
             [1, 200].map(|cap| page_hits(&doc, query, cap)),
             [last.to_vec(), [first, last].concat()]
+        );
+    }
+
+    /// A list item counts once, whichever of its values, of the filters and of the
+    /// rows found it, and where lists nest a value counts for the innermost item
+    /// around it. A value outside the row's record counts for nothing.
+    #[test]
+    fn each_list_item_that_a_filter_found_counts_once() {
+        let doc = read(
+            r#"[
+  {"n": 2, "items": [{"qty": 2, "min": 1, "tags": ["a", "b"]}, {"qty": 3, "min": 3, "tags": ["a"]}]},
+  {"n": 3, "items": [{"qty": 1, "min": 1, "tags": ["b"]}, {"qty": 4, "min": 1, "tags": ["a"]}], "qty": 4}
+]"#,
+        );
+        let counts = [
+            "filter n > 1",
+            "filter any items (i -> i.qty > i.min)",
+            "filter any items (i -> i.qty > 1) | filter any items (i -> i.min == 1)",
+            "filter has items[*].tags[*] \"a\" | filter has items[*].tags[*] \"b\"",
+            "at $[0].items | filter has tags \"a\"",
+            "filter n >= $[0].items[0].qty",
+            "filter has **.qty 4",
+            "filter has $.**.qty 4 | take 1",
+        ]
+        .map(|query| matched(&ran(&doc, query).0));
+
+        assert_eq!(
+            counts,
+            [
+                (0, None),
+                (2, None),
+                (4, None),
+                (5, None),
+                (2, None),
+                (1, None),
+                (1, Some((1, 3))),
+                (0, None),
+            ],
         );
     }
 

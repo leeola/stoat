@@ -1046,6 +1046,19 @@ pub struct QueryFacts {
     pub shown: usize,
     /// The records of the document the run read, before any step.
     pub total: usize,
+    /// The list items inside the kept records that hold a value which made a
+    /// filter true, each counted once, or 0 for a run whose filters read plain
+    /// keys alone.
+    ///
+    /// The innermost item counts where lists nest. A query that ends in `set`
+    /// counts none, and neither does one whose rows are not [`Self::sourced`].
+    pub matched: usize,
+    /// The least and the greatest level at which a `**` reached a value that
+    /// made a filter true, or `None` for a run whose filters descended to none.
+    ///
+    /// Like [`Self::matched`], it is absent for a query that ends in `set` and
+    /// for one whose rows are not [`Self::sourced`].
+    pub depths: Option<(u32, u32)>,
     /// Whether the document's one record holds its whole value, as the record of
     /// a RON file does, or of a JSON file whose root is an object.
     ///
@@ -3419,11 +3432,17 @@ impl TableState {
             },
             None => records.as_ref().map_or(self.result.rows.len(), Vec::len),
         };
+        let (matched, depths) = match (&records, &summary.write) {
+            (Some(_), None) => hosted::matched(&self.result.rows),
+            _ => (0, None),
+        };
         Some(QueryFacts {
             filtered: holds(ChipKind::Filter),
             sorted: holds(ChipKind::Sort),
             shown,
             total: doc.record_count(),
+            matched,
+            depths,
             lone: doc.record(0) == Some(doc.root()),
             sourced: records.is_some(),
             scope,
@@ -7300,6 +7319,8 @@ mod tests {
             sorted: false,
             shown: 9,
             total: 9,
+            matched: 0,
+            depths: None,
             lone: false,
             sourced: true,
             scope: None,

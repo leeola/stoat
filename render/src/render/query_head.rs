@@ -40,9 +40,9 @@ use stoatty_protocol::command::panel::{CORNER_TOP_LEFT, CORNER_TOP_RIGHT};
 
 /// The words that close a hosted head's chip row over a run whose rows are
 /// records of the file, which say the head only shows them.
-const UNTOUCHED: &str = "view only \u{b7} file untouched";
+const VIEW_ONLY: &str = "view only";
 
-/// The rule that parts a hosted head's count from [`UNTOUCHED`].
+/// The rule that parts a hosted head's count from [`VIEW_ONLY`].
 const RULE: &str = "\u{2502}";
 
 /// The runs that close a hosted head's chip row over a run with no record of
@@ -57,7 +57,7 @@ const UNSOURCED: [(&str, &str); 3] = [
     (" table", scope::UI_TEXT_MUTED),
 ];
 
-/// The runs that close a hosted head's chip row in place of [`UNTOUCHED`]
+/// The runs that close a hosted head's chip row in place of [`VIEW_ONLY`]
 /// over a run whose records share a line of the file, so the text shows
 /// whole. Each run takes its scope's foreground, and the chord formats the
 /// file onto lines of its own.
@@ -369,8 +369,14 @@ pub(crate) fn writable(table: &TableState, buffers: &BufferRegistry) -> bool {
 ///
 /// A run whose rows are records of the file counts them in `ui.text`, out of
 /// the file's records in `ui.text.muted`, then a rule in `ui.data.strip.gap`
-/// and the muted [`UNTOUCHED`], or [`SHARED`] for a run whose records share
+/// and the muted [`VIEW_ONLY`], or [`SHARED`] for a run whose records share
 /// lines. Any other run reads [`UNSOURCED`].
+///
+/// The list items that a filter found inside the records follow the records'
+/// count, such as `294 of 1,200 records · 371 items matched`. A run that found
+/// values with a `**` gives the levels it found them at in place of both nouns,
+/// such as `512 of 1,200 · matches at @depth 3`, and closes with nothing more
+/// unless its records share lines.
 ///
 /// A run that ends in the items of an `at` counts them in `ui.text`, then the
 /// records that hold them muted, such as `207 items in 196 orders · editable`.
@@ -427,16 +433,33 @@ fn end_pieces(table: &TableState, writable: bool) -> Vec<Piece> {
         return vec![runs(&UNSOURCED)];
     }
 
-    let noun = match facts.total {
-        1 => "record",
-        _ => "records",
+    let total = cell_text::grouped(facts.total);
+    let words = match facts.depths {
+        Some((least, most)) if least == most => {
+            format!(" of {total} \u{b7} matches at @depth {least}")
+        },
+        Some((least, most)) => format!(" of {total} \u{b7} matches at @depth {least}..{most}"),
+        None => {
+            let noun = match facts.total {
+                1 => "record",
+                _ => "records",
+            };
+            let items = match facts.matched {
+                0 => String::new(),
+                matched => format!(" \u{b7} {} matched", table::counted(matched, "item")),
+            };
+            format!(" of {total} {noun}{items}")
+        },
     };
-    let total = format!(" of {} {noun}", cell_text::grouped(facts.total));
-    let view = match table.flat {
-        true => runs(&SHARED),
-        false => runs(&[(UNTOUCHED, scope::UI_TEXT_MUTED)]),
-    };
-    vec![count(total), rule, view]
+    match (table.flat, facts.depths) {
+        (true, _) => vec![count(words), rule, runs(&SHARED)],
+        (false, Some(_)) => vec![count(words)],
+        (false, None) => vec![
+            count(words),
+            rule,
+            runs(&[(VIEW_ONLY, scope::UI_TEXT_MUTED)]),
+        ],
+    }
 }
 
 /// The runs of the row that says why `table`'s last run was refused, or `None`

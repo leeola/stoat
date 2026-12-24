@@ -267,11 +267,11 @@ const CELL_CHIPS: &str = " filter  status == \"paid\" \u{d7}  sort  \u{2193} tot
 
 /// The words that end the chip row a cell terminal draws under a hosted query
 /// that keeps two of [`ORDERS_JSON`]'s three records.
-const CELL_END: &str = "2 of 3 records \u{2502} view only \u{b7} file untouched";
+const CELL_END: &str = "2 of 3 records \u{2502} view only";
 
 /// The words that end a hosted chip row over a run that kept records of the
 /// file.
-const UNTOUCHED: &str = "view only \u{b7} file untouched";
+const VIEW_ONLY: &str = "view only";
 
 /// ermine_night's `ui.text`, the StructQueryFilter board's `#dfe2e8`, which a
 /// hosted chip row's count of kept records draws in.
@@ -2788,12 +2788,12 @@ fn the_preview_chip_row_names_enter_and_esc() {
 /// A hosted chip that would cross into the chip row's right side gives way,
 /// with every chip after it, to a count of how many are left off.
 ///
-/// The pane is 72 cells, so the count of kept records starts at 258 px. The
+/// The pane is 55 cells, so the count of kept records starts at 258 px. The
 /// filter chip ends at 181 px, more than 6 px short of it, and the sort chip
 /// would end at 277 px, so `+1` stands 6 px past the filter chip.
 #[test]
 fn a_hosted_chip_gives_way_to_the_count_of_kept_records() {
-    let h = hosted_in_pixels_of(74, "filter status == \"paid\"\nsort {-total}");
+    let h = hosted_in_pixels_of(57, "filter status == \"paid\"\nsort {-total}");
     let col = |px| M1.px_cols(px) as i16;
     let chips = [
         (col(16), "status == \"paid\"".to_string(), FILTER_CHIP[1]),
@@ -2803,7 +2803,7 @@ fn a_hosted_chip_gives_way_to_the_count_of_kept_records() {
 
     assert_eq!(
         (focused_area(&h).width, row_words(&h, 49)),
-        (72, [&chips[..], &counted_runs(&h, "2", 3)[..]].concat()),
+        (55, [&chips[..], &counted_runs(&h, "2", 3)[..]].concat()),
     );
 }
 
@@ -2896,9 +2896,68 @@ fn a_cell_chip_row_grounds_the_preview_chip() {
     );
 }
 
+/// The right side of a hosted chip row counts the list items that a filter found
+/// inside the records after the records it kept, an item once however many of
+/// its values the filter tested. For a filter that found values with a `**` it
+/// gives the levels they stand at instead, and closes with no words but those
+/// over records that share a line.
+#[test]
+fn a_chip_row_counts_the_items_and_the_depth_a_filter_found() {
+    let nested = "[\n  {\"k\": \"a\", \"b\": {\"k\": \"a\"}}\n]";
+    let one_line = "[{\"k\": \"a\"}, {\"k\": \"b\"}]";
+    for (text, query, chip, words) in [
+        (
+            ORDERS_JSON,
+            "filter any items (i -> i.qty >= 2)",
+            "any items (qty \u{2265} 2)",
+            "3 of 3 records \u{b7} 3 items matched \u{2502} view only",
+        ),
+        (
+            ORDERS_JSON,
+            "filter any items (i -> i.qty >= 3)",
+            "any items (qty \u{2265} 3)",
+            "1 of 3 records \u{b7} 1 item matched \u{2502} view only",
+        ),
+        (
+            ORDERS_JSON,
+            "filter any items (i -> i.qty > 1 && i.sku == \"mug\")",
+            "any items (qty > 1 && sku == \"mug\")",
+            "1 of 3 records \u{b7} 1 item matched \u{2502} view only",
+        ),
+        (
+            ORDERS_JSON,
+            "filter has **.sku \"lamp\"",
+            "has **.sku \"lamp\"",
+            "1 of 3 \u{b7} matches at @depth 3",
+        ),
+        (
+            nested,
+            "filter has **.k \"a\"",
+            "has **.k \"a\"",
+            "1 of 1 \u{b7} matches at @depth 1..2",
+        ),
+        (
+            one_line,
+            "filter has **.k \"a\"",
+            "has **.k \"a\"",
+            "1 of 2 \u{b7} matches at @depth 1 \u{2502} records share a line \u{b7} Space T f formats \
+             the file",
+        ),
+    ] {
+        let h = hosted_text_in_cells(120, text, query);
+        let opening = format!(" filter  {chip} \u{d7}");
+
+        assert_eq!(
+            pane_rows(&h, 2).swap_remove(1),
+            ends_row(focused_area(&h).width, &opening, words),
+            "{query}"
+        );
+    }
+}
+
 /// A run whose records share a line of the file leaves the text whole, so the
 /// right side of its chip row shows the chord that formats the file in place
-/// of saying the file is untouched.
+/// of `view only`.
 #[test]
 fn a_chip_row_over_shared_lines_shows_the_format_chord() {
     let one_line = r#"[{"status": "paid"}, {"status": "void"}, {"status": "paid"}]"#;
@@ -2919,16 +2978,16 @@ fn a_chip_row_over_shared_lines_shows_the_format_chord() {
 /// row gives way, with every chip after it, to a count of how many are left
 /// off.
 ///
-/// The pane is 80 cells, so the words start at column 36. The sort chip would
+/// The pane is 63 cells, so the words start at column 36. The sort chip would
 /// end at column 45, so `+1` stands where its word would start.
 #[test]
 fn a_cell_chip_gives_way_to_the_count_of_kept_records() {
-    let h = hosted_in_cells(80, "filter status == \"paid\"\nsort {-total}");
+    let h = hosted_in_cells(63, "filter status == \"paid\"\nsort {-total}");
     let chips = format!("{:<36}{CELL_END}", " filter  status == \"paid\" \u{d7}  +1");
 
     assert_eq!(
         (focused_area(&h).width, pane_rows(&h, 4).swap_remove(2)),
-        (80, chips),
+        (63, chips),
     );
 }
 
@@ -2946,7 +3005,7 @@ fn a_cell_terminal_draws_the_refusal_on_its_own_row() {
     let h = hosted_in_cells(80, "filter (");
     let editor = focused_editor(&h);
     let area = focused_area(&h);
-    let kept = "3 of 3 records \u{2502} view only \u{b7} file untouched";
+    let kept = "3 of 3 records \u{2502} view only";
     let grounds: Vec<_> = {
         let buf = h.rendered_buffer();
         (area.left()..area.right())
@@ -4562,14 +4621,14 @@ fn counted_runs(h: &TestHarness, shown: &str, records: usize) -> Vec<(i16, Strin
     let gap = M1.cols(6) as i16;
     let total = &format!(" of {records} records");
     let end = u32::from(focused_area(h).width) * 9 + 1 - 10;
-    let view = M1.px_cols(end) as i16 - width(UNTOUCHED);
+    let view = M1.px_cols(end) as i16 - width(VIEW_ONLY);
     let rule = view - gap - width("\u{2502}");
     let count = rule - gap - width(total) - width(shown);
     vec![
         (count, shown.to_string(), COUNT_INK),
         (count + width(shown), total.to_string(), MUTED),
         (rule, "\u{2502}".to_string(), GAP_RULE),
-        (view, UNTOUCHED.to_string(), MUTED),
+        (view, VIEW_ONLY.to_string(), MUTED),
     ]
 }
 

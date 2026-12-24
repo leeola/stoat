@@ -1190,6 +1190,11 @@ fn a_hosted_query_runs_while_parked() {
 /// counts the records that hold its rows too. One inside a nested query gives
 /// that count alone, and no row of its result reads as the file's.
 ///
+/// A filter that found values in lists of the kept records counts the items that
+/// hold them, with the levels a `**` found its values at. A value that `$` reads
+/// from another record counts for neither, and a `flatten` and a `set` count
+/// none.
+///
 /// A run that ends in `set` counts the records it writes and its writes, here
 /// two values of one record.
 #[test]
@@ -1206,6 +1211,8 @@ fn query_facts_count_rows_and_records() {
             sorted,
             shown,
             total: 3,
+            matched: 0,
+            depths: None,
             lone: false,
             sourced,
             scope: None,
@@ -1213,10 +1220,23 @@ fn query_facts_count_rows_and_records() {
             edits: None,
         })
     };
+    let found = |shown, matched, depths| {
+        kept(true, false, shown, true).map(|facts| QueryFacts {
+            matched,
+            depths,
+            ..facts
+        })
+    };
     let within = |parents, scope, facts: Option<QueryFacts>| {
         facts.map(|facts| QueryFacts {
             scope,
             parents: Some(parents),
+            ..facts
+        })
+    };
+    let written = |edits| {
+        kept(true, false, 1, true).map(|facts| QueryFacts {
+            edits: Some(edits),
             ..facts
         })
     };
@@ -1231,7 +1251,12 @@ fn query_facts_count_rows_and_records() {
             "at items | flatten sku",
             "from (from \"orders.json\" | at items) | filter qty == 1",
             "from (from \"orders.json\" | flatten items)",
-            VOIDED
+            "filter any items (i -> i.qty >= 2)",
+            "filter has **.sku \"lamp\"",
+            "filter total >= $[0].total",
+            "flatten items | filter items.qty >= 2",
+            VOIDED,
+            "filter any items (i -> i.qty > 3) | set {status = \"void\"}",
         ]
         .map(facts),
         [
@@ -1243,10 +1268,12 @@ fn query_facts_count_rows_and_records() {
             within(3, Some(Scope::Flatten), kept(false, false, 6, false)),
             within(2, None, kept(true, false, 3, false)),
             within(3, None, kept(false, false, 6, false)),
-            kept(true, false, 1, true).map(|facts| QueryFacts {
-                edits: Some(2),
-                ..facts
-            }),
+            found(3, 3, None),
+            found(1, 1, Some((3, 3))),
+            found(2, 0, None),
+            within(3, Some(Scope::Flatten), kept(true, false, 3, false)),
+            written(2),
+            written(1),
         ],
     );
 }
@@ -1313,6 +1340,8 @@ fn a_run_in_flight_keeps_the_last_query_facts() {
             sorted: false,
             shown,
             total: 3,
+            matched: 0,
+            depths: None,
             lone: false,
             sourced: true,
             scope: None,
