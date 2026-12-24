@@ -2615,6 +2615,28 @@ mod tests {
         );
     }
 
+    /// The first key of a record goes in behind the comments there and takes the place
+    /// of no text, so the write notes it as it notes any added key.
+    #[test]
+    fn a_first_key_behind_a_comment_notes_what_it_adds() {
+        let json = "{\n  \"a\": { /* none */ },\n  \"c\": {\n    // to fill\n  }\n}";
+        let adds = |notes: &[&str]| {
+            let notes = notes.iter().map(|text| edit(1, text)).collect();
+            (vec![], notes, vec![1])
+        };
+
+        assert_eq!(
+            [
+                marked(&read(json), "set {a.k = 1, c.k = 2}"),
+                marked(&read_yaml("a: { # none\n  }\n"), "set {a.k = 1}"),
+            ],
+            [
+                adds(&["adds \"k\": 1", "adds \"k\": 2"]),
+                adds(&["adds \"k\": 1"]),
+            ],
+        );
+    }
+
     /// The keys that a YAML block takes stand on lines of their own with no comma
     /// between them, and the note parts them with one as it does in brackets. A
     /// comma that goes in before the first of them is no part of the note, nor is

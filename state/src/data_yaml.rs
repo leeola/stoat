@@ -2435,6 +2435,61 @@ x: 1
         );
     }
 
+    /// The lines of a mapping in brackets stand deeper than the key that holds it, also
+    /// where a comment in it does not. The marks of a block's entry move that key in.
+    /// YAML indents with blanks alone, so no key takes the column of a comment behind a
+    /// tab.
+    #[test]
+    fn a_first_key_behind_a_comment_stands_deeper_than_its_holder() {
+        let cases = [
+            ("a: { # n\n  }\nb: 1\n", "a: { # n\n  \"c\": 6\n  }\nb: 1\n"),
+            ("a: {\n# n\n}\n", "a: {\n# n\n  \"c\": 6\n}\n"),
+            ("a: {\n\t# n\n}\n", "a: {\n\t# n\n  \"c\": 6\n}\n"),
+            (
+                "a:\n    k: { # n\n    }\n",
+                "a:\n    k: { # n\n        \"c\": 6\n    }\n",
+            ),
+            (
+                "- a: { # n\n    }\n  b: 1\n",
+                "- a: { # n\n    \"c\": 6\n    }\n  b: 1\n",
+            ),
+            (
+                "- - a: { # n\n      }\n",
+                "- - a: { # n\n      \"c\": 6\n      }\n",
+            ),
+            (
+                "? a\n: - b: { # n\n    }\n",
+                "? a\n: - b: { # n\n      \"c\": 6\n    }\n",
+            ),
+            ("- { # n\n  }\n- 1\n", "- { # n\n    \"c\": 6\n  }\n- 1\n"),
+            ("--- { # n\n}\n", "--- { # n\n  \"c\": 6\n}\n"),
+            (
+                "a: [\n      ? k\n  : { # n\n  }]\n",
+                "a: [\n      ? k\n  : { # n\n      \"c\": 6\n  }]\n",
+            ),
+            (
+                "a:\n  k: [\"x\ny\", { # n\n    }]\n",
+                "a:\n  k: [\"x\ny\", { # n\n    \"c\": 6\n    }]\n",
+            ),
+        ];
+        fn first_empty(node: NodeRef) -> Option<NodeRef> {
+            match node.open_bracket().is_some() && node.first_child().is_none() {
+                true => Some(node),
+                false => node.children().into_iter().find_map(first_empty),
+            }
+        }
+        let added = |text: &str| {
+            let record = first_empty(doc(text).root()).expect("an empty record");
+            let edits = style::insert_keys(&record, &[("c".to_string(), "6".to_string())]);
+            let edited = applied(text, &edits.expect("it takes a key"));
+            (doc(&edited).error_count(), edited)
+        };
+        assert_eq!(
+            cases.map(|(text, _)| added(text)),
+            cases.map(|(_, after)| (0, after.to_string())),
+        );
+    }
+
     /// A value can stand right after the colon of a key in brackets or in quotes.
     /// A key added after such an entry copies that only when it has quotes too,
     /// since `c:6` is one word.

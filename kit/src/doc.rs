@@ -156,7 +156,7 @@ pub enum Format {
 impl Format {
     /// The characters that end a line, and with it a comment that runs to the end
     /// of one.
-    fn line_breaks(self) -> &'static [char] {
+    pub(crate) fn line_breaks(self) -> &'static [char] {
         match self {
             Format::Json(dialect) => dialect.line_breaks(),
             Format::Yaml => &['\n', '\r'],

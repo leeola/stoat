@@ -283,7 +283,9 @@ fn in_key_column(node: &NodeRef) -> bool {
 /// is missing or a tag alone.
 ///
 /// A record with no entries takes the new ones as `"key": value` joined by
-/// `, `, in place of anything between its brackets, a comment included.
+/// `, `, in place of the blank space between its brackets. A comment there stays, and
+/// the new entries go in behind it. Where the comment opens or ends a line, each of
+/// them takes a line of its own.
 ///
 /// A YAML mapping in block style has no brackets, so each new entry takes a line
 /// of its own there, as `key: value` in the column of the mapping's first key.
@@ -333,10 +335,7 @@ pub(crate) fn insert_keys_like(
         let end = record
             .close_bracket()
             .map_or(record.span().end, |close| close.start);
-        return Ok(vec![TextEdit {
-            range: open.end..end,
-            text: plain(entries, record.doc().format(), like),
-        }]);
+        return Ok(vec![first_entries(record, open.end..end, entries, like)]);
     }
 
     let last = iter::successors(record.first_child(), NodeRef::next_sibling)
@@ -371,16 +370,131 @@ pub(crate) fn insert_keys_like(
     })
 }
 
-/// Whether `record` is a YAML mapping in block style, whose entries stand on lines
-/// of their own.
+/// The edit that puts `entries` into `record`, whose brackets hold `inside` and no
+/// entry, with keys that a RON map spells as [`ron_key`] does after `like`.
+///
+/// The comments there stay, and the entries go in behind the last of them. They stay
+/// on its line where no comment opens a line and no line break follows. Else each
+/// entry takes a line of its own in [`first_column`].
+///
+/// In a record with no closing bracket a `/*` comment can lack its `*/` and would
+/// swallow the entries, so they go in ahead of the comments there.
+fn first_entries(
+    record: &NodeRef,
+    inside: Range<usize>,
+    entries: &[(String, String)],
+    like: &str,
+) -> TextEdit {
+    let doc = record.doc();
+    let text = doc.text();
+    let spelled = |lead: &str| plain(entries, doc.format(), like, lead);
+
+    let comments = doc
+        .tokens_in(inside.clone())
+        .iter()
+        .filter(|token| token.kind == TokenKind::Comment)
+        .map(|token| token.span());
+    let Some(last) = comments.clone().next_back() else {
+        return TextEdit {
+            range: inside,
+            text: spelled(" "),
+        };
+    };
+
+    let line_comment = !text[last.clone()].starts_with("/*");
+    if record.close_bracket().is_none() && !line_comment {
+        return edit::insert(inside.start, spelled(" "));
+    }
+
+    let breaks = doc.format().line_breaks();
+    let blank = comments.rev().find_map(|comment| {
+        let ahead = &text[inside.start..comment.start];
+        let line_start = ahead.trim_end_matches([' ', '\t']);
+        let opens_line = line_start.ends_with(breaks);
+        opens_line.then(|| &ahead[line_start.len()..])
+    });
+    let rest = text[last.end..inside.end].trim_start_matches([' ', '\t']);
+    let ends_line = line_comment || rest.starts_with(breaks) || rest.starts_with("\r\n");
+    if blank.is_none() && !ends_line {
+        return edit::insert(last.end, format!(" {}", spelled(" ")));
+    }
+
+    let at = match ends_line {
+        true => inside.end - rest.len(),
+        false => last.end,
+    };
+    // A break of another format, as a lone `\r` is in JSON, would leave the entries in
+    // a `//` comment.
+    let line_break = [&text[at..], text]
+        .into_iter()
+        .filter_map(first_break)
+        .find(|found| found.ends_with(breaks))
+        .unwrap_or("\n");
+    let lead = format!("{line_break}{}", first_column(record, blank));
+    edit::insert(at, format!("{lead}{}", spelled(&lead)))
+}
+
+/// The blank space that opens each line of the entries that go into `record`, which
+/// has no entry to copy.
+///
+/// That is `comment`, the blank space in front of a comment in the record, where it
+/// is deeper than the line on which the record starts. Else it is a step deeper than
+/// that line. A step is as much as that line is deeper than the line of the nearest
+/// container around the record that opens at another column, or two blanks where it is
+/// no deeper.
+fn first_column(record: &NodeRef, comment: Option<&str>) -> String {
+    let holders = || iter::successors(record.parent(), NodeRef::parent);
+
+    // A line that a quoted text of YAML runs on to can open left of the block that
+    // holds the record, and the lines in brackets have to stand deeper than that.
+    let own = opening_columns(record);
+    let own = holders()
+        .find(is_block)
+        .map(|block| opening_columns(&block))
+        .filter(|block| block.len() > own.len())
+        .unwrap_or(own);
+
+    let yaml = record.doc().format() == Format::Yaml;
+    // YAML counts no tab as indentation.
+    let deeper = |blank: &&str| blank.len() > own.len() && !(yaml && blank.contains('\t'));
+    if let Some(blank) = comment.filter(deeper) {
+        return blank.to_string();
+    }
+
+    let around = holders()
+        .map(|holder| opening_columns(&holder))
+        .find(|columns| *columns != own);
+    let step = around.and_then(|around| own.strip_prefix(&around).map(str::to_string));
+    own + step.as_deref().unwrap_or("  ")
+}
+
+/// The blank space that opens the line on which `node` starts.
+///
+/// The marks of YAML's block entries there, such as the dash of a list's item, count
+/// as spaces, since what follows a mark stands in a block of its own.
+fn opening_columns(node: &NodeRef) -> String {
+    let doc = node.doc();
+    let line = doc.line_before(node.span().start);
+    let mut rest = line.trim_start_matches([' ', '\t']);
+    while doc.format() == Format::Yaml
+        && let Some(behind) = rest.strip_prefix(['-', '?', ':'])
+        && behind.starts_with([' ', '\t'])
+    {
+        rest = behind.trim_start_matches([' ', '\t']);
+    }
+    line[..line.len() - rest.len()].replace(['-', '?', ':'], " ")
+}
+
+/// Whether `container` is a YAML mapping or list in block style, whose entries stand
+/// on lines of their own.
 ///
 /// The `a: 1` of the YAML list `[a: 1]` is a record with no bracket too, but it
 /// stands between those of the list.
-fn is_block(record: &NodeRef) -> bool {
+fn is_block(container: &NodeRef) -> bool {
     let bracketed = |parent: NodeRef| parent.open_bracket().is_some();
-    record.doc().format() == Format::Yaml
-        && record.open_bracket().is_none()
-        && !record.parent().is_some_and(bracketed)
+    container.doc().format() == Format::Yaml
+        && container.open_bracket().is_none()
+        && !container.parent().is_some_and(bracketed)
 }
 
 /// The edits of [`insert_keys`] for `record`, a YAML mapping in block style, whose
@@ -911,15 +1025,16 @@ pub fn format(doc: &Arc<Doc>) -> Vec<TextEdit> {
         .collect()
 }
 
-/// `entries` as `"key": value` joined by `, `, as a record with no entry to
-/// copy takes them in a file in `format`.
+/// `entries` as `"key": value` joined by a comma and `lead`, as a record with no
+/// entry to copy takes them in a file in `format`.
 ///
 /// A RON file gets each key as [`ron_key`] spells it after `neighbor`.
-fn plain(entries: &[(String, String)], format: Format, neighbor: &str) -> String {
+fn plain(entries: &[(String, String)], format: Format, neighbor: &str, lead: &str) -> String {
     let mut text = String::new();
     for (index, (name, value)) in entries.iter().enumerate() {
         if index > 0 {
-            text.push_str(", ");
+            text.push(',');
+            text.push_str(lead);
         }
         if format == Format::Ron {
             text.push_str(&ron_key(Form::Map, neighbor, name).unwrap_or_default());
@@ -1233,7 +1348,7 @@ mod tests {
         fixtures::{SETTINGS_JSONC, STOAT_JSON},
         value::Scalar,
     };
-    use std::sync::Arc;
+    use std::{iter, sync::Arc};
 
     /// The board's `settings.jsonc` with the keys of `$.editor` sorted, as
     /// the StructStyleEdits board draws it after the sort.
@@ -1530,6 +1645,106 @@ mod tests {
                 inserted("{ ", &[("b", "2")]),
             ],
             [r#"{"b": 2}"#, r#"{"b": 2, "c": 3}"#, r#"{"b": 2"#]
+        );
+    }
+
+    /// A comment in an empty record stays. The entries go in behind it on its line, or
+    /// on lines of their own where it has its line to itself or runs to the end of it.
+    #[test]
+    fn a_comment_in_an_empty_record_stays_before_its_entries() {
+        let cases = [
+            ("{ /* a */ }", "{ /* a */ \"b\": 2, \"c\": 3 }"),
+            ("{/* a\n */}", "{/* a\n */ \"b\": 2, \"c\": 3}"),
+            ("{ // a\n}", "{ // a\n  \"b\": 2,\n  \"c\": 3\n}"),
+            (
+                "{\r\n\t// a\r\n}",
+                "{\r\n\t// a\r\n\t\"b\": 2,\r\n\t\"c\": 3\r\n}",
+            ),
+            (
+                "{\n  // a\n\n    /* b */ }",
+                "{\n  // a\n\n    /* b */\n    \"b\": 2,\n    \"c\": 3 }",
+            ),
+            (
+                "{\n    /* a */ /* b */  \n}",
+                "{\n    /* a */ /* b */  \n    \"b\": 2,\n    \"c\": 3\n}",
+            ),
+            (
+                "{ /* a\n */ /* b */\n}",
+                "{ /* a\n */ /* b */\n  \"b\": 2,\n  \"c\": 3\n}",
+            ),
+            ("{\n// a\n}", "{\n// a\n  \"b\": 2,\n  \"c\": 3\n}"),
+            ("{ // a", "{ // a\n  \"b\": 2,\n  \"c\": 3"),
+            ("{ /* a", "{\"b\": 2, \"c\": 3 /* a"),
+        ];
+        assert_eq!(
+            cases.map(|(text, _)| inserted(text, &[("b", "2"), ("c", "3")])),
+            cases.map(|(_, after)| after),
+        );
+    }
+
+    /// Entries on lines of their own stand as much deeper than their record's line as
+    /// that stands deeper than the lines around it. Two blanks do where it does not.
+    #[test]
+    fn a_first_entry_takes_the_step_of_the_lines_around_its_record() {
+        let cases = [
+            (
+                "{\n    \"a\": { // a\n    }\n}",
+                "{\n    \"a\": { // a\n        \"b\": 2\n    }\n}",
+            ),
+            (
+                "{\n\t\"a\": [{ // a\n\t}]\n}",
+                "{\n\t\"a\": [{ // a\n\t\t\"b\": 2\n\t}]\n}",
+            ),
+            (
+                "[\n  -1, { // a\n  }\n]",
+                "[\n  -1, { // a\n    \"b\": 2\n  }\n]",
+            ),
+            (
+                "{\n  \"a\"\n  : { // a\n  }\n}",
+                "{\n  \"a\"\n  : { // a\n    \"b\": 2\n  }\n}",
+            ),
+            ("{ \"a\": { // a\n} }", "{ \"a\": { // a\n  \"b\": 2\n} }"),
+            (
+                "    {\n  \"a\": { // a\n  }\n}",
+                "    {\n  \"a\": { // a\n    \"b\": 2\n  }\n}",
+            ),
+        ];
+        let added = |text: &str| {
+            let doc = json::read("t.json", Arc::from(text), Dialect::Json5);
+            let inmost = iter::successors(Some(doc.root()), |node| node.children().pop()).last();
+            let entries = [("b".to_string(), "2".to_string())];
+            let edits = inmost.map(|record| insert_keys(&record, &entries));
+            apply(text, &edits.expect("a record").expect("it takes a key"))
+        };
+        assert_eq!(
+            cases.map(|(text, _)| added(text)),
+            cases.map(|(_, after)| after)
+        );
+    }
+
+    /// A lone `\r` is blank space in RON and ends no `//` comment, so a first entry
+    /// takes a line of its own only at a `\n`.
+    #[test]
+    fn a_first_entry_of_ron_takes_no_lone_return_for_a_line_break() {
+        let cases = [
+            (
+                "{\r  /* a /* b */ */\r}",
+                "{\r  /* a /* b */ */ \"b\": 2\r}",
+            ),
+            ("{ /* a */\r\n}", "{ /* a */\r\n  \"b\": 2\r\n}"),
+            ("{\r// a\r\n}", "{\r// a\r\n  \"b\": 2\r\n}"),
+            ("{\r\n// a\r\r\n}", "{\r\n// a\r\n  \"b\": 2\r\r\n}"),
+            ("{\r// a", "{\r// a\n  \"b\": 2"),
+            ("{ /* a\r", "{\"b\": 2 /* a\r"),
+        ];
+        let added = |text: &str| {
+            let doc = ron::read("t.ron", Arc::from(text));
+            let edits = insert_keys(&doc.root(), &[("b".to_string(), "2".to_string())]);
+            apply(text, &edits.expect("the root takes keys"))
+        };
+        assert_eq!(
+            cases.map(|(text, _)| added(text)),
+            cases.map(|(_, after)| after)
         );
     }
 
