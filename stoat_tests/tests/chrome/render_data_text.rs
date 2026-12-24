@@ -407,6 +407,19 @@ fn filled(h: &TestHarness, fill: char) -> String {
     )
 }
 
+/// The row [`cursor_row`] reads when the data fill covers the row but for the
+/// cursor's cell and the `cells` cells behind it, which stand on the picked
+/// ground.
+fn picked(h: &TestHarness, cells: usize) -> String {
+    let row = filled(h, 'd');
+    let cursor = row.find('c').expect("the cursor's cell");
+    let behind = cursor + 1..=cursor + cells;
+    row.chars()
+        .enumerate()
+        .map(|(at, fill)| if behind.contains(&at) { 'p' } else { fill })
+        .collect()
+}
+
 /// The background of each cell of row `y` of `h`'s frame from the focused
 /// editor's text to its pane's right edge, `g` on the error ground, `t` on the
 /// tested ground, `c` on a fix chip's box, `b` on the editor surface, and `?`
@@ -3503,17 +3516,19 @@ fn the_picked_value_stands_on_the_blue_ground() {
     h.type_keys("Escape");
     h.snapshot();
 
-    let closed = filled(&h, 'd');
-    let cursor = closed.find('c').expect("the cursor's cell");
-    let picked: String = closed
-        .chars()
-        .enumerate()
-        .map(|(at, fill)| match (cursor + 1..cursor + 6).contains(&at) {
-            true => 'p',
-            false => fill,
-        })
-        .collect();
-    assert_eq!([open, cursor_row(&h)], [picked, closed]);
+    assert_eq!([open, cursor_row(&h)], [picked(&h, 5), filled(&h, 'd')]);
+}
+
+/// The menu on a value that a `set` previews stands the whole text the value
+/// will become on the picked ground, over the written ground.
+#[test]
+fn a_previewed_value_stands_on_the_picked_ground_whole() {
+    let query = "filter order_id == 10241 | set {status = \"on its way\"}";
+    let mut h = hosted_in_cells(120, query);
+    h.resize(120, 24);
+    open_value_menu(&mut h, orders_offset("\"paid\""));
+
+    assert_eq!(cursor_row(&h), picked(&h, 11));
 }
 
 /// Each way out of the Value Menu takes the picked ground off its value:

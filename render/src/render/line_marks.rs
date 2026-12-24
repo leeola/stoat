@@ -525,6 +525,11 @@ pub(crate) fn paint_guides(
 /// nothing but blanks that View Format hides, as one for a missing comma can
 /// be, sets the cell where the text goes on after them.
 ///
+/// The text of a value preview is not in the file, so a ground takes none of
+/// its cells. A picked value's ground does take them where it holds the
+/// previewed value whole, since the reader picked the text that the preview
+/// shows.
+///
 /// The ground is cells, so it moves and fades with the text it stands under.
 /// The board rounds the corners of a tested value's ground alone, so the
 /// answer holds the runs of cells those grounds take, for
@@ -552,7 +557,14 @@ pub(crate) fn paint_grounds(
     let buffer = snapshot.buffer_snapshot();
     let rope = buffer.rope();
     let (right, bottom) = (inner.x + inner.width, inner.y + inner.height);
-    let visible: Vec<Range<usize>> = visible_byte_ranges(snapshot, rows.start, rows.end)
+    // The bytes of a wrapped preview all count to its last row, so rows that end
+    // inside one read the bytes in view on through that row.
+    let read_end = snapshot
+        .row_start_at_or_after(rows.end)
+        .map(|below| rope.point_to_offset(below))
+        .and_then(|below| snapshot.previews_over(below..below).pop())
+        .map_or(rows.end, |(_, cells)| cells.end.row + 1);
+    let visible: Vec<Range<usize>> = visible_byte_ranges(snapshot, rows.start, read_end)
         .into_iter()
         .map(|range| {
             // The cell after hidden blanks can open a wrapped row, whose bytes
@@ -587,6 +599,10 @@ pub(crate) fn paint_grounds(
         let Some(ground) = ground else {
             continue;
         };
+        if kind == NoteKind::Picked {
+            paint_held_previews(&span, snapshot, inner, &rows, ground, buf);
+        }
+
         let rounds = kind == NoteKind::Tested;
         let parts = snapshot.unfolded_parts(span.clone());
         let Some(first_part) = parts.first() else {
@@ -663,6 +679,41 @@ pub(crate) fn paint_grounds(
     }
 
     runs
+}
+
+/// Set the background `ground` in each cell of the value previews whose values
+/// the picked value `span` holds whole, on the display rows `rows` that
+/// [`paint_grounds`] paints into `inner`.
+fn paint_held_previews(
+    span: &Range<usize>,
+    snapshot: &DisplaySnapshot,
+    inner: Rect,
+    rows: &Range<u32>,
+    ground: Color,
+    buf: &mut Buffer,
+) {
+    let held = snapshot
+        .previews_over(span.clone())
+        .into_iter()
+        .filter(|(value, _)| span.start <= value.start && value.end <= span.end);
+
+    for (_, Range { start, end }) in held {
+        for row in start.row.max(rows.start)..(end.row + 1).min(rows.end) {
+            let from = match row == start.row {
+                true => start.column,
+                false => snapshot.soft_wrap_indent(row),
+            };
+            let to = match row == end.row {
+                true => end.column,
+                false => snapshot.line_len(row),
+            };
+
+            let [from, to] = [from, to].map(|column| column.min(u32::from(inner.width)) as u16);
+            let y = inner.y + (row - rows.start) as u16;
+            let cells = Rect::new(inner.x + from, y, to - from, 1);
+            buf.set_style(cells.intersection(inner), Style::new().bg(ground));
+        }
+    }
 }
 
 /// Whether the value that the tested ground `span` marks goes on from a line
@@ -1018,9 +1069,12 @@ mod tests {
     use stoat_scheduler::{Executor, TestScheduler};
     use stoat_state::{
         buffer::{BufferId, TextBuffer},
-        display_map::{DisplaySnapshot, FoldPlaceholder, GutterNumbering, InlayKind},
+        display_map::{
+            DisplaySnapshot, FoldPlaceholder, GutterNumbering, InlayKind, PreviewPart, PreviewText,
+        },
         editor_state::EditorState,
         line_marks::{LineMarks, LineNote, MarkLayer, NoteKind, SignKind},
+        multi_buffer::ShownRange,
         picker::RowMetrics,
         theme::Theme,
         theme_colors,
@@ -1759,6 +1813,99 @@ mod tests {
         );
     }
 
+    /// The ground of a picked value covers each cell of a preview whose value it
+    /// holds whole. A ground over a part of the value takes none, and neither
+    /// does an edit's, whose bytes are not in view.
+    #[test]
+    fn a_picked_ground_covers_a_preview_it_holds_whole() {
+        let columns = |span, kind| {
+            let mut editor = previewed("[1, \"ab\", 2]", 4..8, "\"on its way\"");
+            taken(&mut editor, &[(span, kind)], 0..1).1
+        };
+
+        assert_eq!(
+            [
+                columns(4..8, NoteKind::Picked),
+                columns(3..9, NoteKind::Picked),
+                columns(4..7, NoteKind::Picked),
+                columns(5..8, NoteKind::Picked),
+                columns(5..7, NoteKind::Edit),
+                columns(3..9, NoteKind::Edit),
+            ],
+            [
+                (4..16).collect(),
+                (3..17).collect(),
+                vec![],
+                vec![],
+                vec![],
+                vec![3, 16],
+            ],
+        );
+    }
+
+    /// The ground of a picked value covers its preview on each row the preview
+    /// wraps into, in a whole file as in one that shows some of its lines. A row
+    /// painted alone takes the cells it takes among the others.
+    #[test]
+    fn a_picked_ground_covers_each_row_of_a_wrapped_preview() {
+        let columns = |shown: Option<Range<usize>>| {
+            let mut editor = previewed("[1, \"ab\", 2]\n3", 4..8, "\"on its way\"");
+            let shown = shown.into_iter().map(|range| ShownRange {
+                range,
+                label_above: None,
+            });
+            editor.display_map.set_shown_ranges(shown.collect(), None);
+            editor.display_map.set_wrap_width(Some(10));
+
+            let grounds = [(4..8, NoteKind::Picked)];
+            [0..3, 0..1, 1..2, 2..3]
+                .map(|rows| grounded_columns(&grounded_rows(&mut editor, &grounds, rows).1))
+        };
+        let row = || (4..8).collect::<Vec<u16>>();
+        let covered = || [vec![row(); 3], vec![row()], vec![row()], vec![row()]];
+
+        assert_eq!(
+            [columns(None), columns(Some(0..12))],
+            [covered(), covered()],
+        );
+    }
+
+    /// A picked ground colors the text of a preview and nothing beside it. The
+    /// indent that a layout sets behind the value stays bare, and so does the
+    /// placeholder of a fold over the preview.
+    #[test]
+    fn a_picked_ground_takes_no_cell_beside_a_preview() {
+        let mut nested = laid_out("[{\"a\":1}]", &[(1, 2), (2, 4), (7, 2), (8, 0)]);
+        preview(&mut nested, 6..7, "25");
+        let mut folded = folded_editor("[2, 3]", &[(1, 5)], "...");
+        preview(&mut folded, 1..2, "25");
+
+        let columns = |editor: &mut EditorState, span| {
+            grounded_columns(&grounded(editor, &[(span, NoteKind::Picked)]).1)
+        };
+        assert_eq!(
+            [columns(&mut nested, 6..7), columns(&mut folded, 0..6)],
+            [
+                vec![vec![], vec![], vec![8, 9], vec![], vec![]],
+                vec![vec![0, 4]],
+            ],
+        );
+    }
+
+    /// An editor over `text` whose bytes `value` preview as `shown`.
+    fn previewed(text: &str, value: Range<usize>, shown: &str) -> EditorState {
+        let mut editor = editor_of(text);
+        preview(&mut editor, value, shown);
+        editor
+    }
+
+    /// Previews the bytes `value` of `editor`'s text as `shown`, in place of the
+    /// previews before.
+    fn preview(editor: &mut EditorState, value: Range<usize>, shown: &str) {
+        let shown = PreviewText::new([(shown, PreviewPart::String)]);
+        editor.display_map.set_value_previews(vec![(value, shown)]);
+    }
+
     /// An editor over `text` numbered by `line:column`, whose layout inlays
     /// each open a row at an offset of `breaks` with the blanks it gives, as
     /// View Format lays a line out.
@@ -1853,7 +2000,8 @@ mod tests {
             }
         };
         let theme = theme_of(
-            r##"ui.data.ground.tested.bg = "#3a3220"; ui.data.ground.picked.bg = "#2a3a52";"##,
+            r##"ui.data.ground.tested.bg = "#3a3220"; ui.data.ground.picked.bg = "#2a3a52";
+                ui.data.note.edit.ground.bg = "#22301f";"##,
         );
 
         let area = Rect::new(0, 0, 20, rows.len() as u16);
@@ -1874,10 +2022,13 @@ mod tests {
             .iter()
             .map(|run| (run.x, run.cells, run.starts, run.ends))
             .collect();
-        let columns = (0..buf.area.width)
-            .filter(|&x| buf[(x, 0)].bg != Color::Reset)
-            .collect();
-        (runs, columns)
+        (runs, grounded_columns(&buf).swap_remove(0))
+    }
+
+    /// The columns of each row of `buf` that have a background.
+    fn grounded_columns(buf: &Buffer) -> Vec<Vec<u16>> {
+        let columns = |y| (0..buf.area.width).filter(move |&x| buf[(x, y)].bg != Color::Reset);
+        (0..buf.area.height).map(|y| columns(y).collect()).collect()
     }
 
     /// The bars that round the grounds `grounds` of `text` at a `cell` px

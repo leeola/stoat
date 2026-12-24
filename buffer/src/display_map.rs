@@ -1924,11 +1924,14 @@ impl DisplaySnapshot {
     /// the place only where it hides text up to the end of `range`. So a range
     /// over the blanks that a layout hides keeps its place.
     ///
-    /// A value preview counts as no fold, as [`Self::is_line_folded`] counts
-    /// one.
+    /// A value preview hides its value's bytes, since the text it draws in
+    /// their place is not in the file.
     ///
     /// Both ends of `range` must stand in one shown range, since the ranges can
     /// show out of the file's order.
+    ///
+    /// See also:
+    /// - [`Self::previews_over`] for the cells that the previews over a range take.
     pub fn unfolded_parts(&self, range: Range<usize>) -> Vec<Range<usize>> {
         if self.fold_snapshot().fold_count() == 0 {
             return vec![range];
@@ -1965,11 +1968,40 @@ impl DisplaySnapshot {
         vec![place]
     }
 
+    /// Where each value preview over the real bytes `range` draws, in the order
+    /// of the text.
+    ///
+    /// An entry holds the real bytes of the previewed value and the display
+    /// positions that the preview's text runs between. A preview under another
+    /// fold draws nothing, so it stays out. The previews over an empty range
+    /// are those whose value holds its offset.
+    ///
+    /// The end is where the preview's own text ends. The display position of
+    /// the value's end can stand further on, past the line break that a layout
+    /// sets between the value and a closing bracket.
+    ///
+    /// Both ends of `range` must stand in one shown range, as for
+    /// [`Self::unfolded_parts`].
+    pub fn previews_over(&self, range: Range<usize>) -> Vec<(Range<usize>, Range<DisplayPoint>)> {
+        let folds = self.fold_snapshot();
+        let display = |at| self.tab_to_display(self.tab_snapshot().to_tab_point(at));
+
+        self.folds_over(&range)
+            .into_iter()
+            .filter(|(fold, _)| fold.placeholder.is_preview())
+            .filter_map(|(fold, value)| {
+                let start = folds.to_fold_point(fold.range.start, Bias::Left);
+                let end = folds.to_fold_point(fold.range.end, Bias::Right);
+                let draws = folds.fold_id_at_point(start) == Some(fold.id);
+                draws.then(|| (value, display(start)..display(end)))
+            })
+            .collect()
+    }
+
     /// The folds over the real bytes `range`, each with the bytes it hides, in
     /// the order of their starts.
     ///
-    /// The folds over an empty range are those that hold its offset. Value
-    /// previews stay out.
+    /// The folds over an empty range are those that hold its offset.
     fn folds_over(&self, range: &Range<usize>) -> Vec<(&Fold, Range<usize>)> {
         let rope = self.buffer_snapshot().rope();
         let inlay_point = |offset| {
@@ -1984,7 +2016,6 @@ impl DisplaySnapshot {
         self.fold_snapshot()
             .folds_in_range(inlay_point(range.start)..end)
             .into_iter()
-            .filter(|fold| !fold.placeholder.is_preview())
             .map(|fold| (fold, self.fold_bytes(fold)))
             .collect()
     }

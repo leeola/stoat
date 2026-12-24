@@ -2502,8 +2502,8 @@ fn placeholder_over_answers_the_outermost_fold_over_an_offset() {
 }
 
 /// The parts hold each byte that no fold hides, whether the fold draws or not,
-/// and a byte under two folds goes once. A line break that a layout sets where
-/// a fold starts moves none of them, and a value preview hides none.
+/// and a byte under two folds goes once. A value preview hides its value's
+/// bytes. A line break that a layout sets where a fold starts moves no part.
 #[test]
 fn unfolded_parts_leave_out_the_bytes_under_a_fold() {
     let mut display_map = folded_line(
@@ -2529,7 +2529,7 @@ fn unfolded_parts_leave_out_the_bytes_under_a_fold() {
     assert_eq!(
         [0..16, 1..9, 4..7, 6..8, 2..3, 9..11].map(|range| parts(&snapshot, range)),
         [
-            vec![(0, 2), (6, 8), (12, 16)],
+            vec![(0, 2), (6, 8), (12, 13), (15, 16)],
             vec![(1, 2), (6, 8)],
             vec![(6, 7)],
             vec![(6, 8)],
@@ -2570,6 +2570,50 @@ fn a_range_with_no_byte_in_view_keeps_its_place_before_hidden_text() {
                 at(6),
             ],
         ],
+    );
+}
+
+/// Each preview that a range meets answers with the positions its own text runs
+/// between, over the rows it wraps into. The line break that a layout sets
+/// behind a value stays out of them, and a preview under another fold answers
+/// nothing.
+#[test]
+fn previews_over_answer_where_each_drawn_preview_shows() {
+    let mut display_map = folded_line("k 1 2 3 4", vec![(5..9, FoldPlaceholder::default())]);
+    let behind = display_map
+        .multi_buffer
+        .snapshot()
+        .anchor_at(3, stoat_text::Bias::Right);
+    display_map.splice_inlays(
+        Vec::new(),
+        vec![(behind, "\n  ".to_string(), InlayKind::Layout)],
+    );
+    display_map.set_value_previews(vec![
+        (2..3, string("aaa bbb")),
+        (4..5, number("77")),
+        (6..7, number("9")),
+    ]);
+    display_map.set_wrap_width(Some(10));
+    let snapshot = display_map.snapshot();
+    let at = DisplayPoint::new;
+    let wrapped = (2..3, at(0, 2)..at(1, 8));
+
+    assert_eq!(
+        (
+            snapshot.display_lines(0..3).collect::<Vec<_>>(),
+            [0..9, 2..2, 3..3, 5..9].map(|range| snapshot.previews_over(range)),
+        ),
+        (
+            ["k \"aaa ", "    bbb\"", "   77..."]
+                .map(str::to_string)
+                .to_vec(),
+            [
+                vec![wrapped.clone(), (4..5, at(2, 3)..at(2, 5))],
+                vec![wrapped],
+                vec![],
+                vec![],
+            ],
+        ),
     );
 }
 
