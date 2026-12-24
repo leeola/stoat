@@ -55,13 +55,16 @@ use stoat_state::{
     editor_state::{EditorId, EditorState, StatusSceneCache},
     host::git::FileKind,
     jobs::{self, TraySpan},
+    kit::chip::ChipKind,
     lsp::status_servers::lsp_short_name,
     minimap::{RAIL_MAX_COLUMNS, rail_strip_id},
     pane::{Divider, DividerOrientation, FocusTarget, Pane, PaneTree, Placement, View},
     run::{Cmd, CmdId, RunId, RunState},
     search_state::StatusPrompt,
     structured::ParseFacts,
-    table::{self, FrameKind, QueryFacts, TableFocus, TableId, TableState, TableStatus, catalog},
+    table::{
+        self, FrameKind, QueryFacts, Scope, TableFocus, TableId, TableState, TableStatus, catalog,
+    },
     term_session::{TermId, TermSession},
     theme::{FULL_CELL_SCALE, PanelRole, TypeRole},
     theme_colors,
@@ -3805,6 +3808,11 @@ fn structured_format(status: &PaneStatusInfo) -> Option<DataFormat> {
 /// edits, or a parse's errors as above, since those say what a save would
 /// write. The mark stands alone where a clean parse's facts would follow it.
 ///
+/// Rows that the query took from inside the records are no records of the
+/// file, so its last `at` or `flatten` reads in place of those words, in the
+/// scope chip's color. The count of its items follows, muted, such as
+/// `at items` and `207 items`.
+///
 /// While the head of a query that ends in `set` previews its writes in the
 /// text, `preview` and the count of the writes read in the set chip's color
 /// in place of the query's words and count, such as `preview · 412 edits`.
@@ -3839,6 +3847,14 @@ fn structured_segments(
             );
             let preview = format!(" preview \u{b7} {} ", table::counted(*edits, "edit"));
             segments.push((preview, ink));
+        },
+        Some(_) if let Some((label, count)) = &status.scope => {
+            let ink = tinted(
+                bar_style,
+                theme,
+                stoat_state::theme::scope::UI_TABLE_CHIP_SCOPE,
+            );
+            segments.extend([(format!(" {label} "), ink), (format!(" {count} "), muted)]);
         },
         Some(query) => {
             let words = match (query.filtered, query.sorted) {
@@ -5173,6 +5189,27 @@ fn editor_status_info(
             )
         })
         .unwrap_or_default();
+
+    let hosted = table::hosted_head(tables, buffers, editor_id).map(|id| &tables[id]);
+    let query = hosted.and_then(TableState::query_facts).filter(|facts| {
+        let shaped = facts.filtered || facts.sorted || facts.edits.is_some();
+        facts.scope.is_some() || (facts.sourced && shaped)
+    });
+    let scope = hosted.zip(query).and_then(|(table, facts)| {
+        let keyword = match facts.scope? {
+            Scope::At => "at",
+            Scope::Flatten => "flatten",
+        };
+        // The chips follow the typed text and the facts the last run, so an
+        // edit can take the chip away while the rows of its step still show.
+        let chip = table
+            .chips
+            .iter()
+            .rfind(|chip| chip.kind == ChipKind::Scope);
+        let label = chip.map_or(keyword, |chip| &chip.label);
+        Some((label.to_owned(), table.item_count(facts.shown)))
+    });
+
     PaneStatusInfo {
         filename: Some(filename),
         buffer_id: Some(buffer_id),
@@ -5192,11 +5229,8 @@ fn editor_status_info(
         data_diff: None,
         data,
         parse: editor.parse.clone(),
-        query: table::hosted_head(tables, buffers, editor_id)
-            .and_then(|id| tables[id].query_facts())
-            .filter(|facts| {
-                facts.sourced && (facts.filtered || facts.sorted || facts.edits.is_some())
-            }),
+        query,
+        scope,
         view_format: editor.view_formatted(),
         save_delta: editor
             .save_delta
@@ -5402,9 +5436,17 @@ struct PaneStatusInfo {
     parse: Option<Arc<ParseFacts>>,
     /// What a query hosted over the buffer's text kept of the file's records,
     /// while the query's head shows a result of the file's own records that
-    /// a filter or a sort shaped, or the writes of a `set` it previews. The
-    /// bar reads it in place of [`Self::parse`]'s facts.
+    /// a filter or a sort shaped, the rows that an `at` or a `flatten` took
+    /// from inside them, or the writes of a `set` it previews. The bar reads
+    /// it in place of [`Self::parse`]'s facts.
     query: Option<QueryFacts>,
+    /// The last `at` or `flatten` of the query hosted over the text, as its
+    /// chip reads it, and the count of its items, such as `at items` and
+    /// `207 items`.
+    ///
+    /// Once an edit takes the step out of the query, its keyword stands in
+    /// for the chip until the next run ends.
+    scope: Option<(String, String)>,
     /// Whether the editor draws its text in View Format, which the bar says
     /// after the format word of Structured Text in Data View.
     view_format: bool,

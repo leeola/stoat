@@ -1,14 +1,14 @@
-//! The head of a query hosted over a file's text whose rows an `at` or a
-//! `flatten` takes from inside the records.
+//! The head and the status row of a file's text under a query whose rows an
+//! `at` or a `flatten` takes from inside the records.
 
 use crate::render_data_text::{
-    advance, ends_row, focused_area, host_query, in_pixels, pane_rows, row_words,
+    advance, ends_row, focused_area, host_query, in_pixels, pane_rows, row_words, status_tail,
 };
 use stoat::{
     EventLoop,
     buffer_registry::ReadOnly,
     render::TypeScale,
-    table::{self, TableId},
+    table::{self, TABLE_RUN_DEBOUNCE, TableId},
     test_fixture::{
         render_job_list::M1,
         table::{ITEMS_JSON, ORDERS_JSON},
@@ -25,6 +25,14 @@ const COUNT_INK: [u8; 3] = [0xdf, 0xe2, 0xe8];
 const MUTED: [u8; 3] = [0x83, 0x8a, 0x98];
 const CHORD: [u8; 3] = [0x6c, 0xc7, 0xd6];
 const GAP_RULE: [u8; 3] = [0x3e, 0x43, 0x4e];
+
+/// ermine_night's colors for the words of a data file's status row. In order
+/// they color the format word, a query's `at` or `flatten`, the words of a
+/// filter and a sort, and the count of a `set`'s edits.
+const FORMAT_WORD: [u8; 3] = [0x8f, 0xd1, 0x8a];
+const SCOPE_WORDS: [u8; 3] = [0x6c, 0xc7, 0xd6];
+const QUERY_WORDS: [u8; 3] = [0xe8, 0xbd, 0x6a];
+const SET_WORDS: [u8; 3] = [0x8f, 0xd1, 0x8a];
 
 /// An `at` counts its items in `ui.text`, and the records that hold them by
 /// the file's name in `ui.text.muted`, with no count of the file's records.
@@ -152,6 +160,84 @@ fn the_items_words_follow_the_files_name_and_access() {
     );
 }
 
+/// The status row reads the last `at` or `flatten` as its chip does, then the
+/// count of its items, as the JsonQueryAt board draws them. They stand in place
+/// of the parse's facts, and of the words and the count of a filter and a sort.
+#[test]
+fn the_status_row_reads_the_scope_and_its_items() {
+    let tails = [
+        "at items",
+        "at items\nfilter sku == \"lamp\"\nsort {-price}",
+        "at items\nflatten sku",
+        "flatten items\nfilter items.qty == 1",
+    ]
+    .map(|query| status_tail(&items_in_pixels(query)));
+    let read = |scope, count, at| status_words([(scope, SCOPE_WORDS), (count, MUTED)], at);
+
+    assert_eq!(
+        tails,
+        [
+            read("at items", "5 items", ["$[0].items", "4:1"]),
+            read("at items", "3 items", ["$[0].items", "5:1"]),
+            read("flatten sku", "5 values", ["$", "1:1"]),
+            read("flatten items", "4 items", ["$", "1:1"]),
+        ],
+    );
+}
+
+/// A `set` after an `at` or a `flatten` reads the count of the writes that the
+/// text previews.
+#[test]
+fn a_set_after_at_reads_its_preview() {
+    let tails = [
+        "at items\nset many:true {qty = 9}",
+        "flatten items\nset many:true {order_id = 9}",
+    ]
+    .map(|query| status_tail(&items_in_pixels(query)));
+    let read = |words, at| status_words([(words, SET_WORDS)], at);
+
+    assert_eq!(
+        tails,
+        [
+            read("preview \u{b7} 5 edits", ["$[0].items", "4:1"]),
+            read("preview \u{b7} 3 edits", ["$", "1:1"]),
+        ],
+    );
+}
+
+/// An edit that takes the step out of the query leaves the rows of the last run
+/// in view until the next one ends. The status row counts them until then, by
+/// the keyword of the step.
+#[test]
+fn a_removed_step_counts_its_items_until_the_next_run_ends() {
+    let tails = ["at", "flatten"].map(|step| {
+        let mut h = in_pixels(120, "orders.json", ITEMS_JSON.as_bytes());
+        host_query(&mut h, &format!("{step} items\nsort {{-order_id}}"));
+        h.type_keys("g g x d");
+        h.snapshot();
+        let edited = status_tail(&h);
+
+        h.advance_clock(TABLE_RUN_DEBOUNCE);
+        h.settle();
+        h.snapshot();
+        [edited, status_tail(&h)]
+    });
+    let read = |step, at| {
+        [
+            status_words([(step, SCOPE_WORDS), ("5 values", MUTED)], at),
+            status_words([("sorted", QUERY_WORDS), ("3 of 3", MUTED)], at),
+        ]
+    };
+
+    assert_eq!(
+        tails,
+        [
+            read("at", ["$[0].items", "4:1"]),
+            read("flatten", ["$", "1:1"]),
+        ],
+    );
+}
+
 /// [`ITEMS_JSON`] as `orders.json` under `query`, as [`hosted`] shows it.
 fn items_in_pixels(query: &str) -> TestHarness {
     hosted("orders.json", ITEMS_JSON.as_bytes(), query)
@@ -166,6 +252,23 @@ fn hosted(name: &str, bytes: &[u8], query: &str) -> TestHarness {
     h.type_keys("Tab");
     h.snapshot();
     h
+}
+
+/// The status runs of a JSON file under a query, as [`status_tail`] reads them.
+///
+/// The query's `words` follow the format word, and then the cursor's `path` and
+/// its `position`.
+fn status_words<const N: usize>(
+    words: [(&str, [u8; 3]); N],
+    [path, position]: [&str; 2],
+) -> Vec<(String, [u8; 3])> {
+    let format = [("json", FORMAT_WORD)];
+    let place = [(path, MUTED), (position, MUTED)];
+    [&format[..], &words, &place]
+        .concat()
+        .into_iter()
+        .map(|(text, color)| (text.to_string(), color))
+        .collect()
 }
 
 /// The words of `pieces` as [`row_words`] reads them where they close `h`'s
