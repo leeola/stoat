@@ -2448,8 +2448,13 @@ mod tests {
 
     /// [`ORDERS`] with the edits of the `set` that ends `text` applied.
     fn set_applied(text: &str) -> String {
-        let (_, summary) = ran(text, json_doc(ORDERS));
-        applied(ORDERS, &summary.write.expect("the set writes"))
+        json_applied(ORDERS, text)
+    }
+
+    /// The JSON file `text` with the edits of the `set` that ends `query` applied.
+    fn json_applied(text: &str, query: &str) -> String {
+        let (_, summary) = ran(query, json_doc(text));
+        applied(text, &summary.write.expect("the set writes"))
     }
 
     /// The text of each edit that the `set` ending `query` makes over the sources
@@ -6330,6 +6335,16 @@ mod tests {
                 "`items` holds an array, which has no field `sku`",
             ),
             (
+                ORDERS,
+                "filter order_id == 10242\nselect {items.sku}\nset {items.qty = 1}",
+                "`items` holds an array, which has no field `qty`",
+            ),
+            (
+                ORDERS,
+                "filter order_id == 10242\nderive {first = items[0]}\nset {items.qty = 1}",
+                "`items` holds an array, which has no field `qty`",
+            ),
+            (
                 "[1]",
                 "set {a = 1}",
                 "`this` holds a number, which has no field `a`",
@@ -6341,6 +6356,136 @@ mod tests {
                 "{text:?}"
             );
         }
+    }
+
+    /// The rows a `flatten` makes of a record share it, and each holds one element where
+    /// the record has the list.
+    #[test]
+    fn a_set_after_flatten_writes_the_element() {
+        let written = |sku: &str, set: &str| {
+            set_applied(&format!(
+                "flatten items\nfilter items.sku == \"{sku}\"\n{set}"
+            ))
+        };
+
+        assert_eq!(
+            [
+                written("mug", "set many:true {items.qty = 9}"),
+                written("lamp", "set {items.gift = true}"),
+                written("lamp", "set {items = 1}"),
+                written("lamp", "set {items.qty = 3, status = \"open\"}"),
+            ],
+            [
+                ORDERS
+                    .replace("\"mug\", \"qty\": 2", "\"mug\", \"qty\": 9")
+                    .replace("\"mug\", \"qty\": 1", "\"mug\", \"qty\": 9"),
+                ORDERS.replace(
+                    "\"lamp\", \"qty\": 2",
+                    "\"lamp\", \"qty\": 2, \"gift\": true"
+                ),
+                ORDERS.replace("[{\"sku\": \"lamp\", \"qty\": 2}]", "[1]"),
+                ORDERS
+                    .replace("\"lamp\", \"qty\": 2", "\"lamp\", \"qty\": 3")
+                    .replace("\"refunded\"", "\"open\""),
+            ],
+        );
+    }
+
+    /// A step after the `flatten` can leave out fields of the element or flatten a list
+    /// in it. Whatever is left of the element tells which one the row holds.
+    #[test]
+    fn a_set_after_a_rebuilt_element_still_writes_it() {
+        const ITEMS: &str = r#"[{"items": [{"p": {"a": 1}}, {"p": {"a": 2}, "t": [3, 4]}]}]"#;
+
+        assert_eq!(
+            [
+                set_applied(
+                    "flatten items\n\
+                     select !{items.sku}\n\
+                     filter items.qty == 2 && order_id == 10241\n\
+                     set {items.qty = 9}"
+                ),
+                json_applied(
+                    ITEMS,
+                    "flatten items\n\
+                     select {items.t.x, items.p.a}\n\
+                     filter items.p.a == 2\n\
+                     set {items.t = 0}",
+                ),
+                json_applied(
+                    ITEMS,
+                    "flatten items\n\
+                     flatten items.t\n\
+                     filter items.t == 4\n\
+                     set {items.t = 0, items.p = 1}",
+                ),
+                ron_applied(
+                    "(l: [P(a: 1, b: 2), P(a: 3, b: 4)])",
+                    "flatten l\nselect !{l.a}\nfilter l.b == 4\nset {l.a = 0, l.c = 5}",
+                ),
+            ],
+            [
+                &ORDERS.replace("\"mug\", \"qty\": 2", "\"mug\", \"qty\": 9"),
+                r#"[{"items": [{"p": {"a": 1}}, {"p": {"a": 2}, "t": 0}]}]"#,
+                r#"[{"items": [{"p": {"a": 1}}, {"p": 1, "t": [3, 0]}]}]"#,
+                "(l: [P(a: 1, b: 2), P(a: 0, b: 4, c: 5)])",
+            ],
+        );
+    }
+
+    /// Two fields read over a list pair up once each is flattened, so a row can show the
+    /// `sku` of one element beside the `qty` of another.
+    #[test]
+    fn a_set_writes_the_element_its_own_value_came_from() {
+        assert_eq!(
+            set_applied(
+                "select {order_id, items.sku, items.qty}\n\
+                 flatten items.sku\n\
+                 flatten items.qty\n\
+                 filter order_id == 10241 && items.sku == \"mug\" && items.qty == 1\n\
+                 set {items.qty = 9}"
+            ),
+            ORDERS.replace("\"tee\", \"qty\": 1", "\"tee\", \"qty\": 9"),
+        );
+    }
+
+    /// Each `flatten` of a list of lists goes one list further in.
+    #[test]
+    fn a_set_after_two_flattens_writes_the_one_value() {
+        const NESTED: &str = r#"[{"m": [[1, 2], [3]]}]"#;
+
+        assert_eq!(
+            [
+                json_applied(NESTED, "flatten m\nfilter m[0] == 3\nset {m = 0}"),
+                json_applied(NESTED, "flatten m\nflatten m\nfilter m == 2\nset {m = 0}"),
+                json_applied(
+                    r#"[{"m": [[{"x": 1, "y": 2}], [{"x": 3, "y": 4}]]}]"#,
+                    "flatten m\nflatten m\nselect !{m.x}\nfilter m.y == 4\nset {m.x = 0}",
+                ),
+            ],
+            [
+                r#"[{"m": [[1, 2], 0]}]"#,
+                r#"[{"m": [[1, 0], [3]]}]"#,
+                r#"[{"m": [[{"x": 1, "y": 2}], [{"x": 0, "y": 4}]]}]"#,
+            ],
+        );
+    }
+
+    /// A joined row holds the record and its element under the left side's name. The right
+    /// side can have the name of the flattened list.
+    #[test]
+    fn a_set_after_flatten_and_a_one_match_join_writes_the_element() {
+        let query = "from o = orders\n\
+                     flatten items\n\
+                     join one:true items = tiers (items.tier == o.customer.tier)\n\
+                     filter o.items.sku == \"lamp\"\n\
+                     set {o.items.qty = items.rate}";
+        let (_, summary) = ran_in(query, &orders_and_tiers(TIERS));
+
+        assert_eq!(
+            applied(ORDERS, &summary.write.expect("the set writes")),
+            ORDERS.replace("\"lamp\", \"qty\": 2", "\"lamp\", \"qty\": 3"),
+        );
     }
 
     /// A write to a YAML alias's copy, to a value inside it, or of a new key

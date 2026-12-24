@@ -1,10 +1,12 @@
 //! A query hosted over a file's text whose rows an `at` takes from inside the
 //! records.
 
-use crate::table::{hosted_over, hosted_table, reshaped_over, shows_ranges, text_rows};
+use crate::table::{
+    after_keys, hosted_over, hosted_table, left_as, reshaped_over, shows_ranges, text_rows,
+};
 use std::path::PathBuf;
 use stoat::{
-    table::TABLE_RUN_DEBOUNCE,
+    table::{TABLE_RUN_DEBOUNCE, TableFocus},
     test_fixture::table::{ITEMS_JSON, ORDERS_JSON},
 };
 use stoat_kit::chip::ChipKind;
@@ -79,6 +81,32 @@ fn a_set_after_a_flatten_heads_no_record() {
         (shows_ranges(&mut h, editor), labels),
         (true, Vec::<String>::new()),
     );
+}
+
+/// Enter writes the price of each lamp at its own line, through the item that an `at`
+/// took and through the element that a `flatten` put in its order. One `u` takes the three
+/// writes back.
+#[test]
+fn one_undo_takes_back_a_set_through_at_and_flatten() {
+    for (steps, price) in [
+        ("at items\nfilter sku == \"lamp\"", "price"),
+        ("flatten items\nfilter items.sku == \"lamp\"", "items.price"),
+    ] {
+        let query = format!("{steps}\nset many:true {{{price} = 42.0}}");
+        let (mut h, editor, buffer) = reshaped_over(ITEMS_JSON, &query);
+        let written = after_keys(&mut h, editor, buffer, "Enter");
+        h.type_keys("u");
+
+        let raised = ITEMS_JSON.replace("40.0", "42.0");
+        assert_eq!(
+            (written, h.buffer_text(buffer)),
+            (
+                left_as(&raised, steps, TableFocus::Grid, Some("wrote 3 edits")),
+                ITEMS_JSON.to_string(),
+            ),
+            "{steps:?}",
+        );
+    }
 }
 
 /// The chips follow the query as it is typed. An `at` that joins the query

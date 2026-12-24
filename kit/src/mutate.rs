@@ -363,6 +363,11 @@ fn spell_like(value: &Value, like: &Like<'_>, format: Format, bracketed: bool) -
 /// and overrides the merged entry. It does not where that entry holds the value
 /// already, unless the step changes the value at the anchor.
 ///
+/// After a `flatten`, a path through the list it took writes into the row's own
+/// element, and a path beside that list into the record the rows share. The path
+/// ends at the list itself for a row that a later step, such as a `select`, left
+/// with nothing of its element.
+///
 /// Writes of the same text to one value merge into one, so the rows a `flatten`
 /// makes of one record can write that record's fields. Two different texts for
 /// one value are `E-conflict`, and so are writes to a value and to one it holds.
@@ -446,7 +451,7 @@ pub(crate) fn write_set(
                     "`set` writes a table's cells, not its rows",
                 ));
             }
-            let target = match reach(origin, &field.path) {
+            let target = match reach(origin, row, field) {
                 Ok(target) => target,
                 Err(_) if table => {
                     return Err(Diagnostic::new(
@@ -1141,18 +1146,69 @@ fn merging(node: &NodeRef) -> Option<NodeRef> {
     (node.form() == Form::Merged && style::key_text(node).is_some()).then_some(mapping)
 }
 
-/// The node `path` reaches from `origin`, or else the last node it reaches
-/// and the index of the key that node lacks.
+/// The node that `field` writes in `origin`, the record `row` came from, or else the
+/// last node its path reaches and the index of the key that node lacks.
+///
+/// From a list that a `flatten` took, the path goes on to the element that `row` holds
+/// in the list's place. That repeats while the element is a list that another `flatten`
+/// took.
 ///
 /// A tagged node that holds a record, as the RON struct `Theme(a: 1)` does, answers
 /// the record inside all its tags, since that is what a new key goes into.
-fn reach(origin: &NodeRef, path: &[Arc<str>]) -> Result<NodeRef, (NodeRef, usize)> {
-    path.iter()
-        .enumerate()
-        .try_fold(origin.clone(), |node, (index, key)| {
-            node.child(key)
-                .ok_or_else(|| (held(&node, Kind::Record).unwrap_or(node), index))
-        })
+fn reach(origin: &NodeRef, row: &Row, field: &SetField) -> Result<NodeRef, (NodeRef, usize)> {
+    let mut node = origin.clone();
+    for (index, key) in field.path.iter().enumerate() {
+        let Some(child) = node.child(key) else {
+            return Err((held(&node, Kind::Record).unwrap_or(node), index));
+        };
+        node = child;
+        if node.kind() != Kind::List {
+            continue;
+        }
+
+        // FIXME: After a `flatten`, a `set` of the list writes over all its elements when a
+        // later step hid the row's own
+        let (above, below) = field.path.split_at(index + 1);
+        let mut keys = field.side.iter().chain(above);
+        let Some(shown) = keys.try_fold(row.value.clone(), |value, key| value.field(key)) else {
+            continue;
+        };
+        while node.kind() == Kind::List
+            && let Some(element) = flattened(&node, &shown, below)
+        {
+            node = element;
+        }
+    }
+    Ok(node)
+}
+
+/// The element of `list` that a row holds as `shown` in the list's place, or `None` when
+/// no part of `shown` came from inside `list`.
+///
+/// A step after a `flatten` can rebuild the element as a record that has no node, whose
+/// fields still have theirs. The value at `path`, the one to write, tells the element
+/// before any other field does, since two fields can come from different elements. A
+/// `select` of both gives a list of each, and a `flatten` of the two lists pairs all
+/// their values.
+///
+/// A computed list tells no element, since a path that reads a field of each element
+/// gives one with no `flatten`.
+fn flattened(list: &NodeRef, shown: &Value, path: &[Arc<str>]) -> Option<NodeRef> {
+    if let Value::Node(node) = shown {
+        return iter::successors(Some(node.clone()), NodeRef::parent)
+            .find(|node| node.parent().as_ref() == Some(list));
+    }
+    if shown.kind() == Kind::List {
+        return None;
+    }
+
+    let written = path
+        .split_first()
+        .and_then(|(key, path)| flattened(list, &shown.field(key)?, path));
+    written.or_else(|| {
+        let parts = shown.children();
+        parts.iter().find_map(|part| flattened(list, part, &[]))
+    })
 }
 
 /// The value of `kind` that `node` is or holds under its tags.

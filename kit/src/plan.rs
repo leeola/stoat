@@ -410,6 +410,9 @@ pub struct SetField {
     /// The keys from the record down to the field, empty for `this`, the
     /// record itself.
     pub path: Vec<Arc<str>>,
+    /// The name of the join's left side, under which the row holds that record, or
+    /// `None` when no join came before.
+    pub side: Option<Arc<str>>,
     /// The path as the query writes it.
     pub text: Arc<str>,
     /// The value, which reads the record as the steps before the `set` left
@@ -1269,7 +1272,8 @@ impl Lowerer<'_> {
     /// keys, such as one that reads through `@parent`.
     ///
     /// After a join a field's path starts at a side's name. The left side is
-    /// the record the row came from, so its name is no key of the path.
+    /// the record the row came from, so its name is the field's side and no key
+    /// of the path.
     fn set(&mut self, items: &[Item], options: &[Opt], span: Span) -> Op {
         let MutationOptions { many, expect } = self.mutation_options("set", options, span);
 
@@ -1308,12 +1312,17 @@ impl Lowerer<'_> {
                 );
                 continue;
             };
-            if let Some((left, _)) = &self.sides
-                && path.first() == Some(left)
-            {
+            let left = self.sides.as_ref().map(|(left, _)| left);
+            let side = left.filter(|&left| path.first() == Some(left)).cloned();
+            if side.is_some() {
                 path.remove(0);
             }
-            fields.push(SetField { path, text, expr });
+            fields.push(SetField {
+                path,
+                side,
+                text,
+                expr,
+            });
         }
         Op::Set {
             fields,
