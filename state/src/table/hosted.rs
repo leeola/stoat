@@ -28,11 +28,12 @@
 //!
 //! A query that ends in `set` previews its writes in place of that shape. The
 //! text shows the records the writes change, with each short run of records
-//! between two of them, and each value a write replaces draws as the value it
-//! becomes. The notes say what each value was and why each record between
-//! them was not matched, and the gutter signs each written line. In a YAML
-//! file the lines of the aliases that a write moves show too, each with a note
-//! on what it reads then. The buffer keeps its text until the writes apply.
+//! between two of them, and each value a write replaces on one line draws as
+//! the value it becomes. The notes say what each such value was, what a value
+//! over several lines becomes, and why each record in between was not matched,
+//! and the gutter signs the line of each write's note. In a YAML file the
+//! lines of the aliases that a write moves show too, each with a note on what
+//! it reads then. The buffer keeps its text until the writes apply.
 
 use crate::{
     buffer::{SharedBuffer, TextBufferSnapshot},
@@ -166,7 +167,7 @@ struct Preview {
     values: Vec<(Range<usize>, Arc<str>)>,
     /// The notes, each at a byte of the line it stands on, in text order.
     notes: Vec<(usize, NoteKind, String)>,
-    /// The bytes of each sign, one on each line a write changes, in text order
+    /// The bytes of each sign, on the line of each write's note, in text order
     /// and apart.
     signs: Vec<Range<usize>>,
 }
@@ -543,11 +544,14 @@ fn previewed(
 ///
 /// Each value that a write of a shown record replaces on one line draws as
 /// the text it becomes, and the write notes what the value was on its line.
-/// Any other write, such as one that adds keys, notes the text it adds on its
-/// record's first line, as [`added`] words it. Each line that holds a note of
-/// a write takes a sign, on the value's bytes or on its record's first
-/// character. Each shown record of `gaps` notes the condition it fails on its
-/// first line.
+/// A value over several lines keeps them, and the write notes on the first of
+/// them what the value becomes. Any other write, such as one that adds keys,
+/// notes the text it adds on its record's first line, as [`added`] words it.
+///
+/// Each line that holds a note of a write takes a sign, on the bytes of a
+/// value that stands on one line, or on the first character of a longer value
+/// or of the record. Each shown record of `gaps` notes the condition it fails
+/// on its first line.
 ///
 /// The line of each of `moves` shows with its note, wherever it stands, and
 /// counts in no page. Where writes remain past the page, those after its last
@@ -599,6 +603,7 @@ fn preview(
     let shape = shape_of(records, &lines, doc, UNMATCHED, more, scoped, past);
 
     let text = doc.text();
+    let first_char = |at: usize| at..at + text[at..].chars().next().map_or(0, char::len_utf8);
     let mut values = Vec::new();
     let mut notes = Vec::new();
     let mut signs = Vec::new();
@@ -616,20 +621,21 @@ fn preview(
             replaced.get_or_insert(edit.range.clone());
         }
 
-        match (&write.was, replaced) {
-            (Some(was), Some(range)) => {
-                notes.push((range.start, NoteKind::Edit, format!("was {was}")));
-                signs.push(range);
+        let (sign, note) = match (&write.was, replaced, write.edits.last()) {
+            (Some(was), Some(range), _) => (range, format!("was {was}")),
+            (Some(was), None, Some(edit)) if was.contains('\n') => {
+                let becomes = format!("becomes {}", one_row(&edit.text));
+                (first_char(edit.range.start), becomes)
             },
             _ => {
                 let Some(record) = doc.get(write.record) else {
                     continue;
                 };
-                let at = opening_byte(&record);
-                notes.push((at, NoteKind::Edit, added(write)));
-                signs.push(at..at + text[at..].chars().next().map_or(0, char::len_utf8));
+                (first_char(opening_byte(&record)), added(write))
             },
-        }
+        };
+        notes.push((sign.start, NoteKind::Edit, note));
+        signs.push(sign);
     }
     for (record, reason) in &noted {
         let note = match reason.is_empty() {
@@ -655,8 +661,8 @@ fn preview(
     }
 }
 
-/// The note of `write`, a write that changes no one line, which reads the
-/// text it adds, such as `adds "coupon": "X"`.
+/// The note of `write`, a write that replaces no text of a value, which reads
+/// the text it adds, such as `adds "coupon": "X"`.
 ///
 /// The text reads on [`one_row`], with no comma or blank at either end. The
 /// colon that a value brings to a key with none is left out.
@@ -1326,9 +1332,16 @@ mod tests {
 
     /// What a `set`'s preview shows: the [`Lines`] of its shape, each value it
     /// previews with the text the value becomes, each note with its line from
-    /// 1, and the line of each sign.
+    /// 1, and each line that a sign covers.
     type Previewed = (
         Lines,
+        Vec<(Range<usize>, String)>,
+        Vec<(u32, NoteKind, String)>,
+        Vec<u32>,
+    );
+
+    /// A [`Previewed`] without its lines.
+    type Marked = (
         Vec<(Range<usize>, String)>,
         Vec<(u32, NoteKind, String)>,
         Vec<u32>,
@@ -1532,6 +1545,8 @@ mod tests {
         };
 
         let line = |at| doc.position(at).0;
+        let mut signed: Vec<u32> = signs.into_iter().flatten().map(line).collect();
+        signed.dedup();
         (
             shown_lines(doc, shape.expect("a shape")),
             values
@@ -1542,8 +1557,15 @@ mod tests {
                 .into_iter()
                 .map(|(at, kind, text)| (line(at), kind, text))
                 .collect(),
-            signs.into_iter().map(|span| line(span.start)).collect(),
+            signed,
         )
+    }
+
+    /// The values, the notes and the signed lines that the `set` in `query`
+    /// previews of `doc`.
+    fn marked(doc: &Arc<Doc>, query: &str) -> Marked {
+        let (_, values, notes, signs) = previewed_over(doc, query, 200);
+        (values, notes, signs)
     }
 
     /// What [`unmet_reason`] answers for each order of [`SHIPPED_ORDERS`] under
@@ -2517,8 +2539,7 @@ mod tests {
     fn a_write_that_adds_a_key_notes_what_it_adds() {
         let adds = |coupon: &str| {
             let query = format!("filter status == \"refunded\" | set {{coupon = \"{coupon}\"}}");
-            let (_, values, notes, signs) = previewed(ORDERS_JSON, &query, 200);
-            (values, notes, signs)
+            marked(&read(ORDERS_JSON), &query)
         };
         let noted = |text: &str| (vec![], vec![edit(4, text)], vec![4]);
 
@@ -2536,15 +2557,10 @@ mod tests {
     /// own keeps it.
     #[test]
     fn a_write_that_adds_a_colon_notes_the_value_alone() {
-        let noted = |text, query| {
-            let (_, values, notes, signs) = previewed_over(&read_yaml(text), query, 200);
-            (values, notes, signs)
-        };
-
         assert_eq!(
             [
-                noted("{a: 1, b}\n", "set {b = 6}"),
-                noted("a: :8080\nb:\n", "set {b = a}"),
+                marked(&read_yaml("{a: 1, b}\n"), "set {b = 6}"),
+                marked(&read_yaml("a: :8080\nb:\n"), "set {b = a}"),
             ],
             [
                 (vec![], vec![edit(1, "adds 6")], vec![1]),
@@ -2557,16 +2573,35 @@ mod tests {
     /// the key, and its preview draws and notes it on the line it stands on.
     #[test]
     fn a_value_below_its_key_previews_on_its_line() {
-        let (_, values, notes, signs) =
-            previewed_over(&read_yaml("a:\n  b: 1\nc: 1\n"), "set {a = 6}", 200);
-
         assert_eq!(
-            (values, notes, signs),
+            marked(&read_yaml("a:\n  b: 1\nc: 1\n"), "set {a = 6}"),
             (
                 vec![(5..9, "6".to_string())],
                 vec![edit(2, "was b: 1")],
                 vec![2]
             ),
+        );
+    }
+
+    /// A value over several lines keeps them in the preview. The write notes on
+    /// the first of them, which alone takes a sign, what the value becomes.
+    #[test]
+    fn a_value_of_several_lines_notes_what_it_becomes() {
+        let list = "[\n  {\"id\": 1, \"note\": \"x\",\n   \"tags\": [\n    \"gift\",\n    \"rush\"\n  ]}\n]";
+        let copied = "{\"a\": 1, \"b\": [\n  2,\n  3\n], \"c\": {\n  \"d\": 4\n}}";
+        let noted = |line, text| (vec![], vec![edit(line, text)], vec![line]);
+
+        assert_eq!(
+            [
+                marked(&read(list), "set {tags = remove tags \"gift\"}"),
+                marked(&read(copied), "set {c = b}"),
+                marked(&read_yaml("a:\n- 1\n- 2\nc: 1\n"), "set {a = 6}"),
+            ],
+            [
+                noted(3, "becomes [\"rush\"]"),
+                noted(4, "becomes [ 2, 3 ]"),
+                noted(2, "becomes 6"),
+            ],
         );
     }
 
