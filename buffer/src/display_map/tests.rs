@@ -13,6 +13,7 @@ use crate::{
 use std::{
     any::TypeId,
     ops::Range,
+    pin::pin,
     sync::{Arc, RwLock},
 };
 use stoat_scheduler::{Executor, TestScheduler};
@@ -2267,10 +2268,10 @@ fn successive_width_changes_settle_on_the_last() {
 /// future polled afterwards completes at once. Polling it a single time is
 /// how a synchronous test observes that the wake happened.
 fn notified_now(notify: &Arc<tokio::sync::Notify>) -> bool {
-    let mut fut = Box::pin(notify.notified());
+    let fut = pin!(notify.notified());
     let waker = futures::task::noop_waker();
     let mut cx = std::task::Context::from_waker(&waker);
-    fut.as_mut().poll(&mut cx).is_ready()
+    fut.poll(&mut cx).is_ready()
 }
 
 #[test]

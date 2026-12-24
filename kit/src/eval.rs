@@ -1558,7 +1558,7 @@ fn compute(op: BinaryOp, x: Num, y: Num) -> Option<Value> {
             BinaryOp::Add => a.checked_add(b).map(Value::Int),
             BinaryOp::Sub => a.checked_sub(b).map(Value::Int),
             BinaryOp::Mul => a.checked_mul(b).map(Value::Int),
-            _ => (b != 0).then(|| Value::Float(a as f64 / b as f64)),
+            _ => (b != 0).then_some(Value::Float(a as f64 / b as f64)),
         },
         (Num::Float(_), _) | (_, Num::Float(_)) => {
             let (a, b) = (x.float(), y.float());
