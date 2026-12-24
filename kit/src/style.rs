@@ -15,7 +15,7 @@
 //! space between tokens.
 
 use crate::{
-    doc::{Doc, Form, Format, NodeRef, json, ron, token::TokenKind},
+    doc::{Doc, Form, Format, NodeRef, after_bom, json, ron, token::TokenKind},
     edit::{self, TextEdit},
     shape,
     value::{Kind, Value},
@@ -622,6 +622,11 @@ fn comma_after(last: &NodeRef) -> &'static str {
 /// container that lacks a bracket, such as the list of an NDJSON file's
 /// records, it takes its own chunk.
 ///
+/// In a YAML file the mark of an entry goes with it, such as the dash of a
+/// list's item, and so do its tag and its anchor. An alias of that anchor stays.
+/// An entry of a block takes its whole lines, and an only one leaves `[]` or
+/// `{}`, since a block with no entry reads as null.
+///
 /// The edits are in text order and do not overlap. Answers `None` for the
 /// root, which no container holds, and for an entry that a YAML merge key brings
 /// in, whose text stands at the anchor.
@@ -631,22 +636,18 @@ fn comma_after(last: &NodeRef) -> &'static str {
 pub fn delete_entry(node: &NodeRef) -> Option<Vec<TextEdit>> {
     let parent = node.parent().filter(|_| node.form() != Form::Merged)?;
     let doc = node.doc();
-    let chunk = node.chunk_span();
+    let own = node.written_start()..node.chunk_span().end;
+    if doc.format() == Format::Yaml && parent.open_bracket().is_none() {
+        return Some(delete_from_block(node, &parent, own));
+    }
     if let Some(next) = node.next_written() {
-        let upto = next.chunk_span().start;
-        let commented = upto < next.entry_span().start;
-        let shares_line = !doc.line_before(chunk.start).trim().is_empty();
-        let range = match commented && shares_line {
-            true => doc.text()[..chunk.start].trim_end().len()..chunk.end,
-            false => chunk.start..upto,
-        };
-        return Some(vec![removal(range)]);
+        return Some(vec![removal(up_to(own, &next))]);
     }
 
     let Some(previous) = node.previous_written() else {
         let range = match (parent.open_bracket(), parent.close_bracket()) {
             (Some(open), Some(close)) => open.end..close.start,
-            _ => chunk,
+            _ => own,
         };
         return Some(vec![removal(range)]);
     };
@@ -657,14 +658,149 @@ pub fn delete_entry(node: &NodeRef) -> Option<Vec<TextEdit>> {
     }
 
     let before = previous.chunk_span().end;
-    let swallows = ends_in_line_comment(&previous) && !doc.line_after(chunk.end).trim().is_empty();
+    let swallows = ends_in_line_comment(&previous) && !doc.line_after(own.end).trim().is_empty();
     // A tag, an anchor or a `?` of a YAML entry stands in front of its chunk.
-    let start = match doc.tokens_in(before..chunk.end).first() {
+    let start = match doc.tokens_in(before..own.end).first() {
         Some(first) if swallows => first.start as usize,
         _ => before,
     };
-    edits.push(removal(start..chunk.end));
+    edits.push(removal(start..own.end));
     Some(edits)
+}
+
+/// The range that a deletion takes for an entry at `own` with `next` after it.
+///
+/// It ends where `next` starts, so `next` takes the entry's place. A comment above
+/// `next` stays off a line that the entry shares with something before it.
+fn up_to(own: Range<usize>, next: &NodeRef) -> Range<usize> {
+    let doc = next.doc();
+    let upto = next.written_start();
+    let first = doc.tokens_in(upto..upto + 1).first();
+    let commented = first.is_some_and(|token| token.kind == TokenKind::Comment);
+    let shares_line = !doc.line_before(own.start).trim().is_empty();
+
+    match commented && shares_line {
+        true => doc.text()[..own.start].trim_end().len()..own.end,
+        false => own.start..upto,
+    }
+}
+
+/// The edits that take `node`, whose text is at `own`, out of `block`, a YAML block or
+/// the documents of a file, with the lines it stands on.
+fn delete_from_block(node: &NodeRef, block: &NodeRef, own: Range<usize>) -> Vec<TextEdit> {
+    let previous = node.previous_written();
+    // The next document can need the `...` and the directives above it. So one that
+    // comes after another goes with what stands above it, and leaves what stands below.
+    let upwards = previous.is_some() && block.form() == Form::Documents;
+    let range = match (previous, node.next_written().filter(|_| !upwards)) {
+        (None, None) => return emptied(block, own),
+        (Some(previous), None) => behind(&previous, own.end),
+        (_, Some(next)) => lines_up_to(own, &next),
+    };
+    vec![removal(range)]
+}
+
+/// The lines of an entry of a YAML block at `own` with `next` after it, up to those of
+/// `next`.
+///
+/// The first entry of a block can open on the line of what holds the block, as the `a`
+/// of `- a: 1` does. There `next` takes its place on the line.
+///
+/// The text below a `...` reads by itself. So a first document that ends in one goes
+/// with everything above that text, its directives too, and leaves those of `next`.
+/// Where no `...` ends it, its directives stay above the `---` of `next`.
+fn lines_up_to(own: Range<usize>, next: &NodeRef) -> Range<usize> {
+    let doc = next.doc();
+    let text = doc.text();
+    let range = match doc.tokens_in(own.end..next.written_start()).last() {
+        Some(mark) => {
+            let below = mark.end as usize;
+            after_bom(text)..below + opening_blank(&text[below..]).len()
+        },
+        None => up_to(own, next),
+    };
+
+    let line_start = |at: usize| {
+        let line = doc.line_before(at);
+        line.trim().is_empty().then(|| at - line.len())
+    };
+    match line_start(range.start) {
+        Some(start) => start..line_start(range.end).unwrap_or(range.end),
+        None => range,
+    }
+}
+
+/// The range that a deletion takes for the entry of a YAML block that ends at `end`,
+/// from the end of `previous`, the entry before it.
+///
+/// Where `previous` ends in a block scalar, the entry goes with its whole lines, since
+/// the scalar needs its line break. The scalar can have blank lines as its text too.
+/// After `|+` or `>+` that is every one below it, so those above the entry stay. Those
+/// below the entry go where the scalar would take them, which is after such a header
+/// and where one has spaces, since any scalar takes a line of more spaces than its
+/// indent.
+fn behind(previous: &NodeRef, end: usize) -> Range<usize> {
+    let doc = previous.doc();
+    let text = doc.text();
+    let above = previous.chunk_span().end;
+    let scalar = ending_scalar(previous).filter(|_| previous.trailing_trivia().is_empty());
+    let Some((header, _)) = scalar else {
+        return above..end;
+    };
+
+    let next_line = |at: usize| {
+        let end = at + doc.line_after(at).len();
+        end + first_break(&text[end..]).map_or(0, str::len)
+    };
+    let last_break = |blank: &str| blank.rfind(['\n', '\r']).map_or(0, |at| at + 1);
+    let keeps = header.contains('+');
+    let start = match keeps {
+        true => above + last_break(opening_blank(&text[above..])),
+        false => next_line(above),
+    };
+
+    let end = next_line(end);
+    let below = opening_blank(&text[end..]);
+    let blank_lines = match end + below.len() == text.len() {
+        true => below,
+        false => &below[..last_break(below)],
+    };
+    match keeps || blank_lines.contains(' ') {
+        true => start..end + blank_lines.len(),
+        false => start..end,
+    }
+}
+
+/// The edits that take `range`, the only entry of the YAML block `block`, and leave the
+/// empty container in brackets.
+///
+/// The brackets go in behind what holds the block, in front of a comment there. They
+/// take the entry's place where nothing holds the block, as in a document with no
+/// `---`, and where the comment would swallow the rest of the entry's line. A pair in
+/// the brackets of a list can have such a rest.
+fn emptied(block: &NodeRef, range: Range<usize>) -> Vec<TextEdit> {
+    let doc = block.doc();
+    let brackets = match block.kind() {
+        Kind::Record => "{}",
+        _ => "[]",
+    };
+
+    let before = doc.tokens_in(0..range.start);
+    let holder = before
+        .iter()
+        .rfind(|token| token.kind != TokenKind::Comment)
+        .filter(|token| &doc.text()[token.span()] != "...");
+    let ends_line = doc.line_after(range.end).trim().is_empty();
+    match (holder, before.last()) {
+        (Some(holder), Some(last)) if ends_line || holder.end == last.end => vec![
+            edit::insert(holder.end as usize, format!(" {brackets}")),
+            removal(last.end as usize..range.end),
+        ],
+        _ => vec![TextEdit {
+            range,
+            text: brackets.to_string(),
+        }],
+    }
 }
 
 /// The edits that sort the entries of `node` by key, and those of every
@@ -1591,6 +1727,12 @@ mod tests {
                 "{\n  \"a\": 1\n}".to_string(),
             ]
         );
+    }
+
+    /// The comment stands in the entry's chunk with the comma below it, so both go.
+    #[test]
+    fn a_stray_comma_goes_with_the_entry_behind_it() {
+        assert_eq!(deleted("[ // one\n , 1, 2]", |root| root.at(0)), "[ 2]");
     }
 
     #[test]

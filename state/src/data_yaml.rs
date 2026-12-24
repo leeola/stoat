@@ -2587,6 +2587,110 @@ x: 1
         );
     }
 
+    /// What a deletion of the entry at `path` leaves of `text`.
+    fn less(text: &str, path: &[usize]) -> String {
+        let doc = doc(text);
+        let entry = path
+            .iter()
+            .fold(doc.root(), |node, &at| node.children().swap_remove(at));
+        applied(text, &style::delete_entry(&entry).expect("a container"))
+    }
+
+    /// An entry of a block goes with its mark, its tag, its anchor and the comments above
+    /// it, and leaves those of the next one. A comment beside the key of the block stays.
+    ///
+    /// The last one goes with the blank lines above it too, unless a block scalar has them
+    /// as its text. A document leaves the next one its directives, and takes its own unless
+    /// they can stand above the `---` of the next.
+    #[test]
+    fn a_deleted_entry_of_a_block_takes_its_own_lines() {
+        let cases: [(&str, &[usize], &str); 30] = [
+            ("- 1\n# two\n- 2\n", &[0], "# two\n- 2\n"),
+            ("# one\n- 1\n- 2\n", &[0], "- 2\n"),
+            ("-\n- 2\n", &[0], "- 2\n"),
+            ("- !t 1\n- &x 2\n", &[0], "- &x 2\n"),
+            ("[!t 1, &x 2]", &[0], "[&x 2]"),
+            ("? a\n: 1\nb: 2\n", &[0], "b: 2\n"),
+            ("?\n: 1\nb: 2\n", &[0], "b: 2\n"),
+            ("a: 1\n\nb: 2\nc: 3\n", &[1], "a: 1\n\nc: 3\n"),
+            ("- - 1\n  - 2\n", &[0, 0], "- - 2\n"),
+            ("- &x a: 1\n  b: 2\n", &[0, 0], "- b: 2\n"),
+            (
+                "m: &x\n   # a\n  a: 1\n  b: 2\n",
+                &[0, 0],
+                "m: &x\n  b: 2\n",
+            ),
+            ("- a: 1\n  # b\n  b: 2\n", &[0, 0], "-\n  # b\n  b: 2\n"),
+            ("m: # m\n  a: 1\n  b: 2\n", &[0, 0], "m: # m\n  b: 2\n"),
+            ("- |\n  x\n- 2", &[1], "- |\n  x\n"),
+            (
+                "m:\n  - |+\n    x\n  - 2\n\nn: 3\n",
+                &[0, 1],
+                "m:\n  - |+\n    x\nn: 3\n",
+            ),
+            (
+                "m:\n  - |\n    x\n  - 2\n\nn: 3\n",
+                &[0, 1],
+                "m:\n  - |\n    x\n\nn: 3\n",
+            ),
+            ("- |\n  x\n- 2\n    ", &[1], "- |\n  x\n"),
+            (
+                "m:\n  a: 1\n\n  b: 2\n\nn: 3\n",
+                &[0, 1],
+                "m:\n  a: 1\n\nn: 3\n",
+            ),
+            ("- 1\n- 2", &[1], "- 1"),
+            ("- |\n  x\n\n- 2\n", &[1], "- |\n  x\n"),
+            ("- |+\n  x\n\n- 2\n", &[1], "- |+\n  x\n\n"),
+            ("- |+\n   x\n # x\n\n- 2\n", &[1], "- |+\n   x\n # x\n"),
+            (
+                "- m:\n  - |\n    x\n  - 2\n\n  n: 3\n",
+                &[0, 0, 1],
+                "- m:\n  - |\n    x\n\n  n: 3\n",
+            ),
+            ("1\n---\n2\n# three\n---\n3\n", &[1], "1\n# three\n---\n3\n"),
+            (
+                "1\n---\n2\n...\n # three\n3\n",
+                &[1],
+                "1\n...\n # three\n3\n",
+            ),
+            ("1\n...\n2\n", &[0], "2\n"),
+            ("%YAML 1.2\n---\n1\n---\n2\n", &[0], "%YAML 1.2\n---\n2\n"),
+            (
+                "\u{feff}%YAML 1.2\n---\n1\n...\n%TAG !e! e:\n---\n!e!t 2\n",
+                &[0],
+                "\u{feff}%TAG !e! e:\n---\n!e!t 2\n",
+            ),
+            ("1\n\n...\n\n2\n", &[1], "1\n"),
+            ("1\n...\n%YAML 1.2\n---\n2\n---\n3\n", &[1], "1\n---\n3\n"),
+        ];
+        let left = cases.map(|(text, path, _)| less(text, path));
+
+        assert_eq!(left, cases.map(|(_, _, left)| left.to_string()));
+        assert!(left.iter().all(|text| doc(text).problems().is_empty()));
+    }
+
+    /// A block with no entry reads as null, so the last to go leaves brackets.
+    #[test]
+    fn a_block_that_loses_its_only_entry_stays_a_container() {
+        let cases: [(&str, &[usize], &str); 6] = [
+            ("- 1\n", &[0], "[]\n"),
+            ("- a: 1 # a\n", &[0, 0], "- {}\n"),
+            (
+                "m: # m\n  # a\n  a: 1\nn: 2\n",
+                &[0, 0],
+                "m: {} # m\nn: 2\n",
+            ),
+            ("1\n...\n- 2\n", &[1, 0], "1\n...\n[]\n"),
+            ("[a: 1, 2]", &[0, 0], "[ {}, 2]"),
+            ("[ # a\n a: 1, 2]", &[0, 0], "[ # a\n {}, 2]"),
+        ];
+        assert_eq!(
+            cases.map(|(text, path, _)| less(text, path)),
+            cases.map(|(_, _, left)| left.to_string()),
+        );
+    }
+
     /// The bracket takes the place of the deleted entry and its tag, since a line in
     /// brackets has to stand deeper than the block around them.
     #[test]

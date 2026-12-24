@@ -1444,41 +1444,50 @@ impl NodeRef {
     }
 
     /// The byte where the leading trivia of the first entry of a container with
-    /// no bracket starts, the end of the last token above the entry and above
-    /// the comments over it.
+    /// no bracket starts, the end of the last token above [`Self::opening`].
     ///
     /// The comments beside that token are about what holds the container, as in
     /// `jobs: # all of them`, so the trivia starts after those.
-    ///
-    /// The mark that opens an entry belongs to it, so the comments over the mark
-    /// count as the entry's. That is the dash of a list's item and the `---` of
-    /// a document, which stand before the tag and the anchor of the value, and
-    /// the `?` of a key.
     fn block_trivia_start(&self) -> usize {
         let doc = &self.doc;
+        let above = doc.tokens[..self.opening().start].last();
+        above.map_or(0, |token| doc.line_comments_end(token.end as usize))
+    }
+
+    /// The tokens in front of the node's entry that open it, by their places in the
+    /// document, with the comments among them and above them.
+    ///
+    /// The mark that opens an entry of a YAML file belongs to it. That is the dash of
+    /// a list's item and the `---` of a document, which stand before the tag and the
+    /// anchor of the value, and the `?` of a key. A tag or an anchor in front of a
+    /// block's first key belongs to the block.
+    ///
+    /// An entry whose key has no text starts at its value, so its `:` opens it too.
+    fn opening(&self) -> Range<usize> {
+        let doc = &self.doc;
         let start = self.entry_span().start;
-        let keyed = self.key_span().is_some();
+        let mut keyed = self.key_span().is_some();
         let before = doc
             .tokens
             .partition_point(|token| (token.start as usize) < start);
 
-        let mut above = doc.tokens[..before]
-            .iter()
-            .rev()
-            .skip_while(|token| match token.kind {
-                TokenKind::Comment => true,
-                TokenKind::TypeName => !keyed,
+        let mut marked = false;
+        let above = doc.tokens[..before].iter().rposition(|token| {
+            let text = &doc.text[token.span()];
+            let own = match (token.kind, text) {
+                (TokenKind::Comment, _) => true,
+                _ if marked => false,
+                (TokenKind::TypeName, _) | (TokenKind::Punct, "-" | "---" | ":") => !keyed,
+                (TokenKind::Punct, "?") => true,
                 _ => false,
-            })
-            .peekable();
-        above.next_if(|token| match &doc.text[token.span()] {
-            "-" | "---" => !keyed,
-            "?" => keyed,
-            _ => false,
+            };
+            match text {
+                ":" => keyed = true,
+                _ => marked |= token.kind == TokenKind::Punct,
+            }
+            !own
         });
-        above
-            .find(|token| token.kind != TokenKind::Comment)
-            .map_or(0, |token| doc.line_comments_end(token.end as usize))
+        above.map_or(0, |above| above + 1)..before
     }
 
     /// The comments after the node's entry that are about it, one after another
@@ -1605,6 +1614,24 @@ impl NodeRef {
             .find(|token| token.kind == TokenKind::Comment)
             .map_or(leading.end, |token| token.start as usize);
         start..self.trailing_trivia().end
+    }
+
+    /// The byte where the text of the node's entry starts, with the comments above it.
+    ///
+    /// That is the start of its chunk, except in a YAML file. There the mark that opens
+    /// the entry, its tag and its anchor stand in front of the chunk, and a document
+    /// starts below the `...` that ends the one before it.
+    pub(crate) fn written_start(&self) -> usize {
+        if self.doc.format != Format::Yaml {
+            return self.chunk_span().start;
+        }
+
+        let from = self.leading_trivia().start;
+        self.doc.tokens[self.opening()]
+            .iter()
+            .map(|token| token.start as usize)
+            .find(|&start| start >= from)
+            .unwrap_or(self.entry_span().start)
     }
 
     /// The line the node starts on, from 1, which `@line` answers.
@@ -1965,7 +1992,7 @@ pub(crate) fn line_starts(text: &str) -> Arc<[u32]> {
 }
 
 /// The offset past the byte order mark that starts `text`, 0 for a text with none.
-fn after_bom(text: &str) -> usize {
+pub(crate) fn after_bom(text: &str) -> usize {
     text.strip_prefix('\u{feff}')
         .map_or(0, |rest| text.len() - rest.len())
 }
