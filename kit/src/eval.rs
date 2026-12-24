@@ -416,7 +416,7 @@ impl<'a> Frame<'a> {
         };
         truth.unwrap_or_else(|| {
             let value = self.value(expr);
-            self.hit(value.as_ref());
+            self.hit(expr, value.as_ref());
             Truth::from(truthy(value.as_ref()))
         })
     }
@@ -429,21 +429,22 @@ impl<'a> Frame<'a> {
         given
     }
 
-    /// Adds the node of `value` to the hits, when something collects them and a
-    /// file holds the value.
-    fn hit(&mut self, value: Option<&Value>) {
-        self.hit_at(value, None);
+    /// Adds the node of `value`, which `side` gave, to the hits, when something
+    /// collects them and a file holds the value.
+    fn hit(&mut self, side: &Expr, value: Option<&Value>) {
+        self.hit_at(side, value, None);
     }
 
     /// Adds the node of `value` as [`Self::hit`] does, with its level below the
     /// `**` that reached it.
-    fn hit_at(&mut self, value: Option<&Value>, depth: Option<u32>) {
+    fn hit_at(&mut self, side: &Expr, value: Option<&Value>, depth: Option<u32>) {
         if let Some(hits) = &mut self.hits
             && let Some(node) = value.and_then(Value::origin)
         {
             hits.push(Hit {
                 node: node.clone(),
                 depth,
+                path: path_span(side),
             });
         }
     }
@@ -629,8 +630,8 @@ impl<'a> Frame<'a> {
     /// the type of the literal beside it.
     fn equal(&mut self, left: &Expr, right: &Expr) -> Truth {
         let (a, b) = (self.value(left), self.value(right));
-        self.hit(a.as_ref());
-        self.hit(b.as_ref());
+        self.hit(left, a.as_ref());
+        self.hit(right, b.as_ref());
 
         self.notes.missing_side = a.is_none() || b.is_none();
         let (Some(a), Some(b)) = (a, b) else {
@@ -681,8 +682,8 @@ impl<'a> Frame<'a> {
             (Ok(a), Ok(b)) => (a, b),
             (Err(reason), _) | (_, Err(reason)) => return Truth::Undetermined(reason),
         };
-        self.hit(Some(&a));
-        self.hit(Some(&b));
+        self.hit(left, Some(&a));
+        self.hit(right, Some(&b));
 
         let truth = ordered(op, (left, &a), (right, &b));
         if let Truth::Undetermined(reason) = &truth {
@@ -707,14 +708,14 @@ impl<'a> Frame<'a> {
                     return Truth::Undetermined(reason);
                 },
             };
-            self.hit(Some(&value));
+            self.hit(left, Some(&value));
             let above = ordered(BinaryOp::GtEq, (left, &value), (low, &least));
             let below = ordered(BinaryOp::LtEq, (left, &value), (high, &most));
             return above.and(below);
         }
 
         let value = self.value(left).filter(|value| value.kind() != Kind::Null);
-        self.hit(value.as_ref());
+        self.hit(left, value.as_ref());
         match (self.leveled(right), value) {
             (Ok(leveled), Some(value)) => self.held(right, leveled, (left, &value)),
             (Ok(_), None) => Truth::False,
@@ -733,7 +734,7 @@ impl<'a> Frame<'a> {
         let Some(found) = self.value(value).filter(|found| found.kind() != Kind::Null) else {
             return false;
         };
-        self.hit(Some(&found));
+        self.hit(value, Some(&found));
         match members.values() {
             Ok(values) if typed_literal(value).is_some() => values
                 .iter()
@@ -753,7 +754,7 @@ impl<'a> Frame<'a> {
             Ok(value) => value,
             Err(reason) => return Truth::Undetermined(reason),
         };
-        self.hit(Some(&value));
+        self.hit(subject, Some(&value));
         if let Some(Scalar::Str(text)) = value.scalar() {
             return Truth::from(pattern.is_match(text));
         }
@@ -908,7 +909,8 @@ impl<'a> Frame<'a> {
             for (at, element) in elements.iter().enumerate() {
                 // No file holds a literal, so a long list of them is not compared twice.
                 if element.origin().is_some() && equals(list, (at, element), item) {
-                    self.hit_at(Some(element), levels.get(at).copied().flatten());
+                    let level = levels.get(at).copied().flatten();
+                    self.hit_at(element_side(list, at), Some(element), level);
                 }
             }
         }
@@ -931,7 +933,7 @@ impl<'a> Frame<'a> {
         let (mut elements, mut levels) = (elements.into_iter(), levels.into_iter());
         let mut held = Truth::from(all);
         for element in elements.by_ref() {
-            let holds = self.truth_over(body, element, levels.next().flatten());
+            let holds = self.truth_over(list, body, element, levels.next().flatten());
             held = if all { held.and(holds) } else { held.or(holds) };
             if matches!((all, &held), (true, Truth::False) | (false, Truth::True)) {
                 break;
@@ -942,16 +944,24 @@ impl<'a> Frame<'a> {
             // One element decided, so what the rest note is no part of the answer.
             let notes = mem::take(self.notes);
             for element in elements {
-                self.truth_over(body, element, levels.next().flatten());
+                self.truth_over(list, body, element, levels.next().flatten());
             }
             *self.notes = notes;
         }
         held
     }
 
-    /// The truth of a lambda's `body` over `element`, whose `level` below a `**`
-    /// goes to each hit that is the element itself.
-    fn truth_over(&mut self, body: &Expr, element: Value, level: Option<u32>) -> Truth {
+    /// The truth of a lambda's `body` over `element` of `list`.
+    ///
+    /// The element's `level` below a `**` goes to each hit that is the element
+    /// itself, and with it the path of `list`, which holds that `**`.
+    fn truth_over(
+        &mut self,
+        list: &Expr,
+        body: &Expr,
+        element: Value,
+        level: Option<u32>,
+    ) -> Truth {
         let before = self.hits.as_ref().map_or(0, Vec::len);
         self.params.push(element);
         let truth = self.truth(body);
@@ -964,6 +974,7 @@ impl<'a> Frame<'a> {
             for hit in &mut hits[before..] {
                 if hit.node.place() == place {
                     hit.depth = level;
+                    hit.path = path_span(list);
                 }
             }
         }
@@ -1663,6 +1674,14 @@ fn extract(text: &str, start: Option<&Value>, len: Option<&Value>) -> Value {
 fn path_text(expr: &Expr) -> Option<&str> {
     match expr {
         Expr::Path(path) => Some(&path.text),
+        _ => None,
+    }
+}
+
+/// Where `expr` stands in the query text, when it is a path.
+fn path_span(expr: &Expr) -> Option<Span> {
+    match expr {
+        Expr::Path(path) => Some(path.span),
         _ => None,
     }
 }

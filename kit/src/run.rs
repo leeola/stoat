@@ -272,6 +272,13 @@ pub struct Hit {
     /// the element, and neither has an element of a list that the query makes,
     /// such as one that `keep` gives.
     pub depth: Option<u32>,
+    /// The path of the query that reached the value, as its bytes of the query
+    /// text, or `None` for a value that an expression other than a path gave, such
+    /// as the side that `??` picks.
+    ///
+    /// An element that a `**` reached has the path of its list, also where a lambda
+    /// reads it by its parameter, since that is the path its depth belongs to.
+    pub path: Option<Span>,
 }
 
 /// A write to a database table that a query's last step, an `into`, asks
@@ -2537,6 +2544,25 @@ mod tests {
             iter::once(origin).chain(matches).collect()
         })
         .collect()
+    }
+
+    /// The path of each value that made a filter of `text` true over the sources
+    /// `catalog` answers, with the text of the query's own path that reached it.
+    fn reached_in(text: &str, catalog: &dyn Catalog) -> Vec<String> {
+        let options = RunOptions {
+            matches: true,
+            ..RunOptions::default()
+        };
+        let (rows, _) = ran_with(text, catalog, options);
+
+        rows.iter()
+            .flat_map(|row| &row.matches)
+            .flat_map(|found| &found.hits)
+            .map(|hit| match hit.path {
+                Some(path) => format!("{} by {}", hit.node.path(), &text[path.range()]),
+                None => hit.node.path(),
+            })
+            .collect()
     }
 
     /// A note on the step written `step` in `text`.
@@ -4992,6 +5018,96 @@ mod tests {
                 ["$[1] | 0 $[1].items[0].sku @3, $[1].order_id"],
                 ["$[1] | 0 $[1].items[0].sku @3, $[1].order_id"],
                 ["$[1] | 0 $[1].items[0].sku @2"],
+            ],
+        );
+    }
+
+    #[test]
+    fn a_hit_holds_the_path_that_reached_it() {
+        assert_eq!(
+            [
+                "filter any items (i -> i.qty >= 4)",
+                "filter any **.qty (q -> q >= 4)",
+                "filter has items[*].sku \"lamp\"",
+                "filter customer.tier in [\"silver\"]",
+            ]
+            .map(|text| reached_in(text, &OneDoc(json_doc(ORDERS)))),
+            [
+                ["$[2].items[1].qty by i.qty"],
+                ["$[2].items[1].qty by **.qty"],
+                ["$[1].items[0].sku by items[*].sku"],
+                ["$[1].customer.tier by customer.tier"],
+            ],
+        );
+    }
+
+    /// An element of a list that the query writes has the path written there. No
+    /// path alone gives the side that `??` picks.
+    #[test]
+    fn each_kind_of_test_leaves_the_path_of_the_side_it_read() {
+        let doc = json_doc(r#"[{"id": 1, "paid": true, "word": "x", "tags": ["x", "y", "x"]}]"#);
+        let docs = Docs(vec![("a", Arc::clone(&doc)), ("b", doc)]);
+
+        assert_eq!(
+            [
+                "filter paid",
+                "filter word == tags[0]",
+                "filter id < 2",
+                "filter 0 < id",
+                "filter id in 1..2",
+                "filter word ~= \"x\"",
+                "filter id in (from b | select id)",
+                "filter any tags (t -> t == \"y\")",
+                "filter word in [\"z\", tags[2]]",
+                "filter word in tags",
+                "filter (gone ?? id) == 1",
+                "from (from a | filter paid) | sort {id} | filter this.id == 1",
+            ]
+            .map(|text| reached_in(text, &docs)),
+            [
+                vec!["$[0].paid by paid"],
+                vec!["$[0].word by word", "$[0].tags[0] by tags[0]"],
+                vec!["$[0].id by id"],
+                vec!["$[0].id by id"],
+                vec!["$[0].id by id"],
+                vec!["$[0].word by word"],
+                vec!["$[0].id by id"],
+                vec!["$[0].tags[1] by t"],
+                vec!["$[0].word by word", "$[0].tags[2] by tags[2]"],
+                vec![
+                    "$[0].word by word",
+                    "$[0].tags[0] by tags",
+                    "$[0].tags[2] by tags",
+                ],
+                vec!["$[0].id"],
+                vec!["$[0].paid by paid", "$[0].id by this.id"],
+            ],
+        );
+    }
+
+    /// The path and the depth of a value come from one `**`, the first that reaches
+    /// it, and a field that a lambda reads of an element has the lambda's own path.
+    #[test]
+    fn a_value_with_a_depth_has_the_path_of_its_descent() {
+        assert_eq!(
+            [
+                "filter items[0].sku == \"lamp\" && has **.sku \"lamp\"",
+                "filter has **.sku \"lamp\" && items[0].sku == \"lamp\"",
+                "filter has items.**.sku \"lamp\" || any **.sku (s -> s == \"lamp\")",
+                "filter any **.sku (s -> items[0].sku == s && s == \"lamp\")",
+                "filter \"lamp\" in **.sku",
+                "filter any **.items[*] (i -> i.sku == \"lamp\")",
+                "filter any items (i -> any i.** (v -> v == \"lamp\"))",
+            ]
+            .map(|text| reached_in(text, &OneDoc(json_doc(ORDERS)))),
+            [
+                ["$[1].items[0].sku by **.sku"],
+                ["$[1].items[0].sku by **.sku"],
+                ["$[1].items[0].sku by items.**.sku"],
+                ["$[1].items[0].sku by **.sku"],
+                ["$[1].items[0].sku by **.sku"],
+                ["$[1].items[0].sku by i.sku"],
+                ["$[1].items[0].sku by i.**"],
             ],
         );
     }
