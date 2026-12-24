@@ -1589,6 +1589,43 @@ fn a_query_shown_as_its_tree_leaves_the_text_whole() {
     );
 }
 
+/// A query typed over the tree of the records grounds the values it found true
+/// once the tree parks behind the text. The text reads the rows that the tree
+/// showed, so it waits for no run of its own.
+#[test]
+fn a_parked_tree_grounds_the_values_its_query_found() {
+    let mut h = shown_table("orders.json", ORDERS_JSON, 24);
+    type_query(&mut h, "filter any items (i -> i.qty >= 3)");
+    h.advance_clock(table::TABLE_RUN_DEBOUNCE);
+    h.hold_blocking();
+    h.type_keys("q");
+    h.settle();
+
+    assert_eq!(grounded(&h, focused_editor(&h)), ["4"]);
+}
+
+/// The rows of a structured file's table carry the values that its filters
+/// found true, which the text of the file grounds. The rows of a CSV file's
+/// table, whose text shows no query, carry none.
+#[test]
+fn only_a_structured_tables_rows_carry_what_a_filter_found() {
+    let found = |name, text, query| -> Vec<usize> {
+        let mut h = shown_table(name, text, 24);
+        type_query(&mut h, query);
+        h.advance_clock(table::TABLE_RUN_DEBOUNCE);
+        let rows = &focused_table(&h).result.rows;
+        rows.iter().map(|row| row.matches.len()).collect()
+    };
+
+    assert_eq!(
+        [
+            found("orders.json", ORDERS_JSON, PAID),
+            found("sales.csv", SALES_CSV, "filter qty > 10"),
+        ],
+        [[1, 1], [0, 0]],
+    );
+}
+
 /// A query whose rows are not records of the file, as a group's are, shows
 /// the whole file, also after a filter shaped it, each line with the note
 /// Data View writes after it.
@@ -2906,8 +2943,8 @@ fn a_query_edit_shows_one_page_again() {
 }
 
 /// The rows of a streamed run map to no line of the text until the document of
-/// the edited text lands. The shape of the run before stays until then, and the
-/// pages a reader asked for hold.
+/// the edited text lands. The shape and the grounds of the run before stay until
+/// then, and the pages a reader asked for hold.
 #[test]
 fn a_large_text_keeps_its_shape_until_the_document_of_an_edit_lands() {
     let (mut h, editor, buffer) =
@@ -2922,7 +2959,7 @@ fn a_large_text_keeps_its_shape_until_the_document_of_an_edit_lands() {
     h.settle();
     let shown = |h: &mut TestHarness| {
         let rows = hosted_table(h, editor).result.rows.len();
-        (rows, pages_shown(h, editor))
+        (rows, grounded(h, editor).len(), pages_shown(h, editor))
     };
 
     let before = shown(&mut h);
@@ -2938,7 +2975,11 @@ fn a_large_text_keeps_its_shape_until_the_document_of_an_edit_lands() {
 
     assert_eq!(
         [before, streamed, shown(&mut h)],
-        [(350, (2, 352)), (349, (2, 352)), (349, (2, 351))],
+        [
+            (350, 350, (2, 352)),
+            (349, 350, (2, 352)),
+            (349, 349, (2, 351))
+        ],
     );
 }
 
@@ -3690,6 +3731,24 @@ fn nested_list(count: usize) -> String {
         "[\n  {{\"n\": 0, \"items\": [\n{}\n  ]}},\n  {{\"n\": 1, \"items\": []}}\n]",
         items.join(",\n")
     )
+}
+
+/// The text on each ground that the query hosted behind `editor` lays, in the
+/// order of the file.
+fn grounded(h: &TestHarness, editor: EditorId) -> Vec<String> {
+    let ws = h.stoat.active_workspace();
+    let editor = &ws.editors[editor];
+    let marks = editor.query_marks.as_ref().expect("the query's marks");
+    let buffer = ws.buffers.get(editor.buffer_id).expect("the file's buffer");
+    let snapshot = &buffer.read().expect("poisoned").snapshot;
+    marks
+        .grounds
+        .iter()
+        .map(|(span, _)| {
+            let [start, end] = [&span.start, &span.end].map(|at| snapshot.resolve_anchor(at));
+            snapshot.visible_text.slice(start..end).to_string()
+        })
+        .collect()
 }
 
 /// How many pages of its query's result `editor`'s text shows, and how many

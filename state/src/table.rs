@@ -3101,6 +3101,7 @@ impl TableState {
             query,
             sources: context.sources(&self.source),
             version: source_version,
+            matches: self.source.structured(),
             clock: *clock,
         };
         self.started = Some(executor.now());
@@ -3882,6 +3883,9 @@ struct Job {
     /// The version of the source's buffer the job reads, which the document
     /// it reads carries as its revision.
     version: u64,
+    /// Whether the rows carry the values that made the filters true, which the
+    /// text of a structured file grounds.
+    matches: bool,
     /// The clock its run times its steps with, which a test leaves `None` so its
     /// messages never depend on the time.
     clock: Option<fn() -> Duration>,
@@ -3929,6 +3933,7 @@ impl Job {
             query,
             sources,
             version,
+            matches,
             clock,
         } = self;
         let yaml = sources.yaml.clone();
@@ -4041,10 +4046,7 @@ impl Job {
         // sends the columns its rows would have had.
         let mut kept = false;
         let mut done = false;
-        let options = RunOptions {
-            clock,
-            ..RunOptions::default()
-        };
+        let options = RunOptions { matches, clock };
         for event in run::run(&plan, options) {
             match &event {
                 Event::Rows(rows) => kept |= !rows.is_empty(),
@@ -6315,6 +6317,7 @@ mod tests {
             query: query.to_string(),
             sources: sources(),
             version: 0,
+            matches: false,
             clock: None,
         }
     }

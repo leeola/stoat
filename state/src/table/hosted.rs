@@ -22,7 +22,8 @@
 //! The reshaped text carries the query's own notes in place of the ones the
 //! whole file reads. The array's opening line counts the kept records and
 //! gives the sort, each record's opening line gives its path, and each value
-//! a filter tests stands on a ground of its own.
+//! that made its record match, which the run's rows carry as their hits, stands
+//! on a ground of its own.
 //!
 //! A query that ends in `set` previews its writes in place of that shape. The
 //! text shows the records the writes change, with each short run of records
@@ -62,12 +63,10 @@ use stoat_kit::{
     explain,
     mutate::{Write, WriteSet},
     plan::{Expr, Op, Plan},
+    run::Hit,
     source::Row,
     span::Span,
-    syntax::{
-        ast::{BinaryOp, ExprKind, SegmentKind},
-        parser,
-    },
+    syntax::ast::BinaryOp,
     value::Value,
 };
 use stoat_text::{Bias, Rope};
@@ -474,7 +473,15 @@ fn reshape(
         Ok((shape, doc, facts)) if !shape.ranges.is_empty() => {
             let layer = {
                 let buffer = buffer.read().expect("buffer poisoned");
-                marks(&shape, &table.chips, &facts, doc, &buffer.snapshot, shaped)
+                marks(
+                    &shape,
+                    &result.rows,
+                    &table.chips,
+                    &facts,
+                    doc,
+                    &buffer.snapshot,
+                    shaped,
+                )
             };
             editor.query_marks = Some(Arc::new(layer));
             editor.set_shown_ranges(shape.ranges, shape.tail);
@@ -1034,12 +1041,13 @@ fn opening_byte(record: &NodeRef) -> usize {
 /// notes none, since the head over it reads the path. The notes are quiet, and
 /// they take the place of the document's quiet notes on their rows.
 ///
-/// Each value of a shown record that a filter of `chips` tests stands on a
-/// tested ground, as [`tested`] finds them. The layer's stamp moves with
-/// `shaped`, the run and the pages the shape shows, and with the notes and
-/// the grounds.
+/// Each value of a shown record that a filter found true stands on a tested
+/// ground, as [`hits`] reads them from `rows`, the rows of the run. The layer's
+/// stamp moves with `shaped`, the run and the pages the shape shows, and with
+/// the notes and the grounds.
 fn marks(
     shape: &Shape,
+    rows: &[Row],
     chips: &[Chip],
     facts: &QueryFacts,
     doc: &Arc<Doc>,
@@ -1059,12 +1067,7 @@ fn marks(
         .map(|record| (opening_byte(record), record.path()));
     let mut found: Vec<(usize, String)> = opening.into_iter().chain(paths).collect();
     found.sort_unstable_by_key(|(at, _)| *at);
-    // A filter ahead of an `at` tests the records it read, not their items.
-    let filters = chips
-        .rsplit(|chip| chip.kind == ChipKind::Scope)
-        .next()
-        .unwrap_or_default();
-    let grounds = tested(&shape.records, filters, &snapshot.visible_text);
+    let grounds = tested(&hits(shape, rows), &snapshot.visible_text);
 
     let mut hasher = DefaultHasher::new();
     (shaped, &found, &grounds).hash(&mut hasher);
@@ -1117,22 +1120,52 @@ fn array_note(chips: &[Chip], facts: &QueryFacts) -> String {
     }
 }
 
-/// The ground of each value of `records` that a filter of `chips` tests, over
-/// the value's bytes of `text`, one a line, in the order of their starts.
+/// Each value that made a shown record of `shape` match, with its record, once
+/// per value, in the order of the text.
 ///
-/// A filter's chip tests the value its column reaches through the record's
-/// keys, so `customer.tier` grounds the tier of each record's customer. A
-/// record without that value grounds nothing for the chip.
-fn tested(records: &[NodeRef], chips: &[Chip], text: &Rope) -> Vec<(Range<usize>, NoteKind)> {
-    let columns: Vec<Vec<String>> = chips
+/// `rows` are all the rows of the run, and `shape` shows a page of their
+/// records. A value that several filters found true comes with the hit of the
+/// first. A value that a filter read outside the record, as through `$`, is
+/// left out, since it has no path in the record.
+fn hits<'a>(shape: &'a Shape, rows: &'a [Row]) -> Vec<(&'a NodeRef, &'a Hit)> {
+    let records: HashMap<NodeId, &NodeRef> = shape
+        .records
         .iter()
-        .filter(|chip| chip.kind == ChipKind::Filter)
-        .filter_map(|chip| keys_of(chip.column.as_deref()?))
+        .map(|record| (record.id(), record))
         .collect();
-    let mut grounds: Vec<(Range<usize>, NoteKind)> = records
+    let mut hits: Vec<(&NodeRef, &Hit)> = rows
         .iter()
-        .flat_map(|record| columns.iter().filter_map(move |keys| reach(record, keys)))
-        .flat_map(|value| structured::line_parts(text, value.span()))
+        .filter_map(|row| Some((*records.get(&row.origin.as_ref()?.id())?, &row.matches)))
+        .flat_map(|(record, matches)| {
+            matches
+                .iter()
+                .flat_map(|found| &found.hits)
+                .filter(|hit| inside(record, &hit.node))
+                .map(move |hit| (record, hit))
+        })
+        .collect();
+
+    // Entries that a YAML merge key brings in all stand at its alias, so only
+    // their ids tell them apart.
+    hits.sort_by_key(|(_, hit)| {
+        let span = hit.node.span();
+        (span.start, span.end, hit.node.id())
+    });
+    hits.dedup_by_key(|(_, hit)| hit.node.id());
+    hits
+}
+
+/// Whether `node` is `record` or stands inside it.
+fn inside(record: &NodeRef, node: &NodeRef) -> bool {
+    iter::successors(Some(node.clone()), NodeRef::parent).any(|node| node == *record)
+}
+
+/// The ground of the value of each of `hits`, over the value's bytes of `text`,
+/// one a line, in the order of their starts.
+fn tested(hits: &[(&NodeRef, &Hit)], text: &Rope) -> Vec<(Range<usize>, NoteKind)> {
+    let mut grounds: Vec<(Range<usize>, NoteKind)> = hits
+        .iter()
+        .flat_map(|(_, hit)| structured::line_parts(text, hit.node.span()))
         .map(|part| (part, NoteKind::Tested))
         .collect();
     grounds.sort_unstable_by_key(|(span, _)| (span.start, span.end));
@@ -1140,33 +1173,10 @@ fn tested(records: &[NodeRef], chips: &[Chip], text: &Rope) -> Vec<(Range<usize>
     grounds
 }
 
-/// The keys of `column`, a filter's path in Kit's own spelling, which puts some
-/// keys in backticks.
-///
-/// A path with a step to anything but a key, such as `tags[0]`, has none.
-fn keys_of(column: &str) -> Option<Vec<String>> {
-    let ExprKind::Path(path) = parser::parse_expr(column).node.kind else {
-        return None;
-    };
-    path.segments
-        .into_iter()
-        .map(|segment| match segment.kind {
-            SegmentKind::Field(ident) => Some(ident.name),
-            _ => None,
-        })
-        .collect()
-}
-
-/// The value of `record` that `keys` reach, each read from the value before it.
-fn reach(record: &NodeRef, keys: &[String]) -> Option<NodeRef> {
-    keys.iter()
-        .try_fold(record.clone(), |node, key| node.child(key))
-}
-
 #[cfg(test)]
 mod tests {
     use super::{
-        Preview, Scoped, Shape, Whole, gaps, lines_of, marks, preview, shape, unmet_reason,
+        Preview, Scoped, Shape, Whole, gaps, hits, lines_of, marks, preview, shape, unmet_reason,
     };
     use crate::{
         buffer::{BufferId, TextBuffer},
@@ -1301,9 +1311,19 @@ mod tests {
     /// The [`Layer`] that `query` lays over the shape that rows of the
     /// `records` of `text` show, read as `orders.json`, once a run of the
     /// query has kept those records.
+    ///
+    /// Each row carries the values that the run found true in its record, and
+    /// none for a record that the run left out.
     fn layer(text: &str, query: &str, records: &[usize]) -> Layer {
         let doc = read(text);
-        layer_over(&doc, query, &rows(&doc, records), None)
+        let (kept, _) = ran(&doc, query);
+        let mut rows = rows(&doc, records);
+        for row in &mut rows {
+            if let Some(kept) = kept.iter().find(|kept| kept.origin == row.origin) {
+                row.matches.clone_from(&kept.matches);
+            }
+        }
+        layer_over(&doc, query, &rows, None)
     }
 
     /// The [`Layer`] that `query` lays over the shape that its `rows` of `doc`
@@ -1323,7 +1343,7 @@ mod tests {
             edits: None,
         };
         let snapshot = TextBuffer::with_text(BufferId::new(0), doc.text()).snapshot;
-        let layer = marks(&shape, &chips, &facts, doc, &snapshot, (0, 0, 1));
+        let layer = marks(&shape, rows, &chips, &facts, doc, &snapshot, (0, 0, 1));
 
         let line = |at| doc.position(snapshot.resolve_anchor(at)).0;
         let notes = layer
@@ -1340,6 +1360,21 @@ mod tests {
             })
             .collect();
         (notes, grounds, layer.stamp)
+    }
+
+    /// The [`hits`] of the page that a run of `query` over `doc` shows, at most
+    /// `cap` records, each as the path of its record, its own path, and the path
+    /// of the query that found it.
+    fn page_hits(doc: &Arc<Doc>, query: &str, cap: usize) -> Vec<[String; 3]> {
+        let (rows, _) = ran(doc, query);
+        let shape = shape(&rows, doc, true, cap, None).expect("a shape");
+        hits(&shape, &rows)
+            .into_iter()
+            .map(|(record, hit)| {
+                let found = hit.path.expect("the path that found the value").range();
+                [record.path(), hit.node.path(), query[found].to_owned()]
+            })
+            .collect()
     }
 
     /// The [`Previewed`] of a run of `query`, which ends in `set`, over
@@ -1835,47 +1870,136 @@ mod tests {
         );
     }
 
-    /// Each shown record grounds the value each filter chip tests, by its path
-    /// of keys, once however many chips test it. The grounds come in the order
-    /// of the text, though the sort shows `$[2]` first. A value that spans
-    /// lines grounds its part of each line. A key that Kit reads only in
-    /// backticks or through `this`, such as a function's name, grounds as any
-    /// other does, and a path through a list's element grounds nothing.
+    /// Each value that a filter found true in a shown record grounds, once
+    /// however many conditions it meets, an element of a list included, whose
+    /// other elements stay plain. The grounds come in the order of the text,
+    /// though the sort shows `$[2]` first. A value that spans lines grounds its
+    /// part of each line, also around a value inside it. A key that Kit reads
+    /// only in backticks or through `this`, such as a function's name, grounds
+    /// as any other does.
     #[test]
-    fn a_filter_chip_grounds_the_value_it_tests() {
+    fn a_filter_grounds_the_values_it_found_true() {
         let grounds = |text, query, records: &[usize]| layer(text, query, records).1;
-        let found = |needle: &str| -> Vec<(Range<usize>, NoteKind)> {
-            ORDERS_JSON
-                .match_indices(needle)
-                .map(|(at, text)| (at..at + text.len(), NoteKind::Tested))
+        let tested = |spans: &[(usize, usize)]| -> Vec<(Range<usize>, NoteKind)> {
+            spans
+                .iter()
+                .map(|&(start, end)| (start..end, NoteKind::Tested))
                 .collect()
+        };
+        let found = |needle: &str| {
+            let spans: Vec<(usize, usize)> = ORDERS_JSON
+                .match_indices(needle)
+                .map(|(at, text)| (at, at + text.len()))
+                .collect();
+            tested(&spans)
         };
         let twice = "filter status == \"paid\" && status != \"void\"";
         let tags = "[\n  {\"tags\": [\"a\",\n    \"b\"]}\n]";
         let odd = "[\n  {\"count\": 1, \"unit price\": 2, \"text\": {\"lower\": 3}}\n]";
         let quoted = "filter `count` == 1 && `unit price` == 2 && `text`.lower == 3";
+        let quantities = {
+            let doc = read(ORDERS_JSON);
+            [(0, 0), (1, 0), (2, 1)].map(|(order, item)| {
+                let qty = doc
+                    .record(order)
+                    .and_then(|order| order.child("items")?.at(item)?.child("qty"));
+                let span = qty.expect("the item's quantity").span();
+                (span.start, span.end)
+            })
+        };
 
         assert_eq!(
             [
                 grounds(ORDERS_JSON, SORTED, &[2, 0]),
                 grounds(ORDERS_JSON, twice, &[0, 2]),
                 grounds(ORDERS_JSON, "filter customer.tier == \"gold\"", &[2]),
+                grounds(
+                    ORDERS_JSON,
+                    "filter any items (i -> i.qty >= 2)",
+                    &[0, 1, 2]
+                ),
                 grounds(tags, "filter has tags \"a\"", &[0]),
+                grounds(tags, "filter tags[0] == \"a\"", &[0]),
+                grounds(tags, "filter tags != null", &[0]),
+                grounds(tags, "filter tags != null && tags[0] == \"a\"", &[0]),
                 grounds(odd, quoted, &[0]),
                 grounds(odd, "filter this.count == 1", &[0]),
-                grounds(tags, "filter tags[0] == \"a\"", &[0]),
             ],
             [
                 found("\"paid\""),
                 found("\"paid\""),
                 found("\"gold\"").split_off(1),
-                vec![(13..18, NoteKind::Tested), (19..27, NoteKind::Tested)],
-                [14..15, 31..32, 52..53]
-                    .map(|value| (value, NoteKind::Tested))
-                    .to_vec(),
-                vec![(14..15, NoteKind::Tested)],
-                Vec::new(),
+                tested(&quantities),
+                tested(&[(14, 17)]),
+                tested(&[(14, 17)]),
+                tested(&[(13, 18), (19, 27)]),
+                tested(&[(13, 18), (14, 17), (19, 27)]),
+                tested(&[(14, 15), (31, 32), (52, 53)]),
+                tested(&[(14, 15)]),
             ],
+        );
+    }
+
+    /// The hits of a page come in the order of the text, each value once with
+    /// its record and the path of the first filter that found it true. A value
+    /// that a filter read outside the record is no hit of it, and neither is
+    /// one of a record past the page.
+    #[test]
+    fn a_page_has_each_hit_of_its_records_once() {
+        let doc = read(ORDERS_JSON);
+        let query = "filter status == $[0].status \
+                     | filter this.status != \"void\" && total > 1 | sort {-total}";
+        let last = [
+            ["$[2]", "$[2].status", "status"],
+            ["$[2]", "$[2].total", "total"],
+        ];
+        let first = [
+            ["$[0]", "$[0].status", "status"],
+            ["$[0]", "$[0].total", "total"],
+        ];
+
+        assert_eq!(
+            [1, 200].map(|cap| page_hits(&doc, query, cap)),
+            [last.to_vec(), [first, last].concat()]
+        );
+    }
+
+    /// A scalar that an `at` takes is a hit of its own when a filter compares
+    /// it.
+    #[test]
+    fn an_item_that_a_filter_compares_is_its_own_hit() {
+        let doc = read("[\n  {\"tags\": [\n    \"a\",\n    \"b\"\n  ]}\n]");
+
+        assert_eq!(
+            page_hits(&doc, "at tags | filter this == \"a\"", 200),
+            [["$[0].tags[0]", "$[0].tags[0]", "this"]],
+        );
+    }
+
+    /// The entries that a YAML merge key brings in all stand at its alias. Each
+    /// is a hit of its own, once however many filters test it, and they share
+    /// one ground.
+    #[test]
+    fn entries_merged_at_one_alias_are_a_hit_each_on_one_ground() {
+        let text = "a:\n  - &one\n    n: 3\n    m: 7\n  - <<: *one\n    k: b\n";
+        let doc = read_yaml(text);
+        let query = "at a | filter n == 3 && m == 7 | filter n > 1";
+        let (rows, _) = ran(&doc, query);
+        let [n, m, alias] = ["3", "7", "*one"].map(|word| text.find(word).expect("the word"));
+        let merged = alias + "*one".len();
+
+        assert_eq!(
+            page_hits(&doc, query, 200),
+            [
+                ["$.a[0]", "$.a[0].n", "n"],
+                ["$.a[0]", "$.a[0].m", "m"],
+                ["$.a[1]", "$.a[1].n", "n"],
+                ["$.a[1]", "$.a[1].m", "m"],
+            ],
+        );
+        assert_eq!(
+            layer_over(&doc, query, &rows, Some(Scope::At)).1,
+            [n..n + 1, m..m + 1, merged..merged].map(|span| (span, NoteKind::Tested)),
         );
     }
 

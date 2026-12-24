@@ -1147,11 +1147,18 @@ notify:
 
     /// The rows that a run of `query` over `doc` keeps, and what its end
     /// counts.
+    ///
+    /// Each row carries the values that made the filters true, as the rows of a
+    /// JSON, NDJSON, RON, or YAML file's table do.
     pub fn ran(doc: &Arc<Doc>, query: &str) -> (Vec<Row>, Summary) {
         let plan =
             plan::plan(&parser::parse(query).node, &Own(Arc::clone(doc))).expect("the query plans");
+        let options = RunOptions {
+            matches: true,
+            ..RunOptions::default()
+        };
         let mut kept = Vec::new();
-        for event in run::run(&plan, RunOptions::default()) {
+        for event in run::run(&plan, options) {
             match event {
                 Event::Rows(rows) => kept.extend(rows),
                 Event::Done(summary) => return (kept, summary),

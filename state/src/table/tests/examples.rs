@@ -135,6 +135,7 @@ impl Workspace {
                     ..sources()
                 },
                 version: 0,
+                matches: false,
                 clock: None,
             },
             false,
