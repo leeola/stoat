@@ -28,7 +28,7 @@ use stoat_state::{
     cell_text,
     editor_state::{EditorId, EditorState},
     kit::diag::Code,
-    table::{self, HeadRows, QueryFacts, TableBox, TableState},
+    table::{self, HeadRows, Scope, TableBox, TableState},
     theme::{PanelRole, Theme, TypeRole, scope},
 };
 use stoat_widgets::{
@@ -68,6 +68,19 @@ const SHARED: [(&str, &str); 3] = [
     ("records share a line \u{b7} ", scope::UI_TEXT_MUTED),
     ("Space T f", scope::UI_DATA_STRIP_KEY),
     (" formats the file", scope::UI_TEXT_MUTED),
+];
+
+/// The runs that close a hosted head's chip row over an `at` whose items share
+/// a line of the file, so the text shows whole. Each run takes its scope's
+/// foreground, and the chord cycles the file's views to the table of the same
+/// query, which shows each item on a row.
+///
+/// The chord spells out `CycleDataView`'s binding, as [`UNSOURCED`] does, so a
+/// rebinding of it has to change it here too.
+const SCOPED_SHARED: [(&str, &str); 3] = [
+    ("on shared lines \u{b7} ", scope::UI_TEXT_MUTED),
+    ("Space T c", scope::UI_DATA_STRIP_KEY),
+    (" table", scope::UI_TEXT_MUTED),
 ];
 
 /// The word of the chip that opens a hosted head chip row's right side over a
@@ -178,7 +191,7 @@ pub(crate) fn paint(
         Some(ghost) => ghost.number,
         None => table_view::query_lines(table, ctx.buffers),
     };
-    let pieces = end_pieces(table.query_facts().as_ref(), table.flat);
+    let pieces = end_pieces(table, writable(table, ctx.buffers));
     let refusal = refusal_runs(table);
     let Some(m) = table_view::pixel_metrics(frame, scene) else {
         let rows = u16::try_from(lines.clamp(1, table::QUERY_ROWS_MAX)).unwrap_or(1);
@@ -284,22 +297,26 @@ fn ghost_line(table: &TableState, buffers: &BufferRegistry) -> Option<GhostLine>
 /// A hash of what the head of `table`'s query paints from, which an editor
 /// pane's cache key holds beside its own editor's parts.
 ///
-/// The head reads the table's focus, chips, pending write, frame kind,
+/// The head reads the table's focus, name, chips, pending write, frame kind,
 /// diagnostics, refusal, and the facts of its last run, with whether that
-/// run's records share lines. It reads the query editor's text, highlights,
-/// scroll, and selections, and whether the terminal draws the query's cursor.
-/// None of those moves the pane's own editor, so a caret move in the query or
-/// a run that lands would otherwise replay a stale head.
+/// run's records share lines and whether the file is [`writable`]. It reads
+/// the query editor's text, highlights, scroll, and selections, and whether
+/// the terminal draws the query's cursor. None of those moves the pane's own
+/// editor, so a caret move in the query or a run that lands would otherwise
+/// replay a stale head.
 ///
 /// The hash also holds the value and the selected row of the table's Value
 /// Menu, which the pane paints over its text.
 pub(crate) fn head_key(
     table: &TableState,
+    writable: bool,
     editors: &mut SlotMap<EditorId, EditorState>,
     frame: FrameCtx<'_>,
 ) -> u64 {
     let mut hasher = DefaultHasher::new();
     table.focus.hash(&mut hasher);
+    table.name.hash(&mut hasher);
+    writable.hash(&mut hasher);
     table.pending_into().is_some().hash(&mut hasher);
     table::query_label(table.frame).hash(&mut hasher);
     table.query_facts().hash(&mut hasher);
@@ -338,20 +355,36 @@ pub(crate) fn head_key(
     hasher.finish()
 }
 
-/// The pieces that close a hosted head's chip row on the right for a run that
-/// kept `facts`, left to right, or none before a run ends.
+/// Whether the file that `table` reads takes a save, which a compressed file
+/// and one without write access do not.
+pub(crate) fn writable(table: &TableState, buffers: &BufferRegistry) -> bool {
+    table
+        .source
+        .buffer()
+        .is_some_and(|buffer| buffers.read_only(buffer).is_none())
+}
+
+/// The pieces that close the chip row of `table`'s hosted head on the right for
+/// its last run, left to right, or none before a run ends.
 ///
 /// A run whose rows are records of the file counts them in `ui.text`, out of
 /// the file's records in `ui.text.muted`, then a rule in `ui.data.strip.gap`
-/// and the muted [`UNTOUCHED`], or [`SHARED`] for a run whose records are
-/// `flat` on shared lines. Any other run reads [`UNSOURCED`].
+/// and the muted [`UNTOUCHED`], or [`SHARED`] for a run whose records share
+/// lines. Any other run reads [`UNSOURCED`].
+///
+/// A run that ends in the items of an `at` counts them in `ui.text`, then the
+/// records that hold them muted, such as `207 items in 196 orders · editable`.
+/// The last word drops for a file that is not `writable`. Items that share
+/// lines read a rule and [`SCOPED_SHARED`] in its place. [`SHARED`] would not
+/// help them, since the format chord keeps a list that fits one line on its
+/// line, breaks no line of an NDJSON file, and lays out no YAML.
 ///
 /// A run that ends in `set` reads the [`PREVIEW`] chip in the set chip's
 /// colors in place of all of those, then the records its writes change in
 /// `ui.text`, with the count of the writes muted, such as `412 records · 412
 /// edits`, a rule, and the keys of [`APPLY`].
-fn end_pieces(facts: Option<&QueryFacts>, flat: bool) -> Vec<Piece> {
-    let Some(facts) = facts else {
+fn end_pieces(table: &TableState, writable: bool) -> Vec<Piece> {
+    let Some(facts) = table.query_facts() else {
         return Vec::new();
     };
     let runs = |runs: &[(&'static str, &'static str)]| Piece {
@@ -381,6 +414,15 @@ fn end_pieces(facts: Option<&QueryFacts>, flat: bool) -> Vec<Piece> {
         let writes = format!(" {noun} \u{b7} {}", table::counted(edits, "edit"));
         return vec![chip, count(writes), rule, runs(&APPLY)];
     }
+    if let (Some(Scope::At), Some(parents)) = (facts.scope, facts.parents) {
+        let noun = table.item_noun(facts.shown);
+        let items = format!(" {noun} in {}", table.parent_count(parents));
+        return match (table.flat, writable) {
+            (true, _) => vec![count(items), rule, runs(&SCOPED_SHARED)],
+            (false, true) => vec![count(items + " \u{b7} editable")],
+            (false, false) => vec![count(items)],
+        };
+    }
     if !facts.sourced {
         return vec![runs(&UNSOURCED)];
     }
@@ -390,7 +432,7 @@ fn end_pieces(facts: Option<&QueryFacts>, flat: bool) -> Vec<Piece> {
         _ => "records",
     };
     let total = format!(" of {} {noun}", cell_text::grouped(facts.total));
-    let view = match flat {
+    let view = match table.flat {
         true => runs(&SHARED),
         false => runs(&[(UNTOUCHED, scope::UI_TEXT_MUTED)]),
     };

@@ -4026,7 +4026,7 @@ fn structured_in_pixels_at(width: u16) -> TestHarness {
 
 /// The file `name` that holds `bytes`, shown as [`structured_in_pixels`] shows
 /// [`ORDER`] on a terminal `width` cells wide.
-fn in_pixels(width: u16, name: &str, bytes: &[u8]) -> TestHarness {
+pub(crate) fn in_pixels(width: u16, name: &str, bytes: &[u8]) -> TestHarness {
     let mut h = TestHarness::with_size(width, 24);
     h.stoat.minimap_override = Some(false);
     h.stoat.stoatty = true;
@@ -4240,7 +4240,7 @@ fn grid_rows(h: &mut TestHarness, rect: Rect) -> Vec<String> {
 
 /// A row of a pane `width` cells wide that reads `opening` from its left and
 /// `words` ending a cell inside its right end, as [`pane_rows`] reads it.
-fn ends_row(width: u16, opening: &str, words: &str) -> String {
+pub(crate) fn ends_row(width: u16, opening: &str, words: &str) -> String {
     let lead = usize::from(width) - words.chars().count() - 1;
     format!("{opening:<lead$}{words}")
 }
@@ -4248,7 +4248,7 @@ fn ends_row(width: u16, opening: &str, words: &str) -> String {
 /// Gives the query that the data chord hosts over `h`'s focused text the keys,
 /// writes `text` over it, and paints a frame once its run's debounce passes,
 /// with the keys still in the query in normal mode.
-fn host_query(h: &mut TestHarness, text: &str) {
+pub(crate) fn host_query(h: &mut TestHarness, text: &str) {
     h.type_keys("space T q");
     {
         let ws = h.stoat.active_workspace();
@@ -4427,7 +4427,7 @@ fn box_bars(rule: i32, radius: u8) -> Vec<HeadBar> {
 /// The text runs of `h`'s scene whose top stands `top` px down from the
 /// focused pane's top, as [`runs_at`] reads them less their scale, left to
 /// right.
-fn row_words(h: &TestHarness, top: i32) -> Vec<(i16, String, [u8; 3])> {
+pub(crate) fn row_words(h: &TestHarness, top: i32) -> Vec<(i16, String, [u8; 3])> {
     let mut words: Vec<_> = runs_at(h, top)
         .into_iter()
         .map(|(col, _, text, color)| (col, text, color))
@@ -4467,13 +4467,13 @@ fn pane_px(area: Rect, row: i16, nudge: [i16; 2]) -> i32 {
 
 /// The sixteenths that `chars` chars advance at `scale`, signed to offset a
 /// run's col.
-fn advance(chars: usize, scale: u16) -> i16 {
+pub(crate) fn advance(chars: usize, scale: u16) -> i16 {
     text_run::advance_sixteenths(chars, scale) as i16
 }
 
 /// The first `count` rows of `h`'s focused pane as text, each trimmed at its
 /// end.
-fn pane_rows(h: &TestHarness, count: u16) -> Vec<String> {
+pub(crate) fn pane_rows(h: &TestHarness, count: u16) -> Vec<String> {
     let area = focused_area(h);
     let buf = h.rendered_buffer();
     (area.y..area.y + count)
@@ -4506,7 +4506,7 @@ fn orders(count: usize) -> String {
     format!("[\n{}\n]\n", orders.join(",\n"))
 }
 
-fn focused_area(h: &TestHarness) -> Rect {
+pub(crate) fn focused_area(h: &TestHarness) -> Rect {
     let panes = &h.stoat.active_workspace().panes;
     panes.pane(panes.focus()).area
 }
@@ -4603,7 +4603,7 @@ fn strip_run_nudges(h: &TestHarness, area: Rect) -> Vec<[i16; 2]> {
 ///
 /// The row's first runs are the mode chip's, the workspace's, the Data View
 /// chip's, and the name's directory, stem, and extension.
-fn status_tail(h: &TestHarness) -> Vec<(String, [u8; 3])> {
+pub(crate) fn status_tail(h: &TestHarness) -> Vec<(String, [u8; 3])> {
     status_row_runs(h).into_iter().skip(6).collect()
 }
 

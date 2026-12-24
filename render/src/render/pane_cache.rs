@@ -149,8 +149,11 @@ pub(crate) fn pane_cache_key(
         },
         _ => return None,
     };
-    let query = table::hosted_head(tables, buffers, editor_id)
-        .map_or(0, |id| query_head::head_key(&tables[id], editors, frame));
+    let query = table::hosted_head(tables, buffers, editor_id).map_or(0, |id| {
+        let table = &tables[id];
+        let writable = query_head::writable(table, buffers);
+        query_head::head_key(table, writable, editors, frame)
+    });
     let editor = editors.get_mut(editor_id)?;
     if editor.conflict_view.is_some()
         || editor.held_screen_row.is_some()

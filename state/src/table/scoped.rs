@@ -4,9 +4,10 @@
 //! The text of a file shows a value that an `at` reached by the value's own
 //! lines, which tell neither where the value stands in the file nor which
 //! record holds it. A head over the lines reads both. The values that either
-//! step reached count by the last name of its path, such as `3 items`.
+//! step reached count by the last name of its path, such as `3 items`, and the
+//! records that hold them by the file's name, such as `3 orders`.
 
-use crate::{multi_buffer::LEAD_END, table::TableState};
+use crate::{cell_text, multi_buffer::LEAD_END, table::TableState};
 use std::{collections::HashMap, sync::Arc};
 use stoat_kit::{
     chip::ChipKind,
@@ -54,6 +55,15 @@ fn id_of(record: &Value) -> Option<String> {
 }
 
 impl TableState {
+    /// The count `n` of the values that the query's last `at` or `flatten`
+    /// reached, in words, such as `207 items`.
+    ///
+    /// See also:
+    /// - [`Self::item_noun`] for the word alone.
+    pub fn item_count(&self, n: usize) -> String {
+        format!("{} {}", cell_text::grouped(n), self.item_noun(n))
+    }
+
     /// The word that counts `n` of the values that the query's last `at` or
     /// `flatten` reached, such as `items`, or `item` for one.
     ///
@@ -61,20 +71,48 @@ impl TableState {
     /// plural. Values under any other name, as `at **.sku` reaches, count as
     /// `values`. One of them counts as `value`, and so does one of a plural
     /// such as `entries`, which gives no singular by its `s` alone.
-    pub(super) fn item_noun(&self, n: usize) -> String {
+    pub fn item_noun(&self, n: usize) -> String {
         let name = self
             .chips
             .iter()
             .rfind(|chip| chip.kind == ChipKind::Scope)
-            .and_then(|chip| last_name(chip.label.strip_prefix(chip.keyword)?))
-            .filter(|name| is_plural(name));
-
-        let noun = match (n, name.as_deref()) {
-            (1, name) => name.and_then(singular).unwrap_or("value"),
-            (_, name) => name.unwrap_or("values"),
-        };
-        noun.to_owned()
+            .and_then(|chip| last_name(chip.label.strip_prefix(chip.keyword)?));
+        noun(n, name.as_deref(), ["value", "values"])
     }
+
+    /// The count `n` of the file's records that hold the values which the
+    /// query's last `at` or `flatten` reached, in words, such as `196 orders`.
+    ///
+    /// The word is the file's name up to its first `.` where that reads as a
+    /// plural, so the records of `orders.json` count as `orders`. The records
+    /// of any other file count as `records`.
+    ///
+    /// The word reads the name alone. An object that wraps all the orders of
+    /// `orders.json` is one record of the file, so it counts as `1 order`.
+    pub fn parent_count(&self, n: u64) -> String {
+        let n = usize::try_from(n).unwrap_or(usize::MAX);
+        format!("{} {}", cell_text::grouped(n), self.parent_noun(n))
+    }
+
+    /// The word that [`Self::parent_count`] counts `n` records by.
+    fn parent_noun(&self, n: usize) -> String {
+        noun(n, self.name.split('.').next(), ["record", "records"])
+    }
+}
+
+/// The word that counts `n` things of the kind that the plural `name` gives,
+/// such as `items`, or `item` for one.
+///
+/// A `name` that reads as no plural gives way to `one` or `many`. A plural such
+/// as `entries` gives way to `one` alone, since taking its `s` off leaves no
+/// singular.
+fn noun(n: usize, name: Option<&str>, [one, many]: [&str; 2]) -> String {
+    let name = name.filter(|name| is_plural(name));
+    let noun = match n {
+        1 => name.and_then(singular).unwrap_or(one),
+        _ => name.unwrap_or(many),
+    };
+    noun.to_owned()
 }
 
 /// The last name in `path`, a path in Kit's own spelling, or `None` for one
@@ -164,23 +202,29 @@ mod tests {
         );
     }
 
+    /// A table over the JSON file `name` with the chips of `query`.
+    fn over(name: &str, query: &str) -> TableState {
+        let source = TableSource::File {
+            buffer: BufferId::new(1),
+            format: SourceFormat::Json,
+        };
+        let mut table = TableState::new(
+            source,
+            name.to_string(),
+            None,
+            EditorId::default(),
+            BufferId::new(2),
+        );
+        table.chips = chip::chips(query, &parser::parse(query).node, Layout::Text);
+        table
+    }
+
     /// The noun for two and the noun for one, each from the last `at` or
     /// `flatten` of a query.
     #[test]
     fn an_item_noun_is_the_paths_last_name() {
         let nouns = |query: &str| {
-            let source = TableSource::File {
-                buffer: BufferId::new(1),
-                format: SourceFormat::Json,
-            };
-            let mut table = TableState::new(
-                source,
-                "orders.json".to_string(),
-                None,
-                EditorId::default(),
-                BufferId::new(2),
-            );
-            table.chips = chip::chips(query, &parser::parse(query).node, Layout::Text);
+            let table = over("orders.json", query);
             [2, 1].map(|n| table.item_noun(n))
         };
 
@@ -207,6 +251,43 @@ mod tests {
                 ["values", "value"],
                 ["values", "value"],
                 ["values", "value"],
+            ],
+        );
+    }
+
+    /// The items count by their path's last name, and the records by the
+    /// file's name where that reads as a plural.
+    #[test]
+    fn counts_word_the_items_and_their_parents() {
+        let items = |n| over("orders.json", "at items").item_count(n);
+        let parents = |name, n| over(name, "at items").parent_count(n);
+
+        assert_eq!(
+            [
+                items(1),
+                items(1200),
+                parents("orders.json", 1),
+                parents("orders.json", 196),
+                parents("ci.json", 2),
+                parents("status.json", 1),
+                parents("status.json", 2),
+                parents("boxes.json", 1),
+                parents("boxes.json", 2),
+                parents("orders.json.gz", 1200),
+                parents("2026-orders.json", 2),
+            ],
+            [
+                "1 item",
+                "1,200 items",
+                "1 order",
+                "196 orders",
+                "2 records",
+                "1 record",
+                "2 records",
+                "1 record",
+                "2 boxes",
+                "1,200 orders",
+                "2 records",
             ],
         );
     }

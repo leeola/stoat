@@ -1,0 +1,191 @@
+//! The head of a query hosted over a file's text whose rows an `at` or a
+//! `flatten` takes from inside the records.
+
+use crate::render_data_text::{
+    advance, ends_row, focused_area, host_query, in_pixels, pane_rows, row_words,
+};
+use stoat::{
+    EventLoop,
+    buffer_registry::ReadOnly,
+    render::TypeScale,
+    table::{self, TableId},
+    test_fixture::{
+        render_job_list::M1,
+        table::{ITEMS_JSON, ORDERS_JSON},
+    },
+    test_harness::{self, TestHarness},
+    theme::TypeRole,
+    workspace::Workspace,
+};
+
+/// ermine_night's colors for the right side of a hosted chip row, as the
+/// JsonQueryAt board draws them. In order they color the count of the kept
+/// items, the muted words after it, a chord, and the rule between two pieces.
+const COUNT_INK: [u8; 3] = [0xdf, 0xe2, 0xe8];
+const MUTED: [u8; 3] = [0x83, 0x8a, 0x98];
+const CHORD: [u8; 3] = [0x6c, 0xc7, 0xd6];
+const GAP_RULE: [u8; 3] = [0x3e, 0x43, 0x4e];
+
+/// An `at` counts its items in `ui.text`, and the records that hold them by
+/// the file's name in `ui.text.muted`, with no count of the file's records.
+/// Each word is singular or plural by its own count.
+#[test]
+fn the_chip_row_counts_items_and_their_orders() {
+    let cases = [
+        (
+            "filter sku == \"lamp\"",
+            "3",
+            " items in 3 orders \u{b7} editable",
+        ),
+        (
+            "filter sku == \"mug\"",
+            "1",
+            " item in 1 order \u{b7} editable",
+        ),
+        ("take 2", "2", " items in 1 order \u{b7} editable"),
+    ];
+    for (step, shown, words) in cases {
+        let h = items_in_pixels(&format!("at items\n{step}"));
+
+        assert_eq!(
+            row_words(&h, 49).split_off(3),
+            closing(&h, &[&[(shown, COUNT_INK), (words, MUTED)]]),
+        );
+    }
+}
+
+/// Items that share a line of the file leave its text whole, so the chip row
+/// gives the chord that shows the query's table, with an item on each row.
+#[test]
+fn items_on_shared_lines_point_at_the_table() {
+    let h = hosted("orders.json", ORDERS_JSON.as_bytes(), "at items");
+    let pieces: &[&[(&str, [u8; 3])]] = &[
+        &[("6", COUNT_INK), (" items in 3 orders", MUTED)],
+        &[("\u{2502}", GAP_RULE)],
+        &[
+            ("on shared lines \u{b7} ", MUTED),
+            ("Space T c", CHORD),
+            (" table", MUTED),
+        ],
+    ];
+
+    assert_eq!(row_words(&h, 31).split_off(1), closing(&h, pieces));
+}
+
+/// The items of a compressed file, which takes no save, count with no word on
+/// editing them, in pixels and in cells.
+#[test]
+fn items_of_a_read_only_file_do_not_read_as_editable() {
+    let packed = test_harness::gzip(ITEMS_JSON.as_bytes());
+    let mut h = hosted("orders.json.gz", &packed, "at items");
+    assert_eq!(
+        row_words(&h, 31).split_off(1),
+        closing(&h, &[&[("5", COUNT_INK), (" items in 3 orders", MUTED)]]),
+    );
+
+    h.stoat.stoatty = false;
+    h.snapshot();
+    let width = focused_area(&h).width;
+    assert_eq!(
+        pane_rows(&h, 2)[1],
+        ends_row(width, "  at items", "5 items in 3 orders"),
+    );
+}
+
+/// A `flatten` repeats a record for each of its items, so its rows count
+/// neither.
+#[test]
+fn a_flatten_counts_no_items() {
+    let h = items_in_pixels("flatten items");
+    let pieces: &[&[(&str, [u8; 3])]] = &[&[
+        ("result has no source records \u{b7} ", MUTED),
+        ("Space T c", CHORD),
+        (" table", MUTED),
+    ]];
+
+    assert_eq!(row_words(&h, 31).split_off(1), closing(&h, pieces));
+}
+
+/// A `set` after an `at` previews its writes, so the chip row ends in the keys
+/// that apply and discard them.
+#[test]
+fn a_set_after_an_at_ends_in_the_keys_of_its_preview() {
+    let h = items_in_pixels("at items\nset many:true {qty = 9}");
+    let keys: &[&[(&str, [u8; 3])]] = &[&[
+        ("Enter", CHORD),
+        (" apply as one undo \u{b7} ", MUTED),
+        ("Esc", CHORD),
+        (" discard", MUTED),
+    ]];
+    let words = row_words(&h, 49);
+
+    assert_eq!(words[words.len() - 4..], closing(&h, keys));
+}
+
+/// The words of a head whose pane holds still follow the file's name, and the
+/// save that finds the file read-only.
+#[test]
+fn the_items_words_follow_the_files_name_and_access() {
+    let mut h = items_in_pixels("at items");
+    let mut after = |change: fn(&mut Workspace, TableId)| -> String {
+        // A pane captures its paint on a frame whose key held since the frame
+        // before, so the frame after the change replays it on an equal key.
+        h.stoat.render();
+        h.stoat.render();
+        let ws = h.stoat.active_workspace_mut();
+        let id = table::query_table_id(ws).expect("a hosted query");
+        change(ws, id);
+        h.stoat.render();
+
+        let words = row_words(&h, 31).split_off(1);
+        words.into_iter().map(|(_, text, _)| text).collect()
+    };
+    let renamed = after(|ws, id| ws.tables[id].name = "boxes.json".to_string());
+    let locked = after(|ws, id| {
+        let buffer = ws.tables[id].source.buffer().expect("a file");
+        ws.buffers.set_read_only(buffer, Some(ReadOnly::Permission));
+    });
+
+    assert_eq!(
+        [renamed, locked],
+        ["5 items in 3 boxes \u{b7} editable", "5 items in 3 boxes"],
+    );
+}
+
+/// [`ITEMS_JSON`] as `orders.json` under `query`, as [`hosted`] shows it.
+fn items_in_pixels(query: &str) -> TestHarness {
+    hosted("orders.json", ITEMS_JSON.as_bytes(), query)
+}
+
+/// The file `name` that holds `bytes`, shown as [`in_pixels`] shows it at 120
+/// cells, with `query` hosted over its text, run, and the keys given back to
+/// the text.
+fn hosted(name: &str, bytes: &[u8], query: &str) -> TestHarness {
+    let mut h = in_pixels(120, name, bytes);
+    host_query(&mut h, query);
+    h.type_keys("Tab");
+    h.snapshot();
+    h
+}
+
+/// The words of `pieces` as [`row_words`] reads them where they close `h`'s
+/// hosted chip row, each piece a list of texts and colors drawn edge to edge.
+///
+/// The last ends 10 px inside the Island's right side, which stands 1 px past
+/// the pane's 9 px cells, and each piece stands 6 px from the next.
+fn closing(h: &TestHarness, pieces: &[&[(&str, [u8; 3])]]) -> Vec<(i16, String, [u8; 3])> {
+    let caption = h.stoat.theme.type_scale(TypeRole::Caption);
+    let right = u32::from(focused_area(h).width) * 9 + 1 - 10;
+    let mut end = M1.px_cols(right) as i16;
+
+    let mut words = Vec::new();
+    for piece in pieces.iter().rev() {
+        for &(text, color) in piece.iter().rev() {
+            end -= advance(text.chars().count(), caption);
+            words.push((end, text.to_string(), color));
+        }
+        end -= M1.cols(6) as i16;
+    }
+    words.reverse();
+    words
+}

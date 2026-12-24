@@ -11,6 +11,7 @@ mod mouse_float;
 mod pane;
 mod pane_picker_windows;
 mod render;
+mod render_at_flatten;
 mod render_badges;
 mod render_banner;
 mod render_blame_card;
