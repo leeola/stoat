@@ -939,10 +939,11 @@ impl Groups {
 /// it there. A source that fails to read ends the stream with an
 /// [`Event::Error`] of [`Code::Source`] in place of the batch it failed in.
 ///
-/// A `**` that no `depth:` bounds reads every level of the source. Over one of
-/// more than 100,000 records, or of more than 50 MB of text, the first event is
-/// an [`Event::Warning`] of [`Code::DescentScan`] at the first step with such a
-/// `**`.
+/// A `**` that no `depth:` bounds reads every level of the source, unless it stands
+/// below a field, behind a `filter`, or behind a `take` that ends at 100,000 records
+/// or fewer. Over a source of more than 100,000 records, or of more than 50 MB of
+/// text, the first event is an [`Event::Warning`] of [`Code::DescentScan`] at the
+/// first step with a `**` that reads it whole.
 ///
 /// With a [`RunOptions::clock`], a run in which one step took over a second and
 /// over half of the run's time sends an [`Event::Warning`] of [`Code::SlowStep`] at
