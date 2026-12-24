@@ -67,7 +67,8 @@ const ENDS_IN_TEXT: &str = "a new key would add a line break to the text that en
 struct Neighbor<'a> {
     /// The format of the file, which says what may stand right after a colon.
     format: Format,
-    /// The blank space before the entry.
+    /// The blank space before the entry, or before the comments that stand in front of
+    /// it on its line.
     ///
     /// The only entry of a record has no comma before it to copy from. Where it has
     /// no blank before it and one after its colon, this is one space.
@@ -88,7 +89,7 @@ impl<'a> Neighbor<'a> {
     fn of(text: &'a str, last: &NodeRef) -> Option<Neighbor<'a>> {
         let key = last.key_span()?;
         let value = last.span();
-        let start = last.entry_span().start;
+        let start = last.line_head();
         let format = last.doc().format();
         let (before, after) = match last.colon().filter(|_| !value.is_empty()) {
             Some(colon) => {
@@ -261,7 +262,8 @@ fn in_key_column(node: &NodeRef) -> bool {
 ///
 /// In brackets a new entry copies the blank space before the last entry, so it
 /// lands on a line of its own at the same indent, or on the same line in a
-/// minified record. A record with one entry and no blank before it shows no comma
+/// minified record. The comments in front of the last entry on its line count as a
+/// part of it there. A record with one entry and no blank before it shows no comma
 /// to copy, so there the blank after the colon decides. `{"a": 1}` takes
 /// `, "b": 2` and `{"a":1}` takes `,"b":2`.
 ///
@@ -780,8 +782,8 @@ fn plain(entries: &[(String, String)], format: Format, neighbor: &str) -> String
     text
 }
 
-/// The offset where new entries go in after `last`, a record's last entry,
-/// which `lead` is the blank space before.
+/// The offset where new entries go in after `last`, a record's last entry, whose
+/// [`Neighbor::lead`] is `lead`.
 ///
 /// Entries on lines of their own go in at the end of the line where the comments
 /// about `last` end, so each comment stays with `last`.
@@ -1202,6 +1204,38 @@ mod tests {
         ];
         assert_eq!(
             cases.map(|(text, _)| inserted(text, &[("b", "2"), ("c", "3")])),
+            cases.map(|(_, edited)| edited.to_string()),
+        );
+    }
+
+    /// A new entry lines up with the comment in front of the last one. Entries that
+    /// share a line go on sharing it.
+    #[test]
+    fn an_entry_starts_a_line_as_the_comment_before_its_neighbor_does() {
+        let cases = [
+            (
+                "{\n  /* a */ \"a\": 1 // one\n}",
+                "{\n  /* a */ \"a\": 1, // one\n  \"b\": 2\n}",
+            ),
+            (
+                "{\n  /* a\n */ /* a */ \"a\": 1\n}",
+                "{\n  /* a\n */ /* a */ \"a\": 1,\n  \"b\": 2\n}",
+            ),
+            (
+                "{\n  /* a */ \"a\": 1\n    // on\n}",
+                "{\n  /* a */ \"a\": 1,\n    // on\n  \"b\": 2\n}",
+            ),
+            (
+                "{\n  \"z\": 0, /* a */ \"a\": 1\n}",
+                "{\n  \"z\": 0, /* a */ \"a\": 1, \"b\": 2\n}",
+            ),
+            (
+                "{\n  \"z\": 0\n  , \"a\": 1\n}",
+                "{\n  \"z\": 0\n  , \"a\": 1, \"b\": 2\n}",
+            ),
+        ];
+        assert_eq!(
+            cases.map(|(text, _)| inserted(text, &[("b", "2")])),
             cases.map(|(_, edited)| edited.to_string()),
         );
     }

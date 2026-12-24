@@ -2564,6 +2564,10 @@ x: 1
             ("{\n  a: 1 # note\n}\n", "{\n  a: 1, # note\n  c: 6\n}\n"),
             ("{\n  a: 1, # note\n}\n", "{\n  a: 1, # note\n  c: 6,\n}\n"),
             (
+                "{\n  ? a : 1 # note\n}\n",
+                "{\n  ? a : 1, # note\n  c : 6\n}\n",
+            ),
+            (
                 "{\r\n  a: 1 # {b: 2}\r\n}\r\n",
                 "{\r\n  a: 1, # {b: 2}\r\n  c: 6\r\n}\r\n",
             ),

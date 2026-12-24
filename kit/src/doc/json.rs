@@ -2039,8 +2039,9 @@ mod tests {
 
     /// A comment beside an entry goes on over the lines below it that stand deeper
     /// than the entries, and a line ends as the dialect ends one. The deeper column
-    /// counts where two entries differ in theirs. A comment that stands no deeper is
-    /// about the next entry.
+    /// counts where two entries differ in theirs, and an entry has the column of the
+    /// comment in front of it on its line. A comment that stands no deeper is about
+    /// the next entry.
     #[test]
     fn a_comment_goes_on_over_the_deeper_lines_below_it() {
         let entries = |(dialect, text): (Dialect, &str)| -> Vec<String> {
@@ -2063,6 +2064,10 @@ mod tests {
                 (Dialect::Jsonc, "[\n  1, /* a\n    */ /* b */\n  2\n]"),
                 (Dialect::Jsonc, "[\n  1,\n    /* a */ /* on */\n  2\n]"),
                 (
+                    Dialect::Json5,
+                    "[\n  1, // a\n    // on\u{2028}  /* b */ 2\n]"
+                ),
+                (
                     Dialect::Jsonc,
                     "[\"\u{e9}\u{e9}\", 1, // b\n        // on\n]"
                 ),
@@ -2079,6 +2084,7 @@ mod tests {
                 ["1, // a", "// b\n  2"],
                 ["1, /* a\n    */", "/* b */\n  2"],
                 ["1,\n    /* a */ /* on */", "2"],
+                ["1, // a\n    // on", "/* b */ 2"],
                 ["\"\u{e9}\u{e9}\",", "1, // b\n        // on"],
                 ["1, // a\u{2028}   // on\u{2029}   // on", "// b\n  2"],
                 ["1 // a\n   // on", "// b\n  2"],

@@ -1474,7 +1474,8 @@ impl NodeRef {
     /// lines of comments below that stand deeper than the entries of the container.
     /// Such a line goes on with the comment beside the entry, or stands in a YAML
     /// block whose entries are all commented out. A comment in the entries' own
-    /// column is about what comes after it.
+    /// column is about what comes after it. Where comments stand in front of an entry
+    /// on its line, the first of them gives the entry its column.
     ///
     /// An entry with no such comment has the empty range at its end. So does an
     /// entry that a YAML merge key brings in, since a comment beside the merge key is
@@ -1521,12 +1522,37 @@ impl NodeRef {
         start..end
     }
 
+    /// The byte where the node's entry starts on its line, with the comments in front
+    /// of it there.
+    ///
+    /// An entry lines up with the others at the first of those comments and not at its
+    /// own start, as in `/* a */ "a": 1`. The `?` of a YAML key counts as one of them.
+    pub(crate) fn line_head(&self) -> usize {
+        let doc = &self.doc;
+        let breaks = doc.format.line_breaks();
+        let mut head = self.entry_span().start;
+        let before = doc
+            .tokens
+            .partition_point(|token| (token.start as usize) < head);
+
+        for token in doc.tokens[..before].iter().rev() {
+            let span = token.span();
+            let own = token.kind == TokenKind::Comment || &doc.text[span.clone()] == "?";
+            if !own || doc.text[span.end..head].contains(breaks) {
+                break;
+            }
+            head = span.start;
+        }
+        head
+    }
+
     /// The column that the entries around the node's own stand in.
     ///
     /// The entries of a YAML block share the column of the block, since a dash, an
     /// anchor or a `?` can stand before the entry itself. Elsewhere each can have a
-    /// column of its own, so it is the deeper one of the node's entry and the next.
-    /// The entries that a YAML merge key brings in stand in none and do not count.
+    /// column of its own, that of its [`Self::line_head`], so it is the deeper one of
+    /// the node's entry and the next. The entries that a YAML merge key brings in stand
+    /// in none and do not count.
     fn entry_column(&self) -> usize {
         let doc = &self.doc;
         if doc.format == Format::Yaml
@@ -1536,9 +1562,9 @@ impl NodeRef {
             return doc.column_at(block.span().start);
         }
 
-        let own = doc.column_at(self.entry_span().start);
+        let own = doc.column_at(self.line_head());
         self.next_written()
-            .map_or(own, |next| own.max(doc.column_at(next.entry_span().start)))
+            .map_or(own, |next| own.max(doc.column_at(next.line_head())))
     }
 
     /// The entry before the node in the text of its container, past the ones that a
