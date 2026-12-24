@@ -1457,6 +1457,7 @@ mod tests {
             sorted: true,
             shown: shape.records.len(),
             total: doc.record_count(),
+            lone: false,
             sourced: true,
             scope,
             parents: None,

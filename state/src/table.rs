@@ -1041,6 +1041,12 @@ pub struct QueryFacts {
     pub shown: usize,
     /// The records of the document the run read, before any step.
     pub total: usize,
+    /// Whether the document's one record holds its whole value, as the record of
+    /// a RON file does, or of a JSON file whose root is an object.
+    ///
+    /// The file's name tells what such a record holds and not what it is, so it
+    /// gives no word to count the record by.
+    pub lone: bool,
     /// Whether each row the run kept is one value of the table's own document,
     /// a record or a value that an `at` took from inside one, so the text can
     /// show the lines of each.
@@ -3409,6 +3415,7 @@ impl TableState {
             sorted: holds(ChipKind::Sort),
             shown,
             total: doc.record_count(),
+            lone: doc.record(0) == Some(doc.root()),
             sourced: records.is_some(),
             scope,
             parents: summary.parents,
@@ -7269,6 +7276,7 @@ mod tests {
             sorted: false,
             shown: 9,
             total: 9,
+            lone: false,
             sourced: true,
             scope: None,
             parents: None,

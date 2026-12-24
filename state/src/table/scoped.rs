@@ -87,8 +87,9 @@ impl TableState {
     /// plural, so the records of `orders.json` count as `orders`. The records
     /// of any other file count as `records`.
     ///
-    /// The word reads the name alone. An object that wraps all the orders of
-    /// `orders.json` is one record of the file, so it counts as `1 order`.
+    /// The one record of a file that is a single record, such as an object that
+    /// wraps all the orders, counts as a `record` too, since the file's name
+    /// says what that record holds.
     pub fn parent_count(&self, n: u64) -> String {
         let n = usize::try_from(n).unwrap_or(usize::MAX);
         format!("{} {}", cell_text::grouped(n), self.parent_noun(n))
@@ -96,7 +97,9 @@ impl TableState {
 
     /// The word that [`Self::parent_count`] counts `n` records by.
     fn parent_noun(&self, n: usize) -> String {
-        noun(n, self.name.split('.').next(), ["record", "records"])
+        let lone = self.query_facts().is_some_and(|facts| facts.lone);
+        let name = self.name.split('.').next().filter(|_| !lone);
+        noun(n, name, ["record", "records"])
     }
 }
 
@@ -158,15 +161,22 @@ mod tests {
     use super::heads;
     use crate::{
         buffer::BufferId,
+        data_yaml,
         editor_state::EditorId,
         table::{SourceFormat, TableSource, TableState},
         test_fixture::table::{ITEMS_JSON, ran},
     };
+    use std::sync::Arc;
     use stoat_kit::{
         chip::{self, Layout},
-        doc::json::{self, Dialect},
+        doc::{
+            Doc,
+            json::{self, Dialect},
+            ron,
+        },
         syntax::parser,
     };
+    use stoat_language::LanguageRegistry;
 
     /// The head of the row at `at` that `at items` gives over the JSON array
     /// `text`.
@@ -251,6 +261,38 @@ mod tests {
                 ["values", "value"],
                 ["values", "value"],
                 ["values", "value"],
+            ],
+        );
+    }
+
+    /// The one record of a file that is a single record, such as an object
+    /// around every order or a list at the root of a YAML or a RON file, takes
+    /// no word from the file's name. The records in a list or a stream do.
+    #[test]
+    fn a_file_that_is_one_record_counts_it_as_a_record() {
+        let one = |doc: Arc<Doc>| {
+            let mut table = over("orders.json", "at items");
+            let (rows, summary) = ran(&doc, "at items");
+            (table.result.rows, table.result.summary) = (rows, Some(summary));
+            (table.doc, table.ran) = (Some((0, doc)), Some((0, 0)));
+            table.count_facts();
+            table.parent_count(1)
+        };
+        let json = |text: &str, dialect| json::read("orders.json", text.into(), dialect);
+        let grammar = data_yaml::grammar(&LanguageRegistry::deferred()).expect("YAML");
+        let yaml = |text: &str| data_yaml::read("orders.yaml", text.into(), &grammar);
+
+        assert_eq!(
+            [
+                one(json(r#"{"orders": []}"#, Dialect::Json)),
+                one(yaml("- id: 1\n- id: 2\n")),
+                one(ron::read("orders.ron", "[(id: 1), (id: 2)]".into())),
+                one(json(r#"[{"id": 1}]"#, Dialect::Json)),
+                one(json("{\"id\": 1}\n", Dialect::Ndjson)),
+                one(yaml("id: 1\n---\nid: 2\n")),
+            ],
+            [
+                "1 record", "1 record", "1 record", "1 order", "1 order", "1 order"
             ],
         );
     }

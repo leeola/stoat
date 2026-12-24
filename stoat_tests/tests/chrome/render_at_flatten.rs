@@ -144,9 +144,7 @@ fn the_items_words_follow_the_files_name_and_access() {
         let id = table::query_table_id(ws).expect("a hosted query");
         change(ws, id);
         h.stoat.render();
-
-        let words = row_words(&h, 31).split_off(1);
-        words.into_iter().map(|(_, text, _)| text).collect()
+        closing_text(&h, 31)
     };
     let renamed = after(|ws, id| ws.tables[id].name = "boxes.json".to_string());
     let locked = after(|ws, id| {
@@ -157,6 +155,31 @@ fn the_items_words_follow_the_files_name_and_access() {
     assert_eq!(
         [renamed, locked],
         ["5 items in 3 boxes \u{b7} editable", "5 items in 3 boxes"],
+    );
+}
+
+/// The one record of a file that is a single record counts as a `record`, since
+/// the file's name says what that record holds. Once an edit wraps the record in
+/// a list, the next run that ends counts it by the name. A refused run leaves
+/// the count of the run before and its word alone.
+#[test]
+fn the_word_for_the_one_record_stays_with_its_count() {
+    let record = "{\"id\": 1, \"items\": [{\"sku\": \"mug\"}, {\"sku\": \"mat\"}]}";
+    let mut h = hosted("orders.json", record.as_bytes(), "at items");
+    let lone = closing_text(&h, 31);
+
+    host_query(&mut h, "at items | fil");
+    h.type_keys("Tab % m s [");
+    h.advance_clock(TABLE_RUN_DEBOUNCE);
+    h.snapshot();
+    let refused = closing_text(&h, 59);
+
+    host_query(&mut h, "at items");
+    assert_eq!(
+        [lone, refused, closing_text(&h, 31)],
+        ["record", "record", "order"].map(|word| {
+            format!("2 items in 1 {word}\u{2502}on shared lines \u{b7} Space T c table")
+        }),
     );
 }
 
@@ -269,6 +292,16 @@ fn status_words<const N: usize>(
         .into_iter()
         .map(|(text, color)| (text.to_string(), color))
         .collect()
+}
+
+/// The text that closes `h`'s hosted chip row after its one chip, its pieces
+/// edge to edge, where the row's words stand `top` px down.
+///
+/// They stand at 31 px under a query of one line, and 28 px lower while the
+/// query is refused.
+fn closing_text(h: &TestHarness, top: i32) -> String {
+    let words = row_words(h, top).into_iter().skip(1);
+    words.map(|(_, text, _)| text).collect()
 }
 
 /// The words of `pieces` as [`row_words`] reads them where they close `h`'s
