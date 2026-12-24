@@ -605,6 +605,10 @@ fn comma_after(last: &NodeRef) -> &'static str {
 /// chunk, so the next entry takes its line and its indent, and a comment
 /// above the next entry stays with it.
 ///
+/// Where the entry shares its line with something before it, such a comment
+/// keeps a line of its own. Beside the entry before, it would read as a comment
+/// about that one, and YAML takes no `#` right behind a bracket.
+///
 /// The last entry goes from the end of the chunk before it. When it had no
 /// comma after it, the entry before it loses its comma too, so a container
 /// that ended with no comma still does. That comma gives way to a space
@@ -626,9 +630,17 @@ fn comma_after(last: &NodeRef) -> &'static str {
 /// - [`NodeRef::chunk_span`] for the comments that travel with an entry.
 pub fn delete_entry(node: &NodeRef) -> Option<Vec<TextEdit>> {
     let parent = node.parent().filter(|_| node.form() != Form::Merged)?;
+    let doc = node.doc();
     let chunk = node.chunk_span();
     if let Some(next) = node.next_written() {
-        return Some(vec![removal(chunk.start..next.chunk_span().start)]);
+        let upto = next.chunk_span().start;
+        let commented = upto < next.entry_span().start;
+        let shares_line = !doc.line_before(chunk.start).trim().is_empty();
+        let range = match commented && shares_line {
+            true => doc.text()[..chunk.start].trim_end().len()..chunk.end,
+            false => chunk.start..upto,
+        };
+        return Some(vec![removal(range)]);
     }
 
     let Some(previous) = node.previous_written() else {
@@ -644,7 +656,6 @@ pub fn delete_entry(node: &NodeRef) -> Option<Vec<TextEdit>> {
         edits.extend(drop_comma(&previous));
     }
 
-    let doc = node.doc();
     let before = previous.chunk_span().end;
     let swallows = ends_in_line_comment(&previous) && !doc.line_after(chunk.end).trim().is_empty();
     // A tag, an anchor or a `?` of a YAML entry stands in front of its chunk.
@@ -1489,6 +1500,32 @@ mod tests {
         assert_eq!(
             deleted(r#"{"a":1,"b":2,"c":3}"#, |root| root.child("b")),
             r#"{"a":1,"c":3}"#
+        );
+    }
+
+    /// The next entry takes the place of the deleted one. A comment above it or in front
+    /// of it keeps its line where the deleted entry shares its own with something before.
+    #[test]
+    fn a_comment_above_the_next_entry_keeps_its_line() {
+        let cases = [
+            ("[1, 2,\n  3]", 1, "[1, 3]"),
+            ("[1, 2,\n  // three\n  3]", 1, "[1,\n  // three\n  3]"),
+            (
+                "[1, 2, // two\n  // three\n  3]",
+                1,
+                "[1,\n  // three\n  3]",
+            ),
+            ("[1, 2,\n  /* three */ 3]", 1, "[1,\n  /* three */ 3]"),
+            ("[1,\n  // two\n  2]", 0, "[\n  // two\n  2]"),
+            (
+                "[1,\n    2,\n  // three\n  3]",
+                1,
+                "[1,\n    // three\n  3]",
+            ),
+        ];
+        assert_eq!(
+            cases.map(|(text, at, _)| deleted(text, |root| root.at(at))),
+            cases.map(|(_, _, left)| left.to_string()),
         );
     }
 
