@@ -322,7 +322,9 @@ impl<'a> Layout<'a> {
         }
 
         let want = if after.kind == TokenKind::Comment {
-            Some(match blank.contains('\n') {
+            // JSON5 ends a `//` comment at line breaks other than `\n` too.
+            let below = blank.contains('\n') || self.text[before.span()].starts_with("//");
+            Some(match below {
                 true => Want::Line(indent),
                 false => Want::Space,
             })
@@ -522,6 +524,20 @@ mod tests {
             laid_out(&read_json5("{\"a\":/* v */[1, // one\n2 // two\n]}")),
             "{\n  \"a\": /* v */ [\n    1, // one\n    2 // two\n  ]\n}\n"
         );
+    }
+
+    /// JSON5 ends a `//` comment at a lone `\r`, U+2028, and U+2029 too, so the
+    /// comment after one starts a line. One after `/* */` stays beside it.
+    #[test]
+    fn a_comment_stays_out_of_the_line_comment_before_it() {
+        for end in ["\n", "\r", "\u{2028}", "\u{2029}"] {
+            assert_eq!(
+                laid_out(&read_json5(&format!(
+                    "[1, // one{end}/* two */ // three\n2]"
+                ))),
+                "[\n  1, // one\n  /* two */ // three\n  2\n]\n"
+            );
+        }
     }
 
     #[test]

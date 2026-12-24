@@ -15,9 +15,10 @@
 //! recovered.
 //!
 //! The [`Dialect`] decides which of these constructs are errors. JSONC takes
-//! comments and trailing commas, and JSON5 also takes single quotes, unquoted
-//! keys, its numbers, and its escapes. A construct the dialect takes records
-//! no problem and marks no node recovered.
+//! comments and trailing commas, and JSON5 also takes single quotes, names as
+//! unquoted keys, its numbers, and its escapes. A construct the dialect takes
+//! records no problem and marks no node recovered. It also decides which
+//! characters are blank space and which end a `//` comment.
 //!
 //! The reader also records a token for each run of the text that is not
 //! blank space, a comment included, with the kind an editor colors it by. A
@@ -48,17 +49,20 @@ pub mod chunk;
 /// input overflows the stack of the thread reading it.
 pub(crate) const MAX_DEPTH: usize = 512;
 
-/// Blank space, the separators, and the closers, which end a run of text that
-/// starts no value.
-const RUN_ENDS: &[u8] = b" \t\r\n,:]}";
+/// The separators and the closers, which end a run of text that starts no
+/// value, as a blank does.
+const RUN_ENDS: &[char] = &[',', ':', ']', '}'];
 
-/// The bytes that end a bare word, which is an unquoted key, a literal, or
-/// text with no quotes.
+/// The characters that end a bare word, as a blank does. A bare word is an
+/// unquoted key, a literal, or text with no quotes.
 ///
 /// Besides [`RUN_ENDS`] these are the openers and the quotes, which start
 /// the next value, and `/`, which starts a comment, so `true// on` reads as
 /// the literal before its comment.
-const BARE_ENDS: &[u8] = b" \t\r\n,:]}{[\"'/";
+const BARE_ENDS: &[char] = &[',', ':', ']', '}', '{', '[', '"', '\'', '/'];
+
+/// The line breaks of JSON5, each of which ends a `//` comment.
+const JSON5_BREAKS: &[char] = &['\n', '\r', '\u{2028}', '\u{2029}'];
 
 /// The most characters of the token after a missing comma that the comma's
 /// note quotes.
@@ -86,6 +90,10 @@ pub enum Dialect {
     /// JSON5, which takes what JSONC takes and also single quotes and
     /// unquoted keys.
     ///
+    /// An unquoted key has to be a name of ECMAScript, so `line-height` and
+    /// `12` need quotes. Blanks and line breaks are ECMAScript's too, so a
+    /// no-break space parts two tokens and a lone `\r` ends a `//` comment.
+    ///
     /// Its numbers may be hex, `Infinity`, or `NaN`, start with a `+`, or
     /// start or end with a `.`. Its strings take the escapes `\'`, `\0`,
     /// `\v`, and `\xHH`, and a `\` before a line break continues a string on
@@ -107,7 +115,6 @@ impl Dialect {
                 ProblemKind::Comment
                     | ProblemKind::TrailingComma
                     | ProblemKind::SingleQuotes
-                    | ProblemKind::UnquotedKey
                     | ProblemKind::LeadingDot
                     | ProblemKind::TrailingDot
                     | ProblemKind::LeadingPlus
@@ -497,7 +504,7 @@ impl<'a> Reader<'a> {
             Some(quote @ (b'"' | b'\'')) => self.string_end(quote),
             _ => self.bare_end(self.at),
         };
-        let after = self.text[end..self.end].trim_start_matches([' ', '\t', '\r', '\n']);
+        let after = self.text[end..self.end].trim_start_matches(|c| self.is_blank(c));
         end > self.at && after.starts_with(':')
     }
 
@@ -514,8 +521,9 @@ impl<'a> Reader<'a> {
 
     /// Reads the key at the cursor.
     ///
-    /// A key is a string in either quotes, or a bare word with none. Where
-    /// neither starts, nothing reads.
+    /// A key is a string in either quotes, or a bare word with none, which
+    /// only JSON5 takes and only where it is a name. Where neither starts,
+    /// nothing reads.
     fn key(&mut self) -> Option<Key<'a>> {
         if let Some(quote @ (b'"' | b'\'')) = self.peek() {
             let string = self.string(quote, TokenKind::KeyQuote, TokenKind::Key);
@@ -535,12 +543,14 @@ impl<'a> Reader<'a> {
         self.at = end;
         self.builder.token(TokenKind::Key, start..end);
         let name = &self.text[start..end];
-        let flagged = self.error(
-            ProblemKind::UnquotedKey,
-            start..end,
-            "unquoted key",
-            Some(fix("quote it", start..end, &quoted(name), true)),
-        );
+        let taken = self.dialect == Dialect::Json5 && is_json5_name(name);
+        let flagged = !taken
+            && self.error(
+                ProblemKind::UnquotedKey,
+                start..end,
+                "unquoted key",
+                Some(fix("quote it", start..end, &quoted(name), true)),
+            );
         Some(Key {
             span: start..end,
             name: Cow::Borrowed(name),
@@ -1000,17 +1010,16 @@ impl<'a> Reader<'a> {
     /// The end of the line break at `at`, after a `\` that continues a JSON5
     /// string on the next line, or `None` where no line break continues one.
     ///
-    /// A line break is a `\n` or a `\r\n`. A lone `\r` is a raw control
-    /// character, as [`Self::string`] reads one.
+    /// A `\r\n` is one line break.
     fn continuation(&self, at: usize) -> Option<usize> {
         if self.dialect != Dialect::Json5 {
             return None;
         }
-        match self.text.as_bytes()[..self.end].get(at..) {
-            Some([b'\n', ..]) => Some(at + 1),
-            Some([b'\r', b'\n', ..]) => Some(at + 2),
-            _ => None,
-        }
+        let rest = self.text.get(at..self.end)?;
+        let after = rest
+            .strip_prefix("\r\n")
+            .or_else(|| rest.strip_prefix(JSON5_BREAKS))?;
+        Some(self.end - after.len())
     }
 
     /// Reads the four hex digits after `\u`, with the low half of a surrogate
@@ -1167,35 +1176,46 @@ impl<'a> Reader<'a> {
     /// Records the bytes of `span`, which read as no token, as one error
     /// token, short of the blank space that ends them.
     fn unread(&mut self, span: Range<usize>) {
-        let text = self.text[span.clone()].trim_end_matches([' ', '\t', '\r', '\n']);
+        let text = self.text[span.clone()].trim_end_matches(|c| self.is_blank(c));
         self.builder
             .token(TokenKind::Error, span.start..span.start + text.len());
     }
 
     /// The end of the run of text that starts at `start`.
     ///
-    /// A run holds its first character and the bytes after it up to one of
-    /// [`RUN_ENDS`] or the end. The first character always counts, so a run
-    /// that starts at a separator still steps past it.
+    /// A run holds its first character and the text after it up to a blank,
+    /// one of [`RUN_ENDS`], or the end. The first character always counts, so
+    /// a run that starts at a separator still steps past it.
     fn run_end(&self, start: usize) -> usize {
         let first = self.text[start..self.end]
             .chars()
             .next()
             .map_or(0, char::len_utf8);
         let from = start + first;
-        self.text.as_bytes()[from..self.end]
-            .iter()
-            .position(|byte| RUN_ENDS.contains(byte))
+        self.text[from..self.end]
+            .find(|c| self.is_blank(c) || RUN_ENDS.contains(&c))
             .map_or(self.end, |at| from + at)
     }
 
-    /// The end of the bare word that starts at `start`, at the first of
-    /// [`BARE_ENDS`] or the end, which is `start` itself where none starts.
+    /// The end of the bare word that starts at `start`, at the first blank,
+    /// the first of [`BARE_ENDS`], or the end, which is `start` itself where
+    /// none starts.
     fn bare_end(&self, start: usize) -> usize {
-        self.text.as_bytes()[start..self.end]
-            .iter()
-            .position(|byte| BARE_ENDS.contains(byte))
+        self.text[start..self.end]
+            .find(|c| self.is_blank(c) || BARE_ENDS.contains(&c))
             .map_or(self.end, |at| start + at)
+    }
+
+    /// Whether the dialect takes `c` as a blank between two tokens.
+    ///
+    /// JSON5 takes each blank and each line break of ECMAScript, which are
+    /// Unicode's white space less U+0085, and the byte order mark.
+    fn is_blank(&self, c: char) -> bool {
+        match c {
+            ' ' | '\t' | '\r' | '\n' => true,
+            _ if self.dialect != Dialect::Json5 => false,
+            _ => c == '\u{feff}' || c.is_whitespace() && c != '\u{85}',
+        }
     }
 
     /// Skips blank space and comments, each comment with a warning in a
@@ -1207,12 +1227,27 @@ impl<'a> Reader<'a> {
                 (Some(b'/'), Some(b'/')) => {
                     let start = self.at;
                     let rest = &self.text[start..self.end];
-                    self.at += rest.find('\n').unwrap_or(rest.len());
+                    self.at += rest.find(self.comment_ends()).unwrap_or(rest.len());
                     self.comment(start..self.at);
                 },
                 (Some(b'/'), Some(b'*')) => self.block_comment(),
-                _ => return,
+                _ if self.dialect != Dialect::Json5 => return,
+                _ => {
+                    let next = self.text[self.at..self.end].chars().next();
+                    let Some(blank) = next.filter(|&c| self.is_blank(c)) else {
+                        return;
+                    };
+                    self.at += blank.len_utf8();
+                },
             }
+        }
+    }
+
+    /// The characters that end a `//` comment.
+    fn comment_ends(&self) -> &'static [char] {
+        match self.dialect {
+            Dialect::Json5 => JSON5_BREAKS,
+            _ => &['\n'],
         }
     }
 
@@ -1458,6 +1493,18 @@ fn respell(run: &str) -> Option<Respelled> {
         value: number_value(&json),
         json: Some(json),
     })
+}
+
+/// Whether JSON5 takes `text` as a key with no quotes, which is a name of
+/// ECMAScript.
+///
+/// ECMAScript also takes a `\u` escape in a name, which the reader does not
+/// read, so a name with one counts as none.
+fn is_json5_name(text: &str) -> bool {
+    let starts = |c| unicode_ident::is_xid_start(c) || matches!(c, '$' | '_');
+    let goes_on =
+        |c| unicode_ident::is_xid_continue(c) || matches!(c, '$' | '\u{200c}' | '\u{200d}');
+    text.starts_with(starts) && text.chars().all(goes_on)
 }
 
 /// The value of a file's number in Kit, from its decimal digits.
@@ -2284,6 +2331,7 @@ mod tests {
                 "{\"x\":\n, \"b\": 3}",
                 "{x = null, b = 3} 1:6 missing value",
             ),
+            ("{x:\nb\u{a0}: 3}", "{x = null, b = 3} 1:4 missing value"),
             ("{\"x\":\n\"b\", \"c\": 3}", "{x = b, c = 3}"),
             ("{\"x\": 12:30}", "{x = 12} 1:9 unexpected text"),
         ];
@@ -2830,6 +2878,77 @@ mod tests {
         );
     }
 
+    /// A key of JSON5 goes without quotes only where it is a name, so one with
+    /// a `-` in it or a digit first stays an error with its fix.
+    #[test]
+    fn a_json5_key_without_quotes_is_a_name() {
+        let doc = read_as(
+            "{$a_1: 1, e\u{301}: 2, true: 3, line-height: 4, 1a: 5, 12: 6}",
+            Dialect::Json5,
+        );
+        assert_eq!(
+            (respellings(&doc), recovered(&doc).len()),
+            (
+                ["\"line-height\"", "\"1a\"", "\"12\""]
+                    .map(|key| safe(ProblemKind::UnquotedKey, key))
+                    .to_vec(),
+                3
+            )
+        );
+    }
+
+    /// JSON5 takes ECMAScript's blanks, which hold the byte order mark and no
+    /// U+0085, where JSON and JSONC take four.
+    #[test]
+    fn json5_separates_its_tokens_by_blanks_of_its_own() {
+        let taken = |dialect| -> String {
+            ('\0'..='\u{ffff}')
+                .filter(|&c| c.is_whitespace() || "\u{180e}\u{200b}\u{200e}\u{feff}".contains(c))
+                .filter(|&c| {
+                    let text = "{_\"a\"_:_1_,_\"b\"_:_[2,_true_]_}".replace('_', &c.to_string());
+                    let doc = read_as(&text, dialect);
+                    doc.problems().is_empty()
+                        && Value::from(doc.root()).to_string() == "{a = 1, b = [2, true]}"
+                })
+                .collect()
+        };
+        let json5 = "\t\n\u{b}\u{c}\r \u{a0}\u{1680}\u{2000}\u{2001}\u{2002}\u{2003}\u{2004}\
+             \u{2005}\u{2006}\u{2007}\u{2008}\u{2009}\u{200a}\u{2028}\u{2029}\u{202f}\u{205f}\
+             \u{3000}\u{feff}";
+        assert_eq!(
+            [Dialect::Json, Dialect::Jsonc, Dialect::Json5].map(taken),
+            ["\t\n\r ", "\t\n\r ", json5]
+        );
+
+        let broken = ["[1 x\u{a0}]", "1 x\u{a0}"].map(|text| read_as(text, Dialect::Json5));
+        assert_eq!(places(&broken[0])[0].2, "missing comma before x");
+        assert_eq!(
+            tokens(&broken[1]),
+            [(TokenKind::Number, "1"), (TokenKind::Error, "x")]
+        );
+    }
+
+    /// A `//` comment of JSON5 ends at a lone `\r`, U+2028, and U+2029 too,
+    /// where one of JSONC goes on to the next `\n`.
+    #[test]
+    fn a_json5_comment_ends_at_each_line_break_of_json5() {
+        let shown = [Dialect::Jsonc, Dialect::Json5].map(|dialect| {
+            ["\n", "\r\n", "\r", "\u{2028}", "\u{2029}"].map(|end| {
+                let doc = read_as(&format!("[1, // c{end}2,\n3]"), dialect);
+                (Value::from(doc.root()).to_string(), doc.problems().len())
+            })
+        });
+        let all = ("[1, 2, 3]".to_string(), 0);
+        let cut = ("[1, 3]".to_string(), 0);
+        assert_eq!(
+            shown,
+            [
+                [all.clone(), all.clone(), cut.clone(), cut.clone(), cut],
+                [all.clone(), all.clone(), all.clone(), all.clone(), all],
+            ]
+        );
+    }
+
     /// JSON5 reads `\'` in double quotes, `\0`, `\v`, and `\xHH`, and a `\`
     /// before a line break continues the string. A single-quoted string reads
     /// unrecovered. JSONC records each of those escapes as unknown and ends
@@ -2838,6 +2957,10 @@ mod tests {
     fn json5_reads_its_escapes_and_continued_lines() {
         let escapes = r#"["it\'s", "\0\v\x41", "\x4g", 'b']"#;
         let json5 = read_as(escapes, Dialect::Json5);
+        let wide = ["\r", "\u{2028}", "\u{2029}"].map(|end| {
+            let doc = read_as(&format!("\"a\\{end}b\""), Dialect::Json5);
+            (records(&doc), kinds(&doc))
+        });
         let continued = ["\"a\\\nb\"", "\"a\\\r\nb\""].map(|text| {
             let json5 = read_as(text, Dialect::Json5);
             let jsonc = read_as(text, Dialect::Jsonc);
@@ -2855,6 +2978,7 @@ mod tests {
                 places(&json5),
                 recovered(&json5),
                 kinds(&read_as(escapes, Dialect::Jsonc)),
+                wide,
                 continued,
             ),
             (
@@ -2874,6 +2998,7 @@ mod tests {
                     ProblemKind::BadEscape,
                     ProblemKind::SingleQuotes,
                 ],
+                [(); 3].map(|()| (vec![Value::Str(Arc::from("ab"))], Vec::new())),
                 [read_through.clone(), read_through],
             ),
         );

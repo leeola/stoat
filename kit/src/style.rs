@@ -778,6 +778,7 @@ fn insertion_point(last: &NodeRef, lead: &str) -> usize {
 ///
 /// The tokens tell where a comment ends, since YAML and JSON5 end one at line
 /// breaks other than `\n` too. One that opens with `/*` has to end on the line.
+/// Where the text ends with no line break, only a line comment ends the line.
 fn line_end(doc: &Doc, mut at: usize) -> Option<usize> {
     let text = doc.text();
     loop {
@@ -1224,6 +1225,17 @@ mod tests {
         assert_eq!(
             apply(text, &edits.expect("the root takes keys")),
             "(\n  a: 1, /* one /* two */ */\n  b: 2\n)"
+        );
+    }
+
+    /// JSON5 ends a `//` comment at a lone `\r`, U+2028, and U+2029 too, so the
+    /// bracket after one closes the record.
+    #[test]
+    fn a_json5_comment_ends_above_the_new_entry() {
+        let breaks = ["\r", "\u{2028}", "\u{2029}"];
+        assert_eq!(
+            breaks.map(|end| inserted(&format!("{{\n  a: 1 // one{end}}}\n"), &[("b", "2")])),
+            breaks.map(|end| format!("{{\n  a: 1, // one\n  b: 2{end}}}\n"))
         );
     }
 
