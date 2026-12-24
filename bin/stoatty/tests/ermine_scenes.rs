@@ -6457,6 +6457,120 @@ fn a_filter_over_structured_text_reshapes_it() {
     expect_checks(&shot, &mut home, &checks, "structured_filter");
 }
 
+/// A filter over nested items keeps the orders that hold a match and marks the
+/// values that matched, as the first pane of the board JsonQueryNested draws
+/// them.
+///
+/// The keys type `filter any items (i -> i.qty >= 2)` and `sort {-total}` on
+/// the Query Editor's two lines and return to the text. Of the file's 24
+/// orders the filter keeps the first, on the lines 2 to 10, and the third, on
+/// the lines 19 to 28, each for its lamp. The sort puts the third first, since
+/// its total is larger.
+///
+/// Two query lines make the head 76 px tall under the content top at pixel
+/// row 36. The lines take the pixel rows 40 to 57 and 58 to 75, each on its
+/// step's tint. Each chip's 16 px box takes the pixel rows 86 to 101. The
+/// filter's is 171 px wide from x 19 and the sort's 80 px from x 196, and the
+/// round corners take 2 and 3 px off either end of their first and last pixel
+/// rows.
+///
+/// The text rows start at pixel row 112 with `[`. The third order takes the
+/// pixel rows 130 to 309 and the first the pixel rows 328 to 489. One hatched
+/// row under each hides the orders that follow it in the file, with a label
+/// that ends left of x 400.
+///
+/// A text cell is 9 px wide, the first one from x 72. A lamp's quantity is the
+/// digit at column 29, from x 333, of line 24 on the pixel rows 220 to 237 and
+/// of line 7 on the pixel rows 418 to 435. A match's note starts 24 px past its
+/// line's end, at x 519 on line 24 and at x 510 on line 7, and its ink 1 px
+/// after that. Each order's first row notes its path, `$[2]` or `$[0]`, in the
+/// quiet gray, with ink up to x 151.
+#[test]
+fn a_filter_over_nested_items_marks_what_matched() {
+    let mut home = support::scratch_home();
+    let shot = nested_frame(
+        home.path(),
+        "<Space>Tqifilter any items (i -> i.qty >= 2)<Enter>sort {-total}<Esc><Esc>",
+    );
+
+    for (y, tint, what) in [
+        (40, TINT_FILTER, "nested_filter_line"),
+        (58, TINT_SORT, "nested_sort_line"),
+    ] {
+        expect_region(&shot, &mut home, (400, y, 800, 18), tint, what);
+    }
+    for (y, what) in [
+        (310, "nested_orders_after_the_third"),
+        (490, "nested_order_after_the_first"),
+    ] {
+        expect_hatch(&shot, &mut home, (400, y, 959, 18), (BASE, HATCH), what);
+    }
+    expect_match_marks(
+        &shot,
+        &mut home,
+        &[((333, 220, 9, 18), 520), ((333, 418, 9, 18), 511)],
+        "nested_quantities",
+    );
+
+    let box_edges = |tint| [86, 101].map(|y| fill_runs(&shot, (9, y, 1350), tint));
+    let path = |y| {
+        let row = (105, y, 700, 18);
+        let end = last_column_where(&shot, row, quiet_ink);
+        (end, pixels_where(&shot, row, warm_ink))
+    };
+    let checks = [
+        (
+            "the filter's chip",
+            box_edges(TINT_FILTER) == [[(21, 167)]; 2],
+        ),
+        ("the sort's chip", box_edges(TINT_SORT) == [[(199, 74)]; 2]),
+        (
+            "the orders' quiet paths",
+            [130, 328].map(path) == [(Some(151), 0); 2],
+        ),
+    ];
+    expect_checks(&shot, &mut home, &checks, "nested_chrome");
+}
+
+/// A filter whose path descends finds a string at any depth and marks it, as
+/// the second pane of the board JsonQueryNested draws it.
+///
+/// The keys type `filter has **.sku "lamp"` on the Query Editor's one line and
+/// return to the text. The first and the third order hold a lamp, and with no
+/// sort they stand in the file's order.
+///
+/// One query line makes the head 58 px tall under the content top at pixel
+/// row 36, so the text rows start at pixel row 94 with `[`. The first order
+/// takes the pixel rows 112 to 273 and the third the pixel rows 292 to 471,
+/// each with one hatched row under it for the orders that follow it in the
+/// file.
+///
+/// A match is the whole string with its quotes, 54 px wide from x 198. It
+/// takes the pixel rows 202 to 219 on line 7 and 382 to 399 on line 24. Its
+/// note starts 24 px past its line's end, at x 510 on line 7 and at x 519 on
+/// line 24, and its ink 1 px after that.
+#[test]
+fn a_descent_marks_the_string_it_found() {
+    let mut home = support::scratch_home();
+    let shot = nested_frame(
+        home.path(),
+        "<Space>Tqifilter has **.sku \"lamp\"<Esc><Esc>",
+    );
+
+    for (y, what) in [
+        (274, "descent_order_after_the_first"),
+        (472, "descent_orders_after_the_third"),
+    ] {
+        expect_hatch(&shot, &mut home, (400, y, 959, 18), (BASE, HATCH), what);
+    }
+    expect_match_marks(
+        &shot,
+        &mut home,
+        &[((198, 202, 54, 18), 511), ((198, 382, 54, 18), 520)],
+        "descent_strings",
+    );
+}
+
 /// The lines and chips of a `group` and a `select` stand on the step purple,
 /// and those of an `into` on the sink green, as the boards JsonQueryGroup and
 /// JsonQueryInto draw them.
@@ -6483,7 +6597,7 @@ fn a_filter_over_structured_text_reshapes_it() {
 fn step_and_sink_chips_and_lines_take_their_tints() {
     let mut home = support::scratch_home();
     let head = |keys: &str, ground: [u8; 3]| {
-        let mut session = structured_session(home.path(), "orders.json");
+        let mut session = structured_session(home.path(), "data-view", "orders.json");
         play(&mut session, keys);
         wait_for(&mut session, "the chip row's chips", |shot| {
             pixels_of(shot, (9, 86, 1350, 16), ground) > 0
@@ -7105,7 +7219,7 @@ fn tree_frame(home: &Path, file: &str, (first, fill): (u32, [u8; 3]), keys: &str
 /// [`structured_session`] waits for the parse. The session ends before this
 /// returns, as in [`settled_frame`].
 fn structured_frame(home: &Path, file: &str, keys: &str) -> Snapshot {
-    let mut session = structured_session(home, file);
+    let mut session = structured_session(home, "data-view", file);
     play(&mut session, keys);
     session.snapshot().expect("a snapshot")
 }
@@ -7120,10 +7234,27 @@ fn structured_frame(home: &Path, file: &str, keys: &str) -> Snapshot {
 /// waits for a hatch pixel from that column on the text rows. The session
 /// ends before this returns, as in [`settled_frame`].
 fn filtered_frame(home: &Path, keys: &str) -> Snapshot {
-    let mut session = structured_session(home, "orders.json");
+    let mut session = structured_session(home, "data-view", "orders.json");
     play(&mut session, keys);
     wait_for(&mut session, "the dropped record's row", |shot| {
         pixels_of(shot, (1150, 94, 200, 300), HATCH) > 0
+    });
+    session.snapshot().expect("a snapshot")
+}
+
+/// The frame the `json-query-nested` scene settles on with `orders.json` open
+/// as Structured Text, once `keys` type a filter that finds a value and the
+/// filter's run lands.
+///
+/// The run lands a debounce after the last edit, which can be after the frame
+/// settles. The filter stands each value it finds on the tested ground, so the
+/// scene waits for a pixel of that ground on the text rows. The session ends
+/// before this returns, as in [`settled_frame`].
+fn nested_frame(home: &Path, keys: &str) -> Snapshot {
+    let mut session = structured_session(home, "json-query-nested", "orders.json");
+    play(&mut session, keys);
+    wait_for(&mut session, "the value the filter finds", |shot| {
+        pixels_of(shot, (9, 94, 1350, 500), GROUND_TESTED) > 0
     });
     session.snapshot().expect("a snapshot")
 }
@@ -7140,7 +7271,7 @@ fn filtered_frame(home: &Path, keys: &str) -> Snapshot {
 /// session ends before this returns, as in [`settled_frame`].
 fn set_preview_frames(home: &Path, keys: &str) -> (Snapshot, Snapshot) {
     let written = |shot: &Snapshot| pixels_of(shot, (9, 94, 1350, 300), GROUND_WRITTEN);
-    let mut session = structured_session(home, "orders.json");
+    let mut session = structured_session(home, "data-view", "orders.json");
     play(&mut session, keys);
     wait_for(&mut session, "the set's preview", |shot| written(shot) > 0);
     let preview = session.snapshot().expect("a snapshot");
@@ -7152,16 +7283,16 @@ fn set_preview_frames(home: &Path, keys: &str) -> (Snapshot, Snapshot) {
     (preview, session.snapshot().expect("a snapshot"))
 }
 
-/// A session of the `data-view` scene with `file` open as Structured Text,
-/// once its parse lands.
+/// A session of the `fixture` scene with `file` open as Structured Text, once
+/// its parse lands.
 ///
 /// The parse lands off the main thread, so the first frame can settle before
 /// the text takes its colors and notes. The root's size note lands with them,
 /// 24 px past the root line's one character, from pixel column 105 of the
 /// first text row, the pixel rows 63 to 80, so the session waits for its ink
 /// there.
-fn structured_session(home: &Path, file: &str) -> HeadlessSession {
-    let mut session = spawn_settled(home, "data-view", file);
+fn structured_session(home: &Path, fixture: &str, file: &str) -> HeadlessSession {
+    let mut session = spawn_settled(home, fixture, file);
     wait_for(&mut session, "the root's size note", |shot| {
         pixels_where(shot, (105, 63, 400, 18), quiet_ink) > 0
     });
@@ -7195,6 +7326,15 @@ fn view_format_frame(home: &Path, file: &str, rows: u32, keys: &str) -> Snapshot
 fn quiet_ink([r, g, b]: [u8; 3]) -> bool {
     let (high, low) = (r.max(g).max(b), r.min(g).min(b));
     high > 70 && high - low < 24
+}
+
+/// Whether `pixel` reads as a match's note, the filter's amber, in a data
+/// file's text rows.
+///
+/// A number in the text is as warm, so this tells a note only past the text of
+/// its line.
+fn warm_ink([r, _, b]: [u8; 3]) -> bool {
+    i32::from(r) - i32::from(b) > 60
 }
 
 /// Whether `rect` of `shot` holds ink of [`MUTED`] and no pixel brighter.
@@ -7671,6 +7811,67 @@ fn expect_hatch(
         hex(lines),
         frame.display(),
     );
+}
+
+/// Panics unless the text rows of `shot`, a [`nested_frame`], mark exactly
+/// `matches`, top to bottom. Each is the box of a value the filter found and
+/// the pixel column where the ink of its line's note starts.
+///
+/// [`GROUND_TESTED`] fills a value's box but for the one pixel at each corner,
+/// which shows the base, and stands on no other pixel row. A note draws in the
+/// filter's amber on its value's row. No other row holds ink that warm from
+/// pixel column 504 on, where the file's longest line ends. A miss saves the
+/// frame as [`expect_region`] does.
+fn expect_match_marks(
+    shot: &Snapshot,
+    home: &mut TempDir,
+    matches: &[(PixelRect, u32)],
+    what: &str,
+) {
+    let grounds: Vec<(u32, u32, u32)> = (94..594)
+        .filter_map(|y| {
+            let tested = |x: &u32| pixel(shot, *x, y) == GROUND_TESTED;
+            Some((y, (9..1359).find(tested)?, (9..1359).rev().find(tested)?))
+        })
+        .collect();
+    let rounded: Vec<(u32, u32, u32)> = matches
+        .iter()
+        .flat_map(|&((x, y, width, height), _)| {
+            (0..height).map(move |row| {
+                let inset = u32::from(row == 0 || row == height - 1);
+                (y + row, x + inset, x + width - 1 - inset)
+            })
+        })
+        .collect();
+
+    let on_the_base = |&((x, y, width, height), _): &(PixelRect, u32)| {
+        let (right, bottom) = (x + width - 1, y + height - 1);
+        [(x, y), (right, y), (x, bottom), (right, bottom)]
+            .into_iter()
+            .all(|(x, y)| pixel(shot, x, y) == BASE)
+    };
+
+    let notes: Vec<(u32, u32)> = (94..594)
+        .step_by(18)
+        .filter_map(|y| {
+            let start = (504..1359).find(|&x| pixels_where(shot, (x, y, 1, 18), warm_ink) > 0)?;
+            Some((y, start))
+        })
+        .collect();
+    let noted: Vec<(u32, u32)> = matches
+        .iter()
+        .map(|&((_, y, _, _), start)| (y, start))
+        .collect();
+
+    let checks = [
+        ("the tested grounds", grounds == rounded),
+        (
+            "the base at the grounds' corners",
+            matches.iter().all(on_the_base),
+        ),
+        ("the amber notes", notes == noted),
+    ];
+    expect_checks(shot, home, &checks, what);
 }
 
 /// Panics unless each of the single band's seven columns, 152 to 158, reads

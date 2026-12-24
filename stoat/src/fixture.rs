@@ -939,6 +939,10 @@ pub enum FixtureError {
 ///   csv's rows stand under the header strip off their cells, and the tour's slide stands over
 ///   them. The csv opens as the table grid, where a slide draws nothing, so the fixture plays no
 ///   inputs of its own. A script flips the csv to Text before it opens the tour.
+/// - `json-query-nested`: one commit of `orders.json`, 24 orders with a list of items each, laid
+///   out as the JsonQueryNested board draws an order. The first and the third order are the board's
+///   own two, on its line numbers, and each holds a lamp in a quantity of two or more. Every other
+///   order is a single mug, so both queries of the board leave it out.
 /// - `duck-table`: one commit of the `data-view` fixture's `data/sales.csv`, then an untracked
 ///   `stoat.duckdb` whose `main.sales` table holds the csv's 59 orders in typed columns, with the
 ///   comment `imported from data/sales.csv`. The database opens as a relation's table view. SQL
@@ -1019,6 +1023,7 @@ pub fn materialize(name: &str, dest: &Path) -> Result<(), FixtureError> {
         "data-diff" => materialize_data_diff(dest),
         "data-view" => materialize_data_view(dest),
         "data-tour" => materialize_data_tour(dest),
+        "json-query-nested" => materialize_json_query_nested(dest),
         "duck-table" => materialize_duck_table(dest),
         "duck-nested" => materialize_duck_nested(dest),
         "duck-catalog" => materialize_duck_catalog(dest),
@@ -1348,6 +1353,60 @@ fn data_tour() -> Walkthrough {
         "",
     );
     tour
+}
+
+/// Commit the orders of [`nested_orders`].
+fn materialize_json_query_nested(dest: &Path) -> Result<(), FixtureError> {
+    let mut repo = FixtureRepo::init(dest)?;
+    repo.commit("initial commit", &[("orders.json", &nested_orders())])?;
+    Ok(())
+}
+
+/// The `orders.json` of the JsonQueryNested board, which the
+/// `json-query-nested` fixture commits.
+///
+/// It lists 24 orders from the id 10241 on, each laid out as the board draws
+/// one, with an item to a line. The board shows 10241 on the lines 2 to 10 and
+/// 10243 on the lines 19 to 28, so the order between them takes eight lines.
+/// Every order but those two is a single mug, which neither query of the board
+/// keeps.
+fn nested_orders() -> String {
+    let orders: Vec<String> = (10241..10265)
+        .map(|id| {
+            let (name, tier, items): (_, _, &[(&str, u32, f64)]) = match id {
+                10241 => ("Ada", "gold", &[("mug", 1, 12.0), ("lamp", 3, 40.0)]),
+                10243 => (
+                    "Cy",
+                    "gold",
+                    &[("desk", 1, 310.0), ("lamp", 2, 40.0), ("mat", 1, 18.0)],
+                ),
+                _ => ("Bo", "silver", &[("mug", 1, 12.0)]),
+            };
+            let total: f64 = items
+                .iter()
+                .map(|&(_, qty, price)| f64::from(qty) * price)
+                .sum();
+            let items: Vec<String> = items
+                .iter()
+                .map(|(sku, qty, price)| {
+                    format!(r#"      {{"sku": "{sku}", "qty": {qty}, "price": {price:.1}}}"#)
+                })
+                .collect();
+
+            format!(
+                r#"  {{
+    "order_id": {id},
+    "customer": {{"name": "{name}", "tier": "{tier}"}},
+    "items": [
+{}
+    ],
+    "total": {total:.1}
+  }}"#,
+                items.join(",\n"),
+            )
+        })
+        .collect();
+    format!("[\n{}\n]\n", orders.join(",\n"))
 }
 
 /// Commit the sales csv, then build `stoat.duckdb` beside it from
@@ -2328,6 +2387,35 @@ mod tests {
                     comment: Some("imported from orders.ndjson".to_string()),
                 }],
                 vec!["orders.ndjson".to_string()],
+            ),
+        );
+    }
+
+    /// The commit holds the orders alone. Their lamps, which both queries of
+    /// the board find, stand on the board's lines 7 and 24, its second order
+    /// opens on line 19, and the last order takes no comma.
+    #[test]
+    fn json_query_nested_holds_the_boards_orders() {
+        let dir = tempfile::tempdir().unwrap();
+        materialize("json-query-nested", dir.path()).unwrap();
+        let orders = std::fs::read_to_string(dir.path().join("orders.json")).unwrap();
+        let lines: Vec<&str> = orders.lines().collect();
+
+        assert_eq!(
+            (
+                head_files(dir.path()),
+                lines.len(),
+                [7, 19, 24, 196].map(|line| lines[line - 1]),
+            ),
+            (
+                vec!["orders.json".to_string()],
+                197,
+                [
+                    r#"      {"sku": "lamp", "qty": 3, "price": 40.0}"#,
+                    "  {",
+                    r#"      {"sku": "lamp", "qty": 2, "price": 40.0},"#,
+                    "  }",
+                ],
             ),
         );
     }

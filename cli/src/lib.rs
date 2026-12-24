@@ -77,6 +77,10 @@ pub const FIXTURES: &[(&str, &str)] = &[
         "the Data View's sales csv with a one-stop tour over one of its orders",
     ),
     (
+        "json-query-nested",
+        "24 orders with nested items, for a query that filters on what a record holds",
+    ),
+    (
         "duck-table",
         "a sales csv and a stoat.duckdb that holds it as a table",
     ),
