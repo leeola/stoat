@@ -550,14 +550,15 @@ fn previewed(
 /// the text it becomes, in its parts, and the write notes what the value was on
 /// its line. A text that `parts` does not hold draws as one literal.
 ///
-/// A value over several lines keeps them, and the write notes on the first of
-/// them what the value becomes. Any other write, such as one that adds keys,
-/// notes the text it adds on its record's first line, as [`added`] words it.
+/// A value keeps its text where that or the text it becomes runs over several
+/// lines, and the write notes on the value's first line what it becomes. Any
+/// other write, such as one that adds keys, notes the text it adds on its
+/// record's first line, as [`added`] words it.
 ///
 /// Each line that holds a note of a write takes a sign, on the bytes of a
-/// value that stands on one line, or on the first character of a longer value
-/// or of the record. Each shown record of `gaps` notes the condition it fails
-/// on its first line.
+/// value that draws as another text, or on the first character of a value that
+/// keeps its own or of the record. Each shown record of `gaps` notes the
+/// condition it fails on its first line.
 ///
 /// The line of each of `moves` shows with its note, wherever it stands, and
 /// counts in no page. Where writes remain past the page, those after its last
@@ -632,7 +633,7 @@ fn preview(
 
         let (sign, note) = match (&write.was, replaced, write.edits.last()) {
             (Some(was), Some(range), _) => (range, format!("was {was}")),
-            (Some(was), None, Some(edit)) if was.contains('\n') => {
+            (Some(_), None, Some(edit)) if !edit.range.is_empty() => {
                 let becomes = format!("becomes {}", one_row(&edit.text));
                 (first_char(edit.range.start), becomes)
             },
@@ -671,9 +672,13 @@ fn preview(
 }
 
 /// Whether a preview draws the text of `edit` in place of the bytes of `text`
-/// that `edit` replaces, which it does where they stand on one line.
+/// that `edit` replaces, which it does where both stand on one line.
+///
+/// A fold draws the text. The text of a fold holds no line break, and a fold over
+/// several lines would take them out of the view.
 pub(super) fn in_place(edit: &TextEdit, text: &str) -> bool {
-    !edit.range.is_empty() && !text[edit.range.clone()].contains('\n')
+    let replaced = &text[edit.range.clone()];
+    !replaced.is_empty() && !replaced.contains('\n') && !edit.text.contains('\n')
 }
 
 /// The note of `write`, a write that replaces no text of a value, which reads
@@ -2658,8 +2663,9 @@ mod tests {
         );
     }
 
-    /// A value over several lines keeps them in the preview. The write notes on
-    /// the first of them, which alone takes a sign, what the value becomes.
+    /// A value keeps its text in the preview where that or the text it becomes runs
+    /// over several lines. The write notes on the value's first line, which alone
+    /// takes a sign, what the value becomes.
     #[test]
     fn a_value_of_several_lines_notes_what_it_becomes() {
         let list = "[\n  {\"id\": 1, \"note\": \"x\",\n   \"tags\": [\n    \"gift\",\n    \"rush\"\n  ]}\n]";
@@ -2671,12 +2677,33 @@ mod tests {
                 marked(&read(list), "set {tags = remove tags \"gift\"}"),
                 marked(&read(copied), "set {c = b}"),
                 marked(&read_yaml("a:\n- 1\n- 2\nc: 1\n"), "set {a = 6}"),
+                marked(&read(copied), "set {a = b}"),
             ],
             [
                 noted(3, "becomes [\"rush\"]"),
                 noted(4, "becomes [ 2, 3 ]"),
                 noted(2, "becomes 6"),
+                noted(1, "becomes [ 2, 3 ]"),
             ],
+        );
+    }
+
+    /// A text of several lines that takes the place of no value is one that the write
+    /// adds, in the blank of an empty record and behind a key that lacks its value.
+    #[test]
+    fn a_text_of_several_lines_notes_what_it_adds() {
+        let noted = |text| (vec![], vec![edit(1, text)], vec![1]);
+        let list = "[\n  2,\n  3\n]";
+
+        assert_eq!(
+            [
+                marked(
+                    &read(&format!("{{\"o\": {{ }}, \"b\": {list}}}")),
+                    "set {o.k = b}"
+                ),
+                marked(&read(&format!("{{\"a\":, \"b\": {list}}}")), "set {a = b}"),
+            ],
+            [noted("adds \"k\": [ 2, 3 ]"), noted("adds [ 2, 3 ]")],
         );
     }
 

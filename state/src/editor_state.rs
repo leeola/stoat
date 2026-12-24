@@ -735,9 +735,10 @@ impl EditorState {
     /// Show the text beside each range of `previews` in place of the bytes the
     /// range holds, and take back the values previewed before.
     ///
-    /// Each text is a value a `set` will write. The buffer keeps its bytes,
-    /// and a cursor on a previewed value draws on the text's first cell, as on
-    /// any fold. An empty list shows every value as the file holds it.
+    /// Each text is a value a `set` will write, and holds no line break, as
+    /// [`DisplayMap::set_value_previews`] asks. The buffer keeps its bytes, and a
+    /// cursor on a previewed value draws on the text's first cell, as on any fold.
+    /// An empty list shows every value as the file holds it.
     pub fn set_value_previews(&mut self, previews: Vec<(std::ops::Range<usize>, PreviewText)>) {
         self.display_map.set_value_previews(previews);
     }

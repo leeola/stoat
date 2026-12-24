@@ -4030,6 +4030,32 @@ fn a_previewed_copy_draws_in_the_colors_of_its_source() {
     }
 }
 
+/// A text of several lines draws in no line of a `set`'s preview. The value it
+/// replaces keeps its text, as the blank of an empty record does, and a note reads the
+/// text to come. A value that becomes a text of one line draws as that.
+#[test]
+fn a_text_of_several_lines_previews_as_a_note() {
+    let list = "[\n    1,\n    \"x\"\n  ]";
+    let file = format!("{{\n  \"a\": 0,\n  \"b\": {list},\n  \"o\": {{ }},\n  \"c\": 1\n}}\n");
+    let mut h = shown("one.json", &file);
+    host_query(&mut h, "set {a = b, o.k = b, c = 5}");
+
+    assert_eq!(
+        pane_rows(&h, 11)[2..],
+        [
+            "+ 1\u{25be}  {   adds \"k\": [ 1, \"x\" ]",
+            "+ 2   \u{258f} \"a\": 0,   becomes [ 1, \"x\" ]",
+            "  3\u{25be}  \u{258f} \"b\": [   \u{25b2} mixed types",
+            "  4   \u{258f} \u{258f} 1,",
+            "  5   \u{258f} \u{258f} \"x\"",
+            "  6   \u{258f} ],",
+            "  7   \u{258f} \"o\": { },   empty object",
+            "+ 8   \u{258f} \"c\": 5   was 1",
+            "  9   }",
+        ]
+    );
+}
+
 /// A pooled page draws the reshaped array's note on its opening line. A move
 /// of the query's marks repaints the pane, so its frame shows what a fresh
 /// paint of the pane would.

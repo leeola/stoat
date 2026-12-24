@@ -633,6 +633,9 @@ impl DisplayMap {
     /// the file's bytes. The ranges are real buffer bytes, as [`Self::fold`]
     /// takes real points. An empty list takes back every preview.
     ///
+    /// No text may hold a line break, since a fold draws its placeholder on one
+    /// row. A read of the map's rows panics over a text that does.
+    ///
     /// The new folds' ids come back in the order of `previews`.
     ///
     /// See also:

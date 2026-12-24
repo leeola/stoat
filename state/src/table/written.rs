@@ -60,7 +60,7 @@ pub(crate) fn parts(
         };
         for edit in &write.edits {
             let text = edit.text.as_str();
-            if !hosted::in_place(edit, doc.text()) || text.contains('\n') || !seen.insert(text) {
+            if !hosted::in_place(edit, doc.text()) || !seen.insert(text) {
                 continue;
             }
 
