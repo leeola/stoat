@@ -317,7 +317,7 @@ pub(crate) fn head_key(
     table.focus.hash(&mut hasher);
     table.name.hash(&mut hasher);
     writable.hash(&mut hasher);
-    table.pending_into().is_some().hash(&mut hasher);
+    table.sink_pending().hash(&mut hasher);
     table::query_label(table.frame).hash(&mut hasher);
     table.query_facts().hash(&mut hasher);
     table.flat.hash(&mut hasher);

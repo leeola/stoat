@@ -9532,15 +9532,16 @@ fn a_failed_file_write_says_why_and_leaves_the_file() {
     );
 }
 
-/// A table runs one write at a time. While its file is written, an apply and an
-/// import are refused, and so is an apply of a changed query. The end of the
-/// write asks for the frame that lands it.
+/// A table runs one write at a time. While its file is written, the strip reads
+/// the running write, an apply and an import are refused, and so is an apply of
+/// a changed query. The end of the write asks for the frame that lands it.
 #[test]
 fn a_file_write_holds_off_the_next_write_of_its_table() {
     let mut h = rooted_sales_table();
     sales_query(&mut h, BIG);
     h.hold_blocking();
     run_command(&mut h, "apply");
+    let hint = table::sink_hint(focused_table(&h));
     let mut refusal = |command: &str| {
         run_command(&mut h, command);
         h.stoat.pending_message.clone()
@@ -9556,8 +9557,9 @@ fn a_file_write_holds_off_the_next_write_of_its_table() {
     let landed = table::pump_tables(&mut h.stoat);
 
     assert_eq!(
-        (refusals, waiting, asked, landed),
+        (hint, refusals, waiting, asked, landed),
         (
+            Some(("", "writing big.csv".to_string())),
             vec![Some("a write is running".to_string()); 3],
             None,
             true,
@@ -9999,6 +10001,23 @@ fn enter_in_the_grid_applies_a_pending_write() {
     );
 }
 
+/// Enter in the grid writes the file of the query's `into`.
+#[test]
+fn enter_in_the_grid_writes_a_pending_file() {
+    let mut h = rooted_sales_table();
+    sales_query(&mut h, BIG);
+    h.type_keys("Enter");
+    h.settle();
+
+    assert_eq!(
+        (disk(&h, "big.csv"), h.stoat.pending_message.as_deref()),
+        (
+            Some(BIG_CSV.to_string()),
+            Some("wrote big.csv \u{b7} 4 rows"),
+        ),
+    );
+}
+
 /// A relation's view whose query writes nothing stays read only under Enter,
 /// and the key starts no job.
 #[test]
@@ -10048,22 +10067,23 @@ fn enter_on_a_csv_with_no_into_still_opens_the_cell_editor() {
     );
 }
 
-/// The keymap's `table_pending` holds while the query previews a write and
-/// no write of it is going, so it drops once Enter starts the write.
+/// The keymap's `table_pending` holds while the query previews a write into a
+/// table or a file and no write of it is going, so it drops once Enter starts
+/// the write.
 #[test]
 fn table_pending_holds_until_a_write_starts() {
-    let mut h = rooted_sales_table();
-    let blank = predicate(&h, "table_pending");
-    sales_query(&mut h, "into rev");
-    let previewed = predicate(&h, "table_pending");
-    h.hold_blocking();
-    h.type_keys("Enter");
-    let writing = predicate(&h, "table_pending");
+    let pending = |query: &str| {
+        let mut h = rooted_sales_table();
+        let blank = predicate(&h, "table_pending");
+        sales_query(&mut h, query);
+        let previewed = predicate(&h, "table_pending");
+        h.hold_blocking();
+        h.type_keys("Enter");
+        [blank, previewed, predicate(&h, "table_pending")]
+    };
+    let held = [false, true, false].map(|pending| Some(StateValue::Bool(pending)));
 
-    assert_eq!(
-        [blank, previewed, writing],
-        [false, true, false].map(|pending| Some(StateValue::Bool(pending))),
-    );
+    assert_eq!([pending("into rev"), pending(BIG)], [held.clone(), held]);
 }
 
 /// The table an apply made labels the time of the apply after its name.

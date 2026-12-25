@@ -112,7 +112,7 @@ pub struct Flags {
     pub(crate) table_spot: Option<&'static str>,
     /// Whether the focused table view has a pending write and no write of it
     /// is going, which `Enter` in the grid applies. See
-    /// [`TableState::pending_into`] and [`TableState::writing`].
+    /// [`TableState::sink_pending`] and [`TableState::writing`].
     pub(crate) table_pending: bool,
     /// Whether the focused table view shows its Import Notice, which Escape in
     /// the grid takes down. See [`TableState::notice`].
@@ -218,7 +218,7 @@ impl Flags {
             }),
             table_pending: ws
                 .focused_table()
-                .is_some_and(|table| table.pending_into().is_some() && !table.writing()),
+                .is_some_and(|table| table.sink_pending() && !table.writing()),
             table_notice: ws.focused_table().is_some_and(|table| table.notice),
             table_catalog: ws
                 .focused_table()

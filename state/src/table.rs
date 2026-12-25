@@ -2417,6 +2417,11 @@ impl TableState {
         self.settled_summary()?.output.as_deref()
     }
 
+    /// Whether the last run left an `into` write to apply, of a table or a file.
+    pub fn sink_pending(&self) -> bool {
+        self.pending_into().is_some() || self.pending_output().is_some()
+    }
+
     /// The summary of the last run, while that run read the source and the
     /// query as they stand and ended with no error.
     fn settled_summary(&self) -> Option<&Summary> {
@@ -5566,20 +5571,32 @@ pub fn notice_text(table: &TableState, compressed: bool) -> Option<[String; 2]> 
 ///
 /// For a write [`TableState::pending_into`] holds, the words say what the
 /// write does to its table, such as ` apply · creates main.rev_by_rep`, and
-/// start with a space so they read on from the key. While a write that
-/// [`write::apply`] started runs, the key is empty and the words read
-/// `writing main.rev_by_rep`.
+/// start with a space so they read on from the key. A pending file reads its
+/// path as the query writes it, such as ` apply · creates big.csv`.
+///
+/// While a write runs, the key is empty and the words read `writing` and its
+/// table or its file, such as `writing main.rev_by_rep`.
 pub fn sink_hint(table: &TableState) -> Option<(&'static str, String)> {
     if let Some(write) = &table.write {
         return Some(("", format!("writing {}", write.table)));
     }
-    let into = table.pending_into()?;
-    let does = match into.mode {
+    if let Some(export) = &table.export {
+        return Some(("", format!("writing {}", export.shown)));
+    }
+
+    let (mode, target): (IntoMode, &dyn Display) = match table.pending_into() {
+        Some(into) => (into.mode, &into.table),
+        None => {
+            let output = table.pending_output()?;
+            (output.mode, &output.path)
+        },
+    };
+    let does = match mode {
         IntoMode::Create => "creates",
         IntoMode::Replace => "replaces",
         IntoMode::Append => "appends to",
     };
-    Some(("Enter", format!(" apply \u{b7} {does} {}", into.table)))
+    Some(("Enter", format!(" apply \u{b7} {does} {target}")))
 }
 
 /// The words in a corner of the Query Editor of a table whose frame is
@@ -6481,6 +6498,7 @@ mod tests {
             json::{self, Dialect},
         },
         edit::TextEdit,
+        export::{FileFormat, FileOutput},
         mutate::WriteSet,
         plan::{IntoMode, TableName},
         run::{Event, Note, NoteKind as RunNoteKind, PendingInto, Pushed, Summary},
@@ -6790,6 +6808,15 @@ mod tests {
 
     /// The end of a run whose query's `into` asks for the write `into`.
     fn done_with(into: Option<PendingInto>) -> TableMsg {
+        ended(into, None)
+    }
+
+    /// The end of a run whose query's `into` writes the file `output`.
+    fn done_writing(output: FileOutput) -> TableMsg {
+        ended(None, Some(Box::new(output)))
+    }
+
+    fn ended(into: Option<PendingInto>, output: Option<Box<FileOutput>>) -> TableMsg {
         TableMsg::Event(Event::Done(Summary {
             rows: 0,
             scanned: 0,
@@ -6798,7 +6825,7 @@ mod tests {
             parents: None,
             notes: Vec::new(),
             into,
-            output: None,
+            output,
             write: None,
         }))
     }
@@ -6814,6 +6841,19 @@ mod tests {
             mode,
             step: Span::new(0, 0),
             select: None,
+        }
+    }
+
+    /// The output of an `into` the file `out.csv` in `mode`, with no record.
+    fn file_output(mode: IntoMode) -> FileOutput {
+        FileOutput {
+            path: Arc::from("out.csv"),
+            format: FileFormat::Csv,
+            mode,
+            mode_at: None,
+            step: Span::new(0, 0),
+            columns: Vec::new(),
+            records: Vec::new(),
         }
     }
 
@@ -7051,16 +7091,19 @@ mod tests {
         assert_eq!([refused, typed_since, reading], [Some(edit), None, None]);
     }
 
-    /// The sink hint reads the apply key, what the write does, and the table
-    /// it writes with its schema, and a table with no pending write has none.
+    /// The sink hint reads the apply key, what the write does, and its target,
+    /// a table with its schema or a file by its path. A table with no pending
+    /// write has none.
     #[test]
-    fn the_sink_hint_reads_the_mode_and_the_table() {
-        let hint = |into: Option<PendingInto>| {
+    fn the_sink_hint_reads_the_mode_and_the_target() {
+        let hint_after = |end: TableMsg| {
             let (mut table, tx) = fed();
-            tx.send(done_with(into)).expect("the table listens");
+            tx.send(end).expect("the table listens");
             table.drain(None);
             sink_hint(&table)
         };
+        let hint = |into| hint_after(done_with(into));
+        let hint_file = |mode| hint_after(done_writing(file_output(mode)));
         let words = |text: &str| Some(("Enter", text.to_string()));
 
         assert_eq!(
@@ -7068,12 +7111,16 @@ mod tests {
                 hint(Some(pending(None, "rev_by_rep", IntoMode::Create))),
                 hint(Some(pending(None, "rev_by_rep", IntoMode::Replace))),
                 hint(Some(pending(Some("stage"), "rev", IntoMode::Append))),
+                hint_file(IntoMode::Create),
+                hint_file(IntoMode::Append),
                 hint(None),
             ],
             [
                 words(" apply \u{b7} creates main.rev_by_rep"),
                 words(" apply \u{b7} replaces main.rev_by_rep"),
                 words(" apply \u{b7} appends to stage.rev"),
+                words(" apply \u{b7} creates out.csv"),
+                words(" apply \u{b7} appends to out.csv"),
                 None,
             ],
         );

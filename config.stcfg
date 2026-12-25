@@ -976,7 +976,8 @@ on init {
 #                  lead (its row's number), or detail (a detail row of the
 #                  open row), absent with no table focused
 #   table_pending  the focused table view's query previews a write into a
-#                  table and no write of it is going, which Enter applies
+#                  table or a file and no write of it is going, which Enter
+#                  applies
 #   table_notice   the focused table view shows its Import Notice, which
 #                  Escape in the grid takes down
 #   pair           exactly two split panes show two different files
