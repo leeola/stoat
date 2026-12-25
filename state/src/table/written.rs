@@ -195,6 +195,7 @@ mod tests {
         let root = doc.root().id();
         let write = Write {
             node: root,
+            path: String::new(),
             record: root,
             was: was.map(str::to_string),
             edits: edits
@@ -208,6 +209,7 @@ mod tests {
         let write = WriteSet {
             source: "t".into(),
             revision: doc.revision(),
+            records: Vec::new(),
             writes: vec![write],
         };
 

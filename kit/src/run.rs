@@ -2130,7 +2130,7 @@ mod tests {
         },
         edit::{self, TextEdit},
         fixtures::{CI, ORDERS, OneDoc, REPS, SALES},
-        mutate::{Write, WriteSet},
+        mutate::{Selected, Write, WriteSet},
         plan::{self, IntoMode, Op, Plan, PlanSource, PlanStep, RowOrder, Sink, TableName},
         source::{
             self, Catalog, DocRelation, Relation, Row, SourceError, SourceName, SourceOption,
@@ -2163,6 +2163,9 @@ mod tests {
 
     /// The rate of each customer tier of [`ORDERS`].
     const TIERS: &str = r#"[{"tier": "gold", "rate": 1}, {"tier": "silver", "rate": 3}]"#;
+
+    /// A `set` that writes the first and the last of [`ORDERS`].
+    const PAID_SET: &str = "filter status == \"paid\"\nset many:true {status = \"shipped\"}";
 
     /// A catalog of documents by the name or the path a source writes, the
     /// first one implied.
@@ -2488,6 +2491,27 @@ mod tests {
             edited.replace_range(edit.range.clone(), &edit.text);
         }
         edited
+    }
+
+    /// The refusal of the preview that `query` gives over the first of `texts` once the
+    /// file reads the second, or `None` while the preview holds.
+    fn rechecked(query: &str, texts: [&str; 2]) -> Option<Diagnostic> {
+        let [preview, fresh] = texts.map(|text| {
+            let (_, summary) = ran(query, json_doc(text));
+            summary.write.expect("the set writes")
+        });
+        preview.recheck(&fresh, last_line(query))
+    }
+
+    /// The refusal of a preview of `query` whose first changed record is on `line`.
+    fn stale(query: &str, line: u32) -> Option<Diagnostic> {
+        Some(Diagnostic::new(
+            Code::Stale,
+            last_line(query),
+            format!(
+                "orders.json changed since the preview (line {line} edited) \u{b7} nothing written"
+            ),
+        ))
     }
 
     /// Each event in brief, a batch by its row count.
@@ -5841,15 +5865,20 @@ mod tests {
     #[test]
     fn a_set_yields_one_edit_per_changed_value() {
         let doc = json_doc(ORDERS);
-        let text = "filter status == \"paid\"\nset many:true {status = \"shipped\"}";
-        let (rows, summary) = ran(text, Arc::clone(&doc));
+        let (rows, summary) = ran(PAID_SET, Arc::clone(&doc));
         let (plain_rows, _) = ran("filter status == \"paid\"", Arc::clone(&doc));
 
+        let selected = |index, line| Selected {
+            node: doc.record(index).expect("the record").id(),
+            path: format!("$[{index}]"),
+            line,
+        };
         let written = |index| {
             let record = doc.record(index).expect("the record");
             let status = record.child("status").expect("its status");
             Write {
                 node: status.id(),
+                path: format!("$[{index}].status"),
                 record: record.id(),
                 was: Some("\"paid\"".to_string()),
                 edits: vec![TextEdit {
@@ -5873,6 +5902,7 @@ mod tests {
             WriteSet {
                 source: Arc::from("orders.json"),
                 revision: 0,
+                records: vec![selected(0, 2), selected(2, 6)],
                 writes: vec![written(0), written(2)],
             }
         );
@@ -6032,9 +6062,139 @@ mod tests {
                 Some(WriteSet {
                     source: Arc::from("orders.json"),
                     revision: 0,
+                    records: Vec::new(),
                     writes: Vec::new(),
                 })
             )
+        );
+    }
+
+    /// The rows of a `flatten` share their record, and one that the `set` leaves as it
+    /// is counts too.
+    #[test]
+    fn a_write_set_holds_each_selected_record_once() {
+        let selected = |query: &str| -> Vec<(String, u32)> {
+            let (_, summary) = ran(query, json_doc(ORDERS));
+            let records = summary.write.expect("the set writes").records;
+            records
+                .into_iter()
+                .map(|record| (record.path, record.line))
+                .collect()
+        };
+        let at = |path: &str, line: u32| (path.to_string(), line);
+
+        assert_eq!(
+            [
+                selected("flatten items\nset many:true {status = \"paid\"}"),
+                selected("sort {-order_id}\ntake 2\nset many:true {vip = true}"),
+                selected("at items\nfilter sku == \"lamp\"\nset {qty = 1}"),
+            ],
+            [
+                vec![at("$[0]", 2), at("$[1]", 4), at("$[2]", 6)],
+                vec![at("$[2]", 6), at("$[1]", 4)],
+                vec![at("$[1].items[0]", 5)],
+            ],
+        );
+    }
+
+    /// An edit can move a selected record down, change a field that no write touches, and
+    /// change the order in which the rows of one record reach the `set`.
+    #[test]
+    fn an_edit_elsewhere_leaves_a_preview_current() {
+        let noted = ORDERS.replacen("\"refunded\"", "\"refunded\",\n   \"note\": \"late\"", 1);
+        let by_sku = "flatten items\nsort {items.sku}\nset many:true {items.qty = 0}";
+
+        assert_eq!(
+            [
+                rechecked(PAID_SET, [ORDERS, &format!(" {ORDERS}")]),
+                rechecked(PAID_SET, [ORDERS, &noted]),
+                rechecked(PAID_SET, [ORDERS, &ORDERS.replacen("52.00", "53.00", 1)]),
+                rechecked(by_sku, [ORDERS, &ORDERS.replacen("\"mug\"", "\"zip\"", 1)]),
+            ],
+            [None, None, None, None],
+            "an edit outside the selection should keep the preview",
+        );
+    }
+
+    /// The refusal tells the record's line in the edited file. An edit can write the value
+    /// that the `set` gives, or change one that it leaves as it is, or give the record a key
+    /// that it adds. Two records share a path where their holder has the key twice.
+    #[test]
+    fn a_changed_old_value_makes_a_preview_stale() {
+        let gold = "filter customer.tier == \"gold\"\nset many:true {status = \"shipped\"}";
+        let kept = "filter customer.tier == \"gold\"\nset many:true {status = \"paid\"}";
+        let added = "filter order_id == 10242\nset {coupon = \"X\"}";
+        let twice = "at **.m\nset many:true {s = 9}";
+        let held = format!("\n{}", ORDERS.replacen("\"paid\"", "\"held\"", 1));
+        let shipped = ORDERS.replacen("\"paid\"", "\"shipped\"", 1);
+        let keyed = ORDERS.replacen("\"59.00\"", "\"59.00\", \"coupon\": \"Y\"", 1);
+
+        assert_eq!(
+            [
+                rechecked(gold, [ORDERS, &held]),
+                rechecked(gold, [ORDERS, &ORDERS.replace("\"paid\"", "\"held\"")]),
+                rechecked(gold, [ORDERS, &shipped]),
+                rechecked(kept, [ORDERS, &held]),
+                rechecked(added, [ORDERS, &keyed]),
+                rechecked(
+                    twice,
+                    [
+                        r#"[{"m": {"s": 1}, "m": {"s": 2}}]"#,
+                        r#"[{"m": {"s": 3}, "m": {"s": 2}}]"#,
+                    ]
+                ),
+            ],
+            [
+                stale(gold, 3),
+                stale(gold, 2),
+                stale(gold, 2),
+                stale(kept, 3),
+                stale(added, 4),
+                stale(twice, 1),
+            ],
+        );
+    }
+
+    /// A record that a later run selects no more reads the line it had in the preview,
+    /// also one that the `set` left as it was. The elements of a record that a `flatten`
+    /// takes belong to the selection too.
+    #[test]
+    fn a_changed_selection_makes_a_preview_stale() {
+        let lost = "filter status == \"lost\"\nset {status = \"found\"}";
+        let kept = "filter customer.tier == \"gold\"\nset many:true {status = \"paid\"}";
+        let mugs = "flatten items\nfilter items.sku == \"mug\"\nset many:true {items.qty = 0}";
+        let open = ORDERS.replace("\"refunded\"", "\"lost\"");
+        let held = ORDERS.replacen("\"paid\"", "\"held\"", 1);
+        let lower = ORDERS.replacen("[\n", "[\n  {\"status\": \"open\"},\n", 1);
+        let swapped = ORDERS
+            .replace("\"mat\", \"qty\": 1", "\"mug\", \"qty\": 1")
+            .replace("\"mug\", \"qty\": 1}],", "\"mat\", \"qty\": 1}],");
+
+        assert_eq!(
+            [
+                rechecked(
+                    PAID_SET,
+                    [ORDERS, &ORDERS.replace("\"refunded\"", "\"paid\"")]
+                ),
+                rechecked(PAID_SET, [ORDERS, &format!("\n{held}")]),
+                rechecked(PAID_SET, [ORDERS, &lower]),
+                rechecked(
+                    kept,
+                    [ORDERS, &ORDERS.replacen("\"gold\"", "\"silver\"", 1)]
+                ),
+                rechecked(mugs, [ORDERS, &swapped]),
+                rechecked(lost, [ORDERS, &format!("\n{open}")]),
+                rechecked(lost, [ORDERS, &held]),
+            ],
+            [
+                stale(PAID_SET, 4),
+                stale(PAID_SET, 2),
+                stale(PAID_SET, 2),
+                stale(kept, 2),
+                stale(mugs, 6),
+                stale(lost, 5),
+                None,
+            ],
         );
     }
 
@@ -6092,6 +6252,7 @@ mod tests {
             write.writes,
             [Write {
                 node: record,
+                path: "$[1]".to_string(),
                 record,
                 was: None,
                 edits: vec![TextEdit {
@@ -6682,6 +6843,7 @@ mod tests {
 
         let own_key = Write {
             node: mapping,
+            path: "$.m".to_string(),
             record: root,
             was: None,
             edits: vec![TextEdit {
@@ -6765,6 +6927,7 @@ mod tests {
             summary.write.expect("the set writes").writes,
             [Write {
                 node: record,
+                path: "$[1]".to_string(),
                 record,
                 was: None,
                 edits: vec![TextEdit {

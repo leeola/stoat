@@ -36,6 +36,8 @@ mod forms;
 pub struct Write {
     /// The value written over, or the record that gains keys.
     pub node: NodeId,
+    /// The path of `node`, as [`NodeRef::path`] gives it.
+    pub path: String,
     /// The record the step's row came from, which holds the value.
     pub record: NodeId,
     /// The value's text before the write, or `None` for a value the write
@@ -43,6 +45,17 @@ pub struct Write {
     pub was: Option<String>,
     /// The edits that make the change, in range order.
     pub edits: Vec<TextEdit>,
+}
+
+/// A record that the selection of a mutation holds.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Selected {
+    pub node: NodeId,
+    /// The path of the record, as [`NodeRef::path`] gives it, by which
+    /// [`WriteSet::recheck`] finds the record in a later run of the query.
+    pub path: String,
+    /// The line the record starts on, from 1, which a refusal reports.
+    pub line: u32,
 }
 
 /// What one run of a mutation would change in the text of one file.
@@ -53,10 +66,15 @@ pub struct Write {
 pub struct WriteSet {
     /// The name of the file the writes are for.
     pub source: Arc<str>,
-    /// The revision of the document the rows came from, which
-    /// [`Self::stale`] checks an apply against. It is 0 for a set that no row
-    /// reached.
+    /// The revision of the document the rows came from, or 0 for a set that no
+    /// row reached.
+    ///
+    /// The ranges of the edits hold in the text of that revision alone, which a
+    /// caller checks before it applies them.
     pub revision: u64,
+    /// The records the step's rows came from, each once, in the order the rows
+    /// reached the step. One that no write changes is there too.
+    pub records: Vec<Selected>,
     /// The writes, in the order their rows reached the step.
     pub writes: Vec<Write>,
 }
@@ -77,6 +95,67 @@ impl WriteSet {
             step,
             "the file changed since the preview \u{b7} run the query again",
         ))
+    }
+
+    /// The `E-stale` at `step` that refuses this preview once `fresh`, the set of a
+    /// later run of the query, holds another selection.
+    ///
+    /// The preview holds, and the answer is `None`, while both runs select the same
+    /// records and write to the same paths of each over the same old texts. An edit
+    /// elsewhere in the file changes neither.
+    ///
+    /// A record is known by its path alone. One that an edit moves to another place in
+    /// its list counts as another record, and the one that takes its place as the same.
+    ///
+    /// The texts that the writes give are not compared. Those of `fresh` can differ where
+    /// an edit changed a field that the mutation only reads. One that comes to equal the
+    /// value in the file leaves `fresh` with no write there, which refuses the preview.
+    ///
+    /// The refusal tells the line of the first record that differs, as `fresh` read it. A
+    /// record that `fresh` does not select has its line in the text of the preview.
+    pub fn recheck(&self, fresh: &WriteSet, step: Span) -> Option<Diagnostic> {
+        let (previewed, found) = (self.old_texts(), fresh.old_texts());
+        let path = self
+            .records
+            .iter()
+            .chain(&fresh.records)
+            .map(|record| record.path.as_str())
+            .find(|path| previewed.get(path) != found.get(path))?;
+        let differs = fresh
+            .records
+            .iter()
+            .chain(&self.records)
+            .find(|record| record.path == path)?;
+
+        Some(Diagnostic::new(
+            Code::Stale,
+            step,
+            format!(
+                "{} changed since the preview (line {} edited) \u{b7} nothing written",
+                self.source, differs.line
+            ),
+        ))
+    }
+
+    /// The path and the old text of each write to a record, sorted, by the path of the
+    /// record. A record that no write changes has none.
+    fn old_texts(&self) -> HashMap<&str, Vec<(&str, Option<&str>)>> {
+        let mut by_record: HashMap<NodeId, Vec<_>> = HashMap::new();
+        for write in &self.writes {
+            let text = (write.path.as_str(), write.was.as_deref());
+            by_record.entry(write.record).or_default().push(text);
+        }
+
+        // Two records share a path where their holder has one key twice.
+        let mut by_path: HashMap<&str, Vec<_>> = HashMap::new();
+        for record in &self.records {
+            let texts = by_record.remove(&record.node).unwrap_or_default();
+            by_path.entry(&record.path).or_default().extend(texts);
+        }
+        for texts in by_path.values_mut() {
+            texts.sort_unstable();
+        }
+        by_path
     }
 
     /// The edits of every write, in range order, which never overlap.
@@ -173,6 +252,7 @@ impl Adds {
         let place = *self.places.entry(parent.id()).or_insert_with(|| {
             writes.push(Write {
                 node: parent.id(),
+                path: parent.path(),
                 record,
                 was: None,
                 edits: Vec::new(),
@@ -517,6 +597,7 @@ pub(crate) fn write_set(
                 })?;
                 writes.push(Write {
                     node: target.id(),
+                    path: target.path(),
                     record: origin.id(),
                     was: Some(target.text().to_string()),
                     edits,
@@ -567,8 +648,24 @@ pub(crate) fn write_set(
     Ok(WriteSet {
         source: Arc::from(source),
         revision: doc.map_or(0, |doc| doc.revision()),
+        records: selected(rows),
         writes,
     })
+}
+
+/// The records that `rows` came from, each at the first of its rows. The rows that a
+/// `flatten` makes of one record share it.
+fn selected(rows: &[Row]) -> Vec<Selected> {
+    let mut seen = HashSet::new();
+    rows.iter()
+        .filter_map(|row| row.origin.as_ref())
+        .filter(|origin| seen.insert(origin.id()))
+        .map(|origin| Selected {
+            node: origin.id(),
+            path: origin.path(),
+            line: origin.line(),
+        })
+        .collect()
 }
 
 /// Writes `value` on one line as [`spell_like`] spells it in a file in `format`,
@@ -1531,6 +1628,7 @@ mod tests {
         };
         let write = |starts: &[usize]| Write {
             node: id,
+            path: String::new(),
             record: id,
             was: None,
             edits: starts.iter().map(|&start| edit(start)).collect(),
@@ -1538,6 +1636,7 @@ mod tests {
         let set = WriteSet {
             source: Arc::from("t.json"),
             revision: 0,
+            records: Vec::new(),
             writes: vec![write(&[9]), write(&[2, 7]), write(&[4])],
         };
 
