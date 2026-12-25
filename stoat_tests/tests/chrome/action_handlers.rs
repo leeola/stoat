@@ -22,15 +22,15 @@ use stoat::{
     test_harness::{draw_type_at_full_cell, editor, keys, stoat},
     view_lifecycle::scratch_editor_view,
     window::{MAIN_WINDOW, MAIN_WINDOW_NAME, WindowId},
-    workspace::Workspace,
+    workspace::{Workspace, view_kind},
 };
 use stoat_action::{
     Action, CloseOtherPanes, ClosePane, DetachPane, FloatToggle, FocusLeft, FocusPane, FocusRight,
     ForceQuit, ForceQuitAll, JumpBackward, MoveDown, MovePaneLeft, MovePaneNext, MovePaneRight,
-    NewTab, OpenFile, OpenFileFinderHSplit, OpenFileFinderVSplit, OpenSearchInput, PageUp, Quit,
-    QuitAll, ReattachPane, RecordMacro, RenameWorkspace, ReplayMacro, SaveSelection,
-    SendPaneNextWindow, SendPanePrevWindow, SetTheme, SplitNewRight, SplitRight, TogglePaneGlobal,
-    TogglePaneWiden,
+    NewTab, OpenFile, OpenFileFinderHSplit, OpenFileFinderVSplit, OpenSearchInput, PageUp, PrevTab,
+    Quit, QuitAll, ReattachPane, RecordMacro, RenameWorkspace, ReplayMacro, SaveSelection,
+    SendPaneNextWindow, SendPanePrevWindow, SetTheme, SpawnClaude, SplitNewRight, SplitRight,
+    TogglePaneGlobal, TogglePaneWiden,
 };
 use stoat_config::Settings;
 use stoat_scheduler::TestScheduler;
@@ -1513,20 +1513,81 @@ fn lifting_a_window_s_only_pane_leaves_a_scratch_pane() {
 fn lifting_a_terminal_shows_the_view_it_covered() {
     let mut h = stoat::test_harness::TestHarness::with_size(80, 24);
     dispatch(&mut h.stoat, &SplitRight);
-    show_a_terminal(&mut h);
-    let slot = {
-        let ws = h.stoat.active_workspace_mut();
-        let slot = ws.panes.focus();
-        ws.panes.pane_mut(slot).prev_view = Some(View::Label("under".into()));
-        slot
-    };
+    let slot = h.stoat.active_workspace().panes.focus();
+    let under = focused_view(&h);
+    h.open_shell();
 
     dispatch(&mut h.stoat, &TogglePaneGlobal);
 
     let panes = &h.stoat.active_workspace().panes;
+    let pane = panes.pane(slot);
     assert_eq!(
-        (panes.pane(slot).view.clone(), panes.split_pane_ids().len()),
-        (View::Label("under".into()), 2),
+        (&pane.view, &pane.prev_view, panes.split_pane_ids().len()),
+        (&under, &None, 2),
+    );
+}
+
+/// A program shows in one place, so a lifted terminal leaves a shell that it
+/// covered in the tab that shows it. The slot closes then, as it does when the
+/// shell has ended there, and a layout's only split pane takes a scratch editor.
+///
+/// A shell that nothing else shows comes back, and so does an agent that has
+/// ended, with its last output.
+#[test]
+fn lifting_a_terminal_leaves_a_covered_program_where_it_shows() {
+    type Cover = fn(&mut stoat::test_harness::TestHarness);
+    let hidden_shell: Cover = |h| {
+        h.open_shell();
+        h.open_shell();
+    };
+    let shell_in_a_tab: Cover = |h| {
+        cover_a_shell_of_another_tab(h);
+        dispatch(&mut h.stoat, &PrevTab);
+    };
+    let ended_shell: Cover = |h| {
+        let shell = cover_a_shell_of_another_tab(h);
+        h.exit_shell(shell);
+        dispatch(&mut h.stoat, &PrevTab);
+    };
+    let ended_agent: Cover = |h| {
+        dispatch(&mut h.stoat, &SpawnClaude);
+        let View::Agent(agent) = focused_view(h) else {
+            panic!("the agent should show in front");
+        };
+        h.exit_shell(agent);
+        h.open_shell();
+    };
+
+    let tabs_after_the_lift = |cover: Cover, split: bool| {
+        let mut h = stoat::test_harness::TestHarness::with_size(80, 24);
+        if split {
+            open_a_txt(&mut h);
+            dispatch(&mut h.stoat, &SplitNewRight);
+        }
+        cover(&mut h);
+        dispatch(&mut h.stoat, &TogglePaneGlobal);
+
+        let ws = h.stoat.active_workspace();
+        let shown = |tree| match ws.untouched_scratch_view(tree) {
+            Some(_) => vec!["scratch"],
+            None => {
+                let panes = tree.shown_panes();
+                panes.map(|(_, pane)| view_kind(&pane.view)).collect()
+            },
+        };
+        let tabs = ws.pane_trees().map(|tree| shown(tree).join(" "));
+        tabs.collect::<Vec<_>>()
+    };
+
+    assert_eq!(
+        [hidden_shell, shell_in_a_tab, ended_shell, ended_agent]
+            .map(|cover| [false, true].map(|split| tabs_after_the_lift(cover, split))),
+        [
+            [vec!["terminal"], vec!["editor terminal"]],
+            [vec!["scratch", "terminal"], vec!["editor", "terminal"]],
+            [vec!["scratch", "scratch"], vec!["editor", "scratch"]],
+            [vec!["agent"], vec!["editor agent"]],
+        ],
     );
 }
 
@@ -2133,6 +2194,16 @@ fn show_a_terminal(h: &mut stoat::test_harness::TestHarness) -> u64 {
     let term = h.stoat.active_workspace_mut().terms.insert(session);
     show_view(h, View::Terminal(term));
     token
+}
+
+/// Opens a shell over another in the focused pane, and shows the covered one in
+/// a tab of its own, which is on screen after it. Returns the covered shell.
+fn cover_a_shell_of_another_tab(h: &mut stoat::test_harness::TestHarness) -> TermId {
+    let shell = h.open_shell();
+    h.open_shell();
+    dispatch(&mut h.stoat, &NewTab);
+    show_view(h, View::Terminal(shell));
+    shell
 }
 
 /// An 80 by 24 harness with `/w/a.txt` open in its one session pane and a

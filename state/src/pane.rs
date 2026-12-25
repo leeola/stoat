@@ -293,9 +293,9 @@ pub struct Pane {
     ///
     /// A shell, an agent or a commits list waits here for the command that
     /// returns to it. A shell or an agent that still runs also comes back when
-    /// a terminal in front of it exits. Any other view that a terminal covers
-    /// comes back only when that terminal exits in the last split pane, which
-    /// cannot close.
+    /// a terminal in front of it exits or goes global. Any other view that a
+    /// terminal covers comes back only when that terminal goes global, or exits
+    /// in the last split pane, which cannot close.
     ///
     /// `serde(skip)`: a restored terminal respawns as a fresh shell, so a
     /// restored session has no meaningful prior view to return to.
