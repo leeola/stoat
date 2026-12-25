@@ -16,6 +16,7 @@ use stoat::{
     apc_emit,
     app::{self, DEFAULT_KEYMAP, UpdateEffect, WindowIpc},
     buffer::BufferId,
+    buffer_lifecycle,
     data_diff::{self, DataDiffBody},
     data_view::Presentation,
     host::FsHost,
@@ -33,7 +34,9 @@ use stoat::{
     window::MAIN_WINDOW_NAME,
     workspace::{self, diff::DiffBase},
 };
-use stoat_action::{DataDiffOpen, DiffFiles, SaveBuffer, ShowDataView, ShowText, SplitRight};
+use stoat_action::{
+    CloseBuffer, DataDiffOpen, DiffFiles, SaveBuffer, ShowDataView, ShowText, SplitRight, Terminal,
+};
 use stoat_config::{MinimapMode, TabBarMode};
 use stoat_text::Point;
 use stoat_widgets::text_run;
@@ -430,6 +433,61 @@ fn a_save_over_a_data_diff_writes_its_file() {
         ),
         (true, b"id,name\n1,ada\n".as_slice()),
     );
+}
+
+/// A close over a diff leaves the pane on the file or the shell it showed
+/// before, at the width it had without the diff.
+#[test]
+fn a_close_over_a_data_diff_returns_the_pane_to_what_it_showed_before() {
+    let left = [false, true].map(|over_a_shell| {
+        let mut h = diff_over_a_file(over_a_shell);
+        let shown = |h: &TestHarness| {
+            let ws = h.stoat.active_workspace();
+            let view = &ws.panes.pane(ws.panes.focus()).view;
+            (ws.view_title(view), ws.panes.widened().is_some())
+        };
+        let diffed = shown(&h);
+        action_handlers::dispatch(&mut h.stoat, &CloseBuffer);
+        h.settle();
+        (diffed, shown(&h))
+    });
+
+    let diffed = ("sales.csv".to_string(), true);
+    assert_eq!(
+        left,
+        ["a.rs", "term"].map(|title| (diffed.clone(), (title.to_string(), false)))
+    );
+}
+
+#[test]
+fn a_close_of_another_file_keeps_a_data_diff() {
+    let mut h = diff_over_a_file(false);
+    let buffers = &h.stoat.active_workspace().buffers;
+    let other = buffers.id_for_path(Path::new("/repo/a.rs"));
+    buffer_lifecycle::close_buffer_by_id(&mut h.stoat, other.expect("the file is open"));
+    h.settle();
+
+    assert_eq!(pane_kinds(&h), ["data_diff"]);
+}
+
+/// The diff of [`SALES`] in a pane that showed `a.rs` before, and a shell after
+/// it when `over_a_shell`.
+fn diff_over_a_file(over_a_shell: bool) -> TestHarness {
+    let mut h = sales_diff();
+    h.fake_fs().insert_file("/repo/a.rs", b"fn a() {}\n");
+    h.open_file(Path::new("/repo/a.rs"));
+    h.settle();
+    if over_a_shell {
+        action_handlers::dispatch(&mut h.stoat, &Terminal);
+        let panes = &mut h.stoat.active_workspace_mut().panes;
+        let pane = panes.pane_mut(panes.focus());
+        pane.prev_view = Some(pane.view.clone());
+    }
+
+    h.open_file(Path::new(SALES));
+    h.settle();
+    toggle(&mut h);
+    h
 }
 
 /// The text the diff map of [`SALES`] measures against.

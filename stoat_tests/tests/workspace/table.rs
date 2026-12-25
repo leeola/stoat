@@ -59,8 +59,8 @@ use stoat_action::{
     Action, ApplyQueryWrites, CloseBuffer, CloseOtherBuffers, CycleDataView, GotoLastAccessed,
     NewTab, ReloadBuffer, SaveBuffer, ShowDataView, ShowText, SplitRight, TableCatalogDrop,
     TableDown, TableDropAccept, TableEditQuery, TableFocusCatalog, TableFocusQuery,
-    TableFormatQuery, TableRedoQuery, TableToggleLayout, TableUndoQuery, TableView, ToggleDataView,
-    ToggleFold, WriteQuit,
+    TableFormatQuery, TableRedoQuery, TableToggleLayout, TableUndoQuery, TableView, Terminal,
+    ToggleDataView, ToggleFold, WriteQuit,
 };
 use stoat_config::{DataOpen, LineNumbers};
 use stoat_kit::{
@@ -9196,6 +9196,60 @@ fn a_close_over_a_databases_table_keeps_its_query() {
     h.type_text("take 2");
 
     assert_eq!(query_text(&h), "take 2");
+}
+
+/// A close over a grid or from its query leaves the pane on the file or the
+/// shell it showed before, as a close over text does.
+#[test]
+fn a_close_over_a_table_returns_the_pane_to_what_it_showed_before() {
+    let left = ["", "i"].map(|keys| {
+        [false, true].map(|over_a_shell| {
+            let mut h = TestHarness::with_size(100, 24);
+            open(&mut h, "a.rs", "fn a() {}\n");
+            if over_a_shell {
+                action_handlers::dispatch(&mut h.stoat, &Terminal);
+                let panes = &mut h.stoat.active_workspace_mut().panes;
+                let pane = panes.pane_mut(panes.focus());
+                pane.prev_view = Some(pane.view.clone());
+            }
+            open(&mut h, "sales.csv", SALES_CSV);
+            h.type_keys(keys);
+            action_handlers::dispatch(&mut h.stoat, &CloseBuffer);
+            h.settle();
+            h.stoat.active_workspace().view_title(&focused_view(&h))
+        })
+    });
+
+    assert_eq!(left, [(); 2].map(|()| ["a.rs", "term"]));
+}
+
+/// A close takes its file from each pane that shows it as a grid, and a grid of
+/// another file stays.
+#[test]
+fn a_close_over_a_table_returns_every_pane_that_shows_its_file() {
+    let shown = |h: &TestHarness| -> [String; 3] {
+        let ws = h.stoat.active_workspace();
+        [0, 1, 2].map(|at| ws.view_title(&ws.panes.pane(ws.panes.split_pane_ids()[at]).view))
+    };
+    let mut h = TestHarness::with_size(160, 24);
+    open(&mut h, "a.rs", "fn a() {}\n");
+    open(&mut h, "costs.csv", "id,cost\n1,2\n");
+    action_handlers::dispatch(&mut h.stoat, &SplitRight);
+    open(&mut h, "b.rs", "fn b() {}\n");
+    open(&mut h, "sales.csv", SALES_CSV);
+    action_handlers::dispatch(&mut h.stoat, &SplitRight);
+    h.settle();
+    let before = shown(&h);
+    action_handlers::dispatch(&mut h.stoat, &CloseBuffer);
+    h.settle();
+
+    assert_eq!(
+        (before, shown(&h)),
+        (
+            ["costs.csv", "sales.csv", "sales.csv"].map(String::from),
+            ["costs.csv", "b.rs", "b.rs"].map(String::from),
+        )
+    );
 }
 
 /// Under `sort region` the third row reads `north`, and `apex` sorts its

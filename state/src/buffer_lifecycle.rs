@@ -1097,9 +1097,8 @@ pub fn goto_last_accessed(stoat: &mut Stoat) -> UpdateEffect {
 /// Each other pane that showed the buffer returns to the buffer it showed most
 /// recently that is still open, and a latched diff pane re-enters the diff
 /// there. A pane that has shown nothing else still open gets a fresh scratch
-/// buffer, and so does an editor no pane of the active tab shows. A pane that
-/// showed the buffer as a grid or a data diff gets one whatever it showed
-/// before.
+/// buffer, and so does an editor no pane of the active tab shows. Text, a grid
+/// and a data diff all count as showing the buffer.
 ///
 /// Without `force`, refuses to close when the buffer is dirty, so unsaved
 /// edits are not silently lost. The status then names the buffer in the words
@@ -1267,8 +1266,14 @@ pub fn close_buffer_by_id(stoat: &mut Stoat, buffer_id: BufferId) -> UpdateEffec
                     .editors
                     .get(eid)
                     .is_some_and(|editor| editor.buffer_id == buffer_id),
-                // FIXME: A pane that shows the buffer as a grid or a data diff goes to a
-                // scratch buffer, and not to the shell or the buffer it showed before.
+                View::Table(id) => ws
+                    .tables
+                    .get(id)
+                    .is_some_and(|table| table.source.buffer() == Some(buffer_id)),
+                View::DataDiff(id) => ws
+                    .data_diffs
+                    .get(id)
+                    .is_some_and(|diff| diff.buffer == buffer_id),
                 _ => false,
             })
             .collect()
@@ -1276,6 +1281,9 @@ pub fn close_buffer_by_id(stoat: &mut Stoat, buffer_id: BufferId) -> UpdateEffec
     // No jumplist entry records these switches. Such an entry names the closed
     // buffer, which the purge below takes out of every jumplist anyway.
     for pane in showing {
+        // A restored shell takes the pane at the width it has, so a data diff
+        // closes first and gives back the width it took over the tab.
+        data_diff::close_data_diff(&mut stoat.workspaces[workspace], &executor, pane);
         if restore_covered_terminal(stoat, pane) {
             continue;
         }
