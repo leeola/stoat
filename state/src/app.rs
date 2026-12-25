@@ -6266,6 +6266,38 @@ impl Stoat {
         )
     }
 
+    /// The buffer of the file the focused pane or dock shows, which the commands
+    /// that save, reload and close the focused file act on.
+    ///
+    /// The keys of a pane do not always go to its file. A grid and a data diff
+    /// have no editor to take them, and a query or a cell editor holds a text of
+    /// its own with no path. Such a command means the file behind them, where a
+    /// cell edit or an applied query leaves its unsaved text. A close of a
+    /// query's own text would leave its table with no query to read.
+    ///
+    /// A table over a database and a Run pane answer `None`, since neither
+    /// shows a file's text. A paused reword takes the keys ahead of the pane, so
+    /// its message answers.
+    ///
+    /// See also:
+    /// - [`focused_editor_mut`] for the editor that takes the keys.
+    pub fn focused_file_buffer(&self) -> Option<BufferId> {
+        let ws = self.active_workspace();
+        if let Some(RebasePause::Reword { input, .. }) = ws
+            .rebase_active
+            .as_ref()
+            .and_then(|active| active.pause.as_ref())
+        {
+            return Some(input.buffer_id);
+        }
+
+        match keymap_state::focused_view(ws)? {
+            View::Editor(text) => ws.editors.get(*text).map(|editor| editor.buffer_id),
+            View::Run(_) => None,
+            _ => ws.focused_buffer(),
+        }
+    }
+
     /// Whether the focused pane builds a selection, which a motion reads to
     /// decide between growing one and replacing it.
     ///

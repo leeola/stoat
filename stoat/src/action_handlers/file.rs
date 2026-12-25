@@ -35,7 +35,10 @@ type PathResolver = fn() -> Option<PathBuf>;
 /// [`crate::host::FsHost::write_atomic`], clear the dirty flag, and notify the
 /// LSP server via [`crate::host::LspHost::did_save`].
 ///
-/// No-op for scratch buffers (no path) or when no editor is focused. Refuses to
+/// The focused buffer is the one [`Stoat::focused_file_buffer`] answers, so a
+/// save over a grid or from a query writes the file they read.
+///
+/// No-op for scratch buffers (no path) or a pane that shows no file. Refuses to
 /// write when the file changed on disk since it was opened, leaving the buffer
 /// dirty and setting [`Stoat::pending_message`]. Use [`force_save_buffer`] to
 /// override. A read-only buffer is refused the same way, and no force
@@ -80,7 +83,7 @@ pub(super) fn force_save_buffer(stoat: &mut Stoat) -> UpdateEffect {
 /// buffer moved after that write started, saves the buffer again first. The
 /// quit lands only once the buffer's latest text is on disk.
 pub(super) fn write_quit(stoat: &mut Stoat, force: bool) -> UpdateEffect {
-    let buffer_id = super::focused_editor_mut(stoat).map(|editor| editor.buffer_id);
+    let buffer_id = stoat.focused_file_buffer();
     match save_flow(stoat, force) {
         SaveFlow::Wrote => {
             let focused = stoat.active_workspace().panes.focus();
@@ -180,8 +183,8 @@ pub fn finish_deferred_quit(
 /// [`save_flow`] returns this; [`save_effect`] maps it back to the
 /// [`UpdateEffect`] the save commands surface.
 enum SaveFlow {
-    /// No focused editor, or the buffer is a scratch buffer with no backing
-    /// path. Nothing to save.
+    /// The focused pane shows no file, or its buffer is a scratch buffer with
+    /// no backing path. Nothing to save.
     NoTarget,
     /// The buffer is read-only, so the save was refused and
     /// [`Stoat::pending_message`] says why. No force overrides it.
@@ -219,11 +222,10 @@ fn save_effect(flow: SaveFlow) -> UpdateEffect {
 }
 
 fn save_flow(stoat: &mut Stoat, force: bool) -> SaveFlow {
-    let Some(editor) = super::focused_editor_mut(stoat) else {
-        return SaveFlow::NoTarget;
-    };
-    let buffer_id = editor.buffer_id;
-    save_buffer_flow(stoat, buffer_id, force)
+    match stoat.focused_file_buffer() {
+        Some(buffer_id) => save_buffer_flow(stoat, buffer_id, force),
+        None => SaveFlow::NoTarget,
+    }
 }
 
 /// Save `buffer_id` in the active workspace the way the save commands save the

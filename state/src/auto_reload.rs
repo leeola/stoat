@@ -630,14 +630,16 @@ fn show_followed_buffer(
 /// Re-read the focused buffer's backing file from disk, backing `:reload` and
 /// `:reload!`.
 ///
+/// The focused buffer is the one [`Stoat::focused_file_buffer`] answers.
+///
 /// Refuses when the buffer has unsaved edits unless `force` discards them. A
 /// scratch buffer with no path reports and changes nothing, as does a file that
 /// no longer exists on disk (the buffer keeps its content). A successful reload
 /// replaces the buffer content in one undoable edit, marks it clean, records the
 /// new disk mtime, and notifies the language server. Returns [`UpdateEffect::None`]
-/// only when no editor is focused. Every other path redraws.
+/// only when the focused pane shows no file. Every other path redraws.
 pub fn reload_focused(stoat: &mut Stoat, force: bool) -> UpdateEffect {
-    let Some(id) = focused_editor_mut(stoat).map(|e| e.buffer_id) else {
+    let Some(id) = stoat.focused_file_buffer() else {
         return UpdateEffect::None;
     };
 
@@ -1198,7 +1200,8 @@ pub fn open_log_buffer(stoat: &mut Stoat, path: &Path) -> UpdateEffect {
     UpdateEffect::Redraw
 }
 
-/// Set the focused buffer's auto-reload mode, backing `:auto-reload`.
+/// Set the auto-reload mode of the buffer that [`Stoat::focused_file_buffer`]
+/// answers, backing `:auto-reload`.
 ///
 /// The `state` argument is matched case-insensitively. "on" tails the file,
 /// "off" disables reload, and "follow" jumps the cursor to each reload's first
@@ -1220,7 +1223,7 @@ pub fn set_buffer_auto_reload(stoat: &mut Stoat, state: &str) -> UpdateEffect {
         },
     };
 
-    let Some(id) = focused_editor_mut(stoat).map(|e| e.buffer_id) else {
+    let Some(id) = stoat.focused_file_buffer() else {
         return UpdateEffect::None;
     };
 

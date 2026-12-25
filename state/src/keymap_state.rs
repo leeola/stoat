@@ -848,7 +848,7 @@ fn cursor_row_opens_comment(
 /// The split-pane focus lives solely in [`crate::pane::PaneTree::focus`];
 /// [`FocusTarget::SplitPane`] is a unit variant, so this resolves the focused
 /// pane through the tree, staying in step with [`Stoat::focused_editor_ids`].
-fn focused_view(ws: &Workspace) -> Option<&View> {
+pub(crate) fn focused_view(ws: &Workspace) -> Option<&View> {
     match ws.focus {
         FocusTarget::SplitPane => Some(&ws.panes.pane(ws.panes.focus()).view),
         FocusTarget::Dock(dock_id) => Some(&ws.docks.get(dock_id)?.view),

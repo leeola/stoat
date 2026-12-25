@@ -10,7 +10,7 @@
 //! drive it live in the file handlers.
 
 use crate::{
-    app::{self, Stoat, UpdateEffect, focused_editor_mut},
+    app::{self, Stoat, UpdateEffect},
     badge::{Anchor, Badge, BadgeSource, BadgeState},
     buffer::{BufferId, SharedBuffer},
     buffer_registry::{OpenOrigin, ReadOnly, RevisionSource},
@@ -1089,11 +1089,17 @@ pub fn goto_last_accessed(stoat: &mut Stoat) -> UpdateEffect {
 /// [`crate::buffer_registry::BufferRegistry`] and notify the LSP server via
 /// [`crate::host::LspHost::did_close`].
 ///
+/// The focused buffer is the one [`Stoat::focused_file_buffer`] answers, so a
+/// close over a grid or from a query closes the file they read, and the table
+/// goes with it.
+///
 /// A pane that showed the buffer over a live shell returns to that shell.
 /// Each other pane that showed the buffer returns to the buffer it showed most
 /// recently that is still open, and a latched diff pane re-enters the diff
 /// there. A pane that has shown nothing else still open gets a fresh scratch
-/// buffer, and so does an editor no pane of the active tab shows.
+/// buffer, and so does an editor no pane of the active tab shows. A pane that
+/// showed the buffer as a grid or a data diff gets one whatever it showed
+/// before.
 ///
 /// Without `force`, refuses to close when the buffer is dirty, so unsaved
 /// edits are not silently lost. The status then names the buffer in the words
@@ -1103,10 +1109,9 @@ pub fn goto_last_accessed(stoat: &mut Stoat) -> UpdateEffect {
 /// included. Global marks stay. They hold a path and an offset rather
 /// than an anchor into the closed buffer.
 pub fn close_buffer(stoat: &mut Stoat, force: bool) -> UpdateEffect {
-    let Some(editor) = focused_editor_mut(stoat) else {
+    let Some(buffer_id) = stoat.focused_file_buffer() else {
         return UpdateEffect::None;
     };
-    let buffer_id = editor.buffer_id;
     let buffer = match stoat.active_workspace().buffers.get(buffer_id) {
         Some(b) => b,
         None => return UpdateEffect::None,
@@ -1185,14 +1190,15 @@ pub fn close_all_buffers(stoat: &mut Stoat, force: bool) -> UpdateEffect {
     UpdateEffect::Redraw
 }
 
-/// Close every buffer that [`close_all_buffers`] closes but the focused one.
+/// Close every buffer that [`close_all_buffers`] closes but the focused one,
+/// which [`Stoat::focused_file_buffer`] answers.
 ///
 /// Without `force`, each clean buffer closes and each one with unsaved edits
 /// stays. The status then names the buffers that stay in the words of the
 /// `:q` refusal, and a focused split pane on a clean buffer switches to the
 /// first of them. With `force` the edits go with their buffers.
 pub fn close_other_buffers(stoat: &mut Stoat, force: bool) -> UpdateEffect {
-    let Some(focused) = focused_editor_mut(stoat).map(|editor| editor.buffer_id) else {
+    let Some(focused) = stoat.focused_file_buffer() else {
         return UpdateEffect::None;
     };
     let targets: Vec<_> = stoat
@@ -1261,6 +1267,8 @@ pub fn close_buffer_by_id(stoat: &mut Stoat, buffer_id: BufferId) -> UpdateEffec
                     .editors
                     .get(eid)
                     .is_some_and(|editor| editor.buffer_id == buffer_id),
+                // FIXME: A pane that shows the buffer as a grid or a data diff goes to a
+                // scratch buffer, and not to the shell or the buffer it showed before.
                 _ => false,
             })
             .collect()

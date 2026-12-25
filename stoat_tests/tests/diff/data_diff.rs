@@ -18,6 +18,7 @@ use stoat::{
     buffer::BufferId,
     data_diff::{self, DataDiffBody},
     data_view::Presentation,
+    host::FsHost,
     minimap::{EdgeClass, MinimapDrag, SINGLE_MINIMAP_STRIP_ID, emit},
     pane::{Axis, DockPanel, DockSide, DockVisibility, FocusTarget, View},
     render::{TypeScale, review},
@@ -32,7 +33,7 @@ use stoat::{
     window::MAIN_WINDOW_NAME,
     workspace::{self, diff::DiffBase},
 };
-use stoat_action::{DataDiffOpen, DiffFiles, ShowDataView, ShowText, SplitRight};
+use stoat_action::{DataDiffOpen, DiffFiles, SaveBuffer, ShowDataView, ShowText, SplitRight};
 use stoat_config::{MinimapMode, TabBarMode};
 use stoat_text::Point;
 use stoat_widgets::text_run;
@@ -408,6 +409,27 @@ fn rebase(h: &mut TestHarness) {
 /// How the file of the focused view presents.
 fn shown(h: &TestHarness) -> Option<Presentation> {
     h.stoat.focused_presentation().map(|(_, shown)| shown)
+}
+
+/// The diff has no editor to take the keys, so the save goes to its file.
+#[test]
+fn a_save_over_a_data_diff_writes_its_file() {
+    let mut h = sales_diff();
+    set_text(&h, "id,name\n1,ada\n");
+    action_handlers::dispatch(&mut h.stoat, &SaveBuffer);
+    h.settle();
+    let mut saved = Vec::new();
+    h.fake_fs()
+        .read(Path::new(SALES), &mut saved)
+        .expect("the file");
+
+    assert_eq!(
+        (
+            h.stoat.active_workspace().focused_data_diff().is_some(),
+            saved.as_slice()
+        ),
+        (true, b"id,name\n1,ada\n".as_slice()),
+    );
 }
 
 /// The text the diff map of [`SALES`] measures against.

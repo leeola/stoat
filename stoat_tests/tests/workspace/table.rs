@@ -20,9 +20,10 @@ use stoat::{
     EventLoop,
     action_handlers::{self, pane},
     app::{self, Stoat, UpdateEffect},
+    auto_reload,
     buffer::BufferId,
     buffer_lifecycle,
-    buffer_registry::ReadOnly,
+    buffer_registry::{AutoReloadMode, ReadOnly},
     data_view::{DataFormat, DataKind, Presentation},
     display_map::{PreviewPart, PreviewText},
     editor_state::EditorId,
@@ -55,10 +56,11 @@ use stoat::{
     window::{MAIN_WINDOW, WindowId},
 };
 use stoat_action::{
-    ApplyQueryWrites, CycleDataView, GotoLastAccessed, NewTab, ShowDataView, ShowText, SplitRight,
-    TableCatalogDrop, TableDown, TableDropAccept, TableEditQuery, TableFocusCatalog,
-    TableFocusQuery, TableFormatQuery, TableRedoQuery, TableToggleLayout, TableUndoQuery,
-    TableView, ToggleDataView, ToggleFold,
+    Action, ApplyQueryWrites, CloseBuffer, CloseOtherBuffers, CycleDataView, GotoLastAccessed,
+    NewTab, ReloadBuffer, SaveBuffer, ShowDataView, ShowText, SplitRight, TableCatalogDrop,
+    TableDown, TableDropAccept, TableEditQuery, TableFocusCatalog, TableFocusQuery,
+    TableFormatQuery, TableRedoQuery, TableToggleLayout, TableUndoQuery, TableView, ToggleDataView,
+    ToggleFold, WriteQuit,
 };
 use stoat_config::{DataOpen, LineNumbers};
 use stoat_kit::{
@@ -9037,6 +9039,150 @@ fn one_undo_restores_the_cell() {
         (written, buffer_text(&h, source)),
         (sales_with_region("north"), SALES_CSV.to_string()),
     );
+}
+
+/// The file of buffer `buffer` of `h`'s active workspace, as the disk holds it.
+fn on_disk(h: &TestHarness, buffer: BufferId) -> String {
+    let buffers = &h.stoat.active_workspace().buffers;
+    let path = buffers.path_for(buffer).expect("a file's buffer");
+    let mut bytes = Vec::new();
+    h.fake_fs().read(path, &mut bytes).expect("the file");
+    String::from_utf8(bytes).expect("utf8")
+}
+
+/// The grid and the Column Menu have no editor to take the keys, and a query
+/// and an open cell hold a text with no path. A save from each writes the cell
+/// edit to the file.
+#[test]
+fn a_save_over_a_table_writes_its_file() {
+    let saved = ["", "m", "i", "Enter"].map(|keys| {
+        let mut h = sales_table(24);
+        retype_cell(&mut h, "j j l l", "north");
+        let source = source_buffer(focused_table(&h));
+        h.advance_clock(table::TABLE_RUN_DEBOUNCE);
+        h.settle();
+        h.type_keys(keys);
+        let focus = focused_table(&h).focus;
+        action_handlers::dispatch(&mut h.stoat, &SaveBuffer);
+        h.settle();
+        (focus, on_disk(&h, source))
+    });
+
+    assert_eq!(
+        saved,
+        [
+            TableFocus::Grid,
+            TableFocus::Menu,
+            TableFocus::Query,
+            TableFocus::Cell
+        ]
+        .map(|focus| (focus, sales_with_region("north"))),
+    );
+}
+
+#[test]
+fn a_write_quit_over_a_table_writes_its_file_and_quits() {
+    let mut h = sales_table(24);
+    retype_cell(&mut h, "j j l l", "north");
+    let source = source_buffer(focused_table(&h));
+    action_handlers::dispatch(&mut h.stoat, &WriteQuit);
+    h.settle();
+
+    assert_eq!(
+        (on_disk(&h, source), h.stoat.quit_requested),
+        (sales_with_region("north"), true),
+    );
+}
+
+/// `h` after `action` ran over its focused pane and settled, as the text of
+/// buffer `file` while it is open and the count of the tables left.
+fn left_by(mut h: TestHarness, file: BufferId, action: &dyn Action) -> (Option<String>, usize) {
+    action_handlers::dispatch(&mut h.stoat, action);
+    h.settle();
+    let ws = h.stoat.active_workspace();
+    let text = ws.buffers.get(file).map(|_| buffer_text(&h, file));
+    (text, ws.tables.len())
+}
+
+/// The table goes with the file, where a close of the query's own text would
+/// leave the table with no query to read.
+#[test]
+fn a_close_over_a_table_closes_its_file() {
+    let left = ["", "i"].map(|keys| {
+        [&CloseBuffer as &dyn Action, &CloseOtherBuffers].map(|action| {
+            let mut h = sales_table(24);
+            let source = source_buffer(focused_table(&h));
+            h.type_keys(keys);
+            left_by(h, source, action)
+        })
+    });
+
+    let kept = (Some(SALES_CSV.to_string()), 1);
+    assert_eq!(left, [[(None, 0), kept.clone()], [(None, 0), kept]]);
+}
+
+#[test]
+fn a_reload_over_a_table_reads_its_file() {
+    let left = ["", "i"].map(|keys| {
+        let mut h = sales_table(24);
+        let source = source_buffer(focused_table(&h));
+        h.write_file("sales.csv", "id,name\n1,ada\n");
+        h.type_keys(keys);
+        left_by(h, source, &ReloadBuffer)
+    });
+
+    assert_eq!(
+        left,
+        [(); 2].map(|()| (Some("id,name\n1,ada\n".to_string()), 1))
+    );
+}
+
+#[test]
+fn an_auto_reload_over_a_table_follows_its_file() {
+    let modes = ["", "i"].map(|keys| {
+        let mut h = sales_table(24);
+        let source = source_buffer(focused_table(&h));
+        h.type_keys(keys);
+        auto_reload::set_buffer_auto_reload(&mut h.stoat, "on");
+        h.stoat.active_workspace().buffers.auto_reload_mode(source)
+    });
+
+    assert_eq!(modes, [AutoReloadMode::Tail; 2]);
+}
+
+/// The query hosted behind a file's text holds a text of its own.
+#[test]
+fn a_save_from_a_hosted_query_writes_the_file_of_the_text() {
+    let mut h = TestHarness::default();
+    open(&mut h, "orders.json", ORDERS_JSON);
+    let text = h.stoat.focused_editor_ids().map(|(_, buffer)| buffer);
+    h.type_keys("i");
+    h.type_text(" ");
+    h.type_keys("Escape space T q");
+    let query = h.stoat.focused_editor_ids().map(|(_, buffer)| buffer);
+    action_handlers::dispatch(&mut h.stoat, &SaveBuffer);
+    h.settle();
+
+    let buffers = &h.stoat.active_workspace().buffers;
+    assert_eq!(
+        (
+            query.and_then(|buffer| buffers.path_for(buffer)),
+            on_disk(&h, text.expect("the text's buffer")),
+        ),
+        (None, format!(" {ORDERS_JSON}")),
+    );
+}
+
+/// No buffer backs a database's table, so a close from its query closes no
+/// file and keeps the query.
+#[test]
+fn a_close_over_a_databases_table_keeps_its_query() {
+    let mut h = duck_table("stoat.duckdb", SALES_SQL);
+    h.type_keys("i");
+    action_handlers::dispatch(&mut h.stoat, &CloseBuffer);
+    h.type_text("take 2");
+
+    assert_eq!(query_text(&h), "take 2");
 }
 
 /// Under `sort region` the third row reads `north`, and `apex` sorts its

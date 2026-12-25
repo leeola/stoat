@@ -3,7 +3,10 @@ use lsp_types::{
     OneOf, SaveOptions, ServerCapabilities, TextDocumentSyncCapability, TextDocumentSyncKind,
     TextDocumentSyncOptions, TextDocumentSyncSaveOptions,
 };
-use std::path::{Path, PathBuf};
+use std::{
+    mem,
+    path::{Path, PathBuf},
+};
 use stoat::{
     EventLoop, Stoat,
     action_handlers::dispatch,
@@ -12,10 +15,10 @@ use stoat::{
     buffer_registry::ReadOnly,
     host::{FakeFsOp, FsHost},
     lsp::sync,
-    pane::PaneId,
+    pane::{DockPanel, DockSide, DockVisibility, FocusTarget, PaneId, View},
     test_harness,
     test_harness::{TestHarness, editor},
-    window::MAIN_WINDOW,
+    window::{MAIN_WINDOW, MAIN_WINDOW_NAME},
     workspace::WorkspaceId,
 };
 use stoat_action::{
@@ -1976,6 +1979,34 @@ fn a_save_names_the_document_by_the_uri_the_open_registered() {
         .collect();
     assert_eq!(opened, ["file:///save%20uri/my%20file.txt"]);
     assert_eq!(saved, opened);
+}
+
+/// A focused dock takes the save for the file it shows, and the file of the
+/// pane beside it stays unsaved.
+#[test]
+fn a_save_from_a_dock_writes_its_file() {
+    let mut h = TestHarness::default();
+    let docked = open_edited(&mut h, Path::new("/dock"), "docked.txt", b"one\n");
+    let ws = h.stoat.active_workspace_mut();
+    let pane = ws.panes.pane_mut(ws.panes.focus());
+    let view = mem::replace(&mut pane.view, View::Label("pane".into()));
+    let dock = ws.docks.insert(DockPanel {
+        view,
+        side: DockSide::Left,
+        visibility: DockVisibility::Open { width: 20 },
+        default_width: 20,
+        window: MAIN_WINDOW_NAME.to_owned(),
+        area: Default::default(),
+    });
+    let beside = open_edited(&mut h, Path::new("/dock"), "beside.txt", b"two\n");
+    h.stoat.active_workspace_mut().focus = FocusTarget::Dock(dock);
+    dispatch(&mut h.stoat, &SaveBuffer);
+    h.settle();
+
+    assert_eq!(
+        [docked, beside].map(|path| on_disk(&h, &path)),
+        [b"edited one\n".to_vec(), b"two\n".to_vec()],
+    );
 }
 
 #[test]

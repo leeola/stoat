@@ -21,7 +21,7 @@ use stoat::{
     diff_map::{DiffHunkStatus, DiffMap, DiffStatus},
     display_map::{DisplayPoint, InlayPoint},
     editor_state::{EditorId, EditorState},
-    host::{FakeRepoBuilder, FsEventKind, git::FileKind},
+    host::{FakeRepoBuilder, FsEventKind, FsHost, git::FileKind},
     test_fixture::diff_changes::{map_of, numbered, scope_text},
     test_harness::TestHarness,
     workspace::{
@@ -29,7 +29,7 @@ use stoat::{
         diff::{DiffBase, WorktreeBase},
     },
 };
-use stoat_action::{CloseDiffChanges, DeleteSelection, DiffChanges, SplitRight, Undo};
+use stoat_action::{CloseDiffChanges, DeleteSelection, DiffChanges, SaveBuffer, SplitRight, Undo};
 use stoat_config::MinimapMode;
 use stoat_text::Point;
 
@@ -676,6 +676,28 @@ fn an_unsaved_edit_to_a_clean_file_gets_an_excerpt() {
 
     stacked(&mut h);
     assert_eq!(excerpts(&h), listed(&["d.txt"]));
+}
+
+/// The focused excerpt takes the keys of a changes view, so a save writes that
+/// excerpt's file alone.
+#[test]
+fn a_save_over_a_changes_view_writes_the_file_of_the_focused_excerpt() {
+    let mut h = TestHarness::with_size(100, 24);
+    h.stage_review_scenario("/repo", &[("a.txt", "a\n", "A\n"), ("b.txt", "b\n", "B\n")]);
+    stacked(&mut h);
+    with_stack(&mut h, |state, _| state.focused = 1);
+    h.type_keys("i x Escape");
+    dispatch(&mut h.stoat, &SaveBuffer);
+    h.settle();
+
+    let saved = ["a.txt", "b.txt"].map(|name| {
+        let mut bytes = Vec::new();
+        h.fake_fs()
+            .read(&Path::new("/repo").join(name), &mut bytes)
+            .expect("the file");
+        String::from_utf8(bytes).expect("utf8")
+    });
+    assert_eq!(saved, ["A\n", "xB\n"]);
 }
 
 /// Ten tests, each a doc comment, an attribute, and a function of three

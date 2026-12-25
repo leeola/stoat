@@ -822,6 +822,20 @@ fn opening_a_file_at_the_run_prompt_ends_the_run_pane() {
     );
 }
 
+/// The prompt of a Run pane is no file, so a close at it keeps the prompt and
+/// the line in it.
+#[test]
+fn a_close_over_a_run_pane_keeps_its_prompt() {
+    let mut h = TestHarness::default();
+    let run = h.open_run();
+    h.type_text("ls");
+    stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::ForceCloseBuffer);
+    h.type_text(" -a");
+
+    let ws = h.stoat.active_workspace();
+    assert_eq!(ws.runs[run].input.text(ws), "ls -a");
+}
+
 /// A Run pane that a second pane shows stays when a file takes one of the
 /// two panes, and the other pane shows its stack.
 #[test]

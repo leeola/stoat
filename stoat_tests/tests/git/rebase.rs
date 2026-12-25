@@ -11,7 +11,9 @@ use stoat::{
     test_harness::{CommitSpec, TestHarness},
     workspace::diff::DiffBase,
 };
-use stoat_action::{EnterRebase, ExecuteRebase, GitRebase, RebaseContinue, ToggleStageHunk};
+use stoat_action::{
+    EnterRebase, ExecuteRebase, GitRebase, RebaseContinue, SaveBuffer, ToggleStageHunk,
+};
 
 const THREE_COMMITS: &[CommitSpec<'static>] = &[
     ("c1", "c1: root", &[("a.rs", "line1\n")]),
@@ -598,6 +600,38 @@ fn pause_on_reword(h: &mut TestHarness) {
     h.type_keys("r");
     h.type_keys("Enter");
     h.settle();
+}
+
+/// The message takes the keys ahead of the pane, and it has no file.
+#[test]
+fn a_save_over_a_paused_reword_leaves_the_file_of_the_pane_unsaved() {
+    let mut h = TestHarness::default();
+    h.fake_fs().insert_file("/repo/a.rs", b"line1\n");
+    pause_on_reword(&mut h);
+    h.open_file(Path::new("/repo/a.rs"));
+    h.settle();
+    let (_, shown) = h
+        .stoat
+        .active_workspace()
+        .focused_editor()
+        .expect("the pane's editor");
+    let buffer = h
+        .stoat
+        .active_workspace()
+        .buffers
+        .get(shown)
+        .expect("the file's buffer");
+    buffer.write().expect("poisoned").edit(0..0, "typed ");
+    dispatch(&mut h.stoat, &SaveBuffer);
+    h.settle();
+
+    assert_eq!(
+        (
+            h.stoat.current_view(),
+            buffer.read().expect("poisoned").dirty
+        ),
+        (Some("reword"), true),
+    );
 }
 
 /// The summary of each commit on HEAD's history, newest first.
