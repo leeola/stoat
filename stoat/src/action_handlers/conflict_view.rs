@@ -359,6 +359,16 @@ pub(super) fn close_conflict(stoat: &mut Stoat) {
     conflict_session::close_conflict_view(stoat.active_workspace_mut());
 }
 
+/// Close the conflict view when the focused pane shows it.
+///
+/// A view in another pane, tab or window stays open with its picks, and so does
+/// one that a shell or a commits list covers in the focused pane.
+pub(super) fn close_focused_conflict(stoat: &mut Stoat) {
+    let ws = stoat.active_workspace_mut();
+    let focus = ws.panes.focus();
+    conflict_session::close_conflict_view_in(ws, focus);
+}
+
 /// Resolve the conflict chunk under the cursor by taking its whole ours side.
 pub(super) fn conflict_pick_ours(stoat: &mut Stoat) {
     pick_side(stoat, ActionKind::ConflictPickOurs);

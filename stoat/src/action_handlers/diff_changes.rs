@@ -54,14 +54,12 @@ pub(crate) enum StackPress {
 /// [`close_diff_changes`], which `q` runs, is the close that returns to a
 /// covered diff.
 ///
-/// Anywhere else it shows a changes view over the focused view. An open
-/// conflict view closes first, so the changes view covers the plain file that
-/// the conflict view covered. `DiffFiles` opens the per-file diff from a
-/// changes view.
+/// Anywhere else it shows a changes view over the focused view. A conflict view
+/// in the focused pane closes first, so the changes view covers the plain file
+/// that the conflict view covered. One in another pane or tab stays open.
+/// `DiffFiles` opens the per-file diff from a changes view.
 pub(super) fn toggle_diff_changes(stoat: &mut Stoat) -> UpdateEffect {
-    if stoat.active_workspace().conflict.is_some() {
-        conflict_view::close_conflict(stoat);
-    }
+    conflict_view::close_focused_conflict(stoat);
     if stoat.active_workspace().focused_diff_changes_id().is_some() {
         return close_changes_view(stoat, false);
     }

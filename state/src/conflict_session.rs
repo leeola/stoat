@@ -544,7 +544,7 @@ pub fn close_conflict_view(ws: &mut Workspace) {
 /// it, and return whether it closed.
 ///
 /// A view that a shell or a commits list covers in `pane` stays.
-pub(crate) fn close_conflict_view_in(ws: &mut Workspace, pane: PaneId) -> bool {
+pub fn close_conflict_view_in(ws: &mut Workspace, pane: PaneId) -> bool {
     let shown = &ws.panes.pane(pane).view;
     let in_pane = ws
         .conflict

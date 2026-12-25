@@ -12,12 +12,12 @@ use stoat::{
     workspace::Workspace,
 };
 use stoat_action::{
-    Action, ActionKind, CloseBuffer, CloseConflict, Conflict, ConflictApply, ConflictNextChunk,
-    ConflictNextFile, ConflictPickBoth, ConflictPickOurs, ConflictPickOursLine, ConflictPickTheirs,
-    ConflictPickTheirsLine, ConflictPrevChunk, ConflictPrevFile, ConflictResetChunk, DiffChanges,
-    DiffFiles, FocusLeft, FocusNext, ForceCloseBuffer, GotoNextChange, GotoPrevChange,
-    JumpBackward, JumpForward, NewTab, NewWorkspace, OpenCommits, OpenFile, OpenRun, PrevTab, Quit,
-    SaveSelection, SplitRight, Terminal,
+    Action, ActionKind, CloseBuffer, CloseConflict, CloseDiffChanges, Conflict, ConflictApply,
+    ConflictNextChunk, ConflictNextFile, ConflictPickBoth, ConflictPickOurs, ConflictPickOursLine,
+    ConflictPickTheirs, ConflictPickTheirsLine, ConflictPrevChunk, ConflictPrevFile,
+    ConflictResetChunk, DiffChanges, DiffFiles, FocusLeft, FocusNext, ForceCloseBuffer,
+    GotoNextChange, GotoPrevChange, JumpBackward, JumpForward, NewTab, NewWorkspace, OpenCommits,
+    OpenFile, OpenRun, PrevTab, Quit, SaveSelection, SplitRight, Terminal,
 };
 
 const MARKER: &str = "<<<<<<< ours\nours\n=======\ntheirs\n>>>>>>> theirs\n";
@@ -43,6 +43,22 @@ fn cell_harness(width: u16, height: u16) -> TestHarness {
 fn open(h: &mut TestHarness) {
     seed_conflict(h);
     dispatch_conflict(h);
+}
+
+/// Open the conflict view in a repository that has the commit `base0`, and pick
+/// ours.
+fn open_and_pick_ours(h: &mut TestHarness) {
+    open(h);
+    let git_root = h.stoat.active_workspace().git_root.clone();
+    h.fake_git().add_repo(git_root).commit("base0", &[]);
+    pick(h, &ConflictPickOurs);
+}
+
+/// `DiffFiles` with each base that it takes, `base0` for a revision.
+fn diffs_of_files() -> [DiffFiles; 4] {
+    [None, Some("index"), Some("HEAD"), Some("base0")].map(|rev| DiffFiles {
+        rev: rev.map(str::to_string),
+    })
 }
 
 /// Dispatch `action` and settle, since some actions land their work from
@@ -156,6 +172,18 @@ fn shown_file(h: &TestHarness) -> Option<String> {
     let shown = h.stoat.focused_file_buffer()?;
     let path = h.stoat.active_workspace().buffers.path_for(shown)?;
     Some(path.file_name()?.to_string_lossy().into_owned())
+}
+
+/// The view that waits behind the shell or the commits list in the focused
+/// pane, or `None` when the pane shows neither.
+fn covered_view(h: &TestHarness) -> Option<View> {
+    let ws = h.stoat.active_workspace();
+    let pane = ws.panes.pane(ws.panes.focus());
+    match pane.view {
+        View::Commits(id) => ws.commit_lists[id].covered.clone(),
+        View::Terminal(_) => pane.prev_view.clone(),
+        _ => None,
+    }
 }
 
 fn current_file(h: &TestHarness) -> usize {
@@ -335,17 +363,78 @@ fn diff_changes_on_the_conflict_view_opens_the_changes_view_over_the_plain_file(
 
 #[test]
 fn diff_files_on_the_conflict_view_opens_the_per_file_diff() {
-    let mut h = TestHarness::default();
-    open(&mut h);
+    for diff in diffs_of_files() {
+        let mut h = TestHarness::default();
+        open_and_pick_ours(&mut h);
 
-    pick(&mut h, &DiffFiles { rev: None });
-    assert_eq!(
-        (
-            h.stoat.active_workspace().conflict.is_some(),
-            h.stoat.current_view()
-        ),
-        (false, Some("diff")),
-    );
+        pick(&mut h, &diff);
+        assert_eq!(
+            (
+                h.stoat.active_workspace().conflict.is_some(),
+                h.stoat.current_view()
+            ),
+            (false, Some("diff")),
+            "{:?} should close the view",
+            diff.rev
+        );
+    }
+}
+
+/// A diff that opens in another tab, or in the next pane, leaves the conflict
+/// view and its picks alone.
+#[test]
+fn a_diff_in_another_tab_or_pane_keeps_the_conflict_view() {
+    let next_pane = |h: &mut TestHarness| h.stoat.active_workspace_mut().panes.focus_next();
+    let ways: [[fn(&mut TestHarness); 2]; 2] = [
+        [|h| pick(h, &NewTab), |h| pick(h, &PrevTab)],
+        [next_pane, next_pane],
+    ];
+
+    let files = diffs_of_files();
+    let mut diffs: Vec<(&dyn Action, &str)> = vec![(&DiffChanges, "diff_changes")];
+    diffs.extend(files.iter().map(|diff| (diff as &dyn Action, "diff")));
+
+    for [leave, back] in ways {
+        for (diff, view) in &diffs {
+            let mut h = TestHarness::default();
+            pick(&mut h, &SplitRight);
+            open_and_pick_ours(&mut h);
+            leave(&mut h);
+
+            pick(&mut h, *diff);
+            let opened = h.stoat.current_view();
+            back(&mut h);
+            assert_eq!(
+                (opened, h.stoat.current_view(), center_text(&h).as_str()),
+                (Some(*view), Some("conflict"), "ours\n"),
+            );
+        }
+    }
+}
+
+/// A diff over a shell or a commits list keeps the conflict view that waits
+/// behind it. `DiffFiles` opens no diff there, and a changes view gives the
+/// cover back when it closes.
+#[test]
+fn a_diff_over_a_covered_conflict_view_keeps_the_view() {
+    let diffs: [&[&dyn Action]; 2] = [
+        &[&DiffFiles { rev: None }],
+        &[&DiffChanges, &CloseDiffChanges],
+    ];
+    for cover in [&Terminal as &dyn Action, &OpenCommits] {
+        for diff in diffs {
+            let mut h = TestHarness::default();
+            open(&mut h);
+            pick(&mut h, cover);
+
+            for action in diff {
+                pick(&mut h, *action);
+            }
+            let session = h.stoat.active_workspace().conflict.as_ref();
+            let session = session.expect("session open");
+            assert_eq!(covered_view(&h), Some(View::Editor(session.file.editor_id)));
+        }
+    }
 }
 
 /// A revision that the repository does not resolve changes nothing, so the
@@ -1424,16 +1513,6 @@ fn an_apply_that_lands_in_another_tab_steps_the_view_there() {
 /// the width it took itself.
 #[test]
 fn a_covered_conflict_view_steps_and_closes_behind_its_cover() {
-    let covered = |h: &TestHarness| {
-        let ws = h.stoat.active_workspace();
-        let pane = ws.panes.pane(ws.panes.focus());
-        match pane.view {
-            View::Commits(id) => ws.commit_lists[id].covered.clone(),
-            View::Terminal(_) => pane.prev_view.clone(),
-            _ => None,
-        }
-    };
-
     for (cover, wide) in [(&Terminal as &dyn Action, false), (&OpenCommits, true)] {
         let mut h = TestHarness::default();
         seed_two_files(&mut h);
@@ -1449,7 +1528,7 @@ fn a_covered_conflict_view_steps_and_closes_behind_its_cover() {
         let session = h.stoat.active_workspace().conflict.as_ref();
         let session = session.expect("session open");
         assert_eq!(
-            (session.current, covered(&h)),
+            (session.current, covered_view(&h)),
             (1, Some(View::Editor(session.file.editor_id))),
             "the cover should hold the session's file"
         );
@@ -1459,7 +1538,7 @@ fn a_covered_conflict_view_steps_and_closes_behind_its_cover() {
         assert_eq!(
             (
                 ws.conflict.is_some(),
-                covered(&h),
+                covered_view(&h),
                 ws.panes.widened().is_some()
             ),
             (false, Some(file), wide),
