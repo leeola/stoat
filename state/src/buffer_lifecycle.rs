@@ -1281,9 +1281,6 @@ pub fn close_buffer_by_id(stoat: &mut Stoat, buffer_id: BufferId) -> UpdateEffec
     // No jumplist entry records these switches. Such an entry names the closed
     // buffer, which the purge below takes out of every jumplist anyway.
     for pane in showing {
-        // A restored shell takes the pane at the width it has, so a data diff
-        // closes first and gives back the width it took over the tab.
-        data_diff::close_data_diff(&mut stoat.workspaces[workspace], &executor, pane);
         if restore_covered_terminal(stoat, pane) {
             continue;
         }

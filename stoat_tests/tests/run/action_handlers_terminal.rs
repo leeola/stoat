@@ -1,4 +1,4 @@
-use std::{collections::HashMap, sync::Arc};
+use std::{collections::HashMap, path::Path, sync::Arc};
 use stoat::{
     EventLoop,
     action_handlers::terminal::{respawn_terminal_panes, show_terminal},
@@ -171,6 +171,90 @@ fn quit_on_a_pane_that_covers_a_shell_returns_to_the_shell() {
 #[test]
 fn a_buffer_close_on_a_pane_that_covers_a_shell_returns_to_the_shell() {
     returns_to_the_covered_shell(&stoat_action::CloseBuffer);
+}
+
+/// Each full-window screen gives back the width it took when a quit returns the
+/// pane to its shell, and so does a latched diff on an unchanged file. A pane
+/// the user widened over a file stays wide.
+#[test]
+fn quit_returns_to_a_shell_at_the_panes_own_width() {
+    let quit_over = |file: &str, steps: &[&dyn stoat_action::Action]| {
+        let mut h = stoat::test_harness::TestHarness::default();
+        let files = ["a.rs", "sales.csv"].map(|name| (name, "id\n1\n", "id\n2\n"));
+        h.stage_review_scenario("/repo", &files);
+        h.fake_fs().insert_file("/repo/same.rs", b"id\n");
+        h.fake_git()
+            .add_repo("/repo")
+            .head_file("same.rs", "id\n")
+            .conflicted_file("c.txt", Some("base\n"), Some("ours\n"), Some("theirs\n"));
+
+        let hidden = hide_a_live_terminal(&mut h);
+        h.open_file(&Path::new("/repo").join(file));
+        h.settle();
+        for step in steps {
+            stoat::action_handlers::dispatch(&mut h.stoat, *step);
+            h.settle_diff_jobs();
+            h.settle();
+        }
+
+        let widened = |stoat: &Stoat| stoat.active_workspace().panes.widened().is_some();
+        let screen = (h.stoat.current_view(), widened(&h.stoat));
+        stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::Quit);
+        assert_eq!(focused_view_terminal(&h), hidden);
+        (screen, widened(&h.stoat))
+    };
+
+    let diff = stoat_action::DiffFiles { rev: None };
+    let unchanged = stoat_action::OpenFile {
+        path: "/repo/same.rs".into(),
+    };
+    assert_eq!(
+        [
+            quit_over("a.rs", &[&stoat_action::OpenCommits]),
+            quit_over("a.rs", &[&stoat_action::Conflict]),
+            quit_over("a.rs", &[&stoat_action::DiffChanges]),
+            quit_over("sales.csv", &[&diff]),
+            quit_over("a.rs", &[&diff]),
+            quit_over("a.rs", &[&diff, &unchanged]),
+            quit_over("a.rs", &[&stoat_action::TogglePaneWiden]),
+        ],
+        [
+            ((Some("commits"), true), false),
+            ((Some("conflict"), true), false),
+            ((Some("diff_changes"), true), false),
+            ((Some("data_diff"), true), false),
+            ((Some("diff"), true), false),
+            ((Some("file"), true), false),
+            ((Some("file"), true), true),
+        ]
+    );
+}
+
+/// A pane the user widened stays wide while a close returns another pane from
+/// its diff to its shell.
+#[test]
+fn a_close_that_returns_a_pane_to_its_shell_keeps_another_panes_widen() {
+    let mut h = stoat::test_harness::TestHarness::default();
+    h.stage_review_scenario("/repo", &[("a.rs", "one\n", "two\n")]);
+    let hidden = hide_a_live_terminal(&mut h);
+    let shell_pane = h.stoat.active_workspace().panes.focus();
+    h.open_file(Path::new("/repo/a.rs"));
+    stoat::action_handlers::dispatch(&mut h.stoat, &SplitNewRight);
+    let wide_pane = h.stoat.active_workspace().panes.focus();
+    h.open_file(Path::new("/repo/a.rs"));
+
+    h.stoat.active_workspace_mut().panes.set_focus(shell_pane);
+    stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::DiffFiles { rev: None });
+    assert_eq!(h.stoat.current_view(), Some("diff"));
+    h.stoat.active_workspace_mut().panes.set_focus(wide_pane);
+    stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::TogglePaneWiden);
+    stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::CloseBuffer);
+
+    let ws = h.stoat.active_workspace();
+    assert_eq!(
+        (ws.panes.pane(shell_pane).view.clone(), ws.panes.widened()),
+        (View::Terminal(hidden), Some(wide_pane)),
+    );
 }
 
 /// Dispatch `action` on a pane that covers a live shell, and assert the

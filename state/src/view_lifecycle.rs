@@ -28,11 +28,49 @@ pub enum EditorDisposal {
     GcIfUnreferenced,
 }
 
+/// A screen that covers the whole tab through a widen of its pane.
+#[derive(Clone, Copy)]
+pub enum FullWindowScreen {
+    Commits,
+    Conflict,
+    DataDiff,
+    Diff,
+    DiffChanges,
+}
+
+/// The full-window screen in `pane`, ranked as the `view` predicate ranks
+/// screens, so a conflict view wins over the diff flags of its editor.
+///
+/// A pane latched as a diff counts as one while it shows an editor, whether or
+/// not the file has a change.
+pub fn full_window_screen(ws: &Workspace, pane: PaneId) -> Option<FullWindowScreen> {
+    let pane = ws.panes.pane(pane);
+    match pane.view {
+        View::Commits(_) => Some(FullWindowScreen::Commits),
+        View::DiffChanges(_) => Some(FullWindowScreen::DiffChanges),
+        View::DataDiff(_) => Some(FullWindowScreen::DataDiff),
+        View::Editor(id) => {
+            let editor = ws.editors.get(id)?;
+            if editor.conflict_view.is_some() {
+                Some(FullWindowScreen::Conflict)
+            } else if pane.diff_mode || editor.diff_view {
+                Some(FullWindowScreen::Diff)
+            } else {
+                None
+            }
+        },
+        _ => None,
+    }
+}
+
 /// Put the shell `id` covers back on screen in place of the view in front of it.
 ///
 /// Returns `false` and changes nothing when the pane covers no live shell. The
 /// view in front is disposed as a pane close disposes it, and the pane's record
 /// of the shell is cleared.
+///
+/// A full-window screen in front gives back the width it took over the tab. A
+/// pane that the user widened over any other view stays wide.
 ///
 /// When the pane has focus, the editor goes to normal mode, the mode a shell
 /// that comes back rests in.
@@ -43,6 +81,9 @@ pub fn restore_covered_terminal(stoat: &mut Stoat, id: PaneId) -> bool {
         let Some(term_id) = covered_terminal(ws, id) else {
             return false;
         };
+        if ws.panes.widened() == Some(id) && full_window_screen(ws, id).is_some() {
+            ws.panes.unwiden();
+        }
         let pane = ws.panes.pane_mut(id);
         pane.prev_view = None;
         let front = std::mem::replace(&mut pane.view, View::Terminal(term_id));

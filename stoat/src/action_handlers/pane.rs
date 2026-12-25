@@ -10,7 +10,8 @@ use crate::{
     },
     table::{self, TableSource},
     view_lifecycle::{
-        EditorDisposal, dispose_view, restore_covered_terminal, scratch_editor_view, view_is_live,
+        EditorDisposal, FullWindowScreen, dispose_view, full_window_screen,
+        restore_covered_terminal, scratch_editor_view, view_is_live,
     },
     window::{MAIN_WINDOW, WindowId},
     workspace::Workspace,
@@ -272,16 +273,6 @@ pub(super) fn refuses_on_float(stoat: &mut Stoat, what: &str) -> bool {
     floats
 }
 
-/// A screen that covers the whole tab through a widen of its pane.
-#[derive(Clone, Copy)]
-enum FullWindowScreen {
-    Commits,
-    Conflict,
-    DataDiff,
-    Diff,
-    DiffChanges,
-}
-
 /// Close the full-window screen in the focused pane, and report whether one was
 /// there.
 ///
@@ -324,29 +315,13 @@ pub(super) fn close_full_window_screen(stoat: &mut Stoat) -> bool {
     true
 }
 
-/// The full-window screen in the focused pane, ranked as the `view` predicate
-/// ranks screens, so a conflict view wins over the diff flags of its editor.
+/// The full-window screen in the focused pane, and none while a dock has the
+/// focus.
 fn focused_screen(ws: &Workspace) -> Option<FullWindowScreen> {
     if ws.focus != FocusTarget::SplitPane {
         return None;
     }
-    let pane = ws.panes.pane(ws.panes.focus());
-    match pane.view {
-        View::Commits(_) => Some(FullWindowScreen::Commits),
-        View::DiffChanges(_) => Some(FullWindowScreen::DiffChanges),
-        View::DataDiff(_) => Some(FullWindowScreen::DataDiff),
-        View::Editor(id) => {
-            let editor = ws.editors.get(id)?;
-            if editor.conflict_view.is_some() {
-                Some(FullWindowScreen::Conflict)
-            } else if pane.diff_mode || editor.diff_view {
-                Some(FullWindowScreen::Diff)
-            } else {
-                None
-            }
-        },
-        _ => None,
-    }
+    full_window_screen(ws, ws.panes.focus())
 }
 
 /// Widen the focused pane over the tab when it shows a full-window screen that
