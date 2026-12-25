@@ -12,7 +12,8 @@ use stoat::{
     workspace::diff::DiffBase,
 };
 use stoat_action::{
-    EnterRebase, ExecuteRebase, GitRebase, RebaseContinue, SaveBuffer, ToggleStageHunk,
+    EnterRebase, ExecuteRebase, ForceCloseBuffer, GitRebase, RebaseContinue, SaveBuffer,
+    ToggleStageHunk,
 };
 
 const THREE_COMMITS: &[CommitSpec<'static>] = &[
@@ -631,6 +632,25 @@ fn a_save_over_a_paused_reword_leaves_the_file_of_the_pane_unsaved() {
             buffer.read().expect("poisoned").dirty
         ),
         (Some("reword"), true),
+    );
+}
+
+/// A close of the message would leave the confirm with an empty one, which ends
+/// the rebase.
+#[test]
+fn a_close_over_a_paused_reword_keeps_its_message() {
+    let mut h = TestHarness::default();
+    pause_on_reword(&mut h);
+    h.type_keys("i");
+    h.type_text(" one");
+    dispatch(&mut h.stoat, &ForceCloseBuffer);
+    h.type_text(" two");
+    h.type_keys("Escape ctrl-s");
+    h.settle();
+
+    assert_eq!(
+        log_summaries(&h),
+        ["c3: tip", "c2: middle one two", "c1: root"]
     );
 }
 

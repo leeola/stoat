@@ -6276,19 +6276,20 @@ impl Stoat {
     /// query's own text would leave its table with no query to read.
     ///
     /// A table over a database and a Run pane answer `None`, since neither
-    /// shows a file's text. A paused reword takes the keys ahead of the pane, so
-    /// its message answers.
+    /// shows a file's text. So does a paused reword, which takes the keys ahead
+    /// of the pane. A close of its message would leave the confirm with an empty
+    /// one, which ends the rebase.
     ///
     /// See also:
     /// - [`focused_editor_mut`] for the editor that takes the keys.
     pub fn focused_file_buffer(&self) -> Option<BufferId> {
         let ws = self.active_workspace();
-        if let Some(RebasePause::Reword { input, .. }) = ws
+        let rewording = ws
             .rebase_active
             .as_ref()
-            .and_then(|active| active.pause.as_ref())
-        {
-            return Some(input.buffer_id);
+            .is_some_and(|active| matches!(active.pause, Some(RebasePause::Reword { .. })));
+        if rewording {
+            return None;
         }
 
         match keymap_state::focused_view(ws)? {

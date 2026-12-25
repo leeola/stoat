@@ -637,7 +637,7 @@ fn show_followed_buffer(
 /// no longer exists on disk (the buffer keeps its content). A successful reload
 /// replaces the buffer content in one undoable edit, marks it clean, records the
 /// new disk mtime, and notifies the language server. Returns [`UpdateEffect::None`]
-/// only when the focused pane shows no file. Every other path redraws.
+/// only when no buffer is focused. Every other path redraws.
 pub fn reload_focused(stoat: &mut Stoat, force: bool) -> UpdateEffect {
     let Some(id) = stoat.focused_file_buffer() else {
         return UpdateEffect::None;
