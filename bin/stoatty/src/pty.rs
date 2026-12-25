@@ -18,8 +18,8 @@ use std::{
     path::Path,
     ptr,
     sync::{
-        Arc, Mutex, PoisonError,
-        atomic::{AtomicUsize, Ordering},
+        Arc, Mutex, OnceLock, PoisonError,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
         mpsc::{self, Sender},
     },
     thread::{self, JoinHandle},
@@ -52,17 +52,18 @@ pub(crate) enum PtyOutput<'a> {
 /// Owns the PTY master (for resizing), a channel to the writer thread that
 /// forwards key presses to the shell's input, a killer for the child, the exit
 /// status its waiter thread stores, the child's process id, and the reader
-/// thread. Dropping it sends SIGHUP to a shell that has not exited, which
-/// closes the slave and ends both worker threads, so closing the window tears
-/// the shell down.
+/// thread with its progress. Dropping it sends SIGHUP to a shell that has not
+/// exited, which closes the slave and ends both worker threads, so closing the
+/// window tears the shell down.
 pub(crate) struct Pty {
     master: Box<dyn MasterPty + Send>,
     writer: PtyWriter,
     killer: Box<dyn ChildKiller + Send + Sync>,
     exit: Arc<Mutex<Option<ExitStatus>>>,
-    /// The child's process id, whose run state [`Self::child_idle`] reads, or
-    /// `None` when the pty layer reports none.
+    /// The child's process id, whose run state [`Self::quiet`] reads, or `None`
+    /// when the pty layer reports none.
     pid: Option<u32>,
+    progress: Arc<ReaderProgress>,
     _reader: JoinHandle<()>,
 }
 
@@ -203,7 +204,7 @@ impl Pty {
         tracing::info!(program, pid = ?child.process_id(), "spawned child over pty");
         let master_writer = pair.master.take_writer().map_err(io::Error::other)?;
         let reader = pair.master.try_clone_reader().map_err(io::Error::other)?;
-        let poll_fd = dup_for_polling(pair.master.as_ref());
+        let progress = Arc::new(ReaderProgress::new(dup_for_polling(pair.master.as_ref())));
 
         // Before the reader, so the sink it builds can answer a query in the
         // child's very first chunk.
@@ -214,12 +215,9 @@ impl Pty {
         };
 
         let sink = sink(writer.clone());
-        let reader_thread = thread::spawn(move || {
-            read_loop(
-                reader,
-                || poll_fd.as_ref().is_some_and(fd_readable_now),
-                sink,
-            )
+        let reader_thread = thread::spawn({
+            let progress = progress.clone();
+            move || read_loop(reader, &progress, sink)
         });
 
         let killer = child.clone_killer();
@@ -233,6 +231,7 @@ impl Pty {
             killer,
             exit,
             pid,
+            progress,
             _reader: reader_thread,
         })
     }
@@ -282,16 +281,24 @@ impl Pty {
         wait_exit_status(&self.exit, timeout, Duration::from_millis(10))
     }
 
-    /// Whether the child has taken everything queued to it and has no work in
-    /// hand.
+    /// Whether the child has taken everything queued to it, has no work in
+    /// hand, and wrote nothing that the sink has yet to take.
     ///
     /// The writer thread holds no queued input, and no thread of the child is
     /// running or waiting for the CPU, stopped, or in an uninterruptible wait. A
     /// child stopped or starved of the CPU draws nothing, as an idle one does,
     /// so only its run state tells the two apart. A child whose run state
     /// cannot be read counts as idle once its input is written.
-    pub(crate) fn child_idle(&self) -> bool {
-        self.writer.drained() && self.pid.is_none_or(|pid| !process::busy(pid))
+    ///
+    /// The reader thread can be starved as the child can. The child then idles
+    /// with its answer still in the pty or in the thread's hands, so an idle
+    /// child alone does not mean that its answer has arrived.
+    pub(crate) fn quiet(&self) -> bool {
+        // The child ahead of its output, since a child at work can still write
+        // after a look at the output.
+        self.writer.drained()
+            && self.pid.is_none_or(|pid| !process::busy(pid))
+            && self.progress.all_taken()
     }
 }
 
@@ -305,6 +312,52 @@ impl Drop for Pty {
         if exit.is_none() {
             let _ = self.killer.kill();
         }
+    }
+}
+
+/// How far the reader thread has come with the child's output, for the main
+/// thread to ask.
+///
+/// Output on its way to the sink is in the pty, inside the thread's read, or in
+/// the thread's buffer. It can stay in each for as long as the thread goes
+/// without the CPU.
+struct ReaderProgress {
+    /// The pty master's descriptor, to poll for output that no read has taken.
+    /// `None` when the master has none to poll.
+    poll_fd: Option<OwnedFd>,
+    /// The thread's id, set as the thread starts, or left unset where its run
+    /// state cannot be read.
+    thread: OnceLock<u32>,
+    /// Whether the thread's buffer holds output that the sink has not taken.
+    holds: AtomicBool,
+}
+
+impl ReaderProgress {
+    fn new(poll_fd: Option<OwnedFd>) -> ReaderProgress {
+        ReaderProgress {
+            poll_fd,
+            thread: OnceLock::new(),
+            holds: AtomicBool::new(false),
+        }
+    }
+
+    /// Whether the pty has output waiting, answered without blocking.
+    fn output_waits(&self) -> bool {
+        self.poll_fd.as_ref().is_some_and(fd_readable_now)
+    }
+
+    /// Whether the sink has taken all the output that the child wrote before
+    /// the call.
+    fn all_taken(&self) -> bool {
+        // In the order the output moves in, so none passes unseen from one
+        // place to the next. Nothing marks output that a read has taken and not
+        // yet returned, but the thread is then at work and not asleep.
+        !self.output_waits()
+            && !self
+                .thread
+                .get()
+                .is_some_and(|tid| process::thread_busy(*tid))
+            && !self.holds.load(Ordering::Acquire)
     }
 }
 
@@ -518,15 +571,32 @@ const HANDOFF_SLICE: usize = 64 * 1024;
 /// together into one [`PtyOutput::Data`] chunk, then one [`PtyOutput::Eof`] once
 /// the shell closes its end or the read errors.
 ///
-/// `readable_now` reports whether more output is already waiting, and is the
-/// only thing holding a burst open. One that always answers false hands every
-/// read on by itself, which is what to pass when nothing can tell.
+/// `progress` reports whether more output is already waiting, and is the only
+/// thing holding a burst open. One with no descriptor to poll hands every read
+/// on by itself. The loop keeps it up to date for the main thread.
 fn read_loop(
     mut reader: impl Read,
-    readable_now: impl FnMut() -> bool,
+    progress: &ReaderProgress,
     sink: impl FnMut(PtyOutput<'_>) -> bool,
 ) {
-    accumulate_loop(move |buf| reader.read(buf), readable_now, sink);
+    if let Some(tid) = process::thread_id() {
+        let _ = progress.thread.set(tid);
+    }
+
+    accumulate_loop(
+        |buf| {
+            // The loop reads again only once the sink has everything, or while
+            // more waits in the pty and so shows that not all is taken.
+            progress.holds.store(false, Ordering::Release);
+            let taken = reader.read(buf);
+            progress
+                .holds
+                .store(matches!(taken, Ok(1..)), Ordering::Relaxed);
+            taken
+        },
+        || progress.output_waits(),
+        sink,
+    );
 }
 
 /// [`read_loop`]'s pump with the IO lifted into closures, so the accumulation
@@ -821,19 +891,21 @@ fn passwd_shell() -> Option<String> {
 mod tests {
     use super::{
         AsRawFd, Child, CommandBuilder, ExitStatus, HANDOFF_SLICE, MULTIPLEXER_ENV_VARS, PtyOutput,
-        PtySize, PtyWriter, READ_BUF_SIZE, accumulate_loop, configure_child_env, dup_fd,
-        dup_for_polling, fd_readable_now, prepend_path, push_tail, read_loop, shell_command,
-        shell_or_default, spawn_waiter, spawn_writer, strip_escapes, wait_exit_status,
+        PtySize, PtyWriter, READ_BUF_SIZE, ReaderProgress, accumulate_loop, configure_child_env,
+        dup_fd, dup_for_polling, fd_readable_now, prepend_path, push_tail, read_loop,
+        shell_command, shell_or_default, spawn_waiter, spawn_writer, strip_escapes,
+        wait_exit_status,
     };
     use portable_pty::ChildKiller;
     use std::{
         ffi::{OsStr, OsString},
-        io::{self, Cursor, Write},
+        hint,
+        io::{self, Cursor, PipeReader, Read, Write},
         path::Path,
         sync::{
             Arc, Condvar, Mutex,
-            atomic::{AtomicUsize, Ordering},
-            mpsc,
+            atomic::{AtomicBool, AtomicUsize, Ordering},
+            mpsc::{self, Sender},
         },
         thread,
         time::{Duration, Instant},
@@ -1279,7 +1351,7 @@ mod tests {
         let mut eof = false;
         read_loop(
             Cursor::new(data),
-            || false,
+            &ReaderProgress::new(None),
             |out| match out {
                 PtyOutput::Data { bytes, .. } => {
                     sizes.push(bytes.len());
@@ -1309,7 +1381,97 @@ mod tests {
         assert!(eof, "ends with Eof");
     }
 
-    /// How long [`open_gate`] waits for the writer thread before giving up.
+    /// A reader whose reads take from `pipe` at once and return only while `go`
+    /// is set, as a read does whose thread stalls on its way out of the kernel.
+    struct StallingReader {
+        pipe: PipeReader,
+        took: Sender<()>,
+        go: Arc<AtomicBool>,
+    }
+
+    impl Read for StallingReader {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            let taken = self.pipe.read(buf);
+            let _ = self.took.send(());
+            while !self.go.load(Ordering::Acquire) {
+                hint::spin_loop();
+            }
+            taken
+        }
+    }
+
+    /// Output reads as taken once the sink has it. It does not while it waits in
+    /// the pipe, while the read that took it has yet to return, or while the
+    /// sink is offered it.
+    #[test]
+    fn output_reads_as_taken_once_the_sink_has_it() {
+        let (pipe, mut writer) = io::pipe().expect("pipe");
+        let progress = Arc::new(ReaderProgress::new(dup_fd(pipe.as_raw_fd())));
+        let go = Arc::new(AtomicBool::new(false));
+        let (took, reads) = mpsc::channel();
+        let (offer, offers) = mpsc::channel();
+        let (accept, accepted) = mpsc::channel::<()>();
+
+        writer.write_all(b"x").expect("write");
+        let waiting = progress.all_taken();
+
+        let reader = thread::spawn({
+            let progress = progress.clone();
+            let go = go.clone();
+            move || {
+                read_loop(StallingReader { pipe, took, go }, &progress, |out| {
+                    if matches!(out, PtyOutput::Data { .. }) {
+                        let _ = offer.send(());
+                        let _ = accepted.recv_timeout(GATE_TIMEOUT);
+                    }
+                    true
+                })
+            }
+        });
+        reads
+            .recv_timeout(GATE_TIMEOUT)
+            .expect("a read takes the output");
+        let stalled = progress.all_taken();
+
+        go.store(true, Ordering::Release);
+        offers
+            .recv_timeout(GATE_TIMEOUT)
+            .expect("the sink is offered the output");
+        // Time for the thread to fall asleep in the sink, where its run state
+        // shows no work.
+        thread::sleep(Duration::from_millis(20));
+        let offered = progress.all_taken();
+
+        accept.send(()).expect("the sink waits for the word");
+        let taken = comes_true(|| progress.all_taken());
+
+        drop(writer);
+        reader.join().expect("the reader ends with its input");
+        let ended = comes_true(|| progress.all_taken());
+
+        // Only Linux tells a read that has yet to return from one that waits.
+        let unseen = cfg!(not(target_os = "linux"));
+        assert_eq!(
+            (waiting, stalled, offered, taken, ended),
+            (false, unseen, false, true, true),
+            "in the pipe, in a read that has not returned, offered to the sink, taken by it, \
+             and after the end of input",
+        );
+    }
+
+    /// Whether `check` comes to hold within [`GATE_TIMEOUT`].
+    fn comes_true(check: impl Fn() -> bool) -> bool {
+        let deadline = Instant::now() + GATE_TIMEOUT;
+        while !check() {
+            if Instant::now() >= deadline {
+                return false;
+            }
+            thread::yield_now();
+        }
+        true
+    }
+
+    /// How long a test waits for another thread before giving up.
     ///
     /// Far longer than a handful of channel sends takes, so a machine under load
     /// does not trip it, and short enough that a writer sending the wrong bytes
@@ -1454,13 +1616,8 @@ mod tests {
         let parked = writer.drained();
 
         open_gate(&gate, &written, 4);
-        let deadline = Instant::now() + GATE_TIMEOUT;
-        while !writer.drained() && Instant::now() < deadline {
-            thread::yield_now();
-        }
-
         assert_eq!(
-            (fresh, parked, writer.drained()),
+            (fresh, parked, comes_true(|| writer.drained())),
             (true, false, true),
             "drained before any write, not while a chunk waits, drained once it is written",
         );
@@ -1487,17 +1644,13 @@ mod tests {
         let mut chunks = 0usize;
         let mut bytes = 0usize;
         let start = Instant::now();
-        read_loop(
-            reader,
-            || false,
-            |out| {
-                if let PtyOutput::Data { bytes: chunk, .. } = out {
-                    chunks += 1;
-                    bytes += chunk.len();
-                }
-                true
-            },
-        );
+        read_loop(reader, &ReaderProgress::new(None), |out| {
+            if let PtyOutput::Data { bytes: chunk, .. } = out {
+                chunks += 1;
+                bytes += chunk.len();
+            }
+            true
+        });
         let elapsed = start.elapsed();
         feeder.join().unwrap();
 

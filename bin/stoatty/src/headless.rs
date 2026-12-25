@@ -474,21 +474,35 @@ impl HeadlessSession {
     /// child that was still busy from passing on output it writes late in the
     /// slice.
     ///
+    /// Everything the child wrote must also be parsed at both points, with no
+    /// event of it left to apply at the end. The reader thread and this one can
+    /// be starved as the child can, so the answer of an idle child can still be
+    /// on its way for longer than a slice.
+    ///
     /// Fails with [`HeadlessError::Timeout`] when, after `timeout`, the screen
-    /// still moves or shows nothing, or the child still works.
+    /// still moves or shows nothing, the child still works, or its output is
+    /// still on its way.
     pub fn wait_settled(&mut self, hold: Duration, timeout: Duration) -> Result<(), HeadlessError> {
         let give_up = Instant::now() + timeout;
         loop {
             let seen = self.redraws_seen;
-            let idle_before = self.state.pty.child_idle();
+            let quiet_before = self.state.pty.quiet();
             self.pump(Instant::now() + hold)?;
+
+            // The pty ahead of the channel, since a quiet pty has sent every
+            // event of its output. A pump that a slow frame carried past its end
+            // leaves the later ones in the channel.
+            let quiet_after = self.state.pty.quiet();
+            let event_waited = self.apply_waiting()?;
+
             let background = self.state.streams.lock().primary.default_background();
-            let at_rest = idle_before
+            let at_rest = quiet_before
+                && quiet_after
+                && !event_waited
                 && shows_content(&self.state.primary.grid, background)
                 && self.redraws_seen == seen
                 && !self.state.sync_pending.load(Ordering::Relaxed)
-                && !self.frame_wanted()
-                && self.state.pty.child_idle();
+                && !self.frame_wanted();
             if at_rest {
                 return Ok(());
             }
@@ -717,6 +731,15 @@ impl HeadlessSession {
                 .windows
                 .iter()
                 .any(|(_, host)| host.redraw_wanted.load(Ordering::Relaxed))
+    }
+
+    /// Act on the next event if one waits in the channel, and answer whether
+    /// one did.
+    fn apply_waiting(&mut self) -> Result<bool, HeadlessError> {
+        match self.events.try_recv() {
+            Ok(event) => self.apply(event).map(|()| true),
+            Err(_) => Ok(false),
+        }
     }
 
     /// Act on one event that the reader or the exit waiter sent.
@@ -969,7 +992,8 @@ mod tests {
     use std::{
         fs,
         path::Path,
-        sync::atomic::Ordering,
+        sync::{atomic::Ordering, mpsc},
+        thread,
         time::{Duration, Instant},
     };
     use stoatty_protocol::command::{
@@ -986,7 +1010,7 @@ mod tests {
     };
     #[cfg(unix)]
     use {
-        crate::app::resized_event,
+        crate::app::{PtyEvent, resized_event},
         std::{
             io::{BufRead, BufReader},
             os::unix::net::UnixStream,
@@ -1108,17 +1132,12 @@ mod tests {
         session
             .wait_settled(Duration::from_millis(100), Duration::from_secs(10))
             .expect("the screen comes to rest");
-        let row: String = session
-            .state
-            .primary
-            .grid
-            .row(0)
-            .iter()
-            .map(|cell| cell.ch)
-            .collect();
         assert_eq!(
-            (session.state.streams.lock().sync_deadline(), row.trim_end()),
-            (None, "ax"),
+            (
+                session.state.streams.lock().sync_deadline(),
+                row_text(&session, 0)
+            ),
+            (None, "ax".to_owned()),
             "no update should still buffer, and its x should reach the screen",
         );
     }
@@ -1231,6 +1250,82 @@ mod tests {
             ),
             "the stopped child times the settle out and the continued one settles, not \
              {stopped:?} then {continued:?}",
+        );
+    }
+
+    /// Output the reader thread has yet to parse holds the screen off rest,
+    /// however long the child has been idle, so the frame a settle ends on
+    /// shows what the child answered.
+    ///
+    /// The thread parses under the terminal lock, so holding that lock stalls
+    /// it with the answer in hand.
+    #[test]
+    fn output_not_yet_parsed_holds_the_screen_off_rest() {
+        let dir = tempfile::tempdir().expect("a scratch working directory");
+        let mut session = spawn(shell_scene(
+            "printf a; read -r key; printf b; read -r key",
+            dir.path(),
+        ));
+        let (hold, limit) = (Duration::from_millis(100), Duration::from_secs(10));
+        session
+            .wait_settled(hold, limit)
+            .expect("the screen comes to rest");
+
+        let (locked, stalled) = mpsc::channel();
+        let stall = thread::spawn({
+            let streams = session.state.streams.clone();
+            move || {
+                let _parse = streams.lock();
+                locked.send(()).expect("the test waits for the lock");
+                thread::sleep(6 * hold);
+            }
+        });
+        stalled.recv().expect("the lock is held");
+
+        session.state.pty.write(b"\n").expect("the key is queued");
+        // Time for the child to answer and idle again within the stall.
+        thread::sleep(2 * hold);
+        session
+            .wait_settled(hold, limit)
+            .expect("the screen comes to rest again");
+        stall.join().expect("the lock is released");
+
+        // The terminal echoes the key, so the answer starts a row of its own.
+        assert_eq!(
+            [row_text(&session, 0), row_text(&session, 1)],
+            ["a", "b"],
+            "the frame should show the answer",
+        );
+    }
+
+    /// Events left in the channel hold the screen off rest, so a settle ends
+    /// only once it has acted on everything the child sent before it.
+    ///
+    /// A hold of zero pumps nothing, which leaves the events where a pump that a
+    /// slow frame carried past its end leaves them.
+    #[cfg(unix)]
+    #[test]
+    fn waiting_events_hold_the_screen_off_rest() {
+        let dir = tempfile::tempdir().expect("a scratch working directory");
+        let mut session = spawn(shell_scene("printf x; sleep 60", dir.path()));
+        let limit = Duration::from_secs(10);
+        session
+            .wait_settled(Duration::from_millis(100), limit)
+            .expect("the screen comes to rest");
+
+        for title in ["early", "late"] {
+            session
+                .wake
+                .send(PtyEvent::Term(vec![TermEvent::Title(title.to_owned())]))
+                .expect("the session holds the channel");
+        }
+        session
+            .wait_settled(Duration::ZERO, limit)
+            .expect("the screen comes to rest again");
+        assert_eq!(
+            session.title(),
+            "late",
+            "the settle should act on both events",
         );
     }
 
@@ -2173,6 +2268,14 @@ mod tests {
             software: false,
             extra_env: Vec::new(),
         }
+    }
+
+    /// Row `row` of the primary's last frame as text, without the blanks at its
+    /// end.
+    fn row_text(session: &HeadlessSession, row: usize) -> String {
+        let cells = session.state.primary.grid.row(row).iter();
+        let text: String = cells.map(|cell| cell.ch).collect();
+        text.trim_end().to_owned()
     }
 
     /// `frames` as `printf` octal escapes, which carry their ESC bytes and the

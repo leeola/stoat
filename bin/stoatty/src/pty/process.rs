@@ -1,9 +1,11 @@
-//! Whether a child process still has work in hand.
+//! Whether a child process, or one thread of this process, still has work in
+//! hand.
 //!
 //! A child stopped by a signal, or waiting for the CPU, draws nothing, so a
 //! watcher that only counts the child's redraws reads it as at rest before it
-//! has answered the input sent to it. The kernel's run state of the child's
-//! threads tells a child that waits on an event from one with work left.
+//! has answered the input sent to it. The thread that reads the child's output
+//! can stall the same way with the answer in hand. The kernel's run state of a
+//! thread tells one that waits on an event from one with work left.
 
 #[cfg(target_os = "macos")]
 use libc::{c_int, proc_taskallinfo};
@@ -22,12 +24,9 @@ pub(super) fn busy(pid: u32) -> bool {
     let Ok(threads) = fs::read_dir(format!("/proc/{pid}/task")) else {
         return false;
     };
-    threads.flatten().any(|thread| {
-        read_stat(&thread.path().join("stat"))
-            .as_deref()
-            .and_then(run_state)
-            .is_some_and(state_busy)
-    })
+    threads
+        .flatten()
+        .any(|thread| stat_busy(&thread.path().join("stat")))
 }
 
 /// Whether a thread of process `pid` is running or waiting for the CPU, is
@@ -70,6 +69,50 @@ pub(super) fn busy(pid: u32) -> bool {
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
 pub(super) fn busy(_pid: u32) -> bool {
     false
+}
+
+/// The calling thread's id, which [`thread_busy`] takes.
+#[cfg(target_os = "linux")]
+pub(super) fn thread_id() -> Option<u32> {
+    // SAFETY: `gettid` takes no argument and cannot fail.
+    u32::try_from(unsafe { libc::gettid() }).ok()
+}
+
+/// The calling thread's id, which [`thread_busy`] takes.
+///
+/// It is `None` here, where [`thread_busy`] has no run state to read.
+#[cfg(not(target_os = "linux"))]
+pub(super) fn thread_id() -> Option<u32> {
+    None
+}
+
+/// Whether thread `tid` of this process is running or waiting for the CPU, is
+/// stopped, or is in an uninterruptible wait.
+///
+/// Answers `false` when the state cannot be read, as for a thread that has
+/// ended, so a caller falls back on what else it knows of the thread.
+#[cfg(target_os = "linux")]
+pub(super) fn thread_busy(tid: u32) -> bool {
+    stat_busy(Path::new(&format!("/proc/self/task/{tid}/stat")))
+}
+
+/// Whether thread `tid` of this process is running or waiting for the CPU, is
+/// stopped, or is in an uninterruptible wait.
+///
+/// Only Linux's run state of a single thread is read, so it answers `false`,
+/// and a caller falls back on what else it knows of the thread.
+#[cfg(not(target_os = "linux"))]
+pub(super) fn thread_busy(_tid: u32) -> bool {
+    false
+}
+
+/// Whether the thread whose `/proc` stat file is `path` has work in hand.
+#[cfg(target_os = "linux")]
+fn stat_busy(path: &Path) -> bool {
+    read_stat(path)
+        .as_deref()
+        .and_then(run_state)
+        .is_some_and(state_busy)
 }
 
 /// The run state of a thread, the field of its `/proc/<pid>/task/<tid>/stat`
