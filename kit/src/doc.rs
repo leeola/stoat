@@ -1645,8 +1645,16 @@ impl NodeRef {
     /// The root never reads recovered. It holds every error of the text, so a
     /// mark on it would say nothing the document's problems do not.
     pub fn recovered(&self) -> bool {
-        let node = self.node();
-        node.flags & RECOVERED != 0 && node.parent.is_some()
+        self.faulty() && self.node().parent.is_some()
+    }
+
+    /// Whether the node's text holds an error, which a copy of the text would
+    /// repeat.
+    ///
+    /// It answers as [`Self::recovered`] does but for the root, whose text a
+    /// write can copy as it can any other.
+    pub(crate) fn faulty(&self) -> bool {
+        self.node().flags & RECOVERED != 0
     }
 
     /// Whether the node is a number its reader read from a spelling outside

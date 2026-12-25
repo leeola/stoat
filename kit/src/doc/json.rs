@@ -174,9 +174,9 @@ struct Quoted<'a> {
     content: Cow<'a, str>,
     /// Whether a quote closed the string before its line's end.
     closed: bool,
-    /// Whether the reader recorded the string's single quotes as an error,
-    /// which a dialect that takes them does not.
-    misquoted: bool,
+    /// Whether the reader recorded an error in the string's spelling, such as
+    /// single quotes or an escape that the dialect does not take.
+    misspelled: bool,
 }
 
 /// The key of a member, as the reader read it.
@@ -542,7 +542,7 @@ impl<'a> Reader<'a> {
                 span: string.span,
                 name: string.content,
                 closed: string.closed,
-                flagged: string.misquoted,
+                flagged: string.misspelled,
             });
         }
 
@@ -805,8 +805,7 @@ impl<'a> Reader<'a> {
     }
 
     /// Reads a string value under `key` that `quote` opens, marked recovered
-    /// when no quote closes it or the dialect does not take its single
-    /// quotes.
+    /// when no quote closes it or its spelling holds an error.
     fn string_value(&mut self, key: Option<&str>, quote: u8) -> NodeId {
         let string = self.string(quote, TokenKind::StringQuote, TokenKind::String);
         let id = self
@@ -815,7 +814,7 @@ impl<'a> Reader<'a> {
         if !string.closed {
             self.cut_short = Some(id);
         }
-        if !string.closed || string.misquoted {
+        if !string.closed || string.misspelled {
             self.builder.mark_recovered(id);
         }
         id
@@ -838,6 +837,7 @@ impl<'a> Reader<'a> {
         let mut unescaped: Option<String> = None;
         let mut piece = self.at;
         let mut controls = Vec::new();
+        let mut misspelled = false;
         let closed = loop {
             match self.peek() {
                 Some(byte) if byte == quote => break true,
@@ -846,7 +846,7 @@ impl<'a> Reader<'a> {
                     self.builder.token(text_kind, piece..backslash);
                     let out = unescaped.get_or_insert_with(String::new);
                     out.push_str(&self.text[piece..backslash]);
-                    self.escape(out, quote);
+                    misspelled |= self.escape(out, quote);
                     self.builder.token(TokenKind::Escape, backslash..self.at);
                     piece = self.at;
                 },
@@ -888,40 +888,38 @@ impl<'a> Reader<'a> {
             range: token.clone(),
             text: double_quoted(&self.text[open + 1..self.at - 1]),
         });
-        let misquoted = if quote == b'\'' {
+        if quote == b'\'' {
             let fix = respelled.clone().map(|edit| Fix {
                 label: format!("use {}", edit.text),
                 edit,
                 safe: true,
             });
-            self.error(
+            misspelled |= self.error(
                 ProblemKind::SingleQuotes,
                 token.clone(),
                 "single quotes",
                 fix,
-            )
-        } else {
-            false
-        };
+            );
+        }
         for at in controls {
-            self.control_character(at, respelled.clone());
+            misspelled |= self.control_character(at, respelled.clone());
         }
         Quoted {
             span: token,
             content,
             closed,
-            misquoted,
+            misspelled,
         }
     }
 
     /// Records the raw control character at `at`, which a JSON string holds
-    /// only as an escape.
+    /// only as an escape, and answers whether it recorded an error.
     ///
     /// The character stays in the string's content, as the escape the fix
     /// writes keeps it. In single quotes the fix is `respelled`, the edit that
     /// respells the whole string and writes the escape with it, since two
     /// fixes of one string that overlap could not both apply.
-    fn control_character(&mut self, at: usize, respelled: Option<TextEdit>) {
+    fn control_character(&mut self, at: usize, respelled: Option<TextEdit>) -> bool {
         let span = at..at + 1;
         let edit = respelled.unwrap_or_else(|| TextEdit {
             range: span.clone(),
@@ -936,11 +934,11 @@ impl<'a> Reader<'a> {
                 edit,
                 safe: true,
             }),
-        );
+        )
     }
 
     /// Reads the escape at the `\` at the cursor, in a string that `quote`
-    /// opened, into `out`.
+    /// opened, into `out`, and answers whether it recorded an error.
     ///
     /// An escape JSON does not know keeps the character after its `\`, and a
     /// `\u` that spells no character reads as U+FFFD. In single quotes `\'`
@@ -951,74 +949,75 @@ impl<'a> Reader<'a> {
     /// A `\` before a line break or the end reads as nothing. JSON5 goes on
     /// reading the string past the line break, and every other dialect ends
     /// the string there.
-    fn escape(&mut self, out: &mut String, quote: u8) {
+    fn escape(&mut self, out: &mut String, quote: u8) -> bool {
         let backslash = self.at;
         self.at += 1;
         if let Some(after) = self.continuation(self.at) {
             self.at = after;
-            return;
+            return false;
         }
         let Some(next) = self.text[self.at..self.end]
             .chars()
             .next()
             .filter(|next| !matches!(next, '\n' | '\r'))
         else {
-            return;
+            return false;
         };
         self.at += next.len_utf8();
 
         let json5 = self.dialect == Dialect::Json5;
         let c = match next {
-            '"' => '"',
-            '\'' if quote == b'\'' || json5 => '\'',
-            '\\' => '\\',
-            '/' => '/',
-            'b' => '\u{8}',
-            'f' => '\u{c}',
-            'n' => '\n',
-            'r' => '\r',
-            't' => '\t',
+            '"' => Some('"'),
+            '\'' if quote == b'\'' || json5 => Some('\''),
+            '\\' => Some('\\'),
+            '/' => Some('/'),
+            'b' => Some('\u{8}'),
+            'f' => Some('\u{c}'),
+            'n' => Some('\n'),
+            'r' => Some('\r'),
+            't' => Some('\t'),
             'u' => self.unicode(backslash),
-            '0' if json5 => '\0',
-            'v' if json5 => '\u{b}',
+            '0' if json5 => Some('\0'),
+            'v' if json5 => Some('\u{b}'),
             'x' if json5 => self.byte_escape(backslash),
             other => {
+                out.push(other);
                 let message = format!("string: unknown escape \\{other}");
-                self.error(ProblemKind::BadEscape, backslash..self.at, message, None);
-                other
+                return self.error(ProblemKind::BadEscape, backslash..self.at, message, None);
             },
         };
-        out.push(c);
+        out.push(c.unwrap_or(char::REPLACEMENT_CHARACTER));
+        c.is_none()
     }
 
-    /// Reads the four hex digits after `\u` as a character, or U+FFFD with a
+    /// Reads the four hex digits after `\u` as a character, or records a
     /// problem on the escape when they spell none.
-    fn unicode(&mut self, backslash: usize) -> char {
-        if let Some(c) = self.code_point() {
-            return c;
+    fn unicode(&mut self, backslash: usize) -> Option<char> {
+        let c = self.code_point();
+        if c.is_none() {
+            self.error(
+                ProblemKind::BadEscape,
+                backslash..self.at,
+                "string: bad \\u escape",
+                None,
+            );
         }
-        self.error(
-            ProblemKind::BadEscape,
-            backslash..self.at,
-            "string: bad \\u escape",
-            None,
-        );
-        char::REPLACEMENT_CHARACTER
+        c
     }
 
     /// Reads the two hex digits after a JSON5 `\x` as the character they
-    /// spell, or U+FFFD with a problem on the escape when two do not follow.
-    fn byte_escape(&mut self, backslash: usize) -> char {
-        if let Some(c) = self.hex(2).and_then(char::from_u32) {
-            return c;
+    /// spell, or records a problem on the escape when two do not follow.
+    fn byte_escape(&mut self, backslash: usize) -> Option<char> {
+        let c = self.hex(2).and_then(char::from_u32);
+        if c.is_none() {
+            self.error(
+                ProblemKind::BadEscape,
+                backslash..self.at,
+                "string: bad \\x escape",
+                None,
+            );
         }
-        self.error(
-            ProblemKind::BadEscape,
-            backslash..self.at,
-            "string: bad \\x escape",
-            None,
-        );
-        char::REPLACEMENT_CHARACTER
+        c
     }
 
     /// The end of the line break at `at`, after a `\` that continues a JSON5
@@ -3046,6 +3045,27 @@ mod tests {
         );
     }
 
+    /// A raw control character or an escape the dialect does not take is an
+    /// error in the spelling of its string, so the string reads recovered, as
+    /// does each container around it. In a key it marks the value under it.
+    #[test]
+    fn a_string_with_an_error_in_it_reads_recovered() {
+        let marked = |text: &str, dialect| {
+            let doc = read_as(&text.replace('|', "\t"), dialect);
+            recovered(&doc).join(" ")
+        };
+        let json = r#"["\u00e9", "a|b", "\q", "\u12", [["\q"]], {"\q": 1}, {"a|b": 1}, "\t"]"#;
+        let json5 = r#"["\x41", "a|b", "\x4g"]"#;
+
+        assert_eq!(
+            [marked(json, Dialect::Json), marked(json5, Dialect::Json5)],
+            [
+                "$[1] $[2] $[3] $[4] $[4][0] $[4][0][0] $[5] $[5].q $[6] $[6].`a\tb`",
+                "$[1] $[2]",
+            ]
+        );
+    }
+
     /// JSON5 reads `\'` in double quotes, `\0`, `\v`, and `\xHH`, and a `\`
     /// before a line break continues the string. A single-quoted string reads
     /// unrecovered. JSONC records each of those escapes as unknown and ends
@@ -3086,7 +3106,7 @@ mod tests {
                     Value::Str(Arc::from("b")),
                 ],
                 vec![(1, 24, "string: bad \\x escape")],
-                Vec::<String>::new(),
+                vec!["$[2]".to_string()],
                 vec![
                     ProblemKind::BadEscape,
                     ProblemKind::BadEscape,

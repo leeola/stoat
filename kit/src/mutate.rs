@@ -912,7 +912,7 @@ fn kept_text(value: &Value, format: Format, bracketed: bool) -> Option<&str> {
     let origin = value.origin()?;
     let node = iter::successors(Some(origin.clone()), NodeRef::original).last()?;
     let same = node.doc().format() == format
-        && !node.recovered()
+        && !node.faulty()
         && (format != Format::Yaml || reads_alike(&node, bracketed));
     let number = matches!(format, Format::Json(_))
         && node.kind().is_number()

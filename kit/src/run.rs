@@ -6461,6 +6461,25 @@ mod tests {
         );
     }
 
+    /// A raw tab in a string is an error that leaves the value clear. A set
+    /// still writes the string over it, even where the set gives the value
+    /// that stands there, and a copy of the whole file holds no such error.
+    #[test]
+    fn a_set_writes_a_string_over_the_error_in_it() {
+        let text = "[{\"a\": \"x\ty\", \"b\": \"x\\ty\"}]";
+        let written = |query: &str| {
+            let (_, summary) = ran(query, json_doc(text));
+            applied(text, &summary.write.expect("the set writes"))
+        };
+        let repaired = r#"[{"a": "x\ty", "b": "x\ty"}]"#;
+        let copied = "[{\"a\": \"x\ty\", \"b\": [{\"a\": \"x\\ty\", \"b\": \"x\\ty\"}]}]";
+
+        assert_eq!(
+            ["set {a = a}", "set {a = b}", "set {b = a}", "set {b = $}"].map(written),
+            [repaired, repaired, text, copied]
+        );
+    }
+
     /// One record needs no option, and a value already spelled as the
     /// record spells it writes nothing.
     #[test]

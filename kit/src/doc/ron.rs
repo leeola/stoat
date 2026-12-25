@@ -120,6 +120,8 @@ struct Quoted<'a> {
     content: Cow<'a, str>,
     /// Whether a closing quote ends the string before the end of the text.
     closed: bool,
+    /// Whether the reader recorded an error in an escape of the string.
+    misspelled: bool,
 }
 
 /// Where a container's entries end.
@@ -450,6 +452,9 @@ impl<'a> Reader<'a> {
     fn map_key(&mut self, depth: usize) -> Option<(Range<usize>, Cow<'a, str>)> {
         if let Some(quote @ (b'"' | b'\'')) = self.peek() {
             let string = self.string(quote, TokenKind::KeyQuote, TokenKind::Key);
+            if string.misspelled {
+                self.builder.mark_open_recovered();
+            }
             return Some((string.span, string.content));
         }
         if self.raw_hashes(self.at).is_some() {
@@ -826,12 +831,13 @@ impl<'a> Reader<'a> {
         id
     }
 
-    /// Adds `string` under `key`, marked recovered when no quote closes it.
+    /// Adds `string` under `key`, marked recovered when no quote closes it or
+    /// one of its escapes is an error.
     fn add_string(&mut self, key: Option<&str>, string: Quoted<'_>) -> NodeId {
         let id = self
             .builder
             .scalar(key, string.span, Scalar::Str(&string.content));
-        if !string.closed {
+        if !string.closed || string.misspelled {
             self.builder.mark_recovered(id);
         }
         id
@@ -853,6 +859,7 @@ impl<'a> Reader<'a> {
 
         let mut unescaped: Option<String> = None;
         let mut piece = self.at;
+        let mut misspelled = false;
         let closed = loop {
             match self.peek() {
                 Some(byte) if byte == quote => break true,
@@ -861,7 +868,7 @@ impl<'a> Reader<'a> {
                     self.builder.token(text_kind, piece..backslash);
                     let out = unescaped.get_or_insert_with(String::new);
                     out.push_str(&self.text[piece..backslash]);
-                    self.escape(out, bytes);
+                    misspelled |= self.escape(out, bytes);
                     self.builder.token(TokenKind::Escape, backslash..self.at);
                     piece = self.at;
                 },
@@ -889,6 +896,7 @@ impl<'a> Reader<'a> {
             span: open..self.at,
             content,
             closed,
+            misspelled,
         }
     }
 
@@ -922,6 +930,7 @@ impl<'a> Reader<'a> {
             span: open..self.at,
             content: Cow::Borrowed(content),
             closed,
+            misspelled: false,
         }
     }
 
@@ -943,18 +952,18 @@ impl<'a> Reader<'a> {
     }
 
     /// Reads the escape at the `\` at the cursor into `out`, the text of a
-    /// byte string when `in_bytes`.
+    /// byte string when `in_bytes`, and answers whether it recorded an error.
     ///
     /// Each escape that RON rejects records a problem and reads as what the
     /// text most likely means. An unknown escape keeps the character after its
     /// `\`, and a `\x` or `\u{...}` that spells no character reads as U+FFFD.
     /// A `\` before a line break reads as nothing, so the line break stays in
     /// the string.
-    fn escape(&mut self, out: &mut String, in_bytes: bool) {
+    fn escape(&mut self, out: &mut String, in_bytes: bool) -> bool {
         let backslash = self.at;
         self.at += 1;
         let Some(next) = self.text[self.at..].chars().next() else {
-            return;
+            return false;
         };
         if matches!(next, '\n' | '\r') {
             self.error(
@@ -963,37 +972,39 @@ impl<'a> Reader<'a> {
                 "string: \\ before a line break",
                 None,
             );
-            return;
+            return true;
         }
         self.at += next.len_utf8();
 
         let c = match next {
-            '\\' => '\\',
-            '"' => '"',
-            '\'' => '\'',
-            'n' => '\n',
-            'r' => '\r',
-            't' => '\t',
-            '0' => '\0',
+            '\\' => Some('\\'),
+            '"' => Some('"'),
+            '\'' => Some('\''),
+            'n' => Some('\n'),
+            'r' => Some('\r'),
+            't' => Some('\t'),
+            '0' => Some('\0'),
             'x' => return self.byte_escapes(backslash, out, in_bytes),
             'u' => self.unicode(backslash),
             other => {
+                out.push(other);
                 let message = format!("string: unknown escape \\{other}");
                 self.error(ProblemKind::BadEscape, backslash..self.at, message, None);
-                other
+                return true;
             },
         };
-        out.push(c);
+        out.push(c.unwrap_or(char::REPLACEMENT_CHARACTER));
+        c.is_none()
     }
 
     /// Reads the two hex digits after the `\x` at `backslash` into `out`, with
     /// all the `\x` escapes that follow it, since several bytes can spell one
-    /// character.
+    /// character. Answers whether it recorded an error.
     ///
     /// Bytes that spell no character read as U+FFFD, with a problem on their
     /// escapes unless a byte string holds them. A `\x` short of its two digits
     /// reads as U+FFFD with a problem in any string.
-    fn byte_escapes(&mut self, backslash: usize, out: &mut String, in_bytes: bool) {
+    fn byte_escapes(&mut self, backslash: usize, out: &mut String, in_bytes: bool) -> bool {
         let mut bytes = Vec::new();
         let mut next = backslash;
         let cut = loop {
@@ -1009,6 +1020,7 @@ impl<'a> Reader<'a> {
         };
 
         let mut at = backslash;
+        let mut misspelled = cut;
         for chunk in bytes.utf8_chunks() {
             out.push_str(chunk.valid());
             let bad = at + chunk.valid().len() * BYTE_ESCAPE_LEN;
@@ -1019,31 +1031,33 @@ impl<'a> Reader<'a> {
             out.push(char::REPLACEMENT_CHARACTER);
             if !in_bytes {
                 self.bad_byte_escape(bad..at);
+                misspelled = true;
             }
         }
         if cut {
             out.push(char::REPLACEMENT_CHARACTER);
             self.bad_byte_escape(next..self.at);
         }
+        misspelled
     }
 
     fn bad_byte_escape(&mut self, span: Range<usize>) {
         self.error(ProblemKind::BadEscape, span, "string: bad \\x escape", None);
     }
 
-    /// Reads the braced hex digits after `\u` as a character, or U+FFFD with a
+    /// Reads the braced hex digits after `\u` as a character, or records a
     /// problem on the escape when they spell none.
-    fn unicode(&mut self, backslash: usize) -> char {
-        if let Some(c) = self.code_point() {
-            return c;
+    fn unicode(&mut self, backslash: usize) -> Option<char> {
+        let c = self.code_point();
+        if c.is_none() {
+            self.error(
+                ProblemKind::BadEscape,
+                backslash..self.at,
+                "string: bad \\u escape",
+                None,
+            );
         }
-        self.error(
-            ProblemKind::BadEscape,
-            backslash..self.at,
-            "string: bad \\u escape",
-            None,
-        );
-        char::REPLACEMENT_CHARACTER
+        c
     }
 
     /// Reads a `{`, one to six hex digits, and a `}` as the character the
@@ -2069,6 +2083,21 @@ y", b"\n\xC3\xA9\xFF\xFEA\xE2\x82", br#"\x41""#, b"\xFF\xg"]"###,
                 ),
                 (ProblemKind::BadEscape, "\\x", "string: bad \\x escape"),
             ]
+        );
+    }
+
+    /// An escape that RON rejects is an error in the spelling of its string, so
+    /// the string reads recovered. In a key it marks the map.
+    #[test]
+    fn a_string_with_a_bad_escape_reads_recovered() {
+        let doc = read(
+            r#"["\u{e9}", "\q", "\x4", "\xE2", "\u{", "\
+", '\q', b"\xE2", b"\q", {"\q": 1}, {"\t": 1}, r"\q"]"#,
+        );
+
+        assert_eq!(
+            recovered(&doc).join(" "),
+            "$[1] $[2] $[3] $[4] $[5] $[6] $[8] $[9]"
         );
     }
 

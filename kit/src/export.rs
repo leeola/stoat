@@ -577,6 +577,25 @@ mod tests {
         );
     }
 
+    /// A string can hold an error that leaves its value clear, such as a raw tab. The
+    /// file written from it holds the value and not the error, also where the string is
+    /// all that the source holds.
+    #[test]
+    fn a_json_file_repeats_no_error_of_its_source() {
+        let written = |source: &str| text("a.ndjson", json_doc(source));
+
+        assert_eq!(
+            [
+                written("[{\"a\": \"x\ty\"}, {\"\\q\": [\"\\q\", 1.50]}]"),
+                written("\"x\ty\""),
+            ],
+            [
+                "{ \"a\": \"x\\ty\" }\n{ \"q\": [\"q\", 1.50] }\n",
+                "\"x\\ty\"\n",
+            ],
+        );
+    }
+
     /// A struct is a record whatever its name, as it is to a grid. JSON has no tags,
     /// so it takes what a tag holds, and a CSV cell the text that a grid shows.
     #[test]
