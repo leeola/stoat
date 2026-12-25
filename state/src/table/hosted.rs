@@ -594,7 +594,8 @@ fn previewed(
 ///
 /// Each line that holds a note of a write takes a sign, on the bytes of a
 /// value that draws as another text, or on the first character of a value that
-/// keeps its own or of the record. Each shown record of `gaps` notes the
+/// keeps its own or of the record. A record with no text has none, so its sign
+/// stands on the character beside it. Each shown record of `gaps` notes the
 /// condition it fails on its first line.
 ///
 /// The line of each of `moves` shows with its note, wherever it stands, and
@@ -648,7 +649,12 @@ fn preview(
     let shape = shape_of(records, &lines, doc, UNMATCHED, more, scoped, past);
 
     let text = doc.text();
-    let first_char = |at: usize| at..at + text[at..].chars().next().map_or(0, char::len_utf8);
+    // A record with no text can end the file, with no character behind it.
+    let last_char = text.floor_char_boundary(text.len().saturating_sub(1));
+    let first_char = |at: usize| {
+        let at = at.min(last_char);
+        at..at + text[at..].chars().next().map_or(0, char::len_utf8)
+    };
     let mut values = Vec::new();
     let mut notes = Vec::new();
     let mut signs = Vec::new();
@@ -848,9 +854,11 @@ fn shape(
 /// What `records` show of `doc`'s text, in the order they show, or why they
 /// leave it whole.
 ///
-/// A record shows the lines its entry and its comments stand on. The root's
-/// opening and closing lines frame the records when they and the document's
-/// records stand in the root, and neither line holds a record of the document.
+/// A record shows the lines its entry and its comments stand on, and one with
+/// no text, such as a YAML item with no value, shows the line it stands on. The
+/// root's opening and closing lines frame the records when they and the
+/// document's records stand in the root, and neither line holds a record of the
+/// document.
 ///
 /// The line of each byte of `lines` shows too, where no record shows it. Both
 /// `lines` and the records that come with them are in the order of the text.
@@ -881,11 +889,17 @@ fn shape_of(
     // other once they are in order.
     let mut parts = Vec::with_capacity(records.len() + 2);
     for record in &records {
-        let bytes = record.chunk_span();
-        let lines = lines_of(doc, &bytes);
+        let chunk = record.chunk_span();
+        let lines = lines_of(doc, &chunk);
         if crowded(record, lines) {
             return Err(Whole::SharedLine);
         }
+
+        // An editor shows no row for a range with no bytes.
+        let bytes = match chunk.is_empty() {
+            true => doc.line_span(lines.0).unwrap_or(chunk),
+            false => chunk,
+        };
         parts.push(Part {
             bytes,
             lines,
@@ -1388,8 +1402,8 @@ mod tests {
   {"id": 3, "status": "paid", "shipped_at": null}
 ]"#;
 
-    /// The lines of each range of a shape, from 1, each range's label, and
-    /// the label under the last.
+    /// The lines of each range of a shape that an editor shows, from 1, each
+    /// such range's label, and the label under the last.
     type Lines = (Vec<(u32, u32)>, Vec<Option<String>>, Option<String>);
 
     /// The notes of a mark layer, each with its line from 1 and its kind, its
@@ -1457,19 +1471,22 @@ mod tests {
     }
 
     /// The [`Lines`] of `shape`, a shape of `doc`'s text.
+    ///
+    /// An editor drops a range that holds no byte of the text, and its label with it.
     fn shown_lines(doc: &Arc<Doc>, Shape { ranges, tail, .. }: Shape) -> Lines {
+        let len = doc.text().len();
         let label = |label: Option<&str>| label.map(str::to_owned);
-        (
-            ranges
-                .iter()
-                .map(|shown| lines_of(doc, &shown.range))
-                .collect(),
-            ranges
-                .iter()
-                .map(|shown| label(shown.label_above.as_deref()))
-                .collect(),
-            label(tail.as_deref()),
-        )
+        let (lines, labels) = ranges
+            .iter()
+            .filter(|shown| shown.range.start < shown.range.end.min(len))
+            .map(|shown| {
+                (
+                    lines_of(doc, &shown.range),
+                    label(shown.label_above.as_deref()),
+                )
+            })
+            .unzip();
+        (lines, labels, label(tail.as_deref()))
     }
 
     /// Whether the rows of `doc`'s `records` leave its text whole, and why.
@@ -2041,6 +2058,62 @@ mod tests {
         assert_eq!(
             lines(&doc, &rows, 200),
             (vec![(2, 4), (5, 5)], vec![None, None], None),
+        );
+    }
+
+    /// A YAML item or document with no value has no text. It shows on the line of its
+    /// dash or its `---` as any other record does, with the note and the sign of a
+    /// write.
+    #[test]
+    fn a_record_with_no_text_shows_on_its_line() {
+        let list = read_yaml("l:\n  -\n  - 2 # two\n  -\n  - k: 1\nz: 1\n");
+        let stream = read_yaml("---\n---\na: 1\n---\n# none\n---\nb: 2\n");
+
+        assert_eq!(
+            previewed_over(&list, "at l | set many:true {this = 6}", 200),
+            (
+                (
+                    vec![(2, 2), (3, 3), (4, 4), (5, 5)],
+                    vec![None; 4],
+                    hidden("1 hidden \u{b7} line 6 \u{b7} not matched"),
+                ),
+                vec![(11..12, "6".to_string()), (27..31, "6".to_string())],
+                vec![
+                    edit(2, "adds 6"),
+                    edit(3, "was 2"),
+                    edit(4, "adds 6"),
+                    edit(5, "was k: 1"),
+                ],
+                vec![2, 3, 4, 5],
+            ),
+        );
+        assert_eq!(
+            shaped(&stream, &[0, 2], 200),
+            (
+                vec![(1, 1), (4, 4)],
+                vec![
+                    None,
+                    hidden("2 hidden \u{b7} lines 2\u{2013}3 \u{b7} not matching"),
+                ],
+                hidden("3 hidden \u{b7} lines 5\u{2013}7 \u{b7} not matching"),
+            ),
+        );
+    }
+
+    /// The last item of a file can be a dash with nothing behind it, not even a
+    /// line break. It shows with the note and the sign of its write all the same.
+    #[test]
+    fn a_dash_that_ends_the_file_shows_and_takes_a_sign() {
+        let doc = read_yaml("- 1\n-");
+
+        assert_eq!(
+            previewed_over(&doc, "at this | set many:true {this = 6}", 200),
+            (
+                (vec![(1, 1), (2, 2)], vec![None, None], None),
+                vec![(2..3, "6".to_string())],
+                vec![edit(1, "was 1"), edit(2, "adds 6")],
+                vec![1, 2],
+            ),
         );
     }
 
