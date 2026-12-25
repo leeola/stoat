@@ -10,7 +10,7 @@ use stoat::{
     test_fixture::{action_handlers_terminal::args, fake_term_session, with_extended_windows},
     toggle::Toggle,
     window::{MAIN_WINDOW, MAIN_WINDOW_NAME},
-    workspace::{LayoutSlot, WorkspaceId, view_kind},
+    workspace::{LayoutSlot, Workspace, WorkspaceId, view_kind},
 };
 use stoat_action::SplitNewRight;
 
@@ -835,11 +835,11 @@ fn closing_a_tab_over_a_covered_shell_ends_the_shell() {
     );
 }
 
-/// A shell that exits beside another pane takes along the view it covers,
-/// whether that is a file, a table or an agent.
+/// A shell that exits beside another pane takes along a file, a table or an
+/// agent that has exited too. An agent that still runs lives on.
 #[test]
-fn an_exited_shell_takes_along_the_view_it_covers() {
-    let covers: [fn(&mut stoat::test_harness::TestHarness); 3] = [
+fn an_exited_shell_takes_along_any_covered_view_but_a_running_session() {
+    let covers: [fn(&mut stoat::test_harness::TestHarness); 4] = [
         |h| h.open_file(Path::new("/a.txt")),
         |h| {
             h.fake_fs().insert_file("/t.csv", "a,b\n1,2\n");
@@ -848,6 +848,13 @@ fn an_exited_shell_takes_along_the_view_it_covers() {
         |h| {
             h.stoat.set_agent_socket_dir("/state".into());
             stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::SpawnClaude);
+        },
+        |h| {
+            stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::SpawnClaude);
+            let View::Agent(agent) = focused_view(h) else {
+                panic!("the claude action shows an agent");
+            };
+            h.exit_shell(agent);
         },
     ];
     let held = |h: &stoat::test_harness::TestHarness| {
@@ -871,9 +878,184 @@ fn an_exited_shell_takes_along_the_view_it_covers() {
         [
             ((2, 0, 1), (1, 0, 0)),
             ((3, 1, 1), (1, 0, 0)),
+            ((1, 0, 2), (1, 0, 1)),
             ((1, 0, 2), (1, 0, 0)),
         ],
     );
+}
+
+/// A shell that exits gives its pane to the agent or the shell that waits behind
+/// it, as a quit does, wherever that pane stands. The session rests in normal
+/// mode there, where its keys reach the program. No other pane changes, and the
+/// focus stays.
+#[test]
+fn an_exited_shell_gives_its_pane_to_the_session_behind_it() {
+    type Step = fn(&mut stoat::test_harness::TestHarness);
+    let split: Step = |h| {
+        stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::SplitRight);
+    };
+    let places: [(&str, Step, Step); 6] = [
+        ("beside another pane", split, |_| {}),
+        ("without the focus", split, |h| {
+            stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::FocusLeft);
+        }),
+        (
+            "in a float",
+            |h| {
+                stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::SplitRight);
+                stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::FloatToggle);
+            },
+            |_| {},
+        ),
+        ("in a parked tab", split, |h| {
+            stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::NewTab);
+        }),
+        (
+            "in a parked window layout",
+            |h| {
+                let window = h.open_window("w2", 100, 30);
+                h.stoat.focus_window(window);
+                stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::SplitRight);
+            },
+            |h| h.stoat.focus_window(MAIN_WINDOW),
+        ),
+        ("in a background session", split, |h| {
+            let other = h.create_workspace();
+            stoat::action_handlers::workspace::switch_active_workspace(&mut h.stoat, other);
+        }),
+    ];
+    let state = |ws: &Workspace| {
+        let panes = ws.pane_trees().flat_map(|tree| {
+            tree.shown_panes().map(|(id, pane)| {
+                (
+                    tree.focus() == id,
+                    pane.view.clone(),
+                    pane.prev_view.clone(),
+                )
+            })
+        });
+        let sessions = ws.terms.iter().map(|(id, term)| (id, term.mode.clone()));
+        (panes.collect::<Vec<_>>(), sessions.collect::<Vec<_>>())
+    };
+
+    for session in [
+        &stoat_action::SpawnClaude as &dyn stoat_action::Action,
+        &stoat_action::Terminal,
+    ] {
+        for (place, fill, leave) in places {
+            let mut h = stoat::test_harness::TestHarness::default();
+            fill(&mut h);
+            stoat::action_handlers::dispatch(&mut h.stoat, session);
+            let waiting = focused_view(&h);
+            let (View::Agent(id) | View::Terminal(id)) = waiting else {
+                panic!("the action shows a session");
+            };
+            h.stoat.active_workspace_mut().terms[id].mode = "prefix".into();
+            let shell = h.open_shell();
+            let workspace = h.stoat.active_workspace;
+            leave(&mut h);
+
+            let (mut panes, _) = state(&h.stoat.workspaces[workspace]);
+            for (_, view, behind) in &mut panes {
+                if *view == View::Terminal(shell) {
+                    (*view, *behind) = (waiting.clone(), None);
+                }
+            }
+            h.stoat
+                .handle_pty_notification(PtyNotification::TermExited {
+                    workspace,
+                    term_id: shell,
+                });
+
+            assert_eq!(
+                state(&h.stoat.workspaces[workspace]),
+                (panes, vec![(id, "normal".to_owned())]),
+                "{} should come back {place}",
+                view_kind(&waiting),
+            );
+        }
+    }
+}
+
+/// An agent that shows in one pane does not come back in a second pane when the
+/// shell in front of it there exits. That pane closes, also in a parked tab.
+#[test]
+fn an_exited_shell_leaves_the_agent_behind_it_where_that_agent_shows() {
+    let after_the_exit = |leave: &[&dyn stoat_action::Action]| {
+        let mut h = stoat::test_harness::TestHarness::default();
+        stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::SplitRight);
+        stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::SpawnClaude);
+        let shell = h.open_shell();
+        stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::FocusLeft);
+        pick_from_the_pane_finder(&mut h, "agent");
+        for action in leave {
+            stoat::action_handlers::dispatch(&mut h.stoat, *action);
+        }
+
+        h.exit_shell(shell);
+
+        let ws = h.stoat.active_workspace();
+        ws.pane_trees()
+            .map(|tree| {
+                tree.shown_panes()
+                    .map(|(_, pane)| view_kind(&pane.view))
+                    .collect::<Vec<_>>()
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        [
+            after_the_exit(&[]),
+            after_the_exit(&[&stoat_action::NewTab])
+        ],
+        [vec![vec!["agent"]], vec![vec!["editor"], vec!["agent"]]],
+    );
+}
+
+/// The palette over a shell takes text on when that shell exits, whether the pane
+/// shows the file behind the shell, closes, or returns to an agent.
+#[test]
+fn the_palette_over_a_shell_that_exits_keeps_taking_text() {
+    let typed = |fill: &[&dyn stoat_action::Action]| {
+        let mut h = stoat::test_harness::TestHarness::default();
+        for action in fill {
+            stoat::action_handlers::dispatch(&mut h.stoat, *action);
+        }
+        let shell = h.open_shell();
+        stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::OpenCommandPalette);
+        h.type_text("ab");
+
+        h.exit_shell(shell);
+        h.type_text("cd");
+
+        let palette = h.stoat.command_palette.as_ref().expect("an open palette");
+        let input = palette.focused_input().expect("the palette's input");
+        input.text(h.stoat.active_workspace())
+    };
+    assert_eq!(
+        [
+            typed(&[]),
+            typed(&[&stoat_action::SplitRight]),
+            typed(&[&stoat_action::SplitRight, &stoat_action::SpawnClaude]),
+        ],
+        ["abcd"; 3],
+    );
+}
+
+/// A shell that exits with the focus hands it to the editor beside it in normal
+/// mode, so a key meant for the shell types nothing into the file.
+#[test]
+fn an_exited_shell_leaves_the_editor_beside_it_in_normal_mode() {
+    let mut h = stoat::test_harness::TestHarness::default();
+    stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::SplitRight);
+    let shell = h.open_shell();
+    stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::FocusLeft);
+    h.stoat.set_focused_mode("insert".into());
+    stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::FocusRight);
+
+    h.exit_shell(shell);
+
+    assert_eq!(h.stoat.focused_mode(), "normal");
 }
 
 /// A pane keeps one view behind its front. A hidden shell that comes back in

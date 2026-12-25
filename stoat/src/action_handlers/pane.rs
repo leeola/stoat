@@ -10,8 +10,9 @@ use crate::{
     },
     table::{self, TableSource},
     view_lifecycle::{
-        EditorDisposal, FullWindowScreen, dispose_covered, dispose_view, focused_screen,
-        restore_covered_session, scratch_editor_view, view_is_live,
+        EditorDisposal, FullWindowScreen, covered_session, dispose_covered, dispose_view,
+        focused_screen, restore_covered_session, return_to_session, scratch_editor_view,
+        view_is_live,
     },
     window::{MAIN_WINDOW, WindowId},
     workspace::Workspace,
@@ -514,8 +515,13 @@ fn show_first_unsaved(stoat: &mut Stoat, id: PaneId) {
     buffer_lifecycle::show_buffer_in_pane(stoat, workspace, id, buffer_id, buffer, executor);
 }
 
-/// Point a pane at its pre-terminal view, or a fresh scratch editor, after its
-/// terminal exits.
+/// Return pane `id` to the shell or the agent it covers after its terminal
+/// exited, or close it when it covers neither, and answer whether it still
+/// stands.
+///
+/// An exit leaves a pane as a quit does, and a closed pane takes with it the
+/// view that it covered. A list that closes over a terminal that exited beneath
+/// it leaves its pane this way too.
 ///
 /// The pane tree refuses to close the final split pane, so a terminal that
 /// exits there is repointed rather than removed. The view captured in
@@ -523,43 +529,55 @@ fn show_first_unsaved(stoat: &mut Stoat, id: PaneId) {
 /// it still resolves against live workspace state. A missing, `Label`, or
 /// dangling capture falls back to a fresh scratch buffer so the pane never
 /// strands on a dead view.
-pub(crate) fn restore_pane_after_term_exit(stoat: &mut Stoat, pane_id: PaneId) {
+pub(crate) fn retire_pane(stoat: &mut Stoat, id: PaneId) -> bool {
+    if restore_covered_session(stoat, id) {
+        return true;
+    }
+    if close_pane_by_id(stoat, id) {
+        return false;
+    }
+
     let prev = stoat
         .active_workspace_mut()
         .panes
-        .pane_mut(pane_id)
+        .pane_mut(id)
         .prev_view
         .take();
-    show_view_or_scratch(stoat, pane_id, prev);
+    show_view_or_scratch(stoat, id, prev);
+    true
 }
 
-/// Close pane `pane` of the parked tab `tab` after its terminal exited, or
-/// point it at its pre-terminal view when it is that tab's last pane.
+/// Return pane `pane` of the parked tab `tab` to the shell or the agent it
+/// covers after its terminal exited, or close it when it covers neither.
 ///
 /// A parked pane keeps its view while the shell dies, so without this it
-/// paints blank and swallows every key once its tab comes back. The rest
-/// follows [`close_pane_by_id`] and [`restore_pane_after_term_exit`]. A last
-/// pane shows its live `prev_view` or a fresh scratch editor, and a closed
-/// pane takes with it the view that it covered.
+/// paints blank and swallows every key once its tab comes back. This does for a
+/// pane there what [`retire_pane`] does for a seated one.
 pub(crate) fn retire_parked_pane(
     ws: &mut Workspace,
     executor: &Executor,
     tab: usize,
     pane: PaneId,
 ) {
+    let waiting = ws
+        .tabs
+        .get(tab)
+        .and_then(|slot| slot.parked.as_ref())
+        .and_then(|tree| covered_session(ws, tree.pane(pane)));
+
     // The tree leaves its slot, because the scratch fallback borrows the
     // workspace mutably.
     let Some(mut tree) = ws.tabs.get_mut(tab).and_then(|slot| slot.parked.take()) else {
         return;
     };
-    let covered = retire_in_tree(ws, executor, &mut tree, pane);
+    let covered = retire_in_tree(ws, executor, &mut tree, pane, waiting);
     ws.tabs[tab].parked = Some(tree);
     dispose_covered(ws, executor, covered);
 }
 
-/// Close pane `pane` of the parked layout of window `window` after its terminal
-/// exited, or point it at its pre-terminal view when it is that layout's last
-/// pane.
+/// Return pane `pane` of the parked layout of window `window` to the shell or
+/// the agent it covers after its terminal exited, or close it when it covers
+/// neither.
 ///
 /// Only the focused window's layout is seated, so a shell that ends in another
 /// window ends in a parked layout. This does for a pane there what
@@ -570,26 +588,41 @@ pub(crate) fn retire_window_layout_pane(
     window: &str,
     pane: PaneId,
 ) {
+    let waiting = ws
+        .window_layouts
+        .get(window)
+        .and_then(|tree| covered_session(ws, tree.pane(pane)));
+
     let Some(mut tree) = ws.window_layouts.remove(window) else {
         return;
     };
-    let covered = retire_in_tree(ws, executor, &mut tree, pane);
+    let covered = retire_in_tree(ws, executor, &mut tree, pane, waiting);
     ws.window_layouts.insert(window.to_owned(), tree);
     dispose_covered(ws, executor, covered);
 }
 
-/// Close `pane` of `tree`, a layout taken out of the workspace, or point it at
-/// its live pre-terminal view or a fresh scratch editor when it is the tree's
-/// last pane.
+/// Return `pane` of `tree`, a layout taken out of the workspace, to `waiting`,
+/// the session it covers, or close it when there is none.
 ///
-/// Returns the view a closed pane covered. The caller releases it with
-/// [`dispose_covered`] once the tree is back, since that reads every tree.
+/// The tree's last pane cannot close, so it shows its live pre-terminal view or
+/// a fresh scratch editor.
+///
+/// Returns the view a closed pane covered. The caller finds `waiting` with
+/// [`covered_session`] before it takes the tree out, and releases the returned
+/// view with [`dispose_covered`] once the tree is back, since both read every
+/// tree.
 fn retire_in_tree(
     ws: &mut Workspace,
     executor: &Executor,
     tree: &mut PaneTree,
     pane: PaneId,
+    waiting: Option<View>,
 ) -> Option<View> {
+    if let Some(session) = waiting {
+        return_to_session(tree.pane_mut(pane), &mut ws.terms, session);
+        return None;
+    }
+
     let covered = tree.pane_mut(pane).prev_view.take();
     if tree.close(pane) {
         return covered;

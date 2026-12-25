@@ -12,8 +12,10 @@ use crate::{
     editor_state::{EditorId, EditorState},
     pane::{FocusTarget, Pane, PaneId, View},
     table,
+    term_session::{TermId, TermSession},
     workspace::Workspace,
 };
+use slotmap::SlotMap;
 use stoat_scheduler::Executor;
 use stoat_text::BufferId;
 
@@ -86,45 +88,60 @@ pub fn release_screen_width(ws: &mut Workspace, id: PaneId) {
 /// view in front of it.
 ///
 /// Returns `false` and changes nothing when the pane covers no running session.
-/// The view in front is disposed as a pane close disposes it, and the pane's
-/// record of the session is cleared.
-///
-/// The pane's diff latch ends with the view in front, as it ends with a closed
-/// pane. A file that the session opens next shows plain.
+/// The session comes back as [`return_to_session`] describes, and the view in
+/// front is disposed as a pane close disposes it.
 ///
 /// A full-window screen in front gives back the width it took over the tab. A
 /// pane that the user widened over any other view stays wide.
-///
-/// When the pane has focus, the editor goes to normal mode, the mode a session
-/// that comes back rests in.
 pub fn restore_covered_session(stoat: &mut Stoat, id: PaneId) -> bool {
     let executor = stoat.executor.clone();
-    let focused = {
-        let ws = stoat.active_workspace_mut();
-        let Some(session) = covered_session(ws, id) else {
-            return false;
-        };
-        release_screen_width(ws, id);
-        let pane = ws.panes.pane_mut(id);
-        pane.prev_view = None;
-        pane.diff_mode = false;
-        let front = std::mem::replace(&mut pane.view, session);
-        dispose_view(ws, &executor, front, EditorDisposal::Remove);
-        matches!(ws.focus, FocusTarget::SplitPane) && ws.panes.focus() == id
+    let ws = stoat.active_workspace_mut();
+    let Some(session) = covered_session(ws, ws.panes.pane(id)) else {
+        return false;
     };
 
-    if focused {
-        stoat.transition_mode("normal".to_string());
-    }
+    release_screen_width(ws, id);
+    let front = return_to_session(ws.panes.pane_mut(id), &mut ws.terms, session);
+    dispose_view(ws, &executor, front, EditorDisposal::Remove);
     true
+}
+
+/// Show `session`, which [`covered_session`] found behind `pane`, in front
+/// there, and answer the view that it takes the place of.
+///
+/// The pane's record of the session is cleared. The pane's diff latch ends with
+/// the view in front, as it ends with a closed pane, so a file that the session
+/// opens next shows plain.
+///
+/// The session comes back in normal mode, where its keys reach the program,
+/// whatever chord it was left in. An open prompt keeps its mode, because the
+/// program in front can exit beneath one.
+pub fn return_to_session(
+    pane: &mut Pane,
+    terms: &mut SlotMap<TermId, TermSession>,
+    session: View,
+) -> View {
+    if let View::Terminal(id) | View::Agent(id) = session
+        && let Some(term) = terms.get_mut(id)
+    {
+        term.mode = "normal".to_string();
+    }
+
+    pane.prev_view = None;
+    pane.diff_mode = false;
+    std::mem::replace(&mut pane.view, session)
 }
 
 /// The shell or the agent that `pane` covers, ready to be shown again.
 ///
 /// `None` unless the pane keeps a session behind its front, the session's
 /// program runs, and no view in any tab, window, or dock already shows it.
-pub fn covered_session(ws: &Workspace, pane: PaneId) -> Option<View> {
-    let session = ws.panes.pane(pane).prev_view.as_ref()?;
+///
+/// The pane can belong to any tab or window. A layout that the caller took out
+/// of the workspace does not count among those views, so the caller asks before
+/// it takes one out.
+pub fn covered_session(ws: &Workspace, pane: &Pane) -> Option<View> {
+    let session = pane.prev_view.as_ref()?;
     let (View::Terminal(id) | View::Agent(id)) = *session else {
         return None;
     };

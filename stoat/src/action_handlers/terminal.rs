@@ -42,7 +42,7 @@ const TERM_COLS: u16 = 80;
 pub(super) fn open_terminal_pane(stoat: &mut Stoat) -> UpdateEffect {
     let covered = {
         let ws = stoat.active_workspace();
-        covered_session(ws, ws.panes.focus())
+        covered_session(ws, ws.panes.pane(ws.panes.focus()))
     };
     if let Some(shell @ View::Terminal(_)) = covered {
         show_in_focused_pane(stoat, shell);
@@ -105,7 +105,8 @@ fn cover_focused_pane(stoat: &mut Stoat, session: View) {
 /// conflict view in front hold work of their own, so each of them takes the
 /// place.
 fn gives_way_to_a_session(ws: &Workspace, pane: PaneId, session: &View) -> bool {
-    let another_waits = covered_session(ws, pane).is_some_and(|waiting| waiting != *session);
+    let another_waits =
+        covered_session(ws, ws.panes.pane(pane)).is_some_and(|waiting| waiting != *session);
     let holds_work = match ws.panes.pane(pane).view {
         View::Agent(id) | View::Terminal(id) => ws.term_runs(id),
         View::Run(_) => true,

@@ -32,7 +32,7 @@ use stoat::{
     test_harness::{TestHarness, editor, keys},
     view_lifecycle,
     window::MAIN_WINDOW_NAME,
-    workspace::Workspace,
+    workspace::{Workspace, view_kind},
 };
 use stoat_action::Action;
 use stoat_config::MinimapMode;
@@ -406,6 +406,44 @@ fn a_shell_over_the_changes_view_gives_it_back_when_it_exits() {
             term_id,
         });
     assert_eq!(h.stoat.current_view(), Some("diff_changes"));
+}
+
+/// A changes view over a shell that has exited closes onto the agent that waits
+/// behind that shell, and the pane stays.
+#[test]
+fn a_changes_view_over_an_exited_shell_closes_onto_the_agent_behind_it() {
+    let mut h = two_files();
+    dispatch(&mut h.stoat, &stoat_action::SplitRight);
+    dispatch(&mut h.stoat, &stoat_action::SpawnClaude);
+    let shell = h.open_shell();
+    h.cover_with_diff_changes(false);
+    h.settle();
+    h.exit_shell(shell);
+
+    dispatch(&mut h.stoat, &stoat_action::CloseDiffChanges);
+
+    let panes = &h.stoat.active_workspace().panes;
+    let shown = view_kind(&panes.pane(panes.focus()).view);
+    assert_eq!((panes.split_pane_ids().len(), shown), (2, "agent"));
+}
+
+/// A changes view over a shell that has exited lands the only pane on the file
+/// under the cursor, as it does over a file.
+#[test]
+fn a_changes_view_over_an_exited_shell_lands_a_lone_pane_on_the_cursors_file() {
+    let mut h = two_files();
+    let shell = h.open_shell();
+    h.cover_with_diff_changes(false);
+    h.settle();
+    h.exit_shell(shell);
+    h.type_keys("j j");
+
+    dispatch(&mut h.stoat, &stoat_action::CloseDiffChanges);
+
+    assert_eq!(
+        (h.stoat.current_view(), focused_path(&h)),
+        (Some("file"), Some(PathBuf::from("/repo/b.txt"))),
+    );
 }
 
 /// `j` past an excerpt's last row goes on to the next file's first row, and

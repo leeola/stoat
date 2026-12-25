@@ -26,6 +26,7 @@ use crate::{
     theme::scope,
     theme_colors::style_rgb,
     user_command::{CommandSet, run::PlannedStep},
+    view_lifecycle::covered_session,
     workspace::{Workspace, WorkspaceId},
 };
 use std::{
@@ -702,6 +703,9 @@ fn open_tab_on(stoat: &mut Stoat, view: View) {
 /// another tab. The tab exists for that program, and its last pane turns
 /// into a scratch buffer otherwise. The workspace goes back to the tab it
 /// left, as [`super::tab::close_tab_at`] moves it.
+///
+/// The tab stays for a shell or an agent that waits behind the program, as
+/// [`covered_session`] finds it, because the close would end that session.
 pub(crate) fn retire_handoff(stoat: &mut Stoat, term: TermId) -> bool {
     let ws = stoat.active_workspace();
     let handed_off = ws
@@ -711,9 +715,9 @@ pub(crate) fn retire_handoff(stoat: &mut Stoat, term: TermId) -> bool {
     let Some(ViewLocation::Pane { tab, pane }) = ws.term_location(term) else {
         return false;
     };
-    let alone = ws
-        .tab_tree(tab)
-        .is_some_and(|tree| tree.shown_pane_ids() == [pane]);
+    let alone = ws.tab_tree(tab).is_some_and(|tree| {
+        tree.shown_pane_ids() == [pane] && covered_session(ws, tree.pane(pane)).is_none()
+    });
     if !(handed_off && alone && ws.tabs.len() > 1) {
         return false;
     }

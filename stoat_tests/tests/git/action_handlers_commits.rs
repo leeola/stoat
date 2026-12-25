@@ -5,6 +5,7 @@ use stoat::{
     commit_picker,
     pane::{Axis, View},
     run::pty::PtyNotification,
+    workspace::view_kind,
 };
 
 /// A reload measures the list's ages from the moment it reloads, as an
@@ -828,6 +829,25 @@ fn a_shell_over_the_list_gives_the_list_back_when_it_exits() {
         Some("commits"),
         "the list comes back when the shell over it exits"
     );
+}
+
+/// A list over a shell that has exited closes onto the agent that waits behind
+/// that shell, and the pane stays.
+#[test]
+fn a_list_over_an_exited_shell_closes_onto_the_agent_behind_it() {
+    let mut h = stoat::test_harness::TestHarness::default();
+    seed_two_commits_on_main(&mut h);
+    stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::SplitRight);
+    stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::SpawnClaude);
+    let shell = h.open_shell();
+    h.open_commits("/repo");
+    h.exit_shell(shell);
+
+    stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::CloseCommits);
+
+    let panes = &h.stoat.active_workspace().panes;
+    let shown = view_kind(&panes.pane(panes.focus()).view);
+    assert_eq!((panes.split_pane_ids().len(), shown), (2, "agent"));
 }
 
 /// A list waits behind the file or the Run view that opens over it, also when

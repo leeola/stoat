@@ -6919,26 +6919,29 @@ fn a_parked_terminal_pane_retires_when_its_shell_exits() {
     );
 }
 
-/// A pane that closes takes with it the shell it covered, as a close in the
+/// A pane that closes takes with it the file it covered, as a close in the
 /// active tab does.
 #[test]
 fn a_parked_terminal_pane_beside_another_closes_when_its_shell_exits() {
     let mut h = stoat::test_harness::TestHarness::default();
+    let executor = h.stoat.executor.clone();
     let ws = h.stoat.active_workspace_mut();
     let editor_pane = ws.panes.focus();
     let term_pane = ws.panes.split(stoat::pane::Axis::Vertical);
-    let covered = insert_term_session(ws);
-    ws.panes.pane_mut(term_pane).prev_view = Some(View::Terminal(covered));
+    let View::Editor(covered) = view_lifecycle::scratch_editor_view(ws, executor) else {
+        panic!("a scratch view should be an editor");
+    };
+    ws.panes.pane_mut(term_pane).prev_view = Some(View::Editor(covered));
     exit_behind_a_new_tab(&mut h, View::Terminal);
 
     let ws = h.stoat.active_workspace();
     assert_eq!(
         (
             ws.tabs[0].parked.as_ref().map(PaneTree::split_pane_ids),
-            ws.terms.contains_key(covered),
+            ws.editors.contains_key(covered),
         ),
         (Some(vec![editor_pane]), false),
-        "the terminal pane closed in the parked tab, and the shell it covered went too",
+        "the terminal pane closed in the parked tab, and the file it covered went too",
     );
 }
 

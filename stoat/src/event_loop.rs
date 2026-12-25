@@ -3648,12 +3648,16 @@ fn handle_session_notification(
                 return UpdateEffect::None;
             }
 
-            // Keys reach a terminal only when a split pane holds focus
-            // (see `term_input_target`), so a focused dock must not
-            // trigger the reset. Recorded before the loop closes
-            // or restores the pane, which reassigns focus.
-            let exited_held_focus =
-                matches!(ws.focus, FocusTarget::SplitPane) && pane_ids.contains(&ws.panes.focus());
+            // Keys reach a terminal only when a split pane holds focus and no
+            // prompt is open over it (see `term_input_target`), so neither a
+            // focused dock nor a prompt's input takes the reset. Recorded
+            // before the loop closes or restores the pane, which reassigns
+            // focus.
+            let editor_takes_keys = stoat.focused_editor_ids().is_some();
+            let ws = stoat.active_workspace_mut();
+            let exited_held_focus = !editor_takes_keys
+                && matches!(ws.focus, FocusTarget::SplitPane)
+                && pane_ids.contains(&ws.panes.focus());
 
             ws.terms.remove(term_id);
             for dock_id in dock_ids {
@@ -3669,9 +3673,7 @@ fn handle_session_notification(
             }
 
             for pane_id in pane_ids {
-                if !action_handlers::close_pane_by_id(stoat, pane_id) {
-                    action_handlers::restore_pane_after_term_exit(stoat, pane_id);
-                }
+                action_handlers::retire_pane(stoat, pane_id);
             }
 
             if !on_screen {

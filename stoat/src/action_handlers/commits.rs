@@ -170,9 +170,9 @@ fn spawn_commit_list(
 
 /// Close the list the focused pane shows and put back the view it covered.
 ///
-/// A covered view that is gone, such as a shell that exited, closes the pane
-/// instead. The pane tree keeps its last pane, so a last pane shows what that
-/// shell covered, or a fresh scratch editor.
+/// When that view is gone, such as a shell that exited, the pane returns to the
+/// shell or the agent behind it, or closes. The pane tree keeps its last pane,
+/// so a last pane shows what that shell covered, or a fresh scratch editor.
 pub(super) fn close_commits(stoat: &mut Stoat) -> UpdateEffect {
     let ws = stoat.active_workspace_mut();
     let Some(id) = ws.focused_commits_id() else {
@@ -186,8 +186,8 @@ pub(super) fn close_commits(stoat: &mut Stoat) -> UpdateEffect {
 
     if view_lifecycle::view_is_live(ws, covered.as_ref()) {
         super::pane::show_view_or_scratch(stoat, focus, covered);
-    } else if !super::pane::close_pane_by_id(stoat, focus) {
-        super::pane::restore_pane_after_term_exit(stoat, focus);
+    } else {
+        super::pane::retire_pane(stoat, focus);
     }
     stoat.set_focused_mode("normal".to_string());
     UpdateEffect::Redraw

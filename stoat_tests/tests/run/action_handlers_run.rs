@@ -31,7 +31,7 @@ use stoat::{
     theme::scope,
     theme_colors::style_rgb,
     window::MAIN_WINDOW_NAME,
-    workspace::Workspace,
+    workspace::{Workspace, view_kind},
 };
 use stoatty_protocol::{command, command::Command};
 
@@ -577,6 +577,41 @@ fn a_handoff_tab_with_a_second_pane_stays() {
         .map(|(_, pane)| matches!(pane.view, View::Editor(_)))
         .collect();
     assert_eq!((ws.tabs.len(), ws.active_tab, editors), (2, 1, vec![true]));
+}
+
+/// A handoff tab whose program ends in front of an agent stays, whether or not
+/// it is on show, and its pane shows the agent. A file there goes with the tab.
+#[test]
+fn a_handoff_tab_stays_for_the_agent_behind_its_program() {
+    let after_the_end = |steps: &[&dyn stoat_action::Action]| {
+        let mut h = TestHarness::default();
+        let (_, program) = handed_off(&mut h);
+        h.open_file(Path::new("/a.txt"));
+        for step in steps {
+            stoat::action_handlers::dispatch(&mut h.stoat, *step);
+        }
+
+        end_term(&mut h, program);
+
+        let ws = h.stoat.active_workspace();
+        let shown = ws
+            .tab_tree(1)
+            .map(|tree| view_kind(&tree.pane(tree.focus()).view));
+        (ws.active_tab, shown, ws.terms.len())
+    };
+    let (agent, program, leave) = (
+        &stoat_action::SpawnClaude,
+        &stoat_action::Terminal,
+        &stoat_action::ToggleTab,
+    );
+    assert_eq!(
+        [
+            after_the_end(&[agent, program]),
+            after_the_end(&[agent, program, leave]),
+            after_the_end(&[program]),
+        ],
+        [(1, Some("agent"), 1), (0, Some("agent"), 1), (0, None, 0)],
+    );
 }
 
 /// `Ctrl-r` on a Stub whose tab closed runs its line in its block again,
