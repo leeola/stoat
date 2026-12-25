@@ -7,7 +7,7 @@ use crate::{
     term_screen::TermScreen,
     term_session::{TermId, TermSession},
     view_lifecycle::{
-        FullWindowScreen, covered_session, dispose_covered, full_window_screen,
+        FullWindowScreen, covered_session, dispose_covered, full_window_screen, release_list_width,
         release_screen_width,
     },
     workspace::Workspace,
@@ -71,7 +71,7 @@ fn show_in_focused_pane(stoat: &mut Stoat, session: View) {
 ///
 /// A full-window screen gives back the width it took over the tab. A commits
 /// list that waits behind the session keeps it, because the commits command
-/// returns to the list.
+/// returns to the list, and a list that goes gives it back.
 ///
 /// A pane keeps one view behind its front. The one that waited there before has
 /// no way back, so it goes as [`dispose_covered`] releases it. A session can
@@ -82,7 +82,7 @@ fn cover_focused_pane(stoat: &mut Stoat, session: View) {
     let ws = stoat.active_workspace_mut();
     let focused = ws.panes.focus();
     let front_goes = gives_way_to_a_session(ws, focused, &session);
-    if front_goes || !matches!(ws.panes.pane(focused).view, View::Commits(_)) {
+    if !matches!(ws.panes.pane(focused).view, View::Commits(_)) {
         release_screen_width(ws, focused);
     }
 
@@ -94,6 +94,7 @@ fn cover_focused_pane(stoat: &mut Stoat, session: View) {
     } else {
         pane.prev_view.replace(front)
     };
+    release_list_width(ws, focused, displaced.as_ref());
     dispose_covered(ws, &executor, displaced);
 }
 

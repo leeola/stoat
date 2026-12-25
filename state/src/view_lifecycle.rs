@@ -84,6 +84,22 @@ pub fn release_screen_width(ws: &mut Workspace, id: PaneId) {
     }
 }
 
+/// Give back the width that a commits list took over the tab, once the list
+/// loses its place in pane `id`.
+///
+/// `displaced` is the view that another one took the place of there. Any view
+/// but a commits list leaves the width alone.
+///
+/// A view that opens in front of a list keeps that width, because the commits
+/// command returns to the list. Nothing tells it from a width that the user
+/// set, so a pane that the user widened in front of a waiting list takes its
+/// own width too.
+pub fn release_list_width(ws: &mut Workspace, id: PaneId, displaced: Option<&View>) {
+    if matches!(displaced, Some(View::Commits(_))) && ws.panes.widened() == Some(id) {
+        ws.panes.unwiden();
+    }
+}
+
 /// Put the shell or the agent that `id` covers back on screen in place of the
 /// view in front of it.
 ///

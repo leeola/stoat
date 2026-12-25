@@ -640,8 +640,11 @@ fn a_close_that_returns_a_pane_to_its_shell_keeps_another_panes_widen() {
 
 /// A view that takes a full-window screen's place takes the pane's own width, a
 /// shell that comes back from behind the screen included. It stays wide over a
-/// commits list that waits behind it, and in a pane that the user widened. A
-/// shell over a diff from the list keeps the diff behind it, so the list goes.
+/// commits list that waits behind it, and in a pane that the user widened.
+///
+/// A pane keeps one view behind its front. A shell that opens over another view
+/// keeps that view there, so a list that waited there goes, and the width goes
+/// with it.
 #[test]
 fn a_view_that_replaces_a_full_window_screen_takes_the_panes_own_width() {
     let wide_after = |shell: bool, file: &str, steps: &[&dyn stoat_action::Action]| {
@@ -694,6 +697,8 @@ fn a_view_that_replaces_a_full_window_screen_takes_the_panes_own_width() {
             wide_after(false, "a.rs", &[&commits, &shell]),
             wide_after(false, "a.rs", &[&commits, &file, &diff, &run]),
             wide_after(false, "a.rs", &[&commits, &file, &diff, &shell]),
+            wide_after(false, "a.rs", &[&commits, &file, &shell]),
+            wide_after(false, "a.rs", &[&commits, &shell, &shell]),
             wide_after(
                 false,
                 "a.rs",
@@ -733,12 +738,42 @@ fn a_view_that_replaces_a_full_window_screen_takes_the_panes_own_width() {
             (None, true),
             (None, true),
             (None, false),
+            (None, false),
+            (None, false),
             (Some("file"), false),
             (None, false),
             (None, true),
             (None, true),
             (Some("file"), true),
         ]
+    );
+}
+
+/// A file that a shell opens takes the place of the view that the shell covers.
+/// A commits list there goes, and the width goes with it. A folder opens
+/// nothing, so the list keeps both.
+#[test]
+fn a_file_from_a_shell_over_a_list_takes_the_panes_own_width() {
+    let after_open = |path: &str| {
+        let mut h = stoat::test_harness::TestHarness::default();
+        h.stage_review_scenario("/repo", &[("a.rs", "a\n", "b\n")]);
+        h.fake_fs().insert_file("/repo/d/x.rs", "");
+        stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::OpenCommits);
+        let shell = h.open_shell();
+
+        h.open_from_shell(shell, Path::new(path));
+
+        let ws = h.stoat.active_workspace();
+        (
+            h.stoat.current_view(),
+            ws.commit_lists.len(),
+            ws.panes.widened().is_some(),
+        )
+    };
+
+    assert_eq!(
+        [after_open("/repo/a.rs"), after_open("/repo/d")],
+        [(Some("file"), 0, false), (None, 1, true)],
     );
 }
 

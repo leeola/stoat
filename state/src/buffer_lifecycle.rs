@@ -26,7 +26,7 @@ use crate::{
     table::{self, SourceFormat, catalog, relation},
     term_session::TermId,
     view_lifecycle::{
-        EditorDisposal, dispose_covered, dispose_view, release_screen_width,
+        EditorDisposal, dispose_covered, dispose_view, release_list_width, release_screen_width,
         restore_covered_session,
     },
     workspace::{BridgeWaiter, Workspace, WorkspaceId, diff::DiffLanding},
@@ -139,9 +139,11 @@ pub fn open_file_in_pane(
 /// asks for, which opens in front of that shell.
 ///
 /// The shell waits behind the file. A pane keeps one view there, so the view
-/// that the shell covered goes, as [`dispose_covered`] releases one. A path
-/// that opens nothing, such as a directory, leaves the pane as it was. A large
-/// file counts as opened while its read runs on the pool.
+/// that the shell covered goes, as [`dispose_covered`] releases one. A commits
+/// list that goes gives back the width it took over the tab.
+///
+/// A path that opens nothing, such as a directory, leaves the pane as it was. A
+/// large file counts as opened while its read runs on the pool.
 pub fn open_file_over_shell(
     stoat: &mut Stoat,
     target: PaneId,
@@ -166,6 +168,7 @@ pub fn open_file_over_shell(
         return opened;
     }
 
+    release_list_width(ws, target, covered.as_ref());
     dispose_covered(ws, &executor, covered);
     opened
 }
@@ -1140,10 +1143,7 @@ fn keep_session(ws: &mut Workspace, target: PaneId, front: View) -> Option<View>
     }
 
     let displaced = ws.panes.pane_mut(target).prev_view.replace(front);
-    // A pane stays as wide as the tab for the list that waits behind its front.
-    if matches!(displaced, Some(View::Commits(_))) && ws.panes.widened() == Some(target) {
-        ws.panes.unwiden();
-    }
+    release_list_width(ws, target, displaced.as_ref());
     displaced
 }
 
