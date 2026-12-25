@@ -175,8 +175,8 @@ pub struct WorkspaceStateV1 {
     /// no entry. Empty on files that predate the field.
     #[serde(default)]
     pub windows: BTreeMap<String, PaneTree>,
-    /// Selection endpoints owed a re-take against a compacted buffer's seed,
-    /// resolved but not yet re-anchored.
+    /// Anchors owed a re-take against a compacted buffer's seed, resolved but
+    /// not yet re-anchored.
     ///
     /// Never on the wire, because a state read back from disk already holds the
     /// anchors its own seed produced. Every path that reads a state resolves
@@ -310,8 +310,8 @@ fn list_ron_files_by_mtime_desc(dir: &Path, fs: &dyn FsHost) -> io::Result<Vec<P
 }
 
 impl WorkspaceStateV1 {
-    /// Re-take every pending selection endpoint against the seed its buffer
-    /// restores from, and clear the list.
+    /// Re-take every pending anchor against the seed its buffer restores from,
+    /// and clear the list.
     ///
     /// The expensive half of a compacted reanchor. One buffer is built per
     /// pending buffer, so a save pays it on the blocking pool rather than on
@@ -357,7 +357,7 @@ impl WorkspaceStateV1 {
                     else {
                         continue;
                     };
-                    editor.selections.reanchor(remap);
+                    editor.reanchor(remap);
                 },
                 ReanchorTarget::Jump { tree, pane, entry } => {
                     let tree = match tree {
@@ -954,13 +954,13 @@ pub fn write_state_gated(
     gate.write_in_order(seq, || write_state(state, meta, path, fs))
 }
 
-/// The selection endpoints of one editor or one jump, resolved against the
-/// live buffer and waiting to be re-taken against the seed that will replace
-/// it.
+/// The anchors of one editor or one jump, resolved against the live buffer and
+/// waiting to be re-taken against the seed that will replace it.
 ///
-/// The offsets run start then end of each selection, in selection order. That
-/// is the order [`SelectionsCollection::anchors`] yields an editor's and the
-/// order both [`SelectionsCollection::reanchor`] and
+/// The offsets run start then end of each selection, in selection order, and
+/// the block of an editor's waiting landing comes last. That is the order
+/// [`EditorStateSnapshot::anchors`] yields an editor's and the order both
+/// [`EditorStateSnapshot::reanchor`] and
 /// [`JumpList::reanchor_entry`](crate::jumplist::JumpList::reanchor_entry)
 /// consume them, so the two halves pair up positionally.
 #[derive(Debug)]
@@ -984,7 +984,7 @@ enum SavedTree {
 /// What a [`PendingReanchor`]'s endpoints are re-taken into.
 #[derive(Debug)]
 enum ReanchorTarget {
-    /// An editor's selection set.
+    /// An editor's selection set and its waiting landing.
     Editor(EditorId),
     /// One entry of a pane's jumplist, in the tree `tree` addresses.
     Jump {
@@ -994,7 +994,7 @@ enum ReanchorTarget {
     },
 }
 
-/// Resolve the selections of every editor showing a buffer whose history is
+/// Resolve the anchors of every editor showing a buffer whose history is
 /// persisting compacted, and of every jump into such a buffer from any pane of
 /// any tab or window layout in `trees`.
 ///
@@ -1029,7 +1029,6 @@ fn pending_reanchors(
                 target: ReanchorTarget::Editor(*id),
                 buffer: entry.id,
                 endpoints: editor
-                    .selections
                     .anchors()
                     .map(|anchor| (live.resolve_anchor(anchor), anchor.bias))
                     .collect(),
@@ -1174,8 +1173,9 @@ pub(crate) fn restore_parts(mut state: WorkspaceStateV1) -> (BufferRegistry, Wor
 /// Put `editor` on one block cursor at the start of its saved scroll row, for a
 /// buffer whose file changed while stoat was closed.
 ///
-/// The saved selections name offsets in the text the file held before, so none
-/// of them still means anything. The row clamps to the buffer's last row.
+/// The saved selections and the block of a waiting landing stand at offsets in
+/// the text the file held before, so none of them still means anything. The row
+/// clamps to the buffer's last row.
 fn reset_drifted_editor(editor: &mut EditorState) {
     let snapshot = editor.display_map.buffer_snapshot();
     let rope = snapshot.rope();
@@ -1183,6 +1183,7 @@ fn reset_drifted_editor(editor: &mut EditorState) {
     let offset = rope.point_to_offset(Point::new(editor.scroll_row, 0));
     editor.selections.set_block_cursor(offset, &snapshot);
     editor.move_source_cursor = None;
+    editor.pending_landing = None;
 }
 
 fn remap_editor_views_in_panes(panes: &mut PaneTree, remap: &HashMap<EditorId, EditorId>) {
@@ -1251,6 +1252,7 @@ fn stale_replacement(view: &View) -> Option<View> {
 mod tests {
     use super::*;
     use crate::{
+        editor_view,
         host::FakeFs,
         jumplist::{JumpEntry, JumpList, JumpView},
         multi_buffer::MultiBuffer,
@@ -1797,6 +1799,57 @@ mod tests {
         }
     }
 
+    /// A jump can open its file behind a full-window screen, and the session can
+    /// end before a paint shows the file.
+    ///
+    /// Text typed above the lines makes the save write the history compacted.
+    /// Nothing says where the lines went in a file that was rewritten while
+    /// stoat was closed.
+    #[test]
+    fn a_jump_that_no_paint_has_shown_lands_after_a_restore() {
+        let text: String = (0..200).map(|row| format!("line {row:03}\n")).collect();
+        let landed = |typed: usize, rewritten: bool| {
+            let (fake, exec) = (FakeFs::new(), executor());
+            let mut ws = new_laid_out_workspace(PathBuf::from("/by-reference"), &exec);
+            let id = open_on_disk(&mut ws, &fake, &text, &exec);
+            {
+                let buffer = ws.buffers.get(id).expect("the file is open");
+                let mut guard = buffer.write().expect("buffer poisoned");
+                for _ in 0..typed {
+                    guard.edit(0..0, "x");
+                }
+            }
+            let lines = typed + 900..typed + 953;
+            let editor = editor_over(&mut ws, id);
+            let buffer = editor.display_map.buffer_snapshot();
+            editor.selections.set_block_cursor(lines.start, &buffer);
+            editor_view::frame_jump_on_block(editor, lines, 3, false);
+
+            ws.save_state(&notes_state_path(), &fake)
+                .expect("the state saves");
+            if rewritten {
+                fake.insert_file(notes_path(), text.repeat(2));
+            }
+            let (mut fresh, _) = restore_by_reference(&fake, &exec, &notes_state_path());
+
+            let editor = editor_over(&mut fresh, id);
+            let waits = editor.pending_landing.is_some();
+            editor.viewport_rows = Some(9);
+            editor_view::apply_held_screen_row(editor);
+            (waits, editor.scroll_row)
+        };
+
+        assert_eq!(
+            [
+                landed(0, false),
+                landed(crate::buffer::OPS_COMPACT_THRESHOLD, false),
+                landed(0, true),
+            ],
+            [(true, 97), (true, 97), (false, 0)],
+            "rows 100 to 105 under a margin of three rows, but not in the rewritten file",
+        );
+    }
+
     #[test]
     fn a_missing_file_restores_as_an_empty_buffer_at_its_path() {
         let (fake, exec, path) = (FakeFs::new(), executor(), notes_path());
@@ -2086,6 +2139,14 @@ mod tests {
             .modified;
         ws.buffers.set_disk_mtime(id, mtime);
         id
+    }
+
+    /// The editor of `ws` that holds buffer `id`.
+    fn editor_over(ws: &mut Workspace, id: BufferId) -> &mut EditorState {
+        ws.editors
+            .values_mut()
+            .find(|editor| editor.buffer_id == id)
+            .expect("an editor holds the buffer")
     }
 
     /// The body that a save of `ws` writes to [`notes_state_path`].

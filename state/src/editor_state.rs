@@ -61,7 +61,7 @@ pub struct ViewHold {
 ///
 /// One field carries every landing, so a later center can never inherit the
 /// row or the block of an earlier landing.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum PendingLanding {
     /// Land as [`land_jump`](crate::editor_view::land_jump) does, centering a
     /// cursor outside the `scrolloff` band.
@@ -243,7 +243,10 @@ pub struct EditorState {
     ///
     /// A jump into an editor with no painted view sets it, so the landing is
     /// measured against the rows the editor paints rather than a default
-    /// height. Transient, not persisted.
+    /// height.
+    ///
+    /// A session saves it, because the session can end while the editor still
+    /// waits behind another view. The scroll row says nothing of the jump then.
     pub pending_landing: Option<PendingLanding>,
     /// The text a reload keeps on a row of the text area until the reader
     /// next acts. Transient, not persisted.
@@ -581,8 +584,8 @@ pub struct EditorState {
 
 /// Snapshot of an [`EditorState`] suitable for workspace save/load.
 ///
-/// Anchors in `selections` survive restore because [`crate::buffer::TextBuffer`]
-/// replays its op log on load, reassigning the same sequential timestamps.
+/// Its anchors survive restore because [`crate::buffer::TextBuffer`] replays
+/// its op log on load, reassigning the same sequential timestamps.
 /// `display_map` is omitted, because it rebuilds from the restored buffer.
 #[derive(Debug, Serialize, Deserialize)]
 pub struct EditorStateSnapshot {
@@ -590,6 +593,33 @@ pub struct EditorStateSnapshot {
     pub(crate) scroll_row: u32,
     pub(crate) selections: SelectionsCollection,
     pub(crate) move_source_cursor: Option<(u32, usize)>,
+    /// The landing of a jump that no paint had shown when the session was
+    /// saved. `None` on files that predate the field.
+    #[serde(default)]
+    pub(crate) pending_landing: Option<PendingLanding>,
+}
+
+impl EditorStateSnapshot {
+    /// Every anchor into the buffer's text, in the order [`Self::reanchor`]
+    /// visits them.
+    pub(crate) fn anchors(&self) -> impl Iterator<Item = &Anchor> {
+        let block = match &self.pending_landing {
+            Some(PendingLanding::Block { start, end, .. }) => Some([start, end]),
+            _ => None,
+        };
+        self.selections.anchors().chain(block.into_iter().flatten())
+    }
+
+    /// Rewrite every anchor into the buffer's text through `remap`, for the
+    /// reason that [`SelectionsCollection::reanchor`] rewrites a selection's.
+    pub(crate) fn reanchor(&mut self, mut remap: impl FnMut(&Anchor) -> Anchor) {
+        self.selections.reanchor(&mut remap);
+
+        if let Some(PendingLanding::Block { start, end, .. }) = &mut self.pending_landing {
+            *start = remap(start);
+            *end = remap(end);
+        }
+    }
 }
 
 impl EditorState {
@@ -837,6 +867,7 @@ impl EditorState {
             scroll_row: self.scroll_row,
             selections: self.selections.clone(),
             move_source_cursor: self.move_source_cursor,
+            pending_landing: self.pending_landing,
         }
     }
 
@@ -850,6 +881,7 @@ impl EditorState {
         state.scroll_row = snap.scroll_row;
         state.selections = snap.selections;
         state.move_source_cursor = snap.move_source_cursor;
+        state.pending_landing = snap.pending_landing;
         state
     }
 }
