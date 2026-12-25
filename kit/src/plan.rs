@@ -141,6 +141,29 @@ impl Plan {
         self.regrouping().is_none()
     }
 
+    /// The last `group`, `distinct`, `aggregate`, or `join` among the plan's
+    /// steps, after which its rows stand for many records.
+    ///
+    /// A `join` with `one:true` does not count, since its rows keep the origin
+    /// of their left record. Neither does a step of a query nested as the plan's
+    /// source, since no step of the plan's own text drills back into that query.
+    pub fn regrouped(&self) -> Option<Regrouped> {
+        self.steps
+            .iter()
+            .enumerate()
+            .rev()
+            .find_map(|(step, PlanStep { op, .. })| {
+                let keyword = match op {
+                    Op::Distinct(_) => "distinct",
+                    Op::Group { .. } => "group",
+                    Op::Aggregate(_) => "aggregate",
+                    Op::Join { one: false, .. } => "join",
+                    _ => return None,
+                };
+                Some(Regrouped { step, keyword })
+            })
+    }
+
     /// The relation the plan's rows come from, through any query nested as
     /// its source.
     pub fn relation(&self) -> &Arc<dyn Relation> {
@@ -199,6 +222,19 @@ impl RowOrder {
             RowOrder::Defined | RowOrder::Undefined => self,
         }
     }
+}
+
+/// A step of a plan that makes each of its rows out of many records.
+///
+/// `step` counts the plan's steps from 0 with the `from` left out, as
+/// [`drill::back`] and [`Summary::step_counts`] count them.
+///
+/// [`drill::back`]: crate::drill::back
+/// [`Summary::step_counts`]: run::Summary::step_counts
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Regrouped {
+    pub step: usize,
+    pub keyword: &'static str,
 }
 
 /// One step of a plan, with the span of the step it came from, which marks
@@ -5234,6 +5270,43 @@ mod tests {
             ]
             .map(keeps),
             [true, true, true, false, false, false, false, false, false],
+        );
+    }
+
+    /// The last step that merges records is found by its place among the plan's
+    /// own steps. A `join` with `one:true` merges none, and a step of a nested
+    /// source has no place among them.
+    #[test]
+    fn regrouped_finds_the_last_step_that_merges_records() {
+        let regrouped = |text: &str| {
+            planned(text, &shelf())
+                .expect("the text plans")
+                .regrouped()
+                .map(|found| (found.step, found.keyword))
+        };
+
+        assert_eq!(
+            [
+                "filter qty > 1",
+                "filter qty > 1\ngroup {qty} (take 1)\nsort {qty}",
+                "group {qty} (take 1)\naggregate {n = count this}",
+                "distinct",
+                "join r = sales (==qty)",
+                "join one:true r = sales (==qty)",
+                "group {qty} (take 1)\njoin one:true r = sales (==qty)",
+                "from (from sales | aggregate {n = count this})\ntake 1",
+            ]
+            .map(regrouped),
+            [
+                None,
+                Some((1, "group")),
+                Some((1, "aggregate")),
+                Some((0, "distinct")),
+                Some((0, "join")),
+                None,
+                Some((0, "group")),
+                None,
+            ],
         );
     }
 }
