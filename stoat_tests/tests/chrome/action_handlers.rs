@@ -25,12 +25,12 @@ use stoat::{
     workspace::{Workspace, view_kind},
 };
 use stoat_action::{
-    Action, CloseOtherPanes, ClosePane, DetachPane, FloatToggle, FocusLeft, FocusPane, FocusRight,
-    ForceQuit, ForceQuitAll, JumpBackward, MoveDown, MovePaneLeft, MovePaneNext, MovePaneRight,
-    NewTab, OpenFile, OpenFileFinderHSplit, OpenFileFinderVSplit, OpenSearchInput, PageUp, PrevTab,
-    Quit, QuitAll, ReattachPane, RecordMacro, RenameWorkspace, ReplayMacro, SaveSelection,
-    SendPaneNextWindow, SendPanePrevWindow, SetTheme, SpawnClaude, SplitNewRight, SplitRight,
-    TogglePaneGlobal, TogglePaneWiden,
+    Action, CloseOtherPanes, ClosePane, DetachPane, DiffFiles, FloatToggle, FocusLeft, FocusPane,
+    FocusRight, ForceQuit, ForceQuitAll, JumpBackward, MoveDown, MovePaneLeft, MovePaneNext,
+    MovePaneRight, NewTab, OpenFile, OpenFileFinderHSplit, OpenFileFinderVSplit, OpenSearchInput,
+    PageUp, PrevTab, Quit, QuitAll, ReattachPane, RecordMacro, RenameWorkspace, ReplayMacro,
+    SaveSelection, SendPaneNextWindow, SendPanePrevWindow, SetTheme, SpawnClaude, SplitNewRight,
+    SplitRight, TogglePaneGlobal, TogglePaneWiden,
 };
 use stoat_config::Settings;
 use stoat_scheduler::TestScheduler;
@@ -1550,11 +1550,7 @@ fn lifting_a_terminal_leaves_a_covered_program_where_it_shows() {
         dispatch(&mut h.stoat, &PrevTab);
     };
     let ended_agent: Cover = |h| {
-        dispatch(&mut h.stoat, &SpawnClaude);
-        let View::Agent(agent) = focused_view(h) else {
-            panic!("the agent should show in front");
-        };
-        h.exit_shell(agent);
+        show_an_ended_agent(h);
         h.open_shell();
     };
 
@@ -1588,6 +1584,66 @@ fn lifting_a_terminal_leaves_a_covered_program_where_it_shows() {
             [vec!["scratch", "scratch"], vec!["editor", "scratch"]],
             [vec!["agent"], vec!["editor agent"]],
         ],
+    );
+}
+
+/// A shell or an agent that a lifted terminal covered comes back in normal mode,
+/// where its keys reach the program, whatever chord it was left in. An agent that
+/// has ended does too.
+#[test]
+fn lifting_a_terminal_ends_the_chord_of_the_session_it_covered() {
+    let sessions: [fn(&mut stoat::test_harness::TestHarness); 3] = [
+        |h| {
+            h.open_shell();
+        },
+        |h| {
+            dispatch(&mut h.stoat, &SpawnClaude);
+        },
+        show_an_ended_agent,
+    ];
+    for show in sessions {
+        let mut h = stoat::test_harness::TestHarness::with_size(80, 24);
+        show(&mut h);
+        let session = focused_view(&h);
+        h.type_keys("ctrl-a");
+        assert_eq!(h.stoat.focused_mode(), "prefix");
+
+        h.open_shell();
+        dispatch(&mut h.stoat, &TogglePaneGlobal);
+
+        assert_eq!(
+            (focused_view(&h), h.stoat.focused_mode()),
+            (session, "normal"),
+        );
+    }
+}
+
+/// A shell that a lifted terminal covered comes back without the diff latch of
+/// the slot, so the changed file that opens next shows plain. A diff that comes
+/// back keeps its latch.
+#[test]
+fn a_lift_ends_the_diff_latch_where_a_shell_comes_back() {
+    let after_the_lift = |shells: usize| {
+        let mut h = stoat::test_harness::TestHarness::with_size(80, 24);
+        let files = ["a.rs", "b.rs"].map(|name| (name, "one\n", "two\n"));
+        h.stage_review_scenario("/repo", &files);
+        h.open_file(Path::new("/repo/a.rs"));
+        dispatch(&mut h.stoat, &DiffFiles { rev: None });
+        h.settle_diff_jobs();
+        for _ in 0..shells {
+            h.open_shell();
+        }
+
+        dispatch(&mut h.stoat, &TogglePaneGlobal);
+        let slot = view_kind(&focused_view(&h));
+        h.open_file(Path::new("/repo/b.rs"));
+        h.settle_diff_jobs();
+        (slot, h.stoat.current_view())
+    };
+
+    assert_eq!(
+        [1, 2].map(after_the_lift),
+        [("editor", Some("diff")), ("terminal", Some("file"))],
     );
 }
 
@@ -2194,6 +2250,15 @@ fn show_a_terminal(h: &mut stoat::test_harness::TestHarness) -> u64 {
     let term = h.stoat.active_workspace_mut().terms.insert(session);
     show_view(h, View::Terminal(term));
     token
+}
+
+/// Shows an agent whose program has ended in the focused pane.
+fn show_an_ended_agent(h: &mut stoat::test_harness::TestHarness) {
+    dispatch(&mut h.stoat, &SpawnClaude);
+    let View::Agent(agent) = focused_view(h) else {
+        panic!("the agent should show in front");
+    };
+    h.exit_shell(agent);
 }
 
 /// Opens a shell over another in the focused pane, and shows the covered one in

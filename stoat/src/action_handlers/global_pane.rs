@@ -4,7 +4,7 @@ use crate::{
     global_pane::GLOBAL_COLUMN_MIN_COLS,
     jumplist::JumpList,
     pane::{Axis, FocusTarget, PaneId, View},
-    view_lifecycle::{can_come_back, scratch_editor_view},
+    view_lifecycle::{can_come_back, return_to_session, scratch_editor_view},
     window::WindowId,
     workspace::{self, WorkspaceId},
 };
@@ -152,9 +152,9 @@ pub(super) fn toggle_pane_global(stoat: &mut Stoat) -> UpdateEffect {
 /// Show the view the lifted pane `id` covered, or close the pane, or give it a
 /// scratch editor when it is the layout's only split pane.
 ///
-/// The covered view comes back when [`can_come_back`] allows it. One that it
-/// turns down is gone, or belongs to the place that shows it, so there is
-/// nothing to release.
+/// The covered view comes back when [`can_come_back`] allows it, a shell or an
+/// agent as [`return_to_session`] describes. One that it turns down is gone, or
+/// belongs to the place that shows it, so there is nothing to release.
 ///
 /// The pane's own view is left to the caller, which has moved it out, so
 /// nothing here disposes it.
@@ -163,6 +163,9 @@ fn free_slot(stoat: &mut Stoat, id: PaneId) {
     let ws = stoat.active_workspace_mut();
     let covered = ws.panes.pane_mut(id).prev_view.take();
     match covered.filter(|view| can_come_back(ws, view)) {
+        Some(session @ (View::Terminal(_) | View::Agent(_))) => {
+            return_to_session(ws.panes.pane_mut(id), &mut ws.terms, session);
+        },
         Some(covered) => ws.panes.pane_mut(id).view = covered,
         None if ws.panes.split_pane_ids().len() > 1 => {
             ws.panes.close(id);

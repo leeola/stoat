@@ -135,8 +135,8 @@ pub fn restore_covered_session(stoat: &mut Stoat, id: PaneId) -> bool {
     true
 }
 
-/// Show `session`, which [`covered_session`] found behind `pane`, in front
-/// there, and answer the view that it takes the place of.
+/// Show `session`, a shell or an agent that `pane` covers, in front there, and
+/// answer the view that it takes the place of.
 ///
 /// The pane's record of the session is cleared. The pane's diff latch ends with
 /// the view in front, as it ends with a closed pane, so a file that the session
