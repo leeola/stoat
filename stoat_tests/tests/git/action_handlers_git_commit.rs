@@ -6,7 +6,7 @@ use std::{
 };
 use stoat::{
     action_handlers,
-    app::STATUS_MESSAGE_TTL,
+    app::{STATUS_MESSAGE_TTL, UpdateEffect},
     badge::BadgeSource,
     buffer::BufferId,
     commit_context::{self, CommitContext, ContextFile, FileSide, KindTag, TraySelection},
@@ -18,7 +18,7 @@ use stoat::{
 };
 use stoat_action::{
     CommitTrayNext, CommitTrayOpen, CommitTrayScrollDown, CommitTrayStage, CommitTrayToggle,
-    SplitRight, ToggleStageAll, ToggleStageFile,
+    FocusLeft, GitCommit, GitStatusCommit, NewTab, SplitRight, ToggleStageAll, ToggleStageFile,
 };
 
 /// Where the fake repository at `/repo` keeps its commit message.
@@ -103,6 +103,20 @@ fn floats(h: &TestHarness) -> usize {
 
 fn waiting(h: &TestHarness) -> bool {
     h.stoat.active_workspace().commit_wait.is_some()
+}
+
+/// Whether the focused pane shows the open message.
+fn on_message(h: &TestHarness) -> bool {
+    let ws = h.stoat.active_workspace();
+    ws.shows_commit_draft(ws.panes.focus())
+}
+
+fn focus_left(h: &mut TestHarness) {
+    action_handlers::dispatch(&mut h.stoat, &FocusLeft);
+}
+
+fn open_tab(h: &mut TestHarness) {
+    action_handlers::dispatch(&mut h.stoat, &NewTab);
 }
 
 fn review_badge(h: &TestHarness) -> Option<String> {
@@ -852,9 +866,9 @@ fn git_commit_from_a_diff_view_keeps_that_pane() {
     );
 }
 
-/// A second `:git commit` while the message is open changes nothing.
+/// A second `:git commit` on the open message changes nothing.
 #[test]
-fn a_second_git_commit_while_the_message_is_open_changes_nothing() {
+fn a_second_git_commit_on_the_open_message_changes_nothing() {
     let mut h = harness(&[("a.rs", "3\n")]);
     submit(&mut h, ":git commit");
     let status = h.stoat.pending_message.clone();
@@ -862,6 +876,160 @@ fn a_second_git_commit_while_the_message_is_open_changes_nothing() {
     assert_eq!(
         (pane_count(&h), head(&h), h.stoat.pending_message == status),
         (2, Some("c2".to_string()), true),
+    );
+}
+
+/// `:git commit` brings the message a commit waits on into view with its unsaved
+/// text, and `:wq` then commits that text.
+///
+/// A pane that shows the message takes the focus, and one that holds it behind
+/// other views shows it again at the pane's own width. A message that no pane
+/// holds opens in a float.
+#[test]
+fn git_commit_brings_the_message_it_waits_on_into_view() {
+    type Leave = fn(&mut TestHarness);
+    let ways: [(&str, Leave, [usize; 2]); 9] = [
+        ("another pane", focus_left, [2, 0]),
+        ("another tab", open_tab, [2, 0]),
+        (
+            "another window",
+            |h| {
+                let window = h.open_window("w2", 40, 10);
+                h.stoat.focus_window(window);
+            },
+            [2, 0],
+        ),
+        (
+            "a shell",
+            |h| {
+                h.open_shell();
+            },
+            [2, 0],
+        ),
+        ("a commits list", |h| submit(h, ":commits"), [2, 0]),
+        ("a changes view", |h| submit(h, ":diff-changes"), [2, 0]),
+        (
+            "a tab beside a shell over a commits list",
+            |h| {
+                submit(h, ":commits");
+                h.open_shell();
+                open_tab(h);
+            },
+            [2, 0],
+        ),
+        (
+            "a shell that exits",
+            |h| {
+                let shell = h.open_shell();
+                h.exit_shell(shell);
+            },
+            [2, 1],
+        ),
+        ("a file", |h| h.open_file(Path::new("/repo/b.rs")), [3, 1]),
+    ];
+
+    for (way, leave, panes) in ways {
+        let mut h = harness(&[("a.rs", "3\n")]);
+        h.fake_git()
+            .add_repo("/repo")
+            .ignored(".git/COMMIT_EDITMSG");
+        submit(&mut h, ":git commit");
+        type_message(&mut h, "feat: x");
+        h.type_keys("space a t");
+        leave(&mut h);
+        assert!(!on_message(&h), "{way} should take the focus");
+
+        action_handlers::dispatch(&mut h.stoat, &GitCommit);
+        h.settle();
+        let shown = (
+            on_message(&h),
+            first_line(&h),
+            [pane_count(&h), floats(&h)],
+            h.stoat.active_workspace().panes.widened(),
+        );
+        submit(&mut h, ":wq");
+
+        assert_eq!(
+            (shown, head_message(&h), waiting(&h)),
+            (
+                (true, Some("feat: x".to_string()), panes, None),
+                Some("feat: x".to_string()),
+                false,
+            ),
+            "{way} should lead back to the message",
+        );
+    }
+}
+
+/// With the message in two panes, `:git commit` on one of them keeps the focus
+/// there. From another tab it goes to the one in view, not to the one behind a
+/// shell.
+#[test]
+fn git_commit_goes_to_the_message_in_view() {
+    let focus = |h: &TestHarness| h.stoat.active_workspace().panes.focus();
+    for (covered, in_view) in [(0, 1), (1, 0)] {
+        let mut h = harness(&[("a.rs", "3\n")]);
+        submit(&mut h, ":git commit");
+        h.type_keys("space a t");
+        focus_left(&mut h);
+        h.open_file(Path::new(MESSAGE));
+        let panes = h.stoat.active_workspace().panes.split_pane_ids();
+
+        h.stoat
+            .active_workspace_mut()
+            .panes
+            .set_focus(panes[covered]);
+        submit(&mut h, ":git commit");
+        let kept = focus(&h);
+
+        h.open_shell();
+        open_tab(&mut h);
+        submit(&mut h, ":git commit");
+        assert_eq!([kept, focus(&h)], [panes[covered], panes[in_view]]);
+    }
+}
+
+/// A commit from the status panel over the open message draws the message, which
+/// the closed panel stood over.
+#[test]
+fn a_commit_from_the_status_panel_draws_the_message_beneath() {
+    let mut h = harness(&[("a.rs", "3\n")]);
+    submit(&mut h, ":git commit");
+    submit(&mut h, ":git status");
+
+    let effect = action_handlers::dispatch(&mut h.stoat, &GitStatusCommit);
+    assert_eq!(
+        (effect, h.stoat.git_status.is_none(), on_message(&h)),
+        (UpdateEffect::Redraw, true, true),
+    );
+}
+
+/// `:git amend` from another pane brings the message into view too, whether the
+/// message turns into an amend or refuses to.
+#[test]
+fn git_amend_from_another_pane_brings_the_message_into_view() {
+    let turned = [false, true].map(|merging| {
+        let mut h = harness(&[("a.rs", "3\n")]);
+        if merging {
+            h.fake_git().add_repo("/repo").merge_in_progress(
+                "f1",
+                Some("feature"),
+                "Merge branch 'feature'\n",
+            );
+        }
+        submit(&mut h, ":git commit");
+        h.type_keys("space a t");
+        focus_left(&mut h);
+
+        submit(&mut h, ":git amend");
+        let amends = draft_kind(&h).map(|(amend, _)| amend);
+        (amends, review_badge(&h), on_message(&h))
+    });
+
+    let refusal = "a merge commit does not amend".to_string();
+    assert_eq!(
+        turned,
+        [(Some(true), None, true), (Some(false), Some(refusal), true)],
     );
 }
 

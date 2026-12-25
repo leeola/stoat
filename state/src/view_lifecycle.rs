@@ -139,6 +139,9 @@ pub fn covered_session(ws: &Workspace, pane: PaneId) -> Option<View> {
 /// Any other view gives way as it does to a file that opens over it, so a
 /// changes view parks its stack.
 ///
+/// A full-window screen that comes off gives back the width it took over the
+/// tab. A view that is such a screen itself widens again before the next paint.
+///
 /// An editor that was covered comes back in normal mode, since the chord that
 /// opened its cover can leave a mode on it.
 ///
@@ -202,6 +205,7 @@ fn leads_to(ws: &Workspace, front: &View, view: &View) -> bool {
 /// front view whose state is gone comes off too, so repeated calls get to the
 /// bottom.
 fn uncover(ws: &mut Workspace, executor: &Executor, id: PaneId) {
+    release_screen_width(ws, id);
     let front = ws.panes.pane(id).view.clone();
     let covered = match front {
         View::DiffChanges(changes) if ws.diff_changes_views.contains_key(changes) => {

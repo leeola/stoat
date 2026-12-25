@@ -1208,6 +1208,38 @@ fn view_location_reads_the_tabs_under_a_window_seat() {
     );
 }
 
+/// A buffer's place is the pane that shows it, else the dock that does. A
+/// buffer that no surface shows has no place.
+#[test]
+fn buffer_location_reads_the_panes_and_then_the_docks() {
+    let mut h = TestHarness::with_size(80, 24);
+    let ws = h.stoat.active_workspace_mut();
+    let (editor, buffer) = ws.focused_editor().expect("the pane shows an editor");
+    let pane = ws.panes.focus();
+    let dock = ws.docks.insert(DockPanel {
+        view: View::Editor(editor),
+        side: DockSide::Right,
+        visibility: DockVisibility::Hidden,
+        default_width: 30,
+        window: MAIN_WINDOW_NAME.to_owned(),
+        area: Rect::default(),
+    });
+
+    let in_pane = ws.buffer_location(buffer);
+    ws.panes.pane_mut(pane).view = View::Label("main".into());
+    let in_dock = ws.buffer_location(buffer);
+    ws.docks.remove(dock);
+
+    assert_eq!(
+        [in_pane, in_dock, ws.buffer_location(buffer)],
+        [
+            Some(ViewLocation::Pane { tab: 0, pane }),
+            Some(ViewLocation::Dock(dock)),
+            None,
+        ],
+    );
+}
+
 /// Insert a right dock of window `w2`, lay the workspace out at 120 by 40
 /// with the main window's layout seated and again with `w2`'s, and return
 /// the dock with the area each layout left it.

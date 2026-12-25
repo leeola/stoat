@@ -10,7 +10,7 @@ use crate::{
     host::{FsHost, GitApplyError, GitRepo},
     keymap_state,
     pane::{FloatSize, FocusTarget, PaneId, PaneTree, View},
-    paths,
+    paths, view_lifecycle,
     workspace::{BridgeWaiter, Workspace},
 };
 use std::{
@@ -18,6 +18,7 @@ use std::{
     path::{Path, PathBuf},
     sync::Arc,
 };
+use stoat_text::BufferId;
 use tokio::sync::mpsc::{self, error::TryRecvError};
 
 /// What a commit of a message file came to.
@@ -55,8 +56,10 @@ enum IndexToggle<W> {
 /// The status read that lists the staged paths walks the working tree, so it
 /// runs on the pool behind every git write queued before the press, and the
 /// template write runs with it. A review walk or a rebase owns HEAD until it
-/// ends, so either one refuses the command at its turn. Over a message already
-/// open for the other kind, the draft changes kind and keeps its text.
+/// ends, so either one refuses the command at its turn.
+///
+/// While a commit waits on its message, that message comes into view with its
+/// text instead. One that is open for an amend turns back into a commit.
 pub(super) fn git_commit(stoat: &mut Stoat) -> UpdateEffect {
     queue_message_open(stoat, false)
 }
@@ -67,8 +70,10 @@ pub(super) fn git_commit(stoat: &mut Stoat) -> UpdateEffect {
 ///
 /// The message opens with nothing staged too, because an amend of the message
 /// alone is valid. A review walk or a rebase owns HEAD until it ends, so
-/// either one refuses the command at its turn. Over a message already open for
-/// the other kind, the draft changes kind and keeps its text.
+/// either one refuses the command at its turn.
+///
+/// While a commit waits on its message, that message comes into view with its
+/// text instead. One that is open for a commit turns into an amend.
 pub(super) fn git_amend(stoat: &mut Stoat) -> UpdateEffect {
     queue_message_open(stoat, true)
 }
@@ -583,9 +588,15 @@ fn staged_changes(repo: &dyn GitRepo, workdir: &Path) -> Vec<StagedChange> {
 
 /// Queue the template write and the open of the message buffer, for a commit
 /// or, with `amend`, for an amend of HEAD.
+///
+/// The message of an open draft turns to that kind and comes into view instead.
+/// A message that refuses to turn comes into view too, under the badge that
+/// says why.
 fn queue_message_open(stoat: &mut Stoat, amend: bool) -> UpdateEffect {
     if stoat.active_workspace().commit_wait.is_some() {
-        return turn_draft(stoat, amend);
+        turn_draft(stoat, amend);
+        reveal_message(stoat);
+        return UpdateEffect::Redraw;
     }
     let label = if amend {
         "amend prepare"
@@ -614,7 +625,7 @@ fn queue_message_open(stoat: &mut Stoat, amend: bool) -> UpdateEffect {
 /// amend, since git amends nothing in the middle of a merge. An amend over an
 /// index with nothing staged refuses to commit, as a fresh commit refuses, and
 /// the staged files are the context's once its read lands.
-fn turn_draft(stoat: &mut Stoat, amend: bool) -> UpdateEffect {
+fn turn_draft(stoat: &mut Stoat, amend: bool) {
     let Some((current, merge, path, empty)) =
         stoat.active_workspace().commit_wait.as_ref().map(|wait| {
             let empty = wait
@@ -631,18 +642,18 @@ fn turn_draft(stoat: &mut Stoat, amend: bool) -> UpdateEffect {
             )
         })
     else {
-        return UpdateEffect::None;
+        return;
     };
     if current == amend {
-        return UpdateEffect::None;
+        return;
     }
     if amend && merge {
         emit_review_error_badge(stoat, "a merge commit does not amend", None);
-        return UpdateEffect::Redraw;
+        return;
     }
     if !amend && empty {
         emit_review_error_badge(stoat, "nothing staged", None);
-        return UpdateEffect::Redraw;
+        return;
     }
 
     let ws = stoat.active_workspace_mut();
@@ -657,7 +668,47 @@ fn turn_draft(stoat: &mut Stoat, amend: bool) -> UpdateEffect {
     } else {
         "the message commits on HEAD"
     });
-    UpdateEffect::Redraw
+}
+
+/// Bring the open draft's message into view and give it the focus.
+///
+/// A pane or a dock that shows the message takes the focus, in whichever tab or
+/// window it is. A pane that only holds it behind other views shows it again,
+/// as [`view_lifecycle::reveal_view`] brings a view forward. A message that no
+/// pane holds opens in a Floating Pane over its buffer, with the text the
+/// reader has written.
+///
+/// A focused message stays as it is, also when another pane shows it too.
+fn reveal_message(stoat: &mut Stoat) {
+    let ws = stoat.active_workspace();
+    let (focused, _) = keymap_state::commit_focus(ws);
+    let Some(wait) = ws.commit_wait.as_ref().filter(|_| !focused) else {
+        return;
+    };
+    let path = wait.draft.path.clone();
+    let Some(buffer) = ws.buffers.id_for_path(&path) else {
+        return;
+    };
+
+    if let Some(at) = ws.buffer_location(buffer) {
+        stoat.reveal_location(at);
+        return;
+    }
+
+    // The commit waits until no editor holds the message, and a covered editor
+    // counts. A float over a covered message would close and commit nothing.
+    let covered: Vec<View> = ws
+        .editors
+        .iter()
+        .filter(|(_, editor)| editor.buffer_id == buffer)
+        .map(|(id, _)| View::Editor(id))
+        .collect();
+    let revealed = covered
+        .iter()
+        .any(|view| view_lifecycle::reveal_view(stoat, view));
+    if !revealed {
+        open_message_float(stoat, &path);
+    }
 }
 
 /// The label a held message buffer shows for the command that waits on it.
@@ -755,22 +806,7 @@ fn open_message_buffer(stoat: &mut Stoat, draft: CommitDraft, written: io::Resul
         None => {},
     }
 
-    let pane = {
-        let executor = stoat.executor.clone();
-        let ws = stoat.active_workspace_mut();
-        let pane = ws.panes.open_float(FloatSize::Largest);
-        // The float copies the focused view, so the pane takes an editor of its
-        // own before the open fills it.
-        let scratch = crate::view_lifecycle::scratch_editor_view(ws, executor);
-        ws.panes.pane_mut(pane).view = scratch;
-        ws.focus = FocusTarget::SplitPane;
-        pane
-    };
-    let opened =
-        buffer_lifecycle::open_file_in_pane_now(stoat, pane, &draft.path, OpenOrigin::Named);
-    let Some(buffer) = opened else {
-        super::pane::close_pane_by_id(stoat, pane);
-        emit_review_error_badge(stoat, "commit message did not open", None);
+    let Some(buffer) = open_message_float(stoat, &draft.path) else {
         return;
     };
 
@@ -786,6 +822,32 @@ fn open_message_buffer(stoat: &mut Stoat, draft: CommitDraft, written: io::Resul
     );
     ws.commit_wait = Some(CommitWait::new(draft, outcome));
     commit_context::reload(stoat);
+}
+
+/// Open the message file `path` in a Floating Pane over the layout, and answer
+/// its buffer.
+///
+/// A buffer that is open on the file already keeps its text. When the file does
+/// not open, the float closes and a badge says so.
+fn open_message_float(stoat: &mut Stoat, path: &Path) -> Option<BufferId> {
+    let pane = {
+        let executor = stoat.executor.clone();
+        let ws = stoat.active_workspace_mut();
+        let pane = ws.panes.open_float(FloatSize::Largest);
+        // The float copies the focused view, so the pane takes an editor of its
+        // own before the open fills it.
+        let scratch = view_lifecycle::scratch_editor_view(ws, executor);
+        ws.panes.pane_mut(pane).view = scratch;
+        ws.focus = FocusTarget::SplitPane;
+        pane
+    };
+
+    let opened = buffer_lifecycle::open_file_in_pane_now(stoat, pane, path, OpenOrigin::Named);
+    if opened.is_none() {
+        super::pane::close_pane_by_id(stoat, pane);
+        emit_review_error_badge(stoat, "commit message did not open", None);
+    }
+    opened
 }
 
 /// Queue the commit of the draft's file, or the amend of HEAD for an amend

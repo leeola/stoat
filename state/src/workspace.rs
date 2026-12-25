@@ -1689,6 +1689,18 @@ impl Workspace {
         self.locate(|candidate| candidate == view)
     }
 
+    /// Where a pane or a dock shows an editor of `buffer`, or `None` for a
+    /// buffer no surface shows.
+    pub fn buffer_location(&self, buffer: BufferId) -> Option<ViewLocation> {
+        self.locate(|view| match view {
+            View::Editor(id) => self
+                .editors
+                .get(*id)
+                .is_some_and(|editor| editor.buffer_id == buffer),
+            _ => false,
+        })
+    }
+
     /// The first place whose view `shows` accepts, the panes before the docks.
     fn locate(&self, shows: impl Fn(&View) -> bool) -> Option<ViewLocation> {
         self.pane_location(|pane| shows(&pane.view)).or_else(|| {
