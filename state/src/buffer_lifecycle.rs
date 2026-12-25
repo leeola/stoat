@@ -1058,6 +1058,10 @@ pub fn show_buffer_in_pane(
 /// one. So does a shell or an agent when `view` shows a file, which is an image
 /// or a database's table. A Run view and an agent end the session they replace.
 ///
+/// A changes view comes down first when `view` shows a file, and its stack
+/// parks, as [`show_buffer_in_pane`] parks one. The file then replaces the view
+/// beneath. A Run view and an agent end the changes view with what it covers.
+///
 /// Any other view goes as [`dispose_covered`] releases it. One that another
 /// pane or a dock holds stays, and a command that waits on the file the pane
 /// showed goes on waiting.
@@ -1068,8 +1072,15 @@ pub fn show_buffer_in_pane(
 /// goes, as [`show_buffer_in_pane`] lets it go.
 ///
 /// A full-window screen that goes gives back the width it took over the tab. A
-/// commits list that waits behind the new view keeps it.
+/// commits list that waits behind the new view keeps it, unless a changes view
+/// came down for a file.
 pub fn replace_pane_view(ws: &mut Workspace, executor: &Executor, target: PaneId, view: View) {
+    let runs_a_program = matches!(view, View::Agent(_) | View::Run(_));
+    if !runs_a_program {
+        // Before the stash, because a changes view can cover the commits list.
+        diff_changes::close_diff_changes_for_open(ws, executor, target);
+    }
+
     let unreachable = take_unreachable(ws, target);
     stash_commits_list(ws, target, executor);
     let list_waits = matches!(ws.panes.pane(target).prev_view, Some(View::Commits(_)));
@@ -1077,7 +1088,6 @@ pub fn replace_pane_view(ws: &mut Workspace, executor: &Executor, target: PaneId
         release_screen_width(ws, target);
     }
 
-    let runs_a_program = matches!(view, View::Agent(_) | View::Run(_));
     let front = std::mem::replace(&mut ws.panes.pane_mut(target).view, view);
     let displaced = match runs_a_program {
         true => Some(front),

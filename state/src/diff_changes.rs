@@ -3810,11 +3810,11 @@ fn map_version(buffers: &BufferRegistry, id: BufferId) -> Option<usize> {
 }
 
 /// Take down the changes view that pane `pane_id` of `ws` shows, park its
-/// stack, and put back the view it covered, before a buffer opens in the pane.
+/// stack, and put back the view it covered, before a file opens in the pane.
 ///
-/// The buffer then opens as a file over the covered view, which comes back in
-/// normal mode. A covered view that is gone leaves a scratch editor for the
-/// buffer's editor to replace, so the pane never closes under the open.
+/// The file then opens over the covered view, which comes back in normal mode.
+/// A covered view that is gone leaves a scratch editor for the file to replace,
+/// so the pane never closes under the open.
 ///
 /// The parked stack keeps its excerpts with their editors, folds, and
 /// cursors, and each buffer only the stack opened stays open, so the next

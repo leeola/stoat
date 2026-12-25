@@ -8,7 +8,7 @@ use stoat::{
         open_file_in_pane, show_revision, show_scratch_with_text,
     },
     buffer_registry::{OpenOrigin, ReadOnly},
-    diff_changes::DiffChangesState,
+    diff_changes::{self, DiffChangesState},
     file_content::OpenContent,
     host::FsHost,
     jumplist,
@@ -18,10 +18,10 @@ use stoat::{
     workspace::view_kind,
 };
 use stoat_action::{
-    CloseAllBuffers, CloseBuffer, CloseOtherBuffers, DiffFiles, FocusLeft, ForceCloseAllBuffers,
-    ForceCloseBuffer, ForceCloseOtherBuffers, GotoLastAccessed, JumpBackward, JumpForward,
-    NewBuffer, OpenBuffer, OpenFile, OpenJumplistPicker, Quit, SaveBuffer, SaveSelection, SetMark,
-    SplitRight,
+    CloseAllBuffers, CloseBuffer, CloseOtherBuffers, DiffChanges, DiffFiles, FocusLeft,
+    ForceCloseAllBuffers, ForceCloseBuffer, ForceCloseOtherBuffers, GotoLastAccessed, JumpBackward,
+    JumpForward, NewBuffer, OpenBuffer, OpenFile, OpenJumplistPicker, OpenRun, Quit, SaveBuffer,
+    SaveSelection, SetMark, SpawnClaude, SplitRight,
 };
 use stoat_text::LineEnding;
 
@@ -1619,18 +1619,24 @@ fn an_image_opened_over_a_shell_the_pane_records_keeps_the_shell() {
 }
 
 /// An image and a database have no buffer. Each of them still leaves the shell
-/// whose pane it opens in behind it, and a quit returns to that shell.
+/// whose pane it opens in behind it, and a quit returns to that shell. A
+/// changes view over the shell comes down first and gives back its width.
 #[test]
 fn a_file_without_a_buffer_leaves_the_shell_behind_it() {
-    let opened = |open: fn(&mut TestHarness)| {
+    let opened = |changes: bool, open: fn(&mut TestHarness)| {
         let mut h = TestHarness::with_size(40, 10);
+        h.stage_review_scenario("/repo", &[("a.rs", "a\n", "A\n")]);
         let shell = View::Terminal(h.open_shell());
+        if changes {
+            dispatch(&mut h.stoat, &DiffChanges);
+        }
 
         open(&mut h);
-        let (shown, behind) = {
+        let (shown, behind, wide) = {
             let ws = h.stoat.active_workspace();
             let pane = ws.panes.pane(ws.panes.focus());
-            (view_kind(&pane.view), pane.prev_view.clone())
+            let wide = ws.panes.widened().is_some();
+            (view_kind(&pane.view), pane.prev_view.clone(), wide)
         };
         dispatch(&mut h.stoat, &Quit);
 
@@ -1638,13 +1644,80 @@ fn a_file_without_a_buffer_leaves_the_shell_behind_it() {
         (
             shown,
             behind.as_ref() == Some(&shell),
+            wide,
             ws.panes.pane(ws.panes.focus()).view == shell,
             ws.terms.len(),
         )
     };
+    let [image, table] = ["image", "table"].map(|kind| (kind, true, false, true, 1));
     assert_eq!(
-        [opened(open_a_png), opened(open_a_database)],
-        [("image", true, true, 1), ("table", true, true, 1)],
+        [
+            opened(false, open_a_png),
+            opened(true, open_a_png),
+            opened(false, open_a_database),
+            opened(true, open_a_database),
+        ],
+        [image, image, table, table],
+    );
+}
+
+/// An image and a database open over a changes view as a text file does. The
+/// stack parks with its folds and its focused file for the next changes view,
+/// and the commits list beneath waits behind the file. A Run view and an agent
+/// end both.
+#[test]
+fn a_file_without_a_buffer_parks_the_changes_view_it_opens_over() {
+    let stack = |h: &TestHarness| {
+        let state = h.stoat.active_workspace().focused_diff_changes();
+        let state = state.expect("a changes view");
+        let excerpts = state.excerpts.iter();
+        let folds = excerpts.map(|excerpt| (excerpt.editor_id, excerpt.collapsed));
+        (state.focused, folds.collect::<Vec<_>>())
+    };
+    let opened = |open: fn(&mut TestHarness)| {
+        let mut h = TestHarness::with_size(90, 16);
+        h.stage_review_scenario("/repo", &[("a.rs", "a\n", "A\n"), ("b.rs", "b\n", "B\n")]);
+        h.open_commits("/repo");
+        dispatch(&mut h.stoat, &DiffChanges);
+        h.settle();
+
+        let ws = h.stoat.active_workspace_mut();
+        let id = ws.focused_diff_changes_id().expect("a changes view");
+        diff_changes::toggle_file(&mut ws.diff_changes_views[id], &mut ws.editors, 0);
+        let left = stack(&h);
+
+        open(&mut h);
+        let ws = h.stoat.active_workspace();
+        let pane = ws.panes.pane(ws.panes.focus());
+        let shown = view_kind(&pane.view);
+        let behind = pane.prev_view.as_ref().map(view_kind);
+
+        dispatch(&mut h.stoat, &DiffChanges);
+        (shown, behind, stack(&h) == left)
+    };
+
+    assert_eq!(
+        [
+            opened(|h| {
+                h.fake_fs().insert_file("/repo/c.rs", "c\n");
+                h.open_file(Path::new("/repo/c.rs"));
+            }),
+            opened(open_a_png),
+            opened(open_a_database),
+            opened(|h| {
+                dispatch(&mut h.stoat, &OpenRun);
+            }),
+            opened(|h| {
+                dispatch(&mut h.stoat, &SpawnClaude);
+            }),
+        ],
+        [
+            ("editor", Some("commits"), true),
+            ("image", Some("commits"), true),
+            ("table", Some("commits"), true),
+            ("run", None, false),
+            ("agent", None, false),
+        ],
     );
 }
 
