@@ -264,22 +264,26 @@ pub enum Op {
     /// Writes `fields` into each record that reaches it.
     ///
     /// A run applies nothing. It ends with the edits that would write the
-    /// values into the source's text. `many` allows more than one record.
+    /// values into the source's text. `many` allows more than one record, and
+    /// `many_at` is the span of the option that sets it, if the step holds one.
     /// `expect` is the count of records the selection must hold, which also
     /// allows more than one.
     Set {
         fields: Vec<SetField>,
         many: bool,
+        many_at: Option<Span>,
         expect: Option<u64>,
     },
     /// Hands the rows that reach it to `sink`, which a run never writes.
     ///
     /// A plan holds it only as the last of its own steps, never in a nested
     /// source's plan or among a group's steps, since an `into` writes a whole
-    /// query's result.
+    /// query's result. `mode_at` is the span of the option that sets `mode`, if
+    /// the step holds one.
     Into {
         sink: Sink,
         mode: IntoMode,
+        mode_at: Option<Span>,
     },
     /// A step the engine cannot run yet, by its keyword. The run reports it
     /// rather than reading past it.
@@ -689,6 +693,8 @@ struct OneMatch {
 struct MutationOptions {
     /// Whether the step may change more than one record.
     many: bool,
+    /// The span of the option that sets `many`, if the step holds one.
+    many_at: Option<Span>,
     /// The count of records the step has to match, if it states one.
     expect: Option<u64>,
 }
@@ -1269,7 +1275,11 @@ impl Lowerer<'_> {
                 })
             },
         };
-        Op::Into { sink, mode }
+        Op::Into {
+            sink,
+            mode,
+            mode_at: last_option(options, "mode"),
+        }
     }
 
     /// Lowers a `set` to its fields and its `many:` and `expect:` options,
@@ -1279,7 +1289,11 @@ impl Lowerer<'_> {
     /// After a join a field's path starts at a side's name. The left side is
     /// the record the row came from, so its name is no key of the path.
     fn set(&mut self, items: &[Item], options: &[Opt], span: Span) -> Op {
-        let MutationOptions { many, expect } = self.mutation_options("set", options, span);
+        let MutationOptions {
+            many,
+            many_at,
+            expect,
+        } = self.mutation_options("set", options, span);
 
         let mut fields = Vec::with_capacity(items.len());
         for item in items {
@@ -1326,6 +1340,7 @@ impl Lowerer<'_> {
         Op::Set {
             fields,
             many,
+            many_at,
             expect,
         }
     }
@@ -1378,7 +1393,11 @@ impl Lowerer<'_> {
                 "`upsert` needs `key:`, the field that matches an incoming record to a stored one",
             );
         }
-        MutationOptions { many, expect }
+        MutationOptions {
+            many,
+            many_at: last_option(options, "many"),
+            expect,
+        }
     }
 
     /// The path under the left side's name that `path` stands for in a `set`
@@ -2872,6 +2891,15 @@ fn static_number(expr: &Expr) -> Option<Kind> {
     }
 }
 
+/// The span of the last of `options` with `name`, which decides over those before it,
+/// or `None` when none has the name.
+fn last_option(options: &[Opt], name: &str) -> Option<Span> {
+    options
+        .iter()
+        .rfind(|option| option.name.name == name)
+        .map(|option| option.span)
+}
+
 /// The word of an expression that is one plain name, such as `left`.
 fn bare_word(expr: &ast::Expr) -> Option<&str> {
     match &expr.kind {
@@ -4292,12 +4320,24 @@ mod tests {
                 field("", "s")
             ],
         );
+
+        let many = |text: &'static str| match ops(text).as_slice() {
+            [Op::Set { many, many_at, .. }] => (*many, many_at.map(|at| &text[at.range()])),
+            other => panic!("{text:?} lowers to {other:?}"),
+        };
         assert_eq!(
             [
-                lowered("set many:false {a = 1}").1,
-                lowered("set {a = 1}").1
+                "set {a = 1}",
+                "set many:false {a = 1}",
+                "set many:false many:true expect:2 {a = 1}",
+            ]
+            .map(many),
+            [
+                (false, None),
+                (false, Some("many:false")),
+                (true, Some("many:true")),
             ],
-            [false, false]
+            "the last `many` option should decide"
         );
     }
 
@@ -4577,8 +4617,6 @@ mod tests {
     /// `mode` creates its target.
     #[test]
     fn into_lowers_its_target_and_mode() {
-        let created =
-            "Into { sink: Table(TableName { schema: None, name: \"out\" }), mode: Create }";
         let lowered: Vec<String> = [
             "into out",
             "into mode:replace main.out",
@@ -4593,11 +4631,14 @@ mod tests {
         assert_eq!(
             lowered,
             [
-                created,
+                "Into { sink: Table(TableName { schema: None, name: \"out\" }), mode: Create, \
+                 mode_at: None }",
                 "Into { sink: Table(TableName { schema: Some(\"main\"), name: \"out\" }), mode: \
-                 Replace }",
-                "Into { sink: File(\"out.csv\"), mode: Append }",
-                created,
+                 Replace, mode_at: Some(Span { start: 5, end: 17 }) }",
+                "Into { sink: File(\"out.csv\"), mode: Append, mode_at: Some(Span { start: 5, end: \
+                 16 }) }",
+                "Into { sink: Table(TableName { schema: None, name: \"out\" }), mode: Create, \
+                 mode_at: Some(Span { start: 5, end: 16 }) }",
             ],
         );
     }

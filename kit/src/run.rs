@@ -467,6 +467,7 @@ impl Run<'_> {
                 mut gathered,
                 fields,
                 many,
+                many_at,
                 expect,
                 step,
             } => {
@@ -480,6 +481,7 @@ impl Run<'_> {
                         gathered,
                         fields,
                         many,
+                        many_at,
                         expect,
                         step,
                     };
@@ -501,6 +503,7 @@ impl Run<'_> {
                     )));
                 }
                 if matched > 1 && !many && expect.is_none() {
+                    let edit = edit::set_option(step, "set", many_at, "many:true");
                     return Some(Event::Error(
                         Diagnostic::new(
                             Code::Multi,
@@ -510,7 +513,7 @@ impl Run<'_> {
                                 shape::thousands(matched)
                             ),
                         )
-                        .with_fix("add many:true", Some(edit::many_after(step, "set"))),
+                        .with_fix("add many:true", Some(edit)),
                     ));
                 }
 
@@ -572,6 +575,8 @@ enum Stream<'a> {
         gathered: Vec<Row>,
         fields: &'a [SetField],
         many: bool,
+        /// The span of the option that sets `many`, which a refusal's fix rewrites.
+        many_at: Option<Span>,
         expect: Option<u64>,
         step: Span,
     },
@@ -1033,6 +1038,7 @@ pub fn run(plan: &Plan, options: RunOptions) -> Run<'_> {
                         Op::Set {
                             fields,
                             many,
+                            many_at,
                             expect,
                         },
                     span,
@@ -1052,6 +1058,7 @@ pub fn run(plan: &Plan, options: RunOptions) -> Run<'_> {
             gathered: Vec::new(),
             fields,
             many: *many,
+            many_at: *many_at,
             expect: *expect,
             step: *span,
         },
@@ -1123,6 +1130,7 @@ fn pending(plan: &Plan) -> Option<PendingInto> {
     let Op::Into {
         sink: Sink::Table(table),
         mode,
+        ..
     } = &last.op
     else {
         return None;
@@ -1157,7 +1165,8 @@ fn exporting(plan: &Plan) -> Option<Writer> {
         Op::Into {
             sink: Sink::File(path),
             mode,
-        } => Some(Writer::new(Arc::clone(path), *mode, last.span)),
+            mode_at,
+        } => Some(Writer::new(Arc::clone(path), *mode, *mode_at, last.span)),
         _ => None,
     }
 }
@@ -5837,19 +5846,52 @@ mod tests {
         );
     }
 
-    #[test]
-    fn the_multi_fix_writes_many_after_the_keyword() {
-        let text = "filter status == \"paid\"\nset {status = \"shipped\"}";
-        let edit = refused(text, json_doc(ORDERS))
+    /// The last line of `text` with the edit that `refusal` offers written into it.
+    fn fixed_step(text: &str, refusal: Diagnostic) -> String {
+        let edit = refusal
             .fix
             .and_then(|fix| fix.edit)
             .expect("the refusal offers an edit");
         let mut fixed = text.to_string();
         fixed.replace_range(edit.range, &edit.text);
+        fixed[last_line(&fixed).range()].to_string()
+    }
+
+    /// The last of two options of one name decides, so the fix takes the place of that
+    /// one. In a step that holds none it goes right after the keyword.
+    #[test]
+    fn the_multi_fix_sets_the_option_that_decides() {
+        let fixed = |options: &str| {
+            let text = format!("filter status == \"paid\"\nset {options}{{status = \"shipped\"}}");
+            fixed_step(&text, refused(&text, json_doc(ORDERS)))
+        };
 
         assert_eq!(
-            fixed, "filter status == \"paid\"\nset many:true {status = \"shipped\"}",
-            "the multi fix should add many:true after set"
+            ["", "many:false ", "many:true many:false "].map(fixed),
+            [
+                "set many:true {status = \"shipped\"}",
+                "set many:true {status = \"shipped\"}",
+                "set many:true many:true {status = \"shipped\"}",
+            ],
+        );
+    }
+
+    #[test]
+    fn the_mode_fix_sets_the_option_that_decides() {
+        let fixed = |options: &str| {
+            let text = format!("take 1\ninto {options}\"x.json\"");
+            let output = ran(&text, json_doc(ORDERS)).1.output;
+            let refusal = output.and_then(|output| output.needs_mode(true));
+            fixed_step(&text, refusal.expect("a create over a file is refused"))
+        };
+
+        assert_eq!(
+            ["", "mode:create ", "mode:replace mode:create "].map(fixed),
+            [
+                "into mode:replace \"x.json\"",
+                "into mode:replace \"x.json\"",
+                "into mode:replace mode:replace \"x.json\"",
+            ],
         );
     }
 
@@ -7495,6 +7537,7 @@ mod tests {
                     name: "out".into(),
                 }),
                 mode: IntoMode::Create,
+                mode_at: None,
             })
         };
 

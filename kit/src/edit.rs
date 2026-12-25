@@ -233,16 +233,23 @@ pub fn add_many(query: &Query, step: Span) -> TextEdit {
     {
         return TextEdit::default();
     }
-    many_after(step, keyword)
+    set_option(step, keyword, None, "many:true")
 }
 
-/// The edit that writes ` many:true` right after the `keyword` of the step at
-/// `step`, where a step's options stand.
-pub(crate) fn many_after(step: Span, keyword: &str) -> TextEdit {
-    insert(
-        step.start as usize + keyword.len(),
-        " many:true".to_string(),
-    )
+/// The edit that sets an option of the step at `step`, where `text` spells the option
+/// with its value, such as `many:true`.
+///
+/// It replaces `written`, the option of that name that the step holds. The last of
+/// two decides, so `written` has to be the last. In a step that holds none the text
+/// goes right after the `keyword`, where a step's options stand.
+pub(crate) fn set_option(step: Span, keyword: &str, written: Option<Span>, text: &str) -> TextEdit {
+    match written {
+        Some(option) => TextEdit {
+            range: option.range(),
+            text: text.to_string(),
+        },
+        None => insert(step.start as usize + keyword.len(), format!(" {text}")),
+    }
 }
 
 /// Whether a step of `kind` writes the records or sends them on, which a step

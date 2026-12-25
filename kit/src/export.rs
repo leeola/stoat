@@ -52,6 +52,8 @@ pub struct FileOutput {
     pub path: Arc<str>,
     pub format: FileFormat,
     pub mode: IntoMode,
+    /// The span of the option that sets `mode`, if the `into` holds one.
+    pub mode_at: Option<Span>,
     /// The span of the `into` step, which marks an error the write meets.
     pub step: Span,
     /// The names of a CSV file's columns, the fields of its first record in their
@@ -101,8 +103,7 @@ impl FileOutput {
              extension (.json, .ndjson, .csv).",
             self.path
         );
-        let after_keyword = self.step.start as usize + "into".len();
-        let edit = edit::insert(after_keyword, " mode:replace".to_string());
+        let edit = edit::set_option(self.step, "into", self.mode_at, "mode:replace");
         Some(
             Diagnostic::new(Code::Arg, self.step, message).with_fix("add mode:replace", Some(edit)),
         )
@@ -219,7 +220,7 @@ impl Writer {
     ///
     /// It panics when the extension of `path` gives no [`FileFormat`], which
     /// planning refuses.
-    pub(crate) fn new(path: Arc<str>, mode: IntoMode, step: Span) -> Writer {
+    pub(crate) fn new(path: Arc<str>, mode: IntoMode, mode_at: Option<Span>, step: Span) -> Writer {
         let format = FileFormat::of(&path).expect("planning refuses a file of no format");
 
         Writer {
@@ -227,6 +228,7 @@ impl Writer {
                 path,
                 format,
                 mode,
+                mode_at,
                 step,
                 columns: Vec::new(),
                 records: Vec::new(),
@@ -417,7 +419,7 @@ mod tests {
 
     /// The file that `into "path"` writes of the records of `doc`.
     fn written(path: &str, doc: Arc<Doc>) -> Result<FileOutput, Diagnostic> {
-        let mut writer = Writer::new(Arc::from(path), IntoMode::Create, Span::new(4, 9));
+        let mut writer = Writer::new(Arc::from(path), IntoMode::Create, None, Span::new(4, 9));
         let rows: Vec<_> = Arc::new(DocRelation(doc)).scan().collect();
         writer.push(&rows)?;
         Ok(writer.finish())
@@ -436,6 +438,7 @@ mod tests {
             path: Arc::from(path),
             format,
             mode,
+            mode_at: None,
             step: Span::new(0, 14),
             columns: match format {
                 FileFormat::Csv => vec![Arc::from("a")],
@@ -515,6 +518,7 @@ mod tests {
                 path: Arc::from("out/a.csv"),
                 format: FileFormat::Csv,
                 mode: IntoMode::Create,
+                mode_at: None,
                 step: Span::new(4, 9),
                 columns: vec![Arc::from("id"), Arc::from("qty")],
                 records: vec!["1,\"a,b\"".to_string(), "2,".to_string()],
