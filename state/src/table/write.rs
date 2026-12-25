@@ -51,7 +51,7 @@ use tokio::sync::{
 };
 
 /// The status of an apply that finds no write to start.
-const NOTHING_TO_APPLY: &str = "nothing to apply";
+pub(super) const NOTHING_TO_APPLY: &str = "nothing to apply";
 
 /// The status of an import with no data file's view focused.
 const NOT_A_DATA_FILE: &str = "import reads a data file";
@@ -342,6 +342,9 @@ impl WriteTarget<'_> {
 ///
 /// A view whose run is going, was refused, or ran a query since edited has no
 /// write to start, and neither has one whose write is still going.
+///
+/// See also:
+/// - [`table::export::apply`] for an `into` a file.
 pub fn apply(stoat: &mut Stoat) {
     if let Err(refusal) = start(stoat) {
         stoat.set_status(refusal);
@@ -517,7 +520,7 @@ fn start(stoat: &mut Stoat) -> Result<(), &'static str> {
     let workspace_database = ws.git_root.join(WORKSPACE_DATABASE);
 
     let table = ws.focused_table_mut().ok_or(NOTHING_TO_APPLY)?;
-    if table.write.is_some() {
+    if table.writing() {
         return Err(WRITE_RUNNING);
     }
     let into = table.pending_into().ok_or(NOTHING_TO_APPLY)?.clone();
@@ -552,7 +555,7 @@ fn focused_file(ws: &Workspace) -> Result<(TableId, PathBuf), &'static str> {
     let TableSource::File { buffer, .. } = table.source else {
         return Err(NOT_A_DATA_FILE);
     };
-    if table.write.is_some() {
+    if table.writing() {
         return Err(WRITE_RUNNING);
     }
 
@@ -740,7 +743,7 @@ fn reads(source: &TableSource, database: &Path, workspace: &Path) -> bool {
 }
 
 /// A count of written rows as the status reads it, such as `1,024 rows`.
-fn rows_text(rows: u64) -> String {
+pub(super) fn rows_text(rows: u64) -> String {
     let noun = match rows {
         1 => "row",
         _ => "rows",
@@ -752,33 +755,44 @@ fn rows_text(rows: u64) -> String {
 /// Mark `diagnostic`, why `write` wrote nothing, at the `into` step of table
 /// `id`'s query, and say why in the status.
 ///
-/// The mark joins the marks the run left. It lands only while the query is
-/// still the text the run read, which the step's span points into. The result
-/// stays as it was, so the write stays pending. An import wrote no step of
-/// the query, so its refusal only says why.
+/// An import wrote no step of the query, so its refusal only says why.
 fn refused(stoat: &mut Stoat, id: TableId, write: &PendingWrite, diagnostic: Diagnostic) {
     stoat.set_status(diagnostic.message.clone());
-    let WriteKind::Apply { query_version } = write.kind else {
-        return;
-    };
+    if let WriteKind::Apply { query_version } = write.kind {
+        let ws = stoat.active_workspace_mut();
+        publish_end(ws, id, query_version, Some(diagnostic));
+    }
+}
 
-    let ws = stoat.active_workspace_mut();
+/// Publish the marks of table `id`'s query once a write of its `into` has
+/// ended, those of its run and, for a write that wrote nothing, `refusal`.
+///
+/// `query` is the version of the query that the run read, which the marks point
+/// into, so a query changed since keeps the marks it has. The result stays as it
+/// was, so a refused write stays pending.
+pub(super) fn publish_end(
+    ws: &mut Workspace,
+    id: TableId,
+    query: Option<u64>,
+    refusal: Option<Diagnostic>,
+) {
     let Some(table) = ws.tables.get_mut(id) else {
         return;
     };
-    let Some(query) = ws.buffers.get(table.query_buffer) else {
+    let Some(buffer) = ws.buffers.get(table.query_buffer) else {
         return;
     };
-    let query = query.read().expect("buffer poisoned");
-    if query_version != Some(query.version()) {
+    let buffer = buffer.read().expect("buffer poisoned");
+    if query != Some(buffer.version()) {
         return;
     }
+
     let marks: Vec<Diagnostic> = table::run_marks(&table.result.diagnostics)
         .chain(&table.result.warnings)
         .cloned()
-        .chain([diagnostic])
+        .chain(refusal)
         .collect();
-    table::publish_marks(table, &query.snapshot, &marks);
+    table::publish_marks(table, &buffer.snapshot, &marks);
 }
 
 #[cfg(test)]

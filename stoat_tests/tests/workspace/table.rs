@@ -27,7 +27,7 @@ use stoat::{
     data_view::{DataFormat, DataKind, Presentation},
     display_map::{PreviewPart, PreviewText},
     editor_state::EditorId,
-    event_loop,
+    event_loop, file_content,
     file_finder::FinderPathCache,
     host::{DuckError, DuckHost, FsHost, RelationInfo},
     input_view::InputView,
@@ -9321,6 +9321,9 @@ const SALES_EXISTS: &str = "`main.sales` exists \u{b7} add mode:replace to overw
 /// A query that creates `big.csv` out of four of the sales.
 const BIG: &str = "filter qty > 9 | select {order_id, qty} | into \"big.csv\"";
 
+/// The text that [`BIG`] writes.
+const BIG_CSV: &str = "order_id,qty\n10245,10\n10246,11\n10247,10\n10250,11\n";
+
 /// The refusal of a create over `big.csv` where that file exists.
 const BIG_EXISTS: &str = "big.csv exists \u{2192} needs a mode: into mode:replace or append. \
                           Format follows the extension (.json, .ndjson, .csv).";
@@ -9346,6 +9349,266 @@ fn a_create_over_an_existing_file_is_refused_at_preview() {
             refusal(&BIG.replace("into ", "into mode:replace ")),
         ],
         [Some((Code::Arg, BIG_EXISTS.to_string())), None],
+    );
+}
+
+/// The text of the file `name` under the root, or `None` for one that does not
+/// exist or is no UTF-8.
+fn disk(h: &TestHarness, name: &str) -> Option<String> {
+    file_content::read_string_via_host(&*h.fake_fs, &Path::new("/test").join(name)).ok()
+}
+
+/// An apply writes the rows the query previews into the file of its `into`.
+#[test]
+fn apply_writes_the_previewed_rows_into_a_file() {
+    let mut h = rooted_sales_table();
+    sales_query(&mut h, BIG);
+    run_command(&mut h, "apply");
+    h.settle();
+
+    assert_eq!(
+        (disk(&h, "big.csv"), h.stoat.pending_message.as_deref()),
+        (
+            Some(BIG_CSV.to_string()),
+            Some("wrote big.csv \u{b7} 4 rows"),
+        ),
+    );
+}
+
+/// An append adds the rows below the ones the file holds.
+#[test]
+fn apply_appends_under_the_header_of_a_file() {
+    let mut h = rooted_sales_table();
+    h.write_file("big.csv", "order_id,qty\n1,2\n");
+    sales_query(&mut h, &BIG.replace("into ", "into mode:append "));
+    run_command(&mut h, "apply");
+    h.settle();
+
+    assert_eq!(
+        (disk(&h, "big.csv"), h.stoat.pending_message.as_deref()),
+        (
+            Some("order_id,qty\n1,2\n10245,10\n10246,11\n10247,10\n10250,11\n".to_string()),
+            Some("wrote big.csv \u{b7} 4 rows"),
+        ),
+    );
+}
+
+/// A replace may write the file its own query reads, since the run has read the
+/// whole file before the write starts.
+#[test]
+fn apply_replaces_the_file_the_query_reads() {
+    let mut h = rooted_sales_table();
+    sales_query(&mut h, "filter qty > 9 | into mode:replace \"sales.csv\"");
+    run_command(&mut h, "apply");
+    h.settle();
+    let kept: String = SALES_CSV
+        .lines()
+        .enumerate()
+        .filter(|(index, _)| [0, 5, 6, 7, 10].contains(index))
+        .map(|(_, line)| format!("{line}\n"))
+        .collect();
+
+    assert_eq!(
+        (disk(&h, "sales.csv"), h.stoat.pending_message.as_deref()),
+        (Some(kept), Some("wrote sales.csv \u{b7} 4 rows")),
+    );
+}
+
+/// A create looks at its target again as it writes, so a file made since the
+/// preview stays as it is.
+#[test]
+fn apply_refuses_a_create_over_a_file_made_since_the_preview() {
+    let mut h = rooted_sales_table();
+    sales_query(&mut h, BIG);
+    h.write_file("big.csv", "x\n");
+    run_command(&mut h, "apply");
+    h.settle();
+    let table = focused_table(&h);
+    let marks: Vec<_> = query_marks(&h, table)
+        .into_iter()
+        .map(|(_, marked)| (marked.start, marked.end))
+        .collect();
+
+    assert_eq!(
+        (
+            disk(&h, "big.csv"),
+            h.stoat.pending_message.as_deref(),
+            table.pending_output().is_some(),
+            marks,
+        ),
+        (
+            Some("x\n".to_string()),
+            Some(BIG_EXISTS),
+            true,
+            vec![(BIG.len() - 14, BIG.len())],
+        ),
+        "a refused write should say why, mark the into step and stay pending",
+    );
+}
+
+/// A read-only file refuses its write and marks the `into` step. Once the file
+/// can be written, the next apply writes it and takes the mark away.
+#[test]
+fn apply_writes_a_read_only_file_once_it_can() {
+    let mut h = rooted_sales_table();
+    let path = h.write_file("big.csv", "x\n");
+    sales_query(&mut h, &BIG.replace("into ", "into mode:replace "));
+    let mut applied = |read_only| {
+        h.fake_fs.set_read_only(&path, read_only);
+        run_command(&mut h, "apply");
+        h.settle();
+        (
+            disk(&h, "big.csv"),
+            h.stoat.pending_message.clone(),
+            query_marks(&h, focused_table(&h)).len(),
+        )
+    };
+
+    assert_eq!(
+        [applied(true), applied(false)],
+        [
+            (
+                Some("x\n".to_string()),
+                Some("big.csv is read only".to_string()),
+                1,
+            ),
+            (
+                Some(BIG_CSV.to_string()),
+                Some("wrote big.csv \u{b7} 4 rows".to_string()),
+                0,
+            ),
+        ],
+    );
+}
+
+/// A write that fails on the disk says why behind the file's path and leaves the
+/// file. An append to a file that is no UTF-8 fails too, since it would drop what
+/// it cannot read, and a replace reads none of the file.
+#[test]
+fn a_failed_file_write_says_why_and_leaves_the_file() {
+    const PATH: &str = "/test/big.csv";
+    let applied = |mode: &str, spoil: fn(&TestHarness)| {
+        let mut h = rooted_sales_table();
+        h.write_file("big.csv", "order_id,qty\n");
+        sales_query(&mut h, &BIG.replace("into ", &format!("into {mode} ")));
+        spoil(&h);
+        run_command(&mut h, "apply");
+        h.settle();
+        (
+            disk(&h, "big.csv"),
+            h.stoat.pending_message.take().expect("a status"),
+        )
+    };
+    let no_text = |h: &TestHarness| h.fake_fs.insert_file(PATH, b"\xff\n");
+    let no_metadata = |h: &TestHarness| h.fake_fs.fail_next_metadata(PATH, ErrorKind::Other);
+    let no_write = |h: &TestHarness| h.fake_fs.fail_writes_to(PATH, ErrorKind::Other);
+    let kept = Some("order_id,qty\n".to_string());
+
+    assert_eq!(
+        [
+            applied("mode:append", no_text),
+            applied("mode:replace", no_text),
+            applied("mode:append", no_metadata),
+            applied("mode:replace", no_write),
+        ],
+        [
+            (
+                None,
+                "big.csv: invalid utf-8 sequence of 1 bytes from index 0".to_string(),
+            ),
+            (
+                Some(BIG_CSV.to_string()),
+                "wrote big.csv \u{b7} 4 rows".to_string(),
+            ),
+            (
+                kept.clone(),
+                "big.csv: /test/big.csv: injected metadata failure".to_string(),
+            ),
+            (
+                kept,
+                "big.csv: /test/big.csv: injected write failure".to_string(),
+            ),
+        ],
+    );
+}
+
+/// A table runs one write at a time. While its file is written, an apply and an
+/// import are refused, and so is an apply of a changed query. The end of the
+/// write asks for the frame that lands it.
+#[test]
+fn a_file_write_holds_off_the_next_write_of_its_table() {
+    let mut h = rooted_sales_table();
+    sales_query(&mut h, BIG);
+    h.hold_blocking();
+    run_command(&mut h, "apply");
+    let mut refusal = |command: &str| {
+        run_command(&mut h, command);
+        h.stoat.pending_message.clone()
+    };
+    let mut refusals = vec![refusal("apply"), refusal("import")];
+    edit_query(&h, 0..0, "take 1\n");
+    run_command(&mut h, "apply");
+    refusals.push(h.stoat.pending_message.clone());
+    let waiting = disk(&h, "big.csv");
+
+    h.run_held_blocking();
+    let asked = h.wakes_when_parked(h.stoat.redraw_notify.clone());
+    let landed = table::pump_tables(&mut h.stoat);
+
+    assert_eq!(
+        (refusals, waiting, asked, landed),
+        (
+            vec![Some("a write is running".to_string()); 3],
+            None,
+            true,
+            true,
+        ),
+    );
+    assert_eq!(
+        (disk(&h, "big.csv"), h.stoat.pending_message.as_deref()),
+        (
+            Some(BIG_CSV.to_string()),
+            Some("wrote big.csv \u{b7} 4 rows"),
+        ),
+    );
+}
+
+/// A file write refused after its query changed says why but marks nothing,
+/// since its `into` step's place is in the text the run read.
+#[test]
+fn a_file_refusal_after_the_query_changed_marks_nothing() {
+    let mut h = rooted_sales_table();
+    sales_query(&mut h, BIG);
+    h.write_file("big.csv", "x\n");
+    h.hold_blocking();
+    run_command(&mut h, "apply");
+    edit_query(&h, 0..0, "take 5\n");
+    h.run_held_blocking();
+    h.settle();
+
+    assert_eq!(
+        (
+            h.stoat.pending_message.as_deref(),
+            query_marks(&h, focused_table(&h)),
+        ),
+        (Some(BIG_EXISTS), vec![]),
+    );
+}
+
+/// The write of a table that parks behind its text still says how it ended.
+#[test]
+fn a_parked_tables_file_write_still_lands() {
+    let mut h = rooted_sales_table();
+    sales_query(&mut h, BIG);
+    h.hold_blocking();
+    run_command(&mut h, "apply");
+    action_handlers::dispatch(&mut h.stoat, &TableView);
+    h.run_held_blocking();
+    h.settle();
+
+    assert_eq!(
+        (parked_flags(&h), h.stoat.pending_message.as_deref()),
+        (vec![true], Some("wrote big.csv \u{b7} 4 rows")),
     );
 }
 
@@ -9564,8 +9827,9 @@ fn a_refusal_after_the_query_changed_marks_nothing() {
     );
 }
 
-/// A query that writes nothing, or one whose run waits out its debounce, has
-/// no write to apply, and the apply starts no job.
+/// A query that writes nothing has no write to apply, and neither has one whose
+/// run waits out its debounce, whatever the run before it previewed. The apply
+/// starts no job.
 #[test]
 fn apply_with_no_pending_write_says_so() {
     let refusal = |h: &mut TestHarness| {
@@ -9577,11 +9841,19 @@ fn apply_with_no_pending_write_says_so() {
     let mut waiting = rooted_sales_table();
     edit_query(&waiting, 0..0, "into rev");
     waiting.settle();
+    let mut changed = rooted_sales_table();
+    sales_query(&mut changed, BIG);
+    edit_query(&changed, 0..0, "take 1\n");
+    changed.settle();
     let refused = (Some("nothing to apply".to_string()), 0);
 
     assert_eq!(
-        [refusal(&mut blank), refusal(&mut waiting)],
-        [refused.clone(), refused],
+        [
+            refusal(&mut blank),
+            refusal(&mut waiting),
+            refusal(&mut changed),
+        ],
+        [refused.clone(), refused.clone(), refused],
     );
 }
 

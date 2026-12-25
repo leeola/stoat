@@ -29,7 +29,7 @@ use crate::{
         self, CellEdit, CellRefusal, GridSpot, MenuEntry, SourceFormat, TableFocus, TableId,
         TableLayout, TableSource, TableState, ValueEntry, ValueMenu,
         catalog::{self, JoinSide},
-        relation, write,
+        export, relation, write,
     },
     workspace::Workspace,
 };
@@ -814,10 +814,17 @@ pub(super) fn format_query(stoat: &mut Stoat) -> UpdateEffect {
     })
 }
 
-/// Start the write of the focused table's pending `into`, or set a status
-/// that says why there is none to start.
+/// Start the write of the focused table's pending `into`, a table or a file, or
+/// set a status that says why there is none to start.
 pub(super) fn apply(stoat: &mut Stoat) -> UpdateEffect {
-    write::apply(stoat);
+    let output = stoat
+        .active_workspace()
+        .focused_table()
+        .and_then(TableState::pending_output);
+    match output {
+        Some(_) => export::apply(stoat),
+        None => write::apply(stoat),
+    }
     UpdateEffect::Redraw
 }
 

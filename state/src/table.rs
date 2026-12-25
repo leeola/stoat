@@ -72,6 +72,7 @@ use stoat_kit::{
         ron,
     },
     edit::{self, TextEdit},
+    export::FileOutput,
     mutate::WriteSet,
     plan::{self, IntoMode, Op, Plan},
     run::{self, Event, NoteKind as RunNoteKind, PendingInto, RunOptions, Summary},
@@ -1751,6 +1752,12 @@ pub struct TableState {
     /// Dropping it stops the write as [`write::PendingWrite`] describes, so
     /// closing or parking the table, or quitting, cancels it.
     write: Option<write::PendingWrite>,
+    /// The write of the query's `into` a file that [`export::apply`] started,
+    /// until its end lands.
+    ///
+    /// Dropping it does not stop the write. Parking the table keeps it, and
+    /// closing the table loses only the status that says how it ended.
+    export: Option<export::PendingExport>,
 }
 
 impl TableState {
@@ -1835,6 +1842,7 @@ impl TableState {
             query_read: None,
             pending: None,
             write: None,
+            export: None,
         }
     }
 
@@ -2400,13 +2408,25 @@ impl TableState {
     /// of the source or the query waits to run, and for a query that writes
     /// into no table.
     pub fn pending_into(&self) -> Option<&PendingInto> {
+        self.settled_summary()?.into.as_ref()
+    }
+
+    /// The file the query's `into` writes, held while the last run of the
+    /// query as it stands ended clean.
+    pub fn pending_output(&self) -> Option<&FileOutput> {
+        self.settled_summary()?.output.as_deref()
+    }
+
+    /// The summary of the last run, while that run read the source and the
+    /// query as they stand and ended with no error.
+    fn settled_summary(&self) -> Option<&Summary> {
         if self.result.running || !self.result.diagnostics.is_empty() {
             return None;
         }
         if self.wanted.is_some_and(|wanted| self.ran != Some(wanted)) {
             return None;
         }
-        self.result.summary.as_ref()?.into.as_ref()
+        self.result.summary.as_ref()
     }
 
     /// The writes that the `set` ending the query previews in the text of the
@@ -2563,10 +2583,11 @@ impl TableState {
 
     /// Whether a write of the table, an apply or an import, has yet to land.
     ///
-    /// [`Self::pending_into`] still answers while the write runs, so a caller
-    /// that offers to start a write checks this too.
+    /// [`Self::pending_into`] and [`Self::pending_output`] still answer while
+    /// the write runs, so a caller that offers to start a write checks this
+    /// too.
     pub fn writing(&self) -> bool {
-        self.write.is_some()
+        self.write.is_some() || self.export.is_some()
     }
 
     /// The join sides that the view's catalog holds, which the box under its
@@ -5080,10 +5101,11 @@ fn drop_stranded_tables(ws: &mut Workspace) -> bool {
 /// a caller that drives the pumps to rest stops once nothing moves.
 ///
 /// See also:
-/// - [`write::apply`], whose writes land here before any run starts.
+/// - [`write::apply`] and [`export::apply`], whose writes land here before any run starts.
 /// - [`sync_data_views`] for how a pane follows its buffer's presentation.
 pub fn pump_tables(stoat: &mut Stoat) -> bool {
     let landed = write::land(stoat);
+    let exported = export::land(stoat);
     let listed = catalog::land_tasks(stoat);
     let synced = sync_data_views(stoat);
     let Stoat {
@@ -5116,7 +5138,7 @@ pub fn pump_tables(stoat: &mut Stoat) -> bool {
             _ => None,
         })
         .collect();
-    let mut moved = landed || listed || synced || !orphaned.is_empty();
+    let mut moved = landed || exported || listed || synced || !orphaned.is_empty();
     for pane_id in orphaned {
         close_table_for_open(ws, executor, pane_id);
     }
@@ -6039,8 +6061,8 @@ pub fn close_table_for_open(ws: &mut Workspace, executor: &Executor, pane_id: Pa
 /// The table keeps its query, its sort, and its layout for its return. It
 /// comes back with the grid taking the keys in normal mode and its Column Menu
 /// closed, and an open cell editor closes without a write. A write of its
-/// query's `into` stops. A pane that shows no table, or a table that covers no
-/// live editor, stays as it was.
+/// query's `into` a table stops, and one into a file goes on. A pane that shows
+/// no table, or a table that covers no live editor, stays as it was.
 ///
 /// The editor's cursor moves to the first byte of the cell under the grid
 /// cursor, or to the start of its row's record for a cell a query computed.

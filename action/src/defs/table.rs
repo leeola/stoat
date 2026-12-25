@@ -581,11 +581,11 @@ define_action!(
     "TableApply",
     ActionKind::TableApply,
     "apply the query's write",
-    "Write the rows the focused table view's query previews into the table of \
-     its `into`, in the view's own database or else the workspace's, off the \
-     run loop. The pane then shows the written table. A write the database \
-     refuses marks the `into` step and stays pending, so a later apply tries \
-     again.",
+    "Write the rows the focused table view's query previews into the target of \
+     its `into`: a table, in the view's own database or else the workspace's, \
+     or a file, in the format its extension gives. The write runs off the run \
+     loop, and a written table then takes the pane. A write the target refuses \
+     marks the `into` step and stays pending, so a later apply tries again.",
     ActionPriority::Normal,
     command_name = "apply"
 );
