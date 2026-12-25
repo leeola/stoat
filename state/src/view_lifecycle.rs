@@ -79,6 +79,9 @@ pub(crate) fn release_screen_width(ws: &mut Workspace, id: PaneId) {
 /// view in front is disposed as a pane close disposes it, and the pane's record
 /// of the shell is cleared.
 ///
+/// The pane's diff latch ends with the view in front, as it ends with a closed
+/// pane. A file that the shell opens next shows plain.
+///
 /// A full-window screen in front gives back the width it took over the tab. A
 /// pane that the user widened over any other view stays wide.
 ///
@@ -94,6 +97,7 @@ pub fn restore_covered_terminal(stoat: &mut Stoat, id: PaneId) -> bool {
         release_screen_width(ws, id);
         let pane = ws.panes.pane_mut(id);
         pane.prev_view = None;
+        pane.diff_mode = false;
         let front = std::mem::replace(&mut pane.view, View::Terminal(term_id));
         dispose_view(ws, &executor, front, EditorDisposal::Remove);
         matches!(ws.focus, FocusTarget::SplitPane) && ws.panes.focus() == id

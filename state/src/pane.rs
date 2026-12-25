@@ -327,8 +327,11 @@ pub struct Pane {
     /// builds a fresh one, so review intent has to be held somewhere the
     /// navigation does not replace. While this is set, a buffer the pane shows
     /// opens as a diff when it has a hunk or a staged mark against the diff
-    /// base. A buffer with neither opens plain. Only an explicit `:diff-files`
-    /// clears it.
+    /// base. A buffer with neither opens plain, and the flag stays set.
+    ///
+    /// Leaving the diff view clears it. So does a diff that opens in another
+    /// pane of the tab, because a tab holds one diff, and so does a covered
+    /// shell that comes back to the pane.
     ///
     /// The view follows the buffer's hunks when they land. Until then, the
     /// buffer keeps the view the pane showed before it, so a walk through

@@ -8,6 +8,7 @@ use stoat::{
     run::PtyNotification,
     term_session::TermId,
     test_fixture::{action_handlers_terminal::args, fake_term_session, with_extended_windows},
+    toggle::Toggle,
     window::{MAIN_WINDOW, MAIN_WINDOW_NAME},
     workspace::{LayoutSlot, WorkspaceId},
 };
@@ -227,6 +228,45 @@ fn quit_returns_to_a_shell_at_the_panes_own_width() {
             ((Some("file"), true), false),
             ((Some("file"), true), true),
         ]
+    );
+}
+
+/// The diff latch ends with the file a close takes off the shell, so the next
+/// changed file that the shell opens shows plain at the pane's own width.
+#[test]
+fn a_file_opened_from_a_shell_that_came_back_shows_plain() {
+    let open_after = |close: &dyn stoat_action::Action| {
+        let mut h = stoat::test_harness::TestHarness::default();
+        let files = ["a.rs", "b.rs"].map(|name| (name, "one\n", "two\n"));
+        h.stage_review_scenario("/repo", &files);
+        let hidden = hide_a_live_terminal(&mut h);
+        h.open_file(Path::new("/repo/a.rs"));
+        stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::DiffFiles { rev: None });
+        h.settle_diff_jobs();
+        assert_eq!(h.stoat.current_view(), Some("diff"));
+
+        stoat::action_handlers::dispatch(&mut h.stoat, close);
+        assert_eq!(focused_view_terminal(&h), hidden);
+        let latched = Toggle::DiffView.is_on(&h.stoat);
+
+        let panes = &mut h.stoat.active_workspace_mut().panes;
+        let shell_pane = panes.focus();
+        panes.pane_mut(shell_pane).prev_view = Some(View::Terminal(hidden));
+        h.open_file(Path::new("/repo/b.rs"));
+        h.settle_diff_jobs();
+        (
+            latched,
+            h.stoat.current_view(),
+            h.stoat.active_workspace().panes.widened().is_some(),
+        )
+    };
+
+    assert_eq!(
+        [
+            open_after(&stoat_action::Quit),
+            open_after(&stoat_action::CloseBuffer),
+        ],
+        [(false, Some("file"), false); 2],
     );
 }
 
