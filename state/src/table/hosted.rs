@@ -385,6 +385,7 @@ fn unmet_reason(plan: &Plan, record: &NodeRef) -> Option<String> {
         parent: None,
         elements: Vec::new(),
         matches: Vec::new(),
+        behind: None,
     };
     Some(match eval::eval(left, &row, &mut Notes::default()) {
         Some(value) => format!("{} is {}", path.text, edit::literal(&value)),
@@ -1507,6 +1508,7 @@ mod tests {
                 parent: None,
                 elements: Vec::new(),
                 matches: Vec::new(),
+                behind: None,
             })
             .collect()
     }
@@ -1986,6 +1988,7 @@ mod tests {
             parent: None,
             elements: Vec::new(),
             matches: Vec::new(),
+            behind: None,
         });
         let foreign = rows(&read(ORDERS_JSON), &[1]);
 
@@ -2056,6 +2059,7 @@ mod tests {
                 parent: None,
                 elements: Vec::new(),
                 matches: Vec::new(),
+                behind: None,
             })
             .collect();
 

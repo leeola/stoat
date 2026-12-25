@@ -8024,6 +8024,7 @@ mod tests {
             parent: None,
             elements: Vec::new(),
             matches: Vec::new(),
+            behind: None,
         }];
         let columns = shape::header_columns(&[vec![Arc::from("c")]]);
 
@@ -9743,6 +9744,7 @@ mod tests {
             parent: None,
             elements: Vec::new(),
             matches: Vec::new(),
+            behind: None,
         };
         table.result.rows = vec![row; TREE_RECORD_LIMIT + 2];
         table.result.columns = shape::columns(&table.result.rows);

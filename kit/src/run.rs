@@ -20,7 +20,7 @@ use crate::{
         PlanStep, Root, SetField, Sink, SortKey, TableName,
     },
     shape,
-    source::{Element, Relation, Row, Scanned, SqlError, SqlRelation, SqlResult},
+    source::{Behind, Element, Relation, Row, Scanned, SqlError, SqlRelation, SqlResult},
     span::Span,
     sql::{self, Compiled},
     value::{Kind, Record, Tagged, Value},
@@ -953,6 +953,46 @@ impl Groups {
     }
 }
 
+/// The rows that a step merges into one, by the source records behind them.
+#[derive(Default)]
+struct Merged {
+    /// The values of the step's keys that the rows agree on.
+    keys: GroupKey,
+    /// How many of the rows stand for one record.
+    single: u64,
+    /// What stands behind each other row.
+    regrouped: Vec<Arc<Behind>>,
+}
+
+impl Merged {
+    fn new(keys: GroupKey) -> Self {
+        Self {
+            keys,
+            ..Self::default()
+        }
+    }
+
+    fn add(&mut self, row: &Row) {
+        match &row.behind {
+            Some(behind) => self.regrouped.push(Arc::clone(behind)),
+            None => self.single += 1,
+        }
+    }
+
+    /// What stands behind the one row.
+    fn behind(mut self) -> Arc<Behind> {
+        // The rows that one group gave share what stands behind them, which counts once.
+        self.regrouped.sort_unstable_by_key(Arc::as_ptr);
+        self.regrouped.dedup_by(|a, b| Arc::ptr_eq(a, b));
+        let regrouped: u64 = self.regrouped.iter().map(|behind| behind.count).sum();
+
+        Arc::new(Behind {
+            count: self.single + regrouped,
+            keys: self.keys,
+        })
+    }
+}
+
 /// Runs `plan` as a stream of events the caller pulls.
 ///
 /// The rows come in batches of at most 512, in result order, and then one
@@ -1369,6 +1409,7 @@ fn sql_rows<'a>(
                     parent: None,
                     elements: Vec::new(),
                     matches: Vec::new(),
+                    behind: None,
                 })
             })
         })
@@ -1692,6 +1733,7 @@ fn at(row: &Row, path: &PathExpr, bounds: Bounds) -> Vec<Row> {
             parent: Some(row.value.clone()),
             elements: Vec::new(),
             matches: Vec::new(),
+            behind: None,
         })
         .collect()
 }
@@ -1752,6 +1794,7 @@ fn derive(row: Row, derived: Vec<(Arc<str>, Value)>) -> Row {
         parent,
         elements,
         matches,
+        behind,
     } = row;
     let mut fields = fields_of(value);
     fields.extend(derived);
@@ -1763,6 +1806,7 @@ fn derive(row: Row, derived: Vec<(Arc<str>, Value)>) -> Row {
         parent,
         elements,
         matches,
+        behind,
     }
 }
 
@@ -1796,6 +1840,7 @@ fn flatten(row: Row, path: &Arc<[Arc<str>]>) -> Vec<Row> {
                     parent: Some(row.value.clone()),
                     elements: row.elements.iter().cloned().chain(taken).collect(),
                     matches: row.matches.clone(),
+                    behind: None,
                 }
             })
             .collect(),
@@ -1944,6 +1989,7 @@ fn pair(names: (&Arc<str>, &Arc<str>), left: Option<&Row>, right: Option<&Row>, 
         parent: None,
         elements: written.map_or_else(Vec::new, |row| row.elements.clone()),
         matches: Vec::new(),
+        behind: None,
     }
 }
 
@@ -1961,23 +2007,31 @@ fn grouped<'a>(
         move |(groups, notes), row| groups.add(row, keys, notes),
         move |(Groups { groups, .. }, notes)| {
             Box::new(groups.into_iter().flat_map(move |(key, members)| {
+                let mut merged = Merged::new(key);
+                for row in &members {
+                    merged.add(row);
+                }
+                let behind = merged.behind();
+
                 let rows = steps
                     .iter()
                     .fold(flow(members), |rows, step| step(rows, notes.again()));
-                mapped(rows, move |row| keyed(keys, &key, row))
+                mapped(rows, move |row| keyed(keys, &behind, row))
             }))
         },
     )
 }
 
-/// The row a group's steps gave, led by the fields of the group's `key`.
+/// The row a group's steps gave, led by the fields of the group's key.
 ///
 /// A key that is missing is left out, and a field of the row named as a key
 /// gives way to the key. The row has no origin, since it stands for a group.
-fn keyed(keys: &[Field], key: &[Option<Value>], row: Row) -> Row {
+/// What is `behind` the group takes the place of what one of its steps put
+/// behind the row.
+fn keyed(keys: &[Field], behind: &Arc<Behind>, row: Row) -> Row {
     let mut fields: Vec<(Arc<str>, Value)> = keys
         .iter()
-        .zip(key)
+        .zip(&behind.keys)
         .filter_map(|(field, value)| Some((Arc::clone(&field.name), value.clone()?)))
         .collect();
     fields.extend(
@@ -1993,6 +2047,7 @@ fn keyed(keys: &[Field], key: &[Option<Value>], row: Row) -> Row {
         parent: None,
         elements: Vec::new(),
         matches: Vec::new(),
+        behind: Some(Arc::clone(behind)),
     }
 }
 
@@ -2003,9 +2058,15 @@ fn keyed(keys: &[Field], key: &[Option<Value>], row: Row) -> Row {
 fn aggregated<'a>(rows: Rows<'a>, fields: &'a [Field], notes: StepNotes) -> Rows<'a> {
     buffered(
         rows,
-        (folds(fields), notes),
-        |(folds, notes), row| fold_row(folds, &row, notes),
-        move |(folds, mut notes)| flow(vec![aggregate_row(folds, fields, &mut notes)]),
+        (folds(fields), Merged::default(), notes),
+        |(folds, merged, notes), row| {
+            merged.add(&row);
+            fold_row(folds, &row, notes);
+        },
+        move |(folds, merged, mut notes)| {
+            let row = aggregate_row(folds, fields, merged.behind(), &mut notes);
+            flow(vec![row])
+        },
     )
 }
 
@@ -2034,10 +2095,16 @@ fn fold_row(folds: &mut [(&Expr, Fold)], row: &Row, notes: &mut StepNotes) {
     notes.count_row();
 }
 
-/// The one row of `fields` over what `folds` took, with no origin.
+/// The one row of `fields` over what `folds` took of the records `behind` it,
+/// with no origin.
 ///
 /// The rest of each field evaluates over the values of its folds.
-fn aggregate_row(folds: Vec<(&Expr, Fold)>, fields: &[Field], notes: &mut StepNotes) -> Row {
+fn aggregate_row(
+    folds: Vec<(&Expr, Fold)>,
+    fields: &[Field],
+    behind: Arc<Behind>,
+    notes: &mut StepNotes,
+) -> Row {
     let mut values = folds.into_iter().map(|(_, fold)| fold.finish());
     let no_record = Row {
         value: Value::Null,
@@ -2046,6 +2113,7 @@ fn aggregate_row(folds: Vec<(&Expr, Fold)>, fields: &[Field], notes: &mut StepNo
         parent: None,
         elements: Vec::new(),
         matches: Vec::new(),
+        behind: None,
     };
     let fields = fields
         .iter()
@@ -2066,6 +2134,7 @@ fn aggregate_row(folds: Vec<(&Expr, Fold)>, fields: &[Field], notes: &mut StepNo
         parent: None,
         elements: Vec::new(),
         matches: Vec::new(),
+        behind: Some(behind),
     }
 }
 
@@ -2186,6 +2255,9 @@ mod tests {
     /// The refunds of two of [`ORDERS`], and one that holds no order's id.
     const REFUNDS: &str = r#"[{"order_id": 10242}, {"order_id": 10243}, {"order_id": null}]"#;
 
+    /// Three records, two of which agree on `a` and two on `b`.
+    const PAIRS: &str = "a,b\n1,1\n2,1\n1,2\n";
+
     /// The rate of each customer tier of [`ORDERS`].
     const TIERS: &str = r#"[{"tier": "gold", "rate": 1}, {"tier": "silver", "rate": 3}]"#;
 
@@ -2299,6 +2371,7 @@ mod tests {
                     parent: None,
                     elements: Vec::new(),
                     matches: Vec::new(),
+                    behind: None,
                 }
             }))
         }
@@ -2576,6 +2649,20 @@ mod tests {
                     .map_or_else(|| "-".to_string(), |origin| origin.path());
                 format!("{path} {}", row.value)
             })
+            .collect()
+    }
+
+    /// The count and the keys of the records behind each row of `text` run over
+    /// [`PAIRS`], less the rows that have none behind them.
+    fn behind(text: &str) -> Vec<(u64, Vec<String>)> {
+        let shown = |key: &Option<Value>| {
+            let key = key.as_ref();
+            key.map_or_else(|| "-".to_string(), |key| key.to_string())
+        };
+        let (rows, _) = ran(text, csv_doc(PAIRS));
+        rows.iter()
+            .flat_map(|row| &row.behind)
+            .map(|behind| (behind.count, behind.keys.iter().map(shown).collect()))
             .collect()
     }
 
@@ -4146,6 +4233,86 @@ mod tests {
         );
     }
 
+    /// A `sort` moves the rows and a `select` drops their keys, so a row tells
+    /// neither by its place nor by its value.
+    #[test]
+    fn a_regrouped_row_carries_its_source_count_and_keys() {
+        let key = |text: &str| vec![text.to_string()];
+        assert_eq!(
+            [
+                "group {a} (aggregate {n = count this})\nsort {-a}\nselect {n}",
+                "distinct {a}",
+                "select {a}\ndistinct",
+                "aggregate {n = count this}",
+                "group {a, b} (take 1)\ngroup {a} (take 1)",
+                "group {z} (take 1)",
+                "filter a == 1",
+            ]
+            .map(behind),
+            [
+                vec![(1, key("2")), (2, key("1"))],
+                vec![(2, key("1")), (1, key("2"))],
+                vec![(2, key("{a = 1}")), (1, key("{a = 2}"))],
+                vec![(3, vec![])],
+                vec![(2, key("1")), (1, key("2"))],
+                vec![(3, key("-"))],
+                vec![],
+            ],
+        );
+    }
+
+    /// The larger group gives one row of its two records, and then both, which a
+    /// `sort` can part.
+    #[test]
+    fn a_step_counts_the_records_of_an_earlier_group_once() {
+        let key = |text: &str| vec![text.to_string()];
+        let by_key = vec![(2, key("1")), (1, key("2"))];
+        let all = vec![(3, vec![])];
+
+        for group in ["group {a} (take 1)", "group {a} (sort {b})"] {
+            let counted = [
+                "group {a} (take 1)",
+                "distinct {a}",
+                "aggregate {n = count this}",
+                "sort {b}\naggregate {n = count this}",
+            ]
+            .map(|steps| behind(&format!("{group}\n{steps}")));
+            assert_eq!(
+                counted,
+                [by_key.clone(), by_key.clone(), all.clone(), all.clone()],
+                "{group}"
+            );
+        }
+    }
+
+    /// Each step of the first query gives one row for one. The last step of each
+    /// other query makes rows of its own.
+    #[test]
+    fn a_row_keeps_the_records_behind_it_until_a_step_makes_another() {
+        let counts = |steps: &str| -> Vec<Option<u64>> {
+            let (rows, _) = ran(&format!("distinct {{a}}\n{steps}"), csv_doc(PAIRS));
+            rows.iter()
+                .map(|row| Some(row.behind.as_ref()?.count))
+                .collect()
+        };
+
+        assert_eq!(
+            [
+                "derive {c = a}\nselect !{a}\nflatten c\nfilter c > 0\ntake 2",
+                "derive {c = [a]}\nflatten c",
+                "derive {c = [a]}\nat c",
+                "join one:true r = (from sales | distinct {a}) (==a)",
+            ]
+            .map(counts),
+            [
+                vec![Some(2), Some(1)],
+                vec![None, None],
+                vec![None, None],
+                vec![None, None],
+            ],
+        );
+    }
+
     /// A `let` binds a pipeline whose rows feed the query that reads it by
     /// name, and the total stays the source's.
     #[test]
@@ -5680,7 +5847,8 @@ mod tests {
     }
 
     /// Between them, the rows of the queries hold nodes in their values, origins, parents, and
-    /// matches, and in each kind of value that a step computes.
+    /// matches, in the keys of the records behind them, and in each kind of value that a step
+    /// computes.
     #[test]
     fn a_moved_run_is_the_run_over_the_whole_document() {
         fn nodes(value: &Value) -> Vec<NodeRef> {
@@ -5704,7 +5872,12 @@ mod tests {
             let rows = rows.into_iter().map(|row| {
                 let value = (nodes(&row.value), row.value, row.depth);
                 let parent = row.parent.as_ref().map(nodes);
-                (value, parent, row.parent, row.origin, row.matches)
+                let keys = row.behind.iter().flat_map(|behind| &behind.keys);
+                let behind = (
+                    keys.flatten().flat_map(nodes).collect::<Vec<_>>(),
+                    row.behind,
+                );
+                (value, parent, row.parent, row.origin, row.matches, behind)
             });
             (rows.collect::<Vec<_>>(), summary)
         };
@@ -5714,6 +5887,7 @@ mod tests {
             "at **.qty",
             "derive {all = keep items (i -> true)} | filter id > 0 | flatten all",
             "select {t = tag \"T\" {a = [items, id]}, u = tag \"U\"}",
+            "group {k = [items, id], z} (aggregate {n = count this}) | select {n}",
         ] {
             let (rows, summary) = ran_with(query, &stream, options);
             let moved = (

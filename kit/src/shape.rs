@@ -2671,6 +2671,7 @@ mod tests {
             parent: None,
             elements: Vec::new(),
             matches: Vec::new(),
+            behind: None,
         };
         let read: Vec<String> = tree_rows(&[row], &[], &HashSet::new(), &HashSet::new(), 1)
             .iter()
@@ -3211,6 +3212,7 @@ mod tests {
             parent: None,
             elements: Vec::new(),
             matches: Vec::new(),
+            behind: None,
         }];
 
         assert_eq!(

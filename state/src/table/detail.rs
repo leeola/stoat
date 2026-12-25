@@ -229,6 +229,7 @@ mod tests {
             parent: None,
             elements: Vec::new(),
             matches: Vec::new(),
+            behind: None,
         };
         let engine: Vec<EngineType> = ORDERS_TYPES
             .iter()

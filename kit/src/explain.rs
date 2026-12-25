@@ -53,6 +53,7 @@ pub fn explain(plan: &Plan, record: &NodeRef) -> Vec<ClauseResult> {
         parent: None,
         elements: Vec::new(),
         matches: Vec::new(),
+        behind: None,
     };
     let mut results = Vec::new();
     for (step, plan_step) in plan.steps.iter().enumerate() {

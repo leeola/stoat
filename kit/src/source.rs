@@ -7,7 +7,7 @@ use crate::{
     span::Span,
     value::{Value, Whole},
 };
-use std::{iter, sync::Arc};
+use std::{collections::HashMap, iter, sync::Arc};
 
 pub mod stream;
 
@@ -42,6 +42,13 @@ pub struct Row {
     pub parent: Option<Value>,
     pub elements: Vec<Element>,
     pub matches: Vec<Match>,
+    /// The source records a regrouped row stands for, or `None` for a row with one origin or
+    /// none.
+    ///
+    /// They stay with a row through each step that gives one row for it, also a `select` that
+    /// drops the key fields. A row of an `at`, a `join`, or a `flatten` over a list has none, nor
+    /// has one that a SQL engine regrouped.
+    pub behind: Option<Arc<Behind>>,
 }
 
 impl Row {
@@ -54,12 +61,20 @@ impl Row {
             parent: None,
             elements: Vec::new(),
             matches: Vec::new(),
+            behind: None,
         }
     }
 
     /// The row with each node that it holds from a chunk of the text replaced by
     /// the same node of `whole`.
-    fn moved_to(self, whole: &mut Whole<'_>) -> Row {
+    ///
+    /// The rows of one group share what stands behind them. `regrouped` keeps each
+    /// that has moved, by the address it had, so the moved rows share it too.
+    fn moved_to(
+        self,
+        whole: &mut Whole<'_>,
+        regrouped: &mut HashMap<*const Behind, Arc<Behind>>,
+    ) -> Row {
         let Row {
             value,
             origin,
@@ -67,6 +82,7 @@ impl Row {
             parent,
             mut elements,
             mut matches,
+            behind,
         } = self;
         for element in &mut elements {
             element.node = whole.node(&element.node);
@@ -82,6 +98,52 @@ impl Row {
             parent: parent.map(|parent| parent.moved_to(whole)),
             elements,
             matches,
+            behind: behind.map(|behind| {
+                let moved = regrouped
+                    .entry(Arc::as_ptr(&behind))
+                    .or_insert_with(|| Arc::new(behind.moved_to(whole)));
+                Arc::clone(moved)
+            }),
+        }
+    }
+}
+
+/// The source records that a `group`, `distinct`, or `aggregate` made into one row.
+///
+/// See also:
+/// - [`drill::back`] for the query that reads these records.
+///
+/// [`drill::back`]: crate::drill::back
+#[derive(Clone, Debug, PartialEq)]
+pub struct Behind {
+    /// How many source records the row stands for.
+    ///
+    /// Each row that the step read counts as one, or as the records behind it where an earlier
+    /// step regrouped it. The rows that one group gave share their records, which count once.
+    ///
+    /// The count is too high where a step between that group and this one spread its rows over
+    /// several groups. Its records then count once for each of these, since a row keeps how many
+    /// records stand behind it and not which ones.
+    pub count: u64,
+    /// The value of each key of the step, in the order of the keys, `None` where the records
+    /// miss it.
+    ///
+    /// A `distinct` with no field has the whole record as its one key, and an `aggregate` has
+    /// none.
+    pub keys: Vec<Option<Value>>,
+}
+
+impl Behind {
+    /// The records with each node that a key holds from a chunk of the text replaced by the same
+    /// node of `whole`.
+    fn moved_to(&self, whole: &mut Whole<'_>) -> Behind {
+        let keys = self
+            .keys
+            .iter()
+            .map(|key| key.as_ref().map(|key| key.moved_to(whole)));
+        Behind {
+            count: self.count,
+            keys: keys.collect(),
         }
     }
 }
@@ -398,8 +460,9 @@ impl Catalog for EmptyCatalog {
 /// [`Summary::moved_to`]: crate::run::Summary::moved_to
 pub fn moved_to(rows: Vec<Row>, text: &Arc<str>, doc: &Arc<Doc>) -> Vec<Row> {
     let mut whole = Whole::new(text, doc);
+    let mut regrouped = HashMap::new();
     rows.into_iter()
-        .map(|row| row.moved_to(&mut whole))
+        .map(|row| row.moved_to(&mut whole, &mut regrouped))
         .collect()
 }
 
@@ -429,7 +492,7 @@ fn ticking(
 #[cfg(test)]
 mod tests {
     use super::{
-        Catalog, DocRelation, Element, EmptyCatalog, Relation, Row, Scanned, SourceName,
+        Behind, Catalog, DocRelation, Element, EmptyCatalog, Relation, Row, Scanned, SourceName,
         stream::{StreamFormat, StreamRelation},
     };
     use crate::{
@@ -614,27 +677,39 @@ mod tests {
         );
     }
 
-    /// Every row that `flatten` makes of a record has that record as its parent. A copy for
-    /// each row would take memory by the square of the list.
+    /// Every row that `flatten` makes of a record has that record as its parent, and every row
+    /// of a group has the same records behind it. A copy for each row would take memory by the
+    /// square of the list.
     #[test]
     fn rows_that_share_a_value_share_the_moved_one() {
         let text = Arc::from("{\"a\": 1}\n{\"a\": 2}\n");
         let (rows, doc) = streamed(&text, Dialect::Ndjson);
         let records: Arc<[Value]> = rows.iter().map(|row| row.value.clone()).collect();
-        let of_one_parent = |row: Row| Row {
+        let behind = Arc::new(Behind {
+            count: 2,
+            keys: vec![Some(rows[0].value.clone())],
+        });
+        let sharing = |row: Row| Row {
             parent: Some(Value::List(Arc::clone(&records))),
+            behind: Some(Arc::clone(&behind)),
             ..row
         };
-        let rows = rows.into_iter().map(of_one_parent).collect();
-        drop(records);
+        let rows = rows.into_iter().map(sharing).collect();
+        drop((records, behind));
 
         let moved = source::moved_to(rows, &text, &doc);
         let parents = moved.iter().map(|row| match &row.parent {
             Some(Value::List(records)) => Arc::as_ptr(records),
             other => panic!("the parent should stay a list, not {other:?}"),
         });
-        let distinct: HashSet<*const [Value]> = parents.collect();
-        assert_eq!(distinct.len(), 1, "the rows should share one moved list");
+        let behind = moved.iter().flat_map(|row| &row.behind).map(Arc::as_ptr);
+        let distinct: (HashSet<*const [Value]>, HashSet<*const Behind>) =
+            (parents.collect(), behind.collect());
+        assert_eq!(
+            (distinct.0.len(), distinct.1.len()),
+            (1, 1),
+            "the rows should share one moved list and what moved behind them"
+        );
     }
 
     /// The empty catalog answers a relation for a query with no `from`, for a

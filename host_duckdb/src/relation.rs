@@ -152,6 +152,7 @@ impl Relation for DuckRelation {
             parent: None,
             elements: Vec::new(),
             matches: Vec::new(),
+            behind: None,
         }))
     }
 
