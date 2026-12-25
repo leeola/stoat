@@ -318,11 +318,11 @@ pub(super) fn close_full_window_screen(stoat: &mut Stoat) -> bool {
 /// Widen the focused pane over the tab when it shows a full-window screen that
 /// is not widened, and report whether the widen took.
 ///
-/// A screen widens its pane when it opens, and a focus move off the pane ends
-/// the widen. Focus that comes back, and a pane that a restored session brings
-/// back, would otherwise find the screen narrow beside the panes it covers. A
-/// layout whose edges do not align refuses the widen, so the screen stays
-/// narrow there, as at its open.
+/// A screen widens its pane when it opens. A focus move off the pane ends the
+/// widen, and a shell that opens over the screen can end it too. A screen that
+/// has the focus again, or that a restored session brings back, would otherwise
+/// stand narrow beside the panes it covers. A layout whose edges do not align
+/// refuses the widen, so the screen stays narrow there, as at its open.
 pub(crate) fn widen_focused_screen(stoat: &mut Stoat) -> bool {
     let ws = stoat.active_workspace_mut();
     let focus = ws.panes.focus();

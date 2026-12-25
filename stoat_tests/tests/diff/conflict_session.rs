@@ -19,7 +19,7 @@ use stoat_action::{
     ConflictPrevChunk, ConflictPrevFile, ConflictResetChunk, DiffChanges, DiffFiles, FocusLeft,
     FocusNext, ForceCloseBuffer, GotoNextChange, GotoPrevChange, JumpBackward, JumpForward, NewTab,
     NewWorkspace, OpenCommits, OpenFile, OpenRun, PrevTab, Quit, SaveSelection, SplitRight,
-    Terminal,
+    Terminal, TogglePaneWiden,
 };
 
 const MARKER: &str = "<<<<<<< ours\nours\n=======\ntheirs\n>>>>>>> theirs\n";
@@ -1634,11 +1634,16 @@ fn an_apply_that_lands_in_another_tab_steps_the_view_there() {
 }
 
 /// The view steps and closes behind a shell or a commits list, which stays in
-/// front. The close gives the shell the pane's own width, and the list keeps
-/// the width it took itself.
+/// front at its width. A shell has the pane's own, or the one that the user
+/// gave it, and a list has the one that it took over the tab.
 #[test]
 fn a_covered_conflict_view_steps_and_closes_behind_its_cover() {
-    for (cover, wide) in [(&Terminal as &dyn Action, false), (&OpenCommits, true)] {
+    let covers: [(&[&dyn Action], bool); 3] = [
+        (&[&Terminal], false),
+        (&[&Terminal, &TogglePaneWiden], true),
+        (&[&OpenCommits], true),
+    ];
+    for (cover, wide) in covers {
         let mut h = TestHarness::default();
         seed_two_files(&mut h);
         let file = {
@@ -1649,7 +1654,9 @@ fn a_covered_conflict_view_steps_and_closes_behind_its_cover() {
         pick(&mut h, &ConflictPickOurs);
 
         stoat::action_handlers::dispatch(&mut h.stoat, &ConflictApply);
-        pick(&mut h, cover);
+        for action in cover {
+            pick(&mut h, *action);
+        }
         let session = h.stoat.active_workspace().conflict.as_ref();
         let session = session.expect("session open");
         assert_eq!(

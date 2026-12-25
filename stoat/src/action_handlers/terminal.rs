@@ -6,7 +6,7 @@ use crate::{
     run::{TermSpawnEnv, agent_socket_path_in, spawn_term_reader, spawn_terminal},
     term_screen::TermScreen,
     term_session::{TermId, TermSession},
-    view_lifecycle::{covered_terminal, dispose_covered},
+    view_lifecycle::{covered_terminal, dispose_covered, release_screen_width},
 };
 use futures::FutureExt;
 use std::{path::Path, sync::Arc};
@@ -62,12 +62,19 @@ fn show_in_focused_pane(stoat: &mut Stoat, term_id: TermId) {
 /// Put terminal `term_id` in front of the view that the focused pane shows, and
 /// keep that view behind it.
 ///
+/// A full-window screen gives back the width it took over the tab. A commits
+/// list keeps it, because the commits command returns to the list.
+///
 /// A pane keeps one view behind its front. The one that waited there before has
 /// no way back, so it goes as [`dispose_covered`] releases it.
 fn cover_focused_pane(stoat: &mut Stoat, term_id: TermId) {
     let executor = stoat.executor.clone();
     let ws = stoat.active_workspace_mut();
     let focused = ws.panes.focus();
+    if !matches!(ws.panes.pane(focused).view, View::Commits(_)) {
+        release_screen_width(ws, focused);
+    }
+
     let pane = ws.panes.pane_mut(focused);
     let front = std::mem::replace(&mut pane.view, View::Terminal(term_id));
     let displaced = pane.prev_view.replace(front);

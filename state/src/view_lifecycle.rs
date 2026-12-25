@@ -77,7 +77,7 @@ pub fn focused_screen(ws: &Workspace) -> Option<FullWindowScreen> {
 /// tab.
 ///
 /// A pane that the user widened over any other view keeps its width.
-pub(crate) fn release_screen_width(ws: &mut Workspace, id: PaneId) {
+pub fn release_screen_width(ws: &mut Workspace, id: PaneId) {
     if ws.panes.widened() == Some(id) && full_window_screen(ws, id).is_some() {
         ws.panes.unwiden();
     }

@@ -614,9 +614,10 @@ pub fn set_chip_menu(ws: &mut Workspace, menu: Option<usize>) {
 /// Close the conflict view and put back the editor it displaced, in whichever
 /// tab or window the view is.
 ///
-/// The session ends, and the picks that no apply wrote go with it. The view's
-/// pane gives back the width it took over its tab. A view that waits behind a
-/// shell or a commits list closes there, and what covers it stays in front.
+/// The session ends, and the picks that no apply wrote go with it. A view in
+/// front gives back the width it took over its tab. A view that waits behind a
+/// shell or a commits list closes there, and what covers it stays in front at
+/// its own width.
 pub fn close_conflict_view(ws: &mut Workspace) {
     let Some(session) = ws.conflict.take() else {
         return;
@@ -689,9 +690,9 @@ fn release_files(ws: &mut Workspace, session: &ConflictSession) {
 ///
 /// A shell or a commits list in front of the column stays in front of `next`.
 ///
-/// Returns the pane that held the column, with its layout. A column that a
-/// commits list covers returns `None`, since the width of that pane is the
-/// list's own, and so does a column that no pane holds.
+/// Returns the pane that shows the column in front, with its layout. A column
+/// that a shell or a commits list covers returns `None`, since the width of that
+/// pane is its cover's own, and so does a column that no pane holds.
 fn replace_column(
     ws: &mut Workspace,
     column: EditorId,
@@ -708,19 +709,20 @@ fn replace_column(
         return None;
     }
 
-    ws.pane_trees_mut().find_map(|tree| {
+    let (tree, id) = ws.pane_trees_mut().find_map(|tree| {
         let (id, _) = tree
             .shown_panes()
             .find(|(_, pane)| pane.view == column || pane.prev_view.as_ref() == Some(&column))?;
-
-        let pane = tree.pane_mut(id);
-        let view = match pane.view == column {
-            true => &mut pane.view,
-            false => pane.prev_view.as_mut()?,
-        };
-        *view = View::Editor(next);
         Some((tree, id))
-    })
+    })?;
+
+    let pane = tree.pane_mut(id);
+    if pane.view != column {
+        pane.prev_view = Some(View::Editor(next));
+        return None;
+    }
+    pane.view = View::Editor(next);
+    Some((tree, id))
 }
 
 /// The focused conflict view's [`ConflictPosition`], or `None` when the focused

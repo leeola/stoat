@@ -297,9 +297,10 @@ fn a_close_that_returns_a_pane_to_its_shell_keeps_another_panes_widen() {
     );
 }
 
-/// A view that takes a full-window screen's place takes the pane's own width. It
-/// stays wide over a commits list that waits behind it, and in a pane that the
-/// user widened.
+/// A view that takes a full-window screen's place takes the pane's own width, a
+/// shell that comes back from behind the screen included. It stays wide over a
+/// commits list that waits behind it, and in a pane that the user widened. A
+/// shell over a diff from the list keeps the diff behind it, so the list goes.
 #[test]
 fn a_view_that_replaces_a_full_window_screen_takes_the_panes_own_width() {
     let wide_after = |shell: bool, file: &str, steps: &[&dyn stoat_action::Action]| {
@@ -335,6 +336,7 @@ fn a_view_that_replaces_a_full_window_screen_takes_the_panes_own_width() {
         path: "/repo/b.rs".into(),
     };
     let run = stoat_action::OpenRun;
+    let shell = stoat_action::Terminal;
     assert_eq!(
         [
             wide_after(true, "a.rs", &[&commits, &file]),
@@ -344,10 +346,15 @@ fn a_view_that_replaces_a_full_window_screen_takes_the_panes_own_width() {
             wide_after(true, "sales.csv", &[&diff, &run]),
             wide_after(true, "a.rs", &[&diff, &run]),
             wide_after(false, "a.rs", &[&diff, &run]),
+            wide_after(false, "a.rs", &[&diff, &shell]),
+            wide_after(true, "a.rs", &[&diff, &shell]),
             wide_after(false, "a.rs", &[&commits, &file]),
             wide_after(false, "a.rs", &[&commits, &run]),
+            wide_after(false, "a.rs", &[&commits, &shell]),
             wide_after(false, "a.rs", &[&commits, &file, &diff, &run]),
+            wide_after(false, "a.rs", &[&commits, &file, &diff, &shell]),
             wide_after(true, "a.rs", &[&stoat_action::TogglePaneWiden, &run]),
+            wide_after(true, "a.rs", &[&stoat_action::TogglePaneWiden, &shell]),
         ],
         [
             (Some("file"), false),
@@ -357,8 +364,13 @@ fn a_view_that_replaces_a_full_window_screen_takes_the_panes_own_width() {
             (None, false),
             (None, false),
             (None, false),
+            (None, false),
+            (None, false),
             (Some("file"), true),
             (None, true),
+            (None, true),
+            (None, true),
+            (None, false),
             (None, true),
             (None, true),
         ]
