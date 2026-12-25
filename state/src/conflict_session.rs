@@ -530,19 +530,17 @@ pub fn set_chip_menu(ws: &mut Workspace, menu: Option<usize>) {
 /// tab or window the view is.
 ///
 /// The session ends, and the picks that no apply wrote go with it. A view in
-/// front gives back the width it took over its tab. A view that waits behind a
-/// shell or a commits list closes there, and what covers it stays in front at
-/// its own width.
+/// front gives back the width it took over its tab, unless a commits list waits
+/// behind the pane. A view that waits behind a shell or a commits list closes
+/// there, and what covers it stays in front at its own width.
 pub fn close_conflict_view(ws: &mut Workspace) {
     let Some(session) = ws.conflict.take() else {
         return;
     };
 
     let held = replace_column(ws, session.file.editor_id, session.saved_editor);
-    if let Some((tree, pane)) = held
-        && tree.widened() == Some(pane)
-    {
-        tree.unwiden();
+    if let Some((tree, pane)) = held {
+        view_lifecycle::release_closed_screen_width(tree, pane);
     }
 
     release_files(ws, &session);

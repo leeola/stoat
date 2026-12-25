@@ -1075,8 +1075,7 @@ pub fn show_buffer_in_pane(
 /// goes, as [`show_buffer_in_pane`] lets it go.
 ///
 /// A full-window screen that goes gives back the width it took over the tab. A
-/// commits list that waits behind the new view keeps it, unless a changes view
-/// came down for a file.
+/// commits list that waits behind the new view keeps it.
 pub fn replace_pane_view(ws: &mut Workspace, executor: &Executor, target: PaneId, view: View) {
     let runs_a_program = matches!(view, View::Agent(_) | View::Run(_));
     if !runs_a_program {

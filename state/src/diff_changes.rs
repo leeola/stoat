@@ -3883,14 +3883,17 @@ pub fn focus_stack_buffer(stoat: &mut Stoat, buffer_id: BufferId) -> bool {
 /// Remove the changes view that pane `pane_id` of `ws` shows, with the widen
 /// it took, and answer its state.
 ///
+/// The widen stays for a commits list that waits behind the pane or that the
+/// view covers. A file that opens next puts a covered list behind itself.
+///
 /// `None` when the pane shows no changes view.
 pub fn take_down(ws: &mut Workspace, pane_id: PaneId) -> Option<DiffChangesState> {
     let View::DiffChanges(id) = ws.panes.pane(pane_id).view else {
         return None;
     };
     let state = ws.diff_changes_views.remove(id)?;
-    if ws.panes.widened() == Some(pane_id) {
-        ws.panes.unwiden();
+    if !matches!(state.covered, Some(View::Commits(_))) {
+        view_lifecycle::release_closed_screen_width(&mut ws.panes, pane_id);
     }
     Some(state)
 }

@@ -9,6 +9,7 @@ use stoat::{
     term_session::TermId,
     test_fixture::{action_handlers_terminal::args, fake_term_session, with_extended_windows},
     toggle::Toggle,
+    view_lifecycle,
     window::{MAIN_WINDOW, MAIN_WINDOW_NAME},
     workspace::{LayoutSlot, Workspace, WorkspaceId, view_kind},
 };
@@ -817,6 +818,113 @@ fn a_file_that_opens_in_a_covered_pane_leaves_the_widened_pane_wide() {
             ws.panes.widened(),
         ),
         (Some(agent), 0, Some(beside)),
+    );
+}
+
+/// A full-window screen that closes over a file from the commits list leaves the
+/// pane as wide as the tab, because the list waits behind the file. So does a
+/// file that opens over a changes view of the list itself. Without the list, the
+/// pane takes its own width.
+#[test]
+fn a_screen_that_closes_in_front_of_a_waiting_list_leaves_the_pane_wide() {
+    let png = {
+        let mut out = std::io::Cursor::new(Vec::new());
+        image::RgbaImage::new(1, 1)
+            .write_to(&mut out, image::ImageFormat::Png)
+            .expect("encode png");
+        out.into_inner()
+    };
+    let shown_after = |steps: &[&dyn stoat_action::Action]| {
+        let mut h = stoat::test_harness::TestHarness::default();
+        let files = ["a.rs", "b.rs", "sales.csv"].map(|name| (name, "id\n1\n", "id\n2\n"));
+        h.stage_review_scenario("/repo", &files);
+        h.fake_git().add_repo("/repo").conflicted_file(
+            "c.txt",
+            Some("base\n"),
+            Some("ours\n"),
+            Some("theirs\n"),
+        );
+        h.fake_fs().insert_file("/repo/pic.png", png.clone());
+        h.fake_fs().insert_file("/repo/d.duckdb", "");
+        h.fake_duck
+            .seed(Path::new("/repo/d.duckdb"), "create table t (id int)")
+            .expect("the database seeds");
+
+        for step in steps {
+            stoat::action_handlers::dispatch(&mut h.stoat, *step);
+            h.settle_diff_jobs();
+            h.settle();
+        }
+
+        let ws = h.stoat.active_workspace();
+        let pane = ws.panes.pane(ws.panes.focus());
+        (
+            h.stoat.current_view(),
+            pane.prev_view.as_ref().map(view_kind),
+            ws.panes.widened().is_some(),
+        )
+    };
+
+    let [text, other, data, image, database] = ["a.rs", "b.rs", "sales.csv", "pic.png", "d.duckdb"]
+        .map(|name| stoat_action::OpenFile {
+            path: Path::new("/repo").join(name),
+        });
+    let commits = stoat_action::OpenCommits;
+    let changes = stoat_action::DiffChanges;
+    let conflict = stoat_action::Conflict;
+    let diff = stoat_action::DiffFiles { rev: None };
+
+    let closes: [(&[&dyn stoat_action::Action], _); 11] = [
+        (&[&text, &diff, &diff], Some("file")),
+        (&[&data, &diff, &diff], Some("table")),
+        (&[&text, &changes, &changes], Some("file")),
+        (&[&text, &conflict, &conflict], Some("file")),
+        (&[&text, &changes, &other], Some("file")),
+        (&[&text, &changes, &image], None),
+        (&[&text, &changes, &database], Some("table")),
+        (&[&data, &diff, &other], Some("file")),
+        (&[&changes, &other], Some("file")),
+        (&[&changes, &image], None),
+        (&[&changes, &database], Some("table")),
+    ];
+
+    assert_eq!(
+        closes.map(|(steps, _)| {
+            let from_the_list = [&[&commits as &dyn stoat_action::Action], steps].concat();
+            [shown_after(&from_the_list), shown_after(steps)]
+        }),
+        closes.map(|(_, view)| [(view, Some("commits"), true), (view, None, false)]),
+    );
+}
+
+/// A view brought to the front from beneath a changes view leaves the pane as
+/// wide as the tab for the commits list that waits behind it.
+#[test]
+fn a_view_revealed_in_front_of_a_waiting_list_leaves_the_pane_wide() {
+    let mut h = stoat::test_harness::TestHarness::default();
+    h.stage_review_scenario("/repo", &[("a.rs", "a\n", "b\n")]);
+    let mut shown_after = |step: &dyn stoat_action::Action| {
+        stoat::action_handlers::dispatch(&mut h.stoat, step);
+        h.settle();
+        let panes = &h.stoat.active_workspace().panes;
+        panes.pane(panes.focus()).view.clone()
+    };
+    shown_after(&stoat_action::OpenCommits);
+    let file = shown_after(&stoat_action::OpenFile {
+        path: "/repo/a.rs".into(),
+    });
+    let over = shown_after(&stoat_action::DiffChanges);
+
+    view_lifecycle::reveal_view(&mut h.stoat, &file);
+
+    let panes = &h.stoat.active_workspace().panes;
+    assert_eq!(
+        (
+            view_kind(&over),
+            &panes.pane(panes.focus()).view,
+            panes.widened()
+        ),
+        ("diff_changes", &file, Some(panes.focus())),
     );
 }
 

@@ -10,7 +10,7 @@ use crate::{
     app::Stoat,
     conflict_session, diff_changes,
     editor_state::{EditorId, EditorState},
-    pane::{FocusTarget, Pane, PaneId, View},
+    pane::{FocusTarget, Pane, PaneId, PaneTree, View},
     table,
     term_session::{TermId, TermSession},
     workspace::Workspace,
@@ -81,6 +81,19 @@ pub fn focused_screen(ws: &Workspace) -> Option<FullWindowScreen> {
 pub fn release_screen_width(ws: &mut Workspace, id: PaneId) {
     if ws.panes.widened() == Some(id) && full_window_screen(ws, id).is_some() {
         ws.panes.unwiden();
+    }
+}
+
+/// Give back the width that a full-window screen took over the tab, once the
+/// screen has closed in pane `id` of `tree`.
+///
+/// A pane stays as wide as the tab while a commits list waits behind its front,
+/// because the commits command returns to the list. [`release_list_width`]
+/// gives that width back once the list goes.
+pub fn release_closed_screen_width(tree: &mut PaneTree, id: PaneId) {
+    let list_waits = matches!(tree.pane(id).prev_view, Some(View::Commits(_)));
+    if !list_waits && tree.widened() == Some(id) {
+        tree.unwiden();
     }
 }
 
@@ -173,7 +186,8 @@ pub fn covered_session(ws: &Workspace, pane: &Pane) -> Option<View> {
 /// changes view parks its stack.
 ///
 /// A full-window screen that comes off gives back the width it took over the
-/// tab. A view that is such a screen itself widens again before the next paint.
+/// tab, unless a commits list waits behind the view. A view that is such a
+/// screen itself widens again before the next paint.
 ///
 /// An editor that was covered comes back in normal mode, since the chord that
 /// opened its cover can leave a mode on it.
@@ -238,7 +252,6 @@ fn leads_to(ws: &Workspace, front: &View, view: &View) -> bool {
 /// front view whose state is gone comes off too, so repeated calls get to the
 /// bottom.
 fn uncover(ws: &mut Workspace, executor: &Executor, id: PaneId) {
-    release_screen_width(ws, id);
     let front = ws.panes.pane(id).view.clone();
     let covered = match front {
         View::DiffChanges(changes) if ws.diff_changes_views.contains_key(changes) => {
@@ -248,6 +261,7 @@ fn uncover(ws: &mut Workspace, executor: &Executor, id: PaneId) {
         View::Commits(list) => ws.commit_lists.remove(list).and_then(|list| list.covered),
         _ => None,
     };
+    release_screen_width(ws, id);
 
     // A covered shell that has exited leaves nothing to show there.
     let covered = covered.filter(|view| view_is_live(ws, Some(view)));

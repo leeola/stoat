@@ -6,11 +6,11 @@ use stoat::{
     git_status::Note,
     merge_view::{MergeDoc, Side},
     multi_buffer::ShownRange,
-    pane::{PaneId, View},
+    pane::{FloatSize, PaneId, View},
     rebase::{ActiveRebase, RebaseState},
     term_session::TermId,
     test_harness::TestHarness,
-    workspace::Workspace,
+    workspace::{Workspace, view_kind},
 };
 use stoat_action::{
     Action, ActionKind, CloseBuffer, CloseCommits, CloseConflict, CloseDiffChanges, CloseTab,
@@ -546,6 +546,42 @@ fn a_press_in_another_window_closes_the_conflict_view_there() {
         h.stoat.focus_window(window);
         None
     });
+}
+
+/// A press in another tab or in a floating pane closes the view over a file from
+/// the commits list. The view's pane stays as wide as its tab, because the list
+/// waits behind the file.
+#[test]
+fn a_press_elsewhere_leaves_the_width_to_the_list_behind_the_view() {
+    let after_press = |away: fn(&mut TestHarness)| {
+        let mut h = TestHarness::default();
+        seed_conflict(&mut h);
+        pick(&mut h, &OpenCommits);
+        open_plain(&mut h);
+        dispatch_conflict(&mut h);
+        let opened = h.stoat.current_view();
+        let pane = h.stoat.active_workspace().panes.focus();
+
+        away(&mut h);
+        dispatch_conflict(&mut h);
+
+        let ws = h.stoat.active_workspace();
+        let tree = ws.tab_tree(0).expect("the first tab");
+        let behind = tree.pane(pane).prev_view.as_ref().map(view_kind);
+        let wide = tree.widened() == Some(pane);
+        (opened, ws.conflict.is_some(), behind, wide)
+    };
+
+    assert_eq!(
+        [
+            after_press(|h| pick(h, &NewTab)),
+            after_press(|h| {
+                let panes = &mut h.stoat.active_workspace_mut().panes;
+                panes.open_float(FloatSize::Medium);
+            }),
+        ],
+        [(Some("conflict"), false, Some("commits"), true); 2],
+    );
 }
 
 /// Open the view in the right one of two panes, move the focus off it with

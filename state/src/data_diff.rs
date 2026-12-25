@@ -804,7 +804,8 @@ impl LineMarks {
 /// covered, answering whether the pane showed one.
 ///
 /// A covered view that is gone leaves a scratch editor in the pane. A pane
-/// that the diff widened over the tab returns to its place in the layout.
+/// that the diff widened over the tab returns to its place in the layout,
+/// unless a commits list waits behind it.
 pub fn close_data_diff(ws: &mut Workspace, executor: &Executor, pane_id: PaneId) -> bool {
     let View::DataDiff(id) = ws.panes.pane(pane_id).view else {
         return false;
@@ -818,9 +819,7 @@ pub fn close_data_diff(ws: &mut Workspace, executor: &Executor, pane_id: PaneId)
         .filter(|view| view_lifecycle::view_is_live(ws, Some(view)))
         .unwrap_or_else(|| view_lifecycle::scratch_editor_view(ws, executor.clone()));
     ws.panes.pane_mut(pane_id).view = view;
-    if ws.panes.widened() == Some(pane_id) {
-        ws.panes.unwiden();
-    }
+    view_lifecycle::release_closed_screen_width(&mut ws.panes, pane_id);
     true
 }
 

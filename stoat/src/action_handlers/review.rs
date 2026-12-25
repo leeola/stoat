@@ -23,6 +23,7 @@ use crate::{
         HUNK_CONTEXT, base_line_ranges, hunk_rows, hunk_to_patch, line_restricted_rows,
         rows_to_unified_diff,
     },
+    view_lifecycle,
     workspace::{
         Workspace,
         diff::{
@@ -465,10 +466,6 @@ pub fn exit_diff_view(stoat: &mut Stoat) -> bool {
         let panes = &stoat.active_workspace().panes;
         panes.pane(panes.focus()).diff_mode
     };
-    let commits_open = {
-        let ws = stoat.active_workspace();
-        super::commits::covered_commits(ws, ws.panes.focus()).is_some()
-    };
     let Some(editor) = super::focused_editor_mut(stoat) else {
         return false;
     };
@@ -480,9 +477,7 @@ pub fn exit_diff_view(stoat: &mut Stoat) -> bool {
     let panes = &mut stoat.active_workspace_mut().panes;
     let focus = panes.focus();
     panes.pane_mut(focus).diff_mode = false;
-    if !commits_open && panes.widened() == Some(focus) {
-        panes.unwiden();
-    }
+    view_lifecycle::release_closed_screen_width(panes, focus);
     tracing::info!(target: "stoat::review", "left diff view");
     true
 }
