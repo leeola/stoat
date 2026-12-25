@@ -442,7 +442,7 @@ fn grounds(h: &TestHarness, y: u16) -> String {
 }
 
 /// The editor of `h`'s focused pane.
-fn focused_editor(h: &TestHarness) -> &EditorState {
+pub(crate) fn focused_editor(h: &TestHarness) -> &EditorState {
     let ws = h.stoat.active_workspace();
     let View::Editor(id) = ws.panes.pane(ws.panes.focus()).view else {
         panic!("the focused pane shows no editor");

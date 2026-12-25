@@ -1676,10 +1676,9 @@ impl NodeRef {
             .count()
     }
 
-    /// Whether the node is one of its document's default records, which
-    /// [`crate::shape::size_note`] reads to put a record's path before its
-    /// count.
-    pub(crate) fn is_record(&self) -> bool {
+    /// Whether the node is one of its document's default records, the records a
+    /// query reads before any `at`.
+    pub fn is_record(&self) -> bool {
         if self.doc.records_are_children {
             return self.node().parent == Some(ROOT);
         }

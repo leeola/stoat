@@ -147,12 +147,13 @@ const HOSTED_STRIP_PX: u16 = 26;
 const HOSTED_TEXT_PAD_PX: u16 = 4;
 
 /// The px of the row under a hosted query's lines that says why its run was
-/// refused, which the StructQueryMutate board sets by an 18 px line in a
-/// `padding: 4px 10px 6px 40px`.
-const REFUSAL_PX: u16 = 28;
+/// refused, or what a `set` through an `at` or a `flatten` writes. The
+/// StructQueryMutate board sets it by an 18 px line in a `padding: 4px 10px 6px
+/// 40px`.
+const NOTE_PX: u16 = 28;
 
-/// The px between the top of a hosted query's refusal row and its line.
-const REFUSAL_PAD_PX: u16 = 4;
+/// The px between the top of a hosted query's note row and its line.
+const NOTE_PAD_PX: u16 = 4;
 
 /// The px of a pixel table's header row.
 const HEADER_PX: u16 = 20;
@@ -431,11 +432,12 @@ pub struct TableBox {
     /// take from the body, 0 while the view holds no join pick.
     pub join_height: u32,
     /// The px of the row under a hosted query's lines that says why its last
-    /// run was refused, 0 while the head shows none and in a table view.
+    /// run was refused, or what a `set` through an `at` or a `flatten` writes,
+    /// 0 while the head shows none and in a table view.
     ///
     /// The row stands inside the query box, so it pushes the box's lower pad,
     /// its rule, and the chip row down.
-    pub refusal: u32,
+    pub note: u32,
     /// Whether the box is the head of a query hosted over a file's text, as
     /// [`Self::hosted`] lays it out.
     ///
@@ -536,7 +538,7 @@ impl TableBox {
                 },
                 false => 0,
             },
-            refusal: 0,
+            note: 0,
             hosted: false,
         };
 
@@ -557,13 +559,14 @@ impl TableBox {
     /// It runs to the Island's right side, and from its left side or from the
     /// area's left where the Island stands outside it, so the query's numbers
     /// and chips line up with the head of a file that hosts no query. A head
-    /// whose query was `refused` keeps a row under the lines for the refusal.
+    /// that is `noted` keeps a row under the lines, which says why the query was
+    /// refused, or what a `set` through an `at` or a `flatten` writes.
     pub fn hosted(
         metrics: RowMetrics,
         area: Rect,
         reach: [i32; 4],
         query_lines: u32,
-        refused: bool,
+        noted: bool,
     ) -> TableBox {
         let lines = query_lines.clamp(1, QUERY_ROWS_MAX);
         let left = u32::try_from(-i64::from(reach[3])).unwrap_or(0);
@@ -573,12 +576,12 @@ impl TableBox {
         TableBox {
             metrics,
             area,
-            frame: [left, 0, width, metrics.px(head_height(lines, refused))],
+            frame: [left, 0, width, metrics.px(head_height(lines, noted))],
             query_lines: u16::try_from(lines).unwrap_or(1),
             body_rows: 0,
             join_height: 0,
-            refusal: match refused {
-                true => metrics.px(REFUSAL_PX),
+            note: match noted {
+                true => metrics.px(NOTE_PX),
                 false => 0,
             },
             hosted: true,
@@ -609,17 +612,17 @@ impl TableBox {
     }
 
     /// The top of the chip strip, under the Query Editor's padded lines, a
-    /// hosted head's refusal row, and the box's rule.
+    /// hosted head's note row, and the box's rule.
     pub fn strip_top(&self) -> u32 {
         let m = &self.metrics;
-        self.lines_end() + m.px(QUERY_PAD_PX) + self.refusal + m.px(RULE_PX)
+        self.lines_end() + m.px(QUERY_PAD_PX) + self.note + m.px(RULE_PX)
     }
 
-    /// The top of the line that a hosted head's refusal reads on, 4 px into
-    /// the row under the query's last line, or `None` while the head keeps no
-    /// such row.
-    pub fn refusal_line(&self) -> Option<u32> {
-        (self.refusal > 0).then(|| self.lines_end() + self.metrics.px(REFUSAL_PAD_PX))
+    /// The top of the line that a hosted head's note reads on, 4 px into the
+    /// row under the query's last line, or `None` while the head keeps no such
+    /// row.
+    pub fn note_line(&self) -> Option<u32> {
+        (self.note > 0).then(|| self.lines_end() + self.metrics.px(NOTE_PAD_PX))
     }
 
     /// The screen rows of a hosted head that a press reads as the query's
@@ -627,7 +630,7 @@ impl TableBox {
     ///
     /// The head stands off the cell grid, so a row belongs to the part of the
     /// head that its middle stands on. A row whose middle stands on a pad, a
-    /// rule, or the refusal's row belongs to neither.
+    /// rule, or the note's row belongs to neither.
     pub fn head_rows(&self) -> HeadRows {
         let height = u32::from(self.metrics.cell[1]);
         // The rows whose middles stand above `px`, counted from the area's top.
@@ -851,7 +854,7 @@ impl TableBox {
     }
 
     /// The px past the last of the Query Editor's lines, where a hosted head's
-    /// refusal row or the box's lower pad starts.
+    /// note row or the box's lower pad starts.
     fn lines_end(&self) -> u32 {
         let m = &self.metrics;
         self.query_top() + m.px(QUERY_PAD_PX) + u32::from(self.query_lines) * m.px(ROW_PX)
@@ -1086,6 +1089,13 @@ pub struct QueryFacts {
     ///
     /// The run writes none of them. The text previews them until they apply.
     pub edits: Option<usize>,
+    /// How many of the file's records hold what [`Self::edits`] change, or
+    /// `None` for a query with no `set`.
+    ///
+    /// After an `at` or a `flatten` this can be less than [`Self::parents`]. A
+    /// record whose values all read as the `set` gives them counts there, though
+    /// no write changes it.
+    pub written: Option<u64>,
 }
 
 /// Which part of a table view takes the keys, its grid, its query, its Column
@@ -1455,7 +1465,7 @@ pub enum HeadHit {
 pub struct HeadRows {
     /// The rows that the query's lines take, from the head's first row.
     pub query: Range<u16>,
-    /// The rows that the chip row takes, under the lines and any refusal.
+    /// The rows that the chip row takes, under the lines and any note.
     pub chips: Range<u16>,
 }
 
@@ -3497,6 +3507,10 @@ impl TableState {
             scope,
             parents: summary.parents,
             edits: summary.write.as_ref().map(|write| write.writes.len()),
+            written: summary
+                .write
+                .as_ref()
+                .map(|write| hosted::holders(write, doc)),
         })
     }
 
@@ -5849,21 +5863,22 @@ pub fn hosted_head(
 }
 
 /// The board px of a hosted query's head over a file's text, for a query of
-/// `lines` lines whose last run was `refused` or not.
+/// `lines` lines with a `noted` row under them or not.
 ///
 /// The head stacks the query's lines between a 4 px pad over and under them,
 /// a 1 px rule, the 26 px chip row, a 1 px rule, and the 4 px pad over the
 /// text, as the StructQueryFilter board sets them. That is 18N + 40 px for N
-/// lines, where N counts from one to eight as the head shows them. A refused
-/// query's 28 px row stands inside the pads under its lines, as the
-/// StructQueryMutate board sets it.
-pub fn head_height(lines: u32, refused: bool) -> u16 {
+/// lines, where N counts from one to eight as the head shows them. The 28 px
+/// note row stands inside the pads under the lines, as the StructQueryMutate
+/// board sets it. It says why the query was refused, or what a `set` through an
+/// `at` or a `flatten` writes.
+pub fn head_height(lines: u32, noted: bool) -> u16 {
     let lines = u16::try_from(lines.clamp(1, QUERY_ROWS_MAX)).unwrap_or(1);
-    let refusal = match refused {
-        true => REFUSAL_PX,
+    let note = match noted {
+        true => NOTE_PX,
         false => 0,
     };
-    let query = 2 * QUERY_PAD_PX + lines * ROW_PX + refusal;
+    let query = 2 * QUERY_PAD_PX + lines * ROW_PX + note;
     query + RULE_PX + HOSTED_STRIP_PX + RULE_PX + HOSTED_TEXT_PAD_PX
 }
 
@@ -7412,6 +7427,7 @@ mod tests {
             scope: None,
             parents: None,
             edits: None,
+            written: None,
         };
         table.query_facts = Some((0, facts));
 
@@ -8749,15 +8765,15 @@ mod tests {
         );
     }
 
-    /// A refused query's head keeps a 28 px row inside the query box under its
-    /// lines, with its line 4 px into the row, so the box's rule and the chip
-    /// row stand 28 px lower.
+    /// A head with a note keeps a 28 px row inside the query box under its lines,
+    /// with its line 4 px into the row, so the box's rule and the chip row stand
+    /// 28 px lower.
     #[test]
-    fn a_refused_head_keeps_a_row_under_its_lines() {
-        let head = |lines, refused| {
-            let look = TableBox::hosted(M1, Rect::new(1, 2, 80, 20), [1; 4], lines, refused);
-            let height = head_height(lines, refused);
-            (look.frame[3], height, look.strip_top(), look.refusal_line())
+    fn a_noted_head_keeps_a_row_under_its_lines() {
+        let head = |lines, noted| {
+            let look = TableBox::hosted(M1, Rect::new(1, 2, 80, 20), [1; 4], lines, noted);
+            let height = head_height(lines, noted);
+            (look.frame[3], height, look.strip_top(), look.note_line())
         };
 
         assert_eq!(
@@ -8771,12 +8787,12 @@ mod tests {
     }
 
     /// A row of a hosted head belongs to the query's lines or to the chip row
-    /// where its middle stands on them, so the refusal's row, the rules, and
-    /// the pad over the text belong to neither.
+    /// where its middle stands on them, so the note's row, the rules, and the pad
+    /// over the text belong to neither.
     #[test]
     fn a_hosted_head_reads_its_rows_by_their_middles() {
-        let rows = |lines, refused| {
-            TableBox::hosted(M1, Rect::new(1, 2, 80, 20), [1; 4], lines, refused).head_rows()
+        let rows = |lines, noted| {
+            TableBox::hosted(M1, Rect::new(1, 2, 80, 20), [1; 4], lines, noted).head_rows()
         };
         let place = |query, chips| HeadRows { query, chips };
 

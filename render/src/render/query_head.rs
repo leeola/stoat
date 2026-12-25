@@ -100,16 +100,16 @@ const APPLY: [(&str, &str); 4] = [
 /// The board px between the pieces of a hosted head chip row's right side.
 const END_GAP_PX: u16 = 6;
 
-/// The board px from a hosted head's left side to its refusal's text, which
+/// The board px from a hosted head's left side to the text of its note, which
 /// the StructQueryMutate board sets by `padding-left: 40px`.
-const REFUSAL_LEFT_PX: u16 = 40;
+const NOTE_LEFT_PX: u16 = 40;
 
-/// The board px between the end of a hosted head's refusal and the head's
-/// right side, the StructQueryMutate board's `padding-right: 10px`.
-const REFUSAL_RIGHT_PX: u16 = 10;
+/// The board px between the end of a hosted head's note and the head's right
+/// side, the StructQueryMutate board's `padding-right: 10px`.
+const NOTE_RIGHT_PX: u16 = 10;
 
-/// The cells between the start of a cell terminal's refusal row and its text.
-const REFUSAL_CELLS: u16 = 4;
+/// The cells between the start of a cell terminal's note row and its text.
+const NOTE_CELLS: u16 = 4;
 
 /// The option that ends an `E-multi` refusal's message, in the scopes Kit's
 /// highlighter gives a field, an operator, and a keyword, as the
@@ -165,10 +165,10 @@ struct Piece {
 /// The chip row's right side counts what the table's last run kept, by
 /// [`end_pieces`], and the chips stop short of it.
 ///
-/// A query whose last run was refused reads why under its lines, as
-/// [`refusal_runs`] gives it. In pixels the reason stands on a 28 px row
-/// inside the query box, which grows to hold it, and in cells on a row of its
-/// own.
+/// A note under the query's lines reads why its last run was refused, by
+/// [`refusal_runs`], or else what a `set` through an `at` or a `flatten` writes,
+/// by [`preview_runs`]. In pixels the note stands on a 28 px row inside the
+/// query box, which grows to hold it, and in cells on a row of its own.
 ///
 /// While the table's Value Menu selects a row that writes a clause, the head
 /// shows the clause as its last query line, the [`ghost_line`], and is a line
@@ -192,11 +192,11 @@ pub(crate) fn paint(
         None => table_view::query_lines(table, ctx.buffers),
     };
     let pieces = end_pieces(table, writable(table, ctx.buffers));
-    let refusal = refusal_runs(table);
+    let note = refusal_runs(table).or_else(|| preview_runs(table));
     let Some(m) = table_view::pixel_metrics(frame, scene) else {
         let rows = u16::try_from(lines.clamp(1, table::QUERY_ROWS_MAX)).unwrap_or(1);
-        let refused = u16::from(refusal.is_some());
-        if rows.saturating_add(refused).saturating_add(1) >= content.height {
+        let noted = u16::from(note.is_some());
+        if rows.saturating_add(noted).saturating_add(1) >= content.height {
             return None;
         }
 
@@ -209,7 +209,7 @@ pub(crate) fn paint(
             ..content
         };
         let chips = Rect {
-            y: content.y + rows + refused,
+            y: content.y + rows + noted,
             height: 1,
             ..content
         };
@@ -224,13 +224,13 @@ pub(crate) fn paint(
             let corner = (own.height == 0).then(|| table::query_label(table.frame));
             table_view::write_ghost(ghost, painted.as_ref(), row, corner, frame.theme, buf);
         }
-        if let Some(runs) = refusal {
+        if let Some(runs) = note {
             let row = Rect {
                 y: content.y + rows,
                 height: 1,
                 ..content
             };
-            write_refusal(runs, row, frame.theme, buf);
+            write_note(runs, row, frame.theme, buf);
         }
         let start = write_head_end(&pieces, chips, frame.theme, buf);
         let mut hits = Vec::new();
@@ -249,18 +249,18 @@ pub(crate) fn paint(
             query: query.y..query.bottom(),
             chips: chips.y..chips.bottom(),
         };
-        return Some(((0, rows + refused + 1), rows_at));
+        return Some(((0, rows + noted + 1), rows_at));
     };
 
-    let reserve = head_reserve(table::head_height(lines, refusal.is_some()), Some(m));
+    let reserve = head_reserve(table::head_height(lines, note.is_some()), Some(m));
     if reserve.1 >= content.height {
         return None;
     }
     let reach = pane::island_reach(content, frame, m);
-    let look = TableBox::hosted(m, content, reach, lines, refusal.is_some());
+    let look = TableBox::hosted(m, content, reach, lines, note.is_some());
     paint_ground(&look, reach, focused, frame, buf, scene);
-    if let Some(runs) = refusal {
-        paint_refusal_px(runs, &look, focused, frame, buf, scene);
+    if let Some(runs) = note {
+        paint_note_px(runs, &look, focused, frame, buf, scene);
     }
     let edge = paint_head_end(&pieces, &look, focused, frame, buf, scene);
     table.strip_hits = table_view::paint_hosted_px(
@@ -388,7 +388,9 @@ pub(crate) fn writable(table: &TableState, buffers: &BufferRegistry) -> bool {
 /// A run that ends in `set` reads the [`PREVIEW`] chip in the set chip's
 /// colors in place of all of those, then the records its writes change in
 /// `ui.text`, with the count of the writes muted, such as `412 records · 412
-/// edits`, a rule, and the keys of [`APPLY`].
+/// edits`, a rule, and the keys of [`APPLY`]. After an `at` or a `flatten` the
+/// counts stand under the query's lines, by [`preview_runs`], and leave off
+/// here.
 fn end_pieces(table: &TableState, writable: bool) -> Vec<Piece> {
     let Some(facts) = table.query_facts() else {
         return Vec::new();
@@ -409,13 +411,17 @@ fn end_pieces(table: &TableState, writable: bool) -> Vec<Piece> {
     };
     let rule = runs(&[(RULE, scope::UI_DATA_STRIP_GAP)]);
     if let Some(edits) = facts.edits {
-        let noun = match facts.shown {
-            1 => "record",
-            _ => "records",
-        };
         let chip = Piece {
             runs: vec![(PREVIEW.into(), scope::UI_TABLE_CHIP_SET)],
             chip: Some(scope::UI_TABLE_CHIP_SET),
+        };
+        if facts.scope.is_some() {
+            return vec![chip, rule, runs(&APPLY)];
+        }
+
+        let noun = match facts.shown {
+            1 => "record",
+            _ => "records",
         };
         let writes = format!(" {noun} \u{b7} {}", table::counted(edits, "edit"));
         return vec![chip, count(writes), rule, runs(&APPLY)];
@@ -497,16 +503,35 @@ fn refusal_runs(table: &TableState) -> Option<Vec<Run>> {
     Some(iter::once(opening(lead)).chain(fix).collect())
 }
 
-/// Write `runs`, a refusal's row as [`refusal_runs`] gives it, into the cells
-/// of `row` from four cells in, over the query's surface.
+/// The runs of the row that says what the `set` of `table`'s last run writes
+/// into the values that an `at` or a `flatten` took from inside the records, or
+/// `None` for any other run.
+///
+/// The row counts the writes and the records that hold them in
+/// `ui.table.chip.set`, such as `preview · 207 values in 196 orders · each
+/// written at its own line`. The keys that a record gains make one write, so
+/// they count as one value.
+fn preview_runs(table: &TableState) -> Option<Vec<Run>> {
+    let facts = table.query_facts().filter(|facts| facts.scope.is_some())?;
+    let (edits, written) = facts.edits.zip(facts.written)?;
+    let counts = format!(
+        "{PREVIEW} \u{b7} {} in {} \u{b7} each written at its own line",
+        table::counted(edits, "value"),
+        table.parent_count(written),
+    );
+    Some(vec![(counts.into(), scope::UI_TABLE_CHIP_SET)])
+}
+
+/// Write `runs`, a note as [`refusal_runs`] or [`preview_runs`] gives it, into
+/// the cells of `row` from four cells in, over the query's surface.
 ///
 /// Each run takes its scope's foreground, and a wide char its two cells. The
 /// row ends a cell inside its right end, cut with U+2026 where it is longer.
-fn write_refusal(runs: Vec<Run>, row: Rect, theme: &Theme, buf: &mut Buffer) {
+fn write_note(runs: Vec<Run>, row: Rect, theme: &Theme, buf: &mut Buffer) {
     let surface = theme.get(scope::UI_TABLE_QUERY).bg;
     table_view::fill(buf, row.left()..row.right(), row.y, surface);
 
-    let mut x = row.x.saturating_add(REFUSAL_CELLS);
+    let mut x = row.x.saturating_add(NOTE_CELLS);
     let end = row.right().saturating_sub(1);
     let room = end.saturating_sub(x);
     for (text, scope) in fitted_runs(runs, usize::from(room), paint::fitted_cells) {
@@ -643,15 +668,15 @@ fn paint_ground(
     placer.end(scene);
 }
 
-/// Draw `runs`, a refusal's row as [`refusal_runs`] gives it, on the line that
-/// `look` keeps under the query's lines, from 40 px into the head at the Ui
-/// size, as the StructQueryMutate board sets it.
+/// Draw `runs`, a note as [`refusal_runs`] or [`preview_runs`] gives it, on the
+/// line that `look` keeps under the query's lines, from 40 px into the head at
+/// the Ui size, as the StructQueryMutate board sets it.
 ///
 /// The row ends 10 px short of the head's right side, cut with U+2026 where it
 /// is longer. Each run draws in its scope's foreground, or in the theme's text
 /// color where that has no RGB value, and fades toward the editor surface as
 /// the colors of a pane that is `focused` or not do.
-fn paint_refusal_px(
+fn paint_note_px(
     runs: Vec<Run>,
     look: &TableBox,
     focused: bool,
@@ -659,15 +684,15 @@ fn paint_refusal_px(
     buf: &mut Buffer,
     scene: &mut ApcScene,
 ) {
-    let Some(line) = look.refusal_line() else {
+    let Some(line) = look.note_line() else {
         return;
     };
     let theme = frame.theme;
     let (m, area) = (&look.metrics, look.area);
     let [left, _, width, _] = look.inner();
     let scale = theme.type_scale(TypeRole::Ui);
-    let start = m.px_cols(left + m.px(REFUSAL_LEFT_PX));
-    let end = m.px_cols((left + width).saturating_sub(m.px(REFUSAL_RIGHT_PX)));
+    let start = m.px_cols(left + m.px(NOTE_LEFT_PX));
+    let end = m.px_cols((left + width).saturating_sub(m.px(NOTE_RIGHT_PX)));
     let room = pixel_rows::chars_within(end.saturating_sub(start), scale);
 
     let faded = fader(frame, focused);

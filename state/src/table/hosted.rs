@@ -278,6 +278,26 @@ pub(crate) fn matched(rows: &[Row]) -> (usize, Option<(u32, u32)>) {
     (items.len(), depths)
 }
 
+/// How many default records of `doc` hold the values that `write` changes, each
+/// counted once.
+///
+/// Each finished run counts its writes through this on the run loop, so each
+/// write takes a single walk up to its record.
+pub(crate) fn holders(write: &WriteSet, doc: &Arc<Doc>) -> u64 {
+    let mut records: Vec<NodeId> = write
+        .writes
+        .iter()
+        .filter_map(|write| {
+            iter::successors(doc.get(write.record), NodeRef::parent).find(NodeRef::is_record)
+        })
+        .map(|record| record.id())
+        .collect();
+
+    records.sort_unstable();
+    records.dedup();
+    records.len() as u64
+}
+
 /// The records of `doc` that a `set`'s preview notes between two that `write`
 /// writes, each with the condition of `plan`'s filters it fails.
 ///
@@ -1538,6 +1558,7 @@ mod tests {
             scope,
             parents: None,
             edits: None,
+            written: None,
         };
         let snapshot = TextBuffer::with_text(BufferId::new(0), doc.text()).snapshot;
         let layer = marks(

@@ -1200,7 +1200,9 @@ fn a_hosted_query_runs_while_parked() {
 /// none.
 ///
 /// A run that ends in `set` counts the records it writes and its writes, here
-/// two values of one record.
+/// two values of one record. After an `at` it counts the items it writes. The
+/// records that hold its writes count apart from those that hold the rows, here
+/// two of three.
 #[test]
 fn query_facts_count_rows_and_records() {
     let facts = |query: &str| {
@@ -1222,6 +1224,7 @@ fn query_facts_count_rows_and_records() {
             scope: None,
             parents: None,
             edits: None,
+            written: None,
         })
     };
     let found = |shown, matched, depths| {
@@ -1238,9 +1241,10 @@ fn query_facts_count_rows_and_records() {
             ..facts
         })
     };
-    let written = |edits| {
-        kept(true, false, 1, true).map(|facts| QueryFacts {
+    let writes = |edits, written, facts: Option<QueryFacts>| {
+        facts.map(|facts| QueryFacts {
             edits: Some(edits),
+            written: Some(written),
             ..facts
         })
     };
@@ -1261,6 +1265,8 @@ fn query_facts_count_rows_and_records() {
             "flatten items | filter items.qty >= 2",
             VOIDED,
             "filter any items (i -> i.qty > 3) | set {status = \"void\"}",
+            "at items | sort {-qty} | set many:true {qty = 2}",
+            "flatten items | set many:true {items.qty = 2}",
         ]
         .map(facts),
         [
@@ -1276,8 +1282,14 @@ fn query_facts_count_rows_and_records() {
             found(1, 1, Some((3, 3))),
             found(2, 0, None),
             within(3, Some(Scope::Flatten), kept(true, false, 3, false)),
-            written(2),
-            written(1),
+            writes(2, 1, kept(true, false, 1, true)),
+            writes(1, 1, kept(true, false, 1, true)),
+            writes(4, 2, within(3, Some(Scope::At), kept(false, true, 4, true))),
+            writes(
+                4,
+                2,
+                within(3, Some(Scope::Flatten), kept(false, false, 2, false))
+            ),
         ],
     );
 }
@@ -1351,6 +1363,7 @@ fn a_run_in_flight_keeps_the_last_query_facts() {
             scope: None,
             parents: None,
             edits: None,
+            written: None,
         })
     };
 
