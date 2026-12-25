@@ -215,6 +215,24 @@ pub fn content(text: &str) -> Cow<'_, str> {
     }
 }
 
+/// The content of each cell in the first row of `text`, the header of a file that has
+/// one, and the text from that row's line break on.
+///
+/// An empty or a repeated name stays as it is, where [`parse`] gives the column another
+/// one. The answer is `None` for a text of no row, and for a row with a quote that never
+/// closes.
+pub(crate) fn first_row(text: &str, delimiter: u8) -> Option<(Vec<Cow<'_, str>>, &str)> {
+    let mut scanner = Scanner {
+        text,
+        delimiter,
+        at: after_bom(text),
+    };
+    let row = scanner.row()?.ok()?;
+    let rest = &text[row.span.end..];
+    let cells = row.cells.into_iter().map(|cell| cell.content);
+    Some((cells.collect(), rest))
+}
+
 /// `value` spelled as one cell of a CSV text whose cells `delimiter` splits,
 /// so that the cell's [`content`] is `value` again.
 ///

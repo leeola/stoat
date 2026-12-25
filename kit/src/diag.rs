@@ -22,6 +22,8 @@ pub enum Code {
     /// `E-name`: an unknown function, alias, or binding.
     Name,
     /// `E-arg`: a wrong argument count or kind.
+    ///
+    /// An `into` with no `mode:` whose target file exists is `E-arg` too.
     Arg,
     /// `E-order`: a step or a function in a place that does not allow it.
     Order,
@@ -56,8 +58,8 @@ pub enum Code {
     /// `E-shape`: a table would lose its uniform columns, through a filtered
     /// `unset` or `rename`, or an `insert` with an unknown column.
     ///
-    /// An `into` a file of no format it writes, or a CSV row that is not a flat
-    /// record, is `E-shape` too.
+    /// An `into` a file of no format it writes, a CSV row that is not a flat record,
+    /// or an append to a file with no place for the records, is `E-shape` too.
     Shape,
     /// `E-type`: a value does not fit a typed column or a YAML merge key, or a
     /// path reads a field of a value that is no record.
