@@ -1090,7 +1090,7 @@ on key {
         Alt-Enter -> WorkspacePickerCreateSub();
         Escape -> CancelPromptInput();
     }
-    modal == quit_confirm {
+    modal == quit_confirm && mode == normal {
         y -> QuitAllConfirm();
         Y -> QuitAllConfirm();
         Enter -> QuitAllConfirm();
@@ -1100,22 +1100,16 @@ on key {
     }
     # The checkout confirm lists the labeled bindings of this block in its last
     # row, in this order.
-    modal == checkout_confirm {
+    modal == checkout_confirm && mode == normal {
         Enter -> CheckoutConfirmAccept() "stash and check out";
         Escape -> CheckoutConfirmCancel() "cancel";
     }
     # The drop confirm lists the labeled bindings of this block in its last
-    # row, in this order. It opens over a table view whose catalog panel holds
-    # the keys, so the view and mode predicates rank its keys over every table
-    # block that still holds under it.
-    modal == table_drop && view == table && mode == normal {
+    # row, in this order.
+    modal == table_drop && mode == normal {
         Enter -> TableDropAccept() "drop";
         Escape -> TableDropCancel() "cancel";
     }
-    # The panel opens over a view whose keys rank by two predicates, such as
-    # the conflict view's `view == conflict && mode == normal`. The mode
-    # predicate ranks the panel's keys level with them, and a tie goes to the
-    # earlier block, so the panel's keys win over the view under it.
     modal == git_status && mode == normal {
         Escape -> CloseGitStatus();
         q -> CloseGitStatus();
@@ -1134,9 +1128,8 @@ on key {
         S -> GitStatusSkip();
         Ctrl-d -> PickerDetailDown();
         Ctrl-u -> PickerDetailUp();
-        # The dial chords turn the panel's own pair. This block's two atoms
-        # outrank the one atom of the view blocks that bind the same chords,
-        # so a diff view under the panel keeps its dials.
+        # The dial chords turn the panel's own pair, so a diff view under the
+        # panel keeps its dials.
         Cmd-9 -> GitStatusBold();
         Cmd-0 -> GitStatusSyntax();
     }
@@ -1158,9 +1151,6 @@ on key {
         Space -> SetMode(space);
         : -> OpenCommandPalette();
     }
-    # The Glance of a Job opens over a view whose keys rank by two
-    # predicates, as the git status panel does, so the mode predicate ranks
-    # its keys level with them and the earlier block wins the tie.
     modal == job_glance && mode == normal {
         Enter -> JobOpen() "open";
         Ctrl-r -> JobRerun() "run again";
@@ -1281,9 +1271,6 @@ on key {
         Ctrl-d -> PickerDetailDown();
         Ctrl-u -> PickerDetailUp();
     }
-    # The Run Block's keys stand ahead of each `view == ... && mode == normal`
-    # block. Two blocks of two predicates tie, the earlier one wins, and the
-    # commits view binds Escape and Enter behind the palette.
     modal == run_block && mode == normal {
         Escape -> CancelPromptInput();
         Enter -> SubmitPromptInput();
@@ -1871,15 +1858,24 @@ on key {
             a -> [GotoLastAccessed(), SetMode(normal)];
         }
     }
+    # A view's keys rest while a modal is open, as the plain normal-mode keys
+    # do, so each view block carries the `!modal` guard, except in a mode that
+    # no modal binds. Without the guard, a view block with more predicates than
+    # the modal's own block takes the keys that both bind, and a key that the
+    # modal leaves unbound acts on the view behind it.
+    #
+    # The guard stands last, because the help cuts a long condition short, and
+    # its first predicate says which view the keys belong to.
+    #
     # The diff styling dials, which the diff view binds again below with the
     # reason for Cmd. The commits screen shares them, because its preview
     # paints rows with the diff view's painter.
-    view == commits {
+    view == commits && !modal {
         Cmd-6 -> DiffUnderline();
         Cmd-9 -> DiffBold();
         Cmd-0 -> DiffSyntax();
     }
-    view == commits && mode == normal {
+    view == commits && mode == normal && !modal {
         Escape -> CloseCommits();
         q -> CloseCommits();
         j -> CommitsNext();
@@ -1904,7 +1900,7 @@ on key {
         i -> EnterRebase();
         : -> OpenCommandPalette();
     }
-    view == table && table_focus == grid && mode == normal {
+    view == table && table_focus == grid && mode == normal && !modal {
         q -> TableView() "close";
         i -> TableEditQuery() "edit query";
         Tab -> TableFocusQuery() "query";
@@ -1935,27 +1931,27 @@ on key {
         m -> TableColumnMenu() "column menu";
         Enter -> TableCellEdit() "edit cell";
     }
-    view == table && table_focus == grid && table_pending && table_spot == cell && mode == normal {
+    view == table && table_focus == grid && table_pending && table_spot == cell && mode == normal && !modal {
         Enter -> TableApply() "apply";
     }
-    view == table && table_focus == grid && table_layout == tree && mode == normal {
+    view == table && table_focus == grid && table_layout == tree && mode == normal && !modal {
         l -> TableExpand() "open";
         Right -> TableExpand() "open";
         Enter -> TableExpand() "open";
         h -> TableCollapse() "close";
         Left -> TableCollapse() "close";
     }
-    view == table && table_focus == grid && table_notice && mode == normal {
+    view == table && table_focus == grid && table_notice && mode == normal && !modal {
         Escape -> TableNoticeClose() "stay raw";
     }
-    view == table && table_focus == grid && table_spot == lead && mode == normal {
+    view == table && table_focus == grid && table_spot == lead && mode == normal && !modal {
         l -> TableRowOpen() "open row";
         Right -> TableRowOpen() "open row";
         Enter -> TableRowOpen() "open row";
         h -> TableRowClose() "close row";
         Left -> TableRowClose() "close row";
     }
-    view == table && table_focus == grid && table_spot == detail && mode == normal {
+    view == table && table_focus == grid && table_spot == detail && mode == normal && !modal {
         h -> TableRowClose() "close row";
         Left -> TableRowClose() "close row";
         Plus -> TableAddColumn() "+ column";
@@ -1963,13 +1959,13 @@ on key {
     # A join picks a column of each relation a catalog view shows, so its keys
     # hold only beside a catalog. J answers on every spot of the grid, where
     # the pick refuses all but a cell.
-    view == table && table_focus == grid && table_catalog && mode == normal {
+    view == table && table_focus == grid && table_catalog && mode == normal && !modal {
         J -> TableJoinPick() "join";
     }
-    view == table && table_focus == grid && table_catalog && table_join && mode == normal {
+    view == table && table_focus == grid && table_catalog && table_join && mode == normal && !modal {
         Escape -> TableJoinDrop() "drop join";
     }
-    view == table && table_focus == menu && mode == normal {
+    view == table && table_focus == menu && mode == normal && !modal {
         j -> TableMenuNext();
         Down -> TableMenuNext();
         k -> TableMenuPrev();
@@ -1978,17 +1974,17 @@ on key {
         Escape -> TableMenuClose() "close";
         q -> TableMenuClose() "close";
     }
-    view == table && table_focus == query && mode == normal {
+    view == table && table_focus == query && mode == normal && !modal {
         Escape -> TableFocusGrid() "grid";
         Tab -> TableFocusGrid() "grid";
     }
-    view == table && table_focus == query && table_catalog && mode == normal {
+    view == table && table_focus == query && table_catalog && mode == normal && !modal {
         Tab -> TableFocusCatalog() "catalog";
     }
     # A structured text pane's query, which space T q gives the keys, hands
     # them back to the text. Over the preview of a set, Enter writes it into
     # the file and Escape takes the set out of the query.
-    view == file && table_focus == query && mode == normal {
+    view == file && table_focus == query && mode == normal && !modal {
         Escape -> DiscardQueryWrites() "text";
         Tab -> TableFocusGrid() "text";
         Enter -> ApplyQueryWrites() "apply";
@@ -1996,7 +1992,7 @@ on key {
     # The Value Menu that space v opens on a structured text pane's value. Each
     # row's letter carries it out, and since k is one of them, the arrow keys
     # move the selection.
-    view == file && table_focus == menu && mode == normal {
+    view == file && table_focus == menu && mode == normal && !modal {
         Down -> TableMenuNext();
         Up -> TableMenuPrev();
         Enter -> TableMenuAccept() "apply";
@@ -2009,9 +2005,8 @@ on key {
         y -> ValueMenuCopyPath() "copy path";
     }
     # The catalog panel's foot lists the labeled bindings of this block in
-    # their order here. The modal guard keeps the panel's keys from running
-    # under a confirm that opens over the panel.
-    !modal && view == table && table_focus == catalog && mode == normal {
+    # their order here.
+    view == table && table_focus == catalog && mode == normal && !modal {
         Tab -> TableFocusGrid() "grid";
         Escape -> TableFocusGrid();
         j -> TableCatalogNext();
@@ -2033,7 +2028,7 @@ on key {
     }
     # The bracket chords open here as on an editor, where their g and h arms
     # walk the diff's changes. The side buttons walk them as on a text diff.
-    view == data_diff && mode == normal {
+    view == data_diff && mode == normal && !modal {
         q -> DiffFiles() "close";
         Enter -> DataDiffOpen() "open";
         ] -> SetMode(bracket_next);
@@ -2057,7 +2052,7 @@ on key {
         Home -> TableFirstColumn();
         End -> TableLastColumn();
     }
-    view == rebase && mode == normal {
+    view == rebase && mode == normal && !modal {
         Escape -> AbortRebase();
         q -> AbortRebase();
         j -> RebaseNext();
@@ -2092,7 +2087,7 @@ on key {
             Escape -> BlameCardClose() "close";
         }
     }
-    view == reword && mode == normal {
+    view == reword && mode == normal && !modal {
         Escape -> RewordAbort();
         Ctrl-s -> RewordConfirm();
         i -> SetMode(insert);
@@ -2110,11 +2105,11 @@ on key {
         b -> MovePrevWordStart();
         : -> OpenCommandPalette();
     }
-    view == reword && mode == insert {
+    view == reword && mode == insert && !modal {
         Escape -> SetMode(normal);
         Ctrl-s -> RewordConfirm();
     }
-    view == rebase_conflict && mode == normal {
+    view == rebase_conflict && mode == normal && !modal {
         Escape -> RebaseConflictAbort();
         a -> RebaseConflictAbort();
         j -> RebaseConflictNextFile();
@@ -2130,7 +2125,7 @@ on key {
     # The diff styling dials. stoatty sends the platform modifier, Ctrl or Cmd
     # on macOS, as super, which a Cmd binding names, so one binding serves each
     # platform. No mode guard, because a dial acts on the screen in any mode.
-    view == diff {
+    view == diff && !modal {
         Cmd-6 -> DiffUnderline() "underline changes";
         Cmd-9 -> DiffBold() "bold changes";
         Cmd-0 -> DiffSyntax() "syntax colors";
@@ -2143,7 +2138,7 @@ on key {
     # jumplist once a jump has left the change, and walk changes again when the
     # reader is back on it. The shifted buttons walk whole hunks of the line
     # diff, as N and P do in the pinned chords.
-    view == diff && mode == normal {
+    view == diff && mode == normal && !modal {
         Alt-WheelDown -> GotoNextChange();
         Alt-WheelUp -> GotoPrevChange();
         MouseBack -> DiffBack() "next change";
@@ -2151,7 +2146,7 @@ on key {
         S-MouseBack -> GotoNextGitChange() "next hunk";
         S-MouseForward -> GotoPrevGitChange() "prev hunk";
     }
-    view == diff && rebase_exec {
+    view == diff && rebase_exec && !modal {
         C -> RebaseContinue();
     }
     # Ctrl-t flips between the two diff layouts, so both screens bind it. On
@@ -2160,12 +2155,12 @@ on key {
     # on the changes view closes it to the plain file, so space d c opens and
     # closes the view. A Table Diff opens the changes view over itself, and the
     # view's close returns to it.
-    view == diff || view == data_diff {
+    (view == diff || view == data_diff) && !modal {
         Ctrl-t -> DiffChanges() "files / changes";
     }
     # The changes view paints each excerpt with the per-file diff's painter, so
     # the diff styling dials act on it as they act on the per-file diff.
-    view == diff_changes {
+    view == diff_changes && !modal {
         Cmd-6 -> DiffUnderline() "underline changes";
         Cmd-9 -> DiffBold() "bold changes";
         Cmd-0 -> DiffSyntax() "syntax colors";
@@ -2187,7 +2182,7 @@ on key {
     # A label is the key's short name in the docked hints box, which lists the
     # keys that share a label on one row. Two keys on one action carry the
     # same label for that reason.
-    view == diff_changes && mode == normal {
+    view == diff_changes && mode == normal && !modal {
         q -> CloseDiffChanges() "close";
         Ctrl-t -> DiffFiles() "files / changes";
         Enter -> DiffChangesOpen() "open";
@@ -2226,10 +2221,10 @@ on key {
         c -> [DiffChangesCollapse(), SetMode(select)] "collapse";
     }
     # The bracket menus grow the cursor's hunk into the fold on that side.
-    view == diff_changes && mode == bracket_next {
+    view == diff_changes && mode == bracket_next && !modal {
         Plus -> [DiffChangesExpandDown(), SetMode(normal)] "expand down";
     }
-    view == diff_changes && mode == bracket_prev {
+    view == diff_changes && mode == bracket_prev && !modal {
         Plus -> [DiffChangesExpandUp(), SetMode(normal)] "expand up";
     }
     view == diff_changes && mode == select_bracket_next {
@@ -2240,18 +2235,15 @@ on key {
     }
     # In insert mode the arrows cross into the next file at an excerpt's edge,
     # as j and k do in normal mode. The insert session crosses with the
-    # cursor. A prompt over the changes view is in insert mode too, and the
-    # modal blocks that bind the arrows come later in this file. A tie goes to
-    # the earlier block, so without the modal guard this block takes the arrows
-    # from an open finder or palette.
-    !modal && view == diff_changes && mode == insert {
+    # cursor.
+    view == diff_changes && mode == insert && !modal {
         Down -> DiffChangesNext() "next row";
         Up -> DiffChangesPrev() "prev row";
     }
     # A label is the key's short name in the view's hints box, as the HintBox
     # board names the conflict keys. The box lists the keys that share a label
     # on one row, so Escape and q read as one close row.
-    view == conflict && mode == normal {
+    view == conflict && mode == normal && !modal {
         Escape -> CloseConflict() "close";
         q -> CloseConflict() "close";
         o -> ConflictPickOurs() "take ours";

@@ -31,7 +31,7 @@ use stoat::{
         git_status::{self, GitStatusLayout},
     },
     run::PtyNotification,
-    test_fixture::drain_apc_window,
+    test_fixture::{drain_apc_window, table::SALES_CSV},
     test_harness::TestHarness,
     theme::Theme,
     ui::ApcBatch,
@@ -260,6 +260,35 @@ fn enter_on_an_unstaged_row_opens_the_diff_view() {
     assert_eq!(
         (active_modal(&h.stoat), h.stoat.current_view()),
         (None, Some("diff")),
+    );
+}
+
+/// Over a table the panel's keys act on the panel alone. j selects the next
+/// file and leaves the grid's cursor on its row, and Enter opens that file's
+/// diff.
+#[test]
+fn over_a_table_the_panel_takes_its_own_keys() {
+    let mut h = two_unstaged_files();
+    h.fake_fs().insert_file("/repo/sales.csv", SALES_CSV);
+    h.open_file(Path::new("/repo/sales.csv"));
+    h.settle();
+    run(&mut h, ":git status");
+    press(&mut h, "j");
+    let table = h.stoat.active_workspace().focused_table();
+    let walked = (selected(&h), table.map(|table| table.cursor));
+    press(&mut h, "enter");
+
+    let ws = h.stoat.active_workspace();
+    let shown = ws
+        .focused_editor()
+        .and_then(|(_, buffer)| ws.buffers.path_for(buffer));
+    assert_eq!(
+        (walked, h.stoat.current_view(), shown),
+        (
+            (Some(1), Some((0, 0))),
+            Some("diff"),
+            Some(Path::new("/repo/b.rs")),
+        ),
     );
 }
 

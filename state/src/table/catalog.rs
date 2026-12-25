@@ -862,13 +862,8 @@ fn hints(keymap: &Keymap) -> Vec<(String, String)> {
 
 /// The key and the label of each labeled binding of the drop confirm's key
 /// block in `keymap`, in keymap order.
-///
-/// The block holds only over a table view, so the bindings resolve against
-/// the `table` view as well as the confirm's modal.
 fn drop_hints(keymap: &Keymap) -> Vec<(String, String)> {
-    let state = StoatKeymapState::with_flags("normal", Flags::default())
-        .with_view(Some("table"))
-        .with_modal(DROP_MODAL);
+    let state = StoatKeymapState::with_flags("normal", Flags::default()).with_modal(DROP_MODAL);
     keymap
         .scoped_bindings(&state, "modal", DROP_MODAL)
         .into_iter()

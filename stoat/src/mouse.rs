@@ -1972,9 +1972,9 @@ fn hover_selection_dragging(stoat: &Stoat) -> bool {
 /// focused editor's selection, so acting on the pane under the pointer moves a
 /// selection the user is not looking at.
 ///
-/// A focused modal needs no special casing here. The mode predicate is then the
-/// modal input's, so an editor binding misses and the notch falls through to
-/// the modal arms below.
+/// A focused modal needs no special casing here. The wheel bindings of the
+/// editors and the views rest under a modal, as their keys do, so the notch
+/// falls through to the modal arms below.
 fn wheel_binding(stoat: &mut Stoat, mouse: MouseEvent) -> Option<UpdateEffect> {
     if mouse.modifiers.is_empty() {
         return None;

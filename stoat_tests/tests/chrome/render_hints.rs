@@ -158,6 +158,35 @@ fn a_session_modal_takes_the_hints_box_back_from_a_global_pane() {
     );
 }
 
+/// The keys beneath a prompt rest until it closes, so the box lists the
+/// prompt's own keys over a plain pane, and nothing over a diff view, whose box
+/// lists that view's keys alone.
+#[test]
+fn a_prompt_takes_the_keys_beneath_it_off_the_hints_box() {
+    let [plain, diff] = [false, true].map(|diff_view| {
+        let mut h = TestHarness::default();
+        app::focused_editor_mut(&mut h.stoat)
+            .expect("editor")
+            .set_diff_view(diff_view);
+        h.stoat.key_hints_visible = true;
+        action_handlers::dispatch(&mut h.stoat, &OpenSearchInput);
+        h.snapshot();
+        rows(&h)
+    });
+
+    let prompt = [
+        ("A-Up", "recall older prompt history"),
+        ("A-Dn", "recall newer prompt history"),
+        ("Esc", "cancel prompt input"),
+        ("Ret", "submit prompt input"),
+        ("S-Ret, A-Ret", "insert newline in prompt"),
+        ("Up", "move cursor up"),
+        ("Dn", "move cursor down"),
+    ]
+    .map(|(keys, action)| (keys.to_owned(), action.to_owned()));
+    assert_eq!((plain, diff), (prompt.to_vec(), Vec::new()));
+}
+
 /// The toggled box over a Global terminal at rest lists a terminal pane's
 /// keys, as it does over a session terminal.
 #[test]

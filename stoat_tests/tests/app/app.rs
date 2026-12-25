@@ -3650,6 +3650,31 @@ fn window_ipc_side_buttons_walk_the_jumplist() {
     );
 }
 
+/// An open popup keeps an unbound button off the jumplist of the pane behind
+/// it.
+#[test]
+fn a_side_button_rests_under_an_open_popup() {
+    let mut h = stoat::test_harness::TestHarness::with_size(40, 6);
+    let a = h.write_file("a.rs", "a\n");
+    let b = h.write_file("b.rs", "b\n");
+    h.open_file(&a);
+    action_handlers::dispatch(&mut h.stoat, &stoat_action::SaveSelection);
+    h.open_file(&b);
+    let shown = focused_buffer(&h);
+    h.stoat.quit_all_confirm = Some(QuitAllConfirm::new(&[], Path::new("/")));
+
+    let effect = h
+        .stoat
+        .handle_window_ipc(WindowIpc::Event(WindowIpcEvent::Mouse {
+            window: 0,
+            kind: MouseKind::Press(stoatty_protocol::window_ipc::MouseButton::Back),
+            col: 0,
+            row: 0,
+            mods: 0,
+        }));
+    assert_eq!((effect, focused_buffer(&h)), (UpdateEffect::None, shown));
+}
+
 /// The buttons resolve the keymap before the jumplist, so a mode that
 /// binds them speaks for the press. The pinned goto chord is the shipped
 /// case, where they walk hunks back as its n arm and forward as its p arm.

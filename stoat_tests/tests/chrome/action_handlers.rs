@@ -18,7 +18,7 @@ use stoat::{
     review_walk::{ReturnRef, ReviewWalk},
     selection::SelectionsCollection,
     term_session::TermId,
-    test_fixture::{fake_term_session, with_extended_windows},
+    test_fixture::{fake_term_session, table::SALES_CSV, with_extended_windows},
     test_harness::{draw_type_at_full_cell, editor, keys, stoat},
     view_lifecycle::scratch_editor_view,
     window::{MAIN_WINDOW, MAIN_WINDOW_NAME, WindowId},
@@ -2407,6 +2407,36 @@ fn the_quit_confirm_takes_its_keys_from_insert_mode() {
             answered(UpdateEffect::Quit, true),
             answered(UpdateEffect::Redraw, false),
             answered(UpdateEffect::Redraw, false),
+        ],
+    );
+}
+
+/// A view that binds Enter leaves the key to the confirm over it.
+#[test]
+fn enter_confirms_the_quit_over_a_table_and_over_the_commits() {
+    let over = |open: fn(&mut stoat::test_harness::TestHarness)| {
+        let mut h = stoat::test_harness::TestHarness::default();
+        h.seed_focused_buffer("unsaved");
+        open(&mut h);
+        dispatch(&mut h.stoat, &QuitAll);
+        let effect = h.stoat.update(Event::Key(keys::key(KeyCode::Enter)));
+        (h.stoat.current_view(), effect)
+    };
+
+    let table = over(|h| {
+        h.fake_fs().insert_file("/repo/sales.csv", SALES_CSV);
+        h.open_file(Path::new("/repo/sales.csv"));
+        h.settle();
+    });
+    let commits = over(|h| {
+        h.seed_linear_history("/repo", &[("c1", "first", &[("a.rs", "a\n")])]);
+        h.open_commits("/repo");
+    });
+    assert_eq!(
+        [table, commits],
+        [
+            (Some("table"), UpdateEffect::Quit),
+            (Some("commits"), UpdateEffect::Quit),
         ],
     );
 }

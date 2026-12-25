@@ -2922,6 +2922,9 @@ fn handle_zoom_step(stoat: &mut Stoat, delta: i32) -> UpdateEffect {
 /// `dismisses_pinned` false, as a wheel binding does, so the press repeats
 /// under a pin instead of releasing it.
 ///
+/// An unbound button rests while a modal is open, because the jumplist
+/// belongs to the pane behind it.
+///
 /// These buttons reach stoat only over the window socket, since no in-band
 /// terminal encoding carries them. A press acts on whatever pane holds the
 /// focus under the seat of the window it came from.
@@ -2947,6 +2950,9 @@ fn handle_side_buttons(stoat: &mut Stoat, kind: MouseKind, mods: u8) -> Option<U
     };
     if let Some(actions) = bound {
         return Some(stoat.run_bound_actions(&actions, None, false));
+    }
+    if modal_predicate(stoat).is_some() {
+        return Some(UpdateEffect::None);
     }
 
     Some(match button {

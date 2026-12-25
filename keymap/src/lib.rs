@@ -1466,6 +1466,7 @@ mod tests {
     /// The shipped config, read by path because `stoat` embeds it above this crate.
     const DEFAULT_KEYMAP: &str = include_str!("../../config.stcfg");
 
+    #[derive(Clone, Debug)]
     struct TestState {
         values: HashMap<String, StateValue>,
     }
@@ -2618,6 +2619,105 @@ mod tests {
             Vec::<String>::new(),
             "shipped config binds unknown actions"
         );
+    }
+
+    /// A popup keeps every key that it binds, whichever view it opens over, and
+    /// the other keys of the view rest until the popup closes.
+    ///
+    /// The walk reads the binding that each key reaches, in every state in which
+    /// a block of a popup and a block of a view hold together.
+    #[test]
+    fn a_popup_keeps_its_keys_and_rests_those_of_the_view_beneath() {
+        let keymap = Keymap::compile(&parse_config(DEFAULT_KEYMAP));
+        let needed = |binding: &CompiledBinding, field: &str| {
+            states_where(&binding.predicates)
+                .iter()
+                .find_map(|state| state.get(field).cloned())
+        };
+        let blocks = |field: &str| {
+            let mut blocks: Vec<_> = keymap
+                .bindings
+                .iter()
+                .filter(|binding| needed(binding, field).is_some())
+                .map(|binding| &binding.predicates)
+                .collect();
+            blocks.dedup();
+            blocks
+        };
+        let views = blocks("view");
+
+        for popup in blocks("modal") {
+            for state in views
+                .iter()
+                .flat_map(|view| states_where(popup.iter().chain(*view)))
+            {
+                let of_popup = |binding: &CompiledBinding| {
+                    needed(binding, "modal").as_ref() == state.get("modal")
+                };
+                let popup_keys: Vec<_> = keymap
+                    .bindings
+                    .iter()
+                    .filter(|binding| binding.predicates.iter().all(|p| evaluate(p, &state)))
+                    .filter(|binding| of_popup(binding))
+                    .map(|binding| &binding.key)
+                    .collect();
+
+                let lost: Vec<_> = keymap
+                    .effective_bindings(&state)
+                    .into_iter()
+                    .filter(|winner| match popup_keys.contains(&&winner.key) {
+                        true => !of_popup(winner),
+                        false => needed(winner, "view").is_some(),
+                    })
+                    .map(|winner| (winner.key.display_label(), action_calls(&winner.actions)))
+                    .collect();
+                assert_eq!(lost, [], "every key should skip the view in {state:?}");
+            }
+        }
+    }
+
+    /// The states that set only the fields that `predicates` need.
+    ///
+    /// Each way through their `||`s gives one state. Two predicates that need
+    /// different values of one field give none. A `!` part and an ordering need
+    /// no field, so a state can break them.
+    fn states_where<'a>(predicates: impl IntoIterator<Item = &'a Predicate>) -> Vec<TestState> {
+        fn meet(predicate: &Predicate, state: TestState) -> Vec<TestState> {
+            let (field, value) = match predicate {
+                Predicate::And(l, r) => {
+                    return meet(&l.node, state)
+                        .into_iter()
+                        .flat_map(|state| meet(&r.node, state))
+                        .collect();
+                },
+                Predicate::Or(l, r) => {
+                    return [l, r]
+                        .into_iter()
+                        .flat_map(|side| meet(&side.node, state.clone()))
+                        .collect();
+                },
+                Predicate::Bool(field) => (field, StateValue::Bool(true)),
+                Predicate::Eq(field, value) => {
+                    let text = value_str(&value.node).expect("a field compared with a name");
+                    (field, StateValue::String(text.into()))
+                },
+                _ => return vec![state],
+            };
+
+            match state.get(&field.node) {
+                Some(held) if *held != value => Vec::new(),
+                _ => vec![state.set(&field.node, value)],
+            }
+        }
+
+        predicates
+            .into_iter()
+            .fold(vec![TestState::new()], |states, predicate| {
+                states
+                    .into_iter()
+                    .flat_map(|state| meet(predicate, state))
+                    .collect()
+            })
     }
 
     #[test]
@@ -3931,7 +4031,7 @@ mod tests {
     }
 
     /// The Run Block's Escape and Enter win over the commits view's under the
-    /// palette, since its block stands first among blocks of two predicates.
+    /// palette.
     #[test]
     fn the_run_block_keys_win_over_a_view_behind_the_palette() {
         let keymap = Keymap::compile(&parse_config(DEFAULT_KEYMAP));
