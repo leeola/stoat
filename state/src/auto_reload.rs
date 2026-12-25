@@ -750,6 +750,21 @@ pub fn reload_clean_buffers(stoat: &mut Stoat) {
     reload_each(stoat, paths, false, true);
 }
 
+/// Start a re-read, on the blocking pool, of each open buffer that holds no
+/// unsaved edits and whose file mtime moved since its last read.
+///
+/// This serves a write that ran off the run loop, whose file can be too large to
+/// read and compare there. [`pump_auto_reload_install`] installs each read once
+/// it lands, as it does the reads of [`drain_live_reload`]. A buffer whose file
+/// did not move costs one stat.
+///
+/// See also:
+/// - [`reload_clean_buffers`] for a re-read that is done when it returns.
+pub(crate) fn read_moved_buffers(stoat: &mut Stoat) {
+    let paths = stoat.active_workspace().buffers.open_paths();
+    read_each(stoat, paths);
+}
+
 /// What one [`reload_each`] pass did to the buffers it was given.
 #[derive(Default)]
 struct ReloadTally {
@@ -1486,8 +1501,7 @@ pub fn follow_target(stoat: &Stoat) -> Option<FollowTarget> {
     }
 }
 
-/// Hold `path`, the file of an open buffer written outside the editor, for the
-/// live-reload window.
+/// Hold `path`, the written file of an open buffer, for the live-reload window.
 ///
 /// The window opens on the first write of a burst and closes a fixed
 /// [`FS_WATCH_DEBOUNCE`] later, as the follow window does.
@@ -1510,9 +1524,6 @@ pub(crate) fn note_live_reload(stoat: &mut Stoat, path: PathBuf) {
 /// report whether any read started.
 ///
 /// A path whose last read is still out stays held and arms the window again.
-/// The install records the mtime of the stat that started that read, so a write
-/// that lands during the read is otherwise never read until the file changes
-/// again.
 ///
 /// Each read takes the buffer's own [`AutoReloadMode`]. An unflagged buffer
 /// reads under [`AutoReloadMode::Off`], which moves no cursor, and a buffer
@@ -1523,8 +1534,20 @@ pub fn drain_live_reload(stoat: &mut Stoat) -> bool {
     }
     stoat.live_reload_timer = None;
 
+    let paths = mem::take(&mut stoat.live_reload_pending);
+    read_each(stoat, paths)
+}
+
+/// Start a read of each open buffer among `paths` whose file mtime moved, under
+/// the buffer's own [`AutoReloadMode`], and report whether any read started.
+///
+/// A path whose last read is still out is held for the live-reload window. The
+/// install records the mtime of the stat that started that read, so a write
+/// that lands during the read is otherwise never read until the file changes
+/// again.
+fn read_each(stoat: &mut Stoat, paths: impl IntoIterator<Item = PathBuf>) -> bool {
     let mut spawned = false;
-    for path in mem::take(&mut stoat.live_reload_pending) {
+    for path in paths {
         let Some(id) = stoat.active_workspace().buffers.id_for_path(&path) else {
             continue;
         };

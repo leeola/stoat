@@ -2056,8 +2056,8 @@ pub struct Stoat {
     /// `drain_followed_change`.
     pub follow_tx: Sender<()>,
     pub follow_rx: Receiver<()>,
-    /// The paths of open buffers written while [`Self::live_reload`] is on,
-    /// waiting for [`Self::live_reload_timer`] to close their window.
+    /// The written files of open buffers, waiting for
+    /// [`Self::live_reload_timer`] to close their window.
     ///
     /// A set where [`Self::follow_pending`] is one slot, because every written
     /// buffer reloads.

@@ -423,6 +423,22 @@ pub(super) fn reread(stoat: &mut Stoat, database: &Path) {
     }
 }
 
+/// Run [`reread`] over the database of every catalog among the active
+/// workspace's tables, after a write that can have made a data file.
+pub(super) fn reread_each(stoat: &mut Stoat) {
+    let databases: BTreeSet<PathBuf> = stoat
+        .active_workspace()
+        .tables
+        .values()
+        .filter_map(|table| table.catalog.as_ref())
+        .map(|catalog| catalog.database.clone())
+        .collect();
+
+    for database in &databases {
+        reread(stoat, database);
+    }
+}
+
 /// Give table view `id`, a view of a relation of the database file at
 /// `database`, the catalog of that database, with the view's relation selected.
 ///

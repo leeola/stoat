@@ -1,7 +1,12 @@
 //! Writes the file a table view's `into` previews, through the workspace's file
 //! host, off the run loop.
 
-use crate::{app::Stoat, file_content, host::FsHost, table::write};
+use crate::{
+    app::Stoat,
+    auto_reload, file_content,
+    host::FsHost,
+    table::{catalog, write},
+};
 use futures::FutureExt;
 use std::{
     io,
@@ -46,6 +51,9 @@ pub fn apply(stoat: &mut Stoat) {
 /// The status says what a write wrote or why it was refused. A refused write
 /// marks the `into` step and stays pending, so another apply tries it again. A
 /// write that ends well takes the mark of an earlier refusal away.
+///
+/// After a write that ended well, each open buffer without unsaved edits takes
+/// the text of its file, and each catalog lists the workspace's data files again.
 pub(super) fn land(stoat: &mut Stoat) -> bool {
     let ended: Vec<_> = stoat
         .active_workspace_mut()
@@ -57,6 +65,7 @@ pub(super) fn land(stoat: &mut Stoat) -> bool {
         })
         .collect();
     let landed = !ended.is_empty();
+    let wrote = ended.iter().any(|(.., end)| end.is_ok());
 
     for (id, export, end) in ended {
         let (status, refusal) = match end {
@@ -69,6 +78,11 @@ pub(super) fn land(stoat: &mut Stoat) -> bool {
         stoat.set_status(status);
         let ws = stoat.active_workspace_mut();
         write::publish_end(ws, id, Some(export.query), refusal);
+    }
+
+    if wrote {
+        auto_reload::read_moved_buffers(stoat);
+        catalog::reread_each(stoat);
     }
     landed
 }

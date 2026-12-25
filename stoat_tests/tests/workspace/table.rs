@@ -25,6 +25,7 @@ use stoat::{
     buffer_lifecycle,
     buffer_registry::{AutoReloadMode, ReadOnly},
     data_view::{DataFormat, DataKind, Presentation},
+    debounce::FS_WATCH_DEBOUNCE,
     display_map::{PreviewPart, PreviewText},
     editor_state::EditorId,
     event_loop, file_content,
@@ -7387,18 +7388,46 @@ fn each_catalog_leaves_out_the_files_its_own_database_imported() {
     action_handlers::dispatch(&mut h.stoat, &SplitRight);
     h.open_file(&shop);
     h.settle();
-    let listed: BTreeMap<PathBuf, Vec<PathBuf>> = h
-        .stoat
+
+    assert_eq!(
+        listed_files(&h),
+        BTreeMap::from([(path, vec![returns]), (shop, vec![sales])]),
+    );
+}
+
+/// The files that each catalog of `h`'s active workspace lists, by its database.
+fn listed_files(h: &TestHarness) -> BTreeMap<PathBuf, Vec<PathBuf>> {
+    h.stoat
         .active_workspace()
         .tables
         .values()
         .filter_map(|table| table.catalog.as_ref())
         .map(|catalog| (catalog.database.clone(), catalog.files.clone()))
-        .collect();
+        .collect()
+}
 
+/// Each catalog lists the file that an apply made, whichever database it is
+/// over.
+#[test]
+fn an_apply_lists_the_file_it_made_in_each_catalog() {
+    let (mut h, path) = seeded_duck("stoat.duckdb", &catalog_sql());
+    let shop = h.write_file("shop.duckdb", "");
+    h.fake_duck
+        .seed(&shop, SALES_SQL)
+        .expect("the database seeds");
+    h.open_file(&path);
+    h.settle();
+    action_handlers::dispatch(&mut h.stoat, &SplitRight);
+    h.open_file(&shop);
+    h.settle();
+    sales_query(&mut h, "take 1 | into \"one.csv\"");
+    run_command(&mut h, "apply");
+    h.settle();
+
+    let made = vec![PathBuf::from("/test/one.csv")];
     assert_eq!(
-        listed,
-        BTreeMap::from([(path, vec![returns]), (shop, vec![sales])]),
+        listed_files(&h),
+        BTreeMap::from([(path, made.clone()), (shop, made)]),
     );
 }
 
@@ -9394,7 +9423,7 @@ fn apply_appends_under_the_header_of_a_file() {
 }
 
 /// A replace may write the file its own query reads, since the run has read the
-/// whole file before the write starts.
+/// whole file before the write starts. The file's buffer takes the written text.
 #[test]
 fn apply_replaces_the_file_the_query_reads() {
     let mut h = rooted_sales_table();
@@ -9409,8 +9438,109 @@ fn apply_replaces_the_file_the_query_reads() {
         .collect();
 
     assert_eq!(
-        (disk(&h, "sales.csv"), h.stoat.pending_message.as_deref()),
-        (Some(kept), Some("wrote sales.csv \u{b7} 4 rows")),
+        (
+            disk(&h, "sales.csv"),
+            buffer_text(&h, source_buffer(focused_table(&h))),
+            h.stoat.pending_message.as_deref(),
+        ),
+        (
+            Some(kept.clone()),
+            kept,
+            Some("wrote sales.csv \u{b7} 4 rows"),
+        ),
+    );
+}
+
+/// The row that the query of [`append_to_open_reps`] makes.
+const REP_ROW: &str = "ada,stoat tee,west\n";
+
+/// Opens `reps.csv` and, in a split beside it, a table whose query appends
+/// [`REP_ROW`] to that file. Returns the harness with the file's editor and
+/// buffer.
+fn append_to_open_reps() -> (TestHarness, EditorId, BufferId) {
+    let mut h = rooted_sales_table();
+    let editor = open(&mut h, "reps.csv", REPS_CSV);
+    let buffer = h.stoat.active_workspace().editors[editor].buffer_id;
+
+    action_handlers::dispatch(&mut h.stoat, &SplitRight);
+    open(&mut h, "sales.csv", SALES_CSV);
+    show_table(&mut h);
+    sales_query(
+        &mut h,
+        "take 1 | select {id = rep, name = product, team = region} \
+         | into mode:append \"reps.csv\"",
+    );
+    (h, editor, buffer)
+}
+
+/// The open buffer of a file that an apply writes takes the written text, so a
+/// save there puts none of the text before the write back. Its cursor stays on
+/// its line. A buffer with unsaved edits keeps them.
+#[test]
+fn an_apply_brings_its_text_to_the_open_buffer_of_the_file() {
+    let applied = |edit: &str| {
+        let (mut h, editor, id) = append_to_open_reps();
+        let buffer = h.stoat.active_workspace().buffers.get(id).expect("reps");
+        buffer.write().expect("poisoned").edit(0..0, edit);
+        run_command(&mut h, "apply");
+        h.settle();
+
+        let editor = &mut h.stoat.active_workspace_mut().editors[editor];
+        let row = auto_reload::editor_cursor_row(editor);
+        let buffer = buffer.read().expect("poisoned");
+        (buffer.rope().to_string(), buffer.dirty, row)
+    };
+
+    assert_eq!(
+        [applied(""), applied("x")],
+        [
+            (format!("{REPS_CSV}{REP_ROW}"), false, 0),
+            (format!("x{REPS_CSV}"), true, 0),
+        ],
+    );
+}
+
+/// The buffer of a written file is read off the run loop. A write that lands
+/// before that read does is read after it.
+#[test]
+fn a_write_that_lands_during_the_read_of_another_is_read_too() {
+    let (mut h, _, buffer) = append_to_open_reps();
+    h.hold_blocking();
+    run_command(&mut h, "apply");
+    h.run_held_blocking();
+
+    h.hold_blocking();
+    run_command(&mut h, "apply");
+    let waiting = buffer_text(&h, buffer);
+    h.run_held_blocking();
+    h.settle();
+    h.advance_clock(FS_WATCH_DEBOUNCE);
+
+    assert_eq!(
+        (waiting, buffer_text(&h, buffer)),
+        (
+            REPS_CSV.to_string(),
+            format!("{REPS_CSV}{REP_ROW}{REP_ROW}"),
+        ),
+    );
+}
+
+/// A refused write changes no file, so no buffer reads its file again for it.
+#[test]
+fn a_refused_apply_reads_no_buffer_again() {
+    let mut h = rooted_sales_table();
+    sales_query(&mut h, BIG);
+    h.write_file("big.csv", "x\n");
+    h.write_file("sales.csv", "y\n");
+    run_command(&mut h, "apply");
+    h.settle();
+
+    assert_eq!(
+        (
+            h.stoat.pending_message.as_deref(),
+            buffer_text(&h, source_buffer(focused_table(&h))),
+        ),
+        (Some(BIG_EXISTS), SALES_CSV.to_string()),
     );
 }
 
