@@ -25,7 +25,8 @@ use crate::{
     search_state::SearchText,
     table::{self, SourceFormat, catalog, relation},
     view_lifecycle::{
-        EditorDisposal, dispose_view, gc_editor_if_unreferenced, restore_covered_terminal,
+        EditorDisposal, dispose_view, gc_editor_if_unreferenced, release_screen_width,
+        restore_covered_terminal,
     },
     workspace::{BridgeWaiter, Workspace, WorkspaceId, diff::DiffLanding},
 };
@@ -1011,8 +1012,16 @@ pub fn show_buffer_in_pane(
 /// A shell the pane already records behind itself stays too. An `open` request
 /// that names a terminal records the shell there, then opens its first path
 /// into the shell's pane.
+///
+/// A full-window screen that goes gives back the width it took over the tab. A
+/// commits list that waits behind the new view keeps it.
 pub fn replace_pane_view(ws: &mut Workspace, executor: &Executor, target: PaneId, view: View) {
     stash_commits_list(ws, target, executor);
+    let list_waits = matches!(ws.panes.pane(target).prev_view, Some(View::Commits(_)));
+    if !list_waits {
+        release_screen_width(ws, target);
+    }
+
     let (outgoing, recorded) = {
         let pane = ws.panes.pane_mut(target);
         let recorded = match pane.prev_view {
@@ -1047,6 +1056,7 @@ fn stash_commits_list(ws: &mut Workspace, target: PaneId, executor: &Executor) {
     // a view, such as a shell the pane covers, the list has no place to wait. A
     // list nothing reaches holds its pages and tasks for the life of the
     // workspace, which is worse than a walk that ends on its own file.
+    release_screen_width(ws, target);
     dispose_view(ws, executor, View::Commits(list), EditorDisposal::Remove);
 }
 

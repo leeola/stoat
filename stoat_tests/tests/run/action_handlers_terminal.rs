@@ -257,6 +257,74 @@ fn a_close_that_returns_a_pane_to_its_shell_keeps_another_panes_widen() {
     );
 }
 
+/// A view that takes a full-window screen's place takes the pane's own width. It
+/// stays wide over a commits list that waits behind it, and in a pane that the
+/// user widened.
+#[test]
+fn a_view_that_replaces_a_full_window_screen_takes_the_panes_own_width() {
+    let wide_after = |shell: bool, file: &str, steps: &[&dyn stoat_action::Action]| {
+        let mut h = stoat::test_harness::TestHarness::default();
+        let files = ["a.rs", "b.rs", "sales.csv"].map(|name| (name, "id\n1\n", "id\n2\n"));
+        h.stage_review_scenario("/repo", &files);
+        h.fake_git().add_repo("/repo").conflicted_file(
+            "c.txt",
+            Some("base\n"),
+            Some("ours\n"),
+            Some("theirs\n"),
+        );
+        if shell {
+            hide_a_live_terminal(&mut h);
+        }
+
+        h.open_file(&Path::new("/repo").join(file));
+        h.settle();
+        for step in steps {
+            stoat::action_handlers::dispatch(&mut h.stoat, *step);
+            h.settle_diff_jobs();
+            h.settle();
+        }
+        (
+            h.stoat.current_view(),
+            h.stoat.active_workspace().panes.widened().is_some(),
+        )
+    };
+
+    let commits = stoat_action::OpenCommits;
+    let diff = stoat_action::DiffFiles { rev: None };
+    let file = stoat_action::OpenFile {
+        path: "/repo/b.rs".into(),
+    };
+    let run = stoat_action::OpenRun;
+    assert_eq!(
+        [
+            wide_after(true, "a.rs", &[&commits, &file]),
+            wide_after(true, "a.rs", &[&commits, &run]),
+            wide_after(true, "a.rs", &[&stoat_action::Conflict, &run]),
+            wide_after(true, "a.rs", &[&stoat_action::DiffChanges, &run]),
+            wide_after(true, "sales.csv", &[&diff, &run]),
+            wide_after(true, "a.rs", &[&diff, &run]),
+            wide_after(false, "a.rs", &[&diff, &run]),
+            wide_after(false, "a.rs", &[&commits, &file]),
+            wide_after(false, "a.rs", &[&commits, &run]),
+            wide_after(false, "a.rs", &[&commits, &file, &diff, &run]),
+            wide_after(true, "a.rs", &[&stoat_action::TogglePaneWiden, &run]),
+        ],
+        [
+            (Some("file"), false),
+            (None, false),
+            (None, false),
+            (None, false),
+            (None, false),
+            (None, false),
+            (None, false),
+            (Some("file"), true),
+            (None, true),
+            (None, true),
+            (None, true),
+        ]
+    );
+}
+
 /// Dispatch `action` on a pane that covers a live shell, and assert the
 /// shell comes back in that pane with no record left and no second spawn.
 fn returns_to_the_covered_shell(action: &dyn stoat_action::Action) {

@@ -63,6 +63,16 @@ pub fn full_window_screen(ws: &Workspace, pane: PaneId) -> Option<FullWindowScre
     }
 }
 
+/// Give back the width that a full-window screen in pane `id` took over the
+/// tab.
+///
+/// A pane that the user widened over any other view keeps its width.
+pub(crate) fn release_screen_width(ws: &mut Workspace, id: PaneId) {
+    if ws.panes.widened() == Some(id) && full_window_screen(ws, id).is_some() {
+        ws.panes.unwiden();
+    }
+}
+
 /// Put the shell `id` covers back on screen in place of the view in front of it.
 ///
 /// Returns `false` and changes nothing when the pane covers no live shell. The
@@ -81,9 +91,7 @@ pub fn restore_covered_terminal(stoat: &mut Stoat, id: PaneId) -> bool {
         let Some(term_id) = covered_terminal(ws, id) else {
             return false;
         };
-        if ws.panes.widened() == Some(id) && full_window_screen(ws, id).is_some() {
-            ws.panes.unwiden();
-        }
+        release_screen_width(ws, id);
         let pane = ws.panes.pane_mut(id);
         pane.prev_view = None;
         let front = std::mem::replace(&mut pane.view, View::Terminal(term_id));
