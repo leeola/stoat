@@ -1,6 +1,7 @@
 use super::focused_editor_mut;
 use crate::{
     app::Stoat,
+    auto_reload,
     conflict_session::{
         self, ConflictDoc, ConflictIntent, ConflictLabels, ConflictLoad, ConflictSession,
         ConflictViewState, FileResolveState, FoundConflicts, PendingConflictFile,
@@ -648,6 +649,10 @@ pub(crate) fn pump_conflict_file(stoat: &mut Stoat) -> bool {
 /// marker blocks and quitting mid-resolve loses nothing. A file with any chunk
 /// still on its markers is written but not marked resolved, and stays open.
 ///
+/// An open buffer of the file takes the written text, because a save of the
+/// text it held would put the markers back over the resolution. A buffer with
+/// unsaved edits keeps them.
+///
 /// The index write waits its turn in the git queue, and the view advances when
 /// it lands. It goes through the repository the session holds, so no press
 /// discovers a fresh repository and parses the whole index again.
@@ -679,6 +684,7 @@ pub(super) fn conflict_apply(stoat: &mut Stoat) {
         stoat.set_status(format!("write failed: {err}"));
         return;
     }
+    auto_reload::reload_clean_buffers(stoat);
 
     let unresolved = {
         let ws = stoat.active_workspace();

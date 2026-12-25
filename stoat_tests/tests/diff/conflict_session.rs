@@ -1008,6 +1008,42 @@ fn apply_advances_to_the_next_unresolved_file() {
     );
 }
 
+/// The file's own buffer takes the text that an apply writes, so the pane
+/// that the view gives back shows the resolution, and a save there puts no
+/// markers back. A buffer with unsaved edits keeps them.
+#[test]
+fn an_apply_brings_its_text_to_the_open_buffer_of_the_file() {
+    let applied = |edit: &str, picks: &[&dyn Action]| {
+        let mut h = TestHarness::default();
+        let path = h.stoat.active_workspace().git_root.join("f.txt");
+        seed_two_chunks(&mut h);
+        h.fake_fs().insert_file(&path, "with markers\n");
+        h.open_file(&path);
+        h.type_keys(edit);
+
+        dispatch_conflict(&mut h);
+        for action in picks {
+            pick(&mut h, *action);
+        }
+        pick(&mut h, &ConflictApply);
+        h.buffer_text_at(&path)
+    };
+
+    let both: [&dyn Action; 3] = [&ConflictPickOurs, &ConflictNextChunk, &ConflictPickTheirs];
+    assert_eq!(
+        [
+            applied("", &both),
+            applied("", &both[..1]),
+            applied("i x escape", &both),
+        ],
+        [
+            "a\nB\nc\nY\ne\n",
+            "a\nB\nc\n<<<<<<< ours\nD\n=======\nY\n>>>>>>> theirs\ne\n",
+            "xwith markers\n",
+        ],
+    );
+}
+
 #[test]
 fn snapshot_picked_chunk_pads_the_taller_side() {
     let mut h = cell_harness(150, 20);
