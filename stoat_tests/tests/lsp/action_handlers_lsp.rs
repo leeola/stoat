@@ -8,6 +8,7 @@ use stoat::{
     EventLoop,
     diff_changes::DiffChangesState,
     host::OffsetEncoding,
+    location_picker::LocationEntry,
     multi_buffer::ShownRange,
     symbol_finder::{SymbolFinderScope, SymbolTarget},
     test_fixture::{
@@ -1000,6 +1001,72 @@ fn goto_definition_centers_a_small_block() {
         ),
         (Some(102), viewport / 2),
         "the cursor lands on the name, and the block's middle row sits on the pane's middle row",
+    );
+}
+
+/// The file opens in an editor with no measured rows, so the paint lands the
+/// jump. The follow of the key that picks a target leaves the landing to it.
+#[test]
+fn a_jump_into_another_file_centers_in_the_rows_its_pane_paints() {
+    use crossterm::event::{Event, KeyCode};
+    use lsp_types::{Position, Range};
+    use stoat::test_harness::keys;
+
+    let text: String = (0..200).map(|row| format!("line {row:03}\n")).collect();
+    let middle_row = |height: u16, jump: &dyn Fn(&mut TestHarness, &Path)| {
+        let mut h = TestHarness::with_size(80, height);
+        enable_goto_definition(&h);
+        let root = seed(&mut h, &[("main.rs", "target();\n"), ("lib.rs", &text)]);
+        open_buffer(&mut h, root.join("main.rs"));
+        h.snapshot();
+
+        jump(&mut h, &root);
+        h.snapshot();
+
+        let editor = stoat::app::focused_editor_mut(&mut h.stoat).expect("focused editor");
+        editor.scroll_row + editor.viewport_rows.expect("a painted view") / 2
+    };
+
+    let answer = |h: &mut TestHarness, root: &Path| {
+        h.fake_lsp().set_definition_link(
+            root.join("main.rs").to_str().unwrap(),
+            0,
+            0,
+            root.join("lib.rs").to_str().unwrap(),
+            Range::new(Position::new(100, 0), Position::new(105, 8)),
+            Range::new(Position::new(102, 0), Position::new(102, 4)),
+        );
+        stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::GotoDefinition);
+        h.settle();
+    };
+    let pick = |block: Option<std::ops::Range<usize>>| {
+        move |h: &mut TestHarness, root: &Path| {
+            let entry = LocationEntry {
+                path: root.join("lib.rs"),
+                offset: 102 * "line 000\n".len(),
+                line: 103,
+                column: 1,
+                text: "line 102".to_owned(),
+                block: block.clone(),
+            };
+            let picker =
+                stoat::action_handlers::lsp::open_location_picker(&mut h.stoat, vec![entry]);
+            h.stoat.location_picker = Some(picker);
+            h.stoat.update(Event::Key(keys::key(KeyCode::Enter)));
+        }
+    };
+
+    let (picked_block, picked_line) = (pick(Some(900..953)), pick(None));
+    assert_eq!(
+        [10, 50].map(|height| {
+            [
+                middle_row(height, &answer),
+                middle_row(height, &picked_block),
+                middle_row(height, &picked_line),
+            ]
+        }),
+        [[103, 103, 102]; 2],
+        "the middle row of the block, and the line of a target with no block",
     );
 }
 

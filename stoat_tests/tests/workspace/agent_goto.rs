@@ -15,7 +15,8 @@ use stoat::{
     window::MAIN_WINDOW_NAME,
 };
 use stoat_action::{
-    Action, Conflict, ConflictPickOurs, FocusLeft, SpawnClaude, SplitDown, SplitRight,
+    Action, CloseConflict, Conflict, ConflictPickOurs, FocusLeft, SpawnClaude, SplitDown,
+    SplitRight,
 };
 use tokio::sync::oneshot;
 
@@ -411,6 +412,50 @@ fn a_goto_beside_the_conflict_view_keeps_the_view_and_its_picks() {
             "one pane, a pane beside, a pane above, a dock with the keys, an agent with the keys",
         );
     }
+}
+
+/// The file opens in an editor with no measured rows, so the paint lands the
+/// range. Behind the conflict view that is the paint after the view closes.
+#[test]
+fn a_goto_into_another_file_lands_in_the_middle_of_a_low_pane() {
+    let lines_painted = |behind_the_view: bool| {
+        let mut h = TestHarness::with_size(80, 10);
+        let text: String = (1..=200).map(|n| format!("line {n}\n")).collect();
+        let root = seed(&mut h, &[("b.rs", "fn b() {}\n"), ("long.rs", &text)]);
+        h.fake_git().add_repo(&root).conflicted_file(
+            "c.rs",
+            Some("base\n"),
+            Some("ours\n"),
+            Some("theirs\n"),
+        );
+        open_buffer(&mut h, root.join("b.rs"));
+        h.snapshot();
+
+        if behind_the_view {
+            action_handlers::dispatch(&mut h.stoat, &Conflict);
+            h.settle();
+            h.snapshot();
+        }
+        goto(&mut h, &root.join("long.rs"), "100");
+        if behind_the_view {
+            h.snapshot();
+            action_handlers::dispatch(&mut h.stoat, &CloseConflict);
+        }
+        h.snapshot();
+
+        let frame = h.rendered_text();
+        let lines = frame.lines().filter_map(|row| {
+            let (_, number) = row.split_once("line ")?;
+            number.split_whitespace().next()?.parse::<u32>().ok()
+        });
+        lines.collect::<Vec<_>>()
+    };
+
+    let around_the_range: Vec<u32> = (96..=104).collect();
+    assert_eq!(
+        [lines_painted(false), lines_painted(true)],
+        [around_the_range.clone(), around_the_range],
+    );
 }
 
 /// A file that does not open is told of in its own message. Of two files the

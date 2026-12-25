@@ -25,7 +25,7 @@ use stoat::{
         stoat,
     },
 };
-use stoat_action::{Action, AddSelectionBelow, HalfPageDown, PageDown, PageUp};
+use stoat_action::{Action, AddSelectionBelow, HalfPageDown, PageDown, PageUp, SplitRight};
 use stoat_config::LineNumbers;
 use stoat_text::{Bias, Point, SelectionGoal, cursor_offset};
 
@@ -684,6 +684,69 @@ fn a_pending_landing_waits_for_the_rewrap() {
         (rewrapping, editor.scroll_row, editor.pending_landing),
         (true, cursor_row - (viewport - 1) / 2, None),
     );
+}
+
+/// An edit ahead of the paint moves the landing along with the text. The follow
+/// of a key leaves the landing to the paint.
+#[test]
+fn a_block_in_an_unpainted_editor_lands_with_its_text_at_the_paint() {
+    let landed_after = |range: Range<usize>, text: String| {
+        let mut h = unpainted_framing_harness();
+        let editor = focused_editor_mut(&mut h.stoat).expect("focused editor");
+        let ahead_of_the_paint = (
+            frame_jump_on_block(editor, 900..954, 3, true),
+            follow_jump(editor, 3),
+            editor.scroll_row,
+        );
+        h.edit_focused(range, &text);
+
+        let editor = focused_editor_mut(&mut h.stoat).expect("focused editor");
+        (
+            ahead_of_the_paint,
+            (editor.viewport_rows, editor.scroll_row),
+            (editor.scroll_glide, editor.pending_landing),
+        )
+    };
+
+    let landed_at = |row| {
+        (
+            (false, false, 0),
+            (Some(11), row),
+            (ScrollGlide::None, None),
+        )
+    };
+    assert_eq!(
+        [
+            landed_after(0..0, "inserted\n".repeat(3)),
+            landed_after(900..954, "rewritten\n".repeat(4)),
+        ],
+        [landed_at(101), landed_at(97)],
+        "the block three rows further down, and the four rows that take its place",
+    );
+}
+
+/// Keys typed ahead of a paint can split a pane whose jump waits for that
+/// paint.
+#[test]
+fn a_split_ahead_of_the_paint_lands_the_jump_in_both_panes() {
+    let mut h = unpainted_framing_harness();
+    let editor = focused_editor_mut(&mut h.stoat).expect("focused editor");
+    frame_jump_on_block(editor, 900..954, 3, false);
+
+    dispatch(&mut h.stoat, &SplitRight);
+    h.snapshot();
+
+    assert_eq!(h.editor_scroll_rows(), [98, 98]);
+}
+
+/// [`framing_harness`] with an editor that no paint has measured, as a jump
+/// into another file opens one.
+fn unpainted_framing_harness() -> TestHarness {
+    let mut h = framing_harness();
+    let editor = focused_editor_mut(&mut h.stoat).expect("focused editor");
+    editor.viewport_rows = None;
+    editor.scroll_row = 0;
+    h
 }
 
 /// A 100-line file in a 10-row view, with the cursor on `cursor_row`, the

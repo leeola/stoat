@@ -59,8 +59,8 @@ pub struct ViewHold {
 /// The landing that the next paint gives a jump into an editor with no painted
 /// view.
 ///
-/// One field carries either landing, so a later center can never inherit the
-/// row of an earlier landing.
+/// One field carries every landing, so a later center can never inherit the
+/// row or the block of an earlier landing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PendingLanding {
     /// Land as [`land_jump`](crate::editor_view::land_jump) does, centering a
@@ -69,6 +69,16 @@ pub enum PendingLanding {
     /// Put the cursor's row on `screen_row` of the text area, as
     /// [`land_jump_on_row`](crate::editor_view::land_jump_on_row) does.
     Row { screen_row: u32, scrolloff: u32 },
+    /// Frame the text from `start` to `end`, as
+    /// [`frame_jump_on_block`](crate::editor_view::frame_jump_on_block) does.
+    ///
+    /// The ends are anchors, because the editor can wait behind another view
+    /// while its buffer changes.
+    Block {
+        start: Anchor,
+        end: Anchor,
+        scrolloff: u32,
+    },
 }
 
 /// A status-bar filename and the inputs it was rendered from.

@@ -700,6 +700,7 @@ pub fn split_pane(stoat: &mut Stoat, axis: Axis) -> UpdateEffect {
                 editor.selections = src.selections.clone();
                 editor.scroll_row = src.scroll_row;
                 editor.scroll_offset = src.scroll_offset;
+                editor.pending_landing = src.pending_landing;
             }
             let new_editor_id = ws.editors.insert(editor);
             ws.panes.pane_mut(new_pane_id).view = View::Editor(new_editor_id);

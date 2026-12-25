@@ -120,13 +120,7 @@ pub(crate) fn apply_jump_entry(stoat: &mut Stoat, entry: JumpEntry) {
         editor.pending_landing = Some(landing);
         return;
     }
-    match landing {
-        PendingLanding::Center { scrolloff } => editor_view::land_jump(editor, scrolloff),
-        PendingLanding::Row {
-            screen_row,
-            scrolloff,
-        } => editor_view::land_jump_on_row(editor, screen_row, scrolloff),
-    };
+    editor_view::land(editor, landing);
 }
 
 /// Land `entry` on its file's excerpt in the changes view, with the cursor held

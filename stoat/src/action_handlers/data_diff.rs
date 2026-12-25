@@ -165,8 +165,7 @@ pub(super) fn open(stoat: &mut Stoat) -> UpdateEffect {
     if let Some(offset) = offset {
         cursor_motion::jump_to_offset(stoat, offset);
         // The editor kept the rows its last paint measured under the diff, so
-        // it centers now. A landing left for the paint would lose to the
-        // key's follow, which pulls the view only to the cursor's edge.
+        // it centers now.
         let scrolloff = stoat.settings.scrolloff.unwrap_or(3);
         if let Some(editor) = super::focused_editor_mut(stoat) {
             editor_view::land_jump(editor, scrolloff);

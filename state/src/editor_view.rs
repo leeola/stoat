@@ -221,7 +221,15 @@ pub fn ensure_cursor_in_view(editor: &mut EditorState, scrolloff: u32) -> bool {
 /// A single-row follow stays a snap, so plain motion at the viewport margin
 /// keeps its immediate feel. The snap is the editor's own view state. A
 /// stoatty pool eases every target move by itself.
+///
+/// An editor whose [`PendingLanding`] waits for the paint keeps its scroll. The
+/// paint brings the cursor into view, and it leaves a view alone that shows the
+/// cursor already, so a follow ahead of it would take the landing's place.
 pub fn follow_jump(editor: &mut EditorState, scrolloff: u32) -> bool {
+    if editor.pending_landing.is_some() {
+        return false;
+    }
+
     let prev = editor.scroll_row;
     let rest = prev as f32 + editor.scroll_frac;
     let scrolled = ensure_cursor_in_view(editor, scrolloff);
@@ -232,6 +240,30 @@ pub fn follow_jump(editor: &mut EditorState, scrolloff: u32) -> bool {
     }
 
     scrolled
+}
+
+/// Land a jump as `landing` says, in the rows that the last paint of `editor`
+/// measured, and report whether the view moved.
+///
+/// See also:
+/// - [`apply_held_screen_row`], which lands a jump that waited for the paint.
+pub fn land(editor: &mut EditorState, landing: PendingLanding) -> bool {
+    match landing {
+        PendingLanding::Center { scrolloff } => land_jump(editor, scrolloff),
+        PendingLanding::Row {
+            screen_row,
+            scrolloff,
+        } => land_jump_on_row(editor, screen_row, scrolloff),
+        PendingLanding::Block {
+            start,
+            end,
+            scrolloff,
+        } => {
+            let buffer = editor.display_map.buffer_snapshot();
+            let block = buffer.resolve_anchor(&start)..buffer.resolve_anchor(&end);
+            frame_jump_on_block(editor, block, scrolloff, false)
+        },
+    }
 }
 
 /// Land the view on the primary cursor after a jump, and report whether the
@@ -320,6 +352,10 @@ pub fn land_jump_on_row(editor: &mut EditorState, screen_row: u32, scrolloff: u3
 /// [`follow_jump`] does. A jump into another file passes no glide, because its
 /// freshly shown editor has no view to glide from.
 ///
+/// An editor that no paint has measured keeps its scroll. The block becomes its
+/// [`PendingLanding`], which the next paint frames in the rows it measures, with
+/// no glide.
+///
 /// See also:
 /// - [`follow_jump`] for a jump that names no block.
 pub fn frame_jump_on_block(
@@ -328,7 +364,16 @@ pub fn frame_jump_on_block(
     scrolloff: u32,
     glide: bool,
 ) -> bool {
-    let viewport = editor.viewport_rows.unwrap_or(DEFAULT_VIEWPORT_ROWS).max(1);
+    let Some(viewport) = editor.viewport_rows.map(|rows| rows.max(1)) else {
+        let buffer = editor.display_map.buffer_snapshot();
+        editor.pending_landing = Some(PendingLanding::Block {
+            start: buffer.anchor_at(block.start, Bias::Left),
+            end: buffer.anchor_at(block.end, Bias::Right),
+            scrolloff,
+        });
+        return false;
+    };
+
     let (block_rows, max_scroll) = {
         let snapshot = editor.display_map.snapshot();
         let buffer_snapshot = snapshot.buffer_snapshot();
@@ -554,9 +599,10 @@ pub(crate) fn centered_scroll(
 /// the last row, and the scroll stops where the last display row reaches the
 /// bottom. The move is a swap, so it clears a glide and the wheel fraction.
 ///
-/// A pending landing lands as [`land_jump`] centers a jump, or as
-/// [`land_jump_on_row`] puts it on a row, and as a swap too, since the editor
-/// it waits on has no view on screen to glide from.
+/// A pending landing lands as [`land_jump`] centers a jump, as
+/// [`land_jump_on_row`] puts it on a row, or as [`frame_jump_on_block`] frames
+/// its block. It lands as a swap too, since the editor it waits on has no view
+/// on screen to glide from.
 ///
 /// A new width on a long file rewraps on the pool, and the paints before the
 /// rewrap lands show the rows of the old wrapping. The landing moves every row
@@ -585,11 +631,7 @@ pub fn apply_held_screen_row(editor: &mut EditorState) {
         editor.scroll_glide = ScrollGlide::None;
     }
     let landed = match editor.pending_landing {
-        Some(PendingLanding::Center { scrolloff }) => land_jump(editor, scrolloff),
-        Some(PendingLanding::Row {
-            screen_row,
-            scrolloff,
-        }) => land_jump_on_row(editor, screen_row, scrolloff),
+        Some(landing) => land(editor, landing),
         None => false,
     };
     if landed {

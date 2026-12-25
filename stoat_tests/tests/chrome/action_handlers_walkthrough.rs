@@ -1372,6 +1372,40 @@ fn a_landing_scrolls_a_distant_stop_into_view() {
     );
 }
 
+/// The stop's file opens in an editor with no measured rows, so the paint lands
+/// the stop. The follow of the key that steps leaves the landing to it.
+#[test]
+fn a_stop_in_another_file_centers_in_the_rows_its_pane_paints() {
+    let long: String = (1..=200).map(|n| format!("fn f{n}() {{}}\n")).collect();
+    let middle_row = |height: u16| {
+        let mut h = TestHarness::with_size(80, height);
+        h.stoat.active_workspace_mut().git_root = PathBuf::from("/repo");
+        h.fake_fs().insert_file("/repo/b.rs", SECOND);
+        h.fake_fs().insert_file("/repo/long.rs", &long);
+        store_tour(
+            &h,
+            "tour",
+            &[
+                ("near", None, location("b.rs", 1, (1, 13), "fn three() {}")),
+                (
+                    "far",
+                    None,
+                    location("long.rs", 101, (1, 12), "fn f101() {}"),
+                ),
+            ],
+        );
+        open(&mut h.stoat, "tour");
+        h.snapshot();
+
+        h.type_keys("space W n");
+
+        let editor = app::focused_editor_mut(&mut h.stoat).expect("focused editor");
+        editor.scroll_row + editor.viewport_rows.expect("a painted view") / 2
+    };
+
+    assert_eq!([10, 50].map(middle_row), [100, 100]);
+}
+
 /// The point-by-point walk crosses commits the same way the stop walk does.
 #[test]
 fn a_linear_step_onto_another_commit_checks_it_out() {
