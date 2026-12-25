@@ -197,7 +197,7 @@ fn shown_table(name: &str, text: &str, height: u16) -> TestHarness {
     h
 }
 
-fn focused_table(h: &TestHarness) -> &TableState {
+pub(crate) fn focused_table(h: &TestHarness) -> &TableState {
     h.stoat
         .active_workspace()
         .focused_table()
@@ -3728,7 +3728,7 @@ fn a_press_on_the_text_strip_leaves_a_hosted_query_alone() {
 
 /// The screen cell of the first char of the first `text` that the last paint
 /// drew in the focused pane, searched row by row from the pane's top.
-fn drawn_at(h: &TestHarness, text: &str) -> (u16, u16) {
+pub(crate) fn drawn_at(h: &TestHarness, text: &str) -> (u16, u16) {
     let area = focused_area(h);
     let buf = h.rendered_buffer();
     let starts_at = |x: u16, y| {
@@ -3816,7 +3816,7 @@ fn first(text: &str, needle: &str) -> Range<usize> {
 }
 
 /// Lands the run that an edit of the file or of the query starts.
-fn rerun(h: &mut TestHarness) {
+pub(crate) fn rerun(h: &mut TestHarness) {
     h.settle();
     h.advance_clock(table::TABLE_RUN_DEBOUNCE);
 }
@@ -3990,7 +3990,7 @@ pub(crate) fn text_rows(h: &mut TestHarness, editor: EditorId) -> Vec<(String, S
 
 /// The frame that one turn of the run loop paints, then the one it paints once
 /// nothing is left to land.
-fn turn_and_rest(h: &mut TestHarness) -> [Buffer; 2] {
+pub(crate) fn turn_and_rest(h: &mut TestHarness) -> [Buffer; 2] {
     h.stoat.drive_background();
     let turn = h.stoat.render();
     h.settle();
@@ -4076,7 +4076,7 @@ fn hidden_row(run: &str) -> (String, String) {
 /// Writes `query` over the query hosted behind `editor`'s text and starts
 /// its run on a held pool, where it stays out until the test runs the held
 /// jobs.
-fn hold_a_run(h: &mut TestHarness, editor: EditorId, query: &str) {
+pub(crate) fn hold_a_run(h: &mut TestHarness, editor: EditorId, query: &str) {
     write_query(h, editor, query);
     h.settle();
     h.hold_blocking();
@@ -4084,7 +4084,7 @@ fn hold_a_run(h: &mut TestHarness, editor: EditorId, query: &str) {
 }
 
 /// Writes `query` over the query hosted behind `editor`'s text.
-fn write_query(h: &TestHarness, editor: EditorId, query: &str) {
+pub(crate) fn write_query(h: &TestHarness, editor: EditorId, query: &str) {
     let ws = h.stoat.active_workspace();
     let buffer = ws
         .buffers
@@ -6304,7 +6304,7 @@ fn j_and_k_move_the_catalog_selection_and_stop_at_its_ends() {
 }
 
 /// A left press and its release at screen cell `x`, `y` of `h`.
-fn click(h: &mut TestHarness, x: u16, y: u16) {
+pub(crate) fn click(h: &mut TestHarness, x: u16, y: u16) {
     for kind in [
         MouseEventKind::Down(MouseButton::Left),
         MouseEventKind::Up(MouseButton::Left),
@@ -8528,7 +8528,7 @@ fn the_format_command_rewrites_the_query_as_one_undo_step() {
 }
 
 /// Puts the focused editor's one cursor on byte `offset` of its text.
-fn put_cursor(h: &mut TestHarness, offset: usize) {
+pub(crate) fn put_cursor(h: &mut TestHarness, offset: usize) {
     let editor = app::focused_editor_mut(&mut h.stoat).expect("a focused editor");
     let snapshot = editor.display_map.snapshot();
     let buffer = snapshot.buffer_snapshot();

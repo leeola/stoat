@@ -385,6 +385,10 @@ pub(crate) fn writable(table: &TableState, buffers: &BufferRegistry) -> bool {
 /// help them, since the format chord keeps a list that fits one line on its
 /// line, breaks no line of an NDJSON file, and lays out no YAML.
 ///
+/// A run that ends in a `flatten` shows its rows as a table in place of the
+/// text, and closes with their count alone, such as `207 rows · table view`,
+/// muted.
+///
 /// A run that ends in `set` reads the [`PREVIEW`] chip in the set chip's
 /// colors in place of all of those, then the records its writes change in
 /// `ui.text`, with the count of the writes muted, such as `412 records · 412
@@ -425,6 +429,13 @@ fn end_pieces(table: &TableState, writable: bool) -> Vec<Piece> {
         };
         let writes = format!(" {noun} \u{b7} {}", table::counted(edits, "edit"));
         return vec![chip, count(writes), rule, runs(&APPLY)];
+    }
+    if table.flattened {
+        let rows = format!("{} \u{b7} table view", table::counted(facts.shown, "row"));
+        return vec![Piece {
+            runs: vec![(rows.into(), scope::UI_TEXT_MUTED)],
+            chip: None,
+        }];
     }
     if let (Some(Scope::At), Some(parents)) = (facts.scope, facts.parents) {
         let noun = table.item_noun(facts.shown);
@@ -796,7 +807,7 @@ fn paint_head_end(
 /// A blend of a color toward the editor surface by the fade that `frame` gives
 /// a pane, `focused` or not, which leaves the color as it is when the theme's
 /// surface has no RGB value.
-fn fader(frame: FrameCtx<'_>, focused: bool) -> impl Fn([u8; 3]) -> [u8; 3] {
+pub(crate) fn fader(frame: FrameCtx<'_>, focused: bool) -> impl Fn([u8; 3]) -> [u8; 3] {
     let surface = paint::style_rgb(frame.theme.get(scope::UI_BACKGROUND).bg);
     let fade = frame.pane_dim(focused);
     move |rgb| surface.map_or(rgb, |surface| paint::dim_rgb(rgb, surface, fade))

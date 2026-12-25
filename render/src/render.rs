@@ -25,6 +25,7 @@ pub mod diff_changes;
 pub(crate) mod dock;
 pub mod editor;
 pub mod file_finder;
+pub(crate) mod flatten_table;
 pub mod float;
 pub mod git_status;
 pub mod help;

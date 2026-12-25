@@ -39,7 +39,7 @@ const STRIP_RULE: [u8; 3] = [0x22, 0x25, 0x2b];
 
 /// ermine_night's editor surface, which an unfocused pane's colors fade
 /// toward.
-const SURFACE: [u8; 3] = [0x17, 0x19, 0x1e];
+pub(crate) const SURFACE: [u8; 3] = [0x17, 0x19, 0x1e];
 
 /// ermine_night's fold chip, the StructText board's `#22252b` box under its
 /// `#838a98` label.
@@ -311,7 +311,7 @@ type GutterMarks = (Vec<(Range<i16>, String, [u8; 3])>, Vec<(i16, u16, [u8; 3])>
 /// A bar as [`bars_in`] reads it: its top and its height in px from the
 /// focused pane's top at an 18 px row, its x and its width in sixteenths from
 /// the pane's left, its color, its corner radius, and the corners it rounds.
-type HeadBar = (i32, i32, i16, u16, [u8; 3], u8, u8);
+pub(crate) type HeadBar = (i32, i32, i16, u16, [u8; 3], u8, u8);
 
 /// Opens `text` as the file `name`, which shows in Data View, and renders a
 /// frame with no stoatty scene, so its text lands in cells with its colors.
@@ -356,7 +356,7 @@ fn cells(h: &TestHarness, line: &str) -> Vec<Cell> {
 
 /// Each glyph of `line` where it first shows in `h`'s frame, with its
 /// foreground, blanks left out.
-fn inks(h: &TestHarness, line: &str) -> Vec<(char, Color)> {
+pub(crate) fn inks(h: &TestHarness, line: &str) -> Vec<(char, Color)> {
     cells(h, line)
         .iter()
         .map(|cell| (cell.symbol().chars().next().expect("a glyph"), cell.fg))
@@ -4490,7 +4490,7 @@ fn placed(h: &TestHarness) -> Vec<([i16; 2], Command)> {
 
 /// Each bar of `h`'s scene whose top stands in `tops`, px down from the
 /// focused pane's top, in the order the scene draws them.
-fn bars_in(h: &TestHarness, tops: Range<i32>) -> Vec<HeadBar> {
+pub(crate) fn bars_in(h: &TestHarness, tops: Range<i32>) -> Vec<HeadBar> {
     let area = focused_area(h);
     placed(h)
         .into_iter()

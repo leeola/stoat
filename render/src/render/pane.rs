@@ -8,7 +8,7 @@ use crate::render::{
     data_strip::{self, StripModel},
     diff_changes::{self, MergeNote},
     editor::{editor_cursor_position, render_editor_with_overlay, split_minimap_strip},
-    job_tray,
+    flatten_table, job_tray,
     paint::{FAINT_CONTRAST_FLOOR, dim_rgb, floor_rgb, luma, style_rgb},
     pixel_rows::{RowMetrics, row_metrics_of},
     popout::{
@@ -226,7 +226,26 @@ pub(crate) fn render_pane(
                     query_head::paint(table, is_focused, content_area, ctx, frame, buf, scene)?;
                 Some((reserve, rows, table.focus == TableFocus::Query))
             });
-            if let Some(editor) = editors.get_mut(*editor_id) {
+            // The rows of a hosted `flatten` stand for no line of the text, so
+            // they draw under the head in its place.
+            if let Some(id) = hosted.filter(|&id| tables[id].flattened)
+                && let Some((reserve, rows, _)) = &head
+                && let Some(editor) = editors.get_mut(*editor_id)
+            {
+                (editor.head_px, editor.head_rows) = *reserve;
+                editor.query_head = Some(rows.clone());
+                editor.data_chrome = model.is_some();
+                editor.foot_rows = content_area.height.saturating_sub(reserve.1);
+                editor.foot_list_rows = 0;
+                editor.text_inset = 0;
+                editor.text_rect = None;
+                editor.minimap_rect = None;
+                editor.cursor_screen_cell = None;
+                editor.head_hits = Vec::new();
+
+                let table = &mut tables[id];
+                flatten_table::paint(table, is_focused, content_area, *reserve, frame, buf, scene);
+            } else if let Some(editor) = editors.get_mut(*editor_id) {
                 let diagnostic_info = buffers
                     .path_for(editor.buffer_id)
                     .map(|path| (path, frame.diagnostics));

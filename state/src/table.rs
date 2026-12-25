@@ -107,13 +107,13 @@ mod written;
 pub(crate) const TABLE_CLOSED: &str = "Table (closed)";
 
 /// How many rows, from the first, a column's width measures.
-pub(crate) const WIDTH_SAMPLE: usize = 200;
+pub const WIDTH_SAMPLE: usize = 200;
 
 /// The narrowest a column draws, in cells.
 pub(crate) const MIN_WIDTH: u16 = 3;
 
 /// The widest a column draws, in cells.
-pub(crate) const MAX_WIDTH: u16 = 40;
+pub const MAX_WIDTH: u16 = 40;
 
 /// The most rows the Query Editor takes above the grid, or above the text it
 /// is hosted over, past which its text scrolls.
@@ -1629,6 +1629,9 @@ pub struct TableState {
     /// them, share a line of the file, so the text the query is hosted over
     /// shows whole, as the head's chip row says.
     pub flat: bool,
+    /// Whether the pane that hosts the query shows the last run's rows as a table
+    /// in place of the text, as it does for a `flatten` that no `set` follows.
+    pub flattened: bool,
     /// How many pages of 200 records the text a query is hosted over shows of
     /// the query's result, one until the reader asks for more.
     ///
@@ -1799,6 +1802,7 @@ impl TableState {
             took: None,
             query_facts: None,
             flat: false,
+            flattened: false,
             pages: 1,
             more: 0,
             diagnostics: DiagnosticSet::default(),
@@ -1842,13 +1846,14 @@ impl TableState {
     ///
     /// A step left from the first column of a result with a nested column
     /// puts the cursor on its row's number, where a step of rows keeps it and
-    /// a step of columns does nothing.
+    /// a step of columns does nothing. A table that is [`Self::flattened`] draws
+    /// no row numbers, so there the step stops at the column.
     ///
     /// The rows step by lines, so the detail rows of the open row are steps of
     /// their own. On a detail row the cursor's column is the nested column the
     /// row belongs to, and a step of columns does nothing.
     pub fn move_cursor(&mut self, rows: isize, columns: isize) {
-        if self.layout == TableLayout::Tree {
+        if self.shown_layout() == TableLayout::Tree {
             self.tree_cursor = self.tree_cursor.saturating_add_signed(rows);
             self.clamp_tree();
             return;
@@ -1857,7 +1862,8 @@ impl TableState {
             return;
         }
 
-        if columns < 0 && self.cursor.1 == 0 && self.result.nested.contains(&true) {
+        let numbered = !self.flattened && self.result.nested.contains(&true);
+        if columns < 0 && self.cursor.1 == 0 && numbered {
             self.spot = GridSpot::Lead;
         }
         if self.spot == GridSpot::Cell {
@@ -1878,7 +1884,7 @@ impl TableState {
     /// none it stays on the row numbers. A cursor on a detail row moves to a
     /// cell either way.
     pub fn cursor_to(&mut self, row: Option<usize>, column: Option<usize>) {
-        if self.layout == TableLayout::Tree {
+        if self.shown_layout() == TableLayout::Tree {
             self.tree_cursor = row.unwrap_or(self.tree_cursor);
             self.clamp_tree();
             return;
@@ -1918,7 +1924,7 @@ impl TableState {
     pub fn scroll_rows(&mut self, lines: isize) {
         let shown = usize::from(self.viewport.0);
         let last = |first: usize| first + shown.saturating_sub(1);
-        match self.layout {
+        match self.shown_layout() {
             TableLayout::Grid => {
                 let count = self.lines();
                 self.scroll.0 = self
@@ -2031,19 +2037,20 @@ impl TableState {
     /// takes the body's first row and stays, so they fit one row fewer. A
     /// tree with no root row fits as many as the body has.
     pub fn fit_rows(&mut self, rows: u16) {
-        let rows = match self.layout {
+        let layout = self.shown_layout();
+        let rows = match layout {
             TableLayout::Grid => rows,
             TableLayout::Tree => rows.saturating_sub(u16::from(self.tree_head.is_some())),
         };
         self.viewport.0 = rows;
-        let (cursor, count) = match self.layout {
+        let (cursor, count) = match layout {
             TableLayout::Grid => (self.cursor_line(), self.lines()),
             TableLayout::Tree => (self.tree_cursor, self.tree.len()),
         };
         if self.result.running || cursor >= count {
             return;
         }
-        let scroll = match self.layout {
+        let scroll = match layout {
             TableLayout::Grid => &mut self.scroll.0,
             TableLayout::Tree => &mut self.tree_scroll,
         };
@@ -2208,6 +2215,29 @@ impl TableState {
             .any(|(column, _)| {
                 shape::cell(row, column).is_some_and(|value| value.kind() != Kind::Null)
             })
+    }
+
+    /// Whether the values of result column `column` stand inside a list of their
+    /// records, as the fields of the items that a `flatten` took do.
+    ///
+    /// The first value that a node of the file holds decides it, among the
+    /// column's first [`WIDTH_SAMPLE`] values. A column with no such value, such
+    /// as one that a step computed, answers false.
+    pub fn reads_items(&self, column: usize) -> bool {
+        let Some(column) = self.result.columns.get(column) else {
+            return false;
+        };
+        let mut values = self
+            .result
+            .rows
+            .iter()
+            .filter_map(|row| Some((row.origin.as_ref(), shape::cell(row, column)?)))
+            .take(WIDTH_SAMPLE);
+
+        let first = values.find_map(|(record, value)| Some((record?, value.origin()?.clone())));
+        first.is_some_and(|(record, node)| {
+            hosted::item_around(record, &node).is_some_and(|item| item != *record)
+        })
     }
 
     /// The open row while the result holds it.
@@ -3028,12 +3058,30 @@ impl TableState {
         })
     }
 
+    /// The layout that the table's rows show in, which the cursor, the scroll,
+    /// and the seek move by.
+    ///
+    /// A hosted table opens on the tree, which the file's text stands for, so the
+    /// rows that show in place of that text are a grid whatever [`Self::layout`]
+    /// holds.
+    ///
+    /// A table that takes its pane back stays [`Self::flattened`] until the next
+    /// [`hosted::sync`]. Its seek lands before that, in the layout the pane
+    /// shows, so only a parked table reads the flag.
+    fn shown_layout(&self) -> TableLayout {
+        match self.parked && self.flattened {
+            true => TableLayout::Grid,
+            false => self.layout,
+        }
+    }
+
     /// How the table shows its result, which its select chips count by.
     ///
     /// A parked table hosts its query over the file's text, which shows a
-    /// record's fields as the tree does.
+    /// record's fields as the tree does. The rows of one that is
+    /// [`Self::flattened`] show as a table there.
     fn chip_layout(&self) -> Layout {
-        match !self.parked && self.layout == TableLayout::Grid {
+        match self.flattened || (!self.parked && self.layout == TableLayout::Grid) {
             true => Layout::Table,
             false => Layout::Text,
         }
@@ -3672,7 +3720,7 @@ impl TableState {
         else {
             return false;
         };
-        if self.layout == TableLayout::Tree {
+        if self.shown_layout() == TableLayout::Tree {
             return self.reveal_byte(&doc, offset);
         }
         if !matches!(doc.format(), Format::Delimited(_)) {
@@ -5118,6 +5166,17 @@ pub fn pump_tables(stoat: &mut Stoat) -> bool {
         }
     }
     moved |= hosted::sync(ws, &settings.data_view_open);
+
+    // The sync decides which tables show in place of their text, and the chips
+    // of those count as a grid's do.
+    for table in ws
+        .tables
+        .values_mut()
+        .filter(|table| !table.rests(&ws.buffers))
+    {
+        let query = ws.buffers.get(table.query_buffer);
+        moved |= table.read_query(query.as_ref(), &mut ws.editors, syntax_styles);
+    }
     moved
 }
 

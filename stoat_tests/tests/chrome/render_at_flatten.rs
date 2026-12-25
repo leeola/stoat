@@ -2,11 +2,12 @@
 //! `at` or a `flatten` takes from inside the records.
 
 use crate::render_data_text::{
-    advance, ends_row, focused_area, focused_editor, host_query, in_pixels, pane_rows, row_words,
-    status_tail,
+    SURFACE, advance, bars_in, ends_row, focused_area, focused_editor, host_query, in_pixels, inks,
+    pane_rows, row_words, status_tail,
 };
+use ratatui::style::Color;
 use stoat::{
-    EventLoop,
+    EventLoop, action_handlers, apc_emit,
     buffer_registry::ReadOnly,
     render::TypeScale,
     table::{self, TABLE_RUN_DEBOUNCE, TableId},
@@ -16,8 +17,10 @@ use stoat::{
     },
     test_harness::{self, TestHarness},
     theme::TypeRole,
+    theme_colors::dim_rgb,
     workspace::Workspace,
 };
+use stoat_action::SetTheme;
 
 /// ermine_night's colors for the right side of a hosted chip row, as the
 /// JsonQueryAt board draws them. In order they color the count of the kept
@@ -35,9 +38,26 @@ const SCOPE_WORDS: [u8; 3] = [0x6c, 0xc7, 0xd6];
 const QUERY_WORDS: [u8; 3] = [0xe8, 0xbd, 0x6a];
 const SET_WORDS: [u8; 3] = [0x8f, 0xd1, 0x8a];
 
+/// ermine_night's colors for the table of a `flatten`, as the JsonQueryAt board
+/// draws them. In order they color the header of an item's field, a number, a
+/// string, and the rule under the header. The header of a record's field draws
+/// in [`MUTED`].
+const ITEM_FIELD: [u8; 3] = [0x7f, 0xb0, 0xff];
+const NUMBER: [u8; 3] = [0xf2, 0xa8, 0x69];
+const STRING: [u8; 3] = [0x8f, 0xd1, 0x8a];
+const HEADER_RULE: [u8; 3] = [0x2a, 0x2e, 0x36];
+
 /// A query that previews a price for each lamp of [`ITEMS_JSON`], one in each of
 /// the three orders.
 const LAMPS_REPRICED: &str = "at items\nfilter sku == \"lamp\"\nset many:true {price = 42.0}";
+
+/// The JsonQueryAt board's `flatten` over [`ITEMS_JSON`], whose rows hold two
+/// fields of an order and three of one of its items.
+const FLAT: &str = "flatten items\nselect {order_id, customer.tier, sku = items.sku, \
+                    qty = items.qty, price = items.price}";
+
+/// An order whose first item has no `qty` and whose second has no `sku`.
+const UNEVEN_JSON: &str = r#"[{"id": 1, "items": [{"sku": "mug"}, {"qty": 2}]}]"#;
 
 /// What [`preview_end`] reads over the preview of a `set` after an `at` or a
 /// `flatten`, which counts nothing on the chip row.
@@ -109,18 +129,372 @@ fn items_of_a_read_only_file_do_not_read_as_editable() {
     );
 }
 
-/// A `flatten` repeats a record for each of its items, so its rows count
-/// neither.
+/// A `flatten` repeats a record for each of its items, so its rows show as a
+/// table under the head in place of the text, as the JsonQueryAt board draws
+/// it. The header reads the record's fields in one color and the items' in
+/// another, over a rule across the columns and with no ring around them.
 #[test]
-fn a_flatten_counts_no_items() {
-    let h = items_in_pixels("flatten items");
-    let pieces: &[&[(&str, [u8; 3])]] = &[&[
-        ("result has no source records \u{b7} ", MUTED),
-        ("Space T c", CHORD),
-        (" table", MUTED),
-    ]];
+fn a_flatten_draws_its_rows_as_a_table() {
+    let h = items_in_pixels(FLAT);
+    let placed = |words: [(&str, [u8; 3]); 5]| -> Vec<(i16, String, [u8; 3])> {
+        [18, 110, 247, 321, 368]
+            .into_iter()
+            .zip(words)
+            .map(|(px, (text, color))| (M1.px_cols(px) as i16, text.to_string(), color))
+            .collect()
+    };
+    let under = 76..i32::from(focused_area(&h).height) * 18;
+    let lines: Vec<i32> = under
+        .clone()
+        .filter(|&top| !row_words(&h, top).is_empty())
+        .collect();
+    let (left, right) = (M1.px_cols(8), M1.px_cols(423));
 
-    assert_eq!(row_words(&h, 31).split_off(1), closing(&h, pieces));
+    assert_eq!(
+        (
+            lines,
+            row_words(&h, 82),
+            row_words(&h, 124),
+            bars_in(&h, under),
+        ),
+        (
+            vec![82, 104, 124, 144, 164, 184],
+            placed([
+                ("order_id", MUTED),
+                ("customer.tier", MUTED),
+                ("sku", ITEM_FIELD),
+                ("qty", ITEM_FIELD),
+                ("price", ITEM_FIELD),
+            ]),
+            placed([
+                ("10241", NUMBER),
+                ("\"gold\"", STRING),
+                ("\"lamp\"", STRING),
+                ("1", NUMBER),
+                ("40.0", NUMBER),
+            ]),
+            vec![(102, 1, left as i16, right - left, HEADER_RULE, 0, 0)],
+        ),
+    );
+}
+
+/// A cell terminal draws the table from the row under the head, a row for the
+/// header and one for each of its rows, with no rule. The rows keep the surface
+/// of the pane.
+#[test]
+fn a_cell_terminal_draws_the_flatten_table() {
+    let mut h = items_in_pixels(FLAT);
+    h.stoat.stoatty = false;
+    h.snapshot();
+
+    assert_eq!(
+        pane_rows(&h, 6)[3..],
+        [
+            " order_id  customer.tier  sku     qty  price",
+            " 10241     \"gold\"         \"mug\"   2    14.0",
+            " 10241     \"gold\"         \"lamp\"  1    40.0",
+        ],
+    );
+
+    let (area, buf) = (focused_area(&h), h.rendered_buffer());
+    let mut grounds: Vec<Color> = (area.y + 3..area.bottom())
+        .flat_map(|y| (area.x..area.right()).map(move |x| buf[(x, y)].bg))
+        .collect();
+    grounds.dedup();
+    let [r, g, b] = SURFACE;
+    assert_eq!(grounds, [Color::Rgb(r, g, b)]);
+}
+
+/// The chip row counts the rows of the table and says where they show, and the
+/// `select` counts its columns as it does over a grid.
+#[test]
+fn a_flatten_counts_its_rows_at_the_chip_rows_right() {
+    let read = |query: &str, top| {
+        let h = items_in_pixels(query);
+        let words = row_words(&h, top);
+        let texts: Vec<String> = words.iter().map(|(_, text, _)| text.clone()).collect();
+        let count = texts.last().expect("a chip row").clone();
+        assert_eq!(words[words.len() - 1..], closing(&h, &[&[(&count, MUTED)]]));
+        texts
+    };
+
+    assert_eq!(
+        [read(FLAT, 49), read("flatten items | take 1", 31)],
+        [
+            vec![
+                "flatten items",
+                "5 columns",
+                "\u{d7}",
+                "5 rows \u{b7} table view"
+            ],
+            vec![
+                "flatten items",
+                "take 1",
+                "\u{d7}",
+                "1 row \u{b7} table view"
+            ],
+        ],
+    );
+}
+
+/// Each value draws in the color of its kind, and a computed number in the one
+/// of a number that the file holds. The header of a computed column reads as
+/// one of the record's.
+///
+/// default_dark sets no color for a date or a number, so both draw as text.
+#[test]
+fn each_value_of_a_flatten_draws_in_the_color_of_its_kind() {
+    let mut h = items_in_pixels(
+        "flatten items\nselect {sku = items.sku, gap = null, day = @2026-03-01, paid = true, \
+         total = items.qty * items.price}",
+    );
+    h.stoat.stoatty = false;
+    let colors = ["ermine_night", "default_dark"].map(|name| {
+        action_handlers::dispatch(&mut h.stoat, &SetTheme { name: name.into() });
+        h.snapshot();
+        [
+            "sku     gap   day         paid  total",
+            "\"mug\"   null  2026-03-01  true  28.0",
+        ]
+        .map(|row| {
+            let mut colors: Vec<Color> =
+                inks(&h, row).into_iter().map(|(_, color)| color).collect();
+            colors.dedup();
+            colors
+        })
+    });
+    let rgb =
+        |hexes: &[u32]| -> Vec<Color> { hexes.iter().map(|&hex| Color::from_u32(hex)).collect() };
+
+    assert_eq!(
+        colors,
+        [
+            [
+                rgb(&[0x7fb0ff, 0x838a98]),
+                rgb(&[0x8fd18a, 0x838a98, 0x8fd18a, 0xdfe2e8, 0xf2a869]),
+            ],
+            [
+                rgb(&[0x56b6c2, 0x636d83]),
+                rgb(&[0x98c379, 0xabb2bf, 0xfafafa]),
+            ],
+        ],
+    );
+}
+
+/// A cell whose item lacks the field stays blank, and the first item that has
+/// it colors the column's header.
+#[test]
+fn a_field_that_an_item_lacks_stays_blank() {
+    let h = hosted("orders.json", UNEVEN_JSON.as_bytes(), "flatten items");
+    let read = |top| -> Vec<(String, [u8; 3])> {
+        let words = row_words(&h, top).into_iter();
+        words.map(|(_, text, color)| (text, color)).collect()
+    };
+    let words = |words: &[(&str, [u8; 3])]| -> Vec<(String, [u8; 3])> {
+        words
+            .iter()
+            .map(|&(text, color)| (text.to_string(), color))
+            .collect()
+    };
+
+    assert_eq!(
+        [64, 86, 106].map(read),
+        [
+            words(&[
+                ("id", MUTED),
+                ("items.sku", ITEM_FIELD),
+                ("items.qty", ITEM_FIELD)
+            ]),
+            words(&[("1", NUMBER), ("\"mug\"", STRING)]),
+            words(&[("1", NUMBER), ("2", NUMBER)]),
+        ],
+    );
+}
+
+/// A default that stands in for the field of the first item leaves the header of
+/// the column in the items' color, since the file holds the next item's value.
+#[test]
+fn a_default_leaves_a_header_in_the_items_color() {
+    let query = "flatten items | select {id, qty = items.qty ?? 0}";
+    let h = hosted("orders.json", UNEVEN_JSON.as_bytes(), query);
+    let header = row_words(&h, 64).into_iter();
+
+    assert_eq!(
+        header.map(|(_, _, color)| color).collect::<Vec<_>>(),
+        [MUTED, ITEM_FIELD],
+    );
+}
+
+/// The table scrolls its columns until the one its cursor stands in shows whole,
+/// and back to that one once it stands left of the first one shown.
+///
+/// The pane is 38 cells, 342 px, so the table has the 327 px from 8 px to 335
+/// px.
+#[test]
+fn the_columns_of_a_flatten_table_follow_its_cursor() {
+    let mut h = in_pixels(40, "orders.json", ITEMS_JSON.as_bytes());
+    host_query(&mut h, FLAT);
+    // A pane captures its paint on a frame whose key held since the frame
+    // before, so the frame after a move would replay it on an equal key.
+    h.stoat.render();
+    h.stoat.render();
+    let shown = [4, 2, 0].map(|column| {
+        let id = hosted_id(&h);
+        h.stoat.active_workspace_mut().tables[id].cursor.1 = column;
+        h.snapshot();
+        let names: Vec<String> = row_words(&h, 82)
+            .into_iter()
+            .map(|(_, name, _)| name)
+            .collect();
+        (
+            names.join(" "),
+            h.stoat.active_workspace().tables[id].viewport.1,
+        )
+    });
+
+    assert_eq!(
+        shown
+            .each_ref()
+            .map(|(names, whole)| (names.as_str(), *whole)),
+        [
+            ("customer.tier sku qty price", 4),
+            ("customer.tier sku qty price", 4),
+            ("order_id customer.tier sku", 3),
+        ],
+    );
+}
+
+/// The table scrolls its rows until the one its cursor stands in shows, and draws
+/// none that has no room for its 20 px.
+///
+/// Of the 180 px of the pane, 77 px stand under the rule.
+#[test]
+fn the_rows_of_a_flatten_table_follow_its_cursor() {
+    let mut h = items_in_pixels(FLAT);
+    h.resize(120, 12);
+    let id = hosted_id(&h);
+    let shown = [0, 4, 1].map(|row| {
+        h.stoat.active_workspace_mut().tables[id].cursor.0 = row;
+        h.snapshot();
+        let skus: Vec<String> = (104..180)
+            .step_by(20)
+            .filter_map(|top| Some(row_words(&h, top).get(2)?.1.clone()))
+            .collect();
+        skus.join(" ")
+    });
+
+    assert_eq!(
+        shown,
+        [
+            r#""mug" "lamp" "lamp""#,
+            r#""lamp" "mat" "lamp""#,
+            r#""lamp" "lamp" "mat""#,
+        ],
+    );
+}
+
+/// A pane with room for the head of its query and none for the header of the
+/// table draws no part of the table.
+///
+/// The head and the header take 85 px together. Six rows of 14 px stand over the
+/// status row of the first window, and seven over that of the second.
+#[test]
+fn a_flatten_table_with_no_room_draws_nothing() {
+    let mut h = items_in_pixels("flatten items");
+    h.stoat.surface.cell_pixels = Some((7, 14));
+    let headed = [8, 9].map(|height| {
+        h.resize(120, height);
+        h.snapshot();
+        let mut words = (0..200).flat_map(|top| row_words(&h, top));
+        words.any(|(_, text, _)| text == "order_id")
+    });
+
+    assert_eq!(headed, [false, true]);
+}
+
+/// A text past 40 chars is cut there. A column with no room for that many shows
+/// the part that fits and counts as none of the whole columns, and the rule ends
+/// with it.
+///
+/// In a pane of 38 cells the column has room for 34 chars of 9 px between its
+/// pads.
+#[test]
+fn a_long_text_is_cut_to_the_room_of_its_column() {
+    let file = format!(r#"[{{"items": [{{"note": "{}"}}]}}]"#, "x".repeat(60));
+    let drawn = [40, 120].map(|width| {
+        let mut h = in_pixels(width, "orders.json", file.as_bytes());
+        host_query(&mut h, "flatten items");
+        let id = hosted_id(&h);
+        let whole = h.stoat.active_workspace().tables[id].viewport.1;
+        (row_words(&h, 86), bars_in(&h, 84..85), whole)
+    });
+    let cut = |chars: usize, right, whole| {
+        let text = format!("\"{}\u{2026}", "x".repeat(chars - 2));
+        let left = M1.px_cols(8);
+        let rule = (
+            84,
+            1,
+            left as i16,
+            M1.px_cols(right) - left,
+            HEADER_RULE,
+            0,
+            0,
+        );
+        (
+            vec![(M1.px_cols(18) as i16, text, STRING)],
+            vec![rule],
+            whole,
+        )
+    };
+
+    assert_eq!(drawn, [cut(34, 334, 0), cut(40, 388, 1)]);
+}
+
+/// The table of an unfocused pane fades toward the surface as the pane's colors
+/// do.
+#[test]
+fn an_unfocused_flatten_table_fades_with_its_pane() {
+    let mut h = items_in_pixels(FLAT);
+    h.stoat.settings.ui_inactive_dim = Some(0.5);
+    let top = focused_area(&h).y;
+    h.type_action("SplitDown()");
+    h.snapshot();
+    let above = i32::from(focused_area(&h).y - top) * 18;
+
+    assert_eq!(
+        [
+            row_words(&h, 82 - above)[0].2,
+            row_words(&h, 104 - above)[0].2,
+            bars_in(&h, 102 - above..103 - above)[0].4,
+        ],
+        [MUTED, NUMBER, HEADER_RULE].map(|color| dim_rgb(color, SURFACE, 0.5)),
+    );
+}
+
+/// Once the run of a `flatten` lands, the text that it covers keeps no scroll
+/// pool, whose pages would cover the rows, and no rect or cursor that a popup
+/// could stand on.
+#[test]
+fn a_flatten_table_leaves_no_text_to_draw_over_it() {
+    let mut h = in_pixels(120, "orders.json", ITEMS_JSON.as_bytes());
+    h.type_keys("space T q i");
+    h.type_text("flatten items");
+    h.type_keys("Escape Tab");
+    h.snapshot();
+    let text = |h: &TestHarness| {
+        let editor = focused_editor(h);
+        (
+            apc_emit::editor_pool_panes(&h.stoat).len(),
+            editor.text_rect.is_some(),
+            editor.cursor_screen_cell.is_some(),
+        )
+    };
+    let before = text(&h);
+    h.advance_clock(TABLE_RUN_DEBOUNCE);
+    h.settle();
+    h.snapshot();
+
+    assert_eq!([before, text(&h)], [(1, true, true), (0, false, false)]);
 }
 
 /// A `set` after an `at` previews its writes, so the chip row ends in the keys
@@ -380,6 +754,11 @@ fn a_removed_step_counts_its_items_until_the_next_run_ends() {
             read("flatten", ["$", "1:1"]),
         ],
     );
+}
+
+/// The table whose query is hosted over `h`'s focused text.
+fn hosted_id(h: &TestHarness) -> TableId {
+    table::query_table_id(h.stoat.active_workspace()).expect("a hosted query")
 }
 
 /// [`ITEMS_JSON`] as `orders.json` under `query`, as [`hosted`] shows it.

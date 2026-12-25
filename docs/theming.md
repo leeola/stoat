@@ -435,6 +435,18 @@ The typed UI scopes, by group (syntax scopes are open-ended):
   Inside stoatty the two boxes join into one with rounded outer corners.
   default_dark lays both on its subtle surface, the shown one in its text
   color and the other in its dim text.
+- `ui.table.flatten.rule`, `ui.table.flatten.parent`, `ui.table.flatten.item`,
+  `ui.table.flatten.string` -- the foregrounds of the table that shows in place
+  of a JSON, NDJSON, RON, or YAML file's text while the query over it ends in a
+  `flatten` with no `set`. The rule is the line under its header, which only
+  stoatty draws, and an unset one draws nothing. The item scope colors the
+  header of a column whose values stand inside a list of the record, and the
+  parent scope every other header, such as that of a field of the record that
+  each of its rows repeats. A string shows in its quotes in the string scope, a
+  number of any kind in `ui.table.cell.int`, a null in `ui.table.cell.null`, and
+  a date in `ui.table.cell.date`. A theme that leaves the parent, the item, or
+  the string scope unset draws that text in `ui.text`. default_dark draws the
+  four in its subtle, muted, accent, and success colors.
 - `ui.table.catalog.database`, `ui.table.catalog.view` -- the foregrounds of
   the database's name and of each view's name in the catalog panel a table
   view of a `.duckdb` file shows at its left. A theme that leaves either unset

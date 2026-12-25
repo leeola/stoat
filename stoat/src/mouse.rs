@@ -2064,7 +2064,7 @@ fn scroll_modal_preview(stoat: &mut Stoat, down: bool) -> UpdateEffect {
 /// Whole notches `lines` of travel makes, holding the remainder on `stoat` for
 /// the reports that follow.
 ///
-/// A notch is the unit every wheel consumer but an editor pane spends, and a
+/// A notch is the unit every wheel consumer but an editor's text spends, and a
 /// trackpad reports far less than one at a time. Accruing rather than rounding
 /// is what makes a slow drag over a list eventually step it, instead of
 /// throwing every report away.
@@ -2078,7 +2078,7 @@ fn take_whole_notches(stoat: &mut Stoat, lines: f32) -> i32 {
 /// Route `lines` of wheel travel, positive scrolling the content down, to
 /// whatever sits under the pointer.
 ///
-/// An editor pane takes the travel as it is and can rest between rows. Every
+/// An editor's text takes the travel as it is and can rest between rows. Every
 /// other surface steps by whole notches, so travel worth less than one accrues
 /// on the session rather than falling through to the pane beneath it, which
 /// would scroll the wrong thing under the pointer.
@@ -2257,7 +2257,9 @@ fn scroll_panel_at(stoat: &mut Stoat, mouse: MouseEvent, lines: f32) -> UpdateEf
 /// A run pane scrolls by whole notches, so its share accrues on the session.
 ///
 /// A table pane steps its rows a row per notch, and keeps its cursor among the
-/// rows it shows.
+/// rows it shows. So does an editor pane that shows the rows of a hosted
+/// `flatten` in place of its text. The text there keeps its scroll, since the
+/// settle of a glide would move the cursor of a text that does not show.
 ///
 /// A terminal or agent pane also steps by whole notches. It walks its history,
 /// or on the alternate screen it sends the child arrow keys, the convention a
@@ -2270,6 +2272,9 @@ pub(crate) fn scroll_view_at(
 ) -> UpdateEffect {
     match view {
         View::Editor(id) => {
+            if let Some(table) = flattened_table(stoat.active_workspace(), id) {
+                return scroll_table(stoat, table, lines);
+            }
             let Some(editor) = stoat.active_workspace_mut().editors.get_mut(id) else {
                 return UpdateEffect::None;
             };
@@ -2290,17 +2295,7 @@ pub(crate) fn scroll_view_at(
             }
             UpdateEffect::Redraw
         },
-        View::Table(id) => {
-            let steps = take_whole_notches(stoat, lines);
-            if steps == 0 {
-                return UpdateEffect::None;
-            }
-            let Some(table) = stoat.active_workspace_mut().tables.get_mut(id) else {
-                return UpdateEffect::None;
-            };
-            table.scroll_rows(steps as isize);
-            UpdateEffect::Redraw
-        },
+        View::Table(id) => scroll_table(stoat, id, lines),
         View::Agent(id) | View::Terminal(id) => {
             let steps = take_whole_notches(stoat, lines);
             if steps == 0 {
@@ -2346,6 +2341,29 @@ pub(crate) fn scroll_view_at(
         },
         _ => UpdateEffect::None,
     }
+}
+
+/// The table whose rows the last paint of `editor`'s pane showed in place of its
+/// text, or `None` for a pane that shows the text.
+///
+/// A pane with no room for the head of the query draws the text under a hosted
+/// `flatten` too.
+fn flattened_table(ws: &Workspace, editor: EditorId) -> Option<TableId> {
+    ws.editors.get(editor)?.query_head.as_ref()?;
+    table::hosted(ws, editor).filter(|&id| ws.tables[id].flattened)
+}
+
+/// Step the rows of table `id` by the whole notches that `lines` of travel makes.
+fn scroll_table(stoat: &mut Stoat, id: TableId, lines: f32) -> UpdateEffect {
+    let steps = take_whole_notches(stoat, lines);
+    if steps == 0 {
+        return UpdateEffect::None;
+    }
+    let Some(table) = stoat.active_workspace_mut().tables.get_mut(id) else {
+        return UpdateEffect::None;
+    };
+    table.scroll_rows(steps as isize);
+    UpdateEffect::Redraw
 }
 
 /// Take a left press on the table of the focused split pane.

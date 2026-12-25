@@ -1238,6 +1238,32 @@ pub mod scope {
     /// file does not show, drawn as [`UI_TABLE_VIEW_ON`] draws the shown
     /// one's.
     pub const UI_TABLE_VIEW_OFF: &str = "ui.table.view.off";
+    /// The rule under the header of the table that a hosted query's `flatten`
+    /// draws in place of a file's text, as its foreground.
+    ///
+    /// A theme that leaves it unset draws no rule.
+    pub const UI_TABLE_FLATTEN_RULE: &str = "ui.table.flatten.rule";
+    /// The header of a column in a hosted `flatten`'s table whose values stand in
+    /// no list of the record, such as a field that each of the record's rows
+    /// repeats, as its foreground.
+    ///
+    /// A theme that leaves it unset draws the header in the [`UI_TEXT`]
+    /// foreground.
+    pub const UI_TABLE_FLATTEN_PARENT: &str = "ui.table.flatten.parent";
+    /// The header of a column in a hosted `flatten`'s table whose values stand
+    /// inside a list of the record, as its foreground.
+    ///
+    /// A theme that leaves it unset draws the header in the [`UI_TEXT`]
+    /// foreground.
+    pub const UI_TABLE_FLATTEN_ITEM: &str = "ui.table.flatten.item";
+    /// A string in a hosted `flatten`'s table, which shows in its quotes, as its
+    /// foreground.
+    ///
+    /// The table draws every other value in the color that a table view's cell
+    /// gives it, and a number of any kind in the [`UI_TABLE_CELL_INT`] one. A
+    /// theme that leaves the scope unset draws a string in the [`UI_TEXT`]
+    /// foreground.
+    pub const UI_TABLE_FLATTEN_STRING: &str = "ui.table.flatten.string";
     /// The foreground of the database's name atop a table view's catalog
     /// panel.
     ///
@@ -3133,6 +3159,31 @@ mod tests {
                     colors(0xfafafa, Some(0x333842)),
                     colors(0xabb2bf, Some(0x333842)),
                 ],
+            ],
+        );
+    }
+
+    /// The ermine theme rules a flatten table off in a hairline of its own, with
+    /// the parent's headers gray, the item's blue, and a string green.
+    /// default_dark draws them in its subtle, muted, accent, and success colors.
+    #[test]
+    fn the_shipped_themes_color_the_flatten_table() {
+        let read = |theme: &Theme| {
+            [
+                scope::UI_TABLE_FLATTEN_RULE,
+                scope::UI_TABLE_FLATTEN_PARENT,
+                scope::UI_TABLE_FLATTEN_ITEM,
+                scope::UI_TABLE_FLATTEN_STRING,
+            ]
+            .map(|name| theme.try_get(name))
+        };
+        let colors = |hexes: [u32; 4]| hexes.map(|hex| Some(Style::default().fg(rgb(hex))));
+
+        assert_eq!(
+            shipped_themes().map(|theme| read(&theme)),
+            [
+                colors([0x2a2e36, 0x838a98, 0x7fb0ff, 0x8fd18a]),
+                colors([0x333842, 0x636d83, 0x56b6c2, 0x98c379]),
             ],
         );
     }

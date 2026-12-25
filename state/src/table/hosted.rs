@@ -19,6 +19,11 @@
 //! id of its record, such as `$[0].items[1]` and `order 10241`, in place of the
 //! row that counts the lines hidden above it.
 //!
+//! A `flatten` repeats a record for each value inside it, so no line of the text
+//! stands for one of its rows. Unless a `set` follows, those rows show as a table
+//! in place of the text, which [`TableState::flattened`] tells the pane that
+//! draws them. The text keeps its whole shape behind the table.
+//!
 //! The reshaped text carries the query's own notes in place of the ones the
 //! whole file reads. The array's opening line counts the kept records and
 //! gives the sort, each record's opening line gives its path, and each value
@@ -46,7 +51,7 @@ use crate::{
     multi_buffer::ShownRange,
     pane::View,
     structured::{self, LIST_PAGE},
-    table::{self, QueryFacts, Scope, TableId, TableResult, TableState, aliases, scoped},
+    table::{self, GridSpot, QueryFacts, Scope, TableId, TableResult, TableState, aliases, scoped},
     workspace::Workspace,
 };
 use std::{
@@ -437,6 +442,7 @@ fn clear(table: &mut TableState, editor: &mut EditorState) -> bool {
         return false;
     }
     table.flat = false;
+    table.flattened = false;
     table.more = 0;
     editor.query_marks = None;
     editor.set_value_previews(Vec::new());
@@ -462,6 +468,9 @@ fn clear(table: &mut TableState, editor: &mut EditorState) -> bool {
 /// A run that ends in a `set` over the text it read gives its preview in
 /// place of the shape, as [`preview`] lays it out, and its values draw as the
 /// values they become. Any other run leaves every value as the file holds it.
+///
+/// A run whose last step into the records is a `flatten`, and that ends in no
+/// `set`, leaves the table [`TableState::flattened`] over the whole text.
 ///
 /// A query can move on while its run is out. The run's marks then give no test
 /// of the values it found, since they can fail the one that the query reads.
@@ -506,6 +515,7 @@ fn reshape(
     if let Some(preview) = previewed(table, present, cap, scoped) {
         table.shaped = Some(shaped);
         table.flat = matches!(preview.shape, Err(Whole::SharedLine));
+        table.flattened = false;
         table.more = preview.shape.as_ref().map_or(0, |shape| shape.more);
         let layer = {
             let buffer = buffer.read().expect("buffer poisoned");
@@ -558,6 +568,19 @@ fn reshape(
         },
     }
     editor.set_value_previews(Vec::new());
+
+    let flattened =
+        facts.is_some_and(|facts| facts.scope == Some(Scope::Flatten) && facts.edits.is_none());
+    table.flattened = flattened;
+    if flattened {
+        // A table that parks keeps the open row and the spot of the grid it last
+        // showed, and the rows in place of the text draw neither detail rows nor
+        // row numbers.
+        table.open_row = None;
+        table.details.clear();
+        table.spot = GridSpot::Cell;
+        table.clamp_cursor();
+    }
     true
 }
 
@@ -1306,7 +1329,7 @@ fn spelled(node: &NodeRef) -> NodeRef {
 ///
 /// Answers `None` for a node outside the record, such as a value that a filter
 /// read through `$`.
-fn item_around(record: &NodeRef, node: &NodeRef) -> Option<NodeRef> {
+pub(super) fn item_around(record: &NodeRef, node: &NodeRef) -> Option<NodeRef> {
     let mut item = None;
     let mut at = node.clone();
     while at != *record {

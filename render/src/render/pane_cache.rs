@@ -99,6 +99,10 @@ use stoat_state::{
 /// So does an editor whose buffer a reload flash washes. The wash fades on
 /// every frame tick, and no part of the key moves with it.
 ///
+/// A pane that shows the rows of a hosted `flatten` in place of its text never
+/// qualifies, as a table view does not. The rows, the cursor among them, and
+/// their scroll move no part of the key.
+///
 /// A terminal pane qualifies too, as [`terminal_cache_key`] describes.
 ///
 /// `strip_metrics` are what the header strip of a data file lays its px out
@@ -149,7 +153,11 @@ pub(crate) fn pane_cache_key(
         },
         _ => return None,
     };
-    let query = table::hosted_head(tables, buffers, editor_id).map_or(0, |id| {
+    let hosted = table::hosted_head(tables, buffers, editor_id);
+    if hosted.is_some_and(|id| tables[id].flattened) {
+        return None;
+    }
+    let query = hosted.map_or(0, |id| {
         let table = &tables[id];
         let writable = query_head::writable(table, buffers);
         query_head::head_key(table, writable, editors, frame)

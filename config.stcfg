@@ -226,6 +226,10 @@ theme default_dark {
     ui.table.detail         = { fg: accent, bg: subtle };
     ui.table.view.on        = { fg: text, bg: subtle };
     ui.table.view.off       = { fg: dim, bg: subtle };
+    ui.table.flatten.rule.fg   = subtle;
+    ui.table.flatten.parent.fg = muted;
+    ui.table.flatten.item.fg   = accent;
+    ui.table.flatten.string.fg = success;
     ui.table.catalog.database.fg = accent;
     ui.table.catalog.view.fg     = special;
     ui.table.catalog.key.fg      = accent;
@@ -327,6 +331,7 @@ theme ermine_night inherits default_dark {
     let hover            = "#2c3039";
     let select           = "#23324a";
     let hairline         = "#2e323b";
+    let soft_rule        = "#2a2e36";
     let strong           = "#3e434e";
     let disabled         = "#5b616d";
     let brand            = "#c98a5a";
@@ -592,6 +597,10 @@ theme ermine_night inherits default_dark {
     ui.table.detail         = { fg: cyan, bg: hatch };
     ui.table.view.on        = { fg: white, bg: strong };
     ui.table.view.off       = { fg: dark_gray, bg: hover };
+    ui.table.flatten.rule.fg   = soft_rule;
+    ui.table.flatten.parent.fg = dark_gray;
+    ui.table.flatten.item.fg   = blue;
+    ui.table.flatten.string.fg = green;
     ui.table.catalog.database.fg = cyan;
     ui.table.catalog.view.fg     = magenta;
     ui.table.catalog.key.fg      = cyan;
