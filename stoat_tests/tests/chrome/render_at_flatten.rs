@@ -56,6 +56,10 @@ const LAMPS_REPRICED: &str = "at items\nfilter sku == \"lamp\"\nset many:true {p
 const FLAT: &str = "flatten items\nselect {order_id, customer.tier, sku = items.sku, \
                     qty = items.qty, price = items.price}";
 
+/// The line under the table of a `flatten` that shows its last row.
+const FOOTER: &str = "parent fields sit beside each item \u{b7} cells stay editable: each maps to \
+                      one value in the file";
+
 /// An order whose first item has no `qty` and whose second has no `sku`.
 const UNEVEN_JSON: &str = r#"[{"id": 1, "items": [{"sku": "mug"}, {"qty": 2}]}]"#;
 
@@ -158,7 +162,7 @@ fn a_flatten_draws_its_rows_as_a_table() {
             bars_in(&h, under),
         ),
         (
-            vec![82, 104, 124, 144, 164, 184],
+            vec![82, 104, 124, 144, 164, 184, 213],
             placed([
                 ("order_id", MUTED),
                 ("customer.tier", MUTED),
@@ -178,9 +182,99 @@ fn a_flatten_draws_its_rows_as_a_table() {
     );
 }
 
+/// The line under the table starts 10 px under its last row and 18 px inside the
+/// Island, as the JsonQueryAt board sets it. A display of twice the scale draws it
+/// at the same px.
+#[test]
+fn the_footer_stands_under_the_last_row() {
+    let mut h = items_in_pixels(FLAT);
+    let drawn = [1, 2].map(|scale| {
+        rescale(&mut h, scale);
+        row_words(&h, 213)
+    });
+
+    let line = [(M1.px_cols(18) as i16, FOOTER.to_string(), MUTED)];
+    assert_eq!(drawn, [&line, &line]);
+}
+
+/// A pane that is too short for every row counts the ones it leaves out. The line
+/// takes 34 px, which go to the rows where no row of 20 px would fit over it.
+///
+/// Under the rule, a pane of 7 to 10 rows of 18 px has 23, 41, 59, and 77 px,
+/// and one of 7 rows of 31 px has the 114 px that four rows and the line take.
+#[test]
+fn a_short_pane_counts_the_rows_it_leaves_out() {
+    let mut h = items_in_pixels(FLAT);
+    let mut read = |cell, height| {
+        h.stoat.surface.cell_pixels = Some((9, cell));
+        h.resize(120, height);
+        h.snapshot();
+        let shown = h.stoat.active_workspace().tables[hosted_id(&h)].viewport.0;
+        (shown, footers(&h))
+    };
+
+    let counted = |rows| vec![format!("\u{22ef} {rows} \u{b7} {FOOTER}")];
+    assert_eq!(
+        [
+            read(18, 9),
+            read(18, 10),
+            read(18, 11),
+            read(18, 12),
+            read(31, 9)
+        ],
+        [
+            (1, vec![]),
+            (2, vec![]),
+            (1, counted("4 more rows")),
+            (2, counted("3 more rows")),
+            (4, counted("1 more row")),
+        ],
+    );
+
+    h.resize(120, 12);
+    rescale(&mut h, 2);
+    assert_eq!(footers(&h), counted("3 more rows"));
+}
+
+/// A pane too narrow for the line cuts it 18 px short of the Island's right.
+///
+/// In a pane of 38 cells the line has 307 px, which hold 34 chars of 9 px.
+#[test]
+fn a_narrow_pane_cuts_the_footer() {
+    let mut h = in_pixels(40, "orders.json", ITEMS_JSON.as_bytes());
+    host_query(&mut h, FLAT);
+    let drawn = [1, 2].map(|scale| {
+        rescale(&mut h, scale);
+        footers(&h).concat()
+    });
+
+    assert_eq!(
+        drawn,
+        [(); 2].map(|()| format!("{}\u{2026}", &FOOTER[..33]))
+    );
+}
+
+/// The cells of a compressed file, which takes no save, do not read as editable.
+#[test]
+fn the_footer_of_a_read_only_file_offers_no_edit() {
+    let packed = test_harness::gzip(ITEMS_JSON.as_bytes());
+    let h = hosted("orders.json.gz", &packed, "flatten items");
+
+    assert_eq!(footers(&h), ["parent fields sit beside each item"]);
+}
+
+/// A run that keeps no row leaves the line out with the rest of the table.
+#[test]
+fn a_flatten_with_no_rows_draws_no_footer() {
+    let h = items_in_pixels("flatten items\nfilter items.qty > 9");
+    let table = &h.stoat.active_workspace().tables[hosted_id(&h)];
+
+    assert_eq!((table.flattened, footers(&h)), (true, vec![]));
+}
+
 /// A cell terminal draws the table from the row under the head, a row for the
-/// header and one for each of its rows, with no rule. The rows keep the surface
-/// of the pane.
+/// header, one for each of its rows, and one for the muted line under them, with
+/// no rule. The rows keep the surface of the pane.
 #[test]
 fn a_cell_terminal_draws_the_flatten_table() {
     let mut h = items_in_pixels(FLAT);
@@ -188,11 +282,16 @@ fn a_cell_terminal_draws_the_flatten_table() {
     h.snapshot();
 
     assert_eq!(
-        pane_rows(&h, 6)[3..],
+        pane_rows(&h, 11)[3..],
         [
             " order_id  customer.tier  sku     qty  price",
             " 10241     \"gold\"         \"mug\"   2    14.0",
             " 10241     \"gold\"         \"lamp\"  1    40.0",
+            " 10242     \"gold\"         \"lamp\"  1    40.0",
+            " 10243     \"silver\"       \"mat\"   1    9.5",
+            " 10243     \"silver\"       \"lamp\"  1    40.0",
+            &format!("  {FOOTER}"),
+            "",
         ],
     );
 
@@ -201,8 +300,40 @@ fn a_cell_terminal_draws_the_flatten_table() {
         .flat_map(|y| (area.x..area.right()).map(move |x| buf[(x, y)].bg))
         .collect();
     grounds.dedup();
-    let [r, g, b] = SURFACE;
-    assert_eq!(grounds, [Color::Rgb(r, g, b)]);
+    let mut footer: Vec<Color> = inks(&h, FOOTER)
+        .into_iter()
+        .map(|(_, color)| color)
+        .collect();
+    footer.dedup();
+    let rgb = |[r, g, b]: [u8; 3]| Color::Rgb(r, g, b);
+    assert_eq!((grounds, footer), (vec![rgb(SURFACE)], vec![rgb(MUTED)]));
+}
+
+/// A cell terminal keeps one row of the pane for the line, and none where the
+/// header leaves a single one. The line stands two cells inside each side, so a
+/// pane of 70 cells cuts it to 66.
+#[test]
+fn a_short_cell_pane_counts_the_rows_it_leaves_out() {
+    let mut h = items_in_pixels(FLAT);
+    h.stoat.stoatty = false;
+    let read = [6, 7, 8].map(|height| {
+        h.resize(70, height);
+        h.snapshot();
+        pane_rows(&h, focused_area(&h).height).split_off(4)
+    });
+
+    let mug = " 10241     \"gold\"         \"mug\"   2    14.0";
+    let lamp = " 10241     \"gold\"         \"lamp\"  1    40.0";
+    let counted =
+        ["4", "3"].map(|n| format!("  \u{22ef} {n} more rows \u{b7} {}\u{2026}", &FOOTER[..50]));
+    assert_eq!(
+        read,
+        [
+            vec![mug],
+            vec![mug, &counted[0]],
+            vec![mug, lamp, &counted[1]],
+        ],
+    );
 }
 
 /// The chip row counts the rows of the table and says where they show, and the
@@ -365,31 +496,34 @@ fn the_columns_of_a_flatten_table_follow_its_cursor() {
 }
 
 /// The table scrolls its rows until the one its cursor stands in shows, and draws
-/// none that has no room for its 20 px.
+/// none that has no room for its 20 px. The line under them counts the rows below
+/// and none of those above, in the same frame that scrolls them.
 ///
-/// Of the 180 px of the pane, 77 px stand under the rule.
+/// Of the 216 px of the pane, 113 px stand under the rule, and the line under the
+/// rows takes 34 of them.
 #[test]
 fn the_rows_of_a_flatten_table_follow_its_cursor() {
     let mut h = items_in_pixels(FLAT);
-    h.resize(120, 12);
+    h.resize(120, 14);
     let id = hosted_id(&h);
     let shown = [0, 4, 1].map(|row| {
         h.stoat.active_workspace_mut().tables[id].cursor.0 = row;
-        h.snapshot();
+        h.stoat.render();
         let skus: Vec<String> = (104..180)
             .step_by(20)
             .filter_map(|top| Some(row_words(&h, top).get(2)?.1.clone()))
             .collect();
-        skus.join(" ")
+        (skus.join(" "), footers(&h).concat().replace(FOOTER, ""))
     });
 
     assert_eq!(
         shown,
         [
-            r#""mug" "lamp" "lamp""#,
-            r#""lamp" "mat" "lamp""#,
-            r#""lamp" "lamp" "mat""#,
-        ],
+            (r#""mug" "lamp" "lamp""#, "\u{22ef} 2 more rows \u{b7} "),
+            (r#""lamp" "mat" "lamp""#, ""),
+            (r#""lamp" "lamp" "mat""#, "\u{22ef} 1 more row \u{b7} "),
+        ]
+        .map(|(skus, count)| (skus.to_string(), count.to_string())),
     );
 }
 
@@ -465,9 +599,10 @@ fn an_unfocused_flatten_table_fades_with_its_pane() {
         [
             row_words(&h, 82 - above)[0].2,
             row_words(&h, 104 - above)[0].2,
+            row_words(&h, 153 - above)[0].2,
             bars_in(&h, 102 - above..103 - above)[0].4,
         ],
-        [MUTED, NUMBER, HEADER_RULE].map(|color| dim_rgb(color, SURFACE, 0.5)),
+        [MUTED, NUMBER, MUTED, HEADER_RULE].map(|color| dim_rgb(color, SURFACE, 0.5)),
     );
 }
 
@@ -759,6 +894,25 @@ fn a_removed_step_counts_its_items_until_the_next_run_ends() {
 /// The table whose query is hosted over `h`'s focused text.
 fn hosted_id(h: &TestHarness) -> TableId {
     table::query_table_id(h.stoat.active_workspace()).expect("a hosted query")
+}
+
+/// The text of each run in `h`'s focused pane that reads as the line under the
+/// table of a `flatten`.
+fn footers(h: &TestHarness) -> Vec<String> {
+    let height = i32::from(focused_area(h).height) * 18;
+    (0..height)
+        .flat_map(|top| row_words(h, top))
+        .map(|(_, text, _)| text)
+        .filter(|text| text.contains("parent fields"))
+        .collect()
+}
+
+/// Repaints `h` on a display of `scale` physical px to a board px, whose cell
+/// grows from the 9 by 18 px of [`in_pixels`] as much.
+fn rescale(h: &mut TestHarness, scale: u16) {
+    h.stoat.surface.cell_pixels = Some((9 * scale, 18 * scale));
+    h.stoat.surface.display_scale = Some(f32::from(scale));
+    h.snapshot();
 }
 
 /// [`ITEMS_JSON`] as `orders.json` under `query`, as [`hosted`] shows it.

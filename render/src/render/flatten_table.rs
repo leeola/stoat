@@ -5,7 +5,8 @@
 //! stands for one of its rows and the text cannot show them. The table stands
 //! under the query's head on the pane's own surface, with neither the frame, the
 //! row numbers, nor the type tags of a [`table_view`], since the pane stays the
-//! file's and its head already counts the rows.
+//! file's and its head already counts the rows. A line under the rows counts the
+//! ones that the pane has no room for and says what a cell stands for.
 
 use crate::render::{
     self, FrameCtx, TypeScale, paint,
@@ -51,43 +52,51 @@ const RULE_PX: u16 = 1;
 /// The board px of a line of text, which the header and each row center.
 const LINE_PX: u16 = table::ROW_PX;
 
+/// The board px between the last shown row and the box of the [`footer`].
+const MARGIN_BOTTOM_PX: u16 = 4;
+
+/// The board px over and under the footer's line.
+const FOOTER_PAD_PX: u16 = 6;
+
+/// The board px between each side of the Island and the footer.
+const FOOTER_SIDE_PX: u16 = 18;
+
+/// The cells between each side of the pane and the footer.
+const FOOTER_CELLS: u16 = 2;
+
 /// Paint the rows of `table`'s last run as a table under the head of its query,
-/// which keeps the px and the rows of `head` at the top of `content`, the pane's
-/// content.
+/// in the rows of the pane's content that stand `under` it.
 ///
 /// The head's paint comes first in the frame and leaves the box it drew in on
-/// [`TableState::pixel_box`]. The table draws at the board's px inside the sides
-/// of that box, and where the head drew in cells it draws in cells too. The rows
-/// under the head keep the surface that the pane cleared them to, and a body with
-/// no room for the header draws nothing.
+/// [`TableState::pixel_box`]. The table draws at the board's px from the bottom
+/// of that box on and inside its sides, and where the head drew in cells it draws
+/// in the cells of `under`. The rows under the head keep the surface that the
+/// pane cleared them to, and a body with no room for the header draws nothing.
 ///
 /// The header of a column that repeats a field of the record draws in
 /// `ui.table.flatten.parent`, and one whose values are an item's in
 /// `ui.table.flatten.item`, as [`TableState::reads_items`] tells them apart. A
 /// string shows in its quotes, and a cell with no value stays blank.
 ///
+/// The [`footer`] stands under the last shown row in `ui.text.muted`, cut with
+/// U+2026 in a pane too narrow for it. It says that the cells take an edit where
+/// the file is `editable`. A body too short for a row and the footer shows rows
+/// alone, and a table without a row has no footer.
+///
 /// The paint writes the rows and the whole columns that show back as
 /// [`TableState::viewport`], and scrolls both to keep the cursor's cell in view.
 pub(crate) fn paint(
     table: &mut TableState,
     focused: bool,
-    content: Rect,
-    head: (u16, u16),
+    editable: bool,
+    under: Rect,
     frame: FrameCtx<'_>,
     buf: &mut Buffer,
     scene: &mut ApcScene,
 ) {
-    let (px, rows) = head;
     match table.pixel_box {
-        Some(look) => paint_px(table, focused, &look, px, frame, buf, scene),
-        None => {
-            let under = Rect {
-                y: content.y + rows,
-                height: content.height.saturating_sub(rows),
-                ..content
-            };
-            paint_cells(table, under, frame.theme, buf);
-        },
+        Some(look) => paint_px(table, focused, editable, &look, frame, buf, scene),
+        None => paint_cells(table, editable, under, frame.theme, buf),
     }
 }
 
@@ -136,25 +145,27 @@ struct Text<'a> {
     scope: &'static str,
 }
 
-/// Draw `table` at the board's px under a head that is `head_px` logical px
-/// tall, inside the sides of the box that `look` laid the head out in.
+/// Draw `table` at the board's px under the head that `look` laid out, inside the
+/// sides of its box.
 ///
 /// Each color fades toward the editor surface as the colors of a pane that is
 /// `focused` or not do.
 fn paint_px(
     table: &mut TableState,
     focused: bool,
+    editable: bool,
     look: &TableBox,
-    head_px: u16,
     frame: FrameCtx<'_>,
     buf: &mut Buffer,
     scene: &mut ApcScene,
 ) {
     let theme = frame.theme;
     let (m, area) = (&look.metrics, look.area);
+    let [left, top, width, height] = look.inner();
+    let right = left + width;
     let scale = theme.type_scale(TypeRole::Ui);
 
-    let header = m.px(head_px) + m.px(MARGIN_TOP_PX);
+    let header = top + height + m.px(MARGIN_TOP_PX);
     let rule = header + m.px(HEADER_PX);
     let body = rule + m.px(RULE_PX);
     let bottom = u32::from(area.height) * u32::from(m.cell[1]);
@@ -163,20 +174,26 @@ fn paint_px(
     };
 
     let ruler = {
-        let [left, _, width, _] = look.inner();
         let margin = m.px(MARGIN_SIDE_PX);
         Ruler {
-            span: left + margin..(left + width).saturating_sub(margin),
+            span: left + margin..right.saturating_sub(margin),
             pad: m.px(PAD_PX),
             advance: u32::from(scale) * u32::from(m.cell[0]),
             measure: |text| text.chars().count(),
         }
     };
     let cols = place(table, &ruler);
-    table.fit_rows(u16::try_from(room / m.px(ROW_PX).max(1)).unwrap_or(u16::MAX));
+    let footer_top = m.px(MARGIN_BOTTOM_PX) + m.px(FOOTER_PAD_PX);
+    let footer_px = footer_top + m.px(LINE_PX) + m.px(FOOTER_PAD_PX);
+    let footer = fit(table, editable, room, m.px(ROW_PX), footer_px);
 
     let faded = query_head::fader(frame, focused);
     let fallback = paint::style_rgb(Some(render::themed_fg(theme))).unwrap_or([0xff; 3]);
+    let styled = |scope| {
+        let style = text_style(theme, scope);
+        let [r, g, b] = faded(paint::style_rgb(style.fg).unwrap_or(fallback));
+        style.fg(Color::Rgb(r, g, b))
+    };
     let mut placer = Placer::default();
     for (line, texts) in lines(table, &cols).enumerate() {
         let y = match u32::try_from(line).unwrap_or(u32::MAX).checked_sub(1) {
@@ -185,15 +202,28 @@ fn paint_px(
         };
         let anchor = placer.line(m, area, y, scene);
         for Text { col, text, scope } in texts {
-            let style = text_style(theme, scope);
-            let [r, g, b] = faded(paint::style_rgb(style.fg).unwrap_or(fallback));
             let spans = [(
                 table_view::fitted(&text, usize::from(col.chars)),
-                style.fg(Color::Rgb(r, g, b)),
+                styled(scope),
             )];
             let start = m.px_cols(col.left + ruler.pad);
             pixel_rows::emit_spans(&spans, start, scale, anchor, fallback, buf, scene);
         }
+    }
+
+    if let Some((rows, text)) = footer {
+        let scale = theme.type_scale(TypeRole::Caption);
+        let start = m.px_cols(left + m.px(FOOTER_SIDE_PX));
+        let end = m.px_cols(right.saturating_sub(m.px(FOOTER_SIDE_PX)));
+        let room = pixel_rows::chars_within(end.saturating_sub(start), scale);
+
+        let spans = [(
+            table_view::fitted(&text, room),
+            styled(scope::UI_TEXT_MUTED),
+        )];
+        let y = body + u32::from(rows) * m.px(ROW_PX) + footer_top;
+        let anchor = placer.line(m, area, y, scene);
+        pixel_rows::emit_spans(&spans, start, scale, anchor, fallback, buf, scene);
     }
 
     let ink = paint::style_rgb(theme.get(scope::UI_TABLE_FLATTEN_RULE).fg);
@@ -215,11 +245,18 @@ fn paint_px(
 }
 
 /// Write `table` into the cells of `under`, the rows under the head, its header
-/// on the first of them and a result row on each after it.
+/// on the first of them, a result row on each after it, and the footer on the one
+/// under the last.
 ///
 /// A column's text starts a cell in, and two cells after the column before it.
 /// No rule parts the header from the rows, since it would take a row of cells.
-fn paint_cells(table: &mut TableState, under: Rect, theme: &Theme, buf: &mut Buffer) {
+fn paint_cells(
+    table: &mut TableState,
+    editable: bool,
+    under: Rect,
+    theme: &Theme,
+    buf: &mut Buffer,
+) {
     let ruler = Ruler {
         span: u32::from(under.left())..u32::from(under.right()),
         pad: 1,
@@ -227,7 +264,8 @@ fn paint_cells(table: &mut TableState, under: Rect, theme: &Theme, buf: &mut Buf
         measure: cell_text::text_width,
     };
     let cols = place(table, &ruler);
-    table.fit_rows(under.height.saturating_sub(1));
+    let room = u32::from(under.height.saturating_sub(1));
+    let footer = fit(table, editable, room, 1, 1);
 
     for (y, texts) in (under.top()..under.bottom()).zip(lines(table, &cols)) {
         for Text { col, text, scope } in texts {
@@ -237,6 +275,56 @@ fn paint_cells(table: &mut TableState, under: Rect, theme: &Theme, buf: &mut Buf
             paint::write_cells(&text, start..under.right(), y, style, buf);
         }
     }
+
+    if let Some((rows, text)) = footer {
+        let xs = under.left() + FOOTER_CELLS..under.right().saturating_sub(FOOTER_CELLS);
+        let text = paint::fitted_cells(&text, xs.len());
+        let style = text_style(theme, scope::UI_TEXT_MUTED);
+        paint::write_cells(&text, xs, under.top() + 1 + rows, style, buf);
+    }
+}
+
+/// Fit the rows of `table` to a body that is `room` tall, where a row takes `row`
+/// and the footer `foot`, and answer the count of the rows that show and the
+/// [`footer`] to draw under them.
+///
+/// The footer has its room before the rows do. Where that would leave none for a
+/// row, the rows take the whole body and the answer is `None`, as it is for a
+/// table without a row.
+fn fit(
+    table: &mut TableState,
+    editable: bool,
+    room: u32,
+    row: u32,
+    foot: u32,
+) -> Option<(u16, String)> {
+    let over_foot = room.checked_sub(foot).filter(|&over| over >= row);
+    let fits = over_foot.unwrap_or(room) / row.max(1);
+    table.fit_rows(u16::try_from(fits).unwrap_or(u16::MAX));
+
+    let left = table.result.rows.len().saturating_sub(table.scroll.0);
+    let shown = u16::try_from(left)
+        .unwrap_or(u16::MAX)
+        .min(table.viewport.0);
+    let more = left - usize::from(shown);
+    (over_foot.is_some() && shown > 0).then(|| (shown, footer(more, editable)))
+}
+
+/// The line under the rows of a table that leaves `more` of them out below, such
+/// as U+22EF ` 202 more rows · parent fields sit beside each item`.
+///
+/// It counts nothing when no row is left. The cells of a file that is `editable`
+/// read as such, since each stands for one value of the file.
+fn footer(more: usize, editable: bool) -> String {
+    let mut parts = Vec::new();
+    if more > 0 {
+        parts.push(format!("\u{22ef} {}", table::counted(more, "more row")));
+    }
+    parts.push("parent fields sit beside each item".to_string());
+    if editable {
+        parts.push("cells stay editable: each maps to one value in the file".to_string());
+    }
+    parts.join(" \u{b7} ")
 }
 
 /// The columns of `table` that show inside `ruler`'s span from its scroll on.
@@ -362,5 +450,34 @@ fn text_style(theme: &Theme, scope: &str) -> Style {
     Style {
         bg: None,
         ..theme.get(scope::UI_TEXT).patch(theme.get(scope))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::footer;
+
+    /// The count groups its thousands and reads `row` for a single one. A table
+    /// that shows its last row counts none, and a file that takes no save has no
+    /// word on its cells.
+    #[test]
+    fn the_footer_counts_the_rows_below() {
+        let beside = "parent fields sit beside each item";
+        let cells = "cells stay editable: each maps to one value in the file";
+
+        assert_eq!(
+            [
+                footer(202, true),
+                footer(1200, true),
+                footer(1, false),
+                footer(0, true),
+            ],
+            [
+                format!("\u{22ef} 202 more rows \u{b7} {beside} \u{b7} {cells}"),
+                format!("\u{22ef} 1,200 more rows \u{b7} {beside} \u{b7} {cells}"),
+                format!("\u{22ef} 1 more row \u{b7} {beside}"),
+                format!("{beside} \u{b7} {cells}"),
+            ],
+        );
     }
 }

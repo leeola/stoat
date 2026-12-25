@@ -243,8 +243,14 @@ pub(crate) fn render_pane(
                 editor.cursor_screen_cell = None;
                 editor.head_hits = Vec::new();
 
+                let under = Rect {
+                    y: content_area.y + reserve.1,
+                    height: editor.foot_rows,
+                    ..content_area
+                };
                 let table = &mut tables[id];
-                flatten_table::paint(table, is_focused, content_area, *reserve, frame, buf, scene);
+                let editable = query_head::writable(table, buffers);
+                flatten_table::paint(table, is_focused, editable, under, frame, buf, scene);
             } else if let Some(editor) = editors.get_mut(*editor_id) {
                 let diagnostic_info = buffers
                     .path_for(editor.buffer_id)
