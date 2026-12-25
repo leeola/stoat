@@ -347,7 +347,8 @@ pub struct Workspace {
     /// Each paint stamps it through [`Self::refresh_band_pane`], and every
     /// reader of the band takes it from here. The band then stays on an
     /// editor, a changes view, or a data diff while focus moves to a pane or a
-    /// dock with no strip.
+    /// dock with no strip. A table has none, and neither does an editor that
+    /// shows a hosted `flatten` as a table in place of its text.
     pub band_pane: Option<PaneId>,
     /// The app's redraw handle, so editors created after construction reach it.
     ///
@@ -1122,15 +1123,23 @@ impl Workspace {
     /// pane still shows one on screen, and else takes the first such pane in
     /// pane order. A dock that takes focus leaves the pane tree's focus in
     /// place, so it does not move the band.
+    ///
+    /// An editor whose hosted table is [`TableState::flattened`] is no such
+    /// pane. A strip would map the text under the table, and a press on it
+    /// would scroll that text unseen.
     pub fn refresh_band_pane(&mut self) {
+        let flattened = |editor: EditorId| {
+            table::hosted(self, editor).is_some_and(|id| self.tables[id].flattened)
+        };
         let strip_pane = |id: PaneId| {
             self.panes.contains(id) && {
                 let pane = self.panes.pane(id);
                 pane.placement == Placement::Split
-                    && matches!(
-                        pane.view,
-                        View::Editor(_) | View::DiffChanges(_) | View::DataDiff(_)
-                    )
+                    && match pane.view {
+                        View::Editor(editor) => !flattened(editor),
+                        View::DiffChanges(_) | View::DataDiff(_) => true,
+                        _ => false,
+                    }
             }
         };
         let shown = |id: PaneId| strip_pane(id) && !self.panes.pane(id).area.is_empty();

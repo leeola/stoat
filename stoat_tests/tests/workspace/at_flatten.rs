@@ -20,6 +20,7 @@ use stoat::{
 };
 use stoat_config::MinimapMode;
 use stoat_kit::chip::ChipKind;
+use tokio::sync::mpsc;
 
 /// The JsonQueryAt board's `flatten` over [`ITEMS_JSON`], whose rows hold two
 /// fields of an order and three of one of its items.
@@ -348,6 +349,39 @@ fn a_press_on_the_flatten_table_leaves_the_text_alone() {
 
     let scroll = h.stoat.active_workspace().editors[editor].scroll_row;
     assert_eq!((h.stoat.newest_cursor_offset(editor), scroll), (Some(0), 0));
+}
+
+/// The single minimap band maps no text that the table covers. Its columns go to
+/// the panes until the text shows again, or it maps the text beside the table.
+#[test]
+fn the_minimap_band_leaves_a_flatten_table() {
+    let (mut h, editor, _) = reshaped_over(ITEMS_JSON, "sort {order_id}");
+    let (tx, _rx) = mpsc::unbounded_channel();
+    h.stoat.set_apc_tx(tx);
+    h.stoat.settings.editor_minimap = Some(MinimapMode::Single);
+    let mut band_over = |query: &str| {
+        write_query(&h, editor, query);
+        rerun(&mut h);
+        h.snapshot();
+        let band = h.stoat.surface.single_minimap_rect.is_some();
+        (band, h.stoat.layout_size().width)
+    };
+
+    assert_eq!(
+        [
+            band_over("sort {order_id}"),
+            band_over("flatten items"),
+            band_over("flatten items\nset many:true {items.qty = 9}"),
+            band_over("flatten items"),
+        ],
+        [(true, 153), (false, 160), (true, 153), (false, 160)],
+    );
+
+    h.type_action("SplitRight()");
+    let (beside, _) = h.stoat.focused_editor_ids().expect("the text beside");
+    h.type_action("FocusLeft()");
+    h.snapshot();
+    assert_eq!(h.stoat.active_workspace().band_editor_id(), Some(beside));
 }
 
 /// A press on the head over the table finds its chips where the last frame drew
