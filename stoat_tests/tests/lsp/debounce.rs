@@ -855,6 +855,13 @@ fn a_write_under_an_ignored_directory_leaves_the_tally() {
     assert!(!tally_owed_after_write("/repo/target/debug/a.o"));
 }
 
+/// A count taken while a save is on its way to disk would list its temporary
+/// file as untracked. The rename reports the target, which stales the tally.
+#[test]
+fn a_saves_temporary_file_leaves_the_tally() {
+    assert!(!tally_owed_after_write("/repo/.stoat-save-Ab12Cd"));
+}
+
 /// Whether a fresh tally is owed after the watcher reports a write of
 /// `path` over a landed one.
 fn tally_owed_after_write(path: &str) -> bool {

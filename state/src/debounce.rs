@@ -209,6 +209,11 @@ impl<'a> DepartedPaths<'a> {
 /// deletion of every file below it that the server's
 /// [`FileWatchers`](crate::lsp::watched_files::FileWatchers) record holds.
 ///
+/// A save's temporary file reaches no consumer. Its rename raises an event on
+/// the target too, and that event stands for the save. On a slow disk the file
+/// outlasts the follow window, and a follow of it leaves the reader in a file
+/// that the rename has taken away.
+///
 /// Takes at most [`FS_WATCH_DRAIN_CAP`] events per turn and wakes the loop
 /// again when it stops there, so a checkout's worth of paths drains over
 /// several turns instead of stalling one.
@@ -264,6 +269,10 @@ pub fn drain_fs_watch_events(stoat: &mut Stoat) {
     let mut lsp_changes: HashMap<String, Vec<FileEvent>> = HashMap::new();
     let mut departed = Vec::new();
     for (path, kind) in events {
+        if fs::is_save_temp(&path) {
+            continue;
+        }
+
         let in_git_dir = path.starts_with(&git_dir);
         let is_ignore_file = path
             .file_name()

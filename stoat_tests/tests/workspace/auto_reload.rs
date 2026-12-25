@@ -1268,6 +1268,18 @@ fn a_save_renamed_over_its_target_follows_the_target() {
     assert_eq!(landing(&mut h), (PathBuf::from("/repo/b.rs"), true, 1));
 }
 
+/// The rename takes a save's temporary file away, and a slow disk puts that
+/// rename past the follow window.
+#[test]
+fn a_saves_temporary_file_is_not_followed() {
+    let mut h = follow_harness();
+    let temp = "/repo/.stoat-save-Ab12Cd";
+    h.fake_fs().insert_file(temp, b"a\nB\nc\n");
+    watched_write(&mut h, temp, FsEventKind::Created);
+    h.advance_clock(FS_WATCH_DEBOUNCE);
+    assert_eq!(landing(&mut h), (PathBuf::from("/repo/a.rs"), false, 0));
+}
+
 #[test]
 fn a_file_gone_before_the_drain_leaves_the_write_before_it() {
     let mut h = follow_harness();

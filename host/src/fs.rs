@@ -4,13 +4,14 @@ use ignore::{
     gitignore::{Gitignore, GitignoreBuilder},
 };
 use std::{
+    ffi::OsStr,
     io,
     io::{Read, Write},
     ops::ControlFlow,
     path::{Path, PathBuf},
     time::SystemTime,
 };
-use tempfile::NamedTempFile;
+use tempfile::Builder;
 
 /// Baked-in default ignore patterns applied to every workspace's file
 /// finder. Parsed with gitignore semantics; treated as an unconditional
@@ -36,6 +37,12 @@ pub(crate) const DEFAULT_STOATIGNORE: &str = include_str!("../../stoatignore");
 /// [`FsHost::walk_all_files_streaming`] applies the hard tier alone, so the
 /// pickers' fallback of ignored files lists what the soft tier hides.
 pub const IGNORE_FILE_NAMES: [&str; 3] = [".gitignore", ".ignore", ".stoatignore"];
+
+/// How the name of a save's temporary file starts.
+///
+/// [`DEFAULT_STOATIGNORE`] holds the matching pattern, which keeps the file out
+/// of a walk that runs during a save.
+const SAVE_TEMP_PREFIX: &str = ".stoat-save-";
 
 #[derive(Clone, Copy, Debug)]
 pub struct FsMetadata {
@@ -394,6 +401,20 @@ pub fn walk_excludes(fs: &dyn FsHost, root: &Path, path: &Path, is_dir: bool) ->
     false
 }
 
+/// Whether `path` is the temporary file of a save that is on its way to disk.
+///
+/// [`FsHost::write_atomic`] fills this file beside its target and renames it
+/// over the target. A watcher reports the file like any other, but it holds
+/// nothing that the target does not hold a moment later, and then it is gone.
+///
+/// The name alone decides, because a second editor in the same tree saves
+/// through files of the same kind.
+pub fn is_save_temp(path: &Path) -> bool {
+    path.file_name()
+        .and_then(OsStr::to_str)
+        .is_some_and(|name| name.starts_with(SAVE_TEMP_PREFIX))
+}
+
 /// The walk every workspace traversal is built from.
 ///
 /// Four of them run over the same tree: the finder's list, the code-search
@@ -639,7 +660,7 @@ impl FsHost for LocalFs {
         }
 
         let dir = dest.parent().unwrap_or_else(|| Path::new("."));
-        let mut tmp = NamedTempFile::new_in(dir)?;
+        let mut tmp = Builder::new().prefix(SAVE_TEMP_PREFIX).tempfile_in(dir)?;
         for chunk in chunks {
             tmp.write_all(chunk)?;
         }
@@ -959,7 +980,7 @@ fn writable(path: &Path) -> bool {
 
 #[cfg(all(test, unix))]
 mod tests {
-    use super::{FsHost, LocalFs, process_umask};
+    use super::{FsHost, LocalFs, is_save_temp, process_umask};
     use std::{
         fs,
         ops::ControlFlow,
@@ -1021,6 +1042,34 @@ mod tests {
             .write_atomic_stream(&empty, &mut std::iter::empty())
             .expect("write");
         assert_eq!(read(&empty), b"", "no chunks writes an empty file");
+    }
+
+    /// The write takes its chunks while the temporary file is in place, so an
+    /// iterator that looks at the directory sees it mid-save.
+    #[test]
+    fn a_walk_during_a_save_leaves_the_temporary_file_out() {
+        let dir = TempDir::new().expect("tempdir");
+        let path = dir.path().join("a.txt");
+        fs::write(&path, b"old").expect("seed");
+
+        let look = || {
+            let temps = fs::read_dir(dir.path())
+                .expect("list")
+                .filter(|entry| is_save_temp(&entry.as_ref().expect("entry").path()))
+                .count();
+            (temps, LocalFs.walk_workspace_files(dir.path()))
+        };
+        let mut during = None;
+        let mut chunks = std::iter::once(b"new".as_slice()).inspect(|_| during = Some(look()));
+        LocalFs
+            .write_atomic_stream(&path, &mut chunks)
+            .expect("write");
+
+        assert_eq!(
+            [during, Some(look())],
+            [Some((1, vec![path.clone()])), Some((0, vec![path]))],
+            "a save should hold one temporary file until its rename, and no walk should list it",
+        );
     }
 
     /// A group the running user belongs to that is not `current`, or `None`

@@ -9,3 +9,7 @@
 .git/
 node_modules/
 target/
+
+# A save fills a file of this name beside its target and renames it over the
+# target. A walk that runs during a save lists the file otherwise.
+.stoat-save-*
