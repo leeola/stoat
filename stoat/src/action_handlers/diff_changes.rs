@@ -20,6 +20,7 @@ use crate::{
     editor_state::{EditorId, EditorState, PendingLanding},
     editor_view, jumplist,
     pane::{PaneId, View},
+    view_lifecycle,
     workspace::{Workspace, diff::DiffLanding},
 };
 use slotmap::SlotMap;
@@ -76,9 +77,9 @@ pub(super) fn toggle_diff_changes(stoat: &mut Stoat) -> UpdateEffect {
 ///
 /// The excerpts close with it, and so does each buffer only the stack opened,
 /// except the one the pane lands on. With no excerpt in focus that shows rows
-/// the close puts back the view the changes view covered. When that view is
-/// gone, the pane returns to the shell or the agent behind it, or closes. A last
-/// pane then shows what that view covered, or a fresh scratch editor.
+/// the close puts back the view the changes view covered. When that view cannot
+/// come back, the pane returns to the shell or the agent behind it, or closes. A
+/// last pane then shows what that view covered, or a fresh scratch editor.
 pub(crate) fn close_diff_changes(stoat: &mut Stoat) -> UpdateEffect {
     close_changes_view(stoat, true)
 }
@@ -172,8 +173,11 @@ fn land_on_excerpt(
 ///
 /// A flip to the per-file diff takes this path, and the flip back finds every
 /// excerpt with its editor and buffer, so no file reopens. One stack parks at
-/// a time, so a stack already parked releases as a close releases it. The
-/// pane gets back the view the changes view covered, in normal mode.
+/// a time, so a stack already parked releases as a close releases it.
+///
+/// The pane gets back the view the changes view covered, in normal mode. A view
+/// that cannot come back leaves a scratch editor for the file to replace, so the
+/// pane never closes under the flip.
 fn park_diff_changes(stoat: &mut Stoat) {
     let ws = stoat.active_workspace_mut();
     let focus = ws.panes.focus();
@@ -184,7 +188,8 @@ fn park_diff_changes(stoat: &mut Stoat) {
     if let Some(mut displaced) = ws.parked_diff_changes.replace(state) {
         diff_changes::release_excerpts(stoat, displaced.drain_excerpts());
     }
-    put_back_covered(stoat, focus, covered, false);
+    pane::show_view_or_scratch(stoat, focus, covered);
+    stoat.set_focused_mode("normal".to_string());
     tracing::info!(
         target: "stoat::review",
         "changes view parked for the per-file diff"
@@ -194,10 +199,10 @@ fn park_diff_changes(stoat: &mut Stoat) {
 /// Show `covered` in pane `focus` once its changes view is gone, in normal
 /// mode, and answer whether the pane still stands.
 ///
-/// When `covered` is gone, such as a shell that exited, the pane returns to the
-/// shell or the agent behind it, or closes. A last pane shows what that shell
-/// covered, or a fresh scratch editor. With `covered_diff`, a covered editor
-/// returns to the per-file diff it showed.
+/// When `covered` cannot come back, such as a shell that exited or that shows
+/// elsewhere, the pane returns to the shell or the agent behind it, or closes. A
+/// last pane shows what that shell covered, or a fresh scratch editor. With
+/// `covered_diff`, a covered editor returns to the per-file diff it showed.
 fn put_back_covered(
     stoat: &mut Stoat,
     focus: PaneId,
@@ -205,9 +210,9 @@ fn put_back_covered(
     covered_diff: bool,
 ) -> bool {
     let ws = stoat.active_workspace();
-    let live = crate::view_lifecycle::view_is_live(ws, covered.as_ref());
-    let rediff = live && covered_diff && matches!(covered, Some(View::Editor(_)));
-    let stands = if live {
+    let covered = covered.filter(|view| view_lifecycle::can_come_back(ws, view));
+    let rediff = covered_diff && matches!(covered, Some(View::Editor(_)));
+    let stands = if covered.is_some() {
         pane::show_view_or_scratch(stoat, focus, covered);
         true
     } else {

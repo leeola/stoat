@@ -8,10 +8,11 @@ use std::{
 };
 use stoat::{
     EventLoop,
-    action_handlers::dispatch,
+    action_handlers::{dispatch, terminal::show_terminal},
     apc_emit,
     app::{PREVIEW_WHEEL_ROWS, Stoat, UpdateEffect},
     badge::BadgeSource,
+    file_finder::OpenIntent,
     git_status::{
         GitStatusModel, Note, SectionKind, StatusDials, StatusView,
         stack::{StackNote, StackRow, StackRows, StatusStack},
@@ -30,7 +31,7 @@ use stoat::{
         self,
         git_status::{self, GitStatusLayout},
     },
-    run::PtyNotification,
+    term_session::TermId,
     test_fixture::{drain_apc_window, table::SALES_CSV},
     test_harness::TestHarness,
     theme::Theme,
@@ -483,21 +484,22 @@ fn an_uncovered_conflict_view_rests_in_normal_mode() {
     );
 }
 
-/// A shell that exits beneath a commits list or a changes view has no place
-/// behind the conflict view, which comes to the front alone.
+/// A shell that exits beneath a commits list or a changes view, or that another
+/// tab shows by then, has no place behind the conflict view, which comes to the
+/// front alone.
 #[test]
-fn a_shell_that_exits_beneath_a_cover_stays_out_of_the_conflict_view() {
-    let exited_beneath = |cover: &dyn Action| {
+fn a_shell_that_leaves_its_cover_stays_out_of_the_conflict_view() {
+    let exit: fn(&mut TestHarness, TermId) = |h, shell| h.exit_shell(shell);
+    let show_in_a_tab: fn(&mut TestHarness, TermId) = |h, shell| {
+        dispatch(&mut h.stoat, &stoat_action::NewTab);
+        show_terminal(&mut h.stoat, shell, OpenIntent::Replace);
+    };
+    let after = |cover: &dyn Action, leave: fn(&mut TestHarness, TermId)| {
         let mut h = open_conflict_harness();
-        dispatch(&mut h.stoat, &stoat_action::Terminal);
+        let shell = h.open_shell();
         dispatch(&mut h.stoat, cover);
         h.settle();
-        let ws = h.stoat.active_workspace();
-        let exit = PtyNotification::TermExited {
-            workspace: h.stoat.active_workspace,
-            term_id: ws.terms.keys().next().expect("a shell"),
-        };
-        h.stoat.handle_pty_notification(exit);
+        leave(&mut h, shell);
 
         enter_conflicted(&mut h, 0);
         let ws = h.stoat.active_workspace();
@@ -506,11 +508,16 @@ fn a_shell_that_exits_beneath_a_cover_stays_out_of_the_conflict_view() {
     };
 
     assert_eq!(
+        [exit, show_in_a_tab].map(|leave| {
+            [
+                after(&stoat_action::OpenCommits, leave),
+                after(&stoat_action::DiffChanges, leave),
+            ]
+        }),
         [
-            exited_beneath(&stoat_action::OpenCommits),
-            exited_beneath(&stoat_action::DiffChanges),
+            [(Some("conflict"), false, 3); 2],
+            [(Some("conflict"), false, 4); 2],
         ],
-        [(Some("conflict"), false, 3); 2],
     );
 }
 

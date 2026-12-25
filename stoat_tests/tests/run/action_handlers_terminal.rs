@@ -1120,6 +1120,29 @@ fn an_exited_shell_gives_its_pane_to_the_session_behind_it() {
     }
 }
 
+/// What every pane of every layout shows, with what it covers, and then what
+/// every dock shows.
+fn shown_views(h: &stoat::test_harness::TestHarness) -> Vec<String> {
+    let ws = h.stoat.active_workspace();
+    let kind = |view: &View| match view {
+        View::Agent(id) | View::Terminal(id) => match ws.terms.get(*id) {
+            Some(agent) if agent.exited => "ended agent",
+            Some(_) => "agent",
+            None => "gone",
+        },
+        other => view_kind(other),
+    };
+
+    let panes = ws.pane_trees().flat_map(PaneTree::shown_panes);
+    panes
+        .map(|(_, pane)| match &pane.prev_view {
+            Some(behind) => format!("{} over {}", kind(&pane.view), kind(behind)),
+            None => kind(&pane.view).to_owned(),
+        })
+        .chain(ws.docks.values().map(|dock| kind(&dock.view).to_owned()))
+        .collect()
+}
+
 /// An agent that shows in one pane does not come back in a second pane when the
 /// shell in front of it there exits. That pane closes, also in a parked tab.
 #[test]
@@ -1204,24 +1227,7 @@ fn an_exited_shell_in_a_last_pane_leaves_the_agent_where_it_shows() {
         let shell = h.open_shell();
         beside.iter().for_each(|step| step(&mut h));
         h.exit_shell(shell);
-
-        let ws = h.stoat.active_workspace();
-        let kind = |view: &View| match view {
-            View::Agent(id) | View::Terminal(id) => match ws.terms.get(*id) {
-                Some(agent) if agent.exited => "ended agent",
-                Some(_) => "agent",
-                None => "gone",
-            },
-            other => view_kind(other),
-        };
-        let panes = ws.pane_trees().flat_map(PaneTree::shown_panes);
-        panes
-            .map(|(_, pane)| match &pane.prev_view {
-                Some(behind) => format!("{} over {}", kind(&pane.view), kind(behind)),
-                None => kind(&pane.view).to_owned(),
-            })
-            .chain(ws.docks.values().map(|dock| kind(&dock.view).to_owned()))
-            .collect::<Vec<_>>()
+        shown_views(&h)
     };
     assert_eq!(
         [
@@ -1256,6 +1262,81 @@ fn an_exited_shell_in_a_last_pane_leaves_the_agent_where_it_shows() {
             vec!["editor", "ended agent"],
             vec!["editor", "ended agent"],
         ],
+    );
+}
+
+/// A commits list or a changes view that goes leaves the agent beneath it where
+/// another tab shows it. Its pane closes, and the last pane of a tab shows a
+/// file. A file that opens over the changes view keeps the pane.
+#[test]
+fn a_cover_that_goes_leaves_the_agent_beneath_it_where_it_shows() {
+    let open = stoat_action::OpenFile {
+        path: "/repo/a.rs".into(),
+    };
+    let ways: [[&dyn stoat_action::Action; 2]; 3] = [
+        [&stoat_action::OpenCommits, &stoat_action::CloseCommits],
+        [&stoat_action::DiffChanges, &stoat_action::CloseDiffChanges],
+        [&stoat_action::DiffChanges, &open],
+    ];
+    let shown_after = |[cover, next]: [&dyn stoat_action::Action; 2], split: bool| {
+        let mut h = stoat::test_harness::TestHarness::default();
+        h.stage_review_scenario("/repo", &[("a.rs", "a\n", "b\n")]);
+        stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::SpawnClaude);
+        let shell = h.open_shell();
+
+        stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::NewTab);
+        if split {
+            stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::SplitRight);
+        }
+        pick_from_the_pane_finder(&mut h, "agent");
+        stoat::action_handlers::dispatch(&mut h.stoat, cover);
+        h.settle();
+
+        stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::PrevTab);
+        h.exit_shell(shell);
+        stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::NextTab);
+        stoat::action_handlers::dispatch(&mut h.stoat, next);
+        shown_views(&h)
+    };
+
+    assert_eq!(
+        ways.map(|way| [false, true].map(|split| shown_after(way, split))),
+        [
+            [vec!["editor", "agent"], vec!["editor", "agent"]],
+            [vec!["editor", "agent"], vec!["editor", "agent"]],
+            [vec!["editor", "agent"], vec!["editor", "editor", "agent"]],
+        ],
+    );
+}
+
+/// An agent that shows nowhere else comes back when the commits list or the
+/// changes view over it closes, also when it has exited.
+#[test]
+fn a_cover_that_closes_gives_back_an_agent_that_nothing_else_shows() {
+    let covers: [[&dyn stoat_action::Action; 2]; 2] = [
+        [&stoat_action::OpenCommits, &stoat_action::CloseCommits],
+        [&stoat_action::DiffChanges, &stoat_action::CloseDiffChanges],
+    ];
+    let shown_after = |[cover, close]: [&dyn stoat_action::Action; 2], exits: bool| {
+        let mut h = stoat::test_harness::TestHarness::default();
+        h.stage_review_scenario("/repo", &[("a.rs", "a\n", "b\n")]);
+        stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::SpawnClaude);
+        let View::Agent(agent) = focused_view(&h) else {
+            panic!("the agent shows in front");
+        };
+        if exits {
+            h.exit_shell(agent);
+        }
+
+        stoat::action_handlers::dispatch(&mut h.stoat, cover);
+        h.settle();
+        stoat::action_handlers::dispatch(&mut h.stoat, close);
+        shown_views(&h)
+    };
+
+    assert_eq!(
+        covers.map(|cover| [false, true].map(|exits| shown_after(cover, exits))),
+        [[["agent"], ["ended agent"]]; 2],
     );
 }
 

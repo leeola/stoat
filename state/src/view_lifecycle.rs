@@ -177,6 +177,20 @@ pub fn covered_session(ws: &Workspace, pane: &Pane) -> Option<View> {
     (ws.term_runs(id) && !ws.term_shown(id)).then(|| session.clone())
 }
 
+/// Whether `view` can be shown again where another view covered it.
+///
+/// A view whose state is gone cannot. Neither can a shell or an agent that shows
+/// elsewhere, because the close of either of two views over one program ends it
+/// for both.
+///
+/// An agent that has exited can come back with its last output, where
+/// [`covered_session`] finds only a program that runs. Both read every layout,
+/// so the caller asks before it takes one out of the workspace.
+pub fn can_come_back(ws: &Workspace, view: &View) -> bool {
+    let shown = matches!(view, View::Terminal(id) | View::Agent(id) if ws.term_shown(*id));
+    !shown && view_is_live(ws, Some(view))
+}
+
 /// Focus the pane that holds `view`, in whichever tab or window it is, and
 /// bring the view to the front of that pane.
 ///
@@ -263,8 +277,9 @@ fn uncover(ws: &mut Workspace, executor: &Executor, id: PaneId) {
     };
     release_screen_width(ws, id);
 
-    // A covered shell that has exited leaves nothing to show there.
-    let covered = covered.filter(|view| view_is_live(ws, Some(view)));
+    // A covered shell that has exited, or that shows elsewhere, leaves nothing
+    // to show there.
+    let covered = covered.filter(|view| can_come_back(ws, view));
     let pane = ws.panes.pane_mut(id);
     let Some(beneath) = covered.or_else(|| pane.prev_view.take()) else {
         return;

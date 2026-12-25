@@ -11,9 +11,9 @@ use crate::{
     },
     table::{self, TableSource},
     view_lifecycle::{
-        EditorDisposal, FullWindowScreen, covered_session, dispose_covered, dispose_view,
-        focused_screen, restore_covered_session, return_to_session, scratch_editor_view,
-        view_is_live,
+        EditorDisposal, FullWindowScreen, can_come_back, covered_session, dispose_covered,
+        dispose_view, focused_screen, restore_covered_session, return_to_session,
+        scratch_editor_view,
     },
     window::{MAIN_WINDOW, WindowId},
     workspace::Workspace,
@@ -521,8 +521,8 @@ fn show_first_unsaved(stoat: &mut Stoat, id: PaneId) {
 /// stands.
 ///
 /// An exit leaves a pane as a quit does, and a closed pane takes with it the
-/// view that it covered. A list that closes over a terminal that exited beneath
-/// it leaves its pane this way too.
+/// view that it covered. A commits list or a changes view that closes over a
+/// view that cannot come back leaves its pane this way too.
 ///
 /// The pane tree refuses to close the final split pane, so a terminal that
 /// exits there is repointed rather than removed. The view captured in
@@ -530,7 +530,7 @@ fn show_first_unsaved(stoat: &mut Stoat, id: PaneId) {
 /// it still resolves against live workspace state. A missing, `Label`, or
 /// dangling capture falls back to a fresh scratch buffer so the pane never
 /// strands on a dead view. The pane falls back too when a shell or an agent it
-/// covers shows elsewhere, as [`covered_view`] describes.
+/// covers shows elsewhere, as [`can_come_back`] describes.
 pub(crate) fn retire_pane(stoat: &mut Stoat, id: PaneId) -> bool {
     if restore_covered_session(stoat, id) {
         return true;
@@ -539,9 +539,12 @@ pub(crate) fn retire_pane(stoat: &mut Stoat, id: PaneId) -> bool {
         return false;
     }
 
-    let ws = stoat.active_workspace_mut();
-    let covered = covered_view(ws, ws.panes.pane(id));
-    ws.panes.pane_mut(id).prev_view = None;
+    let covered = stoat
+        .active_workspace_mut()
+        .panes
+        .pane_mut(id)
+        .prev_view
+        .take();
     show_view_or_scratch(stoat, id, covered);
     true
 }
@@ -634,29 +637,21 @@ fn retire_in_tree(
     None
 }
 
-/// The view that `pane` covers, ready to be shown again where the pane cannot
-/// close.
-///
-/// `None` when that view is gone. A shell or an agent that shows elsewhere is
-/// gone for this pane too, because the close of either of two views over one
-/// program ends it for both.
-///
-/// An agent that has exited comes back with its last output, where
-/// [`covered_session`] finds only a program that runs. Both read every layout,
-/// so the caller asks before it takes one out of the workspace.
+/// The view that `pane` covers, when it can be shown again where the pane
+/// cannot close, as [`can_come_back`] decides.
 fn covered_view(ws: &Workspace, pane: &Pane) -> Option<View> {
     let view = pane.prev_view.as_ref()?;
-    let shown = matches!(view, View::Terminal(id) | View::Agent(id) if ws.term_shown(*id));
-    (!shown && view_is_live(ws, Some(view))).then(|| view.clone())
+    can_come_back(ws, view).then(|| view.clone())
 }
 
-/// Point pane `pane_id` at `view`, or at a fresh scratch editor when `view` is
-/// `None` or no longer resolves against live workspace state.
+/// Point pane `pane_id` at `view`, which another view covered there, or at a
+/// fresh scratch editor when `view` is `None` or cannot come back, as
+/// [`can_come_back`] decides.
 pub(crate) fn show_view_or_scratch(stoat: &mut Stoat, pane_id: PaneId, view: Option<View>) {
     let executor = stoat.executor.clone();
     let ws = stoat.active_workspace_mut();
     let view = view
-        .filter(|view| view_is_live(ws, Some(view)))
+        .filter(|view| can_come_back(ws, view))
         .unwrap_or_else(|| scratch_editor_view(ws, executor));
     ws.panes.pane_mut(pane_id).view = view;
 }

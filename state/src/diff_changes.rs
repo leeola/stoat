@@ -3813,8 +3813,9 @@ fn map_version(buffers: &BufferRegistry, id: BufferId) -> Option<usize> {
 /// stack, and put back the view it covered, before a file opens in the pane.
 ///
 /// The file then opens over the covered view, which comes back in normal mode.
-/// A covered view that is gone leaves a scratch editor for the file to replace,
-/// so the pane never closes under the open.
+/// A covered view that cannot come back, as [`view_lifecycle::can_come_back`]
+/// decides, leaves a scratch editor for the file to replace, so the pane never
+/// closes under the open.
 ///
 /// The parked stack keeps its excerpts with their editors, folds, and
 /// cursors, and each buffer only the stack opened stays open, so the next
@@ -3834,7 +3835,7 @@ pub(crate) fn close_diff_changes_for_open(
         dispose_excerpts(ws, displaced.drain_excerpts());
     }
     let view = covered
-        .filter(|view| view_lifecycle::view_is_live(ws, Some(view)))
+        .filter(|view| view_lifecycle::can_come_back(ws, view))
         .unwrap_or_else(|| view_lifecycle::scratch_editor_view(ws, executor.clone()));
     if let View::Editor(editor_id) = view
         && let Some(editor) = ws.editors.get_mut(editor_id)

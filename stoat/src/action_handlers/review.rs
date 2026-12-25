@@ -494,7 +494,8 @@ pub fn exit_diff_view(stoat: &mut Stoat) -> bool {
 /// per-file diff at the cursor's hunk, the mirror of
 /// [`stoat_action::DiffChanges`] on the diff. With no folded excerpt in focus
 /// it closes the changes view and turns the diff on for the file the view
-/// covered, so the key always leaves the changes view.
+/// covered, so the key always leaves the changes view. Its pane can close with
+/// it, and the pane that then has the focus stays as it is.
 ///
 /// On a focused grid of a csv or tsv file, or a focused editor of a JSON, RON,
 /// or YAML file in Data View, it opens the file's data diff over that view.
@@ -517,10 +518,14 @@ pub(super) fn toggle_diff_view(stoat: &mut Stoat) {
         return;
     }
 
+    let pane = stoat.active_workspace().panes.focus();
     if stoat.active_workspace().focused_diff_changes_id().is_some()
         && !super::diff_changes::close_for_covered_diff(stoat)
     {
         super::diff_changes::diff_changes_open(stoat);
+        return;
+    }
+    if stoat.active_workspace().panes.focus() != pane {
         return;
     }
 

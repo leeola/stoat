@@ -2874,6 +2874,23 @@ fn diff_files_on_the_changes_view_opens_the_cursor_hunk_in_the_diff() {
     );
 }
 
+/// DiffFiles on the changes view shows the file that the view covered in normal
+/// mode, whatever chord its editor held.
+#[test]
+fn diff_files_on_the_changes_view_rests_the_covered_files_chord() {
+    let mut h = two_files();
+    h.stoat.set_focused_mode("space".to_string());
+    h.cover_with_diff_changes(false);
+    h.settle();
+
+    dispatch(&mut h.stoat, &stoat_action::DiffFiles { rev: None });
+
+    assert_eq!(
+        (h.stoat.current_view(), h.stoat.focused_mode()),
+        (Some("diff"), "normal"),
+    );
+}
+
 /// DiffFiles on an empty changes view closes it and turns the diff on for
 /// the view it covered, and a second DiffFiles turns the diff off.
 #[test]
@@ -2927,6 +2944,45 @@ fn diff_files_before_the_first_excerpt_opens_the_covered_files_diff() {
     assert_eq!(
         (h.stoat.current_view(), focused_path(&h)),
         (Some("diff"), Some(PathBuf::from("/repo/a.txt"))),
+    );
+}
+
+/// DiffFiles on a changes view over a shell that has exited leaves the pane
+/// beside it alone. The cursor's file opens in the changes view's own pane, and
+/// that pane closes before the first excerpt folds.
+#[test]
+fn diff_files_over_an_exited_shell_leaves_the_pane_beside_it_alone() {
+    let panes_after = [true, false].map(|folded| {
+        let mut h = two_files();
+        dispatch(&mut h.stoat, &stoat_action::SplitRight);
+        let shell = h.open_shell();
+        h.cover_with_diff_changes(false);
+        if folded {
+            h.settle();
+            h.type_keys("j j");
+        }
+        h.exit_shell(shell);
+
+        dispatch(&mut h.stoat, &stoat_action::DiffFiles { rev: None });
+
+        let ws = h.stoat.active_workspace();
+        let panes = ws.panes.split_pane_ids().into_iter();
+        panes
+            .map(|pane| {
+                let View::Editor(id) = ws.panes.pane(pane).view else {
+                    panic!("each pane shows a file");
+                };
+                let editor = &ws.editors[id];
+                let path = ws.buffers.path_for(editor.buffer_id);
+                (path.map(Path::to_path_buf), editor.diff_view)
+            })
+            .collect::<Vec<_>>()
+    });
+
+    let [a, b] = ["/repo/a.txt", "/repo/b.txt"].map(|path| Some(PathBuf::from(path)));
+    assert_eq!(
+        panes_after,
+        [vec![(a.clone(), false), (b, true)], vec![(a, false)]],
     );
 }
 
