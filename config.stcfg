@@ -2620,8 +2620,9 @@ on key {
     # `f` follows the whole working tree. Each file written outside the editor
     # opens in the diff view with the cursor on the change, until a second `f`
     # stops it. In a changes view the written file's excerpt takes the focus
-    # with the cursor on the change. A write that lands while a terminal or an
-    # agent pane has focus waits for an editor pane or a changes view.
+    # with the cursor on the change. A write that lands while a terminal, an
+    # agent pane, or the conflict view has focus waits for an editor pane or a
+    # changes view.
     #
     # `R` holds `r` on. Each open buffer re-reads its file as an outside write
     # lands, with the pane and the cursor left where they are, until a second

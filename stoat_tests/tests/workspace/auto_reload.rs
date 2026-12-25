@@ -31,7 +31,9 @@ use stoat::{
     test_harness,
     test_harness::{TestHarness, editor},
 };
-use stoat_action::{LiveReload, MoveDown, OpenFile, Undo};
+use stoat_action::{
+    Action, CloseConflict, Conflict, ConflictPickOurs, LiveReload, MoveDown, OpenFile, Undo,
+};
 use stoat_language::structural_diff;
 
 /// Latin-1 bytes, which are not valid UTF-8.
@@ -1540,6 +1542,49 @@ fn a_write_while_no_editor_pane_has_focus_waits_for_one() {
     assert_eq!(
         (landing(&mut h), h.stoat.follow_pending.clone()),
         ((PathBuf::from("/repo/b.rs"), true, 1), None),
+    );
+}
+
+/// A followed write over the conflict view would take the pane and its picks
+/// with it, so the write waits and lands in the pane that the view gives back.
+#[test]
+fn a_followed_write_waits_for_the_conflict_view_to_close() {
+    let mut h = follow_harness();
+    h.fake_git().add_repo("/repo").conflicted_file(
+        "c.rs",
+        Some("base\n"),
+        Some("ours\n"),
+        Some("theirs\n"),
+    );
+    let actions: [&dyn Action; 2] = [&Conflict, &ConflictPickOurs];
+    for action in actions {
+        dispatch(&mut h.stoat, action);
+        h.settle();
+    }
+
+    watched_write(&mut h, "/repo/b.rs", FsEventKind::Modified);
+    h.advance_clock(FS_WATCH_DEBOUNCE);
+    let merged = focused_editor_mut(&mut h.stoat).expect("editor").buffer_id;
+    assert_eq!(
+        (
+            h.stoat.current_view(),
+            h.buffer_text(merged),
+            h.stoat.follow_pending.clone(),
+        ),
+        (
+            Some("conflict"),
+            "ours\n".to_string(),
+            Some(PathBuf::from("/repo/b.rs"))
+        ),
+        "the view should keep the pane and its pick",
+    );
+
+    dispatch(&mut h.stoat, &CloseConflict);
+    h.settle();
+    assert_eq!(
+        (landing(&mut h), h.stoat.follow_pending.clone()),
+        ((PathBuf::from("/repo/b.rs"), true, 1), None),
+        "the write should land once the view closes",
     );
 }
 

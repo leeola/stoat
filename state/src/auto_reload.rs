@@ -1461,9 +1461,10 @@ pub enum FollowTarget {
 ///
 /// Follow reuses the focused editor, or the focused changes view's stack. An
 /// open modal, a focused dock, and a focused pane that shows an agent, a
-/// terminal, or an image all answer `None`, because taking any of them over
-/// hides what the reader works in. On `None`, `drain_followed_change` holds
-/// the write until an editor pane or a changes view has focus.
+/// terminal, an image, or the conflict view all answer `None`, because taking
+/// any of them over hides what the reader works in. On `None`,
+/// `drain_followed_change` holds the write until another editor pane or a
+/// changes view has focus.
 pub fn follow_target(stoat: &Stoat) -> Option<FollowTarget> {
     if keymap_state::active_modal(stoat).is_some() {
         return None;
@@ -1475,7 +1476,11 @@ pub fn follow_target(stoat: &Stoat) -> Option<FollowTarget> {
     }
     let pane = ws.panes.focus();
     match ws.panes.pane(pane).view {
-        View::Editor(_) => Some(FollowTarget::Pane(pane)),
+        View::Editor(id) => ws
+            .editors
+            .get(id)
+            .is_none_or(|editor| editor.conflict_view.is_none())
+            .then_some(FollowTarget::Pane(pane)),
         View::DiffChanges(view) => Some(FollowTarget::Changes(view)),
         _ => None,
     }

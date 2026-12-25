@@ -1018,8 +1018,9 @@ pub fn open_config_at(stoat: &mut Stoat, path: &Path, seed: &str) {
 ///
 /// After its follow window closes, the path lands on the first pass that finds
 /// an editor split pane or a changes view in focus. While a terminal, agent,
-/// image, or label pane, a dock, or a modal has focus, the path waits in its
-/// slot. A later write replaces the held path and opens a new window.
+/// image, or label pane, the conflict view, a dock, or a modal has focus, the
+/// path waits in its slot. A later write replaces the held path and opens a new
+/// window.
 ///
 /// Answers `false` while the path waits, and when it lands nowhere.
 ///

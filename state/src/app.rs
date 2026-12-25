@@ -2042,8 +2042,9 @@ pub struct Stoat {
     /// of writes follows the last path it wrote, and the diff view's n and p walk
     /// the rest.
     ///
-    /// The slot also holds a write whose window closed while no editor pane had
-    /// focus, until one takes focus.
+    /// The slot also holds a write whose window closed while
+    /// [`crate::auto_reload::follow_target`] had no place for it, until it has
+    /// one.
     pub follow_pending: Option<PathBuf>,
     /// The debounce timer covering [`Self::follow_pending`].
     ///

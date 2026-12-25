@@ -281,7 +281,7 @@ define_action!(
     "FollowChanges",
     ActionKind::FollowChanges,
     "follow every change in the repo",
-    "Toggle following of the working tree. While on, a file written outside the editor opens in the focused pane's diff view with the cursor on the change, whichever file it is. In a changes view the written file's excerpt takes the focus with the cursor on the change. While a terminal, an agent pane, a dock, or a modal has focus, the file waits. It opens when an editor pane or a changes view next takes focus. A buffer with unsaved edits is skipped, never clobbered. A second run turns following off. The mode lasts for the session and starts off.",
+    "Toggle following of the working tree. While on, a file written outside the editor opens in the focused pane's diff view with the cursor on the change, whichever file it is. In a changes view the written file's excerpt takes the focus with the cursor on the change. While a terminal, an agent pane, the conflict view, a dock, or a modal has focus, the file waits. It opens when an editor pane or a changes view next takes focus. A buffer with unsaved edits is skipped, never clobbered. A second run turns following off. The mode lasts for the session and starts off.",
     ActionPriority::Normal,
     command_name = "follow-changes"
 );
