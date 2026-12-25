@@ -2272,7 +2272,7 @@ pub(crate) fn scroll_view_at(
 ) -> UpdateEffect {
     match view {
         View::Editor(id) => {
-            if let Some(table) = flattened_table(stoat.active_workspace(), id) {
+            if let Some(table) = table::flattened_over(stoat.active_workspace(), id) {
                 return scroll_table(stoat, table, lines);
             }
             let Some(editor) = stoat.active_workspace_mut().editors.get_mut(id) else {
@@ -2341,16 +2341,6 @@ pub(crate) fn scroll_view_at(
         },
         _ => UpdateEffect::None,
     }
-}
-
-/// The table whose rows the last paint of `editor`'s pane showed in place of its
-/// text, or `None` for a pane that shows the text.
-///
-/// A pane with no room for the head of the query draws the text under a hosted
-/// `flatten` too.
-fn flattened_table(ws: &Workspace, editor: EditorId) -> Option<TableId> {
-    ws.editors.get(editor)?.query_head.as_ref()?;
-    table::hosted(ws, editor).filter(|&id| ws.tables[id].flattened)
 }
 
 /// Step the rows of table `id` by the whole notches that `lines` of travel makes.

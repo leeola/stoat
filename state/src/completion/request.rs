@@ -954,7 +954,7 @@ fn insert_mode_in_editor_pane(stoat: &Stoat) -> bool {
     // so completion arms only where the two agree, as a table view's query
     // arms none.
     match ws.panes.pane(pane_id).view {
-        View::Editor(editor_id) => ws.pane_editor(editor_id) == editor_id,
+        View::Editor(editor_id) => ws.pane_editor(editor_id) == Some(editor_id),
         _ => false,
     }
 }

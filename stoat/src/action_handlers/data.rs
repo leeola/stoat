@@ -28,10 +28,9 @@ use crate::{
     cell_text,
     data_view::{self, DataKind, Presentation},
     edit_landing,
-    editor_state::EditorId,
     host::{self, ClipboardKind},
     kit::{
-        doc::{Doc, problem},
+        doc::{Doc, NodeRef, problem},
         edit::TextEdit,
         style::{self, CommaChange, Reorder},
         value::Kind,
@@ -39,11 +38,11 @@ use crate::{
     line_marks::{LineNote, MarkLayer, NoteKind},
     pane::{FocusTarget, View},
     structured,
-    table::{self, TableFocus},
+    table::{self, TableFocus, TableState},
     workspace::Workspace,
 };
 use std::{cmp::Reverse, iter, ops::Range, sync::Arc};
-use stoat_text::{Bias, BufferId, cursor_offset};
+use stoat_text::{Bias, BufferId};
 
 /// The status of a fix key while the parse of the buffer's latest edit is
 /// out, since the last parse read the text before that edit and its fixes
@@ -139,7 +138,8 @@ impl SortWhat {
 ///
 /// A query hosted behind the focused text gives the keys back to the text
 /// first, so the fixes read the file and the text's cursor rather than the
-/// query.
+/// query. Under the rows of a `flatten` that show in place of the text, the
+/// line is the one the value of the cell under their cursor starts on.
 ///
 /// The line's key fixes the hosted query instead when the refusal of the
 /// query's last run carries a fix edit, while the query holds the keys, which
@@ -199,12 +199,18 @@ fn apply_query_fix(stoat: &mut Stoat, fix: TextEdit) -> UpdateEffect {
 /// The focused buffer and the edits [`fix`] writes into it, disjoint and
 /// from the last in the text to the first, or the status that says why it
 /// writes none.
-fn fixes(stoat: &Stoat, all: bool) -> Result<(BufferId, Vec<TextEdit>), &'static str> {
+fn fixes(stoat: &mut Stoat, all: bool) -> Result<(BufferId, Vec<TextEdit>), &'static str> {
+    let editor = stoat.focused_editor_ids();
+    let cursor = editor.and_then(|(editor, _)| stoat.newest_cursor_offset(editor));
+
     let ws = stoat.active_workspace();
-    let (editor, buffer) = stoat.focused_editor_ids().ok_or(NO_DATA_VIEW)?;
-    if !shows_structured_text(stoat, buffer) {
-        return Err(NO_DATA_VIEW);
+    let flatten = ws.focused_flatten();
+    let buffer = match flatten {
+        Some(table) => table.source.buffer(),
+        None => editor.map(|(_, buffer)| buffer),
     }
+    .filter(|&buffer| shows_structured_text(stoat, buffer))
+    .ok_or(NO_DATA_VIEW)?;
     if ws.buffers.read_only(buffer).is_some() {
         return Err(READ_ONLY);
     }
@@ -212,7 +218,13 @@ fn fixes(stoat: &Stoat, all: bool) -> Result<(BufferId, Vec<TextEdit>), &'static
 
     let edits = match all {
         true => problem::safe_fixes(&doc),
-        false => line_fixes(ws, editor, buffer, &doc),
+        false => {
+            let at = match flatten {
+                Some(table) => standing_node(table, &doc, NO_LINE_FIX)?.span().start,
+                None => cursor.ok_or(NO_LINE_FIX)?,
+            };
+            line_fixes(ws, buffer, &doc, at)
+        },
     };
     match (edits.is_empty(), all) {
         (true, true) => Err(NO_SAFE_FIX),
@@ -221,30 +233,48 @@ fn fixes(stoat: &Stoat, all: bool) -> Result<(BufferId, Vec<TextEdit>), &'static
     }
 }
 
-/// The fixes of `doc`'s problems that start on the line of `editor`'s
-/// cursor, in the order of the problems.
+/// The fixes of `doc`'s problems that start on the line of offset `at`, in the
+/// order of the problems.
 ///
 /// `doc` is the document of `buffer`'s text as it stands, so its offsets
 /// are the buffer's.
-fn line_fixes(ws: &Workspace, editor: EditorId, buffer: BufferId, doc: &Doc) -> Vec<TextEdit> {
-    let (Some(editor), Some(source)) = (ws.editors.get(editor), ws.buffers.get(buffer)) else {
+fn line_fixes(ws: &Workspace, buffer: BufferId, doc: &Doc, at: usize) -> Vec<TextEdit> {
+    let Some(source) = ws.buffers.get(buffer) else {
         return Vec::new();
     };
     let source = source.read().expect("buffer poisoned");
     let rope = source.rope();
 
-    let row = {
-        let newest = editor.selections.newest_anchor();
-        let tail = source.resolve_anchor(&newest.tail());
-        let head = source.resolve_anchor(&newest.head());
-        rope.offset_to_point(cursor_offset(rope, tail, head)).row
-    };
+    let row = rope.offset_to_point(at).row;
     doc.problems()
         .iter()
         .filter(|problem| rope.offset_to_point(problem.span.start).row == row)
         .filter_map(|problem| problem.fix.as_ref())
         .map(|fix| fix.edit.clone())
         .collect()
+}
+
+/// The value of `doc`, the document of a file's text as it stands, under the
+/// cursor of `table`, a view of that file, or `missing` for a row that no
+/// record of the file holds.
+///
+/// A table's rows hold the nodes of the document its last run read, which
+/// trails an edit until the run over the edit's parse lands. A run takes the new
+/// document as it starts, so while it reads, the rows it replaces hold none of
+/// the table's nodes. Both answer [`PARSING`].
+fn standing_node(
+    table: &TableState,
+    doc: &Arc<Doc>,
+    missing: &'static str,
+) -> Result<NodeRef, &'static str> {
+    if table.result.running {
+        return Err(PARSING);
+    }
+    let node = table.cursor_node().ok_or(missing)?;
+    match Arc::ptr_eq(node.doc(), doc) {
+        true => Ok(node),
+        false => Err(PARSING),
+    }
 }
 
 /// `edits` from the last in the text to the first, less each edit that
@@ -320,7 +350,8 @@ pub(super) fn apply(stoat: &mut Stoat, buffer: BufferId, edits: &[TextEdit]) {
 /// is still out, copies nothing and sets a status that says so.
 ///
 /// A query hosted behind the focused text gives the keys back to the text
-/// first, so the copy reads the path under the text's cursor.
+/// first, so the copy reads the path under the text's cursor, or under the
+/// cell cursor of the rows that a `flatten` shows in place of the text.
 pub(super) fn copy_path(stoat: &mut Stoat) -> UpdateEffect {
     super::table::leave_query(stoat);
     match focused_path(stoat) {
@@ -336,6 +367,9 @@ fn focused_path(stoat: &Stoat) -> Option<String> {
     let ws = stoat.active_workspace();
     if let Some(table) = ws.focused_table() {
         return table.tree_path();
+    }
+    if let Some(table) = ws.focused_flatten() {
+        return table.cursor_node().map(|node| node.path());
     }
     let (editor, buffer) = stoat.focused_editor_ids()?;
     if !shows_structured_text(stoat, buffer) {
@@ -427,7 +461,8 @@ pub(super) fn toggle_view_format(stoat: &mut Stoat) -> UpdateEffect {
 /// already in order each change nothing and set a status that says so.
 ///
 /// A query hosted behind the focused text gives the keys back to the text
-/// first, so the sort reads the container around the text's cursor.
+/// first, so the sort reads the container around the text's cursor, or around
+/// the cell of the rows that a `flatten` shows in place of the text.
 ///
 /// See also:
 /// - [`style::sorted_keys`] and [`style::sorted_values`] for the edits.
@@ -479,21 +514,8 @@ fn sort_edits(
         return Err(READ_ONLY);
     }
     let doc = structured::standing_doc(ws, buffer).ok_or(PARSING)?;
-    let start = match (ws.focused_table(), cursor) {
-        (Some(table), _) => {
-            // A table's rows hold the nodes of the document its last run
-            // read, which trails an edit until the run over the edit's parse
-            // lands. A run takes the new document as it starts, so while it
-            // reads, the rows it replaces hold none of the table's nodes.
-            if table.result.running {
-                return Err(PARSING);
-            }
-            let node = table.cursor_node().ok_or(what.missing())?;
-            if !Arc::ptr_eq(node.doc(), &doc) {
-                return Err(PARSING);
-            }
-            node
-        },
+    let start = match (ws.focused_grid(), cursor) {
+        (Some(table), _) => standing_node(table, &doc, what.missing())?,
         (None, Some(offset)) => doc.node_at(offset),
         (None, None) => return Err(NO_DATA_VIEW),
     };

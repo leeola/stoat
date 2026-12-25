@@ -65,6 +65,7 @@ pub const BUILTIN_FIELDS: &[&str] = &[
     "table_notice",
     "table_catalog",
     "table_join",
+    "table_flatten",
 ];
 
 /// The `modal` value of the open commit message's Commit Context tray while
@@ -100,8 +101,9 @@ pub struct Flags {
     /// [`TableState::focus`].
     ///
     /// A Structured Text pane that hosts a query reads the focus of the table
-    /// behind its text, `grid` while the text takes the keys. See
-    /// [`table::query_table_id`].
+    /// behind its text, `grid` while the text takes the keys, or the table
+    /// that shows in its place. [`Self::table_flatten`] tells the two apart.
+    /// See [`table::query_table_id`].
     pub(crate) table_focus: Option<&'static str>,
     /// The focused table view's layout, `grid` or `tree`, or `None` with no
     /// table focused. See [`TableState::layout`].
@@ -123,6 +125,10 @@ pub struct Flags {
     /// Whether the focused table view's catalog holds a join pick, which
     /// Escape in the grid drops. See [`TableState::join`].
     pub(crate) table_join: bool,
+    /// Whether the focused Structured Text pane shows the rows of its query's
+    /// `flatten` in place of the text, which take the grid's keys. See
+    /// [`Workspace::focused_flatten`].
+    pub(crate) table_flatten: bool,
     /// The number of split panes in the active tab of [`Workspace::panes`].
     pub(crate) panes: u32,
     /// Whether the focused pane floats over the split layout, where the
@@ -226,6 +232,7 @@ impl Flags {
             table_join: ws
                 .focused_table()
                 .is_some_and(|table| table.join().is_some()),
+            table_flatten: ws.focused_flatten().is_some(),
             panes: u32::try_from(ws.panes.split_pane_count()).unwrap_or(u32::MAX),
             floating: ws.panes.is_floating(ws.panes.focus()),
             floats: u32::try_from(ws.panes.float_ids().len()).unwrap_or(u32::MAX),
@@ -313,9 +320,9 @@ pub struct StoatKeymapState<'a> {
     /// so a bare `trail` reads false.
     trail: Option<StateValue>,
     /// Which part of the focused table view takes the keys, `grid`, `query`,
-    /// `menu`, `cell`, or `catalog`, or of the table behind a Structured Text
-    /// pane that hosts a query. Absent with neither focused, so a bare
-    /// `table_focus` reads false.
+    /// `menu`, `cell`, or `catalog`, or of the table that a Structured Text
+    /// pane hosts, behind its text or in place of it. Absent with neither
+    /// focused, so a bare `table_focus` reads false.
     table_focus: Option<StateValue>,
     /// The focused table view's layout, `grid` or `tree`. Absent with no table
     /// focused, so a bare `table_layout` reads false.
@@ -333,6 +340,9 @@ pub struct StoatKeymapState<'a> {
     table_catalog: StateValue,
     /// Whether the focused table view's catalog holds a join pick.
     table_join: StateValue,
+    /// Whether the focused Structured Text pane shows a table in place of its
+    /// text.
+    table_flatten: StateValue,
     /// The number of split panes in the active tab.
     panes: StateValue,
     /// Whether the focused pane floats over the split layout.
@@ -451,6 +461,7 @@ impl<'a> StoatKeymapState<'a> {
             table_notice: StateValue::Bool(flags.table_notice),
             table_catalog: StateValue::Bool(flags.table_catalog),
             table_join: StateValue::Bool(flags.table_join),
+            table_flatten: StateValue::Bool(flags.table_flatten),
             panes: StateValue::Number(f64::from(flags.panes)),
             floating: StateValue::Bool(flags.floating),
             floats: StateValue::Number(f64::from(flags.floats)),
@@ -610,6 +621,7 @@ impl KeymapState for StoatKeymapState<'_> {
             "table_notice" => Some(&self.table_notice),
             "table_catalog" => Some(&self.table_catalog),
             "table_join" => Some(&self.table_join),
+            "table_flatten" => Some(&self.table_flatten),
             "panes" => Some(&self.panes),
             "floating" => Some(&self.floating),
             "floats" => Some(&self.floats),
@@ -688,11 +700,12 @@ pub fn focused_pane_pinned(ws: &Workspace) -> bool {
 /// A changes view resolves to its focused excerpt, so the editor's chords,
 /// staging keys included, bind there, and a table view to its query's editor
 /// or its cell editor while either holds the focus. An editor resolves to the
-/// query hosted behind its text while the query holds the focus. `None` when
-/// the focused pane shows no editor or its editor is gone.
+/// query hosted behind its text while the query holds the focus, and as a table
+/// view does while a table shows in place of its text. `None` when the focused
+/// pane shows no editor or its editor is gone.
 pub fn resolve_focus(ws: &Workspace) -> Option<(&EditorState, BufferId)> {
     let editor_id = match ws.panes.pane(ws.panes.focus()).view {
-        View::Editor(editor_id) => ws.pane_editor(editor_id),
+        View::Editor(editor_id) => ws.pane_editor(editor_id)?,
         View::DiffChanges(id) => ws.diff_changes_views.get(id)?.focused_excerpt()?.editor_id,
         View::Table(id) => ws.tables.get(id)?.focused_editor()?,
         _ => return None,
@@ -862,6 +875,9 @@ pub(crate) fn focused_view(ws: &Workspace) -> Option<&View> {
 /// view whose query or cell editor holds the focus answers `editor` too. The
 /// `view` predicate still reads the changes view or the table, so its own
 /// block applies.
+///
+/// An editor answers `table` while the rows that show in place of its text have
+/// the keys, so no chord of an editor binds over them.
 pub fn pane_predicate(ws: &Workspace) -> Option<&'static str> {
     let view = focused_view(ws)?;
     if let View::DiffChanges(id) = view
@@ -880,6 +896,11 @@ pub fn pane_predicate(ws: &Workspace) -> Option<&'static str> {
             .is_some()
     {
         return Some("editor");
+    }
+    if let View::Editor(id) = view
+        && ws.pane_editor(*id).is_none()
+    {
+        return Some("table");
     }
     Some(workspace::view_kind(view))
 }

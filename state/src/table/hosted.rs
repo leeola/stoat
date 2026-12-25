@@ -51,7 +51,10 @@ use crate::{
     multi_buffer::ShownRange,
     pane::View,
     structured::{self, LIST_PAGE},
-    table::{self, GridSpot, QueryFacts, Scope, TableId, TableResult, TableState, aliases, scoped},
+    table::{
+        self, GridSpot, QueryFacts, Scope, TableFocus, TableId, TableResult, TableState, aliases,
+        scoped,
+    },
     workspace::Workspace,
 };
 use std::{
@@ -472,6 +475,10 @@ fn clear(table: &mut TableState, editor: &mut EditorState) -> bool {
 /// A run whose last step into the records is a `flatten`, and that ends in no
 /// `set`, leaves the table [`TableState::flattened`] over the whole text.
 ///
+/// That table takes the keys from the text, so it waits while a chord, a
+/// selection, or an insert session on the text holds them, and while a Value
+/// Menu does. Nothing typed for the text then lands on the table's grid.
+///
 /// A query can move on while its run is out. The run's marks then give no test
 /// of the values it found, since they can fail the one that the query reads.
 fn reshape(
@@ -503,8 +510,19 @@ fn reshape(
         return false;
     }
 
-    let cap = LIST_PAGE * table.pages as usize;
     let facts = table.query_facts();
+    let flattened =
+        facts.is_some_and(|facts| facts.scope == Some(Scope::Flatten) && facts.edits.is_none());
+    let text_busy = match table.focus {
+        TableFocus::Query => false,
+        TableFocus::Menu => true,
+        _ => editor.mode != "normal",
+    };
+    if flattened && text_busy {
+        return false;
+    }
+
+    let cap = LIST_PAGE * table.pages as usize;
     let scoped = facts
         .filter(|facts| facts.scope == Some(Scope::At))
         .map(|_| Scoped {
@@ -569,8 +587,6 @@ fn reshape(
     }
     editor.set_value_previews(Vec::new());
 
-    let flattened =
-        facts.is_some_and(|facts| facts.scope == Some(Scope::Flatten) && facts.edits.is_none());
     table.flattened = flattened;
     if flattened {
         // A table that parks keeps the open row and the spot of the grid it last

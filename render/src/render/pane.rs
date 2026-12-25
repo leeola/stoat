@@ -5175,6 +5175,11 @@ fn pane_status_info(
 /// `open` is the `data_view.open.<ext>` setting, which decides how a data
 /// file shows when its buffer holds no choice. `tables` holds the query that
 /// may stand hosted over the editor's text.
+///
+/// Where the rows of that query's `flatten` show in place of the text, the
+/// position and the path are the ones of the value under the table's cursor,
+/// and a table with no rows has neither. The selections of the text do not
+/// count there.
 fn editor_status_info(
     editor_id: EditorId,
     workspace_root: &Path,
@@ -5235,6 +5240,28 @@ fn editor_status_info(
         Some((label.to_owned(), table.item_count(facts.shown)))
     });
 
+    let flatten = hosted.filter(|table| table.flattened && editor.query_head.is_some());
+    let (cursor_pos, path, selections) = match flatten {
+        Some(table) => {
+            let node = table.cursor_node();
+            let at = node
+                .as_ref()
+                .map(|node| node.doc().position(node.span().start));
+            (at, node.map(|node| node.path()), None)
+        },
+        None => (
+            editor_cursor_position(editor),
+            editor
+                .data_path
+                .as_ref()
+                .map(|(_, _, path, _)| path.clone()),
+            Some((
+                editor.selections.primary_index() + 1,
+                editor.selections.all_anchors().len(),
+            )),
+        ),
+    };
+
     PaneStatusInfo {
         filename: Some(filename),
         buffer_id: Some(buffer_id),
@@ -5243,11 +5270,8 @@ fn editor_status_info(
         text_len,
         revision: revision.map(|source| diff::short_sha(&source.sha)),
         dirty,
-        cursor_pos: editor_cursor_position(editor),
-        selections: Some((
-            editor.selections.primary_index() + 1,
-            editor.selections.all_anchors().len(),
-        )),
+        cursor_pos,
+        selections,
         staged_counts,
         mark_kind,
         table: None,
@@ -5266,10 +5290,7 @@ fn editor_status_info(
             .as_ref()
             .filter(|(layer, _)| Some(layer.stamp) == version)
             .map(|(_, note)| note.clone()),
-        path: editor
-            .data_path
-            .as_ref()
-            .map(|(_, _, path, _)| path.clone()),
+        path,
         lines,
     }
 }

@@ -6140,9 +6140,10 @@ impl Stoat {
     /// recorded while painting the current frame, so it is exactly where the
     /// cursor cell would otherwise be drawn. `None` for finder/palette/dock/run
     /// focus and a table's cell editor, where the editor paints its own cursor
-    /// cell and the terminal cursor stays hidden. `None` too while the Commit
-    /// Preview is open, since its box covers the pane and has no input of its
-    /// own. Must be called after a render.
+    /// cell and the terminal cursor stays hidden. A grid paints its cursor cell
+    /// too, also one that shows in place of a Structured Text. `None` too while
+    /// the Commit Preview is open, since its box covers the pane and has no
+    /// input of its own. Must be called after a render.
     ///
     /// For a changes view, returns the cursor cell of the focused excerpt. While
     /// that excerpt is outside the window, returns `None`.
@@ -6163,7 +6164,7 @@ impl Stoat {
         };
         let focused_pane = ws.panes.pane(ws.panes.focus());
         let pane_editor = match focused_pane.view {
-            View::Editor(id) => ws.pane_editor(id),
+            View::Editor(id) => ws.pane_editor(id)?,
             View::DiffChanges(id) => ws.diff_changes_views.get(id)?.focused_excerpt()?.editor_id,
             View::Table(id) => ws.tables.get(id)?.focused_editor()?,
             _ => return None,
@@ -6220,9 +6221,10 @@ impl Stoat {
     /// A topmost open input modal, or else a focused editor, run pane, or
     /// changes view, supplies its editor's [`EditorState::mode`]. A changes
     /// view's editor is its focused excerpt's. A focused commits pane supplies
-    /// its list's mode, a focused data diff or table its own, and a focused
-    /// terminal or agent pane its [`TermSession::mode`]. With no such target
-    /// the mode falls back to [`Self::fallback_mode`].
+    /// its list's mode, a focused data diff or the table of
+    /// [`Workspace::focused_grid`] its own, and a focused terminal or agent
+    /// pane its [`TermSession::mode`]. With no such target the mode falls back
+    /// to [`Self::fallback_mode`].
     pub fn focused_mode(&self) -> &str {
         #[cfg(any(test, feature = "test-support"))]
         self.focused_mode_reads
@@ -6240,7 +6242,7 @@ impl Stoat {
         if let Some(diff) = ws.focused_data_diff() {
             return &diff.mode;
         }
-        if let Some(table) = ws.focused_table() {
+        if let Some(table) = ws.focused_grid() {
             return &table.mode;
         }
         if let Some(term_id) = self.focused_term_id()
@@ -6365,7 +6367,7 @@ impl Stoat {
             diff.mode = mode;
             return;
         }
-        if let Some(table) = self.active_workspace_mut().focused_table_mut() {
+        if let Some(table) = self.active_workspace_mut().focused_grid_mut() {
             table.mode = mode;
             return;
         }
@@ -6573,6 +6575,10 @@ impl Stoat {
     /// view with no excerpt holds its chord on the fallback mode, which ends
     /// the same way.
     ///
+    /// In an editor pane, a query hosted behind the text and a table that shows
+    /// in place of it each hold a chord of their own while they take the keys.
+    /// So the one that [`Workspace::pane_editor`] answers rests.
+    ///
     /// `pane` is that layout's focused split pane, read only when `focus` is
     /// the split layout.
     pub fn rest_pane(
@@ -6596,8 +6602,13 @@ impl Stoat {
                 .map(|tree| tree.pane(pane).view.clone()),
             FocusTarget::Dock(id) => ws.docks.get(id).map(|dock| dock.view.clone()),
         };
+        let grid = match left.as_ref() {
+            Some(View::Table(id)) => Some(*id),
+            Some(View::Editor(id)) => table::flattened_over(ws, *id),
+            _ => None,
+        };
         let editor = match left.as_ref() {
-            Some(View::Editor(id)) => Some(*id),
+            Some(View::Editor(id)) => ws.pane_editor(*id),
             Some(View::Run(id)) => ws.runs.get(*id).map(|run| run.input.editor_id),
             Some(View::Commits(id)) => {
                 if let Some(list) = ws.commit_lists.get_mut(*id)
@@ -6607,16 +6618,7 @@ impl Stoat {
                 }
                 None
             },
-            Some(View::Table(id)) => {
-                let editor = ws.tables.get(*id).and_then(TableState::focused_editor);
-                if editor.is_none()
-                    && let Some(table) = ws.tables.get_mut(*id)
-                    && table.mode != "normal"
-                {
-                    table.mode = "normal".into();
-                }
-                editor
-            },
+            Some(View::Table(id)) => ws.tables.get(*id).and_then(TableState::focused_editor),
             Some(View::DataDiff(id)) => {
                 if let Some(diff) = ws.data_diffs.get_mut(*id)
                     && diff.mode != "normal"
@@ -6646,6 +6648,12 @@ impl Stoat {
             },
             Some(View::Label(_) | View::Image { .. } | View::Database { .. }) | None => None,
         };
+        if editor.is_none()
+            && let Some(table) = grid.and_then(|id| ws.tables.get_mut(id))
+            && table.mode != "normal"
+        {
+            table.mode = "normal".into();
+        }
         if let Some(editor) = editor.and_then(|id| ws.editors.get_mut(id))
             && !editor.pinned
             && !PRIMARY_MODES.contains(&editor.mode.as_str())
@@ -8343,7 +8351,7 @@ pub fn focused_editor_mut(stoat: &mut Stoat) -> Option<&mut EditorState> {
     };
     match view {
         View::Editor(id) => {
-            let editor_id = ws.pane_editor(id);
+            let editor_id = ws.pane_editor(id)?;
             ws.editors.get_mut(editor_id)
         },
         View::DiffChanges(id) => {
@@ -8365,9 +8373,10 @@ pub fn focused_editor_mut(stoat: &mut Stoat) -> Option<&mut EditorState> {
 /// while the query holds the focus. A changes view answers its focused
 /// excerpt's editor, folded or not, so an edit there changes the excerpt's
 /// file. A table view answers its query's editor or its cell editor while
-/// either holds the focus. A run pane's input editor and a dock take no editing
-/// key from the handlers that read this, so they answer `None`, as every other
-/// view does.
+/// either holds the focus, and so does an editor pane while a table shows in
+/// place of its text. A run pane's input editor and a dock take no editing key
+/// from the handlers that read this, so they answer `None`, as every other view
+/// does.
 ///
 /// See also:
 /// - [`focused_editor_mut`] for the editor that motions move, which also answers for a paused
@@ -8375,7 +8384,7 @@ pub fn focused_editor_mut(stoat: &mut Stoat) -> Option<&mut EditorState> {
 pub fn pane_editor_ids(ws: &Workspace) -> Option<(EditorId, BufferId)> {
     match ws.panes.pane(ws.panes.focus()).view {
         View::Editor(id) => {
-            let id = ws.pane_editor(id);
+            let id = ws.pane_editor(id)?;
             Some((id, ws.editors.get(id)?.buffer_id))
         },
         View::DiffChanges(id) => {

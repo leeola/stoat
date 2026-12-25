@@ -1058,6 +1058,48 @@ impl Workspace {
         self.tables.get_mut(id)
     }
 
+    /// The table whose grid the focused split pane shows, a table view's or the
+    /// one a `flatten` draws in place of a hosted query's text.
+    ///
+    /// It answers the same table whichever of its parts holds the focus.
+    ///
+    /// See also:
+    /// - [`Self::focused_table_id`] for a table view alone.
+    /// - [`table::query_table_id`] for the table hosted behind a text that shows.
+    pub fn focused_grid_id(&self) -> Option<TableId> {
+        let FocusTarget::SplitPane = self.focus else {
+            return None;
+        };
+        match self.panes.pane(self.panes.focus()).view {
+            View::Table(id) => Some(id),
+            View::Editor(id) => table::flattened_over(self, id),
+            _ => None,
+        }
+    }
+
+    /// The state of the table [`Self::focused_grid_id`] answers.
+    pub fn focused_grid(&self) -> Option<&TableState> {
+        self.tables.get(self.focused_grid_id()?)
+    }
+
+    /// The state of the table [`Self::focused_grid_id`] answers, to change.
+    pub fn focused_grid_mut(&mut self) -> Option<&mut TableState> {
+        let id = self.focused_grid_id()?;
+        self.tables.get_mut(id)
+    }
+
+    /// The table that shows in place of the focused split pane's text, as the
+    /// rows of a hosted query's `flatten` do.
+    ///
+    /// A table view answers `None`, since it is a view of its own rather than a
+    /// file's text.
+    pub fn focused_flatten(&self) -> Option<&TableState> {
+        match self.focused_table_id() {
+            Some(_) => None,
+            None => self.focused_grid(),
+        }
+    }
+
     /// The data diff the focused split pane shows, or `None` when focus sits
     /// on a dock or the focused pane shows something else.
     pub fn focused_data_diff_id(&self) -> Option<DataDiffId> {
@@ -1081,16 +1123,24 @@ impl Workspace {
         self.data_diffs.get_mut(id)
     }
 
-    /// The editor that takes the keys of a pane that shows `editor`.
+    /// The editor that takes the keys of a pane that shows `editor`, or `None`
+    /// where a grid takes them.
     ///
     /// The query [`table::hosted`] behind a Structured Text editor takes them
     /// while it holds the focus, and the text keeps its own cursor and mode
     /// under it. Any other editor takes its own keys.
-    pub fn pane_editor(&self, editor: EditorId) -> EditorId {
-        table::hosted(self, editor)
+    ///
+    /// A table that a `flatten` draws in place of the text takes them as a
+    /// table view does, so no key moves or edits a text that does not show.
+    pub fn pane_editor(&self, editor: EditorId) -> Option<EditorId> {
+        if let Some(id) = table::flattened_over(self, editor) {
+            return self.tables.get(id)?.focused_editor();
+        }
+        let query = table::hosted(self, editor)
             .and_then(|id| self.tables.get(id))
             .filter(|table| table.focus == TableFocus::Query)
-            .map_or(editor, |table| table.query_editor)
+            .map(|table| table.query_editor);
+        Some(query.unwrap_or(editor))
     }
 
     /// The changes view the focused split pane shows, or `None` when focus sits
@@ -1437,7 +1487,8 @@ impl Workspace {
     /// focused excerpt, so an empty stack has none, and a table view through its
     /// query or its cell editor while either holds the focus. An editor counts
     /// through the query hosted behind its text while the query holds the
-    /// focus, as [`Self::pane_editor`] answers. A modal or a paused rebase
+    /// focus, and as a table view does while a table shows in place of its
+    /// text, as [`Self::pane_editor`] answers. A modal or a paused rebase
     /// takes input ahead of the pane but is not part of it, so
     /// [`crate::app::Stoat::focused_editor_ids`] checks those first.
     pub fn focused_editor(&self) -> Option<(EditorId, BufferId)> {
@@ -1447,7 +1498,7 @@ impl Workspace {
         };
         match view {
             View::Editor(id) => {
-                let editor = self.pane_editor(*id);
+                let editor = self.pane_editor(*id)?;
                 Some((editor, self.editors.get(editor)?.buffer_id))
             },
             View::Run(id) => {
@@ -1469,14 +1520,15 @@ impl Workspace {
     /// The buffer of the file the focused pane or dock shows.
     ///
     /// A table view answers its source's buffer whichever of its parts holds
-    /// the focus, and a database's table, which no buffer backs, answers
-    /// `None`. A data diff answers the buffer of the file it diffs. Any other
-    /// view answers the buffer of [`Self::focused_editor`].
+    /// the focus, as does a table that shows in place of a file's text, and a
+    /// database's table, which no buffer backs, answers `None`. A data diff
+    /// answers the buffer of the file it diffs. Any other view answers the
+    /// buffer of [`Self::focused_editor`].
     pub fn focused_buffer(&self) -> Option<BufferId> {
         if let Some(diff) = self.focused_data_diff() {
             return Some(diff.buffer);
         }
-        match self.focused_table() {
+        match self.focused_grid() {
             Some(table) => table.source.buffer(),
             None => self.focused_editor().map(|(_, buffer)| buffer),
         }

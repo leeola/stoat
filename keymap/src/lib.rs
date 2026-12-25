@@ -5235,6 +5235,73 @@ mod tests {
         );
     }
 
+    /// The rows of a hosted `flatten` in place of a file's text take each key that
+    /// moves a table view's cursor and the two that go to its query, and `u` and
+    /// `U` step the file. With the text in view, and while the query has the keys,
+    /// the same keys act on a text.
+    #[test]
+    fn the_flatten_table_takes_the_grid_keys() {
+        let keymap = Keymap::compile(&parse_config(DEFAULT_KEYMAP));
+        let over = |view: &str, focus: &str, flatten| {
+            TestState::new()
+                .set("mode", StateValue::String("normal".into()))
+                .set("view", StateValue::String(view.into()))
+                .set("table_focus", StateValue::String(focus.into()))
+                .set("table_flatten", StateValue::Bool(flatten))
+        };
+        let names = |state: &TestState, code, modifiers| {
+            action_names(keymap.lookup(state, &key_event(code, modifiers)))
+        };
+
+        let flatten = over("file", "grid", true);
+        let table = over("table", "grid", false);
+        let plain = [
+            KeyCode::Char('j'),
+            KeyCode::Down,
+            KeyCode::Char('k'),
+            KeyCode::Up,
+            KeyCode::Char('h'),
+            KeyCode::Left,
+            KeyCode::Char('l'),
+            KeyCode::Right,
+            KeyCode::Char('g'),
+            KeyCode::Char('G'),
+            KeyCode::PageDown,
+            KeyCode::PageUp,
+            KeyCode::Home,
+            KeyCode::End,
+            KeyCode::Char('i'),
+            KeyCode::Tab,
+        ]
+        .map(|code| (code, KeyModifiers::NONE));
+        let paged = ['f', 'b'].map(|key| (KeyCode::Char(key), KeyModifiers::CONTROL));
+        for (code, modifiers) in plain.into_iter().chain(paged) {
+            assert_eq!(
+                names(&flatten, code, modifiers),
+                names(&table, code, modifiers),
+                "{code:?} should act as over a table view",
+            );
+        }
+
+        let read = |state| {
+            ['j', 'i', 'u', 'U'].map(|key| names(state, KeyCode::Char(key), KeyModifiers::NONE))
+        };
+        let insert = vec!["EnterInsertMode".to_string(), "SetMode".to_string()];
+        let text = [only("MoveDown"), Some(insert), only("Undo"), only("Redo")];
+        assert_eq!(
+            [
+                read(&flatten),
+                read(&over("file", "grid", false)),
+                read(&over("file", "query", true)),
+            ],
+            [
+                ["TableDown", "TableEditQuery", "Undo", "Redo"].map(only),
+                text.clone(),
+                text,
+            ],
+        );
+    }
+
     /// The drop confirm opens over the catalog panel, whose block the modal
     /// guard then sets aside. The confirm's block takes `Enter` and `Escape`,
     /// and the panel's `j` binds nothing under it.

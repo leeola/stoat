@@ -26,7 +26,7 @@ use stoat::{
     table::{self, TABLE_RUN_DEBOUNCE},
     test_fixture::{
         apply_minimap, drain_apc, minimap_declarations, mouse_event,
-        table::{SALES_HEAD, SALES_WORK, SETTINGS_HEAD, SETTINGS_WORK},
+        table::{ITEMS_JSON, SALES_HEAD, SALES_WORK, SETTINGS_HEAD, SETTINGS_WORK},
     },
     test_harness::{TestHarness, editor},
     theme::{Theme, TypeRole, scope},
@@ -3022,6 +3022,41 @@ fn a_hosted_query_waits_under_the_structured_diff() {
     assert_eq!(
         (opened, h.stoat.current_view(), text),
         (Some("data_diff"), Some("file"), Some(query.to_string())),
+    );
+}
+
+/// The table that a hosted `flatten` shows in place of a structured file's text
+/// waits under the Structured Diff in normal mode, and takes the keys in it when
+/// `q` closes the diff.
+#[test]
+fn a_flatten_table_waits_and_comes_back_in_normal_mode() {
+    let work = ITEMS_JSON.replace("40.0", "42.0");
+    let file = ("data/orders.json", ITEMS_JSON, work.as_str());
+    let mut h = grid_in(TestHarness::with_size(160, 40), file);
+    h.type_keys("space T q i");
+    h.type_text("flatten items");
+    h.type_keys("Escape Tab");
+    h.advance_clock(TABLE_RUN_DEBOUNCE);
+    h.settle();
+    h.snapshot();
+    let table = h
+        .stoat
+        .active_workspace()
+        .focused_grid_id()
+        .expect("the rows of the flatten");
+    toggle(&mut h);
+    let waiting = h.stoat.active_workspace().tables[table].mode.clone();
+    let opened = h.stoat.current_view();
+    h.type_keys("q");
+    h.settle();
+
+    assert_eq!(
+        (
+            (opened, waiting.as_str()),
+            h.stoat.active_workspace().focused_grid_id(),
+            h.stoat.focused_mode(),
+        ),
+        ((Some("data_diff"), "normal"), Some(table), "normal"),
     );
 }
 

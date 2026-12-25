@@ -3,14 +3,18 @@
 
 use crate::table::{
     after_keys, buffer_text, click, drawn_at, focused_table, hold_a_run, hosted_over, hosted_table,
-    left_as, put_cursor, rerun, reshaped_over, shows_ranges, text_rows, turn_and_rest, write_query,
+    left_as, on_disk, predicate, rerun, reshaped_over, shows_ranges, text_rows, turn_and_rest,
+    write_query,
 };
 use crossterm::event::MouseEventKind;
 use std::path::PathBuf;
 use stoat::{
-    EventLoop,
+    EventLoop, action_handlers,
     app::{self, UpdateEffect},
+    buffer::BufferId,
     editor_state::EditorId,
+    keymap::StateValue,
+    session_report,
     table::{self, GridSpot, TABLE_RUN_DEBOUNCE, TableFocus},
     test_fixture::{
         mouse_event,
@@ -18,6 +22,7 @@ use stoat::{
     },
     test_harness::TestHarness,
 };
+use stoat_action::{SaveBuffer, SplitRight, ValueMenuOpen};
 use stoat_config::MinimapMode;
 use stoat_kit::chip::ChipKind;
 use tokio::sync::mpsc;
@@ -272,15 +277,14 @@ fn a_seek_lands_on_a_cell_of_the_flatten_table() {
 }
 
 /// The tree that a cycle of the views opens over the table holds the rows of the
-/// query's last run, and lands its cursor on the value under the text's.
+/// query's last run, and lands its cursor on the value of the table's cell.
 #[test]
 fn the_tree_after_a_flatten_holds_its_last_run() {
     let (mut h, editor, _) = reshaped_over(ITEMS_JSON, "flatten items");
     write_query(&h, editor, "flatten items\nfilter items.sku == \"lamp\"");
     rerun(&mut h);
-    h.type_keys("Tab");
-    put_cursor(&mut h, ITEMS_JSON.find("10243").expect("the third order"));
-    h.type_keys("space T c");
+    h.snapshot();
+    h.type_keys("Tab G space T c");
     h.settle();
 
     let table = focused_table(&h);
@@ -398,4 +402,301 @@ fn a_press_on_the_head_over_a_flatten_finds_its_chips() {
 
     let query = hosted_table(&h, editor).query_buffer;
     assert_eq!(buffer_text(&h, query), "flatten items");
+}
+
+/// [`reshaped_over`] of `file` under `query`, painted, with the keys on the
+/// table that the `flatten` of `query` shows.
+fn on_the_table(file: &str, query: &str) -> (TestHarness, EditorId, BufferId) {
+    let (mut h, editor, buffer) = reshaped_over(file, query);
+    h.snapshot();
+    h.type_keys("Tab");
+    (h, editor, buffer)
+}
+
+/// [`on_the_table`] of [`ITEMS_JSON`] once a `set` after its `flatten` has
+/// written 9 as each `qty` and the table shows again.
+fn written_through_the_table() -> (TestHarness, EditorId, BufferId) {
+    let query = "flatten items\nset many:true {items.qty = 9}";
+    let (mut h, editor, buffer) = reshaped_over(ITEMS_JSON, query);
+    h.type_keys("Enter");
+    rerun(&mut h);
+    h.snapshot();
+    (h, editor, buffer)
+}
+
+/// The grid keys move the cursor of the table from cell to cell, and leave the
+/// cursor of the text behind it where it was.
+#[test]
+fn the_grid_keys_move_over_the_flatten_table() {
+    let (mut h, editor, _) = on_the_table(ITEMS_JSON, FLAT);
+    let cursors = ["j l l", "G", "Home", "g", "PageDown", "PageUp"].map(|keys| {
+        h.type_keys(keys);
+        hosted_table(&h, editor).cursor
+    });
+
+    assert_eq!(
+        (cursors, h.stoat.newest_cursor_offset(editor)),
+        ([(1, 2), (4, 2), (4, 0), (0, 0), (4, 0), (0, 0)], Some(0)),
+    );
+}
+
+/// The keys that move over a text or edit one find none over the table, though
+/// its pane stays the file's.
+#[test]
+fn no_key_edits_the_text_under_the_flatten_table() {
+    let (mut h, editor, buffer) = on_the_table(ITEMS_JSON, FLAT);
+    let at = h.stoat.newest_cursor_offset(editor);
+    h.type_keys("w x d o Escape j");
+    let after = h.stoat.newest_cursor_offset(editor);
+
+    let ws = h.stoat.active_workspace();
+    let uid = ws.uid;
+    assert_eq!(
+        (
+            buffer_text(&h, buffer),
+            after,
+            ws.focused_editor(),
+            hosted_table(&h, editor).cursor,
+            session_report::session_info(&h.stoat, uid)["focus"].as_str(),
+        ),
+        (
+            ITEMS_JSON.to_string(),
+            at,
+            None,
+            (1, 0),
+            Some("/test/orders.json"),
+        ),
+    );
+}
+
+/// A key that opens a line in a text leaves the table in insert mode with no
+/// text to complete.
+#[test]
+fn insert_mode_over_the_flatten_table_completes_nothing() {
+    let (mut h, _, _) = on_the_table(ITEMS_JSON, FLAT);
+    h.type_keys("o");
+
+    assert_eq!(
+        (h.stoat.focused_mode(), h.stoat.last_completion_signature),
+        ("insert", None),
+    );
+}
+
+/// `Tab` gives the keys of the table to its query and back, as the query's chord
+/// does, and `i` opens the query to type in. The table takes them back in normal
+/// mode, and as no editor.
+#[test]
+fn tab_moves_between_the_flatten_table_and_its_query() {
+    let (mut h, editor, _) = on_the_table(ITEMS_JSON, FLAT);
+    let predicates = ["table_flatten", "tabular", "pane"].map(|field| predicate(&h, field));
+    let focus = ["Tab", "Tab", "space T q", "Tab", "i"].map(|keys| {
+        h.type_keys(keys);
+        let focus = hosted_table(&h, editor).focus;
+        (focus, h.stoat.focused_mode().to_string())
+    });
+
+    assert_eq!(
+        (predicates, focus),
+        (
+            [
+                Some(StateValue::Bool(true)),
+                Some(StateValue::Bool(false)),
+                Some(StateValue::String("table".into())),
+            ],
+            [
+                (TableFocus::Query, "normal"),
+                (TableFocus::Grid, "normal"),
+                (TableFocus::Query, "normal"),
+                (TableFocus::Grid, "normal"),
+                (TableFocus::Query, "insert"),
+            ]
+            .map(|(focus, mode)| (focus, mode.to_string())),
+        ),
+    );
+}
+
+#[test]
+fn a_chord_opens_over_the_flatten_table() {
+    let (mut h, _, _) = on_the_table(ITEMS_JSON, FLAT);
+    let modes = ["space", "T", "Escape"].map(|key| {
+        h.type_keys(key);
+        h.stoat.focused_mode().to_string()
+    });
+
+    assert_eq!(modes, ["space", "space_data", "normal"]);
+}
+
+/// A chord that takes the focus to another pane ends in the pane it leaves, over
+/// the table and over its query alike.
+#[test]
+fn leaving_the_flatten_table_from_a_chord_rests_its_mode() {
+    let modes = ["", "Tab"].map(|keys| {
+        let (mut h, editor, _) = on_the_table(ITEMS_JSON, FLAT);
+        action_handlers::dispatch(&mut h.stoat, &SplitRight);
+        h.type_keys("space a h");
+        h.snapshot();
+        h.type_keys(&format!("{keys} space a l"));
+
+        let table = hosted_table(&h, editor);
+        let query = &h.stoat.active_workspace().editors[table.query_editor];
+        (table.focus, table.mode.clone(), query.mode.clone())
+    });
+
+    assert_eq!(
+        modes,
+        [TableFocus::Grid, TableFocus::Query].map(|focus| (
+            focus,
+            "normal".to_string(),
+            "normal".to_string()
+        )),
+    );
+}
+
+/// A pane with no room for the head of the query draws the text, which has the
+/// keys there.
+#[test]
+fn a_pane_with_no_room_for_the_table_gives_the_text_its_keys() {
+    let (mut h, editor, _) = on_the_table(ITEMS_JSON, FLAT);
+    h.resize(160, 4);
+    h.snapshot();
+    h.type_keys("j");
+
+    let line = ITEMS_JSON.find("{ \"order_id\"").map(|at| at - 2);
+    assert_eq!(
+        (
+            predicate(&h, "table_flatten"),
+            hosted_table(&h, editor).cursor,
+            h.stoat.newest_cursor_offset(editor),
+        ),
+        (Some(StateValue::Bool(false)), (0, 0), line),
+    );
+}
+
+/// A run that lands while the text is in a chord, a selection, an insert session,
+/// or a Value Menu leaves the text in view until its keys rest, so none of them
+/// lands on the table.
+#[test]
+fn a_flatten_waits_until_the_keys_of_the_text_rest() {
+    let read = |h: &mut TestHarness, editor| {
+        h.settle();
+        h.snapshot();
+        let table = hosted_table(h, editor);
+        let mode = h.stoat.focused_mode().to_string();
+        (table.flattened, table.focus, mode)
+    };
+    for (keys, focus, mode) in [
+        ("space", TableFocus::Grid, "space"),
+        ("v", TableFocus::Grid, "select"),
+        ("i", TableFocus::Grid, "insert"),
+        ("space v", TableFocus::Menu, "normal"),
+    ] {
+        let (mut h, editor, _) = reshaped_over(ITEMS_JSON, "sort {order_id}");
+        h.type_keys("Tab j 1 6 l");
+        hold_a_run(&mut h, editor, FLAT);
+        h.type_keys(keys);
+        h.run_held_blocking();
+        let waiting = read(&mut h, editor);
+        h.type_keys("Escape");
+
+        assert_eq!(
+            [waiting, read(&mut h, editor)],
+            [
+                (false, focus, mode.to_string()),
+                (true, TableFocus::Grid, "normal".to_string()),
+            ],
+            "{keys:?} should hold the table back until Escape",
+        );
+    }
+}
+
+/// `u` over the table takes back an edit of the file, which its query's own
+/// history does not hold, and `U` writes it again.
+#[test]
+fn u_takes_back_an_edit_of_the_file() {
+    let (mut h, editor, buffer) = written_through_the_table();
+    let written = buffer_text(&h, buffer);
+    let flattened = hosted_table(&h, editor).flattened;
+    let steps = ["u", "U"].map(|key| {
+        h.type_keys(key);
+        buffer_text(&h, buffer)
+    });
+
+    let nines = ITEMS_JSON
+        .replace("\"qty\": 1", "\"qty\": 9")
+        .replace("\"qty\": 2", "\"qty\": 9");
+    assert_eq!(
+        (flattened, written, steps),
+        (true, nines.clone(), [ITEMS_JSON.to_string(), nines]),
+    );
+}
+
+#[test]
+fn a_save_over_the_flatten_table_writes_the_file() {
+    let (mut h, _, buffer) = written_through_the_table();
+    let before = on_disk(&h, buffer);
+    action_handlers::dispatch(&mut h.stoat, &SaveBuffer);
+    h.settle();
+
+    assert_eq!(
+        (before, on_disk(&h, buffer)),
+        (ITEMS_JSON.to_string(), buffer_text(&h, buffer)),
+    );
+}
+
+/// The keys of the data chord read the cell of the table. `y` copies the path of
+/// its value, `a` fixes the line of that value alone, `A` fixes the file, and `s`
+/// sorts the object around the value.
+#[test]
+fn the_data_chord_reads_the_cell_of_the_flatten_table() {
+    let file = "[\n  {\"id\": 1, \"items\": [{\"b\": 2, \"a\": 1},]},\n  \
+                {\"id\": 2, \"items\": [{\"b\": 4, \"a\": 3},]}\n]";
+    let acted = ["y", "a", "A", "s"].map(|key| {
+        let (mut h, _, buffer) = on_the_table(file, "flatten items");
+        h.type_keys(&format!("j l space T {key}"));
+        (buffer_text(&h, buffer), h.stoat.pending_message.clone())
+    });
+    let told = |text: &str, status: &str| (text.to_string(), Some(status.to_string()));
+
+    assert_eq!(
+        acted,
+        [
+            told(file, "copied $[1].items[0].b"),
+            told(&file.replace("3},]", "3}]"), "fixed 1"),
+            told(&file.replace("},]", "}]"), "fixed 2"),
+            told(
+                &file.replace("\"b\": 4, \"a\": 3", "\"a\": 3, \"b\": 4"),
+                "sorted $[1].items[0] \u{b7} 1 line moved",
+            ),
+        ],
+    );
+}
+
+/// The text that a switch of the presentation shows in place of the table has its
+/// cursor on the value of the table's cell.
+#[test]
+fn the_text_after_the_flatten_table_starts_on_its_cell() {
+    let (mut h, editor, _) = on_the_table(ITEMS_JSON, FLAT);
+    h.type_keys("G l space T t");
+    h.settle();
+
+    assert_eq!(
+        (h.stoat.newest_cursor_offset(editor), h.stoat.focused_mode()),
+        (ITEMS_JSON.find("\"silver\""), "normal"),
+    );
+}
+
+/// The Value Menu opens under a value of the text, which does not show behind the
+/// table.
+#[test]
+fn the_value_menu_refuses_the_flatten_table() {
+    let (mut h, editor, _) = on_the_table(ITEMS_JSON, FLAT);
+    action_handlers::dispatch(&mut h.stoat, &ValueMenuOpen);
+
+    assert_eq!(
+        (
+            hosted_table(&h, editor).focus,
+            h.stoat.pending_message.as_deref()
+        ),
+        (TableFocus::Grid, Some("value menu reads the file's text")),
+    );
 }

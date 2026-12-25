@@ -965,8 +965,10 @@ on init {
 #   table_focus    the part of the focused table view that takes the keys,
 #                  grid, query, menu, cell, or catalog, absent with no table
 #                  focused. Over a structured text pane that hosts a query it
-#                  reads grid, query, or menu, grid while the text has the
-#                  keys
+#                  reads grid, query, or menu, grid while the text or the
+#                  rows of a flatten have the keys
+#   table_flatten  the rows of a hosted query's flatten show as a table in
+#                  place of the focused pane's text, so the text takes no key
 #   table_layout   the focused table view's layout, grid or tree, absent with
 #                  no table focused
 #   table_catalog  the focused table view draws its catalog panel
@@ -1989,6 +1991,31 @@ on key {
         Tab -> TableFocusGrid() "text";
         Enter -> ApplyQueryWrites() "apply";
     }
+    # The rows of a hosted flatten show in place of the text and take its keys
+    # while the query does not have them. An undo steps the file the rows were
+    # read from, since the query has an undo of its own.
+    view == file && table_flatten && table_focus == grid && mode == normal && !modal {
+        i -> TableEditQuery() "edit query";
+        Tab -> TableFocusQuery() "query";
+        j -> TableDown() "row";
+        Down -> TableDown() "row";
+        k -> TableUp() "row";
+        Up -> TableUp() "row";
+        h -> TableLeft() "column";
+        Left -> TableLeft() "column";
+        l -> TableRight() "column";
+        Right -> TableRight() "column";
+        g -> TableFirstRow();
+        G -> TableLastRow();
+        Ctrl-f -> TablePageDown();
+        PageDown -> TablePageDown();
+        Ctrl-b -> TablePageUp();
+        PageUp -> TablePageUp();
+        Home -> TableFirstColumn();
+        End -> TableLastColumn();
+        u -> Undo() "undo";
+        U -> Redo() "redo";
+    }
     # The Value Menu that space v opens on a structured text pane's value. Each
     # row's letter carries it out, and since k is one of them, the arrow keys
     # move the selection.
@@ -2470,7 +2497,7 @@ on key {
             Alt-c -> [ToggleLineComments(), SetMode(normal)] "line comment";
         }
 
-        tabular || view == table || view == data_diff {
+        tabular || table_flatten || view == table || view == data_diff {
             T -> SetMode(space_data);
         }
 

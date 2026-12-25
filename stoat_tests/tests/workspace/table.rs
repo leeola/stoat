@@ -222,7 +222,7 @@ fn query_text(h: &TestHarness) -> String {
 }
 
 /// The value of the keymap predicate `field`.
-fn predicate(h: &TestHarness, field: &str) -> Option<StateValue> {
+pub(crate) fn predicate(h: &TestHarness, field: &str) -> Option<StateValue> {
     StoatKeymapState::from_stoat(&h.stoat).get(field).cloned()
 }
 
@@ -9162,7 +9162,7 @@ fn one_undo_restores_the_cell() {
 }
 
 /// The file of buffer `buffer` of `h`'s active workspace, as the disk holds it.
-fn on_disk(h: &TestHarness, buffer: BufferId) -> String {
+pub(crate) fn on_disk(h: &TestHarness, buffer: BufferId) -> String {
     let buffers = &h.stoat.active_workspace().buffers;
     let path = buffers.path_for(buffer).expect("a file's buffer");
     let mut bytes = Vec::new();

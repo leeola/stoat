@@ -18,7 +18,7 @@ use crate::{
     jumplist,
     jumplist::JumpEntry,
     multi_buffer::MultiBufferSnapshot,
-    pane::FocusTarget,
+    pane::{FocusTarget, View},
     pending_chord::{FindKind, LastMotion, NodeBound, ParaDir, SiblingDir},
     selection::{
         ResolvedRead, SpanLanding, anchor_selection, forward_block_cursor, land_block_cursor,
@@ -2115,8 +2115,9 @@ where
     F: Fn(&mut crate::buffer::TextBuffer) -> Option<Arc<[Selection<Anchor>]>>,
 {
     let ws = stoat.active_workspace_mut();
-    let Some((editor_id, buffer_id)) =
-        crate::diff_changes::history_target(ws).or_else(|| pane_editor_ids(ws))
+    let Some((editor_id, buffer_id)) = crate::diff_changes::history_target(ws)
+        .or_else(|| pane_editor_ids(ws))
+        .or_else(|| flattened_text(ws))
     else {
         return UpdateEffect::None;
     };
@@ -2156,6 +2157,18 @@ where
     let new_buf = new_display.buffer_snapshot();
     editor.selections.transform(new_buf, |sel| sel.clone());
     UpdateEffect::Redraw
+}
+
+/// The editor and the buffer of the text that the focused pane's `flatten`
+/// shows a table in place of.
+///
+/// The table's cells are values of that text, so a history key over the table
+/// steps the file, while an edit of the query keeps a history of its own.
+fn flattened_text(ws: &Workspace) -> Option<(EditorId, crate::buffer::BufferId)> {
+    let Some(View::Editor(editor)) = ws.focused_flatten()?.covered else {
+        return None;
+    };
+    Some((editor, ws.editors.get(editor)?.buffer_id))
 }
 
 /// One row a comment toggle can act on, classified before the set decides

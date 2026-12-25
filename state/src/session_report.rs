@@ -30,8 +30,8 @@ pub fn session_info(stoat: &Stoat, uid: WorkspaceUid) -> Value {
     };
 
     let focus = ws
-        .focused_editor()
-        .and_then(|(_, buffer)| ws.buffers.path_for(buffer));
+        .focused_buffer()
+        .and_then(|buffer| ws.buffers.path_for(buffer));
     let last_active_ms = ws
         .last_active
         .duration_since(UNIX_EPOCH)

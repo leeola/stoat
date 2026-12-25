@@ -6096,7 +6096,7 @@ fn paint_cursor(
 /// A run sends its rows in batches, and the cursor stays past the rows a
 /// shorter result has sent until the run ends, so a row past the result's
 /// shows on no line.
-fn shown_row(state: &TableState, row: usize, body_rows: u16) -> Option<u16> {
+pub(crate) fn shown_row(state: &TableState, row: usize, body_rows: u16) -> Option<u16> {
     state
         .line_of(row)
         .checked_sub(state.scroll.0)

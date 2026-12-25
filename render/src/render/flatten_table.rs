@@ -10,7 +10,7 @@
 
 use crate::render::{
     self, FrameCtx, TypeScale, paint,
-    pixel_rows::{self, PixelBar, Placer},
+    pixel_rows::{self, PixelBar, Placer, RowMetrics},
     query_head, table_view,
 };
 use ratatui::{
@@ -26,7 +26,7 @@ use stoat_state::{
         source::Row,
         value::Kind,
     },
-    table::{self, MAX_WIDTH, TableBox, TableState, WIDTH_SAMPLE},
+    table::{self, MAX_WIDTH, TableBox, TableFocus, TableState, WIDTH_SAMPLE},
     theme::{Theme, TypeRole, scope},
 };
 use stoat_widgets::ApcScene;
@@ -83,6 +83,10 @@ const FOOTER_CELLS: u16 = 2;
 /// the file is `editable`. A body too short for a row and the footer shows rows
 /// alone, and a table without a row has no footer.
 ///
+/// While the pane is `focused` and the query does not have the keys, the cursor
+/// fills its row in `ui.table.row.cursor`'s background and its cell in
+/// `ui.table.column.cursor`'s.
+///
 /// The paint writes the rows and the whole columns that show back as
 /// [`TableState::viewport`], and scrolls both to keep the cursor's cell in view.
 pub(crate) fn paint(
@@ -96,7 +100,7 @@ pub(crate) fn paint(
 ) {
     match table.pixel_box {
         Some(look) => paint_px(table, focused, editable, &look, frame, buf, scene),
-        None => paint_cells(table, editable, under, frame.theme, buf),
+        None => paint_cells(table, focused, editable, under, frame.theme, buf),
     }
 }
 
@@ -110,6 +114,13 @@ struct Col {
     left: u32,
     /// Whether its values are fields of the items that a `flatten` took.
     item: bool,
+}
+
+impl Col {
+    /// The left and the right of the column, its pads included.
+    fn span(&self, ruler: &Ruler) -> Range<u32> {
+        self.left..self.left + ruler.width(self.chars)
+    }
 }
 
 /// What a form of the table lays its columns out by, in physical px from the
@@ -195,6 +206,15 @@ fn paint_px(
         style.fg(Color::Rgb(r, g, b))
     };
     let mut placer = Placer::default();
+    for fill in cursor_fills(table, focused, &cols, &ruler) {
+        let Some(rgb) = paint::style_rgb(theme.get(fill.scope).bg) else {
+            continue;
+        };
+        let y = body + u32::from(fill.row) * m.px(ROW_PX);
+        let bar = across(m, &fill.span, y, ROW_PX, faded(rgb));
+        pixel_rows::bar(&mut placer, m, area, &bar, buf, scene);
+    }
+
     for (line, texts) in lines(table, &cols).enumerate() {
         let y = match u32::try_from(line).unwrap_or(u32::MAX).checked_sub(1) {
             None => header + m.px((HEADER_PX - LINE_PX) / 2),
@@ -227,21 +247,26 @@ fn paint_px(
     }
 
     let ink = paint::style_rgb(theme.get(scope::UI_TABLE_FLATTEN_RULE).fg);
-    if let (Some(first), Some(last), Some(rgb)) = (cols.first(), cols.last(), ink) {
-        let x = m.px_cols(first.left);
-        let end = m.px_cols(last.left + ruler.width(last.chars));
-        let bar = PixelBar {
-            x: i16::try_from(x).unwrap_or(i16::MAX),
-            y: rule,
-            width: end - x,
-            height: m.rows16(RULE_PX),
-            color: faded(rgb),
-            radius: 0,
-            corners: 0,
-        };
+    if let (Some(span), Some(rgb)) = (drawn(&cols, &ruler), ink) {
+        let bar = across(m, &span, rule, RULE_PX, faded(rgb));
         pixel_rows::bar(&mut placer, m, area, &bar, buf, scene);
     }
     placer.end(scene);
+}
+
+/// A bar over `span`, in physical px from the left of the pane's area, whose top
+/// lies on physical px row `y` and which is `height` board px tall.
+fn across(m: &RowMetrics, span: &Range<u32>, y: u32, height: u16, color: [u8; 3]) -> PixelBar {
+    let x = m.px_cols(span.start);
+    PixelBar {
+        x: i16::try_from(x).unwrap_or(i16::MAX),
+        y,
+        width: m.px_cols(span.end).saturating_sub(x),
+        height: m.rows16(height),
+        color,
+        radius: 0,
+        corners: 0,
+    }
 }
 
 /// Write `table` into the cells of `under`, the rows under the head, its header
@@ -252,6 +277,7 @@ fn paint_px(
 /// No rule parts the header from the rows, since it would take a row of cells.
 fn paint_cells(
     table: &mut TableState,
+    focused: bool,
     editable: bool,
     under: Rect,
     theme: &Theme,
@@ -266,6 +292,13 @@ fn paint_cells(
     let cols = place(table, &ruler);
     let room = u32::from(under.height.saturating_sub(1));
     let footer = fit(table, editable, room, 1, 1);
+
+    for fill in cursor_fills(table, focused, &cols, &ruler) {
+        let x = |at: u32| u16::try_from(at).unwrap_or(u16::MAX);
+        let xs = x(fill.span.start)..x(fill.span.end);
+        let y = under.top() + 1 + fill.row;
+        table_view::fill(buf, xs, y, theme.get(fill.scope).bg);
+    }
 
     for (y, texts) in (under.top()..under.bottom()).zip(lines(table, &cols)) {
         for Text { col, text, scope } in texts {
@@ -325,6 +358,54 @@ fn footer(more: usize, editable: bool) -> String {
         parts.push("cells stay editable: each maps to one value in the file".to_string());
     }
     parts.join(" \u{b7} ")
+}
+
+/// A part of the table that its cursor fills.
+struct Fill {
+    /// The row it fills, counted from the first one that shows.
+    row: u16,
+    /// Its left and its right, in the units of a [`Ruler`].
+    span: Range<u32>,
+    /// The scope whose background it takes.
+    scope: &'static str,
+}
+
+/// The fills of `table`'s cursor in the order they draw, its row across `cols`
+/// and then its cell with the pads.
+///
+/// Only a `focused` pane whose query does not have the keys has any, and a
+/// cursor on a row or a column that does not show fills none of it.
+fn cursor_fills(
+    table: &TableState,
+    focused: bool,
+    cols: &[Col],
+    ruler: &Ruler,
+) -> impl Iterator<Item = Fill> {
+    let row = table_view::shown_row(table, table.cursor.0, table.viewport.0)
+        .filter(|_| focused && table.focus == TableFocus::Grid);
+    let cell = cols
+        .iter()
+        .find(|col| col.index == table.cursor.1)
+        .map(|col| col.span(ruler));
+
+    let parts = [
+        (drawn(cols, ruler), scope::UI_TABLE_ROW_CURSOR),
+        (cell, scope::UI_TABLE_COLUMN_CURSOR),
+    ];
+    parts.into_iter().filter_map(move |(span, scope)| {
+        Some(Fill {
+            row: row?,
+            span: span?,
+            scope,
+        })
+    })
+}
+
+/// What `cols` draw across, from the left of the first to the right of the
+/// last, or `None` for no columns.
+fn drawn(cols: &[Col], ruler: &Ruler) -> Option<Range<u32>> {
+    let (first, last) = (cols.first()?, cols.last()?);
+    Some(first.left..last.span(ruler).end)
 }
 
 /// The columns of `table` that show inside `ruler`'s span from its scroll on.

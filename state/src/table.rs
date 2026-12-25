@@ -2144,7 +2144,7 @@ impl TableState {
     /// row above it that a document read. `None` for a row that no record of
     /// the source's document holds, as a grouped row or a row of another file.
     pub fn cursor_node(&self) -> Option<NodeRef> {
-        match self.layout {
+        match self.shown_layout() {
             TableLayout::Grid => self.grid_node(),
             TableLayout::Tree => self.tree_node(),
         }
@@ -5972,6 +5972,19 @@ pub fn hosted_head(
     editor: EditorId,
 ) -> Option<TableId> {
     hosted_among(tables, editor).filter(|&id| !tables[id].rests(buffers))
+}
+
+/// The table whose rows the last paint of `editor`'s pane showed in place of its
+/// text, or `None` for a pane that shows the text.
+///
+/// A pane with no room for the head of the query draws the text under a hosted
+/// `flatten` too, so the keys and the wheel there stay with the text.
+///
+/// See also:
+/// - [`TableState::flattened`] for the runs whose rows show so.
+pub fn flattened_over(ws: &Workspace, editor: EditorId) -> Option<TableId> {
+    ws.editors.get(editor)?.query_head.as_ref()?;
+    hosted(ws, editor).filter(|&id| ws.tables[id].flattened)
 }
 
 /// The board px of a hosted query's head over a file's text, for a query of

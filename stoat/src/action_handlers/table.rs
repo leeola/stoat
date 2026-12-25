@@ -67,6 +67,10 @@ const NOTHING_TO_APPLY: &str = "nothing to apply";
 /// which have no path from a record for a clause to read.
 const NO_RECORD: &str = "no record holds this value";
 
+/// The status of the Value Menu key while the rows of a `flatten` show in
+/// place of the text, which leaves the menu no value to open under.
+const NEEDS_TEXT: &str = "value menu reads the file's text";
+
 /// Switch the focused CSV or TSV file between its table and its text, or open
 /// a table view over the focused JSON, NDJSON, RON, or YAML file's editor and
 /// close a focused one back to the view it covers.
@@ -149,6 +153,10 @@ pub(super) fn toggle_table(stoat: &mut Stoat) -> UpdateEffect {
 ///
 /// A query hosted behind the focused text gives the keys back to the text
 /// first, so the switch reads the file rather than the query.
+///
+/// The text that takes the place of a table has its cursor on the value under
+/// the grid's cursor, whether the table was a view of its own or the rows of a
+/// hosted `flatten`.
 pub(super) fn set_presentation(stoat: &mut Stoat, to: Option<Presentation>) -> UpdateEffect {
     if to != Some(Presentation::DataView) && data_diff::show_text_diff(stoat) {
         return UpdateEffect::Redraw;
@@ -172,6 +180,7 @@ pub(super) fn set_presentation(stoat: &mut Stoat, to: Option<Presentation>) -> U
         return UpdateEffect::Redraw;
     }
 
+    move_covered_cursor(stoat);
     stoat
         .active_workspace_mut()
         .buffers
@@ -184,8 +193,11 @@ pub(super) fn set_presentation(stoat: &mut Stoat, to: Option<Presentation>) -> U
     UpdateEffect::Redraw
 }
 
-/// Move the focused table's or data diff's cursor `rows` rows and `columns`
+/// Move the focused grid's or data diff's cursor `rows` rows and `columns`
 /// columns, each times the count typed before the key.
+///
+/// The grid is the one [`Workspace::focused_grid`] answers, a table view's or
+/// the rows that a hosted `flatten` shows in place of its text.
 pub(super) fn step(stoat: &mut Stoat, rows: isize, columns: isize) -> UpdateEffect {
     let count = isize::try_from(super::arming_count(stoat)).unwrap_or(isize::MAX);
     let (rows, columns) = (rows.saturating_mul(count), columns.saturating_mul(count));
@@ -194,29 +206,29 @@ pub(super) fn step(stoat: &mut Stoat, rows: isize, columns: isize) -> UpdateEffe
         diff.move_cursor(rows, columns);
         return UpdateEffect::Redraw;
     }
-    on_focused_table(stoat, |table| table.move_cursor(rows, columns))
+    on_focused_grid(stoat, |table| table.move_cursor(rows, columns))
 }
 
-/// Put the focused table's or data diff's cursor on `row` and `column`,
-/// keeping its own row or column where one is [`None`], and stopping on the
-/// last of either.
+/// Put the cursor of the grid or data diff that [`step`] moves on `row` and
+/// `column`, keeping its own row or column where one is [`None`], and stopping
+/// on the last of either.
 pub(super) fn jump(stoat: &mut Stoat, row: Option<usize>, column: Option<usize>) -> UpdateEffect {
     if let Some(diff) = stoat.active_workspace_mut().focused_data_diff_mut() {
         diff.cursor_to(row, column);
         return UpdateEffect::Redraw;
     }
-    on_focused_table(stoat, |table| table.cursor_to(row, column))
+    on_focused_grid(stoat, |table| table.cursor_to(row, column))
 }
 
-/// Move the focused table's or data diff's cursor `pages` pages of the rows
-/// its grid shows, down for a positive count and up for a negative one.
+/// Move the cursor of the grid or data diff that [`step`] moves `pages` pages
+/// of the rows it shows, down for a positive count and up for a negative one.
 pub(super) fn page(stoat: &mut Stoat, pages: isize) -> UpdateEffect {
     if let Some(diff) = stoat.active_workspace_mut().focused_data_diff_mut() {
         let rows = isize::try_from(diff.viewport.max(1)).unwrap_or(isize::MAX);
         diff.move_cursor(pages.saturating_mul(rows), 0);
         return UpdateEffect::Redraw;
     }
-    on_focused_table(stoat, |table| {
+    on_focused_grid(stoat, |table| {
         let rows = isize::try_from(table.viewport.0.max(1)).unwrap_or(isize::MAX);
         table.move_cursor(pages.saturating_mul(rows), 0);
     })
@@ -256,8 +268,8 @@ pub(crate) fn focus_query(stoat: &mut Stoat) -> UpdateEffect {
         _ => None,
     };
 
-    // The text waits under the query, so the chord mode that reached this key
-    // would come back with it.
+    // The text waits under the query, and so do the rows of a `flatten`, so the
+    // chord mode that reached this key would come back with either.
     let hosted = editor.and_then(|editor| {
         if let Some(text) = ws.editors.get_mut(editor) {
             text.mode = "normal".to_string();
@@ -268,6 +280,7 @@ pub(crate) fn focus_query(stoat: &mut Stoat) -> UpdateEffect {
         stoat.set_status(NO_QUERY);
         return UpdateEffect::Redraw;
     };
+    table.mode = "normal".to_string();
     table.focus = TableFocus::Query;
     stoat.set_focused_mode("normal".to_string());
     UpdateEffect::Redraw
@@ -536,7 +549,9 @@ pub(crate) fn set_layout(stoat: &mut Stoat, layout: TableLayout) -> UpdateEffect
 /// query left out leaves the cursor of the next view where it was.
 ///
 /// A query hosted behind the focused text gives the keys back to the text
-/// first, and the tree that opens shows that query.
+/// first, and the tree that opens shows that query. The rows of its `flatten`
+/// that show in place of the text count as the text here, and their cell cursor
+/// as the text cursor.
 pub(super) fn cycle_view(stoat: &mut Stoat) -> UpdateEffect {
     leave_query(stoat);
     let table = stoat
@@ -556,6 +571,7 @@ pub(super) fn cycle_view(stoat: &mut Stoat) -> UpdateEffect {
             return toggle_table(stoat);
         },
         (None, Some((DataKind::StructuredText, Presentation::DataView))) => {
+            move_covered_cursor(stoat);
             return show_structured(stoat, TableLayout::Tree);
         },
         (Some(_), _) | (None, Some((DataKind::Table, _))) => ONE_VIEW,
@@ -565,11 +581,15 @@ pub(super) fn cycle_view(stoat: &mut Stoat) -> UpdateEffect {
     UpdateEffect::Redraw
 }
 
-/// Move the cursor of the editor the focused table covers to the value under
-/// the grid's cursor, where the close that shows the editor again finds it.
+/// Move the cursor of the editor that the focused grid covers to the value
+/// under the grid's cursor, where the view that shows the editor again finds
+/// it.
+///
+/// The grid is the one [`Workspace::focused_grid`] answers, so the text under
+/// the rows of a hosted `flatten` takes the place of their cursor too.
 fn move_covered_cursor(stoat: &mut Stoat) {
     let ws = stoat.active_workspace_mut();
-    let Some(table) = ws.focused_table_id().and_then(|id| ws.tables.get(id)) else {
+    let Some(table) = ws.focused_grid_id().and_then(|id| ws.tables.get(id)) else {
         return;
     };
     let Some(View::Editor(editor_id)) = table.covered else {
@@ -990,8 +1010,9 @@ fn accept_value_menu(stoat: &mut Stoat, menu: &ValueMenu) -> UpdateEffect {
 /// the keys gives them back to the text first, so the menu reads the value
 /// under the text's cursor.
 ///
-/// Any other focus, a file whose last edit is still parsing, and a value no
-/// record holds open no menu and set a status that says so.
+/// Any other focus, a file whose last edit is still parsing, a value no record
+/// holds, and the rows of a hosted `flatten` in place of the text open no menu
+/// and set a status that says so.
 ///
 /// The value stands on the picked ground until the menu closes.
 pub(crate) fn open_value_menu(stoat: &mut Stoat) -> UpdateEffect {
@@ -1035,6 +1056,9 @@ fn value_menu(stoat: &mut Stoat) -> Result<(EditorId, ValueMenu), &'static str> 
         (FocusTarget::SplitPane, View::Editor(editor)) if text_shown => *editor,
         _ => return Err(NO_DATA_VIEW),
     };
+    if ws.focused_flatten().is_some() {
+        return Err(NEEDS_TEXT);
+    }
     let buffer = ws.editors.get(editor).ok_or(NO_DATA_VIEW)?.buffer_id;
     let doc = structured::standing_doc(ws, buffer).ok_or(PARSING)?;
 
@@ -1414,6 +1438,22 @@ fn close_focused_table(stoat: &mut Stoat) -> bool {
 /// focused.
 fn on_focused_table(stoat: &mut Stoat, act: impl FnOnce(&mut TableState)) -> UpdateEffect {
     match stoat.active_workspace_mut().focused_table_mut() {
+        Some(table) => {
+            act(table);
+            UpdateEffect::Redraw
+        },
+        None => UpdateEffect::None,
+    }
+}
+
+/// Run `act` on the table whose grid the focused split pane shows and redraw,
+/// or do nothing with no such table.
+///
+/// The table is the one [`Workspace::focused_grid`] answers, so the rows that a
+/// hosted `flatten` shows in place of its text take the keys that move a cell
+/// cursor.
+fn on_focused_grid(stoat: &mut Stoat, act: impl FnOnce(&mut TableState)) -> UpdateEffect {
+    match stoat.active_workspace_mut().focused_grid_mut() {
         Some(table) => {
             act(table);
             UpdateEffect::Redraw

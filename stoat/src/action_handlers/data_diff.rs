@@ -184,25 +184,21 @@ pub(super) fn open(stoat: &mut Stoat) -> UpdateEffect {
 /// the tab as the text diff does, and its first read starts at once.
 ///
 /// The covered view waits under the diff in normal mode, so a chord mode that
-/// opened the diff does not come back with the view.
+/// opened the diff does not come back with the view. The rows of a hosted
+/// `flatten` hold that mode for an editor they show in, so they wait so too.
 pub(super) fn open_over_focused(stoat: &mut Stoat) -> bool {
     let Some(cover) = table_cover(stoat).or_else(|| editor_cover(stoat)) else {
         return false;
     };
 
     let ws = stoat.active_workspace_mut();
-    match cover.view {
-        View::Table(id) => {
-            if let Some(table) = ws.tables.get_mut(id) {
-                table.mode = "normal".into();
-            }
-        },
-        View::Editor(id) => {
-            if let Some(editor) = ws.editors.get_mut(id) {
-                editor.mode = "normal".into();
-            }
-        },
-        _ => {},
+    if let Some(table) = ws.focused_grid_mut() {
+        table.mode = "normal".into();
+    }
+    if let View::Editor(id) = cover.view
+        && let Some(editor) = ws.editors.get_mut(id)
+    {
+        editor.mode = "normal".into();
     }
     let state = DataDiffState::new(cover.buffer, cover.name, cover.format, Some(cover.view));
     let diff = ws.data_diffs.insert(state);

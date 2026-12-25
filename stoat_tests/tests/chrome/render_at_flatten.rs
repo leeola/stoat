@@ -2,10 +2,11 @@
 //! `at` or a `flatten` takes from inside the records.
 
 use crate::render_data_text::{
-    SURFACE, advance, bars_in, ends_row, focused_area, focused_editor, host_query, in_pixels, inks,
-    pane_rows, row_words, status_tail,
+    HeadBar, SURFACE, advance, bars_in, ends_row, focused_area, focused_editor, host_query,
+    in_pixels, inks, pane_rows, row_words, status_tail,
 };
 use ratatui::style::Color;
+use std::ops::Range;
 use stoat::{
     EventLoop, action_handlers, apc_emit,
     buffer_registry::ReadOnly,
@@ -46,6 +47,10 @@ const ITEM_FIELD: [u8; 3] = [0x7f, 0xb0, 0xff];
 const NUMBER: [u8; 3] = [0xf2, 0xa8, 0x69];
 const STRING: [u8; 3] = [0x8f, 0xd1, 0x8a];
 const HEADER_RULE: [u8; 3] = [0x2a, 0x2e, 0x36];
+
+/// ermine_night's grounds for the row and the cell of a table's cursor.
+const CURSOR_ROW: [u8; 3] = [0x1c, 0x1f, 0x25];
+const CURSOR_CELL: [u8; 3] = [0x23, 0x32, 0x4a];
 
 /// A query that previews a price for each lamp of [`ITEMS_JSON`], one in each of
 /// the three orders.
@@ -136,7 +141,8 @@ fn items_of_a_read_only_file_do_not_read_as_editable() {
 /// A `flatten` repeats a record for each of its items, so its rows show as a
 /// table under the head in place of the text, as the JsonQueryAt board draws
 /// it. The header reads the record's fields in one color and the items' in
-/// another, over a rule across the columns and with no ring around them.
+/// another, over a rule across the columns and with no ring around them. The
+/// cursor starts on the first cell.
 #[test]
 fn a_flatten_draws_its_rows_as_a_table() {
     let h = items_in_pixels(FLAT);
@@ -152,7 +158,8 @@ fn a_flatten_draws_its_rows_as_a_table() {
         .clone()
         .filter(|&top| !row_words(&h, top).is_empty())
         .collect();
-    let (left, right) = (M1.px_cols(8), M1.px_cols(423));
+    let mut bars = cursor_bars(103, 8..100).to_vec();
+    bars.push(bar_across(102, 1, 8..423, HEADER_RULE));
 
     assert_eq!(
         (
@@ -177,7 +184,7 @@ fn a_flatten_draws_its_rows_as_a_table() {
                 ("1", NUMBER),
                 ("40.0", NUMBER),
             ]),
-            vec![(102, 1, left as i16, right - left, HEADER_RULE, 0, 0)],
+            bars,
         ),
     );
 }
@@ -272,9 +279,113 @@ fn a_flatten_with_no_rows_draws_no_footer() {
     assert_eq!((table.flattened, footers(&h)), (true, vec![]));
 }
 
+/// The cursor fills its row across the drawn columns and its cell over the row.
+/// The status row reads the path and the place of the cell's value, since the
+/// cursor of the text does not show.
+#[test]
+fn the_cursor_cell_lies_over_its_row() {
+    let mut h = items_in_pixels(FLAT);
+    // The status row drops a path that has no room between the query's words and
+    // the position.
+    h.resize(140, 24);
+    h.type_keys("j l");
+    h.snapshot();
+
+    assert_eq!(
+        (bars_in(&h, 103..400), status_tail(&h)),
+        (
+            cursor_bars(123, 100..237).to_vec(),
+            status_words(
+                [("flatten items", SCOPE_WORDS), ("5 items", MUTED)],
+                ["$[0].customer.tier", "2:46"],
+            ),
+        ),
+    );
+}
+
+/// The status row counts none of the selections that the text behind the table
+/// keeps, and reads no place under a query whose rows are all filtered out.
+#[test]
+fn the_status_row_over_a_flatten_reads_nothing_of_its_text() {
+    let mut h = items_in_pixels("sort {order_id}");
+    h.type_keys("C");
+    h.snapshot();
+    let selected = status_tail(&h).iter().any(|(text, _)| text == "2 sel");
+    let tails = ["flatten items", "flatten items\nfilter items.qty > 100"].map(|query| {
+        host_query(&mut h, query);
+        status_tail(&h)
+    });
+
+    let words = |count, place: &[(&str, [u8; 3])]| -> Vec<(String, [u8; 3])> {
+        [("json", FORMAT_WORD), ("flatten items", SCOPE_WORDS)]
+            .iter()
+            .chain([&(count, MUTED)])
+            .chain(place)
+            .map(|&(text, color)| (text.to_string(), color))
+            .collect()
+    };
+    assert_eq!(
+        (selected, tails),
+        (
+            true,
+            [
+                words("5 items", &[("$[0].order_id", MUTED), ("2:17", MUTED)]),
+                words("0 items", &[]),
+            ],
+        ),
+    );
+}
+
+/// A pane with no room for the head of its query draws the text, whose cursor the
+/// status row then reads.
+#[test]
+fn the_status_row_reads_the_text_where_the_table_has_no_room() {
+    let mut h = items_in_pixels("flatten items");
+    h.resize(120, 4);
+    h.type_keys("j");
+    h.snapshot();
+
+    assert_eq!(
+        status_tail(&h),
+        status_words(
+            [("flatten items", SCOPE_WORDS), ("5 items", MUTED)],
+            ["$", "2:1"],
+        ),
+    );
+}
+
+/// The cursor of a table draws while the table has the keys, neither over its
+/// query's nor in a pane without the focus.
+#[test]
+fn a_flatten_table_without_the_keys_draws_no_cursor() {
+    let without: [fn(&mut TestHarness); 3] = [
+        |_| {},
+        |h| h.type_keys("Tab"),
+        |h| {
+            h.type_action("SplitDown()");
+        },
+    ];
+    let drawn = without.map(|leave| {
+        let mut h = items_in_pixels(FLAT);
+        let area = focused_area(&h);
+        leave(&mut h);
+        h.snapshot();
+        let bars = bars_in(&h, -400..400);
+        let fills = bars.iter().filter(|(_, height, ..)| *height == 20).count();
+
+        h.stoat.stoatty = false;
+        h.snapshot();
+        let [r, g, b] = SURFACE;
+        let first = h.rendered_buffer()[(area.x, area.y + 4)].bg;
+        (fills, first == Color::Rgb(r, g, b))
+    });
+
+    assert_eq!(drawn, [(2, false), (0, true), (0, true)]);
+}
+
 /// A cell terminal draws the table from the row under the head, a row for the
 /// header, one for each of its rows, and one for the muted line under them, with
-/// no rule. The rows keep the surface of the pane.
+/// no rule. The rows keep the surface of the pane under all but the cursor.
 #[test]
 fn a_cell_terminal_draws_the_flatten_table() {
     let mut h = items_in_pixels(FLAT);
@@ -296,17 +407,33 @@ fn a_cell_terminal_draws_the_flatten_table() {
     );
 
     let (area, buf) = (focused_area(&h), h.rendered_buffer());
-    let mut grounds: Vec<Color> = (area.y + 3..area.bottom())
-        .flat_map(|y| (area.x..area.right()).map(move |x| buf[(x, y)].bg))
-        .collect();
-    grounds.dedup();
+    let mut grounds: Vec<(Color, usize)> = Vec::new();
+    for bg in (area.y + 3..area.bottom()).flat_map(|y| {
+        let row = area.x..area.right();
+        row.map(move |x| buf[(x, y)].bg)
+    }) {
+        match grounds.last_mut() {
+            Some((last, cells)) if *last == bg => *cells += 1,
+            _ => grounds.push((bg, 1)),
+        }
+    }
     let mut footer: Vec<Color> = inks(&h, FOOTER)
         .into_iter()
         .map(|(_, color)| color)
         .collect();
     footer.dedup();
+
     let rgb = |[r, g, b]: [u8; 3]| Color::Rgb(r, g, b);
-    assert_eq!((grounds, footer), (vec![rgb(SURFACE)], vec![rgb(MUTED)]));
+    let width = usize::from(area.width);
+    let rows = usize::from(area.height) - 3;
+    let filled = [
+        (SURFACE, width),
+        (CURSOR_CELL, 10),
+        (CURSOR_ROW, 35),
+        (SURFACE, (rows - 1) * width - 45),
+    ]
+    .map(|(ground, cells)| (rgb(ground), cells));
+    assert_eq!((grounds, footer), (filled.to_vec(), vec![rgb(MUTED)]));
 }
 
 /// A cell terminal keeps one row of the pane for the line, and none where the
@@ -816,6 +943,8 @@ fn the_word_for_the_one_record_stays_with_its_count() {
 /// The status row reads the last `at` or `flatten` as its chip does, then the
 /// count of its items, as the JsonQueryAt board draws them. They stand in place
 /// of the parse's facts, and of the words and the count of a filter and a sort.
+/// The path and the position are the ones of the text's cursor, and of the cell
+/// under the table's where a `flatten` shows one.
 #[test]
 fn the_status_row_reads_the_scope_and_its_items() {
     let tails = [
@@ -832,8 +961,8 @@ fn the_status_row_reads_the_scope_and_its_items() {
         [
             read("at items", "5 items", ["$[0].items", "4:1"]),
             read("at items", "3 items", ["$[0].items", "5:1"]),
-            read("flatten sku", "5 values", ["$", "1:1"]),
-            read("flatten items", "4 items", ["$", "1:1"]),
+            read("flatten sku", "5 values", ["$[0].items[0].sku", "4:16"]),
+            read("flatten items", "4 items", ["$[0].order_id", "2:17"]),
         ],
     );
 }
@@ -875,18 +1004,19 @@ fn a_removed_step_counts_its_items_until_the_next_run_ends() {
         h.snapshot();
         [edited, status_tail(&h)]
     });
-    let read = |step, at| {
+    let read = |step, before, after| {
         [
-            status_words([(step, SCOPE_WORDS), ("5 values", MUTED)], at),
-            status_words([("sorted", QUERY_WORDS), ("3 of 3", MUTED)], at),
+            status_words([(step, SCOPE_WORDS), ("5 values", MUTED)], before),
+            status_words([("sorted", QUERY_WORDS), ("3 of 3", MUTED)], after),
         ]
     };
+    let line = ["$[0].items", "4:1"];
 
     assert_eq!(
         tails,
         [
-            read("at", ["$[0].items", "4:1"]),
-            read("flatten", ["$", "1:1"]),
+            read("at", line, line),
+            read("flatten", ["$[2].order_id", "11:17"], ["$", "1:1"]),
         ],
     );
 }
@@ -992,4 +1122,21 @@ fn closing(h: &TestHarness, pieces: &[&[(&str, [u8; 3])]]) -> Vec<(i16, String, 
     }
     words.reverse();
     words
+}
+
+/// The bars of a table's cursor in the order they draw, its row over the 415 px
+/// of [`FLAT`]'s columns and its cell over `cell`, each 20 px from `top` down,
+/// as [`bars_in`] reads them.
+fn cursor_bars(top: i32, cell: Range<u32>) -> [HeadBar; 2] {
+    [
+        bar_across(top, 20, 8..423, CURSOR_ROW),
+        bar_across(top, 20, cell, CURSOR_CELL),
+    ]
+}
+
+/// A bar `height` px tall over `span`, in px from the pane's left, as
+/// [`bars_in`] reads it.
+fn bar_across(top: i32, height: i32, span: Range<u32>, color: [u8; 3]) -> HeadBar {
+    let (left, right) = (M1.px_cols(span.start), M1.px_cols(span.end));
+    (top, height, left as i16, right - left, color, 0, 0)
 }
