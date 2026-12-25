@@ -1,7 +1,10 @@
 use std::{path::PathBuf, sync::Arc};
 use stoat::{
+    app::{MessageKind, Stoat},
     host::{FakeShell, ShellOutput},
-    project_env::{EnvLoadState, PendingEnvLoad, ensure_loaded, install_pending},
+    project_env::{
+        EnvLoadState, PendingEnvLoad, ensure_loaded, install_pending, reload_active_workspace,
+    },
     test_harness::TestHarness,
 };
 
@@ -69,6 +72,49 @@ fn revert_diff_keeps_inherited_env_by_default() {
     assert_eq!(
         h.stoat.pending_message.as_deref(),
         Some("direnv: keeping inherited env (no .envrc at /proj)")
+    );
+}
+
+/// The report of an automatic load that went well is news. It takes the place
+/// of other news and leaves an alert in the status row. A failed load and a
+/// manual reload replace an alert too.
+#[test]
+fn only_a_successful_automatic_load_yields_to_an_alert() {
+    let after = |standing: MessageKind, stdout: &[u8], exit_code: i32, load: fn(&mut Stoat)| {
+        let mut h = TestHarness::with_size(80, 24);
+        setup(&mut h, out(stdout, b"blocked", exit_code));
+        h.stoat.notify(standing, "standing");
+
+        load(&mut h.stoat);
+        h.settle();
+        install_pending(&mut h.stoat);
+        let message = h.stoat.pending_message.clone().unwrap_or_default();
+        (message, h.stoat.pending_message_kind)
+    };
+    let (set, revert) = (br#"{"FOO":"bar"}"#, br#"{"FOO":null,"DIRENV_FILE":null}"#);
+    let (alert, info) = (MessageKind::Alert, MessageKind::Info);
+
+    let shown = |message: &str, kind| (message.to_string(), kind);
+    let report = "direnv: 1 vars (0 unset) from /proj";
+    assert_eq!(
+        [
+            after(alert, set, 0, ensure_loaded),
+            after(alert, revert, 0, ensure_loaded),
+            after(info, set, 0, ensure_loaded),
+            after(MessageKind::Success, set, 0, ensure_loaded),
+            after(alert, b"", 1, ensure_loaded),
+            after(alert, set, 0, reload_active_workspace),
+            after(alert, b"", 1, reload_active_workspace),
+        ],
+        [
+            shown("standing", alert),
+            shown("standing", alert),
+            shown(report, info),
+            shown(report, info),
+            shown("direnv: blocked", alert),
+            shown(report, alert),
+            shown("direnv: blocked", alert),
+        ],
     );
 }
 
@@ -266,6 +312,32 @@ fn cd_reloads_env_for_the_new_root() {
     assert_eq!(
         h.stoat.pending_message.as_deref(),
         Some("direnv: 2 vars (0 unset) from /proj2/.envrc")
+    );
+}
+
+/// A session that the picker creates loads its own environment, and the report
+/// takes the place of the message that the session was created.
+#[test]
+fn a_created_session_reports_its_env() {
+    let message_after = |key: &str| {
+        let mut h = TestHarness::with_size(80, 24);
+        setup(&mut h, out(br#"{"FOO":"bar"}"#, b"", 0));
+        h.type_action("SwitchWorkspace()");
+        h.type_text("notes");
+        h.type_keys(key);
+        h.settle();
+
+        let name = h.stoat.active_workspace().name.clone();
+        (name, h.stoat.pending_message.clone().unwrap_or_default())
+    };
+
+    let reported = || {
+        let report = "direnv: 1 vars (0 unset) from /proj";
+        ("notes".to_string(), report.to_string())
+    };
+    assert_eq!(
+        ["enter", "alt-enter"].map(message_after),
+        [reported(), reported()],
     );
 }
 

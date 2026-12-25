@@ -1,5 +1,5 @@
 use crate::{
-    app::{Stoat, UpdateEffect},
+    app::{MessageKind, Stoat, UpdateEffect},
     host::FsHost,
     input_view::{InputView, SubmitTarget},
     jobs,
@@ -669,7 +669,7 @@ pub fn workspace_picker_select(stoat: &mut Stoat) -> UpdateEffect {
         None => {
             create_workspace(stoat, None);
             stoat.active_workspace_mut().name = query.clone();
-            stoat.set_status(format!("created session {query}"));
+            stoat.notify(MessageKind::Info, format!("created session {query}"));
         },
         Some(entry) => match (entry.id, entry.state_path.clone()) {
             (Some(id), _) => {
@@ -732,10 +732,11 @@ pub fn workspace_picker_create_sub(stoat: &mut Stoat) -> UpdateEffect {
     };
     create_workspace(stoat, parent);
     stoat.active_workspace_mut().name = query.clone();
-    stoat.set_status(match parent {
+    let created = match parent {
         Some(_) => format!("created sub-session {query}"),
         None => format!("created session {query}"),
-    });
+    };
+    stoat.notify(MessageKind::Info, created);
     drop_omitted_fresh_workspace(stoat, &picker);
     UpdateEffect::Redraw
 }
@@ -845,6 +846,9 @@ pub(super) fn rename_workspace(stoat: &mut Stoat, name: &str) {
 /// message. An empty path, an unresolvable path (including a `~` form with no
 /// `$HOME`), or a non-directory leaves the root untouched.
 ///
+/// The new root shows as news rather than as an alert, since the report of its
+/// direnv load yields to an alert.
+///
 /// The new root is watched, so writes under it reach the diff and follow.
 ///
 /// A session file is keyed by its root, so the saved session moves with the
@@ -907,7 +911,10 @@ pub fn set_cwd(stoat: &mut Stoat, path: &str) {
 
             let root = stoat.active_workspace().git_root.display().to_string();
             tracing::info!(target: "stoat::workspace", root = %root, "workspace root changed");
-            stoat.set_status(format!("Current working directory is now {root}"));
+            stoat.notify(
+                MessageKind::Info,
+                format!("Current working directory is now {root}"),
+            );
         },
         Ok(_) => {
             stoat.set_status(format!("cd: not a directory: {}", candidate.display()));

@@ -10,7 +10,12 @@
 //! result onto [`crate::app::Stoat::pending_env`], and [`install_pending`]
 //! drains every result there on the next background pump.
 
-use crate::{app::Stoat, buffer::BufferId, host::ShellOutput, workspace::WorkspaceId};
+use crate::{
+    app::{MessageKind, Stoat},
+    buffer::BufferId,
+    host::ShellOutput,
+    workspace::WorkspaceId,
+};
 use std::{
     collections::HashMap,
     io, mem,
@@ -64,7 +69,7 @@ pub struct PendingEnvLoad {
     pub root: PathBuf,
     /// Whether the load was user-requested. Manual loads always report
     /// their outcome. Automatic loads stay quiet for the non-actionable
-    /// cases.
+    /// cases, and their report of success never replaces an alert.
     pub manual: bool,
     pub outcome: Result<Vec<(String, Option<String>)>, String>,
 }
@@ -214,6 +219,8 @@ pub fn install_pending(stoat: &mut Stoat) {
 /// On success the diff replaces the workspace's env. On error the env is
 /// cleared. Either way the state becomes [`EnvLoadState::Loaded`]. The
 /// transient message follows the outcome and whether the load was manual.
+/// An automatic load that went well reports through [`report_news`], which
+/// yields to an alert.
 ///
 /// A load for a workspace that is gone installs nothing. Neither does a load
 /// for a root the workspace has left, because the old root's environment
@@ -226,6 +233,7 @@ fn install_load(stoat: &mut Stoat, load: PendingEnvLoad) -> bool {
         outcome,
     } = load;
     let unset_on_exit = stoat.settings.direnv_unset_on_exit.unwrap_or(false);
+    let news = !manual && outcome.is_ok();
 
     let message = {
         let Some(ws) = stoat.workspaces.get_mut(workspace) else {
@@ -249,10 +257,27 @@ fn install_load(stoat: &mut Stoat, load: PendingEnvLoad) -> bool {
         }
     };
 
-    if let Some(message) = message {
-        stoat.set_status(message);
+    match message {
+        Some(message) if news => report_news(stoat, message),
+        Some(message) => stoat.set_status(message),
+        None => {},
     }
     true
+}
+
+/// Show `report` as news in the status row, or log it alone while an alert
+/// stands there.
+///
+/// An automatic load often lands a moment after startup. The alert can then be
+/// an error of the user config, which nothing else on the screen shows.
+fn report_news(stoat: &mut Stoat, report: String) {
+    let alert_stands =
+        stoat.pending_message.is_some() && stoat.pending_message_kind == MessageKind::Alert;
+    if alert_stands {
+        tracing::info!(target: "stoat::direnv", "{report}");
+        return;
+    }
+    stoat.notify(MessageKind::Info, report);
 }
 
 /// Classify a shell-host run of `direnv export json` into a diff or an
