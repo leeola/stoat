@@ -309,8 +309,11 @@ absolute path and the range that the editor selected. A whole-line range comes
 back in the byte form, such as `3-5` as `3:1-5:12` when line 5 holds 12 bytes.
 
 Keyboard focus stays where it is. The file shows in the focused pane, unless
-that pane shows the agent, a shell, or a run. Then it shows in another pane or
-in a fresh split.
+that pane shows the agent, a shell, a run, or the conflict view. Then it shows
+in another pane or in a fresh split.
+
+A conflict view that has the focus fills the tab and covers the file. The status
+row tells the user, who sees the file on leaving the view.
 
 A range past the end of the file replies an error, such as
 `{"error": "line 40 is past the 11 lines of content"}`.
@@ -328,7 +331,7 @@ Opens files beside the user and prints nothing.
 - Called from a terminal pane of the session, the files cover that pane.
 - Elsewhere, `--split` opens them in a fresh split beside the focused pane.
   Without it, they open in the focused pane, unless that pane shows the
-  agent, a shell, or a run.
+  agent, a shell, a run, or the conflict view, as for `goto`.
 - `--wait` holds until every file opened leaves the editor. Exit status 1
   means that a file left with unsaved edits, as an `$EDITOR` caller expects.
 

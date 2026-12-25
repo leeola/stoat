@@ -1,3 +1,4 @@
+use crate::agent_ipc::open_with_no_terminal;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use stoat::{
@@ -6,11 +7,15 @@ use stoat::{
     agent_ipc::AgentControl,
     app::focused_editor_mut,
     jumplist::JumpView,
-    pane::{PaneId, View},
+    pane::{DockPanel, DockSide, DockVisibility, FocusTarget, PaneId, View},
     session_report,
     test_fixture::{open_buffer, seed},
     test_harness::{TestHarness, editor},
     walkthrough,
+    window::MAIN_WINDOW_NAME,
+};
+use stoat_action::{
+    Action, Conflict, ConflictPickOurs, FocusLeft, SpawnClaude, SplitDown, SplitRight,
 };
 use tokio::sync::oneshot;
 
@@ -222,7 +227,7 @@ fn goto_frames_a_range_below_the_screen() {
 fn a_goto_from_the_agent_pane_keeps_the_agent_and_its_focus() {
     let (mut h, root) = two_files();
     h.stoat.set_agent_socket_dir("/state".into());
-    action_handlers::dispatch(&mut h.stoat, &stoat_action::SpawnClaude);
+    action_handlers::dispatch(&mut h.stoat, &SpawnClaude);
     let agent_pane = h.stoat.active_workspace().panes.focus();
     let agent_view = h
         .stoat
@@ -258,4 +263,203 @@ fn a_goto_from_the_agent_pane_keeps_the_agent_and_its_focus() {
         ),
         "a split beside the agent, then the same pane with the widen ended",
     );
+}
+
+/// What is on screen after `show` ran over a conflict view with one pick made.
+#[derive(Debug, PartialEq)]
+struct AfterShow {
+    /// The merged text in the view's pane, with whether that pane has the split
+    /// focus and fills the tab.
+    view: (String, bool, bool),
+    /// The file of every other pane, with whether the pane is in sight.
+    beside: Vec<(Option<PathBuf>, bool)>,
+    status: Option<String>,
+}
+
+/// Run `show` over the conflict view of a harness that holds `a.rs` and `b.rs`.
+///
+/// `lay_out` arranges the panes ahead of the view, which opens in the focused
+/// one. `take_keys` runs with the view open, and can move the focus off it.
+fn over_the_conflict_view(
+    lay_out: fn(&mut TestHarness),
+    take_keys: fn(&mut TestHarness),
+    show: fn(&mut TestHarness, &Path),
+) -> AfterShow {
+    let (mut h, root) = two_files();
+    h.fake_git().add_repo(&root).conflicted_file(
+        "c.rs",
+        Some("base\n"),
+        Some("ours\n"),
+        Some("theirs\n"),
+    );
+
+    lay_out(&mut h);
+    for action in [&Conflict as &dyn Action, &ConflictPickOurs] {
+        action_handlers::dispatch(&mut h.stoat, action);
+        h.settle();
+    }
+    let view = h.stoat.active_workspace().panes.focus();
+
+    take_keys(&mut h);
+    show(&mut h, &root);
+    h.settle();
+
+    let ws = h.stoat.active_workspace();
+    let merged = ws
+        .conflict
+        .as_ref()
+        .expect("an open session")
+        .file
+        .buffer_id;
+    let View::Editor(column) = ws.panes.pane(view).view else {
+        panic!("the view's pane should show an editor");
+    };
+    assert_eq!(ws.editors[column].buffer_id, merged, "the view should stay");
+
+    AfterShow {
+        view: (
+            h.buffer_text(merged),
+            ws.panes.focus() == view,
+            ws.panes.widened() == Some(view),
+        ),
+        beside: ws
+            .panes
+            .split_panes()
+            .filter(|&(pane, _)| pane != view)
+            .map(|(pane, shown)| (shown_path(&h, pane), !shown.area.is_empty()))
+            .collect(),
+        status: h.stoat.pending_message.clone(),
+    }
+}
+
+/// A conflict view with the focus fills the tab, as every full-window screen
+/// does, so the status row tells of a file that opens behind it. A file in a
+/// pane that the view leaves on screen needs no word.
+#[test]
+fn a_goto_beside_the_conflict_view_keeps_the_view_and_its_picks() {
+    let goto_a = |h: &mut TestHarness, root: &Path| {
+        let reply = goto(h, &root.join("a.rs"), "2");
+        assert_eq!(reply["range"], "2:1-2:3");
+    };
+    let open_a = |h: &mut TestHarness, root: &Path| {
+        open_with_no_terminal(h, vec![root.join("a.rs")], false);
+    };
+
+    let agent_beside = |h: &mut TestHarness| {
+        h.stoat.set_agent_socket_dir("/state".into());
+        for action in [&SplitRight as &dyn Action, &SpawnClaude, &FocusLeft] {
+            action_handlers::dispatch(&mut h.stoat, action);
+        }
+    };
+    let focus_a_dock = |h: &mut TestHarness| {
+        let ws = h.stoat.active_workspace_mut();
+        let dock = ws.docks.insert(DockPanel {
+            view: View::Label("dock".into()),
+            side: DockSide::Right,
+            visibility: DockVisibility::Open { width: 20 },
+            default_width: 20,
+            window: MAIN_WINDOW_NAME.to_owned(),
+            area: Default::default(),
+        });
+        ws.focus = FocusTarget::Dock(dock);
+    };
+
+    let a_rs = |in_sight| (Some(PathBuf::from("/lsp-did-open-test/a.rs")), in_sight);
+    let behind = || AfterShow {
+        view: ("ours\n".to_owned(), true, true),
+        beside: vec![a_rs(false)],
+        status: Some("opened a.rs behind the conflict view".to_owned()),
+    };
+    let in_sight = |focused, widened, beside| AfterShow {
+        view: ("ours\n".to_owned(), focused, widened),
+        beside,
+        status: None,
+    };
+
+    for show in [goto_a as fn(&mut TestHarness, &Path), open_a] {
+        assert_eq!(
+            [
+                over_the_conflict_view(|_| {}, |_| {}, show),
+                over_the_conflict_view(
+                    |h| {
+                        action_handlers::dispatch(&mut h.stoat, &SplitRight);
+                    },
+                    |_| {},
+                    show,
+                ),
+                over_the_conflict_view(
+                    |h| {
+                        action_handlers::dispatch(&mut h.stoat, &SplitDown);
+                    },
+                    |_| {},
+                    show,
+                ),
+                over_the_conflict_view(|_| {}, focus_a_dock, show),
+                over_the_conflict_view(
+                    agent_beside,
+                    |h| h.stoat.active_workspace_mut().panes.focus_next(),
+                    show,
+                ),
+            ],
+            [
+                behind(),
+                behind(),
+                in_sight(true, true, vec![a_rs(true)]),
+                in_sight(true, false, vec![a_rs(true)]),
+                in_sight(false, false, vec![(None, true), a_rs(true)]),
+            ],
+            "one pane, a pane beside, a pane above, a dock with the keys, an agent with the keys",
+        );
+    }
+}
+
+/// A file that does not open is told of in its own message. Of two files the
+/// second takes the focus, so the view covers neither.
+#[test]
+fn an_open_beside_the_conflict_view_tells_of_no_file_in_sight() {
+    let unreadable = over_the_conflict_view(
+        |_| {},
+        |_| {},
+        |h, root| {
+            let path = root.join("cafe.txt");
+            h.fake_fs().insert_file(&path, b"caf\xe9\n");
+            open_with_no_terminal(h, vec![path], false);
+        },
+    );
+    let two = over_the_conflict_view(
+        |_| {},
+        |_| {},
+        |h, root| open_with_no_terminal(h, vec![root.join("a.rs"), root.join("b.rs")], false),
+    );
+
+    let shown = |name: &str| (Some(Path::new("/lsp-did-open-test").join(name)), true);
+    assert_eq!(
+        [unreadable, two],
+        [
+            AfterShow {
+                view: ("ours\n".to_owned(), true, true),
+                beside: vec![(None, false)],
+                status: Some(
+                    "cannot open cafe.txt: invalid utf-8 sequence of 1 bytes from index 3"
+                        .to_owned(),
+                ),
+            },
+            AfterShow {
+                view: ("ours\n".to_owned(), false, false),
+                beside: vec![shown("b.rs"), shown("a.rs")],
+                status: None,
+            },
+        ],
+    );
+}
+
+/// No pane has an area ahead of the first layout, and nothing covers one.
+#[test]
+fn a_goto_ahead_of_the_first_layout_sets_no_status() {
+    let (mut h, root) = two_files();
+    h.stoat.active_workspace_mut().layout(Default::default());
+
+    goto(&mut h, &root.join("a.rs"), "1");
+
+    assert_eq!(h.stoat.pending_message, None);
 }

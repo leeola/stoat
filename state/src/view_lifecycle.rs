@@ -64,6 +64,15 @@ pub fn full_window_screen(ws: &Workspace, pane: PaneId) -> Option<FullWindowScre
     }
 }
 
+/// The full-window screen in the focused pane, and none while a dock has the
+/// focus.
+pub fn focused_screen(ws: &Workspace) -> Option<FullWindowScreen> {
+    if ws.focus != FocusTarget::SplitPane {
+        return None;
+    }
+    full_window_screen(ws, ws.panes.focus())
+}
+
 /// Give back the width that a full-window screen in pane `id` took over the
 /// tab.
 ///

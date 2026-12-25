@@ -10,8 +10,8 @@ use crate::{
     },
     table::{self, TableSource},
     view_lifecycle::{
-        EditorDisposal, FullWindowScreen, dispose_view, full_window_screen,
-        restore_covered_terminal, scratch_editor_view, view_is_live,
+        EditorDisposal, FullWindowScreen, dispose_view, focused_screen, restore_covered_terminal,
+        scratch_editor_view, view_is_live,
     },
     window::{MAIN_WINDOW, WindowId},
     workspace::Workspace,
@@ -313,15 +313,6 @@ pub(super) fn close_full_window_screen(stoat: &mut Stoat) -> bool {
     };
     stoat.set_status(status);
     true
-}
-
-/// The full-window screen in the focused pane, and none while a dock has the
-/// focus.
-fn focused_screen(ws: &Workspace) -> Option<FullWindowScreen> {
-    if ws.focus != FocusTarget::SplitPane {
-        return None;
-    }
-    full_window_screen(ws, ws.panes.focus())
 }
 
 /// Widen the focused pane over the tab when it shows a full-window screen that

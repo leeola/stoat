@@ -110,7 +110,7 @@ fn request_open_in_term(
 
 /// Open `paths` with no terminal named, as an agent's `$EDITOR` or a shell
 /// outside any pane asks.
-fn open_with_no_terminal(h: &mut TestHarness, paths: Vec<PathBuf>, split: bool) {
+pub(crate) fn open_with_no_terminal(h: &mut TestHarness, paths: Vec<PathBuf>, split: bool) {
     let uid = h.stoat.active_workspace().uid();
     h.stoat.handle_agent_control(AgentControl::Open {
         uid,

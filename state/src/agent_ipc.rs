@@ -21,9 +21,9 @@
 //! is what makes a `stoat <file>` inside a pane reach the instance hosting it.
 //! With no terminal it opens them in a fresh split, as an owned agent's
 //! `$EDITOR` asks, or in the focused pane unless that pane shows the agent, a
-//! shell, or a run. It holds the caller until those files close when it asks
-//! to wait, and answers whether each closed clean. A caller that goes away
-//! while it waits leaves no waiter behind.
+//! shell, a run, or the conflict view. It holds the caller until those files
+//! close when it asks to wait, and answers whether each closed clean. A caller
+//! that goes away while it waits leaves no waiter behind.
 
 use crate::{
     agent_status::AgentHookEvent,
@@ -95,8 +95,8 @@ pub enum AgentControl {
     /// shell that asked. With no such terminal and `split`, they open in a fresh
     /// split beside the focused pane, as an agent's `$EDITOR` asks. Otherwise
     /// they open in the pane [`crate::agent_goto::target_pane`] picks, which
-    /// never shows the agent, a shell, or a run. Each path past the first takes
-    /// a split of its own.
+    /// never shows the agent, a shell, a run, or the conflict view. Each path
+    /// past the first takes a split of its own.
     ///
     /// `done` answers whether a waiter was registered. It fires on every path
     /// through the handler, since a caller parked on a reply that never comes

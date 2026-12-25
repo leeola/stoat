@@ -54,7 +54,8 @@ pub enum ApiCommand {
     ///
     /// Inside a terminal pane the files cover that pane. Elsewhere they open in
     /// a fresh split with `--split`, and without it in the focused pane unless
-    /// that pane shows the agent, a shell, or a run, which keep their panes.
+    /// that pane shows the agent, a shell, a run, or the conflict view, which
+    /// keep their panes.
     Open {
         /// Files to open. A relative path resolves against the working
         /// directory.
@@ -73,8 +74,9 @@ pub enum ApiCommand {
     /// print the range selected.
     ///
     /// The file shows in the focused pane unless that pane shows the agent, a
-    /// shell, or a run, and then in another pane or a fresh split. Keyboard
-    /// focus stays where it is.
+    /// shell, a run, or the conflict view, and then in another pane or a fresh
+    /// split. Keyboard focus stays where it is, so a conflict view that fills
+    /// the tab covers the file until the user leaves the view.
     Goto {
         /// File to show. A relative path resolves against the working
         /// directory.

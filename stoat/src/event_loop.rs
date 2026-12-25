@@ -1999,6 +1999,11 @@ impl EventLoop for Stoat {
                     let _ = done.send(false);
                     return UpdateEffect::None;
                 };
+                // Each further file takes a split and the focus, which ends the
+                // width that covers the first one.
+                if rest.is_empty() {
+                    crate::agent_goto::note_covered(self, target, first);
+                }
                 let mut opens = vec![(
                     first,
                     crate::buffer_lifecycle::open_file_in_pane(

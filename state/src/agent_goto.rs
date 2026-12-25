@@ -4,15 +4,18 @@
 //! `stoat api goto`, and the range lands selected and framed in an editor pane.
 //! The user is often in the agent's own pane, typing the next message. So
 //! keyboard focus stays where it is, and no pane that runs a process takes the
-//! file.
+//! file. Neither does the pane of the conflict view, because the picks the user
+//! made there end with the view.
 
 use crate::{
-    app::Stoat,
+    app::{MessageKind, Stoat},
     buffer_lifecycle,
     buffer_registry::OpenOrigin,
     jumplist,
     pane::{Axis, PaneId, View},
-    view_lifecycle, walkthrough,
+    paths::display_name,
+    view_lifecycle::{self, FullWindowScreen},
+    walkthrough,
     walkthrough::{Point, Range, RangeSpec},
     workspace::Workspace,
 };
@@ -25,8 +28,9 @@ use stoat_text::{Bias, Rope, SelectionGoal};
 /// and framed on screen, and return the reply for the request.
 ///
 /// The file shows in the pane [`target_pane`] picks, which never shows the
-/// agent, a shell, or a run. Keyboard focus stays where it is, and the goto
-/// sets no mode.
+/// agent, a shell, a run, or the conflict view. Keyboard focus stays where it
+/// is, and the goto sets no mode. So a conflict view that fills the tab covers
+/// the file until the user leaves the view, and the status row says so.
 ///
 /// A pane that showed an editor records where it was on its jumplist, so a
 /// backward jump there returns to it.
@@ -56,6 +60,7 @@ pub fn goto(stoat: &mut Stoat, path: &Path, spec: RangeSpec) -> Value {
         push_jump(ws, pane);
         pane
     };
+    note_covered(stoat, target, &absolute);
     if buffer_lifecycle::open_file_in_pane_now(stoat, target, &absolute, OpenOrigin::Named)
         .is_none()
     {
@@ -104,35 +109,70 @@ pub fn goto(stoat: &mut Stoat, path: &Path, spec: RangeSpec) -> Value {
 ///
 /// The focused pane takes the file unless it shows the agent, a shell, or a
 /// run, because the file then hides the process that the pane shows. The
-/// first split pane that shows none of those comes next, and a fresh split
-/// beside the focused pane comes last. Keyboard focus stays where it is.
+/// conflict view keeps its pane too, because its session and the picks made in
+/// it end with the view. The first split pane that shows none of those comes
+/// next, and a fresh split beside the focused pane comes last. Keyboard focus
+/// stays where it is.
+///
+/// A conflict view that has the focus goes on filling the tab, as every
+/// full-window screen does, so it can cover the pane. Any other widened pane
+/// gives the tab back, which puts the pane in sight.
+///
+/// See also:
+/// - [`note_covered`] to tell the user of a file that the view covers.
 pub fn target_pane(ws: &mut Workspace, executor: Executor) -> PaneId {
     let focused = ws.panes.focus();
     let free = std::iter::once(focused)
         .chain(ws.panes.split_pane_ids())
-        .find(|&pane| {
-            !matches!(
-                ws.panes.pane(pane).view,
-                View::Agent(_) | View::Terminal(_) | View::Run(_)
-            )
+        .find(|&pane| match ws.panes.pane(pane).view {
+            View::Agent(_) | View::Terminal(_) | View::Run(_) => false,
+            _ => !matches!(
+                view_lifecycle::full_window_screen(ws, pane),
+                Some(FullWindowScreen::Conflict)
+            ),
         });
 
-    let Some(pane) = free else {
+    let pane = free.unwrap_or_else(|| {
         let pane = ws.panes.split(Axis::Vertical);
         // The split copies the focused view, and an open that fails keeps that
         // copy in a second pane.
         let scratch = view_lifecycle::scratch_editor_view(ws, executor);
         ws.panes.pane_mut(pane).view = scratch;
         ws.panes.set_focus(focused);
-        return pane;
-    };
+        pane
+    });
 
-    // A widen covers every other pane. A focus move to a covered pane ends the
-    // widen, and a file shown there ends it for the same reason.
-    if ws.panes.widened().is_some_and(|widened| widened != pane) {
+    if conflict_view_has_focus(ws) {
+        ws.panes.widen(focused);
+    } else if ws.panes.widened().is_some_and(|widened| widened != pane) {
+        // A widen covers every other pane. A focus move to a covered pane ends
+        // the widen, and a file shown there ends it for the same reason.
         ws.panes.unwiden();
     }
     pane
+}
+
+/// Tell the user of a file that opens out of sight behind the conflict view.
+///
+/// `pane` is the pane [`target_pane`] picked for the file at `path`. When the
+/// view covers that pane, a message goes to the status row. Call this ahead of
+/// the open, so that an open that fails replaces the message with its own.
+pub fn note_covered(stoat: &mut Stoat, pane: PaneId, path: &Path) {
+    let ws = stoat.active_workspace();
+    if conflict_view_has_focus(ws) && ws.panes.pane(pane).area.is_empty() {
+        let name = display_name(path);
+        stoat.notify(
+            MessageKind::Info,
+            format!("opened {name} behind the conflict view"),
+        );
+    }
+}
+
+fn conflict_view_has_focus(ws: &Workspace) -> bool {
+    matches!(
+        view_lifecycle::focused_screen(ws),
+        Some(FullWindowScreen::Conflict)
+    )
 }
 
 /// Record the position of the editor that `pane` shows on the pane's own
