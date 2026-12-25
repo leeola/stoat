@@ -599,8 +599,8 @@ define_action!(
     "Write the edits that the `set` ending the focused query previews in its \
      file's text into the file as one undo step, take the `set` out of the \
      query, and give the keys back to the text. A query whose last run \
-     previews no edits, a read-only file, and a file that changed since the \
-     run take no write.",
+     previews no edits, a read-only file, and a file whose selected records \
+     changed since the preview take no write.",
     ActionPriority::Rare
 );
 

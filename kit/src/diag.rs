@@ -35,7 +35,8 @@ pub enum Code {
     /// `E-expect`: the selection of a mutation step with `expect:N` does not
     /// hold N records.
     Expect,
-    /// `E-stale`: the source changed between the preview and the apply.
+    /// `E-stale`: the selection or its old values changed between the preview
+    /// and the apply.
     Stale,
     /// `E-conflict`: two different writes hit one path, or a write lands inside
     /// another write or under a deleted record.

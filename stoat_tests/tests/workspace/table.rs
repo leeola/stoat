@@ -1,5 +1,6 @@
 use crossterm::event::{Event, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
-use lsp_types::{Diagnostic, DiagnosticSeverity, NumberOrString};
+use futures::FutureExt;
+use lsp_types::{Diagnostic, DiagnosticSeverity, NumberOrString, TextDocumentSyncKind};
 use ratatui::{
     buffer::Buffer,
     layout::{Position, Rect},
@@ -32,6 +33,7 @@ use stoat::{
     keymap::{KeymapState, StateValue},
     keymap_state::{self, StoatKeymapState},
     line_marks::NoteKind,
+    lsp::sync,
     pane::{PaneId, PaneTree, View},
     table::{
         self, CellEdit, GridSpot, MenuEntry, QueryFacts, Scope, SourceFormat, TableFocus, TableId,
@@ -53,10 +55,10 @@ use stoat::{
     window::{MAIN_WINDOW, WindowId},
 };
 use stoat_action::{
-    CycleDataView, GotoLastAccessed, NewTab, ShowDataView, ShowText, SplitRight, TableCatalogDrop,
-    TableDown, TableDropAccept, TableEditQuery, TableFocusCatalog, TableFocusQuery,
-    TableFormatQuery, TableRedoQuery, TableToggleLayout, TableUndoQuery, TableView, ToggleDataView,
-    ToggleFold,
+    ApplyQueryWrites, CycleDataView, GotoLastAccessed, NewTab, ShowDataView, ShowText, SplitRight,
+    TableCatalogDrop, TableDown, TableDropAccept, TableEditQuery, TableFocusCatalog,
+    TableFocusQuery, TableFormatQuery, TableRedoQuery, TableToggleLayout, TableUndoQuery,
+    TableView, ToggleDataView, ToggleFold,
 };
 use stoat_config::{DataOpen, LineNumbers};
 use stoat_kit::{
@@ -2194,31 +2196,204 @@ fn enter_writes_the_preview_as_one_undo() {
     );
 }
 
-/// Enter over the preview of a file that changed since the run writes nothing
-/// and refuses the run with `E-stale`, which the query's head reads, leaving
-/// the keys in the query.
+/// Enter over a preview whose selected record changed in the file waits for
+/// the run the edit started, then writes nothing and refuses the run with
+/// `E-stale`, which marks the `set` and tells the record's line. The keys stay
+/// in the query.
 #[test]
 fn enter_refuses_a_stale_preview() {
     let (mut h, editor, buffer) = reshaped(SHIPPED);
-    {
-        let ws = h.stoat.active_workspace();
-        let file = ws.buffers.get(buffer).expect("the file");
-        file.write().expect("poisoned").edit(0..0, " ");
-    }
-    let refused = after_keys(&mut h, editor, buffer, "Enter");
-    let refusal = hosted_table(&h, editor)
-        .refusal()
-        .map(|refusal| (refusal.code.as_str(), refusal.message.as_str()));
+    edit_file(&h, buffer, first(ORDERS_JSON, "\"paid\""), "\"held\"");
+    h.type_keys("Enter");
+    rerun(&mut h);
+    let refusal = hosted_table(&h, editor).refusal().map(|refusal| {
+        let step = &SHIPPED[refusal.span.range()];
+        (refusal.code.as_str(), step, refusal.message.as_str())
+    });
 
     assert_eq!(
-        (refused, refusal),
+        (left(&h, editor, buffer), refusal),
         (
-            left_as(&format!(" {ORDERS_JSON}"), SHIPPED, TableFocus::Query, None),
+            left_as(
+                &ORDERS_JSON.replacen("\"paid\"", "\"held\"", 1),
+                SHIPPED,
+                TableFocus::Query,
+                None,
+            ),
             Some((
                 "E-stale",
-                "the file changed since the preview \u{b7} run the query again"
+                "set many:true {status = \"shipped\"}",
+                "orders.json changed since the preview (line 2 edited) \u{b7} nothing written"
             )),
         ),
+    );
+}
+
+/// Enter over the preview of a file edited away from the records it selects
+/// waits for the run the edit started, then writes that run's writes as one
+/// undo step.
+#[test]
+fn enter_after_an_edit_elsewhere_writes_once_the_run_lands() {
+    let (mut h, editor, buffer) = reshaped(SHIPPED);
+    edit_file(&h, buffer, 0..0, " ");
+    let waiting = after_keys(&mut h, editor, buffer, "Enter");
+    rerun(&mut h);
+    let written = left(&h, editor, buffer);
+    h.type_keys("u");
+
+    let shifted = format!(" {ORDERS_JSON}");
+    let shipped = shifted.replace("\"paid\"", "\"shipped\"");
+    assert_eq!(
+        (waiting, written, buffer_text(&h, buffer)),
+        (
+            left_as(&shifted, SHIPPED, TableFocus::Query, None),
+            left_as(&shipped, PAID, TableFocus::Grid, Some("wrote 2 edits")),
+            shifted,
+        ),
+    );
+}
+
+/// An apply that waited lands in the pumps, where no key follows it. So the
+/// landing asks for the frame whose pumps run the query over the written text,
+/// and sends its writes to the file's language server itself.
+#[test]
+fn a_landed_apply_needs_no_key_after_it() {
+    let (mut h, editor, buffer) = reshaped(SHIPPED);
+    h.fake_lsp()
+        .set_text_document_sync(TextDocumentSyncKind::FULL);
+    edit_file(&h, buffer, 0..0, " ");
+    h.type_keys("Enter");
+
+    // The run's own wake would pass for the landing's, so the run ends on the
+    // held pool, before the one pass of the pumps that lands the apply.
+    h.hold_blocking();
+    h.advance_clock(table::TABLE_RUN_DEBOUNCE);
+    h.run_held_blocking();
+    h.hold_blocking();
+    h.settle();
+    let reading = hosted_table(&h, editor).result.running;
+    h.run_held_blocking();
+    h.run_until_parked();
+    let _ = h.stoat.redraw_notify.notified().now_or_never();
+    h.stoat.drive_pumps();
+    let asked = h.stoat.redraw_notify.notified().now_or_never().is_some();
+
+    h.advance_clock(sync::LSP_DID_CHANGE_DEBOUNCE);
+    let sent = h.fake_lsp().observed_changes().pop();
+    let sent = sent.and_then(|mut change| change.content_changes.pop());
+    let shipped = ORDERS_JSON.replace("\"paid\"", "\"shipped\"");
+    assert_eq!(
+        (reading, asked, sent.map(|change| change.text)),
+        (true, true, Some(format!(" {shipped}"))),
+    );
+}
+
+/// A run that is refused drops the apply that waits for it, so the run over
+/// the mended file writes nothing.
+#[test]
+fn a_refused_run_drops_the_apply_it_held() {
+    let (mut h, editor, buffer) = reshaped(SHIPPED);
+    edit_file(&h, buffer, first(ORDERS_JSON, "\"paid\""), "paid");
+    h.type_keys("Enter");
+    rerun(&mut h);
+    let refused = hosted_table(&h, editor).result.diagnostics[0].code;
+    let bare = first(&buffer_text(&h, buffer), "paid");
+    edit_file(&h, buffer, bare, "\"paid\"");
+    rerun(&mut h);
+
+    assert_eq!(
+        (refused, left(&h, editor, buffer)),
+        (
+            Code::Source,
+            left_as(ORDERS_JSON, SHIPPED, TableFocus::Query, None)
+        ),
+    );
+}
+
+/// An edit of the query drops the apply that waits, since it stands for one
+/// Enter over one query.
+#[test]
+fn a_query_edited_after_enter_drops_the_apply() {
+    let (mut h, editor, buffer) = reshaped(SHIPPED);
+    edit_file(&h, buffer, 0..0, " ");
+    h.type_keys("Enter");
+    let query = hosted_table(&h, editor).query_buffer;
+    edit_file(&h, query, first(SHIPPED, "shipped"), "sent");
+    rerun(&mut h);
+
+    assert_eq!(
+        left(&h, editor, buffer),
+        left_as(
+            &format!(" {ORDERS_JSON}"),
+            &SHIPPED.replace("shipped", "sent"),
+            TableFocus::Query,
+            None,
+        ),
+    );
+}
+
+/// The keys leaving the query for the text drop the apply that waits.
+#[test]
+fn tab_after_enter_drops_the_apply() {
+    let (mut h, editor, buffer) = reshaped(SHIPPED);
+    edit_file(&h, buffer, 0..0, " ");
+    h.type_keys("Enter Tab");
+    rerun(&mut h);
+
+    assert_eq!(
+        left(&h, editor, buffer),
+        left_as(&format!(" {ORDERS_JSON}"), SHIPPED, TableFocus::Grid, None),
+    );
+}
+
+/// The focus leaving the query's pane drops the apply that waits, and it stays
+/// dropped once the focus is back.
+#[test]
+fn another_pane_after_enter_drops_the_apply() {
+    let (mut h, editor, buffer) = reshaped(SHIPPED);
+    action_handlers::dispatch(&mut h.stoat, &SplitRight);
+    h.stoat.active_workspace_mut().panes.focus_prev();
+    edit_file(&h, buffer, 0..0, " ");
+    h.type_keys("Enter");
+    h.stoat.active_workspace_mut().panes.focus_next();
+    let ended = h.stoat.drive_pumps();
+    h.stoat.active_workspace_mut().panes.focus_prev();
+    rerun(&mut h);
+
+    assert_eq!(
+        (ended, left(&h, editor, buffer)),
+        (
+            true,
+            left_as(&format!(" {ORDERS_JSON}"), SHIPPED, TableFocus::Query, None)
+        ),
+    );
+}
+
+/// An apply with the keys in the text, as the palette runs it, writes the
+/// preview of the file's present text. Over an edited file it waits for no run
+/// and says that it has nothing to write.
+#[test]
+fn an_apply_from_the_text_waits_for_no_run() {
+    let apply = |edited: bool| {
+        let (mut h, editor, buffer) = reshaped(SHIPPED);
+        h.type_keys("Tab");
+        if edited {
+            edit_file(&h, buffer, 0..0, " ");
+        }
+        action_handlers::dispatch(&mut h.stoat, &ApplyQueryWrites);
+        rerun(&mut h);
+        left(&h, editor, buffer)
+    };
+
+    let shipped = ORDERS_JSON.replace("\"paid\"", "\"shipped\"");
+    let shifted = format!(" {ORDERS_JSON}");
+    let status = Some("nothing to apply");
+    assert_eq!(
+        [false, true].map(apply),
+        [
+            left_as(&shipped, PAID, TableFocus::Grid, Some("wrote 2 edits")),
+            left_as(&shifted, SHIPPED, TableFocus::Grid, status),
+        ],
     );
 }
 
@@ -3581,6 +3756,12 @@ pub(crate) fn after_keys(
     keys: &str,
 ) -> Left {
     h.type_keys(keys);
+    left(h, editor, buffer)
+}
+
+/// What [`Left`] reads of the query hosted behind `editor`, the text of the
+/// file `buffer`.
+fn left(h: &TestHarness, editor: EditorId, buffer: BufferId) -> Left {
     let table = hosted_table(h, editor);
     (
         buffer_text(h, buffer),
@@ -3588,6 +3769,25 @@ pub(crate) fn after_keys(
         table.focus,
         h.stoat.pending_message.clone(),
     )
+}
+
+/// Writes `text` over the bytes `range` of `buffer` with no key and no pump.
+fn edit_file(h: &TestHarness, buffer: BufferId, range: Range<usize>, text: &str) {
+    let ws = h.stoat.active_workspace();
+    let file = ws.buffers.get(buffer).expect("the buffer");
+    file.write().expect("poisoned").edit(range, text);
+}
+
+/// The bytes of the first `needle` in `text`.
+fn first(text: &str, needle: &str) -> Range<usize> {
+    let start = text.find(needle).expect("a needle of the text");
+    start..start + needle.len()
+}
+
+/// Lands the run that an edit of the file or of the query starts.
+fn rerun(h: &mut TestHarness) {
+    h.settle();
+    h.advance_clock(table::TABLE_RUN_DEBOUNCE);
 }
 
 /// The [`Left`] of a file holding `file` under a query holding `query`.

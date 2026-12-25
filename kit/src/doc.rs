@@ -345,7 +345,7 @@ impl Doc {
     /// The document, marked as read from the text at `revision`.
     ///
     /// A write set computed over the document records its revision, so an
-    /// apply to a text that has moved on can refuse. The document is copied
+    /// apply can tell that the text has moved on since. The document is copied
     /// whole only when another holder shares it at another revision.
     pub fn at_revision(self: Arc<Self>, revision: u64) -> Arc<Doc> {
         if self.revision == revision {

@@ -1678,6 +1678,15 @@ pub struct TableState {
     /// The table owns the editor's slot and buffer, so an edit that closes
     /// disposes them, and so does a close of the table.
     pub cell_edit: Option<CellEdit>,
+    /// The preview an apply holds while the run over the file's edited text
+    /// reads, with the version of the query's buffer at the apply.
+    ///
+    /// The apply rechecks the preview once that run lands, and an edit of the
+    /// query drops it.
+    ///
+    /// See also:
+    /// - [`Self::land_held_apply`] for how the wait ends.
+    pub held_apply: Option<(u64, WriteSet)>,
     /// The names of the columns the grid leaves out, which outlive a run.
     ///
     /// A name stays while a run's columns carry it, so a query that drops the
@@ -1792,6 +1801,7 @@ impl TableState {
             value_menu: None,
             notice: false,
             cell_edit: None,
+            held_apply: None,
             hidden: Vec::new(),
             catalog: None,
             ran: None,
@@ -2359,8 +2369,8 @@ impl TableState {
     /// It is `None` while a run reads and after a refused run, which both keep
     /// the summary of the run before. It is `None` too once the query's text
     /// changes, for a query with no `set`, and for a `set` that writes another
-    /// file. A change of the file keeps the writes, so an apply checks them
-    /// against the file's text with [`WriteSet::stale`].
+    /// file. A change of the file keeps the writes, so an apply rechecks them
+    /// with [`WriteSet::recheck`] against a run over the file's text.
     pub fn previewed_write(&self, buffers: &BufferRegistry) -> Option<&WriteSet> {
         if self.result.running || !self.result.diagnostics.is_empty() {
             return None;
@@ -2377,6 +2387,45 @@ impl TableState {
         let write = self.result.summary.as_ref()?.write.as_ref()?;
         let (_, doc) = self.doc.as_ref()?;
         (*write.source == *doc.name()).then_some(write)
+    }
+
+    /// The writes that a waiting apply puts into the file's text, once the run
+    /// over the text as it stands has ended.
+    ///
+    /// They are the writes of that run, where [`WriteSet::recheck`] finds that
+    /// it selects what the held preview does. Any other selection refuses the
+    /// run with `E-stale`, which [`Self::refusal`] then answers.
+    ///
+    /// The wait also ends with no writes after a refused run, once the keys
+    /// leave the query or its text changes, and once the buffer of the file or
+    /// of the query is gone. Until it ends, [`Self::held_apply`] keeps the
+    /// preview and the answer is `None`.
+    pub fn land_held_apply(&mut self, buffers: &BufferRegistry) -> Option<WriteSet> {
+        let (asked, _) = self.held_apply.as_ref()?;
+        let source = self.source.buffer().and_then(|id| buffers.get(id));
+        let query = buffers.get(self.query_buffer);
+        let versions = versions_of(source.as_ref(), query.as_ref());
+
+        let stands = self.focus == TableFocus::Query
+            && source.is_some()
+            && query.is_some()
+            && *asked == versions.1;
+        if stands && (self.result.running || self.ran != Some(versions)) {
+            return None;
+        }
+
+        let (_, held) = self.held_apply.take().filter(|_| stands)?;
+        let fresh = self.previewed_write(buffers)?;
+        let step = self
+            .chips
+            .iter()
+            .find(|chip| chip.kind == ChipKind::Mutation)
+            .map_or(Span::new(0, 0), |chip| chip.span);
+        let Some(stale) = held.recheck(fresh, step) else {
+            return Some(fresh.clone());
+        };
+        self.refuse(query.as_ref(), stale);
+        None
     }
 
     /// Why the table's last run was refused, which the head of a query hosted
@@ -6268,8 +6317,8 @@ mod tests {
     use super::{
         DetailSpan, EngineType, FrameKind, HEADER_PX, HeadHit, HeadRows, HeaderMarks, Job,
         JobInput, PendingRun, QUERY_DIAGNOSTICS_PATH, QueryFacts, STRIP_PX, Sink, SourceFormat,
-        Sources, StripHit, TREE_RECORD_LIMIT, TableBox, TableCatalog, TableHit, TableLayout,
-        TableMsg, TablePoint, TableSource, TableState, TableStatus, capabilities,
+        Sources, StripHit, TREE_RECORD_LIMIT, TableBox, TableCatalog, TableFocus, TableHit,
+        TableLayout, TableMsg, TablePoint, TableSource, TableState, TableStatus, capabilities,
         catalog::{self, Catalog, JoinCount},
         column_widths, count_text, frame_label, head_height, header_marks, may_need_whole, publish,
         query_label, read_doc, regions,
@@ -6279,6 +6328,7 @@ mod tests {
     use crate::{
         alloc_trim,
         buffer::{BufferId, TextBuffer},
+        buffer_registry::BufferRegistry,
         data_yaml,
         editor_state::EditorId,
         host::{
@@ -6310,6 +6360,7 @@ mod tests {
             json::{self, Dialect},
         },
         edit::TextEdit,
+        mutate::WriteSet,
         plan::{IntoMode, TableName},
         run::{Event, Note, NoteKind as RunNoteKind, PendingInto, Pushed, Summary},
         shape::{self, TreeRoot},
@@ -6548,6 +6599,40 @@ mod tests {
             _task: Task::ready(()),
         });
         (table, tx)
+    }
+
+    /// An apply waits on the run over its file and its query, and stops
+    /// waiting once the buffer of either is gone.
+    #[test]
+    fn a_held_apply_ends_once_a_buffer_is_gone() {
+        let waits = |gone: Option<usize>| {
+            let mut buffers = BufferRegistry::new();
+            let ids = [(); 2].map(|()| buffers.new_scratch().0);
+            let source = TableSource::File {
+                buffer: ids[0],
+                format: SourceFormat::Json,
+            };
+            let name = "orders.json".to_string();
+            let mut table = TableState::new(source, name, None, EditorId::default(), ids[1]);
+            table.focus = TableFocus::Query;
+            table.held_apply = Some((
+                0,
+                WriteSet {
+                    source: Arc::from("orders.json"),
+                    revision: 0,
+                    records: Vec::new(),
+                    writes: Vec::new(),
+                },
+            ));
+
+            if let Some(gone) = gone {
+                buffers.remove(ids[gone]);
+            }
+            table.land_held_apply(&buffers);
+            table.held_apply.is_some()
+        };
+
+        assert_eq!([None, Some(0), Some(1)].map(waits), [true, false, false]);
     }
 
     /// Sends `messages` through `tx` to `table`, which takes them in.

@@ -68,7 +68,6 @@ use stoat_kit::{
     plan::{Expr, Op, Plan},
     run::Hit,
     source::Row,
-    span::Span,
     syntax::ast::BinaryOp,
     value::{Kind, Value},
 };
@@ -557,12 +556,7 @@ fn previewed(
 ) -> Option<Preview> {
     let write = table.result.summary.as_ref()?.write.as_ref()?;
     let (read, doc) = table.doc.as_ref()?;
-    let step = table
-        .chips
-        .iter()
-        .find(|chip| chip.kind == ChipKind::Mutation)
-        .map_or(Span::new(0, 0), |chip| chip.span);
-    if *read != present || *write.source != *doc.name() || write.stale(present, step).is_some() {
+    if *read != present || *write.source != *doc.name() {
         return None;
     }
     let TableResult {

@@ -80,23 +80,6 @@ pub struct WriteSet {
 }
 
 impl WriteSet {
-    /// The `E-stale` at `step` that refuses applying the writes to the file's
-    /// text at `revision`, or `None` when the run read that text.
-    ///
-    /// Each edit's range is an offset into the text the run read, so the
-    /// edits land right only in that text. A set with no writes changes
-    /// nothing and is never stale.
-    pub fn stale(&self, revision: u64, step: Span) -> Option<Diagnostic> {
-        if self.writes.is_empty() || self.revision == revision {
-            return None;
-        }
-        Some(Diagnostic::new(
-            Code::Stale,
-            step,
-            "the file changed since the preview \u{b7} run the query again",
-        ))
-    }
-
     /// The `E-stale` at `step` that refuses this preview once `fresh`, the set of a
     /// later run of the query, holds another selection.
     ///
@@ -1384,18 +1367,12 @@ fn through_alias(step: Span, node: &NodeRef) -> Diagnostic {
 mod tests {
     use super::{Write, WriteSet, spell};
     use crate::{
-        diag::{Code, Diagnostic},
         doc::{
             Doc, Format,
             json::{self, Dialect},
             ron,
         },
         edit::TextEdit,
-        fixtures::OneDoc,
-        plan,
-        run::{self, Event, RunOptions},
-        span::Span,
-        syntax::parser,
         temporal::Temporal,
         value::{Record, Tagged, Value},
     };
@@ -1641,47 +1618,5 @@ mod tests {
         };
 
         assert_eq!(set.text_edits(), [edit(2), edit(4), edit(7), edit(9)]);
-    }
-
-    /// A set run over the text at revision 7 applies at 7 alone, and a set
-    /// that writes nothing, here one that no row reached, applies at any
-    /// revision.
-    #[test]
-    fn a_write_set_is_stale_at_another_revision() {
-        let doc = json::read("t.json", Arc::from(r#"[{"a": 1}]"#), Dialect::Json).at_revision(7);
-        let written = |text: &str| -> WriteSet {
-            let query = parser::parse(text).node;
-            let planned = plan::plan(&query, &OneDoc(Arc::clone(&doc))).expect("the query plans");
-            run::run(&planned, RunOptions::default())
-                .find_map(|event| match event {
-                    Event::Done(summary) => summary.write,
-                    _ => None,
-                })
-                .expect("the run ends with a write set")
-        };
-        let changed = written("set {a = 2}");
-        let nothing = written("filter a == 5\nset {a = 2}");
-        let step = Span::new(0, 11);
-
-        assert_eq!(
-            (
-                changed.revision,
-                changed.stale(7, step),
-                changed.stale(8, step),
-                nothing.revision,
-                nothing.stale(8, step),
-            ),
-            (
-                7,
-                None,
-                Some(Diagnostic::new(
-                    Code::Stale,
-                    step,
-                    "the file changed since the preview \u{b7} run the query again",
-                )),
-                0,
-                None,
-            ),
-        );
     }
 }

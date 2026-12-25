@@ -17,11 +17,12 @@ use crate::{
         diag::Severity,
         doc::csv,
         edit::{self, TextEdit},
+        mutate::WriteSet,
         shape,
-        span::Span,
         syntax::{ast::Query, format, parser},
         value::Value,
     },
+    lsp::sync,
     pane::{FocusTarget, View},
     structured,
     table::{
@@ -33,6 +34,7 @@ use crate::{
     workspace::Workspace,
 };
 use std::sync::Arc;
+use stoat_text::BufferId;
 
 /// The status a key that works on a grid cell sets under the tree layout,
 /// whose cursor stands on a tree row rather than a cell.
@@ -1074,12 +1076,21 @@ fn unpick(ws: &mut Workspace, id: TableId) {
 /// of the query runs again over the written text.
 ///
 /// A query whose last run previews no edits and a read-only file each set a
-/// status that says so. A file that changed since the run refuses the run with
-/// `E-stale`, which the query's head reads under its lines. None of them
-/// writes, and the keys stay in the query.
+/// status that says so, and keep the keys in the query.
+///
+/// Over a file edited since the preview, the apply waits for the run the edit
+/// started and writes that run's writes when they select the same records with
+/// the same old values. Any other selection refuses the run with `E-stale` and
+/// writes nothing. A run that is refused, an edit of the query, and the keys
+/// leaving the query each end the wait with nothing written.
+///
+/// An apply while that run is reading has no preview to hold and answers as
+/// one with nothing to write. So does an apply with the keys outside the query,
+/// as from the palette, since the wait lasts only while the query has them.
 ///
 /// See also:
 /// - [`TableState::previewed_write`] for the preview an apply takes.
+/// - [`land_held_apply`] for where the wait ends.
 pub(super) fn apply_writes(stoat: &mut Stoat) -> UpdateEffect {
     let ws = stoat.active_workspace();
     let Some(id) = table::query_table_id(ws) else {
@@ -1102,21 +1113,30 @@ pub(super) fn apply_writes(stoat: &mut Stoat) -> UpdateEffect {
         return UpdateEffect::Redraw;
     }
 
+    let write = write.clone();
     let present = source.read().expect("buffer poisoned").version();
-    let step = table
-        .chips
-        .iter()
-        .rev()
-        .find(|chip| chip.kind == ChipKind::Mutation)
-        .map_or(Span::new(0, 0), |chip| chip.span);
-    if let Some(stale) = write.stale(present, step) {
-        let query = ws.buffers.get(table.query_buffer);
-        if let Some(table) = stoat.active_workspace_mut().tables.get_mut(id) {
-            table.refuse(query.as_ref(), stale);
-        }
-        return UpdateEffect::Redraw;
+    if write.revision == present {
+        return write_preview(stoat, buffer, &write);
     }
 
+    let query = ws
+        .buffers
+        .get(table.query_buffer)
+        .filter(|_| table.focus == TableFocus::Query)
+        .map(|query| query.read().expect("buffer poisoned").version());
+    let Some(query) = query else {
+        stoat.set_status(NOTHING_TO_APPLY);
+        return UpdateEffect::Redraw;
+    };
+    if let Some(table) = stoat.active_workspace_mut().tables.get_mut(id) {
+        table.held_apply = Some((query, write));
+    }
+    UpdateEffect::Redraw
+}
+
+/// Write `write`, a preview of the focused query over the present text of
+/// `buffer`, as [`apply_writes`] describes.
+fn write_preview(stoat: &mut Stoat, buffer: BufferId, write: &WriteSet) -> UpdateEffect {
     let edits: Vec<TextEdit> = write.text_edits().into_iter().rev().collect();
     let written = table::counted(write.writes.len(), "edit");
 
@@ -1145,6 +1165,48 @@ pub(super) fn discard_writes(stoat: &mut Stoat) -> UpdateEffect {
         true => drop_set(stoat),
         false => focus_grid(stoat),
     }
+}
+
+/// End each wait of an apply that has come to its end, answering whether one
+/// did.
+///
+/// The apply of the focused query writes the writes that
+/// [`TableState::land_held_apply`] answers. The keys have left any other query,
+/// so its wait ends with nothing written.
+///
+/// See also:
+/// - [`apply_writes`] for what an apply waits for.
+pub(crate) fn land_held_apply(stoat: &mut Stoat) -> bool {
+    let ws = stoat.active_workspace_mut();
+    let focused = table::query_table_id(ws);
+    let Workspace {
+        tables, buffers, ..
+    } = ws;
+
+    let mut ended = false;
+    let mut landed = None;
+    for (id, table) in tables.iter_mut() {
+        if table.held_apply.is_none() {
+            continue;
+        }
+        if Some(id) == focused {
+            let write = table.land_held_apply(buffers);
+            landed = table.source.buffer().zip(write);
+        } else {
+            table.held_apply = None;
+        }
+        ended |= table.held_apply.is_none();
+    }
+
+    if let Some((buffer, write)) = landed {
+        write_preview(stoat, buffer, &write);
+        // The pumps run outside the input loop, which tells the language
+        // servers of an edit. The query's run over the written text starts in
+        // the pumps of a further frame.
+        sync::notify_buffer_changes_pending(stoat);
+        stoat.redraw_notify.notify_one();
+    }
+    ended
 }
 
 /// Take the last mutation step out of the focused query's text as one edit,
