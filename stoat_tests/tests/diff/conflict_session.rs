@@ -4,7 +4,7 @@ use stoat::{
     git_status::Note,
     merge_view::{MergeDoc, Side},
     multi_buffer::ShownRange,
-    pane::View,
+    pane::{PaneId, View},
     rebase::{ActiveRebase, RebaseState},
     test_harness::TestHarness,
 };
@@ -12,7 +12,8 @@ use stoat_action::{
     Action, CloseConflict, Conflict, ConflictApply, ConflictNextChunk, ConflictNextFile,
     ConflictPickBoth, ConflictPickOurs, ConflictPickOursLine, ConflictPickTheirs,
     ConflictPickTheirsLine, ConflictPrevChunk, ConflictPrevFile, ConflictResetChunk, DiffChanges,
-    DiffFiles, FocusLeft, FocusNext, GotoNextChange, GotoPrevChange, NewWorkspace, SplitRight,
+    DiffFiles, FocusLeft, FocusNext, GotoNextChange, GotoPrevChange, NewTab, NewWorkspace,
+    OpenCommits, PrevTab, SplitRight, Terminal,
 };
 
 const MARKER: &str = "<<<<<<< ours\nours\n=======\ntheirs\n>>>>>>> theirs\n";
@@ -389,9 +390,13 @@ fn conflict_on_the_per_file_diff_closes_to_the_plain_file() {
 
 #[test]
 fn close_conflict_restores_the_file_view() {
+    let held = |h: &TestHarness| {
+        let ws = h.stoat.active_workspace();
+        (ws.editors.len(), ws.buffers.len())
+    };
     let mut h = TestHarness::default();
-    seed_conflict(&mut h);
-    let buffers_before = h.stoat.active_workspace().buffers.len();
+    seed_two_files(&mut h);
+    let held_before = held(&h);
 
     dispatch_conflict(&mut h);
     assert_eq!(h.stoat.current_view(), Some("conflict"));
@@ -399,9 +404,72 @@ fn close_conflict_restores_the_file_view() {
     stoat::action_handlers::dispatch(&mut h.stoat, &CloseConflict);
     assert_ne!(h.stoat.current_view(), Some("conflict"));
     assert_eq!(
-        h.stoat.active_workspace().buffers.len(),
-        buffers_before,
-        "scratch buffer disposed on close"
+        held(&h),
+        held_before,
+        "the close should dispose the editor and the buffer of each file"
+    );
+}
+
+#[test]
+fn a_press_in_another_tab_closes_the_conflict_view_there() {
+    closes_in_its_own_pane(|h| {
+        pick(h, &NewTab);
+        None
+    });
+}
+
+#[test]
+fn a_press_in_another_pane_closes_the_conflict_view_there() {
+    closes_in_its_own_pane(|h| {
+        let panes = &mut h.stoat.active_workspace_mut().panes;
+        let left = panes.split_pane_ids()[0];
+        panes.set_focus(left);
+        panes.widen(left).then_some(left)
+    });
+}
+
+#[test]
+fn a_press_in_another_window_closes_the_conflict_view_there() {
+    closes_in_its_own_pane(|h| {
+        let window = h.open_window("side", 80, 24);
+        h.stoat.focus_window(window);
+        None
+    });
+}
+
+/// Open the view in the right one of two panes, move the focus off it with
+/// `away`, press the conflict key, and assert that the view's pane has its file
+/// and its own width back. The focus and what waits behind the view stay, and so
+/// does the width of the pane that `away` answers.
+fn closes_in_its_own_pane(away: impl FnOnce(&mut TestHarness) -> Option<PaneId>) {
+    let focus = |h: &TestHarness| {
+        let ws = h.stoat.active_workspace();
+        (h.stoat.windows.focused, ws.active_tab, ws.panes.focus())
+    };
+    let mut h = TestHarness::default();
+    stoat::action_handlers::dispatch(&mut h.stoat, &SplitRight);
+    let (_, _, pane) = focus(&h);
+    let file = h.stoat.active_workspace().panes.pane(pane).view.clone();
+    open(&mut h);
+    let behind = Some(View::Label("shell".into()));
+    let panes = &mut h.stoat.active_workspace_mut().panes;
+    panes.pane_mut(pane).prev_view = behind.clone();
+    let wide = away(&mut h);
+    let pressed = focus(&h);
+
+    dispatch_conflict(&mut h);
+
+    let ws = h.stoat.active_workspace();
+    let tree = ws.tab_tree(0).expect("the first tab");
+    let shown = tree.pane(pane);
+    assert_eq!(
+        (
+            ws.conflict.is_some(),
+            (&shown.view, &shown.prev_view),
+            tree.widened(),
+            focus(&h),
+        ),
+        (false, (&file, &behind), wide, pressed),
     );
 }
 
@@ -1042,6 +1110,76 @@ fn an_apply_brings_its_text_to_the_open_buffer_of_the_file() {
             "xwith markers\n",
         ],
     );
+}
+
+/// A resolution that lands while another tab is in front steps the view in its
+/// own tab, so the file the pane shows is the one a pick edits.
+#[test]
+fn an_apply_that_lands_in_another_tab_steps_the_view_there() {
+    let mut h = TestHarness::default();
+    seed_two_files(&mut h);
+    dispatch_conflict(&mut h);
+    pick(&mut h, &ConflictPickOurs);
+
+    stoat::action_handlers::dispatch(&mut h.stoat, &ConflictApply);
+    pick(&mut h, &NewTab);
+    pick(&mut h, &PrevTab);
+
+    let ws = h.stoat.active_workspace();
+    let session = ws.conflict.as_ref().expect("session open");
+    assert_eq!(
+        (session.current, &ws.panes.pane(ws.panes.focus()).view),
+        (1, &View::Editor(session.file.editor_id)),
+    );
+}
+
+/// The view steps and closes behind a shell or a commits list, which stays in
+/// front. The close gives the shell the pane's own width, and the list keeps
+/// the width it took itself.
+#[test]
+fn a_covered_conflict_view_steps_and_closes_behind_its_cover() {
+    let covered = |h: &TestHarness| {
+        let ws = h.stoat.active_workspace();
+        let pane = ws.panes.pane(ws.panes.focus());
+        match pane.view {
+            View::Commits(id) => ws.commit_lists[id].covered.clone(),
+            View::Terminal(_) => pane.prev_view.clone(),
+            _ => None,
+        }
+    };
+
+    for (cover, wide) in [(&Terminal as &dyn Action, false), (&OpenCommits, true)] {
+        let mut h = TestHarness::default();
+        seed_two_files(&mut h);
+        let file = {
+            let panes = &h.stoat.active_workspace().panes;
+            panes.pane(panes.focus()).view.clone()
+        };
+        dispatch_conflict(&mut h);
+        pick(&mut h, &ConflictPickOurs);
+
+        stoat::action_handlers::dispatch(&mut h.stoat, &ConflictApply);
+        pick(&mut h, cover);
+        let session = h.stoat.active_workspace().conflict.as_ref();
+        let session = session.expect("session open");
+        assert_eq!(
+            (session.current, covered(&h)),
+            (1, Some(View::Editor(session.file.editor_id))),
+            "the cover should hold the session's file"
+        );
+
+        stoat::action_handlers::dispatch(&mut h.stoat, &Conflict);
+        let ws = h.stoat.active_workspace();
+        assert_eq!(
+            (
+                ws.conflict.is_some(),
+                covered(&h),
+                ws.panes.widened().is_some()
+            ),
+            (false, Some(file), wide),
+            "the cover should hold the plain file"
+        );
+    }
 }
 
 #[test]

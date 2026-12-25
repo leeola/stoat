@@ -6,6 +6,7 @@ use crate::{
     jumplist::JumpEntry,
     merge_view::{AlignRow, ChunkState, MergeDoc, RowPick, Side},
     multi_buffer::{MultiBuffer, MultiBufferSnapshot},
+    pane::{PaneId, PaneTree, View},
     workspace::{Workspace, WorkspaceId, diff},
 };
 use ratatui::layout::Rect;
@@ -417,6 +418,69 @@ pub struct ConflictHover {
     /// The merge row of the one line an Alt press takes, set while Alt is
     /// held. `None` rings the whole side, which a plain press takes.
     pub merge_row: Option<usize>,
+}
+
+/// Close the conflict view and put back the editor it displaced, in whichever
+/// tab or window the view is.
+///
+/// The session ends, and the picks that no apply wrote go with it. The view's
+/// pane gives back the width it took over its tab. A view that waits behind a
+/// shell or a commits list closes there, and what covers it stays in front.
+pub fn close_conflict_view(ws: &mut Workspace) {
+    let Some(session) = ws.conflict.take() else {
+        return;
+    };
+
+    let held = replace_column(ws, session.file.editor_id, session.saved_editor);
+    if let Some((tree, pane)) = held
+        && tree.widened() == Some(pane)
+    {
+        tree.unwiden();
+    }
+
+    for file in session.parked.values().chain([&session.file]) {
+        ws.editors.remove(file.editor_id);
+        ws.buffers.remove(file.buffer_id);
+    }
+}
+
+/// Put editor `next` in the place of `column`, the merged column the conflict
+/// view shows, in whichever tab or window it is.
+///
+/// A shell or a commits list in front of the column stays in front of `next`.
+///
+/// Returns the pane that held the column, with its layout. A column that a
+/// commits list covers returns `None`, since the width of that pane is the
+/// list's own, and so does a column that no pane holds.
+pub fn replace_column(
+    ws: &mut Workspace,
+    column: EditorId,
+    next: EditorId,
+) -> Option<(&mut PaneTree, PaneId)> {
+    let column = View::Editor(column);
+
+    let covered = ws
+        .commit_lists
+        .values_mut()
+        .find_map(|list| list.covered.as_mut().filter(|view| **view == column));
+    if let Some(view) = covered {
+        *view = View::Editor(next);
+        return None;
+    }
+
+    ws.pane_trees_mut().find_map(|tree| {
+        let (id, _) = tree
+            .shown_panes()
+            .find(|(_, pane)| pane.view == column || pane.prev_view.as_ref() == Some(&column))?;
+
+        let pane = tree.pane_mut(id);
+        let view = match pane.view == column {
+            true => &mut pane.view,
+            false => pane.prev_view.as_mut()?,
+        };
+        *view = View::Editor(next);
+        Some((tree, id))
+    })
 }
 
 /// The focused conflict view's [`ConflictPosition`], or `None` when the focused

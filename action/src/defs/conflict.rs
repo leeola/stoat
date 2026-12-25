@@ -21,8 +21,8 @@ define_action!(
     "CloseConflict",
     ActionKind::CloseConflict,
     "close the conflict resolve view",
-    "Close the three-way conflict view and return the focused pane to the plain \
-     file. Any unwritten resolution in the center is discarded; the working file \
+    "Close the three-way conflict view and return its pane to the plain file. \
+     Any unwritten resolution in the center is discarded; the working file \
      and index stay untouched until an explicit apply."
 );
 

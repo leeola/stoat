@@ -22,6 +22,7 @@ use stoat::{
         ClassTable, emit,
         git_status::{GIT_STATUS_STRIP_ID, GitStatusStrip},
     },
+    pane::View,
     picker::PREVIEW_SCALE,
     pool_state::non_pane_pool::GIT_STATUS_PREVIEW,
     rebase::{ConflictResolution, RebasePause},
@@ -194,6 +195,19 @@ fn o_takes_our_side_of_a_conflicted_file() {
     );
 }
 
+/// A harness mid-merge with the conflict view open on `a.rs`, the first of two
+/// conflicted files.
+fn open_conflict_harness() -> TestHarness {
+    let mut h = repo_harness(|repo| {
+        repo.merge_in_progress("f00dfeed", Some("feature"), "Merge")
+            .conflicted_file("a.rs", Some("base\n"), Some("ours\n"), Some("theirs\n"))
+            .conflicted_file("b.rs", Some("base\n"), Some("ours\n"), Some("theirs\n"));
+    });
+    dispatch(&mut h.stoat, &stoat_action::Conflict);
+    h.settle();
+    h
+}
+
 /// Enter on a conflicted row closes the panel and opens the conflict view
 /// on the file.
 #[test]
@@ -250,13 +264,7 @@ fn enter_on_an_unstaged_row_opens_the_diff_view() {
 /// where a fresh open would close the view instead.
 #[test]
 fn enter_on_a_conflicted_row_switches_an_open_conflict_view() {
-    let mut h = repo_harness(|repo| {
-        repo.merge_in_progress("f00dfeed", Some("feature"), "Merge")
-            .conflicted_file("a.rs", Some("base\n"), Some("ours\n"), Some("theirs\n"))
-            .conflicted_file("b.rs", Some("base\n"), Some("ours\n"), Some("theirs\n"));
-    });
-    dispatch(&mut h.stoat, &stoat_action::Conflict);
-    h.settle();
+    let mut h = open_conflict_harness();
     dispatch(&mut h.stoat, &stoat_action::GitStatus);
     h.settle();
     press(&mut h, "j");
@@ -271,6 +279,35 @@ fn enter_on_a_conflicted_row_switches_an_open_conflict_view() {
     assert_eq!(
         (h.stoat.current_view(), shown),
         (Some("conflict"), Some(PathBuf::from("/repo/b.rs"))),
+    );
+}
+
+/// Enter on a conflicted row goes to the tab that shows an open conflict view,
+/// whether the view is on the row's file already or has to step to it.
+#[test]
+fn enter_on_a_conflicted_row_goes_to_the_tab_of_an_open_conflict_view() {
+    let entered = |keys: &[&str]| {
+        let mut h = open_conflict_harness();
+        dispatch(&mut h.stoat, &stoat_action::NewTab);
+        dispatch(&mut h.stoat, &stoat_action::GitStatus);
+        h.settle();
+        for key in keys {
+            press(&mut h, key);
+        }
+
+        let ws = h.stoat.active_workspace();
+        let session = ws.conflict.as_ref().expect("session open");
+        let shown = &ws.panes.pane(ws.panes.focus()).view;
+        (
+            ws.active_tab,
+            session.current,
+            *shown == View::Editor(session.file.editor_id),
+        )
+    };
+
+    assert_eq!(
+        [entered(&["enter"]), entered(&["j", "enter"])],
+        [(0, 0, true), (0, 1, true)],
     );
 }
 

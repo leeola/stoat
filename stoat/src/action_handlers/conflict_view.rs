@@ -32,10 +32,10 @@ use stoat_text::{Anchor, Bias, LineEnding, SelectionGoal};
 /// Open the three-way conflict resolve view on the repository's conflicted
 /// files, swapping a scratch merged-result editor into the focused pane.
 ///
-/// Dispatching while the view is already open closes it (toggle). A changes
-/// view or a per-file diff in the focused pane closes first, so the view opens
-/// over the plain file and its close lands there. A press on any other pane
-/// with no editor does nothing.
+/// Dispatching while the view is already open closes it (toggle), in whichever
+/// tab or window it is. A changes view or a per-file diff in the focused pane
+/// closes first, so the view opens over the plain file and its close lands
+/// there. A press on any other pane with no editor does nothing.
 ///
 /// A worker discovers the repository, lists its conflicts, and aligns every
 /// conflicted file, so the pane still shows the plain file until
@@ -353,38 +353,10 @@ fn stage_line_ending(stages: &ConflictedFile) -> LineEnding {
         .map_or(LineEnding::default(), |text| LineEnding::detect(text))
 }
 
-/// Close the conflict view, restoring the original editor into the focused pane
-/// and disposing the scratch center editor and buffer when unreferenced.
+/// Close the conflict view as [`conflict_session::close_conflict_view`] closes
+/// it.
 pub(super) fn close_conflict(stoat: &mut Stoat) {
-    let ws = stoat.active_workspace_mut();
-    let Some(session) = ws.conflict.take() else {
-        return;
-    };
-    let saved = session.saved_editor;
-    let scratch_editor = session.file.editor_id;
-    let scratch_buffer = session.file.buffer_id;
-
-    let focused = ws.panes.focus();
-    let showing_conflict = matches!(
-        ws.panes.pane(focused).view,
-        View::Editor(eid) if eid == scratch_editor
-    );
-    if showing_conflict {
-        ws.panes.pane_mut(focused).view = View::Editor(saved);
-        if ws.panes.widened() == Some(focused) {
-            ws.panes.unwiden();
-        }
-    }
-
-    if !ws.editor_referenced(scratch_editor) {
-        ws.editors.remove(scratch_editor);
-        ws.buffers.remove(scratch_buffer);
-    }
-
-    for parked in session.parked.into_values() {
-        ws.editors.remove(parked.editor_id);
-        ws.buffers.remove(parked.buffer_id);
-    }
+    conflict_session::close_conflict_view(stoat.active_workspace_mut());
 }
 
 /// Resolve the conflict chunk under the cursor by taking its whole ours side.
@@ -560,6 +532,9 @@ pub(super) fn switch_to_file(stoat: &mut Stoat, target: usize) {
 
 /// Show `target_state` as the session's current file, parking the outgoing
 /// one under its own index and landing the cursor on the first chunk.
+///
+/// The file takes the outgoing one's place in whichever tab or window the view
+/// is, since an apply can land after the reader left it.
 fn show_file(stoat: &mut Stoat, target: usize, target_state: FileResolveState) {
     let current = match stoat.active_workspace().conflict.as_ref() {
         Some(session) => session.current,
@@ -583,14 +558,7 @@ fn show_file(stoat: &mut Stoat, target: usize, target_state: FileResolveState) {
     // chunk names nothing in the shown one.
     stoat.conflict_hover = None;
 
-    {
-        let ws = stoat.active_workspace_mut();
-        let focused = ws.panes.focus();
-        if matches!(ws.panes.pane(focused).view, View::Editor(e) if e == outgoing_editor) {
-            ws.panes.pane_mut(focused).view = View::Editor(target_editor);
-        }
-    }
-
+    conflict_session::replace_column(stoat.active_workspace_mut(), outgoing_editor, target_editor);
     land_first_chunk_current(stoat);
 }
 
