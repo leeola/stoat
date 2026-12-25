@@ -1920,6 +1920,8 @@ pub fn focused_pane_jumplist(stoat: &mut Stoat) -> Option<&mut JumpList> {
 /// Drive [`ActionKind::QuitAll`]. Quits immediately when no buffer is
 /// dirty; otherwise opens the [`crate::quit_all_confirm::QuitAllConfirm`]
 /// modal and waits for the user to confirm or cancel.
+///
+/// The modal puts the pane in normal mode, where the modal's keys bind.
 fn quit_all(stoat: &mut Stoat) -> UpdateEffect {
     let mut dirty: Vec<crate::buffer_registry::DirtyBuffer> = Vec::new();
     let mut git_root: Option<std::path::PathBuf> = None;
@@ -1934,6 +1936,7 @@ fn quit_all(stoat: &mut Stoat) -> UpdateEffect {
         return UpdateEffect::Quit;
     }
     let root = git_root.unwrap_or_else(|| stoat.active_workspace().git_root.clone());
+    stoat.set_focused_mode("normal".into());
     stoat.quit_all_confirm = Some(crate::quit_all_confirm::QuitAllConfirm::new(&dirty, &root));
     UpdateEffect::Redraw
 }

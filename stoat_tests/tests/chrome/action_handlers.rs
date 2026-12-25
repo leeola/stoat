@@ -2376,6 +2376,41 @@ fn quit_all_confirm_ctrl_c_cancels() {
     assert!(h.stoat.quit_all_confirm.is_none());
 }
 
+/// Opened from insert mode, the confirm takes its keys as from normal mode, so
+/// an answer types nothing into the file behind it.
+#[test]
+fn the_quit_confirm_takes_its_keys_from_insert_mode() {
+    let answers = [
+        KeyCode::Char('y'),
+        KeyCode::Enter,
+        KeyCode::Char('n'),
+        KeyCode::Esc,
+    ]
+    .map(|code| {
+        let mut h = stoat::test_harness::TestHarness::default();
+        h.seed_focused_buffer("unsaved");
+        h.type_keys("i");
+        dispatch(&mut h.stoat, &QuitAll);
+        let effect = h.stoat.update(Event::Key(keys::key(code)));
+        (
+            effect,
+            h.stoat.quit_all_confirm.is_some(),
+            h.focused_buffer_text(),
+        )
+    });
+
+    let answered = |effect, open| (effect, open, "unsaved".to_string());
+    assert_eq!(
+        answers,
+        [
+            answered(UpdateEffect::Quit, true),
+            answered(UpdateEffect::Quit, true),
+            answered(UpdateEffect::Redraw, false),
+            answered(UpdateEffect::Redraw, false),
+        ],
+    );
+}
+
 #[test]
 fn split_new_right_uses_fresh_scratch_buffer() {
     let mut stoat = stoat();

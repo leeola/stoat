@@ -8857,6 +8857,34 @@ fn escape_closes_the_cell_editor_unchanged() {
     );
 }
 
+/// The cell editor stands in normal mode after a `Ctrl-a` chord, and after a
+/// popup that closed over it. Escape closes it unchanged there, and Enter
+/// writes it.
+#[test]
+fn the_cell_editor_ends_on_its_keys_in_normal_mode() {
+    let ended_by = |key| {
+        let mut h = sales_table(24);
+        h.type_keys("j j l l Enter");
+        h.type_text("x");
+        h.type_keys("ctrl-a escape");
+        let mode = h.stoat.focused_mode().to_string();
+
+        h.type_keys(key);
+        let table = focused_table(&h);
+        let text = buffer_text(&h, source_buffer(table));
+        (mode, table.focus, table.cell_edit.is_none(), text)
+    };
+    let ended = |text| ("normal".to_string(), TableFocus::Grid, true, text);
+
+    assert_eq!(
+        [ended_by("escape"), ended_by("enter")],
+        [
+            ended(SALES_CSV.to_string()),
+            ended(sales_with_region("southx")),
+        ],
+    );
+}
+
 /// The cell editor belongs to its table, so it goes with nothing written when
 /// the file turns to its text, which parks the table, and when the table's
 /// pane closes, which drops the table.

@@ -2024,7 +2024,10 @@ on key {
         d -> TableCatalogDrop() "drop";
         q -> TableView();
     }
-    view == table && table_focus == cell && mode == insert {
+    # The cell editor opens in insert mode. A chord of the Ctrl-a prefix, or a
+    # popup that closes over the editor, leaves it in normal mode, where the
+    # same keys end it.
+    view == table && table_focus == cell && (mode == insert || mode == normal) && !modal {
         Escape -> TableCellCancel() "cancel";
         Enter -> TableCellCommit() "write";
     }
