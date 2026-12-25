@@ -9318,6 +9318,37 @@ const WORKSPACE_DATABASE: &str = "/test/stoat.duckdb";
 const SALES_EXISTS: &str = "`main.sales` exists \u{b7} add mode:replace to overwrite it, or \
                             mode:append to add to it";
 
+/// A query that creates `big.csv` out of four of the sales.
+const BIG: &str = "filter qty > 9 | select {order_id, qty} | into \"big.csv\"";
+
+/// The refusal of a create over `big.csv` where that file exists.
+const BIG_EXISTS: &str = "big.csv exists \u{2192} needs a mode: into mode:replace or append. \
+                          Format follows the extension (.json, .ndjson, .csv).";
+
+/// A create over a file that exists is refused as its query previews, and a
+/// replace of the same file runs.
+#[test]
+fn a_create_over_an_existing_file_is_refused_at_preview() {
+    let refusal = |query: &str| {
+        let mut h = rooted_sales_table();
+        h.write_file("big.csv", "order_id,qty\n1,2\n");
+        sales_query(&mut h, query);
+        h.settle();
+
+        focused_table(&h)
+            .refusal()
+            .map(|refusal| (refusal.code, refusal.message.clone()))
+    };
+
+    assert_eq!(
+        [
+            refusal(BIG),
+            refusal(&BIG.replace("into ", "into mode:replace ")),
+        ],
+        [Some((Code::Arg, BIG_EXISTS.to_string())), None],
+    );
+}
+
 /// An apply writes the rows the query previews into the workspace database,
 /// which the write makes, and the written table takes the pane from the file's
 /// table and the editor it covered.

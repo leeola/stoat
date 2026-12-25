@@ -96,6 +96,7 @@ use tokio::sync::{
 mod aliases;
 pub mod catalog;
 pub mod detail;
+pub mod export;
 mod hosted;
 pub mod relation;
 mod scoped;
@@ -4088,6 +4089,10 @@ impl Job {
     /// A source that cannot be read refuses the run. A database with no
     /// relation runs only a query that names its own source.
     ///
+    /// A run whose `into` creates a file that exists ends in the refusal that
+    /// asks for a mode, sent in place of its [`Event::Done`], so it leaves
+    /// nothing to write.
+    ///
     /// A run that streams its file reads the document of the file once it has
     /// ended, unless the structured store brings it. A query that needs the
     /// document, as [`needs_whole`] decides, reads it first and streams nothing.
@@ -4235,6 +4240,16 @@ impl Job {
                             return;
                         }
                     }
+
+                    let refusal = summary.output.as_ref().and_then(|output| {
+                        let target = export::target(&catalog.sources.root, &output.path);
+                        output.needs_mode(catalog.sources.fs.exists(&target))
+                    });
+                    if let Some(refusal) = refusal {
+                        sink.send(TableMsg::Event(Event::Error(refusal)));
+                        return;
+                    }
+
                     if let Some(write) = &summary.write
                         && let Some(own) = &catalog.own
                         && *write.source == *own.name()
@@ -8508,6 +8523,41 @@ mod tests {
                     "header id customer.tier customer.name items",
                     "done 0",
                 ],
+            ],
+        );
+    }
+
+    /// A run whose `into` creates a file that exists ends in the refusal of that
+    /// create and no `Done`, behind the rows or the header it sends.
+    #[test]
+    fn a_create_over_an_existing_file_ends_its_run_refused() {
+        let ends = |job: Job| {
+            let fs = FakeFs::new();
+            fs.insert_file("/w/big.csv", "");
+            let sources = Sources {
+                root: PathBuf::from("/w"),
+                fs: Arc::new(fs),
+                ..sources()
+            };
+
+            sent(Job { sources, ..job }, false).split_off(2)
+        };
+        let over = |query| ends(job(SALES, SourceFormat::Csv, query));
+
+        assert_eq!(
+            [
+                over("into \"big.csv\""),
+                over("filter qty > 9 | into \"big.csv\""),
+                ends(streamed_job(SALES, SourceFormat::Csv, "into \"big.csv\"")),
+                over("into mode:replace \"big.csv\""),
+                over("into \"new.csv\""),
+            ],
+            [
+                vec!["rows 2", "error E-arg"],
+                vec!["header order_id qty", "error E-arg"],
+                vec!["rows 2", "error E-arg"],
+                vec!["rows 2", "done 2"],
+                vec!["rows 2", "done 2"],
             ],
         );
     }
