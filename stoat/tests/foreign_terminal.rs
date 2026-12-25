@@ -44,7 +44,11 @@ const DA1_REPLY: &[u8] = b"\x1b[?6c";
 const KEY_SETTLE: Duration = Duration::from_millis(600);
 
 /// How long to wait for the process to exit after the quit.
-const EXIT_TIMEOUT: Duration = Duration::from_secs(10);
+///
+/// A quit writes the session's state and waits until the disk holds it. A busy
+/// disk stalls that wait for many seconds, which says nothing about the behavior
+/// under test, so the bound ends only a session that hangs.
+const EXIT_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// How long the screen has to show what a step expects once the session is up.
 /// Far past one frame and the startup handshake's fallback window, so a loaded
