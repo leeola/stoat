@@ -54,6 +54,9 @@ pub enum Code {
     Derived,
     /// `E-shape`: a table would lose its uniform columns, through a filtered
     /// `unset` or `rename`, or an `insert` with an unknown column.
+    ///
+    /// An `into` a file of no format it writes, or a CSV row that is not a flat
+    /// record, is `E-shape` too.
     Shape,
     /// `E-type`: a value does not fit a typed column or a YAML merge key, or a
     /// path reads a field of a value that is no record.

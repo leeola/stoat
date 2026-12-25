@@ -11,7 +11,9 @@ use crate::{
     diag::{Code, Diagnostic, Severity},
     doc::json::MAX_DEPTH,
     edit::TextEdit,
-    eval, reference, run, shape,
+    eval,
+    export::FileFormat,
+    reference, run, shape,
     source::{Catalog, Relation, SourceError, SourceName, SourceOption},
     span::Span,
     syntax::ast::{
@@ -1211,7 +1213,8 @@ impl Lowerer<'_> {
     /// option sets, reporting any other option or word.
     ///
     /// A name of more than two parts is reported at the step's `span` and
-    /// lowers by its last two.
+    /// lowers by its last two. A file of no format an `into` writes is reported
+    /// there too, and lowers as written.
     fn sink(&mut self, target: &Target, options: &[Opt], span: Span) -> Op {
         let mut mode = IntoMode::Create;
         for option in options {
@@ -1237,7 +1240,16 @@ impl Lowerer<'_> {
         }
 
         let sink = match target {
-            Target::File(path) => Sink::File(Arc::from(path.as_str())),
+            Target::File(path) => {
+                if FileFormat::of(path).is_none() {
+                    self.error(
+                        Code::Shape,
+                        span,
+                        "`into` writes a file by its extension: .json, .ndjson, or .csv",
+                    );
+                }
+                Sink::File(Arc::from(path.as_str()))
+            },
             Target::Name(idents) => {
                 if !(1..=2).contains(&idents.len()) {
                     self.error(
@@ -4590,8 +4602,9 @@ mod tests {
         );
     }
 
-    /// `mode` takes one of its three words, `into` takes no other option, and
-    /// a table name has at most two parts.
+    /// `mode` takes one of its three words, `into` takes no other option, a
+    /// table name has at most two parts, and a file's extension gives a format
+    /// `into` writes.
     #[test]
     fn into_options_and_names_are_checked() {
         assert_eq!(
@@ -4599,12 +4612,23 @@ mod tests {
                 refusals("into mode:upsert out"),
                 refusals("into many:true out"),
                 refusals("into a.b.c"),
+                refusals("into \"out.txt\""),
+                refusals("into \"OUT.CSV\""),
             ],
             [
-                ["E-arg: `mode` takes `create`, `replace`, or `append`"],
-                ["E-arg: `into` takes no option `many`"],
-                ["E-arg: `into` takes a table name or `schema.name`, or a file path in quotes"],
+                vec!["E-arg: `mode` takes `create`, `replace`, or `append`"],
+                vec!["E-arg: `into` takes no option `many`"],
+                vec!["E-arg: `into` takes a table name or `schema.name`, or a file path in quotes"],
+                vec!["E-shape: `into` writes a file by its extension: .json, .ndjson, or .csv"],
+                vec![],
             ],
+        );
+        assert_eq!(
+            planned("take 1\ninto \"out.txt\"", &shelf())
+                .err()
+                .map(|refused| refused[0].span),
+            Some(Span::new(7, 21)),
+            "the refusal should mark the into step"
         );
     }
 
