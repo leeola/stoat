@@ -415,6 +415,95 @@ fn closing_a_tab_over_a_covered_shell_ends_the_shell() {
     );
 }
 
+/// A shell that exits beside another pane takes along the view it covers,
+/// whether that is a file, a table or an agent.
+#[test]
+fn an_exited_shell_takes_along_the_view_it_covers() {
+    let covers: [fn(&mut stoat::test_harness::TestHarness); 3] = [
+        |h| h.open_file(Path::new("/a.txt")),
+        |h| {
+            h.fake_fs().insert_file("/t.csv", "a,b\n1,2\n");
+            h.open_file(Path::new("/t.csv"));
+        },
+        |h| {
+            h.stoat.set_agent_socket_dir("/state".into());
+            stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::SpawnClaude);
+        },
+    ];
+    let held = |h: &stoat::test_harness::TestHarness| {
+        let ws = h.stoat.active_workspace();
+        (ws.editors.len(), ws.tables.len(), ws.terms.len())
+    };
+
+    let steps = covers.map(|cover| {
+        let mut h = stoat::test_harness::TestHarness::default();
+        stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::SplitRight);
+        cover(&mut h);
+        h.settle();
+        let shell = h.open_shell();
+        let covered = held(&h);
+
+        h.exit_shell(shell);
+        (covered, held(&h))
+    });
+    assert_eq!(
+        steps,
+        [
+            ((2, 0, 1), (1, 0, 0)),
+            ((3, 1, 1), (1, 0, 0)),
+            ((1, 0, 2), (1, 0, 0)),
+        ],
+    );
+}
+
+/// A pane keeps one view behind its front. A hidden shell that comes back in
+/// front of another shell keeps that shell, and the file behind it goes.
+#[test]
+fn a_shell_shown_over_another_shell_ends_the_view_behind_that_one() {
+    let mut h = stoat::test_harness::TestHarness::default();
+    let hidden = hide_a_live_terminal(&mut h);
+    let ws = h.stoat.active_workspace_mut();
+    ws.panes.split(stoat::pane::Axis::Vertical);
+    h.open_file(Path::new("/a.txt"));
+    let shell = h.open_shell();
+
+    show_terminal(&mut h.stoat, hidden, OpenIntent::Replace);
+
+    let ws = h.stoat.active_workspace();
+    assert_eq!(
+        (
+            focused_view_terminal(&h),
+            ws.panes.pane(ws.panes.focus()).prev_view.clone(),
+            ws.editors.len(),
+        ),
+        (hidden, Some(View::Terminal(shell)), 1),
+    );
+}
+
+/// While a large file from a shell still reads, the shell stands in front of
+/// its own record. A second shell there covers the first and leaves it alive.
+#[test]
+fn a_second_shell_keeps_the_first_while_its_file_still_reads() {
+    let mut h = stoat::test_harness::TestHarness::default();
+    h.fake_fs()
+        .insert_file("/huge.txt", vec![b'x'; (1 << 20) + 16]);
+    let first = h.open_shell();
+    h.hold_blocking();
+    h.open_from_shell(first, Path::new("/huge.txt"));
+
+    let second = h.open_shell();
+
+    let ws = h.stoat.active_workspace();
+    assert_eq!(
+        (
+            first != second,
+            ws.terms.contains_key(first),
+            ws.panes.pane(ws.panes.focus()).prev_view.clone(),
+        ),
+        (true, true, Some(View::Terminal(first))),
+    );
+}
+
 /// Cover a live shell in a second pane, run `before`, dispatch `close`,
 /// and report whether the session lives on and whether its child was
 /// killed.

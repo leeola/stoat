@@ -392,6 +392,45 @@ fn a_failed_agent_open_leaves_no_second_view_of_the_focused_terminal() {
     assert_eq!(panes_showing_terminal(&h, term_id), 1);
 }
 
+/// A directory opens nothing, so the shell still covers the file, and its exit
+/// in the last pane shows the file again.
+#[test]
+fn an_open_in_term_that_shows_nothing_keeps_the_view_behind_the_shell() {
+    let mut h = TestHarness::with_size(80, 24);
+    let root = seed(&mut h, &[("a.rs", "fn a() {}\n"), ("d/x.rs", "")]);
+    h.open_file(&root.join("a.rs"));
+    let pane = h.stoat.active_workspace().panes.focus();
+    let shell = h.open_shell();
+
+    h.open_from_shell(shell, &root.join("d"));
+    h.exit_shell(shell);
+
+    assert_eq!(shown_path(&h, pane), Some(root.join("a.rs")));
+}
+
+/// A file that reads on the pool lands in front of the shell that asked for
+/// it, and the view that the shell covered goes.
+#[test]
+fn a_file_read_on_the_pool_lands_in_front_of_its_shell() {
+    let mut h = TestHarness::with_size(80, 24);
+    let path = seed_huge_file(&mut h);
+    let shell = h.open_shell();
+
+    h.open_from_shell(shell, &path);
+    stoat::buffer_lifecycle::install_pending_opens(&mut h.stoat);
+
+    let ws = h.stoat.active_workspace();
+    let pane = ws.panes.focus();
+    assert_eq!(
+        (
+            shown_path(&h, pane),
+            ws.panes.pane(pane).prev_view.clone(),
+            ws.editors.len(),
+        ),
+        (Some(path), Some(stoat::pane::View::Terminal(shell)), 1),
+    );
+}
+
 #[test]
 fn a_deferred_open_in_term_keeps_the_next_keys_from_the_shell() {
     let mut h = TestHarness::with_size(80, 24);

@@ -10,7 +10,7 @@ use crate::{
     app::Stoat,
     conflict_session,
     editor_state::{EditorId, EditorState},
-    pane::{FocusTarget, PaneId, View},
+    pane::{FocusTarget, Pane, PaneId, View},
     table,
     term_session::TermId,
     workspace::Workspace,
@@ -238,6 +238,48 @@ pub fn dispose_view(ws: &mut Workspace, executor: &Executor, view: View, editors
         // a saved relation's view holds a path and a relation.
         View::Label(_) | View::Image { .. } | View::Database { .. } => {},
     }
+}
+
+/// Release `covered`, the view that waited behind a pane's front, once the pane
+/// is closed or keeps another view there.
+///
+/// A view that some pane still has in front or behind its front stays, and so
+/// does one that a dock shows.
+///
+/// The conflict view ends its session, and a shell, an agent or a Run pane ends
+/// its processes, as [`dispose_view`] ends them. A file gives up its editor and
+/// keeps its buffer, as when another file opens over it.
+///
+/// A command that waits on that file goes on waiting. The reader left the view
+/// in front of the file and never closed the file itself, and an answer that
+/// it closed makes `:git commit` commit the message as it stands.
+pub fn dispose_covered(ws: &mut Workspace, executor: &Executor, covered: Option<View>) {
+    let Some(covered) = covered.filter(|view| !view_held(ws, view)) else {
+        return;
+    };
+    match covered {
+        View::Editor(id) => {
+            let file = conflict_session::end_session_of(ws, id).unwrap_or(id);
+            gc_editor_if_unreferenced(ws, file);
+        },
+        covered => dispose_view(ws, executor, covered, EditorDisposal::GcIfUnreferenced),
+    }
+}
+
+/// Whether some pane has `view` in front or behind its front, or a dock shows
+/// it.
+///
+/// A terminal and an agent count as one view when they show one session.
+fn view_held(ws: &Workspace, view: &View) -> bool {
+    let same = |held: &View| match (held, view) {
+        (View::Agent(a) | View::Terminal(a), View::Agent(b) | View::Terminal(b)) => a == b,
+        _ => held == view,
+    };
+    let holds = |pane: &Pane| same(&pane.view) || pane.prev_view.as_ref().is_some_and(same);
+
+    ws.pane_trees()
+        .any(|tree| tree.shown_panes().any(|(_, pane)| holds(pane)))
+        || ws.docks.values().any(|dock| same(&dock.view))
 }
 
 /// Remove `editor_id` from the workspace's editor store unless a split pane

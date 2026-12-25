@@ -1969,17 +1969,13 @@ impl EventLoop for Stoat {
                 enter_agent_workspace(self, ws_id);
 
                 let executor = self.executor.clone();
-                let target = {
+                let (target, shell) = {
                     let ws = self.active_workspace_mut();
                     match term.and_then(|token| Self::terminal_pane_for_token(ws, token)) {
                         Some((pane, term_id)) => {
-                            // The reverse of the record `open_terminal_pane`
-                            // makes, so the shell stays reachable behind the
-                            // buffer now covering it.
-                            ws.panes.pane_mut(pane).prev_view = Some(View::Terminal(term_id));
                             ws.panes.set_focus(pane);
                             ws.focus = FocusTarget::SplitPane;
-                            pane
+                            (pane, Some(term_id))
                         },
                         None if split => {
                             let pane = ws.panes.split(crate::pane::Axis::Vertical);
@@ -1989,9 +1985,9 @@ impl EventLoop for Stoat {
                             let scratch = view_lifecycle::scratch_editor_view(ws, executor.clone());
                             ws.panes.pane_mut(pane).view = scratch;
                             ws.focus = FocusTarget::SplitPane;
-                            pane
+                            (pane, None)
                         },
-                        None => crate::agent_goto::target_pane(ws, executor.clone()),
+                        None => (crate::agent_goto::target_pane(ws, executor.clone()), None),
                     }
                 };
 
@@ -2004,15 +2000,22 @@ impl EventLoop for Stoat {
                 if rest.is_empty() {
                     crate::agent_goto::note_covered(self, target, first);
                 }
-                let mut opens = vec![(
-                    first,
-                    crate::buffer_lifecycle::open_file_in_pane(
+                let opened = match shell {
+                    Some(shell) => crate::buffer_lifecycle::open_file_over_shell(
+                        self,
+                        target,
+                        shell,
+                        first,
+                        OpenOrigin::Named,
+                    ),
+                    None => crate::buffer_lifecycle::open_file_in_pane(
                         self,
                         target,
                         first,
                         OpenOrigin::Named,
                     ),
-                )];
+                };
+                let mut opens = vec![(first, opened)];
                 for path in rest {
                     let next = {
                         let ws = self.active_workspace_mut();

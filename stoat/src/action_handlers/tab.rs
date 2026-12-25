@@ -1,7 +1,6 @@
 use crate::{
     app::{Stoat, UpdateEffect},
-    pane::View,
-    view_lifecycle::{EditorDisposal, dispose_view},
+    view_lifecycle::{EditorDisposal, dispose_covered, dispose_view},
 };
 use stoat_config::{LineNumbers, TabBarMode};
 
@@ -104,8 +103,8 @@ pub(super) fn toggle_tab(stoat: &mut Stoat) -> UpdateEffect {
 ///
 /// Editors go through the referenced check rather than being dropped outright,
 /// since tabs share a workspace's editors and another tab may still show one.
-/// A shell or a Run pane that a pane of the tab covered ends with the tab,
-/// unless another view shows it, and so does a commits list a pane covered.
+/// The views that the tab's panes covered go with it, as [`dispose_covered`]
+/// releases one.
 pub(super) fn close_tab_at(stoat: &mut Stoat, index: usize) -> UpdateEffect {
     let executor = stoat.executor.clone();
     let ws = stoat.active_workspace_mut();
@@ -114,45 +113,15 @@ pub(super) fn close_tab_at(stoat: &mut Stoat, index: usize) -> UpdateEffect {
         return UpdateEffect::Redraw;
     };
 
-    let views: Vec<_> = closed
+    let (views, covered): (Vec<_>, Vec<_>) = closed
         .shown_panes()
-        .map(|(_, pane)| pane.view.clone())
-        .collect();
-    let covered: Vec<_> = closed
-        .shown_panes()
-        .filter_map(|(_, pane)| pane.prev_view.clone())
-        .collect();
+        .map(|(_, pane)| (pane.view.clone(), pane.prev_view.clone()))
+        .unzip();
     for view in views {
         dispose_view(ws, &executor, view, EditorDisposal::GcIfUnreferenced);
     }
     for view in covered {
-        match view {
-            View::Terminal(term_id) if !ws.term_shown(term_id) => dispose_view(
-                ws,
-                &executor,
-                View::Terminal(term_id),
-                EditorDisposal::GcIfUnreferenced,
-            ),
-            View::Run(run) if ws.view_location(&View::Run(run)).is_none() => dispose_view(
-                ws,
-                &executor,
-                View::Run(run),
-                EditorDisposal::GcIfUnreferenced,
-            ),
-            View::Commits(list) => dispose_view(
-                ws,
-                &executor,
-                View::Commits(list),
-                EditorDisposal::GcIfUnreferenced,
-            ),
-            View::DiffChanges(diff_changes) => dispose_view(
-                ws,
-                &executor,
-                View::DiffChanges(diff_changes),
-                EditorDisposal::GcIfUnreferenced,
-            ),
-            _ => {},
-        }
+        dispose_covered(ws, &executor, view);
     }
 
     relayout(stoat);

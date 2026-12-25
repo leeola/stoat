@@ -1,4 +1,8 @@
-use stoat::{pane::View, test_harness::TestHarness};
+use std::path::Path;
+use stoat::{
+    action_handlers::terminal, file_finder::OpenIntent, pane::View, term_session::TermId,
+    test_harness::TestHarness,
+};
 
 /// The `EDITOR` value the agent is handed, read back from `spawns`.
 ///
@@ -125,4 +129,34 @@ fn the_agent_action_runs_claude_with_no_argument() {
         .map(|spawn| (spawn.program, spawn.args))
         .collect();
     assert_eq!(spawns, vec![("claude".to_string(), Vec::new())]);
+}
+
+/// An agent behind a shell lives on when the pane finder brings it back to the
+/// front, and when a file opens in the place of the shell, since the finder
+/// still returns to it there.
+#[test]
+fn an_agent_behind_a_shell_outlives_what_takes_the_shells_place() {
+    let lives = |next: fn(&mut TestHarness, TermId)| {
+        let mut h = TestHarness::default();
+        h.stoat.set_agent_socket_dir("/state".into());
+        stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::SpawnClaude);
+        let ws = h.stoat.active_workspace();
+        let View::Agent(agent) = ws.panes.pane(ws.panes.focus()).view else {
+            panic!("the claude action shows an agent");
+        };
+        h.open_shell();
+
+        next(&mut h, agent);
+        h.stoat.active_workspace().terms.contains_key(agent)
+    };
+
+    assert_eq!(
+        [
+            lives(|h, agent| {
+                terminal::show_terminal(&mut h.stoat, agent, OpenIntent::Replace);
+            }),
+            lives(|h, _| h.open_file(Path::new("/a.txt"))),
+        ],
+        [true, true],
+    );
 }

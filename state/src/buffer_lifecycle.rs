@@ -24,9 +24,10 @@ use crate::{
     paths::display_name,
     search_state::SearchText,
     table::{self, SourceFormat, catalog, relation},
+    term_session::TermId,
     view_lifecycle::{
-        EditorDisposal, dispose_view, gc_editor_if_unreferenced, release_screen_width,
-        restore_covered_terminal,
+        EditorDisposal, dispose_covered, dispose_view, gc_editor_if_unreferenced,
+        release_screen_width, restore_covered_terminal,
     },
     workspace::{BridgeWaiter, Workspace, WorkspaceId, diff::DiffLanding},
 };
@@ -132,6 +133,41 @@ pub fn open_file_in_pane(
     origin: OpenOrigin,
 ) -> Option<BufferId> {
     open_file_in_pane_with(stoat, target, path, origin, true)
+}
+
+/// [`open_file_in_pane`] for a file that the shell `shell` in pane `target`
+/// asks for, which opens in front of that shell.
+///
+/// The shell waits behind the file. A pane keeps one view there, so the view
+/// that the shell covered goes, as [`dispose_covered`] releases one. A path
+/// that opens nothing, such as a directory, leaves the pane as it was. A large
+/// file counts as opened while its read runs on the pool.
+pub fn open_file_over_shell(
+    stoat: &mut Stoat,
+    target: PaneId,
+    shell: TermId,
+    path: &Path,
+    origin: OpenOrigin,
+) -> Option<BufferId> {
+    let shell = View::Terminal(shell);
+    // The open ends a shell that it takes off the screen, unless the pane keeps
+    // that shell behind its front.
+    let pane = stoat.active_workspace_mut().panes.pane_mut(target);
+    let covered = pane.prev_view.replace(shell.clone());
+
+    let opened = open_file_in_pane(stoat, target, path, origin);
+
+    let awaits_read = pane_awaits_open(stoat, target);
+    let executor = stoat.executor.clone();
+    let ws = stoat.active_workspace_mut();
+    let pane = ws.panes.pane_mut(target);
+    if pane.view == shell && !awaits_read {
+        pane.prev_view = covered;
+        return opened;
+    }
+
+    dispose_covered(ws, &executor, covered);
+    opened
 }
 
 /// [`open_file_in_pane`] that reads a file of any size before it returns.
@@ -880,6 +916,10 @@ pub fn show_scratch_with_text(stoat: &mut Stoat, text: &str) -> BufferId {
 /// killed and its Cmds gone, unless another pane or a dock shows the same
 /// run.
 ///
+/// The view that waits behind the pane goes, unless a command returns to it
+/// there. `:terminal` and the pane finder return to a shell or an agent, and
+/// `:commits` returns to a list.
+///
 /// A pinned mode on the displaced editor carries onto the new one, and the pin
 /// travels with it, so a chord the user still holds survives the swap. Every
 /// other mode is dropped, since the new editor starts on a different buffer.
@@ -951,6 +991,7 @@ pub fn show_buffer_in_pane(
         .filter(|editor| editor.pinned || app::is_pinned_mode(&editor.mode))
         .map(|editor| (editor.mode.clone(), editor.pinned, editor.chord_origin));
 
+    let unreachable = take_unreachable(ws, target);
     stash_commits_list(ws, target, &executor);
     let disposer = executor.clone();
     let mut editor = ws.seeded_editor(buffer_id, buffer, executor);
@@ -983,6 +1024,9 @@ pub fn show_buffer_in_pane(
     if let Some(old_id) = old {
         gc_editor_if_unreferenced(ws, old_id);
     }
+    // After the swap, since the pane can open the very scratch buffer that
+    // waited behind it, and a release drops a clean one that no editor holds.
+    dispose_covered(ws, &disposer, unreachable);
 
     // A latched pane opens each buffer it navigates to as a diff, but only when
     // that file has a change against its base, a hunk or a staged mark. A clean
@@ -1022,11 +1066,13 @@ pub fn show_buffer_in_pane(
 ///
 /// A shell the pane already records behind itself stays too. An `open` request
 /// that names a terminal records the shell there, then opens its first path
-/// into the shell's pane.
+/// into the shell's pane. A view behind the pane that no command returns to
+/// goes, as [`show_buffer_in_pane`] lets it go.
 ///
 /// A full-window screen that goes gives back the width it took over the tab. A
 /// commits list that waits behind the new view keeps it.
 pub fn replace_pane_view(ws: &mut Workspace, executor: &Executor, target: PaneId, view: View) {
+    let unreachable = take_unreachable(ws, target);
     stash_commits_list(ws, target, executor);
     let list_waits = matches!(ws.panes.pane(target).prev_view, Some(View::Commits(_)));
     if !list_waits {
@@ -1049,6 +1095,20 @@ pub fn replace_pane_view(ws: &mut Workspace, executor: &Executor, target: PaneId
         View::Agent(id) | View::Terminal(id) if recorded == Some(id) || ws.term_shown(id) => {},
         outgoing => dispose_view(ws, executor, outgoing, EditorDisposal::GcIfUnreferenced),
     }
+    dispose_covered(ws, executor, unreachable);
+}
+
+/// Take the view that waits behind the front of `target` out of the pane,
+/// unless a command returns to it there.
+///
+/// Any view but a shell, an agent or a commits list waits for the shell in front
+/// of it to exit, so it has no way back once another view takes the place of
+/// that shell.
+fn take_unreachable(ws: &mut Workspace, target: PaneId) -> Option<View> {
+    ws.panes
+        .pane_mut(target)
+        .prev_view
+        .take_if(|view| !matches!(view, View::Agent(_) | View::Terminal(_) | View::Commits(_)))
 }
 
 /// Keep the commits list `target` shows behind the view about to replace it,

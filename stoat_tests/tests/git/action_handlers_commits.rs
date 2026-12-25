@@ -799,6 +799,13 @@ fn closing_a_tab_under_a_walk_drops_the_list_beneath() {
     list_beneath_a_walk_closes_with(&stoat_action::CloseTab);
 }
 
+/// A pane keeps one view behind its front, so the walk takes the list's place
+/// there.
+#[test]
+fn a_shell_over_a_walk_closes_the_list_beneath_it() {
+    list_beneath_a_walk_closes_with(&stoat_action::Terminal);
+}
+
 #[test]
 fn a_shell_over_the_list_gives_the_list_back_when_it_exits() {
     let mut h = stoat::test_harness::TestHarness::default();
@@ -821,6 +828,28 @@ fn a_shell_over_the_list_gives_the_list_back_when_it_exits() {
         Some("commits"),
         "the list comes back when the shell over it exits"
     );
+}
+
+/// A list waits behind the file or the Run view that opens over it, also when
+/// the list opened over a shell that covers a file of its own.
+#[test]
+fn a_list_over_a_shell_comes_back_from_behind_the_next_view() {
+    let file = stoat_action::OpenFile {
+        path: "/repo/a.rs".into(),
+    };
+    for next in [&file as &dyn stoat_action::Action, &stoat_action::OpenRun] {
+        let mut h = stoat::test_harness::TestHarness::default();
+        seed_two_commits_on_main(&mut h);
+        h.open_shell();
+        h.open_commits("/repo");
+        let list = h.stoat.active_workspace().focused_commits_id();
+        stoat::action_handlers::dispatch(&mut h.stoat, next);
+
+        stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::OpenCommits);
+
+        let shown = h.stoat.active_workspace().focused_commits_id();
+        assert_eq!((list.is_some(), shown), (true, list));
+    }
 }
 
 /// The split chord on a list closes the list, as a layout action on any

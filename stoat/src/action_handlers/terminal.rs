@@ -6,7 +6,7 @@ use crate::{
     run::{TermSpawnEnv, agent_socket_path_in, spawn_term_reader, spawn_terminal},
     term_screen::TermScreen,
     term_session::{TermId, TermSession},
-    view_lifecycle::covered_terminal,
+    view_lifecycle::{covered_terminal, dispose_covered},
 };
 use futures::FutureExt;
 use std::{path::Path, sync::Arc};
@@ -44,15 +44,8 @@ pub(super) fn open_terminal_pane(stoat: &mut Stoat) -> UpdateEffect {
     }
 
     match spawn_terminal_view(stoat) {
-        view @ View::Terminal(_) => {
-            {
-                let ws = stoat.active_workspace_mut();
-                let focused = ws.panes.focus();
-                let prev = ws.panes.pane(focused).view.clone();
-                let pane = ws.panes.pane_mut(focused);
-                pane.prev_view = Some(prev);
-                pane.view = view;
-            }
+        View::Terminal(term_id) => {
+            cover_focused_pane(stoat, term_id);
             UpdateEffect::Redraw
         },
         _ => UpdateEffect::None,
@@ -62,13 +55,24 @@ pub(super) fn open_terminal_pane(stoat: &mut Stoat) -> UpdateEffect {
 /// Show `term_id` in the focused pane, with the view it covers recorded behind
 /// it, and put the pane in normal mode, where its keys reach the shell.
 fn show_in_focused_pane(stoat: &mut Stoat, term_id: TermId) {
-    {
-        let ws = stoat.active_workspace_mut();
-        let focused = ws.panes.focus();
-        let pane = ws.panes.pane_mut(focused);
-        pane.prev_view = Some(std::mem::replace(&mut pane.view, View::Terminal(term_id)));
-    }
+    cover_focused_pane(stoat, term_id);
     stoat.transition_mode("normal".to_string());
+}
+
+/// Put terminal `term_id` in front of the view that the focused pane shows, and
+/// keep that view behind it.
+///
+/// A pane keeps one view behind its front. The one that waited there before has
+/// no way back, so it goes as [`dispose_covered`] releases it.
+fn cover_focused_pane(stoat: &mut Stoat, term_id: TermId) {
+    let executor = stoat.executor.clone();
+    let ws = stoat.active_workspace_mut();
+    let focused = ws.panes.focus();
+    let pane = ws.panes.pane_mut(focused);
+    let front = std::mem::replace(&mut pane.view, View::Terminal(term_id));
+    let displaced = pane.prev_view.replace(front);
+
+    dispose_covered(ws, &executor, displaced);
 }
 
 /// Bring terminal `term_id` to focus, at the view that shows it, or in the

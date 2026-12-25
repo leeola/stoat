@@ -77,8 +77,8 @@ pub(super) fn toggle_diff_changes(stoat: &mut Stoat) -> UpdateEffect {
 /// The excerpts close with it, and so does each buffer only the stack opened,
 /// except the one the pane lands on. With no excerpt in focus that shows rows
 /// the close puts back the view the changes view covered. A covered view that
-/// is gone closes the pane instead, and a last pane gets a fresh scratch
-/// editor.
+/// is gone closes the pane instead. A last pane then shows what that view
+/// covered, or a fresh scratch editor.
 pub(crate) fn close_diff_changes(stoat: &mut Stoat) -> UpdateEffect {
     close_changes_view(stoat, true)
 }
@@ -194,9 +194,10 @@ fn park_diff_changes(stoat: &mut Stoat) {
 /// Show `covered` in pane `focus` once its changes view is gone, in normal
 /// mode, and answer whether the pane still stands.
 ///
-/// A covered view that is gone closes the pane instead, and a last pane gets a
-/// fresh scratch editor. With `covered_diff`, a covered editor returns to the
-/// per-file diff it showed.
+/// A covered view that is gone, such as a shell that exited, closes the pane
+/// instead. A last pane shows what that shell covered, or a fresh scratch
+/// editor. With `covered_diff`, a covered editor returns to the per-file diff
+/// it showed.
 fn put_back_covered(
     stoat: &mut Stoat,
     focus: PaneId,
@@ -210,7 +211,7 @@ fn put_back_covered(
         pane::show_view_or_scratch(stoat, focus, covered);
         true
     } else if !pane::close_pane_by_id(stoat, focus) {
-        pane::show_view_or_scratch(stoat, focus, None);
+        pane::restore_pane_after_term_exit(stoat, focus);
         true
     } else {
         false

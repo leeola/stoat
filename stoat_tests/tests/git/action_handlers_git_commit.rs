@@ -14,11 +14,12 @@ use stoat::{
     host::{FsHost, StagedKind},
     pane::{PaneId, View},
     rebase::{ActiveRebase, RebaseState},
+    term_session::TermId,
     test_harness::{TestHarness, editor},
 };
 use stoat_action::{
     CommitTrayNext, CommitTrayOpen, CommitTrayScrollDown, CommitTrayStage, CommitTrayToggle,
-    ToggleStageAll, ToggleStageFile,
+    SplitRight, ToggleStageAll, ToggleStageFile,
 };
 
 /// Where the fake repository at `/repo` keeps its commit message.
@@ -623,6 +624,37 @@ fn a_quit_over_unsaved_edits_aborts_the_commit() {
             Some("commit aborted: message closed without a write".to_string())
         ),
     );
+}
+
+/// A shell in front of the message closes no file, so neither its exit nor a
+/// file opened from it commits a saved message. The commit waits until the
+/// message closes.
+#[test]
+fn a_shell_that_goes_with_the_message_leaves_the_commit_waiting() {
+    let leave: [fn(&mut TestHarness, TermId); 2] = [
+        |h, shell| h.exit_shell(shell),
+        |h, shell| h.open_from_shell(shell, Path::new("/repo/b.rs")),
+    ];
+    let steps = leave.map(|leave| {
+        let mut h = harness(&[("a.rs", "3\n")]);
+        submit(&mut h, ":git commit");
+        type_message(&mut h, "feat: x");
+        submit(&mut h, ":w");
+        let shell = h.open_shell();
+
+        leave(&mut h, shell);
+        h.settle();
+        let left = (head(&h), waiting(&h));
+
+        action_handlers::dispatch(&mut h.stoat, &SplitRight);
+        h.open_file(Path::new(MESSAGE));
+        submit(&mut h, ":wq");
+        (left, head_message(&h), waiting(&h))
+    });
+
+    let left = (Some("c2".to_string()), true);
+    let step = (left, Some("feat: x".to_string()), false);
+    assert_eq!(steps, [step.clone(), step]);
 }
 
 /// An aborted commit's badge retires once the status message's TTL passes,

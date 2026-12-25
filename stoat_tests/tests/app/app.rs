@@ -86,6 +86,7 @@ use stoat::{
     },
     ui::{ApcBatch, RenderFrame, StoattyPeer},
     undercurl::UnderlineKind,
+    view_lifecycle,
     window::{MAIN_WINDOW, MAIN_WINDOW_NAME, WindowId},
     workspace::{LayoutSlot, Workspace, WorkspaceId, WorkspaceUid, diff::DiffBase},
 };
@@ -7017,6 +7018,39 @@ fn a_closed_window_layout_pane_keeps_a_covered_shell_its_layout_shows() {
         ),
         (false, true, vec![kept]),
         "the covered shell should stay while its layout's other pane shows it",
+    );
+}
+
+/// A pane of a parked window layout takes along the file that its shell
+/// covered, as a pane on the screen does.
+#[test]
+fn a_closed_window_layout_pane_takes_the_file_it_covered() {
+    let mut h = stoat::test_harness::TestHarness::default();
+    let (term_id, kept) = park_a_terminal_in_the_w2_layout(&mut h, true);
+    let executor = h.stoat.executor.clone();
+    let workspace = h.stoat.active_workspace;
+    let ws = h.stoat.active_workspace_mut();
+    let View::Editor(covered) = view_lifecycle::scratch_editor_view(ws, executor) else {
+        panic!("a scratch view should be an editor");
+    };
+    let layout = ws
+        .window_layouts
+        .get_mut("w2")
+        .expect("the w2 layout is parked");
+    let term_pane = layout.split_pane_ids()[1];
+    layout.pane_mut(term_pane).prev_view = Some(View::Editor(covered));
+
+    h.stoat
+        .handle_pty_notification(PtyNotification::TermExited { workspace, term_id });
+
+    let ws = h.stoat.active_workspace();
+    assert_eq!(
+        (
+            ws.editors.contains_key(covered),
+            ws.window_layouts["w2"].split_pane_ids(),
+        ),
+        (false, vec![kept]),
+        "the covered file should lose its editor with the pane",
     );
 }
 

@@ -10,8 +10,8 @@ use crate::{
     },
     table::{self, TableSource},
     view_lifecycle::{
-        EditorDisposal, FullWindowScreen, dispose_view, focused_screen, restore_covered_terminal,
-        scratch_editor_view, view_is_live,
+        EditorDisposal, FullWindowScreen, dispose_covered, dispose_view, focused_screen,
+        restore_covered_terminal, scratch_editor_view, view_is_live,
     },
     window::{MAIN_WINDOW, WindowId},
     workspace::Workspace,
@@ -361,9 +361,8 @@ fn buffer_editor_view(ws: &mut Workspace, executor: Executor, buffer: BufferId) 
 /// last split pane, so a float always closes. On a refusal no state is
 /// touched.
 ///
-/// A shell or a Run pane that the pane covered ends with it, unless another
-/// view shows it. A commits list or a changes view the pane covered ends with
-/// it too, since no other pane holds one.
+/// The view that the pane covered goes with it, as [`dispose_covered`]
+/// releases one.
 pub fn close_pane_by_id(stoat: &mut Stoat, id: PaneId) -> bool {
     let executor = stoat.executor.clone();
     let ws = stoat.active_workspace_mut();
@@ -376,34 +375,8 @@ pub fn close_pane_by_id(stoat: &mut Stoat, id: PaneId) -> bool {
     }
 
     dispose_view(ws, &executor, view, EditorDisposal::Remove);
-    dispose_closed_cover(ws, &executor, covered);
+    dispose_covered(ws, &executor, covered);
     true
-}
-
-/// Ends the shell, Run pane, commits list or changes view that a closed pane
-/// covered, unless another view shows it.
-fn dispose_closed_cover(ws: &mut Workspace, executor: &Executor, covered: Option<View>) {
-    match covered {
-        Some(View::Terminal(term_id)) if !ws.term_shown(term_id) => dispose_view(
-            ws,
-            executor,
-            View::Terminal(term_id),
-            EditorDisposal::Remove,
-        ),
-        Some(View::Run(run)) if ws.view_location(&View::Run(run)).is_none() => {
-            dispose_view(ws, executor, View::Run(run), EditorDisposal::Remove)
-        },
-        Some(View::Commits(list)) => {
-            dispose_view(ws, executor, View::Commits(list), EditorDisposal::Remove)
-        },
-        Some(View::DiffChanges(diff_changes)) => dispose_view(
-            ws,
-            executor,
-            View::DiffChanges(diff_changes),
-            EditorDisposal::Remove,
-        ),
-        _ => {},
-    }
 }
 
 /// Return `id` to the shell it covers, or close it when it covers none.
@@ -452,7 +425,7 @@ fn vacate_last_pane(stoat: &mut Stoat, id: PaneId) -> bool {
     };
 
     dispose_view(ws, &executor, pane.view, EditorDisposal::Remove);
-    dispose_closed_cover(ws, &executor, pane.prev_view);
+    dispose_covered(ws, &executor, pane.prev_view);
     true
 }
 
@@ -565,7 +538,7 @@ pub(crate) fn restore_pane_after_term_exit(stoat: &mut Stoat, pane_id: PaneId) {
 /// paints blank and swallows every key once its tab comes back. The rest
 /// follows [`close_pane_by_id`] and [`restore_pane_after_term_exit`]. A last
 /// pane shows its live `prev_view` or a fresh scratch editor, and a closed
-/// pane takes with it a shell or commits list that it covered.
+/// pane takes with it the view that it covered.
 pub(crate) fn retire_parked_pane(
     ws: &mut Workspace,
     executor: &Executor,
@@ -607,9 +580,8 @@ pub(crate) fn retire_window_layout_pane(
 /// its live pre-terminal view or a fresh scratch editor when it is the tree's
 /// last pane.
 ///
-/// Returns the view a closed pane covered. The caller disposes it with
-/// [`dispose_covered`] once the tree is back, since [`Workspace::term_shown`]
-/// reads every tree.
+/// Returns the view a closed pane covered. The caller releases it with
+/// [`dispose_covered`] once the tree is back, since that reads every tree.
 fn retire_in_tree(
     ws: &mut Workspace,
     executor: &Executor,
@@ -626,30 +598,6 @@ fn retire_in_tree(
         .unwrap_or_else(|| scratch_editor_view(ws, executor.clone()));
     tree.pane_mut(pane).view = view;
     None
-}
-
-/// Dispose the shell, commits list or changes view that a closed pane covered.
-///
-/// A shell that another pane or dock shows stays.
-fn dispose_covered(ws: &mut Workspace, executor: &Executor, covered: Option<View>) {
-    match covered {
-        Some(View::Terminal(term_id)) if !ws.term_shown(term_id) => dispose_view(
-            ws,
-            executor,
-            View::Terminal(term_id),
-            EditorDisposal::Remove,
-        ),
-        Some(View::Commits(list)) => {
-            dispose_view(ws, executor, View::Commits(list), EditorDisposal::Remove)
-        },
-        Some(View::DiffChanges(diff_changes)) => dispose_view(
-            ws,
-            executor,
-            View::DiffChanges(diff_changes),
-            EditorDisposal::Remove,
-        ),
-        _ => {},
-    }
 }
 
 /// Point pane `pane_id` at `view`, or at a fresh scratch editor when `view` is

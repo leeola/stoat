@@ -5,7 +5,7 @@ use stoat::{
     buffer::BufferId,
     buffer_lifecycle::{
         OPEN_SYNC_MAX_BYTES, defer_excerpt_open, install_pending_opens, open_buffer_unshown,
-        open_file_in_pane, show_revision,
+        open_file_in_pane, show_revision, show_scratch_with_text,
     },
     buffer_registry::{OpenOrigin, ReadOnly},
     diff_changes::DiffChangesState,
@@ -19,7 +19,8 @@ use stoat::{
 use stoat_action::{
     CloseAllBuffers, CloseBuffer, CloseOtherBuffers, DiffFiles, FocusLeft, ForceCloseAllBuffers,
     ForceCloseBuffer, ForceCloseOtherBuffers, GotoLastAccessed, JumpBackward, JumpForward,
-    NewBuffer, OpenBuffer, OpenFile, SaveBuffer, SaveSelection, SetMark, SplitRight,
+    NewBuffer, OpenBuffer, OpenFile, OpenJumplistPicker, SaveBuffer, SaveSelection, SetMark,
+    SplitRight,
 };
 use stoat_text::LineEnding;
 
@@ -1361,6 +1362,30 @@ fn a_scratch_a_second_split_shows_survives_the_switch() {
     );
 }
 
+/// A clean scratch behind a shell can open in that shell's place, so it stays
+/// while the pane goes from the one to the other.
+#[test]
+fn a_scratch_behind_a_shell_opens_in_front_of_it() {
+    let mut h = TestHarness::default();
+    let scratch = show_scratch_with_text(&mut h.stoat, "output\n");
+    dispatch(&mut h.stoat, &SaveSelection);
+    h.open_shell();
+
+    dispatch(&mut h.stoat, &OpenJumplistPicker);
+    h.type_keys("enter");
+
+    let shown = focused_buffer_id(&mut h.stoat);
+    let ws = h.stoat.active_workspace();
+    let text = ws.buffers.get(shown).map(|buffer| {
+        let buffer = buffer.read().expect("buffer");
+        buffer.snapshot.visible_text.to_string()
+    });
+    assert_eq!(
+        (shown, text.as_deref(), ws.editors.len()),
+        (scratch, Some("output\n"), 1),
+    );
+}
+
 /// The magic bytes decide, so a gzip file under another name opens on the
 /// synchronous path, tagged compressed and out of LSP. The plain file
 /// opened first shows that the server path is live.
@@ -1576,18 +1601,10 @@ fn an_image_opened_over_a_commits_list_keeps_the_list_behind_it() {
 #[test]
 fn an_image_opened_over_a_shell_the_pane_records_keeps_the_shell() {
     let mut h = TestHarness::with_size(40, 10);
-    dispatch(&mut h.stoat, &stoat_action::Terminal);
-    let shell = {
-        let ws = h.stoat.active_workspace_mut();
-        let focus = ws.panes.focus();
-        let View::Terminal(shell) = ws.panes.pane(focus).view else {
-            panic!("the terminal action shows a shell");
-        };
-        ws.panes.pane_mut(focus).prev_view = Some(View::Terminal(shell));
-        shell
-    };
-
     open_a_png(&mut h);
+    let shell = h.open_shell();
+
+    h.open_from_shell(shell, Path::new("/repo/pic.png"));
 
     let ws = h.stoat.active_workspace();
     assert_eq!(

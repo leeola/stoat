@@ -1,4 +1,4 @@
-use std::{collections::HashMap, mem};
+use std::{collections::HashMap, mem, path::Path};
 use stoat::{
     action_handlers::conflict_view,
     buffer_lifecycle,
@@ -8,16 +8,18 @@ use stoat::{
     multi_buffer::ShownRange,
     pane::{PaneId, View},
     rebase::{ActiveRebase, RebaseState},
+    term_session::TermId,
     test_harness::TestHarness,
     workspace::Workspace,
 };
 use stoat_action::{
-    Action, ActionKind, CloseBuffer, CloseConflict, CloseDiffChanges, Conflict, ConflictApply,
-    ConflictNextChunk, ConflictNextFile, ConflictPickBoth, ConflictPickOurs, ConflictPickOursLine,
-    ConflictPickTheirs, ConflictPickTheirsLine, ConflictPrevChunk, ConflictPrevFile,
-    ConflictResetChunk, DiffChanges, DiffFiles, FocusLeft, FocusNext, ForceCloseBuffer,
-    GotoNextChange, GotoPrevChange, JumpBackward, JumpForward, NewTab, NewWorkspace, OpenCommits,
-    OpenFile, OpenRun, PrevTab, Quit, SaveSelection, SplitRight, Terminal,
+    Action, ActionKind, CloseBuffer, CloseCommits, CloseConflict, CloseDiffChanges, CloseTab,
+    Conflict, ConflictApply, ConflictNextChunk, ConflictNextFile, ConflictPickBoth,
+    ConflictPickOurs, ConflictPickOursLine, ConflictPickTheirs, ConflictPickTheirsLine,
+    ConflictPrevChunk, ConflictPrevFile, ConflictResetChunk, DiffChanges, DiffFiles, FocusLeft,
+    FocusNext, ForceCloseBuffer, GotoNextChange, GotoPrevChange, JumpBackward, JumpForward, NewTab,
+    NewWorkspace, OpenCommits, OpenFile, OpenRun, PrevTab, Quit, SaveSelection, SplitRight,
+    Terminal,
 };
 
 const MARKER: &str = "<<<<<<< ours\nours\n=======\ntheirs\n>>>>>>> theirs\n";
@@ -625,6 +627,87 @@ fn a_pane_that_loses_the_conflict_view_ends_its_session() {
         ],
         [((false, None, 0, 0), Some("conflict")); 6],
     );
+}
+
+/// The session ends with a shell that covers the view, whether the shell goes
+/// or another view takes its place. No editor that the view held stays, and
+/// the next press opens the view again.
+#[test]
+fn a_shell_that_goes_with_the_conflict_view_ends_its_session() {
+    let after = |leave: fn(&mut TestHarness, TermId)| {
+        let mut h = TestHarness::default();
+        seed_two_files(&mut h);
+        pick(&mut h, &SplitRight);
+        open_plain(&mut h);
+        dispatch_conflict(&mut h);
+        let session = h.stoat.active_workspace().conflict.as_ref();
+        let session = session.expect("session open");
+        let files = session.parked.values().chain([&session.file]);
+        let editors: Vec<_> = files
+            .map(|file| file.editor_id)
+            .chain([session.saved_editor])
+            .collect();
+        let shell = h.open_shell();
+
+        leave(&mut h, shell);
+        h.settle();
+        let ws = h.stoat.active_workspace();
+        let kept = editors.iter().filter(|&&id| ws.editors.contains_key(id));
+        let left = (ws.conflict.is_some(), kept.count());
+
+        open_plain(&mut h);
+        dispatch_conflict(&mut h);
+        (left, h.stoat.current_view())
+    };
+
+    let ways: [fn(&mut TestHarness, TermId); 10] = [
+        |h, shell| h.exit_shell(shell),
+        |h, shell| {
+            pick(h, &NewTab);
+            h.exit_shell(shell);
+        },
+        |h, _| pick(h, &Quit),
+        |h, _| {
+            pick(h, &NewTab);
+            pick(h, &PrevTab);
+            pick(h, &CloseTab);
+        },
+        |h, shell| h.open_from_shell(shell, Path::new("/other.txt")),
+        |h, _| pick(h, &Terminal),
+        |h, _| {
+            pick(h, &DiffChanges);
+            pick(h, &Terminal);
+        },
+        |h, _| h.open_file(Path::new("/other.txt")),
+        |h, _| pick(h, &OpenRun),
+        |h, _| {
+            pick(h, &OpenCommits);
+            h.open_file(Path::new("/other.txt"));
+        },
+    ];
+    assert_eq!(ways.map(after), [((false, 0), Some("conflict")); 10]);
+}
+
+/// A shell that exits behind a commits list or a changes view leaves the
+/// conflict view to the pane, so a close of what stands in front returns to
+/// the view.
+#[test]
+fn a_cover_whose_shell_exited_returns_to_the_conflict_view() {
+    let covers: [[&dyn Action; 2]; 2] = [
+        [&OpenCommits, &CloseCommits],
+        [&DiffChanges, &CloseDiffChanges],
+    ];
+    let views = covers.map(|[cover, close]| {
+        let mut h = TestHarness::default();
+        open(&mut h);
+        let shell = h.open_shell();
+        pick(&mut h, cover);
+        h.exit_shell(shell);
+
+        pick(&mut h, close);
+        h.stoat.current_view()
+    });
+    assert_eq!(views, [Some("conflict"); 2]);
 }
 
 /// A buffer close on the conflict view shows the file the view opened on, as

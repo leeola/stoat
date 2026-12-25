@@ -4,6 +4,7 @@ pub mod keys;
 
 pub use crate::render::draw_type_at_full_cell;
 use crate::{
+    agent_ipc::AgentControl,
     app::{Stoat, UpdateEffect},
     buffer::BufferId,
     display_map::GutterNumbering,
@@ -13,6 +14,7 @@ use crate::{
     keymap_state::arg_as_str,
     lsp::registry::ServerSelector,
     multi_buffer::ShownRange,
+    term_session::TermId,
     window::{MAIN_WINDOW, WindowId},
 };
 use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
@@ -32,7 +34,7 @@ use std::{
 use stoat_config::{Settings, TabBarMode};
 use stoat_scheduler::TestScheduler;
 use stoatty_protocol::{PROTOCOL_VERSION, command, window_ipc::WindowIpcEvent};
-use tokio::sync::Notify;
+use tokio::sync::{Notify, oneshot};
 use unicode_width::UnicodeWidthStr;
 
 pub struct Frame {
@@ -966,6 +968,44 @@ impl TestHarness {
         };
         self.stoat.handle_pty_notification(notif);
         self.capture("inject_done");
+    }
+
+    /// Open a shell in the focused pane and answer its session.
+    pub fn open_shell(&mut self) -> TermId {
+        use crate::pane::View;
+        crate::action_handlers::dispatch(&mut self.stoat, &stoat_action::Terminal);
+        self.capture("open_shell");
+        let ws = self.stoat.active_workspace();
+        let View::Terminal(shell) = ws.panes.pane(ws.panes.focus()).view else {
+            panic!("open_shell: focused pane is not a terminal");
+        };
+        shell
+    }
+
+    /// End the shell `shell`, as its reader does at the PTY's end.
+    pub fn exit_shell(&mut self, shell: TermId) {
+        let notif = crate::run::PtyNotification::TermExited {
+            workspace: self.stoat.active_workspace,
+            term_id: shell,
+        };
+        self.stoat.handle_pty_notification(notif);
+        self.capture("exit_shell");
+    }
+
+    /// Open `path` as `stoat <path>` typed in the shell `shell` does.
+    pub fn open_from_shell(&mut self, shell: TermId, path: &std::path::Path) {
+        let ws = self.stoat.active_workspace();
+        let request = AgentControl::Open {
+            uid: ws.uid(),
+            client: 0,
+            term: Some(ws.terms[shell].token),
+            paths: vec![path.to_path_buf()],
+            split: false,
+            hold: None,
+            done: oneshot::channel().0,
+        };
+        self.stoat.handle_agent_control(request);
+        self.settle();
     }
 
     /// The status of the Cmd `cmd` of the active workspace as its Run Block's
