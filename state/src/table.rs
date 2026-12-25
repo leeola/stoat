@@ -1089,6 +1089,12 @@ pub struct QueryFacts {
     ///
     /// The run writes none of them. The text previews them until they apply.
     pub edits: Option<usize>,
+    /// How many values the query's `set` changes or adds, or `None` for a query with
+    /// no `set`.
+    ///
+    /// A record that gains several keys takes one write for them all, so this can be
+    /// more than [`Self::edits`].
+    pub values: Option<usize>,
     /// How many of the file's records hold what [`Self::edits`] change, or
     /// `None` for a query with no `set`.
     ///
@@ -3507,6 +3513,10 @@ impl TableState {
             scope,
             parents: summary.parents,
             edits: summary.write.as_ref().map(|write| write.writes.len()),
+            values: summary
+                .write
+                .as_ref()
+                .map(|write| write.writes.iter().map(|write| write.values).sum()),
             written: summary
                 .write
                 .as_ref()
@@ -7427,6 +7437,7 @@ mod tests {
             scope: None,
             parents: None,
             edits: None,
+            values: None,
             written: None,
         };
         table.query_facts = Some((0, facts));

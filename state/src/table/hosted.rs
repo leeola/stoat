@@ -1558,6 +1558,7 @@ mod tests {
             scope,
             parents: None,
             edits: None,
+            values: None,
             written: None,
         };
         let snapshot = TextBuffer::with_text(BufferId::new(0), doc.text()).snapshot;

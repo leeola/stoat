@@ -198,6 +198,7 @@ mod tests {
             path: String::new(),
             record: root,
             was: was.map(str::to_string),
+            values: 1,
             edits: edits
                 .iter()
                 .map(|(range, text)| TextEdit {

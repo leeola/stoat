@@ -43,6 +43,11 @@ pub struct Write {
     /// The value's text before the write, or `None` for a value the write
     /// adds.
     pub was: Option<String>,
+    /// How many values the write changes or adds.
+    ///
+    /// One that a field gives whole counts once, also a record or a list. A record
+    /// that the write adds only to hold the values of longer paths does not count.
+    pub values: usize,
     /// The edits that make the change, in range order.
     pub edits: Vec<TextEdit>,
 }
@@ -238,6 +243,7 @@ impl Adds {
                 path: parent.path(),
                 record,
                 was: None,
+                values: 0,
                 edits: Vec::new(),
             });
             self.records.push(Add {
@@ -318,6 +324,14 @@ impl Entry {
 }
 
 impl Gain {
+    /// How many values the fields give at the key and below it.
+    fn values(&self) -> usize {
+        match self {
+            Self::Value(_) => 1,
+            Self::Keys(entries) => entries.iter().map(|entry| entry.gain.values()).sum(),
+        }
+    }
+
     /// The value at the key or below it, or `None` where there are several.
     fn lone(&self) -> Option<&Added> {
         match self {
@@ -583,6 +597,7 @@ pub(crate) fn write_set(
                     path: target.path(),
                     record: origin.id(),
                     was: Some(target.text().to_string()),
+                    values: 1,
                     edits,
                 });
             }
@@ -1154,15 +1169,16 @@ fn fill<'a>(
         None => true,
     };
 
-    for add in adds {
+    for mut add in adds {
         if let Some(path) = add.overlapped(written) {
             return Err(conflict(step, &path));
         }
 
+        add.entries.retain(goes_in);
+        let values = add.entries.iter().map(|entry| entry.gain.values()).sum();
         let entries: Vec<(String, String)> = add
             .entries
             .into_iter()
-            .filter(goes_in)
             .map(|Entry { key, gain }| {
                 let text = match gain.lone() {
                     Some(added) => added.text.clone(),
@@ -1171,9 +1187,12 @@ fn fill<'a>(
                 (key.to_string(), text)
             })
             .collect();
-        writes[add.write].edits =
-            style::insert_keys_like(&add.parent, &entries, neighbor(&add.parent))
-                .map_err(|reason| Diagnostic::new(Code::Unsupported, step, reason))?;
+        let edits = style::insert_keys_like(&add.parent, &entries, neighbor(&add.parent))
+            .map_err(|reason| Diagnostic::new(Code::Unsupported, step, reason))?;
+
+        let write = &mut writes[add.write];
+        write.values = values;
+        write.edits = edits;
     }
     writes.retain(|write| !write.edits.is_empty());
     Ok(())
@@ -1603,6 +1622,7 @@ mod tests {
             path: String::new(),
             record: id,
             was: None,
+            values: 1,
             edits: starts.iter().map(|&start| edit(start)).collect(),
         };
         let set = WriteSet {

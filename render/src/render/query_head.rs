@@ -507,16 +507,15 @@ fn refusal_runs(table: &TableState) -> Option<Vec<Run>> {
 /// into the values that an `at` or a `flatten` took from inside the records, or
 /// `None` for any other run.
 ///
-/// The row counts the writes and the records that hold them in
+/// The row counts the values written and the records that hold them in
 /// `ui.table.chip.set`, such as `preview · 207 values in 196 orders · each
-/// written at its own line`. The keys that a record gains make one write, so
-/// they count as one value.
+/// written at its own line`.
 fn preview_runs(table: &TableState) -> Option<Vec<Run>> {
     let facts = table.query_facts().filter(|facts| facts.scope.is_some())?;
-    let (edits, written) = facts.edits.zip(facts.written)?;
+    let (values, written) = facts.values.zip(facts.written)?;
     let counts = format!(
         "{PREVIEW} \u{b7} {} in {} \u{b7} each written at its own line",
-        table::counted(edits, "value"),
+        table::counted(values, "value"),
         table.parent_count(written),
     );
     Some(vec![(counts.into(), scope::UI_TABLE_CHIP_SET)])

@@ -1202,7 +1202,7 @@ fn a_hosted_query_runs_while_parked() {
 /// A run that ends in `set` counts the records it writes and its writes, here
 /// two values of one record. After an `at` it counts the items it writes. The
 /// records that hold its writes count apart from those that hold the rows, here
-/// two of three.
+/// two of three. Two keys that an item gains are one write of two values.
 #[test]
 fn query_facts_count_rows_and_records() {
     let facts = |query: &str| {
@@ -1224,6 +1224,7 @@ fn query_facts_count_rows_and_records() {
             scope: None,
             parents: None,
             edits: None,
+            values: None,
             written: None,
         })
     };
@@ -1241,9 +1242,10 @@ fn query_facts_count_rows_and_records() {
             ..facts
         })
     };
-    let writes = |edits, written, facts: Option<QueryFacts>| {
+    let writes = |edits, values, written, facts: Option<QueryFacts>| {
         facts.map(|facts| QueryFacts {
             edits: Some(edits),
+            values: Some(values),
             written: Some(written),
             ..facts
         })
@@ -1267,6 +1269,7 @@ fn query_facts_count_rows_and_records() {
             "filter any items (i -> i.qty > 3) | set {status = \"void\"}",
             "at items | sort {-qty} | set many:true {qty = 2}",
             "flatten items | set many:true {items.qty = 2}",
+            "at items | set many:true {a = 1, b = 2}",
         ]
         .map(facts),
         [
@@ -1282,13 +1285,25 @@ fn query_facts_count_rows_and_records() {
             found(1, 1, Some((3, 3))),
             found(2, 0, None),
             within(3, Some(Scope::Flatten), kept(true, false, 3, false)),
-            writes(2, 1, kept(true, false, 1, true)),
-            writes(1, 1, kept(true, false, 1, true)),
-            writes(4, 2, within(3, Some(Scope::At), kept(false, true, 4, true))),
+            writes(2, 2, 1, kept(true, false, 1, true)),
+            writes(1, 1, 1, kept(true, false, 1, true)),
             writes(
+                4,
+                4,
+                2,
+                within(3, Some(Scope::At), kept(false, true, 4, true))
+            ),
+            writes(
+                4,
                 4,
                 2,
                 within(3, Some(Scope::Flatten), kept(false, false, 2, false))
+            ),
+            writes(
+                6,
+                12,
+                3,
+                within(3, Some(Scope::At), kept(false, false, 6, true))
             ),
         ],
     );
@@ -1363,6 +1378,7 @@ fn a_run_in_flight_keeps_the_last_query_facts() {
             scope: None,
             parents: None,
             edits: None,
+            values: None,
             written: None,
         })
     };

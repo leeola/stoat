@@ -185,7 +185,8 @@ fn a_scoped_preview_takes_a_cell_row() {
 }
 
 /// The row counts the orders that a write changes. One whose items all hold the
-/// value the `set` gives takes no write and stays out of the count.
+/// value the `set` gives takes no write and stays out of the count. Each key that
+/// an item gains counts as a value.
 #[test]
 fn a_scoped_preview_counts_the_orders_it_writes() {
     let cases = [
@@ -200,6 +201,10 @@ fn a_scoped_preview_counts_the_orders_it_writes() {
         (
             "at items | filter sku == \"mug\"\nset {price = 40.0}",
             "1 value in 1 order",
+        ),
+        (
+            "at items\nset many:true {a = 1, b = 2}",
+            "10 values in 3 orders",
         ),
     ];
     for (query, counts) in cases {

@@ -5909,6 +5909,7 @@ mod tests {
                 path: format!("$[{index}].status"),
                 record: record.id(),
                 was: Some("\"paid\"".to_string()),
+                values: 1,
                 edits: vec![TextEdit {
                     range: status.span(),
                     text: "\"shipped\"".to_string(),
@@ -6283,6 +6284,7 @@ mod tests {
                 path: "$[1]".to_string(),
                 record,
                 was: None,
+                values: 1,
                 edits: vec![TextEdit {
                     range: at..at,
                     text: ", \"coupon\": \"X\"".to_string(),
@@ -6847,7 +6849,7 @@ mod tests {
 
     /// A key that a YAML merge key brings in is one the mapping lacks, so a `set`
     /// of it adds a key that overrides the merged entry. A `set` to the value the
-    /// entry has writes nothing.
+    /// entry has writes nothing, also beside a key that goes in.
     #[test]
     fn a_set_overrides_a_merged_entry() {
         let text = "x: &x\n  a: 1\nm:\n  <<: *x\n  b: 2\n";
@@ -6869,15 +6871,18 @@ mod tests {
         builder.close(31);
         let doc = builder.finish();
 
-        let own_key = Write {
-            node: mapping,
-            path: "$.m".to_string(),
-            record: root,
-            was: None,
-            edits: vec![TextEdit {
-                range: 31..31,
-                text: "\n  a: 6".to_string(),
-            }],
+        let gained = |text: &str| {
+            vec![Write {
+                node: mapping,
+                path: "$.m".to_string(),
+                record: root,
+                was: None,
+                values: 1,
+                edits: vec![TextEdit {
+                    range: 31..31,
+                    text: text.to_string(),
+                }],
+            }]
         };
         let writes = |query: &str| {
             let (_, summary) = ran(query, Arc::clone(&doc));
@@ -6887,10 +6892,16 @@ mod tests {
             [
                 "set {m.a = 6}",
                 "set {m.a = 6, m.a = 6, x.a = 1}",
+                "set {m.a = 1, m.c = 3}",
                 "set {m.a = 1, m.b = 2}",
             ]
             .map(writes),
-            [vec![own_key.clone()], vec![own_key], vec![]],
+            [
+                gained("\n  a: 6"),
+                gained("\n  a: 6"),
+                gained("\n  c: 3"),
+                vec![],
+            ],
         );
 
         let conflicts = ["set {m.a = 6, m.a = 7}", "set {m = 6, m.a = 6}"];
@@ -6958,12 +6969,33 @@ mod tests {
                 path: "$[1]".to_string(),
                 record,
                 was: None,
+                values: 2,
                 edits: vec![TextEdit {
                     range: at..at,
                     text: ", \"coupon\": \"X\", \"vip\": true".to_string(),
                 }],
             }]
         );
+    }
+
+    /// A value written over counts once, and a record that gains keys counts each
+    /// value the fields give it. A record given whole is one value.
+    #[test]
+    fn a_write_counts_the_values_it_gives() {
+        let (_, summary) = ran(
+            "filter order_id == 10242\n\
+             set {status = \"paid\", vip = true, meta.source = \"web\", meta.at = 1, \
+             size = {w = 1, h = 2, d = 3}}",
+            json_doc(ORDERS),
+        );
+        let write = summary.write.expect("the set writes");
+        let counts: Vec<(&str, usize)> = write
+            .writes
+            .iter()
+            .map(|write| (write.path.as_str(), write.values))
+            .collect();
+
+        assert_eq!(counts, [("$[1].status", 1), ("$[1]", 4)]);
     }
 
     /// A value the reader left a gap for reads before a key added after it,
