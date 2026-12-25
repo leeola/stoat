@@ -10,7 +10,7 @@ use stoat::{
     test_fixture::{action_handlers_terminal::args, fake_term_session, with_extended_windows},
     toggle::Toggle,
     window::{MAIN_WINDOW, MAIN_WINDOW_NAME},
-    workspace::{LayoutSlot, WorkspaceId},
+    workspace::{LayoutSlot, WorkspaceId, view_kind},
 };
 use stoat_action::SplitNewRight;
 
@@ -162,6 +162,347 @@ fn the_terminal_action_returns_to_the_shell_it_hid() {
         "the buffer it covered is what the next toggle returns to",
     );
     assert_eq!(h.stoat.focused_mode(), "normal");
+}
+
+/// A file leaves the shell whose pane it opens in behind it. The terminal
+/// action, a quit and the pane finder each return to that shell.
+#[test]
+fn a_shell_comes_back_from_behind_a_file_that_opened_in_its_pane() {
+    let back_through = |way: fn(&mut stoat::test_harness::TestHarness)| {
+        let mut h = stoat::test_harness::TestHarness::default();
+        let shell = h.open_shell();
+        h.open_file(Path::new("/a.txt"));
+
+        way(&mut h);
+
+        (
+            focused_view(&h) == View::Terminal(shell),
+            h.stoat.active_workspace().terms.len(),
+        )
+    };
+    assert_eq!(
+        [
+            back_through(|h| {
+                stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::Terminal);
+            }),
+            back_through(|h| {
+                stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::Quit);
+            }),
+            back_through(|h| pick_from_the_pane_finder(h, "term")),
+        ],
+        [(true, 1); 3],
+    );
+}
+
+/// The pane finder returns to an agent that a file opened over, also from
+/// another tab, and so do a quit and a buffer close. The agent is one again. It
+/// keeps its last frame when its program exits, where a terminal's view goes.
+#[test]
+fn an_agent_comes_back_from_behind_a_file_that_opened_in_its_pane() {
+    let back_through = |way_back: fn(&mut stoat::test_harness::TestHarness)| {
+        let mut h = stoat::test_harness::TestHarness::default();
+        stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::SpawnClaude);
+        let agent = focused_view(&h);
+        h.open_file(Path::new("/a.txt"));
+
+        way_back(&mut h);
+
+        let ws = h.stoat.active_workspace();
+        let pane = ws.panes.pane(ws.panes.focus());
+        (
+            matches!(agent, View::Agent(_)) && pane.view == agent,
+            pane.prev_view.as_ref().map(view_kind),
+            ws.terms.len(),
+        )
+    };
+    assert_eq!(
+        [
+            back_through(|h| pick_from_the_pane_finder(h, "agent")),
+            back_through(|h| {
+                stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::NewTab);
+                pick_from_the_pane_finder(h, "agent");
+            }),
+            back_through(|h| {
+                stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::Quit);
+            }),
+            back_through(|h| {
+                stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::CloseBuffer);
+            }),
+        ],
+        [
+            (true, Some("editor"), 1),
+            (true, Some("editor"), 1),
+            (true, None, 1),
+            (true, None, 1),
+        ],
+    );
+}
+
+/// A shell that opens in front of a waiting agent leaves it there when the
+/// reader can open the view between them again, and a quit returns to the
+/// agent. A shell, a Run view and the conflict view hold work of their own, so
+/// each of them takes the agent's place.
+#[test]
+fn a_shell_leaves_an_agent_behind_a_view_that_can_open_again() {
+    let agent_behind = |file: &str, steps: &[&dyn stoat_action::Action]| {
+        let mut h = stoat::test_harness::TestHarness::default();
+        let files = ["a.rs", "sales.csv"].map(|name| (name, "id\n1\n", "id\n2\n"));
+        h.stage_review_scenario("/repo", &files);
+        h.fake_git().add_repo("/repo").conflicted_file(
+            "c.txt",
+            Some("base\n"),
+            Some("ours\n"),
+            Some("theirs\n"),
+        );
+        stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::SpawnClaude);
+        let agent = focused_view(&h);
+        h.open_file(&Path::new("/repo").join(file));
+        h.settle();
+        for step in steps {
+            stoat::action_handlers::dispatch(&mut h.stoat, *step);
+            h.settle_diff_jobs();
+            h.settle();
+        }
+
+        let shell = View::Terminal(h.open_shell());
+        let (behind, latched) = {
+            let ws = h.stoat.active_workspace();
+            let pane = ws.panes.pane(ws.panes.focus());
+            assert_eq!(pane.view, shell);
+            (pane.prev_view.as_ref().map(view_kind), pane.diff_mode)
+        };
+        stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::Quit);
+        (behind, latched, focused_view(&h) == agent)
+    };
+
+    let diff = stoat_action::DiffFiles { rev: None };
+    assert_eq!(
+        [
+            agent_behind("a.rs", &[]),
+            agent_behind("a.rs", &[&diff]),
+            agent_behind("sales.csv", &[]),
+            agent_behind("a.rs", &[&stoat_action::OpenCommits]),
+            agent_behind("a.rs", &[&stoat_action::DiffChanges]),
+            agent_behind("a.rs", &[&stoat_action::Terminal]),
+            agent_behind("a.rs", &[&stoat_action::OpenRun]),
+            agent_behind("a.rs", &[&stoat_action::Conflict]),
+        ],
+        [
+            (Some("agent"), false, true),
+            (Some("agent"), false, true),
+            (Some("agent"), false, true),
+            (Some("agent"), false, true),
+            (Some("agent"), false, true),
+            (Some("terminal"), false, false),
+            (Some("run"), false, false),
+            (Some("editor"), false, false),
+        ],
+    );
+}
+
+/// Open the pane finder and take the row that `query` finds first.
+fn pick_from_the_pane_finder(h: &mut stoat::test_harness::TestHarness, query: &str) {
+    stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::OpenPaneFinder);
+    h.type_text(query);
+    h.type_keys("enter");
+}
+
+fn focused_view(h: &stoat::test_harness::TestHarness) -> View {
+    let ws = h.stoat.active_workspace();
+    ws.panes.pane(ws.panes.focus()).view.clone()
+}
+
+/// A pane keeps one view behind its front, so a file over a session that covers
+/// another view ends one of the two. The front session stays, except that a
+/// shell gives way to an agent and to a commits list.
+#[test]
+fn a_file_over_a_session_keeps_one_view_behind_it() {
+    let behind_the_file = |covered: &dyn stoat_action::Action, front: &dyn stoat_action::Action| {
+        let mut h = stoat::test_harness::TestHarness::default();
+        h.seed_linear_history("/repo", &[("a1b2c3d4", "one", &[("a.rs", "1\n")])]);
+        h.stoat.active_workspace_mut().git_root = "/repo".into();
+        let [covered, front] = [covered, front].map(|action| {
+            stoat::action_handlers::dispatch(&mut h.stoat, action);
+            let ws = h.stoat.active_workspace_mut();
+            let focused = ws.panes.focus();
+            let pane = ws.panes.pane_mut(focused);
+            pane.prev_view = None;
+            std::mem::replace(&mut pane.view, View::Label(String::new()))
+        });
+        let ws = h.stoat.active_workspace_mut();
+        let focused = ws.panes.focus();
+        let pane = ws.panes.pane_mut(focused);
+        pane.view = front.clone();
+        pane.prev_view = Some(covered.clone());
+
+        h.open_file(Path::new("/a.txt"));
+
+        let ws = h.stoat.active_workspace();
+        let kept = match &ws.panes.pane(focused).prev_view {
+            Some(view) if *view == front => "front",
+            Some(view) if *view == covered => "covered",
+            _ => "none",
+        };
+        (kept, ws.terms.len(), ws.commit_lists.len())
+    };
+
+    let (shell, agent, list) = (
+        &stoat_action::Terminal,
+        &stoat_action::SpawnClaude,
+        &stoat_action::OpenCommits,
+    );
+    assert_eq!(
+        [
+            behind_the_file(shell, shell),
+            behind_the_file(agent, shell),
+            behind_the_file(list, shell),
+            behind_the_file(shell, agent),
+            behind_the_file(agent, agent),
+            behind_the_file(list, agent),
+        ],
+        [
+            ("front", 1, 0),
+            ("covered", 1, 0),
+            ("covered", 0, 1),
+            ("front", 1, 0),
+            ("front", 1, 0),
+            ("front", 1, 0),
+        ],
+    );
+}
+
+/// An agent that has exited keeps its last frame until a file takes its pane.
+/// It does not wait behind the file, and a shell on either side of it does.
+#[test]
+fn an_exited_agent_leaves_the_place_behind_a_file_to_a_shell() {
+    type Steps = fn(&mut stoat::test_harness::TestHarness);
+    let behind_the_file = |before: Steps, after: Steps| {
+        let mut h = stoat::test_harness::TestHarness::default();
+        before(&mut h);
+        stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::SpawnClaude);
+        let View::Agent(agent) = focused_view(&h) else {
+            panic!("the claude action shows an agent");
+        };
+        h.exit_shell(agent);
+        after(&mut h);
+
+        h.open_file(Path::new("/b.txt"));
+
+        let ws = h.stoat.active_workspace();
+        let behind = ws.panes.pane(ws.panes.focus()).prev_view.as_ref();
+        (
+            behind.map(view_kind),
+            ws.terms.contains_key(agent),
+            ws.terms.len(),
+        )
+    };
+    let shell_and_file: Steps = |h| {
+        h.open_shell();
+        h.open_file(Path::new("/a.txt"));
+    };
+    let shell: Steps = |h| {
+        h.open_shell();
+    };
+    assert_eq!(
+        [
+            behind_the_file(|_| {}, |_| {}),
+            behind_the_file(shell_and_file, |_| {}),
+            behind_the_file(|_| {}, shell),
+        ],
+        [
+            (None, false, 0),
+            (Some("terminal"), false, 1),
+            (Some("terminal"), false, 1),
+        ],
+    );
+}
+
+/// A shell that the pane finder brings to another pane leaves the shell that
+/// waits there in its place, so both of them run on. The file in front goes, and
+/// so does an agent that has exited.
+#[test]
+fn a_shell_brought_to_another_pane_keeps_the_shell_that_waits_there() {
+    let keeps_behind = |front: fn(&mut stoat::test_harness::TestHarness)| {
+        let mut h = stoat::test_harness::TestHarness::default();
+        let there = h.open_shell();
+        h.open_file(Path::new("/a.txt"));
+        stoat::action_handlers::dispatch(&mut h.stoat, &SplitNewRight);
+        let here = h.open_shell();
+        h.open_file(Path::new("/b.txt"));
+        front(&mut h);
+
+        show_terminal(&mut h.stoat, there, OpenIntent::Replace);
+
+        let ws = h.stoat.active_workspace();
+        let pane = ws.panes.pane(ws.panes.focus());
+        (
+            pane.view == View::Terminal(there),
+            pane.prev_view == Some(View::Terminal(here)),
+            ws.terms.len(),
+        )
+    };
+    assert_eq!(
+        [
+            keeps_behind(|_| {}),
+            keeps_behind(|h| {
+                stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::SpawnClaude);
+                let View::Agent(agent) = focused_view(h) else {
+                    panic!("the claude action shows an agent");
+                };
+                h.exit_shell(agent);
+            }),
+        ],
+        [(true, true, 2); 2],
+    );
+}
+
+/// An agent that has exited has nothing to return to, so a quit on the shell in
+/// front of it closes the pane.
+#[test]
+fn a_quit_over_an_exited_agent_closes_the_pane() {
+    let mut h = stoat::test_harness::TestHarness::default();
+    stoat::action_handlers::dispatch(&mut h.stoat, &SplitNewRight);
+    stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::SpawnClaude);
+    let View::Agent(agent) = focused_view(&h) else {
+        panic!("the claude action shows an agent");
+    };
+    h.exit_shell(agent);
+    h.open_shell();
+
+    stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::Quit);
+
+    let ws = h.stoat.active_workspace();
+    assert_eq!((ws.panes.split_pane_ids().len(), ws.terms.len()), (1, 0));
+}
+
+/// A session that a dock or another pane shows too runs on there, and a file
+/// that takes its pane keeps nothing behind it.
+#[test]
+fn a_shell_shown_elsewhere_does_not_wait_behind_a_file() {
+    let after_the_file = |show_elsewhere: fn(&mut Stoat, TermId)| {
+        let mut h = stoat::test_harness::TestHarness::default();
+        let shell = h.open_shell();
+        show_elsewhere(&mut h.stoat, shell);
+
+        h.open_file(Path::new("/a.txt"));
+
+        let ws = h.stoat.active_workspace();
+        (
+            ws.panes.pane(ws.panes.focus()).prev_view.clone(),
+            ws.terms.contains_key(shell),
+        )
+    };
+    assert_eq!(
+        [
+            after_the_file(show_in_a_dock),
+            after_the_file(|stoat, shell| {
+                let panes = &mut stoat.active_workspace_mut().panes;
+                let side = panes.split(stoat::pane::Axis::Vertical);
+                panes.pane_mut(side).view = View::Terminal(shell);
+            }),
+        ],
+        [(None, true), (None, true)],
+    );
 }
 
 #[test]
@@ -353,8 +694,29 @@ fn a_view_that_replaces_a_full_window_screen_takes_the_panes_own_width() {
             wide_after(false, "a.rs", &[&commits, &shell]),
             wide_after(false, "a.rs", &[&commits, &file, &diff, &run]),
             wide_after(false, "a.rs", &[&commits, &file, &diff, &shell]),
+            wide_after(
+                false,
+                "a.rs",
+                &[&commits, &stoat_action::SpawnClaude, &file]
+            ),
+            wide_after(
+                false,
+                "a.rs",
+                &[&stoat_action::SpawnClaude, &file, &commits, &shell],
+            ),
             wide_after(true, "a.rs", &[&stoat_action::TogglePaneWiden, &run]),
             wide_after(true, "a.rs", &[&stoat_action::TogglePaneWiden, &shell]),
+            wide_after(
+                false,
+                "a.rs",
+                &[
+                    &stoat_action::TogglePaneWiden,
+                    &shell,
+                    &file,
+                    &stoat_action::SpawnClaude,
+                    &file,
+                ],
+            ),
         ],
         [
             (Some("file"), false),
@@ -371,9 +733,55 @@ fn a_view_that_replaces_a_full_window_screen_takes_the_panes_own_width() {
             (None, true),
             (None, true),
             (None, false),
+            (Some("file"), false),
+            (None, false),
             (None, true),
             (None, true),
+            (Some("file"), true),
         ]
+    );
+}
+
+/// A large file opens in its pane once it is read, and the reader can have
+/// widened another pane by then. The open takes a commits list off its own
+/// pane, and the other pane stays wide.
+#[test]
+fn a_file_that_opens_in_a_covered_pane_leaves_the_widened_pane_wide() {
+    let mut h = stoat::test_harness::TestHarness::default();
+    h.stage_review_scenario("/repo", &[("a.rs", "a\n", "b\n")]);
+    h.fake_fs()
+        .insert_file("/huge.txt", vec![b'x'; (1 << 20) + 16]);
+    for step in [
+        &SplitNewRight as &dyn stoat_action::Action,
+        &stoat_action::OpenCommits,
+        &stoat_action::SpawnClaude,
+        &stoat_action::OpenFile {
+            path: "/huge.txt".into(),
+        },
+        &stoat_action::FocusLeft,
+        &stoat_action::TogglePaneWiden,
+    ] {
+        stoat::action_handlers::dispatch(&mut h.stoat, step);
+        h.settle();
+    }
+
+    let panes = &h.stoat.active_workspace().panes;
+    let beside = panes.focus();
+    let (covered, agent) = panes
+        .split_panes()
+        .find(|(_, pane)| matches!(pane.view, View::Agent(_)))
+        .map(|(id, pane)| (id, pane.view.clone()))
+        .expect("the agent stays in front while the file reads");
+    stoat::buffer_lifecycle::install_pending_opens(&mut h.stoat);
+
+    let ws = h.stoat.active_workspace();
+    assert_eq!(
+        (
+            ws.panes.pane(covered).prev_view.clone(),
+            ws.commit_lists.len(),
+            ws.panes.widened(),
+        ),
+        (Some(agent), 0, Some(beside)),
     );
 }
 

@@ -10,7 +10,7 @@ define_action!(
     "Quit",
     ActionKind::Quit,
     "close pane or exit",
-    "Close the focused pane, or return it to the shell it covers. Exit the application when it is the last pane and covers no shell. While a buffer in any workspace holds unsaved edits, the last pane does not exit, and the status names those buffers. A pane that shows a clean buffer switches to the first unsaved buffer of the active workspace. quit! exits and discards the edits.",
+    "Close the focused pane, or return it to the shell or the agent it covers. Exit the application when it is the last pane and covers neither. While a buffer in any workspace holds unsaved edits, the last pane does not exit, and the status names those buffers. A pane that shows a clean buffer switches to the first unsaved buffer of the active workspace. quit! exits and discards the edits.",
     ActionPriority::Common,
     aliases = &["q"]
 );

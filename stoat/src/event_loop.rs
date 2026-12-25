@@ -3619,6 +3619,9 @@ fn handle_session_notification(
                     .iter()
                     .any(|(_, dock)| matches!(dock.view, View::Agent(t) if t == term_id));
                 if agent_displayed {
+                    if let Some(session) = ws.terms.get_mut(term_id) {
+                        session.exited = true;
+                    }
                     if let Some(agent) = &mut ws.agent {
                         agent.mark_exited();
                     }

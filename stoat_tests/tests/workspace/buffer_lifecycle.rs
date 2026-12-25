@@ -15,11 +15,12 @@ use stoat::{
     pane::View,
     test_harness,
     test_harness::{TestHarness, editor},
+    workspace::view_kind,
 };
 use stoat_action::{
     CloseAllBuffers, CloseBuffer, CloseOtherBuffers, DiffFiles, FocusLeft, ForceCloseAllBuffers,
     ForceCloseBuffer, ForceCloseOtherBuffers, GotoLastAccessed, JumpBackward, JumpForward,
-    NewBuffer, OpenBuffer, OpenFile, OpenJumplistPicker, SaveBuffer, SaveSelection, SetMark,
+    NewBuffer, OpenBuffer, OpenFile, OpenJumplistPicker, Quit, SaveBuffer, SaveSelection, SetMark,
     SplitRight,
 };
 use stoat_text::LineEnding;
@@ -1615,6 +1616,48 @@ fn an_image_opened_over_a_shell_the_pane_records_keeps_the_shell() {
         (true, true),
         "the image opens in the shell's pane, and the recorded shell lives on"
     );
+}
+
+/// An image and a database have no buffer. Each of them still leaves the shell
+/// whose pane it opens in behind it, and a quit returns to that shell.
+#[test]
+fn a_file_without_a_buffer_leaves_the_shell_behind_it() {
+    let opened = |open: fn(&mut TestHarness)| {
+        let mut h = TestHarness::with_size(40, 10);
+        let shell = View::Terminal(h.open_shell());
+
+        open(&mut h);
+        let (shown, behind) = {
+            let ws = h.stoat.active_workspace();
+            let pane = ws.panes.pane(ws.panes.focus());
+            (view_kind(&pane.view), pane.prev_view.clone())
+        };
+        dispatch(&mut h.stoat, &Quit);
+
+        let ws = h.stoat.active_workspace();
+        (
+            shown,
+            behind.as_ref() == Some(&shell),
+            ws.panes.pane(ws.panes.focus()).view == shell,
+            ws.terms.len(),
+        )
+    };
+    assert_eq!(
+        [opened(open_a_png), opened(open_a_database)],
+        [("image", true, true, 1), ("table", true, true, 1)],
+    );
+}
+
+/// Seed a database with one table at `/repo/sales.duckdb` and open it in the
+/// focused pane.
+fn open_a_database(h: &mut TestHarness) {
+    let path = Path::new("/repo/sales.duckdb");
+    h.fake_fs().insert_file(path, "");
+    h.fake_duck
+        .seed(path, "create table sales (id int)")
+        .expect("the database seeds");
+
+    h.open_file(path);
 }
 
 /// Write a 4x2 PNG to `/repo/pic.png` and open it in the focused pane.

@@ -4,7 +4,12 @@ use ratatui::{
     layout::Rect,
     style::{Color, Modifier},
 };
-use std::{io, path::PathBuf, sync::Arc, time::Duration};
+use std::{
+    io,
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::Duration,
+};
 use stoat::{
     EventLoop,
     app::UpdateEffect,
@@ -860,6 +865,31 @@ fn a_run_that_a_second_pane_shows_stays() {
     assert_eq!(
         (shown, ws.runs[run].blocks.clone(), ws.cmds.len()),
         (vec![run], vec![cmd], 1),
+    );
+}
+
+/// A Run pane that waits behind another pane's shell stays when a file takes
+/// the pane that shows it, and comes back when that shell exits.
+#[test]
+fn a_run_behind_another_panes_shell_stays() {
+    let mut h = TestHarness::default();
+    let run = h.open_run();
+    let cmd = h.submit_run("true").cmd;
+    stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::SplitRight);
+    let shell = h.open_shell();
+    stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::FocusLeft);
+
+    h.open_file(Path::new("/a.txt"));
+    stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::ClosePane);
+    h.exit_shell(shell);
+
+    let ws = h.stoat.active_workspace();
+    assert_eq!(
+        (
+            ws.panes.pane(ws.panes.focus()).view.clone(),
+            ws.runs.get(run).map(|run| run.blocks == [cmd]),
+        ),
+        (View::Run(run), Some(true)),
     );
 }
 

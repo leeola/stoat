@@ -289,8 +289,11 @@ pub enum FocusTarget {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Pane {
     pub view: View,
-    /// View this pane showed before a terminal replaced it, restored when
-    /// that terminal exits in the last split pane (which cannot close).
+    /// View this pane showed before the one in front took its place.
+    ///
+    /// The view that a terminal covers is restored when that terminal exits in
+    /// the last split pane (which cannot close). A shell, an agent or a commits
+    /// list waits here for the command that returns to it.
     ///
     /// `serde(skip)`: a restored terminal respawns as a fresh shell, so a
     /// restored session has no meaningful prior view to return to.

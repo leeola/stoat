@@ -1667,6 +1667,13 @@ impl Workspace {
         self.pane_trees().any(in_tree) || self.docks.values().any(|dock| shows(&dock.view))
     }
 
+    /// Whether the program of session `term_id` still runs.
+    pub fn term_runs(&self, term_id: TermId) -> bool {
+        self.terms
+            .get(term_id)
+            .is_some_and(|session| !session.exited)
+    }
+
     /// Where a view shows `term_id`, or `None` for a session that no view
     /// shows.
     pub fn term_location(&self, term_id: TermId) -> Option<ViewLocation> {

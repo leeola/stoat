@@ -11,7 +11,7 @@ use crate::{
     table::{self, TableSource},
     view_lifecycle::{
         EditorDisposal, FullWindowScreen, dispose_covered, dispose_view, focused_screen,
-        restore_covered_terminal, scratch_editor_view, view_is_live,
+        restore_covered_session, scratch_editor_view, view_is_live,
     },
     window::{MAIN_WINDOW, WindowId},
     workspace::Workspace,
@@ -379,11 +379,12 @@ pub fn close_pane_by_id(stoat: &mut Stoat, id: PaneId) -> bool {
     true
 }
 
-/// Return `id` to the shell it covers, or close it when it covers none.
+/// Return `id` to the shell or the agent it covers, or close it when it covers
+/// neither.
 ///
 /// The last pane of an Extended Window is emptied in place of a close.
 /// Returns `false` when it is the main window's last pane and covers no
-/// shell, which is when the caller exits. A clean bridged buffer that the
+/// session, which is when the caller exits. A clean bridged buffer that the
 /// quit released is closed with it.
 pub(super) fn quit_pane(stoat: &mut Stoat, id: PaneId) -> bool {
     let held = {
@@ -398,7 +399,7 @@ pub(super) fn quit_pane(stoat: &mut Stoat, id: PaneId) -> bool {
         }
     };
 
-    let quit = restore_covered_terminal(stoat, id)
+    let quit = restore_covered_session(stoat, id)
         || close_pane_by_id(stoat, id)
         || vacate_last_pane(stoat, id);
     if quit && let Some(buffer_id) = held {

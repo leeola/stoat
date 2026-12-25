@@ -2,7 +2,7 @@
 //!
 //! A view owns state the workspace holds: an editor, a run, a terminal session,
 //! a commits list, or a changes view. Closing a pane, closing a tab, and
-//! restoring a covered shell all release that state the same way, and decide
+//! restoring a covered session all release that state the same way, and decide
 //! the same way whether a view a pane might return to is still live.
 
 use crate::{
@@ -12,7 +12,6 @@ use crate::{
     editor_state::{EditorId, EditorState},
     pane::{FocusTarget, Pane, PaneId, View},
     table,
-    term_session::TermId,
     workspace::Workspace,
 };
 use stoat_scheduler::Executor;
@@ -83,32 +82,33 @@ pub fn release_screen_width(ws: &mut Workspace, id: PaneId) {
     }
 }
 
-/// Put the shell `id` covers back on screen in place of the view in front of it.
+/// Put the shell or the agent that `id` covers back on screen in place of the
+/// view in front of it.
 ///
-/// Returns `false` and changes nothing when the pane covers no live shell. The
-/// view in front is disposed as a pane close disposes it, and the pane's record
-/// of the shell is cleared.
+/// Returns `false` and changes nothing when the pane covers no running session.
+/// The view in front is disposed as a pane close disposes it, and the pane's
+/// record of the session is cleared.
 ///
 /// The pane's diff latch ends with the view in front, as it ends with a closed
-/// pane. A file that the shell opens next shows plain.
+/// pane. A file that the session opens next shows plain.
 ///
 /// A full-window screen in front gives back the width it took over the tab. A
 /// pane that the user widened over any other view stays wide.
 ///
-/// When the pane has focus, the editor goes to normal mode, the mode a shell
+/// When the pane has focus, the editor goes to normal mode, the mode a session
 /// that comes back rests in.
-pub fn restore_covered_terminal(stoat: &mut Stoat, id: PaneId) -> bool {
+pub fn restore_covered_session(stoat: &mut Stoat, id: PaneId) -> bool {
     let executor = stoat.executor.clone();
     let focused = {
         let ws = stoat.active_workspace_mut();
-        let Some(term_id) = covered_terminal(ws, id) else {
+        let Some(session) = covered_session(ws, id) else {
             return false;
         };
         release_screen_width(ws, id);
         let pane = ws.panes.pane_mut(id);
         pane.prev_view = None;
         pane.diff_mode = false;
-        let front = std::mem::replace(&mut pane.view, View::Terminal(term_id));
+        let front = std::mem::replace(&mut pane.view, session);
         dispose_view(ws, &executor, front, EditorDisposal::Remove);
         matches!(ws.focus, FocusTarget::SplitPane) && ws.panes.focus() == id
     };
@@ -119,15 +119,16 @@ pub fn restore_covered_terminal(stoat: &mut Stoat, id: PaneId) -> bool {
     true
 }
 
-/// The live shell `pane` covers, ready to be shown again.
+/// The shell or the agent that `pane` covers, ready to be shown again.
 ///
-/// `None` unless the pane's record names a terminal, the workspace still holds
-/// that session, and no view in any tab, window, or dock already shows it.
-pub fn covered_terminal(ws: &Workspace, pane: PaneId) -> Option<TermId> {
-    let Some(View::Terminal(term_id)) = ws.panes.pane(pane).prev_view else {
+/// `None` unless the pane keeps a session behind its front, the session's
+/// program runs, and no view in any tab, window, or dock already shows it.
+pub fn covered_session(ws: &Workspace, pane: PaneId) -> Option<View> {
+    let session = ws.panes.pane(pane).prev_view.as_ref()?;
+    let (View::Terminal(id) | View::Agent(id)) = *session else {
         return None;
     };
-    (ws.terms.contains_key(term_id) && !ws.term_shown(term_id)).then_some(term_id)
+    (ws.term_runs(id) && !ws.term_shown(id)).then(|| session.clone())
 }
 
 /// Release whatever `view` owned, which is an editor, a run's shell, a

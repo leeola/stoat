@@ -2,11 +2,15 @@ use crate::{
     app::{Stoat, UpdateEffect},
     file_finder::OpenIntent,
     host::terminal::TerminalSession,
-    pane::{PaneId, View},
+    pane::{PaneId, PaneTree, View},
     run::{TermSpawnEnv, agent_socket_path_in, spawn_term_reader, spawn_terminal},
     term_screen::TermScreen,
     term_session::{TermId, TermSession},
-    view_lifecycle::{covered_terminal, dispose_covered, release_screen_width},
+    view_lifecycle::{
+        FullWindowScreen, covered_session, dispose_covered, full_window_screen,
+        release_screen_width,
+    },
+    workspace::Workspace,
 };
 use futures::FutureExt;
 use std::{path::Path, sync::Arc};
@@ -29,57 +33,89 @@ const TERM_COLS: u16 = 80;
 ///
 /// A fresh spawn points the focused pane at the new session and records the
 /// view it replaced, which is what restores that view if the terminal later
-/// exits in the last split pane. A spawn failure leaves the pane unchanged.
+/// exits in the last split pane. When that view gives way to an agent that
+/// waits behind it, the agent stays recorded instead. A spawn failure leaves
+/// the pane unchanged.
 ///
 /// A shell that comes back is put in normal mode, so its keys reach it
 /// whatever chord it was left in.
 pub(super) fn open_terminal_pane(stoat: &mut Stoat) -> UpdateEffect {
     let covered = {
         let ws = stoat.active_workspace();
-        covered_terminal(ws, ws.panes.focus())
+        covered_session(ws, ws.panes.focus())
     };
-    if let Some(term_id) = covered {
-        show_in_focused_pane(stoat, term_id);
+    if let Some(shell @ View::Terminal(_)) = covered {
+        show_in_focused_pane(stoat, shell);
         return UpdateEffect::Redraw;
     }
 
     match spawn_terminal_view(stoat) {
-        View::Terminal(term_id) => {
-            cover_focused_pane(stoat, term_id);
+        shell @ View::Terminal(_) => {
+            cover_focused_pane(stoat, shell);
             UpdateEffect::Redraw
         },
         _ => UpdateEffect::None,
     }
 }
 
-/// Show `term_id` in the focused pane, with the view it covers recorded behind
-/// it, and put the pane in normal mode, where its keys reach the shell.
-fn show_in_focused_pane(stoat: &mut Stoat, term_id: TermId) {
-    cover_focused_pane(stoat, term_id);
+/// Show `session`, a shell or an agent, in the focused pane, with the view it
+/// covers recorded behind it, and put the pane in normal mode, where its keys
+/// reach the program.
+fn show_in_focused_pane(stoat: &mut Stoat, session: View) {
+    cover_focused_pane(stoat, session);
     stoat.transition_mode("normal".to_string());
 }
 
-/// Put terminal `term_id` in front of the view that the focused pane shows, and
-/// keep that view behind it.
+/// Put `session`, a shell or an agent, in front of the view that the focused
+/// pane shows, and keep that view behind it.
 ///
 /// A full-window screen gives back the width it took over the tab. A commits
-/// list keeps it, because the commits command returns to the list.
+/// list that waits behind the session keeps it, because the commits command
+/// returns to the list.
 ///
 /// A pane keeps one view behind its front. The one that waited there before has
-/// no way back, so it goes as [`dispose_covered`] releases it.
-fn cover_focused_pane(stoat: &mut Stoat, term_id: TermId) {
+/// no way back, so it goes as [`dispose_covered`] releases it. A session can
+/// keep its place there, as [`gives_way_to_a_session`] decides, and the front
+/// goes instead, with the pane's diff latch.
+fn cover_focused_pane(stoat: &mut Stoat, session: View) {
     let executor = stoat.executor.clone();
     let ws = stoat.active_workspace_mut();
     let focused = ws.panes.focus();
-    if !matches!(ws.panes.pane(focused).view, View::Commits(_)) {
+    let front_goes = gives_way_to_a_session(ws, focused, &session);
+    if front_goes || !matches!(ws.panes.pane(focused).view, View::Commits(_)) {
         release_screen_width(ws, focused);
     }
 
     let pane = ws.panes.pane_mut(focused);
-    let front = std::mem::replace(&mut pane.view, View::Terminal(term_id));
-    let displaced = pane.prev_view.replace(front);
-
+    let front = std::mem::replace(&mut pane.view, session);
+    let displaced = if front_goes {
+        pane.diff_mode = false;
+        Some(front)
+    } else {
+        pane.prev_view.replace(front)
+    };
     dispose_covered(ws, &executor, displaced);
+}
+
+/// Whether the front of `pane` goes for the shell or the agent that waits behind
+/// it, once `session` comes in front of them.
+///
+/// The program of a session ends with it, and the reader can open a file, a
+/// commits list or a changes view again. A running session, a Run view and the
+/// conflict view in front hold work of their own, so each of them takes the
+/// place.
+fn gives_way_to_a_session(ws: &Workspace, pane: PaneId, session: &View) -> bool {
+    let another_waits = covered_session(ws, pane).is_some_and(|waiting| waiting != *session);
+    let holds_work = match ws.panes.pane(pane).view {
+        View::Agent(id) | View::Terminal(id) => ws.term_runs(id),
+        View::Run(_) => true,
+        _ => matches!(
+            full_window_screen(ws, pane),
+            Some(FullWindowScreen::Conflict)
+        ),
+    };
+
+    another_waits && !holds_work
 }
 
 /// Bring terminal `term_id` to focus, at the view that shows it, or in the
@@ -89,6 +125,9 @@ fn cover_focused_pane(stoat: &mut Stoat, term_id: TermId) {
 /// has no effect, since two views over one PTY fight for its input. A hidden
 /// dock that shows it opens. For a covered terminal, the split intent applies
 /// first. If the session exited, the status line reports it.
+///
+/// An agent's session comes back as an agent, whose view keeps its last frame
+/// when its program exits.
 pub fn show_terminal(stoat: &mut Stoat, term_id: TermId, intent: OpenIntent) -> UpdateEffect {
     if !stoat.active_workspace().terms.contains_key(term_id) {
         stoat.set_status("terminal exited");
@@ -111,8 +150,19 @@ pub fn show_terminal(stoat: &mut Stoat, term_id: TermId, intent: OpenIntent) -> 
             super::dispatch(stoat, &SplitNewRight);
         },
     }
-    show_in_focused_pane(stoat, term_id);
+    let session = waiting_session(stoat.active_workspace(), term_id);
+    show_in_focused_pane(stoat, session);
     UpdateEffect::Redraw
+}
+
+/// The view that shows `term_id` where it waits behind a pane, or a terminal's
+/// for a session that waits behind none.
+fn waiting_session(ws: &Workspace, term_id: TermId) -> View {
+    ws.pane_trees()
+        .flat_map(PaneTree::shown_panes)
+        .filter_map(|(_, pane)| pane.prev_view.clone())
+        .find(|view| matches!(view, View::Agent(id) | View::Terminal(id) if *id == term_id))
+        .unwrap_or(View::Terminal(term_id))
 }
 
 /// Respawn a fresh shell for every persisted terminal pane and dock whose

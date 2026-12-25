@@ -82,6 +82,12 @@ pub struct TermSession {
     /// An agent's handoff leaves it unset, since an agent's tab keeps the
     /// agent's last frame after its session ends.
     pub closes_tab_on_exit: bool,
+    /// Whether the session's program has ended.
+    ///
+    /// An agent's view keeps the agent's last frame, so its session outlives
+    /// its program for as long as a view shows it. Any other session leaves the
+    /// workspace when its program ends.
+    pub exited: bool,
 }
 
 impl TermSession {
@@ -104,6 +110,7 @@ impl TermSession {
             token,
             label: None,
             closes_tab_on_exit: false,
+            exited: false,
         }
     }
 

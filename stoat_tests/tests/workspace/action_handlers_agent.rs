@@ -17,8 +17,8 @@ fn editor_command(env: &[(String, String)]) -> String {
 }
 
 #[test]
-fn an_agent_ends_the_shell_it_replaces_unless_another_pane_shows_it() {
-    let lives = |split: bool| {
+fn an_agent_and_a_run_end_the_shell_they_replace_unless_another_pane_shows_it() {
+    let lives = |action: &dyn stoat_action::Action, split: bool| {
         let mut h = TestHarness::default();
         h.stoat.set_agent_socket_dir("/state".into());
         stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::Terminal);
@@ -30,15 +30,19 @@ fn an_agent_ends_the_shell_it_replaces_unless_another_pane_shows_it() {
             stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::SplitRight);
         }
 
-        stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::SpawnClaude);
+        stoat::action_handlers::dispatch(&mut h.stoat, action);
 
         h.stoat.active_workspace().terms.contains_key(shell)
     };
 
+    let (agent, run) = (&stoat_action::SpawnClaude, &stoat_action::OpenRun);
     assert_eq!(
-        (lives(false), lives(true)),
-        (false, true),
-        "the agent ends the shell it replaced, and keeps one another pane shows"
+        [
+            (lives(agent, false), lives(agent, true)),
+            (lives(run, false), lives(run, true)),
+        ],
+        [(false, true); 2],
+        "each ends the shell it replaced, and keeps one another pane shows"
     );
 }
 

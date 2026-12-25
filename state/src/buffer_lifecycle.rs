@@ -26,8 +26,8 @@ use crate::{
     table::{self, SourceFormat, catalog, relation},
     term_session::TermId,
     view_lifecycle::{
-        EditorDisposal, dispose_covered, dispose_view, gc_editor_if_unreferenced,
-        release_screen_width, restore_covered_terminal,
+        EditorDisposal, dispose_covered, dispose_view, release_screen_width,
+        restore_covered_session,
     },
     workspace::{BridgeWaiter, Workspace, WorkspaceId, diff::DiffLanding},
 };
@@ -150,8 +150,8 @@ pub fn open_file_over_shell(
     origin: OpenOrigin,
 ) -> Option<BufferId> {
     let shell = View::Terminal(shell);
-    // The open ends a shell that it takes off the screen, unless the pane keeps
-    // that shell behind its front.
+    // An open ends a shell that stands in front of an agent or a commits list,
+    // unless the pane keeps that shell behind its front.
     let pane = stoat.active_workspace_mut().panes.pane_mut(target);
     let covered = pane.prev_view.replace(shell.clone());
 
@@ -913,12 +913,18 @@ pub fn show_scratch_with_text(stoat: &mut Stoat, text: &str) -> BufferId {
 /// then displaces.
 ///
 /// A displaced Run pane ends as a pane close ends it, its running processes
-/// killed and its Cmds gone, unless another pane or a dock shows the same
+/// killed and its Cmds gone, unless another pane or a dock holds the same
 /// run.
 ///
+/// A displaced shell or agent waits behind the buffer and runs on there, unless
+/// another pane or a dock shows it too. The pane keeps one view there. An agent
+/// takes that place from any view, and a shell takes it from another shell. A
+/// shell in front of an agent or a commits list ends instead. An agent whose
+/// program has exited waits nowhere, and holds no place.
+///
 /// The view that waits behind the pane goes, unless a command returns to it
-/// there. `:terminal` and the pane finder return to a shell or an agent, and
-/// `:commits` returns to a list.
+/// there. A quit and the pane finder return to a shell or an agent, `:terminal`
+/// returns to a shell, and `:commits` returns to a list.
 ///
 /// A pinned mode on the displaced editor carries onto the new one, and the pin
 /// travels with it, so a chord the user still holds survives the swap. Every
@@ -979,10 +985,6 @@ pub fn show_buffer_in_pane(
         View::Editor(eid) => Some(eid),
         _ => None,
     };
-    let outgoing_run = match ws.panes.pane(target).view {
-        View::Run(run) => Some(run),
-        _ => None,
-    };
     let outgoing_diff_view = old
         .and_then(|eid| ws.editors.get(eid))
         .is_some_and(|editor| editor.diff_view);
@@ -1002,28 +1004,20 @@ pub fn show_buffer_in_pane(
     }
     let new_editor_id = ws.editors.insert(editor);
 
-    // Read before the gc below, which is free to drop the outgoing editor.
+    // Read before the release below, which is free to drop the outgoing editor.
     let outgoing = old
         .and_then(|eid| ws.editors.get(eid))
         .map(|editor| editor.buffer_id)
         .filter(|id| *id != buffer_id);
 
-    ws.panes.pane_mut(target).view = View::Editor(new_editor_id);
+    let pane = ws.panes.pane_mut(target);
+    let front = std::mem::replace(&mut pane.view, View::Editor(new_editor_id));
     if let Some(outgoing) = outgoing {
-        ws.panes.pane_mut(target).record_shown(outgoing);
-    }
-    if let Some(run) = outgoing_run.filter(|run| ws.view_location(&View::Run(*run)).is_none()) {
-        dispose_view(
-            ws,
-            &disposer,
-            View::Run(run),
-            EditorDisposal::GcIfUnreferenced,
-        );
+        pane.record_shown(outgoing);
     }
 
-    if let Some(old_id) = old {
-        gc_editor_if_unreferenced(ws, old_id);
-    }
+    let displaced = keep_session(ws, target, front);
+    dispose_covered(ws, &disposer, displaced);
     // After the swap, since the pane can open the very scratch buffer that
     // waited behind it, and a release drops a clean one that no editor holds.
     dispose_covered(ws, &disposer, unreachable);
@@ -1061,7 +1055,10 @@ pub fn show_buffer_in_pane(
 /// shell, or commits list outlives every pane that showed it.
 ///
 /// A commits list moves behind the new view, as [`show_buffer_in_pane`] keeps
-/// one. Any other view goes as [`dispose_covered`] releases it. One that another
+/// one. So does a shell or an agent when `view` shows a file, which is an image
+/// or a database's table. A Run view and an agent end the session they replace.
+///
+/// Any other view goes as [`dispose_covered`] releases it. One that another
 /// pane or a dock holds stays, and a command that waits on the file the pane
 /// showed goes on waiting.
 ///
@@ -1080,8 +1077,13 @@ pub fn replace_pane_view(ws: &mut Workspace, executor: &Executor, target: PaneId
         release_screen_width(ws, target);
     }
 
-    let outgoing = std::mem::replace(&mut ws.panes.pane_mut(target).view, view);
-    dispose_covered(ws, executor, Some(outgoing));
+    let runs_a_program = matches!(view, View::Agent(_) | View::Run(_));
+    let front = std::mem::replace(&mut ws.panes.pane_mut(target).view, view);
+    let displaced = match runs_a_program {
+        true => Some(front),
+        false => keep_session(ws, target, front),
+    };
+    dispose_covered(ws, executor, displaced);
     dispose_covered(ws, executor, unreachable);
 }
 
@@ -1096,6 +1098,43 @@ fn take_unreachable(ws: &mut Workspace, target: PaneId) -> Option<View> {
         .pane_mut(target)
         .prev_view
         .take_if(|view| !matches!(view, View::Agent(_) | View::Terminal(_) | View::Commits(_)))
+}
+
+/// Keep `front`, the view that `target` showed before its front, behind that
+/// front when it is a shell or an agent, and answer the view that is left
+/// without a place.
+///
+/// The pane keeps one view there, and the other is the caller's to release. An
+/// agent takes the place from any view, because its conversation ends with it.
+/// A shell takes it from another shell, so the reader returns to the one they
+/// left, and finds no place in front of an agent or a commits list.
+///
+/// A session that another pane or a dock shows needs no place. An exited agent
+/// has nothing to return to, so it takes none and leaves the one it has to a
+/// shell.
+fn keep_session(ws: &mut Workspace, target: PaneId, front: View) -> Option<View> {
+    let can_wait = |id: TermId| ws.term_runs(id) && !ws.term_shown(id);
+    let free_for_a_shell = match ws.panes.pane(target).prev_view {
+        Some(View::Agent(id)) => !ws.term_runs(id),
+        Some(View::Commits(_)) => false,
+        _ => true,
+    };
+
+    let keeps = match front {
+        View::Agent(id) => can_wait(id),
+        View::Terminal(id) => can_wait(id) && free_for_a_shell,
+        _ => false,
+    };
+    if !keeps {
+        return Some(front);
+    }
+
+    let displaced = ws.panes.pane_mut(target).prev_view.replace(front);
+    // A pane stays as wide as the tab for the list that waits behind its front.
+    if matches!(displaced, Some(View::Commits(_))) && ws.panes.widened() == Some(target) {
+        ws.panes.unwiden();
+    }
+    displaced
 }
 
 /// Keep the commits list `target` shows behind the view about to replace it,
@@ -1161,7 +1200,7 @@ pub fn goto_last_accessed(stoat: &mut Stoat) -> UpdateEffect {
 /// close over a grid or from a query closes the file they read, and the table
 /// goes with it.
 ///
-/// A pane that showed the buffer over a live shell returns to that shell.
+/// A pane that showed the buffer over a shell or an agent returns to it.
 /// Each other pane that showed the buffer returns to the buffer it showed most
 /// recently that is still open, and a latched diff pane re-enters the diff
 /// there. A pane that has shown nothing else still open gets a fresh scratch
@@ -1353,7 +1392,7 @@ pub fn close_buffer_by_id(stoat: &mut Stoat, buffer_id: BufferId) -> UpdateEffec
     // buffer, which the purge below takes out of every jumplist anyway.
     for pane in showing {
         if conflict_session::close_conflict_view_in(&mut stoat.workspaces[workspace], pane)
-            || restore_covered_terminal(stoat, pane)
+            || restore_covered_session(stoat, pane)
         {
             continue;
         }
