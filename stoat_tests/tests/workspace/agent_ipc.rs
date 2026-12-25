@@ -502,47 +502,55 @@ fn a_held_open_in_term_waits_for_every_buffer_it_opened() {
 }
 
 /// A table and a data diff show their file, so a quit on either one closes the
-/// file for the command that waits on it. A Run view that takes the place of
-/// either one closes nothing, and the command goes on waiting. No way leaves an
-/// editor, a table or a data diff behind, except the editor of the Run view.
+/// file, both for the command that waits on it and in the buffer list. A Run
+/// view that takes the place of either one closes nothing, and the command goes
+/// on waiting. No way leaves an editor, a table or a data diff behind, except
+/// the editor of the Run view.
 #[test]
-fn a_held_csv_closes_with_its_table_and_its_data_diff() {
-    let [diff, run, quit]: [&dyn stoat_action::Action; 3] = [
+fn a_held_file_closes_with_its_table_and_its_data_diff() {
+    let [table, diff, run, quit]: [&dyn stoat_action::Action; 4] = [
+        &stoat_action::TableView,
         &stoat_action::DiffFiles { rev: None },
         &stoat_action::OpenRun,
         &stoat_action::Quit,
     ];
-    let heard = [(false, quit), (true, quit), (false, run), (true, run)].map(|(diffed, last)| {
-        let mut h = TestHarness::with_size(80, 24);
-        h.stage_review_scenario("/repo", &[("t.csv", "n\n1\n", "n\n2\n")]);
-        let (_, token) = terminal_in_focused_pane(&mut h);
-        let (_, mut hold_rx) = open_in_term_held(&mut h, token, vec!["/repo/t.csv".into()]);
-        h.settle();
-        if diffed {
-            stoat::action_handlers::dispatch(&mut h.stoat, diff);
-        }
-        let shown = h.stoat.current_view();
-
-        stoat::action_handlers::dispatch(&mut h.stoat, last);
-        let ws = h.stoat.active_workspace();
-        let left = [ws.editors.len(), ws.tables.len(), ws.data_diffs.len()];
-        (shown, hold_rx.try_recv(), left)
-    });
-
-    assert_eq!(
-        heard,
+    let after = |last: &dyn stoat_action::Action| {
         [
-            (Some("table"), Ok(BridgeOutcome::Closed), [0, 0, 0]),
-            (Some("data_diff"), Ok(BridgeOutcome::Closed), [0, 0, 0]),
-            (Some("table"), Err(TryRecvError::Empty), [1, 0, 0]),
-            (Some("data_diff"), Err(TryRecvError::Empty), [1, 0, 0]),
+            ("t.csv", None),
+            ("t.csv", Some(diff)),
+            ("o.json", Some(table)),
+            ("o.json", Some(diff)),
+        ]
+        .map(|(file, step)| {
+            let mut h = TestHarness::with_size(80, 24);
+            let mut hold_rx = open_held_data_file(&mut h, file);
+            if let Some(step) = step {
+                stoat::action_handlers::dispatch(&mut h.stoat, step);
+            }
+            let shown = h.stoat.current_view();
+
+            stoat::action_handlers::dispatch(&mut h.stoat, last);
+            let ws = h.stoat.active_workspace();
+            let open = ws.buffers.open_paths().len();
+            let left = [ws.editors.len(), ws.tables.len(), ws.data_diffs.len(), open];
+            (shown, hold_rx.try_recv(), left)
+        })
+    };
+
+    let views = ["table", "data_diff", "table", "data_diff"].map(Some);
+    assert_eq!(
+        [after(quit), after(run)],
+        [
+            views.map(|view| (view, Ok(BridgeOutcome::Closed), [0, 0, 0, 0])),
+            views.map(|view| (view, Err(TryRecvError::Empty), [1, 0, 0, 1])),
         ],
     );
 }
 
 /// A table parked behind its file's text shows nothing, so the command that
 /// waits on the file hears once the text closes. A quit on the data diff over
-/// the text closes it, and so does the end of its tab.
+/// the text closes it, and so does the end of its tab, which leaves the file in
+/// the buffer list.
 #[test]
 fn a_held_file_closes_for_its_command_with_a_table_parked_behind_it() {
     let [text, table, diff, quit]: [&dyn stoat_action::Action; 4] = [
@@ -574,13 +582,14 @@ fn a_held_file_closes_for_its_command_with_a_table_parked_behind_it() {
 
         stoat::action_handlers::dispatch(&mut h.stoat, last);
         h.settle();
-        let left = h.stoat.active_workspace().tables.len();
+        let ws = h.stoat.active_workspace();
+        let left = [ws.tables.len(), ws.buffers.open_paths().len()];
         (parked, hold_rx.try_recv(), left)
     });
 
     assert_eq!(
         heard,
-        [(); 3].map(|()| (vec![true], Ok(BridgeOutcome::Closed), 0)),
+        [[0, 0], [0, 1], [0, 1]].map(|left| (vec![true], Ok(BridgeOutcome::Closed), left)),
     );
 }
 
