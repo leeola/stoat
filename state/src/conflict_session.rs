@@ -1,14 +1,13 @@
 use crate::{
     app::Stoat,
     buffer_registry::BufferRegistry,
-    diff_changes,
     display_map::DisplaySnapshot,
     editor_state::EditorId,
     host::git::{GitRepo, MergeState},
     jumplist::JumpEntry,
     merge_view::{AlignRow, ChunkState, MergeDoc, RowPick, Side},
     multi_buffer::{MultiBuffer, MultiBufferSnapshot},
-    pane::{Pane, PaneId, PaneTree, View},
+    pane::{PaneId, PaneTree, View},
     view_lifecycle,
     workspace::{Workspace, WorkspaceId, diff},
 };
@@ -22,7 +21,7 @@ use std::{
     sync::{Arc, mpsc},
 };
 use stoat_action::ActionKind;
-use stoat_scheduler::{Executor, Task};
+use stoat_scheduler::Task;
 use stoat_text::{Anchor, BufferId, LineEnding, Point};
 
 /// A live three-way conflict resolution across a repository's conflicted files.
@@ -495,98 +494,14 @@ pub(crate) fn show_file_of(stoat: &mut Stoat, workspace: WorkspaceId, buffer: Bu
 }
 
 /// Focus the conflict view of the active workspace, in whichever tab or window
-/// it is, and bring it to the front of its pane.
-///
-/// A shell in front steps behind the view, as it does behind a file that opens
-/// from it, so the terminal command returns to the shell. A commits list closes.
-/// Any other view gives way as it does to a file that opens over it, so a
-/// changes view parks its stack.
-///
-/// A view that was covered comes back in normal mode, since the chord that
-/// opened its cover can leave a mode on it.
+/// it is, and bring it to the front of its pane, as
+/// [`view_lifecycle::reveal_view`] brings any view.
 pub fn reveal_conflict_view(stoat: &mut Stoat) {
-    let ws = stoat.active_workspace();
-    let Some(column) = ws.conflict.as_ref().map(|session| session.file.editor_id) else {
+    let session = stoat.active_workspace().conflict.as_ref();
+    let Some(column) = session.map(|session| session.file.editor_id) else {
         return;
     };
-    let view = View::Editor(column);
-    let Some(at) = ws.pane_location(|pane| holds(ws, pane, &view)) else {
-        return;
-    };
-    stoat.reveal_location(at);
-
-    let executor = stoat.executor.clone();
-    let ws = stoat.active_workspace_mut();
-    let pane = ws.panes.focus();
-    if ws.panes.pane(pane).view == view {
-        return;
-    }
-
-    while ws.panes.pane(pane).view != view && holds(ws, ws.panes.pane(pane), &view) {
-        uncover(ws, &executor, pane);
-    }
-    if let Some(editor) = ws.editors.get_mut(column) {
-        editor.mode = "normal".to_string();
-        editor.pinned = false;
-    }
-}
-
-/// Whether `pane` holds `column`, in front or behind what covers it.
-fn holds(ws: &Workspace, pane: &Pane, column: &View) -> bool {
-    leads_to(ws, &pane.view, column)
-        || pane
-            .prev_view
-            .as_ref()
-            .is_some_and(|view| leads_to(ws, view, column))
-}
-
-/// Whether `view` is `column`, or a commits list or a changes view with
-/// `column` somewhere beneath it.
-fn leads_to(ws: &Workspace, view: &View, column: &View) -> bool {
-    let covered = match view {
-        View::Commits(id) => ws
-            .commit_lists
-            .get(*id)
-            .and_then(|list| list.covered.as_ref()),
-        View::DiffChanges(id) => ws
-            .diff_changes_views
-            .get(*id)
-            .and_then(|state| state.covered.as_ref()),
-        _ => None,
-    };
-    view == column || covered.is_some_and(|view| leads_to(ws, view, column))
-}
-
-/// Take the front view of pane `id` off and show the view beneath it.
-///
-/// That is the view a commits list or a changes view covers, or else the one
-/// the pane keeps behind its front. A shell takes the place of the kept one. A
-/// front view whose state is gone comes off too, so repeated calls get to the
-/// bottom.
-fn uncover(ws: &mut Workspace, executor: &Executor, id: PaneId) {
-    let front = ws.panes.pane(id).view.clone();
-    let covered = match front {
-        View::DiffChanges(changes) if ws.diff_changes_views.contains_key(changes) => {
-            diff_changes::close_diff_changes_for_open(ws, executor, id);
-            return;
-        },
-        View::Commits(list) => ws.commit_lists.remove(list).and_then(|list| list.covered),
-        _ => None,
-    };
-
-    // A covered shell that has exited leaves nothing to show there.
-    let covered = covered.filter(|view| view_lifecycle::view_is_live(ws, Some(view)));
-    let pane = ws.panes.pane_mut(id);
-    let Some(beneath) = covered.or_else(|| pane.prev_view.take()) else {
-        return;
-    };
-    pane.view = beneath;
-    pane.diff_mode = false;
-
-    match front {
-        View::Agent(_) | View::Terminal(_) => pane.prev_view = Some(front),
-        front => view_lifecycle::dispose_covered(ws, executor, Some(front)),
-    }
+    view_lifecycle::reveal_view(stoat, &View::Editor(column));
 }
 
 /// Show chunk `menu`'s pick buttons in place of its chip, or close them with

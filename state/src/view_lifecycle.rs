@@ -8,7 +8,7 @@
 use crate::{
     agent_ipc::BridgeOutcome,
     app::Stoat,
-    conflict_session,
+    conflict_session, diff_changes,
     editor_state::{EditorId, EditorState},
     pane::{FocusTarget, Pane, PaneId, View},
     table,
@@ -131,6 +131,102 @@ pub fn covered_session(ws: &Workspace, pane: PaneId) -> Option<View> {
     (ws.term_runs(id) && !ws.term_shown(id)).then(|| session.clone())
 }
 
+/// Focus the pane that holds `view`, in whichever tab or window it is, and
+/// bring the view to the front of that pane.
+///
+/// A shell in front steps behind the view, as it does behind a file that opens
+/// from it, so the terminal command returns to the shell. A commits list closes.
+/// Any other view gives way as it does to a file that opens over it, so a
+/// changes view parks its stack.
+///
+/// An editor that was covered comes back in normal mode, since the chord that
+/// opened its cover can leave a mode on it.
+///
+/// Returns `false` and changes nothing when no pane holds the view.
+pub fn reveal_view(stoat: &mut Stoat, view: &View) -> bool {
+    let ws = stoat.active_workspace();
+    let Some(at) = ws.pane_location(|pane| holds(ws, pane, view)) else {
+        return false;
+    };
+    stoat.reveal_location(at);
+
+    let executor = stoat.executor.clone();
+    let ws = stoat.active_workspace_mut();
+    let pane = ws.panes.focus();
+    if ws.panes.pane(pane).view == *view {
+        return true;
+    }
+
+    while ws.panes.pane(pane).view != *view && holds(ws, ws.panes.pane(pane), view) {
+        uncover(ws, &executor, pane);
+    }
+    if let View::Editor(id) = view
+        && let Some(editor) = ws.editors.get_mut(*id)
+    {
+        editor.mode = "normal".to_string();
+        editor.pinned = false;
+    }
+    true
+}
+
+/// Whether `pane` holds `view`, in front or behind what covers it.
+fn holds(ws: &Workspace, pane: &Pane, view: &View) -> bool {
+    leads_to(ws, &pane.view, view)
+        || pane
+            .prev_view
+            .as_ref()
+            .is_some_and(|kept| leads_to(ws, kept, view))
+}
+
+/// Whether `front` is `view`, or a commits list or a changes view with `view`
+/// somewhere beneath it.
+fn leads_to(ws: &Workspace, front: &View, view: &View) -> bool {
+    let covered = match front {
+        View::Commits(id) => ws
+            .commit_lists
+            .get(*id)
+            .and_then(|list| list.covered.as_ref()),
+        View::DiffChanges(id) => ws
+            .diff_changes_views
+            .get(*id)
+            .and_then(|state| state.covered.as_ref()),
+        _ => None,
+    };
+    front == view || covered.is_some_and(|covered| leads_to(ws, covered, view))
+}
+
+/// Take the front view of pane `id` off and show the view beneath it.
+///
+/// That is the view a commits list or a changes view covers, or else the one
+/// the pane keeps behind its front. A shell takes the place of the kept one. A
+/// front view whose state is gone comes off too, so repeated calls get to the
+/// bottom.
+fn uncover(ws: &mut Workspace, executor: &Executor, id: PaneId) {
+    let front = ws.panes.pane(id).view.clone();
+    let covered = match front {
+        View::DiffChanges(changes) if ws.diff_changes_views.contains_key(changes) => {
+            diff_changes::close_diff_changes_for_open(ws, executor, id);
+            return;
+        },
+        View::Commits(list) => ws.commit_lists.remove(list).and_then(|list| list.covered),
+        _ => None,
+    };
+
+    // A covered shell that has exited leaves nothing to show there.
+    let covered = covered.filter(|view| view_is_live(ws, Some(view)));
+    let pane = ws.panes.pane_mut(id);
+    let Some(beneath) = covered.or_else(|| pane.prev_view.take()) else {
+        return;
+    };
+    pane.view = beneath;
+    pane.diff_mode = false;
+
+    match front {
+        View::Agent(_) | View::Terminal(_) => pane.prev_view = Some(front),
+        front => dispose_covered(ws, executor, Some(front)),
+    }
+}
+
 /// Release whatever `view` owned, which is an editor, a run's shell, a
 /// terminal's PTY child, or a commits list with the view it covered. A label
 /// owns nothing.
@@ -212,7 +308,7 @@ pub fn dispose_view(ws: &mut Workspace, executor: &Executor, view: View, editors
             let Some(mut state) = ws.diff_changes_views.remove(id) else {
                 return;
             };
-            crate::diff_changes::dispose_excerpts(ws, state.drain_excerpts());
+            diff_changes::dispose_excerpts(ws, state.drain_excerpts());
             dispose_covered(ws, executor, state.covered);
         },
         // The editor the table covered is reachable through the table alone, so
