@@ -1628,6 +1628,9 @@ impl Workspace {
     ///
     /// A data diff over a table reaches that table's editor through the table,
     /// which stays in the workspace while the diff covers it.
+    ///
+    /// A parked table does not count for the editor it waits behind. It returns
+    /// to that editor alone, so it goes once the editor does.
     pub fn editor_referenced(&self, editor_id: EditorId) -> bool {
         let in_pane = self.pane_trees().any(|tree| {
             tree.shown_panes()
@@ -1645,7 +1648,7 @@ impl Workspace {
                         .any(|excerpt| excerpt.editor_id == editor_id)
                 })
             || self.tables.values().any(|table| {
-                table.covered == Some(View::Editor(editor_id))
+                !table.parked && table.covered == Some(View::Editor(editor_id))
                     || table.query_editor == editor_id
                     || table
                         .cell_edit

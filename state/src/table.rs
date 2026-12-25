@@ -4876,9 +4876,8 @@ fn without_options(
 /// the current text ends. A table that parks puts the editor cursor on its
 /// grid cell's first byte, as [`park_table`] says.
 ///
-/// A parked table leaves the workspace once its buffer is closed, or once no
-/// pane in any tab shows the editor it covers and no data diff covers that
-/// editor, since nothing can bring it back then.
+/// A parked table leaves the workspace once its buffer is closed or the editor
+/// it covers is gone, since nothing can bring it back then.
 pub fn sync_data_views(stoat: &mut Stoat) -> bool {
     let restored = restore_relations(stoat);
     let Stoat {
@@ -5040,14 +5039,15 @@ fn table_presentation(
 /// Take each parked table that nothing can bring back out of `ws`, answering
 /// whether one left.
 ///
-/// A parked table returns only to the editor it covers, in a pane that shows
-/// that editor, as a pane does again once a data diff over the editor closes.
-/// It is stranded once its buffer is closed, its editor is gone, or no pane in
-/// any tab shows the editor and no data diff covers it, as after the pane opens
-/// another file, since a later open of the file seeds an editor of its own.
-/// The editor goes with the table unless something else still holds it.
+/// A parked table returns only to the editor it covers. It goes once that
+/// editor is gone, as after the pane opens another file, since a later open of
+/// the file seeds an editor of its own. It goes with a closed buffer too.
+///
+/// An editor that waits beneath another view, such as a commits list or a
+/// shell, keeps its table. The pane shows the editor again once that view
+/// closes, and the table returns to it from there.
 fn drop_stranded_tables(ws: &mut Workspace) -> bool {
-    let stranded: Vec<(TableId, EditorId)> = ws
+    let stranded: Vec<TableId> = ws
         .tables
         .iter()
         .filter_map(|(id, table)| match table.covered {
@@ -5057,24 +5057,13 @@ fn drop_stranded_tables(ws: &mut Workspace) -> bool {
             _ => None,
         })
         .filter(|&(_, editor_id, buffer)| {
-            let editor = View::Editor(editor_id);
-            let shown = ws
-                .pane_trees()
-                .any(|tree| tree.all_panes().any(|(_, pane)| pane.view == editor));
-            let covered = ws
-                .data_diffs
-                .values()
-                .any(|diff| diff.covered.as_ref() == Some(&editor));
-            !(shown || covered)
-                || !ws.editors.contains_key(editor_id)
-                || ws.buffers.get(buffer).is_none()
+            !ws.editors.contains_key(editor_id) || ws.buffers.get(buffer).is_none()
         })
-        .map(|(id, editor_id, _)| (id, editor_id))
+        .map(|(id, ..)| id)
         .collect();
 
-    for &(id, editor_id) in &stranded {
+    for &id in &stranded {
         take_table(ws, id);
-        view_lifecycle::gc_editor_if_unreferenced(ws, editor_id);
     }
     !stranded.is_empty()
 }

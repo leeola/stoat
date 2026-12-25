@@ -540,6 +540,66 @@ fn a_held_csv_closes_with_its_table_and_its_data_diff() {
     );
 }
 
+/// A table parked behind its file's text shows nothing, so the command that
+/// waits on the file hears once the text closes. A quit on the data diff over
+/// the text closes it, and so does the end of its tab.
+#[test]
+fn a_held_file_closes_for_its_command_with_a_table_parked_behind_it() {
+    let [text, table, diff, quit]: [&dyn stoat_action::Action; 4] = [
+        &stoat_action::ShowText,
+        &stoat_action::TableView,
+        &stoat_action::DiffFiles { rev: None },
+        &stoat_action::Quit,
+    ];
+    let [new_tab, toggle_tab, close_tab]: [&dyn stoat_action::Action; 3] = [
+        &stoat_action::NewTab,
+        &stoat_action::ToggleTab,
+        &stoat_action::CloseTab,
+    ];
+
+    let heard = [
+        ("o.json", vec![table, table, diff], quit),
+        ("o.json", vec![table, table, new_tab, toggle_tab], close_tab),
+        ("t.csv", vec![text, new_tab, toggle_tab], close_tab),
+    ]
+    .map(|(file, steps, last)| {
+        let mut h = TestHarness::with_size(80, 24);
+        let mut hold_rx = open_held_data_file(&mut h, file);
+        for step in steps {
+            stoat::action_handlers::dispatch(&mut h.stoat, step);
+            h.settle();
+        }
+        let tables = &h.stoat.active_workspace().tables;
+        let parked: Vec<bool> = tables.values().map(|table| table.parked).collect();
+
+        stoat::action_handlers::dispatch(&mut h.stoat, last);
+        h.settle();
+        let left = h.stoat.active_workspace().tables.len();
+        (parked, hold_rx.try_recv(), left)
+    });
+
+    assert_eq!(
+        heard,
+        [(); 3].map(|()| (vec![true], Ok(BridgeOutcome::Closed), 0)),
+    );
+}
+
+/// Stage a csv and a JSON file with a value changed in each, and open `file` of
+/// the two in a shell's pane as a command that waits on it does.
+fn open_held_data_file(h: &mut TestHarness, file: &str) -> UnboundedReceiver<BridgeOutcome> {
+    h.stage_review_scenario(
+        "/repo",
+        &[
+            ("t.csv", "n\n1\n", "n\n2\n"),
+            ("o.json", "[{\"n\": 1}]\n", "[{\"n\": 2}]\n"),
+        ],
+    );
+    let (_, token) = terminal_in_focused_pane(h);
+    let (_, hold_rx) = open_in_term_held(h, token, vec![PathBuf::from("/repo").join(file)]);
+    h.settle();
+    hold_rx
+}
+
 #[test]
 fn a_held_open_in_term_that_opens_nothing_holds_nothing() {
     let mut h = TestHarness::with_size(80, 24);

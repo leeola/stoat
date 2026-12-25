@@ -57,11 +57,11 @@ use stoat::{
     window::{MAIN_WINDOW, WindowId},
 };
 use stoat_action::{
-    Action, ApplyQueryWrites, CloseBuffer, CloseOtherBuffers, CycleDataView, GotoLastAccessed,
-    NewTab, ReloadBuffer, SaveBuffer, ShowDataView, ShowText, SplitRight, TableCatalogDrop,
-    TableDown, TableDropAccept, TableEditQuery, TableFocusCatalog, TableFocusQuery,
-    TableFormatQuery, TableRedoQuery, TableToggleLayout, TableUndoQuery, TableView, Terminal,
-    ToggleDataView, ToggleFold, WriteQuit,
+    Action, ApplyQueryWrites, CloseBuffer, CloseOtherBuffers, Conflict, CycleDataView, DiffChanges,
+    GotoLastAccessed, NewTab, OpenCommits, ReloadBuffer, SaveBuffer, ShowDataView, ShowText,
+    SplitRight, TableCatalogDrop, TableDown, TableDropAccept, TableEditQuery, TableFocusCatalog,
+    TableFocusQuery, TableFormatQuery, TableRedoQuery, TableToggleLayout, TableUndoQuery,
+    TableView, Terminal, ToggleDataView, ToggleFold, WriteQuit,
 };
 use stoat_config::{DataOpen, LineNumbers};
 use stoat_kit::{
@@ -1061,6 +1061,40 @@ fn a_parked_structured_table_leaves_with_its_editor() {
         (parked, ws.tables.len(), ws.editors.contains_key(editor)),
         (vec![true], 0, false),
     );
+}
+
+/// A commits list, a changes view, the conflict view and a shell each cover the
+/// text that a table waits behind. The same text comes back once the view
+/// closes, with the table still behind it.
+#[test]
+fn a_parked_table_waits_beneath_a_view_over_its_text() {
+    let covers: [&dyn Action; 4] = [&OpenCommits, &DiffChanges, &Conflict, &Terminal];
+    let back = covers.map(|cover| {
+        let mut h = TestHarness::with_size(80, 24);
+        h.stage_review_scenario("/repo", &[("o.json", "[{\"n\": 1}]\n", "[{\"n\": 2}]\n")]);
+        h.fake_git().add_repo("/repo").conflicted_file(
+            "c.txt",
+            Some("base\n"),
+            Some("ours\n"),
+            Some("theirs\n"),
+        );
+        h.open_file(Path::new("/repo/o.json"));
+        show_table(&mut h);
+        h.type_keys("q");
+        let text = focused_view(&h);
+
+        action_handlers::dispatch(&mut h.stoat, cover);
+        h.settle();
+        let covered = focused_view(&h) != text;
+        match focused_view(&h) {
+            View::Terminal(shell) => h.exit_shell(shell),
+            _ => h.type_keys("q"),
+        }
+        h.settle();
+        (covered, focused_view(&h) == text, parked_flags(&h))
+    });
+
+    assert_eq!(back, [(); 4].map(|()| (true, true, vec![true])));
 }
 
 /// Whether each table of the workspace is parked.
