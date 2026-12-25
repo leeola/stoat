@@ -312,6 +312,27 @@ impl Writer {
     }
 }
 
+/// The rows of a run as a JSON file holds them, for a view of a result that no
+/// `into` writes.
+///
+/// Line 0 of the text is the bracket that opens the array, so the record at index
+/// `n` of `rows` stands on line `n + 1`.
+///
+/// The output is not one to write. No `into` gave it its path, its mode, or its
+/// step.
+pub fn json_output(rows: &[Row]) -> FileOutput {
+    let mut writer = Writer::new(
+        Arc::from("result.json"),
+        IntoMode::Create,
+        None,
+        Span::new(0, 0),
+    );
+    writer
+        .push(rows)
+        .expect("the JSON writer takes every value");
+    writer.finish()
+}
+
 /// The cell of `value` in the column `name`, or why no cell can hold it.
 ///
 /// A record under a tag, such as `Panel(radius: 2)`, is a record here as it is to
@@ -400,7 +421,7 @@ fn write_json(out: &mut String, value: &Value) -> fmt::Result {
 
 #[cfg(test)]
 mod tests {
-    use super::{FileFormat, FileOutput, Writer};
+    use super::{FileFormat, FileOutput, Writer, json_output};
     use crate::{
         diag::{Code, Diagnostic, Fix},
         doc::{
@@ -410,9 +431,12 @@ mod tests {
             ron,
         },
         edit::TextEdit,
-        plan::IntoMode,
-        source::{DocRelation, Relation},
+        fixtures::OneDoc,
+        plan::{self, IntoMode},
+        run::{self, Event, RunOptions},
+        source::{DocRelation, Relation, Row},
         span::Span,
+        syntax::parser,
         value::Scalar,
     };
     use std::sync::Arc;
@@ -619,6 +643,27 @@ mod tests {
         assert_eq!(
             ["a.json", "a.ndjson", "a.csv"].map(|path| text(path, csv_doc("id,qty\n"))),
             ["[]\n", "", ""],
+        );
+    }
+
+    #[test]
+    fn json_output_writes_a_record_a_line() {
+        let query = parser::parse("group {a} (aggregate {n = count this})").node;
+        let docs = OneDoc(csv_doc("a,b\n1,1\n2,1\n1,2\n"));
+        let plan = plan::plan(&query, &docs).expect("the text plans");
+        let rows: Vec<Row> = run::run(&plan, RunOptions::default())
+            .flat_map(|event| match event {
+                Event::Rows(rows) => rows,
+                _ => Vec::new(),
+            })
+            .collect();
+
+        assert_eq!(
+            [&rows[..], &[]].map(|rows| json_output(rows).text()),
+            [
+                "[\n  { \"a\": 1, \"n\": 2 },\n  { \"a\": 2, \"n\": 1 }\n]\n",
+                "[]\n",
+            ],
         );
     }
 
