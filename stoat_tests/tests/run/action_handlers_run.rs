@@ -863,6 +863,36 @@ fn a_run_that_a_second_pane_shows_stays() {
     );
 }
 
+/// A Run pane that a second pane shows stays when an agent takes one of the two
+/// panes, and when one of them closes with a commits list over it.
+#[test]
+fn a_run_that_a_second_pane_shows_outlives_the_view_over_it() {
+    let over: [&[&dyn stoat_action::Action]; 2] = [
+        &[&stoat_action::SpawnClaude],
+        &[&stoat_action::OpenCommits, &stoat_action::ClosePane],
+    ];
+    let kept = over.map(|actions| {
+        let mut h = TestHarness::default();
+        h.stoat.set_agent_socket_dir("/state".into());
+        h.seed_linear_history("/work", &[("c1", "one", &[("a.rs", "1\n")])]);
+        h.stoat.active_workspace_mut().git_root = PathBuf::from("/work");
+        let run = h.open_run();
+        let cmd = h.submit_run("true").cmd;
+        stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::SplitRight);
+        for action in actions {
+            stoat::action_handlers::dispatch(&mut h.stoat, *action);
+        }
+
+        let ws = h.stoat.active_workspace();
+        let panes = ws.panes.split_panes();
+        let shown = panes
+            .filter(|(_, pane)| pane.view == View::Run(run))
+            .count();
+        (shown, ws.runs.get(run).map(|run| run.blocks == [cmd]))
+    });
+    assert_eq!(kept, [(1, Some(true)); 2]);
+}
+
 /// A pane whose terminal covers a Run pane closes with the run, since no
 /// other pane shows it.
 #[test]

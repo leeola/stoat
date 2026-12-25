@@ -7,7 +7,7 @@ use crate::{
     commit_picker,
     commit_preview::{PreviewHighlights, spawn_commit_preview_load},
     pane::{PaneId, View},
-    view_lifecycle::EditorDisposal,
+    view_lifecycle,
     workspace::Workspace,
 };
 use std::{collections::HashMap, sync::Arc};
@@ -184,7 +184,7 @@ pub(super) fn close_commits(stoat: &mut Stoat) -> UpdateEffect {
         ws.panes.unwiden();
     }
 
-    if crate::view_lifecycle::view_is_live(ws, covered.as_ref()) {
+    if view_lifecycle::view_is_live(ws, covered.as_ref()) {
         super::pane::show_view_or_scratch(stoat, focus, covered);
     } else if !super::pane::close_pane_by_id(stoat, focus) {
         super::pane::restore_pane_after_term_exit(stoat, focus);
@@ -206,8 +206,8 @@ pub fn covered_commits(ws: &Workspace, pane: PaneId) -> Option<CommitListId> {
 /// diff opened from the list put in front of it.
 ///
 /// Returns `false` and changes nothing when the pane covers no live list. The
-/// editor in front goes unless another pane shows it, and the pane widens
-/// again, since the widen belongs to the list.
+/// editor in front goes as [`view_lifecycle::dispose_covered`] releases it, and
+/// the pane widens again, since the widen belongs to the list.
 pub(crate) fn restore_covered_commits(stoat: &mut Stoat, pane: PaneId) -> bool {
     let executor = stoat.executor.clone();
     let ws = stoat.active_workspace_mut();
@@ -218,7 +218,7 @@ pub(crate) fn restore_covered_commits(stoat: &mut Stoat, pane: PaneId) -> bool {
     let shown = ws.panes.pane_mut(pane);
     shown.prev_view = None;
     let front = std::mem::replace(&mut shown.view, View::Commits(id));
-    crate::view_lifecycle::dispose_view(ws, &executor, front, EditorDisposal::GcIfUnreferenced);
+    view_lifecycle::dispose_covered(ws, &executor, Some(front));
     ws.panes.widen(pane);
     true
 }

@@ -143,7 +143,10 @@ pub fn covered_terminal(ws: &Workspace, pane: PaneId) -> Option<TermId> {
 /// caller is not blocked on a child that ignores its signal.
 ///
 /// An editor's bridge waiters are released when no editor still holds its
-/// buffer, as abandoned when the buffer is dirty.
+/// buffer, as abandoned when the buffer is dirty. A table and a data diff
+/// release those of the file they show in the same way. What a commits list or
+/// a changes view covered goes as [`dispose_covered`] releases it, so the
+/// waiters of a file beneath one stay.
 pub fn dispose_view(ws: &mut Workspace, executor: &Executor, view: View, editors: EditorDisposal) {
     match view {
         View::Editor(id) => {
@@ -197,10 +200,9 @@ pub fn dispose_view(ws: &mut Workspace, executor: &Executor, view: View, editors
         },
         // A pending page or preview task drops with the state. The view the
         // list covered is reachable through the list alone, so it goes too.
-        View::Commits(id) => match ws.commit_lists.remove(id).and_then(|list| list.covered) {
-            Some(View::Agent(term_id) | View::Terminal(term_id)) if ws.term_shown(term_id) => {},
-            Some(covered) => dispose_view(ws, executor, covered, EditorDisposal::GcIfUnreferenced),
-            None => {},
+        View::Commits(id) => {
+            let covered = ws.commit_lists.remove(id).and_then(|list| list.covered);
+            dispose_covered(ws, executor, covered);
         },
         // The view the changes view covered is reachable through the changes
         // view alone, so it goes too, as a list's does. The excerpts' editors
@@ -210,17 +212,11 @@ pub fn dispose_view(ws: &mut Workspace, executor: &Executor, view: View, editors
                 return;
             };
             crate::diff_changes::dispose_excerpts(ws, state.drain_excerpts());
-            match state.covered {
-                Some(View::Agent(term_id) | View::Terminal(term_id)) if ws.term_shown(term_id) => {
-                },
-                Some(covered) => {
-                    dispose_view(ws, executor, covered, EditorDisposal::GcIfUnreferenced)
-                },
-                None => {},
-            }
+            dispose_covered(ws, executor, state.covered);
         },
-        // The view the table covered is reachable through the table alone, so
-        // it goes too, as a list's does.
+        // The editor the table covered is reachable through the table alone, so
+        // it goes too. A table shows that editor's file, so the file closes with
+        // the table, and a command that waits on it hears that.
         View::Table(id) => {
             if let Some(covered) = table::take_table(ws, id).and_then(|table| table.covered) {
                 dispose_view(ws, executor, covered, EditorDisposal::GcIfUnreferenced);
@@ -240,8 +236,8 @@ pub fn dispose_view(ws: &mut Workspace, executor: &Executor, view: View, editors
     }
 }
 
-/// Release `covered`, the view that waited behind a pane's front, once the pane
-/// is closed or keeps another view there.
+/// Release `covered`, a view that another view covered or took the place of,
+/// once its pane is closed or holds other views.
 ///
 /// A view that some pane still has in front or behind its front stays, and so
 /// does one that a dock shows.
@@ -250,9 +246,10 @@ pub fn dispose_view(ws: &mut Workspace, executor: &Executor, view: View, editors
 /// its processes, as [`dispose_view`] ends them. A file gives up its editor and
 /// keeps its buffer, as when another file opens over it.
 ///
-/// A command that waits on that file goes on waiting. The reader left the view
-/// in front of the file and never closed the file itself, and an answer that
-/// it closed makes `:git commit` commit the message as it stands.
+/// A command that waits on that file goes on waiting, also when a table or a
+/// data diff showed the file. The reader turned to another view and never
+/// closed the file itself, and an answer that it closed makes `:git commit`
+/// commit the message as it stands.
 pub fn dispose_covered(ws: &mut Workspace, executor: &Executor, covered: Option<View>) {
     let Some(covered) = covered.filter(|view| !view_held(ws, view)) else {
         return;
@@ -261,6 +258,14 @@ pub fn dispose_covered(ws: &mut Workspace, executor: &Executor, covered: Option<
         View::Editor(id) => {
             let file = conflict_session::end_session_of(ws, id).unwrap_or(id);
             gc_editor_if_unreferenced(ws, file);
+        },
+        View::Table(id) => {
+            let file = table::take_table(ws, id).and_then(|table| table.covered);
+            dispose_covered(ws, executor, file);
+        },
+        View::DataDiff(id) => {
+            let file = ws.data_diffs.remove(id).and_then(|state| state.covered);
+            dispose_covered(ws, executor, file);
         },
         covered => dispose_view(ws, executor, covered, EditorDisposal::GcIfUnreferenced),
     }

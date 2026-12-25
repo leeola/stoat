@@ -1061,8 +1061,9 @@ pub fn show_buffer_in_pane(
 /// shell, or commits list outlives every pane that showed it.
 ///
 /// A commits list moves behind the new view, as [`show_buffer_in_pane`] keeps
-/// one. Any other view goes as a tab close disposes it: an editor unless
-/// another pane shows it, and a shell unless another view shows it.
+/// one. Any other view goes as [`dispose_covered`] releases it. One that another
+/// pane or a dock holds stays, and a command that waits on the file the pane
+/// showed goes on waiting.
 ///
 /// A shell the pane already records behind itself stays too. An `open` request
 /// that names a terminal records the shell there, then opens its first path
@@ -1079,22 +1080,8 @@ pub fn replace_pane_view(ws: &mut Workspace, executor: &Executor, target: PaneId
         release_screen_width(ws, target);
     }
 
-    let (outgoing, recorded) = {
-        let pane = ws.panes.pane_mut(target);
-        let recorded = match pane.prev_view {
-            Some(View::Agent(id) | View::Terminal(id)) => Some(id),
-            _ => None,
-        };
-        (std::mem::replace(&mut pane.view, view), recorded)
-    };
-
-    match outgoing {
-        // The stash above put the list behind the new view, or disposed it when
-        // the slot was taken.
-        View::Commits(_) => {},
-        View::Agent(id) | View::Terminal(id) if recorded == Some(id) || ws.term_shown(id) => {},
-        outgoing => dispose_view(ws, executor, outgoing, EditorDisposal::GcIfUnreferenced),
-    }
+    let outgoing = std::mem::replace(&mut ws.panes.pane_mut(target).view, view);
+    dispose_covered(ws, executor, Some(outgoing));
     dispose_covered(ws, executor, unreachable);
 }
 

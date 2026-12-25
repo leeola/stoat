@@ -36,6 +36,7 @@ use stoat::{
     theme::Theme,
     ui::ApcBatch,
     window::MAIN_WINDOW,
+    workspace::BridgeWaiter,
 };
 use stoat_action::Action;
 use stoat_config::MinimapMode;
@@ -45,7 +46,7 @@ use stoatty_protocol::{
     command::{self, Command, PoolDropCommand, PoolKind, PoolRegionCommand},
     frame,
 };
-use tokio::sync::mpsc;
+use tokio::sync::mpsc::{self, error::TryRecvError};
 
 /// A harness rooted in `/repo`, with HEAD on `main` and the files
 /// `seed` registers.
@@ -406,6 +407,31 @@ fn enter_on_a_conflicted_row_uncovers_an_open_conflict_view() {
             "the view should come to the front of {covers:?}"
         );
     }
+}
+
+/// A file that gives way to the conflict view beneath it does not close, so a
+/// command that waits on the file goes on waiting.
+#[test]
+fn a_file_that_gives_way_to_the_conflict_view_leaves_its_command_waiting() {
+    let mut h = open_conflict_harness();
+    h.fake_fs().insert_file("/repo/c.rs", "c\n");
+    dispatch(&mut h.stoat, &stoat_action::OpenCommits);
+    h.open_file(Path::new("/repo/c.rs"));
+    let (_, buffer) = h.stoat.focused_editor_ids().expect("the file's editor");
+    let (done, mut outcome) = mpsc::unbounded_channel();
+    let waiter = BridgeWaiter {
+        client: 0,
+        label: "git".into(),
+        done,
+    };
+    h.stoat.active_workspace_mut().hold_buffer(buffer, waiter);
+
+    enter_conflicted(&mut h, 0);
+
+    assert_eq!(
+        (h.stoat.current_view(), outcome.try_recv()),
+        (Some("conflict"), Err(TryRecvError::Empty)),
+    );
 }
 
 /// A covered conflict view comes back in normal mode. The chord that opened the

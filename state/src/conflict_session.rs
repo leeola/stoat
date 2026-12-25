@@ -9,7 +9,7 @@ use crate::{
     merge_view::{AlignRow, ChunkState, MergeDoc, RowPick, Side},
     multi_buffer::{MultiBuffer, MultiBufferSnapshot},
     pane::{Pane, PaneId, PaneTree, View},
-    view_lifecycle::{self, EditorDisposal},
+    view_lifecycle,
     workspace::{Workspace, WorkspaceId, diff},
 };
 use ratatui::layout::Rect;
@@ -585,10 +585,7 @@ fn uncover(ws: &mut Workspace, executor: &Executor, id: PaneId) {
 
     match front {
         View::Agent(_) | View::Terminal(_) => pane.prev_view = Some(front),
-        front if ws.view_location(&front).is_none() => {
-            view_lifecycle::dispose_view(ws, executor, front, EditorDisposal::GcIfUnreferenced)
-        },
-        _ => {},
+        front => view_lifecycle::dispose_covered(ws, executor, Some(front)),
     }
 }
 
