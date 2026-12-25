@@ -4,7 +4,7 @@ use stoat::{
     action_handlers::terminal::{respawn_terminal_panes, show_terminal},
     app::{Stoat, UpdateEffect},
     file_finder::OpenIntent,
-    pane::{DockVisibility, View},
+    pane::{DockVisibility, PaneTree, View},
     run::PtyNotification,
     term_session::TermId,
     test_fixture::{action_handlers_terminal::args, fake_term_session, with_extended_windows},
@@ -1152,6 +1152,110 @@ fn an_exited_shell_leaves_the_agent_behind_it_where_that_agent_shows() {
             after_the_exit(&[&stoat_action::NewTab])
         ],
         [vec![vec!["agent"]], vec![vec!["editor"], vec!["agent"]]],
+    );
+}
+
+/// A layout's last pane cannot close when the shell in it exits. An agent behind
+/// that shell stays where it shows, and the pane shows a scratch editor. An
+/// agent that has exited comes back when nothing else shows it.
+#[test]
+fn an_exited_shell_in_a_last_pane_leaves_the_agent_where_it_shows() {
+    type Step = fn(&mut stoat::test_harness::TestHarness);
+    let claude: Step = |h| {
+        stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::SpawnClaude);
+    };
+    let exit: Step = |h| {
+        let View::Agent(agent) = focused_view(h) else {
+            panic!("the agent shows in front");
+        };
+        h.exit_shell(agent);
+    };
+    let window: Step = |h| {
+        let window = h.open_window("w2", 100, 30);
+        h.stoat.focus_window(window);
+    };
+    let main_window: Step = |h| h.stoat.focus_window(MAIN_WINDOW);
+    let new_tab: Step = |h| {
+        stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::NewTab);
+    };
+    let prev_tab: Step = |h| {
+        stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::PrevTab);
+    };
+    let pick: Step = |h| pick_from_the_pane_finder(h, "agent");
+    let float: Step = |h| {
+        stoat::action_handlers::dispatch(&mut h.stoat, &SplitNewRight);
+        pick_from_the_pane_finder(h, "agent");
+        stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::FloatToggle);
+    };
+    let close: Step = |h| {
+        stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::ClosePane);
+    };
+    let dock: Step = |h| {
+        let ws = h.stoat.active_workspace();
+        let Some(View::Agent(agent)) = ws.panes.pane(ws.panes.focus()).prev_view else {
+            panic!("the shell covers the agent");
+        };
+        show_in_a_dock(&mut h.stoat, agent);
+    };
+
+    let after_the_exit = |before: &[Step], beside: &[Step]| {
+        let mut h = stoat::test_harness::TestHarness::default();
+        before.iter().for_each(|step| step(&mut h));
+        let shell = h.open_shell();
+        beside.iter().for_each(|step| step(&mut h));
+        h.exit_shell(shell);
+
+        let ws = h.stoat.active_workspace();
+        let kind = |view: &View| match view {
+            View::Agent(id) | View::Terminal(id) => match ws.terms.get(*id) {
+                Some(agent) if agent.exited => "ended agent",
+                Some(_) => "agent",
+                None => "gone",
+            },
+            other => view_kind(other),
+        };
+        let panes = ws.pane_trees().flat_map(PaneTree::shown_panes);
+        panes
+            .map(|(_, pane)| match &pane.prev_view {
+                Some(behind) => format!("{} over {}", kind(&pane.view), kind(behind)),
+                None => kind(&pane.view).to_owned(),
+            })
+            .chain(ws.docks.values().map(|dock| kind(&dock.view).to_owned()))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        [
+            after_the_exit(&[claude], &[new_tab, pick, prev_tab]),
+            after_the_exit(&[claude], &[new_tab, pick]),
+            after_the_exit(&[window, claude], &[main_window, pick]),
+            after_the_exit(&[claude], &[float]),
+            after_the_exit(&[claude], &[float, new_tab]),
+            after_the_exit(&[window, claude], &[float, main_window]),
+            after_the_exit(&[claude], &[dock]),
+            after_the_exit(&[claude], &[dock, new_tab]),
+            after_the_exit(&[window, claude], &[dock, main_window]),
+            after_the_exit(&[claude], &[float, close, new_tab]),
+            after_the_exit(&[claude, exit], &[new_tab, pick]),
+            after_the_exit(&[claude, exit], &[]),
+            after_the_exit(&[claude, exit], &[new_tab]),
+            after_the_exit(&[window, claude, exit], &[main_window]),
+        ],
+        [
+            vec!["editor", "agent over editor"],
+            vec!["agent over editor", "editor"],
+            vec!["agent over editor", "editor"],
+            vec!["editor", "agent over editor"],
+            vec!["editor", "editor", "agent over editor"],
+            vec!["editor", "editor", "agent over editor"],
+            vec!["editor", "agent"],
+            vec!["editor", "editor", "agent"],
+            vec!["editor", "editor", "agent"],
+            vec!["editor", "editor"],
+            vec!["ended agent over editor", "editor"],
+            vec!["ended agent"],
+            vec!["editor", "ended agent"],
+            vec!["editor", "ended agent"],
+        ],
     );
 }
 
