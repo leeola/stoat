@@ -30,12 +30,14 @@ use stoat::{
         self,
         git_status::{self, GitStatusLayout},
     },
+    run::PtyNotification,
     test_fixture::drain_apc_window,
     test_harness::TestHarness,
     theme::Theme,
     ui::ApcBatch,
     window::MAIN_WINDOW,
 };
+use stoat_action::Action;
 use stoat_config::MinimapMode;
 use stoat_widgets::pool;
 use stoatty_protocol::{
@@ -284,12 +286,13 @@ fn enter_on_a_conflicted_row_switches_an_open_conflict_view() {
 
 /// Enter on a conflicted row goes to the tab that shows an open conflict view,
 /// whether the view is on the row's file already or has to step to it. The
-/// cursor stays in the shown file, and lands on the first chunk of another.
+/// shown file keeps its cursor and its mode, and another file lands on its
+/// first chunk.
 #[test]
 fn enter_on_a_conflicted_row_goes_to_the_tab_of_an_open_conflict_view() {
     let entered = |keys: &[&str]| {
         let mut h = open_conflict_harness();
-        h.type_keys("j j");
+        h.type_keys("j j i");
         dispatch(&mut h.stoat, &stoat_action::NewTab);
         dispatch(&mut h.stoat, &stoat_action::GitStatus);
         h.settle();
@@ -306,12 +309,153 @@ fn enter_on_a_conflicted_row_goes_to_the_tab_of_an_open_conflict_view() {
             session.current,
             *shown == View::Editor(session.file.editor_id),
             cursor,
+            h.stoat.focused_mode().to_string(),
         )
     };
 
     assert_eq!(
         [entered(&["enter"]), entered(&["j", "enter"])],
-        [(0, 0, true, vec![(2, 0)]), (0, 1, true, vec![(0, 0)])],
+        [
+            (0, 0, true, vec![(2, 0)], "insert".to_string()),
+            (0, 1, true, vec![(0, 0)], "normal".to_string()),
+        ],
+    );
+}
+
+/// Open the panel over a merge and press Enter on its conflicted row `row`.
+fn enter_conflicted(h: &mut TestHarness, row: usize) {
+    dispatch(&mut h.stoat, &stoat_action::GitStatus);
+    h.settle();
+    for _ in 0..row {
+        press(h, "j");
+    }
+    press(h, "enter");
+}
+
+/// Enter on a conflicted row brings a covered conflict view to the front on the
+/// row's file, over the whole tab. A shell among the covers waits behind the
+/// view. Any other cover goes, unless another pane shows it too.
+#[test]
+fn enter_on_a_conflicted_row_uncovers_an_open_conflict_view() {
+    let [shell, list, changes, run, split, tab]: [&dyn Action; 6] = [
+        &stoat_action::Terminal,
+        &stoat_action::OpenCommits,
+        &stoat_action::DiffChanges,
+        &stoat_action::OpenRun,
+        &stoat_action::SplitRight,
+        &stoat_action::NewTab,
+    ];
+    let file: &dyn Action = &stoat_action::OpenFile {
+        path: "/repo/c.rs".into(),
+    };
+    let diff: &dyn Action = &stoat_action::DiffFiles { rev: None };
+
+    // Each layout comes with the shells, runs and editors that live on. The
+    // session has two editors and the file beneath the view one. A parked
+    // changes view, a tab and a split each hold one more.
+    let layouts: [(&[&dyn Action], [usize; 3]); 12] = [
+        (&[shell], [1, 0, 3]),
+        (&[list], [0, 0, 3]),
+        (&[shell, changes], [1, 0, 4]),
+        (&[list, changes], [0, 0, 4]),
+        (&[list, shell], [1, 0, 3]),
+        (&[shell, list], [1, 0, 3]),
+        (&[list, shell, changes], [1, 0, 4]),
+        (&[shell, list, changes], [1, 0, 4]),
+        (&[list, file, diff], [0, 0, 3]),
+        (&[list, run], [0, 0, 3]),
+        (&[list, run, split], [0, 1, 4]),
+        (&[shell, tab], [1, 0, 4]),
+    ];
+    for (covers, live) in layouts {
+        let mut h = open_conflict_harness();
+        h.fake_git()
+            .add_repo("/repo")
+            .with_fs(h.fake_fs())
+            .modified("c.rs", "c\n", "C\n");
+        for cover in covers {
+            dispatch(&mut h.stoat, *cover);
+            h.settle();
+        }
+
+        enter_conflicted(&mut h, 1);
+
+        let ws = h.stoat.active_workspace();
+        let session = ws.conflict.as_ref().expect("session open");
+        let focus = ws.panes.focus();
+        let pane = ws.panes.pane(focus);
+        assert_eq!(
+            (
+                session.current,
+                &pane.view,
+                &pane.prev_view,
+                pane.diff_mode,
+                ws.panes.widened(),
+                ws.commit_lists.len(),
+                [ws.terms.len(), ws.runs.len(), ws.editors.len()],
+            ),
+            (
+                1,
+                &View::Editor(session.file.editor_id),
+                &ws.terms.keys().next().map(View::Terminal),
+                false,
+                Some(focus),
+                0,
+                live,
+            ),
+            "the view should come to the front of {covers:?}"
+        );
+    }
+}
+
+/// A covered conflict view comes back in normal mode. The chord that opened the
+/// cover can leave its mode on the view, and a pin.
+#[test]
+fn an_uncovered_conflict_view_rests_in_normal_mode() {
+    let mut h = open_conflict_harness();
+    h.stoat.set_focused_mode("space".into());
+    dispatch(&mut h.stoat, &stoat_action::PinMode);
+    dispatch(&mut h.stoat, &stoat_action::Terminal);
+
+    enter_conflicted(&mut h, 0);
+    assert_eq!(
+        (
+            h.stoat.current_view(),
+            h.stoat.focused_mode(),
+            h.stoat.focused_editor_pinned(),
+        ),
+        (Some("conflict"), "normal", false),
+    );
+}
+
+/// A shell that exits beneath a commits list or a changes view has no place
+/// behind the conflict view, which comes to the front alone.
+#[test]
+fn a_shell_that_exits_beneath_a_cover_stays_out_of_the_conflict_view() {
+    let exited_beneath = |cover: &dyn Action| {
+        let mut h = open_conflict_harness();
+        dispatch(&mut h.stoat, &stoat_action::Terminal);
+        dispatch(&mut h.stoat, cover);
+        h.settle();
+        let ws = h.stoat.active_workspace();
+        let exit = PtyNotification::TermExited {
+            workspace: h.stoat.active_workspace,
+            term_id: ws.terms.keys().next().expect("a shell"),
+        };
+        h.stoat.handle_pty_notification(exit);
+
+        enter_conflicted(&mut h, 0);
+        let ws = h.stoat.active_workspace();
+        let covered = ws.panes.pane(ws.panes.focus()).prev_view.is_some();
+        (h.stoat.current_view(), covered, ws.editors.len())
+    };
+
+    assert_eq!(
+        [
+            exited_beneath(&stoat_action::OpenCommits),
+            exited_beneath(&stoat_action::DiffChanges),
+        ],
+        [(Some("conflict"), false, 3); 2],
     );
 }
 

@@ -498,9 +498,9 @@ pub(super) fn quit_or_exit(stoat: &mut Stoat, id: PaneId, force: bool) -> Update
 /// A pane that shows unsaved edits already, or shows no editor, stays as it
 /// is. The switch reverses with a backward jump.
 ///
-/// Picks in a file of the conflict session come into view in the pane that
-/// shows the conflict view, which takes the focus. They go ahead of any other
-/// buffer when `id` is that pane, since another buffer there closes the view
+/// Picks in a file of the conflict session bring the conflict view forward on
+/// that file, in its own pane, which takes the focus. They go ahead of any other
+/// buffer when `id` shows that view, since another buffer there closes the view
 /// and discards them.
 fn show_first_unsaved(stoat: &mut Stoat, id: PaneId) {
     let workspace = stoat.active_workspace;

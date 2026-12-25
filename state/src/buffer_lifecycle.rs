@@ -866,9 +866,10 @@ pub fn show_scratch_with_text(stoat: &mut Stoat, text: &str) -> BufferId {
 /// open treats the pane as that table's and no data diff outlives its pane.
 ///
 /// A conflict view in the pane closes with its session, and the buffer opens
-/// over the file the view opened on. A buffer of the session itself closes
-/// nothing. The view turns to that buffer's file in the pane that shows it,
-/// which takes the focus, and `target` stays as it is.
+/// over the file the view opened on. A buffer of the session itself keeps the
+/// session. The view turns to that buffer's file and comes forward in its own
+/// pane, which takes the focus, and a `target` other than that pane stays as it
+/// is.
 ///
 /// A CSV or TSV table over the buffer parks, so the open lands on the editor
 /// it covers and the next pump shows the table again, its query kept. A table

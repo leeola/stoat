@@ -35,7 +35,7 @@ use crate::{
     },
     input_history::InputHistory,
     kit_syntax,
-    pane::{DockId, DockPanel, DockSide, FocusTarget, PaneId, PaneTree, Placement, View},
+    pane::{DockId, DockPanel, DockSide, FocusTarget, Pane, PaneId, PaneTree, Placement, View},
     paths,
     rebase::{ActiveRebase, RebaseState},
     review_approval::ApprovedRows,
@@ -1679,16 +1679,25 @@ impl Workspace {
         self.locate(|candidate| candidate == view)
     }
 
-    /// The first place whose view `shows` accepts.
+    /// The first place whose view `shows` accepts, the panes before the docks.
+    fn locate(&self, shows: impl Fn(&View) -> bool) -> Option<ViewLocation> {
+        self.pane_location(|pane| shows(&pane.view)).or_else(|| {
+            self.docks
+                .iter()
+                .find(|(_, dock)| shows(&dock.view))
+                .map(|(id, _)| ViewLocation::Dock(id))
+        })
+    }
+
+    /// The place of the first pane that `holds` accepts.
     ///
     /// The search reads the seated layout first, then each parked tab's tree
     /// with the active tab's first, then the parked layouts of Extended
-    /// Windows in name order, then the docks. A tree's split panes come first,
-    /// then its floats.
-    fn locate(&self, shows: impl Fn(&View) -> bool) -> Option<ViewLocation> {
+    /// Windows in name order. A tree's split panes come first, then its floats.
+    pub(crate) fn pane_location(&self, holds: impl Fn(&Pane) -> bool) -> Option<ViewLocation> {
         let in_tree = |tree: &PaneTree| {
             tree.shown_panes()
-                .find(|(_, pane)| shows(&pane.view))
+                .find(|(_, pane)| holds(pane))
                 .map(|(id, _)| id)
         };
         if let Some(pane) = in_tree(&self.panes) {
@@ -1712,19 +1721,12 @@ impl Workspace {
             }
         }
 
-        for (name, tree) in &self.window_layouts {
-            if let Some(pane) = in_tree(tree) {
-                return Some(ViewLocation::Window {
-                    window: name.clone(),
-                    pane,
-                });
-            }
-        }
-
-        self.docks
-            .iter()
-            .find(|(_, dock)| shows(&dock.view))
-            .map(|(id, _)| ViewLocation::Dock(id))
+        self.window_layouts.iter().find_map(|(name, tree)| {
+            Some(ViewLocation::Window {
+                window: name.clone(),
+                pane: in_tree(tree)?,
+            })
+        })
     }
 
     /// Stable identifier for this session across restarts.

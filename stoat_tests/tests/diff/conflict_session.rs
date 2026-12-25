@@ -751,35 +751,70 @@ fn a_jump_to_another_file_of_the_session_turns_the_view_to_it() {
     assert_eq!(landed, [(0, true, 2), (1, true, 0)]);
 }
 
-/// A jump to a place in a conflict view that a shell covers turns the view
-/// behind the shell. The pane that jumped keeps its file and its cursor.
+/// A jump to a place in a covered conflict view brings the view to the front of
+/// its own pane, with the cursor on the place. The jump comes from another pane,
+/// or from a file in front of the view. The file that the view leaves rests in
+/// normal mode, also when a chord left its mode there.
 #[test]
-fn a_jump_into_a_covered_conflict_view_moves_no_other_cursor() {
+fn a_jump_into_a_covered_conflict_view_brings_it_to_the_front() {
+    let after = |covers: &[&dyn Action]| {
+        let mut h = TestHarness::default();
+        seed_two_files(&mut h);
+        dispatch_conflict(&mut h);
+        let home = h.stoat.active_workspace().panes.focus();
+        h.type_keys("j j");
+        pick(&mut h, &SaveSelection);
+        pick(&mut h, &ConflictNextFile);
+        h.stoat.set_focused_mode("space".into());
+        for cover in covers {
+            pick(&mut h, *cover);
+        }
+        open_plain(&mut h);
+
+        pick(&mut h, &JumpBackward);
+        let view = h.stoat.current_view();
+        let at_home = h.stoat.active_workspace().panes.focus() == home;
+        let place = (current_file(&h), cursor_row(&mut h));
+
+        pick(&mut h, &ConflictNextFile);
+        (view, at_home, place, h.stoat.focused_mode().to_string())
+    };
+
+    let turned = || (Some("conflict"), true, (0, 2), "normal".to_string());
+    assert_eq!(
+        [after(&[&Terminal, &SplitRight]), after(&[&OpenCommits])],
+        [turned(), turned()],
+    );
+}
+
+/// A jump back from the changes view to the conflict view parks the changes
+/// view. A jump forward opens it again over the plain file and ends the session,
+/// as the command that opens a changes view does.
+#[test]
+fn a_jump_from_the_conflict_view_to_the_changes_view_ends_the_session() {
     let mut h = TestHarness::default();
+    h.stage_review_scenario("/repo", &[("edit.txt", "a\n", "A\n")]);
     seed_two_files(&mut h);
     dispatch_conflict(&mut h);
-    h.type_keys("j j");
     pick(&mut h, &SaveSelection);
-    pick(&mut h, &ConflictNextFile);
     pick(&mut h, &Terminal);
-    pick(&mut h, &SplitRight);
-    open_plain(&mut h);
-    let cursor = h.cursor_display_positions();
+    pick(&mut h, &DiffChanges);
 
-    pick(&mut h, &JumpBackward);
+    let landed = [&JumpBackward as &dyn Action, &JumpForward].map(|jump| {
+        pick(&mut h, jump);
+        let session = h.stoat.active_workspace().conflict.is_some();
+        (h.stoat.current_view(), session)
+    });
     assert_eq!(
-        (
-            current_file(&h),
-            shown_file(&h).as_deref(),
-            h.cursor_display_positions(),
-        ),
-        (0, Some("plain.txt"), cursor),
+        landed,
+        [(Some("conflict"), true), (Some("diff_changes"), false)],
     );
 }
 
 /// A quit that picks refuse turns the view to the file that holds them, from
-/// another tab too. An unsaved plain file comes first in a pane without the
-/// view, but it does not take the view's place, since the picks go with it.
+/// another tab too, and brings a covered view to the front. An unsaved plain
+/// file comes first in a pane without the view, but it does not take the view's
+/// place, since the picks go with it.
 #[test]
 fn a_refused_quit_turns_the_view_to_the_file_with_picks() {
     let after = |edit: &str, away: &[&dyn Action]| {
@@ -799,6 +834,9 @@ fn a_refused_quit_turns_the_view_to_the_file_with_picks() {
         (shown, tab, current_file(&h), center_text(&h))
     };
 
+    let file = OpenFile {
+        path: "/plain.txt".into(),
+    };
     let turned = || (Some("conflict"), 0, 0, "ours\n".to_string());
     assert_eq!(
         [
@@ -806,9 +844,13 @@ fn a_refused_quit_turns_the_view_to_the_file_with_picks() {
             after("i x escape", &[&ConflictNextFile]),
             after("", &[&ConflictNextFile, &NewTab]),
             after("", &[&NewTab, &SplitRight, &Quit]),
+            after("", &[&ConflictNextFile, &Terminal, &NewTab]),
+            after("", &[&ConflictNextFile, &OpenCommits, &file]),
             after("i x escape", &[&ConflictNextFile, &NewTab]),
         ],
         [
+            turned(),
+            turned(),
             turned(),
             turned(),
             turned(),

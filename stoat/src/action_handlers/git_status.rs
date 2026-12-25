@@ -9,11 +9,11 @@ use crate::{
     app::{Stoat, UpdateEffect},
     auto_reload, buffer_lifecycle,
     buffer_registry::OpenOrigin,
+    conflict_session,
     git_jobs::{self, GitJob, GitLanding, GitWork},
     git_status::{GitStatusModel, GitStatusPanel, Note, OpKind, RebaseProgress, SectionKind},
     host::{FsHost, GitApplyError, GitRepo},
     merge_view::Side,
-    pane::View,
     paths,
     rebase::RebasePause,
 };
@@ -305,21 +305,16 @@ fn operation(stoat: &Stoat) -> Option<OpKind> {
 /// Show the conflicted file at `path` in the conflict view.
 ///
 /// An open conflict session that lists the file switches to it, since a fresh
-/// open toggles the session closed. The focus goes to the view first, in
-/// whichever tab or window shows it, so the switch happens in sight. Otherwise
-/// the file opens in the focused pane and the view opens on it.
+/// open toggles the session closed. The view comes forward first, as
+/// [`conflict_session::reveal_conflict_view`] brings it, so the switch happens
+/// in sight. Otherwise the file opens in the focused pane and the view opens on
+/// it.
 fn open_conflicted(stoat: &mut Stoat, path: &Path) {
-    let ws = stoat.active_workspace();
-    let listed = ws.conflict.as_ref().map(|session| {
-        let index = session.files.iter().position(|file| file == path)?;
-        let shown = ws.view_location(&View::Editor(session.file.editor_id));
-        Some((index, shown))
-    });
+    let session = stoat.active_workspace().conflict.as_ref();
+    let listed = session.map(|session| session.files.iter().position(|file| file == path));
     match listed {
-        Some(Some((index, shown))) => {
-            if let Some(at) = shown {
-                stoat.reveal_location(at);
-            }
+        Some(Some(index)) => {
+            conflict_session::reveal_conflict_view(stoat);
             conflict_view::switch_to_file(stoat, index);
         },
         Some(None) => {

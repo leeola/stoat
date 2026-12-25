@@ -33,8 +33,7 @@ use crate::{
 /// changes view there parks. A diff entry turns the diff view on.
 ///
 /// An entry in a file of the conflict session turns the conflict view to that
-/// file. With the view behind a shell or a commits list no cursor moves, since
-/// the focused editor is over another text.
+/// file and brings the view forward.
 ///
 /// An entry with a recorded screen row lands the cursor on that row of the
 /// view, whichever view the entry was taken in. An entry with no row centers a
@@ -134,7 +133,9 @@ pub(crate) fn apply_jump_entry(stoat: &mut Stoat, entry: JumpEntry) {
 /// on `screen_row` of the stack, and answer whether it landed.
 ///
 /// The parked stack opens again only with no changes view in focus, since a
-/// focused one that lacks the file gives way to the file instead.
+/// focused one that lacks the file gives way to the file instead. A conflict
+/// view in the focused pane closes first, as it does for the command that opens
+/// a changes view.
 fn land_in_stack(stoat: &mut Stoat, entry: &JumpEntry, screen_row: Option<u32>) -> bool {
     let mut landed = crate::diff_changes::focus_stack_buffer(stoat, entry.buffer_id);
     let reopen = !landed && {
@@ -147,6 +148,7 @@ fn land_in_stack(stoat: &mut Stoat, entry: &JumpEntry, screen_row: Option<u32>) 
                 .is_some()
     };
     if reopen {
+        super::conflict_view::close_focused_conflict(stoat);
         super::diff_changes::open_changes_view(stoat, None);
         landed = crate::diff_changes::focus_stack_buffer(stoat, entry.buffer_id);
     }
