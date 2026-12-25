@@ -201,10 +201,20 @@ pub struct PaneCacheEntry {
     /// Which capture the entry holds, as the render tick of the frame that
     /// took it, so a [`Hold`] names the capture its buffer carries.
     ///
-    /// A frame captures a pane at most once, and its panes never overlap, so
-    /// no two captures of any pane share both a rect and a tick. The UI thread
-    /// relies on that to tell two frames that show one capture in a rect.
+    /// A frame lists the pane by [`Self::changed_tick`] instead, since a
+    /// terminal pane's cells change while its capture stays.
     capture_seq: u64,
+    /// The render tick of the frame that last changed the pane's cells, by a
+    /// capture or by rows painted over one.
+    ///
+    /// A frame paints a pane at most once, and its panes never overlap, so no
+    /// two changes of any pane share both a rect and a tick. The UI thread
+    /// relies on that to tell two frames that show the same cells in a rect.
+    pub changed_tick: u64,
+    /// The screen generation a terminal pane's cells show, which
+    /// [`Self::note_repaint`] moves past the capture's [`Self::generation`].
+    /// Zero for any other pane.
+    shown_generation: u64,
     /// The pane's own slice of its content lane, with the lane's id. The slice
     /// is contiguous because no other pane writes that lane.
     scene: (u32, Vec<u8>),
@@ -309,7 +319,9 @@ impl PaneCacheEntry {
         }
         cells_into(buf, rect, Arc::make_mut(cells));
         self.capture_seq = tick;
+        self.changed_tick = tick;
         self.generation = generation;
+        self.shown_generation = generation;
 
         let (id, start) = mark.lane;
         let (held_id, bytes) = &mut self.scene;
@@ -367,6 +379,19 @@ impl PaneCacheEntry {
 
         for &(x, y, len, color, style) in &self.undercurls {
             undercurls.push(x, y, len, color, style);
+        }
+    }
+
+    /// Note that the frame of `tick` painted the rows that a terminal's screen
+    /// damaged since the capture, with the screen at `generation`.
+    ///
+    /// The damaged rows add up until the next capture, so every replay after
+    /// output paints rows. A replay at the generation the pane shows already
+    /// paints the same cells again, so [`Self::changed_tick`] stays.
+    pub fn note_repaint(&mut self, tick: u64, generation: u64) {
+        if self.shown_generation != generation {
+            self.changed_tick = tick;
+            self.shown_generation = generation;
         }
     }
 

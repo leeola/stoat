@@ -9845,6 +9845,25 @@ fn a_terminal_replay_paints_only_the_damaged_rows() {
     assert_eq!(painted, [2, 3], "the rows the replay painted again");
 }
 
+/// Output leaves a terminal pane's hold current, so the buffer that carries it
+/// replays the capture with no copy, and the output paints over it again.
+#[test]
+fn a_terminals_output_leaves_its_hold_current() {
+    let mut h = stoat::test_harness::TestHarness::default();
+    let term_id = unfocused_terminal(&mut h, b"$ ");
+    h.stoat.active_workspace_mut().terms[term_id]
+        .term
+        .feed(b"x");
+    let (buf, holds) = paint_held(&mut h);
+    let held_before = h.stoat.pane_replays_held;
+
+    let restored = paint_restored(&mut h, buf, holds);
+    assert_eq!(
+        (h.stoat.pane_replays_held - held_before, restored),
+        (2, h.stoat.render())
+    );
+}
+
 /// A scroll of a terminal pane's view, a selection over it, and a move of the
 /// focus onto it each paint the pane whole. A frame that moves none of them
 /// replays it, so the focused editor alone paints.
@@ -10224,6 +10243,49 @@ fn a_frame_lists_the_captures_it_shows_whole() {
 
     let held: Vec<(Rect, u64)> = holds.iter().map(|hold| (hold.rect, hold.capture)).collect();
     assert_eq!((held.len(), bare, under_modal), (2, held, Vec::new()));
+}
+
+/// A frame lists a terminal pane by the tick that last changed its cells. The
+/// UI thread then compares the rows that a shell's output replaced, and it
+/// compares none of an idle shell's rows beside a busy editor.
+///
+/// Two shells take the same steps in one pane, so the output of the second
+/// brings its screen to the generation that the pane showed of the first.
+#[test]
+fn a_terminal_pane_lists_the_tick_of_its_last_output() {
+    let mut h = stoat::test_harness::TestHarness::default();
+    split_pair(&mut h);
+    let left = h.stoat.active_workspace().panes.split_pane_ids()[0];
+
+    let frames_since_change = [(); 2].map(|()| {
+        let term_id = {
+            let ws = h.stoat.active_workspace_mut();
+            let term_id = insert_term_session(ws);
+            ws.panes.pane_mut(left).view = View::Terminal(term_id);
+            term_id
+        };
+
+        ["", "x", ""].map(|output| {
+            if !output.is_empty() {
+                let ws = h.stoat.active_workspace_mut();
+                ws.terms[term_id].term.feed(output.as_bytes());
+            }
+            repaint_focused_pane(&mut h);
+            let mut buf = Buffer::empty(h.stoat.size());
+            let (_, captures) = h.stoat.paint_into(&mut buf, None);
+
+            let area = h.stoat.active_workspace().panes.pane(left).area;
+            let listed = captures.iter().find(|(rect, _)| *rect == area);
+            listed.map(|(_, tick)| h.stoat.render_tick - tick)
+        })
+    });
+
+    assert_eq!(
+        frames_since_change,
+        [[Some(0), Some(0), Some(1)]; 2],
+        "a shell's first frame and its output should each list their own tick, \
+         and the idle frame after them the tick of the output",
+    );
 }
 
 /// A pane that a workspace switch puts at the rect of the last workspace's

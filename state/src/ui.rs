@@ -110,10 +110,13 @@ pub struct RenderFrame {
     /// publish replaces, so the blank job that takes the buffer puts each
     /// capture back into its rect.
     pub holds: Vec<Hold>,
-    /// The pane captures `buffer` shows with nothing painted over them, as each
-    /// capture's rect and the render tick of the frame that took it.
+    /// The pane captures `buffer` shows, as each capture's rect and the render
+    /// tick of the frame that last changed the pane's cells.
     ///
-    /// No two captures share a rect and a tick, so a rect that the frame on
+    /// That is the frame that took the capture, or a later one that painted a
+    /// terminal's output over it.
+    ///
+    /// No two changes share a rect and a tick, so a rect that the frame on
     /// screen lists with the same tick holds the same cells there, and the UI
     /// thread compares none of them. A popup, a badge, a dock, or a modal
     /// paints over the panes anywhere, so a frame that paints one lists no

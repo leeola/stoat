@@ -1290,9 +1290,9 @@ fn trailing_blank_run(shown: &[(u16, &Cell)]) -> usize {
 /// cells in place, and every other held rect is blanked before a pane paints
 /// over it. Answers a hold for each pane the frame replayed or captured.
 ///
-/// Also answers each hold's rect and capture tick, for
-/// [`RenderFrame::captures`](stoat_state::ui::RenderFrame::captures), or none of
-/// them when anything painted over the panes after they painted.
+/// Also answers each hold's rect with the tick that last changed the pane's
+/// cells, for [`RenderFrame::captures`](stoat_state::ui::RenderFrame::captures),
+/// or none of them when anything painted over the panes after they painted.
 pub fn frame(
     stoat: &mut Stoat,
     buf: &mut Buffer,
@@ -1860,6 +1860,7 @@ pub fn frame(
             {
                 let content = pane.area;
                 term_pane::repaint_term_rows(agent, frame, content, is_focused, buf, &mut rows);
+                entry.note_repaint(tick, agent.term.generation());
             }
             frame_holds.push(entry.hold((workspace, id)));
             if let View::DiffChanges(view) = pane.view
@@ -3073,7 +3074,10 @@ pub fn frame(
         true => Vec::new(),
         false => frame_holds
             .iter()
-            .map(|hold| (hold.rect, hold.capture))
+            .filter_map(|hold| {
+                let entry = stoat.surface.pane_cache.get(&hold.pane)?;
+                Some((hold.rect, entry.changed_tick))
+            })
             .collect(),
     };
     (frame_holds, captures)

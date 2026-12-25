@@ -96,7 +96,12 @@ struct Session {
 }
 
 impl Session {
-    /// Spawn a session with [`Self::spawn`], and wait until it reads keys.
+    /// [`Self::start_in`] with a fresh [`fixture_workspace`].
+    fn start(cols: u16, rows: u16) -> Self {
+        Session::start_in(cols, rows, fixture_workspace())
+    }
+
+    /// Spawn a session in `workspace`, and wait until it reads keys.
     ///
     /// The startup handshake holds fd 0 until it gives up on a reply, which
     /// nothing here sends, and it hands over what was typed meanwhile only as it
@@ -107,8 +112,8 @@ impl Session {
     /// typed at launch stays covered. Frames go out only after the handshake,
     /// so the first one gets [`STARTUP_TIMEOUT`], and the round trip's deadline
     /// starts at that frame.
-    fn start(cols: u16, rows: u16) -> Self {
-        let mut session = Session::spawn(cols, rows);
+    fn start_in(cols: u16, rows: u16, workspace: (TempDir, TempDir, PathBuf, PathBuf)) -> Self {
+        let mut session = Session::spawn_in(cols, rows, workspace, &[]);
         session.send("i");
         let painted = session.settles_within(STARTUP_TIMEOUT, |screen| {
             screen.contains(" NOR ") || screen.contains(" INS ")
@@ -499,6 +504,48 @@ fn a_resize_during_the_handshake_repaints_after_it() {
     assert!(
         status.success(),
         "the session quits cleanly when asked, got {status:?}",
+    );
+}
+
+/// A shell's output shows in its pane with no key after the command that opened
+/// it.
+///
+/// The shell pauses before each of its two lines, so each one comes in a frame
+/// of its own. The frame of the first line captures the pane. The frame of the
+/// second replays that capture with a row painted over it, and the line shows
+/// only if the UI thread writes that row. A shell that goes on printing has its
+/// pane paint whole in time, which would show the line without that write.
+#[test]
+fn a_shells_output_shows_with_no_key_after_it() {
+    let workspace = fixture_workspace();
+    let config_dir = workspace.3.join(".config/stoat");
+    std::fs::create_dir_all(&config_dir).expect("create the config dir");
+    std::fs::write(
+        config_dir.join("config.stcfg"),
+        r#"on init {
+            terminal.shell = "/bin/sh";
+            terminal.args = [
+                "-c",
+                "sleep 0.5; echo first line; sleep 0.5; echo second line; exec cat"
+            ];
+        }"#,
+    )
+    .expect("write the config");
+
+    let mut session = Session::start_in(120, 40, workspace);
+    session.send(":terminal\r");
+    let shown =
+        session.settles(|screen| screen.contains("first line") && screen.contains("second line"));
+    let screen = session.screen_text();
+    // The shell pane keeps every key but the tab prefix, so the quit goes to an
+    // editor in a tab of its own.
+    session.send("\x01c");
+    let (status, _) = session.quit();
+
+    assert!(shown, "both lines should reach the screen:\n{screen}");
+    assert!(
+        status.success(),
+        "the session should quit cleanly when asked, got {status:?}",
     );
 }
 

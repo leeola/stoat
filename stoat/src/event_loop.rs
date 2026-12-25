@@ -368,8 +368,8 @@ pub trait EventLoop {
     /// the pane captures the painted buffer holds.
     ///
     /// The captures come back as the holds that a blank job puts back, and
-    /// again as the rects and capture ticks that [`RenderFrame::captures`]
-    /// carries to the UI thread.
+    /// again as the rects and ticks that [`RenderFrame::captures`] carries to
+    /// the UI thread.
     ///
     /// `blanked` names the cell that every cell of `buf` holds, when a task
     /// blanked it ahead of this paint, with the held captures the task put back

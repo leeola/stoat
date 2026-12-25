@@ -55,7 +55,7 @@ pub(super) struct ShownFrame {
     /// The cells inside them never reached the terminal, though a changed row
     /// copies them into `buffer`.
     resident: Vec<Rect>,
-    /// The pane captures the last flushed frame showed whole, as
+    /// The pane captures the last flushed frame showed, as
     /// [`RenderFrame::captures`](super::RenderFrame::captures) lists them.
     captures: Vec<(Rect, u64)>,
 }
@@ -77,7 +77,7 @@ impl ShownFrame {
     /// writes every cell it held, since the terminal never received them.
     ///
     /// That frame also compares no cell of a rect that it and the shown frame
-    /// both list in `captures` with one tick, since both show one pane capture
+    /// both list in `captures` with one tick, since both show the same cells
     /// there.
     pub(super) fn flush<B: Backend>(
         &mut self,
@@ -364,9 +364,9 @@ impl<W: Write> Write for DiscardOnPanic<W> {
 ///
 /// A cell inside a shared rect, and outside every uncovered one, is never
 /// compared and never written, whatever its diff option asks, since both
-/// frames show one pane capture there. The walk steps over a shared span
-/// whole. A pane paints inside its rect, so no wide cell runs across the edge
-/// of the span.
+/// frames show the same cells there. The walk steps over a shared span whole.
+/// A pane paints inside its rect, so no wide cell runs across the edge of the
+/// span.
 struct FrameDiff<'a, 'frame> {
     shown: &'a [Cell],
     frame: &'frame [Cell],
@@ -375,7 +375,7 @@ struct FrameDiff<'a, 'frame> {
     masked: &'a [Rect],
     /// Rects the last frame masked and this one does not.
     uncovered: &'a [Rect],
-    /// Rects that show one pane capture in both frames.
+    /// Rects that show the same cells in both frames.
     shared: &'a [Rect],
     /// The masked, uncovered, and shared columns of the open row.
     spans: RowSpans,
@@ -1080,8 +1080,8 @@ mod tests {
     }
 
     /// A rect that the frame on screen and the next frame both list with one
-    /// capture tick writes none of its cells, which match by construction, so
-    /// the change planted there stays off the screen. A rect that either frame
+    /// tick writes none of its cells, which match by construction, so the
+    /// change planted there stays off the screen. A rect that either frame
     /// lists under another tick or not at all compares as any other. The frame
     /// on screen lists nothing while a popup covers the panes, so the frame
     /// after the popup closes writes the cells it covered.
