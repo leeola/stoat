@@ -1,6 +1,6 @@
 use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
 use serde_json::Value;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use stoat::{
     EventLoop,
     agent_ipc::{AgentControl, AgentQuery, BridgeOutcome, answer_agent_query},
@@ -590,6 +590,48 @@ fn a_held_file_closes_for_its_command_with_a_table_parked_behind_it() {
     assert_eq!(
         heard,
         [[0, 0], [0, 1], [0, 1]].map(|left| (vec![true], Ok(BridgeOutcome::Closed), left)),
+    );
+}
+
+/// A commits list, a changes view and the conflict view do not show the file
+/// beneath them, so a quit on one of them leaves that file open. The command
+/// that waits on the file hears once the file itself closes.
+#[test]
+fn a_held_file_outlives_a_quit_on_the_view_that_covers_it() {
+    let covers: [&dyn stoat_action::Action; 3] = [
+        &stoat_action::OpenCommits,
+        &stoat_action::DiffChanges,
+        &stoat_action::Conflict,
+    ];
+    let path = Path::new("/repo/o.json");
+    let heard = covers.map(|cover| {
+        let mut h = TestHarness::with_size(80, 24);
+        let mut hold_rx = open_held_data_file(&mut h, "o.json");
+        h.fake_git().add_repo("/repo").conflicted_file(
+            "c.rs",
+            Some("base\n"),
+            Some("ours\n"),
+            Some("theirs\n"),
+        );
+        stoat::action_handlers::dispatch(&mut h.stoat, cover);
+        h.settle();
+        let shown = h.stoat.current_view();
+
+        stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::Quit);
+        let open = h.stoat.active_workspace().buffers.id_for_path(path);
+        let after_view = (open.is_some(), hold_rx.try_recv());
+
+        h.open_file(path);
+        stoat::action_handlers::dispatch(&mut h.stoat, &stoat_action::Quit);
+        (shown, after_view, hold_rx.try_recv())
+    });
+
+    assert_eq!(
+        heard,
+        ["commits", "diff_changes", "conflict"].map(|view| {
+            let after_view = (true, Err(TryRecvError::Empty));
+            (Some(view), after_view, Ok(BridgeOutcome::Closed))
+        }),
     );
 }
 

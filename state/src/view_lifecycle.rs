@@ -262,19 +262,14 @@ fn uncover(ws: &mut Workspace, executor: &Executor, id: PaneId) {
 ///
 /// An editor's bridge waiters are released when no editor still holds its
 /// buffer, as abandoned when the buffer is dirty. A table and a data diff
-/// release those of the file they show in the same way. What a commits list or
-/// a changes view covered goes as [`dispose_covered`] releases it, so the
-/// waiters of a file beneath one stay.
+/// release those of the file they show in the same way. What a commits list, a
+/// changes view or the conflict view covered goes as [`dispose_covered`]
+/// releases it, so the waiters of a file beneath one stay.
 pub fn dispose_view(ws: &mut Workspace, executor: &Executor, view: View, editors: EditorDisposal) {
     match view {
         View::Editor(id) => {
             if let Some(displaced) = conflict_session::end_session_of(ws, id) {
-                dispose_view(
-                    ws,
-                    executor,
-                    View::Editor(displaced),
-                    EditorDisposal::GcIfUnreferenced,
-                );
+                dispose_covered(ws, executor, Some(View::Editor(displaced)));
                 return;
             }
 
