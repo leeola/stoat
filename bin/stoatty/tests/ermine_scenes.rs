@@ -57,6 +57,8 @@ const TEXT: [u8; 3] = [0xdf, 0xe2, 0xe8];
 const TEXT_DIM: [u8; 3] = [0xa3, 0xa9, 0xb5];
 const HAIRLINE: [u8; 3] = [0x2e, 0x32, 0x3b];
 const DIVIDER: [u8; 3] = [0x22, 0x25, 0x2b];
+const SOFT_RULE: [u8; 3] = [0x2a, 0x2e, 0x36];
+const NUMBER: [u8; 3] = [0xf2, 0xa8, 0x69];
 const STRONG: [u8; 3] = [0x3e, 0x43, 0x4e];
 const TINT_ACCENT: [u8; 3] = [0x22, 0x30, 0x49];
 const TINT_INTERNAL: [u8; 3] = [0x1b, 0x2a, 0x2d];
@@ -6739,6 +6741,210 @@ fn a_set_preview_marks_its_writes() {
     expect_checks(&applied, &mut home, &checks, "set_applied");
 }
 
+/// An `at` shows each item it keeps under a hatched row that reads the item's
+/// path and its order, as the board JsonQueryAt draws them.
+///
+/// The keys type `at items` and `filter sku == "lamp"` on the Query Editor's
+/// two lines and return to the text. Of the file's 14 items the filter keeps
+/// three, each in an order of its own.
+///
+/// Two query lines make the head 76 px tall under the content top at pixel
+/// row 36. The chip row takes the pixel rows 81 to 106, and its first chip
+/// reads `at items` in the scope's cyan. The chip's 16 px box takes the pixel
+/// rows 86 to 101 and is 73 px wide from x 19, and its round corners take 2 px
+/// off either end of its first and last pixel row.
+///
+/// The text rows start at pixel row 112 with the row over the first lamp, and
+/// the lamp's line takes the pixel rows 130 to 147. The other two follow in
+/// the same way from the pixel rows 148 and 184 on. A path such as
+/// `$[0].items[1]` starts at x 73 in the quiet gray and ends left of x 173. Its
+/// `order 10241` follows 8 px after it in the muted gray, with ink up to
+/// x 262. Every lamp's line ends left of x 700.
+#[test]
+fn at_heads_each_item_with_its_path() {
+    let mut home = support::scratch_home();
+    let shot = items_frame(
+        home.path(),
+        "<Space>Tqiat items<Enter>filter sku == \"lamp\"<Esc><Tab>",
+        "the lamp the filter finds",
+        |shot| pixels_of(shot, (9, 130, 1350, 18), GROUND_TESTED) > 0,
+    );
+
+    let heads = [112, 148, 184];
+    for (y, what) in heads.into_iter().zip([
+        "at_row_over_the_first_lamp",
+        "at_row_over_the_second_lamp",
+        "at_row_over_the_third_lamp",
+    ]) {
+        expect_hatch(&shot, &mut home, (400, y, 900, 18), (BASE, HATCH), what);
+    }
+
+    let quiet = QUIET_NOTE.into_iter().max().expect("a color has channels");
+    let path = |y| (quiet - 13..=quiet).contains(&brightest(&shot, (73, y, 100, 18)));
+    let order = |y| {
+        let words = (173, y, 227, 18);
+        let end = last_column_where(&shot, words, quiet_ink);
+        (end, muted_ink_in(&shot, words))
+    };
+
+    let hatch = |y| pixels_of(&shot, (700, y, 600, 18), HATCH);
+    let box_edges = [86, 101].map(|y| fill_runs(&shot, (9, y, 1350), TINT_INTERNAL));
+    let label = pixels_where(&shot, (21, 86, 69, 16), |pixel| near(pixel, INFO));
+    let checks = [
+        ("the paths in the quiet gray", heads.map(path) == [true; 3]),
+        (
+            "the orders in the muted gray",
+            heads.map(order) == [(Some(262), true); 3],
+        ),
+        (
+            "no hatch right of the lamps' lines",
+            [130, 166, 202].map(hatch) == [0; 3],
+        ),
+        ("the scope's chip", box_edges == [[(21, 69)]; 2]),
+        ("the chip's label in the scope's cyan", label > 0),
+    ];
+    expect_checks(&shot, &mut home, &checks, "at_items");
+}
+
+/// A `set` after an `at` says under the query what it writes and marks each
+/// value at its own line, as the board JsonQueryAt draws it.
+///
+/// The keys add `set many:true {price = 42.0}` to the query of
+/// [`at_heads_each_item_with_its_path`] and leave the Query Editor's insert
+/// mode, so the preview stands over the three lamps.
+///
+/// Three query lines and a row under them make the head 122 px tall under the
+/// content top at pixel row 36. The set's line takes the pixel rows 76 to 93
+/// on the set's tint. The row under it reads `preview · 3 values in 3 orders ·
+/// each written at its own line` in the set's green on the pixel rows 98 to
+/// 115. Its text starts at x 49, and its ink ends at x 544. The box's rule
+/// takes pixel row 126.
+///
+/// The text rows start at pixel row 158 with the row over the first lamp. The
+/// lamps' lines take the pixel rows from 176, 212, and 248 on, and each stands
+/// its price on the written ground.
+#[test]
+fn a_scoped_set_says_what_it_writes() {
+    let mut home = support::scratch_home();
+    let shot = items_frame(
+        home.path(),
+        "<Space>Tqiat items<Enter>filter sku == \"lamp\"<Enter>set many:true {price = 42.0}<Esc>",
+        "the set's preview",
+        |shot| pixels_of(shot, (9, 158, 1350, 300), GROUND_WRITTEN) > 0,
+    );
+
+    expect_region(
+        &shot,
+        &mut home,
+        (500, 76, 700, 18),
+        TINT_SET,
+        "scoped_set_query_line",
+    );
+
+    let green = |[r, g, b]: [u8; 3]| g > r.saturating_add(20) && g > b.saturating_add(20);
+    let written: Vec<u32> = (158..860)
+        .step_by(18)
+        .filter(|&y| pixels_of(&shot, (9, y, 1350, 18), GROUND_WRITTEN) > 0)
+        .collect();
+    let checks = [
+        (
+            "no green ink left of x 49",
+            pixels_where(&shot, (9, 98, 40, 18), green) == 0,
+        ),
+        (
+            "the count's green ink up to x 544",
+            last_column_where(&shot, (49, 98, 1310, 18), green) == Some(544),
+        ),
+        (
+            "the box's rule under the count",
+            longest_run(&shot, (9, 126, 1350), DIVIDER) == 1350,
+        ),
+        (
+            "the written ground on the lamps' lines alone",
+            written == [176, 212, 248],
+        ),
+    ];
+    expect_checks(&shot, &mut home, &checks, "scoped_set");
+}
+
+/// A `flatten` shows its rows as a table in place of the text, as the board
+/// JsonQueryAt draws it.
+///
+/// The keys type `flatten items` and a `select` of two fields of an order and
+/// three of its items on the Query Editor's two lines and move to the table,
+/// which has a row for each of the file's 14 items. A table has no minimap
+/// beside it, so the pane takes the 1422 px from x 9.
+///
+/// Two query lines make the head 76 px tall under the content top at pixel
+/// row 36. The table's header takes the pixel rows 116 to 137, its rule pixel
+/// row 138, and each row 20 px from pixel row 139 on. The columns run from
+/// x 17 to 401 with no frame around them. The two of the order end at x 227
+/// and read muted in the header, and the three of the items read in the
+/// accent.
+///
+/// The cursor's cell, the first, fills from x 17 to 101 in the selection's
+/// blue, and the cursor's row fills the columns after it. The second row holds
+/// the first order's lamp, its strings in green between numbers in orange.
+///
+/// The last row ends on pixel row 418. The line under the table takes the
+/// pixel rows 429 to 446 in the muted gray, with 10 px of the base over it.
+#[test]
+fn a_flatten_stands_as_a_table() {
+    let mut home = support::scratch_home();
+    let shot = items_frame(
+        home.path(),
+        "<Space>Tqiflatten items<Enter>select {order_id, customer.tier, sku = items.sku, \
+         qty = items.qty, price = items.price}<Esc><Tab>",
+        "the table's cursor row",
+        |shot| pixels_of(shot, (17, 139, 200, 20), TABLE_CURSOR_ROW) > 0,
+    );
+
+    let runs = |y, color| fill_runs(&shot, (9, y, 1422), color);
+    let near_count =
+        |rect: PixelRect, color: [u8; 3]| pixels_where(&shot, rect, |pixel| near(pixel, color));
+    let checks = [
+        (
+            "the rule on pixel row 138 alone",
+            [137, 138, 139].map(|y| runs(y, SOFT_RULE)) == [vec![], vec![(17, 385)], vec![]],
+        ),
+        (
+            "the order's fields in the muted gray",
+            muted_ink_in(&shot, (17, 116, 211, 22)),
+        ),
+        (
+            "the items' fields in the accent",
+            near_count((228, 116, 174, 22), ACCENT) > 0,
+        ),
+        (
+            "the lamp's numbers in orange",
+            near_count((17, 159, 85, 20), NUMBER) > 0
+                && near_count((297, 159, 105, 20), NUMBER) > 0,
+        ),
+        (
+            "the lamp's strings in green",
+            near_count((102, 159, 195, 20), SUCCESS) > 0,
+        ),
+        ("the cursor's cell", runs(139, SELECT) == [(17, 85)]),
+        (
+            "the cursor's row past its cell",
+            runs(139, TABLE_CURSOR_ROW) == [(102, 300)],
+        ),
+        (
+            "no hatch beside the rows",
+            pixels_of(&shot, (700, 116, 600, 300), HATCH) == 0,
+        ),
+        (
+            "the base over the line under the table",
+            pixels_of(&shot, (9, 419, 1422, 10), BASE) == 1422 * 10,
+        ),
+        (
+            "that line in the muted gray",
+            muted_ink_in(&shot, (17, 429, 900, 18)),
+        ),
+    ];
+    expect_checks(&shot, &mut home, &checks, "flatten_table");
+}
+
 /// The Value Menu hangs its popout from the value under the cursor and stands
 /// the value on the picked ground, as the board StructQueryMenu draws them.
 ///
@@ -7256,6 +7462,25 @@ fn nested_frame(home: &Path, keys: &str) -> Snapshot {
     wait_for(&mut session, "the value the filter finds", |shot| {
         pixels_of(shot, (9, 94, 1350, 500), GROUND_TESTED) > 0
     });
+    session.snapshot().expect("a snapshot")
+}
+
+/// The frame the `json-query-at` scene settles on with `orders.json` open as
+/// Structured Text, once `keys` type a query over the orders' items and
+/// `landed` holds of the frame, where `what` shows.
+///
+/// The query's run lands a debounce after the last edit, which can be after
+/// the frame settles, so `landed` asks for a mark that the run alone draws. The
+/// session ends before this returns, as in [`settled_frame`].
+fn items_frame(
+    home: &Path,
+    keys: &str,
+    what: &str,
+    landed: impl Fn(&Snapshot) -> bool,
+) -> Snapshot {
+    let mut session = structured_session(home, "json-query-at", "orders.json");
+    play(&mut session, keys);
+    wait_for(&mut session, what, landed);
     session.snapshot().expect("a snapshot")
 }
 

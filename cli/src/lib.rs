@@ -93,6 +93,10 @@ pub const FIXTURES: &[(&str, &str)] = &[
         "a stoat.duckdb with two tables, a view, a second schema, and a csv not yet imported",
     ),
     (
+        "json-query-at",
+        "orders as JSON with one item a line, for the at and flatten queries",
+    ),
+    (
         "walkthrough",
         "a four-file crate with a six-stop tour for the walkthrough player",
     ),

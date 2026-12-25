@@ -617,6 +617,54 @@ order_id,reason
 10246,broken
 ";
 
+/// The JSON the `json-query-at` fixture commits, eight orders of one to three
+/// items each, with an item to a line as the JsonQueryAt board draws them.
+///
+/// The three lamps stand at the board's own paths, `$[0].items[1]`,
+/// `$[2].items[1]`, and `$[5].items[0]`, with its tiers, quantities, and
+/// prices. The other items are fixture values.
+const JSON_QUERY_AT_ORDERS_JSON: &str = r#"[
+  { "order_id": 10241, "customer": { "tier": "gold" },
+    "items": [
+      { "sku": "mug", "qty": 1, "price": 12.0 },
+      { "sku": "lamp", "qty": 3, "price": 40.0 }
+    ] },
+  { "order_id": 10242, "customer": { "tier": "silver" },
+    "items": [
+      { "sku": "mat", "qty": 1, "price": 18.0 }
+    ] },
+  { "order_id": 10243, "customer": { "tier": "gold" },
+    "items": [
+      { "sku": "desk", "qty": 1, "price": 310.0 },
+      { "sku": "lamp", "qty": 2, "price": 40.0 }
+    ] },
+  { "order_id": 10244, "customer": { "tier": "bronze" },
+    "items": [
+      { "sku": "pen", "qty": 4, "price": 2.5 },
+      { "sku": "mug", "qty": 2, "price": 12.0 }
+    ] },
+  { "order_id": 10245, "customer": { "tier": "silver" },
+    "items": [
+      { "sku": "mug", "qty": 1, "price": 12.0 }
+    ] },
+  { "order_id": 10246, "customer": { "tier": "bronze" },
+    "items": [
+      { "sku": "lamp", "qty": 1, "price": 38.5 },
+      { "sku": "mat", "qty": 2, "price": 18.0 },
+      { "sku": "pen", "qty": 6, "price": 2.5 }
+    ] },
+  { "order_id": 10247, "customer": { "tier": "gold" },
+    "items": [
+      { "sku": "desk", "qty": 1, "price": 310.0 }
+    ] },
+  { "order_id": 10248, "customer": { "tier": "silver" },
+    "items": [
+      { "sku": "mat", "qty": 1, "price": 18.0 },
+      { "sku": "mug", "qty": 3, "price": 12.0 }
+    ] }
+]
+"#;
+
 /// `src/chrome.rs` of the `blame` fixture at Lee's first commit.
 ///
 /// The file holds the `modal_box` and `zoomed` functions that the BlameView
@@ -960,6 +1008,10 @@ pub enum FixtureError {
 ///   revenue, and its schema `staging` holds the empty table `returns_raw`. The database opens on
 ///   `main.reps`, the relation it lists first once read back from its file, with its catalog beside
 ///   it, which lists `data/returns.csv` as its one raw file.
+/// - `json-query-at`: one commit of `orders.json`, eight orders of one to three items each, with an
+///   item to a line as the JsonQueryAt board draws them. Three of the 14 items are the board's
+///   lamps, at its own paths. An `at items` filtered to them shows each under its path and its
+///   order, and a `flatten items` shows a table of 14 rows.
 /// - `walkthrough`: a four-file cargo crate committed with a six-stop tour under
 ///   `.stoat/walkthroughs/tour.json`, so the walkthrough player opens on real code. The tour covers
 ///   a one-line focus, a many-line focus, a step that glides more than a screen, several
@@ -1027,6 +1079,7 @@ pub fn materialize(name: &str, dest: &Path) -> Result<(), FixtureError> {
         "duck-table" => materialize_duck_table(dest),
         "duck-nested" => materialize_duck_nested(dest),
         "duck-catalog" => materialize_duck_catalog(dest),
+        "json-query-at" => materialize_json_query_at(dest),
         "walkthrough" => walkthrough::tour::materialize(dest),
         "walkthrough-marks" => walkthrough::marks::materialize(dest),
         "walkthrough-card" => walkthrough::card::materialize(dest),
@@ -1522,6 +1575,16 @@ fn catalog_statements() -> Vec<String> {
         .map(String::from),
     );
     statements
+}
+
+/// Commit the orders of [`JSON_QUERY_AT_ORDERS_JSON`].
+fn materialize_json_query_at(dest: &Path) -> Result<(), FixtureError> {
+    let mut repo = FixtureRepo::init(dest)?;
+    repo.commit(
+        "initial commit",
+        &[("orders.json", JSON_QUERY_AT_ORDERS_JSON)],
+    )?;
+    Ok(())
 }
 
 /// Builder over a real git2 repository, modeled on the `TestRepo` helper used
