@@ -1681,7 +1681,7 @@ fn flat(list: &Value) -> bool {
 ///
 /// `Some(Panel(radius: 1))` holds the record `(radius: 1)`, so the tree reads
 /// the option as the struct it wraps.
-fn held(value: &Value) -> Value {
+pub(crate) fn held(value: &Value) -> Value {
     let mut held = value.clone();
     while let Some(payload) = held.payload() {
         held = payload;
@@ -1899,6 +1899,18 @@ pub(crate) fn type_name(kind: Kind) -> &'static str {
         Kind::Record => "object",
         Kind::Tagged => "tagged",
     }
+}
+
+/// The [`type_name`] of `kind` after its article, such as `an array` or
+/// `a number`.
+pub(crate) fn a_type(kind: Kind) -> String {
+    let name = type_name(kind);
+    let article = if name.starts_with(['a', 'e', 'i', 'o', 'u']) {
+        "an"
+    } else {
+        "a"
+    };
+    format!("{article} {name}")
 }
 
 /// `count` with its thousands grouped by commas, such as `12,000`.

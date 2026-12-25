@@ -80,9 +80,9 @@ impl Workspace {
     /// stream where `streams` holds.
     ///
     /// A line is a row as a cell shows it, or for a `set` the text of the pane's file with the
-    /// edits in it. After those come each note of the run with its count, the table an `into`
-    /// writes, and each alias that a `set` moves. A refusal gives its code alone, or the reason
-    /// where the engine does not run a step.
+    /// edits in it, or for an `into` a file the text of that file. After those come each note of
+    /// the run with its count, the table an `into` writes, and each alias that a `set` moves. A
+    /// refusal gives its code alone, or the reason where the engine does not run a step.
     fn run(&self, query: &str, streams: bool) -> Vec<String> {
         let root = Path::new("/w");
         let database = root.join(WORKSPACE_DATABASE);
@@ -160,6 +160,9 @@ impl Workspace {
                             text.replace_range(edit.range, &edit.text);
                         }
                         lines = vec![text];
+                    }
+                    if let Some(output) = &summary.output {
+                        lines = vec![output.text()];
                     }
                     let notes = summary.notes.iter();
                     lines.extend(notes.map(|note| format!("{} {}", note.count, note.text)));
@@ -578,7 +581,10 @@ fn each_mutating_example_gives_what_the_spec_says() {
                 "M17",
                 block!("m17"),
                 orders(),
-                &["the engine does not write `into` a file"],
+                &[
+                    "order_id,sku,qty\n10241,mug,2\n10241,tee,1\n10242,lamp,2\n10243,mat,1\n\
+                     10243,pen,4\n10243,mug,1\n",
+                ],
             ),
             (
                 "M18",

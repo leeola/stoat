@@ -621,7 +621,7 @@ mod tests {
         };
 
         assert_eq!(
-            ["at **.a", "at **.a\ninto \"out.csv\""].map(sent),
+            ["at **.a", "at **.a\ndelete"].map(sent),
             [vec!["warning", "done"], vec!["error"]],
         );
     }

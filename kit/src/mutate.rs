@@ -879,7 +879,7 @@ fn write_variant(
 ///
 /// The `<<` of a YAML merge key is left out, since the entries it merged in stand
 /// beside it in the record.
-fn own_entries(record: &Value) -> Vec<(Arc<str>, Value)> {
+pub(crate) fn own_entries(record: &Value) -> Vec<(Arc<str>, Value)> {
     let mut entries = record.entries();
     entries.retain(|(_, child)| child.origin().is_none_or(|node| node.form() != Form::Merge));
     entries
@@ -1308,18 +1308,13 @@ fn nested(value: Value, keys: &[Arc<str>]) -> Value {
 /// reach `node`, a value that is no record and so has no field
 /// `path[index]`.
 fn no_field(step: Span, path: &[Arc<str>], index: usize, node: &NodeRef) -> Diagnostic {
-    let kind = shape::type_name(node.kind());
-    let article = if kind.starts_with(['a', 'e', 'i', 'o', 'u']) {
-        "an"
-    } else {
-        "a"
-    };
     Diagnostic::new(
         Code::Type,
         step,
         format!(
-            "`{}` holds {article} {kind}, which has no field `{}`",
+            "`{}` holds {}, which has no field `{}`",
             shape::name(&path[..index]),
+            shape::a_type(node.kind()),
             path[index]
         ),
     )

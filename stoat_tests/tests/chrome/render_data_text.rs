@@ -2566,15 +2566,16 @@ fn a_filter_line_and_a_set_line_tint_with_their_accents() {
 }
 
 /// A hosted query's `select` line takes the Step Chip's ground and accent, and
-/// an `into` line the Sink Chip's while its run refuses the write, as the
-/// JsonQueryInto board tints them. A `take` line draws neither, as the
-/// JsonQueryLarge board leaves it.
+/// an `into` line the Sink Chip's, as the JsonQueryInto board tints them, for a
+/// file of a known format and for one that the query is refused for. A `take`
+/// line draws neither, as the JsonQueryLarge board leaves it.
 #[test]
 fn a_step_line_and_an_into_line_tint_with_their_accents() {
-    assert_eq!(
-        line_bars("select {total}\ntake 1\ninto \"out.json\"", 0..62),
-        [tints(4, STEP_CHIP), tints(40, SINK_CHIP)].concat(),
-    );
+    let bars = ["out.json", "out.txt"]
+        .map(|file| line_bars(&format!("select {{total}}\ntake 1\ninto \"{file}\""), 0..62));
+    let tinted = [tints(4, STEP_CHIP), tints(40, SINK_CHIP)].concat();
+
+    assert_eq!(bars, [tinted.clone(), tinted]);
 }
 
 /// A hosted query's corner label draws on its first line at the Small size in

@@ -13,6 +13,7 @@ use crate::{
     doc::{Doc, NodeId, NodeRef},
     edit,
     eval::{self, Fold, Notes, Truth},
+    export::{FileOutput, Writer},
     mutate::{self, WriteSet},
     plan::{
         Bounds, Builtin, Expr, Field, IntoMode, JoinCond, JoinSide, Op, PathExpr, Plan, PlanSource,
@@ -174,8 +175,13 @@ pub struct Summary {
     /// The write of a query that ends in `into` a table, which the run only
     /// previews and the caller applies once the run has ended whole.
     ///
-    /// It is `None` for a query with no `into`.
+    /// It is `None` for a query with no `into` a table.
     pub into: Option<PendingInto>,
+    /// The file of a query that ends in `into` a file, which the run only previews
+    /// and the caller writes once the run has ended whole.
+    ///
+    /// It is `None` for a query with no `into` a file.
+    pub output: Option<Box<FileOutput>>,
     /// The edits of a query that ends in `set`, which the run only previews
     /// and the caller applies once the run has ended whole.
     ///
@@ -352,6 +358,9 @@ pub struct Run<'a> {
     /// The write the plan's last step asks for, which [`Event::Done`]
     /// carries.
     into: Option<PendingInto>,
+    /// The file that the plan's last step, an `into`, writes, which takes the rows
+    /// of each batch before the batch goes out.
+    export: Option<Writer>,
     /// The edits of the plan's last step, a `set`, once it has read every
     /// row, which [`Event::Done`] carries.
     write: Option<WriteSet>,
@@ -387,8 +396,8 @@ impl Run<'_> {
         }
     }
 
-    /// What the run counted, taking its notes and its edits out, the notes
-    /// in step order.
+    /// What the run counted, taking its notes, its file and its edits out, the
+    /// notes in step order.
     fn summary(&mut self) -> Summary {
         let scanned = self.scan.scanned.get();
         let read_whole = self.scan.exhausted.get().then_some(scanned);
@@ -409,6 +418,7 @@ impl Run<'_> {
             parents: self.parents.as_ref().map(|seen| seen.len() as u64),
             notes,
             into: self.into.clone(),
+            output: self.export.take().map(|writer| Box::new(writer.finish())),
             write: self.write.take(),
         }
     }
@@ -433,6 +443,11 @@ impl Run<'_> {
                 // nothing.
                 if let Some(fault) = self.fault.take() {
                     return Some(Event::Error(fault));
+                }
+                if let Some(writer) = &mut self.export
+                    && let Err(refusal) = writer.push(&batch)
+                {
+                    return Some(Event::Error(refusal));
                 }
 
                 self.stream = Stream::Flowing(rows);
@@ -974,11 +989,14 @@ impl Groups {
 /// The values it gives serve every row, and every other run of `plan` too, so a
 /// run that is to read the query's sources afresh takes a plan of its own.
 ///
-/// A query that ends in `into` a table runs as a preview of its write. It
-/// sends the rows the steps before the `into` give and writes nothing, and
-/// its [`Summary::into`] holds the write for the caller to apply. An `into`
-/// a file, and an `into` anywhere but the query's last step, is a step the
-/// engine cannot run.
+/// A query that ends in `into` runs as a preview of its write. It sends the
+/// rows the steps before the `into` give and writes nothing. Its
+/// [`Summary::into`] holds the write of a table for the caller to apply, and
+/// its [`Summary::output`] the text of a file. An `into` anywhere but the
+/// query's last step is a step the engine cannot run.
+///
+/// A row that a CSV file cannot hold ends the run with an [`Event::Error`] of
+/// [`Code::Shape`] in place of its batch.
 ///
 /// A query that ends in `set` reads every row before it sends one, and its
 /// [`Summary::write`] holds the edits that would write the values into the
@@ -1068,6 +1086,7 @@ pub fn run(plan: &Plan, options: RunOptions) -> Run<'_> {
         sent: 0,
         parents: scoped(plan).then(HashSet::new),
         into: pending(plan),
+        export: exporting(plan),
         write: None,
         times: outer.times,
     }
@@ -1129,6 +1148,18 @@ fn pending(plan: &Plan) -> Option<PendingInto> {
         step: last.span,
         select,
     })
+}
+
+/// The writer of the file `plan` asks for when its last step is an `into` a file.
+fn exporting(plan: &Plan) -> Option<Writer> {
+    let last = plan.steps.last()?;
+    match &last.op {
+        Op::Into {
+            sink: Sink::File(path),
+            mode,
+        } => Some(Writer::new(Arc::clone(path), *mode, last.span)),
+        _ => None,
+    }
 }
 
 /// The chain of stages that yields the rows of `steps` over `source`, a query
@@ -1365,30 +1396,15 @@ fn read_failure(relation: &dyn Relation, reason: &str) -> Diagnostic {
 /// an `into` or a `set`.
 ///
 /// An `into` that ends the plan is the write the caller applies once the run
-/// ends, so the run previews the rows of the steps before it. Only an `into`
-/// a table has a write the caller can apply. A `set` that ends the plan runs
-/// over the rows of the steps before it.
+/// ends, so the run previews the rows of the steps before it. A `set` that ends
+/// the plan runs over the rows of the steps before it.
 fn outer_refusal(plan: &Plan) -> Option<Diagnostic> {
-    let Some((last, before)) = plan.steps.split_last() else {
-        return refusal(plan);
-    };
-    let sink = match &last.op {
-        Op::Into { sink, .. } => sink,
-        Op::Set { .. } => return source_refusal(&plan.source).or_else(|| step_refusal(before)),
-        _ => return refusal(plan),
-    };
-
-    source_refusal(&plan.source)
-        .or_else(|| step_refusal(before))
-        .or_else(|| match sink {
-            // FIXME: The engine writes no file target of into.
-            Sink::File(_) => Some(Diagnostic::new(
-                Code::Unsupported,
-                last.span,
-                "the engine does not write `into` a file",
-            )),
-            Sink::Table(_) => None,
-        })
+    match plan.steps.split_last() {
+        Some((last, before)) if matches!(last.op, Op::Into { .. } | Op::Set { .. }) => {
+            source_refusal(&plan.source).or_else(|| step_refusal(before))
+        },
+        _ => refusal(plan),
+    }
 }
 
 /// The refusal of the first step of `plan` the engine cannot run, a query
@@ -2807,6 +2823,7 @@ mod tests {
                 parents: None,
                 notes: vec![],
                 into: None,
+                output: None,
                 write: None
             },
         );
@@ -3182,6 +3199,7 @@ mod tests {
                 parents: None,
                 notes: vec![],
                 into: None,
+                output: None,
                 write: None
             },
         );
@@ -3237,6 +3255,7 @@ mod tests {
                 parents: None,
                 notes: vec![],
                 into: None,
+                output: None,
                 write: None
             },
         );
@@ -3471,6 +3490,7 @@ mod tests {
                     parents: Some(3),
                     notes: vec![],
                     into: None,
+                    output: None,
                     write: None
                 },
                 0
@@ -3734,6 +3754,7 @@ mod tests {
                 parents: Some(2),
                 notes: vec![],
                 into: None,
+                output: None,
                 write: None
             },
         );
@@ -3798,6 +3819,7 @@ mod tests {
                 parents: None,
                 notes: vec![note(&text, step, "cannot read \"x\" as int", 10)],
                 into: None,
+                output: None,
                 write: None
             },
         );
@@ -3838,6 +3860,7 @@ mod tests {
                 parents: None,
                 notes: vec![],
                 into: None,
+                output: None,
                 write: None
             },
         );
@@ -3860,6 +3883,7 @@ mod tests {
                 parents: None,
                 notes: vec![],
                 into: None,
+                output: None,
                 write: None
             },
         );
@@ -4131,6 +4155,7 @@ mod tests {
                 parents: None,
                 notes: vec![],
                 into: None,
+                output: None,
                 write: None
             },
         );
@@ -4156,6 +4181,7 @@ mod tests {
                     parents: None,
                     notes: vec![],
                     into: None,
+                    output: None,
                     write: None
                 },
                 Summary {
@@ -4166,6 +4192,7 @@ mod tests {
                     parents: None,
                     notes: vec![],
                     into: None,
+                    output: None,
                     write: None
                 },
             ],
@@ -4715,6 +4742,7 @@ mod tests {
                     parents: None,
                     notes: vec![],
                     into: None,
+                    output: None,
                     write: None
                 }
             ),
@@ -7283,19 +7311,120 @@ mod tests {
         assert_eq!(ran("take 1", csv_doc(SALES)).1.into, None);
     }
 
+    /// A query that ends in `into` a file sends the rows it would write, and its
+    /// summary holds the text of the file in the format of its extension.
     #[test]
-    fn into_a_file_is_refused_before_any_read() {
-        let events = events("into \"out.csv\"", json_doc(ORDERS));
-        let [Event::Error(error)] = events.as_slice() else {
-            panic!("into a file sends {events:?}");
+    fn an_into_a_file_previews_its_text() {
+        let text = |target: &str| {
+            let query = format!("filter qty > 9\nselect {{order_id, qty}}\ninto \"{target}\"");
+            ran(&query, csv_doc(SALES))
+                .1
+                .output
+                .map(|output| output.text())
         };
 
         assert_eq!(
-            error,
-            &Diagnostic::new(
-                Code::Unsupported,
-                Span::new(0, 14),
-                "the engine does not write `into` a file",
+            [text("big.csv"), text("big.json"), text("big.ndjson")],
+            [
+                "order_id,qty\n10245,10\n10246,11\n10247,10\n10250,11\n",
+                "[\n  \
+                   { \"order_id\": 10245, \"qty\": 10 },\n  \
+                   { \"order_id\": 10246, \"qty\": 11 },\n  \
+                   { \"order_id\": 10247, \"qty\": 10 },\n  \
+                   { \"order_id\": 10250, \"qty\": 11 }\n]\n",
+                "{ \"order_id\": 10245, \"qty\": 10 }\n\
+                 { \"order_id\": 10246, \"qty\": 11 }\n\
+                 { \"order_id\": 10247, \"qty\": 10 }\n\
+                 { \"order_id\": 10250, \"qty\": 11 }\n",
+            ]
+            .map(|text| Some(text.to_string())),
+        );
+        assert_eq!(
+            column(
+                &ran("filter qty > 9\ninto \"big.csv\"", csv_doc(SALES)).0,
+                "order_id"
+            ),
+            ["10245", "10246", "10247", "10250"],
+            "the preview should send the rows it writes"
+        );
+        assert_eq!(
+            ["take 1", "into out"].map(|query| ran(query, csv_doc(SALES)).1.output),
+            [None, None],
+            "a query with no into a file should write none"
+        );
+    }
+
+    /// The file holds each row once, however the run splits them into batches, be
+    /// it at 512 rows, at a tick, or after the event of a statement.
+    #[test]
+    fn a_file_takes_every_batch_once() {
+        let text = |events: &[Event]| done(events).output.as_ref().map(|output| output.text());
+        let ticked = events("filter n >= 1000\ninto \"n.ndjson\"", numbers(1600));
+        let (_, pushed) = over_canned("into \"t.csv\"", two_rows(), vec![]);
+
+        assert_eq!(
+            outline(&ticked),
+            ["rows 24", "rows 512", "rows 64", "done 600 of 1600"]
+        );
+        assert_eq!(
+            text(&ticked),
+            Some(
+                (1000..1600)
+                    .map(|n| format!("{{ \"n\": {n} }}\n"))
+                    .collect()
+            )
+        );
+        assert_eq!(
+            outline(&pushed),
+            ["pushed 1 whole", "rows 2", "done 2 of 2"]
+        );
+        assert_eq!(text(&pushed), Some("id,name\n1,a\n2,b\n".to_string()));
+    }
+
+    #[test]
+    fn a_csv_target_takes_flat_records() {
+        let refusal = |query: &str, text: &str| {
+            let refused = refused(query, json_doc(text));
+            (refused.code, refused.message)
+        };
+
+        assert_eq!(
+            [
+                refusal("select {order_id, items}\ninto \"x.csv\"", ORDERS),
+                refusal("into \"x.csv\"", "[{\"a\": 1}, {\"b\": 2}]"),
+                refusal("into \"x.csv\"", "[1]"),
+                refusal("into \"x.csv\"", "[[1]]"),
+            ],
+            [
+                "`items` holds an array, which a CSV cell cannot hold",
+                "`b` is not a column of the first record",
+                "row 1 holds a number, and a CSV row holds a record",
+                "row 1 holds an array, and a CSV row holds a record",
+            ]
+            .map(|message| (Code::Shape, message.to_string())),
+        );
+    }
+
+    /// A row that the file cannot hold ends the run in place of its batch, marked
+    /// at the `into` and counted from the first row of the run.
+    #[test]
+    fn a_later_row_that_does_not_fit_ends_the_run() {
+        let text = format!("[{}7]", "{\"n\": 1}, ".repeat(600));
+        let query = "take 700\ninto \"x.csv\"";
+        let events = events(query, json_doc(&text));
+        let [Event::Rows(rows), Event::Error(refusal)] = events.as_slice() else {
+            panic!("the run sends {:?}", outline(&events));
+        };
+
+        assert_eq!(
+            (rows.len(), refusal),
+            (
+                512,
+                &Diagnostic::new(
+                    Code::Shape,
+                    last_line(query),
+                    "row 601 holds a number, and a CSV row holds a record"
+                )
             ),
         );
     }
@@ -7347,9 +7476,10 @@ mod tests {
                     steps: vec![into()],
                 })]),
                 nested(unread(vec![into()]), vec![take()]),
+                nested(unread(vec![into()]), vec![into()]),
             ]
             .map(|plan| outline(&run(&plan, RunOptions::default()).collect::<Vec<_>>())),
-            [["error the engine runs `into` only as a query's last step"]; 3],
+            [["error the engine runs `into` only as a query's last step"]; 4],
         );
     }
 

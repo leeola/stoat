@@ -6677,6 +6677,7 @@ mod tests {
             parents: None,
             notes: Vec::new(),
             into,
+            output: None,
             write: None,
         }))
     }
@@ -8379,6 +8380,7 @@ mod tests {
             parents: None,
             notes: Vec::new(),
             into: None,
+            output: None,
             write: None,
         });
         table.started = Some(start);
@@ -8466,6 +8468,7 @@ mod tests {
                 parents: None,
                 notes,
                 into: None,
+                output: None,
                 write: None,
             });
             count_text(&table)
@@ -8525,6 +8528,7 @@ mod tests {
                 parents: None,
                 notes: Vec::new(),
                 into: None,
+                output: None,
                 write: None,
             });
             count_text(&table).0
@@ -8589,6 +8593,7 @@ mod tests {
                 parents: None,
                 notes: Vec::new(),
                 into: None,
+                output: None,
                 write: None,
             });
             frame_label(&table, false, editable)
