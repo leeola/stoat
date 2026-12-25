@@ -50,7 +50,8 @@ use stoat::{
     test_fixture::{
         mouse_event,
         table::{
-            FORMATS_RON, FORMATS_YAML, ORDERS_JSON, ORDERS_SQL, SALES_CSV, SALES_SQL, catalog_sql,
+            FORMATS_RON, FORMATS_YAML, ITEMS_JSON, ORDERS_JSON, ORDERS_SQL, SALES_CSV, SALES_SQL,
+            catalog_sql,
         },
     },
     test_harness::{self, TestHarness, editor},
@@ -8654,6 +8655,45 @@ fn a_jump_into_a_csv_lands_on_the_byte_cell() {
     h.settle();
 
     assert_eq!(focused_table(&h).cursor, (1, 5));
+}
+
+/// A query is typed in a scratch buffer that no pane shows on its own, so the
+/// jump that a motion in it records leaves no place there to return to.
+#[test]
+fn a_jump_back_from_a_query_keeps_its_table() {
+    let mut grid = sales_table(24);
+    grid.type_keys("i");
+    grid.type_text("take 2");
+    grid.type_keys("Escape");
+    let (text, ..) = hosted_query("take 2");
+    let (rows, ..) = reshaped_over(ITEMS_JSON, "flatten items");
+
+    let kept = [grid, text, rows].map(|mut h| {
+        h.type_keys("g g ctrl-o");
+        let ws = h.stoat.active_workspace();
+        let table = &ws.tables[table::query_table_id(ws)?];
+        Some((table.focus, buffer_text(&h, table.query_buffer)))
+    });
+
+    let query = |text: &str| Some((TableFocus::Query, text.to_string()));
+    assert_eq!(
+        kept,
+        [query("take 2"), query("take 2"), query("flatten items")],
+    );
+}
+
+/// The text's cursor stands on `refunded` as a motion in the query records a
+/// jump, and on the first byte as the jump back starts.
+#[test]
+fn a_jump_from_a_hosted_query_records_the_place_in_its_text() {
+    let (mut h, ..) = hosted_query("take 2");
+    h.type_keys("Tab");
+    put_cursor(&mut h, orders_offset("refunded"));
+    h.type_keys("space T q g g Tab");
+    put_cursor(&mut h, 0);
+    h.type_keys("ctrl-o");
+
+    assert_eq!(text_cursor(&mut h), Some(orders_offset("refunded")));
 }
 
 /// The filter keeps the three `west` records, and the text cursor goes to the

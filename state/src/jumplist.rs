@@ -318,6 +318,11 @@ pub fn live_entry(editor: &mut EditorState) -> JumpEntry {
 /// [`JumpView::Diff`], each with the row of the view its cursor sits on. Any
 /// other editor records [`JumpView::File`]. `None` with no focused editor.
 ///
+/// A query is typed in a scratch buffer that no pane shows on its own, so its
+/// cursor is no place to jump back to. While the query hosted behind a
+/// Structured Text has the keys, the entry is the text's own position. A pane
+/// that shows a table answers `None`, whichever part of the table has the keys.
+///
 /// A plain file editor in a split pane also records the row of its text area
 /// that its cursor sits on, as [`JumpEntry::file_screen_row`]. A dock's editor
 /// records no row.
@@ -330,19 +335,26 @@ pub fn live_jump(stoat: &mut Stoat) -> Option<JumpEntry> {
     }
 
     let ws = stoat.active_workspace();
-    let (in_pane, pane_diff) = match ws.focus {
+    if ws.focused_grid_id().is_some() {
+        return None;
+    }
+    let (text, pane_diff) = match ws.focus {
         FocusTarget::SplitPane => {
             let pane = ws.panes.pane(ws.panes.focus());
-            (matches!(pane.view, View::Editor(_)), pane.diff_mode)
+            match pane.view {
+                View::Editor(text) => (text, pane.diff_mode),
+                _ => return focused_editor_mut(stoat).map(live_entry),
+            }
         },
-        FocusTarget::Dock(_) => (false, false),
+        FocusTarget::Dock(_) => return focused_editor_mut(stoat).map(live_entry),
     };
-    let editor = focused_editor_mut(stoat)?;
-    if in_pane {
-        Some(pane_entry(editor, pane_diff))
-    } else {
-        Some(live_entry(editor))
-    }
+
+    let ws = stoat.active_workspace_mut();
+    let editor = match ws.pane_editor(text) == Some(text) {
+        true => focused_editor_mut(stoat)?,
+        false => ws.editors.get_mut(text)?,
+    };
+    Some(pane_entry(editor, pane_diff))
 }
 
 /// The position of `editor`, shown in a split pane, as a [`JumpEntry`] with the
