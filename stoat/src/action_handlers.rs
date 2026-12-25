@@ -63,7 +63,7 @@ use crate::{
     buffer_registry::OpenOrigin,
     checkout_confirm,
     command_palette::CommandPalette,
-    commit_preview,
+    commit_preview, conflict_session,
     data_view::Presentation,
     diff_changes::ExpandDir,
     display_map::syntax_theme::SyntaxStyles,
@@ -207,7 +207,7 @@ pub fn dispatch(stoat: &mut Stoat, action: &dyn Action) -> UpdateEffect {
     // made and then moved on from waits to surprise a later yank.
     stoat.take_selected_register();
     conflict_view::disarm_clobber_unless_pick(stoat, action.kind());
-    conflict_view::set_chip_menu(stoat, None);
+    conflict_session::set_chip_menu(stoat.active_workspace_mut(), None);
     let modal_before = keymap_state::active_modal(stoat);
 
     let carets = focused_editor_mut(stoat).and_then(|editor| editor.caret_snapshot());

@@ -5,9 +5,9 @@ use ratatui::{
 };
 use std::{path::PathBuf, sync::Arc};
 use stoat::{
-    action_handlers::{conflict_view, dispatch},
+    action_handlers::dispatch,
     app::focused_editor_mut,
-    conflict_session::ConflictHover,
+    conflict_session::{self, ConflictHover},
     merge_view::Side,
     render::conflict_view::{
         grid::{GridColumns, HEADER_ROWS, number_scale},
@@ -194,7 +194,7 @@ fn a_chip_draws_as_a_rounded_bar_under_its_run() {
 fn an_open_chip_menu_draws_three_buttons_where_the_chip_stood() {
     let closed = grid_shot(ONE_CHUNK, &[]).chips();
     let mut h = conflict_harness(ONE_CHUNK, &[]);
-    conflict_view::set_chip_menu(&mut h.stoat, Some(0));
+    conflict_session::set_chip_menu(h.stoat.active_workspace_mut(), Some(0));
     let open = paint(&mut h).chips();
 
     let [((x, y, width, ..), ..)] = &closed[..] else {

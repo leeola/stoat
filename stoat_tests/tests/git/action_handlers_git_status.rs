@@ -283,11 +283,13 @@ fn enter_on_a_conflicted_row_switches_an_open_conflict_view() {
 }
 
 /// Enter on a conflicted row goes to the tab that shows an open conflict view,
-/// whether the view is on the row's file already or has to step to it.
+/// whether the view is on the row's file already or has to step to it. The
+/// cursor stays in the shown file, and lands on the first chunk of another.
 #[test]
 fn enter_on_a_conflicted_row_goes_to_the_tab_of_an_open_conflict_view() {
     let entered = |keys: &[&str]| {
         let mut h = open_conflict_harness();
+        h.type_keys("j j");
         dispatch(&mut h.stoat, &stoat_action::NewTab);
         dispatch(&mut h.stoat, &stoat_action::GitStatus);
         h.settle();
@@ -295,6 +297,7 @@ fn enter_on_a_conflicted_row_goes_to_the_tab_of_an_open_conflict_view() {
             press(&mut h, key);
         }
 
+        let cursor = h.cursor_display_positions();
         let ws = h.stoat.active_workspace();
         let session = ws.conflict.as_ref().expect("session open");
         let shown = &ws.panes.pane(ws.panes.focus()).view;
@@ -302,12 +305,13 @@ fn enter_on_a_conflicted_row_goes_to_the_tab_of_an_open_conflict_view() {
             ws.active_tab,
             session.current,
             *shown == View::Editor(session.file.editor_id),
+            cursor,
         )
     };
 
     assert_eq!(
         [entered(&["enter"]), entered(&["j", "enter"])],
-        [(0, 0, true), (0, 1, true)],
+        [(0, 0, true, vec![(2, 0)]), (0, 1, true, vec![(0, 0)])],
     );
 }
 

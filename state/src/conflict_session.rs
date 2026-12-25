@@ -1,4 +1,5 @@
 use crate::{
+    app::Stoat,
     buffer_registry::BufferRegistry,
     display_map::DisplaySnapshot,
     editor_state::EditorId,
@@ -13,6 +14,7 @@ use ratatui::layout::Rect;
 use std::{
     cell::Cell,
     collections::{HashMap, HashSet},
+    mem,
     ops::Range,
     path::PathBuf,
     sync::{Arc, mpsc},
@@ -75,6 +77,19 @@ pub struct ConflictSession {
     /// Apply records the current file here, then advances to the next index not
     /// in this set, closing the view once every file is applied.
     pub applied: HashSet<usize>,
+}
+
+impl ConflictSession {
+    /// The index in [`Self::files`] of the file whose merged text is in
+    /// `buffer`.
+    pub fn file_of(&self, buffer: BufferId) -> Option<usize> {
+        if self.file.buffer_id == buffer {
+            return Some(self.current);
+        }
+        self.parked
+            .iter()
+            .find_map(|(&index, file)| (file.buffer_id == buffer).then_some(index))
+    }
 }
 
 /// The in-progress resolution of one conflicted file.
@@ -420,6 +435,90 @@ pub struct ConflictHover {
     pub merge_row: Option<usize>,
 }
 
+/// Show the session's file at `target`, with its cursor where the reader left
+/// it.
+///
+/// The open aligns every file of the session and parks each one it does not
+/// show, so the file shows at once. The outgoing file parks in its turn, which
+/// keeps its picks and its buffer for a later return. The file takes the
+/// outgoing one's place in whichever tab or window the view is, and the focus
+/// stays.
+///
+/// The open chip menu, an armed overwrite, and the hover go, since each belongs
+/// to a chunk of the outgoing file.
+///
+/// Returns `false` and changes nothing unless a file is parked at `target`, so
+/// for the file the view shows and for an index out of range.
+pub fn show_file(stoat: &mut Stoat, workspace: WorkspaceId, target: usize) -> bool {
+    let ws = &mut stoat.workspaces[workspace];
+    let Some(session) = ws.conflict.as_mut() else {
+        return false;
+    };
+    let Some(file) = session.parked.remove(&target) else {
+        return false;
+    };
+
+    let next = file.editor_id;
+    let outgoing = mem::replace(&mut session.file, file);
+    let column = outgoing.editor_id;
+    session.parked.insert(session.current, outgoing);
+    session.current = target;
+    session.pending_clobber = None;
+
+    replace_column(ws, column, next);
+    set_chip_menu(ws, None);
+    stoat.conflict_hover = None;
+    true
+}
+
+/// Turn the conflict view to the file whose merged text is in `buffer`, as
+/// [`show_file`] does, and move the focus to the view.
+///
+/// The view stays in its pane, in whichever tab or window that is. A view that
+/// waits behind a shell or a commits list turns there and takes no focus, and
+/// neither does the view of a workspace that is not the active one.
+///
+/// Returns `false` and changes nothing when `buffer` belongs to no file of the
+/// session.
+pub(crate) fn show_file_of(stoat: &mut Stoat, workspace: WorkspaceId, buffer: BufferId) -> bool {
+    let session = stoat.workspaces[workspace].conflict.as_ref();
+    let Some(target) = session.and_then(|session| session.file_of(buffer)) else {
+        return false;
+    };
+    show_file(stoat, workspace, target);
+
+    if workspace == stoat.active_workspace {
+        let ws = stoat.active_workspace();
+        let column = ws.conflict.as_ref().map(|session| session.file.editor_id);
+        if let Some(at) = column.and_then(|id| ws.view_location(&View::Editor(id))) {
+            stoat.reveal_location(at);
+        }
+    }
+    true
+}
+
+/// Show chunk `menu`'s pick buttons in place of its chip, or close them with
+/// `None`.
+///
+/// The session holds the menu, and the shown file's view state mirrors it, so
+/// the painter and a pool page draw what the session holds. A value the view
+/// state already holds leaves it as it is, so a shared state takes no copy.
+pub fn set_chip_menu(ws: &mut Workspace, menu: Option<usize>) {
+    let Some(session) = ws.conflict.as_mut() else {
+        return;
+    };
+    session.chip_menu = menu;
+
+    if let Some(view) = ws
+        .editors
+        .get_mut(session.file.editor_id)
+        .and_then(|editor| editor.conflict_view.as_mut())
+        .filter(|view| view.chip_menu != menu)
+    {
+        Arc::make_mut(view).chip_menu = menu;
+    }
+}
+
 /// Close the conflict view and put back the editor it displaced, in whichever
 /// tab or window the view is.
 ///
@@ -438,9 +537,58 @@ pub fn close_conflict_view(ws: &mut Workspace) {
         tree.unwiden();
     }
 
+    release_files(ws, &session);
+}
+
+/// Close the conflict view as [`close_conflict_view`] does when `pane` shows
+/// it, and return whether it closed.
+///
+/// A view that a shell or a commits list covers in `pane` stays.
+pub(crate) fn close_conflict_view_in(ws: &mut Workspace, pane: PaneId) -> bool {
+    let shown = &ws.panes.pane(pane).view;
+    let in_pane = ws
+        .conflict
+        .as_ref()
+        .is_some_and(|session| *shown == View::Editor(session.file.editor_id));
+
+    if in_pane {
+        close_conflict_view(ws);
+    }
+    in_pane
+}
+
+/// End the session whose merged column is the editor `column`, and return the
+/// editor that the conflict view displaced.
+///
+/// This is for a column that leaves the screen with its pane, or that another
+/// view replaces. The picks that no apply wrote go with the session. No pane
+/// changes, and the displaced editor is the caller's to release.
+///
+/// Returns `None` and changes nothing when no session shows `column`.
+pub(crate) fn end_session_of(ws: &mut Workspace, column: EditorId) -> Option<EditorId> {
+    let session = ws
+        .conflict
+        .take_if(|session| session.file.editor_id == column)?;
+
+    release_files(ws, &session);
+    Some(session.saved_editor)
+}
+
+/// Release the editor and the buffer of every file of `session`, which has
+/// left `ws`.
+///
+/// The places in those buffers leave the jumplist of every pane too, since a
+/// walk onto a buffer that is gone goes nowhere.
+fn release_files(ws: &mut Workspace, session: &ConflictSession) {
     for file in session.parked.values().chain([&session.file]) {
         ws.editors.remove(file.editor_id);
         ws.buffers.remove(file.buffer_id);
+
+        for tree in ws.pane_trees_mut() {
+            for pane in tree.shown_pane_ids() {
+                tree.pane_mut(pane).forget_buffer(file.buffer_id);
+            }
+        }
     }
 }
 
@@ -452,7 +600,7 @@ pub fn close_conflict_view(ws: &mut Workspace) {
 /// Returns the pane that held the column, with its layout. A column that a
 /// commits list covers returns `None`, since the width of that pane is the
 /// list's own, and so does a column that no pane holds.
-pub fn replace_column(
+fn replace_column(
     ws: &mut Workspace,
     column: EditorId,
     next: EditorId,

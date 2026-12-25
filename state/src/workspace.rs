@@ -395,9 +395,11 @@ pub struct Workspace {
     /// cannot be recomputed: it was measured against the old scroll position,
     /// and after a jump to another file against another buffer.
     pub walkthrough_exit: Option<(SlideParts, Instant)>,
-    /// Active three-way conflict resolve session (if any). Owned at the
-    /// workspace level so a resolve outlives the pane showing it. Dropped on
-    /// `CloseConflict`.
+    /// The session of the open conflict view, or `None` with no view open.
+    ///
+    /// One pane of any tab or window holds the view, in front or behind a shell
+    /// or a commits list. The session ends when that pane loses the view, and
+    /// the picks that no apply wrote go with it.
     pub conflict: Option<ConflictSession>,
     /// The note the git status panel gives each file that the conflict view
     /// resolved during the merge in progress, keyed by absolute path.

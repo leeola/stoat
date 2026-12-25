@@ -17,7 +17,7 @@ use crate::{
     },
     buffer::BufferId,
     commit_preview,
-    conflict_session::ConflictHover,
+    conflict_session::{self, ConflictHover},
     data_diff::DataDiffId,
     data_view::{DataKind, Presentation},
     diff_changes,
@@ -1236,7 +1236,7 @@ fn handle_conflict_press(stoat: &mut Stoat, mouse: MouseEvent) -> ConflictPress 
         _ => None,
     };
     if menu.is_some() || opened.is_some() {
-        action_handlers::conflict_view::set_chip_menu(stoat, opened);
+        conflict_session::set_chip_menu(stoat.active_workspace_mut(), opened);
     }
 
     let passed = ConflictPress::Passed {

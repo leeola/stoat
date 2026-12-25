@@ -14,7 +14,7 @@ use crate::{
     badge::{Anchor, Badge, BadgeSource, BadgeState},
     buffer::{BufferId, SharedBuffer},
     buffer_registry::{OpenOrigin, ReadOnly, RevisionSource},
-    data_diff,
+    conflict_session, data_diff,
     diff_changes::{self, DiffChangesId},
     editor_state::{EditorId, EditorState},
     file_content::{OpenContent, read_open_content},
@@ -865,6 +865,11 @@ pub fn show_scratch_with_text(stoat: &mut Stoat, text: &str) -> BufferId {
 /// A data diff in the pane closes and puts back the table it covered, so the
 /// open treats the pane as that table's and no data diff outlives its pane.
 ///
+/// A conflict view in the pane closes with its session, and the buffer opens
+/// over the file the view opened on. A buffer of the session itself closes
+/// nothing. The view turns to that buffer's file in the pane that shows it,
+/// which takes the focus, and `target` stays as it is.
+///
 /// A CSV or TSV table over the buffer parks, so the open lands on the editor
 /// it covers and the next pump shows the table again, its query kept. A table
 /// over any other buffer closes back to the view it covered, which the open
@@ -889,7 +894,12 @@ pub fn show_buffer_in_pane(
     buffer: SharedBuffer,
     executor: Executor,
 ) -> Option<BufferId> {
+    if conflict_session::show_file_of(stoat, workspace, buffer_id) {
+        return Some(buffer_id);
+    }
+
     let ws = &mut stoat.workspaces[workspace];
+    conflict_session::close_conflict_view_in(ws, target);
     // A buffer that lands on a changes view opens over the view the changes
     // view covered, which the editor swap below then records as the pane's
     // last accessed buffer.
@@ -1110,6 +1120,9 @@ pub fn goto_last_accessed(stoat: &mut Stoat) -> UpdateEffect {
 /// buffer, and so does an editor no pane of the active tab shows. Text, a grid
 /// and a data diff all count as showing the buffer.
 ///
+/// On the conflict view the focused buffer is the merged text. Its close ends
+/// the view, and the pane returns to the file the view opened on.
+///
 /// Without `force`, refuses to close when the buffer is dirty, so unsaved
 /// edits are not silently lost. The status then names the buffer in the words
 /// of the `:q` refusal. With `force` the edits go with the buffer.
@@ -1291,7 +1304,9 @@ pub fn close_buffer_by_id(stoat: &mut Stoat, buffer_id: BufferId) -> UpdateEffec
     // No jumplist entry records these switches. Such an entry names the closed
     // buffer, which the purge below takes out of every jumplist anyway.
     for pane in showing {
-        if restore_covered_terminal(stoat, pane) {
+        if conflict_session::close_conflict_view_in(&mut stoat.workspaces[workspace], pane)
+            || restore_covered_terminal(stoat, pane)
+        {
             continue;
         }
         let prior = prior_live_buffer(&mut stoat.workspaces[workspace], pane, Some(buffer_id));

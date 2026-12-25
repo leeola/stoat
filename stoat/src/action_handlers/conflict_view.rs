@@ -511,77 +511,15 @@ pub(super) fn conflict_step_file(stoat: &mut Stoat, forward: bool, count: usize)
     switch_to_file(stoat, target);
 }
 
-/// Show the file at `target`, parking the outgoing file's resolve state and
-/// restoring the target's, then landing the cursor on its first chunk.
+/// Show the file at `target` as [`conflict_session::show_file`] does, and land
+/// the cursor on its first chunk.
 ///
-/// The open aligns every file of the session and parks each one it does not
-/// show, so the target shows at once. Only the files other than the shown one
-/// are parked, which makes a `target` already current or out of range a
-/// no-op. Parking keeps the outgoing file's picks and scratch buffer alive for
-/// a later return.
+/// A `target` that the view shows already, or that is out of range, moves
+/// nothing.
 pub(super) fn switch_to_file(stoat: &mut Stoat, target: usize) {
-    let parked = stoat
-        .active_workspace_mut()
-        .conflict
-        .as_mut()
-        .and_then(|session| session.parked.remove(&target));
-    if let Some(state) = parked {
-        show_file(stoat, target, state);
-    }
-}
-
-/// Show `target_state` as the session's current file, parking the outgoing
-/// one under its own index and landing the cursor on the first chunk.
-///
-/// The file takes the outgoing one's place in whichever tab or window the view
-/// is, since an apply can land after the reader left it.
-fn show_file(stoat: &mut Stoat, target: usize, target_state: FileResolveState) {
-    let current = match stoat.active_workspace().conflict.as_ref() {
-        Some(session) => session.current,
-        None => return,
-    };
-
-    let (outgoing_editor, target_editor) = {
-        let Some(session) = stoat.active_workspace_mut().conflict.as_mut() else {
-            return;
-        };
-        let target_editor = target_state.editor_id;
-        let outgoing = std::mem::replace(&mut session.file, target_state);
-        let outgoing_editor = outgoing.editor_id;
-        session.parked.insert(current, outgoing);
-        session.current = target;
-        session.pending_clobber = None;
-        (outgoing_editor, target_editor)
-    };
-    set_chip_menu(stoat, None);
-    // Chunk numbers belong to one file, so a hover over the outgoing file's
-    // chunk names nothing in the shown one.
-    stoat.conflict_hover = None;
-
-    conflict_session::replace_column(stoat.active_workspace_mut(), outgoing_editor, target_editor);
-    land_first_chunk_current(stoat);
-}
-
-/// Show chunk `menu`'s pick buttons in place of its chip, or close them with
-/// `None`.
-///
-/// The session holds the menu, and the shown file's view state mirrors it, so
-/// the painter and a pool page draw what the session holds. A value the view
-/// state already holds leaves it as it is, so a shared state takes no copy.
-pub fn set_chip_menu(stoat: &mut Stoat, menu: Option<usize>) {
-    let ws = stoat.active_workspace_mut();
-    let Some(session) = ws.conflict.as_mut() else {
-        return;
-    };
-    session.chip_menu = menu;
-
-    if let Some(view) = ws
-        .editors
-        .get_mut(session.file.editor_id)
-        .and_then(|editor| editor.conflict_view.as_mut())
-        .filter(|view| view.chip_menu != menu)
-    {
-        Arc::make_mut(view).chip_menu = menu;
+    let workspace = stoat.active_workspace;
+    if conflict_session::show_file(stoat, workspace, target) {
+        land_first_chunk_current(stoat);
     }
 }
 

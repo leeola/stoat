@@ -8,6 +8,7 @@
 use crate::{
     agent_ipc::BridgeOutcome,
     app::Stoat,
+    conflict_session,
     editor_state::{EditorId, EditorState},
     pane::{FocusTarget, PaneId, View},
     table,
@@ -124,6 +125,10 @@ pub fn covered_terminal(ws: &Workspace, pane: PaneId) -> Option<TermId> {
 /// terminal's PTY child, or a commits list with the view it covered. A label
 /// owns nothing.
 ///
+/// The merged column of the conflict view ends its session. The other files'
+/// editors, the picks that no apply wrote, and the editor the view displaced
+/// go with it.
+///
 /// Shared by pane close and tab close, which differ only in how they treat the
 /// editor. Killing a PTY is spawned onto `executor` rather than awaited, so the
 /// caller is not blocked on a child that ignores its signal.
@@ -133,6 +138,16 @@ pub fn covered_terminal(ws: &Workspace, pane: PaneId) -> Option<TermId> {
 pub fn dispose_view(ws: &mut Workspace, executor: &Executor, view: View, editors: EditorDisposal) {
     match view {
         View::Editor(id) => {
+            if let Some(displaced) = conflict_session::end_session_of(ws, id) {
+                dispose_view(
+                    ws,
+                    executor,
+                    View::Editor(displaced),
+                    EditorDisposal::GcIfUnreferenced,
+                );
+                return;
+            }
+
             let buffer_id = ws.editors.get(id).map(|editor| editor.buffer_id);
             match editors {
                 EditorDisposal::Remove => {

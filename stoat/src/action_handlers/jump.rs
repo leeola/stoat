@@ -32,6 +32,10 @@ use crate::{
 /// A plain-file or per-file diff entry shows its file in the pane, so a
 /// changes view there parks. A diff entry turns the diff view on.
 ///
+/// An entry in a file of the conflict session turns the conflict view to that
+/// file. With the view behind a shell or a commits list no cursor moves, since
+/// the focused editor is over another text.
+///
 /// An entry with a recorded screen row lands the cursor on that row of the
 /// view, whichever view the entry was taken in. An entry with no row centers a
 /// cursor that left the view.
@@ -78,7 +82,9 @@ pub(crate) fn apply_jump_entry(stoat: &mut Stoat, entry: JumpEntry) {
 
     let scrolloff = stoat.settings.scrolloff.unwrap_or(3);
     let in_diff = {
-        let Some(editor) = super::focused_editor_mut(stoat) else {
+        let Some(editor) =
+            super::focused_editor_mut(stoat).filter(|editor| editor.buffer_id == entry.buffer_id)
+        else {
             return;
         };
         let snapshot = editor.display_map.snapshot();

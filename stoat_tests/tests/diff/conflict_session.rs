@@ -1,19 +1,23 @@
-use std::collections::HashMap;
+use std::{collections::HashMap, mem};
 use stoat::{
     action_handlers::conflict_view,
+    buffer_lifecycle,
+    conflict_session::{self, ConflictHover},
     git_status::Note,
     merge_view::{MergeDoc, Side},
     multi_buffer::ShownRange,
     pane::{PaneId, View},
     rebase::{ActiveRebase, RebaseState},
     test_harness::TestHarness,
+    workspace::Workspace,
 };
 use stoat_action::{
-    Action, CloseConflict, Conflict, ConflictApply, ConflictNextChunk, ConflictNextFile,
-    ConflictPickBoth, ConflictPickOurs, ConflictPickOursLine, ConflictPickTheirs,
+    Action, ActionKind, CloseBuffer, CloseConflict, Conflict, ConflictApply, ConflictNextChunk,
+    ConflictNextFile, ConflictPickBoth, ConflictPickOurs, ConflictPickOursLine, ConflictPickTheirs,
     ConflictPickTheirsLine, ConflictPrevChunk, ConflictPrevFile, ConflictResetChunk, DiffChanges,
-    DiffFiles, FocusLeft, FocusNext, GotoNextChange, GotoPrevChange, NewTab, NewWorkspace,
-    OpenCommits, PrevTab, SplitRight, Terminal,
+    DiffFiles, FocusLeft, FocusNext, ForceCloseBuffer, GotoNextChange, GotoPrevChange,
+    JumpBackward, JumpForward, NewTab, NewWorkspace, OpenCommits, OpenFile, OpenRun, PrevTab, Quit,
+    SaveSelection, SplitRight, Terminal,
 };
 
 const MARKER: &str = "<<<<<<< ours\nours\n=======\ntheirs\n>>>>>>> theirs\n";
@@ -136,6 +140,22 @@ fn seed_three_files(h: &mut TestHarness) {
         .conflicted_file("a.txt", Some("base\n"), Some("ours\n"), Some("theirs\n"))
         .conflicted_file("b.txt", Some("base\n"), Some("ours\n"), Some("theirs\n"))
         .conflicted_file("c.txt", Some("base\n"), Some("ours\n"), Some("theirs\n"));
+}
+
+/// Open a clean file with no conflict in the focused pane, for the view to
+/// open over.
+fn open_plain(h: &mut TestHarness) {
+    let plain = h.stoat.active_workspace().git_root.join("plain.txt");
+    h.fake_fs().insert_file(&plain, "plain\n");
+    h.open_file(&plain);
+}
+
+/// The name of the file the focused pane shows, or `None` for a scratch buffer
+/// and for merged text.
+fn shown_file(h: &TestHarness) -> Option<String> {
+    let shown = h.stoat.focused_file_buffer()?;
+    let path = h.stoat.active_workspace().buffers.path_for(shown)?;
+    Some(path.file_name()?.to_string_lossy().into_owned())
 }
 
 fn current_file(h: &TestHarness) -> usize {
@@ -470,6 +490,272 @@ fn closes_in_its_own_pane(away: impl FnOnce(&mut TestHarness) -> Option<PaneId>)
             focus(&h),
         ),
         (false, (&file, &behind), wide, pressed),
+    );
+}
+
+/// The session ends with its view, whichever way the pane loses the view. The
+/// picks go too, the pane gives back the width, and the next press opens the
+/// view again.
+#[test]
+fn a_pane_that_loses_the_conflict_view_ends_its_session() {
+    let after = |leave: &[&dyn Action]| {
+        let mut h = TestHarness::default();
+        seed_two_files(&mut h);
+        pick(&mut h, &SplitRight);
+        open_plain(&mut h);
+        dispatch_conflict(&mut h);
+        pick(&mut h, &ConflictPickOurs);
+
+        for action in leave {
+            pick(&mut h, *action);
+        }
+        let ws = h.stoat.active_workspace();
+        let left = (
+            ws.conflict.is_some(),
+            ws.panes.widened(),
+            ws.buffers.dirty_buffers().len(),
+            ws.editors.len() - ws.panes.split_pane_ids().len(),
+        );
+
+        open_plain(&mut h);
+        dispatch_conflict(&mut h);
+        (left, h.stoat.current_view())
+    };
+
+    let other = OpenFile {
+        path: "/other.txt".into(),
+    };
+    assert_eq!(
+        [
+            after(&[&Quit]),
+            after(&[&OpenCommits, &Quit]),
+            after(&[&ForceCloseBuffer]),
+            after(&[&other]),
+            after(&[&OpenRun]),
+            after(&[&JumpBackward]),
+        ],
+        [((false, None, 0, 0), Some("conflict")); 6],
+    );
+}
+
+/// A buffer close on the conflict view shows the file the view opened on, as
+/// the view's own close does. A shell under that file stays under it.
+#[test]
+fn a_buffer_close_on_the_conflict_view_returns_to_its_file() {
+    for over_shell in [false, true] {
+        let mut h = TestHarness::default();
+        seed_conflict(&mut h);
+        open_plain(&mut h);
+        if over_shell {
+            pick(&mut h, &Terminal);
+            let panes = &mut h.stoat.active_workspace_mut().panes;
+            let pane = panes.pane_mut(panes.focus());
+            let file = pane.prev_view.take().expect("the file under the shell");
+            pane.prev_view = Some(mem::replace(&mut pane.view, file));
+        }
+        dispatch_conflict(&mut h);
+
+        pick(&mut h, &CloseBuffer);
+
+        let ws = h.stoat.active_workspace();
+        let behind = &ws.panes.pane(ws.panes.focus()).prev_view;
+        assert_eq!(
+            (
+                ws.conflict.is_some(),
+                shown_file(&h).as_deref(),
+                matches!(behind, Some(View::Terminal(_))),
+            ),
+            (false, Some("plain.txt"), over_shell),
+        );
+    }
+}
+
+/// No place in the merged text stays on a jumplist after the session, so one
+/// backward jump from the next file goes to the file before it. The view can
+/// end in the pane itself or from another tab.
+#[test]
+fn a_closed_conflict_view_leaves_no_place_on_the_jumplist() {
+    let other = OpenFile {
+        path: "/other.txt".into(),
+    };
+    let after = |leave: &[&dyn Action]| {
+        let mut h = TestHarness::default();
+        seed_two_files(&mut h);
+        pick(&mut h, &other);
+        open_plain(&mut h);
+        dispatch_conflict(&mut h);
+        pick(&mut h, &SaveSelection);
+
+        for action in leave {
+            pick(&mut h, *action);
+        }
+        let next = shown_file(&h);
+        pick(&mut h, &JumpBackward);
+        (next, shown_file(&h))
+    };
+
+    let [plain, other_name] = ["plain.txt", "other.txt"].map(|name| Some(name.to_string()));
+    assert_eq!(
+        [after(&[&other]), after(&[&NewTab, &Conflict, &PrevTab])],
+        [(other_name.clone(), plain.clone()), (plain, other_name)],
+    );
+}
+
+/// A step to another file drops the open chip menu, the armed overwrite, and
+/// the hover, since each belongs to a chunk of the file it leaves. A step to
+/// the shown file changes nothing.
+#[test]
+fn a_file_step_drops_what_belongs_to_a_chunk_of_the_file_it_leaves() {
+    let after = |target: usize| {
+        let mut h = TestHarness::default();
+        seed_two_files(&mut h);
+        dispatch_conflict(&mut h);
+
+        let workspace = h.stoat.active_workspace;
+        let ws = h.stoat.active_workspace_mut();
+        conflict_session::set_chip_menu(ws, Some(0));
+        let session = ws.conflict.as_mut().expect("session open");
+        session.pending_clobber = Some((0, ActionKind::ConflictPickOurs));
+        h.stoat.conflict_hover = Some(ConflictHover {
+            chunk: 0,
+            side: Side::Ours,
+            merge_row: None,
+        });
+
+        let stepped = conflict_session::show_file(&mut h.stoat, workspace, target);
+        let ws = h.stoat.active_workspace();
+        let session = ws.conflict.as_ref().expect("session open");
+        (
+            stepped,
+            session.current,
+            session.chip_menu.is_some(),
+            session.pending_clobber.is_some(),
+            h.stoat.conflict_hover.is_some(),
+        )
+    };
+
+    assert_eq!(
+        [after(1), after(0)],
+        [(true, 1, false, false, false), (false, 0, true, true, true)],
+    );
+}
+
+/// A jump to a place in another file of the session turns the view to that
+/// file, with the cursor on the place.
+#[test]
+fn a_jump_to_another_file_of_the_session_turns_the_view_to_it() {
+    let mut h = TestHarness::default();
+    seed_two_files(&mut h);
+    dispatch_conflict(&mut h);
+    h.type_keys("j j");
+    pick(&mut h, &SaveSelection);
+    pick(&mut h, &ConflictNextFile);
+
+    let landed = [&JumpBackward as &dyn Action, &JumpForward].map(|jump| {
+        pick(&mut h, jump);
+        let row = cursor_row(&mut h);
+        let ws = h.stoat.active_workspace();
+        let session = ws.conflict.as_ref().expect("session open");
+        let in_view = ws.panes.pane(ws.panes.focus()).view == View::Editor(session.file.editor_id);
+        (session.current, in_view, row)
+    });
+    assert_eq!(landed, [(0, true, 2), (1, true, 0)]);
+}
+
+/// A jump to a place in a conflict view that a shell covers turns the view
+/// behind the shell. The pane that jumped keeps its file and its cursor.
+#[test]
+fn a_jump_into_a_covered_conflict_view_moves_no_other_cursor() {
+    let mut h = TestHarness::default();
+    seed_two_files(&mut h);
+    dispatch_conflict(&mut h);
+    h.type_keys("j j");
+    pick(&mut h, &SaveSelection);
+    pick(&mut h, &ConflictNextFile);
+    pick(&mut h, &Terminal);
+    pick(&mut h, &SplitRight);
+    open_plain(&mut h);
+    let cursor = h.cursor_display_positions();
+
+    pick(&mut h, &JumpBackward);
+    assert_eq!(
+        (
+            current_file(&h),
+            shown_file(&h).as_deref(),
+            h.cursor_display_positions(),
+        ),
+        (0, Some("plain.txt"), cursor),
+    );
+}
+
+/// A quit that picks refuse turns the view to the file that holds them, from
+/// another tab too. An unsaved plain file comes first in a pane without the
+/// view, but it does not take the view's place, since the picks go with it.
+#[test]
+fn a_refused_quit_turns_the_view_to_the_file_with_picks() {
+    let after = |edit: &str, away: &[&dyn Action]| {
+        let mut h = TestHarness::default();
+        seed_two_files(&mut h);
+        open_plain(&mut h);
+        h.type_keys(edit);
+        dispatch_conflict(&mut h);
+        pick(&mut h, &ConflictPickOurs);
+        for action in away {
+            pick(&mut h, *action);
+        }
+
+        pick(&mut h, &Quit);
+        let shown = h.stoat.current_view();
+        let tab = h.stoat.active_workspace().active_tab;
+        (shown, tab, current_file(&h), center_text(&h))
+    };
+
+    let turned = || (Some("conflict"), 0, 0, "ours\n".to_string());
+    assert_eq!(
+        [
+            after("", &[&ConflictNextFile]),
+            after("i x escape", &[&ConflictNextFile]),
+            after("", &[&ConflictNextFile, &NewTab]),
+            after("", &[&NewTab, &SplitRight, &Quit]),
+            after("i x escape", &[&ConflictNextFile, &NewTab]),
+        ],
+        [
+            turned(),
+            turned(),
+            turned(),
+            turned(),
+            (Some("file"), 1, 1, MARKER.to_string()),
+        ],
+    );
+}
+
+/// A buffer of another workspace's session turns the view there. The focus
+/// stays in the active workspace, which has a conflict view in another tab.
+#[test]
+fn a_buffer_of_another_workspaces_session_turns_the_view_there() {
+    let mut h = TestHarness::default();
+    seed_two_files(&mut h);
+    dispatch_conflict(&mut h);
+    let there = h.stoat.active_workspace;
+    pick(&mut h, &NewWorkspace);
+    dispatch_conflict(&mut h);
+    pick(&mut h, &NewTab);
+
+    let ws = &h.stoat.workspaces[there];
+    let id = ws.conflict.as_ref().expect("session open").parked[&1].buffer_id;
+    let (pane, buffer) = (ws.panes.focus(), ws.buffers.get(id).expect("merged buffer"));
+    let executor = h.stoat.executor.clone();
+    buffer_lifecycle::show_buffer_in_pane(&mut h.stoat, there, pane, id, buffer, executor);
+
+    let current = |ws: &Workspace| ws.conflict.as_ref().map(|session| session.current);
+    let here = h.stoat.active_workspace();
+    assert_eq!(
+        (
+            current(&h.stoat.workspaces[there]),
+            current(here),
+            here.active_tab,
+        ),
+        (Some(1), Some(0), 1),
     );
 }
 
@@ -862,7 +1148,7 @@ fn an_open_count_holds_until_the_text_moves() {
     let count = |h: &TestHarness| {
         let ws = h.stoat.active_workspace();
         let file = &ws.conflict.as_ref().expect("session open").file;
-        stoat::conflict_session::open_chunks(file, &ws.buffers)
+        conflict_session::open_chunks(file, &ws.buffers)
     };
     let mut h = TestHarness::default();
     open(&mut h);
@@ -1289,7 +1575,7 @@ fn a_stepped_to_file_shows_the_labels_the_open_read() {
 #[test]
 fn the_position_names_the_operation_and_the_chunk_at_the_cursor() {
     let position = |h: &TestHarness| {
-        stoat::conflict_session::conflict_position(h.stoat.active_workspace())
+        conflict_session::conflict_position(h.stoat.active_workspace())
             .map(|at| (at.operation, at.chunk_at, at.chunk_total))
     };
     let mut h = TestHarness::default();
@@ -1348,7 +1634,7 @@ fn the_position_names_the_operation_and_the_chunk_at_the_cursor() {
 #[test]
 fn the_position_counts_the_files_and_the_open_chunks_of_the_session() {
     let position = |h: &TestHarness| {
-        stoat::conflict_session::conflict_position(h.stoat.active_workspace()).map(|at| {
+        conflict_session::conflict_position(h.stoat.active_workspace()).map(|at| {
             (
                 at.file_at,
                 at.file_total,

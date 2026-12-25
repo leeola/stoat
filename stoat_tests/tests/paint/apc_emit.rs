@@ -124,7 +124,7 @@ fn rgb_border_theme() -> stoat::theme::Theme {
 use futures::FutureExt;
 use std::path::PathBuf;
 use stoat::{
-    action_handlers, app, auto_reload, event_loop,
+    action_handlers, app, auto_reload, conflict_session, event_loop,
     test_fixture::{
         drain_apc, drain_apc_window, finder_layout, help_layout, open_with_minimap_strip,
         palette_arg_layout, palette_sizing,
@@ -8649,7 +8649,7 @@ fn a_move_after_a_chip_menu_opens_refills_its_page() {
     h.settle();
     while rx.try_recv().is_ok() {}
 
-    action_handlers::conflict_view::set_chip_menu(&mut h.stoat, Some(0));
+    conflict_session::set_chip_menu(h.stoat.active_workspace_mut(), Some(0));
     {
         let editor = app::focused_editor_mut(&mut h.stoat).expect("center editor");
         editor.scroll_row = 1;
