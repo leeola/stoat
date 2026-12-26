@@ -1277,16 +1277,21 @@ fn write_preview(stoat: &mut Stoat, buffer: BufferId, write: &WriteSet) -> Updat
 /// query as [`focus_grid`] does.
 ///
 /// A preview shows from the run that made it until another run ends with rows, so
-/// it stands while a run is out and after one that is refused.
+/// it stands while a run is out and after one that is refused. A query that has
+/// lost the step by then is left too, as one without a preview is.
 pub(super) fn discard_writes(stoat: &mut Stoat) -> UpdateEffect {
     let ws = stoat.active_workspace();
     let facts = table::query_table_id(ws)
         .and_then(|id| ws.tables.get(id))
         .and_then(TableState::query_facts);
-    match facts {
+    let dropped = match facts {
         Some(QueryFacts { edits: Some(_), .. }) => drop_set(stoat),
         Some(QueryFacts { into: Some(_), .. }) => drop_into(stoat),
-        _ => focus_grid(stoat),
+        _ => false,
+    };
+    match dropped {
+        true => UpdateEffect::Redraw,
+        false => focus_grid(stoat),
     }
 }
 
@@ -1332,23 +1337,39 @@ pub(crate) fn land_held_apply(stoat: &mut Stoat) -> bool {
     ended
 }
 
-/// Take the last mutation step out of the focused query's text as one edit,
-/// the `set` that a preview of its writes comes from.
-fn drop_set(stoat: &mut Stoat) -> UpdateEffect {
-    write_query(stoat, |text, query| {
+/// Take the last mutation step out of the focused query's text as one edit, the
+/// `set` that a preview of its writes comes from, and answer whether the query
+/// held one.
+fn drop_set(stoat: &mut Stoat) -> bool {
+    drop_step(stoat, |text, query| {
         let chips = chip::chips(text, query, Layout::Text);
         let set = chips
             .iter()
             .rev()
             .find(|chip| chip.kind == ChipKind::Mutation);
-        Ok(set.map_or_else(TextEdit::default, |set| edit::remove_chip(text, query, set)))
+        set.map_or_else(TextEdit::default, |set| edit::remove_chip(text, query, set))
     })
 }
 
 /// Take the `into` that ends the focused query out of its text as one edit, which
-/// takes the preview of its file away.
-fn drop_into(stoat: &mut Stoat) -> UpdateEffect {
-    write_query(stoat, |text, query| Ok(edit::remove_into(text, query)))
+/// takes the preview of its file away, and answer whether the query held one.
+fn drop_into(stoat: &mut Stoat) -> bool {
+    drop_step(stoat, edit::remove_into)
+}
+
+/// Write the edit that takes a step out of the focused query, and answer whether the
+/// query held that step.
+///
+/// `edit` computes it from the query's text, and gives the default edit for a query
+/// without the step.
+fn drop_step(stoat: &mut Stoat, edit: impl FnOnce(&str, &Query) -> TextEdit) -> bool {
+    let mut dropped = false;
+    write_query(stoat, |text, query| {
+        let change = edit(text, query);
+        dropped = change != TextEdit::default();
+        Ok(change)
+    });
+    dropped
 }
 
 /// Open a one-line editor in insert mode over the cell under the focused

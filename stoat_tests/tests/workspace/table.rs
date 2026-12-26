@@ -4793,6 +4793,23 @@ fn escape_drops_the_into_and_writes_nothing() {
     );
 }
 
+/// Escape gives the keys back to the text from a refused query that has lost the step
+/// whose preview still shows.
+#[test]
+fn escape_leaves_a_refused_query_without_its_previewed_step() {
+    let escaped = |query: &str| {
+        let (mut h, editor, buffer) = reshaped_at_root(query);
+        let id = hosted_table(&h, editor).query_buffer;
+        let len = buffer_text(&h, id).len();
+        edit_file(&h, id, 0..len, "filter status ==");
+        rerun(&mut h);
+        after_keys(&mut h, editor, buffer, "Escape")
+    };
+
+    let left = left_as(ORDERS_JSON, "filter status ==", TableFocus::Grid, None);
+    assert_eq!([escaped(SHIPPED), escaped(PAID_OUT)], [left.clone(), left]);
+}
+
 /// The apply command writes the file that a hosted query previews, also with the keys
 /// in the preview's text.
 #[test]
