@@ -144,11 +144,12 @@ pub(crate) const DIAGNOSTIC_ERROR: [u8; 3] = [0xf2, 0x77, 0x7f];
 /// `syntax.keyword.kit` foregrounds, the StructQueryMutate board's `#7fb0ff`,
 /// `#7c8390`, and `#c59af0`, which an `E-multi` row draws `many`, `:`, and
 /// `true` in.
-const MANY_INKS: [[u8; 3]; 3] = [[0x7f, 0xb0, 0xff], [0x7c, 0x83, 0x90], [0xc5, 0x9a, 0xf0]];
+pub(crate) const MANY_INKS: [[u8; 3]; 3] =
+    [[0x7f, 0xb0, 0xff], [0x7c, 0x83, 0x90], [0xc5, 0x9a, 0xf0]];
 
 /// ermine_night's `ui.diagnostic.error.ground`, the StructTextErrors board's
 /// `#3a1e22`, which an error's text stands on.
-const ERROR_GROUND: [u8; 3] = [0x3a, 0x1e, 0x22];
+pub(crate) const ERROR_GROUND: [u8; 3] = [0x3a, 0x1e, 0x22];
 
 /// ermine_night's `ui.data.ground.tested`, the StructQueryFilter board's
 /// `#3a3220`, which a value a hosted filter tests stands on.
@@ -330,7 +331,7 @@ const LISTED: [&str; 3] = [
 
 /// A query that calls a function Kit has none of, which a run refuses with a message
 /// that quotes the name.
-const UNNAMED: &str = "filter frob x";
+pub(crate) const UNNAMED: &str = "filter frob x";
 
 /// The words a hosted head reads under [`UNNAMED`].
 const REFUSAL: &str = "\u{25cf} E-name \u{b7} `frob` is no function";
@@ -5709,7 +5710,7 @@ fn hosted_text(h: &TestHarness) -> String {
 
 /// Each command of `h`'s scene with the nudge it draws under, each batch
 /// expanded into the single runs or bars it stands for.
-fn placed(h: &TestHarness) -> Vec<([i16; 2], Command)> {
+pub(crate) fn placed(h: &TestHarness) -> Vec<([i16; 2], Command)> {
     let mut nudge = [0, 0];
     unbatched(decode_stream(&h.stoat.surface.apc_scene.all_bytes()))
         .into_iter()

@@ -90,7 +90,7 @@ use stoat_kit::{
 };
 use stoat_language::Language;
 use stoat_scheduler::{Executor, Task};
-use stoat_text::{Bias, Point, Rope};
+use stoat_text::{Anchor, Bias, Point, Rope};
 use tokio::sync::{
     Notify,
     mpsc::{self, UnboundedReceiver, UnboundedSender, error::TryRecvError},
@@ -1753,6 +1753,12 @@ pub struct TableState {
     /// What the last run said is wrong with the query, under
     /// [`QUERY_DIAGNOSTICS_PATH`], each pinned to its place in the query's text.
     pub diagnostics: DiagnosticSet,
+    /// The tokens of the query that do not parse, in the order the last run found
+    /// them.
+    ///
+    /// Each is the place of one `E-syntax` diagnostic of [`Self::diagnostics`], and it
+    /// follows edits of the query's text as the diagnostic does.
+    pub query_problems: Vec<Range<Anchor>>,
     /// What each name or path the last planned run's sources wrote became, the
     /// file it read relative to the workspace root, which the status row shows.
     pub resolved: Vec<(String, String)>,
@@ -1962,6 +1968,7 @@ impl TableState {
             pages: 1,
             more: 0,
             diagnostics: DiagnosticSet::default(),
+            query_problems: Vec::new(),
             resolved: Vec::new(),
             frame,
             planned: None,
@@ -4041,6 +4048,7 @@ impl TableState {
             pending.cleared = true;
             self.result.diagnostics.clear();
             self.result.warnings.clear();
+            self.query_problems.clear();
             let path = PathBuf::from(QUERY_DIAGNOSTICS_PATH);
             self.diagnostics
                 .replace_from_server(path, KIT_SOURCE.into(), Vec::new(), Vec::new());
@@ -5698,8 +5706,10 @@ fn run_marks(diagnostics: &[Diagnostic]) -> impl Iterator<Item = &Diagnostic> {
 /// A span is clamped into the text. An empty one widens to the end of its
 /// line's text, so a mark where parsing stopped underlines the rest of the
 /// line. A fix follows its message.
+///
+/// The spans of the `E-syntax` ones become [`TableState::query_problems`].
 fn publish_marks(table: &mut TableState, query: &TextBufferSnapshot, diagnostics: &[Diagnostic]) {
-    let (published, spans) = diagnostics
+    let (published, spans): (Vec<_>, Vec<PublishedSpan>) = diagnostics
         .iter()
         .map(|diagnostic| {
             let (start, end) = span_in(&query.visible_text, diagnostic.span);
@@ -5716,6 +5726,15 @@ fn publish_marks(table: &mut TableState, query: &TextBufferSnapshot, diagnostics
             )
         })
         .unzip();
+
+    table.query_problems = diagnostics
+        .iter()
+        .zip(&spans)
+        .filter(|(diagnostic, _)| diagnostic.code == Code::Syntax)
+        .filter_map(|(_, span)| span.anchors)
+        .map(|(start, end)| start..end)
+        .collect();
+
     let path = PathBuf::from(QUERY_DIAGNOSTICS_PATH);
     table
         .diagnostics

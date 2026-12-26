@@ -1701,8 +1701,8 @@ pub mod scope {
     pub const UI_MINIMAP_RAIL: &str = "ui.minimap.rail";
 
     pub const UI_DIAGNOSTIC_ERROR: &str = "ui.diagnostic.error";
-    /// The ground an error's text stands on in a structured file, as the
-    /// background of the cells the error marks.
+    /// The ground an error's text stands on in a structured file and in the
+    /// query over it, as the background of the cells the error marks.
     pub const UI_DIAGNOSTIC_ERROR_GROUND: &str = "ui.diagnostic.error.ground";
     pub const UI_DIAGNOSTIC_WARNING: &str = "ui.diagnostic.warning";
     pub const UI_DIAGNOSTIC_INFO: &str = "ui.diagnostic.info";

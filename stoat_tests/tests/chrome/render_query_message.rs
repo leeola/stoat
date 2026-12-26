@@ -1,27 +1,31 @@
-//! The block that a hosted query's head keeps between its chip row and the file's
-//! text, which says what the query's last run found wrong, as the JsonQueryErrors
-//! board draws it.
+//! What a hosted query's head says is wrong with the query, as the JsonQueryErrors board
+//! draws it. A block between the chip row and the file's text gives the reason, and the
+//! token it is about takes a mark in the query itself.
 
 use crate::{
     render_data_text::{
-        DIAGNOSTIC_ERROR, FIX_BOX, FIX_LABEL, HeadBar, RAW_CORNER, SURFACE, WHOLE_END, advance,
-        bars_in, box_bars, edge_to_edge, ends_row, focused_area, focused_editor, head_bars,
-        history_in_cells, host_query, hosted_in_cells, hosted_in_pixels, hosted_in_pixels_of,
-        in_pixels, inks, pane_rows, row_words,
+        DIAGNOSTIC_ERROR, ERROR_GROUND, FIX_BOX, FIX_LABEL, HeadBar, MANY_INKS, RAW_CORNER,
+        SURFACE, UNNAMED, WHOLE_END, advance, bars_in, box_bars, edge_to_edge, ends_row,
+        focused_area, focused_editor, head_bars, history_in_cells, host_query, hosted_in_cells,
+        hosted_in_pixels, hosted_in_pixels_of, in_pixels, inks, pane_rows, placed, row_words,
     },
     render_table::themed,
 };
-use ratatui::style::Color;
+use ratatui::{
+    buffer::Cell,
+    style::{Color, Modifier},
+};
 use stoat::{
     EventLoop,
     app::DEFAULT_KEYMAP,
     render::TypeScale,
-    table,
+    table::{self, TABLE_RUN_DEBOUNCE},
     test_fixture::{render_job_list::M1, table::ORDERS_JSON},
     test_harness::TestHarness,
-    theme::{PanelRole, TypeRole},
+    theme::{FULL_CELL_SCALE, PanelRole, TypeRole},
     theme_colors::dim_rgb,
 };
+use stoatty_protocol::command::Command;
 
 /// ermine_night's `ui.text.dim`, the JsonQueryErrors board's `#a3a9b5`, which the words
 /// of the block draw in, and its `ui.text`.
@@ -201,13 +205,7 @@ fn a_pixel_block_takes_only_rgb_colors() {
 /// chip included.
 #[test]
 fn an_unfocused_block_fades_with_its_pane() {
-    let mut h = hosted_in_pixels(ASSIGNS);
-    h.stoat.settings.ui_inactive_dim = Some(0.5);
-    let top = focused_area(&h).y;
-    h.type_action("SplitDown()");
-    h.snapshot();
-    let above = i32::from(focused_area(&h).y - top) * 18;
-    let faded = |color| dim_rgb(color, SURFACE, 0.5);
+    let (h, above) = unfocused_in_pixels();
     let colors = row_words(&h, 60 - above)
         .into_iter()
         .map(|(_, _, color)| color);
@@ -286,6 +284,189 @@ fn a_refusal_at_another_place_repaints_the_block() {
     assert_eq!(landed, repainted, "the landed frame matches a fresh paint");
 }
 
+/// The token that a parse refusal is about stands on the error ground in its own ink, over a
+/// wavy red line that is as wide as the token.
+///
+/// The line has a point every 1.5 px, in turn on a center 20.5 px down the pane, 1.5 px over
+/// it, on it, and 1.5 px under it.
+#[test]
+fn the_token_of_a_parse_refusal_waves_on_the_error_ground() {
+    let h = hosted_in_pixels(ASSIGNS);
+    let col = text_col(14);
+    let token = row_words(&h, 4).into_iter().find(|word| word.0 == col);
+    let points = [
+        [0, 18],
+        [3, 17],
+        [5, 18],
+        [8, 20],
+        [11, 18],
+        [13, 17],
+        [16, 18],
+    ];
+
+    assert_eq!(
+        (grounds(&h), token, waves(&h)),
+        (
+            vec![(4, 18, col, 16, ERROR_GROUND, 0, 0)],
+            Some((col, "=".to_string(), MANY_INKS[1])),
+            vec![(
+                points.map(|[x, y]| [col + x, y]).to_vec(),
+                M1.cols(1),
+                DIAGNOSTIC_ERROR
+            )],
+        ),
+    );
+}
+
+/// A wave keeps the board's px on another cell and another display scale. A token that ends
+/// between two points of the wave ends it at the height it has there.
+#[test]
+fn a_wave_ends_where_its_token_does() {
+    let wave = |cell, scale| {
+        let mut h = hosted_in_pixels(ASSIGNS);
+        h.stoat.surface.cell_pixels = Some(cell);
+        h.stoat.surface.display_scale = Some(scale);
+        h.snapshot();
+        let (mut points, ..) = waves(&h).swap_remove(0);
+        let left = points[0][0];
+        points.iter_mut().for_each(|point| point[0] -= left);
+        points
+    };
+    let points = [
+        [0, 16],
+        [2, 15],
+        [5, 16],
+        [7, 18],
+        [10, 16],
+        [12, 15],
+        [14, 16],
+        [16, 17],
+    ];
+
+    assert_eq!([wave((10, 20), 1.0), wave((20, 40), 2.0)], [points, points]);
+}
+
+#[test]
+fn only_the_first_problem_takes_the_ground() {
+    let h = hosted_in_pixels("filter status = \"paid\"\nfilter total = 52");
+    let starts: Vec<_> = waves(&h).iter().map(|(points, ..)| points[0]).collect();
+
+    assert_eq!(
+        (grounds(&h), starts),
+        (
+            vec![(4, 18, text_col(14), 16, ERROR_GROUND, 0, 0)],
+            vec![[text_col(14), 18], [text_col(13), 34]],
+        ),
+    );
+}
+
+/// A query that parses and is refused for another reason draws the mark of a file's error, a
+/// straight bar 1 px tall and 2 px over the foot of its line, on the query's own surface.
+#[test]
+fn a_refusal_of_a_query_that_parses_draws_no_wave() {
+    let h = hosted_in_pixels(UNNAMED);
+    let width = advance(6, FULL_CELL_SCALE) as u16;
+
+    assert_eq!(
+        (grounds(&h), waves(&h), bars_in(&h, 20..21)),
+        (
+            vec![],
+            vec![],
+            vec![(20, 1, text_col(7), width, DIAGNOSTIC_ERROR, 0, 0)],
+        ),
+    );
+}
+
+/// A cell terminal draws no wave, so the token keeps the red ink and the underline that a
+/// file's error has there, on the error ground.
+#[test]
+fn a_cell_terminal_grounds_the_token() {
+    let h = hosted_in_cells(80, ASSIGNS);
+    let cell = token_cell(&h);
+
+    assert_eq!(
+        (
+            cell.fg,
+            cell.bg,
+            cell.modifier.contains(Modifier::UNDERLINED),
+            cell.underline_color,
+        ),
+        (rgb(DIAGNOSTIC_ERROR), rgb(ERROR_GROUND), true, Color::Reset),
+    );
+}
+
+/// The caret and a selection show over the token's marks. A cell terminal paints both into
+/// the token's cells, and a pixel head draws the caret as a block that covers its char.
+#[test]
+fn the_caret_and_a_selection_show_over_the_token() {
+    let mut h = hosted_in_cells(80, ASSIGNS);
+    let mut ground = |keys| {
+        h.type_keys(keys);
+        h.snapshot();
+        Some(token_cell(&h).bg)
+    };
+    let grounds_of = [ground("space T q g h f ="), ground("v l")];
+    let theme = &h.stoat.theme;
+
+    assert_eq!(
+        grounds_of,
+        [theme.cursor_style().bg, theme.get("ui.selection.editor").bg],
+    );
+
+    let mut h = hosted_in_pixels(ASSIGNS);
+    h.type_keys("space T q g h f =");
+    h.snapshot();
+    assert_eq!((grounds(&h), waves(&h)), (vec![], vec![]));
+}
+
+/// The marks of a token in an unfocused pane fade toward the surface as the pane's colors do.
+#[test]
+fn an_unfocused_token_fades_with_its_pane() {
+    let (h, above) = unfocused_in_pixels();
+    let ground = bars_in(&h, 4 - above..5 - above)
+        .into_iter()
+        .filter(|bar| bar.2 == text_col(14))
+        .map(|bar| bar.4);
+    let colors = ground.chain(waves(&h).into_iter().map(|wave| wave.2));
+
+    assert_eq!(
+        colors.collect::<Vec<_>>(),
+        [ERROR_GROUND, DIAGNOSTIC_ERROR].map(faded),
+    );
+}
+
+/// The marks follow their token through an edit, and stand until the next run answers. An
+/// edit that repairs the query leaves the token in it, without a mark.
+#[test]
+fn the_marks_follow_their_token_until_the_next_run() {
+    let mut h = hosted_in_pixels(ASSIGNS);
+    let marks = |h: &TestHarness| {
+        let starts = waves(h).into_iter().map(|(points, ..)| points[0][0]);
+        (
+            grounds(h).iter().map(|bar| bar.2).collect::<Vec<_>>(),
+            starts.collect::<Vec<_>>(),
+        )
+    };
+    h.type_keys("space T q g h i");
+    h.type_text("  ");
+    h.type_keys("Escape");
+    h.snapshot();
+    let typed = marks(&h);
+
+    h.type_keys("f = a");
+    h.type_text("=");
+    h.type_keys("Escape Tab");
+    h.advance_clock(TABLE_RUN_DEBOUNCE);
+    h.settle();
+    h.snapshot();
+
+    let col = text_col(16);
+    assert_eq!(
+        [typed, marks(&h)],
+        [(vec![col], vec![col]), (vec![], vec![])],
+    );
+}
+
 /// The words of a block from 40 px into the head at the Ui size, then the label of its chip
 /// `fix`, as [`row_words`] reads them on the block's line, and the box of the chip as
 /// [`bars_in`] reads it, where the block's line stands 60 px down.
@@ -302,6 +483,65 @@ fn block(
     let label = (left + M1.cols(5) as i16, fix.to_string(), FIX_LABEL);
     let runs = edge_to_edge(h, 40, words).into_iter().chain([label]);
     (runs.collect(), (62, 14, left, width, FIX_BOX, 4, 0))
+}
+
+/// [`ASSIGNS`] hosted in a pixel pane that lost the focus to a split under it and fades by
+/// half, with the px from its top down to the focused pane's.
+fn unfocused_in_pixels() -> (TestHarness, i32) {
+    let mut h = hosted_in_pixels(ASSIGNS);
+    h.stoat.settings.ui_inactive_dim = Some(0.5);
+    let top = focused_area(&h).y;
+    h.type_action("SplitDown()");
+    h.snapshot();
+    let above = i32::from(focused_area(&h).y - top) * 18;
+    (h, above)
+}
+
+/// `color` as a pane that fades by half draws it.
+fn faded(color: [u8; 3]) -> [u8; 3] {
+    dim_rgb(color, SURFACE, 0.5)
+}
+
+/// The sixteenths from the pane's left to char `chars` of a hosted query's line, whose text
+/// starts 30 px into the head.
+fn text_col(chars: usize) -> i16 {
+    53 + advance(chars, FULL_CELL_SCALE)
+}
+
+/// The bars of `h`'s query box in the error ground's color, as [`bars_in`] reads them.
+fn grounds(h: &TestHarness) -> Vec<HeadBar> {
+    bars_in(h, 4..40)
+        .into_iter()
+        .filter(|bar| bar.4 == ERROR_GROUND)
+        .collect()
+}
+
+/// Each wave of `h`'s scene, as its points in sixteenths of a cell from the focused pane's
+/// corner, the width of its line, and its color.
+fn waves(h: &TestHarness) -> Vec<(Vec<[i16; 2]>, u16, [u8; 3])> {
+    let area = focused_area(h);
+    let [left, top] = [area.x, area.y].map(|cells| cells as i16 * 16);
+    placed(h)
+        .into_iter()
+        .filter_map(|(_, command)| match command {
+            Command::Polyline(line) => {
+                let points = line.points.iter().map(|[x, y]| [x - left, y - top]);
+                Some((points.collect(), line.width, line.color))
+            },
+            _ => None,
+        })
+        .collect()
+}
+
+/// The cell of the `=` that [`ASSIGNS`] does not parse at, in a cell terminal, past the five
+/// cells of the query's gutter.
+fn token_cell(h: &TestHarness) -> Cell {
+    let area = focused_area(h);
+    h.rendered_buffer()[(area.x + 5 + 14, area.y)].clone()
+}
+
+fn rgb([r, g, b]: [u8; 3]) -> Color {
+    Color::Rgb(r, g, b)
 }
 
 /// Each run of cells with one ground on row `row` of `h`'s focused pane, with the count of

@@ -2543,6 +2543,30 @@ fn the_focused_query_line_shows_its_message() {
     );
 }
 
+/// The token of a parse refusal in a table view's own query reads as a file's error does, in
+/// red on the tint of its clause. Only a query hosted over a file's text sets it on the error
+/// ground.
+#[test]
+fn a_table_views_query_keeps_its_problem_off_the_error_ground() {
+    let mut h = shown_in_cells("sales.csv", SALES_CSV);
+    h.type_keys("i");
+    h.type_text("filter region = \"west\"");
+    h.type_keys("Escape");
+    h.advance_clock(TABLE_RUN_DEBOUNCE);
+    h.snapshot();
+    let cell = &h.rendered_buffer()[(20, 1)];
+    let theme = |scope| h.stoat.theme.get(scope);
+
+    assert_eq!(
+        (cell.symbol(), Some(cell.fg), Some(cell.bg)),
+        (
+            "=",
+            theme("ui.diagnostic.error").fg,
+            theme("ui.table.chip.filter").bg,
+        ),
+    );
+}
+
 /// The query's step word and its string draw in the theme's `keyword.kit` and
 /// `string` colors.
 #[test]

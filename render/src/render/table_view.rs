@@ -41,12 +41,13 @@ use stoat_state::{
     theme::{FULL_CELL_SCALE, Theme, TypeRole, scope},
     theme_colors::ResolvedChrome,
 };
-use stoat_text::Point;
+use stoat_text::{Anchor, Point};
 use stoat_widgets::{
     ApcScene,
     bar::Bar,
     gutter::GutterRow,
     panel::Panel,
+    polyline::Polyline,
     text_run::{self, TextRun},
 };
 use stoatty_protocol::command::{
@@ -199,6 +200,14 @@ const NOTICE_HEADROOM_PX: u16 = 40;
 /// The px from a pixel table row's bottom up to the top of the 1 px bar that
 /// underlines a cell, as the Query Editor's cells mark a diagnostic.
 const UNDERLINE_RISE_PX: u16 = 2;
+
+/// The board px from each point of a wave to the next, from the wave's center line to a
+/// crest, and from the foot of its row up to the center line.
+///
+/// The center then stands 3 px under the baseline of 13 px text on an 18 px line, the
+/// `text-underline-offset` that the JsonQueryErrors board gives a token that does not
+/// parse.
+const WAVE_PX: f32 = 1.5;
 
 /// The height of a pixel table's Frame Label box in board px, the line height
 /// the TableRaw board sets the label in.
@@ -676,11 +685,14 @@ struct Scratch<'a> {
 
 impl Scratch<'_> {
     /// Draw the cells `span.cells` of the grid's row `placed.row` in their
-    /// place, as a bar under each stretch of cells off `span.bare`, a 1 px bar
-    /// under each underlined stretch, and their text as runs on the row's line.
+    /// place, as a bar under each stretch of cells off `span.bare`, a line under
+    /// each underlined stretch, and their text as runs on the row's line.
     ///
     /// Each cell takes one char's advance at `span.scale`, so a bar spans the
     /// text above it at any scale.
+    ///
+    /// The line under a stretch is a 1 px bar in the text's color. Cells that give
+    /// their underline an RGB color of its own take a [`Self::wave`] in it.
     fn emit_span(
         &self,
         placed: PlacedRow,
@@ -717,15 +729,28 @@ impl Scratch<'_> {
         }
 
         let underline = |cell: &Cell| {
-            cell.modifier
-                .contains(Modifier::UNDERLINED)
-                .then(|| paint::style_rgb(Some(cell.fg)).unwrap_or(self.fallback))
+            let underlined = cell.modifier.contains(Modifier::UNDERLINED);
+            underlined.then(|| match paint::style_rgb(Some(cell.underline_color)) {
+                Some(color) => (self.faded(color), true),
+                None => (
+                    paint::style_rgb(Some(cell.fg)).unwrap_or(self.fallback),
+                    false,
+                ),
+            })
         };
         let underline_top = (placed.top + placed.height).saturating_sub(m.px(UNDERLINE_RISE_PX));
-        for (stretch, color) in stretches(self.grid, placed.row, cells.clone(), underline) {
-            if let Some(color) = color {
-                let line = bar(stretch, underline_top, m.rows16(1), color);
-                pixel_rows::bar(placer, m, area, &line, buf, scene);
+        for (stretch, line) in stretches(self.grid, placed.row, cells.clone(), underline) {
+            match line {
+                Some((color, true)) => {
+                    let across =
+                        [stretch.start, stretch.end].map(|x| col.saturating_add(advance(x)));
+                    self.wave(across, placed, color, buf, scene);
+                },
+                Some((color, false)) => {
+                    let line = bar(stretch, underline_top, m.rows16(1), color);
+                    pixel_rows::bar(placer, m, area, &line, buf, scene);
+                },
+                None => {},
             }
         }
 
@@ -736,6 +761,47 @@ impl Scratch<'_> {
             fallback: self.fallback,
         };
         pixel_rows::emit_cells(self.grid, placed.row, cells, &at, buf, scene);
+    }
+
+    /// Draw a wavy line in `color` along the foot of the row `placed`, from `start` to
+    /// `end` in sixteenths of a cell from the area's left.
+    ///
+    /// The line starts on its center and has a point every [`WAVE_PX`], in turn over the
+    /// center, on it, under it, and on it again. The last point stands at `end`, at the
+    /// height that the wave has there.
+    fn wave(
+        &self,
+        [start, end]: [u16; 2],
+        placed: PlacedRow,
+        color: [u8; 3],
+        buf: &mut Buffer,
+        scene: &mut ApcScene,
+    ) {
+        let m = &self.look.metrics;
+        let [cell, line] = m.cell.map(f32::from);
+        let step = WAVE_PX * m.scale;
+        let center = (placed.top + placed.height) as f32 - step;
+        let steps = f32::from(end - start) * cell / 16.0 / step;
+
+        let point = |at: f32| {
+            let height = ((at + 1.0) % 4.0 - 2.0).abs() - 1.0;
+            let x = f32::from(start) + at * step * 16.0 / cell;
+            let y = (center + height * step) * 16.0 / line;
+            [x, y].map(|sixteenths| sixteenths.round() as i16)
+        };
+
+        // The terminal nudges a bar and a text run but no polyline, so the points count
+        // from the area's top rather than from a line of the placer.
+        Polyline {
+            points: (0..steps.ceil() as u16)
+                .map(f32::from)
+                .chain([steps])
+                .map(point)
+                .collect(),
+            width: m.cols(1),
+            color,
+        }
+        .render(self.look.area, buf, scene);
     }
 
     /// `rgb` faded toward the surface by the pane's fade, as the grid's cells
@@ -4841,8 +4907,12 @@ fn tree_fill<T>(
 /// The rows fill with `ui.table.query`'s background, or stay on the editor
 /// surface under a theme that leaves it unset. Inside stoatty a hairline in
 /// `ui.divider` rules the query off from the grid. The editor draws as a
-/// focused one while the pane is `focused` and the query holds its focus. The
-/// query's diagnostics draw on its text as a file's do.
+/// focused one while the pane is `focused` and the query holds its focus.
+///
+/// The query's diagnostics draw on its text as a file's do. In a parked table's
+/// query, the one hosted over a file's text, the tokens that do not parse take the
+/// marks of [`mark_problems`] as well. With `pixels` those marks stand in for the
+/// diagnostics of such a query, whose text keeps its color.
 ///
 /// With `pixels` the caller draws the query in pixels from `buf`, with a caret,
 /// clause tints, and a corner label of its own. The focused editor's primary
@@ -4852,10 +4922,9 @@ fn tree_fill<T>(
 /// [`write_query_corner`].
 ///
 /// The corner label stands on the last row of a table view's query, and on the
-/// first row of a parked table's, the query hosted over a file's text, as the
-/// StructQueryFilter board sets it in the box's top corner. A query that
-/// [`TableState::shows_history`] has a Ghost Line on that row, which carries the
-/// label in its place.
+/// first row of a parked table's, as the StructQueryFilter board sets it in the
+/// box's top corner. A query that [`TableState::shows_history`] has a Ghost Line on
+/// that row, which carries the label in its place.
 ///
 /// The answer says where the editor's text landed, which of its rows start a
 /// line, where the lifted block stood, which rows the clauses take, and the
@@ -4908,6 +4977,14 @@ pub(crate) fn paint_query(
         data_cursor_line: frame.chrome.data_cursor_line,
     });
     let editor_focused = focused && state.focus == TableFocus::Query;
+    let problems = match state.parked {
+        true => state.query_problems.as_slice(),
+        false => &[],
+    };
+    // The editor inks the text of a diagnostic in red, and the board keeps the ink of a
+    // token that does not parse.
+    let keeps_ink = pixels && !problems.is_empty();
+    let diagnostics = (Path::new(table::QUERY_DIAGNOSTICS_PATH), &state.diagnostics);
     editor::render_editor_with_overlay(
         editor,
         area,
@@ -4921,7 +4998,7 @@ pub(crate) fn paint_query(
         frame.mode == "insert",
         None,
         None,
-        Some((Path::new(table::QUERY_DIAGNOSTICS_PATH), &state.diagnostics)),
+        (!keeps_ink).then_some(diagnostics),
         match scene.live() {
             true => Some(&mut *scene),
             false => None,
@@ -4939,6 +5016,8 @@ pub(crate) fn paint_query(
         None,
         false,
     );
+    mark_problems(problems, editor, pixels, body, theme, buf);
+
     let rect = editor.text_rect;
     let corner_row = match state.parked {
         true => area.top(),
@@ -4981,6 +5060,62 @@ pub(crate) fn paint_query(
         corner_end,
         caret,
     })
+}
+
+/// Mark `problems`, the tokens that do not parse in the query whose text `editor`
+/// painted into `buf`.
+///
+/// The first one stands on `ui.diagnostic.error.ground`, as the JsonQueryErrors board
+/// sets the token its message is about. A cell that the paint took off `body`, the
+/// query's plain ground, keeps its own, so a selection, a search match, and a cursor
+/// stay in view over the token.
+///
+/// With `pixels` each one takes an underline in `ui.diagnostic.error`'s foreground too,
+/// which [`Scratch::emit_span`] draws as a wave.
+fn mark_problems(
+    problems: &[Range<Anchor>],
+    editor: &mut EditorState,
+    pixels: bool,
+    body: Color,
+    theme: &Theme,
+    buf: &mut Buffer,
+) {
+    let Some(text) = editor.text_rect.filter(|_| !problems.is_empty()) else {
+        return;
+    };
+    let ground = theme.get(scope::UI_DIAGNOSTIC_ERROR_GROUND).bg;
+    let wave = theme.get(scope::UI_DIAGNOSTIC_ERROR).fg.filter(|_| pixels);
+
+    let snapshot = editor.display_map.snapshot();
+    let query = snapshot.buffer_snapshot();
+    let end_row = (editor.scroll_row + u32::from(text.height)).min(snapshot.line_count());
+
+    for (index, problem) in problems.iter().enumerate() {
+        let ground = ground.filter(|_| index == 0);
+        let mut mark = |_, _, cell: &mut Cell| {
+            if let Some(ground) = ground.filter(|_| cell.bg == body) {
+                cell.set_bg(ground);
+            }
+            if let Some(color) = wave {
+                cell.modifier.insert(Modifier::UNDERLINED);
+                cell.underline_color = color;
+            }
+        };
+        editor::paint_offset_range(
+            query.rope(),
+            &snapshot,
+            query.resolve_anchor(&problem.start)..query.resolve_anchor(&problem.end),
+            None,
+            &mut mark,
+            editor.scroll_row,
+            end_row,
+            text,
+            text.right(),
+            text.bottom(),
+            buf,
+            None,
+        );
+    }
 }
 
 /// The column past the last char painted on row `y` of `buf` across `xs`, or
