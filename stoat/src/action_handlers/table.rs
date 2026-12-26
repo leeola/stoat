@@ -17,7 +17,7 @@ use crate::{
         chip::{self, ChipKind, Layout},
         diag::Severity,
         doc::{Format, NodeRef, csv},
-        edit::{self, TextEdit},
+        edit::{self, TextEdit, Unpinned},
         mutate::WriteSet,
         shape, style,
         syntax::{ast::Query, format, parser},
@@ -844,9 +844,10 @@ pub(super) fn save_query(stoat: &mut Stoat, name: &str) -> UpdateEffect {
 /// the file's path from the workspace root. Over a database it takes none, since two
 /// attached databases can hold a relation of one name.
 ///
-/// A query that reads a bare name does not save. What the name reads depends on the
-/// buffers that are open and the files the workspace holds, so the saved query could
-/// read another source once it runs again.
+/// A query whose text leaves a source open does not save, since it could read another
+/// source once it runs again. What a bare name reads depends on the buffers that are
+/// open and the files the workspace holds. A query inside it that has no `from` reads
+/// the file it stands over, and a `from` of another source says nothing of that file.
 fn text_to_save(ws: &Workspace) -> Result<String, String> {
     let table = table::query_table_id(ws)
         .and_then(|id| ws.tables.get(id))
@@ -862,19 +863,23 @@ fn text_to_save(ws: &Workspace) -> Result<String, String> {
     if !parse.diagnostics.is_empty() {
         return Err(UNPARSED.to_string());
     }
-    if let Some(source) = edit::bare_source(&parse.node) {
-        return Err(format!(
-            "{} is a bare name: a saved query reads a file path or a schema.table",
-            source.name
-        ));
-    }
 
     let file = table
         .source
         .buffer()
-        .and_then(|buffer| ws.buffers.path_for(buffer));
+        .and_then(|buffer| ws.buffers.path_for(buffer))
+        .map(|file| paths::display_relative_with_home(file, &ws.git_root, None));
+    if let Some(source) = edit::unpinned(&parse.node, file.as_deref()) {
+        let open = match source {
+            Unpinned::Bare(name) => format!("{} is a bare name", name.name),
+            Unpinned::Implied => "a query in it has no from".to_string(),
+        };
+        return Err(format!(
+            "{open}: a saved query reads a file path or a schema.table"
+        ));
+    }
+
     if let Some(file) = file {
-        let file = paths::display_relative_with_home(file, &ws.git_root, None);
         let source = edit::add_source(&text, &parse.node, &file);
         text.replace_range(source.range, &source.text);
     }

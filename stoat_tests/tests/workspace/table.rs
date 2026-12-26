@@ -8713,8 +8713,27 @@ fn a_saved_query_takes_the_path_of_its_file() {
     );
 }
 
-/// A save that writes nothing says why, for a query that is blank, does not parse, or
-/// reads a bare name, for a name that is no file name, and for a pane with no query.
+/// The text a save writes saves again as it stands, with a query inside it that has no
+/// `from` and reads the file the text says.
+#[test]
+fn a_saved_text_saves_again_as_it_stands() {
+    let save = |text: &str| {
+        let mut h = rooted_query(text).0;
+        run_command(&mut h, "query-save one");
+        disk(&h, ".stoat/queries/one.kit").expect("a saved query")
+    };
+
+    let saved = save("filter order_id in (filter status == \"paid\" | select order_id)");
+    assert_eq!(
+        [&saved, &save(&saved)],
+        ["from \"orders.json\"\nfilter order_id in (filter status == \"paid\" | select order_id)\n";
+            2],
+    );
+}
+
+/// A save that writes nothing says why, for a query that is blank, does not parse,
+/// reads a bare name, or holds a query whose file it does not say, for a name that is
+/// no file name, and for a pane with no query.
 #[test]
 fn query_save_says_why_it_saves_nothing() {
     let mut code = TestHarness::default();
@@ -8725,6 +8744,10 @@ fn query_save_says_why_it_saves_nothing() {
         (rooted_query("").0, "x"),
         (rooted_query("filter (").0, "x"),
         (rooted_query("join reps (==order_id)").0, "x"),
+        (
+            rooted_query("let paid = (filter status == \"paid\")\nfrom paid").0,
+            "x",
+        ),
         (rooted_query(PAID).0, "X"),
         (code, "x"),
     ]
@@ -8739,6 +8762,7 @@ fn query_save_says_why_it_saves_nothing() {
             "the query is blank",
             "the query does not parse",
             "reps is a bare name: a saved query reads a file path or a schema.table",
+            "a query in it has no from: a saved query reads a file path or a schema.table",
             "'X' is not a query name: lowercase letters, digits, and dashes only, starting \
              with a letter or digit, at most 64 characters",
             "no query for this file",

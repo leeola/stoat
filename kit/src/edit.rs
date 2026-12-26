@@ -35,6 +35,28 @@ pub struct TextEdit {
     pub text: String,
 }
 
+/// A source that the text of a query leaves open, so a query kept for later can come
+/// to read another one.
+#[derive(Debug, PartialEq)]
+pub enum Unpinned<'q> {
+    /// A name of one part that no `let` in scope binds, such as `sales`.
+    ///
+    /// It reads whatever open buffer, attached table, or workspace file has that name
+    /// when the query runs.
+    Bare(&'q Ident),
+    /// A query inside the query that has no `from`, so it reads the file the whole
+    /// query stands over.
+    Implied,
+}
+
+/// What holds where the walk of [`unpinned`] stands.
+struct Scope<'q> {
+    /// The names the lets in scope bind, the innermost last.
+    lets: Vec<&'q str>,
+    /// Whether a query inside that has no `from` leaves its source open.
+    implied: bool,
+}
+
 /// The edit that adds `step` to `text`, the text `query` was read from, on a
 /// line of its own.
 ///
@@ -250,14 +272,22 @@ pub fn add_source(text: &str, query: &Query, file: &str) -> TextEdit {
     }
 }
 
-/// The first source of `query` that is a bare name, or `None` when every source says
-/// where it reads from.
+/// The first source of `query` that its text leaves open, or `None` when it settles
+/// them all.
 ///
-/// A bare name is a name of one part that no `let` in scope binds, such as `sales`.
-/// It reads whatever open buffer, attached table, or workspace file has that name
-/// when the query runs, so a query kept for later can come to read another source.
-pub fn bare_source(query: &Query) -> Option<&Ident> {
-    bare_in_query(query, &mut Vec::new())
+/// `file` is the path of the file that `query` stands over, spelled as [`add_source`]
+/// writes it. A query inside `query` that has no `from` reads that file. This is
+/// settled when `query` reads the file too, by its path or by having no `from`, since a
+/// kept query runs over the file it reads.
+pub fn unpinned<'q>(query: &'q Query, file: Option<&str>) -> Option<Unpinned<'q>> {
+    let over_file = query.from.as_ref().is_none_or(
+        |source| matches!(&source.kind, SourceKind::File(path) if Some(path.as_str()) == file),
+    );
+    let mut scope = Scope {
+        lets: Vec::new(),
+        implied: !over_file,
+    };
+    unpinned_in_query(query, &mut scope)
 }
 
 /// The edit that sets an option of the step at `step`, where `text` spells the option
@@ -287,55 +317,70 @@ fn insert_before(text: &str, step: &Step, clause: &str) -> TextEdit {
     }
 }
 
-/// [`bare_source`] of a query that stands where the names in `lets` are bound.
+/// [`unpinned`] of a query that stands where `scope` holds.
 ///
 /// A `let` body sees the lets before it alone, and the lets of `query` end with it,
 /// as they do for the plan of the query.
-fn bare_in_query<'q>(query: &'q Query, lets: &mut Vec<&'q str>) -> Option<&'q Ident> {
-    let around = lets.len();
+fn unpinned_in_query<'q>(query: &'q Query, scope: &mut Scope<'q>) -> Option<Unpinned<'q>> {
+    let around = scope.lets.len();
     for binding in &query.lets {
-        if let Some(name) = bare_in_query(&binding.query, lets) {
-            return Some(name);
+        if let Some(found) = unpinned_inside(&binding.query, scope) {
+            return Some(found);
         }
-        lets.push(&binding.name.name);
+        scope.lets.push(&binding.name.name);
     }
 
     let found = query
         .from
         .as_ref()
-        .and_then(|source| bare_in_source(source, lets))
-        .or_else(|| query.steps.iter().find_map(|step| bare_in_step(step, lets)));
-    lets.truncate(around);
+        .and_then(|source| unpinned_in_source(source, scope))
+        .or_else(|| {
+            query
+                .steps
+                .iter()
+                .find_map(|step| unpinned_in_step(step, scope))
+        });
+    scope.lets.truncate(around);
     found
 }
 
-/// The bare name `source` is, or the first in the query it holds.
-fn bare_in_source<'q>(source: &'q Source, lets: &mut Vec<&'q str>) -> Option<&'q Ident> {
-    match &source.kind {
-        SourceKind::Name(parts) => match parts.as_slice() {
-            [name] if !lets.contains(&name.name.as_str()) => Some(name),
-            _ => None,
-        },
-        SourceKind::File(_) => None,
-        SourceKind::Query(query) => bare_in_query(query, lets),
+/// [`unpinned`] of a query that stands as a source inside another one.
+///
+/// The pipeline of a `group` is no such query, since it reads the records of a group.
+fn unpinned_inside<'q>(query: &'q Query, scope: &mut Scope<'q>) -> Option<Unpinned<'q>> {
+    match &query.from {
+        None if scope.implied => Some(Unpinned::Implied),
+        _ => unpinned_in_query(query, scope),
     }
 }
 
-/// The first bare name that a source or an expression of `step` reads.
-fn bare_in_step<'q>(step: &'q Step, lets: &mut Vec<&'q str>) -> Option<&'q Ident> {
+/// The bare name `source` is, or the first unpinned source of the query it holds.
+fn unpinned_in_source<'q>(source: &'q Source, scope: &mut Scope<'q>) -> Option<Unpinned<'q>> {
+    match &source.kind {
+        SourceKind::Name(parts) => match parts.as_slice() {
+            [name] if !scope.lets.contains(&name.name.as_str()) => Some(Unpinned::Bare(name)),
+            _ => None,
+        },
+        SourceKind::File(_) => None,
+        SourceKind::Query(query) => unpinned_inside(query, scope),
+    }
+}
+
+/// The first unpinned source that `step` or an expression of it reads.
+fn unpinned_in_step<'q>(step: &'q Step, scope: &mut Scope<'q>) -> Option<Unpinned<'q>> {
     match &step.kind {
-        StepKind::Join { source, on } => bare_in_source(source, lets).or_else(|| match on {
-            JoinOn::Expr(expr) => bare_in_expr(expr, lets),
+        StepKind::Join { source, on } => unpinned_in_source(source, scope).or_else(|| match on {
+            JoinOn::Expr(expr) => unpinned_in_expr(expr, scope),
             JoinOn::Same(_) => None,
         }),
         StepKind::Group { by, pipeline } => {
-            bare_in_items(&by.items, lets).or_else(|| bare_in_query(pipeline, lets))
+            unpinned_in_items(&by.items, scope).or_else(|| unpinned_in_query(pipeline, scope))
         },
         StepKind::Insert(rows) | StepKind::Upsert(rows) => match rows {
-            Rows::Record(expr) | Rows::List(expr) => bare_in_expr(expr, lets),
-            Rows::Source(source) => bare_in_source(source, lets),
+            Rows::Record(expr) | Rows::List(expr) => unpinned_in_expr(expr, scope),
+            Rows::Source(source) => unpinned_in_source(source, scope),
         },
-        StepKind::Filter(expr) | StepKind::Take(expr) => bare_in_expr(expr, lets),
+        StepKind::Filter(expr) | StepKind::Take(expr) => unpinned_in_expr(expr, scope),
         StepKind::Sort(tuple)
         | StepKind::Select(tuple)
         | StepKind::Exclude(tuple)
@@ -344,7 +389,7 @@ fn bare_in_step<'q>(step: &'q Step, lets: &mut Vec<&'q str>) -> Option<&'q Ident
         | StepKind::Aggregate(tuple)
         | StepKind::Set(tuple)
         | StepKind::Unset(tuple)
-        | StepKind::Rename(tuple) => bare_in_items(&tuple.items, lets),
+        | StepKind::Rename(tuple) => unpinned_in_items(&tuple.items, scope),
         StepKind::At(_)
         | StepKind::Flatten(_)
         | StepKind::Distinct(None)
@@ -354,34 +399,34 @@ fn bare_in_step<'q>(step: &'q Step, lets: &mut Vec<&'q str>) -> Option<&'q Ident
     }
 }
 
-/// The first bare name that the values of `items` read.
-fn bare_in_items<'q>(items: &'q [Item], lets: &mut Vec<&'q str>) -> Option<&'q Ident> {
+/// The first unpinned source that the values of `items` read.
+fn unpinned_in_items<'q>(items: &'q [Item], scope: &mut Scope<'q>) -> Option<Unpinned<'q>> {
     items
         .iter()
-        .find_map(|item| bare_in_expr(&item.value, lets))
+        .find_map(|item| unpinned_in_expr(&item.value, scope))
 }
 
-/// The first bare name that `expr` reads, each in a query after an `in`.
-fn bare_in_expr<'q>(expr: &'q Expr, lets: &mut Vec<&'q str>) -> Option<&'q Ident> {
+/// The first unpinned source that `expr` reads, each through a query after an `in`.
+fn unpinned_in_expr<'q>(expr: &'q Expr, scope: &mut Scope<'q>) -> Option<Unpinned<'q>> {
     match &expr.kind {
-        ExprKind::Query(query) => bare_in_query(query, lets),
+        ExprKind::Query(query) => unpinned_inside(query, scope),
         ExprKind::Binary { left, right, .. }
         | ExprKind::Range {
             low: left,
             high: right,
-        } => bare_in_expr(left, lets).or_else(|| bare_in_expr(right, lets)),
+        } => unpinned_in_expr(left, scope).or_else(|| unpinned_in_expr(right, scope)),
         ExprKind::Lambda { body: inner, .. }
         | ExprKind::Unary { expr: inner, .. }
-        | ExprKind::Paren(inner) => bare_in_expr(inner, lets),
+        | ExprKind::Paren(inner) => unpinned_in_expr(inner, scope),
         ExprKind::Call { args: parts, .. } | ExprKind::List(parts) => {
-            parts.iter().find_map(|part| bare_in_expr(part, lets))
+            parts.iter().find_map(|part| unpinned_in_expr(part, scope))
         },
-        ExprKind::Record(items) => bare_in_items(items, lets),
+        ExprKind::Record(items) => unpinned_in_items(items, scope),
         ExprKind::Case(arms) => arms.iter().find_map(|arm| {
-            bare_in_expr(&arm.when, lets).or_else(|| bare_in_expr(&arm.then, lets))
+            unpinned_in_expr(&arm.when, scope).or_else(|| unpinned_in_expr(&arm.then, scope))
         }),
         ExprKind::Format { parts, .. } => parts.iter().find_map(|part| match part {
-            FormatPart::Expr(expr) => bare_in_expr(expr, lets),
+            FormatPart::Expr(expr) => unpinned_in_expr(expr, scope),
             FormatPart::Text(_) => None,
         }),
         ExprKind::Lit(_) | ExprKind::Path(_) | ExprKind::Error => None,
@@ -599,8 +644,8 @@ fn tagged(value: &Value) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        TextEdit, add_many, add_source, add_step, bare_source, derive_step, filter_step, literal,
-        remove_chip, sort_by, toggle_sort,
+        TextEdit, Unpinned, add_many, add_source, add_step, derive_step, filter_step, literal,
+        remove_chip, sort_by, toggle_sort, unpinned,
     };
     use crate::{
         chip::{Layout, chips},
@@ -872,7 +917,7 @@ mod tests {
         ];
 
         assert_eq!(
-            texts.map(bare),
+            texts.map(left_open),
             [
                 Some("sales"),
                 None,
@@ -922,9 +967,39 @@ mod tests {
         let missed: Vec<&String> = expressions
             .iter()
             .chain(&steps)
-            .filter(|text| bare(text).as_deref() != Some("refunds"))
+            .filter(|text| left_open(text).as_deref() != Some("refunds"))
             .collect();
         assert_eq!(missed, Vec::<&String>::new());
+    }
+
+    /// A query inside that has no `from` reads the file under the whole query, which a
+    /// `from` of another source leaves open at any depth. A query that reads that file
+    /// itself, by its path or with no `from`, settles it. The pipeline of a `group`
+    /// reads the records of a group.
+    #[test]
+    fn a_query_inside_one_with_a_from_needs_its_own() {
+        let open = [
+            "from \"a.csv\"\nfilter id in (filter a | select id)",
+            "let p = (filter a)\nfrom p",
+            "from (let b = (from \"b.csv\") | filter a)",
+            "from \"a.csv\"\njoin (let b = (from \"b.csv\") | filter a) (==id)",
+            "from \"a.csv\"\nfilter id in (from \"b.csv\" | filter id in (take 1 | select id))",
+        ];
+        let settled = [
+            "filter id in (filter a | select id)",
+            "let p = (filter a)\njoin p (==id)",
+            "filter id in (from \"b.csv\" | filter id in (take 1 | select id))",
+            "from \"o.json\"\nfilter id in (filter a | select id)",
+            "from \"a.csv\"\ngroup {a} (take 1)",
+        ];
+
+        assert_eq!(
+            (open.map(left_open), settled.map(left_open)),
+            (
+                open.map(|_| Some("no from".to_string())),
+                settled.map(|_| None),
+            ),
+        );
     }
 
     /// A filter step keeps the clicked value, or every other value when it is
@@ -1107,11 +1182,15 @@ mod tests {
         apply(text, &add_source(text, &parser::parse(text).node, file))
     }
 
-    /// The first bare source of `text`, which parses clean.
-    fn bare(text: &str) -> Option<String> {
+    /// What `text`, which parses clean, leaves open over the file `o.json`, a bare name
+    /// or `no from` for a query inside it.
+    fn left_open(text: &str) -> Option<String> {
         let parse = parser::parse(text);
         assert_eq!(parse.diagnostics, [], "{text} should parse");
-        bare_source(&parse.node).map(|name| name.name.clone())
+        unpinned(&parse.node, Some("o.json")).map(|source| match source {
+            Unpinned::Bare(name) => name.name.clone(),
+            Unpinned::Implied => "no from".to_string(),
+        })
     }
 
     /// `text` with the sort on `column` turned one step.
