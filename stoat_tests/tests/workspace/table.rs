@@ -11287,7 +11287,8 @@ fn a_saved_query_takes_the_path_of_its_file() {
 }
 
 /// The text a save writes saves again as it stands, with a query inside it that has no
-/// `from` and reads the file the text says.
+/// `from` and reads the file the text says. The `from` of a query that joins gives its
+/// records the name that the `join` reads, or none.
 #[test]
 fn a_saved_text_saves_again_as_it_stands() {
     let save = |text: &str| {
@@ -11295,13 +11296,67 @@ fn a_saved_text_saves_again_as_it_stands() {
         run_command(&mut h, "query-save one");
         disk(&h, ".stoat/queries/one.kit").expect("a saved query")
     };
+    let paid = "filter order_id in (filter status == \"paid\" | select order_id)";
+    let join = "join \"reps.json\" (==order_id)";
+    let texts = [
+        ("from \"orders.json\"", paid.to_string()),
+        ("from left = \"orders.json\"", format!("{paid}\n{join}")),
+        (
+            "from (from \"orders.json\")",
+            format!("{paid}\nfilter exists left\n{join}"),
+        ),
+    ];
 
-    let saved = save("filter order_id in (filter status == \"paid\" | select order_id)");
-    assert_eq!(
-        [&saved, &save(&saved)],
-        ["from \"orders.json\"\nfilter order_id in (filter status == \"paid\" | select order_id)\n";
-            2],
-    );
+    let saved = texts.each_ref().map(|(_, steps)| {
+        let first = save(steps);
+        [save(&first), first]
+    });
+    let written = texts.map(|(from, steps)| format!("{from}\n{steps}\n"));
+    assert_eq!(saved, written.map(|text| [text.clone(), text]));
+}
+
+/// A query that joins gives the rows it gave once it is saved and opened again, also with
+/// the `join` in a `group` or behind a step that reads a field called `left`.
+#[test]
+fn a_saved_join_gives_the_rows_it_gave() {
+    let join = "join \"reps.json\" (left.order_id == reps.order)";
+    let queries = [
+        ("from left = \"orders.json\"", join.to_string(), 2),
+        (
+            "from left = \"orders.json\"",
+            format!("group {{status}} ({join})"),
+            2,
+        ),
+        (
+            "from (from \"orders.json\")",
+            format!("derive {{left = order_id}}\nfilter left > 10241\n{join}"),
+            1,
+        ),
+    ];
+
+    for (from, query, joined) in queries {
+        let (mut h, editor, _) = rooted_query("take 1");
+        h.write_file(
+            "reps.json",
+            r#"[{"order": 10241, "rep": "Ana"}, {"order": 10243, "rep": "Bo"}]"#,
+        );
+        run_query(&mut h, editor, &query);
+        let rows = buffer_text(&h, result_buffer(&h, editor));
+
+        run_command(&mut h, "query-save one");
+        run_command(&mut h, "query-open");
+        h.type_keys("Enter");
+        rerun(&mut h);
+
+        assert_eq!(rows.matches("\"rep\"").count(), joined, "{query}");
+        assert_eq!(
+            [
+                buffer_text(&h, hosted_table(&h, editor).query_buffer),
+                buffer_text(&h, result_buffer(&h, editor)),
+            ],
+            [format!("{from}\n{query}"), rows],
+        );
+    }
 }
 
 /// A save that writes nothing says why, for a query that is blank, does not parse,

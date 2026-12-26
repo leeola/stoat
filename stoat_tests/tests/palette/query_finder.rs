@@ -185,6 +185,22 @@ fn enter_opens_the_source_of_a_query_first() {
     assert_eq!(entered, sources.map(|source| written(source, "take 1")));
 }
 
+/// The file of a query that keeps its `from` opens too.
+#[test]
+fn enter_opens_the_file_of_a_source_that_stays() {
+    let texts = [
+        "from left = \"orders.json\"\njoin r (==id)",
+        "from (from \"orders.json\")\nfilter left > 1\njoin r (==id)",
+    ];
+    let entered = texts.map(|text| {
+        let mut h = saving(&[("one", &format!("{text}\n"))]);
+        find_over(&mut h, "a.rs");
+        h.type_keys("Enter");
+        left(&h)
+    });
+    assert_eq!(entered, texts.map(|text| written("orders.json", text)));
+}
+
 /// A file that the pane shows is not read again, so a disk that fails keeps no query out.
 #[test]
 fn a_source_on_show_is_not_read_again() {
@@ -241,6 +257,7 @@ fn a_query_keeps_a_source_that_the_pane_does_not_stand_for() {
     let texts = [
         "from events\ntake 1",
         "from \"orders.json\"\njoin r (orders.id == right.id)",
+        "from \"orders.json\"\njoin r (==id)",
         "take 1",
     ];
     let entered = texts.map(|text| {

@@ -25,7 +25,8 @@ pub struct SavedQuery {
     pub name: String,
     /// What the query reads, which is the path of a file or a dotted name.
     ///
-    /// A query with no `from` has none, and neither has one that reads another query.
+    /// A query with no `from` has none, and neither has one that reads another query. A
+    /// `from` alone in parentheses reads as the file in it.
     pub source: Option<String>,
     /// The word that starts each of its steps, joined by middle dots. An `at` and a
     /// `flatten` bring the path they go to.
@@ -117,13 +118,13 @@ pub fn load_all(fs: &dyn FsHost, root: &Path) -> Result<Vec<SavedQuery>, SaveErr
 }
 
 fn source_label(query: &Query) -> Option<String> {
-    match &query.from.as_ref()?.kind {
-        SourceKind::File(path) => Some(path.clone()),
+    let source = query.from.as_ref()?;
+    match &source.kind {
         SourceKind::Name(parts) => {
             let parts: Vec<&str> = parts.iter().map(|part| part.name.as_str()).collect();
             Some(parts.join("."))
         },
-        SourceKind::Query(_) => None,
+        SourceKind::File(_) | SourceKind::Query(_) => source.file().map(str::to_string),
     }
 }
 
@@ -174,12 +175,14 @@ mod tests {
         let lamps = "from \"orders.json\"\nat items\nfilter sku == \"lamp\"";
         let errors = "from events\nfilter level == \"error\"\nsort {-at}\ntake 20";
         let half = "frob x\nflatten a.b";
+        let nameless = "from (from \"orders.json\")\nfilter left > 1";
 
         assert_eq!(load_all(&fs, root).ok(), Some(Vec::new()));
         for (name, text) in [
             ("lamp-items", lamps),
             ("error-events", errors),
             ("lamp", half),
+            ("some-left", nameless),
         ] {
             save(&fs, root, name, text).expect("the query saves");
         }
@@ -208,6 +211,7 @@ mod tests {
                     "at items \u{b7} filter",
                     lamps,
                 ),
+                row("some-left", Some("orders.json"), "filter", nameless),
             ]),
         );
     }

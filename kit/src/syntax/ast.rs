@@ -36,6 +36,21 @@ pub struct Source {
     pub span: Span,
 }
 
+impl Source {
+    /// The path of the file whose records the source gives, or `None` for a relation and
+    /// for a query with steps, which can give other records.
+    ///
+    /// A `from` alone in parentheses gives the records as its file holds them, so it
+    /// counts as that file.
+    pub fn file(&self) -> Option<&str> {
+        match &self.kind {
+            SourceKind::File(path) => Some(path),
+            SourceKind::Query(query) if query.steps.is_empty() => query.from.as_ref()?.file(),
+            SourceKind::Query(_) | SourceKind::Name(_) => None,
+        }
+    }
+}
+
 /// Where a [`Source`] reads its records.
 #[derive(Clone, Debug, PartialEq)]
 pub enum SourceKind {

@@ -9,7 +9,7 @@
 use crate::{
     chip::{self, Chip, ChipKind},
     doc::csv,
-    plan, shape,
+    shape,
     span::Span,
     syntax::{
         ast::{
@@ -279,14 +279,26 @@ pub fn add_many(query: &Query, step: Span) -> TextEdit {
 /// It lands under any `let`, on a line of its own, or joined by a ` | ` to a step
 /// that shares its line. A query that has a `from`, and one with no step, give the
 /// edit that changes nothing.
+///
+/// The query reads the same with it. A `join` puts the records under the name of their
+/// source, which is `left` where no `from` gives one, so a query that joins takes the
+/// alias `left`. That alias hides a field called `left` from the steps before the
+/// `join`. Where one of them can read such a field, the `from` stands in parentheses,
+/// which give the records no name.
 pub fn add_source(text: &str, query: &Query, file: &str) -> TextEdit {
-    match (&query.from, query.steps.first()) {
-        (None, Some(first)) => {
-            let path = Lit::Str(file.to_string());
-            insert_before(text, first, &format!("from {path}"))
+    let (None, Some(first)) = (&query.from, query.steps.first()) else {
+        return TextEdit::default();
+    };
+
+    let path = Lit::Str(file.to_string());
+    let source = match first_join(&query.steps) {
+        None => path.to_string(),
+        Some(join) if reads_left(&text[first.span.start as usize..join.span.start as usize]) => {
+            format!("(from {path})")
         },
-        _ => TextEdit::default(),
-    }
+        Some(_) => format!("left = {path}"),
+    };
+    insert_before(text, first, &format!("from {source}"))
 }
 
 /// The edit that removes the `from` of `query` from `text`, the text it was read from,
@@ -295,15 +307,18 @@ pub fn add_source(text: &str, query: &Query, file: &str) -> TextEdit {
 /// The `from` leaves with its line, or with the ` | ` that joins it to a step on that
 /// line. A query that has no `from` gives the edit that changes nothing.
 ///
-/// So does a query that reads otherwise without its `from`. An option says how to read
-/// the file. An alias is a name the steps read, and so is the stem of the file once a
-/// `join` puts the records under it.
+/// So does a query that can read otherwise without its `from`. An option says how to
+/// read the file, and an alias is a name the steps read. A `join` puts the records under
+/// the name of their source, which is the stem of the file with the `from` and `left`
+/// without it. A query in parentheses can hold any of these.
 pub fn remove_source(text: &str, query: &Query) -> TextEdit {
     let Some(source) = &query.from else {
         return TextEdit::default();
     };
-    if source.alias.is_some() || !source.options.is_empty() || reads_left_side(text, query, source)
-    {
+    let plain = source.alias.is_none()
+        && source.options.is_empty()
+        && !matches!(source.kind, SourceKind::Query(_));
+    if !plain || first_join(&query.steps).is_some() {
         return TextEdit::default();
     }
 
@@ -322,9 +337,10 @@ pub fn remove_source(text: &str, query: &Query) -> TextEdit {
 /// settled when `query` reads the file too, by its path or by having no `from`, since a
 /// kept query runs over the file it reads.
 pub fn unpinned<'q>(query: &'q Query, file: Option<&str>) -> Option<Unpinned<'q>> {
-    let over_file = query.from.as_ref().is_none_or(
-        |source| matches!(&source.kind, SourceKind::File(path) if Some(path.as_str()) == file),
-    );
+    let over_file = query
+        .from
+        .as_ref()
+        .is_none_or(|source| source.file().is_some_and(|path| file == Some(path)));
     let mut scope = Scope {
         lets: Vec::new(),
         implied: !over_file,
@@ -359,24 +375,32 @@ fn insert_before(text: &str, step: &Step, clause: &str) -> TextEdit {
     }
 }
 
-/// Whether a path after `source`, the `from` of `query`, starts with the name that a
-/// `join` gives the left records.
-fn reads_left_side(text: &str, query: &Query, source: &Source) -> bool {
-    let joins = query
-        .steps
-        .iter()
-        .any(|step| matches!(step.kind, StepKind::Join { .. }));
-    if !joins {
-        return false;
-    }
+/// The first `join` of `steps`, the steps of a query, that calls the query's records by
+/// the name of their source.
+///
+/// The pipeline of a `group` runs over those records too, so a `join` in one counts. A
+/// query in parentheses has a source of its own.
+fn first_join(steps: &[Step]) -> Option<&Step> {
+    steps.iter().find_map(|step| match &step.kind {
+        StepKind::Join { .. } => Some(step),
+        StepKind::Group { pipeline, .. } => first_join(&pipeline.steps),
+        _ => None,
+    })
+}
 
-    let name = plan::left_side(query);
-    let steps = &text[source.span.end as usize..];
+/// Whether `steps` can read a field called `left` that an alias of that name hides.
+///
+/// It also answers yes where a step gives a field that name, or an f-string holds the
+/// word, since a `from` in parentheses reads the same either way.
+fn reads_left(steps: &str) -> bool {
     lexer::lex(steps).windows(2).any(|pair| {
-        let [before, word] = pair else { return false };
-        before.kind != TokenKind::Dot
-            && matches!(word.kind, TokenKind::Ident | TokenKind::Quoted)
-            && steps[word.span.range()].trim_matches('`') == &*name
+        let [before, token] = pair else { return false };
+        let word = &steps[token.span.range()];
+        match token.kind {
+            TokenKind::Ident => word == "left" && before.kind != TokenKind::Dot,
+            TokenKind::FStr => word.contains("left"),
+            _ => false,
+        }
     })
 }
 
@@ -960,6 +984,41 @@ mod tests {
         );
     }
 
+    /// A `join` calls the records of the query `left`, also from the pipeline of a
+    /// `group`, so the source takes that name. A query in parentheses has records of its
+    /// own. Where a step before the `join` can read a field called `left`, the source
+    /// takes no name.
+    #[test]
+    fn a_source_goes_by_the_name_that_a_join_reads() {
+        let path = "from \"o.json\"";
+        let alias = "from left = \"o.json\"";
+        let nameless = "from (from \"o.json\")";
+        let texts = [
+            (path, "filter left > 1"),
+            (
+                path,
+                "filter id in (from \"a.csv\" | join \"r.csv\" (==id) | select id)",
+            ),
+            (
+                alias,
+                "join \"r.csv\" (left.left == r.id)\nfilter left.a > 1",
+            ),
+            (alias, "filter this.left == a.left\njoin \"r.csv\" (==id)"),
+            (
+                alias,
+                "group {a} (group {b} (take 1 | join \"r.csv\" (==id)))",
+            ),
+            (nameless, "filter left > 1\njoin \"r.csv\" (==id)"),
+            (nameless, "derive {b = f\"{left}\"}\njoin \"r.csv\" (==id)"),
+            (nameless, "group {left} (join \"r.csv\" (==id))"),
+        ];
+
+        assert_eq!(
+            texts.map(|(_, steps)| sourced(steps, "o.json")),
+            texts.map(|(from, steps)| format!("{from}\n{steps}")),
+        );
+    }
+
     #[test]
     fn a_source_leaves_with_its_line() {
         let texts = [
@@ -975,9 +1034,10 @@ mod tests {
         );
     }
 
-    /// An alias, an option, and the stem that a `join` puts the records under each keep
-    /// their `from`. The same word below another field, or in a query that joins nothing,
-    /// is no name of the records.
+    /// An alias, an option, and a `join`, which puts the records under the name of their
+    /// source, each keep their `from`, and so do parentheses, which can hold any of them.
+    /// The stem of the file is a field in a query that joins nothing, and a `join` in a
+    /// query inside puts other records under a name.
     #[test]
     fn a_source_that_the_query_leans_on_stays() {
         let kept = [
@@ -985,16 +1045,22 @@ mod tests {
             "from \"o.csv\" header:false\nfilter a",
             "from \"d/o.json\"\njoin r = \"r.csv\" (o.id == r.id)",
             "from \"d/o.json\"\njoin r = \"r.csv\" (==id)\nselect {`o`.a}",
+            "from \"o.json\"\njoin r = \"r.csv\" (left.o == r.id)",
+            "from \"o.json\"\ngroup {a} (join r = \"r.csv\" (==id))",
+            "from (from \"o.csv\" header:false)\nfilter a",
         ];
 
         assert_eq!(kept.map(unsourced), kept);
         assert_eq!(
             [
-                "from \"o.json\"\njoin r = \"r.csv\" (left.o == r.id)",
+                "from \"o.json\"\nfilter id in (from \"a.csv\" | join \"r.csv\" (==id) | select id)",
                 "from \"o.json\"\nfilter o > 1",
             ]
             .map(unsourced),
-            ["join r = \"r.csv\" (left.o == r.id)", "filter o > 1"],
+            [
+                "filter id in (from \"a.csv\" | join \"r.csv\" (==id) | select id)",
+                "filter o > 1",
+            ],
         );
     }
 
@@ -1075,8 +1141,8 @@ mod tests {
 
     /// A query inside that has no `from` reads the file under the whole query, which a
     /// `from` of another source leaves open at any depth. A query that reads that file
-    /// itself, by its path or with no `from`, settles it. The pipeline of a `group`
-    /// reads the records of a group.
+    /// itself, by its path, also alone in parentheses, or with no `from`, settles it. The
+    /// pipeline of a `group` reads the records of a group.
     #[test]
     fn a_query_inside_one_with_a_from_needs_its_own() {
         let open = [
@@ -1085,8 +1151,10 @@ mod tests {
             "from (let b = (from \"b.csv\") | filter a)",
             "from \"a.csv\"\njoin (let b = (from \"b.csv\") | filter a) (==id)",
             "from \"a.csv\"\nfilter id in (from \"b.csv\" | filter id in (take 1 | select id))",
+            "from (from \"o.json\" | take 1)\nfilter id in (filter a | select id)",
         ];
         let settled = [
+            "from (from \"o.json\")\nfilter id in (filter a | select id)",
             "filter id in (filter a | select id)",
             "let p = (filter a)\njoin p (==id)",
             "filter id in (from \"b.csv\" | filter id in (take 1 | select id))",

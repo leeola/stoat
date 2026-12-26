@@ -8,7 +8,7 @@ use crate::{
     input_view::{InputView, SubmitTarget},
     kit::{
         edit::{self, TextEdit},
-        syntax::{ast::SourceKind, parser},
+        syntax::{ast::Source, parser},
     },
     pane::View,
     picker::Preview,
@@ -117,7 +117,7 @@ pub(super) fn select(stoat: &mut Stoat) -> UpdateEffect {
 
     let mut text = text.trim_end().to_string();
     let query = parser::parse(&text).node;
-    if let Some(SourceKind::File(source)) = query.from.as_ref().map(|from| &from.kind) {
+    if let Some(source) = query.from.as_ref().and_then(Source::file) {
         if !show_source(stoat, source) {
             return UpdateEffect::Redraw;
         }
