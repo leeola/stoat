@@ -64,6 +64,7 @@ use stoat_state::{
     structured::ParseFacts,
     table::{
         self, FrameKind, QueryFacts, Scope, TableFocus, TableId, TableState, TableStatus, catalog,
+        message,
     },
     term_session::{TermId, TermSession},
     theme::{FULL_CELL_SCALE, PanelRole, TypeRole},
@@ -221,6 +222,7 @@ pub(crate) fn render_pane(
                 _ if output => table::hosted_head(tables, buffers, *editor_id),
                 _ => None,
             };
+            let held = message::holds_result(tables, buffers, *editor_id);
             let head = hosted.and_then(|id| {
                 let table = &mut tables[id];
                 let ctx = TableCtx {
@@ -232,6 +234,9 @@ pub(crate) fn render_pane(
                     query_head::paint(table, is_focused, content_area, ctx, frame, buf, scene)?;
                 Some((reserve, rows, note, table.focus == TableFocus::Query))
             });
+            let fade = frame.pane_dim(is_focused);
+            let text_fade =
+                crate::render::text_fade(held && head.is_some(), fade, frame.inactive_dim);
             // The rows of a hosted `flatten` stand for no line of the text, so
             // they draw under the head in its place.
             if let Some(id) = hosted.filter(|&id| tables[id].flattened)
@@ -257,8 +262,9 @@ pub(crate) fn render_pane(
                 let table = &mut tables[id];
                 let editable = query_head::writable(table, buffers);
                 flatten_table::paint(
-                    table, is_focused, editable, under, editors, frame, buf, scene,
+                    table, is_focused, text_fade, editable, under, editors, frame, buf, scene,
                 );
+                dim_text(under, fade, text_fade, frame, buf);
             } else if let Some(editor) = editors.get_mut(*editor_id) {
                 let diagnostic_info = buffers
                     .path_for(editor.buffer_id)
@@ -373,7 +379,7 @@ pub(crate) fn render_pane(
                     },
                     frame.terminal_cursor_editor == Some(*editor_id),
                     Some(undercurls),
-                    frame.pane_dim(is_focused),
+                    text_fade,
                     frame.diff_dials,
                     frame.wrap_mode,
                     frame.wrap_column,
@@ -384,6 +390,7 @@ pub(crate) fn render_pane(
                     blame,
                     true,
                 );
+                dim_text(text_area, fade, text_fade, frame, buf);
                 if let Some(cell) = editor.ghost_cursor_cell.filter(|_| scene.live()) {
                     review::emit_ghost_cursor(
                         cell,
@@ -1481,8 +1488,25 @@ pub(super) fn split_rail(strip: Rect, rail: bool) -> (Rect, Option<Rect>) {
 /// and every pane fades while a modal paints its own box over them, per
 /// [`FrameCtx::pane_dim`].
 pub(crate) fn dim_pane(area: Rect, is_focused: bool, frame: FrameCtx<'_>, buf: &mut Buffer) {
-    let dim = frame.pane_dim(is_focused);
-    if dim > 0.0
+    dim_area(area, frame.pane_dim(is_focused), frame, buf);
+}
+
+/// Dim `area`, the rows of a pane's text, on the way from the pane's `fade` to `text_fade`.
+///
+/// [`dim_pane`] blends these rows by `fade` with the rest of the pane once its content has
+/// painted. This blends them by the part of `text_fade` that the later blend leaves out, so
+/// the two come to `text_fade` in all. A text that fades no further than its pane keeps its
+/// cells.
+fn dim_text(area: Rect, fade: f32, text_fade: f32, frame: FrameCtx<'_>, buf: &mut Buffer) {
+    if text_fade > fade {
+        dim_area(area, (text_fade - fade) / (1.0 - fade), frame, buf);
+    }
+}
+
+/// Blend the cells of `area` toward the theme background by `amount`, or leave them under a
+/// theme whose background has no RGB color.
+fn dim_area(area: Rect, amount: f32, frame: FrameCtx<'_>, buf: &mut Buffer) {
+    if amount > 0.0
         && let Some(bg) = style_rgb(
             frame
                 .theme
@@ -1490,7 +1514,7 @@ pub(crate) fn dim_pane(area: Rect, is_focused: bool, frame: FrameCtx<'_>, buf: &
                 .and_then(|s| s.bg),
         )
     {
-        dim_pane_content(buf, area, bg, dim);
+        dim_pane_content(buf, area, bg, amount);
     }
 }
 

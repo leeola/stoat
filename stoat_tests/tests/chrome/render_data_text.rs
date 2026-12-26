@@ -205,7 +205,7 @@ const STRING_QUOTE: Color = Color::Rgb(0x5f, 0x8a, 0x5c);
 const ESCAPE: Color = Color::Rgb(0x6c, 0xc7, 0xd6);
 const NUMBER: Color = Color::Rgb(0xf2, 0xa8, 0x69);
 const LITERAL: Color = Color::Rgb(0xc5, 0x9a, 0xf0);
-const PUNCT: Color = Color::Rgb(0x7c, 0x83, 0x90);
+pub(crate) const PUNCT: Color = Color::Rgb(0x7c, 0x83, 0x90);
 const COMMENT: Color = Color::Rgb(0x5b, 0x61, 0x6d);
 const TYPE_NAME: Color = Color::Rgb(0xe8, 0xbd, 0x6a);
 const ERROR: Color = Color::Rgb(0xf2, 0x77, 0x7f);
@@ -254,7 +254,7 @@ const THEME: &str =
     "(\n    // shades\n    name: \"a\\tb\",\n    dark: true,\n    base: Shade(1),\n    @\n)\n";
 
 /// A query of one filter line, which the data chord hosts over a file's text.
-const PAID: &str = "filter status == \"paid\"";
+pub(crate) const PAID: &str = "filter status == \"paid\"";
 
 /// A query of three lines, a filter, a sort, and a take.
 const THREE_LINES: &str = "filter status == \"paid\"\nsort {-total}\ntake 2";
@@ -265,7 +265,7 @@ const SHIPPED: &str = "filter status == \"paid\" | set many:true {status = \"shi
 
 /// [`SHIPPED`] without its `many:true`, which a run refuses with `E-multi`,
 /// since two orders are paid.
-const MULTI: &str = "filter status == \"paid\" | set {status = \"shipped\"}";
+pub(crate) const MULTI: &str = "filter status == \"paid\" | set {status = \"shipped\"}";
 
 /// A query that counts the orders of each tier, and the same with a `set` over
 /// the counts, which a run refuses with `E-provenance`.
@@ -5939,7 +5939,7 @@ fn counted_runs(h: &TestHarness, shown: &str, records: usize) -> Vec<(i16, Strin
 
 /// The px down from `area`'s top, at an 18 px row and to the nearest px, of a
 /// command on `row`, in sixteenths of a row, drawn under `nudge`.
-fn pane_px(area: Rect, row: i16, nudge: [i16; 2]) -> i32 {
+pub(crate) fn pane_px(area: Rect, row: i16, nudge: [i16; 2]) -> i32 {
     let top = (i32::from(row) * 18 + 8).div_euclid(16);
     top + i32::from(nudge[1]) - i32::from(area.y) * 18
 }
@@ -6161,13 +6161,13 @@ fn text_origin(h: &TestHarness) -> [i16; 2] {
 }
 
 /// The smooth-scroll pool of the focused pane.
-fn focused_pool(h: &TestHarness) -> u32 {
+pub(crate) fn focused_pool(h: &TestHarness) -> u32 {
     let panes = &h.stoat.active_workspace().panes;
     panes.pane(panes.focus()).index
 }
 
 /// The commands of the first fill of page 0 of pool `pool` in `commands`.
-fn first_page(commands: Vec<Command>, pool: u32) -> Vec<Command> {
+pub(crate) fn first_page(commands: Vec<Command>, pool: u32) -> Vec<Command> {
     commands
         .into_iter()
         .skip_while(|command| !matches!(command, Command::Fill(fill) if fill.pool == pool && fill.index == 0))
@@ -6455,7 +6455,7 @@ fn lay_out(h: &mut TestHarness, breaks: &[(usize, usize)]) {
 
 /// `commands` with each batch expanded into the single runs or bars it stands
 /// for, so [`marks_at`] reads a gutter's batched numbers and rule.
-fn unbatched(commands: Vec<Command>) -> Vec<Command> {
+pub(crate) fn unbatched(commands: Vec<Command>) -> Vec<Command> {
     commands
         .into_iter()
         .flat_map(|command| match command {

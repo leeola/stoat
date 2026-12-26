@@ -240,7 +240,8 @@ pub fn settings_schema() -> &'static [SettingDef] {
             path: &[Lit("ui"), Lit("inactive_dim")],
             shape: ValueShape::Number,
             doc: "Fraction an unfocused pane's colors blend toward the background \
-                  (0 disables).",
+                  (0 disables). The text under a hosted query that does not \
+                  parse fades as far.",
             default: "0.25",
         },
         SettingDef {

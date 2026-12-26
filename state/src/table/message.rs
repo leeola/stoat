@@ -7,9 +7,16 @@
 //! words and the scopes they draw in come from here, so that one painter draws the
 //! block of any reason.
 
-use crate::{structured::FIX_CHORD, table::TableState, theme::scope};
+use crate::{
+    buffer_registry::BufferRegistry,
+    editor_state::EditorId,
+    structured::FIX_CHORD,
+    table::{self, TableId, TableState},
+    theme::scope,
+};
+use slotmap::SlotMap;
 use std::borrow::Cow;
-use stoat_kit::diag::Code;
+use stoat_kit::diag::{Code, Diagnostic};
 
 /// A run of text and the theme scope whose foreground it draws in.
 pub type Run = (Cow<'static, str>, Cow<'static, str>);
@@ -62,9 +69,7 @@ impl TableState {
     /// Any other refusal has a place of its own, in the head's query box or in a box
     /// under the text.
     pub fn head_message(&self) -> Option<HeadMessage> {
-        let refusal = self
-            .refusal()
-            .filter(|refusal| refusal.code == Code::Syntax)?;
+        let refusal = self.parse_refusal()?;
         let (line, column) = self.refused_at?;
         let reason = format!(" {line}:{column} \u{b7} {}", refusal.message);
         let fix = refusal.fix.as_ref().filter(|fix| fix.edit.is_some());
@@ -81,6 +86,35 @@ impl TableState {
             }],
         })
     }
+
+    /// Why the query of the table's last run does not parse, or `None` for a query that
+    /// parses, also where its run was refused.
+    ///
+    /// It holds still while the next run is out, as [`Self::refusal`] does.
+    pub fn parse_refusal(&self) -> Option<&Diagnostic> {
+        self.refusal()
+            .filter(|refusal| refusal.code == Code::Syntax)
+    }
+}
+
+/// Whether the text of `editor` stands as an earlier run left it, under a hosted query
+/// that does not parse.
+///
+/// The JsonQueryErrors board keeps the last good result in view and dims it until the
+/// query parses. The blank query's run ends in the whole text, so the first query that is
+/// typed over a file holds that.
+///
+/// A query that parses holds nothing, also where its run was refused. Nor does a query over
+/// a file that no run has ended on, since the text under it is no result.
+pub fn holds_result(
+    tables: &SlotMap<TableId, TableState>,
+    buffers: &BufferRegistry,
+    editor: EditorId,
+) -> bool {
+    table::hosted_head(tables, buffers, editor).is_some_and(|id| {
+        let table = &tables[id];
+        table.parse_refusal().is_some() && table.query_facts().is_some()
+    })
 }
 
 /// The line and the column of byte `offset` in `text`, each counted from one and the

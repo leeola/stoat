@@ -576,7 +576,8 @@ pub struct FrameCtx<'a> {
     /// resolved from `ui.inactive_dim` (default 0.25, clamped to `0.0..=1.0`)
     /// and the `:pane-fade` session override by [`Stoat::inactive_dim`].
     /// `0.0` disables dimming. Applied by [`crate::render::pane::render_pane`]
-    /// to unfocused panes only.
+    /// to unfocused panes, and to the text that a hosted query holds, per
+    /// [`text_fade`].
     pub inactive_dim: f32,
     /// Fraction every pane's colors blend toward the theme background while a
     /// modal dims the window behind its box, resolved by [`Stoat::modal_dim`].
@@ -685,6 +686,20 @@ impl FrameCtx<'_> {
 pub(crate) fn pane_fade(is_focused: bool, inactive_dim: f32, modal_dim: f32) -> f32 {
     let unfocused = if is_focused { 0.0 } else { inactive_dim };
     unfocused.max(modal_dim)
+}
+
+/// The fraction the colors of a pane's text blend toward the theme background, in a pane
+/// that fades by `fade`.
+///
+/// A text is `held` where a hosted query that does not parse keeps the last good result in
+/// it, as [`holds_result`](stoat_state::table::message::holds_result) answers. It fades by
+/// no less than `inactive_dim`, so it reads as an unfocused pane does under a head that
+/// keeps the pane's own fade. Any other text takes the pane's.
+pub(crate) fn text_fade(held: bool, fade: f32, inactive_dim: f32) -> f32 {
+    match held {
+        true => fade.max(inactive_dim),
+        false => fade,
+    }
 }
 
 /// A screen buffer whose every cell holds `blank` or a held capture, blanked
@@ -4130,7 +4145,7 @@ mod themed_blank_tests {
 
 #[cfg(test)]
 mod modal_dim_tests {
-    use super::pane_fade;
+    use super::{pane_fade, text_fade};
 
     /// An unfocused pane takes the deeper of the two fades, and a focused pane
     /// takes the modal fade alone.
@@ -4144,6 +4159,18 @@ mod modal_dim_tests {
                 pane_fade(true, 0.8, 0.0),
             ],
             [0.65, 0.8, 0.65, 0.0]
+        );
+    }
+
+    #[test]
+    fn a_held_text_fades_as_far_as_an_unfocused_pane() {
+        assert_eq!(
+            [
+                text_fade(true, 0.0, 0.5),
+                text_fade(true, 0.65, 0.5),
+                text_fade(false, 0.0, 0.5),
+            ],
+            [0.5, 0.65, 0.0]
         );
     }
 }

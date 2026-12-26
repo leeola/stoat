@@ -4,28 +4,36 @@
 
 use crate::{
     render_data_text::{
-        DIAGNOSTIC_ERROR, ERROR_GROUND, FIX_BOX, FIX_LABEL, HeadBar, MANY_INKS, RAW_CORNER,
-        SURFACE, UNNAMED, WHOLE_END, advance, bars_in, box_bars, edge_to_edge, ends_row,
-        focused_area, focused_editor, head_bars, history_in_cells, host_query, hosted_in_cells,
-        hosted_in_pixels, hosted_in_pixels_of, in_pixels, inks, pane_rows, placed, row_words,
+        DIAGNOSTIC_ERROR, ERROR_GROUND, FIX_BOX, FIX_LABEL, HeadBar, MANY_INKS, MULTI, PAID, PUNCT,
+        RAW_CORNER, SURFACE, UNNAMED, WHOLE_END, advance, bars_in, box_bars, edge_to_edge,
+        ends_row, first_page, focused_area, focused_editor, focused_pool, head_bars,
+        history_in_cells, host_query, hosted_in_cells, hosted_in_pixels, hosted_in_pixels_of,
+        in_pixels, inks, pane_px, pane_rows, placed, row_words, unbatched,
     },
     render_table::themed,
 };
 use ratatui::{
-    buffer::Cell,
+    buffer::{Buffer, Cell},
     style::{Color, Modifier},
 };
 use stoat::{
-    EventLoop,
+    EventLoop, action_handlers, apc_emit,
     app::DEFAULT_KEYMAP,
     render::TypeScale,
     table::{self, TABLE_RUN_DEBOUNCE},
-    test_fixture::{render_job_list::M1, table::ORDERS_JSON},
+    test_fixture::{
+        drain_apc,
+        render_job_list::M1,
+        table::{ITEMS_JSON, ORDERS_JSON},
+    },
     test_harness::TestHarness,
     theme::{FULL_CELL_SCALE, PanelRole, TypeRole},
     theme_colors::dim_rgb,
 };
-use stoatty_protocol::command::Command;
+use stoat_action::OpenFileFinder;
+use stoat_config::Settings;
+use stoatty_protocol::command::{BarCommand, Command, TextRunCommand};
+use tokio::sync::mpsc;
 
 /// ermine_night's `ui.text.dim`, the JsonQueryErrors board's `#a3a9b5`, which the words
 /// of the block draw in, and its `ui.text`.
@@ -46,6 +54,41 @@ const ASSIGNS_WORDS: [(&str, [u8; 3]); 2] = [
     ),
 ];
 const ASSIGNS_FIX: &str = "Space T a use ==";
+
+/// The red edge of the chip row under a query of one line, 2 px wide and as tall as the row,
+/// as [`bars_in`] reads it.
+const EDGE: HeadBar = (27, 26, 0, 4, DIAGNOSTIC_ERROR, 0, 0);
+
+/// What the first eight rows of a pane's text under its head show.
+#[derive(Debug, PartialEq)]
+struct ShownText {
+    /// Each cell, as its symbol, its foreground, and its background.
+    cells: Vec<(String, Color, Color)>,
+    /// Each bar and text run, with the px from the head's foot to its top in place of the row
+    /// it stands on.
+    scene: Vec<(i32, Command)>,
+}
+
+impl ShownText {
+    /// The text as a pane that fades by half shows it.
+    fn faded(self) -> ShownText {
+        let blend = |color| match color {
+            Color::Rgb(r, g, b) => rgb(faded([r, g, b])),
+            color => color,
+        };
+        let cells = self.cells.into_iter();
+        let scene = self.scene.into_iter();
+
+        ShownText {
+            cells: cells
+                .map(|(symbol, fg, bg)| (symbol, blend(fg), blend(bg)))
+                .collect(),
+            scene: scene
+                .map(|(top, command)| (top, faded_command(command)))
+                .collect(),
+        }
+    }
+}
 
 /// A query that does not parse reads why in a 32 px block under its chip row, as the
 /// JsonQueryErrors board draws it. The line stands 6 px into the block and 40 px into the
@@ -78,7 +121,8 @@ fn a_parse_refusal_reads_in_a_32_px_block_under_the_chip_row() {
 }
 
 /// A terminal that draws no pixel rows writes the block on a row of its own under the chip
-/// row, four cells in, on the pane's own surface. The text follows it.
+/// row, four cells in, on the pane's own surface. The text follows it. The red edge of the
+/// chip row takes the row's first cell.
 #[test]
 fn a_cell_terminal_writes_the_parse_refusal_under_the_chip_row() {
     let h = hosted_in_cells(80, "filter (");
@@ -90,16 +134,18 @@ fn a_cell_terminal_writes_the_parse_refusal_under_the_chip_row() {
             pane_rows(&h, 4),
             (editor.head_px, editor.head_rows),
             cell_grounds(&h, 2),
+            inks(&h, "\u{258f}filter")[0],
         ),
         (
             vec![
                 ends_row(width, "E 1  filter (", RAW_CORNER),
-                ends_row(width, " filter  ( \u{d7}", WHOLE_END),
+                ends_row(width, "\u{258f}filter  ( \u{d7}", WHOLE_END),
                 "    \u{25cf} parse 1:9 \u{b7} expected an expression".to_string(),
                 "  1\u{25be}  [   array \u{b7} 3 objects".to_string(),
             ],
             (0, 3),
             vec![(SURFACE, usize::from(width))],
+            ('\u{258f}', rgb(DIAGNOSTIC_ERROR)),
         ),
     );
 }
@@ -271,7 +317,6 @@ fn a_refusal_at_another_place_repaints_the_block() {
     h.type_keys("i");
     h.type_text("x");
     h.type_keys("Escape");
-    let frame = |h: &mut TestHarness| (h.stoat.render(), h.stoat.surface.apc_scene.all_bytes());
     frame(&mut h);
     let steady = frame(&mut h);
     h.run_held_blocking();
@@ -467,6 +512,190 @@ fn the_marks_follow_their_token_until_the_next_run() {
     );
 }
 
+/// While a query does not parse, the text under its head keeps the rows of the last run that
+/// ended, and dims as far as an unfocused pane does. The head stands at full strength over
+/// it, and its chip row takes a red edge 2 px wide.
+#[test]
+fn a_query_that_does_not_parse_dims_the_result_it_keeps() {
+    let (mut h, dimmed) = kept(hosted_in_pixels(PAID));
+    let (_, opening, ink) = row_words(&h, 60).swap_remove(0);
+
+    assert_eq!(
+        (shown_text(&mut h), edges(&h, 0), (opening.as_str(), ink)),
+        (dimmed, vec![EDGE], ASSIGNS_WORDS[0]),
+    );
+}
+
+/// A cell terminal dims the cells of a kept result. The blank query keeps the whole text, so
+/// the first query over a file dims that. The table of a kept `flatten` dims as a text does,
+/// with the fills of its cursor.
+#[test]
+fn every_kind_of_result_dims_while_it_is_kept() {
+    let table = |stoatty| {
+        let mut h = in_pixels(120, "orders.json", ITEMS_JSON.as_bytes());
+        host_query(&mut h, "flatten items");
+        h.type_keys("Tab");
+        h.stoat.stoatty = stoatty;
+        h
+    };
+
+    let hosts = [
+        hosted_in_cells(100, PAID),
+        hosted_in_pixels(""),
+        table(true),
+        table(false),
+    ];
+    for h in hosts {
+        let (mut h, dimmed) = kept(h);
+        assert_eq!(shown_text(&mut h), dimmed);
+    }
+}
+
+#[test]
+fn a_query_that_parses_again_lifts_the_dim() {
+    let mut h = hosted_in_pixels(PAID);
+    let accepted = frame(&mut h);
+    refuse(&mut h);
+    host_query(&mut h, PAID);
+    h.type_keys("Tab");
+
+    assert_eq!(frame(&mut h), accepted);
+}
+
+/// A query that parses holds nothing, also where its run is refused. Nor does a query over a
+/// file that no run has ended on, one in a pane with no room for the head that says why, or
+/// any under a fade of 0.
+#[test]
+fn a_text_that_no_query_holds_keeps_its_colors() {
+    let refused = |fade, rows| {
+        let mut h = hosted_in_pixels(PAID);
+        h.stoat.settings.ui_inactive_dim = Some(fade);
+        refuse(&mut h);
+        h.resize(120, rows);
+        h.snapshot();
+        h
+    };
+    let unread = {
+        let mut h = in_pixels(120, "orders.json", ORDERS_JSON.as_bytes());
+        h.hold_blocking();
+        host_query(&mut h, ASSIGNS);
+        h.run_held_blocking();
+        h.settle();
+        h.snapshot();
+        h
+    };
+    let shown = [
+        hosted_in_pixels(PAID),
+        hosted_in_pixels(MULTI),
+        unread,
+        refused(0.5, 7),
+        refused(0.0, 24),
+    ];
+
+    let blocks = shown.each_ref().map(|h| focused_editor(h).head_px == 90);
+    assert_eq!(
+        (shown.map(|h| brace(&h)), blocks),
+        ([PUNCT; 5], [false, false, true, false, true]),
+    );
+}
+
+/// The fades of a kept text and of its pane do not add up. The text is no dimmer in a pane
+/// without the focus, nor under a modal that fades the pane by less, but for the rounding of
+/// a channel.
+#[test]
+fn a_kept_text_fades_once_with_its_pane() {
+    let (mut h, _) = kept(hosted_in_pixels(PAID));
+    h.stoat.settings.ui_modal_dim = Some(0.25);
+    h.stoat.settings.ui_modal_scrim = Some(0.0);
+    let focused = brace(&h);
+    action_handlers::dispatch(&mut h.stoat, &OpenFileFinder);
+    h.snapshot();
+    let covered = brace(&h);
+    h.type_keys("Escape");
+    h.type_action("SplitDown()");
+    h.snapshot();
+    let apart = match (covered, focused) {
+        (Color::Rgb(r, g, b), Color::Rgb(x, y, z)) => {
+            r.abs_diff(x).max(g.abs_diff(y)).max(b.abs_diff(z))
+        },
+        _ => u8::MAX,
+    };
+
+    assert_eq!((brace(&h), apart <= 1), (focused, true));
+}
+
+/// A pooled page is as dim as the text it stands for, so a glide over a kept result never
+/// flashes it bright. A pane with no room for the head shows both at full strength.
+#[test]
+fn a_pooled_page_dims_as_the_text_it_stands_for() {
+    let page = |mut h: TestHarness, rows| {
+        h.resize(120, rows);
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        h.stoat.set_apc_tx(tx);
+        apc_emit::emit_smooth_scroll(&mut h.stoat);
+        h.settle();
+        unbatched(first_page(drain_apc(&mut rx), focused_pool(&h)))
+    };
+    let accepted = |rows| page(hosted_in_pixels(PAID), rows);
+    let refused = |rows| page(kept(hosted_in_pixels(PAID)).0, rows);
+
+    let dimmed: Vec<_> = accepted(24).into_iter().map(faded_command).collect();
+    assert_eq!(refused(24), dimmed);
+    assert_eq!(refused(6), accepted(6));
+}
+
+/// The edge fades with its pane, and a pixel head draws none in a color with no RGB value. A
+/// query that parses has no edge, also where its run is refused.
+#[test]
+fn the_red_edge_fades_with_its_pane() {
+    let unfocused = {
+        let (h, above) = unfocused_in_pixels();
+        edges(&h, above)
+    };
+    let bare = {
+        let theme = "theme bare inherits ermine_night { ui.diagnostic.error.fg = \"reset\"; }";
+        let h = in_pixels(120, "orders.json", ORDERS_JSON.as_bytes());
+        let mut h = themed(h, &format!("{DEFAULT_KEYMAP}\n{theme}"), "bare");
+        host_query(&mut h, ASSIGNS);
+        edges(&h, 0)
+    };
+    let (top, height, x, width, color, radius, corners) = EDGE;
+
+    assert_eq!(
+        [unfocused, bare, edges(&hosted_in_pixels(MULTI), 0)],
+        [
+            vec![(top, height, x, width, faded(color), radius, corners)],
+            vec![],
+            vec![],
+        ],
+    );
+}
+
+/// The fade of a pane and that of the text it keeps move apart. Each repaints a pane that
+/// holds still, so the frame shows what a fresh paint of the pane would.
+///
+/// A modal fades the head and leaves a text that is dimmer already as it is.
+#[test]
+fn a_kept_text_repaints_as_either_fade_moves() {
+    let (mut h, _) = kept(hosted_in_pixels(PAID));
+    h.stoat.settings.ui_modal_dim = Some(0.25);
+    h.stoat.settings.ui_modal_scrim = Some(0.0);
+    action_handlers::dispatch(&mut h.stoat, &OpenFileFinder);
+    h.snapshot();
+    let mut after = |change: fn(&mut Settings)| {
+        frame(&mut h);
+        let steady = frame(&mut h);
+        change(&mut h.stoat.settings);
+        let landed = frame(&mut h);
+        h.stoat.surface.pane_cache.clear();
+        (landed != steady, landed == frame(&mut h))
+    };
+
+    let text = after(|settings| settings.ui_inactive_dim = Some(0.75));
+    let head = after(|settings| settings.ui_modal_dim = Some(0.5));
+    assert_eq!([text, head], [(true, true); 2]);
+}
+
 /// The words of a block from 40 px into the head at the Ui size, then the label of its chip
 /// `fix`, as [`row_words`] reads them on the block's line, and the box of the chip as
 /// [`bars_in`] reads it, where the block's line stands 60 px down.
@@ -500,6 +729,88 @@ fn unfocused_in_pixels() -> (TestHarness, i32) {
 /// `color` as a pane that fades by half draws it.
 fn faded(color: [u8; 3]) -> [u8; 3] {
     dim_rgb(color, SURFACE, 0.5)
+}
+
+/// `h` with [`ASSIGNS`] in place of the query whose result it shows, and what that result
+/// shows once it fades by half, which is the fade of an unfocused pane there.
+fn kept(mut h: TestHarness) -> (TestHarness, ShownText) {
+    h.stoat.settings.ui_inactive_dim = Some(0.5);
+    h.snapshot();
+    let dimmed = shown_text(&mut h).faded();
+    refuse(&mut h);
+    (h, dimmed)
+}
+
+/// Hosts [`ASSIGNS`] over `h`'s text and gives the keys back to the text.
+fn refuse(h: &mut TestHarness) {
+    host_query(h, ASSIGNS);
+    h.type_keys("Tab");
+    h.snapshot();
+}
+
+/// The cells and the scene of `h`'s next frame.
+fn frame(h: &mut TestHarness) -> (Buffer, Vec<u8>) {
+    (h.stoat.render(), h.stoat.surface.apc_scene.all_bytes())
+}
+
+/// The text under the head of `h`'s focused pane.
+fn shown_text(h: &mut TestHarness) -> ShownText {
+    let buf = h.stoat.render();
+    let (editor, area) = (focused_editor(h), focused_area(h));
+    let rows = area.top() + editor.head_rows..area.bottom();
+    let cells = rows
+        .take(8)
+        .flat_map(|y| (area.left()..area.right()).map(move |x| (x, y)))
+        .map(|at| (buf[at].symbol().to_string(), buf[at].fg, buf[at].bg));
+
+    let foot = i32::from(editor.head_px);
+    let end = (foot + 8 * 18).min(i32::from(area.height) * 18);
+    let scene = placed(h).into_iter().filter_map(|(nudge, command)| {
+        let (row, command) = match command {
+            Command::Bar(bar) => (bar.y, Command::Bar(BarCommand { y: 0, ..bar })),
+            Command::TextRun(run) => (run.row, Command::TextRun(TextRunCommand { row: 0, ..run })),
+            _ => return None,
+        };
+        let top = pane_px(area, row, nudge);
+        (foot..end).contains(&top).then_some((top - foot, command))
+    });
+
+    ShownText {
+        cells: cells.collect(),
+        scene: scene.collect(),
+    }
+}
+
+/// `command` with each color of a bar or a text run as a pane that fades by half draws it.
+fn faded_command(command: Command) -> Command {
+    match command {
+        Command::Bar(bar) => Command::Bar(BarCommand {
+            color: faded(bar.color),
+            hatch: bar.hatch.map(faded),
+            ..bar
+        }),
+        Command::TextRun(run) => Command::TextRun(TextRunCommand {
+            color: faded(run.color),
+            bg: run.bg.map(faded),
+            ..run
+        }),
+        command => command,
+    }
+}
+
+/// The color of the brace that opens the first record in `h`'s frame.
+fn brace(h: &TestHarness) -> Color {
+    inks(h, "{\"order")[0].1
+}
+
+/// The bars 2 px wide at the left side of a head under its query of one line, as [`bars_in`]
+/// reads them, in the pane that starts `above` px over `h`'s focused one.
+fn edges(h: &TestHarness, above: i32) -> Vec<HeadBar> {
+    bars_in(h, 26 - above..90 - above)
+        .into_iter()
+        .filter(|bar| bar.2 == 0 && bar.3 == M1.cols(2))
+        .map(|bar| (bar.0 + above, bar.1, bar.2, bar.3, bar.4, bar.5, bar.6))
+        .collect()
 }
 
 /// The sixteenths from the pane's left to char `chars` of a hosted query's line, whose text

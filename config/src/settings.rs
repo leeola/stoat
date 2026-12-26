@@ -201,9 +201,11 @@ pub struct Settings {
     /// open. The `:tabs` command flips it at runtime.
     pub ui_tab_bar: Option<TabBarMode>,
     /// Fraction an unfocused pane's colors blend toward the theme background,
-    /// so an inactive split reads as dimmed. `None` falls back to 0.25; `0`
-    /// disables dimming. Set `ui.inactive_dim = 0.4;` in stcfg. The raw value
-    /// is stored here and clamped to 0.0..=1.0 at the consumer.
+    /// so an inactive split reads as dimmed. The text under a hosted query that
+    /// does not parse fades as far, since it shows the result of an earlier run.
+    /// `None` falls back to 0.25; `0` disables dimming. Set
+    /// `ui.inactive_dim = 0.4;` in stcfg. The raw value is stored here and
+    /// clamped to 0.0..=1.0 at the consumer.
     pub ui_inactive_dim: Option<f64>,
     /// Whether the unfocused-pane fade paints only while the terminal window
     /// has OS focus. `None` falls back to on. Set

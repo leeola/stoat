@@ -53,7 +53,7 @@
 //! [`PaneCacheEntry::generation`](stoat_state::pane_cache::PaneCacheEntry::generation).
 
 use crate::render::{
-    FrameCtx, commit_message, data_strip,
+    self, FrameCtx, commit_message, data_strip,
     diff_changes::{merge_note, stack_composited},
     pixel_rows::RowMetrics,
     query_head,
@@ -76,7 +76,7 @@ use stoat_state::{
     line_marks,
     pane::{Pane, Placement, View},
     structured,
-    table::{self, TableId, TableState},
+    table::{self, TableId, TableState, message},
     term_session::{TermId, TermSession},
 };
 
@@ -162,6 +162,11 @@ pub(crate) fn pane_cache_key(
         let writable = query_head::writable(table, buffers);
         query_head::head_key(table, writable, editors, frame)
     });
+    let dims = {
+        let held = message::holds_result(tables, buffers, editor_id);
+        let fade = frame.pane_dim(is_focused);
+        [fade, render::text_fade(held, fade, frame.inactive_dim)]
+    };
     let editor = editors.get_mut(editor_id)?;
     if editor.conflict_view.is_some()
         || editor.held_screen_row.is_some()
@@ -207,7 +212,7 @@ pub(crate) fn pane_cache_key(
         area: pane.area,
         pane_index: pane.index as usize,
         paint_generation,
-        dim_bits: frame.pane_dim(is_focused).to_bits(),
+        dim_bits: dims.map(f32::to_bits),
         line_numbers: frame.line_numbers,
         diagnostics_version: diagnostics_version(buffers, buffer, frame),
         diff_version,
@@ -312,7 +317,7 @@ fn terminal_cache_key(
         area: pane.area,
         pane_index: pane.index as usize,
         paint_generation,
-        dim_bits: frame.pane_dim(is_focused).to_bits(),
+        dim_bits: [frame.pane_dim(is_focused).to_bits(); 2],
         line_numbers: LineNumbers::Off,
         diagnostics_version: 0,
         diff_version: 0,
@@ -462,7 +467,7 @@ fn stack_cache_key(
         area: pane.area,
         pane_index: pane.index as usize,
         paint_generation,
-        dim_bits: frame.pane_dim(is_focused).to_bits(),
+        dim_bits: [frame.pane_dim(is_focused).to_bits(); 2],
         line_numbers: frame.line_numbers,
         diagnostics_version: diagnostics_version(buffers, buffer, frame),
         diff_version: diff_version(buffers, buffer)?,

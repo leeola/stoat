@@ -237,7 +237,8 @@ struct Piece {
 ///
 /// A query that does not parse reads why under the chip row in place of that note, in
 /// the block of [`TableState::head_message`]. The block stands on the pane's own
-/// surface, in pixels as tall as its board sets it and in cells a row a line.
+/// surface, in pixels as tall as its board sets it and in cells a row a line. The chip
+/// row over it takes an edge in `ui.diagnostic.error`'s foreground down its left side.
 ///
 /// A refusal that [`boxed_note`] words has no such row, and the answer
 /// holds its boxed note. The refusal keeps the row where the box would leave
@@ -263,6 +264,7 @@ pub(crate) fn paint(
 ) -> Option<((u16, u16), HeadRows, Option<TextNote>)> {
     let metrics = table_view::pixel_metrics(frame, scene);
     let message = table.head_message();
+    let unparsed = table.parse_refusal().is_some();
     let mut ghosts = ghost_lines(table, ctx.buffers);
     while let [_, .., last] = ghosts.as_slice()
         && reserve(last.number, false, message.as_ref(), metrics).1 >= content.height
@@ -341,6 +343,15 @@ pub(crate) fn paint(
         );
         table.strip_hits = hits;
         table.pixel_box = None;
+        if unparsed {
+            // The chips start a cell in, so the row's first cell is blank.
+            let ink = Style {
+                fg: frame.theme.get(scope::UI_DIAGNOSTIC_ERROR).fg,
+                ..Style::default()
+            };
+            let row = chips.left()..chips.right();
+            paint::write_cells("\u{258f}", row, chips.y, ink, buf);
+        }
         if let Some(message) = &message {
             let below = Rect {
                 y: chips.bottom(),
@@ -369,6 +380,9 @@ pub(crate) fn paint(
     }
     table.strip_hits =
         table_view::paint_hosted_px(&look, focused, table, edge, &ghosts, ctx, frame, buf, scene);
+    if unparsed {
+        paint_error_edge(&look, focused, frame, buf, scene);
+    }
     table.pixel_box = Some(look);
     Some((reserve, look.head_rows(), boxed))
 }
@@ -1101,12 +1115,49 @@ fn paint_head_end(
     start.map_or(right, |at| u32::from(at) * u32::from(m.cell[0]) / 16)
 }
 
+/// Draw the edge that marks the chip row of a query that does not parse, down the left
+/// side of the row that `look` lays out.
+///
+/// The JsonQueryErrors board words the edge and draws none, so it is as wide as the accent
+/// that a clause's line takes over the row. It fades toward the editor surface as the
+/// colors of a pane that is `focused` or not do, and an error color with no RGB value draws
+/// none.
+fn paint_error_edge(
+    look: &TableBox,
+    focused: bool,
+    frame: FrameCtx<'_>,
+    buf: &mut Buffer,
+    scene: &mut ApcScene,
+) {
+    let Some(rgb) = paint::style_rgb(frame.theme.get(scope::UI_DIAGNOSTIC_ERROR).fg) else {
+        return;
+    };
+    let (m, area) = (&look.metrics, look.area);
+    let edge = PixelBar {
+        x: i16::try_from(m.px_cols(look.inner()[0])).unwrap_or(i16::MAX),
+        y: look.strip_top(),
+        width: m.cols(table_view::CLAUSE_ACCENT_PX),
+        height: m.rows16(look.strip_px()),
+        color: fader(frame, focused)(rgb),
+        radius: 0,
+        corners: 0,
+    };
+
+    let mut placer = Placer::default();
+    pixel_rows::bar(&mut placer, m, area, &edge, buf, scene);
+    placer.end(scene);
+}
+
 /// A blend of a color toward the editor surface by the fade that `frame` gives
-/// a pane, `focused` or not, which leaves the color as it is when the theme's
-/// surface has no RGB value.
+/// a pane, `focused` or not, as [`fader_by`] blends one.
 pub(crate) fn fader(frame: FrameCtx<'_>, focused: bool) -> impl Fn([u8; 3]) -> [u8; 3] {
-    let surface = paint::style_rgb(frame.theme.get(scope::UI_BACKGROUND).bg);
-    let fade = frame.pane_dim(focused);
+    fader_by(frame.theme, frame.pane_dim(focused))
+}
+
+/// A blend of a color toward the editor surface by `fade`, which leaves the color
+/// as it is when the theme's surface has no RGB value.
+pub(crate) fn fader_by(theme: &Theme, fade: f32) -> impl Fn([u8; 3]) -> [u8; 3] {
+    let surface = paint::style_rgb(theme.get(scope::UI_BACKGROUND).bg);
     move |rgb| surface.map_or(rgb, |surface| paint::dim_rgb(rgb, surface, fade))
 }
 

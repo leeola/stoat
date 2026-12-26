@@ -227,7 +227,7 @@ const LABEL_PAD_PX: u16 = 5;
 
 /// The board px width of the accent at the left edge of a pixel query's row
 /// that a chip's clause takes, by [`clause_rows`].
-const CLAUSE_ACCENT_PX: u16 = 2;
+pub(crate) const CLAUSE_ACCENT_PX: u16 = 2;
 
 /// The cells between the end of a cell gutter's line number and its line's
 /// text, the git glyph's cell and the gap's, which a cell head's Ghost Line

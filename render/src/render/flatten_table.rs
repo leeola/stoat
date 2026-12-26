@@ -93,12 +93,17 @@ const FOOTER_CELLS: u16 = 2;
 /// An open cell editor of `editors` draws over its cell in place of the cell's
 /// text, as it draws in a table view.
 ///
+/// The colors of a table in pixels fade toward the editor surface by `fade`, which is deeper
+/// than its pane's while the query does not parse. A table in cells leaves the fade to the
+/// caller, who blends the cells it wrote.
+///
 /// The paint writes the rows and the whole columns that show back as
 /// [`TableState::viewport`], and scrolls both to keep the cursor's cell in view.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn paint(
     table: &mut TableState,
     focused: bool,
+    fade: f32,
     editable: bool,
     under: Rect,
     editors: &mut SlotMap<EditorId, EditorState>,
@@ -107,7 +112,9 @@ pub(crate) fn paint(
     scene: &mut ApcScene,
 ) {
     match table.pixel_box {
-        Some(look) => paint_px(table, focused, editable, &look, editors, frame, buf, scene),
+        Some(look) => paint_px(
+            table, focused, fade, editable, &look, editors, frame, buf, scene,
+        ),
         None => paint_cells(table, focused, editable, under, editors, frame, buf),
     }
 }
@@ -167,12 +174,12 @@ struct Text<'a> {
 /// Draw `table` at the board's px under the head that `look` laid out, inside the
 /// sides of its box.
 ///
-/// Each color fades toward the editor surface as the colors of a pane that is
-/// `focused` or not do.
+/// Each color fades toward the editor surface by `fade`.
 #[allow(clippy::too_many_arguments)]
 fn paint_px(
     table: &mut TableState,
     focused: bool,
+    fade: f32,
     editable: bool,
     look: &TableBox,
     editors: &SlotMap<EditorId, EditorState>,
@@ -208,7 +215,7 @@ fn paint_px(
     let footer_px = footer_top + m.px(LINE_PX) + m.px(FOOTER_PAD_PX);
     let footer = fit(table, editable, room, m.px(ROW_PX), footer_px);
 
-    let faded = query_head::fader(frame, focused);
+    let faded = query_head::fader_by(theme, fade);
     let fallback = paint::style_rgb(Some(render::themed_fg(theme))).unwrap_or([0xff; 3]);
     let styled = |scope| {
         let style = text_style(theme, scope);

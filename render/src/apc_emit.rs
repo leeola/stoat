@@ -50,6 +50,7 @@ use stoat_state::{
     pane::{FocusTarget, PaneId, Placement, View},
     pool_state::{HeldStackPage, PaintedSelection, PoolOwner, TerminalPage},
     review_session::DiffDocument,
+    table::message,
     term_session::{TermId, TermSession},
     window::MAIN_WINDOW,
     workspace::Workspace,
@@ -937,6 +938,7 @@ pub fn emit_smooth_scroll(stoat: &mut Stoat) {
     let pixel_rows = crate::render::pixel_rows::row_metrics_of(theme, &stoat.surface.apc_scene);
     for (_, editor_id, region) in &panes {
         let region = *region;
+        let held = message::holds_result(&ws.tables, &ws.buffers, *editor_id);
         let Some(editor) = ws.editors.get_mut(*editor_id) else {
             continue;
         };
@@ -948,10 +950,15 @@ pub fn emit_smooth_scroll(stoat: &mut Stoat) {
             .find(|(_, pane)| pane.index == region.pool)
             .is_some_and(|(_, pane)| pane.blames(editor))
             .then_some(ws.blame.epoch);
-        // A pooled page carries the same fade as its pane's live grid, so a
-        // wheel glide over it never flashes bright content.
-        let dim =
-            crate::render::pane_fade(focused_editor == Some(*editor_id), inactive_dim, modal_dim);
+        // A pooled page carries the same fade as the text of its pane's live
+        // grid, so a wheel glide over it never flashes bright content. The
+        // frame's paint left the rows of a query's head on the editor where it
+        // drew one, and only the text under a head is held.
+        let dim = {
+            let is_focused = focused_editor == Some(*editor_id);
+            let fade = crate::render::pane_fade(is_focused, inactive_dim, modal_dim);
+            crate::render::text_fade(held && editor.query_head.is_some(), fade, inactive_dim)
+        };
         // The walkthrough spotlight rides the pages of the editor the live grid
         // paints it on, so a glide composites the lit annotation and the dim.
         let page_spotlight = spotlight

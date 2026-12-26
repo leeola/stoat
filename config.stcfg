@@ -738,7 +738,8 @@ on init {
     ui.tab_bar = always;
 
     # How far an unfocused pane's colors blend toward the theme background,
-    # from 0 (no fade) to 1.
+    # from 0 (no fade) to 1. The text under a hosted query that does not
+    # parse fades as far, since it shows the result of an earlier run.
     ui.inactive_dim = 0.14;
 
     # How far every pane's colors blend toward the theme background while a

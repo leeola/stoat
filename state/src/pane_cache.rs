@@ -62,15 +62,18 @@ pub struct PaneCacheKey {
     /// passes through a display layer.
     pub paint_generation: u64,
     /// The dim the pane's cells and minimap palette are blended by, per
-    /// render's `FrameCtx::pane_dim`, as bits so the key stays
-    /// comparable.
+    /// render's `FrameCtx::pane_dim`, and the dim of its text, per render's
+    /// `text_fade`, as bits so the key stays comparable.
+    ///
+    /// A hosted query that does not parse dims the text under its head alone, so
+    /// a fade of the pane can come and go under a text that stays as dim.
     ///
     /// Read straight off the settings rather than through the config install,
     /// so a value written into the field directly moves no generation. The same
     /// goes for the line numbering below. Anything the frame reads off settings
     /// without a version of its own belongs here rather than trusting the
     /// generation to have seen it.
-    pub dim_bits: u32,
+    pub dim_bits: [u32; 2],
     pub line_numbers: LineNumbers,
     /// The diagnostics the gutter and the underlines are drawn from.
     pub diagnostics_version: u64,
@@ -465,7 +468,7 @@ mod tests {
             area: Rect::new(0, 0, 40, 10),
             pane_index: 0,
             paint_generation: 0,
-            dim_bits: 0,
+            dim_bits: [0, 0],
             line_numbers: LineNumbers::Off,
             diagnostics_version: 0,
             diff_version: 0,
@@ -554,7 +557,7 @@ mod tests {
             (
                 "dim_bits",
                 PaneCacheKey {
-                    dim_bits: 1,
+                    dim_bits: [0, 1],
                     ..base
                 },
             ),
