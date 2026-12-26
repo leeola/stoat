@@ -1192,7 +1192,8 @@ pub(super) fn pick_value_entry(stoat: &mut Stoat, entry: ValueEntry) -> UpdateEf
 /// over the written text.
 ///
 /// A query whose last run previews neither, and a `set` over a read-only file,
-/// each set a status that says so, and keep the keys in the query.
+/// each set a status that says so, and keep the keys in the query. So does an `into`
+/// whose target needs a mode, in the words of its refusal.
 ///
 /// Over a file edited since the preview of a `set`, the apply waits for the run
 /// the edit started and writes that run's writes when they select the same records
@@ -1208,6 +1209,7 @@ pub(super) fn pick_value_entry(stoat: &mut Stoat, entry: ValueEntry) -> UpdateEf
 /// See also:
 /// - [`TableState::previewed_write`] and [`TableState::previewed_output`] for the previews an apply
 ///   takes.
+/// - [`TableState::output_refusal`] for the target of an `into` that needs a mode.
 /// - [`land_held_apply`] for where the wait ends.
 pub(super) fn apply_writes(stoat: &mut Stoat) -> UpdateEffect {
     let ws = stoat.active_workspace();
@@ -1220,6 +1222,11 @@ pub(super) fn apply_writes(stoat: &mut Stoat) -> UpdateEffect {
         export::apply(stoat);
         return UpdateEffect::Redraw;
     }
+    if let Some(refusal) = table.output_refusal(&ws.buffers) {
+        stoat.set_status(refusal.message.clone());
+        return UpdateEffect::Redraw;
+    }
+
     let write = table
         .previewed_write(&ws.buffers)
         .filter(|write| !write.writes.is_empty());

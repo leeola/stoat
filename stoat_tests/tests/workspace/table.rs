@@ -4655,12 +4655,15 @@ fn enter_refuses_a_read_only_buffer() {
     );
 }
 
-/// Enter writes nothing and says so over a query with no `set`, and over a
-/// query typed since its run, whose preview is another query's writes.
+/// Enter writes nothing and says so over a query with no `set`, over one whose
+/// `set` its run refused, and over a query typed since its run, whose preview is
+/// another query's writes.
 #[test]
 fn enter_without_a_current_preview_writes_nothing() {
-    let (mut h, editor, buffer) = reshaped(PAID);
-    let plain = after_keys(&mut h, editor, buffer, "Enter");
+    let [plain, refused] = [PAID, MULTI].map(|query| {
+        let (mut h, editor, buffer) = reshaped(query);
+        after_keys(&mut h, editor, buffer, "Enter")
+    });
     let (mut h, editor, buffer) = reshaped(SHIPPED);
     write_query(&h, editor, VOIDED);
     let retyped = after_keys(&mut h, editor, buffer, "Enter");
@@ -4673,7 +4676,10 @@ fn enter_without_a_current_preview_writes_nothing() {
             Some("nothing to apply"),
         )
     };
-    assert_eq!([plain, retyped], [nothing(PAID), nothing(VOIDED)]);
+    assert_eq!(
+        [plain, refused, retyped],
+        [PAID, MULTI, VOIDED].map(nothing)
+    );
 }
 
 /// Escape over a `set`'s preview takes the `set` out of the query and keeps
@@ -4852,6 +4858,195 @@ fn a_refused_write_keeps_the_into_and_its_preview() {
                 preview,
             ),
             paid_written(editor, PAID_TEXT),
+        ],
+    );
+}
+
+/// [`paid_into`] over a `file` that exists and holds an empty list, once the run has
+/// landed.
+fn over_a_target(file: &str) -> (TestHarness, EditorId, BufferId) {
+    let (mut h, editor, buffer) = reshaped_at_root(PAID_FIELDS);
+    h.write_file(file, "[]\n");
+    run_query(&mut h, editor, &paid_into(file));
+    (h, editor, buffer)
+}
+
+/// [`paid_into`] with the mode that writes over the target.
+fn paid_over(file: &str) -> String {
+    paid_into(file).replace("into ", "into mode:replace ")
+}
+
+/// An `into` a file that exists previews the text that a free target would get. Enter
+/// says that the target needs a mode and writes nothing, and it writes the file once the
+/// fix chord has given the `into` its mode.
+#[test]
+fn an_existing_target_keeps_its_preview_until_a_mode_is_given() {
+    let (mut h, editor, buffer) = over_a_target("paid.json");
+    let preview = focused_view(&h);
+    let shown = focused_text(&mut h);
+    let refusal = hosted_table(&h, editor).refusal();
+    assert_eq!(
+        (shown, refusal.map(|refusal| refusal.code)),
+        (
+            previewed(PAID_TEXT, DataFormat::Json, [0, 0]),
+            Some(Code::Arg)
+        ),
+    );
+
+    h.type_keys("Enter");
+    rerun(&mut h);
+    let refused = left_on_disk(&h, editor, buffer);
+    h.type_keys("space T a");
+    rerun(&mut h);
+    h.type_keys("Enter");
+    rerun(&mut h);
+
+    let exists = BIG_EXISTS.replace("big.csv", "paid.json");
+    assert_eq!(
+        [refused, left_on_disk(&h, editor, buffer)],
+        [
+            (
+                left_as(ORDERS_JSON, PAID_OUT, TableFocus::Query, Some(&exists)),
+                Some("[]\n".to_string()),
+                preview,
+            ),
+            paid_written(editor, PAID_TEXT),
+        ],
+    );
+}
+
+/// The fix chord gives an existing target its mode from the query, and from the text of
+/// the preview, which takes no fix of its own in any format.
+#[test]
+fn the_fix_chord_gives_an_existing_target_its_mode() {
+    let fixed = [("paid.json", ""), ("paid.json", "Tab"), ("paid.csv", "Tab")].map(
+        |(file, keys_before)| {
+            let (mut h, editor, buffer) = over_a_target(file);
+            h.type_keys(keys_before);
+            after_keys(&mut h, editor, buffer, "space T a")
+        },
+    );
+
+    let given = |file: &str, focus| left_as(ORDERS_JSON, &paid_over(file), focus, None);
+    assert_eq!(
+        fixed,
+        [
+            given("paid.json", TableFocus::Query),
+            given("paid.json", TableFocus::Grid),
+            given("paid.csv", TableFocus::Grid),
+        ],
+    );
+}
+
+/// The fix chord from the rows of a result, whose text takes no fix, writes the fix of the
+/// query that a later step made fail.
+#[test]
+fn the_fix_chord_from_a_result_fixes_its_query() {
+    let (mut h, editor, buffer) = reshaped(BY_TIER);
+    run_query(&mut h, editor, &format!("{BY_TIER}\nfilter orders = 2"));
+    h.type_keys("Tab");
+
+    let fixed = format!("{BY_TIER}\nfilter orders == 2");
+    assert_eq!(
+        after_keys(&mut h, editor, buffer, "space T a"),
+        left_as(ORDERS_JSON, &fixed, TableFocus::Grid, None),
+    );
+}
+
+/// Escape over the preview of a target that needs a mode drops the `into`, and the target
+/// keeps its text.
+#[test]
+fn escape_drops_an_into_whose_target_needs_a_mode() {
+    let (mut h, editor, buffer) = over_a_target("paid.json");
+    h.type_keys("Escape");
+    rerun(&mut h);
+
+    assert_eq!(
+        left_on_disk(&h, editor, buffer),
+        (
+            left_as(ORDERS_JSON, PAID_FIELDS, TableFocus::Query, None),
+            Some("[]\n".to_string()),
+            View::Editor(editor),
+        ),
+    );
+}
+
+/// Enter over a query that holds another text than the refused run read finds nothing to
+/// apply, also while the run of that text is out.
+#[test]
+fn enter_before_the_run_of_a_typed_mode_finds_nothing_to_apply() {
+    let given = paid_over("paid.json");
+    let (mut h, editor, buffer) = over_a_target("paid.json");
+    write_query(&h, editor, &given);
+    let typed = after_keys(&mut h, editor, buffer, "Enter");
+    hold_a_run(&mut h, editor, &given);
+    let out = after_keys(&mut h, editor, buffer, "Enter");
+
+    let nothing = left_as(
+        ORDERS_JSON,
+        &given,
+        TableFocus::Query,
+        Some("nothing to apply"),
+    );
+    assert_eq!([typed, out], [nothing.clone(), nothing]);
+}
+
+/// A text that the run reads as a stream previews over an existing target as well, once
+/// the whole document of the text is in.
+#[test]
+fn a_streamed_text_previews_over_an_existing_target() {
+    let (mut h, editor, buffer) = over_a_target("paid.json");
+    h.stoat.table_stream_bytes = 0;
+    replace_first(&h, buffer, "10243", "10999");
+    rerun(&mut h);
+
+    let table = hosted_table(&h, editor);
+    let refusal = table.refusal().map(|refusal| refusal.code);
+    assert_eq!(
+        (focused_text(&mut h).0, refusal),
+        (PAID_TEXT.replace("10243", "10999"), Some(Code::Arg)),
+    );
+}
+
+/// The fix chord leaves a refused query alone while its file shows as Text, where the pane
+/// does not draw the query.
+#[test]
+fn the_fix_chord_spares_a_query_out_of_sight() {
+    let (mut h, editor, buffer) = reshaped(MULTI);
+    h.type_keys("Tab space T t");
+
+    assert_eq!(
+        after_keys(&mut h, editor, buffer, "space T a"),
+        left_as(
+            ORDERS_JSON,
+            MULTI,
+            TableFocus::Grid,
+            Some("no data view for this file"),
+        ),
+    );
+}
+
+/// The fix chord in a pane with no room to draw the query writes the query's fix while the
+/// query holds the keys. Once the text holds them, the chord leaves the query alone.
+#[test]
+fn the_fix_chord_in_a_short_pane_goes_where_the_keys_are() {
+    let fixed = ["", "Tab"].map(|keys_before| {
+        let (mut h, editor, buffer) = reshaped(MULTI);
+        h.resize(200, 4);
+        h.type_keys(keys_before);
+        after_keys(&mut h, editor, buffer, "space T a")
+    });
+
+    assert_eq!(
+        fixed,
+        [
+            left_as(ORDERS_JSON, SHIPPED, TableFocus::Query, None),
+            left_as(
+                ORDERS_JSON,
+                MULTI,
+                TableFocus::Grid,
+                Some("no fix on this line"),
+            ),
         ],
     );
 }

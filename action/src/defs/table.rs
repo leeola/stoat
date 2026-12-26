@@ -663,8 +663,9 @@ define_action!(
      file's text into the file as one undo step, take the `set` out of the \
      query, and give the keys back to the text. Over the preview of an `into` \
      a file, write that file and take the `into` out of the query. A query \
-     whose last run previews no edits, a read-only file, and a file whose \
-     selected records changed since the preview take no write.",
+     whose last run previews no edits, an `into` that needs a mode for a file \
+     that exists, a read-only file, and a file whose selected records changed \
+     since the preview take no write.",
     ActionPriority::Rare
 );
 

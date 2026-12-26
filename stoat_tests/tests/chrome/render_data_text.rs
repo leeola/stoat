@@ -285,6 +285,23 @@ const GROUPED_NOTE: [(&str, [u8; 3]); 6] = [
 /// `#a3a9b5`. The box fills in [`QUERY_SURFACE`].
 const BOX_INK: [u8; 3] = [0xa3, 0xa9, 0xb5];
 
+/// The runs of the box that says what [`PAID_OUT`] needs over a target that exists,
+/// in the JsonQueryInto board's words and its colors under ermine_night.
+const MODE_NOTE: [(&str, [u8; 3]); 9] = [
+    ("paid.json exists \u{2192} ", BOX_INK),
+    ("needs a mode", DIAGNOSTIC_ERROR),
+    (": ", BOX_INK),
+    ("into mode", MANY_INKS[0]),
+    (":", BOX_INK),
+    ("replace ", KIT_KEYWORD),
+    ("or ", BOX_INK),
+    ("append", KIT_KEYWORD),
+    (
+        ". Format follows the extension (.json, .ndjson, .csv).",
+        BOX_INK,
+    ),
+];
+
 /// The corner label of a query over a file.
 const RAW_CORNER: &str = "query \u{b7} Kit \u{b7} raw";
 
@@ -3851,6 +3868,123 @@ fn an_unfocused_refusal_box_wraps_and_fades_with_its_pane() {
             ],
         ),
     );
+}
+
+/// Hosts `query` over `h`'s focused file, in a workspace rooted at the file's folder,
+/// where a `paid.json` exists.
+fn host_over_a_target(h: &mut TestHarness, query: &str) {
+    h.stoat.active_workspace_mut().git_root = "/test".into();
+    h.write_file("paid.json", "[]\n");
+    host_query(h, query);
+}
+
+/// [`host_over_a_target`] over [`ORDERS_JSON`] in a window 160 by `rows` cells, shown as
+/// [`shown`] shows a file.
+fn over_a_target_in_cells(rows: u16, query: &str) -> TestHarness {
+    let mut h = shown("orders.json", ORDERS_JSON);
+    h.resize(160, rows);
+    host_over_a_target(&mut h, query);
+    h
+}
+
+/// The rows under the text of a cell terminal's pane over the words of [`MODE_NOTE`], as
+/// [`under_text`] reads them.
+fn mode_box() -> Vec<String> {
+    let words: String = MODE_NOTE.iter().map(|(text, _)| *text).collect();
+    vec![String::new(), format!("  {words}")]
+}
+
+/// An `into` a file that exists keeps its preview, whose four lines stand under the head.
+/// The box that says what the target needs stands under them as the box of a refused edit
+/// does, and the head keeps no row for the refusal.
+#[test]
+fn an_existing_target_reads_its_need_of_a_mode_in_a_box() {
+    let mut h = in_pixels(200, "orders.json", ORDERS_JSON.as_bytes());
+    host_over_a_target(&mut h, PAID_OUT);
+    let area = focused_area(&h);
+    let right = i32::from(area.width) * 9 - 8;
+    let text = 94 + 4 * 18;
+
+    assert_eq!(
+        (
+            focused_editor(&h).head_px,
+            covers_in(&h, area, QUERY_SURFACE),
+            row_words(&h, text + 20),
+        ),
+        (
+            94,
+            vec![([0, 0], 6, [8, text + 12, right, text + 46])],
+            edge_to_edge(&h, 18, &MODE_NOTE),
+        ),
+    );
+}
+
+/// The box stands under the preview of an `into` after any step, also after one that
+/// shows its result or a table in place of the text on its own.
+#[test]
+fn the_box_of_a_needed_mode_follows_any_step() {
+    let boxed = ["group {status} (take 1)", "flatten items", "at items"].map(|step| {
+        let h = over_a_target_in_cells(24, &format!("{step}\ninto \"paid.json\""));
+        under_text(&h)
+    });
+
+    assert_eq!(boxed, [(); 3].map(|()| mode_box()));
+}
+
+/// The box holds still while the next run of the query is out, and so do the preview over
+/// it and the head. The first rows of that run take the refusal away, and the box stands
+/// until the run ends.
+#[test]
+fn the_box_of_a_needed_mode_stands_while_a_run_is_out() {
+    let mut h = over_a_target_in_cells(24, PAID_OUT);
+    let id = table::query_table_id(h.stoat.active_workspace()).expect("a hosted query");
+    let read = |h: &TestHarness| {
+        let table = &h.stoat.active_workspace().tables[id];
+        let rows = pane_rows(h, focused_area(h).height);
+        (table.result.running, table.refusal().is_some(), rows)
+    };
+    let (_, _, rows) = read(&h);
+    let boxed = under_text(&h);
+
+    h.hold_blocking();
+    host_query(&mut h, PAID_OUT);
+    let out = read(&h);
+    let table = &mut h.stoat.active_workspace_mut().tables[id];
+    table.result.diagnostics.clear();
+    h.snapshot();
+    let sending = read(&h);
+    h.run_held_blocking();
+    h.settle();
+    h.snapshot();
+
+    assert_eq!(boxed, mode_box());
+    assert_eq!(
+        [out, sending, read(&h)],
+        [
+            (true, true, rows.clone()),
+            (true, false, rows.clone()),
+            (false, true, rows),
+        ],
+    );
+}
+
+/// A pane with no room for the box under three rows of the preview reads the refusal on a
+/// row under the query's lines. The head takes four rows without that row, and the box two.
+#[test]
+fn a_pane_too_short_for_the_box_of_a_mode_keeps_the_refusal_row() {
+    let words: String = MODE_NOTE.iter().map(|(text, _)| *text).collect();
+    let read = [9, 10].map(|rows| {
+        let h = over_a_target_in_cells(rows, PAID_OUT);
+        let editor = focused_editor(&h);
+        let note = pane_rows(&h, 4).swap_remove(3);
+        (
+            focused_area(&h).height,
+            [editor.head_rows, editor.foot_rows],
+            note.ends_with(&words),
+        )
+    });
+
+    assert_eq!(read, [(8, [5, 0], true), (9, [4, 2], false)]);
 }
 
 /// A blank query that gives the keys back to the text draws no head, and the

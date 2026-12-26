@@ -1,10 +1,12 @@
-//! A boxed note under the text that a query is hosted over, which says why a
-//! step of the query does not run and what to do about it.
+//! A boxed note under the text that a query is hosted over, or under the preview
+//! that shows in its place, which says why a step of the query does not run and
+//! what to do about it.
 //!
-//! The JsonQueryGroup board draws the box under the last line of the text, on
-//! a ground of its own, and colors the names of the query's steps as their
-//! chips do. The words wrap at the box's width. A terminal that lays out no
-//! pixel rows draws the same words in a box of cells.
+//! The JsonQueryGroup and the JsonQueryInto boards draw the box under the last
+//! line of the text, on a ground of its own, and color the words of the query in
+//! it as the query does or as the chips of its steps do. The words wrap at the
+//! box's width. A terminal that lays out no pixel rows draws the same words in a
+//! box of cells.
 
 use crate::render::{
     self, FrameCtx, TypeScale, paint,

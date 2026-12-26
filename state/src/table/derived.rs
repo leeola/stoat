@@ -125,9 +125,8 @@ struct EndedRun {
 }
 
 impl EndedRun {
-    /// The run of `table` that has ended without a fault, or `None` when it is
-    /// the one whose result or output the table shows, and while no such run has
-    /// ended.
+    /// The run of `table` that has ended with rows, or `None` when it is the one
+    /// whose result or output the table shows, and while no such run has ended.
     fn of(table: &TableState) -> Option<EndedRun> {
         let shown = table.derived.as_ref().map(|result| result.ran);
         let ran = table
@@ -224,10 +223,11 @@ impl Paging {
 /// or an output changed.
 ///
 /// A query that ends in an `into` a file shows its output once its run ends
-/// without a fault. One whose own steps regroup the records shows its result, and
-/// any other the file's text. The pane keeps what it shows while a later run is
-/// out, and after one that is refused. After a jump into the file it shows the
-/// file's text, until the query takes the keys or changes.
+/// without a fault, also while the file exists and the `into` has no mode to write
+/// over it. One whose own steps regroup the records shows its result, and any other
+/// the file's text. The pane keeps what it shows while a later run is out, and after
+/// one that is refused. After a jump into the file it shows the file's text, until
+/// the query takes the keys or changes.
 ///
 /// The text of a result or an output belongs to its query, so an edit typed into
 /// it is taken back here.
@@ -361,9 +361,9 @@ pub fn result_of(ws: &Workspace, editor: EditorId) -> Option<(TableId, EditorId)
 /// Whether the query of table `id`, hosted over `source`, shows a result or an
 /// output in place of the text.
 ///
-/// The facts are those of the last run that ended without a fault, so they hold
-/// while a run is out or refused, and a clear of the query takes them away. A
-/// text whose buffer was closed is none to show.
+/// The facts are those of the last run that ended with rows, so they hold while a
+/// run is out or refused, and a clear of the query takes them away. A text whose
+/// buffer was closed is none to show.
 fn replaces_text(
     ws: &Workspace,
     open: &BTreeMap<String, DataOpen>,

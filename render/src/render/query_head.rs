@@ -166,7 +166,26 @@ const NO_ORIGIN: &str = ", which leaves rows with no single origin";
 /// row that stands for many.
 const DRILL_IN: &str = " Drill in first (\u{21b5}), then edit the records.";
 
-/// The board px between the edges of a [`provenance_note`]'s box and its words,
+/// The runs of a [`mode_note`] after the path of the target, each in its scope's
+/// foreground, which is Kit's own for the words of the fix.
+const NEEDS_MODE: [(&str, &str); 11] = [
+    (" exists \u{2192} ", scope::UI_DATA_BOX),
+    ("needs a mode", scope::UI_DIAGNOSTIC_ERROR),
+    (": ", scope::UI_DATA_BOX),
+    ("into", "syntax.property.kit"),
+    (" ", scope::UI_DATA_BOX),
+    ("mode", "syntax.property.kit"),
+    (":", scope::UI_DATA_BOX),
+    ("replace", "syntax.keyword.kit"),
+    (" or ", scope::UI_DATA_BOX),
+    ("append", "syntax.keyword.kit"),
+    (
+        ". Format follows the extension (.json, .ndjson, .csv).",
+        scope::UI_DATA_BOX,
+    ),
+];
+
+/// The board px between the edges of a [`boxed_note`]'s box and its words,
 /// across and down.
 const NOTE_PAD_PX: [u16; 2] = [10, 8];
 
@@ -212,7 +231,7 @@ struct Piece {
 /// by [`preview_runs`]. In pixels the note stands on a 28 px row inside the
 /// query box, which grows to hold it, and in cells on a row of its own.
 ///
-/// A refusal that [`provenance_note`] words has no such row, and the answer
+/// A refusal that [`boxed_note`] words has no such row, and the answer
 /// holds its boxed note. The refusal keeps the row where the box would leave
 /// the pane under [`TEXT_ROWS_MIN`] rows of text, and where a hosted `flatten`
 /// draws its rows in place of the text.
@@ -240,7 +259,7 @@ pub(crate) fn paint(
     };
     let pieces = end_pieces(table, writable(table, ctx.buffers));
     let metrics = table_view::pixel_metrics(frame, scene);
-    let boxed = provenance_note(table).filter(|note| {
+    let boxed = boxed_note(table).filter(|note| {
         let head = reserve(lines, false, metrics).1;
         let (note_area, _) = editor::split_minimap_strip(content, frame.minimap_enabled);
         let foot = note.rows(note_area, metrics, frame.theme);
@@ -368,12 +387,12 @@ fn ghost_line(table: &TableState, buffers: &BufferRegistry) -> Option<GhostLine>
 /// pane's cache key holds beside its own editor's parts.
 ///
 /// The head reads the table's focus, name, chips, pending write, corner label,
-/// diagnostics, refusal, and the facts of its last run, with whether that
-/// run's records share lines and whether the file is [`writable`]. It reads
-/// the query editor's text, highlights, scroll, and selections, and whether
-/// the terminal draws the query's cursor. None of those moves the pane's own
-/// editor, so a caret move in the query or a run that lands would otherwise
-/// replay a stale head.
+/// diagnostics, refusal, the target that its `into` cannot write, and the facts of
+/// its last run, with whether that run's records share lines and whether the file
+/// is [`writable`]. It reads the query editor's text, highlights, scroll, and
+/// selections, and whether the terminal draws the query's cursor. None of those
+/// moves the pane's own editor, so a caret move in the query or a run that lands
+/// would otherwise replay a stale head.
 ///
 /// The corner label of a drilled table stands for the drill's keyword too, which
 /// words the way back to the result.
@@ -401,6 +420,7 @@ pub(crate) fn head_key(
         .refusal()
         .map(|refusal| (refusal.code, refusal.message.as_str()))
         .hash(&mut hasher);
+    table.unwritable_output().hash(&mut hasher);
     (frame.terminal_cursor_editor == Some(table.query_editor)).hash(&mut hasher);
     for chip in &table.chips {
         (chip.kind, &chip.label).hash(&mut hasher);
@@ -618,6 +638,13 @@ fn derived_words(shown: usize, facts: DerivedFacts) -> String {
     format!(" {noun}{plural}{from}")
 }
 
+/// The note that the pane draws in a box under the text in place of the row that
+/// says why `table`'s last run was refused, or `None` for a refusal that only the
+/// row reads and for a run that was not refused.
+fn boxed_note(table: &TableState) -> Option<TextNote> {
+    provenance_note(table).or_else(|| mode_note(table))
+}
+
 /// The note that says, in a box under the text, why a mutation of `table`'s
 /// query cannot write, or `None` while the last run was not refused for a step
 /// that leaves its rows with no single origin.
@@ -627,7 +654,7 @@ fn derived_words(shown: usize, facts: DerivedFacts) -> String {
 ///
 /// See also:
 /// - [`provenance_runs`] for the words.
-pub(crate) fn provenance_note(table: &TableState) -> Option<TextNote> {
+fn provenance_note(table: &TableState) -> Option<TextNote> {
     let refusal = table
         .refusal()
         .filter(|refusal| refusal.code == Code::Provenance)?;
@@ -675,6 +702,25 @@ fn provenance_runs(message: &str) -> Option<Vec<Run>> {
         (regrouping.to_string().into(), scope::UI_TABLE_CHIP_STEP),
         (format!("{reason}{way_out}").into(), scope::UI_DATA_BOX),
     ])
+}
+
+/// The note that says, in a box under the preview of an `into` a file, that the
+/// target exists and that the `into` needs a mode to write it, or `None` while no
+/// target needs one.
+///
+/// The words and their colors are the JsonQueryInto board's. The note stands while the
+/// next run of the query is out, as the preview over it does.
+fn mode_note(table: &TableState) -> Option<TextNote> {
+    let target = table.unwritable_output()?.to_string();
+    let words = NEEDS_MODE
+        .iter()
+        .map(|&(text, scope)| (Cow::Borrowed(text), scope));
+    Some(TextNote {
+        runs: iter::once((target.into(), scope::UI_DATA_BOX))
+            .chain(words)
+            .collect(),
+        pad: NOTE_PAD_PX,
+    })
 }
 
 /// The runs of the row that says why `table`'s last run was refused, or `None`

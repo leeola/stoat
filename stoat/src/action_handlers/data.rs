@@ -143,8 +143,9 @@ impl SortWhat {
 ///
 /// The line's key fixes the hosted query instead when the refusal of the
 /// query's last run carries a fix edit, while the query holds the keys, which
-/// stay there, or when the cursor's line has no fix. It writes that edit as one
-/// edit of the query, which the next run reads, and sets no status.
+/// stay there, or when the text has none to write, on a line with no problem, in a
+/// read-only buffer, or in the preview of a file. It writes that edit as one edit
+/// of the query, which the next run reads, and sets no status.
 pub(super) fn fix(stoat: &mut Stoat, all: bool) -> UpdateEffect {
     let query_fix = query_fix(stoat).filter(|_| !all);
     if let Some((edit, true)) = query_fix {
@@ -157,7 +158,9 @@ pub(super) fn fix(stoat: &mut Stoat, all: bool) -> UpdateEffect {
             apply(stoat, buffer, &edits);
             format!("fixed {}", edits.len())
         },
-        (Err(NO_LINE_FIX), Some((edit, _))) => return apply_query_fix(stoat, edit),
+        (Err(NO_LINE_FIX | READ_ONLY | NO_DATA_VIEW), Some((edit, _))) => {
+            return apply_query_fix(stoat, edit);
+        },
         (Err(refusal), _) => refusal.to_string(),
     };
     stoat.set_status(status);
@@ -169,7 +172,8 @@ pub(super) fn fix(stoat: &mut Stoat, all: bool) -> UpdateEffect {
 ///
 /// Answers `None` for a focus that hosts no query, for a query whose last run
 /// was not refused or whose refusal carries no edit, and for a query typed
-/// since that run.
+/// since that run. It is `None` too for a query that neither holds the keys nor
+/// shows over the text, as over a file laid out as Text.
 fn query_fix(stoat: &Stoat) -> Option<(TextEdit, bool)> {
     let ws = stoat.active_workspace();
     let FocusTarget::SplitPane = ws.focus else {
@@ -187,7 +191,9 @@ fn query_fix(stoat: &Stoat) -> Option<(TextEdit, bool)> {
         .version();
 
     let edit = table.query_fix(version)?;
-    Some((edit, table.focus == TableFocus::Query))
+    let holds_keys = table.focus == TableFocus::Query;
+    let shows = ws.editors.get(editor)?.query_head.is_some();
+    (holds_keys || shows).then_some((edit, holds_keys))
 }
 
 /// Write `fix`, an edit [`query_fix`] answers, into the focused pane's hosted

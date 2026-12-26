@@ -987,7 +987,8 @@ pub struct TableResult {
     /// preview, by the text. It lacks a text whose parts the reader of the file's
     /// format cannot tell.
     pub(crate) parts: HashMap<Arc<str>, PreviewText>,
-    /// Why the last run could not read its document or run its query.
+    /// Why the last run could not read its document or run its query, or why its `into`
+    /// cannot write the target it previews.
     pub diagnostics: Vec<Diagnostic>,
     /// The problems the last run found that leave its rows standing, such as a
     /// `W-descent-scan`, which mark the query beside its result.
@@ -1686,8 +1687,8 @@ pub struct TableState {
     /// after its count.
     ///
     /// A run that is reading keeps the time of the run before. So does a run
-    /// that is refused, since the count beside the time stays the earlier
-    /// run's.
+    /// that is refused before its end, since the count beside the time stays the
+    /// earlier run's.
     pub took: Option<Duration>,
     /// The query buffer version of the last run that ended and what it kept
     /// of the file's records, which [`Self::query_facts()`] answers unless a
@@ -1697,6 +1698,12 @@ pub struct TableState {
     /// leaves `None`. Without the run's version, nothing tells whether a clear
     /// came after it.
     query_facts: Option<(u64, QueryFacts)>,
+    /// The path of the target that the last run's `into` previews and cannot write, as
+    /// the query writes it, or `None` for a run with no such target.
+    ///
+    /// It stands until another run ends, as [`Self::query_facts`] does, so what a pane
+    /// says of the target holds still while a run is out.
+    unwritable: Option<Arc<str>>,
     /// Whether the records the last run kept, or the values an `at` took from
     /// them, share a line of the file, so the text the query is hosted over
     /// shows whole, as the head's chip row says.
@@ -1906,6 +1913,7 @@ impl TableState {
             created: None,
             took: None,
             query_facts: None,
+            unwritable: None,
             flat: false,
             flattened: false,
             derived: None,
@@ -2518,6 +2526,19 @@ impl TableState {
         self.settled_summary()?.output.as_deref()
     }
 
+    /// The path of the file that the query's `into` previews and cannot write, as the
+    /// query writes it, or `None` for a query with no such target.
+    ///
+    /// The preview shows what a mode would put there. A run that is reading keeps the
+    /// answer of the run before, as [`Self::query_facts()`] keeps its facts.
+    ///
+    /// See also:
+    /// - [`Self::output_refusal()`] for why the file cannot be written.
+    /// - [`Self::pending_output()`] for a file that the `into` can write.
+    pub fn unwritable_output(&self) -> Option<&str> {
+        self.unwritable.as_deref()
+    }
+
     /// Whether the last run left an `into` write to apply, of a table or a file.
     pub fn sink_pending(&self) -> bool {
         self.pending_into().is_some() || self.pending_output().is_some()
@@ -2572,10 +2593,26 @@ impl TableState {
     /// See also:
     /// - [`Self::previewed_write`] for the writes that a `set` previews.
     pub fn previewed_output(&self, buffers: &BufferRegistry) -> Option<&FileOutput> {
+        self.pending_output().filter(|_| self.read_last(buffers))
+    }
+
+    /// Why the `into` that ends the query cannot write the file it previews, while the
+    /// last run read the query and the table's source as they stand.
+    ///
+    /// See also:
+    /// - [`Self::previewed_output`] for a file that the `into` can write.
+    pub fn output_refusal(&self, buffers: &BufferRegistry) -> Option<&Diagnostic> {
+        self.unwritable.as_ref()?;
+        self.refusal()
+            .filter(|_| !self.result.running && self.read_last(buffers))
+    }
+
+    /// Whether the last run that started read the table's source and the query as they
+    /// stand.
+    fn read_last(&self, buffers: &BufferRegistry) -> bool {
         let source = self.source.buffer().and_then(|id| buffers.get(id));
         let query = buffers.get(self.query_buffer);
-        let versions = versions_of(source.as_ref(), query.as_ref());
-        self.pending_output().filter(|_| self.ran == Some(versions))
+        self.ran == Some(versions_of(source.as_ref(), query.as_ref()))
     }
 
     /// The writes that a waiting apply puts into the file's text, once the run
@@ -2670,6 +2707,7 @@ impl TableState {
 
         self.result.diagnostics = diagnostics;
         self.result.running = false;
+        self.unwritable = None;
     }
 
     /// What the last run that ended kept of the file's records, which the head
@@ -2678,7 +2716,8 @@ impl TableState {
     ///
     /// A run that is reading keeps the facts of the run before, though it
     /// empties [`Self::result`] as its first rows arrive, so a count drawn from
-    /// them holds still while a run is out. So does a run that is refused.
+    /// them holds still while a run is out. So does a run that is refused before its
+    /// end.
     ///
     /// A clear of a hosted query leaves the text whole, so this answers `None`
     /// while the last run that ended read the query before the clear. The
@@ -2694,13 +2733,22 @@ impl TableState {
     /// Whether the last run that started has ended with rows, so that
     /// [`Self::result`] holds all of them.
     ///
-    /// A run that is refused never does. One that streamed its rows does once the
-    /// table adopts the whole document of the text.
+    /// One that streamed its rows does once the table adopts the whole document of the
+    /// text.
     fn run_ended(&self) -> bool {
-        !self.result.running
-            && self.result.summary.is_some()
-            && self.result.diagnostics.is_empty()
-            && self.streamed.is_none()
+        self.rows_ended() && self.streamed.is_none()
+    }
+
+    /// Whether the last run that started has sent all its rows, which can still be
+    /// nodes of the stream that [`Self::streamed`] holds the text of.
+    ///
+    /// A run that is refused never does, but for one whose `into` cannot write the
+    /// target it previews.
+    fn rows_ended(&self) -> bool {
+        let result = &self.result;
+        !result.running
+            && result.summary.is_some()
+            && (result.diagnostics.is_empty() || self.unwritable.is_some())
     }
 
     /// The clause that the selected row of the open Value Menu writes into the
@@ -3487,14 +3535,13 @@ impl TableState {
         }
     }
 
-    /// Set [`Self::took`] from the run's start to `now` once the run has ended
-    /// in a `Done`, which leaves a summary and no diagnostics.
+    /// Set [`Self::took`] from the run's start to `now` once the run has sent all
+    /// its rows.
     ///
     /// A refused run leaves the summary of the run before and its
     /// diagnostics, so its time is not taken.
     fn settle_time(&mut self, now: Instant) {
-        let result = &self.result;
-        if result.running || result.summary.is_none() || !result.diagnostics.is_empty() {
+        if !self.rows_ended() {
             return;
         }
         if let Some(started) = self.started.take() {
@@ -3577,21 +3624,16 @@ impl TableState {
                 let columns = result.counted.clone();
                 self.set_columns(columns);
             },
-            TableMsg::Event(Event::Done(summary)) => {
-                self.clear_once();
-                self.result.summary = Some(summary);
-                self.result.running = false;
-                if self.streamed.is_none() {
-                    self.count_facts();
-                }
-                if self.open_row.is_some_and(|row| !self.expands(row)) {
-                    self.open_row = None;
-                    self.details.clear();
-                    if matches!(self.spot, GridSpot::Detail(_)) {
-                        self.spot = GridSpot::Cell;
-                    }
-                }
+            TableMsg::Unwritable(summary, refusal) => {
+                let target = summary
+                    .output
+                    .as_ref()
+                    .map(|output| Arc::clone(&output.path));
+                self.finish(summary);
+                self.refuse(query, refusal);
+                self.unwritable = target;
             },
+            TableMsg::Event(Event::Done(summary)) => self.finish(summary),
             TableMsg::Event(Event::Progress(_)) => {},
             TableMsg::Event(Event::Warning(warning)) => {
                 self.clear_marks();
@@ -3600,6 +3642,25 @@ impl TableState {
                 self.publish_current(query, &warnings);
             },
             TableMsg::Event(Event::Error(error)) => self.refuse(query, error),
+        }
+    }
+
+    /// Take in `summary`, the end of a run that has sent all its rows.
+    fn finish(&mut self, summary: Summary) {
+        self.clear_once();
+        self.result.summary = Some(summary);
+        self.result.running = false;
+        self.unwritable = None;
+        if self.streamed.is_none() {
+            self.count_facts();
+        }
+
+        if self.open_row.is_some_and(|row| !self.expands(row)) {
+            self.open_row = None;
+            self.details.clear();
+            if matches!(self.spot, GridSpot::Detail(_)) {
+                self.spot = GridSpot::Cell;
+            }
         }
     }
 
@@ -3644,7 +3705,7 @@ impl TableState {
     /// `shared` is what the store holds of the source at the first of `versions`,
     /// the versions of the source and the query that the table stands over.
     ///
-    /// It is `None` until the run has ended in a `Done` and the store's parse has
+    /// It is `None` until the run has sent all its rows and the store's parse has
     /// landed. It is `None` too for a run of other versions, whose rows the next
     /// run replaces, and after a refused run, which keeps the summary of the run
     /// before.
@@ -3653,9 +3714,7 @@ impl TableState {
         shared: SharedDoc,
         versions: (u64, u64),
     ) -> Option<Result<Arc<Doc>, String>> {
-        let result = &self.result;
-        let ended = !result.running && result.summary.is_some() && result.diagnostics.is_empty();
-        if self.streamed.is_none() || !ended || self.ran != Some(versions) {
+        if self.streamed.is_none() || !self.rows_ended() || self.ran != Some(versions) {
             return None;
         }
 
@@ -3942,7 +4001,7 @@ impl TableState {
         if self.result.running || self.ran.map(|(source, _)| source) != Some(version) {
             return false;
         }
-        if self.streamed.is_some() && self.result.diagnostics.is_empty() {
+        if self.streamed.is_some() && self.rows_ended() {
             return false;
         }
         self.seek = None;
@@ -4342,6 +4401,9 @@ enum TableMsg {
     /// sent before the run's end. A `set` with no such text sends no such
     /// message.
     Parts(HashMap<Arc<str>, PreviewText>),
+    /// The run ended, and its `into` cannot write the target it previews, for the
+    /// reason the diagnostic gives.
+    Unwritable(Summary, Diagnostic),
     Event(Event),
 }
 
@@ -4392,9 +4454,9 @@ impl Job {
     /// A source that cannot be read refuses the run. A database with no
     /// relation runs only a query that names its own source.
     ///
-    /// A run whose `into` creates a file that exists ends in the refusal that
-    /// asks for a mode, sent in place of its [`Event::Done`], so it leaves
-    /// nothing to write.
+    /// A run whose `into` creates a file that exists ends in a [`TableMsg::Unwritable`]
+    /// in place of its [`Event::Done`], with the refusal that asks for a mode, so it
+    /// leaves nothing to write.
     ///
     /// A run that streams its file reads the document of the file once it has
     /// ended, unless the structured store brings it. A query that needs the
@@ -4529,6 +4591,7 @@ impl Job {
         let mut done = false;
         let options = RunOptions { matches, clock };
         for event in run::run(&plan, options) {
+            let mut refusal = None;
             match &event {
                 Event::Rows(rows) => kept |= !rows.is_empty(),
                 // The table reads no progress. A run that keeps no row for long
@@ -4550,14 +4613,10 @@ impl Job {
                         }
                     }
 
-                    let refusal = summary.output.as_ref().and_then(|output| {
+                    refusal = summary.output.as_ref().and_then(|output| {
                         let target = export::target(&catalog.sources.root, &output.path);
                         output.needs_mode(catalog.sources.fs.exists(&target))
                     });
-                    if let Some(refusal) = refusal {
-                        sink.send(TableMsg::Event(Event::Error(refusal)));
-                        return;
-                    }
 
                     if let Some(write) = &summary.write
                         && let Some(own) = &catalog.own
@@ -4584,7 +4643,12 @@ impl Job {
                 },
                 Event::Pushed(_) | Event::Warning(_) | Event::Error(_) => {},
             }
-            if !sink.send(TableMsg::Event(event)) {
+
+            let message = match (event, refusal) {
+                (Event::Done(summary), Some(refusal)) => TableMsg::Unwritable(summary, refusal),
+                (event, _) => TableMsg::Event(event),
+            };
+            if !sink.send(message) {
                 return;
             }
         }
@@ -7181,6 +7245,18 @@ mod tests {
         job
     }
 
+    /// `job` in a workspace whose root holds the file `big.csv`.
+    fn beside_big_csv(job: Job) -> Job {
+        let fs = FakeFs::new();
+        fs.insert_file("/w/big.csv", "");
+        let sources = Sources {
+            root: PathBuf::from("/w"),
+            fs: Arc::new(fs),
+            ..sources()
+        };
+        Job { sources, ..job }
+    }
+
     /// Sources at no root, with no open buffer and no database, over an empty
     /// file system.
     fn sources() -> Sources {
@@ -7242,6 +7318,9 @@ mod tests {
                     let mut texts: Vec<&str> = parts.keys().map(|text| &**text).collect();
                     texts.sort_unstable();
                     format!("parts {}", texts.join("; "))
+                },
+                TableMsg::Unwritable(summary, refusal) => {
+                    format!("unwritable {} {}", summary.rows, refusal.code.as_str())
                 },
                 TableMsg::Event(Event::Pushed(pushed)) => format!("pushed {}", pushed.steps),
                 TableMsg::Event(Event::Rows(rows)) => format!("rows {}", rows.len()),
@@ -9199,21 +9278,12 @@ mod tests {
         );
     }
 
-    /// A run whose `into` creates a file that exists ends in the refusal of that
-    /// create and no `Done`, behind the rows or the header it sends.
+    /// A run whose `into` creates a file that exists ends in its summary with the
+    /// refusal of that create and in no `Done`, behind the rows or the header it
+    /// sends. One that streams its text reads the whole document after its end.
     #[test]
     fn a_create_over_an_existing_file_ends_its_run_refused() {
-        let ends = |job: Job| {
-            let fs = FakeFs::new();
-            fs.insert_file("/w/big.csv", "");
-            let sources = Sources {
-                root: PathBuf::from("/w"),
-                fs: Arc::new(fs),
-                ..sources()
-            };
-
-            sent(Job { sources, ..job }, false).split_off(2)
-        };
+        let ends = |job: Job| sent(beside_big_csv(job), false).split_off(2);
         let over = |query| ends(job(SALES, SourceFormat::Csv, query));
 
         assert_eq!(
@@ -9225,12 +9295,88 @@ mod tests {
                 over("into \"new.csv\""),
             ],
             [
-                vec!["rows 2", "error E-arg"],
-                vec!["header order_id qty", "error E-arg"],
-                vec!["rows 2", "error E-arg"],
+                vec!["rows 2", "unwritable 2 E-arg"],
+                vec!["header order_id qty", "unwritable 0 E-arg"],
+                vec!["rows 2", "unwritable 2 E-arg", "loaded 2"],
                 vec!["rows 2", "done 2"],
                 vec!["rows 2", "done 2"],
             ],
+        );
+    }
+
+    /// A target that an `into` cannot write stands until another run ends, also while
+    /// that run is out. The run that finds it has all its rows and no write to apply.
+    #[test]
+    fn an_unwritable_target_stands_until_another_run_ends() {
+        let unwritable = || {
+            let refusal = Diagnostic::new(Code::Arg, Span::new(0, 0), "out.csv exists");
+            match done_writing(file_output(IntoMode::Create)) {
+                TableMsg::Event(Event::Done(summary)) => TableMsg::Unwritable(summary, refusal),
+                other => other,
+            }
+        };
+        let rows = || TableMsg::Event(Event::Rows(csv_rows(SALES)));
+        let after = |messages: Vec<TableMsg>| {
+            let (mut table, tx) = fed();
+            feed(&mut table, &tx, [unwritable()]);
+            let (mut table, tx) = fed_over(table);
+            feed(&mut table, &tx, messages);
+            (
+                table.unwritable_output().map(str::to_string),
+                table.pending_output().is_some(),
+                table.run_ended(),
+            )
+        };
+        let refusal = Diagnostic::new(Code::Name, Span::new(0, 0), "no such field");
+
+        let target = || Some("out.csv".to_string());
+        assert_eq!(
+            [
+                after(Vec::new()),
+                after(vec![rows()]),
+                after(vec![rows(), unwritable()]),
+                after(vec![rows(), done_writing(file_output(IntoMode::Create))]),
+                after(vec![rows(), TableMsg::Event(Event::Error(refusal))]),
+            ],
+            [
+                (target(), false, false),
+                (target(), false, false),
+                (target(), false, true),
+                (None, true, true),
+                (None, false, false),
+            ],
+        );
+    }
+
+    /// A streamed run whose `into` cannot write its target settles as any other does.
+    /// Its time stands from its end. A seek and the facts wait for the whole document,
+    /// which the job reads where the store does not.
+    #[test]
+    fn a_streamed_run_over_an_existing_target_adopts_its_document() {
+        let job = streamed_job(SALES, SourceFormat::Csv, "into \"big.csv\"");
+        let mut messages = received(beside_big_csv(job), false);
+        let loaded = messages.pop().expect("the document");
+        let (mut table, tx) = fed();
+        let (start, ms) = (Instant::now(), Duration::from_millis);
+        table.started = Some(start);
+        table.seek = SALES.find("10242");
+        let written = |table: &TableState| table.query_facts().and_then(|facts| facts.into);
+
+        feed(&mut table, &tx, messages);
+        table.settle_time(start + ms(3));
+        let stored = table.stored_doc(SharedDoc::Parsed(csv(SALES)), (7, 0));
+        let streamed = (table.land_seek(7), written(&table), stored.is_some());
+        feed(&mut table, &tx, [loaded]);
+
+        assert_eq!(
+            (
+                table.took,
+                streamed,
+                table.land_seek(7),
+                table.cursor,
+                written(&table),
+            ),
+            (Some(ms(3)), (false, None, true), true, (1, 0), Some(2)),
         );
     }
 
