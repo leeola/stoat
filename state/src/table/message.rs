@@ -2,10 +2,11 @@
 //! run, in a block under its chip row.
 //!
 //! A query that does not parse gives no rows, so the text under the head stays as
-//! the run before shaped it, and nothing in it tells the reader what is wrong. The
-//! JsonQueryErrors board words the reason between the chip row and the text. The
-//! words and the scopes they draw in come from here, so that one painter draws the
-//! block of any reason.
+//! the run before shaped it, and nothing in it tells the reader what is wrong. An
+//! apply over a file that changed under its preview writes nothing, and the text
+//! does not show that either. The JsonQueryErrors board words the reason between the
+//! chip row and the text. The words and the scopes they draw in come from here, so
+//! that one painter draws the block of any reason.
 
 use crate::{
     buffer_registry::BufferRegistry,
@@ -17,6 +18,18 @@ use crate::{
 use slotmap::SlotMap;
 use std::borrow::Cow;
 use stoat_kit::diag::{Code, Diagnostic};
+
+/// The runs of the line that gives the keys over a preview that its file outran, each in
+/// its scope's foreground. One key runs the query again, and the other drops the preview.
+///
+/// The chord spells out `RunQueryAgain`'s binding in the data chord, so a rebinding of it
+/// has to change it here too.
+const RERUN: [(&str, &str); 4] = [
+    ("Space T r", scope::UI_DATA_STRIP_KEY),
+    (" re-run the preview \u{b7} ", scope::UI_TEXT_DIM),
+    ("Esc", scope::UI_DATA_STRIP_KEY),
+    (" drop it", scope::UI_TEXT_DIM),
+];
 
 /// A run of text and the theme scope whose foreground it draws in.
 pub type Run = (Cow<'static, str>, Cow<'static, str>);
@@ -31,7 +44,7 @@ pub struct MessageLine {
     pub runs: Vec<Run>,
     /// The chord that repairs the query and what it does, such as
     /// `Space T a use ==`, which draws as a fix chip after the runs, or `None` for a
-    /// line that offers no key.
+    /// line that offers no key or gives its keys in the runs.
     pub chip: Option<String>,
 }
 
@@ -66,26 +79,25 @@ impl TableState {
     ///
     /// A query that does not parse reads where parsing stopped, by the line and the
     /// column of the text the run read, and why. A fix with an edit adds the chord
-    /// that applies it. The block stands for as long as [`Self::refusal`] answers the
-    /// run's refusal, so it holds still while the next run is out.
+    /// that applies it.
     ///
-    /// Any other refusal has a place of its own, in the head's query box or in a box
-    /// under the text.
+    /// A preview whose file changed before the apply reads the line that changed. A
+    /// second line gives the keys that run the query again and that drop the preview.
+    ///
+    /// The block stands for as long as [`Self::refusal`] answers the run's refusal, so
+    /// it holds still while the next run is out. Any other refusal has a place of its
+    /// own, in the head's query box or in a box under the text.
     pub fn head_message(&self) -> Option<HeadMessage> {
-        let refusal = self.parse_refusal()?;
-        let (line, column) = self.refused_at?;
-        let reason = format!(" {line}:{column} \u{b7} {}", refusal.message);
+        let refusal = self.refusal().filter(|refusal| in_block(refusal.code))?;
+        let (over, lines) = match refusal.code {
+            Code::Stale => (8, stale_lines(refusal)),
+            _ => (6, vec![parse_line(refusal, self.refused_at?)]),
+        };
 
         Some(HeadMessage {
-            pad: [6, 8],
+            pad: [over, 8],
             pitch: 18,
-            lines: vec![MessageLine {
-                runs: vec![
-                    ("\u{25cf} parse".into(), scope::UI_DIAGNOSTIC_ERROR.into()),
-                    (reason.into(), scope::UI_TEXT_DIM.into()),
-                ],
-                chip: fix_chip(refusal),
-            }],
+            lines,
         })
     }
 
@@ -119,6 +131,12 @@ pub fn holds_result(
     })
 }
 
+/// Whether a refusal with `code` reads in the block of [`TableState::head_message`], and so
+/// on no line of the head's query box.
+pub fn in_block(code: Code) -> bool {
+    matches!(code, Code::Syntax | Code::Stale)
+}
+
 /// The words of the chip that offers the fix of `refusal`, such as `Space T a use ==`, or
 /// `None` where the chord has no edit to apply.
 ///
@@ -127,6 +145,34 @@ pub fn holds_result(
 pub fn fix_chip(refusal: &Diagnostic) -> Option<String> {
     let fix = refusal.fix.as_ref().filter(|fix| fix.edit.is_some())?;
     Some(format!("{FIX_CHORD} {}", fix.label))
+}
+
+/// The line that says why a query does not parse, by the line and the column that
+/// parsing stopped at.
+fn parse_line(refusal: &Diagnostic, (line, column): (usize, usize)) -> MessageLine {
+    let reason = format!(" {line}:{column} \u{b7} {}", refusal.message);
+    MessageLine {
+        runs: vec![
+            ("\u{25cf} parse".into(), scope::UI_DIAGNOSTIC_ERROR.into()),
+            (reason.into(), scope::UI_TEXT_DIM.into()),
+        ],
+        chip: fix_chip(refusal),
+    }
+}
+
+/// The lines over a preview that its file outran, what changed and then [`RERUN`].
+fn stale_lines(refusal: &Diagnostic) -> Vec<MessageLine> {
+    let opening = format!("\u{25cf} {}", refusal.code.as_str());
+    let reason = format!(" {}", refusal.message);
+    let changed = vec![
+        (opening.into(), scope::UI_DIAGNOSTIC_ERROR.into()),
+        (reason.into(), scope::UI_TEXT_DIM.into()),
+    ];
+    let keys = RERUN.map(|(text, scope)| (text.into(), scope.into()));
+
+    [changed, keys.into()]
+        .map(|runs| MessageLine { runs, chip: None })
+        .into()
 }
 
 /// The line and the column of byte `offset` in `text`, each counted from one and the

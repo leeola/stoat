@@ -7878,19 +7878,22 @@ mod tests {
         assert_eq!([refused, typed_since, reading], [Some(edit), None, None]);
     }
 
+    /// The block of a head whose query, `filter a = 1` after a line of its own, was
+    /// refused with `refusal`.
+    fn block_of(refusal: Diagnostic) -> Option<HeadMessage> {
+        let (mut table, tx) = fed();
+        table.ran_query = "take 3\nfilter a = 1".to_string();
+        tx.send(TableMsg::Refused(vec![refusal]))
+            .expect("the table listens");
+        table.drain(None);
+        table.head_message()
+    }
+
     /// A query that does not parse reads why in the head's block, by the place in the
     /// text its run read. A fix adds its chord only where an edit makes it, and any
     /// other refusal has no block.
     #[test]
     fn a_parse_refusal_reads_its_place_and_its_fix() {
-        let read = |refusal: Diagnostic| {
-            let (mut table, tx) = fed();
-            table.ran_query = "take 3\nfilter a = 1".to_string();
-            tx.send(TableMsg::Refused(vec![refusal]))
-                .expect("the table listens");
-            table.drain(None);
-            table.head_message()
-        };
         let refusal = |code| Diagnostic::new(code, Span::new(16, 17), "compare with ==");
         let edit = TextEdit {
             range: 16..17,
@@ -7913,10 +7916,10 @@ mod tests {
 
         assert_eq!(
             [
-                read(refusal(Code::Syntax)),
-                read(refusal(Code::Syntax).with_fix("use ==", Some(edit.clone()))),
-                read(refusal(Code::Syntax).with_fix("quote the name", None)),
-                read(refusal(Code::Name).with_fix("use ==", Some(edit))),
+                block_of(refusal(Code::Syntax)),
+                block_of(refusal(Code::Syntax).with_fix("use ==", Some(edit.clone()))),
+                block_of(refusal(Code::Syntax).with_fix("quote the name", None)),
+                block_of(refusal(Code::Name).with_fix("use ==", Some(edit))),
             ],
             [
                 Some(block(None)),
@@ -7925,6 +7928,38 @@ mod tests {
                 None,
             ],
         );
+    }
+
+    /// A preview that its file outran reads what changed on one line of the head's
+    /// block, and on the next the keys that run it again and that drop it.
+    #[test]
+    fn a_stale_refusal_has_two_lines() {
+        let stale = Diagnostic::new(Code::Stale, Span::new(0, 4), "a.json changed");
+        let line = |runs: &[(&'static str, &'static str)]| MessageLine {
+            runs: runs
+                .iter()
+                .map(|&(text, scope)| (text.into(), scope.into()))
+                .collect(),
+            chip: None,
+        };
+        let block = HeadMessage {
+            pad: [8, 8],
+            pitch: 18,
+            lines: vec![
+                line(&[
+                    ("\u{25cf} E-stale", scope::UI_DIAGNOSTIC_ERROR),
+                    (" a.json changed", scope::UI_TEXT_DIM),
+                ]),
+                line(&[
+                    ("Space T r", scope::UI_DATA_STRIP_KEY),
+                    (" re-run the preview \u{b7} ", scope::UI_TEXT_DIM),
+                    ("Esc", scope::UI_DATA_STRIP_KEY),
+                    (" drop it", scope::UI_TEXT_DIM),
+                ]),
+            ],
+        };
+
+        assert_eq!((block.px(), block_of(stale)), (52, Some(block)));
     }
 
     /// The sink hint reads the apply key, what the write does, and its target,

@@ -112,7 +112,7 @@ const COLUMN: [u8; 3] = [0x5b, 0x61, 0x6d];
 const FORMAT_WORD: [u8; 3] = [0x8f, 0xd1, 0x8a];
 const LIT_WORD: [u8; 3] = [0xdf, 0xe2, 0xe8];
 const MUTED: [u8; 3] = [0x83, 0x8a, 0x98];
-const CHORD: [u8; 3] = [0x6c, 0xc7, 0xd6];
+pub(crate) const CHORD: [u8; 3] = [0x6c, 0xc7, 0xd6];
 const GAP_RULE: [u8; 3] = [0x3e, 0x43, 0x4e];
 
 /// ermine_night's `ui.data.strip.state`, the StructViewFormat board's
@@ -261,7 +261,7 @@ const THREE_LINES: &str = "filter status == \"paid\"\nsort {-total}\ntake 2";
 
 /// [`PAID`] with each paid order's status set to shipped, which previews the
 /// writes in the text.
-const SHIPPED: &str = "filter status == \"paid\" | set many:true {status = \"shipped\"}";
+pub(crate) const SHIPPED: &str = "filter status == \"paid\" | set many:true {status = \"shipped\"}";
 
 /// [`SHIPPED`] without its `many:true`, which a run refuses with `E-multi`,
 /// since two orders are paid.

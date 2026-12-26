@@ -1,15 +1,16 @@
 //! What a hosted query's head says is wrong with the query, as the JsonQueryErrors board
-//! draws it. A block between the chip row and the file's text gives the reason, and the
-//! token it is about takes a mark in the query itself. A query that parses and is refused
-//! reads why on a row of its query box.
+//! draws it. A block between the chip row and the file's text says why the query does not
+//! parse, and the token it is about takes a mark in the query itself. The block of a preview
+//! that its file outran gives the keys that end it. Any other refusal reads on a row of the
+//! query box.
 
 use crate::{
     render_data_text::{
-        DIAGNOSTIC_ERROR, ERROR_GROUND, FIX_BOX, FIX_LABEL, HeadBar, MANY_INKS, MULTI, PAID, PUNCT,
-        QUERY_SURFACE, RAW_CORNER, SURFACE, UNNAMED, WHOLE_END, advance, bars_in, box_bars,
-        edge_to_edge, ends_row, first_page, focused_area, focused_editor, focused_pool, head_bars,
-        history_in_cells, host_query, hosted_in_cells, hosted_in_pixels, hosted_in_pixels_of,
-        in_pixels, inks, pane_px, pane_rows, placed, row_words, unbatched,
+        CHORD, DIAGNOSTIC_ERROR, ERROR_GROUND, FIX_BOX, FIX_LABEL, HeadBar, MANY_INKS, MULTI, PAID,
+        PUNCT, QUERY_SURFACE, RAW_CORNER, SHIPPED, SURFACE, UNNAMED, WHOLE_END, advance, bars_in,
+        box_bars, edge_to_edge, ends_row, first_page, focused_area, focused_editor, focused_pool,
+        head_bars, history_in_cells, host_query, hosted_in_cells, hosted_in_pixels,
+        hosted_in_pixels_of, in_pixels, inks, pane_px, pane_rows, placed, row_words, unbatched,
     },
     render_table::themed,
 };
@@ -68,6 +69,21 @@ const BARE_NAME_WORDS: [(&str, [u8; 3]); 1] = [(
     DIAGNOSTIC_ERROR,
 )];
 const BARE_NAME_FIX: &str = "Space T a write this.count";
+
+/// The words of the block of [`stale`], a line each in the board's colors under ermine_night.
+const STALE_WORDS: [(&str, [u8; 3]); 2] = [
+    ("\u{25cf} E-stale", DIAGNOSTIC_ERROR),
+    (
+        " orders.json changed since the preview (line 2 edited) \u{b7} nothing written",
+        TEXT_DIM,
+    ),
+];
+const STALE_KEYS: [(&str, [u8; 3]); 4] = [
+    ("Space T r", CHORD),
+    (" re-run the preview \u{b7} ", TEXT_DIM),
+    ("Esc", CHORD),
+    (" drop it", TEXT_DIM),
+];
 
 /// The red edge of the chip row under a query of one line, 2 px wide and as tall as the row,
 /// as [`bars_in`] reads it.
@@ -355,6 +371,111 @@ fn a_refusal_at_another_place_repaints_the_block() {
 
     assert_ne!(steady.1, repainted.1, "the block should read another place");
     assert_eq!(landed, repainted, "the landed frame matches a fresh paint");
+}
+
+/// A preview that its file outran reads in a 52 px block under the chip row, as the
+/// JsonQueryErrors board draws it. The line that gives what changed stands 8 px into the block,
+/// and the line of the keys 18 px under it.
+///
+/// The block has no chip, and the chip row over it no red edge.
+#[test]
+fn a_stale_preview_reads_in_a_52_px_block_with_its_keys() {
+    let h = stale(hosted_in_pixels(SHIPPED));
+    let editor = focused_editor(&h);
+
+    assert_eq!(
+        (
+            [62, 80].map(|top| row_words(&h, top)),
+            [bars_in(&h, 54..106), edges(&h, 0)],
+            (editor.head_px, editor.head_rows),
+        ),
+        (
+            [&STALE_WORDS[..], &STALE_KEYS[..]].map(|line| edge_to_edge(&h, 40, line)),
+            [vec![], vec![]],
+            (110, 7),
+        ),
+    );
+}
+
+/// A cell terminal gives each line of a block a row of its own, four cells in, and the text
+/// follows them.
+#[test]
+fn a_cell_terminal_writes_a_stale_preview_on_two_rows() {
+    let h = stale(hosted_in_cells(120, SHIPPED));
+    let [words, keys] = [&STALE_WORDS[..], &STALE_KEYS[..]].map(|line| {
+        let text: String = line.iter().map(|(text, _)| *text).collect();
+        format!("    {text}")
+    });
+
+    assert_eq!(
+        (pane_rows(&h, 5).split_off(2), focused_editor(&h).head_rows),
+        (
+            vec![words, keys, "  1   [   array \u{b7} 3 objects".to_string()],
+            4
+        ),
+    );
+}
+
+/// The chip row over a stale preview keeps the `preview` chip and the counts of the run that
+/// refused it. It gives no key, since `Enter` writes nothing then. The counts of the items of an
+/// `at` stand on a row of the query box, which the refusal takes away.
+#[test]
+fn a_stale_chip_row_offers_no_apply() {
+    let items = {
+        let mut h = in_pixels(120, "orders.json", ITEMS_JSON.as_bytes());
+        host_query(&mut h, "at items\nset many:true {price = 42.0}");
+        outrun(h, "14.0", "15.0")
+    };
+
+    assert_eq!(
+        [
+            chip_words(&stale(hosted_in_pixels(SHIPPED)), 1),
+            chip_words(&items, 2),
+        ],
+        [
+            vec![
+                "status == \"paid\"",
+                "\u{d7}",
+                "set many:true {status = \"shippe\u{2026}",
+                "\u{d7}",
+                "preview",
+                "1",
+                " record \u{b7} 1 edit",
+            ],
+            vec![
+                "at items",
+                "set many:true {price = 42.0}",
+                "\u{d7}",
+                "preview"
+            ],
+        ],
+    );
+}
+
+/// The keys that the block spells out do what it says, and each ends the block. The chord
+/// previews the file as it stands, so the chip row gives the keys of a preview again. `Esc`
+/// takes the `set` out of the query.
+#[test]
+fn the_keys_of_a_stale_block_end_it() {
+    let after = [0, 2].map(|run| {
+        let mut h = stale(hosted_in_pixels(SHIPPED));
+        let (_, key, _) = row_words(&h, 80).swap_remove(run);
+        h.type_keys(&key);
+        h.advance_clock(TABLE_RUN_DEBOUNCE);
+        h.settle();
+        h.snapshot();
+        let words = chip_words(&h, 1).split_off(2);
+        (words.concat(), focused_editor(&h).head_px)
+    });
+
+    assert_eq!(
+        after,
+        [
+            "+1preview1 record \u{b7} 1 edit\u{2502}Enter apply as one undo \u{b7} Esc discard",
+            "1 of 3 records\u{2502}view only",
+        ]
+        .map(|words| (words.to_string(), 58)),
+    );
 }
 
 /// A refusal that one edit repairs ends its row in the query box in the chip of that edit, as
@@ -675,6 +796,7 @@ fn a_text_that_no_query_holds_keeps_its_colors() {
     let shown = [
         hosted_in_pixels(PAID),
         hosted_in_pixels(MULTI),
+        stale(hosted_in_pixels(SHIPPED)),
         unread,
         refused(0.5, 7),
         refused(0.0, 24),
@@ -683,7 +805,7 @@ fn a_text_that_no_query_holds_keeps_its_colors() {
     let blocks = shown.each_ref().map(|h| focused_editor(h).head_px == 90);
     assert_eq!(
         (shown.map(|h| brace(&h)), blocks),
-        ([PUNCT; 5], [false, false, true, false, true]),
+        ([PUNCT; 6], [false, false, false, true, false, true]),
     );
 }
 
@@ -835,6 +957,36 @@ fn refuse(h: &mut TestHarness) {
     host_query(h, ASSIGNS);
     h.type_keys("Tab");
     h.snapshot();
+}
+
+/// `h`, which hosts [`SHIPPED`], once the first order its preview writes to is held.
+fn stale(h: TestHarness) -> TestHarness {
+    outrun(h, "\"paid\"", "\"held\"")
+}
+
+/// `h` once the first `was` of its file reads `now` under the preview of its hosted query, and
+/// once `Enter` over the preview is refused for it. The keys stay in the query.
+fn outrun(mut h: TestHarness, was: &str, now: &str) -> TestHarness {
+    h.type_keys("space T q");
+    {
+        let ws = h.stoat.active_workspace();
+        let file = ws.buffers.get(focused_editor(&h).buffer_id);
+        let file = file.expect("the file");
+        let mut file = file.write().expect("poisoned");
+        let start = file.rope().to_string().find(was).expect("a value");
+        file.edit(start..start + was.len(), now);
+    }
+    h.type_keys("Enter");
+    h.advance_clock(TABLE_RUN_DEBOUNCE);
+    h.settle();
+    h.snapshot();
+    h
+}
+
+/// The words of the chip row of `h`'s head under a query of `lines` lines, left to right.
+fn chip_words(h: &TestHarness, lines: i32) -> Vec<String> {
+    let words = row_words(h, 13 + 18 * lines).into_iter();
+    words.map(|(_, text, _)| text).collect()
 }
 
 /// The cells and the scene of `h`'s next frame.

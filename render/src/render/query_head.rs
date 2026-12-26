@@ -217,10 +217,11 @@ struct Piece {
 /// by [`preview_line`]. In pixels the note stands on a 28 px row inside the
 /// query box, which grows to hold it, and in cells on a row of its own.
 ///
-/// A query that does not parse reads why under the chip row in place of that note, in
-/// the block of [`TableState::head_message`]. The block stands on the pane's own
-/// surface, in pixels as tall as its board sets it and in cells a row a line. The chip
-/// row over it takes an edge in `ui.diagnostic.error`'s foreground down its left side.
+/// A query that does not parse, and a preview that its file outran, read why under the
+/// chip row in place of that note, in the block of [`TableState::head_message`]. The
+/// block stands on the pane's own surface, in pixels as tall as its board sets it and in
+/// cells a row a line. The chip row of a query that does not parse takes an edge in
+/// `ui.diagnostic.error`'s foreground down its left side.
 ///
 /// A refusal that [`boxed_note`] words has no such row, and the answer
 /// holds its boxed note. The refusal keeps the row where the box would leave
@@ -536,7 +537,8 @@ pub(crate) fn writable(table: &TableState, buffers: &BufferRegistry) -> bool {
 /// `ui.text`, with the count of the writes muted, such as `412 records · 412
 /// edits`, a rule, and the keys of [`APPLY`]. After an `at` or a `flatten` the
 /// counts stand under the query's lines, by [`preview_line`], and leave off
-/// here.
+/// here. The rule and the keys leave off once the file outran the preview, since
+/// `Enter` writes nothing then.
 ///
 /// A run that ends in an `into` a file counts the records that the file would hold,
 /// in `ui.text` with their noun muted, in place of all of those too. A rule and the
@@ -573,13 +575,20 @@ fn end_pieces(table: &TableState, writable: bool) -> Vec<Piece> {
             runs: vec![(PREVIEW.into(), scope::UI_TABLE_CHIP_SET)],
             chip: Some(scope::UI_TABLE_CHIP_SET),
         };
-        if facts.scope.is_some() {
-            return vec![chip, rule, runs(&APPLY)];
+        let mut pieces = vec![chip];
+        if facts.scope.is_none() {
+            let noun = records(facts.shown);
+            let writes = format!(" {noun} \u{b7} {}", table::counted(edits, "edit"));
+            pieces.push(count(facts.shown, writes));
         }
 
-        let noun = records(facts.shown);
-        let writes = format!(" {noun} \u{b7} {}", table::counted(edits, "edit"));
-        return vec![chip, count(facts.shown, writes), rule, runs(&APPLY)];
+        let stale = table
+            .refusal()
+            .is_some_and(|refusal| refusal.code == Code::Stale);
+        if !stale {
+            pieces.extend([rule, runs(&APPLY)]);
+        }
+        return pieces;
     }
     if let Some(derived) = facts.derived {
         let chip = Piece {
@@ -770,8 +779,8 @@ fn mode_note(table: &TableState) -> Option<TextNote> {
 }
 
 /// The note that says why `table`'s last run was refused, or `None` for a run that
-/// was not, and for a query that does not parse, which reads why under the chip
-/// row by [`TableState::head_message`].
+/// was not, and for a refusal that reads under the chip row, in the block of
+/// [`TableState::head_message`].
 ///
 /// The note reads U+25CF, the refusal's code, and its message in
 /// `ui.diagnostic.error`. A refusal that an edit repairs ends the note in the chip of
@@ -780,7 +789,7 @@ fn mode_note(table: &TableState) -> Option<TextNote> {
 fn refusal_line(table: &TableState) -> Option<MessageLine> {
     let refusal = table
         .refusal()
-        .filter(|refusal| refusal.code != Code::Syntax)?;
+        .filter(|refusal| !table::message::in_block(refusal.code))?;
     let opening = |message: &str| -> Run {
         let code = refusal.code.as_str();
         (
