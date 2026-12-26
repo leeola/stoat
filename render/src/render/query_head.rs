@@ -12,12 +12,7 @@ use crate::render::{
     table_view::{self, GhostLine, StripEnd, TableCtx},
     text_note::TextNote,
 };
-use ratatui::{
-    buffer::Buffer,
-    layout::Rect,
-    style::{Color, Style},
-    widgets::StatefulWidget,
-};
+use ratatui::{buffer::Buffer, layout::Rect, style::Style, widgets::StatefulWidget};
 use slotmap::SlotMap;
 use std::{
     borrow::Cow,
@@ -31,7 +26,7 @@ use stoat_state::{
     kit::diag::Code,
     table::{
         self, DerivedFacts, HeadRows, Scope, TableBox, TableState,
-        message::{HeadMessage, Run},
+        message::{HeadMessage, MessageLine, Run},
     },
     theme::{PanelRole, Theme, TypeRole, scope},
 };
@@ -131,19 +126,6 @@ const WRITE: [(&str, &str); 4] = [
 /// The board px between the pieces of a hosted head chip row's right side.
 const END_GAP_PX: u16 = 6;
 
-/// The board px from a hosted head's left side to the text of its note and of the
-/// block under its chip row, which the StructQueryMutate and the JsonQueryErrors
-/// boards set by `padding-left: 40px`.
-const NOTE_LEFT_PX: u16 = 40;
-
-/// The board px between the end of a hosted head's note, or of the block under its
-/// chip row, and the head's right side, the boards' `padding-right: 10px`.
-const NOTE_RIGHT_PX: u16 = 10;
-
-/// The cells between the start of a cell terminal's note row, or of a row of the
-/// block under its chip row, and the text.
-const NOTE_CELLS: u16 = 4;
-
 /// The option that ends an `E-multi` refusal's message, in the scopes Kit's
 /// highlighter gives a field, an operator, and a keyword, as the
 /// StructQueryMutate board colors the fix.
@@ -231,8 +213,8 @@ struct Piece {
 /// [`end_pieces`], and the chips stop short of it.
 ///
 /// A note under the query's lines reads why its last run was refused, by
-/// [`refusal_runs`], or else what a `set` through an `at` or a `flatten` writes,
-/// by [`preview_runs`]. In pixels the note stands on a 28 px row inside the
+/// [`refusal_line`], or else what a `set` through an `at` or a `flatten` writes,
+/// by [`preview_line`]. In pixels the note stands on a 28 px row inside the
 /// query box, which grows to hold it, and in cells on a row of its own.
 ///
 /// A query that does not parse reads why under the chip row in place of that note, in
@@ -285,7 +267,7 @@ pub(crate) fn paint(
     });
     let note = match boxed {
         Some(_) => None,
-        None => refusal_runs(table).or_else(|| preview_runs(table)),
+        None => refusal_line(table).or_else(|| preview_line(table)),
     };
     let reserve = reserve(lines, note.is_some(), message.as_ref(), metrics);
     if reserve.1 >= content.height {
@@ -322,13 +304,13 @@ pub(crate) fn paint(
             let corner = (y == content.y).then_some(&*label);
             table_view::write_ghost(ghost, painted.as_ref(), row, corner, frame.theme, buf);
         }
-        if let Some(runs) = note {
+        if let Some(line) = &note {
             let row = Rect {
                 y: content.y + rows,
                 height: 1,
                 ..content
             };
-            write_note(runs, row, frame.theme, buf);
+            write_note(line, row, frame.theme, buf);
         }
         let start = write_head_end(&pieces, chips, frame.theme, buf);
         let mut hits = Vec::new();
@@ -371,8 +353,8 @@ pub(crate) fn paint(
     let message_px = message.as_ref().map_or(0, HeadMessage::px);
     let look = TableBox::hosted(m, content, reach, lines, note.is_some(), message_px);
     paint_ground(&look, reach, focused, frame, buf, scene);
-    if let Some(runs) = note {
-        paint_note_px(runs, &look, focused, frame, buf, scene);
+    if let Some((line, top)) = note.as_ref().zip(look.note_line()) {
+        message::line_px(line, &look, top, focused, frame, buf, scene);
     }
     let edge = paint_head_end(&pieces, &look, focused, frame, buf, scene);
     if let Some(message) = &message {
@@ -436,11 +418,11 @@ fn ghost_lines(table: &TableState, buffers: &BufferRegistry) -> Vec<GhostLine> {
 /// pane's cache key holds beside its own editor's parts.
 ///
 /// The head reads the table's focus, name, chips, pending write, corner label,
-/// diagnostics, refusal, the block under its chip row, the target that its `into`
-/// cannot write, and the facts of its last run, with whether that run's records
-/// share lines and whether the file is [`writable`]. It reads the query editor's
-/// text, highlights, scroll, and selections, and whether the terminal draws the
-/// query's cursor. None of those moves the pane's own editor, so a caret move in
+/// diagnostics, refusal with its fix, the block under its chip row, the target that
+/// its `into` cannot write, and the facts of its last run, with whether that run's
+/// records share lines and whether the file is [`writable`]. It reads the query
+/// editor's text, highlights, scroll, and selections, and whether the terminal draws
+/// the query's cursor. None of those moves the pane's own editor, so a caret move in
 /// the query or a run that lands would otherwise replay a stale head.
 ///
 /// The corner label of a drilled table stands for the drill's keyword too, which
@@ -469,7 +451,10 @@ pub(crate) fn head_key(
     // run read, so a refusal of text typed past the run keys on its own.
     table
         .refusal()
-        .map(|refusal| (refusal.code, refusal.message.as_str()))
+        .map(|refusal| {
+            let chip = table::message::fix_chip(refusal);
+            (refusal.code, refusal.message.as_str(), chip)
+        })
         .hash(&mut hasher);
     table.head_message().hash(&mut hasher);
     table.unwritable_output().hash(&mut hasher);
@@ -550,7 +535,7 @@ pub(crate) fn writable(table: &TableState, buffers: &BufferRegistry) -> bool {
 /// colors in place of all of those, then the records its writes change in
 /// `ui.text`, with the count of the writes muted, such as `412 records · 412
 /// edits`, a rule, and the keys of [`APPLY`]. After an `at` or a `flatten` the
-/// counts stand under the query's lines, by [`preview_runs`], and leave off
+/// counts stand under the query's lines, by [`preview_line`], and leave off
 /// here.
 ///
 /// A run that ends in an `into` a file counts the records that the file would hold,
@@ -784,14 +769,15 @@ fn mode_note(table: &TableState) -> Option<TextNote> {
     })
 }
 
-/// The runs of the row that says why `table`'s last run was refused, or `None`
-/// for a run that was not, and for a query that does not parse, which reads why
-/// under the chip row by [`TableState::head_message`].
+/// The note that says why `table`'s last run was refused, or `None` for a run that
+/// was not, and for a query that does not parse, which reads why under the chip
+/// row by [`TableState::head_message`].
 ///
-/// The row reads U+25CF, the refusal's code, and its message in
-/// `ui.diagnostic.error`. An `E-multi` refusal draws the [`MANY_TRUE`] that
-/// ends its message in Kit's colors, then [`ADD_IT`].
-fn refusal_runs(table: &TableState) -> Option<Vec<Run>> {
+/// The note reads U+25CF, the refusal's code, and its message in
+/// `ui.diagnostic.error`. A refusal that an edit repairs ends the note in the chip of
+/// its fix. An `E-multi` refusal draws the [`MANY_TRUE`] that ends its message in
+/// Kit's colors, then [`ADD_IT`], which gives the chord in place of a chip.
+fn refusal_line(table: &TableState) -> Option<MessageLine> {
     let refusal = table
         .refusal()
         .filter(|refusal| refusal.code != Code::Syntax)?;
@@ -812,24 +798,30 @@ fn refusal_runs(table: &TableState) -> Option<Vec<Run>> {
         _ => None,
     };
     let Some(lead) = lead else {
-        return Some(vec![opening(&refusal.message)]);
+        return Some(MessageLine {
+            runs: vec![opening(&refusal.message)],
+            chip: table::message::fix_chip(refusal),
+        });
     };
 
     let fix = MANY_TRUE
         .iter()
         .chain(&ADD_IT)
         .map(|&(text, scope)| (text.into(), scope.into()));
-    Some(iter::once(opening(lead)).chain(fix).collect())
+    Some(MessageLine {
+        runs: iter::once(opening(lead)).chain(fix).collect(),
+        chip: None,
+    })
 }
 
-/// The runs of the row that says what the `set` of `table`'s last run writes
-/// into the values that an `at` or a `flatten` took from inside the records, or
-/// `None` for any other run and once a later one was refused.
+/// The note that says what the `set` of `table`'s last run writes into the values
+/// that an `at` or a `flatten` took from inside the records, or `None` for any
+/// other run and once a later one was refused.
 ///
-/// The row counts the values written and the records that hold them in
+/// The note counts the values written and the records that hold them in
 /// `ui.table.chip.set`, such as `preview · 207 values in 196 orders · each
 /// written at its own line`.
-fn preview_runs(table: &TableState) -> Option<Vec<Run>> {
+fn preview_line(table: &TableState) -> Option<MessageLine> {
     if table.refusal().is_some() {
         return None;
     }
@@ -840,54 +832,18 @@ fn preview_runs(table: &TableState) -> Option<Vec<Run>> {
         table::counted(values, "value"),
         table.parent_count(written),
     );
-    Some(vec![(counts.into(), scope::UI_TABLE_CHIP_SET.into())])
+    Some(MessageLine {
+        runs: vec![(counts.into(), scope::UI_TABLE_CHIP_SET.into())],
+        chip: None,
+    })
 }
 
-/// Write `runs`, a note as [`refusal_runs`] or [`preview_runs`] gives it, into
-/// the cells of `row` from four cells in, over the query's surface.
-///
-/// Each run takes its scope's foreground, and a wide char its two cells. The
-/// row ends a cell inside its right end, cut with U+2026 where it is longer.
-fn write_note(runs: Vec<Run>, row: Rect, theme: &Theme, buf: &mut Buffer) {
+/// Write `line`, a note as [`refusal_line`] or [`preview_line`] gives it, into the
+/// cells of `row`, over the query's surface.
+fn write_note(line: &MessageLine, row: Rect, theme: &Theme, buf: &mut Buffer) {
     let surface = theme.get(scope::UI_TABLE_QUERY).bg;
     table_view::fill(buf, row.left()..row.right(), row.y, surface);
-
-    let mut x = row.x.saturating_add(NOTE_CELLS);
-    let end = row.right().saturating_sub(1);
-    let room = end.saturating_sub(x);
-    for (text, scope) in fitted_runs(runs, usize::from(room), paint::fitted_cells) {
-        let ink = Style {
-            fg: theme.get(&scope).fg,
-            ..Style::default()
-        };
-        paint::write_cells(&text, x..end, row.y, ink, buf);
-        x = x.saturating_add(u16::try_from(cell_text::text_width(&text)).unwrap_or(u16::MAX));
-    }
-}
-
-/// `runs` as `fit` cuts their joined text to `room`.
-///
-/// `fit` is the row's cutter. A row of cells passes [`paint::fitted_cells`],
-/// which gives a wide char two cells, and a pixel row passes
-/// [`table_view::fitted`], since it places one char an advance.
-///
-/// The cut text hands its chars back to the runs in order, so the U+2026 that
-/// ends it takes the scope of the run it lands in, and the runs past it drop.
-fn fitted_runs(runs: Vec<Run>, room: usize, fit: fn(&str, usize) -> Cow<'_, str>) -> Vec<Run> {
-    let whole: String = runs.iter().map(|(text, _)| text.as_ref()).collect();
-    let fitted = fit(&whole, room);
-    if fitted == whole.as_str() {
-        return runs;
-    }
-
-    let mut cut = fitted.chars();
-    runs.into_iter()
-        .map(|(text, scope)| -> Run {
-            let kept: String = cut.by_ref().take(text.chars().count()).collect();
-            (Cow::Owned(kept), scope)
-        })
-        .filter(|(text, _)| !text.is_empty())
-        .collect()
+    message::line_cells(line, row, theme, buf);
 }
 
 /// Write `pieces` into the cells of chip row `row`, right to left from one
@@ -986,49 +942,6 @@ fn paint_ground(
             pixel_rows::bar(&mut placer, m, area, &rule, buf, scene);
         }
     }
-    placer.end(scene);
-}
-
-/// Draw `runs`, a note as [`refusal_runs`] or [`preview_runs`] gives it, on the
-/// line that `look` keeps under the query's lines, from 40 px into the head at
-/// the Ui size, as the StructQueryMutate board sets it.
-///
-/// The row ends 10 px short of the head's right side, cut with U+2026 where it
-/// is longer. Each run draws in its scope's foreground, or in the theme's text
-/// color where that has no RGB value, and fades toward the editor surface as
-/// the colors of a pane that is `focused` or not do.
-fn paint_note_px(
-    runs: Vec<Run>,
-    look: &TableBox,
-    focused: bool,
-    frame: FrameCtx<'_>,
-    buf: &mut Buffer,
-    scene: &mut ApcScene,
-) {
-    let Some(line) = look.note_line() else {
-        return;
-    };
-    let theme = frame.theme;
-    let (m, area) = (&look.metrics, look.area);
-    let [left, _, width, _] = look.inner();
-    let scale = theme.type_scale(TypeRole::Ui);
-    let start = m.px_cols(left + m.px(NOTE_LEFT_PX));
-    let end = m.px_cols((left + width).saturating_sub(m.px(NOTE_RIGHT_PX)));
-    let room = pixel_rows::chars_within(end.saturating_sub(start), scale);
-
-    let faded = fader(frame, focused);
-    let fallback = paint::style_rgb(Some(render::themed_fg(theme))).unwrap_or([0xff; 3]);
-    let spans: Vec<_> = fitted_runs(runs, room, table_view::fitted)
-        .into_iter()
-        .map(|(text, scope)| {
-            let [r, g, b] = faded(paint::style_rgb(theme.get(&scope).fg).unwrap_or(fallback));
-            (text, Style::default().fg(Color::Rgb(r, g, b)))
-        })
-        .collect();
-
-    let mut placer = Placer::default();
-    let anchor = placer.line(m, area, line, scene);
-    pixel_rows::emit_spans(&spans, start, scale, anchor, fallback, buf, scene);
     placer.end(scene);
 }
 
@@ -1163,16 +1076,8 @@ pub(crate) fn fader_by(theme: &Theme, fade: f32) -> impl Fn([u8; 3]) -> [u8; 3] 
 
 #[cfg(test)]
 mod tests {
-    use super::{Run, derived_words, fitted_runs, provenance_runs};
-    use crate::render::{paint, table_view};
+    use super::{derived_words, provenance_runs};
     use stoat_state::table::DerivedFacts;
-
-    fn runs(parts: &[(&'static str, &'static str)]) -> Vec<Run> {
-        parts
-            .iter()
-            .map(|&(text, scope)| (text.into(), scope.into()))
-            .collect()
-    }
 
     /// The note over a mutation gives the reason of the step it follows, and
     /// sends the reader to the records behind a row but for a `join`'s. A step
@@ -1220,37 +1125,6 @@ mod tests {
                 None,
                 None,
             ],
-        );
-    }
-
-    /// A row of runs that fits stays whole. A cut one ends in U+2026 in the
-    /// run the cut lands in, and drops the runs past it.
-    ///
-    /// The cell cutter measures a wide char as two cells, so a row whose
-    /// chars fit its room can still be cut.
-    #[test]
-    fn a_cut_row_ends_in_the_run_it_lands_in() {
-        let row = runs(&[("ab", "x"), ("cd", "y"), ("ef", "z")]);
-        let wide = runs(&[("ab", "x"), ("\u{6771}\u{4eac}", "y")]);
-
-        assert_eq!(
-            (
-                [6, 4, 3, 0].map(|room| fitted_runs(row.clone(), room, table_view::fitted)),
-                [6, 5, 4].map(|room| fitted_runs(wide.clone(), room, paint::fitted_cells)),
-            ),
-            (
-                [
-                    row.clone(),
-                    runs(&[("ab", "x"), ("c\u{2026}", "y")]),
-                    runs(&[("ab", "x"), ("\u{2026}", "y")]),
-                    Vec::new(),
-                ],
-                [
-                    wide.clone(),
-                    runs(&[("ab", "x"), ("\u{6771}\u{2026}", "y")]),
-                    runs(&[("ab", "x"), ("\u{2026}", "y")]),
-                ],
-            ),
         );
     }
 

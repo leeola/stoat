@@ -358,7 +358,7 @@ const COUNT_INK: [u8; 3] = [0xdf, 0xe2, 0xe8];
 
 /// ermine_night's `ui.table.query` background, the StructQueryFilter board's
 /// `#141619`, which fills a hosted query's box.
-const QUERY_SURFACE: [u8; 3] = [0x14, 0x16, 0x19];
+pub(crate) const QUERY_SURFACE: [u8; 3] = [0x14, 0x16, 0x19];
 
 /// ermine_night's `ui.table.chip.close`, the StructQueryFilter board's
 /// `#5b616d`, which a query's corner label draws in.
@@ -3910,11 +3910,11 @@ fn host_over_a_target(h: &mut TestHarness, query: &str) {
     host_query(h, query);
 }
 
-/// [`host_over_a_target`] over [`ORDERS_JSON`] in a window 160 by `rows` cells, shown as
+/// [`host_over_a_target`] over [`ORDERS_JSON`] in a window 170 by `rows` cells, shown as
 /// [`shown`] shows a file.
 fn over_a_target_in_cells(rows: u16, query: &str) -> TestHarness {
     let mut h = shown("orders.json", ORDERS_JSON);
-    h.resize(160, rows);
+    h.resize(170, rows);
     host_over_a_target(&mut h, query);
     h
 }
@@ -4001,7 +4001,8 @@ fn the_box_of_a_needed_mode_stands_while_a_run_is_out() {
 }
 
 /// A pane with no room for the box under three rows of the preview reads the refusal on a
-/// row under the query's lines. The head takes four rows without that row, and the box two.
+/// row under the query's lines, which ends in the chip that adds the mode. The head takes four
+/// rows without that row, and the box two.
 #[test]
 fn a_pane_too_short_for_the_box_of_a_mode_keeps_the_refusal_row() {
     let words: String = MODE_NOTE.iter().map(|(text, _)| *text).collect();
@@ -4012,11 +4013,13 @@ fn a_pane_too_short_for_the_box_of_a_mode_keeps_the_refusal_row() {
         (
             focused_area(&h).height,
             [editor.head_rows, editor.foot_rows],
-            note.ends_with(&words),
+            note.strip_prefix("    \u{25cf} E-arg \u{b7} ")
+                .map(str::to_string),
         )
     });
 
-    assert_eq!(read, [(8, [5, 0], true), (9, [4, 2], false)]);
+    let row = format!("{words}   Space T a add mode:replace");
+    assert_eq!(read, [(8, [5, 0], Some(row)), (9, [4, 2], None)]);
 }
 
 /// A blank query that gives the keys back to the text draws no head, and the

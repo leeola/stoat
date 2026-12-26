@@ -21,7 +21,10 @@ use stoat_kit::diag::{Code, Diagnostic};
 /// A run of text and the theme scope whose foreground it draws in.
 pub type Run = (Cow<'static, str>, Cow<'static, str>);
 
-/// One line of a [`HeadMessage`].
+/// One line that a hosted head says of its query's last run.
+///
+/// The lines of a [`HeadMessage`] stand under the chip row. A refusal that it leaves out
+/// reads in a line of the query box, and so does what a `set` writes.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct MessageLine {
     /// The words of the line, its runs edge to edge.
@@ -72,7 +75,6 @@ impl TableState {
         let refusal = self.parse_refusal()?;
         let (line, column) = self.refused_at?;
         let reason = format!(" {line}:{column} \u{b7} {}", refusal.message);
-        let fix = refusal.fix.as_ref().filter(|fix| fix.edit.is_some());
 
         Some(HeadMessage {
             pad: [6, 8],
@@ -82,7 +84,7 @@ impl TableState {
                     ("\u{25cf} parse".into(), scope::UI_DIAGNOSTIC_ERROR.into()),
                     (reason.into(), scope::UI_TEXT_DIM.into()),
                 ],
-                chip: fix.map(|fix| format!("{FIX_CHORD} {}", fix.label)),
+                chip: fix_chip(refusal),
             }],
         })
     }
@@ -115,6 +117,16 @@ pub fn holds_result(
         let table = &tables[id];
         table.parse_refusal().is_some() && table.query_facts().is_some()
     })
+}
+
+/// The words of the chip that offers the fix of `refusal`, such as `Space T a use ==`, or
+/// `None` where the chord has no edit to apply.
+///
+/// A fix without an edit leaves a choice to the reader, such as a name for an alias, so no
+/// key makes it.
+pub fn fix_chip(refusal: &Diagnostic) -> Option<String> {
+    let fix = refusal.fix.as_ref().filter(|fix| fix.edit.is_some())?;
+    Some(format!("{FIX_CHORD} {}", fix.label))
 }
 
 /// The line and the column of byte `offset` in `text`, each counted from one and the

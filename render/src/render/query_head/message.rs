@@ -1,10 +1,12 @@
-//! The painters of the block that a hosted head keeps between its chip row and the
-//! file's text, in pixels and in cells.
+//! The painters of the lines in which a hosted head says what came of its query's last
+//! run, in pixels and in cells.
 //!
 //! [`TableState::head_message`](stoat_state::table::TableState::head_message) gives
-//! the lines with their words and scopes, so the painters draw any block alike.
+//! the block between the chip row and the file's text, its lines with their words and
+//! scopes, so the painters draw any block alike. The note that the head keeps in its query
+//! box is one such line.
 
-use super::{NOTE_CELLS, NOTE_LEFT_PX, NOTE_RIGHT_PX, fader, fitted_runs};
+use super::fader;
 use crate::render::{
     self, FrameCtx, TypeScale,
     line_marks::FixChip,
@@ -17,15 +19,29 @@ use ratatui::{
     layout::Rect,
     style::{Color, Style},
 };
+use std::borrow::Cow;
 use stoat_state::{
     cell_text,
     table::{
         TableBox,
-        message::{HeadMessage, MessageLine},
+        message::{HeadMessage, MessageLine, Run},
     },
     theme::{Theme, TypeRole, scope},
 };
 use stoat_widgets::{ApcScene, text_run};
+
+/// The board px from a hosted head's left side to the text of its note and of the
+/// block under its chip row, which the StructQueryMutate and the JsonQueryErrors
+/// boards set by `padding-left: 40px`.
+const NOTE_LEFT_PX: u16 = 40;
+
+/// The board px between the end of a hosted head's note, or of the block under its
+/// chip row, and the head's right side, the boards' `padding-right: 10px`.
+const NOTE_RIGHT_PX: u16 = 10;
+
+/// The cells between the start of a cell terminal's note row, or of a row of the
+/// block under its chip row, and the text.
+const NOTE_CELLS: u16 = 4;
 
 /// The board px of the box that a line's words and chip draw in, which stands in the
 /// middle of the line's pitch.
@@ -36,17 +52,7 @@ const LINE_PX: u16 = 18;
 const CHIP_GAP: u16 = 2;
 
 /// Draw `message` under the chip row of the head that `look` lays out, a line for
-/// each [`HeadMessage::pitch`].
-///
-/// A line runs from 40 px into the head to 10 px short of its right side. Its words
-/// draw at the Ui size, each run in its scope's foreground, or in the theme's text
-/// color where that has no RGB value. Its chip follows them in the two colors of
-/// `ui.data.fix`. The words are cut with U+2026 where they would leave the chip no
-/// room.
-///
-/// A line whose whole length is shorter than its chip leaves the chip out, and so does
-/// a theme whose `ui.data.fix` has a color with no RGB value. Every color fades toward
-/// the editor surface as the colors of a pane that is `focused` or not do.
+/// each [`HeadMessage::pitch`] as [`line_px`] draws one.
 pub(super) fn paint_px(
     message: &HeadMessage,
     look: &TableBox,
@@ -61,13 +67,7 @@ pub(super) fn paint_px(
     }
 }
 
-/// Write `message` into the cells of `rows`, a line a row from four cells in, over the
-/// ground that the pane gave them.
-///
-/// A line ends a cell inside its row's right end. Its chip follows the words by two
-/// cells, in `ui.data.fix` with a blank at each side of its label. The words are cut
-/// with U+2026 where they would leave the chip no room, and a row shorter than its chip
-/// leaves the chip out.
+/// Write `message` into the cells of `rows`, a line a row as [`line_cells`] writes one.
 pub(super) fn write(message: &HeadMessage, rows: Rect, theme: &Theme, buf: &mut Buffer) {
     for (y, line) in (rows.top()..rows.bottom()).zip(&message.lines) {
         let row = Rect {
@@ -89,9 +89,19 @@ fn line_top(message: &HeadMessage, look: &TableBox, index: u16) -> u32 {
             .px(message.pad[0] + index * message.pitch + inset)
 }
 
-/// Draw `line` as [`paint_px`] draws a line, with the top of its box `top` physical px
+/// Draw `line` in the head that `look` lays out, with the top of its box `top` physical px
 /// under the head's top.
-fn line_px(
+///
+/// The line runs from 40 px into the head to 10 px short of its right side. Its words
+/// draw at the Ui size, each run in its scope's foreground, or in the theme's text
+/// color where that has no RGB value. Its chip follows them in the two colors of
+/// `ui.data.fix`. The words are cut with U+2026 where they would leave the chip no
+/// room.
+///
+/// A line whose whole length is shorter than its chip leaves the chip out, and so does
+/// a theme whose `ui.data.fix` has a color with no RGB value. Every color fades toward
+/// the editor surface as the colors of a pane that is `focused` or not do.
+pub(super) fn line_px(
     line: &MessageLine,
     look: &TableBox,
     top: u32,
@@ -145,8 +155,13 @@ fn line_px(
     placer.end(scene);
 }
 
-/// Write `line` into the cells of `row` as [`write`] writes a line.
-fn line_cells(line: &MessageLine, row: Rect, theme: &Theme, buf: &mut Buffer) {
+/// Write `line` into the cells of `row` from four cells in, over the ground that they have.
+///
+/// The line ends a cell inside the row's right end. Its chip follows the words by two
+/// cells, in `ui.data.fix` with a blank at each side of its label. The words are cut
+/// with U+2026 where they would leave the chip no room, and a row shorter than its chip
+/// leaves the chip out.
+pub(super) fn line_cells(line: &MessageLine, row: Rect, theme: &Theme, buf: &mut Buffer) {
     let cells = |text: &str| u16::try_from(cell_text::text_width(text)).unwrap_or(u16::MAX);
     let mut x = row.x.saturating_add(NOTE_CELLS);
     let end = row.right().saturating_sub(1);
@@ -174,14 +189,50 @@ fn line_cells(line: &MessageLine, row: Rect, theme: &Theme, buf: &mut Buffer) {
     }
 }
 
+/// `runs` as `fit` cuts their joined text to `room`.
+///
+/// `fit` is the row's cutter. A row of cells passes [`paint::fitted_cells`],
+/// which gives a wide char two cells, and a pixel row passes
+/// [`table_view::fitted`], since it places one char an advance.
+///
+/// The cut text hands its chars back to the runs in order, so the U+2026 that
+/// ends it takes the scope of the run it lands in, and the runs past it drop.
+fn fitted_runs(runs: Vec<Run>, room: usize, fit: fn(&str, usize) -> Cow<'_, str>) -> Vec<Run> {
+    let whole: String = runs.iter().map(|(text, _)| text.as_ref()).collect();
+    let fitted = fit(&whole, room);
+    if fitted == whole.as_str() {
+        return runs;
+    }
+
+    let mut cut = fitted.chars();
+    runs.into_iter()
+        .map(|(text, scope)| -> Run {
+            let kept: String = cut.by_ref().take(text.chars().count()).collect();
+            (Cow::Owned(kept), scope)
+        })
+        .filter(|(text, _)| !text.is_empty())
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
-    use super::line_top;
+    use super::{fitted_runs, line_top};
+    use crate::render::{paint, table_view};
     use ratatui::layout::Rect;
     use stoat_state::{
         picker::RowMetrics,
-        table::{TableBox, message::HeadMessage},
+        table::{
+            TableBox,
+            message::{HeadMessage, Run},
+        },
     };
+
+    fn runs(parts: &[(&'static str, &'static str)]) -> Vec<Run> {
+        parts
+            .iter()
+            .map(|&(text, scope)| (text.into(), scope.into()))
+            .collect()
+    }
 
     /// A line's box stands in the middle of its pitch, under the pad and the lines
     /// before it, all in the display's px.
@@ -204,6 +255,37 @@ mod tests {
         assert_eq!(
             [tops(1, 18), tops(1, 20), tops(2, 20)],
             [[60, 78, 96], [61, 81, 101], [122, 162, 202]],
+        );
+    }
+
+    /// A row of runs that fits stays whole. A cut one ends in U+2026 in the
+    /// run the cut lands in, and drops the runs past it.
+    ///
+    /// The cell cutter measures a wide char as two cells, so a row whose
+    /// chars fit its room can still be cut.
+    #[test]
+    fn a_cut_row_ends_in_the_run_it_lands_in() {
+        let row = runs(&[("ab", "x"), ("cd", "y"), ("ef", "z")]);
+        let wide = runs(&[("ab", "x"), ("\u{6771}\u{4eac}", "y")]);
+
+        assert_eq!(
+            (
+                [6, 4, 3, 0].map(|room| fitted_runs(row.clone(), room, table_view::fitted)),
+                [6, 5, 4].map(|room| fitted_runs(wide.clone(), room, paint::fitted_cells)),
+            ),
+            (
+                [
+                    row.clone(),
+                    runs(&[("ab", "x"), ("c\u{2026}", "y")]),
+                    runs(&[("ab", "x"), ("\u{2026}", "y")]),
+                    Vec::new(),
+                ],
+                [
+                    wide.clone(),
+                    runs(&[("ab", "x"), ("\u{6771}\u{2026}", "y")]),
+                    runs(&[("ab", "x"), ("\u{2026}", "y")]),
+                ],
+            ),
         );
     }
 }

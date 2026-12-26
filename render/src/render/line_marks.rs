@@ -68,8 +68,8 @@ const LAYOUT_GUIDE_STEP: u32 = 2;
 /// 4 px radius, 2 px under its row's top, and its label at the small type 5 px
 /// inside it.
 ///
-/// A line's note ends in one, and so does a line of the block under a hosted
-/// query's chip row.
+/// A line's note ends in one, and so does what a hosted query's head says of a refusal
+/// that an edit repairs.
 pub(crate) struct FixChip<'a> {
     pub(crate) label: &'a str,
     pub(crate) fg: [u8; 3],

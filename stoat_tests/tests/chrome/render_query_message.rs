@@ -1,12 +1,13 @@
 //! What a hosted query's head says is wrong with the query, as the JsonQueryErrors board
 //! draws it. A block between the chip row and the file's text gives the reason, and the
-//! token it is about takes a mark in the query itself.
+//! token it is about takes a mark in the query itself. A query that parses and is refused
+//! reads why on a row of its query box.
 
 use crate::{
     render_data_text::{
         DIAGNOSTIC_ERROR, ERROR_GROUND, FIX_BOX, FIX_LABEL, HeadBar, MANY_INKS, MULTI, PAID, PUNCT,
-        RAW_CORNER, SURFACE, UNNAMED, WHOLE_END, advance, bars_in, box_bars, edge_to_edge,
-        ends_row, first_page, focused_area, focused_editor, focused_pool, head_bars,
+        QUERY_SURFACE, RAW_CORNER, SURFACE, UNNAMED, WHOLE_END, advance, bars_in, box_bars,
+        edge_to_edge, ends_row, first_page, focused_area, focused_editor, focused_pool, head_bars,
         history_in_cells, host_query, hosted_in_cells, hosted_in_pixels, hosted_in_pixels_of,
         in_pixels, inks, pane_px, pane_rows, placed, row_words, unbatched,
     },
@@ -54,6 +55,19 @@ const ASSIGNS_WORDS: [(&str, [u8; 3]); 2] = [
     ),
 ];
 const ASSIGNS_FIX: &str = "Space T a use ==";
+
+/// A query that reads a field by the name of a built-in function, which a run refuses and
+/// one edit repairs.
+const BARE_NAME: &str = "filter count > 3";
+
+/// The words of the refusal's row under [`BARE_NAME`], in the color that ermine_night gives
+/// them, and the label of the chip after them.
+const BARE_NAME_WORDS: [(&str, [u8; 3]); 1] = [(
+    "\u{25cf} E-arg \u{b7} `count` is a built-in function, so a field of that name is written \
+     `this.count` or in backticks",
+    DIAGNOSTIC_ERROR,
+)];
+const BARE_NAME_FIX: &str = "Space T a write this.count";
 
 /// The red edge of the chip row under a query of one line, 2 px wide and as tall as the row,
 /// as [`bars_in`] reads it.
@@ -107,7 +121,7 @@ fn a_parse_refusal_reads_in_a_32_px_block_under_the_chip_row() {
         let id = table::query_table_id(ws).expect("a hosted query");
         ws.tables[id].pixel_box.expect("a pixel head")
     };
-    let (words, chip) = block(&h, &ASSIGNS_WORDS, ASSIGNS_FIX);
+    let (words, chip) = fixed_line(&h, 60, &ASSIGNS_WORDS, ASSIGNS_FIX);
 
     assert_eq!(
         (
@@ -151,35 +165,49 @@ fn a_cell_terminal_writes_the_parse_refusal_under_the_chip_row() {
 }
 
 /// A fix chip follows the words by two cells in a cell terminal, its label between two
-/// blanks on the chip's own ground.
+/// blanks on the chip's own ground. The row of a query that parses stands on the query's
+/// surface around it, and the block of one that does not on the pane's.
 #[test]
 fn a_cell_terminal_writes_the_fix_as_a_chip() {
-    let h = hosted_in_cells(100, ASSIGNS);
-    let words: String = ASSIGNS_WORDS.iter().map(|(text, _)| *text).collect();
-    let line = format!("{words}   {ASSIGNS_FIX}");
-    let before = 4 + words.chars().count() + 2;
-    let after = usize::from(focused_area(&h).width) - before - 18;
-    let inked: Vec<_> = ASSIGNS_WORDS
-        .into_iter()
-        .chain([(ASSIGNS_FIX, FIX_LABEL)])
-        .flat_map(|(text, [r, g, b])| {
-            let glyphs = text.chars().filter(|&glyph| glyph != ' ');
-            glyphs.map(move |glyph| (glyph, Color::Rgb(r, g, b)))
-        })
-        .collect();
+    let cases = [
+        (ASSIGNS, &ASSIGNS_WORDS[..], ASSIGNS_FIX, 2, SURFACE),
+        (
+            BARE_NAME,
+            &BARE_NAME_WORDS[..],
+            BARE_NAME_FIX,
+            1,
+            QUERY_SURFACE,
+        ),
+    ];
+    for (query, words, fix, row, ground) in cases {
+        let h = hosted_in_cells(160, query);
+        let text: String = words.iter().map(|(text, _)| *text).collect();
+        let line = format!("{text}   {fix}");
+        let before = 4 + text.chars().count() + 2;
+        let chip = fix.chars().count() + 2;
+        let after = usize::from(focused_area(&h).width) - before - chip;
+        let inked: Vec<_> = words
+            .iter()
+            .chain([&(fix, FIX_LABEL)])
+            .flat_map(|&(text, color)| {
+                let glyphs = text.chars().filter(|&glyph| glyph != ' ');
+                glyphs.map(move |glyph| (glyph, rgb(color)))
+            })
+            .collect();
 
-    assert_eq!(
-        (
-            pane_rows(&h, 3).swap_remove(2),
-            inks(&h, &line),
-            cell_grounds(&h, 2),
-        ),
-        (
-            format!("    {line}"),
-            inked,
-            vec![(SURFACE, before), (FIX_BOX, 18), (SURFACE, after)],
-        ),
-    );
+        assert_eq!(
+            (
+                pane_rows(&h, row + 1).pop(),
+                inks(&h, &line),
+                cell_grounds(&h, row),
+            ),
+            (
+                Some(format!("    {line}")),
+                inked,
+                vec![(ground, before), (FIX_BOX, chip), (ground, after)],
+            ),
+        );
+    }
 }
 
 /// The words of a block give way to its chip, cut with U+2026. A pane with no room for the
@@ -327,6 +355,66 @@ fn a_refusal_at_another_place_repaints_the_block() {
 
     assert_ne!(steady.1, repainted.1, "the block should read another place");
     assert_eq!(landed, repainted, "the landed frame matches a fresh paint");
+}
+
+/// A refusal that one edit repairs ends its row in the query box in the chip of that edit, as
+/// the line of a parse refusal does. The chip stands two chars past the words, in a box 14 px
+/// tall that starts 2 px into the line.
+#[test]
+fn a_refusal_with_a_fix_ends_in_its_chip() {
+    let h = hosted_in_pixels_of(200, BARE_NAME);
+    let (words, chip) = fixed_line(&h, 26, &BARE_NAME_WORDS, BARE_NAME_FIX);
+
+    assert_eq!(
+        (row_words(&h, 26), bars_in(&h, 22..50)),
+        (words, vec![chip]),
+    );
+}
+
+/// The words of a refusal give way to its chip, cut with U+2026, so the chip ends 10 px short
+/// of the head's right side or before it.
+#[test]
+fn a_narrow_refusal_cuts_its_words_and_keeps_the_chip() {
+    let h = hosted_in_pixels_of(80, BARE_NAME);
+    let cut = "\u{25cf} E-arg \u{b7} `count` is a built-in function, \u{2026}";
+    let (words, chip) = fixed_line(&h, 26, &[(cut, DIAGNOSTIC_ERROR)], BARE_NAME_FIX);
+    let end = M1.px_cols(u32::from(focused_area(&h).width) * 9 - 10) as i16;
+
+    assert_eq!(
+        (
+            row_words(&h, 26),
+            bars_in(&h, 22..50),
+            chip.2 + chip.3 as i16 <= end,
+        ),
+        (words, vec![chip], true),
+    );
+}
+
+/// The fix of [`UNNAMED`] leaves a choice to the reader, so no key makes it.
+#[test]
+fn a_refusal_without_an_edit_has_no_chip() {
+    let h = hosted_in_pixels(UNNAMED);
+
+    assert_eq!((row_words(&h, 26).len(), bars_in(&h, 22..50)), (1, vec![]));
+}
+
+/// A refusal that differs from the one before it in its fix alone repaints its row, so the
+/// frame shows what a fresh paint of the pane would.
+#[test]
+fn a_refusal_with_another_fix_repaints_its_row() {
+    let mut h = hosted_in_pixels_of(200, BARE_NAME);
+    let id = table::query_table_id(h.stoat.active_workspace()).expect("a hosted query");
+    frame(&mut h);
+    let steady = frame(&mut h);
+
+    let table = &mut h.stoat.active_workspace_mut().tables[id];
+    let mut refusal = table.refusal().expect("a refused run").clone();
+    refusal.fix = None;
+    table.refuse(None, refusal);
+    let landed = frame(&mut h);
+    h.stoat.surface.pane_cache.clear();
+
+    assert_eq!((landed != steady, landed == frame(&mut h)), (true, true));
 }
 
 /// The token that a parse refusal is about stands on the error ground in its own ink, over a
@@ -696,11 +784,12 @@ fn a_kept_text_repaints_as_either_fade_moves() {
     assert_eq!([text, head], [(true, true); 2]);
 }
 
-/// The words of a block from 40 px into the head at the Ui size, then the label of its chip
-/// `fix`, as [`row_words`] reads them on the block's line, and the box of the chip as
-/// [`bars_in`] reads it, where the block's line stands 60 px down.
-fn block(
+/// The words of a line that stands `top` px down the pane, from 40 px into the head at the Ui
+/// size, then the label of its chip `fix`, as [`row_words`] reads them there, and the box of
+/// the chip as [`bars_in`] reads it.
+fn fixed_line(
     h: &TestHarness,
+    top: i32,
     words: &[(&str, [u8; 3])],
     fix: &str,
 ) -> (Vec<(i16, String, [u8; 3])>, HeadBar) {
@@ -711,7 +800,7 @@ fn block(
 
     let label = (left + M1.cols(5) as i16, fix.to_string(), FIX_LABEL);
     let runs = edge_to_edge(h, 40, words).into_iter().chain([label]);
-    (runs.collect(), (62, 14, left, width, FIX_BOX, 4, 0))
+    (runs.collect(), (top + 2, 14, left, width, FIX_BOX, 4, 0))
 }
 
 /// [`ASSIGNS`] hosted in a pixel pane that lost the focus to a split under it and fades by

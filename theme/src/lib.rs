@@ -946,7 +946,7 @@ pub mod scope {
     /// a fix chord and the labels of the line's fixes, such as `Space T a
     /// remove`, as its foreground and its box.
     ///
-    /// The block under a hosted query's chip row ends in the same chip where an
+    /// What a hosted query's head says of a refusal ends in the same chip where an
     /// edit repairs the query.
     ///
     /// Under a terminal that reads pixel rows the chip is a box and a run, so
