@@ -27,8 +27,8 @@ use crate::{
     pane::{FocusTarget, View},
     paths, saved_query, structured,
     table::{
-        self, CellEdit, CellRefusal, CellTarget, GridSpot, MenuEntry, SourceFormat, TableFocus,
-        TableLayout, TableSource, TableState, ValueEntry, ValueMenu,
+        self, CellEdit, CellRefusal, CellTarget, GridSpot, MenuEntry, QueryFacts, SourceFormat,
+        TableFocus, TableLayout, TableSource, TableState, ValueEntry, ValueMenu,
         catalog::{self, JoinSide},
         derived, export, relation, write,
     },
@@ -66,7 +66,7 @@ const NO_QUERY: &str = "no query for this file";
 const UNPARSED: &str = "the query does not parse";
 
 /// The status of the apply key on a query whose last run previews no edits of
-/// its file.
+/// its file and no file of an `into`.
 const NOTHING_TO_APPLY: &str = "nothing to apply";
 
 /// The status of the Value Menu key on a record or the root above the records,
@@ -925,13 +925,16 @@ fn text_to_save(ws: &Workspace) -> Result<String, String> {
     Ok(text)
 }
 
-/// Start the write of the focused table's pending `into`, a table or a file, or
-/// set a status that says why there is none to start.
+/// Start the write of the `into` that ends the focused query, into a table or a
+/// file, or set a status that says why there is none to start.
+///
+/// The query of a table view writes either. One hosted over a file's text writes
+/// a file alone, as [`export::apply`] describes.
 pub(super) fn apply(stoat: &mut Stoat) -> UpdateEffect {
-    let output = stoat
-        .active_workspace()
-        .focused_table()
-        .and_then(TableState::pending_output);
+    let ws = stoat.active_workspace();
+    let output = table::query_table_id(ws)
+        .and_then(|id| ws.tables.get(id))
+        .and_then(|table| table.previewed_output(&ws.buffers));
     match output {
         Some(_) => export::apply(stoat),
         None => write::apply(stoat),
@@ -1177,29 +1180,34 @@ pub(super) fn pick_value_entry(stoat: &mut Stoat, entry: ValueEntry) -> UpdateEf
     accept_menu(stoat)
 }
 
-/// Write the edits that the `set` ending the focused query previews in its
-/// file's text into the file as one undo step, take the `set` out of the
-/// query, and give the keys back to the text.
+/// Write what the last step of the focused query previews, take that step out of
+/// the query, and give the keys back to the text.
 ///
-/// The status then reads `wrote` and the count of the writes, as the query's
-/// head counts them. One `u` in the text takes every write back, and the rest
-/// of the query runs again over the written text.
+/// The step is an `into` a file, whose write [`export::apply`] starts, or a `set`.
+/// The `into` leaves the query once its file is written.
 ///
-/// A query whose last run previews no edits and a read-only file each set a
-/// status that says so, and keep the keys in the query.
+/// The edits of a `set` go into the file's text as one undo step. The status then
+/// reads `wrote` and the count of the writes, as the query's head counts them. One
+/// `u` in the text takes every write back, and the rest of the query runs again
+/// over the written text.
 ///
-/// Over a file edited since the preview, the apply waits for the run the edit
-/// started and writes that run's writes when they select the same records with
-/// the same old values. Any other selection refuses the run with `E-stale` and
+/// A query whose last run previews neither, and a `set` over a read-only file,
+/// each set a status that says so, and keep the keys in the query.
+///
+/// Over a file edited since the preview of a `set`, the apply waits for the run
+/// the edit started and writes that run's writes when they select the same records
+/// with the same old values. Any other selection refuses the run with `E-stale` and
 /// writes nothing. A run that is refused, an edit of the query, and the keys
 /// leaving the query each end the wait with nothing written.
 ///
 /// An apply while that run is reading has no preview to hold and answers as
 /// one with nothing to write. So does an apply with the keys outside the query,
-/// as from the palette, since the wait lasts only while the query has them.
+/// as from the palette, since the wait lasts only while the query has them. An
+/// `into` waits for no run.
 ///
 /// See also:
-/// - [`TableState::previewed_write`] for the preview an apply takes.
+/// - [`TableState::previewed_write`] and [`TableState::previewed_output`] for the previews an apply
+///   takes.
 /// - [`land_held_apply`] for where the wait ends.
 pub(super) fn apply_writes(stoat: &mut Stoat) -> UpdateEffect {
     let ws = stoat.active_workspace();
@@ -1207,6 +1215,11 @@ pub(super) fn apply_writes(stoat: &mut Stoat) -> UpdateEffect {
         return UpdateEffect::None;
     };
     let table = &ws.tables[id];
+    if table.previewed_output(&ws.buffers).is_some() {
+        leave_query(stoat);
+        export::apply(stoat);
+        return UpdateEffect::Redraw;
+    }
     let write = table
         .previewed_write(&ws.buffers)
         .filter(|write| !write.writes.is_empty());
@@ -1259,21 +1272,21 @@ fn write_preview(stoat: &mut Stoat, buffer: BufferId, write: &WriteSet) -> Updat
     UpdateEffect::Redraw
 }
 
-/// Take the `set` out of the focused query while the query's head shows the
-/// set's preview, keeping the keys in the query, or else leave the query as
-/// [`focus_grid`] does.
+/// Take the `set` or the `into` a file out of the focused query while its preview
+/// shows, keeping the keys in the query and writing nothing, or else leave the
+/// query as [`focus_grid`] does.
 ///
-/// The head shows a preview from the run that made it until another run ends,
-/// as its chip row's `Esc discard` reads.
+/// A preview shows from the run that made it until another run ends with rows, so
+/// it stands while a run is out and after one that is refused.
 pub(super) fn discard_writes(stoat: &mut Stoat) -> UpdateEffect {
     let ws = stoat.active_workspace();
-    let previewed = table::query_table_id(ws)
+    let facts = table::query_table_id(ws)
         .and_then(|id| ws.tables.get(id))
-        .and_then(TableState::query_facts)
-        .is_some_and(|facts| facts.edits.is_some());
-    match previewed {
-        true => drop_set(stoat),
-        false => focus_grid(stoat),
+        .and_then(TableState::query_facts);
+    match facts {
+        Some(QueryFacts { edits: Some(_), .. }) => drop_set(stoat),
+        Some(QueryFacts { into: Some(_), .. }) => drop_into(stoat),
+        _ => focus_grid(stoat),
     }
 }
 
@@ -1330,6 +1343,12 @@ fn drop_set(stoat: &mut Stoat) -> UpdateEffect {
             .find(|chip| chip.kind == ChipKind::Mutation);
         Ok(set.map_or_else(TextEdit::default, |set| edit::remove_chip(text, query, set)))
     })
+}
+
+/// Take the `into` that ends the focused query out of its text as one edit, which
+/// takes the preview of its file away.
+fn drop_into(stoat: &mut Stoat) -> UpdateEffect {
+    write_query(stoat, |text, query| Ok(edit::remove_into(text, query)))
 }
 
 /// Open a one-line editor in insert mode over the cell under the focused

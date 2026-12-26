@@ -646,7 +646,9 @@ define_action!(
      its `into`: a table, in the view's own database or else the workspace's, \
      or a file, in the format its extension gives. The write runs off the run \
      loop, and a written table then takes the pane. A write the target refuses \
-     marks the `into` step and stays pending, so a later apply tries again.",
+     marks the `into` step and stays pending, so a later apply tries again. \
+     The query over the text of a JSON, NDJSON, RON, or YAML file writes into \
+     a file alone.",
     ActionPriority::Normal,
     command_name = "apply"
 );
@@ -659,9 +661,10 @@ define_action!(
     "write the query's previewed edits into the file",
     "Write the edits that the `set` ending the focused query previews in its \
      file's text into the file as one undo step, take the `set` out of the \
-     query, and give the keys back to the text. A query whose last run \
-     previews no edits, a read-only file, and a file whose selected records \
-     changed since the preview take no write.",
+     query, and give the keys back to the text. Over the preview of an `into` \
+     a file, write that file and take the `into` out of the query. A query \
+     whose last run previews no edits, a read-only file, and a file whose \
+     selected records changed since the preview take no write.",
     ActionPriority::Rare
 );
 
@@ -699,8 +702,9 @@ define_action!(
     ActionKind::DiscardQueryWrites,
     "discard the query's previewed edits",
     "Take the `set` out of the focused query while its head shows the set's \
-     preview, keeping the keys in the query. Without a preview, give the keys \
-     back to the text, or to a table view's grid.",
+     preview, keeping the keys in the query. Over the preview of an `into`, \
+     take the `into` out. Without a preview, give the keys back to the text, \
+     or to a table view's grid.",
     ActionPriority::Rare
 );
 

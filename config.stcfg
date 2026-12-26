@@ -2002,7 +2002,8 @@ on key {
     }
     # A structured text pane's query, which space T q gives the keys, hands
     # them back to the text. Over the preview of a set, Enter writes it into
-    # the file and Escape takes the set out of the query.
+    # the file and Escape takes the set out of the query. Over the preview of
+    # an into a file, Enter writes that file, and either key takes the into out.
     view == file && table_focus == query && mode == normal && !modal {
         Escape -> DiscardQueryWrites() "text";
         Tab -> TableFocusGrid() "text";

@@ -234,6 +234,22 @@ pub fn remove_chip(text: &str, query: &Query, chip: &Chip) -> TextEdit {
     }
 }
 
+/// The edit that removes the `into` that ends `query` from `text`, the text it was
+/// read from.
+///
+/// It takes the whole step, so what is left of the query gives the rows that the
+/// `into` would write. A query that ends in any other step gives the edit that
+/// changes nothing.
+///
+/// See also:
+/// - [`remove_chip`], which leaves an `into` standing, since its chip is not closable.
+pub fn remove_into(text: &str, query: &Query) -> TextEdit {
+    match query.steps.last() {
+        Some(step) if matches!(step.kind, StepKind::Into(_)) => remove_clause(text, step.span),
+        _ => TextEdit::default(),
+    }
+}
+
 /// The edit that adds `many:true` to the step of `query` at `step`, which
 /// fixes the `E-multi` of a mutation that selects more than one record.
 ///
@@ -692,7 +708,7 @@ fn tagged(value: &Value) -> String {
 mod tests {
     use super::{
         TextEdit, Unpinned, add_many, add_source, add_step, derive_step, filter_step, literal,
-        remove_chip, remove_source, sort_by, toggle_sort, unpinned,
+        remove_chip, remove_into, remove_source, sort_by, toggle_sort, unpinned,
     };
     use crate::{
         chip::{Layout, chips},
@@ -1217,6 +1233,23 @@ mod tests {
                 "filter a | select {b}",
                 "filter a | take 3",
             ],
+        );
+    }
+
+    /// Removing the `into` that ends a query takes its line or its separator with
+    /// it. A query that ends in another step keeps its text.
+    #[test]
+    fn removing_an_into_takes_its_step() {
+        let texts = [
+            "filter a\ninto \"o.csv\"\n",
+            "filter a | into \"o.csv\"",
+            "into \"o.csv\"",
+            "filter a",
+        ];
+
+        assert_eq!(
+            texts.map(|text| apply(text, &remove_into(text, &parser::parse(text).node))),
+            ["filter a\n", "filter a", "", "filter a"],
         );
     }
 

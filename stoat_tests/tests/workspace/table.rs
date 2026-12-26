@@ -4707,6 +4707,225 @@ fn tab_over_a_preview_gives_the_keys_to_the_text() {
     );
 }
 
+/// [`PAID_OUT`] with its `into` taken out.
+const PAID_FIELDS: &str = "filter status == \"paid\"\nselect {order_id, status}";
+
+/// The status of a write of [`PAID_OUT`].
+const WROTE_PAID: &str = "wrote paid.json \u{b7} 2 rows";
+
+/// The [`Left`] of the query hosted behind `editor`, with the text on disk of the
+/// file that [`PAID_OUT`] writes and the view of the focused pane.
+fn left_on_disk(
+    h: &TestHarness,
+    editor: EditorId,
+    buffer: BufferId,
+) -> (Left, Option<String>, View) {
+    let disk = disk(h, "paid.json");
+    (left(h, editor, buffer), disk, focused_view(h))
+}
+
+/// What [`left_on_disk`] reads once `text`, the preview of [`PAID_OUT`], is written
+/// and the rest of the query has run.
+fn paid_written(editor: EditorId, text: &str) -> (Left, Option<String>, View) {
+    (
+        left_as(ORDERS_JSON, PAID_FIELDS, TableFocus::Grid, Some(WROTE_PAID)),
+        Some(format!("{text}\n")),
+        View::Editor(editor),
+    )
+}
+
+/// Enter over the preview of an `into` writes the previewed text into its file and
+/// gives the keys to the text. The `into` leaves the query with the write, so the
+/// pane shows the file that the query reads again.
+#[test]
+fn enter_writes_the_previewed_file() {
+    let (mut h, editor, buffer) = reshaped_at_root(PAID_OUT);
+    let preview = focused_text(&mut h).0;
+    h.type_keys("Enter");
+    rerun(&mut h);
+
+    assert_eq!(
+        left_on_disk(&h, editor, buffer),
+        paid_written(editor, &preview),
+    );
+}
+
+/// Enter over an `into` that replaces the query's own file shows the written text,
+/// which the rest of the query reads.
+#[test]
+fn enter_replaces_the_file_a_hosted_query_reads() {
+    let query = format!("{PAID}\ninto mode:replace \"orders.json\"");
+    let (mut h, editor, buffer) = reshaped_at_root(&query);
+    let written = format!("{}\n", focused_text(&mut h).0);
+    h.type_keys("Enter");
+    rerun(&mut h);
+
+    let status = Some("wrote orders.json \u{b7} 2 rows");
+    assert_eq!(
+        (
+            left(&h, editor, buffer),
+            disk(&h, "orders.json"),
+            focused_view(&h),
+        ),
+        (
+            left_as(&written, PAID, TableFocus::Grid, status),
+            Some(written),
+            View::Editor(editor),
+        ),
+    );
+}
+
+/// Escape over the preview of an `into` takes the `into` out of the query and keeps
+/// the keys there. It writes no file, and the pane shows the query's own file again.
+#[test]
+fn escape_drops_the_into_and_writes_nothing() {
+    let (mut h, editor, buffer) = reshaped_at_root(PAID_OUT);
+    h.type_keys("Escape");
+    rerun(&mut h);
+
+    assert_eq!(
+        left_on_disk(&h, editor, buffer),
+        (
+            left_as(ORDERS_JSON, PAID_FIELDS, TableFocus::Query, None),
+            None,
+            View::Editor(editor),
+        ),
+    );
+}
+
+/// The apply command writes the file that a hosted query previews, also with the keys
+/// in the preview's text.
+#[test]
+fn the_apply_command_writes_from_a_hosted_query() {
+    let (mut h, editor, buffer) = reshaped_at_root(PAID_OUT);
+    h.type_keys("Tab");
+    run_command(&mut h, "apply");
+    rerun(&mut h);
+
+    assert_eq!(
+        left_on_disk(&h, editor, buffer),
+        paid_written(editor, PAID_TEXT),
+    );
+}
+
+/// A write that its target refuses keeps the `into` in the query and the preview in
+/// the pane, so Enter tries it again. The write that lands takes the refusal's mark
+/// away at once.
+#[test]
+fn a_refused_write_keeps_the_into_and_its_preview() {
+    let (mut h, editor, buffer) = reshaped_at_root(PAID_OUT);
+    let preview = focused_view(&h);
+    let path = h.write_file("paid.json", "[]\n");
+    h.type_keys("Enter");
+    rerun(&mut h);
+    let refused = left_on_disk(&h, editor, buffer);
+    h.fake_fs.remove_file(&path).expect("the target");
+    h.type_keys("space T q Enter");
+    let marks = query_marks(&h, hosted_table(&h, editor));
+    rerun(&mut h);
+
+    assert_eq!(marks, [], "the refusal's mark should go with the write");
+    let exists = BIG_EXISTS.replace("big.csv", "paid.json");
+    assert_eq!(
+        [refused, left_on_disk(&h, editor, buffer)],
+        [
+            (
+                left_as(ORDERS_JSON, PAID_OUT, TableFocus::Grid, Some(&exists)),
+                Some("[]\n".to_string()),
+                preview,
+            ),
+            paid_written(editor, PAID_TEXT),
+        ],
+    );
+}
+
+/// A write takes the `into` out of the query that it came from, so a query edited
+/// while its file is written keeps its own.
+#[test]
+fn a_query_edited_during_the_write_keeps_its_into() {
+    let (mut h, editor, buffer) = reshaped_at_root(PAID_OUT);
+    h.hold_blocking();
+    h.type_keys("Enter");
+    edit_file(&h, hosted_table(&h, editor).query_buffer, 0..0, "take 2\n");
+    h.run_held_blocking();
+    h.settle();
+
+    let edited = format!("take 2\n{PAID_OUT}");
+    assert_eq!(
+        left(&h, editor, buffer),
+        left_as(ORDERS_JSON, &edited, TableFocus::Grid, Some(WROTE_PAID)),
+    );
+}
+
+/// Enter writes no file over a preview that an edit of the query or of its file has
+/// made stale, also before the pump that reads the edit. The keys stay in the query.
+#[test]
+fn enter_over_a_stale_preview_of_a_file_writes_nothing() {
+    let enter = |edits_query: bool| {
+        let (mut h, editor, buffer) = reshaped_at_root(PAID_OUT);
+        let edited = match edits_query {
+            true => hosted_table(&h, editor).query_buffer,
+            false => buffer,
+        };
+        edit_file(&h, edited, 0..0, "\n");
+        let left = after_keys(&mut h, editor, buffer, "Enter");
+        (left, disk(&h, "paid.json"))
+    };
+
+    let nothing = |file: &str, query: &str| {
+        let status = Some("nothing to apply");
+        (left_as(file, query, TableFocus::Query, status), None)
+    };
+    assert_eq!(
+        [enter(true), enter(false)],
+        [
+            nothing(ORDERS_JSON, &format!("\n{PAID_OUT}")),
+            nothing(&format!("\n{ORDERS_JSON}"), PAID_OUT),
+        ],
+    );
+}
+
+/// One undo in the query puts the `into` back that a write took out, also in a query
+/// that a press on the preview left mid-insert.
+#[test]
+fn an_undo_after_the_write_puts_the_into_back() {
+    let (mut h, editor, _) = reshaped_at_root("");
+    h.type_keys("i");
+    h.type_text(PAID_OUT);
+    rerun(&mut h);
+    h.snapshot();
+    let (x, y) = drawn_at(&h, "10241");
+    click(&mut h, x, y);
+    run_command(&mut h, "apply");
+    rerun(&mut h);
+
+    let query = hosted_table(&h, editor).query_buffer;
+    let written = buffer_text(&h, query);
+    action_handlers::dispatch(&mut h.stoat, &TableUndoQuery);
+    assert_eq!([written, buffer_text(&h, query)], [PAID_FIELDS, PAID_OUT]);
+}
+
+/// What is typed into the query as the write lands stays one undo step, which puts the
+/// `into` back too.
+#[test]
+fn an_undo_takes_back_the_typing_that_met_the_write() {
+    let (mut h, editor, _) = reshaped_at_root(PAID_OUT);
+    h.hold_blocking();
+    h.type_keys("Enter space T q A");
+    h.run_held_blocking();
+    h.settle();
+    h.type_text(" # ids");
+    h.type_keys("Escape");
+
+    let query = hosted_table(&h, editor).query_buffer;
+    let typed = buffer_text(&h, query);
+    h.type_keys("u");
+    assert_eq!(
+        [typed, buffer_text(&h, query)],
+        [format!("{PAID_FIELDS} # ids"), PAID_OUT.to_string()],
+    );
+}
+
 /// The fix chord in a query refused with `E-multi` adds `many:true` to its
 /// `set` and keeps the keys in the query, whose next run previews the two
 /// paid orders' writes.
@@ -12293,7 +12512,32 @@ fn a_file_refusal_after_the_query_changed_marks_nothing() {
     );
 }
 
-/// The write of a table that parks behind its text still says how it ended.
+/// A table view of a JSON file keeps the `into` of its query after the write, since it
+/// shows the query's rows with the `into` as without it.
+#[test]
+fn a_table_view_keeps_the_into_it_writes() {
+    let mut h = shown_table("orders.json", ORDERS_JSON, 24);
+    h.stoat.active_workspace_mut().git_root = PathBuf::from("/test");
+    sales_query(&mut h, PAID_OUT);
+    run_command(&mut h, "apply");
+    rerun(&mut h);
+
+    assert_eq!(
+        (
+            disk(&h, "paid.json"),
+            h.stoat.pending_message.as_deref(),
+            buffer_text(&h, focused_table(&h).query_buffer),
+        ),
+        (
+            Some(format!("{PAID_TEXT}\n")),
+            Some(WROTE_PAID),
+            PAID_OUT.to_string(),
+        ),
+    );
+}
+
+/// The write of a table that parks behind its text still says how it ended, and the
+/// table keeps its `into` for its return, as a table in its pane does.
 #[test]
 fn a_parked_tables_file_write_still_lands() {
     let mut h = rooted_sales_table();
@@ -12304,9 +12548,16 @@ fn a_parked_tables_file_write_still_lands() {
     h.run_held_blocking();
     h.settle();
 
+    let tables = h.stoat.active_workspace().tables.values();
+    let parked: Vec<_> = tables
+        .map(|table| (table.parked, buffer_text(&h, table.query_buffer)))
+        .collect();
     assert_eq!(
-        (parked_flags(&h), h.stoat.pending_message.as_deref()),
-        (vec![true], Some("wrote big.csv \u{b7} 4 rows")),
+        (parked, h.stoat.pending_message.as_deref()),
+        (
+            vec![(true, BIG.to_string())],
+            Some("wrote big.csv \u{b7} 4 rows"),
+        ),
     );
 }
 

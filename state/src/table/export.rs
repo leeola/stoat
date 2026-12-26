@@ -1,11 +1,12 @@
-//! Writes the file a table view's `into` previews, through the workspace's file
-//! host, off the run loop.
+//! Writes the file that the `into` of a table's query previews, through the
+//! workspace's file host, off the run loop.
 
 use crate::{
     app::Stoat,
     auto_reload, file_content,
     host::FsHost,
-    table::{catalog, write},
+    table::{self, TableId, catalog, write},
+    workspace::Workspace,
 };
 use futures::FutureExt;
 use std::{
@@ -15,12 +16,14 @@ use std::{
 };
 use stoat_kit::{
     diag::{Code, Diagnostic},
+    edit,
     export::FileOutput,
     plan::IntoMode,
+    syntax::parser,
 };
 use stoat_scheduler::Task;
 
-/// A write to the file of a table view's `into`, on the blocking pool.
+/// A write to the file of a query's `into`, on the blocking pool.
 pub(super) struct PendingExport {
     /// The file's path as the query writes it.
     pub(super) shown: Arc<str>,
@@ -31,11 +34,16 @@ pub(super) struct PendingExport {
     task: Task<Result<u64, Diagnostic>>,
 }
 
-/// Start the write of the focused table view's pending `into` a file on the
-/// blocking pool, or set a status that says why none starts.
+/// Start the write of the file that the `into` of the focused pane's query previews
+/// on the blocking pool, or set a status that says why none starts.
 ///
-/// Its end lands in a later [`super::pump_tables`]. The view keeps its query and
-/// its rows, so another apply writes them again.
+/// The query is a table view's or the one hosted over the text that the pane shows,
+/// as [`table::query_table_id`] answers. A query edited since its last run has no
+/// write to start until its next run ends.
+///
+/// The end of the write lands in a later [`table::pump_tables`]. A hosted query then
+/// loses its `into`, so the text it stands over shows again. A table view keeps its
+/// query and its rows, so another apply writes them again.
 ///
 /// See also:
 /// - [`write::apply`] for an `into` a table.
@@ -52,8 +60,9 @@ pub fn apply(stoat: &mut Stoat) {
 /// marks the `into` step and stays pending, so another apply tries it again. A
 /// write that ends well takes the mark of an earlier refusal away.
 ///
-/// After a write that ended well, each open buffer without unsaved edits takes
-/// the text of its file, and each catalog lists the workspace's data files again.
+/// After a write that ended well, the `into` leaves the query that asked for it as
+/// [`drop_into`] describes. Each open buffer without unsaved edits takes the text of
+/// its file, and each catalog lists the workspace's data files again.
 pub(super) fn land(stoat: &mut Stoat) -> bool {
     let ended: Vec<_> = stoat
         .active_workspace_mut()
@@ -76,8 +85,13 @@ pub(super) fn land(stoat: &mut Stoat) -> bool {
             Err(refusal) => (refusal.message.clone(), Some(refusal)),
         };
         stoat.set_status(status);
+
         let ws = stoat.active_workspace_mut();
+        let ended_well = refusal.is_none();
         write::publish_end(ws, id, Some(export.query), refusal);
+        if ended_well {
+            drop_into(ws, id, export.query);
+        }
     }
 
     if wrote {
@@ -85,6 +99,38 @@ pub(super) fn land(stoat: &mut Stoat) -> bool {
         catalog::reread_each(stoat);
     }
     landed
+}
+
+/// Take the `into` out of the query of table `id`, whose file has been written, where
+/// the query is hosted over the text of its source.
+///
+/// The `into` holds its preview in place of that text, so the text shows again once the
+/// rest of the query has run. A table view shows its rows with the `into` or without,
+/// so it keeps its query, also while it is parked behind its text.
+///
+/// `ran` is the version of the query that the write came from. A query edited since asks
+/// for another write, so it keeps its `into`.
+fn drop_into(ws: &Workspace, id: TableId, ran: u64) {
+    let hosted = ws
+        .tables
+        .get(id)
+        .filter(|table| table.parked && table.source.structured());
+    let Some(query) = hosted.and_then(|table| ws.buffers.get(table.query_buffer)) else {
+        return;
+    };
+    let mut query = query.write().expect("buffer poisoned");
+    if query.version() != ran {
+        return;
+    }
+
+    let text = query.rope().to_string();
+    let change = edit::remove_into(&text, &parser::parse(&text).node);
+    // A press on the text leaves the undo group of a query in insert mode open, and the
+    // edit would join what was typed there.
+    if query.group_started() {
+        query.seal_group(Arc::from([]));
+    }
+    query.edit(change.range, &change.text);
 }
 
 /// The file that an `into` at the path `written` writes.
@@ -102,12 +148,13 @@ fn start(stoat: &mut Stoat) -> Result<(), &'static str> {
     let ws = stoat.active_workspace_mut();
     let root = ws.git_root.clone();
 
-    let table = ws.focused_table_mut().ok_or(write::NOTHING_TO_APPLY)?;
+    let id = table::query_table_id(ws).ok_or(write::NOTHING_TO_APPLY)?;
+    let table = &mut ws.tables[id];
     if table.writing() {
         return Err(write::WRITE_RUNNING);
     }
     let output = table
-        .pending_output()
+        .previewed_output(&ws.buffers)
         .ok_or(write::NOTHING_TO_APPLY)?
         .clone();
     let (_, query) = table.ran.ok_or(write::NOTHING_TO_APPLY)?;

@@ -2562,6 +2562,22 @@ impl TableState {
         (*write.source == *doc.name()).then_some(write)
     }
 
+    /// The file that the `into` ending the query previews, while the last run read
+    /// the query and the table's source as they stand.
+    ///
+    /// [`Self::pending_output`] holds until a pump reads an edit of either, and a key
+    /// can follow the edit before one does. An apply takes this one, so it never
+    /// writes the file of an earlier text.
+    ///
+    /// See also:
+    /// - [`Self::previewed_write`] for the writes that a `set` previews.
+    pub fn previewed_output(&self, buffers: &BufferRegistry) -> Option<&FileOutput> {
+        let source = self.source.buffer().and_then(|id| buffers.get(id));
+        let query = buffers.get(self.query_buffer);
+        let versions = versions_of(source.as_ref(), query.as_ref());
+        self.pending_output().filter(|_| self.ran == Some(versions))
+    }
+
     /// The writes that a waiting apply puts into the file's text, once the run
     /// over the text as it stands has ended.
     ///
