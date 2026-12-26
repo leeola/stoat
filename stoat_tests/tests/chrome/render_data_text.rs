@@ -2275,11 +2275,19 @@ fn a_reshaped_file_reads_its_parse_errors_after_its_mark() {
 }
 
 /// A query that neither filters nor sorts, such as a lone `take`, reads the
-/// parse's facts, and so does a filter whose rows a `group` makes, since they
+/// parse's facts, and so does one over the groups of a nested query, since they
 /// stand for no record of the file.
+///
+/// Each case reads how many rows its run kept with the row's words. A run that
+/// found no file leaves the three rows of the blank query.
 #[test]
 fn a_query_with_no_filter_sort_or_records_reads_the_parse_facts() {
-    let tail = |query| status_tail(&hosted_in_pixels(query));
+    let read = |query| {
+        let h = hosted_in_pixels(query);
+        let ws = h.stoat.active_workspace();
+        let table = &ws.tables[table::query_table_id(ws).expect("a hosted query")];
+        (table.result.rows.len(), status_tail(&h))
+    };
     let facts = inked(&[
         ("json", JSON_WORD),
         ("parsed \u{b7} 3 records", MUTED),
@@ -2289,11 +2297,49 @@ fn a_query_with_no_filter_sort_or_records_reads_the_parse_facts() {
 
     assert_eq!(
         [
-            tail("take 2"),
-            tail("filter status == \"paid\"\ngroup {status} (take 1)"),
+            read("take 2"),
+            read("from (from \"/test/orders.json\" | group {status} (take 1))"),
         ],
-        [facts.clone(), facts],
+        [(2, facts.clone()), (2, facts)],
     );
+}
+
+/// A query whose own step regroups the records reads what the step did and the
+/// count of its rows in the step chip's color, in place of the parse's facts.
+/// The count groups its thousands.
+#[test]
+fn a_regrouped_query_counts_its_result_in_the_status_row() {
+    let counted = |words| {
+        inked(&[
+            ("json", JSON_WORD),
+            (words, STEP_CHIP[1]),
+            ("$", MUTED),
+            ("1:1", MUTED),
+        ])
+    };
+
+    assert_eq!(
+        [
+            "filter status == \"paid\"\ngroup {status} (take 1)",
+            "group {status} (take 1)",
+            "distinct {status}",
+            "aggregate {n = count this}",
+            "from a = \"/test/orders.json\" | join b = \"/test/orders.json\" (==status)",
+        ]
+        .map(|query| status_tail(&hosted_in_pixels(query))),
+        [
+            "grouped \u{b7} 1",
+            "grouped \u{b7} 2",
+            "distinct \u{b7} 2",
+            "aggregated \u{b7} 1",
+            "joined \u{b7} 5",
+        ]
+        .map(counted),
+    );
+
+    let mut ids = in_pixels(120, "ids.json", objects(1200).as_bytes());
+    host_query(&mut ids, "distinct {id}");
+    assert_eq!(status_tail(&ids), counted("distinct \u{b7} 1,200"));
 }
 
 /// A query typed after `% d` clears the last one reads no count of the run

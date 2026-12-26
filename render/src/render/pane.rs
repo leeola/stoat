@@ -3840,6 +3840,11 @@ fn structured_format(status: &PaneStatusInfo) -> Option<DataFormat> {
 /// scope chip's color. The count of its items follows, muted, such as
 /// `at items` and `207 items`.
 ///
+/// Rows that a `group` or another regrouping step made are no records of the
+/// file either, so what the step did reads in place of those words with the
+/// count of its rows after it, both in the step chip's color, such as
+/// `grouped · 3`.
+///
 /// While the head of a query that ends in `set` previews its writes in the
 /// text, `preview` and the count of the writes read in the set chip's color
 /// in place of the query's words and count, such as `preview · 412 edits`.
@@ -3882,6 +3887,25 @@ fn structured_segments(
                 stoat_state::theme::scope::UI_TABLE_CHIP_SCOPE,
             );
             segments.extend([(format!(" {label} "), ink), (format!(" {count} "), muted)]);
+        },
+        Some(QueryFacts {
+            derived: Some(derived),
+            shown,
+            ..
+        }) => {
+            let ink = tinted(
+                bar_style,
+                theme,
+                stoat_state::theme::scope::UI_TABLE_CHIP_STEP,
+            );
+            let word = match derived.keyword {
+                "group" => "grouped",
+                "aggregate" => "aggregated",
+                "join" => "joined",
+                keyword => keyword,
+            };
+            let made = format!(" {word} \u{b7} {} ", cell_text::grouped(*shown));
+            segments.push((made, ink));
         },
         Some(query) => {
             let words = match (query.filtered, query.sorted) {
@@ -5225,7 +5249,7 @@ fn editor_status_info(
     let hosted = table::hosted_head(tables, buffers, editor_id).map(|id| &tables[id]);
     let query = hosted.and_then(TableState::query_facts).filter(|facts| {
         let shaped = facts.filtered || facts.sorted || facts.edits.is_some();
-        facts.scope.is_some() || (facts.sourced && shaped)
+        facts.scope.is_some() || facts.derived.is_some() || (facts.sourced && shaped)
     });
     let scope = hosted.zip(query).and_then(|(table, facts)| {
         let keyword = match facts.scope? {
@@ -5485,8 +5509,9 @@ struct PaneStatusInfo {
     /// What a query hosted over the buffer's text kept of the file's records,
     /// while the query's head shows a result of the file's own records that
     /// a filter or a sort shaped, the rows that an `at` or a `flatten` took
-    /// from inside them, or the writes of a `set` it previews. The bar reads
-    /// it in place of [`Self::parse`]'s facts.
+    /// from inside them or that a step such as a `group` made of them, or the
+    /// writes of a `set` it previews. The bar reads it in place of
+    /// [`Self::parse`]'s facts.
     query: Option<QueryFacts>,
     /// The last `at` or `flatten` of the query hosted over the text, as its
     /// chip reads it, and the count of its items, such as `at items` and
