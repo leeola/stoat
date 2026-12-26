@@ -623,6 +623,7 @@ action_kinds! {
     TableApply,
     ApplyQueryWrites,
     DrillIntoRecords,
+    DrillBack,
     DiscardQueryWrites,
     QuerySave,
     OpenQueryFinder,

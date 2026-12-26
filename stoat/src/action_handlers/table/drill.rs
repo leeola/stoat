@@ -1,4 +1,5 @@
-//! The way from a record of a query's result to the source records behind it.
+//! The way from a record of a query's result to the source records behind it,
+//! and back.
 
 use crate::{
     action_handlers::pane,
@@ -9,6 +10,7 @@ use crate::{
         self, TableFocus, TableId,
         derived::{self, Drilled},
     },
+    term_session::ViewLocation,
     workspace::Workspace,
 };
 use std::sync::Arc;
@@ -20,6 +22,10 @@ const NOT_A_RECORD: &str = "a result record drills into its source records";
 /// The status of a drill on a record that has no source records to filter for,
 /// such as one that a `join` made.
 const NO_FILTER: &str = "this row has no filter to its source records";
+
+/// The status of a way back out of a layout's last pane, where no pane shows the
+/// result.
+const RESULT_CLOSED: &str = "the result pane is closed";
 
 /// Drive [`ActionKind::DrillIntoRecords`](stoat_action::ActionKind::DrillIntoRecords).
 /// Opens the source records behind the record at the cursor of a query's result.
@@ -60,6 +66,33 @@ pub(in crate::action_handlers) fn into_records(stoat: &mut Stoat) -> UpdateEffec
     if let Some(id) = focus_drilled(ws, from).or_else(|| open_beside(ws, executor, from)) {
         replace_query(ws, id, &query);
         ws.tables[id].drilled = Some(drilled);
+    }
+    UpdateEffect::Redraw
+}
+
+/// Drive [`ActionKind::DrillBack`](stoat_action::ActionKind::DrillBack). Closes the
+/// focused pane of source records that a drill opened, and focuses the pane that
+/// shows the result it came from.
+///
+/// The result can float by then, or stand in another tab or window. The last pane
+/// of a layout stays open. The status row then says that the result is closed, unless
+/// a pane elsewhere shows it.
+///
+/// The edits made in the pane stay in the file's buffer.
+pub(in crate::action_handlers) fn back(stoat: &mut Stoat) -> UpdateEffect {
+    let ws = stoat.active_workspace();
+    let drilled = table::query_table_id(ws).and_then(|id| ws.tables[id].drilled.as_ref());
+    let Some(from) = drilled.map(|drilled| drilled.from) else {
+        return UpdateEffect::None;
+    };
+
+    let closed = pane::close_focused_pane(stoat);
+    match result_location(stoat.active_workspace(), from) {
+        Some(at) => {
+            stoat.reveal_location(at);
+        },
+        None if !closed => stoat.set_status(RESULT_CLOSED),
+        None => {},
     }
     UpdateEffect::Redraw
 }
@@ -130,6 +163,13 @@ fn open_beside(ws: &mut Workspace, executor: Executor, from: TableId) -> Option<
         return None;
     };
     table::host_query(ws, executor, editor)
+}
+
+/// Where a pane shows the result of table `from`, or `None` for a table that is
+/// gone and for one whose result no pane shows.
+fn result_location(ws: &Workspace, from: TableId) -> Option<ViewLocation> {
+    let result = ws.tables.get(from)?.derived.as_ref()?;
+    ws.view_location(&View::Editor(result.editor))
 }
 
 /// Make `text` the whole query of table `id`, as an undo step of its own.

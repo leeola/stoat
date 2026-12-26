@@ -92,6 +92,13 @@ const SCOPED_SHARED: [(&str, &str); 3] = [
 /// query regroups the records, so that no write reaches the file from its rows.
 const DERIVED: &str = "derived \u{b7} read only";
 
+/// The key that a hosted head's chip row gives over the source records of a result
+/// record, in its scope's foreground, for the way back to the result.
+///
+/// The key spells out `DrillBack`'s binding, as [`UNSOURCED`] does
+/// `CycleDataView`'s, so a rebinding of it has to change it here too.
+const BACK: (&str, &str) = ("Backspace", scope::UI_DATA_STRIP_KEY);
+
 /// The word of the chip that opens a hosted head chip row's right side over a
 /// `set`'s preview, which says the text shows writes the file does not hold.
 const PREVIEW: &str = "preview";
@@ -358,6 +365,9 @@ fn ghost_line(table: &TableState, buffers: &BufferRegistry) -> Option<GhostLine>
 /// editor, so a caret move in the query or a run that lands would otherwise
 /// replay a stale head.
 ///
+/// The corner label of a drilled table stands for the drill's keyword too, which
+/// words the way back to the result.
+///
 /// The hash also holds the value and the selected row of the table's Value
 /// Menu, which the pane paints over its text.
 pub(crate) fn head_key(
@@ -447,6 +457,13 @@ pub(crate) fn writable(table: &TableState, buffers: &BufferRegistry) -> bool {
 /// text, and closes with their count alone, such as `207 rows · table view`,
 /// muted.
 ///
+/// A run of a [`TableState::drilled`] table that regroups nothing counts its rows
+/// as records in `ui.text`, whatever its steps are. A muted word then says whether
+/// the text takes edits. The text of a `writable` file does, and what an `into`
+/// would write does not. A rule and [`BACK`] close the row with what the key goes
+/// back to, such as `412 records · editable │ Backspace back to groups`. Rows that
+/// share lines, or that are no records of the file, get no note of it there.
+///
 /// A run that ends in `set` reads the [`PREVIEW`] chip in the set chip's
 /// colors in place of all of those, then the records its writes change in
 /// `ui.text`, with the count of the writes muted, such as `412 records · 412
@@ -472,6 +489,10 @@ fn end_pieces(table: &TableState, writable: bool) -> Vec<Piece> {
         chip: None,
     };
     let rule = runs(&[(RULE, scope::UI_DATA_STRIP_GAP)]);
+    let records = match facts.shown {
+        1 => "record",
+        _ => "records",
+    };
     if let Some(edits) = facts.edits {
         let chip = Piece {
             runs: vec![(PREVIEW.into(), scope::UI_TABLE_CHIP_SET)],
@@ -481,11 +502,7 @@ fn end_pieces(table: &TableState, writable: bool) -> Vec<Piece> {
             return vec![chip, rule, runs(&APPLY)];
         }
 
-        let noun = match facts.shown {
-            1 => "record",
-            _ => "records",
-        };
-        let writes = format!(" {noun} \u{b7} {}", table::counted(edits, "edit"));
+        let writes = format!(" {records} \u{b7} {}", table::counted(edits, "edit"));
         return vec![chip, count(writes), rule, runs(&APPLY)];
     }
     if let Some(derived) = facts.derived {
@@ -494,6 +511,22 @@ fn end_pieces(table: &TableState, writable: bool) -> Vec<Piece> {
             chip: Some(scope::UI_TABLE_CHIP_STEP),
         };
         return vec![count(derived_words(facts.shown, derived)), rule, chip];
+    }
+    if let Some(drilled) = &table.drilled {
+        let access = match writable && facts.into.is_none() {
+            true => "editable",
+            false => "read only",
+        };
+        let result = match drilled.keyword {
+            "aggregate" => " back to the result",
+            "distinct" => " back to records",
+            _ => " back to groups",
+        };
+        return vec![
+            count(format!(" {records} \u{b7} {access}")),
+            rule,
+            runs(&[BACK, (result, scope::UI_TEXT_MUTED)]),
+        ];
     }
     if table.flattened {
         let rows = format!("{} \u{b7} table view", table::counted(facts.shown, "row"));

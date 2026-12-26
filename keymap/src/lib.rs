@@ -5013,18 +5013,16 @@ mod tests {
     /// Enter in the normal mode of a pane that shows its query's result opens the
     /// records behind the row. A Value Menu over the result keeps an Enter of its
     /// own, and over the file's own text Enter does what it does in any editor.
+    ///
+    /// Backspace over those records goes back to the result. It does nothing in
+    /// the query over them, in the result, and in the text of any other file, and
+    /// insert mode keeps it for the text.
     #[test]
     fn enter_in_a_result_pane_drills_into_its_records() {
         let keymap = Keymap::compile(&parse_config(DEFAULT_KEYMAP));
-        let names = [
-            ("grid", Some("derived")),
-            ("menu", Some("derived")),
-            ("grid", Some("drill")),
-            ("grid", None),
-        ]
-        .map(|(focus, shows)| {
+        let bound = |code, mode: &str, focus: &str, shows: Option<&str>| {
             let state = TestState::new()
-                .set("mode", StateValue::String("normal".into()))
+                .set("mode", StateValue::String(mode.into()))
                 .set("view", StateValue::String("file".into()))
                 .set("pane", StateValue::String("editor".into()))
                 .set("table_focus", StateValue::String(focus.into()));
@@ -5032,22 +5030,44 @@ mod tests {
                 Some(shows) => state.set("table_result", StateValue::String(shows.into())),
                 None => state,
             };
-            keymap
-                .lookup(&state, &key_event(KeyCode::Enter, KeyModifiers::NONE))
-                .expect("Enter is bound in the text")
-                .iter()
-                .map(|action| action.name.clone())
-                .collect::<Vec<_>>()
-        });
+            let actions = keymap.lookup(&state, &key_event(code, KeyModifiers::NONE))?;
+            Some(
+                actions
+                    .iter()
+                    .map(|action| action.name.clone())
+                    .collect::<Vec<_>>(),
+            )
+        };
 
+        let enter = [
+            ("grid", Some("derived")),
+            ("menu", Some("derived")),
+            ("grid", Some("drill")),
+            ("grid", None),
+        ]
+        .map(|(focus, shows)| bound(KeyCode::Enter, "normal", focus, shows));
+        let backspace = [
+            ("normal", "grid", Some("drill")),
+            ("normal", "query", Some("drill")),
+            ("insert", "grid", Some("drill")),
+            ("normal", "grid", Some("derived")),
+            ("normal", "grid", None),
+        ]
+        .map(|(mode, focus, shows)| bound(KeyCode::Backspace, mode, focus, shows));
+
+        let one = |name: &str| Some(vec![name.to_string()]);
         assert_eq!(
-            names,
-            [
-                ["DrillIntoRecords"],
-                ["TableMenuAccept"],
-                ["RunSubmit"],
-                ["RunSubmit"]
-            ]
+            (enter, backspace),
+            (
+                [
+                    "DrillIntoRecords",
+                    "TableMenuAccept",
+                    "RunSubmit",
+                    "RunSubmit"
+                ]
+                .map(one),
+                [one("DrillBack"), None, None, None, None],
+            ),
         );
     }
 

@@ -14,7 +14,11 @@ use stoat::{
     pane::View,
     render::{TypeScale, editor},
     table::{self, TABLE_RUN_DEBOUNCE},
-    test_fixture::{drain_apc, mouse_event, render_job_list::M1, table::ORDERS_JSON},
+    test_fixture::{
+        drain_apc, mouse_event,
+        render_job_list::M1,
+        table::{ITEMS_JSON, ORDERS_JSON},
+    },
     test_harness::{self, TestHarness},
     theme::{FULL_CELL_SCALE, PanelRole, TypeRole},
     theme_colors::dim_rgb,
@@ -3171,6 +3175,115 @@ fn a_cell_chip_row_grounds_the_preview_chip() {
     );
 }
 
+/// The right side of a drilled pane's chip row counts the source records in
+/// `ui.text` and says muted that they take edits. After a rule stands the key that
+/// goes back to the result, in the hint color, as the JsonQueryGroup board sets it.
+#[test]
+fn a_drilled_pane_counts_its_records_and_names_the_way_back() {
+    let mut h = hosted_in_pixels_of(240, GROUPED);
+    drill(&mut h);
+
+    // The result's chip row stands as far down, left of the drilled pane.
+    let drilled = row_words(&h, 31).into_iter().filter(|&(col, ..)| col >= 0);
+    let past_the_chip = drilled.skip(2).map(|(_, text, color)| (text, color));
+    assert_eq!(
+        past_the_chip.collect::<Vec<_>>(),
+        inked(&[
+            ("2", COUNT_INK),
+            (" records \u{b7} editable", MUTED),
+            ("\u{2502}", GAP_RULE),
+            ("Backspace", CHORD),
+            (" back to groups", MUTED),
+        ]),
+    );
+}
+
+/// The way back is worded by the step that made the result, and it stands over the
+/// rows of whatever came before that step. A file that takes no save reads as read
+/// only, and records that share a line get no word on it.
+#[test]
+fn a_drill_words_its_way_back_by_the_step_that_made_the_result() {
+    let one_line = r#"[{"status": "paid"}, {"status": "void"}, {"status": "paid"}]"#;
+    let [orders, items, one_line] =
+        [ORDERS_JSON, ITEMS_JSON, one_line].map(|text| ("orders.json", text.as_bytes()));
+    let packed = test_harness::gzip(ORDERS_JSON.as_bytes());
+    let packed = ("orders.json.gz", &packed[..]);
+    let joined =
+        "join one:true t = \"tiers.json\" (customer.tier == t.tier)\ngroup {status} (take 1)";
+
+    let ends = [
+        (orders, "group {order_id} (take 1)"),
+        (orders, "distinct {customer.tier}"),
+        (orders, "aggregate {orders = count this}"),
+        (items, "at items\ngroup {sku} (take 1)"),
+        (items, "flatten items\ngroup {customer.tier} (take 1)"),
+        (orders, joined),
+        (one_line, "group {status} (take 1)"),
+        (packed, GROUPED),
+    ]
+    .map(|((name, bytes), query)| {
+        let mut h = in_pixels(240, name, bytes);
+        h.stoat.stoatty = false;
+        h.stoat.active_workspace_mut().git_root = "/test".into();
+        h.write_file("tiers.json", r#"[{"tier": "gold"}]"#);
+        host_query(&mut h, query);
+        h.type_keys("Tab");
+        drill(&mut h);
+        chip_row_end(&h)
+    });
+
+    assert_eq!(
+        ends,
+        [
+            "1 record \u{b7} editable \u{2502} Backspace back to groups",
+            "2 records \u{b7} editable \u{2502} Backspace back to records",
+            "3 records \u{b7} editable \u{2502} Backspace back to the result",
+            "1 record \u{b7} editable \u{2502} Backspace back to groups",
+            "3 records \u{b7} editable \u{2502} Backspace back to groups",
+            "2 records \u{b7} editable \u{2502} Backspace back to groups",
+            "2 records \u{b7} editable \u{2502} Backspace back to groups",
+            "2 records \u{b7} read only \u{2502} Backspace back to groups",
+        ],
+    );
+}
+
+/// A query typed over the source records reads as it does over any file. A `set`
+/// ends in the keys of its preview, and a step that regroups the records in the tag
+/// of a result.
+#[test]
+fn a_drilled_query_that_writes_or_regroups_gives_no_way_back() {
+    let mut h = hosted_in_cells(240, GROUPED);
+    drill(&mut h);
+    let ends = ["set many:true {status = \"shipped\"}", "distinct {status}"].map(|step| {
+        host_query(&mut h, &format!("{GOLD_FILTER}\n{step}"));
+        h.type_keys("Tab");
+        chip_row_end(&h)
+    });
+
+    assert_eq!(
+        ends,
+        [
+            "2 records \u{b7} 2 edits \u{2502} Enter apply as one undo \u{b7} Esc discard",
+            "derived \u{b7} read only",
+        ],
+    );
+}
+
+/// What an `into` would write takes no edits, so the count reads as read only while
+/// a drilled pane shows it in place of the source records.
+#[test]
+fn a_drilled_pane_reads_what_an_into_would_write_as_read_only() {
+    let mut h = hosted_in_cells(240, GROUPED);
+    drill(&mut h);
+    host_query(&mut h, &format!("{GOLD_FILTER}\ninto \"gold.json\""));
+    h.type_keys("Tab");
+
+    assert_eq!(
+        chip_row_end(&h),
+        "2 records \u{b7} read only \u{2502} Backspace back to groups"
+    );
+}
+
 /// The right side of a hosted chip row counts the list items that a filter found
 /// inside the records after the records it kept, an item once however many of
 /// its values the filter tested. For a filter that found values with a `**` it
@@ -5046,6 +5159,25 @@ pub(crate) fn host_query(h: &mut TestHarness, text: &str) {
     h.advance_clock(TABLE_RUN_DEBOUNCE);
     h.settle();
     h.snapshot();
+}
+
+/// Opens the source records behind the record at the cursor of `h`'s focused
+/// result, and paints a frame once the run of their query lands.
+fn drill(h: &mut TestHarness) {
+    h.type_keys("Enter");
+    h.settle();
+    h.advance_clock(TABLE_RUN_DEBOUNCE);
+    h.settle();
+    h.snapshot();
+}
+
+/// The words that end the chip row of `h`'s focused pane in a cell terminal, the
+/// last row of the head over the pane's text.
+fn chip_row_end(h: &TestHarness) -> String {
+    let row = pane_rows(h, focused_editor(h).head_rows).pop();
+    let row = row.expect("a chip row");
+    let (_, words) = row.rsplit_once("  ").expect("a gap before the words");
+    words.to_string()
 }
 
 /// A left press and its release at screen cell `x`, `y` of `h`.

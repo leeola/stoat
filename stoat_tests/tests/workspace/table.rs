@@ -65,11 +65,11 @@ use stoat::{
 };
 use stoat_action::{
     Action, ApplyQueryWrites, CloseBuffer, CloseOtherBuffers, ClosePane, CloseTab, Conflict,
-    CycleDataView, DiffChanges, DrillIntoRecords, FloatToggle, FocusLeft, GotoLastAccessed, NewTab,
-    OpenCommits, ReloadBuffer, SaveBuffer, ShowDataView, ShowText, SplitRight, TableCatalogDrop,
-    TableDown, TableDropAccept, TableEditQuery, TableFocusCatalog, TableFocusQuery,
-    TableFormatQuery, TableRedoQuery, TableToggleLayout, TableUndoQuery, TableView, Terminal,
-    ToggleDataView, ToggleFold, WriteQuit,
+    CycleDataView, DiffChanges, DrillBack, DrillIntoRecords, FloatToggle, FocusLeft,
+    GotoLastAccessed, NewTab, OpenCommits, ReloadBuffer, SaveBuffer, SendPaneNextWindow,
+    ShowDataView, ShowText, SplitRight, TableCatalogDrop, TableDown, TableDropAccept,
+    TableEditQuery, TableFocusCatalog, TableFocusQuery, TableFormatQuery, TableRedoQuery,
+    TableToggleLayout, TableUndoQuery, TableView, Terminal, ToggleDataView, ToggleFold, WriteQuit,
 };
 use stoat_config::{DataOpen, LineNumbers, WrapMode};
 use stoat_kit::{
@@ -3345,6 +3345,142 @@ fn a_preview_drills_into_no_records() {
     assert_eq!(
         predicate(&h, "table_result"),
         Some(StateValue::String("drill".into()))
+    );
+}
+
+/// Backspace over the source records of a result record closes their pane, also
+/// while it shows what an `into` would write of them. The result takes the keys
+/// again, with its cursor on the record they came from.
+#[test]
+fn backspace_returns_to_the_result() {
+    for typed in [None, Some("into \"kept.json\"")] {
+        let (mut h, ..) = reshaped_at_root(COUNTED);
+        let result = focused_editor(&h);
+        h.type_keys("Tab j Enter");
+        rerun(&mut h);
+        if let Some(query) = typed {
+            let drilled = focused_editor(&h);
+            run_query(&mut h, drilled, query);
+        }
+        h.type_keys("Backspace");
+        h.settle();
+
+        let record = focused_text(&mut h).2.row;
+        let tables = h.stoat.active_workspace().tables.len();
+        assert_eq!(
+            (split_panes(&h), focused_editor(&h), record, tables),
+            (1, result, 2, 1),
+            "Backspace after {typed:?} should show the result alone",
+        );
+    }
+}
+
+/// Backspace reaches a result that has left its place beside the source records. It
+/// can float, stand in another window, or stand in a tab which that window hides.
+/// The pane of the records stays open where it is the last of its layout.
+#[test]
+fn backspace_finds_a_result_away_from_its_records() {
+    let away: [fn(&mut TestHarness, [PaneId; 2]); 4] = [
+        |h, [result, drilled]| {
+            focus_pane(h, result);
+            action_handlers::dispatch(&mut h.stoat, &FloatToggle);
+            focus_pane(h, drilled);
+        },
+        |h, [result, drilled]| {
+            action_handlers::dispatch(&mut h.stoat, &SplitRight);
+            focus_pane(h, result);
+            action_handlers::dispatch(&mut h.stoat, &FloatToggle);
+            focus_pane(h, drilled);
+        },
+        |h, _| {
+            h.open_window("w2", 160, 30);
+            action_handlers::dispatch(&mut h.stoat, &SendPaneNextWindow);
+        },
+        |h, _| {
+            let w2 = h.open_window("w2", 160, 30);
+            action_handlers::dispatch(&mut h.stoat, &SendPaneNextWindow);
+            h.stoat.focus_window(MAIN_WINDOW);
+            action_handlers::dispatch(&mut h.stoat, &NewTab);
+            h.stoat.focus_window(w2);
+        },
+    ];
+    let found = away.map(|leave| {
+        let (mut h, ..) = reshaped(BY_TIER);
+        let (pane, result) = (focused_pane(&h), focused_editor(&h));
+        h.type_keys("Tab Enter");
+        h.settle();
+        let drilled = focused_pane(&h);
+        leave(&mut h, [pane, drilled]);
+        h.stoat.pending_message = None;
+        h.type_keys("Backspace");
+        h.settle();
+
+        let tables = h.stoat.active_workspace().tables.len();
+        let shown = focused_editor(&h) == result;
+        (shown, tables, h.stoat.pending_message.take())
+    });
+
+    assert_eq!(found, [2, 1, 2, 2].map(|tables| (true, tables, None)));
+}
+
+/// With the result's pane closed, Backspace closes the source records too and says
+/// nothing of it. In the last pane they stay open, and the status says why.
+#[test]
+fn backspace_with_the_result_closed_has_nowhere_to_go() {
+    let left = [true, false].map(|beside| {
+        let (mut h, ..) = reshaped(BY_TIER);
+        let result = focused_pane(&h);
+        h.type_keys("Tab Enter");
+        h.settle();
+        let drilled = focused_pane(&h);
+        if beside {
+            action_handlers::dispatch(&mut h.stoat, &SplitRight);
+        }
+        pane::close_pane_by_id(&mut h.stoat, result);
+        focus_pane(&mut h, drilled);
+        h.type_keys("Backspace");
+
+        let stays = focused_pane(&h) == drilled;
+        (stays, split_panes(&h), h.stoat.pending_message.take())
+    });
+
+    let closed = Some("the result pane is closed".to_string());
+    assert_eq!(left, [(false, 1, None), (true, 1, closed)]);
+}
+
+/// The way back closes the pane of a drill alone. Any other pane stays open, also
+/// the one that shows the result.
+#[test]
+fn only_a_drilled_pane_has_a_way_back() {
+    let (mut h, ..) = reshaped(BY_TIER);
+    h.type_keys("Tab");
+    action_handlers::dispatch(&mut h.stoat, &SplitRight);
+    action_handlers::dispatch(&mut h.stoat, &FocusLeft);
+    action_handlers::dispatch(&mut h.stoat, &DrillIntoRecords);
+    let went = [(); 2].map(|()| {
+        let effect = action_handlers::dispatch(&mut h.stoat, &DrillBack);
+        (effect, split_panes(&h))
+    });
+
+    assert_eq!(went, [(UpdateEffect::Redraw, 2), (UpdateEffect::None, 2)]);
+}
+
+/// An edit of a source record stays in the file once Backspace closes the pane it
+/// was made in. In insert mode the key deletes what was typed and closes nothing.
+#[test]
+fn an_edit_behind_a_result_outlives_its_pane() {
+    let (mut h, _, file) = reshaped(BY_TIER);
+    h.type_keys("Tab Enter");
+    rerun(&mut h);
+    put_cursor(&mut h, orders_offset("Ada"));
+    h.type_keys("i X Backspace Y");
+    let open = split_panes(&h);
+    h.type_keys("Escape Backspace");
+    h.settle();
+
+    assert_eq!(
+        (open, split_panes(&h), buffer_text(&h, file)),
+        (2, 1, ORDERS_JSON.replace("Ada", "YAda")),
     );
 }
 

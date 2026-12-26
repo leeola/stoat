@@ -680,6 +680,19 @@ define_action!(
 );
 
 define_action!(
+    DrillBackDef,
+    DrillBack,
+    "DrillBack",
+    ActionKind::DrillBack,
+    "close the drilled pane and return to the result",
+    "Close the focused pane of source records that a drill opened, and give \
+     the focus back to the query result it came from. The edits made in the \
+     pane stay in the file's buffer. The last pane of a layout stays open, \
+     and the status row says when no pane shows the result.",
+    ActionPriority::Rare
+);
+
+define_action!(
     DiscardQueryWritesDef,
     DiscardQueryWrites,
     "DiscardQueryWrites",

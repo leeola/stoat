@@ -2013,6 +2013,10 @@ on key {
     view == file && table_focus == grid && table_result == derived && mode == normal && !modal {
         Enter -> DrillIntoRecords() "source records";
     }
+    # Backspace closes that pane and gives the result its focus back.
+    view == file && table_focus == grid && table_result == drill && mode == normal && !modal {
+        Backspace -> DrillBack() "result";
+    }
     # The rows of a hosted flatten show in place of the text and take its keys
     # while the query does not have them. An undo steps the file the rows were
     # read from, since the query has an undo of its own.

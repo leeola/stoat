@@ -856,6 +856,7 @@ pub fn dispatch(stoat: &mut Stoat, action: &dyn Action) -> UpdateEffect {
         ActionKind::TableApply => table::apply(stoat),
         ActionKind::ApplyQueryWrites => table::apply_writes(stoat),
         ActionKind::DrillIntoRecords => table::drill::into_records(stoat),
+        ActionKind::DrillBack => table::drill::back(stoat),
         ActionKind::DiscardQueryWrites => table::discard_writes(stoat),
         ActionKind::ValueMenuOpen => table::open_value_menu(stoat),
         ActionKind::ValueMenuFilter => table::pick_value_entry(stoat, ValueEntry::Filter),
