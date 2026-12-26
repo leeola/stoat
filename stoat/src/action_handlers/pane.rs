@@ -350,7 +350,7 @@ fn close_diff_screen(stoat: &mut Stoat) {
 }
 
 /// A fresh editor over `buffer`, or a scratch editor when the buffer is gone.
-fn buffer_editor_view(ws: &mut Workspace, executor: Executor, buffer: BufferId) -> View {
+pub(super) fn buffer_editor_view(ws: &mut Workspace, executor: Executor, buffer: BufferId) -> View {
     let Some(shared) = ws.buffers.get(buffer) else {
         return scratch_editor_view(ws, executor);
     };

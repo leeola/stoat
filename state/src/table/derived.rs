@@ -13,7 +13,9 @@
 //! query takes the keys or changes.
 //!
 //! Each record of a result ends in a note that counts the source records behind
-//! it, since the text alone does not say how many records a row stands for.
+//! it, since the text alone does not say how many records a row stands for. A
+//! drill shows those records in a pane beside the result, whose own query keeps
+//! them and whose table holds the [`Drilled`].
 //!
 //! A result goes with its table, and nothing may hold it longer. So a view
 //! switch, a split of the pane, and a saved session each take the file's editor
@@ -70,6 +72,20 @@ pub struct ResultPane {
     ran: (u64, u64),
     /// The version of the buffer that holds [`Self::text`].
     version: u64,
+}
+
+/// The record of a [`ResultPane`] whose source records a table's query keeps.
+///
+/// A record of a result stands for many records of the file, so it has no one
+/// place there to open. A drill on it opens the file in a pane beside the
+/// result, under a query that keeps the records it stands for.
+pub struct Drilled {
+    /// The place of the record in its result, counted from 1.
+    pub record: usize,
+    /// The keyword of the step that made the record out of its source records.
+    pub keyword: &'static str,
+    /// The table whose query gave the result.
+    pub from: TableId,
 }
 
 /// What a run that has ended puts in a [`ResultPane`].
@@ -542,7 +558,7 @@ fn line_starts(text: &str) -> impl Iterator<Item = usize> {
 }
 
 /// The line and the byte column of `editor`'s newest cursor.
-fn cursor_point(editor: &mut EditorState) -> Point {
+pub fn cursor_point(editor: &mut EditorState) -> Point {
     let offset = table::newest_offset(editor);
     let snapshot = editor.display_map.snapshot();
     snapshot.buffer_snapshot().rope().offset_to_point(offset)

@@ -63,10 +63,11 @@ use stoat::{
 };
 use stoat_action::{
     Action, ApplyQueryWrites, CloseBuffer, CloseOtherBuffers, ClosePane, CloseTab, Conflict,
-    CycleDataView, DiffChanges, GotoLastAccessed, NewTab, OpenCommits, ReloadBuffer, SaveBuffer,
-    ShowDataView, ShowText, SplitRight, TableCatalogDrop, TableDown, TableDropAccept,
-    TableEditQuery, TableFocusCatalog, TableFocusQuery, TableFormatQuery, TableRedoQuery,
-    TableToggleLayout, TableUndoQuery, TableView, Terminal, ToggleDataView, ToggleFold, WriteQuit,
+    CycleDataView, DiffChanges, DrillIntoRecords, FloatToggle, FocusLeft, GotoLastAccessed, NewTab,
+    OpenCommits, ReloadBuffer, SaveBuffer, ShowDataView, ShowText, SplitRight, TableCatalogDrop,
+    TableDown, TableDropAccept, TableEditQuery, TableFocusCatalog, TableFocusQuery,
+    TableFormatQuery, TableRedoQuery, TableToggleLayout, TableUndoQuery, TableView, Terminal,
+    ToggleDataView, ToggleFold, WriteQuit,
 };
 use stoat_config::{DataOpen, LineNumbers, WrapMode};
 use stoat_kit::{
@@ -3038,6 +3039,301 @@ fn a_result_pane_numbers_its_records() {
         (opened, laid_out, numbers(&mut h)),
         (records.clone(), true, records),
     );
+}
+
+/// The orders counted by tier, with a step before the one that regroups them and
+/// one after it.
+const COUNTED: &str =
+    "filter order_id > 0\ngroup {customer.tier} (aggregate {orders = count this})\nselect {orders}";
+
+/// The filter that keeps the gold orders, and the one that keeps the silver order.
+const GOLD: &str = "filter customer.tier == \"gold\"";
+const SILVER: &str = "filter customer.tier == \"silver\"";
+
+/// Enter on a record of a result opens the file at its right, with the keys on the
+/// file's text. The query over it holds the steps before the one that regrouped
+/// the orders and a filter for the record's tier, and keeps the orders of that
+/// tier.
+#[test]
+fn enter_opens_the_records_behind_a_result_record() {
+    let (mut h, _, file) = reshaped(COUNTED);
+    let result = focused_pane(&h);
+    h.type_keys("Tab Enter");
+    rerun(&mut h);
+    let table = hosted_table(&h, focused_editor(&h));
+    let kept = (table.focus, table.result.rows.len());
+    let shown = drilled_pane(&h);
+    action_handlers::dispatch(&mut h.stoat, &FocusLeft);
+
+    let query = format!("filter order_id > 0\n{GOLD}");
+    assert_eq!(
+        (shown, kept, (split_panes(&h), focused_pane(&h))),
+        (
+            drill_of(file, &query, "drilled from group 1"),
+            (TableFocus::Grid, 2),
+            (2, result),
+        ),
+    );
+}
+
+/// A drill from another record of the result shows in the pane that the first one
+/// opened.
+#[test]
+fn a_second_drill_reuses_the_pane() {
+    let (mut h, _, file) = reshaped(COUNTED);
+    let result = focused_pane(&h);
+    h.type_keys("Tab Enter");
+    h.settle();
+    let first = focused_pane(&h);
+    focus_pane(&mut h, result);
+    h.type_keys("j Enter");
+    h.settle();
+
+    let query = format!("filter order_id > 0\n{SILVER}");
+    assert_eq!(
+        (split_panes(&h), focused_pane(&h), drilled_pane(&h)),
+        (2, first, drill_of(file, &query, "drilled from group 2")),
+    );
+}
+
+/// A query that opens on its `aggregate` has no step before it, so a drill out of
+/// its result has no query. Its pane counts every order all the same, under a head
+/// that says where they come from.
+#[test]
+fn a_drill_from_a_lone_aggregate_keeps_its_head() {
+    let (mut h, _, file) = reshaped("aggregate {orders = count this}");
+    h.type_keys("Tab Enter");
+    rerun(&mut h);
+
+    let ws = h.stoat.active_workspace();
+    let editor = focused_editor(&h);
+    let head = table::hosted_head(&ws.tables, &ws.buffers, editor);
+    assert_eq!(
+        (
+            head.map(|id| ws.tables[id].result.rows.len()),
+            head == table::hosted(ws, editor),
+            drilled_pane(&h),
+        ),
+        (Some(3), true, drill_of(file, "", "drilled from row 1")),
+    );
+}
+
+/// A query that opens on the step that regroups the orders leaves a drill the
+/// filter alone, on the first line. The label reads what that step makes.
+#[test]
+fn a_drill_from_a_lone_step_reads_its_filter_alone() {
+    let drills = [BY_TIER, "distinct {customer.tier}"].map(|query| {
+        let (mut h, ..) = reshaped(query);
+        h.type_keys("Tab j Enter");
+        let (_, query, label) = drilled_pane(&h);
+        (query, label)
+    });
+
+    assert_eq!(
+        drills,
+        ["drilled from group 2", "drilled from record 2"]
+            .map(|label| (SILVER.to_string(), label.to_string())),
+    );
+}
+
+/// A record of a `join` has no source records that a filter could keep, and a
+/// bracket of a result stands for no record. Enter on either says so and opens no
+/// pane.
+#[test]
+fn a_result_with_no_records_behind_a_row_says_so() {
+    let (mut h, editor, _) = reshaped("filter order_id > 0");
+    h.stoat.active_workspace_mut().git_root = PathBuf::from("/test");
+    h.write_file("tiers.json", r#"[{"tier": "gold", "perk": "lounge"}]"#);
+    let joined = "join t = \"tiers.json\" (customer.tier == t.tier)";
+    run_query(&mut h, editor, joined);
+    let said = ["Tab Enter", "k Enter", "g e Enter"].map(|keys| {
+        h.type_keys(keys);
+        (h.stoat.pending_message.take(), split_panes(&h))
+    });
+
+    let bracket = "a result record drills into its source records";
+    assert_eq!(
+        said,
+        [
+            "this row has no filter to its source records",
+            bracket,
+            bracket
+        ]
+        .map(|status| (Some(status.to_string()), 1)),
+    );
+}
+
+/// A drilled pane whose own query regroups its records shows a result, and a drill
+/// out of that one opens a pane of its own.
+#[test]
+fn a_drill_out_of_a_drilled_result_opens_another_pane() {
+    let (mut h, _, file) = reshaped(BY_TIER);
+    h.type_keys("Tab Enter");
+    h.settle();
+    let drilled = focused_editor(&h);
+    run_query(&mut h, drilled, &format!("{GOLD}\ndistinct {{status}}"));
+    h.type_keys("Enter");
+    h.settle();
+
+    let paid = format!("{GOLD}\nfilter status == \"paid\"");
+    assert_eq!(
+        (split_panes(&h), drilled_pane(&h)),
+        (3, drill_of(file, &paid, "drilled from record 1")),
+    );
+}
+
+/// A drill that reuses a pane gives its text the keys. A query that the reader was
+/// typing there lets go of them, and a Value Menu and a cell's editor close.
+#[test]
+fn a_second_drill_takes_the_keys_to_the_text() {
+    let flat = "flatten items\ndistinct {customer.tier}";
+    let left = [
+        (ORDERS_JSON, BY_TIER, "space T q i"),
+        (ORDERS_JSON, BY_TIER, "j 1 0 l space v"),
+        (ITEMS_JSON, flat, "Enter"),
+    ]
+    .map(|(file, query, keys)| {
+        let (mut h, ..) = reshaped_over(file, query);
+        let result = focused_pane(&h);
+        h.type_keys("Tab Enter");
+        rerun(&mut h);
+        h.snapshot();
+        h.type_keys(keys);
+        let began = hosted_table(&h, focused_editor(&h)).focus;
+
+        focus_pane(&mut h, result);
+        h.type_keys("j Enter");
+        h.settle();
+        let table = hosted_table(&h, focused_editor(&h));
+        let open = table.value_menu.is_some() || table.cell_edit.is_some();
+        (began, table.focus, open)
+    });
+
+    assert_eq!(
+        left,
+        [TableFocus::Query, TableFocus::Menu, TableFocus::Cell].map(|began| (
+            began,
+            TableFocus::Grid,
+            false
+        )),
+    );
+}
+
+/// An undo after a drill gives back the query that the drill replaced, also what a
+/// press on the result left half typed. A drill into the query that stands there
+/// writes nothing, so the undo goes back past the drill before it.
+#[test]
+fn a_drill_undoes_to_the_query_it_replaced() {
+    let undone = [" ", ""].map(|typed| {
+        let (mut h, ..) = reshaped(BY_TIER);
+        let result = focused_pane(&h);
+        h.type_keys("Tab Enter");
+        h.settle();
+        h.type_keys("space T q A");
+        h.type_text(typed);
+
+        focus_pane(&mut h, result);
+        h.type_keys("Enter");
+        let drilled = drilled_pane(&h).1;
+        action_handlers::dispatch(&mut h.stoat, &TableUndoQuery);
+        (drilled, drilled_pane(&h).1)
+    });
+
+    assert_eq!(
+        undone,
+        [format!("{GOLD} "), String::new()].map(|before| (GOLD.to_string(), before)),
+    );
+}
+
+/// The chord that asked for a drill ends in the result's pane, as the chord of a
+/// split does, also where the drill reuses a pane.
+#[test]
+fn a_drill_ends_the_chord_that_asked_for_it() {
+    let (mut h, ..) = reshaped(BY_TIER);
+    let (pane, result) = (focused_pane(&h), focused_editor(&h));
+    h.type_keys("Tab");
+    let modes = [(); 2].map(|()| {
+        focus_pane(&mut h, pane);
+        h.type_keys("space");
+        action_handlers::dispatch(&mut h.stoat, &DrillIntoRecords);
+        h.settle();
+        h.stoat.active_workspace().editors[result].mode.clone()
+    });
+
+    assert_eq!(
+        (modes, split_panes(&h)),
+        (["normal", "normal"].map(String::from), 2)
+    );
+}
+
+/// A floating result has no place in the layout for a pane beside it, so it refuses
+/// a drill as it refuses a split.
+#[test]
+fn a_floating_result_refuses_a_drill() {
+    let (mut h, ..) = reshaped(BY_TIER);
+    let result = focused_pane(&h);
+    action_handlers::dispatch(&mut h.stoat, &SplitRight);
+    focus_pane(&mut h, result);
+    action_handlers::dispatch(&mut h.stoat, &FloatToggle);
+    h.type_keys("Tab Enter");
+
+    assert_eq!(
+        (h.stoat.pending_message.as_deref(), split_panes(&h)),
+        (Some("a floating pane does not split"), 1),
+    );
+}
+
+/// `table_result` reads what a structured text pane shows of its query, and is
+/// absent over the file's own text.
+#[test]
+fn table_result_tells_a_result_from_its_drill() {
+    let (mut h, editor, _) = reshaped(GOLD);
+    let text = predicate(&h, "table_result");
+    run_query(&mut h, editor, BY_TIER);
+    let result = predicate(&h, "table_result");
+    h.type_keys("Tab Enter");
+    h.settle();
+
+    assert_eq!(
+        [text, result, predicate(&h, "table_result")],
+        [None, Some("derived"), Some("drill")]
+            .map(|shows| shows.map(|shows| StateValue::String(shows.into()))),
+    );
+}
+
+/// The focused pane of `h`'s active workspace.
+fn focused_pane(h: &TestHarness) -> PaneId {
+    h.stoat.active_workspace().panes.focus()
+}
+
+/// Gives pane `pane` the focus, as a press on it does.
+fn focus_pane(h: &mut TestHarness, pane: PaneId) {
+    h.stoat.active_workspace_mut().panes.set_focus(pane);
+}
+
+/// How many panes split `h`'s active tab.
+fn split_panes(h: &TestHarness) -> usize {
+    h.stoat.active_workspace().panes.split_pane_ids().len()
+}
+
+/// What a drill leaves in its pane, as the buffer of the pane's text, the query
+/// over it, and the label in that query's corner.
+type Drill = (BufferId, String, String);
+
+/// The [`Drill`] of `h`'s focused pane.
+fn drilled_pane(h: &TestHarness) -> Drill {
+    let editor = focused_editor(h);
+    let table = hosted_table(h, editor);
+    (
+        h.stoat.active_workspace().editors[editor].buffer_id,
+        buffer_text(h, table.query_buffer),
+        table.corner_label().into_owned(),
+    )
+}
+
+/// The [`Drill`] over the text of `file` under `query` with the label `label`.
+fn drill_of(file: BufferId, query: &str, label: &str) -> Drill {
+    (file, query.to_string(), label.to_string())
 }
 
 /// A result shows in Data View on lines of its own, also where the settings open

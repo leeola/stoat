@@ -9,7 +9,7 @@ use crate::{
     lsp::{LspSymbolKind, registry::LspRegistry},
     pane::{FocusTarget, View},
     rebase::RebasePause,
-    table::{self, GridSpot, TableFocus, TableLayout, TableState},
+    table::{self, GridSpot, TableFocus, TableLayout, TableState, derived},
     workspace::{self, Workspace},
 };
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
@@ -66,6 +66,7 @@ pub const BUILTIN_FIELDS: &[&str] = &[
     "table_catalog",
     "table_join",
     "table_flatten",
+    "table_result",
 ];
 
 /// The `modal` value of the open commit message's Commit Context tray while
@@ -129,6 +130,14 @@ pub struct Flags {
     /// `flatten` in place of the text, which take the grid's keys. See
     /// [`Workspace::focused_flatten`].
     pub(crate) table_flatten: bool,
+    /// What the focused Structured Text pane shows of the query it hosts,
+    /// `derived` for the query's result and `drill` for the source records
+    /// behind a record of another query's result, or `None` for any other pane.
+    /// See [`TableState::derived`] and [`TableState::drilled`].
+    ///
+    /// A drill whose own query regroups the records shows a result, so it reads
+    /// `derived`.
+    pub(crate) table_result: Option<&'static str>,
     /// The number of split panes in the active tab of [`Workspace::panes`].
     pub(crate) panes: u32,
     /// Whether the focused pane floats over the split layout, where the
@@ -233,6 +242,7 @@ impl Flags {
                 .focused_table()
                 .is_some_and(|table| table.join().is_some()),
             table_flatten: ws.focused_flatten().is_some(),
+            table_result: table_result(ws),
             panes: u32::try_from(ws.panes.split_pane_count()).unwrap_or(u32::MAX),
             floating: ws.panes.is_floating(ws.panes.focus()),
             floats: u32::try_from(ws.panes.float_ids().len()).unwrap_or(u32::MAX),
@@ -343,6 +353,10 @@ pub struct StoatKeymapState<'a> {
     /// Whether the focused Structured Text pane shows a table in place of its
     /// text.
     table_flatten: StateValue,
+    /// What the focused Structured Text pane shows of the query it hosts,
+    /// `derived` or `drill`. Absent for any other pane, so a bare
+    /// `table_result` reads false.
+    table_result: Option<StateValue>,
     /// The number of split panes in the active tab.
     panes: StateValue,
     /// Whether the focused pane floats over the split layout.
@@ -462,6 +476,9 @@ impl<'a> StoatKeymapState<'a> {
             table_catalog: StateValue::Bool(flags.table_catalog),
             table_join: StateValue::Bool(flags.table_join),
             table_flatten: StateValue::Bool(flags.table_flatten),
+            table_result: flags
+                .table_result
+                .map(|shows| StateValue::String(shows.into())),
             panes: StateValue::Number(f64::from(flags.panes)),
             floating: StateValue::Bool(flags.floating),
             floats: StateValue::Number(f64::from(flags.floats)),
@@ -622,6 +639,7 @@ impl KeymapState for StoatKeymapState<'_> {
             "table_catalog" => Some(&self.table_catalog),
             "table_join" => Some(&self.table_join),
             "table_flatten" => Some(&self.table_flatten),
+            "table_result" => self.table_result.as_ref(),
             "panes" => Some(&self.panes),
             "floating" => Some(&self.floating),
             "floats" => Some(&self.floats),
@@ -746,6 +764,19 @@ fn prev_buffer(ws: &Workspace) -> bool {
         .buffer_history
         .iter()
         .any(|&id| Some(id) != current && ws.buffers.get(id).is_some())
+}
+
+/// The value of [`Flags::table_result`].
+fn table_result(ws: &Workspace) -> Option<&'static str> {
+    let View::Editor(editor) = *focused_view(ws)? else {
+        return None;
+    };
+    if derived::result_of(ws, editor).is_some() {
+        return Some("derived");
+    }
+
+    let table = ws.tables.get(table::hosted(ws, editor)?)?;
+    table.drilled.as_ref().map(|_| "drill")
 }
 
 /// The focused-buffer predicate values, all false or absent when no editor is

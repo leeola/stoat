@@ -969,6 +969,10 @@ on init {
 #                  focused. Over a structured text pane that hosts a query it
 #                  reads grid, query, menu, or cell, grid while the text or
 #                  the rows of a flatten have the keys
+#   table_result   what the focused structured text pane shows of its hosted
+#                  query, derived for the query's result and drill for the
+#                  source records behind a result record, absent for any other
+#                  pane
 #   table_flatten  the rows of a hosted query's flatten show as a table in
 #                  place of the focused pane's text, so the text takes no key
 #   table_layout   the focused table view's layout, grid or tree, absent with
@@ -2002,6 +2006,11 @@ on key {
         Escape -> DiscardQueryWrites() "text";
         Tab -> TableFocusGrid() "text";
         Enter -> ApplyQueryWrites() "apply";
+    }
+    # A row of a query's result stands for many records of the file, and Enter
+    # opens those records in a pane beside the result.
+    view == file && table_focus == grid && table_result == derived && mode == normal && !modal {
+        Enter -> DrillIntoRecords() "source records";
     }
     # The rows of a hosted flatten show in place of the text and take its keys
     # while the query does not have them. An undo steps the file the rows were

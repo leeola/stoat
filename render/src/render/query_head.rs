@@ -263,7 +263,8 @@ pub(crate) fn paint(
                 height: 1,
                 ..content
             };
-            let corner = (own.height == 0).then(|| table::query_label(table.frame));
+            let corner = (own.height == 0).then(|| table.corner_label());
+            let corner = corner.as_deref();
             table_view::write_ghost(ghost, painted.as_ref(), row, corner, frame.theme, buf);
         }
         if let Some(runs) = note {
@@ -349,7 +350,7 @@ fn ghost_line(table: &TableState, buffers: &BufferRegistry) -> Option<GhostLine>
 /// A hash of what the head of `table`'s query paints from, which an editor
 /// pane's cache key holds beside its own editor's parts.
 ///
-/// The head reads the table's focus, name, chips, pending write, frame kind,
+/// The head reads the table's focus, name, chips, pending write, corner label,
 /// diagnostics, refusal, and the facts of its last run, with whether that
 /// run's records share lines and whether the file is [`writable`]. It reads
 /// the query editor's text, highlights, scroll, and selections, and whether
@@ -370,7 +371,7 @@ pub(crate) fn head_key(
     table.name.hash(&mut hasher);
     writable.hash(&mut hasher);
     table.sink_pending().hash(&mut hasher);
-    table::query_label(table.frame).hash(&mut hasher);
+    table.corner_label().hash(&mut hasher);
     table.query_facts().hash(&mut hasher);
     table.flat.hash(&mut hasher);
     table.diagnostics.version().hash(&mut hasher);

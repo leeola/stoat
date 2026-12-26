@@ -36,7 +36,7 @@ use crate::{
     structured::{self, SharedDoc, StructuredDocs},
     table::{
         catalog::{Catalog, CatalogKind, JoinSide},
-        derived::ResultPane,
+        derived::{Drilled, ResultPane},
         detail::DetailRow,
         relation::RelationRef,
     },
@@ -1569,7 +1569,7 @@ pub struct TableState {
     ///
     /// A parked table runs nothing, except a JSON, NDJSON, RON, or YAML
     /// file's while the query it hosts over the text holds the keys or any
-    /// text. See [`hosted`].
+    /// text, and one that is [`Self::drilled`]. See [`hosted`].
     pub parked: bool,
     /// The keymap mode of the grid's keys, `normal` when the table opens. The
     /// query's editor keeps a mode of its own.
@@ -1706,6 +1706,9 @@ pub struct TableState {
     /// [`QueryFacts::derived`] tells. The table owns the result's editor and
     /// buffer, so a close of the table disposes them.
     pub derived: Option<ResultPane>,
+    /// The record of another query's result whose source records this table's
+    /// query keeps, or `None` for a table that no drill opened.
+    pub drilled: Option<Drilled>,
     /// How many pages of 200 records the text a query is hosted over shows of
     /// the query's result, one until the reader asks for more.
     ///
@@ -1899,6 +1902,7 @@ impl TableState {
             flat: false,
             flattened: false,
             derived: None,
+            drilled: None,
             pages: 1,
             more: 0,
             diagnostics: DiagnosticSet::default(),
@@ -2688,6 +2692,26 @@ impl TableState {
         menu.clause(*menu.entries.get(menu.selected)?)
     }
 
+    /// The words in a corner of the table's Query Editor.
+    ///
+    /// They give the query's language and the kind of the table's frame. The
+    /// query of a [`Self::drilled`] table says there which record of a result it
+    /// reads the source records of, such as `drilled from group 1`.
+    ///
+    /// A table view sets them in its query's bottom right corner, and a query
+    /// hosted over a file's text in its top right corner.
+    pub fn corner_label(&self) -> Cow<'static, str> {
+        let Some(drilled) = &self.drilled else {
+            return Cow::Borrowed(query_label(self.frame));
+        };
+        let made = match drilled.keyword {
+            "aggregate" => "row",
+            "distinct" => "record",
+            _ => "group",
+        };
+        Cow::Owned(format!("drilled from {made} {}", drilled.record))
+    }
+
     /// Whether a write of the table, an apply or an import, has yet to land.
     ///
     /// [`Self::pending_into`] and [`Self::pending_output`] still answer while
@@ -3172,8 +3196,12 @@ impl TableState {
     /// A parked table rests until it takes its pane back. A JSON, NDJSON, RON,
     /// or YAML file's parked table also runs while its query holds the keys or
     /// any text, since that query works over the text it is [`hosted`] behind.
+    ///
+    /// A [`Self::drilled`] table never rests. A query that opens on an
+    /// `aggregate` has no step before it, so a drill out of its result has no
+    /// text, and its pane still counts the records and says where they come from.
     fn rests(&self, buffers: &BufferRegistry) -> bool {
-        if !self.parked {
+        if !self.parked || self.drilled.is_some() {
             return false;
         }
         if !self.source.structured() {
@@ -5304,11 +5332,11 @@ fn drop_stranded_tables(ws: &mut Workspace) -> bool {
 /// run, and takes in what the runs have sent.
 ///
 /// A parked table runs nothing until it returns to its pane, except a JSON,
-/// NDJSON, RON, or YAML file's while its query holds the keys or any text. A
-/// file's table of the active tab whose buffer has left the registry closes
-/// back to the view it covered, and one elsewhere stays as it is. A table
-/// whose run over the current text has ended moves its cursor to its
-/// [`TableState::seek`].
+/// NDJSON, RON, or YAML file's while its query holds the keys or any text, and
+/// one that a drill opened. A file's table of the active tab whose buffer has
+/// left the registry closes back to the view it covered, and one elsewhere stays
+/// as it is. A table whose run over the current text has ended moves its cursor
+/// to its [`TableState::seek`].
 ///
 /// The text a query is hosted over then shows only the lines of the records
 /// that the query's last run over that text kept, in the run's order, with a
@@ -5833,12 +5861,9 @@ pub fn sink_hint(table: &TableState) -> Option<(&'static str, String)> {
     Some(("Enter", format!(" apply \u{b7} {does} {target}")))
 }
 
-/// The words in a corner of the Query Editor of a table whose frame is
-/// `frame`, which give the query's language and the frame's kind.
-///
-/// A table view sets them in its query's bottom right corner, and a query
-/// hosted over a file's text in its top right corner.
-pub fn query_label(frame: FrameKind) -> &'static str {
+/// The [`TableState::corner_label`] of a table that no drill opened, which gives
+/// the query's language and the kind of `frame`, the table's frame.
+fn query_label(frame: FrameKind) -> &'static str {
     match frame {
         FrameKind::Raw => "query \u{b7} Kit \u{b7} raw",
         FrameKind::Query => "query \u{b7} Kit \u{b7} query",
@@ -6274,7 +6299,8 @@ pub fn hosted(ws: &Workspace, editor: EditorId) -> Option<TableId> {
 /// editor's text, while the query holds the keys or any text.
 ///
 /// A blank query whose table has the keys on the text draws no head, so the
-/// file keeps the strip a Data View draws over it.
+/// file keeps the strip a Data View draws over it. The query of a
+/// [`TableState::drilled`] table draws one all the same.
 ///
 /// See also:
 /// - [`head_height`] for the px the head takes.

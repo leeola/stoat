@@ -37,6 +37,8 @@ use crate::{
 use std::sync::Arc;
 use stoat_text::BufferId;
 
+pub(super) mod drill;
+
 /// The status a key that works on a grid cell sets under the tree layout,
 /// whose cursor stands on a tree row rather than a cell.
 const TREE_HINT: &str = "switch to the table layout with t";

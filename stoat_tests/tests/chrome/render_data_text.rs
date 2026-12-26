@@ -19,7 +19,9 @@ use stoat::{
     theme::{FULL_CELL_SCALE, PanelRole, TypeRole},
     theme_colors::dim_rgb,
 };
-use stoat_action::{DeleteSelection, OpenFileFinder, SaveBuffer, SetTheme};
+use stoat_action::{
+    DeleteSelection, DrillIntoRecords, MoveDown, OpenFileFinder, SaveBuffer, SetTheme,
+};
 use stoat_config::{LineNumbers, MinimapMode, TabBarMode};
 use stoat_text::Bias;
 use stoat_widgets::text_run;
@@ -3028,6 +3030,37 @@ fn a_cell_terminal_draws_the_query_rows_and_one_chip_row() {
             (0, 3),
             Some(focused_area(&h).y + 3),
         ),
+    );
+}
+
+/// The head over a drill says in its corner which record of the result it opened.
+/// Two records of one group drill into the same query, so the label alone tells
+/// the second head from the first. No frame shows the pane without the focus in
+/// between, since the loop paints once for all the keys that wait.
+#[test]
+fn a_drilled_head_reads_the_record_it_opened() {
+    let mut h = hosted_in_cells(160, "group {customer.tier} (select {order_id})");
+    let result = h.stoat.active_workspace().panes.focus();
+    let heads = [0, 1].map(|down| {
+        h.stoat.active_workspace_mut().panes.set_focus(result);
+        for _ in 0..down {
+            action_handlers::dispatch(&mut h.stoat, &MoveDown);
+        }
+        action_handlers::dispatch(&mut h.stoat, &DrillIntoRecords);
+        h.settle();
+        h.advance_clock(TABLE_RUN_DEBOUNCE);
+        h.snapshot();
+        pane_rows(&h, 1).swap_remove(0)
+    });
+
+    let width = focused_area(&h).width;
+    assert_eq!(
+        heads,
+        ["drilled from group 1", "drilled from group 2"].map(|label| ends_row(
+            width,
+            &format!("  1  {GOLD_FILTER}"),
+            label
+        )),
     );
 }
 

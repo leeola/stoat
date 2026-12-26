@@ -622,6 +622,7 @@ action_kinds! {
     TableJoinDrop,
     TableApply,
     ApplyQueryWrites,
+    DrillIntoRecords,
     DiscardQueryWrites,
     QuerySave,
     OpenQueryFinder,

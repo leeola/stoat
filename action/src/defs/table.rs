@@ -666,6 +666,20 @@ define_action!(
 );
 
 define_action!(
+    DrillIntoRecordsDef,
+    DrillIntoRecords,
+    "DrillIntoRecords",
+    ActionKind::DrillIntoRecords,
+    "open the source records behind a result record",
+    "Open the file beside the focused pane's query result, under a query that \
+     keeps the source records behind the record at the cursor. That query \
+     holds the steps before the one that regrouped the records, with a filter \
+     for each key of the record. The next record opened from the same result \
+     takes the same pane.",
+    ActionPriority::Rare
+);
+
+define_action!(
     DiscardQueryWritesDef,
     DiscardQueryWrites,
     "DiscardQueryWrites",

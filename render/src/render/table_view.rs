@@ -888,8 +888,8 @@ pub(crate) struct QueryText {
     /// Each row of the grid that a chip's clause takes by [`clause_rows`], with
     /// the chip's style. A paint in pixels leaves the rows untinted in the grid.
     clauses: Vec<(u16, Style)>,
-    /// The words of the query's corner label, by [`table::query_label`].
-    corner: &'static str,
+    /// The words of the query's corner label, by [`TableState::corner_label`].
+    corner: Cow<'static, str>,
     /// The row of the grid that the corner label stands on, the query's last
     /// in a table view and its first in a hosted head, where the
     /// StructQueryFilter board sets the label in the box's top corner.
@@ -2249,12 +2249,12 @@ pub(crate) fn paint_hosted_px(
     if let Some(ghost) = ghost
         && let Some(placed) = rows.next()
     {
-        let corner = (lines.height == 0).then(|| table::query_label(state.frame));
+        let corner = (lines.height == 0).then(|| state.corner_label());
         paint_ghost_px(
             &scratch,
             ghost,
             placed,
-            corner,
+            corner.as_deref(),
             theme,
             &mut placer,
             buf,
@@ -2370,7 +2370,7 @@ fn paint_query_px(
         let after = col.saturating_add(text_run::advance_sixteenths(chars + 1, scale));
         paint_query_corner(
             scratch,
-            query.corner,
+            &query.corner,
             placed,
             after,
             theme,
@@ -4932,7 +4932,7 @@ pub(crate) fn paint_query(
         .filter(|_| pixels && editor_focused)
         .and_then(|rect| lift_caret_block(editor, rect, body, buf));
     let clauses = clause_rows(state, editor, area, theme);
-    let corner = table::query_label(state.frame);
+    let corner = state.corner_label();
     if !pixels {
         tint_clauses(&clauses, area, body, buf, scene);
         let row = Rect {
@@ -4940,7 +4940,7 @@ pub(crate) fn paint_query(
             height: 1,
             ..area
         };
-        write_query_corner(corner, corner_end, row, theme, buf);
+        write_query_corner(&corner, corner_end, row, theme, buf);
     }
 
     let rect = rect?;
