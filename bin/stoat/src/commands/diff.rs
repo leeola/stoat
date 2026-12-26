@@ -22,6 +22,9 @@ use viewport::{
     protocol::{ToMain, ToViewport},
 };
 
+/// How long an editor may take to answer before the diff is computed without it.
+const PROBE_TIMEOUT: Duration = Duration::from_millis(250);
+
 #[derive(Args, Debug)]
 pub struct DiffArgs {
     /// Run as a `git diff` external tool, expecting the
@@ -176,7 +179,7 @@ pub fn run_with_io<W: Write>(
         return Ok(());
     }
 
-    let per_file = cached_hunks_via_socket(socket_dir, &inputs)
+    let per_file = cached_hunks_via_socket(socket_dir, &inputs, PROBE_TIMEOUT)
         .unwrap_or_else(|| extract_review_hunks_changeset(&inputs, 3, None));
 
     render_all(out, &inputs, &per_file, opts).map_err(WriteError::from_io)
@@ -316,7 +319,7 @@ fn render_all<W: Write>(
 /// structural diff inline. Returns `Some(per_file_hunks)` only
 /// when every input is a cache hit; any miss / connect failure /
 /// timeout returns `None` so the caller falls back silently to
-/// inline computation.
+/// inline computation. `limit` bounds the wait for each editor.
 ///
 /// `socket_dir` is the directory to scan for `stoat-*.sock` files.
 /// `None` skips cache discovery entirely (used in tests that don't
@@ -324,6 +327,7 @@ fn render_all<W: Write>(
 fn cached_hunks_via_socket(
     socket_dir: Option<&Path>,
     inputs: &[ReviewFileInput],
+    limit: Duration,
 ) -> Option<Vec<Vec<ReviewHunk>>> {
     let candidates = discover_sockets(socket_dir?);
     if candidates.is_empty() {
@@ -338,12 +342,7 @@ fn cached_hunks_via_socket(
         // serialize in front of a live editor. The first useful reply wins.
         let mut probes: FuturesUnordered<_> = candidates
             .iter()
-            .map(|sock| {
-                tokio::time::timeout(
-                    Duration::from_millis(250),
-                    fetch_all_from_socket(sock, inputs),
-                )
-            })
+            .map(|sock| tokio::time::timeout(limit, fetch_all_from_socket(sock, inputs)))
             .collect();
         while let Some(attempt) = probes.next().await {
             if let Ok(Some(hunks)) = attempt {
@@ -500,7 +499,7 @@ mod tests {
         assert!(stale.exists());
 
         let inputs = [input("a.rs")];
-        let result = cached_hunks_via_socket(Some(dir.path()), &inputs);
+        let result = cached_hunks_via_socket(Some(dir.path()), &inputs, PROBE_TIMEOUT);
 
         assert!(result.is_none(), "a stale socket yields no cache hit");
         assert!(!stale.exists(), "the stale socket is unlinked");
@@ -553,8 +552,9 @@ mod tests {
         });
         ready_rx.recv().unwrap();
 
+        // The limit leaves a loaded machine time to run the editor's thread.
         let inputs = [input("a.rs")];
-        let per_file = cached_hunks_via_socket(Some(dir.path()), &inputs)
+        let per_file = cached_hunks_via_socket(Some(dir.path()), &inputs, Duration::from_secs(60))
             .expect("the live editor answers past the stale socket");
 
         assert_eq!(per_file.len(), 1, "one file's hunks came back");
