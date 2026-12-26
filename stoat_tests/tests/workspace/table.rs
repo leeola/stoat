@@ -5243,6 +5243,29 @@ fn the_fix_chord_writes_the_comparison_a_parse_refusal_offers() {
     );
 }
 
+/// The fix chord in a query that skipped a string writes the comparison that
+/// the foot of the pane offers, whose run judges every order.
+#[test]
+fn the_fix_chord_compares_a_skipped_value_as_a_number() {
+    let (mut h, editor, buffer) = reshaped("filter total > 50");
+    let fixed = after_keys(&mut h, editor, buffer, "space T a");
+    rerun(&mut h);
+    let facts = hosted_table(&h, editor).query_facts();
+
+    assert_eq!(
+        (fixed, facts.map(|facts| facts.shown)),
+        (
+            left_as(
+                ORDERS_JSON,
+                "filter (as float total) > 50",
+                TableFocus::Query,
+                None,
+            ),
+            Some(3),
+        ),
+    );
+}
+
 /// The fix chord in a query typed since its last run writes nothing there,
 /// since that run found the fix in other text. The chord reads the cursor's
 /// line of the file instead, which has no fix, and gives the file the keys.

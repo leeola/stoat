@@ -72,9 +72,10 @@ const FOOTER_CELLS: u16 = 2;
 ///
 /// The head's paint comes first in the frame and leaves the box it drew in on
 /// [`TableState::pixel_box`]. The table draws at the board's px from the bottom
-/// of that box on and inside its sides, and where the head drew in cells it draws
-/// in the cells of `under`. The rows under the head keep the surface that the
-/// pane cleared them to, and a body with no room for the header draws nothing.
+/// of that box to the bottom of `under`, inside the box's sides, and where the
+/// head drew in cells it draws in the cells of `under`. The rows under the head
+/// keep the surface that the pane cleared them to, and a body with no room for
+/// the header draws nothing.
 ///
 /// The header of a column that repeats a field of the record draws in
 /// `ui.table.flatten.parent`, and one whose values are an item's in
@@ -113,7 +114,7 @@ pub(crate) fn paint(
 ) {
     match table.pixel_box {
         Some(look) => paint_px(
-            table, focused, fade, editable, &look, editors, frame, buf, scene,
+            table, focused, fade, editable, under, &look, editors, frame, buf, scene,
         ),
         None => paint_cells(table, focused, editable, under, editors, frame, buf),
     }
@@ -171,8 +172,8 @@ struct Text<'a> {
     scope: &'static str,
 }
 
-/// Draw `table` at the board's px under the head that `look` laid out, inside the
-/// sides of its box.
+/// Draw `table` at the board's px under the head that `look` laid out, down to the
+/// bottom of `under` and inside the sides of the head's box.
 ///
 /// Each color fades toward the editor surface by `fade`.
 #[allow(clippy::too_many_arguments)]
@@ -181,6 +182,7 @@ fn paint_px(
     focused: bool,
     fade: f32,
     editable: bool,
+    under: Rect,
     look: &TableBox,
     editors: &SlotMap<EditorId, EditorState>,
     frame: FrameCtx<'_>,
@@ -196,7 +198,8 @@ fn paint_px(
     let header = top + height + m.px(MARGIN_TOP_PX);
     let rule = header + m.px(HEADER_PX);
     let body = rule + m.px(RULE_PX);
-    let bottom = u32::from(area.height) * u32::from(m.cell[1]);
+    let rows = under.bottom().saturating_sub(area.y);
+    let bottom = u32::from(rows) * u32::from(m.cell[1]);
     let Some(room) = bottom.checked_sub(body) else {
         return;
     };

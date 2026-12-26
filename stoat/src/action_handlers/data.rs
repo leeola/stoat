@@ -141,11 +141,11 @@ impl SortWhat {
 /// query. Under the rows of a `flatten` that show in place of the text, the
 /// line is the one the value of the cell under their cursor starts on.
 ///
-/// The line's key fixes the hosted query instead when the refusal of the
-/// query's last run carries a fix edit, while the query holds the keys, which
-/// stay there, or when the text has none to write, on a line with no problem, in a
-/// read-only buffer, or in the preview of a file. It writes that edit as one edit
-/// of the query, which the next run reads, and sets no status.
+/// The line's key fixes the hosted query instead when its last run offers an edit,
+/// for its refusal or for the records that a filter skipped, while the query holds
+/// the keys, which stay there, or when the text has none to write, on a line with
+/// no problem, in a read-only buffer, or in the preview of a file. It writes that
+/// edit as one edit of the query, which the next run reads, and sets no status.
 pub(super) fn fix(stoat: &mut Stoat, all: bool) -> UpdateEffect {
     let query_fix = query_fix(stoat).filter(|_| !all);
     if let Some((edit, true)) = query_fix {
@@ -167,13 +167,16 @@ pub(super) fn fix(stoat: &mut Stoat, all: bool) -> UpdateEffect {
     UpdateEffect::Redraw
 }
 
-/// The edit that repairs the refusal of the query hosted behind the focused
-/// Structured Text, with whether the query holds the keys.
+/// The edit that repairs the query hosted behind the focused Structured Text,
+/// with whether the query holds the keys.
+///
+/// A refused run offers the edit of its refusal. One that ended offers the
+/// comparison that reads the records its filters skipped.
 ///
 /// Answers `None` for a focus that hosts no query, for a query whose last run
-/// was not refused or whose refusal carries no edit, and for a query typed
-/// since that run. It is `None` too for a query that neither holds the keys nor
-/// shows over the text, as over a file laid out as Text.
+/// offers no edit, and for a query typed since that run. It is `None` too for a
+/// query that neither holds the keys nor shows over the text, as over a file laid
+/// out as Text.
 fn query_fix(stoat: &Stoat) -> Option<(TextEdit, bool)> {
     let ws = stoat.active_workspace();
     let FocusTarget::SplitPane = ws.focus else {

@@ -47,7 +47,7 @@ use tokio::sync::mpsc;
 /// ermine_night's box of the Structured strip's lit view word, the board's
 /// `#3e434e`, and the strip's rule, its divider color.
 const LIT_BOX: [u8; 3] = [0x3e, 0x43, 0x4e];
-const STRIP_RULE: [u8; 3] = [0x22, 0x25, 0x2b];
+pub(crate) const STRIP_RULE: [u8; 3] = [0x22, 0x25, 0x2b];
 
 /// ermine_night's editor surface, which an unfocused pane's colors fade
 /// toward.
@@ -76,7 +76,7 @@ const NOTE: [u8; 3] = [0x5b, 0x61, 0x6d];
 
 /// ermine_night's `ui.diagnostic.warning`, the StructText board's `#e8bd6a`,
 /// which a schema note draws in.
-const WARNING: [u8; 3] = [0xe8, 0xbd, 0x6a];
+pub(crate) const WARNING: [u8; 3] = [0xe8, 0xbd, 0x6a];
 
 /// ermine_night's `ui.gutter.moved`, the StructStyleEdits board's `#7fb0ff`,
 /// the key blue, which the mark of a line that a sort wrote draws in.
@@ -111,7 +111,7 @@ const COLUMN: [u8; 3] = [0x5b, 0x61, 0x6d];
 /// tail's parts.
 const FORMAT_WORD: [u8; 3] = [0x8f, 0xd1, 0x8a];
 const LIT_WORD: [u8; 3] = [0xdf, 0xe2, 0xe8];
-const MUTED: [u8; 3] = [0x83, 0x8a, 0x98];
+pub(crate) const MUTED: [u8; 3] = [0x83, 0x8a, 0x98];
 pub(crate) const CHORD: [u8; 3] = [0x6c, 0xc7, 0xd6];
 const GAP_RULE: [u8; 3] = [0x3e, 0x43, 0x4e];
 
@@ -5438,7 +5438,7 @@ fn text_rows_end(h: &TestHarness) -> u16 {
 
 /// The rows of `h`'s focused pane under its text, but for the blank ones that
 /// end the pane.
-fn under_text(h: &TestHarness) -> Vec<String> {
+pub(crate) fn under_text(h: &TestHarness) -> Vec<String> {
     let mut rows = pane_rows(h, focused_area(h).height).split_off(text_rows_end(h).into());
     let read = rows
         .iter()

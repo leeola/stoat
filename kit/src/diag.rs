@@ -207,7 +207,7 @@ impl Diagnostic {
 
 /// The one obvious repair of a [`Diagnostic`], or of the query that a run's
 /// [`Note`](crate::run::Note) is about.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Fix {
     /// The words a reader sees after the message, such as `add many:true`.
     pub label: String,

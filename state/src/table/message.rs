@@ -10,14 +10,16 @@
 
 use crate::{
     buffer_registry::BufferRegistry,
+    cell_text,
     editor_state::EditorId,
+    kit_syntax,
     structured::FIX_CHORD,
-    table::{self, TableId, TableState},
+    table::{self, TableId, TableState, report::RunReport},
     theme::scope,
 };
 use slotmap::SlotMap;
 use std::borrow::Cow;
-use stoat_kit::diag::{Code, Diagnostic};
+use stoat_kit::diag::{Code, Diagnostic, Fix};
 
 /// The runs of the line that gives the keys over a preview that its file outran, each in
 /// its scope's foreground. One key runs the query again, and the other drops the preview.
@@ -109,6 +111,41 @@ impl TableState {
         self.refusal()
             .filter(|refusal| refusal.code == Code::Syntax)
     }
+
+    /// The repair of the table's query that its last run offers as an edit, or `None` for a
+    /// run with none.
+    ///
+    /// The query can hold another text than that run read, so [`Self::query_fix`] checks for
+    /// that before it answers the edit.
+    pub(super) fn head_fix(&self) -> Option<&Fix> {
+        let fix = match self.result.diagnostics.is_empty() {
+            true => self.run_report()?.cast.as_ref(),
+            false => self.refusal()?.fix.as_ref(),
+        };
+        fix.filter(|fix| fix.edit.is_some())
+    }
+
+    /// The lines at the foot of the pane that hosts the table's query, which count the
+    /// records that the last run could not judge, or none for a run that judged them all.
+    ///
+    /// The first counts the records that matched, where the run has a count of them, and
+    /// then the skipped ones by the reason. A second gives the fix key and the comparison
+    /// that reads them. It leaves off after a refused run, since the key repairs the
+    /// refusal there.
+    ///
+    /// The lines hold still while the next run is out, as [`Self::run_report`] does.
+    pub fn foot_lines(&self) -> Vec<MessageLine> {
+        let report = self.run_report();
+        let Some(report) = report.filter(|report| !report.skipped.is_empty()) else {
+            return Vec::new();
+        };
+
+        let mut lines = vec![count_line(report)];
+        if self.result.diagnostics.is_empty() {
+            lines.extend(report.cast.as_ref().and_then(cast_line));
+        }
+        lines
+    }
 }
 
 /// Whether the text of `editor` stands as an earlier run left it, under a hosted query
@@ -173,6 +210,51 @@ fn stale_lines(refusal: &Diagnostic) -> Vec<MessageLine> {
     [changed, keys.into()]
         .map(|runs| MessageLine { runs, chip: None })
         .into()
+}
+
+/// The line that counts the records of `report`, such as `611 matched` and then
+/// `3 skipped: total is a string`.
+fn count_line(report: &RunReport) -> MessageLine {
+    let grouped = |count: u64| cell_text::grouped(usize::try_from(count).unwrap_or(usize::MAX));
+    let matched = report.matched.map(|matched| -> Vec<Run> {
+        vec![
+            (grouped(matched).into(), scope::UI_TEXT.into()),
+            (" matched".into(), scope::UI_TEXT_MUTED.into()),
+        ]
+    });
+    let skipped = report.skipped.iter().map(|(count, text)| -> Vec<Run> {
+        let words = format!("{} {text}", grouped(*count));
+        vec![(words.into(), scope::UI_TABLE_CELL_MIXED.into())]
+    });
+
+    let pieces: Vec<Vec<Run>> = matched.into_iter().chain(skipped).collect();
+    let gap: Run = (" \u{b7} ".into(), scope::UI_TEXT_MUTED.into());
+    MessageLine {
+        runs: pieces.join(&gap),
+        chip: None,
+    }
+}
+
+/// The line that offers `fix` by its key, such as
+/// `Space T a compare as number: as float total`, or `None` for a fix with no edit.
+///
+/// The parentheses that hold the expression together in the query are left off.
+fn cast_line(fix: &Fix) -> Option<MessageLine> {
+    let written = fix.edit.as_ref()?.text.as_str();
+    let bare = written
+        .strip_prefix('(')
+        .and_then(|rest| rest.strip_suffix(')'))
+        .unwrap_or(written);
+
+    let mut runs: Vec<Run> = vec![
+        (FIX_CHORD.into(), scope::UI_DATA_STRIP_KEY.into()),
+        (
+            format!(" {}: ", fix.label).into(),
+            scope::UI_TEXT_MUTED.into(),
+        ),
+    ];
+    runs.extend(kit_syntax::expr_runs(bare));
+    Some(MessageLine { runs, chip: None })
 }
 
 /// The line and the column of byte `offset` in `text`, each counted from one and the

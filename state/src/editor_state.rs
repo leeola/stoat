@@ -403,8 +403,9 @@ pub struct EditorState {
     pub text_rect: Option<Rect>,
     /// The cell rows at the foot of the pane's content area that the last
     /// paint kept from the text for the chrome under it, such as the Commit
-    /// Context tray or the boxed note under a hosted query's text, and 0 for a
-    /// pane with none. Transient render state, not persisted.
+    /// Context tray, or the boxed note under a hosted query's text and the
+    /// count of the records it skipped, and 0 for a pane with none. Transient
+    /// render state, not persisted.
     pub foot_rows: u16,
     /// The rows of the list that scrolls inside [`Self::foot_rows`], the
     /// Commit Context tray's commit window, and 0 for a pane with none.

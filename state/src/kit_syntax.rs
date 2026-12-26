@@ -7,10 +7,15 @@
 
 use crate::{
     buffer::TextBufferSnapshot,
-    display_map::{highlights::BufferSemanticTokens, syntax_theme::SyntaxStyles},
+    display_map::{
+        highlights::BufferSemanticTokens,
+        syntax_theme::{self, SyntaxStyles},
+    },
     lsp::semantic_tokens,
+    table::message::Run,
+    theme::scope,
 };
-use std::{path::Path, sync::Arc};
+use std::{borrow::Cow, path::Path, sync::Arc};
 use stoat_kit::syntax::highlight::{self, TokenClass};
 
 /// The longest text, in bytes, that a `.kit` file is colored at, past which it
@@ -33,6 +38,41 @@ pub(crate) fn channel(
         .collect();
     let (tokens, ends, _) = semantic_tokens::anchor_tokens(&items, snapshot, styles);
     BufferSemanticTokens::with_resolved_ends(tokens, Arc::clone(&styles.interner), &ends)
+}
+
+/// The text of a whole query as runs edge to edge, each token in the theme scope of its
+/// class, for a line of words that shows a query outside its editor.
+///
+/// The text between two tokens draws muted.
+pub(crate) fn runs(text: &str) -> Vec<Run> {
+    let muted = |text: &str| -> Run { (text.to_string().into(), scope::UI_TEXT_MUTED.into()) };
+    let mut runs = Vec::new();
+    let mut end = 0;
+    for (span, class) in highlight::classify(text) {
+        let token = span.range();
+        let class_scope = syntax_theme::highlight_id_for_key(scope_of(class))
+            .and_then(syntax_theme::theme_scope_for_id)
+            .map_or(Cow::Borrowed(scope::UI_TEXT_MUTED), Cow::Owned);
+
+        runs.push(muted(&text[end..token.start]));
+        runs.push((text[token.clone()].to_string().into(), class_scope));
+        end = token.end;
+    }
+    runs.push(muted(&text[end..]));
+
+    runs.retain(|(text, _)| !text.is_empty());
+    runs
+}
+
+/// The runs of `expr`, an expression that stands alone, as [`runs`] gives them for a query
+/// that holds it.
+///
+/// A query opens with the word of a step, and in a text that opens with none every name
+/// classes as a field. A filter stands in for the step, so `as` in `as float total` keeps
+/// the color of a function.
+pub(crate) fn expr_runs(expr: &str) -> Vec<Run> {
+    let step = ["filter", " "];
+    runs(&format!("{}{expr}", step.concat())).split_off(step.len())
 }
 
 /// Whether `path` is a Kit file, by its `kit` extension in any case.
@@ -69,8 +109,8 @@ fn scope_of(class: TokenClass) -> &'static str {
 
 #[cfg(test)]
 mod tests {
-    use super::{is_kit_path, scope_of};
-    use crate::{app, display_map::syntax_theme, theme::Theme};
+    use super::{expr_runs, is_kit_path, runs, scope_of};
+    use crate::{app, display_map::syntax_theme, table::message::Run, theme::Theme};
     use ratatui::style::{Color, Modifier};
     use std::path::Path;
     use stoat_kit::syntax::highlight::TokenClass;
@@ -185,6 +225,41 @@ mod tests {
         assert_eq!(
             families.map(|family| theme.get(&format!("syntax.{family}.kit"))),
             families.map(|family| theme.get(&format!("syntax.{family}"))),
+        );
+    }
+
+    /// The runs join to the text, so blanks and a text that forms no token keep their place.
+    ///
+    /// A lone expression takes the classes that it has inside a filter.
+    #[test]
+    fn a_text_splits_into_runs_in_the_scopes_of_its_classes() {
+        let read = |runs: Vec<Run>| -> Vec<String> {
+            runs.into_iter()
+                .map(|(text, scope)| format!("{text}<{scope}>"))
+                .collect()
+        };
+        let lone = [
+            "as<syntax.function.kit>",
+            " <ui.text.muted>",
+            "float<syntax.property.kit>",
+            " <ui.text.muted>",
+            "total<syntax.property.kit>",
+        ];
+        let step = ["filter<syntax.keyword.kit>", " <ui.text.muted>"];
+
+        assert_eq!(
+            [
+                read(runs("filter as float total")),
+                read(expr_runs("as float total")),
+                read(expr_runs("")),
+                read(runs("  ")),
+            ],
+            [
+                [&step[..], &lone].concat(),
+                lone.to_vec(),
+                Vec::new(),
+                vec!["  <ui.text.muted>"],
+            ],
         );
     }
 

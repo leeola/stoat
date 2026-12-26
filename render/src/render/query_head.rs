@@ -37,7 +37,7 @@ use stoat_widgets::{
 };
 use stoatty_protocol::command::panel::{CORNER_TOP_LEFT, CORNER_TOP_RIGHT};
 
-mod message;
+pub(crate) mod message;
 
 /// The words that close a hosted head's chip row over a run whose rows are
 /// records of the file, which say the head only shows them.
@@ -345,7 +345,7 @@ pub(crate) fn paint(
                 height: message_rows,
                 ..content
             };
-            message::write(message, below, frame.theme, buf);
+            message::write(&message.lines, below, frame.theme, buf);
         }
         let rows_at = HeadRows {
             query: query.y..query.bottom(),
@@ -427,9 +427,10 @@ fn ghost_lines(table: &TableState, buffers: &BufferRegistry) -> Vec<GhostLine> {
 /// its `into` cannot write, whether its last run ended in an error, and the facts of
 /// its last run, with whether that run's records share lines and whether the file is
 /// [`writable`]. It reads the query editor's text, highlights, scroll, and
-/// selections, and whether the terminal draws the query's cursor. None of those moves
-/// the pane's own editor, so a caret move in the query or a run that lands would
-/// otherwise replay a stale head.
+/// selections, and whether the terminal draws the query's cursor. The pane's
+/// [`message::Foot`] reads the lines that count the skipped records. None of those
+/// moves the pane's own editor, so a caret move in the query or a run that lands
+/// would otherwise replay a stale head.
 ///
 /// The corner label of a drilled table stands for the drill's keyword too, which
 /// words the way back to the result.
@@ -465,6 +466,7 @@ pub(crate) fn head_key(
     // An error of the file is no refusal, so it keys on its own too.
     table.result.diagnostics.is_empty().hash(&mut hasher);
     table.head_message().hash(&mut hasher);
+    table.foot_lines().hash(&mut hasher);
     table.unwritable_output().hash(&mut hasher);
     (frame.terminal_cursor_editor == Some(table.query_editor)).hash(&mut hasher);
     for chip in &table.chips {
@@ -933,10 +935,7 @@ fn paint_ground(
     let (m, area) = (&look.metrics, look.area);
     let faded = fader(frame, focused);
 
-    let right = i64::from(area.width) * i64::from(m.cell[0]) + i64::from(reach[1]);
-    let x = table_view::signed_cols(m, -i64::from(reach[3]));
-    let width =
-        u16::try_from(i32::from(table_view::signed_cols(m, right)) - i32::from(x)).unwrap_or(0);
+    let (x, width) = island_span(m, area, reach);
     let [under_box, under_chips, _] = look.rule_tops();
     let mut placer = Placer::default();
 
@@ -959,21 +958,50 @@ fn paint_ground(
         .render(line, buf, scene);
     }
 
-    if let Some(rgb) = paint::style_rgb(theme.get(scope::UI_DIVIDER).fg) {
-        for y in [under_box, under_chips] {
-            let rule = PixelBar {
-                x,
-                y,
-                width,
-                height: m.rows16(1),
-                color: faded(rgb),
-                radius: 0,
-                corners: 0,
-            };
-            pixel_rows::bar(&mut placer, m, area, &rule, buf, scene);
-        }
+    for y in [under_box, under_chips] {
+        rule_across(look, y, focused, frame, &mut placer, buf, scene);
     }
     placer.end(scene);
+}
+
+/// Draw a rule 1 px tall in `ui.divider` across the Island of the pane whose head `look`
+/// lays out, on physical px row `y` of the head's area.
+///
+/// The color fades toward the editor surface as the colors of a pane that is `focused` or
+/// not do, and one with no RGB value draws nothing.
+fn rule_across(
+    look: &TableBox,
+    y: u32,
+    focused: bool,
+    frame: FrameCtx<'_>,
+    placer: &mut Placer,
+    buf: &mut Buffer,
+    scene: &mut ApcScene,
+) {
+    let Some(rgb) = paint::style_rgb(frame.theme.get(scope::UI_DIVIDER).fg) else {
+        return;
+    };
+    let (m, area) = (&look.metrics, look.area);
+    let (x, width) = island_span(m, area, pane::island_reach(area, frame, *m));
+    let rule = PixelBar {
+        x,
+        y,
+        width,
+        height: m.rows16(1),
+        color: fader(frame, focused)(rgb),
+        radius: 0,
+        corners: 0,
+    };
+    pixel_rows::bar(placer, m, area, &rule, buf, scene);
+}
+
+/// The left side of the Island whose sides stand `reach` physical px outside `area`, and
+/// its width, in sixteenths of a cell from the area's left.
+fn island_span(m: &RowMetrics, area: Rect, reach: [i32; 4]) -> (i16, u16) {
+    let right = i64::from(area.width) * i64::from(m.cell[0]) + i64::from(reach[1]);
+    let x = table_view::signed_cols(m, -i64::from(reach[3]));
+    let width = i32::from(table_view::signed_cols(m, right)) - i32::from(x);
+    (x, u16::try_from(width).unwrap_or(0))
 }
 
 /// Draw `pieces` on the chip row of the head that `look` lays out, right to

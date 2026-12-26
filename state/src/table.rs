@@ -39,6 +39,7 @@ use crate::{
         derived::{Drilled, ResultPane},
         detail::DetailRow,
         relation::RelationRef,
+        report::RunReport,
     },
     view_lifecycle,
     workspace::Workspace,
@@ -105,6 +106,7 @@ pub mod history;
 mod hosted;
 pub mod message;
 pub mod relation;
+pub mod report;
 mod scoped;
 pub mod write;
 mod written;
@@ -1722,6 +1724,12 @@ pub struct TableState {
     /// leaves `None`. Without the run's version, nothing tells whether a clear
     /// came after it.
     query_facts: Option<(u64, QueryFacts)>,
+    /// The query buffer version of the last run that ended and what it says beside its
+    /// rows, which [`Self::run_report()`] answers.
+    ///
+    /// It comes from the run that [`Self::query_facts`] counts, so the two are set and
+    /// absent together.
+    report: Option<(u64, RunReport)>,
     /// The path of the target that the last run's `into` previews and cannot write, as
     /// the query writes it, or `None` for a run with no such target.
     ///
@@ -1965,6 +1973,7 @@ impl TableState {
             created: None,
             took: None,
             query_facts: None,
+            report: None,
             unwritable: None,
             flat: false,
             flattened: false,
@@ -2722,17 +2731,27 @@ impl TableState {
         run_marks(&self.result.diagnostics).next()
     }
 
-    /// The edit of the query's text that repairs [`Self::refusal`], for a
-    /// query buffer at `query_version`.
+    /// The edit of the query's text that repairs the table's last run, for a query
+    /// buffer at `query_version`.
+    ///
+    /// A refused run offers the edit of its [`Self::refusal`]. One that ended offers
+    /// the comparison that reads the records its filters skipped.
     ///
     /// An edit holds the offsets of the text its run read, so it is `None` for
-    /// a query typed since. It is `None` too while a run reads, which keeps the
-    /// refusal of the run before, and for a refusal that carries no edit.
+    /// a query typed since. It is `None` too while a run reads, or waits for the
+    /// whole document of a text that it streamed, since the fix is then that of
+    /// the run before.
     pub fn query_fix(&self, query_version: u64) -> Option<TextEdit> {
-        if self.result.running || self.ran.map(|(_, read)| read) != Some(query_version) {
+        let read = |version: Option<u64>| version == Some(query_version);
+        if self.result.running || !read(self.ran.map(|(_, query)| query)) {
             return None;
         }
-        self.refusal()?.fix.as_ref()?.edit.clone()
+
+        let reported = read(self.report.as_ref().map(|&(query, _)| query));
+        if self.result.diagnostics.is_empty() && !reported {
+            return None;
+        }
+        self.head_fix()?.edit.clone()
     }
 
     /// Refuse the table's last run with `diagnostic`, as a run that sends it
@@ -2786,9 +2805,22 @@ impl TableState {
     /// run of a query typed since is out.
     pub fn query_facts(&self) -> Option<QueryFacts> {
         let (query, facts) = self.query_facts?;
-        self.blanked
-            .is_none_or(|blank| query >= blank)
-            .then_some(facts)
+        self.outlasts_clears(query).then_some(facts)
+    }
+
+    /// What the last run that ended says beside its rows, or `None` before a run
+    /// over a file's document ends.
+    ///
+    /// It stands while a run is out and after a run that is refused before its
+    /// end. A clear takes it back, as it does [`Self::query_facts`].
+    pub fn run_report(&self) -> Option<&RunReport> {
+        let (query, report) = self.report.as_ref()?;
+        self.outlasts_clears(*query).then_some(report)
+    }
+
+    /// Whether no clear of the query came after `version` of it.
+    fn outlasts_clears(&self, version: u64) -> bool {
+        self.blanked.is_none_or(|blank| version >= blank)
     }
 
     /// Whether the last run that started has ended with rows, so that
@@ -3849,12 +3881,18 @@ impl TableState {
         }
     }
 
-    /// Set [`Self::query_facts`] from the run that has just ended.
+    /// Set [`Self::query_facts`] and [`Self::report`] from the run that has just
+    /// ended.
     fn count_facts(&mut self) {
         self.query_facts = self
             .ran
             .zip(self.counted_facts())
             .map(|((_, query), facts)| (query, facts));
+        self.report = self
+            .query_facts
+            .as_ref()
+            .zip(self.result.summary.as_ref())
+            .map(|((query, facts), summary)| (*query, RunReport::of(summary, facts)));
     }
 
     /// The facts of [`Self::result`] once its run has ended, or `None` for a
@@ -7237,6 +7275,7 @@ mod tests {
         message::{HeadMessage, MessageLine},
         publish, query_label, read_doc, read_values, regions,
         relation::RelationRef,
+        report::RunReport,
         sink_hint, span_in, spelled, splits, status, type_tag, value_seed,
     };
     use crate::{
@@ -7272,7 +7311,7 @@ mod tests {
     };
     use stoat_kit::{
         chip::{self, Layout},
-        diag::{Code, Diagnostic},
+        diag::{Code, Diagnostic, Fix},
         doc::{
             Doc, Format, NodeRef,
             json::{self, Dialect},
@@ -7468,6 +7507,23 @@ mod tests {
             messages.push(message);
         }
         messages
+    }
+
+    /// The report of `query` once it ran over [`ORDERS_JSON`].
+    fn reported(query: &str) -> RunReport {
+        let path = PathBuf::from("/w/orders.json");
+        let job = Job {
+            sources: Sources {
+                root: PathBuf::from("/w"),
+                own: Some(path.clone()),
+                buffers: vec![(path, Rope::from(ORDERS_JSON))],
+                ..sources()
+            },
+            ..job(ORDERS_JSON, SourceFormat::Json, query)
+        };
+        let (mut table, tx) = fed_over(unloaded("orders.json", SourceFormat::Json));
+        feed(&mut table, &tx, received(job, false));
+        table.run_report().expect("a run that ended").clone()
     }
 
     fn csv_rows(text: &str) -> Vec<Row> {
@@ -7885,6 +7941,155 @@ mod tests {
         let reading = table.query_fix(1);
 
         assert_eq!([refused, typed_since, reading], [Some(edit), None, None]);
+    }
+
+    /// The comparison that reads the records a run skipped is an edit of the text it
+    /// read. A streamed run counts those records once it adopts its whole document, so
+    /// until then it offers none, though the run before offers one of its own text. An
+    /// error of the file ends the offer.
+    #[test]
+    fn a_cast_is_offered_for_the_text_its_run_counted() {
+        let text = "{\"n\": \"2\"}\n{\"n\": 3}\n";
+        let cast = |range| {
+            Some(TextEdit {
+                range,
+                text: "(as float n)".to_string(),
+            })
+        };
+        let (mut table, tx) = fed_over(unloaded("t.ndjson", SourceFormat::Ndjson));
+        let whole = job(text, SourceFormat::Ndjson, "filter n > 1");
+        feed(&mut table, &tx, received(whole, false));
+        let mut offered = vec![table.query_fix(0)];
+
+        let (mut table, tx) = fed_over(table);
+        table.ran = Some((7, 1));
+        let streamed = streamed_job(text, SourceFormat::Ndjson, "take 9\nfilter n > 1");
+        let mut ended = received(streamed, false);
+        let adopted = ended.split_off(ended.len() - 1);
+        for messages in [ended, adopted] {
+            feed(&mut table, &tx, messages);
+            offered.push(table.query_fix(1));
+        }
+
+        let broken = Diagnostic::new(Code::Source, Span::new(0, 0), "cut short");
+        table.refuse(None, broken);
+        offered.push(table.query_fix(1));
+        assert_eq!(offered, [cast(7..8), None, cast(14..15), None]);
+    }
+
+    /// The matched count is one of records, whatever the rows of the result are, also
+    /// where a nested source makes items of them. The groups of a nested source count as
+    /// records, unless it makes them of items, which leaves no count. A `group` over a
+    /// nested source has none either.
+    #[test]
+    fn a_report_counts_the_records_behind_its_rows() {
+        let cases = [
+            ("filter total > 50", Some(2)),
+            ("filter total > 50 | at items", Some(2)),
+            ("filter total > 50 | group {status} (take 1)", Some(2)),
+            (r#"from (from "orders.json" | at items)"#, Some(3)),
+            (
+                r#"from (from "orders.json" | group {status} (take 1))"#,
+                Some(2),
+            ),
+            (
+                r#"from (from "orders.json" | at items | group {sku} (take 1))"#,
+                None,
+            ),
+            (
+                r#"from (from "orders.json") | group {status} (take 1)"#,
+                None,
+            ),
+        ];
+
+        let counted = cases.map(|(query, _)| (query, reported(query).matched));
+        assert_eq!(counted, cases);
+    }
+
+    /// The comparison is that of the first reason that an edit repairs, which a null has
+    /// none of. A null test that finds a record without the path skips none.
+    #[test]
+    fn a_report_offers_the_first_comparison_of_its_skips() {
+        let read = |query| {
+            let RunReport { skipped, cast, .. } = reported(query);
+            (skipped, cast.and_then(|fix| fix.edit).map(|edit| edit.text))
+        };
+        let skips = |reasons: [&str; 3]| -> Vec<(u64, String)> {
+            reasons
+                .map(|reason| (1, format!("skipped: {reason}")))
+                .to_vec()
+        };
+
+        assert_eq!(
+            [
+                "filter total > 50 | filter coupon > 1",
+                "sort {-order_id} | filter coupon > 1",
+                "filter coupon == null",
+            ]
+            .map(read),
+            [
+                (
+                    skips(["total is a string", "coupon is a string", "coupon is null"]),
+                    Some("(as float total)".to_string()),
+                ),
+                (
+                    skips(["coupon is null", "coupon is missing", "coupon is a string"]),
+                    Some("(as float coupon)".to_string()),
+                ),
+                (Vec::new(), None),
+            ],
+        );
+    }
+
+    /// The foot of a pane counts each reason in turn after the records that matched,
+    /// where the run has a count of those, and then offers the comparison. A run that
+    /// skipped nothing has no foot.
+    #[test]
+    fn the_foot_lists_what_the_last_run_skipped() {
+        let foot = |matched, skipped: &[(u64, &str)], cast: Option<&str>| -> Vec<String> {
+            let mut table = unloaded("t.json", SourceFormat::Json);
+            let report = RunReport {
+                matched,
+                skipped: skipped
+                    .iter()
+                    .map(|&(count, text)| (count, text.to_string()))
+                    .collect(),
+                cast: cast.map(|text| Fix {
+                    label: "compare as number".to_string(),
+                    edit: Some(TextEdit {
+                        range: 0..0,
+                        text: text.to_string(),
+                    }),
+                }),
+            };
+            table.report = Some((0, report));
+            table
+                .foot_lines()
+                .into_iter()
+                .map(|line| line.runs.into_iter().map(|(text, _)| text).collect())
+                .collect()
+        };
+
+        assert_eq!(
+            [
+                foot(
+                    Some(1204),
+                    &[(3, "skipped: a is a string"), (1, "skipped: b is null")],
+                    Some("(as float (as text a))"),
+                ),
+                foot(None, &[(1000, "skipped: b is null")], None),
+                foot(Some(3), &[], None),
+            ],
+            [
+                vec![
+                    "1,204 matched \u{b7} 3 skipped: a is a string \u{b7} 1 skipped: b is null"
+                        .to_string(),
+                    "Space T a compare as number: as float (as text a)".to_string(),
+                ],
+                vec!["1,000 skipped: b is null".to_string()],
+                Vec::new(),
+            ],
+        );
     }
 
     /// The block of a head whose query, `filter a = 1` after a line of its own, was

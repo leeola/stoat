@@ -30,7 +30,7 @@ use std::{ops::Range, sync::Arc};
 ///
 /// The default edit replaces nothing with nothing, the edit that changes
 /// nothing.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct TextEdit {
     pub range: Range<usize>,
     pub text: String,

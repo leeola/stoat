@@ -4,13 +4,13 @@
 //! [`TableState::head_message`](stoat_state::table::TableState::head_message) gives
 //! the block between the chip row and the file's text, its lines with their words and
 //! scopes, so the painters draw any block alike. The note that the head keeps in its query
-//! box is one such line.
+//! box is one such line, and so are those of the [`Foot`] under the text.
 
-use super::fader;
+use super::{TEXT_ROWS_MIN, fader, rule_across};
 use crate::render::{
     self, FrameCtx, TypeScale,
     line_marks::FixChip,
-    paint,
+    paint, pane,
     pixel_rows::{self, Placer},
     table_view,
 };
@@ -23,24 +23,23 @@ use std::borrow::Cow;
 use stoat_state::{
     cell_text,
     table::{
-        TableBox,
+        TableBox, TableState,
         message::{HeadMessage, MessageLine, Run},
     },
     theme::{Theme, TypeRole, scope},
 };
 use stoat_widgets::{ApcScene, text_run};
 
-/// The board px from a hosted head's left side to the text of its note and of the
-/// block under its chip row, which the StructQueryMutate and the JsonQueryErrors
-/// boards set by `padding-left: 40px`.
+/// The board px from a hosted head's left side to the text of its note, of the
+/// block under its chip row, and of the pane's [`Foot`], which the StructQueryMutate
+/// and the JsonQueryErrors boards set by `padding-left: 40px`.
 const NOTE_LEFT_PX: u16 = 40;
 
-/// The board px between the end of a hosted head's note, or of the block under its
-/// chip row, and the head's right side, the boards' `padding-right: 10px`.
+/// The board px between the end of one of those texts and the head's right side, the
+/// boards' `padding-right: 10px`.
 const NOTE_RIGHT_PX: u16 = 10;
 
-/// The cells between the start of a cell terminal's note row, or of a row of the
-/// block under its chip row, and the text.
+/// The cells between the start of a cell terminal's row of such a text and the text.
 const NOTE_CELLS: u16 = 4;
 
 /// The board px of the box that a line's words and chip draw in, which stands in the
@@ -50,6 +49,103 @@ const LINE_PX: u16 = 18;
 /// The chars between the end of a line's words and its chip, as the JsonQueryErrors
 /// board spaces them.
 const CHIP_GAP: u16 = 2;
+
+/// The board px from the top of a [`Foot`] to its first line, its 1 px rule and the
+/// JsonQueryErrors board's `padding-top: 4px`.
+const FOOT_TOP_PX: u16 = 5;
+
+/// The board px under the last line of a [`Foot`], the board's `padding-bottom: 6px`.
+const FOOT_BOTTOM_PX: u16 = 6;
+
+/// The lines at the foot of a pane that hosts a query, under the text or the rows that
+/// show in its place, which count the records that a filter could not judge.
+///
+/// The JsonQueryErrors board rules them off from the text and stands them on the pane's
+/// own surface. [`TableState::foot_lines`] gives their words.
+pub(crate) struct Foot {
+    lines: Vec<MessageLine>,
+    /// The cell rows at the foot of the pane's content that the lines keep.
+    pub(crate) rows: u16,
+    /// The box of the pane's head, whose sides the lines keep to, and the physical px from
+    /// the content's top to the rule, or `None` in a cell terminal.
+    px: Option<(TableBox, u32)>,
+}
+
+impl Foot {
+    /// The foot of the pane over `content` that hosts `table`'s query, or `None` for a run
+    /// with no lines to show there.
+    ///
+    /// The head takes `head_rows` of the content's cell rows and the boxed note under the
+    /// text takes `boxed`. The foot yields to both where it would leave the text under
+    /// [`TEXT_ROWS_MIN`] rows.
+    ///
+    /// In pixels it ends on the bottom side of the pane's Island, so its rows are the cell
+    /// rows that it reaches into. In cells it takes a row a line. It reads which form it
+    /// takes from [`TableState::pixel_box`], so the head has to paint first.
+    pub(crate) fn of(
+        table: &TableState,
+        content: Rect,
+        head_rows: u16,
+        boxed: u16,
+        frame: FrameCtx<'_>,
+    ) -> Option<Foot> {
+        let lines = table.foot_lines();
+        let count = u16::try_from(lines.len()).ok().filter(|&count| count > 0)?;
+
+        let (rows, px) = match table.pixel_box {
+            None => (count, None),
+            Some(look) => {
+                let m = look.metrics;
+                let [_, _, reach, _] = pane::island_reach(content, frame, m);
+                let cell = u32::from(m.cell[1].max(1));
+
+                let bottom = i64::from(u32::from(content.height) * cell) + i64::from(reach);
+                let height = m.px(FOOT_TOP_PX + count * LINE_PX + FOOT_BOTTOM_PX);
+                let top = u32::try_from(bottom - i64::from(height)).ok()?;
+                let over = u16::try_from(top / cell).unwrap_or(u16::MAX);
+                (content.height.saturating_sub(over), Some((look, top)))
+            },
+        };
+
+        let text = [head_rows, boxed, rows]
+            .into_iter()
+            .fold(content.height, u16::saturating_sub);
+        (text >= TEXT_ROWS_MIN).then_some(Foot { lines, rows, px })
+    }
+
+    /// Draw the foot over `content`, the cells that [`Self::of`] laid it out in.
+    ///
+    /// In pixels a 1 px rule in `ui.divider` crosses the Island over the lines, which
+    /// [`line_px`] draws, and each color fades as those of a pane that is `focused` or not
+    /// do. In cells [`line_cells`] writes the lines on the content's last rows, and the pane
+    /// fades them with the rest of its cells.
+    pub(crate) fn paint(
+        &self,
+        content: Rect,
+        focused: bool,
+        frame: FrameCtx<'_>,
+        buf: &mut Buffer,
+        scene: &mut ApcScene,
+    ) {
+        let Some((look, top)) = &self.px else {
+            let rows = Rect {
+                y: content.bottom().saturating_sub(self.rows),
+                height: self.rows,
+                ..content
+            };
+            write(&self.lines, rows, frame.theme, buf);
+            return;
+        };
+
+        let mut placer = Placer::default();
+        rule_across(look, *top, focused, frame, &mut placer, buf, scene);
+        placer.end(scene);
+        for (index, line) in (0..).zip(&self.lines) {
+            let top = top + look.metrics.px(FOOT_TOP_PX + index * LINE_PX);
+            line_px(line, look, top, focused, frame, buf, scene);
+        }
+    }
+}
 
 /// Draw `message` under the chip row of the head that `look` lays out, a line for
 /// each [`HeadMessage::pitch`] as [`line_px`] draws one.
@@ -67,9 +163,9 @@ pub(super) fn paint_px(
     }
 }
 
-/// Write `message` into the cells of `rows`, a line a row as [`line_cells`] writes one.
-pub(super) fn write(message: &HeadMessage, rows: Rect, theme: &Theme, buf: &mut Buffer) {
-    for (y, line) in (rows.top()..rows.bottom()).zip(&message.lines) {
+/// Write `lines` into the cells of `rows`, a line a row as [`line_cells`] writes one.
+pub(super) fn write(lines: &[MessageLine], rows: Rect, theme: &Theme, buf: &mut Buffer) {
+    for (y, line) in (rows.top()..rows.bottom()).zip(lines) {
         let row = Rect {
             y,
             height: 1,

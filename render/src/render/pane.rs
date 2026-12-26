@@ -15,7 +15,8 @@ use crate::render::{
         paint_popout_card, popout_area, popout_card_bg, popout_inset, scaled_char_capacity,
         wrap_popout_lines,
     },
-    query_head, review,
+    query_head::{self, message::Foot},
+    review,
     run_pane::render_run_pane,
     table_view::{self, TableCtx},
     term_pane::render_term_pane,
@@ -254,17 +255,21 @@ pub(crate) fn render_pane(
                 editor.cursor_screen_cell = None;
                 editor.head_hits = Vec::new();
 
+                let table = &mut tables[id];
+                let foot = Foot::of(table, content_area, reserve.1, 0, frame);
                 let under = Rect {
                     y: content_area.y + reserve.1,
-                    height: editor.foot_rows,
+                    height: editor.foot_rows - foot.as_ref().map_or(0, |foot| foot.rows),
                     ..content_area
                 };
-                let table = &mut tables[id];
                 let editable = query_head::writable(table, buffers);
                 flatten_table::paint(
                     table, is_focused, text_fade, editable, under, editors, frame, buf, scene,
                 );
                 dim_text(under, fade, text_fade, frame, buf);
+                if let Some(foot) = &foot {
+                    foot.paint(content_area, is_focused, frame, buf, scene);
+                }
             } else if let Some(editor) = editors.get_mut(*editor_id) {
                 let diagnostic_info = buffers
                     .path_for(editor.buffer_id)
@@ -329,10 +334,17 @@ pub(crate) fn render_pane(
                 // The strip maps the lines that a fold hides too, so it can run
                 // on past the text's last row, beside the box.
                 let (note_area, _) = split_minimap_strip(content_area, frame.minimap_enabled);
-                editor.foot_rows = match (&tray, note) {
-                    (Some((_, layout)), _) => layout.rows,
-                    (None, Some(note)) => note.rows(note_area, pixels, theme),
-                    (None, None) => 0,
+                let boxed = note.map_or(0, |note| note.rows(note_area, pixels, theme));
+                let foot = head
+                    .as_ref()
+                    .zip(hosted)
+                    .filter(|_| tray.is_none())
+                    .and_then(|((reserve, ..), id)| {
+                        Foot::of(&tables[id], content_area, reserve.1, boxed, frame)
+                    });
+                editor.foot_rows = match &tray {
+                    Some((_, layout)) => layout.rows,
+                    None => boxed + foot.as_ref().map_or(0, |foot| foot.rows),
                 };
                 editor.foot_list_rows = tray.as_ref().map_or(0, |(_, layout)| {
                     u16::try_from(layout.commits.len()).unwrap_or(u16::MAX)
@@ -410,6 +422,9 @@ pub(crate) fn render_pane(
                 if let Some(note) = note {
                     let end = text_end(editor, text_area.height, rise, pixels);
                     note.paint(note_area, end, is_focused, frame, buf, scene);
+                }
+                if let Some(foot) = &foot {
+                    foot.paint(content_area, is_focused, frame, buf, scene);
                 }
                 editor.head_hits = match &strip {
                     Some((model, metrics)) => data_strip::render(

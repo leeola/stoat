@@ -2,15 +2,16 @@
 //! draws it. A block between the chip row and the file's text says why the query does not
 //! parse, and the token it is about takes a mark in the query itself. The block of a preview
 //! that its file outran gives the keys that end it. Any other refusal reads on a row of the
-//! query box.
+//! query box. The foot of the pane counts the records that the query could not judge.
 
 use crate::{
     render_data_text::{
-        CHORD, DIAGNOSTIC_ERROR, ERROR_GROUND, FIX_BOX, FIX_LABEL, HeadBar, MANY_INKS, MULTI, PAID,
-        PUNCT, QUERY_SURFACE, RAW_CORNER, SHIPPED, SURFACE, UNNAMED, WHOLE_END, advance, bars_in,
-        box_bars, edge_to_edge, ends_row, first_page, focused_area, focused_editor, focused_pool,
-        head_bars, history_in_cells, host_query, hosted_in_cells, hosted_in_pixels,
-        hosted_in_pixels_of, in_pixels, inks, pane_px, pane_rows, placed, row_words, unbatched,
+        CHORD, DIAGNOSTIC_ERROR, ERROR_GROUND, FIX_BOX, FIX_LABEL, HeadBar, MANY_INKS, MULTI,
+        MUTED, PAID, PUNCT, QUERY_SURFACE, RAW_CORNER, SHIPPED, STRIP_RULE, SURFACE, UNNAMED,
+        WARNING, WHOLE_END, advance, bars_in, box_bars, edge_to_edge, ends_row, first_page,
+        focused_area, focused_editor, focused_pool, head_bars, history_in_cells, host_query,
+        hosted_in_cells, hosted_in_pixels, hosted_in_pixels_of, in_pixels, inks, pane_px,
+        pane_rows, placed, row_words, unbatched, under_text,
     },
     render_table::themed,
 };
@@ -18,6 +19,7 @@ use ratatui::{
     buffer::{Buffer, Cell},
     style::{Color, Modifier},
 };
+use std::ops::Range;
 use stoat::{
     EventLoop, action_handlers, apc_emit,
     app::DEFAULT_KEYMAP,
@@ -88,6 +90,16 @@ const STALE_KEYS: [(&str, [u8; 3]); 4] = [
     (" re-run the preview \u{b7} ", TEXT_DIM),
     ("Esc", CHORD),
     (" drop it", TEXT_DIM),
+];
+
+/// A query that keeps two orders of [`ORDERS_JSON`] and cannot judge the third, which holds its
+/// total as a string, and the foot that a cell terminal writes under its result.
+const SKIPS: &str = "filter total > 50";
+const SKIPS_ITEMS: &str = "filter total > 50\nflatten items";
+const SKIPS_COUNTED: &str = "filter total > 50\naggregate {orders = count this}";
+const SKIPS_FOOT: [&str; 2] = [
+    "    2 matched \u{b7} 1 skipped: total is a string",
+    "    Space T a compare as number: as float total",
 ];
 
 /// The red edge of the chip row under a query of one line, 2 px wide and as tall as the row,
@@ -1046,6 +1058,218 @@ fn a_kept_text_repaints_as_either_fade_moves() {
     assert_eq!([text, head], [(true, true); 2]);
 }
 
+/// The records that a filter cannot judge count at the foot of the pane beside those that it
+/// kept, with the reason. The line under them gives the key of the comparison that reads them.
+///
+/// A rule as wide as those of the head parts the foot from the text. The foot is 47 px tall and
+/// ends where the Island does, 12 px past the last row of the pane.
+#[test]
+fn skipped_records_count_at_the_foot() {
+    let h = hosted_in_pixels(SKIPS);
+    let (editor, rows) = (focused_editor(&h), i32::from(focused_area(&h).height));
+    let (.., x, width, _, _, _) = rules_in(&h, 0..i32::from(editor.head_px)).swap_remove(1);
+    let rule = rows * 18 + 12 - 47;
+
+    let counts = [
+        ("2", TEXT),
+        (" matched", MUTED),
+        (" \u{b7} ", MUTED),
+        ("1 skipped: total is a string", WARNING),
+    ];
+    let cast = [
+        ("Space T a", CHORD),
+        (" compare as number: ", MUTED),
+        ("as", MANY_INKS[2]),
+        (" ", MUTED),
+        ("float", MANY_INKS[0]),
+        (" ", MUTED),
+        ("total", MANY_INKS[0]),
+    ];
+    assert_eq!(
+        (
+            foot_rules(&h),
+            [rule + 5, rule + 23].map(|top| row_words(&h, top)),
+            i32::from(editor.foot_rows),
+        ),
+        (
+            vec![(rule, 1, x, width, STRIP_RULE, 0, 0)],
+            [foot_line(&h, &counts), foot_line(&h, &cast)],
+            rows - rule / 18,
+        ),
+    );
+}
+
+/// The text gives up each row that the foot reaches into. In a cell 16 px tall the foot ends 10
+/// px past the last row, so its 47 px reach into the third row from the end.
+#[test]
+fn a_foot_keeps_each_row_that_it_reaches_into() {
+    let mut h = hosted_in_pixels(SKIPS);
+    h.stoat.surface.cell_pixels = Some((8, 16));
+    h.snapshot();
+
+    assert_eq!(focused_editor(&h).foot_rows, 3);
+}
+
+/// A run that judged every record leaves the text all the rows under the head. A query typed
+/// after a clear leaves them too until it runs, since the clear took back the count.
+#[test]
+fn a_query_that_skips_nothing_keeps_no_foot() {
+    let mut cleared = hosted_in_pixels(SKIPS);
+    cleared.type_keys("space T q % d i");
+    cleared.type_text(SKIPS);
+    cleared.snapshot();
+
+    let kept = [hosted_in_pixels(PAID), cleared].map(|h| focused_editor(&h).foot_rows);
+    assert_eq!(kept, [0, 0]);
+}
+
+#[test]
+fn a_cell_terminal_writes_the_foot_on_its_last_rows() {
+    assert_eq!(last_rows(&hosted_in_cells(80, SKIPS), 2), SKIPS_FOOT);
+}
+
+/// The foot stays out of a pane that it would leave under three rows of text.
+#[test]
+fn a_foot_that_would_hide_the_text_stays_out() {
+    let kept = [8, 7].map(|rows| {
+        let mut h = hosted_in_cells(80, SKIPS);
+        h.resize(80, rows);
+        h.snapshot();
+        let editor = focused_editor(&h);
+        let text = focused_area(&h).height - editor.head_rows - editor.foot_rows;
+        (text, editor.foot_rows)
+    });
+
+    assert_eq!(kept, [(3, 2), (4, 0)]);
+}
+
+/// The box that says why nothing runs stands under the last row of the text, and the count of
+/// the run that the text shows stands on the last row of the pane. The count is that of the
+/// records, which the one row of the result was made from.
+///
+/// No line offers the comparison, since the fix key repairs the refusal there.
+#[test]
+fn a_refusal_box_stands_over_the_skipped_count() {
+    let h = refused_over_a_count(12);
+
+    assert_eq!(
+        (under_text(&h), focused_editor(&h).foot_rows),
+        (
+            [
+                "",
+                "  \u{25cf} E-provenance on set after aggregate: an aggregate has no single \
+                 origin. Drill in first (\u{21b5}), then edit the records.",
+                "",
+                SKIPS_FOOT[0],
+            ]
+            .map(String::from)
+            .to_vec(),
+            3,
+        ),
+    );
+}
+
+/// The box stands alone where the text would keep fewer than three rows over both, since it
+/// says why nothing ran.
+#[test]
+fn the_skipped_count_yields_to_a_refusal_box() {
+    let h = refused_over_a_count(10);
+    let rows = pane_rows(&h, focused_area(&h).height);
+    let counts = rows.iter().filter(|row| row.contains("skipped"));
+
+    assert_eq!((focused_editor(&h).foot_rows, counts.count()), (2, 0));
+}
+
+/// The table of a `flatten` starts under the head and ends over the foot.
+#[test]
+fn a_flatten_table_keeps_the_skipped_count() {
+    let h = hosted_in_cells(80, SKIPS_ITEMS);
+    let header = pane_rows(&h, focused_editor(&h).head_rows + 1).pop();
+    let more = "  \u{22ef} 1 more row \u{b7} parent fields sit beside each item \u{b7} cells stay \
+                editable: ea\u{2026}";
+
+    assert_eq!(
+        (header.as_deref(), last_rows(&h, 3)),
+        (
+            Some(" order_id  status  customer.name  customer.tier  items.sku  items.qty  coupon"),
+            [more, SKIPS_FOOT[0], SKIPS_FOOT[1]]
+                .map(String::from)
+                .to_vec(),
+        ),
+    );
+}
+
+/// A pixel pane too short for a whole `flatten` table shows fewer of its rows, and its last line
+/// ends over the rule of the foot.
+#[test]
+fn a_short_flatten_table_ends_over_the_foot() {
+    let mut h = hosted_in_pixels(SKIPS_ITEMS);
+    h.resize(120, 16);
+    h.snapshot();
+    let (rule, ..) = foot_rules(&h).swap_remove(0);
+    let last = (0..rule + 5).rfind(|&top| !row_words(&h, top).is_empty());
+
+    assert_eq!(last.map(|top| top + 18 <= rule), Some(true));
+}
+
+/// The foot fades with its pane, the rule over it included.
+#[test]
+fn an_unfocused_foot_fades_with_its_pane() {
+    let mut h = hosted_in_pixels(SKIPS);
+    h.stoat.settings.ui_inactive_dim = Some(0.5);
+    let (rule, ..) = foot_rules(&h).swap_remove(0);
+    let inks = |h: &TestHarness| -> Vec<[u8; 3]> {
+        let words = [rule + 5, rule + 23].map(|top| row_words(h, top)).concat();
+        let rules = bars_in(h, rule..rule + 1).into_iter().map(|bar| bar.4);
+        rules
+            .chain(words.into_iter().map(|(.., ink)| ink))
+            .collect()
+    };
+    let bright = inks(&h);
+    h.type_action("SplitRight()");
+    h.snapshot();
+
+    assert_eq!(inks(&h), bright.into_iter().map(faded).collect::<Vec<_>>());
+}
+
+/// The foot under a result that a parse refusal dims stands at full strength, as the head does.
+#[test]
+fn the_foot_of_a_kept_result_keeps_its_strength() {
+    let inks = |mut h: TestHarness| {
+        h.stoat.settings.ui_inactive_dim = Some(0.5);
+        refuse(&mut h);
+        let area = focused_area(&h);
+        [area.x + 4, area.x + 16].map(|x| h.rendered_buffer()[(x, area.bottom() - 1)].fg)
+    };
+
+    let kept = [SKIPS, SKIPS_ITEMS].map(|query| inks(hosted_in_cells(80, query)));
+    assert_eq!(kept, [[TEXT, WARNING].map(rgb); 2]);
+}
+
+/// The rows of a large file arrive ahead of its document, and what their run skipped counts once
+/// that document is in. The pane repaints for its foot then, though nothing else in it moves, so
+/// the frame shows what a fresh paint of the pane would.
+#[test]
+fn a_foot_that_lands_after_its_rows_repaints_the_pane() {
+    let mut h = hosted_in_cells(80, SKIPS_COUNTED);
+    h.stoat.table_stream_bytes = 0;
+    h.hold_blocking();
+    rewrite(&h, "\"59.00\"", "9.00");
+    h.settle();
+    h.advance_clock(TABLE_RUN_DEBOUNCE);
+    h.run_held_blocking();
+    h.run_until_parked();
+    table::pump_tables(&mut h.stoat);
+    frame(&mut h);
+    let streamed = frame(&mut h);
+
+    h.settle();
+    let landed = frame(&mut h);
+    h.stoat.surface.pane_cache.clear();
+
+    assert_eq!((landed != streamed, landed == frame(&mut h)), (true, true));
+}
+
 /// The words of a line that stands `top` px down the pane, from 40 px into the head at the Ui
 /// size, then the label of its chip `fix`, as [`row_words`] reads them there, and the box of
 /// the chip as [`bars_in`] reads it.
@@ -1192,6 +1416,45 @@ fn offered(mut h: TestHarness) -> (String, Option<String>) {
 fn chip_words(h: &TestHarness, lines: i32) -> Vec<String> {
     let words = row_words(h, 13 + 18 * lines).into_iter();
     words.map(|(_, text, _)| text).collect()
+}
+
+/// The result of [`SKIPS_COUNTED`] in a cell window `rows` rows tall, under the refusal of a
+/// `set` that cannot write to it.
+fn refused_over_a_count(rows: u16) -> TestHarness {
+    let mut h = hosted_in_cells(140, SKIPS_COUNTED);
+    h.resize(140, rows);
+    host_query(&mut h, &format!("{SKIPS_COUNTED}\nset {{orders = 0}}"));
+    h.type_keys("Tab");
+    h.snapshot();
+    h
+}
+
+/// The rules of `h`'s focused pane whose tops stand in `tops`, as [`bars_in`] reads them. A
+/// guide line stands upright in their color.
+fn rules_in(h: &TestHarness, tops: Range<i32>) -> Vec<HeadBar> {
+    let bars = bars_in(h, tops).into_iter();
+    bars.filter(|bar| bar.1 == 1 && bar.4 == STRIP_RULE)
+        .collect()
+}
+
+/// The [`rules_in`] of `h`'s focused pane under its head.
+fn foot_rules(h: &TestHarness) -> Vec<HeadBar> {
+    let end = i32::from(focused_area(h).height) * 18;
+    rules_in(h, i32::from(focused_editor(h).head_px)..end)
+}
+
+/// `runs` edge to edge from 40 px into `h`'s focused pane, as [`row_words`] reads a line of the
+/// foot. A blank one draws nothing.
+fn foot_line(h: &TestHarness, runs: &[(&str, [u8; 3])]) -> Vec<(i16, String, [u8; 3])> {
+    let mut line = edge_to_edge(h, 40, runs);
+    line.retain(|(_, text, _)| !text.trim().is_empty());
+    line
+}
+
+/// The last `count` rows of `h`'s focused pane, as [`pane_rows`] reads them.
+fn last_rows(h: &TestHarness, count: u16) -> Vec<String> {
+    let rows = focused_area(h).height;
+    pane_rows(h, rows).split_off(usize::from(rows - count))
 }
 
 /// The cells and the scene of `h`'s next frame.
