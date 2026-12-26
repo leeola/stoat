@@ -6633,6 +6633,258 @@ fn a_grouped_query_shows_its_result_and_drills_in() {
     );
 }
 
+/// An `into` previews the file it would write, and `Enter` writes that file and
+/// takes the `into` out of the query, as the board JsonQueryInto draws them.
+///
+/// The keys type a `filter`, a `select` and the `into` on the Query Editor's
+/// three lines, which make the head 94 px tall under the content top at pixel
+/// row 36. The `into` takes the pixel rows 76 to 93. Its chip is the last of the
+/// three, in a box 157 px wide from x 405 on the pixel rows 104 to 119, whose
+/// round corners take 2 px off either end of its first and last pixel row.
+///
+/// The preview is `[`, the 14 orders that the filter keeps, and `]`, each on a
+/// row of 18 px from pixel row 130. A small green `+` marks each of those rows
+/// in the gutter's first 8 px, from x 9, with its ink on the pixel columns 11
+/// to 15. The status row reads `into · preview` in the green of the format word
+/// before it.
+///
+/// `<Enter>` starts the write, and the `into` leaves the query once the write has
+/// ended well. The head over the other two lines is 76 px tall, so the file's
+/// own text starts at pixel row 112. One hatched row hides each run of orders
+/// that the filter drops. The first run is the file's second order, on the pixel
+/// rows 148 to 165.
+///
+/// A run lands a debounce after the last edit, so each wait reads a mark that
+/// only a run draws, the `+` of the preview's last row and then the hatch. An
+/// edge of a glyph can read the hatch's color by chance, so that wait reads from
+/// x 1220, right of every line of the file.
+#[test]
+fn an_into_previews_its_file_and_enter_writes_it() {
+    let mut home = support::scratch_home();
+    let mut session = into_session(home.path(), "paid-gold.json");
+    let green = |[r, g, b]: [u8; 3]| g > r.saturating_add(20) && g > b.saturating_add(20);
+    let marked_rows = |shot: &Snapshot| -> Vec<u32> {
+        (112..860)
+            .step_by(18)
+            .filter(|&y| pixels_where(shot, (9, y, 16, 18), green) > 0)
+            .collect()
+    };
+    let green_words = |shot: &Snapshot| pixels_where(shot, (9, 876, 700, 24), green);
+
+    wait_for(&mut session, "the preview's last row", |shot| {
+        pixels_where(shot, (9, 400, 16, 18), inked) > 0
+    });
+    let preview = session.snapshot().expect("a snapshot");
+
+    let mark_columns = (9..25).filter(|&x| pixels_where(&preview, (x, 130, 1, 288), green) > 0);
+    let checks = [
+        (
+            "a `+` on each row of the preview alone",
+            marked_rows(&preview) == Vec::from_iter((130..418).step_by(18)),
+        ),
+        (
+            "each `+` in the gutter's first 8 px",
+            mark_columns.eq(11..16),
+        ),
+        (
+            "the `into` line's ground",
+            pixels_of(&preview, (700, 76, 600, 18), TINT_SINK) == 600 * 18,
+        ),
+        (
+            "the `into` chip's box",
+            [104, 119].map(|y| fill_runs(&preview, (9, y, 1350), TINT_SINK)) == [[(407, 153)]; 2],
+        ),
+    ];
+    expect_checks(&preview, &mut home, &checks, "into_preview");
+
+    play(&mut session, "<Enter>");
+    wait_for(&mut session, "the first dropped order's row", |shot| {
+        pixels_of(shot, (1220, 148, 130, 18), HATCH) > 0
+    });
+    let written = session.snapshot().expect("a snapshot");
+
+    let dropped = (400, 148, 959, 18);
+    expect_hatch(&written, &mut home, dropped, (BASE, HATCH), "into_dropped");
+    let checks = [
+        (
+            "no ground of an `into` in the head",
+            pixels_of(&written, (9, 40, 1350, 80), TINT_SINK) == 0,
+        ),
+        (
+            "no `+` on the file's rows",
+            marked_rows(&written).is_empty(),
+        ),
+        (
+            "the status row without `into · preview`",
+            green_words(&written) < green_words(&preview),
+        ),
+    ];
+    expect_checks(&written, &mut home, &checks, "into_written");
+}
+
+/// An `into` whose target exists says in a box under its preview that it needs
+/// a mode, as the board JsonQueryInto draws it.
+///
+/// The query stands on three lines, so the 16 rows of its preview start at pixel
+/// row 130, and the last one ends on pixel row 417. The box stands 12 px under
+/// that row and 8 px inside the pane, 34 px tall for its one line of text.
+///
+/// The text draws at 12 px, where few strokes cover a pixel whole, so the scene
+/// tells its colors by their hues. `needs a mode` draws in the danger color,
+/// `into` and `mode` in the accent, and `replace` and `append` in the special
+/// color.
+#[test]
+fn an_existing_target_reads_in_a_box() {
+    let mut home = support::scratch_home();
+    let mut session = into_session(home.path(), "orders-gold.json");
+    wait_for_color(
+        &mut session,
+        (100, 432, 1000, 20),
+        TABLE_QUERY,
+        "the box of the existing target",
+    );
+    let shot = session.snapshot().expect("a snapshot");
+
+    let red = |[r, g, b]: [u8; 3]| r > g.saturating_add(60) && r > b.saturating_add(60);
+    let accent = |[r, _, b]: [u8; 3]| i32::from(b) - i32::from(r) > 60;
+    let violet = |[r, g, b]: [u8; 3]| b > g.saturating_add(40) && r > g.saturating_add(20);
+    let box_rows: Vec<u32> = (418..860)
+        .filter(|&y| pixels_of(&shot, (9, y, 1350, 1), TABLE_QUERY) > 0)
+        .collect();
+    let boxed = (17, 430, 1334, 34);
+
+    let checks = [
+        (
+            "the box 12 px under the preview",
+            box_rows == Vec::from_iter(430..464),
+        ),
+        (
+            "the box 8 px inside the pane",
+            pixels_of(&shot, (17, 436, 1334, 4), TABLE_QUERY) == 1334 * 4
+                && pixels_of(&shot, (9, 436, 1350, 4), BASE) == 16 * 4,
+        ),
+        (
+            "`needs a mode` in the danger color",
+            pixels_where(&shot, boxed, red) > 0,
+        ),
+        (
+            "`into` and `mode` in the accent",
+            pixels_where(&shot, boxed, accent) > 0,
+        ),
+        (
+            "the modes in the special color",
+            pixels_where(&shot, boxed, violet) > 0,
+        ),
+    ];
+    expect_checks(&shot, &mut home, &checks, "into_existing_target");
+}
+
+/// The Query Finder lists the saved queries in a popout over the pane, and an
+/// empty query lists the last query that ran over the file, as the board
+/// JsonQueryInto draws them.
+///
+/// The popout stands 10 px inside the pane, 1330 px wide from x 19, with its
+/// top on pixel row 46. Its header is 28 px tall with a rule on its last pixel
+/// row, 73, and the title at its left in the info color. A row of 24 px follows
+/// for each of the fixture's four queries, with the first one selected, so the
+/// popout ends on pixel row 169. No text of it stands at x 900, so the pixel
+/// column there reads its fills alone.
+///
+/// The popout's shadow falls on the pane under it, so the ground 10 px under it
+/// is darker than the ground 400 px under it. Both read from x 1220, right of
+/// every line of the file.
+///
+/// The second keys run a `filter` and move to the text, where the query joins
+/// the file's history once its run has ended. The wait for that run reads the
+/// hatch of a row that hides orders. It reads from x 1220 too, since an edge of
+/// a glyph can read the hatch's color by chance.
+///
+/// The last keys clear the query. Its one line, on the pixel rows 40 to 57,
+/// lists the `filter` and its age right of the caret, and a bar takes the
+/// line's first 2 px, from x 9. The line's corner reads `query history · this
+/// file` from x 1168, where a query with text reads the shorter `query · Kit ·
+/// raw` from x 1227. The bar and the words draw in the quiet gray.
+#[test]
+fn the_query_finder_and_the_history_draw_as_the_board() {
+    let mut home = support::scratch_home();
+    let mut session = structured_session(home.path(), "json-query-into", "orders.json");
+    play(&mut session, ":query-open<Enter>");
+    wait_for_color(
+        &mut session,
+        (400, 74, 300, 24),
+        SELECT,
+        "the finder's selected query",
+    );
+    let finder = session.snapshot().expect("a snapshot");
+
+    let cyan = |[r, g, b]: [u8; 3]| g > r.saturating_add(40) && b > r.saturating_add(40);
+    let rows_of = |color: [u8; 3]| -> Vec<u32> {
+        (36..200)
+            .filter(|&y| pixel(&finder, 900, y) == color)
+            .collect()
+    };
+    let across = |y, color| fill_runs(&finder, (9, y, 1350), color) == [(19, 1330)];
+    let [under, far] = [179, 569].map(|y| dominant_color(&finder, (1220, y, 90, 1)));
+
+    let checks = [
+        (
+            "the popout's fill in its header and under the selected row",
+            across(146, RAISED) && rows_of(RAISED) == Vec::from_iter((46..73).chain(98..170)),
+        ),
+        (
+            "the header's rule",
+            across(73, SOFT_RULE) && rows_of(SOFT_RULE) == [73],
+        ),
+        (
+            "the selected row's band",
+            across(75, SELECT) && rows_of(SELECT) == Vec::from_iter(74..98),
+        ),
+        (
+            "the title in the info color",
+            pixels_where(&finder, (19, 46, 120, 27), cyan) > 0,
+        ),
+        (
+            "the popout's shadow",
+            under.iter().zip(far).all(|(&near, far)| near < far),
+        ),
+    ];
+    expect_checks(&finder, &mut home, &checks, "query_finder");
+
+    play(
+        &mut session,
+        "<Esc><Space>Tqifilter status == \"refunded\"<Esc><Tab>",
+    );
+    wait_for(&mut session, "a row that hides orders", |shot| {
+        pixels_of(shot, (1220, 94, 130, 500), HATCH) > 0
+    });
+    play(&mut session, "<Space>Tq%d");
+    wait_for(&mut session, "the history's bar", |shot| {
+        !bar_columns(shot, (40, 18), QUIET_NOTE).is_empty()
+    });
+    let history = session.snapshot().expect("a snapshot");
+
+    let quiet = QUIET_NOTE.into_iter().max().expect("a color has channels");
+    let quiet_alone = |rect| {
+        pixels_where(&history, rect, quiet_ink) > 0
+            && (quiet - 13..=quiet).contains(&brightest(&history, rect))
+    };
+    let checks = [
+        (
+            "the bar on the pane's first 2 px",
+            bar_columns(&history, (40, 18), QUIET_NOTE) == [9, 10],
+        ),
+        (
+            "the last query in the quiet gray",
+            quiet_alone((57, 40, 360, 18)),
+        ),
+        (
+            "the history's corner label in the quiet gray",
+            quiet_alone((1160, 40, 66, 18)),
+        ),
+    ];
+    expect_checks(&history, &mut home, &checks, "query_history");
+}
+
 /// A filter over nested items keeps the orders that hold a match and marks the
 /// values that matched, as the first pane of the board JsonQueryNested draws
 /// them.
@@ -7706,6 +7958,23 @@ fn set_preview_frames(home: &Path, keys: &str) -> (Snapshot, Snapshot) {
         written(shot) == 0
     });
     (preview, session.snapshot().expect("a snapshot"))
+}
+
+/// A session of the `json-query-into` scene with `orders.json` open as
+/// Structured Text, once a query of the paid orders of gold customers into the
+/// file `target` stands on the Query Editor's three lines.
+///
+/// The query's run lands a debounce after the last edit, which can be after
+/// the frame settles, so a scene waits for a mark that the run alone draws.
+fn into_session(home: &Path, target: &str) -> HeadlessSession {
+    let mut session = structured_session(home, "json-query-into", "orders.json");
+    let keys = format!(
+        "<Space>Tqifilter status == \"paid\" && customer.tier == \"gold\"<Enter>\
+         select {{order_id, total}}<Enter>\
+         into \"{target}\"<Esc>"
+    );
+    play(&mut session, &keys);
+    session
 }
 
 /// A session of the `fixture` scene with `file` open as Structured Text, once

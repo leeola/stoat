@@ -665,6 +665,52 @@ const JSON_QUERY_AT_ORDERS_JSON: &str = r#"[
 ]
 "#;
 
+/// The event log the `json-query-into` fixture commits, which its saved query
+/// `error-events` reads.
+const JSON_QUERY_INTO_EVENTS_NDJSON: &str = r#"{"at": "2026-01-05T10:00:00Z", "level": "info", "message": "started"}
+{"at": "2026-01-05T10:00:02Z", "level": "error", "message": "disk full"}
+{"at": "2026-01-05T10:00:05Z", "level": "warn", "message": "retrying"}
+"#;
+
+/// The queries the `json-query-into` fixture saves, each the path of its file
+/// and its text.
+///
+/// They have the names, the sources, and the steps that the JsonQueryInto board
+/// lists. No order holds the `items` that `lamp-items` reads, so that one finds
+/// nothing.
+const JSON_QUERY_INTO_QUERIES: [(&str, &str); 4] = [
+    (
+        ".stoat/queries/paid-gold.kit",
+        r#"from "orders.json"
+filter status == "paid" && customer.tier == "gold"
+select {order_id, total}
+into "paid-gold.json"
+"#,
+    ),
+    (
+        ".stoat/queries/lamp-items.kit",
+        r#"from "orders.json"
+at items
+filter sku == "lamp"
+"#,
+    ),
+    (
+        ".stoat/queries/tier-revenue.kit",
+        r#"from "orders.json"
+group {customer.tier} (aggregate {orders = count this, revenue = sum total})
+sort {-revenue}
+"#,
+    ),
+    (
+        ".stoat/queries/error-events.kit",
+        r#"from "events.ndjson"
+filter level == "error"
+sort {-at}
+take 20
+"#,
+    ),
+];
+
 /// `src/chrome.rs` of the `blame` fixture at Lee's first commit.
 ///
 /// The file holds the `modal_box` and `zoomed` functions that the BlameView
@@ -994,6 +1040,11 @@ pub enum FixtureError {
 /// - `json-query-group`: one commit of `orders.json`, 36 orders one to a line, of customers in
 ///   three tiers. The 32 paid ones group by tier into the three rows of the JsonQueryGroup board,
 ///   and the gold group has the most orders and the largest revenue.
+/// - `json-query-into`: one commit of the `orders.json` of `json-query-group`, an
+///   `orders-gold.json` that holds an empty list, an `events.ndjson` of three events, and four
+///   saved queries under `.stoat/queries`, by the names, sources, and steps the JsonQueryInto board
+///   lists. The board's query writes the 14 paid orders of gold customers, and `orders-gold.json`
+///   is the target that needs a mode.
 /// - `duck-table`: one commit of the `data-view` fixture's `data/sales.csv`, then an untracked
 ///   `stoat.duckdb` whose `main.sales` table holds the csv's 59 orders in typed columns, with the
 ///   comment `imported from data/sales.csv`. The database opens as a relation's table view. SQL
@@ -1080,6 +1131,7 @@ pub fn materialize(name: &str, dest: &Path) -> Result<(), FixtureError> {
         "data-tour" => materialize_data_tour(dest),
         "json-query-nested" => materialize_json_query_nested(dest),
         "json-query-group" => materialize_json_query_group(dest),
+        "json-query-into" => materialize_json_query_into(dest),
         "duck-table" => materialize_duck_table(dest),
         "duck-nested" => materialize_duck_nested(dest),
         "duck-catalog" => materialize_duck_catalog(dest),
@@ -1477,7 +1529,7 @@ fn materialize_json_query_group(dest: &Path) -> Result<(), FixtureError> {
 }
 
 /// The `orders.json` of the JsonQueryGroup board, which the `json-query-group`
-/// fixture commits.
+/// and `json-query-into` fixtures commit.
 ///
 /// It lists 36 orders from the id 10241 on, each on a line of its own. Every
 /// ninth order is refunded and the others are paid. The paid ones are 14 gold
@@ -1512,6 +1564,22 @@ fn json_query_group_orders() -> String {
         })
         .collect();
     format!("[\n{}\n]\n", orders.join(",\n"))
+}
+
+/// Commit the orders of [`json_query_group_orders`] with a gold file, an event log,
+/// and the [`JSON_QUERY_INTO_QUERIES`] beside them.
+fn materialize_json_query_into(dest: &Path) -> Result<(), FixtureError> {
+    let orders = json_query_group_orders();
+    let mut files = vec![
+        ("orders.json", orders.as_str()),
+        ("orders-gold.json", "[]\n"),
+        ("events.ndjson", JSON_QUERY_INTO_EVENTS_NDJSON),
+    ];
+    files.extend(JSON_QUERY_INTO_QUERIES);
+
+    let mut repo = FixtureRepo::init(dest)?;
+    repo.commit("initial commit", &files)?;
+    Ok(())
 }
 
 /// Commit the sales csv, then build `stoat.duckdb` beside it from
@@ -1908,12 +1976,13 @@ mod tests {
             RebaseTodoOp, RelationInfo,
             duckdb::{ColumnInfo, RelationKind},
         },
+        saved_query,
         walkthrough::{self, store},
     };
     use git2::{ObjectType, Sort, TreeWalkMode, TreeWalkResult};
     use serde_json::Value;
     use std::sync::Arc;
-    use stoat_state::kit::doc::ron;
+    use stoat_state::kit::{doc::ron, syntax::parser};
 
     #[test]
     fn basic_diff_reports_staged_and_unstaged_split() {
@@ -2570,6 +2639,61 @@ mod tests {
                 Some(112),
                 r#"  {"order_id": 10241, "status": "paid", "customer": {"name": "Ada Okafor", "tier": "gold"}, "total": 20.00},"#,
                 [(14, 506.0), (12, 450.0), (6, 228.0)],
+            ),
+        );
+    }
+
+    /// The commit holds the data files and the four queries alone. Each query
+    /// parses clean, and the list of them reads as the board's rows do.
+    #[test]
+    fn json_query_into_saves_the_boards_queries() {
+        let dir = tempfile::tempdir().unwrap();
+        materialize("json-query-into", dir.path()).unwrap();
+        let queries = saved_query::load_all(&LocalFs, dir.path()).unwrap();
+        let rows: Vec<_> = queries
+            .iter()
+            .map(|query| {
+                let faults = parser::parse(&query.text).diagnostics;
+                (
+                    query.name.as_str(),
+                    query.source.as_deref(),
+                    query.steps.as_str(),
+                    faults,
+                )
+            })
+            .collect();
+
+        let (orders, events) = (Some("orders.json"), Some("events.ndjson"));
+        assert_eq!(
+            (head_files(dir.path()), rows),
+            (
+                [
+                    ".stoat/queries/error-events.kit",
+                    ".stoat/queries/lamp-items.kit",
+                    ".stoat/queries/paid-gold.kit",
+                    ".stoat/queries/tier-revenue.kit",
+                    "events.ndjson",
+                    "orders-gold.json",
+                    "orders.json",
+                ]
+                .map(String::from)
+                .to_vec(),
+                vec![
+                    (
+                        "error-events",
+                        events,
+                        "filter \u{b7} sort \u{b7} take",
+                        vec![]
+                    ),
+                    ("lamp-items", orders, "at items \u{b7} filter", vec![]),
+                    (
+                        "paid-gold",
+                        orders,
+                        "filter \u{b7} select \u{b7} into",
+                        vec![]
+                    ),
+                    ("tier-revenue", orders, "group \u{b7} sort", vec![]),
+                ],
             ),
         );
     }
