@@ -1210,7 +1210,8 @@ pub fn goto_last_accessed(stoat: &mut Stoat) -> UpdateEffect {
 ///
 /// The focused buffer is the one [`Stoat::focused_file_buffer`] answers, so a
 /// close over a grid or from a query closes the file they read, and the table
-/// goes with it.
+/// goes with it. A close in the result that a query shows in place of its file's
+/// text closes that file.
 ///
 /// A pane that showed the buffer over a shell or an agent returns to it.
 /// Each other pane that showed the buffer returns to the buffer it showed most
@@ -1225,13 +1226,14 @@ pub fn goto_last_accessed(stoat: &mut Stoat) -> UpdateEffect {
 ///
 /// Without `force`, refuses to close when the buffer is dirty, so unsaved
 /// edits are not silently lost. The status then names the buffer in the words
-/// of the `:q` refusal. With `force` the edits go with the buffer.
+/// of the `:q` refusal, and a query's result stays in its pane as it was. With
+/// `force` the edits go with the buffer.
 ///
 /// Session state keyed by the buffer goes with it, buffer-local marks
 /// included. Global marks stay. They hold a path and an offset rather
 /// than an anchor into the closed buffer.
 pub fn close_buffer(stoat: &mut Stoat, force: bool) -> UpdateEffect {
-    let Some(buffer_id) = stoat.focused_file_buffer() else {
+    let Some(buffer_id) = close_subject(stoat) else {
         return UpdateEffect::None;
     };
     let buffer = match stoat.active_workspace().buffers.get(buffer_id) {
@@ -1244,6 +1246,13 @@ pub fn close_buffer(stoat: &mut Stoat, force: bool) -> UpdateEffect {
         let status = unsaved_remaining_status([path]);
         stoat.set_status(status);
         return UpdateEffect::Redraw;
+    }
+
+    // The next action of the same key runs ahead of the pump that drops the
+    // table, so it must not find the result of a closed file.
+    let ws = stoat.active_workspace_mut();
+    if let Some(query) = table::query_table_id(ws) {
+        derived::show_source(ws, query);
     }
     close_buffer_by_id(stoat, buffer_id)
 }
@@ -1313,14 +1322,17 @@ pub fn close_all_buffers(stoat: &mut Stoat, force: bool) -> UpdateEffect {
 }
 
 /// Close every buffer that [`close_all_buffers`] closes but the focused one,
-/// which [`Stoat::focused_file_buffer`] answers.
+/// which is the one that [`close_buffer`] closes.
+///
+/// In a pane that shows the result of a query, that is the file the query reads.
+/// It stays open, and `force` leaves its unsaved edits alone.
 ///
 /// Without `force`, each clean buffer closes and each one with unsaved edits
 /// stays. The status then names the buffers that stay in the words of the
 /// `:q` refusal, and a focused split pane on a clean buffer switches to the
 /// first of them. With `force` the edits go with their buffers.
 pub fn close_other_buffers(stoat: &mut Stoat, force: bool) -> UpdateEffect {
-    let Some(focused) = stoat.focused_file_buffer() else {
+    let Some(focused) = close_subject(stoat) else {
         return UpdateEffect::None;
     };
     let targets: Vec<_> = stoat
@@ -1368,6 +1380,22 @@ pub fn close_other_buffers(stoat: &mut Stoat, force: bool) -> UpdateEffect {
     let status = unsaved_remaining_status(unsaved.iter().map(|summary| summary.path.as_deref()));
     stoat.set_status(status);
     UpdateEffect::Redraw
+}
+
+/// The buffer that the close commands take as the focused one.
+///
+/// It is the one [`Stoat::focused_file_buffer`] answers, unless that is the
+/// result of a query, which stands for the file the query reads. A close of the
+/// result alone would take nothing away, since the query shows it again.
+fn close_subject(stoat: &Stoat) -> Option<BufferId> {
+    let focused = stoat.focused_file_buffer()?;
+    let ws = stoat.active_workspace();
+    if ws.buffers.read_only(focused) != Some(ReadOnly::Derived) {
+        return Some(focused);
+    }
+
+    let file = table::query_table_id(ws).and_then(|id| ws.tables[id].source.buffer());
+    Some(file.unwrap_or(focused))
 }
 
 /// Drop `buffer_id` from the active workspace, whatever its dirty state.

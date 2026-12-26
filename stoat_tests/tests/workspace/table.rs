@@ -2066,21 +2066,18 @@ fn an_edit_of_the_result_is_taken_back() {
 }
 
 /// Another file that opens in the pane of a result takes the query with it, and
-/// the result's buffer goes too.
+/// the result's buffer goes too. The pane can go back to the query's file.
 #[test]
 fn another_file_in_the_result_pane_drops_the_result() {
-    let (mut h, ..) = reshaped(BY_TIER);
+    let (mut h, _, file) = reshaped(BY_TIER);
     let held = results_held(&h);
     open(&mut h, "notes.txt", "notes\n");
+    let left = (h.stoat.active_workspace().tables.len(), results_held(&h));
+    h.type_keys("g a");
+    h.settle();
 
-    assert_eq!(
-        (
-            held,
-            h.stoat.active_workspace().tables.len(),
-            results_held(&h)
-        ),
-        (1, 0, 0),
-    );
+    let back = h.stoat.active_workspace().editors[focused_editor(&h)].buffer_id;
+    assert_eq!((held, left, back), (1, (0, 0), file));
 }
 
 /// Another program asks for the file while the reader types into the query whose
@@ -2613,6 +2610,88 @@ fn a_close_of_the_file_drops_its_result() {
         ),
         (1, 0, 0),
     );
+}
+
+/// A close in the text of a result closes the file that the query reads, as a
+/// close over the file's own text does.
+#[test]
+fn a_close_in_a_result_pane_closes_its_file() {
+    let (mut h, ..) = reshaped(BY_TIER);
+    h.type_keys("Tab");
+    run_command(&mut h, "buffer-close");
+    h.settle();
+
+    let ws = h.stoat.active_workspace();
+    assert_eq!(
+        (ws.tables.len(), results_held(&h), ws.buffers.open_paths()),
+        (0, 0, Vec::new())
+    );
+}
+
+/// Unsaved edits of the file refuse a close in its result, and the result stays as
+/// the reader left it.
+#[test]
+fn a_close_in_a_result_pane_keeps_a_file_with_unsaved_edits() {
+    let (mut h, _, buffer) = reshaped(BY_TIER);
+    mark_unsaved(&h, buffer);
+    h.type_keys("Tab j");
+    let left = (focused_view(&h), focused_text(&mut h));
+    run_command(&mut h, "buffer-close");
+    h.settle();
+
+    let open = h.stoat.active_workspace().buffers.get(buffer).is_some();
+    assert_eq!(
+        (
+            (focused_view(&h), focused_text(&mut h)),
+            open,
+            h.stoat.pending_message.as_deref()
+        ),
+        (left, true, Some("1 unsaved buffer remaining: orders.json")),
+    );
+}
+
+/// The file whose result has the keys is the focused one to a close of the
+/// others, so it stays open with its query, and the forced form leaves its
+/// unsaved edits alone.
+#[test]
+fn a_close_of_the_other_buffers_in_a_result_pane_keeps_its_file() {
+    let commands = [
+        ("buffer-close-others", false),
+        ("buffer-close-others!", true),
+    ];
+    let kept = commands.map(|(name, unsaved)| {
+        let (mut h, editor, buffer) = reshaped(BY_TIER);
+        if unsaved {
+            mark_unsaved(&h, buffer);
+        }
+        h.type_keys("Tab");
+        let result = focused_view(&h);
+        run_command(&mut h, name);
+        h.settle();
+
+        let ws = h.stoat.active_workspace();
+        let file = ws.buffers.get(buffer).is_some();
+        let query = table::hosted(ws, editor).is_some();
+        let status = h.stoat.pending_message.clone();
+        (file, query, focused_view(&h) == result, status)
+    });
+
+    let status = Some("no other buffers open".to_string());
+    assert_eq!(kept, [(); 2].map(|()| (true, true, true, status.clone())));
+}
+
+/// One key can close the file and split its pane. A result that the split took
+/// along would stay there for good, with no query left to drop it.
+#[test]
+fn a_split_in_the_key_of_a_close_finds_no_result() {
+    let (mut h, ..) = reshaped(BY_TIER);
+    h.type_keys("Tab");
+    for action in [&CloseBuffer as &dyn Action, &SplitRight] {
+        action_handlers::dispatch(&mut h.stoat, action);
+    }
+    h.settle();
+
+    assert_eq!(results_held(&h), 0);
 }
 
 /// A result whose buffer closes comes back from its query, and nothing of the
@@ -4699,6 +4778,13 @@ fn edit_file(h: &TestHarness, buffer: BufferId, range: Range<usize>, text: &str)
     let ws = h.stoat.active_workspace();
     let file = ws.buffers.get(buffer).expect("the buffer");
     file.write().expect("poisoned").edit(range, text);
+}
+
+/// Marks `buffer` as one that holds unsaved edits, its text left as it is.
+fn mark_unsaved(h: &TestHarness, buffer: BufferId) {
+    let ws = h.stoat.active_workspace();
+    let file = ws.buffers.get(buffer).expect("the buffer");
+    file.write().expect("poisoned").dirty = true;
 }
 
 /// The bytes of the first `needle` in `text`.
@@ -10439,23 +10525,28 @@ fn a_close_over_a_databases_table_keeps_its_query() {
     assert_eq!(query_text(&h), "take 2");
 }
 
-/// A close from a query closes the file that the query's result hides, and the
-/// pane returns to the file it showed before.
+/// A close from a query or from its result closes the file that the result hides,
+/// and the pane returns to the file it showed before.
 #[test]
-fn a_close_from_the_query_of_a_result_returns_the_pane() {
-    let mut h = TestHarness::default();
-    open(&mut h, "a.rs", "fn a() {}\n");
-    open(&mut h, "orders.json", ORDERS_JSON);
-    h.type_keys("space T q i");
-    h.type_text(BY_TIER);
-    h.type_keys("Escape");
-    h.advance_clock(table::TABLE_RUN_DEBOUNCE);
-    let held = results_held(&h);
-    action_handlers::dispatch(&mut h.stoat, &CloseBuffer);
-    h.settle();
+fn a_close_from_a_result_or_its_query_returns_the_pane() {
+    let left = ["", "Tab"].map(|keys| {
+        let mut h = TestHarness::default();
+        open(&mut h, "a.rs", "fn a() {}\n");
+        open(&mut h, "orders.json", ORDERS_JSON);
+        h.type_keys("space T q i");
+        h.type_text(BY_TIER);
+        h.type_keys("Escape");
+        h.advance_clock(table::TABLE_RUN_DEBOUNCE);
+        h.type_keys(keys);
+        let held = results_held(&h);
+        action_handlers::dispatch(&mut h.stoat, &CloseBuffer);
+        h.settle();
 
-    let title = h.stoat.active_workspace().view_title(&focused_view(&h));
-    assert_eq!((held, title.as_str(), results_held(&h)), (1, "a.rs", 0));
+        let title = h.stoat.active_workspace().view_title(&focused_view(&h));
+        (held, title, results_held(&h))
+    });
+
+    assert_eq!(left, [(); 2].map(|()| (1, "a.rs".to_string(), 0)));
 }
 
 /// A close over a grid or from its query leaves the pane on the file or the
