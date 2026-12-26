@@ -521,8 +521,20 @@ pub struct EditorState {
     ///
     /// Over a preview the notes say what each written line was and why a record
     /// between two writes is not matched, in place of the document's warnings
-    /// too. Transient state, not persisted.
+    /// too.
+    ///
+    /// Over the text of a query's result the notes count the source records
+    /// behind each of its records. Transient state, not persisted.
     pub query_marks: Option<Arc<MarkLayer>>,
+    /// What each record of a query's result notes while the cursor is on it, such
+    /// as `↵ 412 source records`, in the order of the records, `None` for a
+    /// record that has no source records to count, such as one of a `join`.
+    ///
+    /// The record at index `n` stands on line `n + 1` of the text, and
+    /// [`cursor_note`](crate::structured::cursor_note) reads the entry of the
+    /// cursor's line. Empty over any other text. Transient state, not
+    /// persisted.
+    pub record_notes: Vec<Option<String>>,
     /// The ground of the value that the Value Menu open over the editor's
     /// text acts on, which stands while the menu is open. Transient state,
     /// not persisted.
@@ -690,6 +702,7 @@ impl EditorState {
             view_marks: None,
             style_marks: None,
             query_marks: None,
+            record_notes: Vec::new(),
             pick_marks: None,
             sort_target: None,
             save_delta: None,

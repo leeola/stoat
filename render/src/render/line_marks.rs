@@ -170,13 +170,13 @@ pub(crate) struct GroundRun {
 /// for each of its notes under `line:column` numbering.
 ///
 /// See also:
-/// - [`line_marks::overlaid`] for how a layer's note, a tail, the cursor's path, and the target
+/// - [`line_marks::overlaid`] for how a layer's note, a tail, the cursor's note, and the target
 ///   take a row.
 pub(crate) fn notes_in_view(
     marks: Option<&LineMarks>,
     layers: &[&MarkLayer],
     tails: &[ListTailFold],
-    cursor: Option<(usize, &str)>,
+    cursor: Option<(usize, NoteKind, &str)>,
     target: Option<Anchor>,
     snapshot: &DisplaySnapshot,
     rows: Range<u32>,

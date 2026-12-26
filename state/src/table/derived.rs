@@ -12,22 +12,32 @@
 //! the records of the file. A jump into the file shows it as well, until the
 //! query takes the keys or changes.
 //!
+//! Each record of a result ends in a note that counts the source records behind
+//! it, since the text alone does not say how many records a row stands for.
+//!
 //! A result goes with its table, and nothing may hold it longer. So a view
 //! switch, a split of the pane, and a saved session each take the file's editor
 //! in place of the result's.
 
 use crate::{
-    buffer::{BufferId, SharedBuffer},
+    buffer::{BufferId, SharedBuffer, TextBufferSnapshot},
     buffer_registry::ReadOnly,
+    cell_text,
     data_view::Presentation,
     display_map::GutterNumbering,
     editor_state::{EditorId, EditorState},
+    line_marks::{LineNote, MarkLayer, NoteKind},
     pane::View,
     table::{self, TableFocus, TableId, TableState, hosted},
     view_lifecycle,
     workspace::Workspace,
 };
-use std::{collections::BTreeMap, mem, sync::Arc};
+use std::{
+    collections::BTreeMap,
+    hash::{DefaultHasher, Hash, Hasher},
+    mem,
+    sync::Arc,
+};
 use stoat_config::DataOpen;
 use stoat_kit::{export, plan::Regrouped, source::Behind};
 use stoat_scheduler::Executor;
@@ -282,6 +292,9 @@ fn show_result(ws: &mut Workspace, executor: &Executor, id: TableId, source: Edi
         (Some(result), None) => result,
     };
     moved |= take_back(ws, &mut result);
+    if moved {
+        note_records(ws, &result);
+    }
     moved |= seat(ws, source, result.editor);
     ws.tables[id].derived = Some(result);
     moved
@@ -429,6 +442,80 @@ fn take_back(ws: &mut Workspace, result: &mut ResultPane) -> bool {
     true
 }
 
+/// Note the source records behind each record of `result` in each editor of its
+/// text, with the words that the cursor's record reads in place of the count.
+///
+/// A run can count other source records behind the same text, so the notes follow
+/// the run rather than the text.
+fn note_records(ws: &mut Workspace, result: &ResultPane) {
+    let Some(shared) = ws.buffers.get(result.buffer) else {
+        return;
+    };
+
+    let counts: Vec<Option<usize>> = result
+        .behind
+        .iter()
+        .map(|behind| {
+            let count = behind.as_ref()?.count;
+            Some(usize::try_from(count).unwrap_or(usize::MAX))
+        })
+        .collect();
+    let layer = {
+        let buffer = shared.read().expect("buffer poisoned");
+        Arc::new(count_layer(&result.text, &counts, &buffer.snapshot))
+    };
+
+    for editor in ws
+        .editors
+        .values_mut()
+        .filter(|editor| editor.buffer_id == result.buffer)
+    {
+        editor.query_marks = Some(Arc::clone(&layer));
+        editor.record_notes = counts
+            .iter()
+            .map(|count| {
+                let words = table::counted((*count)?, "source record");
+                Some(format!("\u{21b5} {words}"))
+            })
+            .collect();
+    }
+}
+
+/// The layer that notes each of `counts` on the line of its record in `text`, a
+/// result's text that `snapshot` holds, with no note for a record without one.
+///
+/// The stamp covers the counts, so a pane repaints when they alone change.
+fn count_layer(text: &str, counts: &[Option<usize>], snapshot: &TextBufferSnapshot) -> MarkLayer {
+    let counted: Vec<(usize, usize)> = line_starts(text)
+        .zip(counts)
+        .filter_map(|(at, count)| Some((at, (*count)?)))
+        .collect();
+    let stamp = {
+        let mut hasher = DefaultHasher::new();
+        (snapshot.version, &counted).hash(&mut hasher);
+        hasher.finish()
+    };
+
+    let offsets: Vec<usize> = counted.iter().map(|&(at, _)| at).collect();
+    let notes = snapshot
+        .anchors_at_batch(&offsets, Bias::Right)
+        .into_iter()
+        .zip(counted)
+        .map(|(at, (_, count))| LineNote {
+            at,
+            kind: NoteKind::Quiet,
+            text: format!("\u{21b5} {}", cell_text::grouped(count)),
+            chip: None,
+        })
+        .collect();
+    MarkLayer {
+        stamp,
+        notes,
+        replaces: Some(NoteKind::Quiet),
+        ..MarkLayer::default()
+    }
+}
+
 /// Make `text` the whole text of `buffer`, answering the version that holds it.
 fn replace_text(buffer: &SharedBuffer, text: &str) -> u64 {
     let mut buffer = buffer.write().expect("buffer poisoned");
@@ -439,10 +526,19 @@ fn replace_text(buffer: &SharedBuffer, text: &str) -> u64 {
 /// Where the first record of a result's `text` starts, or 0 for a result with no
 /// record.
 fn first_record(text: &str) -> usize {
-    match text.split_once('\n') {
-        Some((_, records)) => text.len() - records.trim_start().len(),
-        None => 0,
-    }
+    line_starts(text).next().unwrap_or(0)
+}
+
+/// Where each line of a result's `text` after the first starts past its indent.
+///
+/// The records start there in their order, and then the closing bracket does.
+fn line_starts(text: &str) -> impl Iterator<Item = usize> {
+    let mut end = 0;
+    let starts = text.split_inclusive('\n').map(move |line| {
+        end += line.len();
+        end - line.trim_start().len()
+    });
+    starts.skip(1)
 }
 
 /// The line and the byte column of `editor`'s newest cursor.

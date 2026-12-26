@@ -1233,23 +1233,43 @@ pub fn cursor_path(ws: &Workspace, editor: EditorId) -> Option<String> {
     }
 }
 
-/// The note the cursor of `editor` reads at the end of its row, as the
-/// cursor's byte offset and the path of the value under the cursor.
+/// The note the cursor of `editor` reads, as the byte offset whose row it ends,
+/// its kind, and its text.
 ///
-/// Only a value three or more levels inside the first value of its line
-/// takes the note, as [`EditorState::data_path`] records it. The note stands
-/// on the row of the cursor's offset with the path the editor holds, as the
-/// status row reads the two. That row is the cursor's line under line
-/// numbering and its display row under `line:column` numbering. `None` for
-/// any other cursor and for an editor that holds no path.
-pub fn cursor_note(editor: &EditorState) -> Option<(usize, &str)> {
+/// The row of an offset is its line under line numbering and its display row
+/// under `line:column` numbering.
+///
+/// Over a query's result it is an action note that counts the source records
+/// behind the record on the cursor's line, as [`EditorState::record_notes`]
+/// holds it. It stands at the start of that line, so a record that layout breaks
+/// over rows reads it on the row that opens the record, wherever in the record
+/// the cursor is. `None` for a cursor on any other line and for a record that
+/// has none to count.
+///
+/// Over any other text it is a quiet note at the cursor's offset, the path of
+/// the value under the cursor that the status row reads too. Only a value three
+/// or more levels inside the first value of its line takes it, as
+/// [`EditorState::data_path`] records it. `None` for any other cursor and for
+/// an editor that holds no path.
+pub fn cursor_note(editor: &EditorState) -> Option<(usize, NoteKind, &str)> {
+    if !editor.record_notes.is_empty() {
+        let (_, offset) = cursor_byte(editor);
+        let buffer = editor.display_map.buffer_snapshot();
+        let line = buffer.rope().offset_to_point(offset).row;
+        let record = line.checked_sub(1)? as usize;
+        let note = editor.record_notes.get(record)?.as_deref()?;
+
+        let start = buffer.rope().point_to_offset(Point::new(line, 0));
+        return Some((start, NoteKind::Action, note));
+    }
+
     let (_, _, path, inline) = editor.data_path.as_ref()?;
     if !inline {
         return None;
     }
 
     let (_, offset) = cursor_byte(editor);
-    Some((offset, path))
+    Some((offset, NoteKind::Quiet, path))
 }
 
 /// The innermost container of `kind` that holds `node` or is `node`, of

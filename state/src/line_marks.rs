@@ -43,8 +43,11 @@ pub enum NoteKind {
     /// A change to the line that no save has written yet, which says what
     /// the line held when the file was last saved.
     Edit,
-    /// What a key of an open menu would act on, such as the object the data
-    /// menu's sort would put in order.
+    /// What a key would act on, such as the object the open data menu's sort
+    /// would put in order.
+    ///
+    /// The record under the cursor in a query's result notes its source records
+    /// in this kind too.
     Action,
     /// A value that a filter of the query hosted over the file tests, such as
     /// the `"paid"` of a kept record's `status`.
@@ -322,12 +325,12 @@ impl MarkLayer {
 /// as `48,210 items · showing 3`, in place of its size note. Its closing row
 /// reads how many stand folded and how to open them.
 ///
-/// `cursor` is the cursor's byte offset with the path of the value under the
-/// cursor, as [`cursor_note`](crate::structured::cursor_note) answers them,
-/// and the cursor's row reads that path in place of its size note.
+/// `cursor` is the byte offset, the kind, and the text of the cursor's note, as
+/// [`cursor_note`](crate::structured::cursor_note) answers them. The row of the
+/// offset reads that note in place of its size note.
 ///
-/// A tail's note and the cursor's are quiet and have no chip, so a heavier
-/// note on their row keeps the row.
+/// A tail's note is quiet, and neither it nor the cursor's has a chip. A
+/// heavier note on their row keeps the row.
 ///
 /// `target` is the opening bracket of the object the open data menu's sort
 /// would put in order, as
@@ -347,7 +350,7 @@ pub fn overlaid(
     mut notes: Vec<(u32, NoteKind, String, Option<String>)>,
     layers: &[(&[LineNote], Option<NoteKind>)],
     tails: &[ListTailFold],
-    cursor: Option<(usize, &str)>,
+    cursor: Option<(usize, NoteKind, &str)>,
     target: Option<Anchor>,
     snapshot: &MultiBufferSnapshot,
     row_of: impl Fn(usize) -> u32,
@@ -386,9 +389,8 @@ pub fn overlaid(
             (line(&tail.close), NoteKind::Quiet, folded, None),
         );
     }
-    if let Some((offset, path)) = cursor {
-        let path = (row_of(offset), NoteKind::Quiet, path.to_string(), None);
-        overlay(&mut notes, path);
+    if let Some((offset, kind, text)) = cursor {
+        overlay(&mut notes, (row_of(offset), kind, text.to_string(), None));
     }
 
     for note in noted_by(false) {
@@ -404,8 +406,8 @@ pub fn overlaid(
 /// A stamp of the notes an editor draws from `marks`, its mark `layers`, its
 /// folded list `tails`, its cursor's note `cursor`, and its sort `target`,
 /// which moves when a set lands, when the notes go, when a layer lands or
-/// goes, when a tail pages, when the cursor moves or its note reads another
-/// path, and when the target lands, moves, or goes.
+/// goes, when a tail pages, when the cursor's note moves or takes another kind
+/// or text, and when the target lands, moves, or goes.
 ///
 /// A pane's cache key holds it. A set read from a file's unedited text has
 /// the revision 0, and the stamp of no set differs from that set's stamp.
@@ -413,7 +415,7 @@ pub fn stamp(
     marks: Option<&LineMarks>,
     layers: &[&MarkLayer],
     tails: &[ListTailFold],
-    cursor: Option<(usize, &str)>,
+    cursor: Option<(usize, NoteKind, &str)>,
     target: Option<Anchor>,
 ) -> u64 {
     let mut hasher = DefaultHasher::new();
@@ -656,42 +658,53 @@ mod tests {
         );
     }
 
-    /// The cursor's path takes the unnoted line of its offset, and a quiet line
-    /// in place of its note and the note's chip. A warning keeps its line.
+    /// The cursor's note takes the unnoted line of its offset, and a quiet line
+    /// in place of its note and the note's chip, and keeps the kind it comes
+    /// with. A warning keeps its line.
     #[test]
-    fn the_cursor_path_takes_a_line_unless_a_heavier_note_holds_it() {
+    fn the_cursor_note_takes_a_line_unless_a_heavier_note_holds_it() {
         let (_, multi) = buffer(LINES);
         let snapshot = multi.snapshot();
         let notes = marks(&snapshot).notes_in(&snapshot, 0..5);
-        let path = |line| (line, NoteKind::Quiet, "$.a.b.c".to_string(), None);
-        let (mut unnoted, mut quiet) = (notes.clone(), notes.clone());
-        unnoted.insert(2, path(2));
-        quiet[1] = path(1);
 
-        assert_eq!(
-            [7, 4, 9].map(|offset| by_line(
-                notes.clone(),
-                &[],
-                &[],
-                Some((offset, "$.a.b.c")),
-                None,
-                &snapshot
-            )),
-            [unnoted, quiet, notes],
-        );
+        for kind in [NoteKind::Quiet, NoteKind::Action] {
+            let path = |line| (line, kind, "$.a.b.c".to_string(), None);
+            let (mut unnoted, mut quiet) = (notes.clone(), notes.clone());
+            unnoted.insert(2, path(2));
+            quiet[1] = path(1);
+
+            assert_eq!(
+                [7, 4, 9].map(|offset| by_line(
+                    notes.clone(),
+                    &[],
+                    &[],
+                    Some((offset, kind, "$.a.b.c")),
+                    None,
+                    &snapshot
+                )),
+                [unnoted, quiet, notes.clone()],
+                "{kind:?}"
+            );
+        }
     }
 
-    /// The stamp moves with the cursor's note, with its offset and with its
-    /// path.
+    /// The stamp moves with the cursor's note, with its offset, its kind, and
+    /// its text.
     #[test]
     fn the_stamp_moves_with_the_cursor_note() {
         let noted = |cursor| stamp(None, &[], &[], cursor, None);
-        let first = noted(Some((2, "$.a")));
+        let first = noted(Some((2, NoteKind::Quiet, "$.a")));
 
         assert_eq!(
-            [None, Some((3, "$.a")), Some((2, "$.b")), Some((2, "$.a"))]
-                .map(|cursor| noted(cursor) == first),
-            [false, false, false, true],
+            [
+                None,
+                Some((3, NoteKind::Quiet, "$.a")),
+                Some((2, NoteKind::Action, "$.a")),
+                Some((2, NoteKind::Quiet, "$.b")),
+                Some((2, NoteKind::Quiet, "$.a")),
+            ]
+            .map(|cursor| noted(cursor) == first),
+            [false, false, false, false, true],
         );
     }
 
@@ -814,7 +827,7 @@ mod tests {
                 notes,
                 &[&layer],
                 &tails,
-                Some((4, "$.a.b.c")),
+                Some((4, NoteKind::Quiet, "$.a.b.c")),
                 None,
                 &snapshot
             ),
@@ -880,7 +893,7 @@ mod tests {
                 notes,
                 &[&joining, &replacing],
                 &[],
-                Some((7, "$.a.b.c")),
+                Some((7, NoteKind::Quiet, "$.a.b.c")),
                 None,
                 &snapshot
             ),
@@ -1073,7 +1086,7 @@ mod tests {
         notes: Vec<(u32, NoteKind, String, Option<String>)>,
         layers: &[&MarkLayer],
         tails: &[ListTailFold],
-        cursor: Option<(usize, &str)>,
+        cursor: Option<(usize, NoteKind, &str)>,
         target: Option<Anchor>,
         snapshot: &MultiBufferSnapshot,
     ) -> Vec<(u32, NoteKind, String, Option<String>)> {

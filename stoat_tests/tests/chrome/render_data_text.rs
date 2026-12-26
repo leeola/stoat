@@ -3836,6 +3836,86 @@ fn a_hit_note_draws_in_the_filter_ink() {
     );
 }
 
+/// Each record of a result ends in its count of source records as the
+/// JsonQueryGroup board draws it, one italic caption run 24 px past the line.
+/// The cursor's row draws the words in the chord color, and any other row draws
+/// the bare count in the note color.
+#[test]
+fn a_result_counts_its_source_records_in_two_colors() {
+    let h = hosted_in_pixels(GROUPED);
+    let [x, y] = text_origin(&h);
+    let scene = decode_stream(&h.stoat.surface.apc_scene.all_bytes());
+    let runs = [1, 2].map(|row| {
+        let mut marks = marks_at(scene.clone(), [x, y + row * 16]);
+        marks.retain(|(_, command)| matches!(command, Command::TextRun(_)));
+        marks
+    });
+
+    let note = |line: &str, text, color| {
+        let col = line.len() as i16 * 16 + NOTE_GAP;
+        vec![([0, -14], note_run(col, text, color))]
+    };
+    assert_eq!(
+        runs,
+        [
+            note(
+                r#"  { "tier": "gold", "orders": 2 },"#,
+                "\u{21b5} 2 source records",
+                CHORD
+            ),
+            note(r#"  { "tier": "silver", "orders": 1 }"#, "\u{21b5} 1", NOTE),
+        ],
+    );
+}
+
+/// A pooled page of a result fills again when a run counts other source records
+/// behind the same text.
+///
+/// The pages go out with the view resting between two rows, where the composite
+/// reads them.
+#[test]
+fn a_pooled_page_counts_the_source_records_of_the_last_run() {
+    let mut h = hosted_in_pixels("distinct {status}");
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    h.stoat.set_apc_tx(tx);
+    app::focused_editor_mut(&mut h.stoat)
+        .expect("a focused editor")
+        .scroll_frac = 0.5;
+    let mut paged = |h: &mut TestHarness| {
+        apc_emit::emit_smooth_scroll(&mut h.stoat);
+        h.settle();
+        let page = first_page(drain_apc(&mut rx), focused_pool(h));
+        let notes = unbatched(page)
+            .into_iter()
+            .filter_map(|command| match command {
+                Command::TextRun(run) if run.text.starts_with('\u{21b5}') => Some(run.text),
+                _ => None,
+            });
+        notes.collect::<Vec<_>>()
+    };
+
+    let counted = paged(&mut h);
+    {
+        let ws = h.stoat.active_workspace();
+        let table = &ws.tables[table::query_table_id(ws).expect("a hosted query")];
+        let file = table.source.buffer().expect("the file's buffer");
+        let file = ws.buffers.get(file).expect("the file");
+        let last = ORDERS_JSON.rfind("paid").expect("the last status");
+        file.write()
+            .expect("poisoned")
+            .edit(last..last + 4, "refunded");
+    }
+    h.settle();
+    h.advance_clock(TABLE_RUN_DEBOUNCE);
+    h.settle();
+
+    assert_eq!(
+        [counted, paged(&mut h)],
+        [["\u{21b5} 2", "\u{21b5} 1"], ["\u{21b5} 1", "\u{21b5} 2"]]
+            .map(|notes| notes.map(String::from).to_vec()),
+    );
+}
+
 /// In cells the note of a found value stands three cells past its line on the
 /// editor surface, with none of the filter chip's box. The value alone takes
 /// the tested ground.

@@ -1969,6 +1969,21 @@ const BY_TIER: &str = "group {customer.tier} (aggregate {orders = count this})";
 const TIERS: &str =
     "[\n  { \"tier\": \"gold\", \"orders\": 2 },\n  { \"tier\": \"silver\", \"orders\": 1 }\n]";
 
+/// The rows [`text_rows`] reads over a result of two records whose text is
+/// `text`, each record's row ending in its count of `noted`, or in no note for an
+/// empty one.
+fn result_rows(text: &str, noted: [&str; 2]) -> Vec<(String, String)> {
+    let [first, second] = noted.map(|count| match count {
+        "" => String::new(),
+        count => format!("   \u{21b5} {count}"),
+    });
+    [("", ""), ("1", &first), ("2", &second), ("", "")]
+        .into_iter()
+        .zip(text.lines())
+        .map(|((number, note), line)| (number.to_string(), guided(line) + note))
+        .collect()
+}
+
 /// The text of the focused pane, why it is read only, and the place of its
 /// cursor.
 fn focused_text(h: &mut TestHarness) -> (String, Option<ReadOnly>, Point) {
@@ -2920,19 +2935,81 @@ fn a_result_publishes_no_diagnostics() {
 }
 
 /// A result draws its text in the colors of a JSON file, with none of the line
-/// notes that count the keys and the items of a file's values.
+/// notes that count the keys and the items of a file's values. Each record ends
+/// in the count of its source records, with no word while the query holds the
+/// keys.
 #[test]
-fn a_result_draws_its_lines_without_notes() {
+fn a_result_draws_no_notes_on_its_values() {
     let (mut h, ..) = reshaped(BY_TIER);
     let result = focused_editor(&h);
     let parsed = h.stoat.active_workspace().editors[result].parse.is_some();
-    let lines: Vec<(String, String)> = ["", "1", "2", ""]
-        .into_iter()
-        .zip(TIERS.lines())
-        .map(|(number, line)| (number.to_string(), guided(line)))
-        .collect();
 
-    assert_eq!((parsed, text_rows(&mut h, result)), (true, lines));
+    assert_eq!(
+        (parsed, text_rows(&mut h, result)),
+        (true, result_rows(TIERS, ["2", "1"])),
+    );
+}
+
+/// The cursor's row spells out the source records behind its record, and a
+/// bracket's row notes nothing. A record of a `join` has none to count, and the
+/// cursor on it notes no path either.
+#[test]
+fn a_result_record_notes_its_source_records() {
+    let (mut h, ..) = reshaped(BY_TIER);
+    let result = focused_editor(&h);
+    let noted = ["Tab", "j", "j", "g g"].map(|keys| {
+        h.type_keys(keys);
+        text_rows(&mut h, result)
+    });
+    let counts = result_rows(TIERS, ["2", "1"]);
+    assert_eq!(
+        noted,
+        [
+            result_rows(TIERS, ["2 source records", "1"]),
+            result_rows(TIERS, ["2", "1 source record"]),
+            counts.clone(),
+            counts,
+        ]
+    );
+
+    let (mut h, editor, _) = reshaped("filter order_id > 0");
+    h.stoat.active_workspace_mut().git_root = PathBuf::from("/test");
+    h.write_file(
+        "tiers.json",
+        r#"[{"tier": "gold", "perks": {"lounge": 1}}]"#,
+    );
+    let joined = "join t = \"tiers.json\" (customer.tier == t.tier)\nselect {order_id, t}";
+    run_query(&mut h, editor, joined);
+    h.type_keys("Tab");
+    let text = focused_text(&mut h).0;
+    put_cursor(&mut h, text.find("1 }").expect("a value three levels deep"));
+    h.settle();
+
+    let result = focused_editor(&h);
+    assert_eq!(text_rows(&mut h, result), result_rows(&text, ["", ""]));
+}
+
+/// A record that View Format breaks over rows notes its source records once, on
+/// the row that opens it. That row spells them out while the cursor is on any row
+/// of the record.
+#[test]
+fn a_record_over_several_rows_notes_its_source_records_once() {
+    let (mut h, ..) = reshaped("group {customer.tier} (take 1)");
+    let result = focused_editor(&h);
+    run_command(&mut h, "view-format");
+    h.type_keys("Tab j j");
+    h.settle();
+
+    let mut rows = text_rows(&mut h, result);
+    rows.retain(|(_, row)| row.contains('\u{21b5}'));
+    let noted = [
+        ("21", " \u{258f} {   \u{21b5} 2 source records"),
+        ("31", " \u{258f} {   \u{21b5} 1"),
+    ];
+    assert_eq!(
+        rows,
+        noted.map(|(place, row)| (place.to_string(), row.to_string())),
+    );
 }
 
 /// A result's gutter counts its records from 1 under relative line numbers too,
